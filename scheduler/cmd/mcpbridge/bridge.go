@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	api "nexus/internal/client"
 )
 
 // NewCmd returns the mcp subcommand. base yields the daemon's base URL.
@@ -31,7 +33,8 @@ func NewCmd(base func() string) *cobra.Command {
 
 // Relay forwards messages until in ends.
 func Relay(ctx context.Context, in io.Reader, out io.Writer, url string) error {
-	hc := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1}}
+	// a few seconds to connect; a tool call may wait (queue_wait: up to 50 s)
+	hc := &http.Client{Timeout: 2 * time.Minute, Transport: api.Transport(api.SystemResolver())}
 	w := bufio.NewWriter(out)
 	write := func(msg []byte) {
 		var compact bytes.Buffer
@@ -77,7 +80,7 @@ func Relay(ctx context.Context, in io.Reader, out io.Writer, url string) error {
 		}
 		resp, err := hc.Do(req)
 		if err != nil {
-			fail("the nexus daemon is not reachable; start it with: nexus daemon")
+			fail(api.Explain(strings.TrimSuffix(url, "/mcp"), err).Error())
 			continue
 		}
 		if id := resp.Header.Get("Mcp-Session-Id"); id != "" {

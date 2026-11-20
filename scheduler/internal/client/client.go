@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -21,7 +20,7 @@ type Client struct {
 
 // New returns a client for the daemon at base (for example http://head.example.internal:8377).
 func New(base string) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 90 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Transport: Transport(SystemResolver())}}
 }
 
 // APIError is an error answer from the daemon.
@@ -50,6 +49,13 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
+	// a few seconds to connect (see Transport); the whole call gets 30 s, a long poll 90 s
+	limit := 30 * time.Second
+	if strings.HasPrefix(path, "/v1/changes") {
+		limit = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
 	if err != nil {
 		return nil, err
@@ -59,7 +65,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("the nexus daemon is not reachable at %s (start it with: nexus daemon)", c.base)
+		return nil, Explain(c.base, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))

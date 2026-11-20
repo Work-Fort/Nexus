@@ -96,6 +96,14 @@ the page are built in. Do not commit binaries or `web/dist`.
    no other configuration.
 3. For agents, add the MCP entry (see "MCP" below).
 
+The clients find the daemon's host name the way the rest of the system does: they ask
+systemd-resolved first (over its socket), then `getent`, then Go's own resolver, each for at
+most 3 seconds, and remember the answer for the life of the process. This matters because the
+binary is static: Go's own resolver reads only `/etc/resolv.conf` and does not know names
+that systemd-resolved gets from a VPN or a per-link search domain. A connection attempt
+gives up after 5 seconds, a call after 30 (a wait for change after 90). The error says whether
+the name did not resolve, the connection was refused, or no answer came in time.
+
 ### Other arrangements
 
 `machine.kind: ssh` runs the daemon on another machine and reaches the test machine through
