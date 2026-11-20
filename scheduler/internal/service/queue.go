@@ -16,6 +16,9 @@ type QueueEntry struct {
 	// RestartBefore: the model server is restarted before this job, because its server
 	// configuration differs from the one before it (or, for the first, from the installed one).
 	RestartBefore bool `json:"restart_before"`
+	// StartsInSeconds: the estimated time until this job starts. It is set only when the
+	// running job, every job before this one and every restart on the way have a basis.
+	StartsInSeconds *float64 `json:"starts_in_seconds,omitempty"`
 }
 
 // DryRun is what a submit would do, without doing it.
@@ -76,15 +79,11 @@ func (s *Service) runningKey(ctx context.Context) (string, error) {
 // preferring (within a priority level and position) the configuration then installed, so
 // the order is worked out the same way here.
 func (s *Service) Order(ctx context.Context) ([]QueueEntry, error) {
-	key, err := s.runningKey(ctx)
+	f, err := s.forecast(ctx)
 	if err != nil {
 		return nil, err
 	}
-	pending, err := s.store.PendingInOrder(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	return order(pending, key), nil
+	return f.entries, nil
 }
 
 func order(pending []*domain.Job, key string) []QueueEntry {
@@ -212,6 +211,7 @@ func (s *Service) Requeue(ctx context.Context, id string) (*domain.Job, error) {
 	}
 	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: old.Priority, Attempt: n + 1, RetryOf: root,
 		State: domain.JobPending, ServerKey: old.ServerKey, Spec: spec}
+	s.markRun(ctx)
 	if err := s.store.CreateJob(ctx, job); err != nil {
 		return nil, err
 	}

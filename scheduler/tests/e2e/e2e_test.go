@@ -687,3 +687,83 @@ func TestShutdownEndsLongPolls(t *testing.T) {
 		t.Errorf("no clean stop in the log:\n%s", log)
 	}
 }
+
+// A tool that writes progress.json shows in the queue state, the job and the MCP tools;
+// a unit changed by someone else shows as that, and a paused daemon leaves it alone.
+func TestProgressAndForeignUnitOverTheAPI(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	m := d.StartMCP()
+	if code, _ := d.API("POST", "/v1/jobs", jobDoc("says", `"baseline"`, 5, "--spans", "40", "--sleep", "0.05", "--progress", "yes")); code != 201 {
+		t.Fatalf("submit: %d", code)
+	}
+	d.API("POST", "/v1/jobs", jobDoc("silent", `"baseline"`, 0, "--spans", "10", "--sleep", "0.05"))
+
+	q := d.WaitQueue("the tool's report", func(q map[string]any) bool {
+		p, _ := q["progress"].(map[string]any)
+		r, _ := p["report"].(map[string]any)
+		return q["current_job"] == "says" && r != nil && r["done"].(float64) >= 5
+	})
+	p := q["progress"].(map[string]any)
+	report := p["report"].(map[string]any)
+	if report["total"] != 40.0 || report["unit"] != "spans" || p["step"] != 1.0 || p["fraction"].(float64) <= 0 {
+		t.Errorf("progress: %v", p)
+	}
+	if s := fmt.Sprint(q); strings.Contains(s, "PRIVATE") {
+		t.Errorf("free text in the queue state: %s", s)
+	}
+	run := q["run"].(map[string]any)
+	if run["total"] != 2.0 || run["pending"] != 1.0 || run["fraction"].(float64) <= 0 || run["eta_seconds"] != nil {
+		t.Errorf("run: %v", run)
+	}
+	if _, job := d.API("GET", "/v1/jobs/says", ""); job["progress"] == nil || job["run"].(map[string]any)["steps"].([]any)[0].(map[string]any)["progress"] == nil {
+		t.Errorf("the job carries its progress: %v", job["progress"])
+	}
+	if st, _, _ := m.Tool("queue_status", nil); st["progress"] == nil || st["run"] == nil {
+		t.Errorf("queue_status: %v", st)
+	}
+	if job, _, _ := m.Tool("job_get", map[string]any{"id": "says"}); job["progress"] == nil {
+		t.Errorf("job_get: %v", job["progress"])
+	}
+	out, code := d.CLI("status")
+	if code != 0 || !strings.Contains(out, `"progress"`) || !strings.Contains(out, `"run"`) {
+		t.Errorf("status: %d %s", code, out)
+	}
+
+	// the second job says nothing: a step, no fraction
+	q = d.WaitQueue("the silent job", func(q map[string]any) bool { return q["current_job"] == "silent" && q["current_step"] != "" })
+	if p := q["progress"].(map[string]any); p["fraction"] != nil || p["report"] != nil || p["step"] != 1.0 {
+		t.Errorf("a silent tool: %v", p)
+	}
+	d.WaitJob("silent", "done")
+	q = d.WaitQueue("an empty queue", func(q map[string]any) bool { return q["current_job"] == nil && baselineIdle(q) })
+	if q["run"] != nil || q["progress"] != nil {
+		t.Errorf("nothing to do, yet: %v %v", q["run"], q["progress"])
+	}
+
+	// someone else changes the unit while the queue is paused with a job waiting
+	d.API("POST", "/v1/queue/pause", "")
+	d.API("POST", "/v1/jobs", jobDoc("waits", ram16, 0))
+	unit := filepath.Join(d.dir, "machine", "gufo.container")
+	orig, err := os.ReadFile(unit)
+	must(t, err)
+	foreign := append(append([]byte{}, orig...), []byte("# changed by hand\n")...)
+	must(t, os.WriteFile(unit, foreign, 0o600))
+	q = d.WaitQueue("the changed unit is noticed", func(q map[string]any) bool { return q["installed"] == "foreign" })
+	if len(q["installed_sha"].(string)) != 12 || q["installed_seen"] == nil || q["halted"] != nil {
+		t.Errorf("foreign: %v", q)
+	}
+	time.Sleep(time.Second) // several rounds of the runner and of the check
+	_, q = d.API("GET", "/v1/queue", "")
+	now, _ := os.ReadFile(unit)
+	if q["halted"] != nil || q["installed"] != "foreign" || string(now) != string(foreign) || q["counts"].(map[string]any)["pending"] != 1.0 {
+		t.Errorf("a paused daemon only looks: %v", q)
+	}
+	if st, _, _ := m.Tool("queue_status", nil); st["installed"] != "foreign" {
+		t.Errorf("queue_status: %v", st["installed"])
+	}
+	must(t, os.WriteFile(unit, orig, 0o600))
+	d.WaitQueue("the unit is the baseline again", func(q map[string]any) bool { return q["installed"] == "baseline" })
+	d.API("POST", "/v1/queue/resume", "")
+	d.WaitJob("waits", "done")
+}

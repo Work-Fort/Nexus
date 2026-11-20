@@ -398,7 +398,6 @@ body {
 
 /* the running job's steps: one thin bar per step */
 .ls-steps {
-  grid-column: 1 / -1;
   display: flex;
   gap: var(--void-space-1);
   list-style: none;
@@ -422,14 +421,26 @@ body {
   font-size: var(--void-text-xs);
 }
 
-.ls-step-bar {
+.ls-step-bar,
+.ls-bar {
   display: block;
   height: 3px;
   border-radius: var(--void-radius-full);
   background: var(--void-color-border);
+  overflow: hidden;
 }
 
-.ls-steps li[data-state="ok"] .ls-step-bar {
+.ls-step-bar i,
+.ls-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: var(--void-radius-full);
+  background: var(--ls-running);
+  transition: width var(--void-duration-slow) ease-out;
+}
+
+.ls-steps li[data-state="ok"] .ls-step-bar i {
   background: var(--ls-done);
 }
 
@@ -437,17 +448,19 @@ body {
   color: var(--void-color-text);
 }
 
-.ls-steps li[data-state="running"] .ls-step-bar {
+/* a step whose tool does not say how far it is: the bar only shows that work goes on */
+.ls-steps li[data-state="running"][data-determinate="false"] .ls-step-bar,
+.ls-bar[data-determinate="false"] {
   background: linear-gradient(90deg, var(--ls-running) 0 40%, color-mix(in srgb, var(--ls-running) 35%, transparent) 60% 100%);
   background-size: 250% 100%;
   animation: ls-sweep 2.4s linear infinite;
 }
 
-.ls-steps li:is([data-state="failed"], [data-state="guard"], [data-state="timeout"], [data-state="spawn_failed"], [data-state="guard_unreadable"]) .ls-step-bar {
+.ls-steps li:is([data-state="failed"], [data-state="guard"], [data-state="timeout"], [data-state="spawn_failed"], [data-state="guard_unreadable"]) .ls-step-bar i {
   background: var(--ls-failed);
 }
 
-.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"]) .ls-step-bar {
+.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"]) .ls-step-bar i {
   background: var(--ls-cancelled);
 }
 
@@ -458,6 +471,56 @@ body {
   to {
     background-position: -66% 0;
   }
+}
+
+.ls-jobbar {
+  grid-column: 1 / -1;
+}
+
+/* the queue's run: a label, the words, a slim bar */
+.ls-run {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--void-space-2) var(--void-space-4);
+}
+
+.ls-run .ls-num {
+  text-align: right;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-run .ls-bar {
+  grid-column: 1 / -1;
+}
+
+.ls-bar[data-state="running"] i {
+  background: var(--void-color-text);
+}
+
+.ls-bar[data-state="paused"] i {
+  background: var(--ls-cancelled);
+}
+
+.ls-bar[data-state="failed"] i {
+  background: var(--ls-failed);
+}
+
+.ls-halt-action {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  margin-top: var(--void-space-3);
+}
+
+.ls-value-words {
+  font-size: var(--void-text-xl);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: var(--void-tracking-snug);
+}
+
+[data-state="foreign"] > .ls-dot {
+  background: var(--ls-cancelled);
 }
 
 .ls-figures {

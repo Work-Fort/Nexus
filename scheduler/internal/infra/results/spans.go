@@ -55,3 +55,14 @@ func (Reader) ReadSpans(ctx context.Context, dir string, skip func(string) bool,
 	}
 	return nil
 }
+
+// ReadProgress returns the content of the progress file in dir.
+func (Reader) ReadProgress(_ context.Context, dir string) ([]byte, bool) {
+	name := filepath.Join(dir, domain.ProgressFile)
+	st, err := os.Lstat(name)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > domain.MaxProgressBytes {
+		return nil, false
+	}
+	raw, err := os.ReadFile(name)
+	return raw, err == nil
+}

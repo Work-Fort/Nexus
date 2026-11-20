@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,10 @@ type Config struct {
 	IdlePoll             time.Duration
 	GuardMaxReadFailures int
 	MaxResumes           int
+	// UnitCheck: while no job runs, the unit's sha256 is read again when the last reading
+	// is older than this, so a change made by someone else shows in the status. 0 turns
+	// the reading off.
+	UnitCheck time.Duration
 	// OpenListen: the daemon listens on an address that is not loopback. There is no
 	// authentication, so status displays say so.
 	OpenListen bool
@@ -89,6 +94,10 @@ type Service struct {
 
 	baseMu    sync.Mutex
 	baseTried time.Time
+
+	histMu sync.Mutex
+	hist   domain.History
+	histN  int
 }
 
 // New builds the service and its runner over the same ports.
@@ -105,6 +114,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 type JobDetail struct {
 	*domain.Job
 	Spans []domain.Span `json:"spans"`
+	// Progress: how far the job is, while it is active.
+	Progress *domain.JobProgress `json:"progress,omitempty"`
 }
 
 // RenderResult is the unit a job would install and how it differs from the baseline.
@@ -128,6 +139,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	}
 	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}
+	s.markRun(ctx)
 	if err := s.store.CreateJob(ctx, job); err != nil {
 		return nil, err
 	}
@@ -217,7 +229,12 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 	if spans == nil {
 		spans = []domain.Span{}
 	}
-	return &JobDetail{Job: job, Spans: spans}, nil
+	d := &JobDetail{Job: job, Spans: spans}
+	if job.State.Active() {
+		counts, _ := s.store.CountJobs(ctx)
+		d.Progress = domain.ProgressOf(job, s.history(ctx, counts[domain.JobDone]+counts[domain.JobFailed]+counts[domain.JobCancelled]), time.Now())
+	}
+	return d, nil
 }
 
 // Cancel removes a pending job from the queue, or asks the runner to stop a job it is
@@ -301,8 +318,17 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			q.InstalledSpec = &j.Spec.Server
 		}
 	}
+	// What is really in the unit file, read while no job runs. This only informs: nothing
+	// is halted, posted or changed because of it. The runner's own check before a job stays.
+	s.runner.observeUnit(ctx)
+	if sha, first := s.runner.seenUnit(); sha != "" && q.CurrentJob == "" && sha != s.cfg.BaselineSHA && !slices.Contains(ms.Ours, sha) {
+		q.Installed, q.InstalledJob, q.InstalledKey, q.InstalledSpec = "foreign", "", "", nil
+		q.InstalledSHA, q.InstalledSeen = sha[:min(12, len(sha))], &first
+	}
 	q.OpenListen, q.Seq = s.cfg.OpenListen, s.changes.Seq()
-	if q.InstalledSpec != nil && q.InstalledSpec.ImageTag != "" {
+	if q.Installed == "foreign" {
+		// the image of a unit nobody here rendered is not known
+	} else if q.InstalledSpec != nil && q.InstalledSpec.ImageTag != "" {
 		q.InstalledImage = q.InstalledSpec.ImageTag
 	} else if text := s.knownBaseline(ctx); text != "" {
 		if sum, err := domain.SummarizeUnit(text); err == nil {
@@ -317,6 +343,11 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	for _, st := range domain.AllJobStates() {
 		q.Counts[st.String()] = counts[st]
 	}
+	f, err := s.forecast(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q.Progress, q.Run = f.job, f.run
 	return &q, nil
 }
 

@@ -82,3 +82,14 @@ export function clock(seconds: number | undefined): string {
   const h = Math.floor(s / 3600);
   return h > 0 ? `${h}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}` : `${Math.floor(s / 60)}:${pad(s % 60)}`;
 }
+
+// about says a length of time the way an estimate should be said: rounded, never exact.
+export function about(seconds: number | undefined): string {
+  if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 45) return "less than a minute";
+  const min = Math.round(seconds / 60);
+  if (min < 60) return `about ${min} min`;
+  const h = Math.floor(min / 60);
+  const m = Math.round((min % 60) / 5) * 5;
+  return m === 0 ? `about ${h} h` : m === 60 ? `about ${h + 1} h` : `about ${h} h ${m} min`;
+}

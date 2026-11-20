@@ -132,17 +132,19 @@ type Job struct {
 
 // RunRecord is what the runner learned while running a job.
 type RunRecord struct {
-	ServerSHA   string         `json:"server_sha,omitempty"`
-	ServerFlags string         `json:"server_flags,omitempty"`
-	Restarted   bool           `json:"restarted"`
-	Since       string         `json:"since,omitempty"`      // test machine time the journal window starts
-	Configured  string         `json:"configured,omitempty"` // key=value tokens of the server's event=configured line
-	Props       *Props         `json:"props,omitempty"`
-	Steps       []StepResult   `json:"steps,omitempty"`
-	Journal     *JournalCounts `json:"journal,omitempty"`
-	Results     string         `json:"results,omitempty"`
-	Resumes     int            `json:"resumes,omitempty"`
-	Final       string         `json:"final,omitempty"` // the end state decided before the restore
+	ServerSHA   string `json:"server_sha,omitempty"`
+	ServerFlags string `json:"server_flags,omitempty"`
+	Restarted   bool   `json:"restarted"`
+	// RestartSeconds: how long installing the unit and restarting the server took.
+	RestartSeconds float64        `json:"restart_seconds,omitempty"`
+	Since          string         `json:"since,omitempty"`      // test machine time the journal window starts
+	Configured     string         `json:"configured,omitempty"` // key=value tokens of the server's event=configured line
+	Props          *Props         `json:"props,omitempty"`
+	Steps          []StepResult   `json:"steps,omitempty"`
+	Journal        *JournalCounts `json:"journal,omitempty"`
+	Results        string         `json:"results,omitempty"`
+	Resumes        int            `json:"resumes,omitempty"`
+	Final          string         `json:"final,omitempty"` // the end state decided before the restore
 }
 
 // Step outcomes.
@@ -172,6 +174,8 @@ type StepResult struct {
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 	MinMemSeenGiB *float64   `json:"min_mem_seen_gib,omitempty"`
 	Spans         int        `json:"spans"`
+	// Progress is what the tool reported in its progress file, when it writes one.
+	Progress *StepProgress `json:"progress,omitempty"`
 }
 
 // Final reports whether the step needs no more work.
@@ -232,18 +236,26 @@ type QueueState struct {
 	Seq            int64       `json:"seq"`         // the change counter (see the change endpoint)
 	InstalledSpec  *ServerSpec `json:"installed_server,omitempty"`
 	InstalledImage string      `json:"installed_image,omitempty"` // the image tag in use, when known
-	Installed      string      `json:"installed"`                 // "baseline", "variant" or "unknown"
-	InstalledJob   string      `json:"installed_job,omitempty"`
-	InstalledKey   string      `json:"installed_key,omitempty"`
-	CurrentJob     string      `json:"current_job,omitempty"`
-	CurrentState   string      `json:"current_state,omitempty"`
-	CurrentStep    string      `json:"current_step,omitempty"`
-	CurrentSince   *time.Time  `json:"current_since,omitempty"`
-	ElapsedSeconds float64     `json:"elapsed_seconds,omitempty"`
+	// Installed is "baseline", "variant" (installed by this daemon) or "foreign": the unit
+	// is neither, so someone else changed it. InstalledSHA and InstalledSeen describe a
+	// foreign unit: the start of its sha256 and when this daemon first saw it.
+	Installed      string     `json:"installed"`
+	InstalledSHA   string     `json:"installed_sha,omitempty"`
+	InstalledSeen  *time.Time `json:"installed_seen,omitempty"`
+	InstalledJob   string     `json:"installed_job,omitempty"`
+	InstalledKey   string     `json:"installed_key,omitempty"`
+	CurrentJob     string     `json:"current_job,omitempty"`
+	CurrentState   string     `json:"current_state,omitempty"`
+	CurrentStep    string     `json:"current_step,omitempty"`
+	CurrentSince   *time.Time `json:"current_since,omitempty"`
+	ElapsedSeconds float64    `json:"elapsed_seconds,omitempty"`
 	// The memory guard's latest reading while a step runs, and the job's floor.
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`
 	Counts             map[string]int `json:"counts"`
+	// Progress of the running job and of the queue's current run; nil when there is none.
+	Progress *JobProgress `json:"progress,omitempty"`
+	Run      *RunProgress `json:"run,omitempty"`
 }
 
 // MachineState is what the runner remembers about the unit on the test machine.

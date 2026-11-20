@@ -327,10 +327,11 @@ test("11 halt and clearing it", async ({ page }) => {
   await d.submit(jobDoc("after-halt", RAM16, 0, "--spans", "1"));
   await open(page);
   await expect(queueBadge(page)).toHaveText("halted", { timeout: 30_000 });
-  const alert = page.locator("void-alert[data-card='halt']");
+  const alert = page.locator("[data-card='halt']");
   await expect(alert).toContainText("foreign_unit");
   await expect(card(page, "Running now")).toContainText("Halted · the server unit was changed by someone else");
-  await expect(alert).toContainText("No job runs until this is cleared");
+  await expect(page.locator("void-alert")).toHaveCount(0); // the reason is said once, in the headline
+  await expect(card(page, "Running now")).toContainText("No job runs until the halt is cleared");
   await expect(pendingRow(page, "after-halt")).toBeVisible(); // the job waits; it is not lost
   await shot(page, "11a-halted");
 
@@ -529,4 +530,76 @@ test("18 contrast and names, checked with axe", async ({ page }) => {
     await check(`submit, ${theme}`);
   }
   expect(all).toEqual([]);
+});
+
+test("19 progress of the job and of the queue", async ({ page }) => {
+  await d.api("POST", "/v1/queue/resume");
+  await d.waitQueue("everything queued so far has run", (q) => q.counts.pending === 0 && !q.current_job);
+  await open(page);
+  await expect(page.locator("[data-card='run-progress']")).toHaveCount(0); // nothing to do: no bar
+
+  // a tool that reports how far it is, then one that does not
+  await d.submit(jobDoc("says", "baseline", 5, "--spans", "40", "--sleep", "0.3", "--progress", "yes"));
+  await d.submit(jobDoc("silent", "baseline", 0, "--spans", "12", "--sleep", "0.5"));
+  const job = page.locator("[data-card='job-progress']");
+  const words = card(page, "Running now").locator("[data-field='job-words']");
+  const run = page.locator("[data-card='run-progress']");
+  await expect(card(page, "Running now").locator("a")).toHaveText("says");
+  await expect(job).toHaveAttribute("data-determinate", "true");
+  await expect(words).toContainText(/step 1 of 1 · \d+ of 40 spans/);
+  await expect(words).toContainText(/(about \d+ min|less than a minute) left/, { timeout: 15_000 }); // its own rate, once two are done
+  const first = Number(await job.getAttribute("aria-valuenow"));
+  await expect.poll(async () => Number(await job.getAttribute("aria-valuenow")), { timeout: 15_000 }).toBeGreaterThan(first);
+  await expect(job).toHaveAttribute("aria-valuemax", "100");
+  await expect(run.locator("[data-field='run-words']")).toHaveText("0 of 2 jobs · no estimate yet");
+  await expect(run.locator("[role='progressbar']")).toHaveAttribute("aria-valuenow", /\d+/);
+  await expect(pending(page).locator("[data-field='starts']")).toHaveCount(0); // no estimate, no start times
+  await shot(page, "19a-progress-determinate");
+
+  await expect(card(page, "Running now").locator("a")).toHaveText("silent", { timeout: 30_000 });
+  await expect(job).toHaveAttribute("data-determinate", "false");
+  expect(await job.getAttribute("aria-valuenow")).toBeNull(); // no made-up percentage
+  await expect(words).toHaveText("step 1 of 1");
+  await expect(run.locator("[data-field='run-words']")).toHaveText("1 of 2 jobs · no estimate yet");
+  await shot(page, "19b-progress-indeterminate");
+  await page.goto(d.url + "/ui/#/job/says");
+  await expect(card(page, "Steps").locator("[data-field='progress']")).toHaveText("40 of 40 spans");
+  await d.waitJob("silent", "done");
+
+  // an estimate for the queue needs three finished runs of the same work
+  const same = ["--spans", "6", "--sleep", "0.5"];
+  for (const id of ["k1", "k2", "k3"]) await d.submit(jobDoc(id, "baseline", 0, ...same));
+  await d.waitQueue("three runs of the same work", (q) => q.counts.pending === 0 && !q.current_job);
+  for (const id of ["k4", "k5", "k6"]) await d.submit(jobDoc(id, "baseline", 0, ...same));
+  await open(page);
+  await expect(run.locator("[data-field='run-words']")).toContainText(/of 3 jobs · (about \d+ min|less than a minute) left/);
+  await expect(pending(page).locator("[data-field='starts']").first()).toHaveText(/next|in (about|less than)/);
+  await shot(page, "19c-queue-estimate");
+  await d.api("POST", "/v1/queue/pause");
+  await expect(run.locator("[data-field='run-words']")).toContainText("· paused"); // the bar stays, the time goes
+  await d.api("POST", "/v1/queue/resume");
+  await d.waitQueue("the run is over", (q) => q.counts.pending === 0 && !q.current_job);
+  await expect(run).toHaveCount(0);
+});
+
+test("20 a unit changed outside nexus", async ({ page }) => {
+  await d.waitQueue("idle on the baseline", (q) => q.installed === "baseline" && !q.current_job && q.counts.pending === 0);
+  await d.api("POST", "/v1/queue/pause");
+  await d.submit(jobDoc("held", RAM16, 0));
+  const unit = readFileSync(d.unitPath(), "utf8");
+  appendFileSync(d.unitPath(), "# changed by hand while the queue was paused\n");
+  await open(page);
+  const server = card(page, "Model server");
+  await expect(server.locator("[data-state='foreign']")).toBeVisible({ timeout: 15_000 });
+  await expect(server).toContainText("Changed outside nexus");
+  await expect(server).toContainText("first seen");
+  await expect(queueBadge(page)).toHaveText("paused"); // only looked at: no halt, the job still waits
+  await expect(card(page, "Running now")).toContainText("Paused · 1 waiting");
+  await expect(pendingRow(page, "held")).toBeVisible();
+  expect(readFileSync(d.unitPath(), "utf8")).toContain("# changed by hand");
+  await shot(page, "20-changed-outside");
+  writeFileSync(d.unitPath(), unit);
+  await expect(server.locator("[data-state='baseline']")).toBeVisible({ timeout: 15_000 });
+  await d.api("POST", "/v1/queue/resume");
+  await d.waitJob("held", "done");
 });

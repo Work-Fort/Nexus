@@ -70,6 +70,7 @@ ntfy:
   topic: walk
 runner:
   guard_poll: 500ms
+  unit_check: 500ms
   idle_poll: 200ms
   shutdown_timeout: 30s
 tools:

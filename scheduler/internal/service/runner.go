@@ -31,6 +31,11 @@ type Runner struct {
 
 	mu  sync.Mutex
 	cur domain.QueueState // CurrentJob, CurrentState, CurrentStep, CurrentSince only
+	// the unit's sha256 as last read while no job ran (see observeUnit)
+	seenSHA     string
+	seenFirst   time.Time
+	seenChecked time.Time
+	seenBusy    bool
 
 	// owned by the Run goroutine
 	ms       domain.MachineState
@@ -72,6 +77,7 @@ func (r *Runner) setCurrent(job, state, step string) {
 	defer r.changes.bump()
 	if job == "" {
 		r.cur = domain.QueueState{}
+		r.seenChecked = time.Time{} // read the unit again at the next question
 		return
 	}
 	if r.cur.CurrentJob != job {
@@ -81,8 +87,52 @@ func (r *Runner) setCurrent(job, state, step string) {
 	r.cur.CurrentJob, r.cur.CurrentState, r.cur.CurrentStep = job, state, step
 }
 
+// observeUnit reads the unit's sha256 when no job runs and the last reading is older than
+// the check interval. It is a read only: it informs the status and nothing else. The
+// rules about a unit someone else changed are applied where they always were, when a job
+// is about to run.
+func (r *Runner) observeUnit(ctx context.Context) {
+	if r.cfg.UnitCheck <= 0 {
+		return
+	}
+	r.mu.Lock()
+	skip := r.cur.CurrentJob != "" || r.seenBusy || time.Since(r.seenChecked) < r.cfg.UnitCheck
+	if !skip {
+		r.seenBusy, r.seenChecked = true, time.Now()
+	}
+	r.mu.Unlock()
+	if skip {
+		return
+	}
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	sha, err := r.mach.UnitSHA(read)
+	cancel()
+	r.mu.Lock()
+	r.seenBusy = false
+	changed := err == nil && sha != r.seenSHA
+	if changed {
+		r.seenSHA, r.seenFirst = sha, time.Now().UTC()
+	}
+	r.mu.Unlock()
+	if err != nil {
+		r.log.Debug("read the unit's sha256 for the status", "error", err)
+	}
+	if changed {
+		r.changes.bump()
+	}
+}
+
+// seenUnit returns the sha256 observeUnit last read ("" when none) and when that value was
+// first seen.
+func (r *Runner) seenUnit() (string, time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.seenSHA, r.seenFirst
+}
+
 // idle waits for the idle interval, a wake-up, or the stop.
 func (r *Runner) idle(ctx context.Context) {
+	r.observeUnit(ctx)
 	t := time.NewTimer(r.cfg.IdlePoll)
 	defer t.Stop()
 	select {
@@ -504,6 +554,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		domain.InjectServerFlags: job.Run.ServerFlags, domain.InjectBaseURL: r.cfg.Policy.ServerBaseURL})
 	now := time.Now().UTC()
 	rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
+	rec.Progress = nil // a step that runs again reports again
 
 	finish := func(outcome string) string {
 		end := time.Now().UTC()
@@ -572,6 +623,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		select {
 		case <-proc.Done():
 			r.collectSpans(work, job, rec, seen)
+			r.readProgress(rec)
 			code := proc.ExitCode()
 			rec.Exit = &code
 			if code == 0 {
@@ -589,12 +641,29 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		case <-ticker.C:
 			why = guard()
 			r.collectSpans(work, job, rec, seen)
+			r.readProgress(rec)
 			_ = r.store.UpdateJob(work, job)
 		}
 	}
 	proc.Stop(work)
 	r.collectSpans(work, job, rec, seen)
 	return finish(why)
+}
+
+// readProgress takes in the step's progress file, when its tool writes one. A missing or
+// unusable file leaves the step without determinate progress; a file that turns unusable
+// later keeps the last good reading.
+func (r *Runner) readProgress(rec *domain.StepResult) {
+	raw, ok := r.spans.ReadProgress(context.Background(), rec.Out)
+	if !ok {
+		return
+	}
+	p, ok := domain.ParseProgress(raw)
+	if !ok {
+		return
+	}
+	p = p.Observe(rec.Progress, time.Now().UTC())
+	rec.Progress = &p
 }
 
 // runJob takes one job from installing to its end state.
@@ -624,7 +693,11 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 	}
 	final, code, forceRestore := domain.JobState(-1), "", false
 	if todo {
+		began := time.Now()
 		err := r.install(ctx, work, job)
+		if err == nil && job.Run.Restarted {
+			job.Run.RestartSeconds = time.Since(began).Seconds()
+		}
 		var failure *domain.JobFailure
 		switch {
 		case err == nil:

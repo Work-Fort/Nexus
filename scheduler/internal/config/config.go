@@ -83,6 +83,7 @@ type Config struct {
 		GuardPoll            time.Duration `koanf:"guard_poll"`
 		GuardMaxReadFailures int           `koanf:"guard_max_read_failures"`
 		IdlePoll             time.Duration `koanf:"idle_poll"`
+		UnitCheck            time.Duration `koanf:"unit_check"`
 		MaxResumes           int           `koanf:"max_resumes"`
 		ShutdownTimeout      time.Duration `koanf:"shutdown_timeout"`
 	} `koanf:"runner"`
@@ -186,6 +187,7 @@ func Load(path string) (*Config, error) {
 	def(&c.Ntfy.Topic, Name)
 	dur(&c.Runner.GuardPoll, 20*time.Second)
 	dur(&c.Runner.IdlePoll, 15*time.Second)
+	dur(&c.Runner.UnitCheck, 30*time.Second)
 	dur(&c.Runner.ShutdownTimeout, 20*time.Minute)
 	if c.Runner.GuardMaxReadFailures <= 0 {
 		c.Runner.GuardMaxReadFailures = 6

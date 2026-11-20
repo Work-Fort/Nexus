@@ -155,3 +155,25 @@ export async function copyText(text: string): Promise<boolean> {
   ta.remove();
   return ok;
 }
+
+// Bar is a slim progress bar. With a value (0 to 1) it is determinate and says so to
+// assistive technology; without one it only shows that work goes on. The text beside it
+// always carries the same information.
+export function Bar(props: { value?: number; label: string; text?: string; state?: string }) {
+  const pct = () => (props.value === undefined ? undefined : Math.round(Math.max(0, Math.min(1, props.value)) * 100));
+  return (
+    <div
+      class="ls-bar"
+      role="progressbar"
+      aria-label={props.label}
+      aria-valuemin={pct() === undefined ? undefined : 0}
+      aria-valuemax={pct() === undefined ? undefined : 100}
+      aria-valuenow={pct()}
+      aria-valuetext={props.text}
+      data-determinate={pct() !== undefined}
+      data-state={props.state}
+    >
+      <i style={pct() === undefined ? undefined : { width: `${pct()}%` }} />
+    </div>
+  );
+}

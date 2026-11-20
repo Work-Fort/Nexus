@@ -289,6 +289,7 @@ export function JobView(props: { id: string }) {
                         <th>Outcome</th>
                         <th class="ls-right">Exit code</th>
                         <th class="ls-right">Spans</th>
+                        <th class="ls-right">Progress</th>
                         <th class="ls-right">Took</th>
                         <th class="ls-right">Lowest memory seen</th>
                       </tr>
@@ -308,6 +309,9 @@ export function JobView(props: { id: string }) {
                             </td>
                             <td class="ls-right ls-num" data-label="Spans">
                               {s.spans}
+                            </td>
+                            <td class="ls-right ls-num" data-label="Progress" data-field="progress">
+                              {s.progress ? `${s.progress.done} of ${s.progress.total} ${s.progress.unit ?? ""}` : ""}
                             </td>
                             <td class="ls-right ls-num" data-label="Took">
                               {s.started_at && s.finished_at ? duration((Date.parse(s.finished_at) - Date.parse(s.started_at)) / 1000) : ""}

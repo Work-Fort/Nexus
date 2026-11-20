@@ -1,8 +1,8 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { act, finished, now, order, queue, seq, toast } from "./store";
-import { clock, duration } from "./format";
-import { Config, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
+import { about, clock, duration, relative } from "./format";
+import { Bar, Config, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
 
@@ -50,7 +50,34 @@ function Now() {
   const detail = () => {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
     if (q()?.paused) return `${counts().pending ?? 0} waiting`;
+    // a unit someone else changed is headline news only when a job is about to run on it
+    if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the server unit was changed outside nexus" : "";
     return q()?.installed === "variant" ? "a variant is installed" : q()?.installed === "baseline" ? "baseline installed" : "";
+  };
+  // the running job in words: the same information its bar shows
+  const jobWords = () => {
+    const p = q()?.progress;
+    if (!p) return "";
+    const parts: string[] = [];
+    if (p.step > 0) parts.push(`step ${p.step} of ${p.steps}`);
+    if (p.report) parts.push(`${p.report.done} of ${p.report.total} ${p.report.unit || "done"}`);
+    if (p.eta_seconds !== undefined) parts.push(`${about(p.eta_seconds)} left`);
+    else if (p.step_eta_seconds !== undefined) parts.push(`${about(p.step_eta_seconds)} left in this step`);
+    return parts.join(" · ");
+  };
+  // how full the segment of step i is: 1 when done, the tool's fraction for the current one
+  const stepFill = (i: number, st: string) => {
+    const p = q()?.progress;
+    if (st === "running") return p && p.step === i + 1 && p.report ? p.report.done / p.report.total : undefined;
+    return st === "waiting" ? 0 : 1;
+  };
+  const runWords = () => {
+    const r = q()?.run;
+    if (!r) return "";
+    const jobs = `${r.finished} of ${r.total} ${r.total === 1 ? "job" : "jobs"}`;
+    if (q()?.halted) return `${jobs} · halted`;
+    if (q()?.paused) return `${jobs} · paused`;
+    return r.eta_seconds !== undefined ? `${jobs} · ${about(r.eta_seconds)} left` : `${jobs} · no estimate yet`;
   };
   return (
     <>
@@ -91,8 +118,23 @@ function Now() {
                   </Show>
                 </p>
                 <p class="ls-muted">
-                  Nothing is running. {q()?.paused ? "Pending jobs wait until the queue is resumed." : q()?.halted ? "Pending jobs wait until the halt is cleared." : "The next pending job starts by itself."}
+                  Nothing is running.{" "}
+                  {q()?.halted
+                    ? "No job runs until the halt is cleared. Look at the test machine first."
+                    : q()?.paused
+                      ? "Pending jobs wait until the queue is resumed."
+                      : "The next pending job starts by itself."}
                 </p>
+                <Show when={q()?.halted}>
+                  <p class="ls-halt-action" data-card="halt">
+                    <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
+                      Clear the halt
+                    </void-button>
+                    <span class="ls-muted ls-small">
+                      error code <span class="ls-mono">{q()?.halted}</span>
+                    </span>
+                  </p>
+                </Show>
               </div>
             }
           >
@@ -100,12 +142,11 @@ function Now() {
               <p class="ls-headline">
                 <span class="ls-headline-sub">Running </span>
                 <a href={jobHref(q()!.current_job!)}>{q()!.current_job}</a>
-                <Show when={stepNo()}>
-                  <span class="ls-headline-sub"> · {stepNo()}</span>
-                </Show>
               </p>
-              <p class="ls-muted">
-                <span class="ls-mono">{q()!.current_step || "starting the server"}</span>
+              <p class="ls-muted" data-field="job-words">
+                <Show when={jobWords()} fallback={stepNo() || "starting the server"}>
+                  <span class="ls-num">{jobWords()}</span>
+                </Show>
                 <Show when={q()!.current_state && q()!.current_state !== "running"}> · {q()!.current_state}</Show>
               </p>
             </div>
@@ -119,32 +160,43 @@ function Now() {
               Cancel
             </void-button>
             <Show when={steps().length > 0}>
-              <ol class="ls-steps" aria-label="Steps of the running job">
-                <For each={steps()}>
-                  {(s) => (
-                    <li data-state={s.state} title={`${s.name}: ${s.state}`}>
-                      <i class="ls-step-bar" />
-                      <span class="ls-mono">{s.name}</span>
-                    </li>
-                  )}
-                </For>
-              </ol>
+              {/* The job's bar is the strip of its steps: a determinate bar when the current
+                  step's tool reports how far it is, a moving one when it does not. */}
+              <div
+                class="ls-jobbar"
+                data-card="job-progress"
+                role="progressbar"
+                aria-label="Progress of the running job"
+                aria-valuemin={q()?.progress?.fraction === undefined ? undefined : 0}
+                aria-valuemax={q()?.progress?.fraction === undefined ? undefined : 100}
+                aria-valuenow={q()?.progress?.fraction === undefined ? undefined : Math.round(q()!.progress!.fraction! * 100)}
+                aria-valuetext={jobWords() || stepNo()}
+                data-determinate={q()?.progress?.fraction !== undefined}
+              >
+                <ol class="ls-steps">
+                  <For each={steps()}>
+                    {(s, i) => (
+                      <li data-state={s.state} data-determinate={stepFill(i(), s.state) !== undefined} title={`${s.name}: ${s.state}`}>
+                        <span class="ls-step-bar">
+                          <i style={stepFill(i(), s.state) === undefined ? undefined : { width: `${Math.round(stepFill(i(), s.state)! * 100)}%` }} />
+                        </span>
+                        <span class="ls-mono">{s.name}</span>
+                      </li>
+                    )}
+                  </For>
+                </ol>
+              </div>
             </Show>
           </Show>
         </div>
-        <Show when={q()?.halted}>
-          <void-alert color="error" data-card="halt">
-            <div class="ls-row">
-              <span>
-                Halted after a fatal error (<span class="ls-mono">{q()?.halted}</span>). No job runs until this is cleared. Look at the
-                test machine first.
-              </span>
-              <span class="ls-grow" />
-              <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
-                Clear the halt
-              </void-button>
-            </div>
-          </void-alert>
+        <Show when={q()?.run}>
+          <div class="ls-run" data-card="run-progress">
+            <span class="ls-label">This run of the queue</span>
+            <span class="ls-num ls-small" data-field="run-words">
+              {runWords()}
+            </span>
+            <Bar value={q()!.run!.fraction} label="Progress of the queue" text={runWords()} state={q()?.halted ? "failed" : q()?.paused ? "paused" : "running"} />
+          </div>
         </Show>
       </section>
 
@@ -157,11 +209,27 @@ function Now() {
           </span>
         </div>
         <div class="ls-figure" data-card="server">
-          <span class="ls-label ls-state" data-state={q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" ? "baseline" : "unknown"}>
+          <span
+            class="ls-label ls-state"
+            data-state={q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" ? "baseline" : q()?.installed === "foreign" ? "foreign" : "unknown"}
+          >
             Model server <i class="ls-dot" />
           </span>
-          <span class="ls-value">{q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : "Unknown"}</span>
-          <span class="ls-muted ls-small">
+          <Show when={q()?.installed === "foreign"}>
+            <span class="ls-value ls-value-words">Changed outside nexus</span>
+            <span class="ls-muted ls-small">
+              Not the baseline, and not a variant this queue installed. Unit sha256{" "}
+              <span class="ls-mono">{q()?.installed_sha}…</span>, first seen{" "}
+              <time datetime={q()?.installed_seen} title={q()?.installed_seen}>
+                {relative(q()?.installed_seen, now())}
+              </time>
+              . The queue leaves it alone, and halts instead of running a job on it.
+            </span>
+          </Show>
+          <Show when={q()?.installed !== "foreign"}>
+            <span class="ls-value">{q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : "Unknown"}</span>
+          </Show>
+          <span class="ls-muted ls-small" hidden={q()?.installed === "foreign"}>
             <Show when={q()?.installed_image}>
               image <span class="ls-mono">{q()?.installed_image}</span>
               {" · "}
@@ -226,6 +294,8 @@ function Pending() {
     if (await act("Change priority", () => api.priority(job.id, priority()))) toast(`${job.id} now has priority ${priority()}`, "success");
   };
   const restarts = () => order().filter((j) => j.restart_before).length;
+  // a start time is shown only when the queue has an estimate
+  const estimates = () => order().some((j) => j.starts_in_seconds !== undefined);
   // choose runs a menu item and closes its menu
   const choose = (e: Event, fn: () => unknown) => {
     const menu = (e.currentTarget as HTMLElement).closest("void-dropdown-menu") as (HTMLElement & { open: boolean }) | null;
@@ -266,6 +336,9 @@ function Pending() {
                 <th class="ls-right">Priority</th>
                 <th>Server configuration</th>
                 <th class="ls-right">Steps</th>
+                <Show when={estimates()}>
+                  <th class="ls-right">Starts</th>
+                </Show>
                 <th>
                   <span class="ls-sr">Actions</span>
                 </th>
@@ -291,7 +364,7 @@ function Pending() {
                     <>
                       <Show when={job.restart_before}>
                         <tr class="ls-restart" data-restart>
-                          <td colspan="7">
+                          <td colspan="8">
                             <span class="ls-restart-label">
                               <Icons.restart />
                               server restart
@@ -368,6 +441,11 @@ function Pending() {
                         <td class="ls-right ls-num" data-label="Steps">
                           {job.steps}
                         </td>
+                        <Show when={estimates()}>
+                          <td class="ls-right ls-num ls-muted" data-label="Starts" data-field="starts">
+                            {job.starts_in_seconds === undefined ? "" : job.starts_in_seconds <= 0 ? "next" : `in ${about(job.starts_in_seconds)}`}
+                          </td>
+                        </Show>
                         <td class="ls-right ls-col-menu">
                           <void-dropdown-menu position="bottom-end">
                             <void-button

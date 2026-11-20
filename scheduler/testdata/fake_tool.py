@@ -17,6 +17,7 @@ ap.add_argument("--spans", type=int, default=2)
 ap.add_argument("--sleep", type=float, default=0.0)
 ap.add_argument("--exit", type=int, default=0)
 ap.add_argument("--marker")
+ap.add_argument("--progress", default="no", choices=["no", "yes", "bad"])
 a = ap.parse_args()
 try:
     urllib.request.build_opener(urllib.request.ProxyHandler({})).open(a.base_url + "/health", timeout=5).read()
@@ -29,8 +30,25 @@ with open(out / "invocations", "a") as f:
 if a.marker:
     with open(a.marker, "a") as f:
         f.write(a.config_tag + "\n")
-for i in range(a.spans):
-    p = out / "spans" / f"{a.sub}-case-with-a-long-name-rep1-s{i:02d}@{a.config_tag}.json"
+
+
+def progress(done, current=""):
+    """Say how far this step is, the way a real tool may: write a temporary file, rename it."""
+    if a.progress == "no":
+        return
+    tmp = out / "progress.json.tmp"
+    if a.progress == "bad":
+        tmp.write_text(json.dumps({"done": done + a.spans + 1, "total": a.spans, "unit": "PRIVATE free text"}))
+    else:
+        tmp.write_text(json.dumps({"done": done, "total": a.spans, "unit": "spans", "updated": int(time.time()),
+                                   "current": current or "PRIVATE text, not an id"}))
+    tmp.rename(out / "progress.json")
+
+
+names = [out / "spans" / f"{a.sub}-case-with-a-long-name-rep1-s{i:02d}@{a.config_tag}.json" for i in range(a.spans)]
+done = sum(p.exists() for p in names)  # work finished by an earlier run counts as done from the start
+progress(done)
+for i, p in enumerate(names):
     if p.exists():
         continue
     time.sleep(a.sleep)
@@ -39,5 +57,7 @@ for i in range(a.spans):
                                "summary_text": "PRIVATE free text that must never be posted",
                                "nested": {"n": i, "note": "PRIVATE nested text"}}))
     tmp.rename(p)
+    done += 1
+    progress(done, f"s{i:02d}")
 print("PRIVATE tool output stays in the step log")
 sys.exit(a.exit)

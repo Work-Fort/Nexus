@@ -113,6 +113,7 @@ ntfy:
   topic: e2e-topic
 runner:
   guard_poll: 100ms
+  unit_check: 200ms
   idle_poll: 100ms
   shutdown_timeout: 30s
 tools:

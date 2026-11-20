@@ -24,6 +24,38 @@ export interface JobSummary {
 export interface QueueEntry extends JobSummary {
   index: number;
   restart_before: boolean;
+  starts_in_seconds?: number; // only when there is a basis for it
+}
+
+// What a step's tool reported in its progress file.
+export interface StepProgress {
+  done: number;
+  total: number;
+  unit?: string;
+  current?: string;
+}
+
+// How far the running job is. fraction and report are set only when the tool reports.
+export interface JobProgress {
+  step: number;
+  step_name?: string;
+  steps: number;
+  steps_done: number;
+  fraction?: number;
+  report?: StepProgress;
+  step_eta_seconds?: number;
+  eta_seconds?: number;
+}
+
+// How far the queue is through its current run.
+export interface RunProgress {
+  since: string;
+  finished: number;
+  running: number;
+  pending: number;
+  total: number;
+  fraction: number;
+  eta_seconds?: number;
 }
 
 export interface QueueState {
@@ -31,7 +63,11 @@ export interface QueueState {
   halted?: string;
   open_listen: boolean;
   seq: number;
-  installed: string;
+  installed: string; // "baseline", "variant" or "foreign"
+  installed_sha?: string;
+  installed_seen?: string;
+  progress?: JobProgress;
+  run?: RunProgress;
   installed_job?: string;
   installed_server?: ServerSpec;
   installed_image?: string;
@@ -53,6 +89,7 @@ export interface StepResult {
   finished_at?: string;
   min_mem_seen_gib?: number;
   spans: number;
+  progress?: StepProgress;
 }
 
 export interface JobDetail {

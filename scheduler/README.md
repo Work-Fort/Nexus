@@ -225,13 +225,64 @@ Below 760 px the job tables turn into one card per job.
 To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API
 calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it.
 
+### Progress
+
+The page, `status`, `queue_status` and `job_get` say how far the running job and the queue
+are. Nothing is made up: a percentage or a time appears only when there is a basis for it.
+
+**A tool reports its progress** by writing `progress.json` in its `--out` directory:
+
+```json
+{"done": 14, "total": 36, "unit": "spans", "updated": 1795000000, "current": "exp1-w102-rep1-B"}
+```
+
+- Write it to a temporary name and rename it, so the queue never reads half a file.
+- `done` and `total` are whole numbers, `0 <= done <= total`, `total` from 1 to 10,000,000.
+  Work finished by an earlier run of the same step counts as done from the start.
+- `unit` is a short word; `current` is a short id or a span name. Anything else in them is
+  dropped. `updated` is not used by the queue.
+- The runner reads the file at every guard poll. No file, a file over 4 KiB or one that
+  breaks these rules: the step has no determinate progress, and the page shows a moving bar
+  and "step k of n" only.
+
+`compaction_cost.py` (exp1, exp3, baseline) and `prefill_block_check.py` write this file.
+
+**The job** (`progress` in the queue state and in a job): `step`, `steps`, `steps_done`;
+`fraction` and `report` only when the current step's tool reports. The fraction is the steps
+finished plus the current step's share, over the number of steps. `step_eta_seconds` comes
+from the step's own rate, once two units have finished while the runner watched (or, for a
+tool that reports nothing, from the usual duration of the same step, see below).
+`eta_seconds` is for the whole job and needs a basis for every later step too.
+
+**The queue** (`run` in the queue state): a run lasts from the moment the queue goes from
+empty and idle to having work, until it is empty again. `fraction` is the jobs finished in
+this run, plus the running job's fraction when it has one, over finished, running and
+pending. A job added later makes the total larger, so the bar can step back. A paused or
+halted queue keeps its bar and gives no time. `eta_seconds` is given only when everything
+ahead has a basis: for a step, the median duration of at least three finished steps with the
+same tool and the same arguments (the same arguments are the same planned work); for each
+server restart ahead, the median of the restarts timed so far. `GET /v1/queue/order` then
+also gives `starts_in_seconds` for each pending job.
+
+### The installed configuration
+
+While no job runs, the daemon reads the unit's sha256 again when its last reading is older
+than `runner.unit_check` (default 30 s; 0 turns this off): on the runner's idle timer and
+whenever the queue state is asked for. `installed` in the queue state is `baseline`,
+`variant` (installed by this daemon) or `foreign`: someone else changed the unit. For a
+foreign unit, `installed_sha` is the start of its sha256 and `installed_seen` when the
+daemon first saw it. This reading only informs. While idle or paused the daemon does not
+halt, post or touch the unit because of it; the rule for a job that is about to run on a
+foreign unit is unchanged: the runner refuses and halts.
+
 ### Checking the page by hand
 
 The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` walks through
 the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
-page, starts a daemon over the fake machine and the mock server, and goes through 18 steps,
-from an empty queue to a daemon restart with the page open, and a last one that checks
-contrast and accessible names in both themes with axe-core (WCAG 2 A and AA rules). Each step leaves a screenshot in
+page, starts a daemon over the fake machine and the mock server, and goes through 20 steps,
+from an empty queue to a daemon restart with the page open, one that checks contrast and
+accessible names in both themes with axe-core (WCAG 2 A and AA rules), the progress bars
+(a tool that reports, one that does not, the queue's estimate) and a unit changed by hand. Each step leaves a screenshot in
 `web/e2e/screenshots/` (or the directory in `NEXUS_SHOTS`), and fails on any error in the
 browser's console or any failed request it did not expect. It uses the system's Chromium when there is one
 (`NEXUS_CHROMIUM` names another; `playwright` selects Playwright's own download).

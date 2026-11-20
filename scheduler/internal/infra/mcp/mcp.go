@@ -88,7 +88,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_get",
-		mcp.WithDescription("One job's status and results: state, priority, error code, times, the job as stored (spec), and run: server_sha, whether the server was restarted, the server's event=configured values and /props, each step's outcome and exit code, the journal counts (capture_refused and snapshot events by reason, byte_capacity lines), and the results directory on the queue's host. spans lists every finished measurement as numbers, booleans and short ids only. Step outcomes: ok, failed, guard (memory), guard_unreadable, timeout, cancelled, skipped, spawn_failed."),
+		mcp.WithDescription("One job's status and results: state, priority, error code, times, the job as stored (spec), and run: server_sha, whether the server was restarted, the server's event=configured values and /props, each step's outcome and exit code, the journal counts (capture_refused and snapshot events by reason, byte_capacity lines), and the results directory on the queue's host. spans lists every finished measurement as numbers, booleans and short ids only. Step outcomes: ok, failed, guard (memory), guard_unreadable, timeout, cancelled, skipped, spawn_failed. While the job is active, progress says how far it is (see queue_status), and a step whose tool reports it has progress {done,total,unit}."),
 		idArg,
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return result(svc.Get(ctx, req.GetString("id", "")))
@@ -171,7 +171,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 			return result(svc.Queue(ctx))
 		}
 	}
-	const queueReturns = " Returns the queue state: {paused, halted (a fatal error code; the runner waits until an operator clears it), installed (baseline or variant), installed_job, installed_server (the variant's edits), current_job, current_state, current_step, elapsed_seconds, mem_available_gib (the memory guard's last reading), seq (the change counter for queue_wait), counts by state}."
+	const queueReturns = " Returns the queue state: {paused, halted (a fatal error code; the runner waits until an operator clears it), installed (baseline, variant, or foreign: someone else changed the unit; then installed_sha is the start of its sha256 and installed_seen when it was first seen), installed_job, installed_server (the variant's edits), current_job, current_state, current_step, elapsed_seconds, mem_available_gib (the memory guard's last reading), seq (the change counter for queue_wait), counts by state, progress (the running job: step, steps, steps_done; fraction and report {done,total,unit} only when the step's tool reports its progress; step_eta_seconds and eta_seconds only when there is a basis), run (the queue's current run: finished, running, pending, total, fraction; eta_seconds only when every job ahead has a basis in history)}."
 	s.AddTool(mcp.NewTool("queue_status", mcp.WithDescription("The queue and the runner right now."+queueReturns)), queue(nil))
 	s.AddTool(mcp.NewTool("queue_pause", mcp.WithDescription("Pause the queue: the runner finishes the job it is working on, restores and verifies the baseline server, then waits. Jobs can still be submitted."+queueReturns)), queue(svc.Pause))
 	s.AddTool(mcp.NewTool("queue_resume", mcp.WithDescription("Resume a paused queue."+queueReturns)), queue(svc.Resume))

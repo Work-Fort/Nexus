@@ -149,7 +149,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	svc, runner := service.New(service.Config{
 		Policy: cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
-		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
+		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(),
 	}, service.Deps{Store: store, Machine: mach, Server: gufo.New(cfg.Server.BaseURL, cfg.Server.HealthPath), Notifier: outbox,
 		Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log})
