@@ -28,6 +28,7 @@ import (
 	"nexus/internal/infra/httpapi"
 	"nexus/internal/infra/machine"
 	mcpapi "nexus/internal/infra/mcp"
+	"nexus/internal/infra/metrics"
 	"nexus/internal/infra/notify"
 	"nexus/internal/infra/results"
 	"nexus/internal/infra/sqlite"
@@ -170,6 +171,8 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		log.Warn("no ntfy URL configured (ntfy.url_file or ntfy.url): nothing will be posted")
 	}
 	outbox := notify.NewOutbox(store.DB(), deliver, log)
+	meter := metrics.New(version)
+	outbox.Observe = meter.Notification
 
 	svc, runner := service.New(service.Config{
 		Policy: cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
@@ -177,7 +180,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(),
 	}, service.Deps{Store: store, Machine: mach, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Log: log})
+		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
@@ -185,6 +188,9 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	httpapi.Register(mux, svc, store, version)
 	mcpHandler := mcpapi.NewHandler(svc, version)
 	mux.Handle("/mcp", mcpHandler)
+	if cfg.MetricsEnabled() {
+		mux.Handle("GET /metrics", meter.Handler(svc))
+	}
 	if uiFS, err := fs.Sub(web.Dist, "dist"); err == nil {
 		httpapi.RegisterUI(mux, uiFS)
 	} else {

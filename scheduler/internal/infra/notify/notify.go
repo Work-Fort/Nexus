@@ -167,8 +167,18 @@ type Outbox struct {
 	// between two tries of the same post.
 	Keep, MinRetry, MaxRetry time.Duration
 
+	// Observe, when set, is told the outcome of each try: delivered, failed (kept for
+	// another try) or dropped (given up after Keep).
+	Observe func(outcome string)
+
 	mu        sync.Mutex
 	lastCause string
+}
+
+func (o *Outbox) observe(outcome string) {
+	if o.Observe != nil {
+		o.Observe(outcome)
+	}
 }
 
 var _ domain.Notifier = (*Outbox)(nil)
@@ -259,6 +269,7 @@ func (o *Outbox) Flush(ctx context.Context) int {
 		if err == nil {
 			_ = o.q.Delete(ctx, msg.ID)
 			o.setCause("")
+			o.observe("delivered")
 			sent++
 			continue
 		}
@@ -267,8 +278,10 @@ func (o *Outbox) Flush(ctx context.Context) int {
 		if age > o.Keep {
 			o.log.Error("notification dropped: it could not be delivered for too long", "title", m.Title, "cause", cause, "age", age.Round(time.Minute).String())
 			_ = o.q.Delete(ctx, msg.ID)
+			o.observe("dropped")
 			continue
 		}
+		o.observe("failed")
 		wait := min(max(age/4, o.MinRetry), o.MaxRetry)
 		_ = o.q.Extend(context.WithoutCancel(ctx), msg.ID, wait)
 		o.log.Warn("notification not delivered; it is kept and will be tried again", "title", m.Title, "cause", cause, "retry_in", wait.Round(time.Second).String())

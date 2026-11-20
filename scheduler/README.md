@@ -499,6 +499,115 @@ predictable:
 - `state show` says whether a state came from a seed and is unchanged since. A seed file
   that is not valid is reported in the log and skipped; the daemon starts all the same.
 
+## Metrics: joining other telemetry with a job
+
+`GET /metrics` on the daemon's listener answers in the Prometheus text format. Its purpose
+is joining: the machine's other telemetry (package power, temperatures, memory, Gufo's own
+metrics) is already in Prometheus, and these series say which job, step and span was
+running at any moment. It is on by default; `metrics.enabled: false` turns it off. Like the
+rest of the API it has no login, and it shows only what `status` shows.
+
+Scrape it like any other target (the Prometheus configuration is not part of this project):
+
+```yaml
+scrape_configs:
+  - job_name: nexus
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["head.example.internal:8377"]
+```
+
+**Join keys.** Each has the value 1 and exists only while it is true; when it stops being
+true the series ends (it is not left at 0), so a join gives nothing outside the job.
+
+| Metric | Labels | Present |
+|---|---|---|
+| `nexus_job_running_info` | `job_id`, `owner`, `step`, `step_index`, `tool`, `subcommand`, `server_sha`, `server_kind` (`baseline` or `variant`) | while a job runs |
+| `nexus_span_running_info` | `job_id`, `step`, `span` | while the tool's `progress.json` names its current unit |
+| `nexus_installed_info` | `kind` (`baseline`, `variant`, `state`, `foreign`), `state` (a state's name, else empty), `sha` (12 characters) | always |
+| `nexus_build_info` | `version`, `revision` | always |
+
+The job's id is in `job_id`, not `job`: Prometheus gives every scraped series a `job` label
+of its own (the scrape job's name) and would rename ours to `exported_job`.
+
+**Gauges.**
+
+| Metric | Labels | Notes |
+|---|---|---|
+| `nexus_up` | | 1 when the queue's state could be read for this scrape |
+| `nexus_queue_jobs` | `state` (`pending`, `running`, `paused`) | |
+| `nexus_queue_paused`, `nexus_queue_halted` | | 0 or 1 |
+| `nexus_queue_run_fraction` | | absent when the queue has no work |
+| `nexus_queue_eta_seconds` | | absent when there is no estimate |
+| `nexus_job_started_timestamp_seconds` | `job_id` | Unix time |
+| `nexus_job_fraction` | `job_id` | absent when the tool does not report progress |
+| `nexus_guard_min_mem_available_bytes` | `job_id` | the running job's memory guard limit |
+| `nexus_step_started_timestamp_seconds` | `job_id`, `step` | Unix time |
+| `nexus_step_progress_done`, `nexus_step_progress_total` | `job_id`, `step` | from `progress.json` |
+| `nexus_step_min_mem_available_bytes` | `job_id`, `step` | least available memory seen in the step |
+| `nexus_mem_available_bytes` | | the guard's last reading; absent while no step runs |
+| `nexus_notifications_pending` | | |
+
+**Counters** (they start at 0 when the daemon starts; use `rate` or `increase`).
+
+| Metric | Labels |
+|---|---|
+| `nexus_jobs_finished_total` | `outcome` (`done`, `failed`, `cancelled`) |
+| `nexus_steps_finished_total` | `tool`, `outcome` |
+| `nexus_spans_finished_total` | `tool` |
+| `nexus_server_restarts_total` | `outcome` (`ok`, or a code such as `health_timeout`) |
+| `nexus_server_restart_seconds` | a histogram of the time until Gufo answered after a restart |
+| `nexus_guard_trips_total` | `reason` (`memory`, `unreadable`) |
+| `nexus_notifications_total` | `outcome` (`delivered`, `failed`, `dropped`) |
+| `nexus_server_log_events_total` | `event`, `reason` (Gufo's log counts, added when a job ends) |
+
+Plus the client library's `process_*` metrics. The Go runtime's metrics are not exported.
+
+**Rules.** Label values are ids only: job ids, step and span names, tool names, short
+sha256, state names and outcome codes, checked by the rule the span reader uses; anything
+else is left out. No notes, arguments, flag text, paths, host names or addresses. Series
+that carry a job's id exist only for the running job, so the number of series does not grow
+with the number of jobs; history is in the counters. One exception keeps short jobs
+visible: a job that started and ended between two scrapes is shown for up to 30 seconds
+after its end (two scrape intervals), unless a scrape already saw it running.
+
+**PromQL.** `PKG_WATTS` stands for your package power series, for example
+`rate(node_rapl_package_joules_total[1m])`.
+
+Shade a panel while a job runs: add a Grafana annotation query (or a state-timeline panel)
+on
+
+```
+nexus_job_running_info
+```
+
+with `{{job_id}} · {{step}}` as the text: the series exists exactly while the job runs.
+For a mark at each start only, use `time() - nexus_job_started_timestamp_seconds < 30`
+(true for the first 30 seconds of a job), and the same with
+`nexus_step_started_timestamp_seconds` for steps. `changes()` does not work here: each
+job is a series of its own.
+
+Join any metric with the running job, step and span:
+
+```
+PKG_WATTS * on() group_left(job_id, step, span) nexus_span_running_info
+```
+
+(use `nexus_job_running_info` and `group_left(job_id, step, tool)` when the tool
+reports no spans). The result has samples only while a span runs, and carries its labels.
+
+Average package power per span, over the last six hours:
+
+```
+avg by (job_id, step, span) (
+  avg_over_time(
+    (PKG_WATTS * on() group_left(job_id, step, span) nexus_span_running_info)[6h:15s]
+  )
+)
+```
+
+and the energy of each span in joules is the same with `sum_over_time(...) * 15`.
+
 ## REST API
 
 The daemon listens on the address in `listen` (default `127.0.0.1:8377`). The command line
@@ -531,6 +640,7 @@ POST /v1/state/default?name=N  without name: no default
 POST /v1/state/import?replace=false   {"states": [...], "default": "N"}
 GET  /v1/state/changes?limit=  the log of state changes, newest first
 GET  /v1/health
+GET  /metrics                  Prometheus metrics (text format); see "Metrics"
 GET  /ui/                      the web page; /ui/health says whether the page was built in
 ```
 

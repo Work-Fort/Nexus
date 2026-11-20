@@ -28,6 +28,7 @@ Last updated: 2026-11-19.
 | 7 | Ship to a second machine | Not started | A second machine to try it on. |
 | 8 | Machine settings in jobs | Not started | Milestone 4. |
 | 9 | Named states | Built and tested offline | A deploy between jobs, then a state made and applied on the test machine. |
+| 10 | Prometheus metrics | Built and tested offline | A scrape job on the machine's Prometheus (not part of this project). |
 
 Open decisions are listed at the end.
 
@@ -259,6 +260,24 @@ in the database: created through the API or from the operator's seed files, any 
 
 **Exit test:** with a default state set, a variant job and a cancelled job each end with the machine on the
 verified default state, and nothing restarts while the queue stays empty.
+
+## 10. Prometheus metrics
+
+So that the machine's other telemetry (package power, temperatures, memory, Gufo's own metrics) can be joined
+with the job, step and span that ran at the same moment.
+
+- [x] `GET /metrics` on the daemon's listener, Prometheus text format, the official Go client with its own
+      registry (process metrics only, no Go runtime metrics); `metrics.enabled` (default on)
+- [x] Join keys, value 1 and present only while true: `nexus_job_running_info`,
+      `nexus_span_running_info`, `nexus_installed_info`, `nexus_build_info`
+- [x] Queue, job and step gauges; counters for finished jobs, steps and spans, Gufo restarts (with a
+      histogram of restart time), guard trips, notifications and Gufo log events
+- [x] Label values are ids only (the span reader's rule); job-labelled series exist only for the running job;
+      the number of series does not grow with the number of jobs (tested)
+- [x] README: every metric and label, a scrape job, and PromQL for shading, joining and power per span
+- [ ] Scraped by the machine's Prometheus; one dashboard panel joined with a real job
+
+**Exit test:** a power graph of a real run is cut per span with the documented query.
 
 ## Later, not scheduled
 

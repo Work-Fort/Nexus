@@ -274,6 +274,8 @@ type QueueState struct {
 	// baseline unit). StateWanted was applied by hand and lasts until the next job;
 	// StateWhenIdle is installed once when the queue next empties. "-" in either stands
 	// for the baseline unit. StateFailed is a state that could not be installed.
+	// UnitSHA is the sha256 (12 characters) of the unit that is installed, whatever its kind.
+	UnitSHA             string     `json:"unit_sha,omitempty"`
 	InstalledState      string     `json:"installed_state,omitempty"`
 	InstalledStateSince *time.Time `json:"installed_state_since,omitempty"`
 	DefaultState        string     `json:"default_state,omitempty"`
@@ -308,9 +310,11 @@ type MachineState struct {
 	// State is the named state that is installed and verified; empty for the baseline
 	// unit and for a job's variant. StateSHA is the unit it rendered to, StateSince when
 	// it was installed.
-	State      string     `json:"state,omitempty"`
-	StateSHA   string     `json:"state_sha,omitempty"`
-	StateSince *time.Time `json:"state_since,omitempty"`
+	State    string `json:"state,omitempty"`
+	StateSHA string `json:"state_sha,omitempty"`
+	// InstalledSHA is the sha256 of the unit this runner last installed or verified.
+	InstalledSHA string     `json:"installed_sha,omitempty"`
+	StateSince   *time.Time `json:"state_since,omitempty"`
 }
 
 // NotifyTest is the outcome of a test notification.

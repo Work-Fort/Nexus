@@ -106,6 +106,11 @@ type Config struct {
 	States struct {
 		SeedDir string `koanf:"seed_dir"`
 	} `koanf:"states"`
+	// Metrics.Enabled serves GET /metrics (Prometheus text format) on the same listener.
+	// Default: on. It shows what "status" shows, with ids only.
+	Metrics struct {
+		Enabled *bool `koanf:"enabled"`
+	} `koanf:"metrics"`
 	Tools map[string]Tool `koanf:"tools"`
 }
 
@@ -346,3 +351,6 @@ func (c *Config) NtfyURL() string {
 	}
 	return ""
 }
+
+// MetricsEnabled reports whether /metrics is served: yes unless the configuration says no.
+func (c *Config) MetricsEnabled() bool { return c.Metrics.Enabled == nil || *c.Metrics.Enabled }

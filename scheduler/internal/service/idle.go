@@ -225,12 +225,15 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 			if err != nil {
 				return false, err
 			}
+			restartBegan := time.Now()
 			if err := r.mach.RestartService(work); err != nil {
 				return false, err
 			}
 			if why, _ := r.waitHealth(work, work, false); why != "" {
+				r.rec.ServerRestart(why, 0)
 				return r.stateFailed(work, c, why, true)
 			}
+			r.rec.ServerRestart("ok", time.Since(restartBegan).Seconds())
 			r.ms.DirtyRestart, r.ms.Configured, r.ms.Since = false, r.journal(work, since).Configured, since
 			restarted = true
 		}
@@ -241,7 +244,7 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 		r.ms.Dirty, r.ms.InstalledJob, r.ms.InstalledKey = true, "", st.Server.Key()
 	}
 	now := time.Now().UTC()
-	r.ms.State, r.ms.StateSHA, r.ms.StateSince = st.Name, c.sha, &now
+	r.ms.State, r.ms.StateSHA, r.ms.StateSince, r.ms.InstalledSHA = st.Name, c.sha, &now, c.sha
 	if err := r.saveMS(work); err != nil {
 		return false, err
 	}

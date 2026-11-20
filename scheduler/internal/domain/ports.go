@@ -185,3 +185,27 @@ type SpanSource interface {
 	// there is none or it is larger than MaxProgressBytes.
 	ReadProgress(ctx context.Context, dir string) ([]byte, bool)
 }
+
+// Recorder counts what the runner does, for metrics. Every argument is a short id written
+// by this program (an outcome, a tool's name, an error code), never text from a job.
+type Recorder interface {
+	JobFinished(outcome string)
+	StepFinished(tool, outcome string)
+	SpanFinished(tool string)
+	// ServerRestart counts a restart of the model server: "ok", or the code of why it did
+	// not come up as expected. seconds is the time until it answered (0 when it did not).
+	ServerRestart(outcome string, seconds float64)
+	GuardTrip(reason string)
+	// LogEvents adds the model server's log counts of one job, by event and reason.
+	LogEvents(counts map[string]int)
+}
+
+// NoRecorder records nothing.
+type NoRecorder struct{}
+
+func (NoRecorder) JobFinished(string)            {}
+func (NoRecorder) StepFinished(string, string)   {}
+func (NoRecorder) SpanFinished(string)           {}
+func (NoRecorder) ServerRestart(string, float64) {}
+func (NoRecorder) GuardTrip(string)              {}
+func (NoRecorder) LogEvents(map[string]int)      {}

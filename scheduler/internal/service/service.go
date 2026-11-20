@@ -66,6 +66,8 @@ type Deps struct {
 	Steps    domain.StepRunner
 	Spans    domain.SpanSource
 	Log      *slog.Logger
+	// Recorder counts events for metrics; nil records nothing.
+	Recorder domain.Recorder
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -341,6 +343,13 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			q.InstalledSpec = &st.Server
 		}
 	}
+	// The sha256 of what is installed, shortened: the baseline's when nothing else is known.
+	switch {
+	case ms.InstalledSHA != "":
+		q.UnitSHA = ms.InstalledSHA[:min(12, len(ms.InstalledSHA))]
+	case !ms.Dirty:
+		q.UnitSHA = s.cfg.BaselineSHA[:min(12, len(s.cfg.BaselineSHA))]
+	}
 	q.DefaultState, _, _ = s.store.GetSetting(ctx, keyStateDefault)
 	q.StateWanted, q.StateWhenIdle = wishName(readWish(ctx, s.store, keyStateWanted)), wishName(readWish(ctx, s.store, keyStateWhenIdle))
 	if f := readFailure(ctx, s.store); f != nil {
@@ -351,7 +360,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	s.runner.observeUnit(ctx)
 	if sha, first := s.runner.seenUnit(); sha != "" && q.CurrentJob == "" && sha != s.cfg.BaselineSHA && !slices.Contains(ms.Ours, sha) {
 		q.Installed, q.InstalledJob, q.InstalledKey, q.InstalledSpec = "foreign", "", "", nil
-		q.InstalledState, q.InstalledStateSince = "", nil
+		q.InstalledState, q.InstalledStateSince, q.UnitSHA = "", nil, q.InstalledSHA
 		q.InstalledSHA, q.InstalledSeen = sha[:min(12, len(sha))], &first
 	}
 	if paused, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50}); err == nil {

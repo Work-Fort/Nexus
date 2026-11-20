@@ -26,6 +26,7 @@ type Runner struct {
 	spans domain.SpanSource
 	fsm   *transitions
 	log   *slog.Logger
+	rec   domain.Recorder
 
 	wakeCh   chan struct{}
 	cancelCh chan string
@@ -69,7 +70,10 @@ func (r *Runner) leaveSteps() bool {
 }
 
 func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
-	return &Runner{cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
+	if d.Recorder == nil {
+		d.Recorder = domain.NoRecorder{}
+	}
+	return &Runner{rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1)}
 }
 
@@ -425,6 +429,13 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 	target := domain.SHA256Text(text)
 	run := &job.Run
 	run.ServerSHA, run.ServerFlags = target, sum.ServerFlags
+	defer func() {
+		// what is installed now, for the status and the metrics
+		if cur, err := r.mach.UnitSHA(work); err == nil && cur != r.ms.InstalledSHA {
+			r.ms.InstalledSHA = cur
+			_ = r.saveMS(work)
+		}
+	}()
 	_, cur, err := r.remoteKind(work)
 	if err != nil {
 		return err
@@ -475,6 +486,7 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 		if err != nil {
 			return err
 		}
+		restartBegan := time.Now()
 		if err := r.mach.RestartService(work); err != nil {
 			return err
 		}
@@ -483,12 +495,15 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 			return err
 		}
 		if why != "" {
+			r.rec.ServerRestart(why, 0)
 			return &domain.JobFailure{Code: why}
 		}
 		if got, err := r.srv.Props(work); err == nil && sum.Sessions > 0 && sum.Context > 0 &&
 			(got.TotalSlots != sum.Sessions || got.NCtx != sum.Context) {
+			r.rec.ServerRestart(domain.CodePropsMismatch, 0)
 			return &domain.JobFailure{Code: domain.CodePropsMismatch} // the server that answered is not running this unit
 		}
+		r.rec.ServerRestart("ok", time.Since(restartBegan).Seconds())
 		r.ms.DirtyRestart, r.ms.Configured, r.ms.Since = false, r.journal(work, since).Configured, since
 		if err := r.saveMS(work); err != nil {
 			return err
@@ -550,18 +565,22 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 		if err != nil {
 			return false, err
 		}
+		restartBegan := time.Now()
 		if err := r.mach.RestartService(work); err != nil {
 			return false, err
 		}
 		if why, _ := r.waitHealth(work, work, false); why != "" {
+			r.rec.ServerRestart(domain.CodeRestoreHealth, 0)
 			return false, fatal(domain.CodeRestoreHealth)
 		}
+		r.rec.ServerRestart("ok", time.Since(restartBegan).Seconds())
 		r.ms.Configured, r.ms.Since = r.journal(work, since).Configured, since
 	}
 	p, err := r.srv.Props(work)
 	if err != nil || p.TotalSlots != r.cfg.BaselineSlots || p.NCtx != r.cfg.BaselineNCtx {
 		return false, fatal(domain.CodeRestoreProps)
 	}
+	r.ms.InstalledSHA = r.cfg.BaselineSHA
 	r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = false, false, "", domain.ServerSpec{Baseline: true}.Key()
 	if was := r.ms.State; was != "" {
 		_ = r.store.AddStateChange(work, domain.StateChange{Kind: domain.ChangeBaseline, From: was, By: "queue"})
@@ -592,6 +611,7 @@ func (r *Runner) collectSpans(ctx context.Context, job *domain.Job, rec *domain.
 				return
 			}
 			rec.Spans++
+			r.rec.SpanFinished(rec.Tool)
 			if !job.Spec.Notify.Spans {
 				return
 			}
@@ -641,6 +661,15 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		end := time.Now().UTC()
 		rec.PID, rec.FinishedAt, rec.Outcome = 0, &end, outcome
 		r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", outcome, "exit", rec.Exit)
+		if outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused {
+			r.rec.StepFinished(rec.Tool, outcome)
+		}
+		switch outcome {
+		case domain.OutcomeGuard:
+			r.rec.GuardTrip("memory")
+		case domain.OutcomeGuardRead:
+			r.rec.GuardTrip("unreadable")
+		}
 		if job.Spec.Notify.Spans && outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused {
 			prio := 3
 			if outcome != domain.OutcomeOK {
@@ -950,6 +979,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			r.setCurrent(job.ID, domain.JobCollecting.String(), "")
 			j := r.journal(work, job.Run.Since)
 			job.Run.Journal = &j
+			r.rec.LogEvents(j.Counts)
 		}
 		allOK := true
 		for _, rec := range job.Run.Steps {
@@ -982,6 +1012,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		return err
 	}
 	r.log.Info("job finished", "job", job.ID, "state", final.String(), "error", code)
+	r.rec.JobFinished(final.String())
 	exits, outcomes := map[string]any{}, map[string]any{}
 	for _, rec := range job.Run.Steps {
 		outcomes[rec.Name] = rec.Outcome
