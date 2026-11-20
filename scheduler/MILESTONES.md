@@ -26,6 +26,7 @@ Last updated: 2026-11-19.
 | 5 | Web UI at `http://head.example.internal:8377` | Not started | Milestone 1's API; milestone 4's deployment to be visible at that address. |
 | 6 | Switch-over | Not started | Milestone 4; other sessions told to submit jobs. |
 | 7 | Ship to a second machine | Not started | A second machine to try it on. |
+| 8 | Machine settings in jobs | Not started | A decision on how the daemon gets write access (see Open decisions); milestone 4. |
 
 Open decisions are listed at the end.
 
@@ -159,9 +160,47 @@ frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Vo
 
 **Exit test:** a job runs from the second machine against the same test machine.
 
+## 8. Machine settings in jobs
+
+A job can set firmware and power settings for its run, the same way it sets a server variant: allowlisted,
+range-checked, guarded, and restored and verified afterwards.
+
+Settings the test machine exposes to Linux (read on 2026-11-19):
+
+| Setting | Where | Values | Baseline on mains |
+|---|---|---|---|
+| Sustained, fast and fastest package power limits | firmware attributes `ppt_pl1_spl`, `ppt_pl2_sppt`, `ppt_pl3_fppt` | 35–85, 40–95, 50–115 W on mains; lower ranges on battery | 60 / 70 / 85 |
+| APU and platform fast limits | `asus-nb-wmi`: `ppt_apu_sppt`, `ppt_platform_sppt` | not yet read | not yet read |
+| Platform profile | `platform_profile` | quiet, balanced, performance | performance |
+| Fan curve | `asus_custom_fan_curve` hwmon, 8 points per fan | temperature and duty pairs | firmware curve |
+| Battery charge limit | `BAT0/charge_control_end_threshold` | 0–100 % | 60 |
+| CPU energy preference, governor, boost | cpufreq | per driver | performance, performance, on |
+| GPU power level | `power_dpm_force_performance_level` | auto, low, high, manual | auto |
+| GPU memory limit | `ttm` `pages_limit` | pages | 29,884,416 (114 GiB) |
+
+Settings that exist only in the firmware setup screen (the GPU memory carve-out, Secure Boot) need a reboot
+and are not part of this milestone.
+
+- [ ] A `machine` block in the job document: named settings only, each with a range read from the firmware
+      at run time, never a path or a command
+- [ ] Baseline values recorded before the first change; restored and read back after the job, on failure,
+      on cancel and on daemon start
+- [ ] A settings guard while any setting is off baseline: temperature limit, battery discharging, mains lost,
+      time limit; a trip restores the baseline and fails the job
+- [ ] Refuses to run a settings job on battery unless the job says so; records the power source and the
+      limit read-backs with every step
+- [ ] Actual package power sampled during the job and reported with the results (the limits shown are not
+      always the power delivered: seen on battery on 2026-11-19)
+- [ ] Jobs with the same machine settings and server variant run back to back without resetting
+- [ ] Write access for the daemon without running it as root (see Open decisions)
+- [ ] Shown in the web UI: current settings against baseline, and the guard's readings
+
+**Exit test:** a job runs a benchmark at a raised power limit and the machine ends on the verified baseline;
+a forced guard trip restores the baseline within one sample interval.
+
 ## Later, not scheduled
 
-- Machine settings as job variants (for example firmware power limits, with their own guard and restore)
+- Firmware-setup settings that need a reboot (the GPU memory carve-out), driven through the network KVM
 - Other model servers and other machines behind the machine-control port (an Ansible adapter is possible)
 - Authentication. Today the page and API are open to anything that can reach the listen address
 - Importing results into a dashboard
@@ -173,4 +212,5 @@ frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Vo
 | Where the project lives | In this repository under `docs/inference/nexus/` (current) or its own repository | Milestone 6 |
 | Module path | Plain `nexus` (current) or a host-qualified path | Milestone 6 |
 | Licence | Not chosen | Milestone 6 |
+| Write access to machine settings | A udev rule giving one group write access to the named sysfs files (the daemon stays unprivileged); or a small root helper the daemon calls through a narrow sudo rule | Milestone 8 |
 | Queue library | A plain SQLite table (current plan, for editable priority and reordering) or the guide's queue library | Milestone 1 |
