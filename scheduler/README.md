@@ -201,9 +201,10 @@ records `retry_of` (the first job) and `attempt` (2, 3, ...).
 installed on the model server, the running job with its step, elapsed time and memory guard
 reading, the pending jobs in run order with a mark where the server will be restarted, and
 the last 50 finished jobs. From it you can cancel, change a priority, move a job within its
-priority level (with the Top, Up, Down and Bottom buttons, or by dragging its row onto another
-row of the same priority), requeue, pause, resume and clear a halt. A job's own page shows its
-document, the rendered unit and its changes to the baseline, step results, the server log
+priority level (from the menu at the end of its row, or by dragging its row onto another
+row of the same priority), requeue, pause, resume and clear a halt. A job's own page opens on its
+changes to the baseline unit (added and removed lines marked), with the rendered unit and the
+document in the next tabs, each with a Copy button; below are step results, the server log
 counts and the results as a table. "Submit a job" takes a pasted document and can validate
 it, dry-run it or submit it. The page follows the queue through the change endpoint, so it
 updates by itself.
@@ -214,7 +215,12 @@ text from the tools' output.
 
 It is built with SolidJS and the Voidable components (`@voidable/ui`, `@voidable/theme`,
 `@voidable/ui-solid`); colours, sizes and light or dark come from Voidable's tokens. The
-first visit follows the system's light or dark setting; the switch in the top bar changes it.
+first visit follows the system's light or dark setting; the button in the top bar changes it
+and the choice is remembered. `web/src/app.css` holds the layout and a small theme layer built
+from those tokens: one colour per state (running, done, failed, cancelled, variant), used the
+same way everywhere. The Inter and JetBrains Mono fonts Voidable names are served by the
+daemon itself (`@fontsource-variable`, OFL-1.1), so the page needs nothing from the internet.
+Below 760 px the job tables turn into one card per job.
 
 To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API
 calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it.
@@ -223,8 +229,9 @@ calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it
 
 The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` walks through
 the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
-page, starts a daemon over the fake machine and the mock server, and goes through 17 steps,
-from an empty queue to a daemon restart with the page open. Each step leaves a screenshot in
+page, starts a daemon over the fake machine and the mock server, and goes through 18 steps,
+from an empty queue to a daemon restart with the page open, and a last one that checks
+contrast and accessible names in both themes with axe-core (WCAG 2 A and AA rules). Each step leaves a screenshot in
 `web/e2e/screenshots/` (or the directory in `NEXUS_SHOTS`), and fails on any error in the
 browser's console or any failed request it did not expect. It uses the system's Chromium when there is one
 (`NEXUS_CHROMIUM` names another; `playwright` selects Playwright's own download).
@@ -235,15 +242,16 @@ The same steps by hand, with a daemon running (a fake machine is enough) and a f
    fill in within a second.
 2. Submit a job from another terminal. It appears in "Pending" without a reload.
 3. Turn "Paused" on. The badge says paused once the running job has ended. Turn it off.
-4. With three pending jobs of one priority, press Up, Down, Top and Bottom. The order
-   changes, and the buttons that cannot apply are disabled. Reload: the order is the same.
+4. With three pending jobs of one priority, open a row's menu (the button with three dots)
+   and move the job up, down, to the top and to the bottom. The order changes, and the
+   entries that cannot apply are disabled. Reload: the order is the same.
 5. Press a priority number, change it and confirm. The job moves to its new level.
 6. Queue jobs with different server configurations. "server restart" rows appear exactly
    where the configuration changes.
-7. Cancel a pending job and the running job. Both appear under "Finished" as cancelled.
+7. Cancel a pending job and the running job. Both appear under "History" as cancelled.
    Press Requeue on one: a new job `ID.r2` appears under "Pending".
 8. Open a finished job. Steps show outcomes and exit codes; the results table has only
-   numbers and short ids; the three tabs show the document, the changes and the unit.
+   numbers and short ids; the three tabs show the changes, the unit and the document.
 9. "Submit a job": paste a job with a tool that is not approved and press Validate. Every
    problem is listed. Paste a good job, press Dry run (it says where the job would land and
    shows the changes), then Submit (the job's page opens).

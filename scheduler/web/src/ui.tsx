@@ -1,0 +1,157 @@
+// Small building blocks shared by the screens. They are made from Voidable's tokens; where
+// Voidable has a component for the job (buttons, badges, tables, tabs, dialogs, menus,
+// alerts, progress), that component is used instead.
+import { For, Show, type JSX } from "solid-js";
+import type { ServerSpec } from "./api";
+import { now } from "./store";
+import { exact, relative } from "./format";
+
+const icon = (path: JSX.Element, size = 16) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {path}
+  </svg>
+);
+
+export const Icons = {
+  // a Nexus: a threaded rod with a nut on it
+  logo: () => (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2 9.5h20M2 14.5h20" />
+      <path d="M4 14.5l2-5M8 14.5l2-5M18 14.5l2-5M14.6 14.5l0.8-2" opacity="0.55" />
+      <rect x="9.5" y="5.5" width="6" height="13" rx="1.5" fill="var(--void-color-bg)" />
+      <path d="M12.5 9.5v5" />
+    </svg>
+  ),
+  grip: () => icon(<path d="M6 3.5v.01M10 3.5v.01M6 8v.01M10 8v.01M6 12.5v.01M10 12.5v.01" stroke-width="2" />),
+  dots: () => icon(<path d="M3.5 8v.01M8 8v.01M12.5 8v.01" stroke-width="2" />),
+  restart: () => icon(<path d="M13 8a5 5 0 1 1-1.6-3.7M13 3v3h-3" />, 12),
+  sun: () => icon(<path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1M10.7 8a2.7 2.7 0 1 1-5.4 0 2.7 2.7 0 0 1 5.4 0z" />),
+  moon: () => icon(<path d="M13.5 9.5A5.5 5.5 0 0 1 6.5 2.5a5.5 5.5 0 1 0 7 7z" />),
+  copy: () => icon(<path d="M5.5 5.5v-2a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2M3.5 5.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" />, 14),
+  queue: () => icon(<path d="M2.5 4h11M2.5 8h11M2.5 12h7" />, 28),
+  idle: () => icon(<path d="M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM6.5 5.5v5M9.5 5.5v5" />, 28),
+  history: () => icon(<path d="M8 14A6 6 0 1 0 2.3 6.1M2 2.5v3.6h3.6M8 5v3l2 1.5" />, 28),
+  back: () => icon(<path d="M9.5 3.5L5 8l4.5 4.5" />, 14),
+};
+
+// Panel is a bordered region with a header row: a title, a short note on the right, actions.
+export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Element; actions?: JSX.Element; flush?: boolean; count?: number; children: JSX.Element }) {
+  return (
+    <section class="ls-panel" data-card={props.card} data-count={props.count} aria-label={typeof props.title === "string" ? props.title : undefined}>
+      <header class="ls-panel-head">
+        <h2>{props.title}</h2>
+        <span class="ls-grow" />
+        <Show when={props.meta}>
+          <span class="ls-meta">{props.meta}</span>
+        </Show>
+        {props.actions}
+      </header>
+      <div class="ls-panel-body" classList={{ "ls-flush": props.flush }}>
+        {props.children}
+      </div>
+    </section>
+  );
+}
+
+// PageHead is the strip under the top bar: where you are, and the main actions.
+export function PageHead(props: { crumb: string; title: JSX.Element; children?: JSX.Element }) {
+  return (
+    <div class="ls-pagehead">
+      <div>
+        <div class="ls-crumb">{props.crumb}</div>
+        <h1>{props.title}</h1>
+      </div>
+      <span class="ls-grow" />
+      <div class="ls-row">{props.children}</div>
+    </div>
+  );
+}
+
+const stateWords: Record<string, string> = { ok: "ok", guard_unreadable: "guard unreadable", spawn_failed: "did not start" };
+
+// State is a coloured dot and a word; the colour always means the same thing.
+export function State(props: { state: string | undefined; fallback?: string }) {
+  const s = () => props.state || props.fallback || "";
+  return (
+    <span class="ls-state" data-state={s()}>
+      <i class="ls-dot" />
+      {stateWords[s()] ?? s()}
+    </span>
+  );
+}
+
+// Config shows a server variant's edits as quiet monospace text; "baseline" when none.
+export function Config(props: { spec: ServerSpec | undefined }) {
+  const items = () => {
+    const spec = props.spec;
+    if (!spec || spec === "baseline") return [];
+    const out: { k: string; v: string }[] = [];
+    if (spec.image_tag) out.push({ k: "image", v: spec.image_tag });
+    for (const [flag, v] of Object.entries(spec.flags ?? {})) out.push(v === null ? { k: "remove", v: flag } : { k: flag, v: v === true ? "" : String(v) });
+    for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push({ k: "volume", v: `${host} at ${path}` });
+    return out;
+  };
+  return (
+    <Show when={items().length > 0} fallback={<span class="ls-muted">baseline</span>}>
+      <span class="ls-config">
+        <For each={items()}>
+          {(e) => (
+            <span class="ls-kv">
+              <span class="ls-k">{e.k}</span> <span class="ls-v">{e.v}</span>
+            </span>
+          )}
+        </For>
+      </span>
+    </Show>
+  );
+}
+
+// Rel is a time as "3 min ago", with the exact time on hover.
+export function Rel(props: { iso: string | undefined }) {
+  return (
+    <Show when={props.iso}>
+      <time class="ls-num" datetime={props.iso} title={exact(props.iso)}>
+        {relative(props.iso, now())}
+      </time>
+    </Show>
+  );
+}
+
+export function Empty(props: { icon: JSX.Element; title: string; children?: JSX.Element }) {
+  return (
+    <div class="ls-empty">
+      <span class="ls-empty-icon">{props.icon}</span>
+      <p class="ls-empty-title">{props.title}</p>
+      <Show when={props.children}>
+        <p class="ls-muted">{props.children}</p>
+      </Show>
+    </div>
+  );
+}
+
+// copyText works on plain http too, where the clipboard API is not offered.
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through */
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}

@@ -1,6 +1,7 @@
 // A walk through the whole page in a real browser, one step after another, against a real
 // daemon over the fake machine. Every step leaves a screenshot in e2e/screenshots/.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { Daemon, RAM16, RAM4, jobDoc } from "./daemon";
 
@@ -25,7 +26,7 @@ async function shot(page: Page, name: string) {
 
 async function open(page: Page, hash = "") {
   await page.goto(d.url + "/ui/" + hash);
-  await expect(page.locator("void-nav-bar")).toContainText("Nexus");
+  await expect(page.locator("void-nav-bar")).toContainText("nexus");
 }
 
 // Selectors use attributes that are meant to stay: data-card, data-action, data-job and
@@ -35,11 +36,18 @@ const cards: Record<string, string> = {
   Job: "job", Server: "job-server", Steps: "steps", "Server log counts": "journal", Results: "results",
   "Document and server variant": "document", "Dry run": "dry-run",
 };
-const card = (page: Page, name: string) => page.locator(`void-card[data-card="${cards[name]}"]`);
-const button = (scope: Page | Locator, name: string) => scope.locator(`void-button[data-action="${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}"]`);
+const card = (page: Page, name: string) => page.locator(`[data-card="${cards[name]}"]`);
+const button = (scope: Page | Locator, name: string) => scope.locator(`[data-action="${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}"]`);
 const pending = (page: Page) => card(page, "Pending");
 const pendingRow = (page: Page, id: string) => pending(page).locator(`tr[data-job="${id}"]`);
 const finishedRow = (page: Page, id: string) => card(page, "Finished").locator(`tr[data-job="${id}"]`);
+// A pending row's actions are in its menu: open it, then choose.
+const menuItem = (page: Page, id: string, name: string) => pendingRow(page, id).locator(`void-dropdown-menu-item[data-action="${name.toLowerCase()}"]`);
+async function choose(page: Page, id: string, name: string) {
+  await button(pendingRow(page, id), "menu").click();
+  await menuItem(page, id, name).click();
+  await expect(pendingRow(page, id).locator("void-dropdown-menu[open]")).toHaveCount(0);
+}
 const queueBadge = (page: Page) => card(page, "Queue").locator("void-badge").first();
 
 // order reads the pending table top to bottom; "R" stands for a server restart row.
@@ -118,8 +126,8 @@ test("02 submit: validate, dry run, submit", async ({ page }) => {
   await fillJob(page, jobDoc("first", "baseline", 5, "--spans", "3"));
   await button(page, "Submit").click();
   await expect(page).toHaveURL(/#\/job\/first$/);
-  await expect(page.locator("h1")).toHaveText("first");
-  await expect(page.locator("void-badge", { hasText: "pending" })).toBeVisible();
+  await expect(page.locator("h1")).toContainText("first");
+  await expect(page.locator("h1 [data-state='pending']")).toBeVisible();
   await shot(page, "02d-submitted");
 });
 
@@ -153,7 +161,7 @@ test("04 run order with the restart marker", async ({ page }) => {
   await expect(pendingRow(page, "b4")).toContainText("--cache-ram-bytes 4294967296");
   await expect(pendingRow(page, "b4")).toContainText("volume ~/.local/share/gufo/cache-disk at /cache");
   await expect(pendingRow(page, "first")).toContainText("baseline");
-  await expect(pending(page).locator("tr[data-restart] void-badge[color='warning']").first()).toHaveText("server restart");
+  await expect(pending(page).locator("tr[data-restart]").first()).toHaveText("server restart");
   await shot(page, "04-run-order");
 });
 
@@ -183,17 +191,22 @@ test("06 move within a priority level", async ({ page }) => {
   await open(page);
   await expectOrder(page, "R b4 R first base2 R a16 c16");
   // b4 is alone in its level; first is at the top of its level
-  for (const name of ["Top", "Up", "Down", "Bottom"]) await expect(button(pendingRow(page, "b4"), name)).toHaveAttribute("aria-disabled", "true");
-  await expect(button(pendingRow(page, "first"), "Up")).toHaveAttribute("aria-disabled", "true");
-  await expect(button(pendingRow(page, "first"), "Down")).toHaveAttribute("aria-disabled", "false");
+  for (const name of ["Top", "Up", "Down", "Bottom"]) await expect(menuItem(page, "b4", name)).toHaveAttribute("aria-disabled", "true");
+  await expect(menuItem(page, "first", "Up")).toHaveAttribute("aria-disabled", "true");
+  await expect(menuItem(page, "first", "Down")).toHaveAttribute("aria-disabled", "false");
+  await button(pendingRow(page, "first"), "menu").click();
+  await expect(menuItem(page, "first", "Bottom")).toBeVisible();
+  await shot(page, "06-row-menu");
+  await page.keyboard.press("Escape");
+  await expect(menuItem(page, "first", "Bottom")).toBeHidden();
 
-  await button(pendingRow(page, "first"), "Bottom").click();
+  await choose(page, "first", "Bottom");
   await expectOrder(page, "R b4 R base2 R a16 c16 R first");
-  await button(pendingRow(page, "c16"), "Up").click();
+  await choose(page, "c16", "Up");
   await expectOrder(page, "R b4 R base2 R c16 a16 R first");
-  await button(pendingRow(page, "base2"), "Down").click();
+  await choose(page, "base2", "Down");
   await expectOrder(page, "R b4 R c16 R base2 R a16 R first");
-  await button(pendingRow(page, "first"), "Top").click();
+  await choose(page, "first", "Top");
   await expectOrder(page, "R b4 R first R c16 R base2 R a16");
   await shot(page, "06a-moved");
 
@@ -212,9 +225,9 @@ test("06 move within a priority level", async ({ page }) => {
   await expect(pendingRow(page, "b4")).toHaveAttribute("draggable", "false");
   await expectOrder(page, "R b4 R a16 R first base2 R c16");
   // back to the order the later steps start from
-  await button(pendingRow(page, "first"), "Top").click();
-  await button(pendingRow(page, "a16"), "Bottom").click();
-  await button(pendingRow(page, "c16"), "Up").click();
+  await choose(page, "first", "Top");
+  await choose(page, "a16", "Bottom");
+  await choose(page, "c16", "Up");
   await expectOrder(page, "R b4 R first R c16 R base2 R a16");
 });
 
@@ -250,7 +263,7 @@ test("08 a running job updates by itself", async ({ page }) => {
   await expect(running).toContainText("GiB available; the step is stopped below 6 GiB");
   await expect(card(page, "Model server")).toContainText("variant");
   await expect(card(page, "Model server")).toContainText("--cache-ram-bytes 17179869184");
-  const elapsed = running.locator("dd").nth(1);
+  const elapsed = running.locator("[data-field='elapsed']");
   const before = await elapsed.textContent();
   await expect.poll(() => elapsed.textContent()).not.toBe(before);
   await shot(page, "08a-running");
@@ -258,7 +271,7 @@ test("08 a running job updates by itself", async ({ page }) => {
   await running.locator("a").click();
   await expect(page).toHaveURL(/#\/job\/long$/);
   const results = card(page, "Results");
-  const count = async () => Number(((await results.evaluate((el) => (el as HTMLElement & { heading: string }).heading)) ?? "").match(/(\d+) spans/)?.[1] ?? -1);
+  const count = async () => Number((await results.getAttribute("data-count")) ?? -1);
   const first = await count();
   await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(first); // new spans arrive without a reload
   await expect(card(page, "Steps")).toContainText("running");
@@ -267,7 +280,7 @@ test("08 a running job updates by itself", async ({ page }) => {
 
 test("09 cancel", async ({ page }) => {
   await open(page);
-  await button(pendingRow(page, "a16"), "Cancel").click();
+  await choose(page, "a16", "Cancel");
   await expect(pendingRow(page, "a16")).toHaveCount(0);
   await expect(finishedRow(page, "a16")).toContainText("cancelled");
 
@@ -292,7 +305,7 @@ test("10 a failed job and requeue", async ({ page }) => {
   const row = finishedRow(page, "bad-exit");
   await expect(row).toContainText("failed");
   await expect(row).toContainText("step_failed");
-  await expect(row.locator("td").nth(6)).toHaveText("3");
+  await expect(row.locator("[data-field='exits']")).toHaveText("3");
   await expect(finishedRow(page, "first")).toContainText("done");
   await expect(button(finishedRow(page, "first"), "Requeue")).toHaveCount(0); // only failed and cancelled jobs
   await shot(page, "10a-failed");
@@ -331,7 +344,7 @@ test("12 job detail", async ({ page }) => {
   await open(page);
   await finishedRow(page, "c16").locator("a").click();
   await expect(page).toHaveURL(/#\/job\/c16$/);
-  await expect(page.locator("h1")).toHaveText("c16");
+  await expect(page.locator("h1")).toContainText("c16");
   await expect(card(page, "Job")).toContainText("walk");
   await expect(card(page, "Server")).toContainText("--cache-ram-bytes 17179869184");
   await expect(card(page, "Server")).toContainText("capacity_bytes=17179869184");
@@ -346,15 +359,21 @@ test("12 job detail", async ({ page }) => {
   await expect(results.locator("tbody tr")).toHaveCount(2);
   await expect(page.locator("body")).not.toContainText("PRIVATE"); // the fake tool writes free text; none of it is shown
   const doc = card(page, "Document and server variant");
-  await expect(doc.locator("void-tab-panel[active] pre")).toContainText('"id": "c16"');
+  // the changes to the baseline are what opens first, added and removed lines marked
+  await expect(doc.locator("void-tab-panel[active] pre .ls-add").first()).toContainText("--cache-ram-bytes 17179869184");
+  await expect(doc.locator("void-tab-panel[active] pre .ls-del").first()).toContainText("--cache-ram-bytes 4294967296");
   await shot(page, "12a-job-detail");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button(doc.locator("void-tab-panel[active]"), "copy").click();
+  await expect(page.locator("void-toast").last()).toContainText("Copied the changes");
 
-  await doc.locator("button[role='tab'][aria-controls='diff']").click();
-  await expect(doc.locator("void-tab-panel[active] pre")).toContainText("--cache-ram-bytes 17179869184");
-  await shot(page, "12b-job-diff");
   await doc.locator("button[role='tab'][aria-controls='unit']").click();
   await expect(doc.locator("void-tab-panel[active] pre")).toContainText("Image=");
+  await expect(doc.locator("void-tab-panel[active] pre .ls-section").first()).toHaveText("[Unit]");
   await shot(page, "12c-job-unit");
+  await doc.locator("button[role='tab'][aria-controls='document']").click();
+  await expect(doc.locator("void-tab-panel[active] pre")).toContainText('"id": "c16"');
+  await shot(page, "12b-job-document");
 
   await button(page, "Back to the queue").click();
   await expect(page).toHaveURL(/#\/$/);
@@ -385,16 +404,16 @@ test("14 light and dark", async ({ page }) => {
   const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const dark = await background();
   await shot(page, "14a-dark");
-  const sw = page.locator("void-nav-bar void-switch");
+  const sw = button(page.locator("void-nav-bar"), "theme");
   await sw.click();
   await expect(html).toHaveAttribute("data-theme", "light");
   expect(await background()).not.toBe(dark);
   await shot(page, "14b-light");
   await page.goto(d.url + "/ui/#/job/c16");
   await expect(html).toHaveAttribute("data-theme", "light"); // the choice is remembered
-  await expect(page.locator("h1")).toHaveText("c16");
+  await expect(page.locator("h1")).toContainText("c16");
   await shot(page, "14c-light-job");
-  await page.locator("void-nav-bar void-switch").click();
+  await sw.click();
   await expect(html).toHaveAttribute("data-theme", "dark");
 });
 
@@ -408,7 +427,7 @@ test("15 a narrow window", async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
   await shot(page, "15a-narrow-queue");
   await page.goto(d.url + "/ui/#/job/c16");
-  await expect(page.locator("h1")).toHaveText("c16");
+  await expect(page.locator("h1")).toContainText("c16");
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
   await shot(page, "15b-narrow-job");
   await page.goto(d.url + "/ui/#/submit");
@@ -430,23 +449,25 @@ test("16 keyboard only", async ({ page }) => {
     throw new Error("the keyboard never reached: " + what);
   };
 
-  await tabTo("Bottom in the row of n1", (el) => el.matches('tr[data-job="n1"] void-button[data-action="bottom"]'));
+  await tabTo("the menu in the row of n1", (el) => el.matches('tr[data-job="n1"] void-button[data-action="menu"]'));
+  await page.keyboard.press("Enter"); // opens the menu
+  await tabTo("Move to the bottom", (el) => el.matches('tr[data-job="n1"] [data-action="bottom"]'), "ArrowDown");
   await shot(page, "16a-keyboard-focus");
   await page.keyboard.press("Enter");
   await expectOrder(page, "n3 R n2 R n1");
 
-  await tabTo("the pause switch", (el) => el.matches("void-card void-switch"));
+  await tabTo("the pause switch", (el) => el.matches("[data-card='queue'] void-switch"));
   const sw = card(page, "Queue").locator("void-switch");
   await expect(sw).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Space"); // resume: the jobs run
   await expect(sw).toHaveAttribute("aria-checked", "false");
   await expect(finishedRow(page, "n1")).toContainText("done", { timeout: 40_000 });
-  await tabTo("the pause switch again", (el) => el.matches("void-card void-switch"));
+  await tabTo("the pause switch again", (el) => el.matches("[data-card='queue'] void-switch"));
   await page.keyboard.press("Enter"); // pause
   await expect(sw).toHaveAttribute("aria-checked", "true");
   await expect(queueBadge(page)).toHaveText("paused");
 
-  await tabTo("Submit a job", (el) => el.matches('void-nav-bar void-button[data-action="submit-a-job"]'), "Shift+Tab");
+  await tabTo("Submit a job", (el) => el.matches('void-nav-bar a[data-action="submit-a-job"]'), "Shift+Tab");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/#\/submit$/);
   await tabTo("the job text", (el) => el.matches("void-textarea textarea"));
@@ -474,4 +495,36 @@ test("17 the daemon restarts while the page is open", async ({ page }) => {
   await expectOrder(page, before); // the same jobs in the same order, without a reload
   await expect(queueBadge(page)).toHaveText("paused"); // the pause survived the restart too
   await shot(page, "17b-daemon-back");
+});
+
+test("18 contrast and names, checked with axe", async ({ page }) => {
+  // WCAG 2 A and AA rules (colour contrast among them) on each screen, in both themes
+  const all: string[] = [];
+  const check = async (what: string) => {
+    await page.waitForTimeout(400); // let the theme's colour transitions end
+    const found = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    for (const v of found.violations) for (const n of v.nodes) all.push(`${what}: ${v.id} ${n.target.join(" ")}`);
+  };
+  for (const theme of ["dark", "light"]) {
+    await open(page);
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await expect(pendingRow(page, "typed")).toBeVisible();
+    await check(`queue, ${theme}`);
+    await button(pendingRow(page, "typed"), "menu").click();
+    await check(`row menu, ${theme}`);
+    await page.goto(d.url + "/ui/#/job/c16");
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await expect(card(page, "Results").locator("tbody tr")).toHaveCount(2);
+    await check(`job, ${theme}`);
+    await card(page, "Document and server variant").locator("button[role='tab'][aria-controls='unit']").click();
+    await check(`unit, ${theme}`);
+    await page.goto(d.url + "/ui/#/submit");
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await fillJob(page, "{ this is not JSON");
+    expectProblems(/422/, /400/);
+    await button(page, "Validate").click();
+    await expect(page.locator("void-alert")).toContainText("The job was not accepted");
+    await check(`submit, ${theme}`);
+  }
+  expect(all).toEqual([]);
 });

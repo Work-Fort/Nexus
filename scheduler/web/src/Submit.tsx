@@ -1,6 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { api, ApiError, type DryRun } from "./api";
 import { refresh, toast } from "./store";
+import { PageHead, Panel } from "./ui";
 
 const example = `{
  "owner": "your-name",
@@ -49,20 +50,36 @@ export function Submit() {
       location.hash = "#/job/" + encodeURIComponent(job.id);
     });
 
+  const Diff = (p: { text: string }) => (
+    <pre class="ls-code" tabindex="0" role="region" aria-label="Text; scrolls">
+      <For each={p.text.split("\n").filter((l) => l !== "")}>
+        {(l) => (
+          <span class="ls-line" classList={{ "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }}>
+            <span class="ls-sign">{l[0]}</span>
+            <span class="ls-lineno">{l.slice(1, l.indexOf(":"))}</span>
+            {l.slice(l.indexOf(":") + 1) + "\n"}
+          </span>
+        )}
+      </For>
+    </pre>
+  );
+
   return (
-    <div class="ls-stack">
-      <void-card heading="Submit a job" data-card="submit">
+    <>
+      <PageHead crumb="Queue / Submit" title="Submit a job" />
+      <Panel card="submit" title="Job document" meta="JSON">
         <div class="ls-stack">
           <p class="ls-muted">
-            Paste a job document (JSON). Steps may only use the approved tools, and the server variant is a set of edits to the
+            Paste a job document. Steps may only use the approved tools, and the server variant is a set of edits to the
             baseline unit. The format is described at <a href="/v1/job-format">/v1/job-format</a>.
           </p>
           <void-textarea
-            rows={18}
+            rows={16}
             resize="vertical"
             placeholder={example}
             value={doc()}
             class="ls-mono"
+            aria-label="Job document"
             on:void-input={(e: CustomEvent<{ value: string }>) => setDoc(e.detail.value)}
           />
           <div class="ls-row">
@@ -82,7 +99,7 @@ export function Submit() {
           <Show when={problems().length > 0}>
             <void-alert color="error">
               <div>
-                <p>The job was not accepted:</p>
+                <p class="ls-strong">The job was not accepted:</p>
                 <ul class="ls-list">
                   <For each={problems()}>{(p) => <li>{p}</li>}</For>
                 </ul>
@@ -95,11 +112,11 @@ export function Submit() {
             </void-alert>
           </Show>
         </div>
-      </void-card>
+      </Panel>
 
       <Show when={dry()}>
         {(d) => (
-          <void-card heading="Dry run: nothing was queued" data-card="dry-run">
+          <Panel card="dry-run" title="Dry run" meta="nothing was queued">
             <div class="ls-stack">
               <p>
                 The job is valid. It would be number {d().index} of {d().pending + 1} pending jobs
@@ -125,15 +142,17 @@ export function Submit() {
                   </p>
                 }
               >
-                <p class="ls-muted">
+                <p class="ls-muted ls-small">
                   Variant sha256 <span class="ls-mono ls-break">{d().render!.sha256}</span>
                 </p>
-                <pre class="ls-pre">{d().render!.diff || "No changes: this job runs on the baseline."}</pre>
+                <Show when={d().render!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
+                  <Diff text={d().render!.diff} />
+                </Show>
               </Show>
             </div>
-          </void-card>
+          </Panel>
         )}
       </Show>
-    </div>
+    </>
   );
 }

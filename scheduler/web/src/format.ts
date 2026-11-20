@@ -59,3 +59,26 @@ export function flatten(value: unknown, prefix = "", out: Record<string, string>
   }
   return out;
 }
+
+export const exact = when;
+
+// relative says how long ago a time was, in the largest unit that fits.
+export function relative(iso: string | undefined, nowMs: number): string {
+  if (!iso) return "";
+  const s = Math.max(0, Math.round((nowMs - Date.parse(iso)) / 1000));
+  if (s < 10) return "just now";
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  const d = Math.floor(s / 86400);
+  return d < 30 ? `${d} d ago` : when(iso);
+}
+
+// clock shows a running time as h:mm:ss or m:ss.
+export function clock(seconds: number | undefined): string {
+  if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
+  const s = Math.floor(seconds);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const h = Math.floor(s / 3600);
+  return h > 0 ? `${h}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}` : `${Math.floor(s / 60)}:${pad(s % 60)}`;
+}

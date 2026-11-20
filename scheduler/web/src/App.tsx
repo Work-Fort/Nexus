@@ -4,6 +4,7 @@ import { follow, online, queue, route } from "./store";
 import { Main } from "./Main";
 import { JobView } from "./JobView";
 import { Submit } from "./Submit";
+import { Icons } from "./ui";
 
 function setTheme(theme: "dark" | "light") {
   document.documentElement.setAttribute("data-theme", theme);
@@ -18,46 +19,48 @@ export function App() {
   const theme = useTheme();
   onMount(() => onCleanup(follow()));
   const jobID = () => (route().startsWith("#/job/") ? decodeURIComponent(route().slice(6)) : "");
+  const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
 
   return (
     <div class="ls-app">
       <void-nav-bar sticky bordered>
         <div class="ls-nav">
-          <a class="ls-brand" href="#/">
-            Nexus
+          <a class="ls-brand" href="#/" aria-label="Nexus, the queue">
+            <Icons.logo />
+            <span>nexus</span>
           </a>
-          <span class="ls-muted">{location.host}</span>
+          <nav class="ls-navlinks" aria-label="Screens">
+            <a href="#/" data-action="queue" aria-current={onQueue() ? "page" : undefined}>
+              Queue
+            </a>
+            <a href="#/submit" data-action="submit-a-job" aria-current={route() === "#/submit" ? "page" : undefined}>
+              Submit a job
+            </a>
+          </nav>
           <span class="ls-grow" />
-          <void-button data-action="queue"
-            variant={route() === "" || route() === "#/" ? "filled" : "outline"}
+          <span class="ls-host" title="The daemon this page talks to">
+            <i class="ls-dot" data-state={online() ? "done" : "failed"} />
+            {location.host}
+          </span>
+          <void-button
+            data-action="theme"
             size="sm"
-            on:void-click={() => (location.hash = "#/")}
+            aria-label={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
+            title={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
+            aria-pressed={theme() === "light"}
+            on:void-click={() => setTheme(theme() === "light" ? "dark" : "light")}
           >
-            Queue
+            <Show when={theme() === "light"} fallback={<Icons.sun />}>
+              <Icons.moon />
+            </Show>
           </void-button>
-          <void-button data-action="submit-a-job"
-            variant={route() === "#/submit" ? "filled" : "outline"}
-            size="sm"
-            on:void-click={() => (location.hash = "#/submit")}
-          >
-            Submit a job
-          </void-button>
-          <label class="ls-inline">
-            <span class="ls-muted">Light</span>
-            <void-switch
-              size="sm"
-              checked={theme() === "light"}
-              aria-label="Light theme"
-              on:void-change={(e: CustomEvent<{ checked: boolean }>) => setTheme(e.detail.checked ? "light" : "dark")}
-            />
-          </label>
         </div>
       </void-nav-bar>
 
       <main class="ls-main">
         <Show when={!online()}>
           <void-alert color="error">
-            <span>The daemon cannot be reached. Trying again every few seconds.</span>
+            <span>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</span>
           </void-alert>
         </Show>
         <Show when={queue()?.open_listen}>
@@ -78,7 +81,7 @@ export function App() {
           </Match>
         </Switch>
 
-        <p class="ls-foot ls-muted">
+        <p class="ls-foot">
           This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on
           the test machine.
         </p>

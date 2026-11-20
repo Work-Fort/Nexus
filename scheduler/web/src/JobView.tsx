@@ -1,8 +1,73 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { act, seq, toast } from "./store";
-import { duration, flatten, stateColor, when } from "./format";
-import { Edits, StateBadge } from "./Main";
+import { duration, exact, flatten } from "./format";
+import { Config, Empty, Icons, PageHead, Panel, Rel, State, copyText } from "./ui";
+
+// Diff shows the changed lines of the unit, added lines and removed lines in their colours.
+function Diff(props: { text: string }) {
+  const lines = () => props.text.split("\n").filter((l) => l !== "");
+  return (
+    <pre class="ls-code" tabindex="0" role="region" aria-label="Changes to the baseline unit">
+      <For each={lines()}>
+        {(l) => (
+          <span class="ls-line" classList={{ "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }}>
+            <span class="ls-sign">{l[0]}</span>
+            <span class="ls-lineno">{l.slice(1, l.indexOf(":"))}</span>
+            {l.slice(l.indexOf(":") + 1) + "\n"}
+          </span>
+        )}
+      </For>
+    </pre>
+  );
+}
+
+// Unit shows a systemd unit with light colouring: comments, [sections], keys.
+function Unit(props: { text: string }) {
+  const lines = () => props.text.replace(/\n$/, "").split("\n");
+  return (
+    <pre class="ls-code" tabindex="0" role="region" aria-label="Rendered unit">
+      <For each={lines()}>
+        {(l) => {
+          const key = /^([A-Za-z][A-Za-z0-9]*)=(.*)$/.exec(l);
+          return (
+            <span class="ls-line">
+              {l.startsWith("#") ? (
+                <span class="ls-comment">{l}</span>
+              ) : /^\[.+\]$/.test(l) ? (
+                <span class="ls-section">{l}</span>
+              ) : key ? (
+                <>
+                  <span class="ls-key">{key[1]}</span>
+                  <span class="ls-comment">=</span>
+                  {key[2]}
+                </>
+              ) : (
+                l
+              )}
+              {"\n"}
+            </span>
+          );
+        }}
+      </For>
+    </pre>
+  );
+}
+
+function Copy(props: { text: () => string; what: string }) {
+  return (
+    <void-button
+      data-action="copy"
+      size="sm"
+      aria-label={`Copy ${props.what}`}
+      title={`Copy ${props.what}`}
+      on:void-click={async () => toast((await copyText(props.text())) ? `Copied ${props.what}` : "Copying is not allowed here; select the text instead", "info")}
+    >
+      <Icons.copy />
+      Copy
+    </void-button>
+  );
+}
 
 export function JobView(props: { id: string }) {
   const [job, setJob] = createSignal<JobDetail | null>(null);
@@ -14,7 +79,8 @@ export function JobView(props: { id: string }) {
   createEffect(
     on([() => props.id, seq], async ([id]) => {
       try {
-        setJob(await api.job(id));
+        const j = await api.job(id);
+        if (id === props.id) setJob(j);
         setMissing("");
       } catch (e) {
         setMissing((e as ApiError).message);
@@ -25,6 +91,7 @@ export function JobView(props: { id: string }) {
     on(
       () => props.id,
       async (id) => {
+        setJob(null);
         setRendered(null);
         setRenderNote("");
         try {
@@ -49,39 +116,55 @@ export function JobView(props: { id: string }) {
     return [...seen];
   });
   const journal = () => Object.entries(job()?.run.journal?.counts ?? {}).sort();
+  const isNumber = (v: string | undefined) => v !== undefined && v !== "" && !isNaN(Number(v));
 
   return (
-    <div class="ls-stack">
+    <>
       <Show when={missing()}>
+        <PageHead crumb="Queue / Job" title={<span class="ls-mono">{props.id}</span>}>
+          <void-button data-action="back-to-the-queue" size="sm" on:void-click={() => (location.hash = "#/")}>
+            Back to the queue
+          </void-button>
+        </PageHead>
         <void-alert color="error">
           <span>
             {props.id}: {missing()}
           </span>
         </void-alert>
       </Show>
-      <Show when={job()}>
+      <Show when={!missing() && !job()}>
+        <void-spinner label="Loading the job" />
+      </Show>
+      <Show when={!missing() && job()}>
         {(j) => (
           <>
-            <div class="ls-row">
+            <PageHead
+              crumb="Queue / Job"
+              title={
+                <span class="ls-row">
+                  <span class="ls-mono">{j().id}</span>
+                  <State state={j().state} />
+                  <Show when={j().cancel_requested && active()}>
+                    <void-badge color="warning" variant="outline">
+                      cancel requested
+                    </void-badge>
+                  </Show>
+                </span>
+              }
+            >
               <void-button data-action="back-to-the-queue" size="sm" on:void-click={() => (location.hash = "#/")}>
                 Back to the queue
               </void-button>
-              <h1 class="ls-title ls-mono">{j().id}</h1>
-              <StateBadge state={j().state} />
-              <Show when={j().cancel_requested && active()}>
-                <void-badge color="warning" variant="outline">
-                  cancel requested
-                </void-badge>
-              </Show>
-              <span class="ls-grow" />
               <Show when={active()}>
                 <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(j().id))}>
                   Cancel
                 </void-button>
               </Show>
               <Show when={again()}>
-                <void-button data-action="requeue"
+                <void-button
+                  data-action="requeue"
                   size="sm"
+                  variant="filled"
                   on:void-click={async () => {
                     const next = await act("Requeue", () => api.requeue(j().id));
                     if (next) {
@@ -93,196 +176,218 @@ export function JobView(props: { id: string }) {
                   Requeue
                 </void-button>
               </Show>
-            </div>
+            </PageHead>
 
-            <div class="ls-grid">
-              <void-card heading="Job" data-card="job">
-                <dl class="ls-facts">
-                  <dt>Owner</dt>
-                  <dd>{j().owner}</dd>
-                  <dt>Priority</dt>
-                  <dd>{j().priority}</dd>
-                  <dt>Attempt</dt>
-                  <dd>
-                    {j().attempt}
-                    <Show when={j().retry_of}>
-                      , a retry of <a href={"#/job/" + encodeURIComponent(j().retry_of!)}>{j().retry_of}</a>
-                    </Show>
-                  </dd>
-                  <dt>Submitted</dt>
-                  <dd>{when(j().submitted_at)}</dd>
-                  <dt>Started</dt>
-                  <dd>{when(j().started_at) || "not yet"}</dd>
-                  <dt>Finished</dt>
-                  <dd>
-                    {when(j().finished_at) || "not yet"} {took() && `(took ${took()})`}
-                  </dd>
-                  <Show when={j().error}>
-                    <dt>Error</dt>
-                    <dd class="ls-mono">{j().error}</dd>
+            <section class="ls-summary" aria-label="Summary">
+              <dl class="ls-facts" data-card="job">
+                <dt>Owner</dt>
+                <dd>{j().owner}</dd>
+                <dt>Priority</dt>
+                <dd class="ls-num">{j().priority}</dd>
+                <dt>Attempt</dt>
+                <dd>
+                  <span class="ls-num">{j().attempt}</span>
+                  <Show when={j().retry_of}>
+                    , a retry of <a href={"#/job/" + encodeURIComponent(j().retry_of!)}>{j().retry_of}</a>
                   </Show>
-                </dl>
-              </void-card>
-              <void-card heading="Server" data-card="job-server">
-                <dl class="ls-facts">
-                  <dt>Configuration</dt>
-                  <dd>
-                    <Edits spec={j().spec.server as any} />
-                  </dd>
-                  <dt>Restarted for this job</dt>
-                  <dd>{j().started_at ? (j().run.restarted ? "yes" : "no") : "not yet"}</dd>
-                  <Show when={j().run.server_sha}>
-                    <dt>Unit sha256</dt>
-                    <dd class="ls-mono ls-break">{j().run.server_sha}</dd>
+                </dd>
+                <dt>Submitted</dt>
+                <dd title={exact(j().submitted_at)}>
+                  <Rel iso={j().submitted_at} />
+                </dd>
+                <dt>Started</dt>
+                <dd>
+                  <Show when={j().started_at} fallback={<span class="ls-muted">not yet</span>}>
+                    <Rel iso={j().started_at} />
                   </Show>
-                  <Show when={j().run.configured}>
-                    <dt>Server reported</dt>
-                    <dd class="ls-mono ls-break">{j().run.configured}</dd>
+                </dd>
+                <dt>Finished</dt>
+                <dd>
+                  <Show when={j().finished_at} fallback={<span class="ls-muted">not yet</span>}>
+                    <Rel iso={j().finished_at} /> <span class="ls-muted ls-num">{took() && `(took ${took()})`}</span>
                   </Show>
-                  <Show when={j().run.results}>
-                    <dt>Results directory</dt>
-                    <dd class="ls-mono ls-break">{j().run.results}</dd>
-                  </Show>
-                </dl>
-              </void-card>
-            </div>
-
-            <void-card heading="Steps" data-card="steps">
-              <div class="ls-stack">
-                <Show when={(j().run.steps ?? []).length > 0} fallback={<p class="ls-muted">No step has started.</p>}>
-                  <void-table compact>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Step</th>
-                          <th>Outcome</th>
-                          <th>Exit code</th>
-                          <th>Spans</th>
-                          <th>Took</th>
-                          <th>Lowest memory seen</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={j().run.steps}>
-                          {(s) => (
-                            <tr>
-                              <td class="ls-mono">{s.name}</td>
-                              <td>
-                                <void-badge color={stateColor(s.outcome)} variant="outline">
-                                  {s.outcome || "waiting"}
-                                </void-badge>
-                              </td>
-                              <td>{s.exit ?? ""}</td>
-                              <td>{s.spans}</td>
-                              <td>
-                                {s.started_at && s.finished_at
-                                  ? duration((Date.parse(s.finished_at) - Date.parse(s.started_at)) / 1000)
-                                  : ""}
-                              </td>
-                              <td>{s.min_mem_seen_gib !== undefined ? `${s.min_mem_seen_gib.toFixed(1)} GiB` : ""}</td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </void-table>
+                </dd>
+                <Show when={j().error}>
+                  <dt>Error</dt>
+                  <dd class="ls-mono ls-error">{j().error}</dd>
                 </Show>
-              </div>
-            </void-card>
-
-            <void-card heading="Server log counts while the job ran" data-card="journal">
-              <div class="ls-stack">
-                <Show when={j().run.journal} fallback={<p class="ls-muted">Counted when the job ends.</p>}>
-                  <Show when={j().run.journal!.error}>
-                    <p class="ls-muted">
-                      The log could not be read: <span class="ls-mono">{j().run.journal!.error}</span>
-                    </p>
-                  </Show>
-                  <void-table compact>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Event and reason</th>
-                          <th>Lines</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={journal()}>
-                          {([name, n]) => (
-                            <tr>
-                              <td class="ls-mono">{name}</td>
-                              <td>{n}</td>
-                            </tr>
-                          )}
-                        </For>
-                        <tr>
-                          <td class="ls-mono">byte_capacity (any line)</td>
-                          <td>{j().run.journal!.byte_capacity}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </void-table>
+              </dl>
+              <dl class="ls-facts" data-card="job-server">
+                <dt>Server</dt>
+                <dd>
+                  <Config spec={j().spec.server as any} />
+                </dd>
+                <dt>Restarted for it</dt>
+                <dd>{j().started_at ? (j().run.restarted ? "yes" : "no") : <span class="ls-muted">not yet</span>}</dd>
+                <Show when={j().run.server_sha}>
+                  <dt>Unit sha256</dt>
+                  <dd class="ls-mono ls-break ls-small">{j().run.server_sha}</dd>
                 </Show>
-              </div>
-            </void-card>
-
-            <void-card heading={`Results: ${spanRows().length} spans`} data-card="results">
-              <div class="ls-stack">
-                <p class="ls-muted">Numbers, booleans and short ids only. Every other value from the tools' output is left out.</p>
-                <Show when={spanRows().length > 0}>
-                  <void-table compact striped>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Span</th>
-                          <For each={spanColumns()}>{(c) => <th class="ls-keep">{c}</th>}</For>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={spanRows()}>
-                          {(row) => (
-                            <tr>
-                              <td class="ls-mono ls-keep">{row.name}</td>
-                              <For each={spanColumns()}>{(c) => <td class="ls-num">{row.data[c] ?? ""}</td>}</For>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </void-table>
+                <Show when={j().run.configured}>
+                  <dt>Server reported</dt>
+                  <dd class="ls-mono ls-break ls-small">{j().run.configured}</dd>
                 </Show>
-              </div>
-            </void-card>
+                <Show when={j().run.results}>
+                  <dt>Results directory</dt>
+                  <dd class="ls-mono ls-break ls-small">{j().run.results}</dd>
+                </Show>
+              </dl>
+            </section>
 
-            <void-card heading="Document and server variant" data-card="document">
-              <div>
-                <void-tabs value="document">
-                  <void-tab-panel tab="document" label="Job document">
-                    <pre class="ls-pre">{JSON.stringify(j().spec, null, 1)}</pre>
-                  </void-tab-panel>
-                  <void-tab-panel tab="diff" label="Changes to the baseline unit">
-                    <div class="ls-stack">
-                      <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
-                        <p class="ls-muted">
+            <Panel card="document" title="Server variant and document" flush>
+              <void-tabs value="diff">
+                <void-tab-panel tab="diff" label="Changes">
+                  <div class="ls-tab">
+                    <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
+                      <div class="ls-row">
+                        <span class="ls-muted ls-small">
                           Variant sha256 <span class="ls-mono ls-break">{rendered()!.sha256}</span>
-                        </p>
-                        <pre class="ls-pre">{rendered()!.diff || "No changes: this job runs on the baseline."}</pre>
+                        </span>
+                        <span class="ls-grow" />
+                        <Show when={rendered()!.diff}>
+                          <Copy what="the changes" text={() => rendered()!.diff} />
+                        </Show>
+                      </div>
+                      <Show when={rendered()!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
+                        <Diff text={rendered()!.diff} />
                       </Show>
+                    </Show>
+                  </div>
+                </void-tab-panel>
+                <void-tab-panel tab="unit" label="Rendered unit">
+                  <div class="ls-tab">
+                    <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
+                      <div class="ls-row">
+                        <span class="ls-muted ls-small">The whole unit file this job installs.</span>
+                        <span class="ls-grow" />
+                        <Copy what="the unit" text={() => rendered()!.unit} />
+                      </div>
+                      <Unit text={rendered()!.unit} />
+                    </Show>
+                  </div>
+                </void-tab-panel>
+                <void-tab-panel tab="document" label="Document">
+                  <div class="ls-tab">
+                    <div class="ls-row">
+                      <span class="ls-muted ls-small">As stored, with defaults filled in.</span>
+                      <span class="ls-grow" />
+                      <Copy what="the document" text={() => JSON.stringify(j().spec, null, 1)} />
                     </div>
-                  </void-tab-panel>
-                  <void-tab-panel tab="unit" label="Rendered unit">
-                    <div>
-                      <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
-                        <pre class="ls-pre">{rendered()!.unit}</pre>
-                      </Show>
-                    </div>
-                  </void-tab-panel>
-                </void-tabs>
-              </div>
-            </void-card>
+                    <pre class="ls-code" tabindex="0" role="region" aria-label="Text; scrolls">{JSON.stringify(j().spec, null, 1)}</pre>
+                  </div>
+                </void-tab-panel>
+              </void-tabs>
+            </Panel>
+
+            <Panel card="steps" title="Steps" flush meta={(j().run.steps ?? []).length > 0 ? `${(j().run.steps ?? []).length} of ${(j().spec.steps as unknown[]).length} started` : undefined}>
+              <Show when={(j().run.steps ?? []).length > 0} fallback={<Empty icon={<Icons.idle />} title="No step has started." />}>
+                <void-table class="ls-table ls-cards">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Step</th>
+                        <th>Outcome</th>
+                        <th class="ls-right">Exit code</th>
+                        <th class="ls-right">Spans</th>
+                        <th class="ls-right">Took</th>
+                        <th class="ls-right">Lowest memory seen</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={j().run.steps}>
+                        {(s) => (
+                          <tr>
+                            <td class="ls-mono" data-label="Step">
+                              {s.name}
+                            </td>
+                            <td data-label="Outcome" data-field="outcome">
+                              <State state={s.outcome} fallback="waiting" />
+                            </td>
+                            <td class="ls-right ls-num" data-label="Exit code" data-field="exit">
+                              {s.exit ?? ""}
+                            </td>
+                            <td class="ls-right ls-num" data-label="Spans">
+                              {s.spans}
+                            </td>
+                            <td class="ls-right ls-num" data-label="Took">
+                              {s.started_at && s.finished_at ? duration((Date.parse(s.finished_at) - Date.parse(s.started_at)) / 1000) : ""}
+                            </td>
+                            <td class="ls-right ls-num" data-label="Lowest memory">
+                              {s.min_mem_seen_gib !== undefined ? `${s.min_mem_seen_gib.toFixed(1)} GiB` : ""}
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </void-table>
+              </Show>
+            </Panel>
+
+            <Panel card="results" count={spanRows().length} title="Results" flush meta={`${spanRows().length} spans · numbers, booleans and short ids only`}>
+              <Show
+                when={spanRows().length > 0}
+                fallback={<Empty icon={<Icons.queue />} title="No results yet.">Each finished measurement appears here as a row.</Empty>}
+              >
+                <void-table hoverable class="ls-table ls-scroll" tabindex="0" role="region" aria-label="Results table; scrolls sideways">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Span</th>
+                        <For each={spanColumns()}>{(c) => <th class="ls-right">{c}</th>}</For>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={spanRows()}>
+                        {(row) => (
+                          <tr>
+                            <td class="ls-mono">{row.name}</td>
+                            <For each={spanColumns()}>{(c) => <td class="ls-num" classList={{ "ls-right": true, "ls-mono": !isNumber(row.data[c]) }}>{row.data[c] ?? ""}</td>}</For>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </void-table>
+              </Show>
+            </Panel>
+
+            <Panel card="journal" title="Server log counts" flush meta="while the job ran">
+              <Show when={j().run.journal} fallback={<Empty icon={<Icons.history />} title="Counted when the job ends." />}>
+                <Show when={j().run.journal!.error}>
+                  <p class="ls-muted ls-pad">
+                    The log could not be read: <span class="ls-mono">{j().run.journal!.error}</span>
+                  </p>
+                </Show>
+                <void-table class="ls-table">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Event and reason</th>
+                        <th class="ls-right">Lines</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={journal()}>
+                        {([name, n]) => (
+                          <tr>
+                            <td class="ls-mono">{name}</td>
+                            <td class="ls-right ls-num">{n}</td>
+                          </tr>
+                        )}
+                      </For>
+                      <tr>
+                        <td class="ls-mono">byte_capacity (any line)</td>
+                        <td class="ls-right ls-num">{j().run.journal!.byte_capacity}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </void-table>
+              </Show>
+            </Panel>
           </>
         )}
       </Show>
-    </div>
+    </>
   );
 }
