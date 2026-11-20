@@ -1,0 +1,104 @@
+# nexus configuration. Written by "nexus config init".
+# File: $XDG_CONFIG_HOME/nexus/config.yaml (usually ~/.config/nexus/config.yaml).
+# Every key can also come from the environment: NEXUS_ + the key in capitals, with "__"
+# between levels (server.base_url is NEXUS_SERVER__BASE_URL).
+# Keys marked REQUIRED have no default; the daemon names the missing one and stops.
+
+# Where the daemon serves its REST API and MCP endpoint. Loopback only.
+listen: 127.0.0.1:7391
+
+server:
+  # REQUIRED. Where the experiment tools and the runner reach the model server.
+  base_url: ""            # for example http://head.example.internal:8080
+  health_path: /health
+  health_timeout: 15m     # how long a restarted server may take to answer
+  health_poll: 10s
+
+baseline:
+  # REQUIRED. sha256 of the baseline unit file as installed on the test machine. The runner
+  # touches the unit only if it is this, or a variant the runner installed itself.
+  unit_sha256: ""
+  # What /props must report after the baseline is restored.
+  total_slots: 4
+  n_ctx: 204800
+
+machine:
+  adapter: ssh            # ssh, or fake (a local directory; for tests and dry runs)
+  # REQUIRED for ssh. A script called as: wrapper '<bash script>'. It runs the script on
+  # the test machine (for example: printf '%s\n' "$1" | ssh -o BatchMode=yes user@host bash -s).
+  ssh_wrapper: ""
+  fake_root: ""           # REQUIRED for fake
+  # Paths on the test machine, relative to the home directory there.
+  unit: .config/containers/systemd/gufo.container
+  backup: .local/share/nexus/gufo.container.baseline
+  service: gufo.service
+  command_timeout: 60s
+
+limits:
+  # Flags of the serve command a job may not change.
+  protected_flags: ["--host", "--port"]
+  # Volume host paths must be under one of these (relative to the remote home directory).
+  volume_host_prefixes: [".local/share/gufo/"]
+
+# REQUIRED. Each job's results go to <results_root>/<job id>/.
+results_root: ""          # for example ~/.local/share/nexus/results
+
+ntfy:
+  # A file holding the ntfy base URL (so the URL stays out of this file), or the URL itself.
+  # With neither, nothing is posted.
+  url_file: ""            # for example ~/.config/nexus/ntfy-url
+  url: ""
+  # The default topic for jobs that name none; it also gets the runner's urgent posts.
+  topic: nexus
+
+runner:
+  guard_poll: 20s         # how often MemAvailable is read while a step runs
+  guard_max_read_failures: 6
+  idle_poll: 15s          # how long an empty queue sleeps
+  max_resumes: 2          # how often a job is resumed after runner restarts
+  shutdown_timeout: 20m   # on stop the runner restores the baseline first
+
+# Guard defaults for jobs that set none.
+guards:
+  min_mem_available_gib: 6
+  step_timeout_min: 180
+  job_timeout_min: 720
+
+# Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
+db: ""
+log_level: info           # debug, info, warn, error
+
+# REQUIRED. The allowlist of experiment tools. A job step names one of these.
+#   argv         run as is, then the job's args, then the injected flags; use absolute paths
+#   cwd          working directory
+#   subcommands  the job's first argument must be one of these
+#   inject       flag -> out (the step's result directory), job_dir, job_id, server_flags or
+#                base_url; a job may not pass an injected flag itself
+#   forbid       flags a job may not pass
+#   restrict     flag -> the only values it may take (restrict_optional: true lets a job
+#                leave the flag out)
+#   resumable    the tool skips finished work when run again with the same --out
+tools: {}
+#  compaction_cost:
+#    argv: [python3, -I, /path/to/repo/docs/inference/compaction/compaction_cost.py]
+#    cwd: /path/to/repo/docs/inference/compaction
+#    subcommands: [exp1, exp3]
+#    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+#    forbid: ["--models"]
+#    restrict: {"--model-label": [qwen, qwen-nothink, qwen-fast, qwen-b512]}
+#    restrict_optional: true
+#    resumable: true
+#  compaction_aggregate:
+#    argv: [python3, -I, /path/to/repo/docs/inference/compaction/compaction_cost.py, aggregate]
+#    cwd: /path/to/repo/docs/inference/compaction
+#    inject: {"--in": job_dir}
+#    resumable: true
+#  run_bench:
+#    # run_bench.py has no --base-url: its --model-label picks the server from models.json,
+#    # so only labels that point at this server are listed.
+#    argv: [python3, -I, /path/to/repo/docs/inference/compaction/run_bench.py]
+#    cwd: /path/to/repo/docs/inference/compaction
+#    subcommands: [probe, run, e2e]
+#    forbid: ["--models"]
+#    restrict: {"--model-label": [qwen, qwen-nothink, qwen-fast, qwen-b512]}
+#    resumable: false

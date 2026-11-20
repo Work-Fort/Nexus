@@ -1,0 +1,140 @@
+package domain
+
+import (
+	"context"
+	"io"
+)
+
+// JobStore keeps jobs. NextPending is the queue: one ordered query.
+type JobStore interface {
+	// CreateJob stores a new pending job. An empty ID is filled in by the store.
+	CreateJob(ctx context.Context, j *Job) error
+	GetJob(ctx context.Context, id string) (*Job, error)
+	// ListJobs returns one page and the total number of matches.
+	ListJobs(ctx context.Context, f JobFilter) ([]*Job, int, error)
+	// UpdateJob saves the run record, times and error. It does not change state or priority.
+	UpdateJob(ctx context.Context, j *Job) error
+	// SetPriority changes a pending job's priority; ErrNotPending otherwise.
+	SetPriority(ctx context.Context, id string, priority int) error
+	// NextPending returns the pending job to run next: highest priority; among equals one
+	// whose server configuration is installedKey; then the oldest. ErrNotFound when none.
+	NextPending(ctx context.Context, installedKey string) (*Job, error)
+	CountJobs(ctx context.Context) (map[JobState]int, error)
+}
+
+// JobStateStore persists the state machine's state and the cancel request.
+type JobStateStore interface {
+	JobState(ctx context.Context, id string) (JobState, error)
+	SetJobState(ctx context.Context, id string, s JobState) error
+	RequestCancel(ctx context.Context, id string) error
+}
+
+// SpanStore keeps the cleaned spans of a job.
+type SpanStore interface {
+	// SaveSpan stores a span once; it reports false when the span was already stored.
+	SaveSpan(ctx context.Context, s Span) (bool, error)
+	ListSpans(ctx context.Context, jobID string) ([]Span, error)
+}
+
+// SettingStore keeps small named values: the pause and halt flags, the machine state, the
+// cached baseline unit.
+type SettingStore interface {
+	GetSetting(ctx context.Context, key string) (string, bool, error)
+	SetSetting(ctx context.Context, key, value string) error
+	DeleteSetting(ctx context.Context, key string) error
+}
+
+// HealthChecker answers whether the store works.
+type HealthChecker interface {
+	Ping(ctx context.Context) error
+}
+
+// Store combines the storage ports for the composition root.
+type Store interface {
+	JobStore
+	JobStateStore
+	SpanStore
+	SettingStore
+	HealthChecker
+	io.Closer
+}
+
+// UnitControl reads and replaces the model server's unit file on the test machine.
+type UnitControl interface {
+	UnitSHA(ctx context.Context) (string, error)
+	// BackupSHA returns "" when there is no backup.
+	BackupSHA(ctx context.Context) (string, error)
+	ReadUnit(ctx context.Context) (string, error)
+	ReadBackup(ctx context.Context) (string, error)
+	// BackupUnit copies the installed unit over the backup.
+	BackupUnit(ctx context.Context) error
+	RestoreBackup(ctx context.Context) error
+	// WriteUnit installs unit text; mkdirs are directories under the home directory to create.
+	WriteUnit(ctx context.Context, text string, mkdirs []string) error
+}
+
+// ServiceControl restarts the model server's service.
+type ServiceControl interface {
+	// RestartService reloads units, stops the service and starts it without waiting.
+	RestartService(ctx context.Context) error
+	ServiceState(ctx context.Context) (string, error)
+}
+
+// MachineProbe reads facts from the test machine.
+type MachineProbe interface {
+	ImageExists(ctx context.Context, ref string) (bool, error)
+	MemAvailableGiB(ctx context.Context) (float64, error)
+	// Now returns the machine's time as "YYYY-MM-DD HH:MM:SS".
+	Now(ctx context.Context) (string, error)
+	Journal(ctx context.Context, since string) (JournalCounts, error)
+}
+
+// Machine is everything done on the test machine.
+type Machine interface {
+	UnitControl
+	ServiceControl
+	MachineProbe
+	io.Closer
+}
+
+// ModelServer is the model server's HTTP side.
+type ModelServer interface {
+	Healthy(ctx context.Context) bool
+	Props(ctx context.Context) (Props, error)
+}
+
+// Notifier posts one notification.
+type Notifier interface {
+	Notify(ctx context.Context, n Notification) error
+}
+
+// StepCommand is a fully built step invocation.
+type StepCommand struct {
+	Argv    []string
+	Dir     string
+	LogPath string
+}
+
+// StepRunner starts experiment tools as subprocesses, never through a shell.
+type StepRunner interface {
+	Start(ctx context.Context, c StepCommand) (StepProcess, error)
+	// KillOrphan kills a step process group left by an earlier runner, if its command
+	// line still holds marker.
+	KillOrphan(ctx context.Context, pid int, marker string) bool
+}
+
+// StepProcess is a running step.
+type StepProcess interface {
+	PID() int
+	Done() <-chan struct{}
+	// ExitCode is valid after Done is closed.
+	ExitCode() int
+	// Stop ends the whole process group and waits for it.
+	Stop(ctx context.Context)
+}
+
+// SpanSource reads the raw spans a step has written to its result directory.
+type SpanSource interface {
+	// ReadSpans calls fn for each span file under dir whose name skip does not report.
+	ReadSpans(ctx context.Context, dir string, skip func(name string) bool, fn func(name string, raw map[string]any)) error
+}

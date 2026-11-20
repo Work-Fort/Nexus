@@ -1,0 +1,103 @@
+// Package client is a small REST client for the nexus daemon, used by the command line.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Client talks to a daemon on a loopback address.
+type Client struct {
+	base string
+	http *http.Client
+}
+
+// New returns a client for the daemon at addr (host:port).
+func New(addr string) *Client {
+	return &Client{base: "http://" + addr, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+}
+
+// APIError is an error answer from the daemon.
+type APIError struct {
+	Status   int
+	Title    string
+	Detail   string
+	Problems []string
+}
+
+func (e *APIError) Error() string {
+	msg := e.Detail
+	if msg == "" {
+		msg = e.Title
+	}
+	if len(e.Problems) > 0 {
+		msg += ":\n  " + strings.Join(e.Problems, "\n  ")
+	}
+	return msg
+}
+
+// Do sends one request and returns the response body. Answers of 400 and above become an
+// *APIError.
+func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the nexus daemon is not reachable at %s (start it with: nexus daemon)", strings.TrimPrefix(c.base, "http://"))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		var doc struct {
+			Title  string `json:"title"`
+			Detail string `json:"detail"`
+			Errors []struct {
+				Message string `json:"message"`
+			} `json:"errors"`
+		}
+		_ = json.Unmarshal(b, &doc)
+		e := &APIError{Status: resp.StatusCode, Title: doc.Title, Detail: doc.Detail}
+		for _, d := range doc.Errors {
+			e.Problems = append(e.Problems, d.Message)
+		}
+		if e.Title == "" && e.Detail == "" {
+			e.Title = resp.Status
+		}
+		return nil, e
+	}
+	return b, nil
+}
+
+// JSON sends a request and decodes the answer into out.
+func (c *Client) JSON(ctx context.Context, method, path string, body []byte, out any) error {
+	b, err := c.Do(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(b, out); err != nil {
+		return errors.New("the daemon's answer is not JSON")
+	}
+	return nil
+}

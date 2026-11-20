@@ -1,0 +1,547 @@
+package domain
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Patterns every job-supplied value must match before it can reach a unit file, a command
+// line or the test machine.
+var (
+	idRE      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,47}$`)
+	ownerRE   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`)
+	flagRE    = regexp.MustCompile(`^--[a-z0-9-]+$`)
+	valueRE   = regexp.MustCompile(`^[A-Za-z0-9_./:=,+-]+$`)
+	tagRE     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	relPathRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/?$`)
+	cPathRE   = regexp.MustCompile(`^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
+	topicRE   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	ctrlRE    = regexp.MustCompile(`[\x00-\x1f\x7f]`)
+)
+
+// Priority bounds. Higher runs first.
+const (
+	MinPriority = -100
+	MaxPriority = 100
+)
+
+// Inject kinds: what the queue puts behind a flag it adds to a step itself.
+const (
+	InjectOut         = "out"          // the step's result directory
+	InjectJobDir      = "job_dir"      // the job's result directory
+	InjectJobID       = "job_id"       // the job id (the configuration tag)
+	InjectServerFlags = "server_flags" // the server's flags as one string
+	InjectBaseURL     = "base_url"     // the configured model server
+)
+
+// Tool is one allowlisted experiment tool.
+type Tool struct {
+	Argv        []string            `json:"argv"`
+	Cwd         string              `json:"cwd,omitempty"`
+	Subcommands []string            `json:"subcommands,omitempty"`
+	Inject      map[string]string   `json:"inject,omitempty"`   // flag -> inject kind
+	Forbid      []string            `json:"forbid,omitempty"`   // flags a job may not pass
+	Restrict    map[string][]string `json:"restrict,omitempty"` // flag -> the only values allowed
+	// RestrictOptional: restricted flags may be left out.
+	RestrictOptional bool `json:"restrict_optional,omitempty"`
+	Resumable        bool `json:"resumable"`
+}
+
+// Policy is what jobs are checked against. It comes from configuration.
+type Policy struct {
+	Tools              map[string]Tool
+	ProtectedFlags     []string
+	VolumeHostPrefixes []string
+	ServerBaseURL      string
+	DefaultTopic       string
+	DefaultGuards      Guards
+}
+
+// ValidID reports whether s can be a job id.
+func ValidID(s string) bool {
+	return idRE.MatchString(s) && !strings.HasSuffix(s, ".status") && !strings.HasSuffix(s, ".cancel")
+}
+
+// ValidOwner reports whether s can be an owner name.
+func ValidOwner(s string) bool { return ownerRE.MatchString(s) }
+
+// ValidTopic reports whether s is a plain ntfy topic name.
+func ValidTopic(s string) bool { return topicRE.MatchString(s) }
+
+// ValidPriority reports whether p is in range.
+func ValidPriority(p int) bool { return p >= MinPriority && p <= MaxPriority }
+
+// ParseJob checks a job document against the policy and returns it with defaults filled in.
+// On failure the error is a *ValidationError listing every problem.
+func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
+	}
+	var errs []string
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true}
+	var unknown []string
+	for k := range doc {
+		if !known[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		errs = append(errs, "unknown fields: "+ctrlRE.ReplaceAllString(strings.Join(unknown, ", "), "?"))
+	}
+	job := &JobSpec{Guards: p.DefaultGuards, Notify: Notify{Topic: p.DefaultTopic, Spans: true}}
+
+	if v, ok := doc["id"]; ok {
+		if json.Unmarshal(v, &job.ID) != nil || !ValidID(job.ID) {
+			errs = append(errs, "id: letters, digits, '.', '_' and '-' only, at most 48, not starting with '.' or '-' (leave it out to get one assigned)")
+		}
+	}
+	if json.Unmarshal(doc["owner"], &job.Owner) != nil || !ValidOwner(job.Owner) {
+		errs = append(errs, "owner: a short name (letters, digits, '.', '_', '-')")
+	}
+	if v, ok := doc["priority"]; ok {
+		n, ok := strictInt(v)
+		if !ok || !ValidPriority(n) {
+			errs = append(errs, fmt.Sprintf("priority: an integer from %d to %d", MinPriority, MaxPriority))
+		}
+		job.Priority = n
+	}
+	if v, ok := doc["notes"]; ok {
+		if json.Unmarshal(v, &job.Notes) != nil || len(job.Notes) > 2000 {
+			errs = append(errs, "notes: text of at most 2000 characters")
+		}
+	}
+	if v, ok := doc["server"]; ok {
+		spec, problems := parseServer(v, p)
+		errs = append(errs, problems...)
+		job.Server = spec
+	} else {
+		job.Server = ServerSpec{Baseline: true}
+	}
+	steps, problems := parseSteps(doc["steps"], p)
+	errs = append(errs, problems...)
+	job.Steps = steps
+
+	if v, ok := doc["guards"]; ok {
+		var g map[string]json.RawMessage
+		if json.Unmarshal(v, &g) != nil || g == nil {
+			errs = append(errs, "guards: an object with min_mem_available_gib, step_timeout_min, job_timeout_min")
+		}
+		for k, raw := range g {
+			var f float64
+			isNum := len(raw) > 0 && raw[0] != '"' && raw[0] != 't' && raw[0] != 'f' && raw[0] != 'n' && json.Unmarshal(raw, &f) == nil
+			switch k {
+			case "min_mem_available_gib":
+				if !isNum || f < 0 || f > 512 {
+					errs = append(errs, "guards.min_mem_available_gib: a number from 0 to 512")
+				}
+				job.Guards.MinMemAvailableGiB = f
+			case "step_timeout_min", "job_timeout_min":
+				if !isNum || f < 1 || f > 2880 {
+					errs = append(errs, "guards."+k+": a number of minutes from 1 to 2880")
+				}
+				if k == "step_timeout_min" {
+					job.Guards.StepTimeoutMin = f
+				} else {
+					job.Guards.JobTimeoutMin = f
+				}
+			default:
+				errs = append(errs, "guards: unknown key (allowed: min_mem_available_gib, step_timeout_min, job_timeout_min)")
+			}
+		}
+	}
+	if v, ok := doc["notify"]; ok {
+		var n map[string]json.RawMessage
+		if json.Unmarshal(v, &n) != nil || n == nil {
+			errs = append(errs, "notify: an object with topic and spans")
+		}
+		for k, raw := range n {
+			switch k {
+			case "topic":
+				if json.Unmarshal(raw, &job.Notify.Topic) != nil || !ValidTopic(job.Notify.Topic) {
+					errs = append(errs, "notify.topic: a plain ntfy topic name")
+				}
+			case "spans":
+				s := string(bytes.TrimSpace(raw))
+				if s != "true" && s != "false" {
+					errs = append(errs, "notify.spans: true or false")
+				}
+				job.Notify.Spans = s == "true"
+			default:
+				errs = append(errs, "notify: unknown key (allowed: topic, spans)")
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return nil, &ValidationError{Problems: errs}
+	}
+	return job, nil
+}
+
+// strictInt accepts a JSON integer only (no strings, booleans or fractions).
+func strictInt(raw json.RawMessage) (int, bool) {
+	s := string(bytes.TrimSpace(raw))
+	if !regexp.MustCompile(`^-?[0-9]{1,9}$`).MatchString(s) {
+		return 0, false
+	}
+	var n int
+	return n, json.Unmarshal(raw, &n) == nil
+}
+
+// parseServer reads the "server" field. With a nil policy only the syntax rules apply.
+func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if s == "baseline" {
+			return ServerSpec{Baseline: true}, nil
+		}
+		return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only`}
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only`}
+	}
+	for k := range doc {
+		if k != "image_tag" && k != "flags" && k != "volumes" {
+			return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only (a job never supplies a whole unit)`}
+		}
+	}
+	if len(doc) == 0 {
+		return ServerSpec{}, []string{`server: an empty variant; write "baseline" instead`}
+	}
+	var errs []string
+	spec := ServerSpec{}
+	if v, ok := doc["image_tag"]; ok {
+		if json.Unmarshal(v, &spec.ImageTag) != nil || !tagRE.MatchString(spec.ImageTag) {
+			errs = append(errs, "server.image_tag: must look like 0.35.0")
+		}
+	}
+	if v, ok := doc["flags"]; ok {
+		var flags map[string]json.RawMessage
+		if json.Unmarshal(v, &flags) != nil || flags == nil || len(flags) > 40 {
+			errs = append(errs, "server.flags: a map of flag to value (at most 40)")
+		}
+		spec.Flags = map[string]FlagEdit{}
+		for name, rv := range flags {
+			if !flagRE.MatchString(name) || len(name) > 64 {
+				errs = append(errs, "server.flags: bad flag name (must match ^--[a-z0-9-]+$)")
+				continue
+			}
+			if p != nil && contains(p.ProtectedFlags, name) {
+				errs = append(errs, "server.flags: "+name+" may not be changed by a job")
+			}
+			edit, ok := parseFlagValue(rv)
+			if !ok {
+				errs = append(errs, "server.flags: bad value for "+name+" (a string matching ^[A-Za-z0-9_./:=,+-]+$, an integer, true, or null)")
+			}
+			spec.Flags[name] = edit
+		}
+	}
+	if v, ok := doc["volumes"]; ok {
+		var vols map[string]json.RawMessage
+		if json.Unmarshal(v, &vols) != nil || vols == nil || len(vols) > 8 {
+			errs = append(errs, "server.volumes: a map of host path to container path (at most 8)")
+		}
+		spec.Volumes = map[string]string{}
+		for host, rv := range vols {
+			rel, ok := HostRel(host)
+			allowed := p == nil
+			if p != nil {
+				for _, pre := range p.VolumeHostPrefixes {
+					if strings.HasPrefix(rel, pre) && len(rel) > len(pre) {
+						allowed = true
+					}
+				}
+			}
+			if !ok || !allowed {
+				errs = append(errs, "server.volumes: a host path must be under an allowed directory of the home directory, written ~/..., without '..'")
+				continue
+			}
+			var c string
+			cpath, mode, _ := strings.Cut(c, ":")
+			if json.Unmarshal(rv, &c) == nil {
+				cpath, mode, _ = strings.Cut(c, ":")
+			}
+			if !cPathRE.MatchString(cpath) || hasDotDot(cpath) || (mode != "" && mode != "ro") || len(cpath) > 200 {
+				errs = append(errs, "server.volumes: bad container path (an absolute path, optionally ending in :ro)")
+				continue
+			}
+			spec.Volumes[host] = c
+		}
+	}
+	return spec, errs
+}
+
+func parseFlagValue(raw json.RawMessage) (FlagEdit, bool) {
+	s := string(bytes.TrimSpace(raw))
+	switch {
+	case s == "null":
+		return FlagEdit{Remove: true}, true
+	case s == "true":
+		return FlagEdit{Bare: true}, true
+	case regexp.MustCompile(`^-?[0-9]{1,18}$`).MatchString(s):
+		return FlagEdit{Value: s}, true
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil || !valueRE.MatchString(v) || len(v) > 200 || strings.HasPrefix(v, "--") {
+		return FlagEdit{}, false
+	}
+	return FlagEdit{Value: v}, true
+}
+
+// HostRel turns "~/x/y" or "%h/x/y" into "x/y". Anything else is refused.
+func HostRel(h string) (string, bool) {
+	if len(h) > 200 {
+		return "", false
+	}
+	for _, pre := range []string{"~/", "%h/"} {
+		if strings.HasPrefix(h, pre) {
+			rel := strings.TrimRight(h[len(pre):], "/")
+			if !relPathRE.MatchString(rel) || hasDotDot(rel) {
+				return "", false
+			}
+			for _, part := range strings.Split(rel, "/") {
+				if part == "." {
+					return "", false
+				}
+			}
+			return rel, true
+		}
+	}
+	return "", false
+}
+
+// ValidRelPath reports whether p is a plain path relative to a home directory.
+func ValidRelPath(p string) bool { return relPathRE.MatchString(p) && !hasDotDot(p) }
+
+func hasDotDot(p string) bool {
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// reservedHit reports the reserved flag that arg names. The Python tools use argparse, which
+// accepts unique prefixes (--ou for --out), so a prefix of a reserved flag counts too.
+func reservedHit(arg string, reserved []string) string {
+	head, _, _ := strings.Cut(arg, "=")
+	if !strings.HasPrefix(head, "--") || len(head) < 3 {
+		return ""
+	}
+	for _, r := range reserved {
+		if strings.HasPrefix(r, head) {
+			return r
+		}
+	}
+	return ""
+}
+
+func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
+	var docs []map[string]json.RawMessage
+	if json.Unmarshal(raw, &docs) != nil || len(docs) < 1 || len(docs) > 20 {
+		return nil, []string{"steps: a list of 1 to 20 steps"}
+	}
+	var errs []string
+	var out []Step
+	for i, d := range docs {
+		w := fmt.Sprintf("step %d", i+1)
+		bad := d == nil
+		for k := range d {
+			if k != "tool" && k != "args" && k != "timeout_min" {
+				bad = true
+			}
+		}
+		if bad {
+			errs = append(errs, w+": an object with tool, args and optionally timeout_min")
+			continue
+		}
+		var name string
+		tool, ok := Tool{}, false
+		if json.Unmarshal(d["tool"], &name) == nil {
+			tool, ok = p.Tools[name]
+		}
+		if !ok {
+			errs = append(errs, w+": the tool is not in the allowlist ("+strings.Join(toolNames(p), ", ")+")")
+			continue
+		}
+		args := []string{}
+		if v, has := d["args"]; has {
+			if json.Unmarshal(v, &args) != nil || args == nil || len(args) > 100 {
+				errs = append(errs, w+": args must be a list of at most 100 strings")
+				continue
+			}
+		}
+		long := false
+		for _, a := range args {
+			if len(a) > 300 || ctrlRE.MatchString(a) {
+				long = true
+			}
+		}
+		if long {
+			errs = append(errs, w+": an argument is too long or holds a control character")
+			continue
+		}
+		if len(tool.Subcommands) > 0 && (len(args) == 0 || !contains(tool.Subcommands, args[0])) {
+			errs = append(errs, w+": the first argument must be one of "+strings.Join(tool.Subcommands, ", "))
+		}
+		baseFlag := ""
+		var reserved []string
+		for flag, kind := range tool.Inject {
+			if kind == InjectBaseURL {
+				baseFlag = flag
+			} else {
+				reserved = append(reserved, flag)
+			}
+		}
+		reserved = append(reserved, tool.Forbid...)
+		sort.Strings(reserved)
+		value := func(n int) (string, bool) {
+			if _, v, has := strings.Cut(args[n], "="); has {
+				return v, true
+			}
+			if n+1 < len(args) {
+				return args[n+1], true
+			}
+			return "", false
+		}
+		kept := []string{}
+		for n := 0; n < len(args); n++ {
+			a := args[n]
+			if hit := reservedHit(a, reserved); hit != "" {
+				errs = append(errs, w+": "+hit+" is set by the queue or forbidden; a job may not pass it")
+				continue
+			}
+			if baseFlag != "" && reservedHit(a, []string{baseFlag}) != "" {
+				if v, has := value(n); !has || v != p.ServerBaseURL {
+					errs = append(errs, w+": "+baseFlag+" may only name the configured server")
+				}
+				if !strings.Contains(a, "=") {
+					n++
+				}
+				continue // the queue adds it itself
+			}
+			kept = append(kept, a)
+		}
+		for _, flag := range sortedKeys(tool.Restrict) {
+			allowed := tool.Restrict[flag]
+			seen := false
+			for n, a := range args {
+				if reservedHit(a, []string{flag}) == "" {
+					continue
+				}
+				seen = true
+				if v, has := value(n); !has || !contains(allowed, v) {
+					errs = append(errs, w+": "+flag+" must be one of "+strings.Join(allowed, ", "))
+				}
+			}
+			if !seen && !tool.RestrictOptional {
+				errs = append(errs, w+": "+flag+" must be given (one of "+strings.Join(allowed, ", ")+")")
+			}
+		}
+		st := Step{Tool: name, Args: kept}
+		if v, has := d["timeout_min"]; has {
+			if json.Unmarshal(v, &st.TimeoutMin) != nil || st.TimeoutMin < 1 || st.TimeoutMin > 2880 || v[0] == '"' {
+				errs = append(errs, w+": timeout_min must be a number of minutes from 1 to 2880")
+			}
+		}
+		out = append(out, st)
+	}
+	return out, errs
+}
+
+func toolNames(p *Policy) []string { return sortedKeys(p.Tools) }
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// StepName is the name of step i (0-based): its result directory and its label in posts.
+func StepName(i int, s Step) string {
+	name := fmt.Sprintf("%02d-%s", i+1, s.Tool)
+	if len(s.Args) > 0 && idRE.MatchString(s.Args[0]) {
+		name += "-" + s.Args[0]
+	}
+	return name
+}
+
+// BuildArgv returns the full command line of a step: the tool's argv, the job's arguments,
+// then the flags the queue injects.
+func BuildArgv(t Tool, s Step, values map[string]string) []string {
+	argv := append([]string{}, t.Argv...)
+	argv = append(argv, s.Args...)
+	for _, flag := range sortedKeys(t.Inject) {
+		argv = append(argv, flag, values[t.Inject[flag]])
+	}
+	return argv
+}
+
+// JobFormat describes the job document for clients that write jobs.
+type JobFormat struct {
+	Fields         map[string]string `json:"fields"`
+	Example        json.RawMessage   `json:"example"`
+	Tools          map[string]Tool   `json:"tools"`
+	ServerRules    map[string]string `json:"server_rules"`
+	ProtectedFlags []string          `json:"protected_flags"`
+	VolumePrefixes []string          `json:"volume_host_prefixes"`
+	GuardDefaults  Guards            `json:"guard_defaults"`
+	DefaultTopic   string            `json:"default_topic"`
+	PriorityRange  [2]int            `json:"priority_range"`
+	States         []string          `json:"states"`
+	Results        string            `json:"results"`
+}
+
+// DescribeFormat builds the job format description from the policy.
+func DescribeFormat(p *Policy) JobFormat {
+	states := make([]string, 0, 8)
+	for _, s := range AllJobStates() {
+		states = append(states, s.String())
+	}
+	return JobFormat{
+		Fields: map[string]string{
+			"id":       "optional; letters, digits, '.', '_', '-', at most 48; names the results directory and the configuration tag of every step; never reused; assigned when left out",
+			"owner":    "required; a short name (letters, digits, '.', '_', '-')",
+			"priority": fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
+			"notes":    "optional free text for people; never posted or logged",
+			"server":   `"baseline" (default), or an object of edits to the baseline unit: image_tag, flags, volumes`,
+			"steps":    "1 to 20 objects {tool, args, timeout_min?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell",
+			"guards":   "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
+			"notify":   "optional {topic, spans}; spans=false posts only the start and the finish of the job",
+		},
+		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),
+		Tools:   p.Tools,
+		ServerRules: map[string]string{
+			"image_tag": "X.Y.Z; the image must already be on the test machine",
+			"flags":     "map of flag (^--[a-z0-9-]+$) to value: a string (^[A-Za-z0-9_./:=,+-]+$) or integer replaces the flag's value in place, or adds the flag at the end of the command if the baseline lacks it; null removes the flag; true adds a flag without a value",
+			"volumes":   "map of host path (~/<allowed prefix>..., no '..') to container path (absolute, optional :ro)",
+			"whole":     "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
+		},
+		ProtectedFlags: p.ProtectedFlags,
+		VolumePrefixes: p.VolumeHostPrefixes,
+		GuardDefaults:  p.DefaultGuards,
+		DefaultTopic:   p.DefaultTopic,
+		PriorityRange:  [2]int{MinPriority, MaxPriority},
+		States:         states,
+		Results:        "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
+	}
+}

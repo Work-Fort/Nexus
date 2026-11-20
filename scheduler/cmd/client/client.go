@@ -1,0 +1,230 @@
+// Package client holds the command-line verbs. Each is a thin call to the daemon's REST API.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	api "nexus/internal/client"
+)
+
+func readJob(path string) ([]byte, error) {
+	if path == "-" {
+		return io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s", path)
+	}
+	return b, nil
+}
+
+func printJSON(w io.Writer, b []byte) {
+	var buf bytes.Buffer
+	if json.Indent(&buf, b, "", " ") == nil {
+		b = buf.Bytes()
+	}
+	_, _ = fmt.Fprintln(w, string(b))
+}
+
+type jobView struct {
+	ID       string `json:"id"`
+	Owner    string `json:"owner"`
+	Priority int    `json:"priority"`
+	State    string `json:"state"`
+	Error    string `json:"error"`
+}
+
+// Commands returns the client verbs. addr yields the daemon's address.
+func Commands(addr func() string) []*cobra.Command {
+	c := func() *api.Client { return api.New(addr()) }
+	call := func(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+		return c().Do(ctx, method, path, body)
+	}
+
+	add := &cobra.Command{Use: "add JOB.json", Short: "Check a job file and put it in the queue (- reads standard input)", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			doc, err := readJob(args[0])
+			if err != nil {
+				return err
+			}
+			var j jobView
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs", doc, &j); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "queued %s (priority %d)\n", j.ID, j.Priority)
+			return nil
+		}}
+
+	validate := &cobra.Command{Use: "validate JOB.json", Short: "Check a job file without queueing it", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			doc, err := readJob(args[0])
+			if err != nil {
+				return err
+			}
+			if _, err := call(cmd.Context(), http.MethodPost, "/v1/jobs/validate", doc); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "ok")
+			return nil
+		}}
+
+	render := &cobra.Command{Use: "render JOB.json", Short: "Print the unit a job would install and its diff against the baseline; changes nothing", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			doc, err := readJob(args[0])
+			if err != nil {
+				return err
+			}
+			var r struct {
+				Unit, Diff, SHA256 string
+			}
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/render", doc, &r); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			_, _ = fmt.Fprint(out, r.Unit)
+			_, _ = fmt.Fprintf(out, "\n--- diff against the baseline (variant sha256 %s)\n%s", r.SHA256, r.Diff)
+			return nil
+		}}
+
+	var state, owner string
+	var limit, offset int
+	var asJSON bool
+	list := &cobra.Command{Use: "list", Short: "List jobs: the active one, the queue in run order, then finished jobs", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			q := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
+			if state != "" {
+				q.Set("state", state)
+			}
+			if owner != "" {
+				q.Set("owner", owner)
+			}
+			b, err := call(cmd.Context(), http.MethodGet, "/v1/jobs?"+q.Encode(), nil)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				printJSON(cmd.OutOrStdout(), b)
+				return nil
+			}
+			var page struct {
+				Jobs []struct {
+					jobView
+					Server      string     `json:"server"`
+					Steps       int        `json:"steps"`
+					StepsDone   int        `json:"steps_done"`
+					SubmittedAt time.Time  `json:"submitted_at"`
+					StartedAt   *time.Time `json:"started_at"`
+					FinishedAt  *time.Time `json:"finished_at"`
+				} `json:"jobs"`
+				Total int `json:"total"`
+			}
+			if err := json.Unmarshal(b, &page); err != nil {
+				return err
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tSERVER\tSTEPS\tWHEN (UTC)\tERROR")
+			for _, j := range page.Jobs {
+				when := j.SubmittedAt
+				if j.StartedAt != nil {
+					when = *j.StartedAt
+				}
+				if j.FinishedAt != nil {
+					when = *j.FinishedAt
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%d/%d\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, j.Server,
+					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error)
+			}
+			_ = tw.Flush()
+			if page.Total > len(page.Jobs) {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "(%d of %d jobs; use --limit and --offset)\n", len(page.Jobs), page.Total)
+			}
+			return nil
+		}}
+	list.Flags().StringVar(&state, "state", "", "only these states, comma-separated")
+	list.Flags().StringVar(&owner, "owner", "", "only this owner's jobs")
+	list.Flags().IntVar(&limit, "limit", 100, "page size")
+	list.Flags().IntVar(&offset, "offset", 0, "jobs to skip")
+	list.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+
+	status := &cobra.Command{Use: "status [ID]", Short: "The queue's state, or one job with its step results and spans", Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "/v1/queue"
+			if len(args) == 1 {
+				path = "/v1/jobs/" + url.PathEscape(args[0])
+			}
+			b, err := call(cmd.Context(), http.MethodGet, path, nil)
+			if err != nil {
+				return err
+			}
+			printJSON(cmd.OutOrStdout(), b)
+			return nil
+		}}
+
+	cancel := &cobra.Command{Use: "cancel ID", Short: "Cancel a job (pending: removed; running: the step is stopped, the baseline restored)", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var j jobView
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/"+url.PathEscape(args[0])+"/cancel", nil, &j); err != nil {
+				return err
+			}
+			if j.State == "cancelled" {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cancelled %s\n", j.ID)
+			} else {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cancel requested for %s (%s): the runner stops the step, then restores the baseline\n", j.ID, j.State)
+			}
+			return nil
+		}}
+
+	reprioritize := &cobra.Command{Use: "reprioritize ID N", Short: "Change the priority of a pending job (-100 to 100; higher runs first)", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := strconv.Atoi(args[1])
+			if err != nil {
+				return fmt.Errorf("priority must be an integer")
+			}
+			body, _ := json.Marshal(map[string]int{"priority": n})
+			var j jobView
+			if err := c().JSON(cmd.Context(), http.MethodPut, "/v1/jobs/"+url.PathEscape(args[0])+"/priority", body, &j); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s now has priority %d\n", j.ID, j.Priority)
+			return nil
+		}}
+
+	queueVerb := func(use, short, path, said string) *cobra.Command {
+		return &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				if _, err := call(cmd.Context(), http.MethodPost, path, nil); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), said)
+				return nil
+			}}
+	}
+	format := &cobra.Command{Use: "format", Short: "Print the job format: fields, allowlisted tools, server rules, guard defaults", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, err := call(cmd.Context(), http.MethodGet, "/v1/job-format", nil)
+			if err != nil {
+				return err
+			}
+			printJSON(cmd.OutOrStdout(), b)
+			return nil
+		}}
+
+	return []*cobra.Command{add, validate, render, list, status, cancel, reprioritize, format,
+		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
+			"paused: the runner finishes the current job, restores the baseline and waits"),
+		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
+		queueVerb("unhalt", "Clear the halt flag after a fatal error has been looked at", "/v1/queue/unhalt", "halt flag cleared"),
+	}
+}

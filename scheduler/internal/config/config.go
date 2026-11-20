@@ -1,0 +1,311 @@
+// Package config loads nexus's configuration (koanf: a YAML file, then the environment)
+// and knows the XDG paths.
+package config
+
+import (
+	_ "embed"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/env"
+	"github.com/knadh/koanf/providers/file"
+	"github.com/knadh/koanf/v2"
+
+	"nexus/internal/domain"
+)
+
+// Name is the service name: directories, the environment prefix and the MCP server name.
+const Name = "nexus"
+
+// Starter is the commented configuration file "nexus config init" writes.
+//
+//go:embed config.example.yaml
+var Starter []byte
+
+// Tool is one allowlist entry as written in the configuration file.
+type Tool struct {
+	Argv             []string            `koanf:"argv"`
+	Cwd              string              `koanf:"cwd"`
+	Subcommands      []string            `koanf:"subcommands"`
+	Inject           map[string]string   `koanf:"inject"`
+	Forbid           []string            `koanf:"forbid"`
+	Restrict         map[string][]string `koanf:"restrict"`
+	RestrictOptional bool                `koanf:"restrict_optional"`
+	Resumable        bool                `koanf:"resumable"`
+}
+
+// Config is everything machine-specific. Nothing about a machine is compiled in.
+type Config struct {
+	Listen string `koanf:"listen"`
+	Server struct {
+		BaseURL       string        `koanf:"base_url"`
+		HealthPath    string        `koanf:"health_path"`
+		HealthTimeout time.Duration `koanf:"health_timeout"`
+		HealthPoll    time.Duration `koanf:"health_poll"`
+	} `koanf:"server"`
+	Baseline struct {
+		UnitSHA256 string `koanf:"unit_sha256"`
+		TotalSlots int    `koanf:"total_slots"`
+		NCtx       int    `koanf:"n_ctx"`
+	} `koanf:"baseline"`
+	Machine struct {
+		Adapter        string        `koanf:"adapter"`
+		SSHWrapper     string        `koanf:"ssh_wrapper"`
+		FakeRoot       string        `koanf:"fake_root"`
+		Unit           string        `koanf:"unit"`
+		Backup         string        `koanf:"backup"`
+		Service        string        `koanf:"service"`
+		CommandTimeout time.Duration `koanf:"command_timeout"`
+	} `koanf:"machine"`
+	Limits struct {
+		ProtectedFlags     []string `koanf:"protected_flags"`
+		VolumeHostPrefixes []string `koanf:"volume_host_prefixes"`
+	} `koanf:"limits"`
+	ResultsRoot string `koanf:"results_root"`
+	Ntfy        struct {
+		URLFile  string `koanf:"url_file"`
+		URL      string `koanf:"url"`
+		Topic    string `koanf:"topic"`
+		SinkFile string `koanf:"sink_file"` // write posts to this file instead (tests, dry runs)
+	} `koanf:"ntfy"`
+	Runner struct {
+		GuardPoll            time.Duration `koanf:"guard_poll"`
+		GuardMaxReadFailures int           `koanf:"guard_max_read_failures"`
+		IdlePoll             time.Duration `koanf:"idle_poll"`
+		MaxResumes           int           `koanf:"max_resumes"`
+		ShutdownTimeout      time.Duration `koanf:"shutdown_timeout"`
+	} `koanf:"runner"`
+	Guards struct {
+		MinMemAvailableGiB float64 `koanf:"min_mem_available_gib"`
+		StepTimeoutMin     float64 `koanf:"step_timeout_min"`
+		JobTimeoutMin      float64 `koanf:"job_timeout_min"`
+	} `koanf:"guards"`
+	DB       string          `koanf:"db"`
+	LogLevel string          `koanf:"log_level"`
+	Tools    map[string]Tool `koanf:"tools"`
+}
+
+func xdg(envName, fallback string) string {
+	if v := os.Getenv(envName); v != "" {
+		return v
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, fallback)
+}
+
+// Dir is the configuration directory.
+func Dir() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), Name) }
+
+// Path is the configuration file.
+func Path() string { return filepath.Join(Dir(), "config.yaml") }
+
+// DataDir holds the database.
+func DataDir() string { return filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), Name) }
+
+// InitDirs creates the data directory.
+func InitDirs() error { return os.MkdirAll(DataDir(), 0o700) }
+
+// Expand turns a leading "~/" into the home directory.
+func Expand(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		home, _ := os.UserHomeDir()
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}
+
+// EnvKey is the environment variable for a configuration key.
+func EnvKey(key string) string {
+	return "NEXUS_" + strings.ToUpper(strings.ReplaceAll(key, ".", "__"))
+}
+
+// Load reads the configuration: the file (a missing file is fine), then the environment.
+// Defaults fill what neither sets. It does not check required keys: see Validate.
+func Load(path string) (*Config, error) {
+	if path == "" {
+		path = Path()
+	}
+	k := koanf.New(".")
+	if err := k.Load(file.Provider(path), yaml.Parser()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("load %s: %w", path, err)
+	}
+	if err := k.Load(env.Provider("NEXUS_", ".", func(s string) string {
+		return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, "NEXUS_")), "__", ".")
+	}), nil); err != nil {
+		return nil, fmt.Errorf("load env config: %w", err)
+	}
+	var c Config
+	if err := k.Unmarshal("", &c); err != nil {
+		return nil, fmt.Errorf("read configuration: %w", err)
+	}
+	def := func(s *string, v string) {
+		if *s == "" {
+			*s = v
+		}
+	}
+	dur := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&c.Listen, "127.0.0.1:7391")
+	def(&c.Server.HealthPath, "/health")
+	dur(&c.Server.HealthTimeout, 15*time.Minute)
+	dur(&c.Server.HealthPoll, 10*time.Second)
+	if c.Baseline.TotalSlots == 0 {
+		c.Baseline.TotalSlots = 4
+	}
+	if c.Baseline.NCtx == 0 {
+		c.Baseline.NCtx = 204800
+	}
+	def(&c.Machine.Adapter, "ssh")
+	def(&c.Machine.Unit, ".config/containers/systemd/gufo.container")
+	def(&c.Machine.Backup, ".local/share/nexus/gufo.container.baseline")
+	def(&c.Machine.Service, "gufo.service")
+	dur(&c.Machine.CommandTimeout, time.Minute)
+	if !k.Exists("limits.protected_flags") {
+		c.Limits.ProtectedFlags = []string{"--host", "--port"}
+	}
+	if !k.Exists("limits.volume_host_prefixes") {
+		c.Limits.VolumeHostPrefixes = []string{".local/share/gufo/"}
+	}
+	def(&c.Ntfy.Topic, Name)
+	dur(&c.Runner.GuardPoll, 20*time.Second)
+	dur(&c.Runner.IdlePoll, 15*time.Second)
+	dur(&c.Runner.ShutdownTimeout, 20*time.Minute)
+	if c.Runner.GuardMaxReadFailures <= 0 {
+		c.Runner.GuardMaxReadFailures = 6
+	}
+	if !k.Exists("runner.max_resumes") {
+		c.Runner.MaxResumes = 2
+	}
+	if !k.Exists("guards.min_mem_available_gib") {
+		c.Guards.MinMemAvailableGiB = 6
+	}
+	if c.Guards.StepTimeoutMin <= 0 {
+		c.Guards.StepTimeoutMin = 180
+	}
+	if c.Guards.JobTimeoutMin <= 0 {
+		c.Guards.JobTimeoutMin = 720
+	}
+	def(&c.DB, filepath.Join(DataDir(), Name+".db"))
+	def(&c.LogLevel, "info")
+	for _, p := range []*string{&c.Machine.SSHWrapper, &c.Machine.FakeRoot, &c.ResultsRoot, &c.Ntfy.URLFile, &c.Ntfy.SinkFile, &c.DB} {
+		*p = Expand(*p)
+	}
+	return &c, nil
+}
+
+var baseURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.\[\]:-]+$`)
+
+func missing(key, path string) error {
+	return fmt.Errorf("config: %s is not set (set it in %s or as %s)", key, path, EnvKey(key))
+}
+
+// ValidateListen checks the listen address: loopback only.
+func (c *Config) ValidateListen() error {
+	host, _, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return fmt.Errorf("config: listen must be host:port: %w", err)
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("config: listen must be a loopback address, not %s", host)
+	}
+	return nil
+}
+
+// Validate checks everything the daemon needs and names the first missing or bad key.
+func (c *Config) Validate(path string) error {
+	if path == "" {
+		path = Path()
+	}
+	if err := c.ValidateListen(); err != nil {
+		return err
+	}
+	switch {
+	case c.Server.BaseURL == "":
+		return missing("server.base_url", path)
+	case !baseURLRE.MatchString(c.Server.BaseURL):
+		return errors.New("config: server.base_url must look like http://host:port")
+	case c.Baseline.UnitSHA256 == "":
+		return missing("baseline.unit_sha256", path)
+	case !domain.ValidSHA256(c.Baseline.UnitSHA256):
+		return errors.New("config: baseline.unit_sha256 must be 64 hexadecimal digits")
+	case c.ResultsRoot == "":
+		return missing("results_root", path)
+	case !filepath.IsAbs(c.ResultsRoot):
+		return errors.New("config: results_root must be an absolute path (or start with ~/)")
+	case !domain.ValidTopic(c.Ntfy.Topic):
+		return errors.New("config: ntfy.topic must be a plain topic name")
+	case len(c.Tools) == 0:
+		return missing("tools", path)
+	}
+	switch c.Machine.Adapter {
+	case "ssh":
+		if c.Machine.SSHWrapper == "" {
+			return missing("machine.ssh_wrapper", path)
+		}
+	case "fake":
+		if c.Machine.FakeRoot == "" {
+			return missing("machine.fake_root", path)
+		}
+	default:
+		return errors.New("config: machine.adapter must be ssh or fake")
+	}
+	names := make([]string, 0, len(c.Tools))
+	for name := range c.Tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	kinds := map[string]bool{domain.InjectOut: true, domain.InjectJobDir: true, domain.InjectJobID: true, domain.InjectServerFlags: true, domain.InjectBaseURL: true}
+	for _, name := range names {
+		t := c.Tools[name]
+		if !domain.ValidID(name) {
+			return fmt.Errorf("config: tools.%s: not a plain tool name", name)
+		}
+		if len(t.Argv) == 0 {
+			return missing("tools."+name+".argv", path)
+		}
+		for flag, kind := range t.Inject {
+			if !strings.HasPrefix(flag, "--") || !kinds[kind] {
+				return fmt.Errorf("config: tools.%s.inject: %s: %s is not a flag and an inject kind (out, job_dir, job_id, server_flags, base_url)", name, flag, kind)
+			}
+		}
+	}
+	return nil
+}
+
+// Policy builds the rules jobs are checked against.
+func (c *Config) Policy() *domain.Policy {
+	tools := make(map[string]domain.Tool, len(c.Tools))
+	for name, t := range c.Tools {
+		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
+			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable}
+	}
+	return &domain.Policy{
+		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,
+		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
+		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
+	}
+}
+
+// NtfyURL returns the ntfy base URL from ntfy.url or the file ntfy.url_file names.
+func (c *Config) NtfyURL() string {
+	if c.Ntfy.URL != "" {
+		return strings.TrimSpace(c.Ntfy.URL)
+	}
+	if c.Ntfy.URLFile != "" {
+		if b, err := os.ReadFile(c.Ntfy.URLFile); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return ""
+}

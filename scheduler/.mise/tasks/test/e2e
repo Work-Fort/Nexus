@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="End-to-end tests: the real binary as a daemon, driven over REST, CLI and MCP"
+set -euo pipefail
+
+cd tests/e2e
+go test -p 2 -count=1 ./...

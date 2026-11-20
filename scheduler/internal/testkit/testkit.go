@@ -1,0 +1,85 @@
+// Package testkit holds helpers shared by nexus's tests: the test policy, the baseline
+// unit, and the paths of the stand-in tools under testdata/.
+package testkit
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"testing"
+
+	"nexus/internal/domain"
+)
+
+// Root is the module's root directory.
+func Root() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
+}
+
+// Testdata returns a path under testdata/.
+func Testdata(name string) string { return filepath.Join(Root(), "testdata", name) }
+
+// Baseline returns the baseline unit text used by the tests and its sha256.
+func Baseline(t testing.TB) (string, string) {
+	t.Helper()
+	b, err := os.ReadFile(Testdata("gufo.container"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), domain.SHA256Text(string(b))
+}
+
+// MockServer returns the mock model server script: $NEXUS_MOCK_SERVER when set, else the
+// fuller mock in the owner's scratch area when the tests run there, else the minimal one.
+func MockServer() string {
+	if p := os.Getenv("NEXUS_MOCK_SERVER"); p != "" {
+		return p
+	}
+	p := filepath.Join(Root(), "..", "..", "..", "..", "tmp", "research-build", "mock_server.py")
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	return Testdata("mock_gufo.py")
+}
+
+// FreePort returns a free loopback port.
+func FreePort(t testing.TB) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// FakeTool is the allowlist entry for the stand-in experiment tool.
+func FakeTool(resumable bool) domain.Tool {
+	return domain.Tool{
+		Argv:        []string{"python3", "-I", Testdata("fake_tool.py")},
+		Subcommands: []string{"exp1", "exp3"},
+		Inject:      map[string]string{"--out": domain.InjectOut, "--config-tag": domain.InjectJobID, "--server-flags": domain.InjectServerFlags, "--base-url": domain.InjectBaseURL},
+		Forbid:      []string{"--models"},
+		Resumable:   resumable,
+	}
+}
+
+// Policy is the policy the tests check jobs against. port is the mock server's port.
+func Policy(port int) *domain.Policy {
+	return &domain.Policy{
+		Tools: map[string]domain.Tool{
+			"fake":  FakeTool(true),
+			"plain": FakeTool(false),
+			"bench": {Argv: []string{"python3", "-I", Testdata("fake_tool.py")}, Subcommands: []string{"run"},
+				Forbid: []string{"--models"}, Restrict: map[string][]string{"--model-label": {"qwen", "qwen-fast"}}},
+		},
+		ProtectedFlags:     []string{"--host", "--port"},
+		VolumeHostPrefixes: []string{".local/share/gufo/"},
+		ServerBaseURL:      "http://localhost:" + strconv.Itoa(port),
+		DefaultTopic:       "test-topic",
+		DefaultGuards:      domain.Guards{MinMemAvailableGiB: 6, StepTimeoutMin: 180, JobTimeoutMin: 720},
+	}
+}

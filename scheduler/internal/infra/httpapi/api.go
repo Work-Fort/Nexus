@@ -1,0 +1,272 @@
+// Package httpapi is the REST adapter. Handlers stay thin: every rule lives in the service.
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+
+	"nexus/internal/domain"
+	"nexus/internal/service"
+)
+
+// Register adds the REST routes to mux.
+func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChecker, version string) huma.API {
+	cfg := huma.DefaultConfig("nexus", version)
+	cfg.Info.Description = "Experiment queue for an inference test machine. Loopback only."
+	api := humago.New(mux, cfg)
+	mux.HandleFunc("GET /v1/health", HandleHealth(checker))
+	registerJobRoutes(api, svc)
+	registerQueueRoutes(api, svc)
+	return api
+}
+
+// HandleHealth answers whether the store works.
+func HandleHealth(checker domain.HealthChecker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		status, code := "healthy", http.StatusOK
+		if err := checker.Ping(r.Context()); err != nil {
+			status, code = "unhealthy", http.StatusServiceUnavailable
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		//nolint:errcheck // response write errors are unactionable after WriteHeader
+		json.NewEncoder(w).Encode(map[string]string{"status": status})
+	}
+}
+
+func mapDomainErr(err error) error {
+	if problems, ok := service.IsValidation(err); ok {
+		details := make([]error, len(problems))
+		for i, p := range problems {
+			details[i] = &huma.ErrorDetail{Message: p}
+		}
+		return huma.Error422UnprocessableEntity("invalid job", details...)
+	}
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		return huma.Error404NotFound("not found")
+	case errors.Is(err, domain.ErrAlreadyExists):
+		return huma.Error409Conflict("a job with this id already exists; ids are never reused")
+	case errors.Is(err, domain.ErrNotPending):
+		return huma.Error409Conflict("the job is not pending; only a pending job's priority can be changed")
+	case errors.Is(err, domain.ErrAlreadyFinished):
+		return huma.Error409Conflict("the job is already finished")
+	case errors.Is(err, domain.ErrNoBaseline):
+		return huma.Error409Conflict("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached")
+	default:
+		slog.Error("unhandled domain error", "error", err)
+		return huma.Error500InternalServerError("internal error")
+	}
+}
+
+// jobDocInput takes the job document as raw bytes: the domain service checks it, so that
+// REST, MCP and CLI input get exactly the same validation.
+type jobDocInput struct {
+	RawBody []byte `contentType:"application/json"`
+}
+
+type jobIDInput struct {
+	ID string `path:"id" maxLength:"48" doc:"Job id"`
+}
+
+type jobOutput struct {
+	Body *service.JobDetail
+}
+
+type listInput struct {
+	State  string `query:"state" doc:"Comma-separated states to include"`
+	Owner  string `query:"owner"`
+	Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"500"`
+	Offset int    `query:"offset" default:"0" minimum:"0"`
+}
+
+type listOutput struct {
+	Body struct {
+		Jobs   []service.JobSummary `json:"jobs"`
+		Total  int                  `json:"total"`
+		Limit  int                  `json:"limit"`
+		Offset int                  `json:"offset"`
+	}
+}
+
+func detail(ctx context.Context, svc *service.Service, id string) (*jobOutput, error) {
+	d, err := svc.Get(ctx, id)
+	if err != nil {
+		return nil, mapDomainErr(err)
+	}
+	return &jobOutput{Body: d}, nil
+}
+
+func registerJobRoutes(api huma.API, svc *service.Service) {
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs", OperationID: "submit-job",
+		Summary: "Check a job document and queue it", DefaultStatus: http.StatusCreated, MaxBodyBytes: 1 << 20, SkipValidateBody: true},
+		func(ctx context.Context, in *jobDocInput) (*jobOutput, error) {
+			job, err := svc.Submit(ctx, in.RawBody)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return detail(ctx, svc, job.ID)
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/validate", OperationID: "validate-job",
+		Summary: "Check a job document without queueing it", MaxBodyBytes: 1 << 20, SkipValidateBody: true},
+		func(ctx context.Context, in *jobDocInput) (*struct {
+			Body struct {
+				Valid bool            `json:"valid"`
+				Job   *domain.JobSpec `json:"job"`
+			}
+		}, error) {
+			spec, err := svc.Validate(ctx, in.RawBody)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &struct {
+				Body struct {
+					Valid bool            `json:"valid"`
+					Job   *domain.JobSpec `json:"job"`
+				}
+			}{}
+			out.Body.Valid, out.Body.Job = true, spec
+			return out, nil
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/render", OperationID: "render-job",
+		Summary: "Show the unit a job would install and its diff against the baseline; changes nothing", MaxBodyBytes: 1 << 20, SkipValidateBody: true},
+		func(ctx context.Context, in *jobDocInput) (*struct{ Body *service.RenderResult }, error) {
+			res, err := svc.Render(ctx, in.RawBody)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *service.RenderResult }{Body: res}, nil
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/jobs", OperationID: "list-jobs",
+		Summary: "List jobs: active first, then the queue in run order, then the newest finished"},
+		func(ctx context.Context, in *listInput) (*listOutput, error) {
+			states, err := service.ParseStates(strings.Split(in.State, ","))
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: in.Owner, Limit: in.Limit, Offset: in.Offset})
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &listOutput{}
+			out.Body.Jobs = make([]service.JobSummary, 0, len(jobs))
+			for _, j := range jobs {
+				out.Body.Jobs = append(out.Body.Jobs, service.Summarize(j))
+			}
+			out.Body.Total, out.Body.Limit, out.Body.Offset = total, in.Limit, in.Offset
+			return out, nil
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/jobs/{id}", OperationID: "get-job",
+		Summary: "One job: state, step results, log counts, results path and numbers-only spans"},
+		func(ctx context.Context, in *jobIDInput) (*jobOutput, error) { return detail(ctx, svc, in.ID) })
+
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/cancel", OperationID: "cancel-job",
+		Summary: "Cancel a job: a pending job leaves the queue; a running job's step is stopped and the baseline restored"},
+		func(ctx context.Context, in *jobIDInput) (*jobOutput, error) {
+			if _, err := svc.Cancel(ctx, in.ID); err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return detail(ctx, svc, in.ID)
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodPut, Path: "/v1/jobs/{id}/priority", OperationID: "reprioritize-job",
+		Summary: "Change the priority of a pending job"},
+		func(ctx context.Context, in *struct {
+			ID   string `path:"id" maxLength:"48"`
+			Body struct {
+				Priority int `json:"priority" minimum:"-100" maximum:"100"`
+			}
+		}) (*jobOutput, error) {
+			if _, err := svc.Reprioritize(ctx, in.ID, in.Body.Priority); err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return detail(ctx, svc, in.ID)
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/job-format", OperationID: "get-job-format",
+		Summary: "The job document format: fields, allowlisted tools, server rules, guard defaults"},
+		func(ctx context.Context, _ *struct{}) (*struct{ Body domain.JobFormat }, error) {
+			return &struct{ Body domain.JobFormat }{Body: svc.Describe(ctx)}, nil
+		})
+}
+
+type queueOutput struct {
+	Body *domain.QueueState
+}
+
+func registerQueueRoutes(api huma.API, svc *service.Service) {
+	state := func(ctx context.Context) (*queueOutput, error) {
+		q, err := svc.Queue(ctx)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &queueOutput{Body: q}, nil
+	}
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue", OperationID: "get-queue",
+		Summary: "Queue state: paused or halted, what is installed, the current job and step, counts by state"},
+		func(ctx context.Context, _ *struct{}) (*queueOutput, error) { return state(ctx) })
+	for _, a := range []struct {
+		name, summary string
+		do            func(context.Context) error
+	}{
+		{"pause", "The runner finishes the current job, restores the baseline and waits", svc.Pause},
+		{"resume", "The runner takes jobs again", svc.Resume},
+		{"unhalt", "Clear the halt flag after a fatal error has been looked at", svc.Unhalt},
+	} {
+		huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/queue/" + a.name, OperationID: a.name + "-queue", Summary: a.summary},
+			func(ctx context.Context, _ *struct{}) (*queueOutput, error) {
+				if err := a.do(ctx); err != nil {
+					return nil, mapDomainErr(err)
+				}
+				return state(ctx)
+			})
+	}
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// WithMiddleware wraps the mux with panic recovery and request logging. Bodies are never
+// logged.
+func WithMiddleware(next http.Handler, log *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		start := time.Now()
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Error("handler panic", "path", r.URL.Path)
+				http.Error(w, `{"title":"internal error"}`, http.StatusInternalServerError)
+				return
+			}
+			log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+		}()
+		next.ServeHTTP(sw, r)
+	})
+}

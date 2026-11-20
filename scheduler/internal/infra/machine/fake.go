@@ -1,0 +1,272 @@
+package machine
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"nexus/internal/domain"
+)
+
+// Fake stands in for the test machine with a local directory, for tests and dry runs.
+// Files in the directory: gufo.container (the unit), backup, journal.log, mem_available_gib,
+// images (one reference per line), fail_start (a start fails when the unit holds this text),
+// mock_cmd.json (argv of the mock server, with {port}, {slots}, {n_ctx}), port, mock.pid,
+// state, restarts (one unit sha256 per restart).
+type Fake struct {
+	root string
+	mu   sync.Mutex
+	proc map[int]*exec.Cmd
+}
+
+var _ domain.Machine = (*Fake)(nil)
+
+// NewFake returns the fake machine rooted at dir.
+func NewFake(dir string) (*Fake, error) {
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("machine.fake_root %q is not a directory", dir)
+	}
+	return &Fake{root: dir, proc: map[int]*exec.Cmd{}}, nil
+}
+
+func (m *Fake) path(name string) string { return filepath.Join(m.root, name) }
+
+func (m *Fake) shaOf(name string) (string, error) {
+	b, err := os.ReadFile(m.path(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (m *Fake) read(name string) (string, error) {
+	b, err := os.ReadFile(m.path(name))
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	return string(b), nil
+}
+
+func (m *Fake) UnitSHA(context.Context) (string, error)    { return m.shaOf("gufo.container") }
+func (m *Fake) BackupSHA(context.Context) (string, error)  { return m.shaOf("backup") }
+func (m *Fake) ReadUnit(context.Context) (string, error)   { return m.read("gufo.container") }
+func (m *Fake) ReadBackup(context.Context) (string, error) { return m.read("backup") }
+
+func (m *Fake) copy(from, to string) error {
+	b, err := os.ReadFile(m.path(from))
+	if err == nil {
+		err = os.WriteFile(m.path(to), b, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	return nil
+}
+
+func (m *Fake) BackupUnit(context.Context) error    { return m.copy("gufo.container", "backup") }
+func (m *Fake) RestoreBackup(context.Context) error { return m.copy("backup", "gufo.container") }
+
+func (m *Fake) WriteUnit(_ context.Context, text string, mkdirs []string) error {
+	for _, d := range mkdirs {
+		if err := os.MkdirAll(filepath.Join(m.root, "home", d), 0o700); err != nil {
+			return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+		}
+	}
+	if err := os.WriteFile(m.path("gufo.container"), []byte(text), 0o600); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	return nil
+}
+
+// stopMock ends the mock server named in mock.pid, whoever started it.
+func (m *Fake) stopMock() {
+	b, err := os.ReadFile(m.path("mock.pid"))
+	if err != nil {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 1 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	m.mu.Lock()
+	cmd := m.proc[pid]
+	delete(m.proc, pid)
+	m.mu.Unlock()
+	if cmd != nil {
+		_ = cmd.Wait()
+	} else {
+		for i := 0; i < 100 && syscall.Kill(pid, 0) == nil; i++ {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	_ = os.Remove(m.path("mock.pid"))
+}
+
+func (m *Fake) RestartService(ctx context.Context) error {
+	m.stopMock()
+	text, err := m.read("gufo.container")
+	if err != nil {
+		return err
+	}
+	sha, _ := m.UnitSHA(ctx)
+	m.appendLine("restarts", sha)
+	if fail, err := os.ReadFile(m.path("fail_start")); err == nil && strings.Contains(text, strings.TrimSpace(string(fail))) {
+		return os.WriteFile(m.path("state"), []byte("failed"), 0o600)
+	}
+	sum, err := domain.SummarizeUnit(text)
+	if err != nil {
+		return os.WriteFile(m.path("state"), []byte("failed"), 0o600)
+	}
+	port, err := m.read("port")
+	if err != nil {
+		return err
+	}
+	var argv []string
+	raw, err := m.read("mock_cmd.json")
+	if err != nil || json.Unmarshal([]byte(raw), &argv) != nil || len(argv) == 0 {
+		return fmt.Errorf("%w: mock_cmd.json is missing or empty", domain.ErrMachine)
+	}
+	slots, nctx := sum.Sessions, sum.Context
+	if slots == 0 {
+		slots = 4
+	}
+	if nctx == 0 {
+		nctx = 204800
+	}
+	rep := strings.NewReplacer("{port}", strings.TrimSpace(port), "{slots}", strconv.Itoa(slots), "{n_ctx}", strconv.Itoa(nctx))
+	for i := range argv {
+		argv[i] = rep.Replace(argv[i])
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = null.Close() }()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // survives this process; stopped through mock.pid
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("%w: start mock server: %v", domain.ErrMachine, err)
+	}
+	m.mu.Lock()
+	m.proc[cmd.Process.Pid] = cmd
+	m.mu.Unlock()
+	_ = os.WriteFile(m.path("mock.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
+	_ = os.WriteFile(m.path("state"), []byte("active"), 0o600)
+	ram := "0"
+	if mm := regexp.MustCompile(`--cache-ram-bytes (\d+)`).FindStringSubmatch(text); mm != nil {
+		ram = mm[1]
+	}
+	m.LogLine("event=configured capacity_bytes=" + ram + " ram_cache=enabled")
+	return nil
+}
+
+func (m *Fake) appendLine(name, line string) {
+	f, err := os.OpenFile(m.path(name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(line + "\n")
+	_ = f.Close()
+}
+
+// LogLine appends a line to the fake journal with the current time.
+func (m *Fake) LogLine(text string) {
+	m.appendLine("journal.log", time.Now().Format("2006-01-02 15:04:05")+" "+text)
+}
+
+func (m *Fake) ServiceState(context.Context) (string, error) {
+	b, err := os.ReadFile(m.path("state"))
+	if err != nil {
+		return "inactive", nil
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func (m *Fake) ImageExists(_ context.Context, ref string) (bool, error) {
+	b, _ := os.ReadFile(m.path("images"))
+	for _, l := range strings.Fields(string(b)) {
+		if l == ref {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *Fake) MemAvailableGiB(context.Context) (float64, error) {
+	b, err := os.ReadFile(m.path("mem_available_gib"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 64, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+	if err != nil {
+		return 0, fmt.Errorf("%w: unreadable memory value", domain.ErrMachine)
+	}
+	return f, nil
+}
+
+func (m *Fake) Now(context.Context) (string, error) {
+	return time.Now().Format("2006-01-02 15:04:05"), nil
+}
+
+func (m *Fake) Journal(_ context.Context, since string) (domain.JournalCounts, error) {
+	out := domain.JournalCounts{Counts: map[string]int{}}
+	f, err := os.Open(m.path("journal.log"))
+	if err != nil {
+		return out, nil
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 4096), 256*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if len(line) < 20 || line[:19] < since {
+			continue
+		}
+		body := line[20:]
+		if out.Configured == "" && strings.Contains(body, "event=configured") {
+			out.Configured = kvTokens(body)
+		}
+		if mm := journalEventRE.FindStringSubmatch(body); mm != nil {
+			out.Counts[mm[1]+":"+mm[2]]++
+		}
+		if strings.Contains(body, "byte_capacity") {
+			out.ByteCapacity++
+		}
+	}
+	return out, nil
+}
+
+// Close stops the mock server and reaps every mock this instance started.
+func (m *Fake) Close() error {
+	m.stopMock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for pid, cmd := range m.proc {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		delete(m.proc, pid)
+	}
+	return nil
+}

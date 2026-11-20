@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+[ "$1 $2" = "image exists" ] && grep -qxF "$3" "$HOME/images" 2>/dev/null

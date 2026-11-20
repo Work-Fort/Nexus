@@ -1,0 +1,57 @@
+// Package results reads the span files experiment tools write under a step's result
+// directory.
+package results
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"nexus/internal/domain"
+)
+
+// maxSpanBytes bounds one span file; larger files are skipped.
+const maxSpanBytes = 4 << 20
+
+// Reader implements domain.SpanSource over <dir>/spans/*.json.
+type Reader struct{}
+
+var _ domain.SpanSource = Reader{}
+
+// ReadSpans decodes one file at a time. A file that is not yet complete JSON is left for the
+// next call.
+func (Reader) ReadSpans(ctx context.Context, dir string, skip func(string) bool, fn func(string, map[string]any)) error {
+	entries, err := os.ReadDir(filepath.Join(dir, "spans"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, e := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || e.IsDir() || skip(name) {
+			continue
+		}
+		f, err := os.Open(filepath.Join(dir, "spans", e.Name()))
+		if err != nil {
+			continue
+		}
+		var raw map[string]any
+		err = json.NewDecoder(io.LimitReader(f, maxSpanBytes)).Decode(&raw)
+		_ = f.Close()
+		if err != nil || raw == nil {
+			continue
+		}
+		fn(name, raw)
+	}
+	return nil
+}

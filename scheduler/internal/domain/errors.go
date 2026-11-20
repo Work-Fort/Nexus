@@ -1,0 +1,60 @@
+package domain
+
+import (
+	"errors"
+	"strings"
+)
+
+// Error sentinels. Infra wraps them with context; callers check with errors.Is.
+var (
+	ErrNotFound        = errors.New("not found")
+	ErrAlreadyExists   = errors.New("already exists")
+	ErrInvalidJob      = errors.New("invalid job")
+	ErrNotPending      = errors.New("job is not pending")
+	ErrAlreadyFinished = errors.New("job is already finished")
+	ErrNoBaseline      = errors.New("baseline unit text is not known yet")
+	ErrMachine         = errors.New("test machine command failed")
+)
+
+// ValidationError lists every problem found in a job document. It is ErrInvalidJob.
+type ValidationError struct {
+	Problems []string
+}
+
+func (e *ValidationError) Error() string { return "invalid job: " + strings.Join(e.Problems, "; ") }
+func (e *ValidationError) Unwrap() error { return ErrInvalidJob }
+
+// FatalError stops the runner. Code is a short id (foreign_unit, backup_sha_mismatch, ...).
+type FatalError struct {
+	Code string
+}
+
+func (e *FatalError) Error() string { return "fatal: " + e.Code }
+
+// JobFailure ends one job (image_missing, health_timeout, ...); the runner carries on.
+type JobFailure struct {
+	Code string
+}
+
+func (e *JobFailure) Error() string { return "job failed: " + e.Code }
+
+// Halt codes and job error codes used across the service, the API and the notifications.
+const (
+	CodeForeignUnit    = "foreign_unit"
+	CodeBackupMismatch = "backup_sha_mismatch"
+	CodeBackupRead     = "backup_read_mismatch"
+	CodeRestoreSHA     = "restore_sha_mismatch"
+	CodeRestoreHealth  = "restore_health"
+	CodeRestoreProps   = "restore_props_mismatch"
+	CodeRemoteError    = "remote_error"
+	CodeImageMissing   = "image_missing"
+	CodeInstallSHA     = "install_sha_mismatch"
+	CodeServiceFailed  = "service_failed"
+	CodeHealthTimeout  = "health_timeout"
+	CodePropsMismatch  = "props_mismatch"
+	CodeStepFailed     = "step_failed"
+	CodeInvalidJob     = "invalid_job"
+	CodeNotResumable   = "crash_not_resumable"
+	CodeTooManyResumes = "too_many_resumes"
+	CodeCancelled      = "cancelled"
+)

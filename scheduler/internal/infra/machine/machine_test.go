@@ -1,0 +1,196 @@
+package machine_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"nexus/internal/domain"
+	"nexus/internal/infra/machine"
+	"nexus/internal/testkit"
+)
+
+// newLocalSSH returns the real SSH adapter, driven through a local stand-in for the wrapper
+// script: the same remote scripts run under bash with a scratch HOME and stub systemctl,
+// journalctl and podman. The return type is the port.
+func newLocalSSH(t *testing.T) (domain.Machine, string) {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(filepath.Join(home, ".config/containers/systemd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base, _ := testkit.Baseline(t)
+	if err := os.WriteFile(filepath.Join(home, ".config/containers/systemd/gufo.container"), []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEXUS_FAKE_HOME", home)
+	m, err := machine.NewSSH(machine.SSHConfig{Wrapper: testkit.Testdata("local-wrapper.sh"), Unit: ".config/containers/systemd/gufo.container",
+		Backup: ".local/share/nexus/gufo.container.baseline", Service: "gufo.service", Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, home
+}
+
+func TestSSHUnitBackupWriteRestore(t *testing.T) {
+	m, home := newLocalSSH(t)
+	ctx := context.Background()
+	base, baseSHA := testkit.Baseline(t)
+	if sha, err := m.UnitSHA(ctx); err != nil || sha != baseSHA {
+		t.Fatalf("unit sha %q %v", sha, err)
+	}
+	if sha, err := m.BackupSHA(ctx); err != nil || sha != "" {
+		t.Fatalf("backup sha before a backup: %q %v", sha, err)
+	}
+	if err := m.BackupUnit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sha, _ := m.BackupSHA(ctx); sha != baseSHA {
+		t.Error("backup differs from the unit")
+	}
+	if text, err := m.ReadBackup(ctx); err != nil || text != base {
+		t.Errorf("ReadBackup is not byte-exact: %v", err)
+	}
+	if text, err := m.ReadUnit(ctx); err != nil || text != base {
+		t.Errorf("ReadUnit is not byte-exact: %v", err)
+	}
+	spec := domain.ServerSpec{Flags: map[string]domain.FlagEdit{"--cache-ram-bytes": {Value: "17179869184"}},
+		Volumes: map[string]string{"~/.local/share/gufo/cache-disk": "/cache"}}
+	variant, err := domain.RenderUnit(base, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteUnit(ctx, variant, domain.VolumeDirs(spec)); err != nil {
+		t.Fatal(err)
+	}
+	unitPath := filepath.Join(home, ".config/containers/systemd/gufo.container")
+	if b, _ := os.ReadFile(unitPath); string(b) != variant {
+		t.Error("the written unit is not byte-exact")
+	}
+	if sha, _ := m.UnitSHA(ctx); sha != domain.SHA256Text(variant) {
+		t.Error("sha after write")
+	}
+	if st, err := os.Stat(filepath.Join(home, ".local/share/gufo/cache-disk")); err != nil || !st.IsDir() {
+		t.Error("the volume directory was not created")
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(unitPath)); len(entries) != 1 {
+		t.Errorf("temporary files left beside the unit: %d entries", len(entries))
+	}
+	if err := m.RestoreBackup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sha, _ := m.UnitSHA(ctx); sha != baseSHA {
+		t.Error("restore did not bring the baseline back")
+	}
+}
+
+func TestSSHRefusesUncheckedText(t *testing.T) {
+	m, home := newLocalSSH(t)
+	ctx := context.Background()
+	if err := m.WriteUnit(ctx, "x", []string{"x; touch pwned"}); !errors.Is(err, domain.ErrMachine) {
+		t.Errorf("volume directory: %v", err)
+	}
+	if _, err := m.ImageExists(ctx, "x:1.2.3; touch pwned"); !errors.Is(err, domain.ErrMachine) {
+		t.Errorf("image reference: %v", err)
+	}
+	if _, err := m.Journal(ctx, `2026"; touch pwned; "`); !errors.Is(err, domain.ErrMachine) {
+		t.Errorf("journal start time: %v", err)
+	}
+	found := false
+	_ = filepath.Walk(home, func(p string, _ os.FileInfo, _ error) error {
+		found = found || strings.Contains(p, "pwned")
+		return nil
+	})
+	if _, err := os.Stat("pwned"); err == nil || found {
+		t.Error("an injected command ran")
+	}
+}
+
+func TestSSHServiceCommands(t *testing.T) {
+	m, home := newLocalSSH(t)
+	ctx := context.Background()
+	if err := m.RestartService(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, "systemctl.log"))
+	want := "--user daemon-reload\n--user stop gufo.service\n--user reset-failed gufo.service\n--user start --no-block gufo.service\n"
+	if string(b) != want {
+		t.Errorf("systemctl calls:\n%s", b)
+	}
+	if st, _ := m.ServiceState(ctx); st != "active" {
+		t.Errorf("state %q", st)
+	}
+	_ = os.WriteFile(filepath.Join(home, "service-state"), []byte("failed\n"), 0o600)
+	if st, _ := m.ServiceState(ctx); st != "failed" {
+		t.Errorf("state %q", st)
+	}
+	const image = "ghcr.io/gufo-org/toolboxes/gufo-runtime:0.35.0"
+	_ = os.WriteFile(filepath.Join(home, "images"), []byte(image+"\n"), 0o600)
+	if ok, err := m.ImageExists(ctx, image); err != nil || !ok {
+		t.Errorf("image exists: %v %v", ok, err)
+	}
+	if ok, err := m.ImageExists(ctx, strings.Replace(image, "0.35.0", "0.36.0", 1)); err != nil || ok {
+		t.Errorf("missing image: %v %v", ok, err)
+	}
+	if mem, err := m.MemAvailableGiB(ctx); err != nil || mem <= 0 {
+		t.Errorf("mem %v %v", mem, err)
+	}
+	if now, err := m.Now(ctx); err != nil || !domain.ValidStamp(now) {
+		t.Errorf("now %q %v", now, err)
+	}
+}
+
+// The SSH adapter counts on the remote side with grep and sed; the fake counts in Go. Both
+// must agree, and neither may return log text.
+func TestJournalCountsAgreeBetweenAdapters(t *testing.T) {
+	m, home := newLocalSSH(t)
+	ctx := context.Background()
+	lines := []string{
+		`gufo event=configured capacity_bytes=17179869184 ram_cache=enabled note="free text"`,
+		"gufo event=capture_refused session=3 reason=byte_capacity some PRIVATE text",
+		"gufo event=capture_refused session=1 reason=byte_capacity",
+		"gufo event=capture_refused reason=too_small",
+		"gufo event=snapshot_evicted tokens=5 reason=lru",
+		"gufo event=request_done reason=stop",
+		"plain line",
+	}
+	_ = os.WriteFile(filepath.Join(home, "journal.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	got, err := m.Journal(ctx, "2026-11-19 22:00:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := domain.JournalCounts{Configured: "event=configured capacity_bytes=17179869184 ram_cache=enabled",
+		Counts: map[string]int{"capture_refused:byte_capacity": 2, "capture_refused:too_small": 1, "snapshot_evicted:lru": 1}, ByteCapacity: 2}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ssh journal:\n got %+v\nwant %+v", got, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, "journalctl.log")); !strings.Contains(string(b), "--since 2026-11-19 22:00:00") {
+		t.Errorf("journalctl was not given the window: %s", b)
+	}
+
+	dir := t.TempDir()
+	var sb strings.Builder
+	sb.WriteString("2026-11-19 21:59:59 gufo event=capture_refused reason=before_the_window\n")
+	for _, l := range lines {
+		sb.WriteString("2026-11-19 22:00:01 " + l + "\n")
+	}
+	_ = os.WriteFile(filepath.Join(dir, "journal.log"), []byte(sb.String()), 0o600)
+	fake, err := machine.NewFake(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var port domain.MachineProbe = fake
+	if fgot, _ := port.Journal(ctx, "2026-11-19 22:00:00"); !reflect.DeepEqual(fgot, want) {
+		t.Errorf("fake journal:\n got %+v\nwant %+v", fgot, want)
+	}
+
+	_ = os.WriteFile(filepath.Join(home, "journal.txt"), nil, 0o600)
+	if empty, err := m.Journal(ctx, "2026-11-19 22:00:00"); err != nil || empty.Configured != "" || len(empty.Counts) != 0 || empty.ByteCapacity != 0 {
+		t.Errorf("empty journal: %+v %v", empty, err)
+	}
+}

@@ -1,0 +1,809 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"nexus/internal/domain"
+)
+
+// Runner works through the queue: one job at a time, in priority order.
+type Runner struct {
+	cfg   Config
+	store domain.Store
+	mach  domain.Machine
+	srv   domain.ModelServer
+	note  domain.Notifier
+	steps domain.StepRunner
+	spans domain.SpanSource
+	fsm   *transitions
+	log   *slog.Logger
+
+	wakeCh   chan struct{}
+	cancelCh chan string
+
+	mu  sync.Mutex
+	cur domain.QueueState // CurrentJob, CurrentState, CurrentStep, CurrentSince only
+
+	// owned by the Run goroutine
+	ms       domain.MachineState
+	baseline string
+}
+
+func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
+	return &Runner{cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
+		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16)}
+}
+
+func (r *Runner) wake() {
+	select {
+	case r.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) cancel(id string) {
+	select {
+	case r.cancelCh <- id:
+	default: // the persisted flag is read before each step
+	}
+}
+
+func (r *Runner) snapshot() domain.QueueState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	q := r.cur
+	if q.CurrentSince != nil {
+		q.ElapsedSeconds = time.Since(*q.CurrentSince).Round(time.Second).Seconds()
+	}
+	return q
+}
+
+func (r *Runner) setCurrent(job, state, step string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if job == "" {
+		r.cur = domain.QueueState{}
+		return
+	}
+	if r.cur.CurrentJob != job {
+		now := time.Now().UTC()
+		r.cur.CurrentSince = &now
+	}
+	r.cur.CurrentJob, r.cur.CurrentState, r.cur.CurrentStep = job, state, step
+}
+
+// idle waits for the idle interval, a wake-up, or the stop.
+func (r *Runner) idle(ctx context.Context) {
+	t := time.NewTimer(r.cfg.IdlePoll)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-r.wakeCh:
+	case <-ctx.Done():
+	}
+}
+
+// Run works through the queue until ctx is cancelled. On the way out it stops the current
+// step and restores the baseline unit. A fatal error does not end Run: it sets the halt
+// flag, posts an urgent notification, and the runner waits until the flag is cleared.
+func (r *Runner) Run(ctx context.Context) {
+	work := context.WithoutCancel(ctx) // restores and bookkeeping must finish after a stop
+	var err error
+	if r.ms, err = loadMachineState(work, r.store); err != nil {
+		r.log.Error("load machine state", "error", err)
+	}
+	r.log.Info("runner started")
+	for ctx.Err() == nil {
+		if _, halted, _ := r.store.GetSetting(work, keyHalted); halted {
+			r.idle(ctx) // wait for "unhalt"; the API stays up meanwhile
+			continue
+		}
+		worked, err := r.iterate(ctx, work)
+		if err != nil {
+			r.halt(work, err)
+			continue
+		}
+		if !worked {
+			r.idle(ctx)
+		}
+	}
+	if _, halted, _ := r.store.GetSetting(work, keyHalted); !halted {
+		if _, err := r.restoreBaseline(work, false); err != nil {
+			r.halt(work, err)
+		}
+	}
+	r.log.Info("runner stopped")
+}
+
+// iterate does one unit of work. It reports whether it ran a job.
+func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
+	if _, paused, err := r.store.GetSetting(work, keyPaused); err != nil {
+		return false, err
+	} else if paused {
+		_, err := r.restoreBaseline(work, false)
+		return false, err
+	}
+	job, err := r.recover(work)
+	if err != nil {
+		return false, err
+	}
+	if job != nil {
+		return true, r.runJob(ctx, work, job, true)
+	}
+	job, err = r.store.NextPending(work, r.ms.InstalledKey)
+	if errors.Is(err, domain.ErrNotFound) {
+		_, err := r.restoreBaseline(work, false)
+		return false, err
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, r.runJob(ctx, work, job, false)
+}
+
+// halt records a fatal error. Unless someone else changed the unit, it tries once more to
+// leave the baseline in place.
+func (r *Runner) halt(work context.Context, err error) {
+	code := domain.CodeRemoteError
+	var fatal *domain.FatalError
+	if errors.As(err, &fatal) {
+		code = fatal.Code
+	}
+	if code != domain.CodeForeignUnit {
+		if _, rerr := r.restoreBaseline(work, true); rerr == nil {
+			r.log.Info("baseline is in place after the fatal error")
+		}
+	}
+	r.log.Error("runner halted", "code", code, "cause", errText(err))
+	if serr := r.store.SetSetting(work, keyHalted, code); serr != nil {
+		r.log.Error("set halt flag", "error", serr)
+	}
+	r.setCurrent("", "", "")
+	r.notify(work, r.cfg.Policy.DefaultTopic, "HALTED "+code, map[string]any{
+		"error": code, "installed_job": r.ms.InstalledJob, "dirty": r.ms.Dirty}, 5)
+}
+
+// errText keeps machine errors short for the log: they never hold experiment output, but
+// they may hold remote stderr.
+func errText(err error) string {
+	s := err.Error()
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
+
+func (r *Runner) notify(ctx context.Context, topic, title string, body map[string]any, prio int) {
+	n := domain.Notification{Topic: topic, Title: domain.SafeTitle("nexus " + title), Priority: prio, Body: domain.SafeBody(body)}
+	if err := r.note.Notify(ctx, n); err != nil {
+		r.log.Warn("notification not queued", "title", n.Title)
+	}
+}
+
+func (r *Runner) saveMS(ctx context.Context) error {
+	b, err := json.Marshal(r.ms)
+	if err != nil {
+		return err
+	}
+	return r.store.SetSetting(ctx, keyMachine, string(b))
+}
+
+func fatal(code string) error { return &domain.FatalError{Code: code} }
+
+// remoteKind says whether the installed unit is the baseline or a variant this runner
+// installed. Anything else means someone else changed it: the runner must not touch it.
+func (r *Runner) remoteKind(ctx context.Context) (kind, sha string, err error) {
+	sha, err = r.mach.UnitSHA(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if sha == r.cfg.BaselineSHA {
+		return "baseline", sha, nil
+	}
+	for _, s := range r.ms.Ours {
+		if s == sha {
+			return "variant", sha, nil
+		}
+	}
+	return "", sha, fatal(domain.CodeForeignUnit)
+}
+
+// baselineText returns the baseline unit text, taking (or checking) the backup on the way.
+func (r *Runner) baselineText(ctx context.Context) (string, error) {
+	if r.baseline != "" {
+		return r.baseline, nil
+	}
+	kind, _, err := r.remoteKind(ctx)
+	if err != nil {
+		return "", err
+	}
+	if kind == "baseline" {
+		if err := r.mach.BackupUnit(ctx); err != nil {
+			return "", err
+		}
+	}
+	if sha, err := r.mach.BackupSHA(ctx); err != nil {
+		return "", err
+	} else if sha != r.cfg.BaselineSHA {
+		return "", fatal(domain.CodeBackupMismatch)
+	}
+	text, err := r.mach.ReadBackup(ctx)
+	if err != nil {
+		return "", err
+	}
+	if domain.SHA256Text(text) != r.cfg.BaselineSHA {
+		return "", fatal(domain.CodeBackupRead)
+	}
+	if err := r.store.SetSetting(ctx, keyBaseline, text); err != nil {
+		return "", err
+	}
+	r.baseline = text
+	return text, nil
+}
+
+// waitHealth waits for the model server to answer. It returns a short reason when it does
+// not, and ctx's error when an abortable wait is stopped.
+func (r *Runner) waitHealth(ctx, work context.Context, abortable bool) (string, error) {
+	deadline := time.Now().Add(r.cfg.HealthTimeout)
+	for time.Now().Before(deadline) {
+		if r.srv.Healthy(work) {
+			return "", nil
+		}
+		if state, err := r.mach.ServiceState(work); err == nil && state == "failed" {
+			return domain.CodeServiceFailed, nil
+		}
+		t := time.NewTimer(r.cfg.HealthPoll)
+		if abortable {
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return "", ctx.Err()
+			}
+		} else {
+			<-t.C
+		}
+	}
+	return domain.CodeHealthTimeout, nil
+}
+
+func (r *Runner) journal(ctx context.Context, since string) domain.JournalCounts {
+	j, err := r.mach.Journal(ctx, since)
+	if err != nil {
+		return domain.JournalCounts{Counts: map[string]int{}, Error: "journal_unreadable"}
+	}
+	if j.Counts == nil {
+		j.Counts = map[string]int{}
+	}
+	return j
+}
+
+// install makes the server run the job's configuration, restarting it only when the
+// configuration differs from what is installed.
+func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
+	base, err := r.baselineText(work)
+	if err != nil {
+		return err
+	}
+	text, err := domain.RenderUnit(base, job.Spec.Server)
+	if err != nil {
+		return &domain.JobFailure{Code: domain.CodeInvalidJob}
+	}
+	sum, err := domain.SummarizeUnit(text)
+	if err != nil {
+		return &domain.JobFailure{Code: domain.CodeInvalidJob}
+	}
+	target := domain.SHA256Text(text)
+	run := &job.Run
+	run.ServerSHA, run.ServerFlags = target, sum.ServerFlags
+	_, cur, err := r.remoteKind(work)
+	if err != nil {
+		return err
+	}
+	restarted := false
+	switch {
+	case target == r.cfg.BaselineSHA:
+		if restarted, err = r.restoreBaseline(work, true); err != nil {
+			return err
+		}
+	case cur == target && !r.ms.DirtyRestart && r.srv.Healthy(work):
+		// already installed and answering: no restart
+	default:
+		if job.Spec.Server.ImageTag != "" {
+			ok, err := r.mach.ImageExists(work, sum.Image)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return &domain.JobFailure{Code: domain.CodeImageMissing}
+			}
+		}
+		ours := make([]string, 0, 20)
+		for _, s := range r.ms.Ours {
+			if s != target {
+				ours = append(ours, s)
+			}
+		}
+		if len(ours) > 19 {
+			ours = ours[len(ours)-19:]
+		}
+		// Remember the variant as ours before writing it, so a crash right after the write
+		// still recognises the unit.
+		r.ms.Ours = append(ours, target)
+		r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = true, true, job.ID, job.ServerKey
+		if err := r.saveMS(work); err != nil {
+			return err
+		}
+		if err := r.mach.WriteUnit(work, text, domain.VolumeDirs(job.Spec.Server)); err != nil {
+			return err
+		}
+		if sha, err := r.mach.UnitSHA(work); err != nil {
+			return err
+		} else if sha != target {
+			return &domain.JobFailure{Code: domain.CodeInstallSHA}
+		}
+		since, err := r.mach.Now(work)
+		if err != nil {
+			return err
+		}
+		if err := r.mach.RestartService(work); err != nil {
+			return err
+		}
+		why, err := r.waitHealth(ctx, work, true)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return &domain.JobFailure{Code: why}
+		}
+		if got, err := r.srv.Props(work); err == nil && sum.Sessions > 0 && sum.Context > 0 &&
+			(got.TotalSlots != sum.Sessions || got.NCtx != sum.Context) {
+			return &domain.JobFailure{Code: domain.CodePropsMismatch} // the server that answered is not running this unit
+		}
+		r.ms.DirtyRestart, r.ms.Configured, r.ms.Since = false, r.journal(work, since).Configured, since
+		if err := r.saveMS(work); err != nil {
+			return err
+		}
+		restarted = true
+	}
+	run.Restarted, run.Configured = restarted, r.ms.Configured
+	if p, err := r.srv.Props(work); err == nil {
+		run.Props = &p
+	}
+	if run.Since == "" {
+		if restarted && r.ms.Since != "" {
+			run.Since = r.ms.Since
+		} else if run.Since, err = r.mach.Now(work); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restoreBaseline puts the baseline unit back and verifies it (sha256, then slots and
+// context from /props). It reports whether the server was restarted. Any failure to verify
+// is fatal.
+func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error) {
+	if !force && !r.ms.Dirty {
+		return false, nil
+	}
+	kind, _, err := r.remoteKind(work)
+	if err != nil {
+		return false, err
+	}
+	restart := r.ms.DirtyRestart || !r.srv.Healthy(work)
+	if kind == "variant" {
+		if sha, err := r.mach.BackupSHA(work); err != nil {
+			return false, err
+		} else if sha != r.cfg.BaselineSHA {
+			return false, fatal(domain.CodeBackupMismatch) // an unverified backup is never copied over the unit
+		}
+		r.ms.Dirty, r.ms.DirtyRestart = true, true
+		if err := r.saveMS(work); err != nil {
+			return false, err
+		}
+		if err := r.mach.RestoreBackup(work); err != nil {
+			return false, err
+		}
+		restart = true
+	}
+	if sha, err := r.mach.UnitSHA(work); err != nil {
+		return false, err
+	} else if sha != r.cfg.BaselineSHA {
+		return false, fatal(domain.CodeRestoreSHA)
+	}
+	if restart {
+		r.ms.Dirty, r.ms.DirtyRestart = true, true
+		if err := r.saveMS(work); err != nil {
+			return false, err
+		}
+		since, err := r.mach.Now(work)
+		if err != nil {
+			return false, err
+		}
+		if err := r.mach.RestartService(work); err != nil {
+			return false, err
+		}
+		if why, _ := r.waitHealth(work, work, false); why != "" {
+			return false, fatal(domain.CodeRestoreHealth)
+		}
+		r.ms.Configured, r.ms.Since = r.journal(work, since).Configured, since
+	}
+	p, err := r.srv.Props(work)
+	if err != nil || p.TotalSlots != r.cfg.BaselineSlots || p.NCtx != r.cfg.BaselineNCtx {
+		return false, fatal(domain.CodeRestoreProps)
+	}
+	r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = false, false, "", domain.ServerSpec{Baseline: true}.Key()
+	if err := r.saveMS(work); err != nil {
+		return false, err
+	}
+	r.log.Info("baseline verified", "sha", r.cfg.BaselineSHA[:12], "slots", p.TotalSlots, "n_ctx", p.NCtx, "restarted", restart)
+	return restart, nil
+}
+
+func (r *Runner) jobDir(id string) string { return filepath.Join(r.cfg.ResultsRoot, id) }
+
+// collectSpans stores the new spans of a step and posts them. seen avoids reading a span
+// file twice; the store refuses duplicates across restarts.
+func (r *Runner) collectSpans(ctx context.Context, job *domain.Job, rec *domain.StepResult, seen map[string]bool) {
+	err := r.spans.ReadSpans(ctx, rec.Out, func(name string) bool { return seen[name] || !domain.ValidSpanName(name) },
+		func(name string, raw map[string]any) {
+			seen[name] = true
+			data := domain.CleanSpan(raw)
+			b, err := json.Marshal(data)
+			if err != nil {
+				return
+			}
+			isNew, err := r.store.SaveSpan(ctx, domain.Span{JobID: job.ID, Step: rec.Name, Name: name, Data: b})
+			if err != nil || !isNew {
+				return
+			}
+			rec.Spans++
+			if !job.Spec.Notify.Spans {
+				return
+			}
+			parts := domain.SplitParts(data, 3200)
+			if len(parts) == 0 {
+				parts = []map[string]any{{}}
+			}
+			for n, part := range parts {
+				part["span"], part["part"] = name, fmt.Sprintf("%d/%d", n+1, len(parts))
+				r.notify(ctx, job.Spec.Notify.Topic, "span "+job.ID+"/"+rec.Name, part, 3)
+			}
+		})
+	if err != nil {
+		r.log.Warn("read spans", "job", job.ID, "step", rec.Name)
+	}
+}
+
+// runStep runs one step under the guards and returns its outcome.
+func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobDeadline time.Time) string {
+	step := job.Spec.Steps[i]
+	rec := &job.Run.Steps[i]
+	tool := r.cfg.Policy.Tools[step.Tool]
+	dir := r.jobDir(job.ID)
+	out := filepath.Join(dir, rec.Name)
+	argv := domain.BuildArgv(tool, step, map[string]string{
+		domain.InjectOut: out, domain.InjectJobDir: dir, domain.InjectJobID: job.ID,
+		domain.InjectServerFlags: job.Run.ServerFlags, domain.InjectBaseURL: r.cfg.Policy.ServerBaseURL})
+	now := time.Now().UTC()
+	rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
+
+	finish := func(outcome string) string {
+		end := time.Now().UTC()
+		rec.PID, rec.FinishedAt, rec.Outcome = 0, &end, outcome
+		r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", outcome, "exit", rec.Exit)
+		if job.Spec.Notify.Spans && outcome != domain.OutcomeInterrupted {
+			prio := 3
+			if outcome != domain.OutcomeOK {
+				prio = 4
+			}
+			body := map[string]any{"job": job.ID, "step": rec.Name, "outcome": outcome, "spans": rec.Spans}
+			if rec.Exit != nil {
+				body["exit"] = *rec.Exit
+			}
+			r.notify(work, job.Spec.Notify.Topic, "step finished "+job.ID+"/"+rec.Name, body, prio)
+		}
+		return outcome
+	}
+
+	if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
+		return finish(domain.OutcomeCancelled)
+	}
+	proc, err := r.steps.Start(work, domain.StepCommand{Argv: argv, Dir: tool.Cwd, LogPath: rec.Log})
+	if err != nil {
+		return finish(domain.OutcomeSpawnFailed)
+	}
+	rec.PID = proc.PID()
+	r.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
+	_ = r.store.UpdateJob(work, job)
+	r.log.Info("step started", "job", job.ID, "step", rec.Name, "pid", rec.PID)
+
+	limit := step.TimeoutMin
+	if limit == 0 {
+		limit = job.Spec.Guards.StepTimeoutMin
+	}
+	deadline := time.Now().Add(time.Duration(limit * float64(time.Minute)))
+	if jobDeadline.Before(deadline) {
+		deadline = jobDeadline
+	}
+	timeout := time.NewTimer(time.Until(deadline))
+	defer timeout.Stop()
+	ticker := time.NewTicker(r.cfg.GuardPoll)
+	defer ticker.Stop()
+	seen := map[string]bool{}
+	misses := 0
+	guard := func() string {
+		mem, err := r.mach.MemAvailableGiB(work)
+		if err != nil {
+			if misses++; misses >= r.cfg.GuardMaxReadFailures {
+				return domain.OutcomeGuardRead
+			}
+			return ""
+		}
+		misses = 0
+		if rec.MinMemSeenGiB == nil || mem < *rec.MinMemSeenGiB {
+			rec.MinMemSeenGiB = &mem
+		}
+		if mem < job.Spec.Guards.MinMemAvailableGiB {
+			return domain.OutcomeGuard
+		}
+		return ""
+	}
+	why := guard()
+	for why == "" {
+		select {
+		case <-proc.Done():
+			r.collectSpans(work, job, rec, seen)
+			code := proc.ExitCode()
+			rec.Exit = &code
+			if code == 0 {
+				return finish(domain.OutcomeOK)
+			}
+			return finish(domain.OutcomeFailed)
+		case <-ctx.Done():
+			why = domain.OutcomeInterrupted
+		case id := <-r.cancelCh:
+			if id == job.ID {
+				why = domain.OutcomeCancelled
+			}
+		case <-timeout.C:
+			why = domain.OutcomeTimeout
+		case <-ticker.C:
+			why = guard()
+			r.collectSpans(work, job, rec, seen)
+			_ = r.store.UpdateJob(work, job)
+		}
+	}
+	proc.Stop(work)
+	r.collectSpans(work, job, rec, seen)
+	return finish(why)
+}
+
+// runJob takes one job from installing to its end state.
+func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool) error {
+	defer r.setCurrent("", "", "")
+	topic := job.Spec.Notify.Topic
+	if !resumed {
+		now := time.Now().UTC()
+		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
+		job.Run = domain.RunRecord{Results: r.jobDir(job.ID)}
+		for i, s := range job.Spec.Steps {
+			job.Run.Steps = append(job.Run.Steps, domain.StepResult{Name: domain.StepName(i, s), Tool: s.Tool})
+		}
+		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
+			return nil // cancelled between the query and the start: nothing to do
+		}
+		if err := r.store.UpdateJob(work, job); err != nil {
+			return err
+		}
+	}
+	r.setCurrent(job.ID, domain.JobInstalling.String(), "")
+	r.log.Info("job started", "job", job.ID, "owner", job.Owner, "priority", job.Priority, "resumed", resumed)
+
+	todo := false
+	for _, rec := range job.Run.Steps {
+		todo = todo || !rec.Final()
+	}
+	final, code, forceRestore := domain.JobState(-1), "", false
+	if todo {
+		err := r.install(ctx, work, job)
+		var failure *domain.JobFailure
+		switch {
+		case err == nil:
+		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+			return r.store.UpdateJob(work, job) // stays active; the next start resumes it
+		case errors.As(err, &failure):
+			final, code, forceRestore = domain.JobFailed, failure.Code, failure.Code != domain.CodeImageMissing
+		default:
+			// Not this job's fault: give it back to the queue untouched, then halt.
+			if !resumed {
+				job.Run, job.StartedAt = domain.RunRecord{}, nil
+				_ = r.store.UpdateJob(work, job)
+				_ = r.fsm.fire(work, job.ID, domain.TriggerRequeue)
+			}
+			var f *domain.FatalError
+			if errors.As(err, &f) {
+				return err
+			}
+			r.log.Error("test machine error", "job", job.ID, "cause", errText(err))
+			return fatal(domain.CodeRemoteError)
+		}
+	}
+	if final < 0 {
+		if todo {
+			if err := r.fsm.fire(work, job.ID, domain.TriggerInstalled); err != nil {
+				return err
+			}
+			_ = r.store.UpdateJob(work, job)
+			server := "baseline"
+			if job.Run.ServerSHA != r.cfg.BaselineSHA {
+				server = job.Run.ServerSHA[:12]
+			}
+			body := map[string]any{"job": job.ID, "owner": job.Owner, "priority": job.Priority, "steps": len(job.Spec.Steps),
+				"server": server, "restarted": job.Run.Restarted, "resumed": resumed}
+			if p := job.Run.Props; p != nil {
+				body["props"] = map[string]any{"total_slots": p.TotalSlots, "n_ctx": p.NCtx, "build_info": p.BuildInfo}
+			}
+			r.notify(work, topic, "job started "+job.ID, body, 3)
+		}
+		jobDeadline := time.Now().Add(time.Duration(job.Spec.Guards.JobTimeoutMin * float64(time.Minute)))
+		stopped := ""
+		for i := range job.Run.Steps {
+			rec := &job.Run.Steps[i]
+			if rec.Final() {
+				continue
+			}
+			if stopped != "" {
+				rec.Outcome = domain.OutcomeSkipped
+				continue
+			}
+			outcome := r.runStep(ctx, work, job, i, jobDeadline)
+			_ = r.store.UpdateJob(work, job)
+			switch outcome {
+			case domain.OutcomeInterrupted:
+				return nil // stays running; the next start resumes it
+			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeCancelled:
+				stopped = outcome
+			}
+		}
+		if todo {
+			if err := r.fsm.fire(work, job.ID, domain.TriggerCollect); err != nil {
+				return err
+			}
+			r.setCurrent(job.ID, domain.JobCollecting.String(), "")
+			j := r.journal(work, job.Run.Since)
+			job.Run.Journal = &j
+		}
+		allOK := true
+		for _, rec := range job.Run.Steps {
+			allOK = allOK && rec.Outcome == domain.OutcomeOK
+		}
+		switch {
+		case stopped == domain.OutcomeCancelled:
+			final, code = domain.JobCancelled, domain.CodeCancelled
+		case stopped != "":
+			final, code = domain.JobFailed, stopped
+		case !allOK:
+			final, code = domain.JobFailed, domain.CodeStepFailed
+		default:
+			final = domain.JobDone
+		}
+		forceRestore = stopped != ""
+	}
+	return r.finish(work, job, final, code, forceRestore)
+}
+
+// finish records a job's end: notification, the restore when one is due, then the end state.
+func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobState, code string, forceRestore bool) error {
+	now := time.Now().UTC()
+	job.FinishedAt, job.Error, job.Run.Final = &now, code, final.String()
+	if err := r.store.UpdateJob(work, job); err != nil {
+		return err
+	}
+	r.log.Info("job finished", "job", job.ID, "state", final.String(), "error", code)
+	exits, outcomes := map[string]any{}, map[string]any{}
+	for _, rec := range job.Run.Steps {
+		outcomes[rec.Name] = rec.Outcome
+		if rec.Exit != nil {
+			exits[rec.Name] = *rec.Exit
+		}
+	}
+	body := map[string]any{"job": job.ID, "state": final.String(), "results": job.Run.Results, "exits": exits, "outcomes": outcomes}
+	if code != "" {
+		body["error"] = code
+	}
+	if j := job.Run.Journal; j != nil {
+		counts := map[string]any{}
+		for k, v := range j.Counts {
+			counts[k] = v
+		}
+		body["journal"] = map[string]any{"counts": counts, "byte_capacity": j.ByteCapacity}
+	}
+	prio := 3
+	if final != domain.JobDone {
+		prio = 4
+	}
+	r.notify(work, job.Spec.Notify.Topic, "job "+final.String()+" "+job.ID, body, prio)
+
+	var restoreErr error
+	if forceRestore {
+		if err := r.fsm.fire(work, job.ID, domain.TriggerRestore); err == nil {
+			r.setCurrent(job.ID, domain.JobRestoring.String(), "")
+		}
+		_, restoreErr = r.restoreBaseline(work, true)
+	}
+	if err := r.fsm.fire(work, job.ID, domain.TriggerFor(final)); err != nil {
+		return err
+	}
+	return restoreErr
+}
+
+// recover looks at a job a previous runner left unfinished. It returns the job when it can
+// go on, and finishes it otherwise.
+func (r *Runner) recover(work context.Context) (*domain.Job, error) {
+	active, _, err := r.store.ListJobs(work, domain.JobFilter{
+		States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting, domain.JobRestoring}, Limit: 10})
+	if err != nil {
+		return nil, err
+	}
+	for _, job := range active {
+		cur := -1
+		for i := range job.Run.Steps {
+			rec := &job.Run.Steps[i]
+			if rec.PID != 0 && rec.Out != "" {
+				if r.steps.KillOrphan(work, rec.PID, rec.Out) {
+					r.log.Info("killed a left-over step process", "job", job.ID, "pid", rec.PID)
+				}
+				rec.PID = 0
+			}
+			if cur < 0 && !rec.Final() {
+				cur = i
+			}
+		}
+		final, code := domain.JobState(-1), ""
+		switch {
+		case job.Run.Final != "":
+			// the end state was already decided; only the restore or the last write was missing
+			final, _ = domain.ParseJobState(job.Run.Final)
+			code = job.Error
+		case job.CancelRequested:
+			final, code = domain.JobCancelled, domain.CodeCancelled
+		case cur < 0 && len(job.Run.Steps) > 0:
+			// every step finished; runJob decides the end state without a reinstall
+		case job.Run.Resumes >= r.cfg.MaxResumes:
+			final, code = domain.JobFailed, domain.CodeTooManyResumes
+		case cur >= 0 && (job.Run.Steps[cur].Outcome == domain.OutcomeRunning || job.Run.Steps[cur].Outcome == domain.OutcomeInterrupted) &&
+			!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable:
+			final, code = domain.JobFailed, domain.CodeNotResumable
+		}
+		if final < 0 {
+			job.Run.Resumes++
+			if err := r.store.UpdateJob(work, job); err != nil {
+				return nil, err
+			}
+			if job.State != domain.JobInstalling {
+				if err := r.fsm.fire(work, job.ID, domain.TriggerResume); err != nil {
+					// restoring cannot resume: treat as a crash during the restore
+					final, code = domain.JobFailed, domain.CodeNotResumable
+				}
+			}
+			if final < 0 {
+				return job, nil
+			}
+		}
+		r.log.Info("job finished on recovery", "job", job.ID, "state", final.String(), "error", code)
+		// The restore itself is done by the idle path (the machine state is still dirty).
+		if err := r.finish(work, job, final, code, false); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}

@@ -1,0 +1,350 @@
+// Package service holds nexus's business logic: the job service the REST, MCP and CLI
+// front ends call, and the runner that works through the queue. It depends on domain ports only.
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/qmuntal/stateless"
+
+	"nexus/internal/domain"
+)
+
+// Setting keys.
+const (
+	keyPaused   = "paused"
+	keyHalted   = "halted"
+	keyMachine  = "machine"
+	keyBaseline = "baseline_unit"
+)
+
+// Config is the part of the configuration the service and the runner need.
+type Config struct {
+	Policy               *domain.Policy
+	BaselineSHA          string
+	BaselineSlots        int
+	BaselineNCtx         int
+	ResultsRoot          string
+	HealthTimeout        time.Duration
+	HealthPoll           time.Duration
+	GuardPoll            time.Duration
+	IdlePoll             time.Duration
+	GuardMaxReadFailures int
+	MaxResumes           int
+}
+
+// Deps are the ports the service and the runner use.
+type Deps struct {
+	Store    domain.Store
+	Machine  domain.Machine
+	Server   domain.ModelServer
+	Notifier domain.Notifier
+	Steps    domain.StepRunner
+	Spans    domain.SpanSource
+	Log      *slog.Logger
+}
+
+// transitions fires job state machine triggers one at a time, so a cancel from the API and
+// a start from the runner cannot both win.
+type transitions struct {
+	mu    sync.Mutex
+	store domain.JobStateStore
+}
+
+func (t *transitions) fire(ctx context.Context, id string, trigger domain.JobTrigger) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sm := domain.ConfigureJobMachine(
+		func(ctx context.Context) (stateless.State, error) {
+			s, err := t.store.JobState(ctx, id)
+			return s, err
+		},
+		func(ctx context.Context, s stateless.State) error {
+			return t.store.SetJobState(ctx, id, s.(domain.JobState))
+		},
+	)
+	return sm.FireCtx(ctx, trigger)
+}
+
+// Service is the job service. Every front end goes through it, so the same validation
+// applies to REST, MCP and CLI input.
+type Service struct {
+	cfg    Config
+	store  domain.Store
+	units  domain.UnitControl
+	fsm    *transitions
+	runner *Runner
+	log    *slog.Logger
+}
+
+// New builds the service and its runner over the same ports.
+func New(cfg Config, d Deps) (*Service, *Runner) {
+	fsm := &transitions{store: d.Store}
+	r := newRunner(cfg, d, fsm)
+	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, log: d.Log}, r
+}
+
+// JobDetail is a job with its cleaned spans.
+type JobDetail struct {
+	*domain.Job
+	Spans []domain.Span `json:"spans"`
+}
+
+// RenderResult is the unit a job would install and how it differs from the baseline.
+type RenderResult struct {
+	Unit           string `json:"unit"`
+	Diff           string `json:"diff"`
+	SHA256         string `json:"sha256"`
+	BaselineSHA256 string `json:"baseline_sha256"`
+}
+
+// Validate checks a job document without storing it.
+func (s *Service) Validate(_ context.Context, raw []byte) (*domain.JobSpec, error) {
+	return domain.ParseJob(raw, s.cfg.Policy)
+}
+
+// Submit checks a job document and queues it.
+func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
+	spec, err := domain.ParseJob(raw, s.cfg.Policy)
+	if err != nil {
+		return nil, err
+	}
+	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, State: domain.JobPending,
+		ServerKey: spec.Server.Key(), Spec: *spec}
+	if err := s.store.CreateJob(ctx, job); err != nil {
+		return nil, err
+	}
+	s.log.Info("job submitted", "job", job.ID, "owner", job.Owner, "priority", job.Priority)
+	s.runner.wake()
+	return job, nil
+}
+
+// Render shows the unit a job document would install. It changes nothing on the test machine.
+func (s *Service) Render(ctx context.Context, raw []byte) (*RenderResult, error) {
+	spec, err := domain.ParseJob(raw, s.cfg.Policy)
+	if err != nil {
+		return nil, err
+	}
+	base, err := s.baseline(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unit, err := domain.RenderUnit(base, spec.Server)
+	if err != nil {
+		return nil, err
+	}
+	return &RenderResult{Unit: unit, Diff: domain.UnifiedDiff(base, unit), SHA256: domain.SHA256Text(unit), BaselineSHA256: s.cfg.BaselineSHA}, nil
+}
+
+// baseline returns the baseline unit text: the stored copy, else the installed unit when it
+// verifies as the baseline (a read; nothing is changed).
+func (s *Service) baseline(ctx context.Context) (string, error) {
+	if text, ok, err := s.store.GetSetting(ctx, keyBaseline); err != nil {
+		return "", err
+	} else if ok && domain.SHA256Text(text) == s.cfg.BaselineSHA {
+		return text, nil
+	}
+	text, err := s.units.ReadUnit(ctx)
+	if err != nil || domain.SHA256Text(text) != s.cfg.BaselineSHA {
+		return "", domain.ErrNoBaseline
+	}
+	if err := s.store.SetSetting(ctx, keyBaseline, text); err != nil {
+		return "", err
+	}
+	return text, nil
+}
+
+// List returns one page of jobs and the total number of matches.
+func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, int, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	return s.store.ListJobs(ctx, f)
+}
+
+// Get returns one job with its spans.
+func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	spans, err := s.store.ListSpans(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if spans == nil {
+		spans = []domain.Span{}
+	}
+	return &JobDetail{Job: job, Spans: spans}, nil
+}
+
+// Cancel removes a pending job from the queue, or asks the runner to stop a job it is
+// working on (the step is stopped, then the baseline is restored).
+func (s *Service) Cancel(ctx context.Context, id string) (*domain.Job, error) {
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if job.State.Terminal() {
+		return nil, domain.ErrAlreadyFinished
+	}
+	if job.State == domain.JobPending {
+		if err := s.fsm.fire(ctx, id, domain.TriggerCancel); err == nil {
+			now := time.Now().UTC()
+			job, err = s.store.GetJob(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			job.FinishedAt, job.Error = &now, domain.CodeCancelled
+			if err := s.store.UpdateJob(ctx, job); err != nil {
+				return nil, err
+			}
+			s.log.Info("job cancelled", "job", id, "was", "pending")
+			return job, nil
+		}
+		// the runner took it in the meantime: fall through to a running cancel
+	}
+	if err := s.store.RequestCancel(ctx, id); err != nil {
+		return nil, err
+	}
+	s.runner.cancel(id)
+	s.log.Info("cancel requested", "job", id)
+	return s.store.GetJob(ctx, id)
+}
+
+// Reprioritize changes the priority of a pending job.
+func (s *Service) Reprioritize(ctx context.Context, id string, priority int) (*domain.Job, error) {
+	if !domain.ValidPriority(priority) {
+		return nil, &domain.ValidationError{Problems: []string{fmt.Sprintf("priority: an integer from %d to %d", domain.MinPriority, domain.MaxPriority)}}
+	}
+	if err := s.store.SetPriority(ctx, id, priority); err != nil {
+		return nil, err
+	}
+	s.log.Info("job reprioritized", "job", id, "priority", priority)
+	return s.store.GetJob(ctx, id)
+}
+
+// Pause makes the runner finish the current job, restore the baseline and wait.
+func (s *Service) Pause(ctx context.Context) error {
+	return s.store.SetSetting(ctx, keyPaused, time.Now().UTC().Format(time.RFC3339))
+}
+
+// Resume lets the runner take jobs again.
+func (s *Service) Resume(ctx context.Context) error {
+	err := s.store.DeleteSetting(ctx, keyPaused)
+	s.runner.wake()
+	return err
+}
+
+// Unhalt clears the halt flag after a fatal error has been looked at.
+func (s *Service) Unhalt(ctx context.Context) error {
+	err := s.store.DeleteSetting(ctx, keyHalted)
+	s.runner.wake()
+	return err
+}
+
+// Queue returns a snapshot of the queue and the runner.
+func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
+	q := s.runner.snapshot()
+	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
+	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
+	ms, err := loadMachineState(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	q.Installed = "baseline"
+	if ms.Dirty {
+		q.Installed, q.InstalledJob, q.InstalledKey = "variant", ms.InstalledJob, ms.InstalledKey
+	}
+	counts, err := s.store.CountJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q.Counts = map[string]int{}
+	for _, st := range domain.AllJobStates() {
+		q.Counts[st.String()] = counts[st]
+	}
+	return &q, nil
+}
+
+// Describe returns the job format: fields, allowlisted tools, server rules, guard defaults.
+func (s *Service) Describe(_ context.Context) domain.JobFormat {
+	return domain.DescribeFormat(s.cfg.Policy)
+}
+
+func loadMachineState(ctx context.Context, st domain.SettingStore) (domain.MachineState, error) {
+	var ms domain.MachineState
+	text, ok, err := st.GetSetting(ctx, keyMachine)
+	if err != nil || !ok {
+		return ms, err
+	}
+	if err := json.Unmarshal([]byte(text), &ms); err != nil {
+		return ms, fmt.Errorf("stored machine state: %w", err)
+	}
+	return ms, nil
+}
+
+// IsValidation reports whether err is a job validation failure, and its problems.
+func IsValidation(err error) ([]string, bool) {
+	var ve *domain.ValidationError
+	if errors.As(err, &ve) {
+		return ve.Problems, true
+	}
+	return nil, false
+}
+
+// JobSummary is the short form of a job for listings.
+type JobSummary struct {
+	ID          string          `json:"id"`
+	Owner       string          `json:"owner"`
+	Priority    int             `json:"priority"`
+	State       domain.JobState `json:"state"`
+	Error       string          `json:"error,omitempty"`
+	Server      string          `json:"server"` // "baseline" or "variant"
+	ServerKey   string          `json:"server_key"`
+	Steps       int             `json:"steps"`
+	StepsDone   int             `json:"steps_done"`
+	SubmittedAt time.Time       `json:"submitted_at"`
+	StartedAt   *time.Time      `json:"started_at,omitempty"`
+	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
+}
+
+// Summarize builds the short form of a job.
+func Summarize(j *domain.Job) JobSummary {
+	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, State: j.State, Error: j.Error, Server: "variant",
+		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
+	if j.Spec.Server.Baseline {
+		s.Server = "baseline"
+	}
+	for _, rec := range j.Run.Steps {
+		if rec.Final() {
+			s.StepsDone++
+		}
+	}
+	return s
+}
+
+// ParseStates turns state names into states.
+func ParseStates(names []string) ([]domain.JobState, error) {
+	var out []domain.JobState
+	for _, n := range names {
+		if n == "" {
+			continue
+		}
+		st, err := domain.ParseJobState(n)
+		if err != nil {
+			return nil, &domain.ValidationError{Problems: []string{"state: one of pending, installing, running, collecting, restoring, done, failed, cancelled"}}
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}

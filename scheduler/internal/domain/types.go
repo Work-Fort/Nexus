@@ -1,0 +1,246 @@
+// Package domain holds nexus's core types, rules and port interfaces. It has no
+// infrastructure dependencies.
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"sort"
+	"time"
+)
+
+// JobSpec is the job document a client submits (JSON).
+type JobSpec struct {
+	ID       string     `json:"id"`
+	Owner    string     `json:"owner"`
+	Priority int        `json:"priority"`
+	Notes    string     `json:"notes,omitempty"`
+	Server   ServerSpec `json:"server"`
+	Steps    []Step     `json:"steps"`
+	Guards   Guards     `json:"guards"`
+	Notify   Notify     `json:"notify"`
+}
+
+// ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
+// A job never supplies a whole unit.
+type ServerSpec struct {
+	Baseline bool
+	ImageTag string
+	Flags    map[string]FlagEdit
+	Volumes  map[string]string // host path under the home directory -> container path[:ro]
+}
+
+// FlagEdit is one edit to a flag of the "gufo serve" line.
+type FlagEdit struct {
+	Remove bool   // JSON null
+	Bare   bool   // JSON true: a flag without a value
+	Value  string // JSON string or integer
+}
+
+func (f FlagEdit) MarshalJSON() ([]byte, error) {
+	switch {
+	case f.Remove:
+		return []byte("null"), nil
+	case f.Bare:
+		return []byte("true"), nil
+	}
+	return json.Marshal(f.Value)
+}
+
+func (s ServerSpec) MarshalJSON() ([]byte, error) {
+	if s.Baseline {
+		return []byte(`"baseline"`), nil
+	}
+	out := map[string]any{}
+	if s.ImageTag != "" {
+		out["image_tag"] = s.ImageTag
+	}
+	if len(s.Flags) > 0 {
+		out["flags"] = s.Flags
+	}
+	if len(s.Volumes) > 0 {
+		out["volumes"] = s.Volumes
+	}
+	return json.Marshal(out)
+}
+
+func (s *ServerSpec) UnmarshalJSON(b []byte) error {
+	spec, problems := parseServer(b, nil)
+	if len(problems) > 0 {
+		return &ValidationError{Problems: problems}
+	}
+	*s = spec
+	return nil
+}
+
+// Key identifies a server configuration: equal keys mean the same rendered unit.
+func (s ServerSpec) Key() string {
+	b, _ := json.Marshal(s) // maps marshal with sorted keys
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// SortedFlags returns the flag names in a fixed order.
+func (s ServerSpec) SortedFlags() []string {
+	names := make([]string, 0, len(s.Flags))
+	for k := range s.Flags {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Step is one experiment invocation: an allowlisted tool and its arguments.
+type Step struct {
+	Tool       string   `json:"tool"`
+	Args       []string `json:"args"`
+	TimeoutMin float64  `json:"timeout_min,omitempty"`
+}
+
+// Guards stop a step when the test machine runs low on memory or time runs out.
+type Guards struct {
+	MinMemAvailableGiB float64 `json:"min_mem_available_gib"`
+	StepTimeoutMin     float64 `json:"step_timeout_min"`
+	JobTimeoutMin      float64 `json:"job_timeout_min"`
+}
+
+// Notify says where results are posted and whether each span is posted.
+type Notify struct {
+	Topic string `json:"topic"`
+	Spans bool   `json:"spans"`
+}
+
+// Job is a submitted job with its state and what the runner recorded.
+type Job struct {
+	ID              string     `json:"id"`
+	Owner           string     `json:"owner"`
+	Priority        int        `json:"priority"`
+	State           JobState   `json:"state"`
+	ServerKey       string     `json:"server_key"`
+	Error           string     `json:"error,omitempty"`
+	CancelRequested bool       `json:"cancel_requested,omitempty"`
+	SubmittedAt     time.Time  `json:"submitted_at"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+	FinishedAt      *time.Time `json:"finished_at,omitempty"`
+	Spec            JobSpec    `json:"spec"`
+	Run             RunRecord  `json:"run"`
+}
+
+// RunRecord is what the runner learned while running a job.
+type RunRecord struct {
+	ServerSHA   string         `json:"server_sha,omitempty"`
+	ServerFlags string         `json:"server_flags,omitempty"`
+	Restarted   bool           `json:"restarted"`
+	Since       string         `json:"since,omitempty"`      // test machine time the journal window starts
+	Configured  string         `json:"configured,omitempty"` // key=value tokens of the server's event=configured line
+	Props       *Props         `json:"props,omitempty"`
+	Steps       []StepResult   `json:"steps,omitempty"`
+	Journal     *JournalCounts `json:"journal,omitempty"`
+	Results     string         `json:"results,omitempty"`
+	Resumes     int            `json:"resumes,omitempty"`
+	Final       string         `json:"final,omitempty"` // the end state decided before the restore
+}
+
+// Step outcomes.
+const (
+	OutcomeRunning     = "running"
+	OutcomeOK          = "ok"
+	OutcomeFailed      = "failed"
+	OutcomeGuard       = "guard"
+	OutcomeGuardRead   = "guard_unreadable"
+	OutcomeTimeout     = "timeout"
+	OutcomeCancelled   = "cancelled"
+	OutcomeSkipped     = "skipped"
+	OutcomeSpawnFailed = "spawn_failed"
+	OutcomeInterrupted = "interrupted"
+)
+
+// StepResult is one step's outcome.
+type StepResult struct {
+	Name          string     `json:"name"`
+	Tool          string     `json:"tool"`
+	Outcome       string     `json:"outcome,omitempty"`
+	Exit          *int       `json:"exit,omitempty"`
+	PID           int        `json:"pid,omitempty"`
+	Out           string     `json:"out,omitempty"`
+	Log           string     `json:"log,omitempty"`
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	MinMemSeenGiB *float64   `json:"min_mem_seen_gib,omitempty"`
+	Spans         int        `json:"spans"`
+}
+
+// Final reports whether the step needs no more work.
+func (s StepResult) Final() bool {
+	switch s.Outcome {
+	case OutcomeOK, OutcomeFailed, OutcomeGuard, OutcomeGuardRead, OutcomeTimeout, OutcomeCancelled, OutcomeSkipped, OutcomeSpawnFailed:
+		return true
+	}
+	return false
+}
+
+// Props is what the model server reports about itself.
+type Props struct {
+	TotalSlots int    `json:"total_slots"`
+	NCtx       int    `json:"n_ctx"`
+	BuildInfo  string `json:"build_info,omitempty"`
+}
+
+// JournalCounts are the log counts collected for a job's window.
+type JournalCounts struct {
+	Configured   string         `json:"-"`
+	Counts       map[string]int `json:"counts"` // "capture_refused:byte_capacity" -> n
+	ByteCapacity int            `json:"byte_capacity"`
+	Error        string         `json:"error,omitempty"`
+}
+
+// Span is one finished measurement of a step, cleaned: numbers, booleans and short ids only.
+type Span struct {
+	JobID string          `json:"-"`
+	Step  string          `json:"step"`
+	Name  string          `json:"name"`
+	Data  json.RawMessage `json:"data"`
+}
+
+// Notification is one titled post. Body holds cleaned values only.
+type Notification struct {
+	Topic    string         `json:"topic"`
+	Title    string         `json:"title"`
+	Priority int            `json:"priority"`
+	Body     map[string]any `json:"body"`
+}
+
+// JobFilter selects jobs for a listing.
+type JobFilter struct {
+	States []JobState
+	Owner  string
+	Limit  int
+	Offset int
+}
+
+// QueueState is a snapshot of the runner for status displays.
+type QueueState struct {
+	Paused         bool           `json:"paused"`
+	Halted         string         `json:"halted,omitempty"`
+	Installed      string         `json:"installed"` // "baseline", "variant" or "unknown"
+	InstalledJob   string         `json:"installed_job,omitempty"`
+	InstalledKey   string         `json:"installed_key,omitempty"`
+	CurrentJob     string         `json:"current_job,omitempty"`
+	CurrentState   string         `json:"current_state,omitempty"`
+	CurrentStep    string         `json:"current_step,omitempty"`
+	CurrentSince   *time.Time     `json:"current_since,omitempty"`
+	ElapsedSeconds float64        `json:"elapsed_seconds,omitempty"`
+	Counts         map[string]int `json:"counts"`
+}
+
+// MachineState is what the runner remembers about the unit on the test machine.
+type MachineState struct {
+	Ours         []string `json:"ours"`          // sha256 of variants this runner installed
+	Dirty        bool     `json:"dirty"`         // a variant may be installed
+	DirtyRestart bool     `json:"dirty_restart"` // the unit changed and the server was not yet seen healthy
+	InstalledJob string   `json:"installed_job,omitempty"`
+	InstalledKey string   `json:"installed_key,omitempty"`
+	Configured   string   `json:"configured,omitempty"`
+	Since        string   `json:"since,omitempty"`
+}

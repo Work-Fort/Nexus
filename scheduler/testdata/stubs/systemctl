@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+echo "$*" >> "$HOME/systemctl.log"
+case " $* " in *" is-active "*) cat "$HOME/service-state" 2>/dev/null || echo active ;; esac

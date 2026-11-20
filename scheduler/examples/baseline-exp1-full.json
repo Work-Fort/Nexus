@@ -1,0 +1,13 @@
+{
+ "id": "baseline-exp1-full",
+ "owner": "research",
+ "priority": 0,
+ "notes": "The full exp1 run (every case, 3 repetitions, arms A, B and C, every tail) on the baseline configuration, then the aggregate.",
+ "server": "baseline",
+ "steps": [
+  {"tool": "compaction_cost", "args": ["exp1"], "timeout_min": 600},
+  {"tool": "compaction_aggregate", "args": []}
+ ],
+ "guards": {"job_timeout_min": 660},
+ "notify": {"spans": true}
+}
