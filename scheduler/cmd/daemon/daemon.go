@@ -183,8 +183,13 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 			uiFS = sub
 		}
 	}
-	if v := os.Getenv("NEXUS_UI_BUILD"); uiBuild != "" && httpapi.ValidUIBuild(v) {
-		uiBuild = v
+	if v := os.Getenv("NEXUS_UI_BUILD"); v != "" {
+		if uiBuild != "" && httpapi.ValidUIBuild(v) {
+			uiBuild = v
+			log.Warn("NEXUS_UI_BUILD is set: the page's build id is taken from it, not from the embedded files (this is for the page's tests; unset it on a real machine)", "ui_build", v)
+		} else {
+			log.Warn("NEXUS_UI_BUILD is set but not used (no page is built in, or the value is not an id)")
+		}
 	}
 	svc, runner := service.New(service.Config{
 		UIBuild: uiBuild,

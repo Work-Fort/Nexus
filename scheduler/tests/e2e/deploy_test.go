@@ -316,3 +316,18 @@ func TestSystemdUnitStep(t *testing.T) {
 		t.Error("the cancelled unit is still active")
 	}
 }
+
+// The page's build id can be replaced through the environment, for the page's tests; the
+// daemon says so in its log when that is the case.
+func TestUIBuildOverrideIsLogged(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.env = append(d.env, "NEXUS_UI_BUILD=test-build-1")
+	d.Start()
+	_, q := d.API("GET", "/v1/queue", "")
+	if !strings.Contains(d.Log(), "NEXUS_UI_BUILD is set") {
+		t.Errorf("no warning in the log:\n%s", d.Log())
+	}
+	if ui := q["ui_build"]; ui != nil && ui != "test-build-1" {
+		t.Errorf("ui_build %v", ui)
+	}
+}
