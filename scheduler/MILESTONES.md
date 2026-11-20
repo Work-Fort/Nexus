@@ -26,7 +26,7 @@ Last updated: 2026-11-19.
 | 5 | Web UI at `http://head.example.internal:8377` | Not started | Milestone 1's API; milestone 4's deployment to be visible at that address. |
 | 6 | Switch-over | Not started | Milestone 4; other sessions told to submit jobs. |
 | 7 | Ship to a second machine | Not started | A second machine to try it on. |
-| 8 | Machine settings in jobs | Not started | A decision on how the daemon gets write access (see Open decisions); milestone 4. |
+| 8 | Machine settings in jobs | Not started | Milestone 4. |
 
 Open decisions are listed at the end.
 
@@ -192,7 +192,8 @@ and are not part of this milestone.
 - [ ] Actual package power sampled during the job and reported with the results (the limits shown are not
       always the power delivered: seen on battery on 2026-11-19)
 - [ ] Jobs with the same machine settings and server variant run back to back without resetting
-- [ ] Write access for the daemon without running it as root (see Open decisions)
+- [ ] Write access through a udev rule that gives one group write access to exactly the named sysfs files;
+      the daemon stays unprivileged and there is no root helper (decided 2026-11-19)
 - [ ] Shown in the web UI: current settings against baseline, and the guard's readings
 
 **Exit test:** a job runs a benchmark at a raised power limit and the machine ends on the verified baseline;
@@ -212,5 +213,4 @@ a forced guard trip restores the baseline within one sample interval.
 | Where the project lives | In this repository under `docs/inference/nexus/` (current) or its own repository | Milestone 6 |
 | Module path | Plain `nexus` (current) or a host-qualified path | Milestone 6 |
 | Licence | Not chosen | Milestone 6 |
-| Write access to machine settings | A udev rule giving one group write access to the named sysfs files (the daemon stays unprivileged); or a small root helper the daemon calls through a narrow sudo rule | Milestone 8 |
 | Queue library | A plain SQLite table (current plan, for editable priority and reordering) or the guide's queue library | Milestone 1 |
