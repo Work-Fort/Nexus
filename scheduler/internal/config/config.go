@@ -84,8 +84,14 @@ type Config struct {
 		GuardMaxReadFailures int           `koanf:"guard_max_read_failures"`
 		IdlePoll             time.Duration `koanf:"idle_poll"`
 		UnitCheck            time.Duration `koanf:"unit_check"`
-		MaxResumes           int           `koanf:"max_resumes"`
-		ShutdownTimeout      time.Duration `koanf:"shutdown_timeout"`
+		// StepLaunch: how a step's tool is started. "systemd": a transient systemd user unit,
+		// outside the daemon's control group, so a restart of the daemon does not touch a
+		// running step. "detached": a process in its own session (enough where the daemon is
+		// not a systemd service). "child": a child of the daemon; a stop of the daemon stops
+		// the step. "auto" (the default): systemd when a user manager answers, else detached.
+		StepLaunch      string        `koanf:"step_launch"`
+		MaxResumes      int           `koanf:"max_resumes"`
+		ShutdownTimeout time.Duration `koanf:"shutdown_timeout"`
 	} `koanf:"runner"`
 	Guards struct {
 		MinMemAvailableGiB float64 `koanf:"min_mem_available_gib"`
@@ -188,6 +194,7 @@ func Load(path string) (*Config, error) {
 	dur(&c.Runner.GuardPoll, 20*time.Second)
 	dur(&c.Runner.IdlePoll, 15*time.Second)
 	dur(&c.Runner.UnitCheck, 30*time.Second)
+	def(&c.Runner.StepLaunch, "auto")
 	dur(&c.Runner.ShutdownTimeout, 20*time.Minute)
 	if c.Runner.GuardMaxReadFailures <= 0 {
 		c.Runner.GuardMaxReadFailures = 6
@@ -263,6 +270,11 @@ func (c *Config) Validate(path string) error {
 		return errors.New("config: ntfy.topic must be a plain topic name")
 	case len(c.Tools) == 0:
 		return missing("tools", path)
+	}
+	switch c.Runner.StepLaunch {
+	case "auto", "systemd", "detached", "child":
+	default:
+		return errors.New("config: runner.step_launch must be auto, systemd, detached or child")
 	}
 	switch c.Machine.Kind {
 	case "local":

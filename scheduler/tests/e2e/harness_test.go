@@ -74,6 +74,7 @@ func mockServer() string {
 
 // Daemon is one "nexus daemon" process with its own scratch directories.
 type Daemon struct {
+	bin    string // the program to run; a test may switch it to another build
 	t      *testing.T
 	cmd    *exec.Cmd
 	addr   string
@@ -83,9 +84,13 @@ type Daemon struct {
 }
 
 // NewDaemonDir prepares the scratch directories, the fake machine and the configuration.
-func NewDaemonDir(t *testing.T) *Daemon {
+func NewDaemonDir(t *testing.T) *Daemon { t.Helper(); return NewDaemonDirWith(t, "detached") }
+
+// NewDaemonDirWith is NewDaemonDir with the way steps are started chosen: "detached" (they
+// outlive the daemon), "child", or "systemd".
+func NewDaemonDirWith(t *testing.T, launch string) *Daemon {
 	t.Helper()
-	d := &Daemon{t: t, dir: t.TempDir(), addr: freeAddr(t)}
+	d := &Daemon{t: t, dir: t.TempDir(), addr: freeAddr(t), bin: bin}
 	fake := filepath.Join(d.dir, "machine")
 	must(t, os.MkdirAll(fake, 0o700))
 	base, err := os.ReadFile(filepath.Join(testdata, "gufo.container"))
@@ -114,6 +119,7 @@ ntfy:
 runner:
   guard_poll: 100ms
   unit_check: 200ms
+  step_launch: %s
   idle_poll: 100ms
   shutdown_timeout: 30s
 tools:
@@ -123,11 +129,13 @@ tools:
     inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
     forbid: ["--models"]
     resumable: true
-`, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), tool)
+`, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
 	d.env = append(os.Environ(), "XDG_CONFIG_HOME="+filepath.Join(d.dir, "config"), "XDG_DATA_HOME="+filepath.Join(d.dir, "data"))
 	t.Cleanup(d.killMock) // always stop the mock model server
+	// steps outlive the daemon now: end whatever a test left running
+	t.Cleanup(func() { _ = exec.Command("pkill", "-KILL", "-f", filepath.Join(d.dir, "results")).Run() })
 	return d
 }
 
@@ -139,7 +147,7 @@ func (d *Daemon) Start() {
 	var err error
 	d.stderr, err = os.CreateTemp(d.dir, "daemon-stderr-*")
 	must(d.t, err)
-	d.cmd = exec.Command(bin, "daemon")
+	d.cmd = exec.Command(d.bin, "daemon")
 	d.cmd.Env = d.env
 	d.cmd.Stdout, d.cmd.Stderr = d.stderr, d.stderr
 	d.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

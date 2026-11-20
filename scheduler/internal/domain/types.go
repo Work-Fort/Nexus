@@ -163,11 +163,16 @@ const (
 
 // StepResult is one step's outcome.
 type StepResult struct {
-	Name          string     `json:"name"`
-	Tool          string     `json:"tool"`
-	Outcome       string     `json:"outcome,omitempty"`
-	Exit          *int       `json:"exit,omitempty"`
-	PID           int        `json:"pid,omitempty"`
+	Name    string `json:"name"`
+	Tool    string `json:"tool"`
+	Outcome string `json:"outcome,omitempty"`
+	Exit    *int   `json:"exit,omitempty"`
+	PID     int    `json:"pid,omitempty"`
+	// Unit and StatusFile find the step again after a daemon restart (see StepHandle).
+	Unit       string `json:"unit,omitempty"`
+	StatusFile string `json:"status_file,omitempty"`
+	// Attached counts the times a restarted daemon took this step over while it ran.
+	Attached      int        `json:"attached,omitempty"`
 	Out           string     `json:"out,omitempty"`
 	Log           string     `json:"log,omitempty"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
@@ -230,10 +235,14 @@ type JobFilter struct {
 
 // QueueState is a snapshot of the runner for status displays.
 type QueueState struct {
-	Paused         bool        `json:"paused"`
-	Halted         string      `json:"halted,omitempty"`
-	OpenListen     bool        `json:"open_listen"` // the daemon listens beyond loopback, without authentication
-	Seq            int64       `json:"seq"`         // the change counter (see the change endpoint)
+	Paused     bool   `json:"paused"`
+	Halted     string `json:"halted,omitempty"`
+	OpenListen bool   `json:"open_listen"` // the daemon listens beyond loopback, without authentication
+	// Version is the daemon's build. StepsDetached: steps run outside the daemon, so a
+	// restart of the daemon does not interrupt a job.
+	Version        string      `json:"version,omitempty"`
+	StepsDetached  bool        `json:"steps_detached"`
+	Seq            int64       `json:"seq"` // the change counter (see the change endpoint)
 	InstalledSpec  *ServerSpec `json:"installed_server,omitempty"`
 	InstalledImage string      `json:"installed_image,omitempty"` // the image tag in use, when known
 	// Installed is "baseline", "variant" (installed by this daemon) or "foreign": the unit

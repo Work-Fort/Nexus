@@ -39,6 +39,11 @@ type Config struct {
 	IdlePoll             time.Duration
 	GuardMaxReadFailures int
 	MaxResumes           int
+	// KeepStepOnStop: when the runner is stopped, a running step is left alone (if the
+	// step launcher runs steps outside the daemon) and the next daemon takes it over.
+	KeepStepOnStop bool
+	// Version is this build, for status displays.
+	Version string
 	// UnitCheck: while no job runs, the unit's sha256 is read again when the last reading
 	// is older than this, so a change made by someone else shows in the status. 0 turns
 	// the reading off.
@@ -92,6 +97,7 @@ type Service struct {
 	changes *Changes
 	log     *slog.Logger
 	note    domain.Notifier
+	stop    func()
 
 	baseMu    sync.Mutex
 	baseTried time.Time
@@ -327,6 +333,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		q.InstalledSHA, q.InstalledSeen = sha[:min(12, len(sha))], &first
 	}
 	q.OpenListen, q.Seq = s.cfg.OpenListen, s.changes.Seq()
+	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
 		// the image of a unit nobody here rendered is not known
 	} else if q.InstalledSpec != nil && q.InstalledSpec.ImageTag != "" {

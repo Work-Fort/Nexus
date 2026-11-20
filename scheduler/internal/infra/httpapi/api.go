@@ -276,6 +276,26 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue", OperationID: "get-queue",
 		Summary: "Queue state: paused or halted, what is installed, the current job and step, counts by state"},
 		func(ctx context.Context, _ *struct{}) (*queueOutput, error) { return state(ctx) })
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/daemon/stop", OperationID: "stop-daemon",
+		Summary: "Shut the daemon down. A running step is left running for the next daemon unless with_job is true"},
+		func(ctx context.Context, in *struct {
+			WithJob bool `query:"with_job" doc:"Also stop the running step and restore the baseline"`
+		}) (*struct {
+			Body struct {
+				Stopping bool `json:"stopping"`
+				WithJob  bool `json:"with_job"`
+			}
+		}, error) {
+			svc.StopDaemon(in.WithJob)
+			out := &struct {
+				Body struct {
+					Stopping bool `json:"stopping"`
+					WithJob  bool `json:"with_job"`
+				}
+			}{}
+			out.Body.Stopping, out.Body.WithJob = true, in.WithJob
+			return out, nil
+		})
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/notify/test", OperationID: "notify-test",
 		Summary: "Post a test notification to the default topic now and say what happened"},
 		func(ctx context.Context, _ *struct{}) (*struct{ Body domain.NotifyTest }, error) {

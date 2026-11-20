@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nexus/internal/domain"
@@ -40,6 +42,28 @@ type Runner struct {
 	// owned by the Run goroutine
 	ms       domain.MachineState
 	baseline string
+	att      *attachment // a step an earlier daemon started, to be taken over
+	left     bool        // a step was left running when the runner stopped
+
+	// stopJob: this stop was asked to end the running job too (see Service.StopDaemon).
+	stopJob atomic.Bool
+}
+
+// attachment is a step that an earlier daemon started and that is still running, or ended
+// while no daemon watched.
+type attachment struct {
+	job  string
+	step int
+	proc domain.StepProcess
+}
+
+// outcomeLeft is what runStep returns when the runner stops and leaves the step running
+// for the next daemon. It is never stored: the step's record keeps saying "running".
+const outcomeLeft = "left_running"
+
+// leaveSteps reports whether a stop of the runner leaves a running step alone.
+func (r *Runner) leaveSteps() bool {
+	return r.cfg.KeepStepOnStop && r.steps.Detached() && !r.stopJob.Load()
 }
 
 func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
@@ -152,6 +176,13 @@ func (r *Runner) Run(ctx context.Context) {
 		r.log.Error("load machine state", "error", err)
 	}
 	r.log.Info("runner started")
+	// A step an earlier daemon left running comes first, whatever else is set: it is
+	// taken over as it is, and the model server is not touched.
+	if job := r.reattach(work); job != nil {
+		if err := r.runJob(ctx, work, job, true); err != nil {
+			r.halt(work, err)
+		}
+	}
 	for ctx.Err() == nil {
 		if _, halted, _ := r.store.GetSetting(work, keyHalted); halted {
 			r.idle(ctx) // wait for "unhalt"; the API stays up meanwhile
@@ -165,6 +196,10 @@ func (r *Runner) Run(ctx context.Context) {
 		if !worked {
 			r.idle(ctx)
 		}
+	}
+	if r.left {
+		r.log.Info("runner stopped; the running step is left for the next daemon to take over")
+		return
 	}
 	if _, halted, _ := r.store.GetSetting(work, keyHalted); !halted {
 		if _, err := r.restoreBaseline(work, false); err != nil {
@@ -543,7 +578,7 @@ func (r *Runner) setGuard(mem, floor float64) {
 }
 
 // runStep runs one step under the guards and returns its outcome.
-func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobDeadline time.Time) string {
+func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobDeadline time.Time, att domain.StepProcess) string {
 	step := job.Spec.Steps[i]
 	rec := &job.Run.Steps[i]
 	tool := r.cfg.Policy.Tools[step.Tool]
@@ -552,9 +587,16 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 	argv := domain.BuildArgv(tool, step, map[string]string{
 		domain.InjectOut: out, domain.InjectJobDir: dir, domain.InjectJobID: job.ID,
 		domain.InjectServerFlags: job.Run.ServerFlags, domain.InjectBaseURL: r.cfg.Policy.ServerBaseURL})
-	now := time.Now().UTC()
-	rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
-	rec.Progress = nil // a step that runs again reports again
+	limit := step.TimeoutMin
+	if limit == 0 {
+		limit = job.Spec.Guards.StepTimeoutMin
+	}
+	if att == nil {
+		now := time.Now().UTC()
+		rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
+		rec.Progress = nil // a step that runs again reports again
+		rec.Unit, rec.StatusFile, rec.Attached = "", "", 0
+	}
 
 	finish := func(outcome string) string {
 		end := time.Now().UTC()
@@ -574,23 +616,38 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		return outcome
 	}
 
-	if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
-		return finish(domain.OutcomeCancelled)
+	proc := att
+	if att != nil {
+		// taken over from an earlier daemon: nothing is started, nothing is counted as a resume
+		rec.Attached++
+		r.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
+		_ = r.store.UpdateJob(work, job)
+		r.log.Info("step taken over", "job", job.ID, "step", rec.Name, "pid", rec.PID, "unit", rec.Unit)
+	} else {
+		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
+			return finish(domain.OutcomeCancelled)
+		}
+		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: tool.Env, LogPath: rec.Log, MaxSeconds: int(limit * 60)}
+		if r.steps.Detached() {
+			// what finds the step again is stored before it starts
+			cmd.Name = fmt.Sprintf("nexus-step-%s-%d-r%d", job.ID, i+1, job.Run.Resumes)
+			cmd.StatusPath = filepath.Join(dir, rec.Name+".status.json")
+			rec.Unit, rec.StatusFile = cmd.Name, cmd.StatusPath
+			_ = r.store.UpdateJob(work, job)
+		}
+		var err error
+		if proc, err = r.steps.Start(work, cmd); err != nil {
+			r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+			return finish(domain.OutcomeSpawnFailed)
+		}
+		h := proc.Handle()
+		rec.PID, rec.Unit = h.PID, h.Unit
+		r.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
+		_ = r.store.UpdateJob(work, job)
+		r.log.Info("step started", "job", job.ID, "step", rec.Name, "pid", rec.PID)
 	}
-	proc, err := r.steps.Start(work, domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: tool.Env, LogPath: rec.Log})
-	if err != nil {
-		return finish(domain.OutcomeSpawnFailed)
-	}
-	rec.PID = proc.PID()
-	r.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
-	_ = r.store.UpdateJob(work, job)
-	r.log.Info("step started", "job", job.ID, "step", rec.Name, "pid", rec.PID)
 
-	limit := step.TimeoutMin
-	if limit == 0 {
-		limit = job.Spec.Guards.StepTimeoutMin
-	}
-	deadline := time.Now().Add(time.Duration(limit * float64(time.Minute)))
+	deadline := rec.StartedAt.Add(time.Duration(limit * float64(time.Minute)))
 	if jobDeadline.Before(deadline) {
 		deadline = jobDeadline
 	}
@@ -631,6 +688,15 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			}
 			return finish(domain.OutcomeFailed)
 		case <-ctx.Done():
+			if r.leaveSteps() {
+				// the daemon stops (a new version, say); the step runs on and the next
+				// daemon takes it over
+				r.collectSpans(work, job, rec, seen)
+				r.readProgress(rec)
+				r.left = true
+				r.log.Info("step left running", "job", job.ID, "step", rec.Name, "pid", rec.PID, "unit", rec.Unit)
+				return outcomeLeft
+			}
 			why = domain.OutcomeInterrupted
 		case id := <-r.cancelCh:
 			if id == job.ID {
@@ -684,15 +750,21 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			return err
 		}
 	}
-	r.setCurrent(job.ID, domain.JobInstalling.String(), "")
-	r.log.Info("job started", "job", job.ID, "owner", job.Owner, "priority", job.Priority, "resumed", resumed)
+	var att *attachment
+	if r.att != nil && r.att.job == job.ID {
+		att, r.att = r.att, nil
+	}
+	if att == nil {
+		r.setCurrent(job.ID, domain.JobInstalling.String(), "")
+		r.log.Info("job started", "job", job.ID, "owner", job.Owner, "priority", job.Priority, "resumed", resumed)
+	}
 
 	todo := false
 	for _, rec := range job.Run.Steps {
 		todo = todo || !rec.Final()
 	}
 	final, code, forceRestore := domain.JobState(-1), "", false
-	if todo {
+	if todo && att == nil {
 		began := time.Now()
 		err := r.install(ctx, work, job)
 		if err == nil && job.Run.Restarted {
@@ -721,7 +793,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 		}
 	}
 	if final < 0 {
-		if todo {
+		if todo && att == nil {
 			if err := r.fsm.fire(work, job.ID, domain.TriggerInstalled); err != nil {
 				return err
 			}
@@ -738,6 +810,9 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			r.notify(work, topic, "job started "+job.ID, body, 3)
 		}
 		jobDeadline := time.Now().Add(time.Duration(job.Spec.Guards.JobTimeoutMin * float64(time.Minute)))
+		if att != nil && job.StartedAt != nil {
+			jobDeadline = job.StartedAt.Add(time.Duration(job.Spec.Guards.JobTimeoutMin * float64(time.Minute)))
+		}
 		stopped := ""
 		for i := range job.Run.Steps {
 			rec := &job.Run.Steps[i]
@@ -748,9 +823,15 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 				rec.Outcome = domain.OutcomeSkipped
 				continue
 			}
-			outcome := r.runStep(ctx, work, job, i, jobDeadline)
+			var taken domain.StepProcess
+			if att != nil && att.step == i {
+				taken = att.proc
+			}
+			outcome := r.runStep(ctx, work, job, i, jobDeadline, taken)
 			_ = r.store.UpdateJob(work, job)
 			switch outcome {
+			case outcomeLeft:
+				return nil // the step runs on; the next daemon takes it over
 			case domain.OutcomeInterrupted:
 				return nil // stays running; the next start resumes it
 			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeCancelled:
@@ -827,6 +908,44 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		return err
 	}
 	return restoreErr
+}
+
+// reattach looks for a step an earlier daemon left running (or that ended while no daemon
+// watched). When there is one it returns its job, ready for runJob to take the step over:
+// no resume is counted and nothing is restarted or reinstalled.
+func (r *Runner) reattach(work context.Context) *domain.Job {
+	active, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobRunning}, Limit: 10})
+	if err != nil {
+		return nil
+	}
+	for _, job := range active {
+		if job.Run.Final != "" {
+			continue
+		}
+		for i := range job.Run.Steps {
+			rec := &job.Run.Steps[i]
+			if rec.Outcome != domain.OutcomeRunning || rec.StatusFile == "" {
+				continue
+			}
+			unit := ""
+			if strings.HasSuffix(rec.Unit, ".service") {
+				unit = rec.Unit
+			}
+			proc, state := r.steps.Attach(work, domain.StepHandle{Unit: unit, PID: rec.PID, Status: rec.StatusFile})
+			switch state {
+			case domain.StepRunning:
+				r.log.Info("a running step was found; taking it over", "job", job.ID, "step", rec.Name, "pid", rec.PID)
+			case domain.StepFinished:
+				r.log.Info("a step ended while no daemon watched; reading its result", "job", job.ID, "step", rec.Name)
+			default:
+				r.log.Info("a step is gone without a result; it will be run again", "job", job.ID, "step", rec.Name)
+				return nil
+			}
+			r.att = &attachment{job: job.ID, step: i, proc: proc}
+			return job
+		}
+	}
+	return nil
 }
 
 // recover looks at a job a previous runner left unfinished. It returns the job when it can

@@ -67,9 +67,10 @@ func (Runner) Start(_ context.Context, c domain.StepCommand) (domain.StepProcess
 	return p, nil
 }
 
-func (p *process) PID() int              { return p.cmd.Process.Pid }
-func (p *process) Done() <-chan struct{} { return p.done }
-func (p *process) ExitCode() int         { return p.code }
+func (p *process) PID() int                  { return p.cmd.Process.Pid }
+func (p *process) Handle() domain.StepHandle { return domain.StepHandle{PID: p.cmd.Process.Pid} }
+func (p *process) Done() <-chan struct{}     { return p.done }
+func (p *process) ExitCode() int             { return p.code }
 
 // Stop sends SIGTERM to the process group, then SIGKILL after ten seconds.
 func (p *process) Stop(context.Context) {
@@ -85,6 +86,14 @@ func (p *process) Stop(context.Context) {
 	}
 	_ = syscall.Kill(-pgid, syscall.SIGKILL) // children that ignored SIGTERM
 }
+
+// Attach never finds anything: a child process does not outlive the daemon's stop.
+func (Runner) Attach(context.Context, domain.StepHandle) (domain.StepProcess, domain.AttachState) {
+	return nil, domain.StepGone
+}
+
+// Detached is false: the steps are children of this process.
+func (Runner) Detached() bool { return false }
 
 // KillOrphan kills the process group of a step left by an earlier runner, but only if the
 // process still carries marker (the step's result directory) on its command line.

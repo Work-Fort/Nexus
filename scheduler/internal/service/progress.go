@@ -170,3 +170,19 @@ func (s *Service) NotifyTest(ctx context.Context, cause func(error) string) doma
 	s.log.Info("test notification", "delivered", out.Delivered, "cause", out.Cause)
 	return out
 }
+
+// SetStopHook sets what StopDaemon calls to make the daemon shut down.
+func (s *Service) SetStopHook(stop func()) { s.stop = stop }
+
+// StopDaemon asks the daemon to shut down. Without withJob a running step is left alone
+// and the next daemon takes it over; with it the step is stopped and the baseline restored,
+// as a stop always did before steps ran outside the daemon.
+func (s *Service) StopDaemon(withJob bool) {
+	if withJob {
+		s.runner.stopJob.Store(true)
+	}
+	s.log.Info("stop requested", "with_job", withJob)
+	if s.stop != nil {
+		go s.stop()
+	}
+}

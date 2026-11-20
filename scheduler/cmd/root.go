@@ -5,6 +5,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,9 @@ import (
 	"nexus/cmd/client"
 	"nexus/cmd/daemon"
 	"nexus/cmd/mcpbridge"
+	apiclient "nexus/internal/client"
 	"nexus/internal/config"
+	"nexus/internal/infra/steprun"
 )
 
 // Version is set via -ldflags at build time.
@@ -64,7 +67,37 @@ func NewRootCmd() *cobra.Command {
 		return cfg, path(), config.InitDirs()
 	})
 	daemonCmd.Flags().StringVar(&listenFlag, "listen", "", "listen address, host:port (default: listen from the configuration)")
+	var withJob bool
+	stopCmd := &cobra.Command{Use: "stop", Short: "Shut the running daemon down; a running step is left for the next daemon unless --with-job", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := apiclient.New(base()).JSON(cmd.Context(), http.MethodPost, fmt.Sprintf("/v1/daemon/stop?with_job=%t", withJob), nil, nil); err != nil {
+				return err
+			}
+			if withJob {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "stopping: the running step is stopped and the baseline restored first")
+			} else {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "stopping: a running step is left running; the next daemon takes it over")
+			}
+			return nil
+		}}
+	stopCmd.Flags().BoolVar(&withJob, "with-job", false, "also stop the running step and restore the baseline (the job is resumed by the next daemon)")
+	daemonCmd.AddCommand(stopCmd)
 	root.AddCommand(daemonCmd)
+	root.AddCommand(&cobra.Command{Use: "version", Short: "Print this program's version", Args: cobra.NoArgs,
+		Run: func(cmd *cobra.Command, _ []string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "nexus", Version) }})
+	// step-exec is the supervisor the daemon starts each step under; it is not for people.
+	var seStatus, seLog, seDir, seEnv string
+	var seMax int
+	stepExec := &cobra.Command{Use: "step-exec -- COMMAND...", Hidden: true, Args: cobra.MinimumNArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			return steprun.Supervise(seStatus, seLog, seDir, seEnv, seMax, args)
+		}}
+	stepExec.Flags().StringVar(&seStatus, "status", "", "file the exit code is left in")
+	stepExec.Flags().StringVar(&seLog, "log", "", "file the command's output goes to")
+	stepExec.Flags().StringVar(&seDir, "dir", "", "working directory")
+	stepExec.Flags().StringVar(&seEnv, "env-file", "", "JSON file holding the environment")
+	stepExec.Flags().IntVar(&seMax, "max-seconds", 0, "end the command after this long (0: no limit)")
+	root.AddCommand(stepExec)
 	root.AddCommand(mcpbridge.NewCmd(base))
 	root.AddCommand(client.Commands(base)...)
 

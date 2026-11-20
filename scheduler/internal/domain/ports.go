@@ -127,11 +127,39 @@ type StepCommand struct {
 	Dir     string
 	Env     map[string]string // added to the daemon's own environment
 	LogPath string
+	// Name names the step for a launcher that runs it outside the daemon (a unit name).
+	// StatusPath is where such a launcher leaves the step's exit code. MaxSeconds is a
+	// ceiling the launcher enforces by itself, also while no daemon watches.
+	Name       string
+	StatusPath string
+	MaxSeconds int
 }
+
+// StepHandle is what is needed to find a step again after the daemon restarted.
+type StepHandle struct {
+	Unit   string // the launcher's own name for it; empty for a plain child process
+	PID    int
+	Status string // the file the step's exit code is left in; empty for a plain child process
+}
+
+// AttachState says what became of a step an earlier daemon started.
+type AttachState int
+
+// The states of a step found again.
+const (
+	StepGone     AttachState = iota // not running and no result: it has to be run again
+	StepRunning                     // still running: carry on watching it
+	StepFinished                    // it ended while nobody watched: its exit code is known
+)
 
 // StepRunner starts experiment tools as subprocesses, never through a shell.
 type StepRunner interface {
 	Start(ctx context.Context, c StepCommand) (StepProcess, error)
+	// Attach finds a step an earlier daemon started. For StepRunning and StepFinished the
+	// returned process is watched like a started one.
+	Attach(ctx context.Context, h StepHandle) (StepProcess, AttachState)
+	// Detached reports whether steps outlive the daemon that started them.
+	Detached() bool
 	// KillOrphan kills a step process group left by an earlier runner, if its command
 	// line still holds marker.
 	KillOrphan(ctx context.Context, pid int, marker string) bool
@@ -140,6 +168,7 @@ type StepRunner interface {
 // StepProcess is a running step.
 type StepProcess interface {
 	PID() int
+	Handle() StepHandle
 	Done() <-chan struct{}
 	// ExitCode is valid after Done is closed.
 	ExitCode() int

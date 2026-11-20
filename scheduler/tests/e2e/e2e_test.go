@@ -292,7 +292,7 @@ func TestMCPBridge(t *testing.T) {
 }
 
 func TestKilledDaemonResumesTheJob(t *testing.T) {
-	d := NewDaemonDir(t)
+	d := NewDaemonDirWith(t, "child") // steps as children: the path for a step that cannot be found again
 	d.Start()
 	if code, out := d.API("POST", "/v1/jobs", jobDoc("k1", ram16, 0, "--spans", "4", "--sleep", "0.6")); code != 201 {
 		t.Fatalf("submit: %d %v", code, out)

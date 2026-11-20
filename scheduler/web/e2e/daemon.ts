@@ -71,6 +71,7 @@ ntfy:
 runner:
   guard_poll: 500ms
   unit_check: 500ms
+  step_launch: child
   idle_poll: 200ms
   shutdown_timeout: 30s
 tools:

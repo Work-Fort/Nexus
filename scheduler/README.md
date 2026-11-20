@@ -69,7 +69,9 @@ the page are built in. Do not commit binaries or `web/dist`.
    ExecStart=%h/.local/bin/nexus daemon
    Restart=on-failure
    RestartSec=30
-   # On stop, the runner restores the baseline server before it exits. Give it time.
+   # A stop leaves a running step alone (it runs in a unit of its own) and is quick.
+   # "nexus daemon stop --with-job" stops the step and restores the baseline first,
+   # and a stop between a job's steps waits for a restore: give those time.
    TimeoutStopSec=25min
 
    [Install]
@@ -87,6 +89,51 @@ the page are built in. Do not commit binaries or `web/dist`.
    daemon handles that itself: if the address cannot be bound yet, it tries again (after 1,
    2, 4, 8, then every 15 seconds) for `listen_wait` (default 3 minutes) and only then gives
    up; `Restart=on-failure` then starts it again. A port that is in use fails at once.
+
+### Deploying a new version
+
+A new version is deployed without interrupting the job in progress:
+
+1. Copy the new binary beside the old one and rename it over it (`mv`, which is atomic):
+   the running daemon and a running step's supervisor keep the old file.
+2. `systemctl --user restart nexus.service`.
+3. `nexus version` prints the client's build; `nexus status` (`version`) and the
+   foot of the page show the build of the daemon that is running.
+
+Why this is safe: the daemon starts each step as a transient systemd user unit
+(`nexus-step-<job>-<n>-r<resumes>.service`), in a control group of its own, so stopping
+the daemon's service does not reach it. The step runs under a small supervisor (`nexus
+step-exec`, part of the same binary) that leaves the exit code in
+`<results>/<job>/<step>.status.json`. The unit's name and that path are stored in the
+database before the step starts. On SIGTERM the daemon leaves the step running and exits
+within seconds. The next daemon finds the step and:
+
+- **still running:** takes it over. No resume is counted, nothing is restarted or
+  reinstalled, the model server's unit is not touched, and notifications go on from where
+  they were (each is posted once). The step record counts this in `attached`.
+- **ended meanwhile:** reads its exit code and goes on with the next step.
+- **gone without a result:** the old path: the step is run again and a resume is counted
+  (only for tools marked `resumable`).
+
+`nexus daemon stop` stops the daemon the same way as SIGTERM. `nexus daemon stop
+--with-job` is the only stop that also ends the running step and restores the baseline
+(`cancel` does that for a job without stopping the daemon).
+
+**Guards while the daemon is down.** The memory guard is the daemon's: for the seconds of a
+restart the step is not guarded against low memory. A time limit still holds: the step's
+unit has `RuntimeMaxSec` (the step's timeout plus a minute), and the supervisor enforces the
+same limit itself. If the daemon stays down longer, nothing else happens: the step runs to
+its end or its time limit, and its result waits in the status file.
+
+**How steps are started** is `runner.step_launch`: `auto` (the default: `systemd` when a
+systemd user manager answers, else `detached`), `systemd`, `detached` (a process in a
+session of its own: enough where the daemon is not a systemd service; used by the tests) or
+`child` (a child of the daemon, as before this design: a stop of the daemon stops the step).
+
+**The first deploy of this design.** A job started by an older daemon is a child of that
+daemon: restarting it stops the step once, and the new daemon resumes the job by the old
+path. Do that deploy between jobs. From then on, a new binary takes over jobs started by
+the previous one.
 
 ### On every other machine (clients)
 
@@ -173,6 +220,8 @@ nexus render JOB.json        print the variant unit and its diff; changes nothin
 nexus list [--state S] [--owner O] [--json]
 nexus order                  pending jobs in run order; R marks a server restart
 nexus notify test            post a test notification now and say what happened
+nexus version                this program's build
+nexus daemon stop [--with-job]   stop the daemon; a running step is left for the next one unless --with-job
 nexus status [ID]            the queue's state, or one job with step results and spans
 nexus cancel ID              pending: removed. running: step stopped, baseline restored
 nexus reprioritize ID N      change a pending job's priority

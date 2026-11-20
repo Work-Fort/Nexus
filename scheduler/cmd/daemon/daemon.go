@@ -98,6 +98,28 @@ func listenWith(ctx context.Context, bind func() (net.Listener, error), addr str
 func Run(ctx context.Context, cfg *config.Config, version string) error {
 	log := logger(cfg.LogLevel)
 	slog.SetDefault(log)
+	ctx, stopDaemon := context.WithCancel(ctx)
+	defer stopDaemon()
+
+	// How steps are started decides whether a restart of this daemon interrupts a job.
+	var steps domain.StepRunner = steprun.Runner{}
+	launch := cfg.Runner.StepLaunch
+	if launch == "auto" {
+		launch = "detached"
+		if steprun.SystemdAvailable(ctx) {
+			launch = "systemd"
+		}
+	}
+	if launch != "child" {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("find this program for the step supervisor: %w", err)
+		}
+		if launch == "systemd" && !steprun.SystemdAvailable(ctx) {
+			return errors.New("runner.step_launch is systemd, but no systemd user manager answers")
+		}
+		steps = steprun.NewDetached(exe, launch == "systemd")
+	}
 
 	if err := os.MkdirAll(filepath.Dir(cfg.DB), 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -150,10 +172,11 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	svc, runner := service.New(service.Config{
 		Policy: cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
-		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
+		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(),
 	}, service.Deps{Store: store, Machine: mach, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
-		Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log})
+		Steps: steps, Spans: results.Reader{}, Log: log})
+	svc.SetStopHook(stopDaemon)
 
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, version)
@@ -181,7 +204,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}
 	srvErr := make(chan error, 1)
 	go func() { srvErr <- srv.Serve(ln) }()
-	log.Info("nexus daemon started", "listen", ln.Addr().String(), "version", version, "machine", cfg.Machine.Kind)
+	log.Info("nexus daemon started", "listen", ln.Addr().String(), "version", version, "machine", cfg.Machine.Kind, "step_launch", launch)
 
 	// Each subsystem gets its own context so the shutdown can be ordered.
 	outboxCtx, outboxCancel := context.WithCancel(context.Background())
@@ -205,7 +228,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 			log.Error("http server failed", "error", err)
 		}
 	}
-	log.Info("shutting down: the runner stops the current step and restores the baseline")
+	log.Info("shutting down", "running_step", map[bool]string{true: "left running for the next daemon", false: "stopped, then the baseline is restored"}[steps.Detached()])
 
 	// 0. End the long polls (a page left open holds one all the time). 1. Drain HTTP.
 	// 2. Close MCP sessions. 3. Stop the runner and wait for its restore.

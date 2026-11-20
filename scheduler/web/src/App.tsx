@@ -84,6 +84,13 @@ export function App() {
         <p class="ls-foot">
           This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on
           the test machine.
+          <Show when={queue()?.version}>
+            {" "}
+            <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
+              nexus {queue()?.version}
+            </span>
+            {queue()?.steps_detached ? " · a restart of the daemon leaves a running job alone" : " · a restart of the daemon interrupts a running job"}
+          </Show>
         </p>
       </main>
       <void-toast-container position="bottom-right" />

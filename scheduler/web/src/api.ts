@@ -68,6 +68,8 @@ export interface QueueState {
   installed_seen?: string;
   progress?: JobProgress;
   run?: RunProgress;
+  version?: string;
+  steps_detached?: boolean;
   notifications_waiting?: number;
   notifications_cause?: string;
   installed_job?: string;

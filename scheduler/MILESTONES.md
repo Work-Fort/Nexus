@@ -123,6 +123,13 @@ Installing the daemon on the test machine, and the parts that cannot be checked 
 - [ ] Guard trip tested with a harmless threshold
 - [ ] Cancel during a step restores the baseline
 - [ ] Daemon killed mid-job: recovery restores the baseline and marks the job
+- [x] A new version is deployed without interrupting the job in progress: each step runs as a transient
+      systemd user unit under a small supervisor; on SIGTERM the daemon leaves it running; the next daemon
+      takes it over (no resume, no restart, the model server untouched, each notification once), reads the
+      result of a step that ended meanwhile, or falls back to the resume path. `daemon stop --with-job`,
+      `nexus version`, the running build in `status` and on the page. Tested offline with detached
+      processes and with systemd user units on the development laptop.
+- [ ] Deploy without interruption checked on the test machine: restart the service during a real job
 
 **Exit test:** two jobs with different server variants and one baseline job run unattended in priority order,
 and the machine ends on the verified baseline.
