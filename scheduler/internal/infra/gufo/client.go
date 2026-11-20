@@ -23,7 +23,12 @@ var _ domain.ModelServer = (*Client)(nil)
 
 // New returns a client for the server at base. Proxies are never used.
 func New(base, healthPath string) *Client {
-	tr := &http.Transport{Proxy: nil, MaxIdleConns: 1, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 10 * time.Second}
+	return NewWith(base, healthPath, &http.Transport{Proxy: nil, MaxIdleConns: 1, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 10 * time.Second})
+}
+
+// NewWith is New with the transport given: the daemon passes one that resolves host names
+// through the system's resolver.
+func NewWith(base, healthPath string, tr http.RoundTripper) *Client {
 	return &Client{base: strings.TrimRight(base, "/"), healthPath: healthPath, http: &http.Client{Transport: tr, Timeout: 15 * time.Second}}
 }
 

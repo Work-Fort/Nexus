@@ -213,7 +213,7 @@ export function JobView(props: { id: string }) {
                 </Show>
               </dl>
               <dl class="ls-facts" data-card="job-server">
-                <dt>Server</dt>
+                <dt>Gufo</dt>
                 <dd>
                   <Config spec={j().spec.server as any} />
                 </dd>
@@ -224,7 +224,7 @@ export function JobView(props: { id: string }) {
                   <dd class="ls-mono ls-break ls-small">{j().run.server_sha}</dd>
                 </Show>
                 <Show when={j().run.configured}>
-                  <dt>Server reported</dt>
+                  <dt>Gufo reported</dt>
                   <dd class="ls-mono ls-break ls-small">{j().run.configured}</dd>
                 </Show>
                 <Show when={j().run.results}>
@@ -234,7 +234,7 @@ export function JobView(props: { id: string }) {
               </dl>
             </section>
 
-            <Panel card="document" title="Server variant and document" flush>
+            <Panel card="document" title="Gufo variant and document" flush>
               <void-tabs value="diff">
                 <void-tab-panel tab="diff" label="Changes">
                   <div class="ls-tab">
@@ -356,7 +356,7 @@ export function JobView(props: { id: string }) {
               </Show>
             </Panel>
 
-            <Panel card="journal" title="Server log counts" flush meta="while the job ran">
+            <Panel card="journal" title="Gufo log counts" flush meta="while the job ran">
               <Show when={j().run.journal} fallback={<Empty icon={<Icons.history />} title="Counted when the job ends." />}>
                 <Show when={j().run.journal!.error}>
                   <p class="ls-muted ls-pad">

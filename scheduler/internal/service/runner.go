@@ -235,7 +235,7 @@ func errText(err error) string {
 func (r *Runner) notify(ctx context.Context, topic, title string, body map[string]any, prio int) {
 	n := domain.Notification{Topic: topic, Title: domain.SafeTitle("nexus " + title), Priority: prio, Body: domain.SafeBody(body)}
 	if err := r.note.Notify(ctx, n); err != nil {
-		r.log.Warn("notification not queued", "title", n.Title)
+		r.log.Warn("notification not queued", "title", n.Title, "error", err)
 	}
 }
 

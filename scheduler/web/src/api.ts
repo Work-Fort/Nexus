@@ -68,6 +68,8 @@ export interface QueueState {
   installed_seen?: string;
   progress?: JobProgress;
   run?: RunProgress;
+  notifications_waiting?: number;
+  notifications_cause?: string;
   installed_job?: string;
   installed_server?: ServerSpec;
   installed_image?: string;

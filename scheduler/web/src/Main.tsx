@@ -46,12 +46,12 @@ function Now() {
   };
   const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : "Idle");
   // the second half of the headline sentence
-  const haltWords: Record<string, string> = { foreign_unit: "the server unit was changed by someone else" };
+  const haltWords: Record<string, string> = { foreign_unit: "the Gufo unit was changed by someone else" };
   const detail = () => {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
     if (q()?.paused) return `${counts().pending ?? 0} waiting`;
     // a unit someone else changed is headline news only when a job is about to run on it
-    if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the server unit was changed outside nexus" : "";
+    if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the Gufo unit was changed outside nexus" : "";
     return q()?.installed === "variant" ? "a variant is installed" : q()?.installed === "baseline" ? "baseline installed" : "";
   };
   // the running job in words: the same information its bar shows
@@ -102,7 +102,7 @@ function Now() {
             />
           </label>
           <Show when={q()?.paused && !q()?.halted}>
-            <p class="ls-muted ls-small ls-wide">The runner finishes the job it is working on, restores the baseline server and waits.</p>
+            <p class="ls-muted ls-small ls-wide">The runner finishes the job it is working on, restores the baseline Gufo and waits.</p>
           </Show>
         </div>
 
@@ -144,7 +144,7 @@ function Now() {
                 <a href={jobHref(q()!.current_job!)}>{q()!.current_job}</a>
               </p>
               <p class="ls-muted" data-field="job-words">
-                <Show when={jobWords()} fallback={stepNo() || "starting the server"}>
+                <Show when={jobWords()} fallback={stepNo() || "starting Gufo"}>
                   <span class="ls-num">{jobWords()}</span>
                 </Show>
                 <Show when={q()!.current_state && q()!.current_state !== "running"}> · {q()!.current_state}</Show>
@@ -205,7 +205,7 @@ function Now() {
           <span class="ls-label">Pending</span>
           <span class="ls-value ls-num">{counts().pending ?? 0}</span>
           <span class="ls-muted ls-small">
-            {restarts()} server {restarts() === 1 ? "restart" : "restarts"} ahead
+            {restarts()} Gufo {restarts() === 1 ? "restart" : "restarts"} ahead
           </span>
         </div>
         <div class="ls-figure" data-card="server">
@@ -213,7 +213,7 @@ function Now() {
             class="ls-label ls-state"
             data-state={q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" ? "baseline" : q()?.installed === "foreign" ? "foreign" : "unknown"}
           >
-            Model server <i class="ls-dot" />
+            Gufo <i class="ls-dot" />
           </span>
           <Show when={q()?.installed === "foreign"}>
             <span class="ls-value ls-value-words">Changed outside nexus</span>
@@ -294,6 +294,15 @@ function Pending() {
     if (await act("Change priority", () => api.priority(job.id, priority()))) toast(`${job.id} now has priority ${priority()}`, "success");
   };
   const restarts = () => order().filter((j) => j.restart_before).length;
+  // the restarts ahead, said once and in words
+  const summary = () => {
+    const n = order().length;
+    const jobs = `${n} ${n === 1 ? "job" : "jobs"}`;
+    const r = restarts();
+    if (r === 0) return jobs;
+    if (n > 1 && r === n) return `${jobs} · Gufo restarts before each`;
+    return `${jobs} · ${r} Gufo ${r === 1 ? "restart" : "restarts"}`;
+  };
   // a start time is shown only when the queue has an estimate
   const estimates = () => order().some((j) => j.starts_in_seconds !== undefined);
   // choose runs a menu item and closes its menu
@@ -312,7 +321,7 @@ function Pending() {
       flush
       meta={
         order().length > 0
-          ? `${order().length} ${order().length === 1 ? "job" : "jobs"} in run order · ${restarts()} server ${restarts() === 1 ? "restart" : "restarts"}`
+          ? summary()
           : undefined
       }
     >
@@ -334,7 +343,7 @@ function Pending() {
                 <th class="ls-right">#</th>
                 <th>Job</th>
                 <th class="ls-right">Priority</th>
-                <th>Server configuration</th>
+                <th>Gufo configuration</th>
                 <th class="ls-right">Steps</th>
                 <Show when={estimates()}>
                   <th class="ls-right">Starts</th>
@@ -362,19 +371,10 @@ function Pending() {
                   );
                   return (
                     <>
-                      <Show when={job.restart_before}>
-                        <tr class="ls-restart" data-restart>
-                          <td colspan="8">
-                            <span class="ls-restart-label">
-                              <Icons.restart />
-                              server restart
-                            </span>
-                          </td>
-                        </tr>
-                      </Show>
                       <tr
                         ref={row}
                         data-job={job.id}
+                        data-restart-before={job.restart_before ? "" : undefined}
                         draggable={!!(neighbour(i(), -1) || neighbour(i(), 1))}
                         classList={{ "ls-drop": over() === job.id }}
                         onDragStart={(e) => {
@@ -435,8 +435,13 @@ function Pending() {
                             {job.priority}
                           </void-button>
                         </td>
-                        <td class="ls-wrap" data-label="Server">
-                          <Config spec={job.server_spec} />
+                        <td class="ls-wrap" data-label="Gufo">
+                          {/* only what differs is shown: a job on the configuration of the one before it saves a restart */}
+                          <Show when={!job.restart_before && i() > 0} fallback={<Config spec={job.server_spec} />}>
+                            <span class="ls-muted ls-same" data-field="same">
+                              same as above
+                            </span>
+                          </Show>
                         </td>
                         <td class="ls-right ls-num" data-label="Steps">
                           {job.steps}
@@ -613,6 +618,18 @@ export function Main() {
   return (
     <>
       <PageHead crumb="Queue" title={location.hostname}>
+        <Show when={(queue()?.notifications_waiting ?? 0) > 0}>
+          <span class="ls-state ls-small ls-muted" data-state="cancelled" data-card="notifications" title="Posts to ntfy that are kept and tried again">
+            <i class="ls-dot" />
+            <span class="ls-num">
+              {queue()!.notifications_waiting} {queue()!.notifications_waiting === 1 ? "notification" : "notifications"} waiting
+              <Show when={queue()!.notifications_cause}>
+                {" "}
+                (<span class="ls-mono">{queue()!.notifications_cause}</span>)
+              </Show>
+            </span>
+          </span>
+        </Show>
         <void-button data-action="new-job" variant="filled" size="sm" on:void-click={() => (location.hash = "#/submit")}>
           Submit a job
         </void-button>

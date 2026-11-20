@@ -1099,3 +1099,8 @@ void-button[data-action="priority"] {
 [data-theme="light"] .ls-main void-badge {
   color: var(--void-color-text);
 }
+
+.ls-same {
+  font-size: var(--void-text-xs);
+  font-style: italic;
+}

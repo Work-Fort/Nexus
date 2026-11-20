@@ -767,3 +767,18 @@ func TestProgressAndForeignUnitOverTheAPI(t *testing.T) {
 	d.API("POST", "/v1/queue/resume", "")
 	d.WaitJob("waits", "done")
 }
+
+func TestNotifyTestAndWaitingCount(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	out, code := d.CLI("notify", "test")
+	if code != 0 || !strings.Contains(out, "delivered to topic") || !strings.Contains(out, "0 notifications waiting") {
+		t.Errorf("notify test: %d %s", code, out)
+	}
+	if _, q := d.API("GET", "/v1/queue", ""); q["notifications_waiting"] != 0.0 || q["notifications_cause"] != nil {
+		t.Errorf("queue state: %v %v", q["notifications_waiting"], q["notifications_cause"])
+	}
+	if code, r := d.API("POST", "/v1/notify/test", ""); code != 200 || r["delivered"] != true || r["topic"] == "" {
+		t.Errorf("POST /v1/notify/test: %d %v", code, r)
+	}
+}

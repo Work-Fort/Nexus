@@ -255,7 +255,11 @@ type QueueState struct {
 	Counts             map[string]int `json:"counts"`
 	// Progress of the running job and of the queue's current run; nil when there is none.
 	Progress *JobProgress `json:"progress,omitempty"`
-	Run      *RunProgress `json:"run,omitempty"`
+	// NotificationsWaiting: posts queued and not yet delivered; NotificationsCause: why the
+	// last try failed (a class such as name_not_resolved or http_status_403, never a URL).
+	NotificationsWaiting int          `json:"notifications_waiting"`
+	NotificationsCause   string       `json:"notifications_cause,omitempty"`
+	Run                  *RunProgress `json:"run,omitempty"`
 }
 
 // MachineState is what the runner remembers about the unit on the test machine.
@@ -267,4 +271,12 @@ type MachineState struct {
 	InstalledKey string   `json:"installed_key,omitempty"`
 	Configured   string   `json:"configured,omitempty"`
 	Since        string   `json:"since,omitempty"`
+}
+
+// NotifyTest is the outcome of a test notification.
+type NotifyTest struct {
+	Delivered bool   `json:"delivered"`
+	Cause     string `json:"cause,omitempty"` // why not, as a class; never a URL
+	Topic     string `json:"topic"`
+	Waiting   int    `json:"waiting"` // posts queued and not yet delivered
 }

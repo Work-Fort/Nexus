@@ -91,6 +91,7 @@ type Service struct {
 	runner  *Runner
 	changes *Changes
 	log     *slog.Logger
+	note    domain.Notifier
 
 	baseMu    sync.Mutex
 	baseTried time.Time
@@ -107,7 +108,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	fsm := &transitions{store: d.Store}
 	r := newRunner(cfg, d, fsm)
 	r.changes = changes
-	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log}, r
+	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier}, r
 }
 
 // JobDetail is a job with its cleaned spans.
@@ -348,6 +349,11 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		return nil, err
 	}
 	q.Progress, q.Run = f.job, f.run
+	if w, ok := s.note.(interface {
+		Waiting(context.Context) (int, string)
+	}); ok {
+		q.NotificationsWaiting, q.NotificationsCause = w.Waiting(ctx)
+	}
 	return &q, nil
 }
 

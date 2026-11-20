@@ -50,11 +50,11 @@ async function choose(page: Page, id: string, name: string) {
 }
 const queueBadge = (page: Page) => card(page, "Queue").locator("[data-field='state']");
 
-// order reads the pending table top to bottom; "R" stands for a server restart row.
+// order reads the pending table top to bottom; "R" stands before a job Gufo is restarted for.
 async function order(page: Page): Promise<string> {
   return pending(page)
     .locator("tbody tr")
-    .evaluateAll((rows) => rows.map((r) => (r.hasAttribute("data-restart") ? "R" : (r.getAttribute("data-job") ?? "?"))).join(" "));
+    .evaluateAll((rows) => rows.map((r) => (r.hasAttribute("data-restart-before") ? "R " : "") + (r.getAttribute("data-job") ?? "?")).join(" "));
 }
 
 // Every step also watches the browser's console and the network. Anything a step does not
@@ -161,7 +161,14 @@ test("04 run order with the restart marker", async ({ page }) => {
   await expect(pendingRow(page, "b4")).toContainText("--cache-ram-bytes 4294967296");
   await expect(pendingRow(page, "b4")).toContainText("volume ~/.local/share/gufo/cache-disk at /cache");
   await expect(pendingRow(page, "first")).toContainText("baseline");
-  await expect(pending(page).locator("tr[data-restart]").first()).toHaveText("server restart");
+  // the restarts are said once, in the section's summary; a job on the configuration of
+  // the one before it says "same as above"
+  await expect(pending(page).locator("header")).toContainText("5 jobs · 2 Gufo restarts");
+  await expect(pending(page).locator("tbody tr")).toHaveCount(5); // no marker rows
+  await expect(pendingRow(page, "base2").locator("[data-field='same']")).toHaveText("same as above");
+  await expect(pendingRow(page, "c16").locator("[data-field='same']")).toHaveText("same as above");
+  await expect(pendingRow(page, "a16").locator("[data-field='same']")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText(/server restart/i);
   await shot(page, "04-run-order");
 });
 
@@ -237,7 +244,7 @@ test("07 pause and resume", async ({ page }) => {
   const sw = card(page, "Queue").locator("void-switch");
   await expect(queueBadge(page)).toHaveText("paused");
   await expect(sw).toHaveAttribute("aria-checked", "true");
-  await expect(card(page, "Queue")).toContainText("restores the baseline server and waits");
+  await expect(card(page, "Queue")).toContainText("restores the baseline Gufo and waits");
   // three priorities now (50, 20, 5): the highest is first, whatever is installed
   await expectOrder(page, "R long R b4 R first R c16 R base2 R a16");
   await expect(button(pendingRow(page, "long"), "priority")).toHaveText("50");
@@ -329,7 +336,7 @@ test("11 halt and clearing it", async ({ page }) => {
   await expect(queueBadge(page)).toHaveText("halted", { timeout: 30_000 });
   const alert = page.locator("[data-card='halt']");
   await expect(alert).toContainText("foreign_unit");
-  await expect(card(page, "Running now")).toContainText("Halted · the server unit was changed by someone else");
+  await expect(card(page, "Running now")).toContainText("Halted · the Gufo unit was changed by someone else");
   await expect(page.locator("void-alert")).toHaveCount(0); // the reason is said once, in the headline
   await expect(card(page, "Running now")).toContainText("No job runs until the halt is cleared");
   await expect(pendingRow(page, "after-halt")).toBeVisible(); // the job waits; it is not lost
@@ -602,4 +609,40 @@ test("20 a unit changed outside nexus", async ({ page }) => {
   await expect(server.locator("[data-state='baseline']")).toBeVisible({ timeout: 15_000 });
   await d.api("POST", "/v1/queue/resume");
   await d.waitJob("held", "done");
+});
+
+test("21 real shapes: every job differs, and a run of the same", async ({ page }) => {
+  await d.waitQueue("idle", (q) => !q.current_job && q.counts.pending === 0);
+  await d.api("POST", "/v1/queue/pause");
+  // three variants that all differ, as a real comparison queues them
+  const variants = [
+    { flags: { "--cache-ram-bytes": "17179869184" } },
+    { flags: { "--cache-ram-bytes": "4294967296", "--cache-disk": "/cache", "--cache-disk-bytes": "34359738368" }, volumes: { "~/.local/share/gufo/cache-disk": "/cache" } },
+    { image_tag: "0.35.0", flags: { "--cache-ram-bytes": "17179869184" } },
+  ];
+  const ids = ["cachecmp-ram16g", "cachecmp-ram4g-disk", "cachecmp-ram16g-gufo035"];
+  for (const [i, id] of ids.entries()) await d.submit(jobDoc(id, variants[i], 5));
+  await open(page);
+  await expectOrder(page, "R cachecmp-ram16g R cachecmp-ram4g-disk R cachecmp-ram16g-gufo035");
+  await expect(pending(page).locator("header")).toContainText("3 jobs · Gufo restarts before each");
+  await expect(pending(page).locator("[data-field='same']")).toHaveCount(0);
+  await expect(pending(page).locator("tbody tr")).toHaveCount(3);
+  await shot(page, "21a-every-job-differs");
+  await page.setViewportSize({ width: 420, height: 900 });
+  await shot(page, "21b-every-job-differs-narrow");
+  await page.setViewportSize({ width: 1360, height: 900 });
+  for (const id of ids) await d.api("POST", `/v1/jobs/${id}/cancel`);
+
+  // a run of the same configuration, then a baseline job
+  for (const id of ["sweep-1", "sweep-2", "sweep-3", "sweep-4"]) await d.submit(jobDoc(id, RAM16, 5));
+  await d.submit(jobDoc("check-baseline", "baseline", 5));
+  await expectOrder(page, "check-baseline R sweep-1 sweep-2 sweep-3 sweep-4");
+  await expect(pending(page).locator("header")).toContainText("5 jobs · 1 Gufo restart");
+  await expect(pending(page).locator("[data-field='same']")).toHaveCount(3);
+  await expect(pendingRow(page, "sweep-1").locator("[data-field='same']")).toHaveCount(0);
+  await shot(page, "21c-run-of-the-same");
+  for (const id of ["sweep-1", "sweep-2", "sweep-3", "sweep-4", "check-baseline"]) await d.api("POST", `/v1/jobs/${id}/cancel`);
+  await expectOrder(page, "");
+  await expect(pending(page).locator("header")).not.toContainText("Gufo");
+  await d.api("POST", "/v1/queue/resume");
 });

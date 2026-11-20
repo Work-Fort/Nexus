@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"nexus/internal/domain"
+	"nexus/internal/infra/notify"
 	"nexus/internal/service"
 )
 
@@ -275,6 +276,11 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue", OperationID: "get-queue",
 		Summary: "Queue state: paused or halted, what is installed, the current job and step, counts by state"},
 		func(ctx context.Context, _ *struct{}) (*queueOutput, error) { return state(ctx) })
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/notify/test", OperationID: "notify-test",
+		Summary: "Post a test notification to the default topic now and say what happened"},
+		func(ctx context.Context, _ *struct{}) (*struct{ Body domain.NotifyTest }, error) {
+			return &struct{ Body domain.NotifyTest }{Body: svc.NotifyTest(ctx, notify.Cause)}, nil
+		})
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue/order", OperationID: "get-queue-order",
 		Summary: "The pending jobs in the order they will run, with a mark where the model server will be restarted"},
 		func(ctx context.Context, _ *struct{}) (*struct {

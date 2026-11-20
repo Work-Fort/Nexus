@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	api "nexus/internal/client"
 	"log/slog"
 	"net"
 	"net/http"
@@ -140,7 +141,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	case cfg.Ntfy.SinkFile != "":
 		deliver = notify.NewSink(cfg.Ntfy.SinkFile)
 	case cfg.NtfyURL() != "":
-		deliver = notify.NewNtfy(cfg.NtfyURL())
+		deliver = notify.NewNtfy(cfg.NtfyURL(), api.Transport(api.SystemResolver()))
 	default:
 		log.Warn("no ntfy URL configured (ntfy.url_file or ntfy.url): nothing will be posted")
 	}
@@ -151,7 +152,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(),
-	}, service.Deps{Store: store, Machine: mach, Server: gufo.New(cfg.Server.BaseURL, cfg.Server.HealthPath), Notifier: outbox,
+	}, service.Deps{Store: store, Machine: mach, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
 		Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log})
 
 	mux := http.NewServeMux()

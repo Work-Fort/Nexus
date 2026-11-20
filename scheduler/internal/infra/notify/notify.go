@@ -8,9 +8,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -45,15 +47,60 @@ type Ntfy struct {
 
 var _ domain.Notifier = (*Ntfy)(nil)
 
-// NewNtfy returns a notifier for the ntfy server at base.
-func NewNtfy(base string) *Ntfy {
-	return &Ntfy{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 10 * time.Second,
-		Transport: &http.Transport{MaxIdleConns: 1, IdleConnTimeout: 30 * time.Second}}}
+// NewNtfy returns a notifier for the ntfy server at base. The transport decides how host
+// names are resolved: the daemon passes one that asks the system's resolver, because the
+// ntfy host is often a short name that only the system's search domains complete. nil
+// means Go's own.
+func NewNtfy(base string, transport http.RoundTripper) *Ntfy {
+	if transport == nil {
+		transport = &http.Transport{MaxIdleConns: 1, IdleConnTimeout: 30 * time.Second}
+	}
+	return &Ntfy{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 15 * time.Second, Transport: transport}}
 }
+
+// Cause says why a post failed in words that are safe to log and to show: the kind of
+// failure and a status code, never the URL, the host name or an address.
+func Cause(err error) string {
+	var status *StatusError
+	var dns *net.DNSError
+	var op *net.OpError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &status):
+		return fmt.Sprintf("http_status_%d", status.Code)
+	case errors.Is(err, ErrNotConfigured):
+		return "not_configured"
+	case errors.Is(err, errRefused):
+		return "refused_bad_topic_or_title"
+	case errors.As(err, &dns) || strings.Contains(err.Error(), "no such host") || strings.Contains(err.Error(), "not resolve"):
+		return "name_not_resolved"
+	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case strings.Contains(err.Error(), "connection refused"):
+		return "connection_refused"
+	case strings.Contains(err.Error(), "no route to host") || strings.Contains(err.Error(), "network is unreachable"):
+		return "host_unreachable"
+	case strings.Contains(err.Error(), "tls:") || strings.Contains(err.Error(), "x509:"):
+		return "tls_error"
+	case errors.As(err, &op):
+		return "network_error_" + op.Op
+	}
+	return "error"
+}
+
+// StatusError is an answer from the ntfy server that is not a success.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string { return fmt.Sprintf("ntfy post: status %d", e.Code) }
+
+var errRefused = errors.New("notification refused: bad topic or empty title")
 
 func (n *Ntfy) Notify(ctx context.Context, m domain.Notification) error {
 	if !domain.ValidTopic(m.Topic) || m.Title == "" {
-		return fmt.Errorf("notification refused: bad topic or empty title")
+		return errRefused
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.base+"/"+m.Topic, bytes.NewReader(encode(m)))
 	if err != nil {
@@ -64,12 +111,12 @@ func (n *Ntfy) Notify(ctx context.Context, m domain.Notification) error {
 	req.Header.Set("Tags", "bar_chart")
 	resp, err := n.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("ntfy post failed")
+		return err // callers log Cause(err), never the error text: it names the host
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("ntfy post: status %d", resp.StatusCode)
+		return &StatusError{Code: resp.StatusCode}
 	}
 	return nil
 }
@@ -108,23 +155,42 @@ func (Discard) Notify(context.Context, domain.Notification) error { return nil }
 
 // Outbox queues notifications in the database (goqite) and delivers them in the background,
 // so a slow or unreachable ntfy server never holds up the runner and posts survive a restart.
+// A post that cannot be delivered is kept and tried again, at growing intervals, until it
+// is older than Keep.
 type Outbox struct {
+	db   *sql.DB
 	q    *goqite.Queue
 	next domain.Notifier
 	log  *slog.Logger
 	wake chan struct{}
+	// Keep is how long an undelivered post is kept. MinRetry and MaxRetry bound the wait
+	// between two tries of the same post.
+	Keep, MinRetry, MaxRetry time.Duration
+
+	mu        sync.Mutex
+	lastCause string
 }
 
 var _ domain.Notifier = (*Outbox)(nil)
 
+const queueName = "notifications"
+
+// queued is a notification with the time it was queued.
+type queued struct {
+	domain.Notification
+	QueuedAt time.Time `json:"queued_at"`
+}
+
 // NewOutbox returns an outbox over db that delivers through next.
 func NewOutbox(db *sql.DB, next domain.Notifier, log *slog.Logger) *Outbox {
-	q := goqite.New(goqite.NewOpts{DB: db, Name: "notifications", MaxReceive: 5, Timeout: time.Minute})
-	return &Outbox{q: q, next: next, log: log, wake: make(chan struct{}, 1)}
+	// the outbox decides when a post is given up (by age), not the queue (by count)
+	q := goqite.New(goqite.NewOpts{DB: db, Name: queueName, MaxReceive: 1 << 30, Timeout: time.Minute})
+	return &Outbox{db: db, q: q, next: next, log: log, wake: make(chan struct{}, 1),
+		Keep: 72 * time.Hour, MinRetry: 30 * time.Second, MaxRetry: 15 * time.Minute}
 }
 
 func (o *Outbox) Notify(ctx context.Context, m domain.Notification) error {
-	b, err := json.Marshal(m)
+	b, err := json.Marshal(queued{Notification: m, QueuedAt: time.Now().UTC()})
 	if err != nil {
 		return err
 	}
@@ -138,7 +204,42 @@ func (o *Outbox) Notify(ctx context.Context, m domain.Notification) error {
 	return nil
 }
 
-// Flush delivers everything that is due. It reports how many posts were delivered.
+// Waiting reports how many posts are queued and not delivered, and the cause of the last
+// failure ("" when the last try succeeded or nothing was tried).
+func (o *Outbox) Waiting(ctx context.Context) (int, string) {
+	var n int
+	if err := o.db.QueryRowContext(ctx, `select count(*) from goqite where queue = ?`, queueName).Scan(&n); err != nil {
+		return 0, ""
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if n == 0 {
+		return 0, ""
+	}
+	return n, o.lastCause
+}
+
+// Test posts m now, past the queue, and returns the outcome: nil, or an error whose Cause
+// says why.
+func (o *Outbox) Test(ctx context.Context, m domain.Notification) error {
+	if _, none := o.next.(Discard); none {
+		return ErrNotConfigured
+	}
+	return o.next.Notify(ctx, m)
+}
+
+// ErrNotConfigured: there is no ntfy URL, so nothing is posted.
+var ErrNotConfigured = errors.New("no ntfy URL configured")
+
+func (o *Outbox) setCause(c string) {
+	o.mu.Lock()
+	o.lastCause = c
+	o.mu.Unlock()
+}
+
+// Flush delivers everything that is due. It reports how many posts were delivered. After a
+// failure it stops: the post stays queued and becomes due again after a wait that grows
+// with its age.
 func (o *Outbox) Flush(ctx context.Context) int {
 	sent := 0
 	for ctx.Err() == nil {
@@ -146,17 +247,32 @@ func (o *Outbox) Flush(ctx context.Context) int {
 		if err != nil || msg == nil {
 			return sent
 		}
-		var m domain.Notification
+		var m queued
 		if err := json.Unmarshal(msg.Body, &m); err != nil {
 			_ = o.q.Delete(ctx, msg.ID)
 			continue
 		}
-		if err := o.next.Notify(ctx, m); err != nil {
-			o.log.Warn("notification not delivered; it will be retried", "title", m.Title)
-			return sent // retried after the queue's timeout, at most five times
+		if m.QueuedAt.IsZero() {
+			m.QueuedAt = time.Now() // queued by an older version: its age is not known
 		}
-		_ = o.q.Delete(ctx, msg.ID)
-		sent++
+		err = o.next.Notify(ctx, m.Notification)
+		if err == nil {
+			_ = o.q.Delete(ctx, msg.ID)
+			o.setCause("")
+			sent++
+			continue
+		}
+		cause, age := Cause(err), time.Since(m.QueuedAt)
+		o.setCause(cause)
+		if age > o.Keep {
+			o.log.Error("notification dropped: it could not be delivered for too long", "title", m.Title, "cause", cause, "age", age.Round(time.Minute).String())
+			_ = o.q.Delete(ctx, msg.ID)
+			continue
+		}
+		wait := min(max(age/4, o.MinRetry), o.MaxRetry)
+		_ = o.q.Extend(context.WithoutCancel(ctx), msg.ID, wait)
+		o.log.Warn("notification not delivered; it is kept and will be tried again", "title", m.Title, "cause", cause, "retry_in", wait.Round(time.Second).String())
+		return sent
 	}
 	return sent
 }

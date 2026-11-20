@@ -326,7 +326,26 @@ func Commands(base func() string) []*cobra.Command {
 		}}
 
 	add.Flags().BoolVar(&dryRun, "dry-run", false, "check and render only, and say where the job would land")
-	return []*cobra.Command{add, validate, render, list, status, cancel, reprioritize, move, requeue, order, wait, format,
+	notifyCmd := &cobra.Command{Use: "notify", Short: "Notifications"}
+	notifyCmd.AddCommand(&cobra.Command{Use: "test", Short: "Post a test notification to the default topic and say what happened", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var out struct {
+				Delivered bool   `json:"delivered"`
+				Cause     string `json:"cause"`
+				Topic     string `json:"topic"`
+				Waiting   int    `json:"waiting"`
+			}
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/notify/test", nil, &out); err != nil {
+				return err
+			}
+			if !out.Delivered {
+				return fmt.Errorf("not delivered to topic %s: %s (%d notifications waiting)", out.Topic, out.Cause, out.Waiting)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "delivered to topic %s (%d notifications waiting)\n", out.Topic, out.Waiting)
+			return nil
+		}})
+
+	return []*cobra.Command{notifyCmd, add, validate, render, list, status, cancel, reprioritize, move, requeue, order, wait, format,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),

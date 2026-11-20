@@ -147,3 +147,26 @@ func indexOf(jobs []*domain.Job, id string) int {
 	}
 	return 0
 }
+
+// NotifyTest posts a test message to the default topic now, past the outbox, and says
+// what happened. cause maps a delivery error to a class that is safe to show.
+func (s *Service) NotifyTest(ctx context.Context, cause func(error) string) domain.NotifyTest {
+	out := domain.NotifyTest{Topic: s.cfg.Policy.DefaultTopic}
+	n := domain.Notification{Topic: out.Topic, Title: "nexus test", Priority: 3, Body: map[string]any{"test": true}}
+	var err error
+	if t, ok := s.note.(interface {
+		Test(context.Context, domain.Notification) error
+	}); ok {
+		err = t.Test(ctx, n)
+	} else {
+		err = s.note.Notify(ctx, n)
+	}
+	out.Delivered, out.Cause = err == nil, cause(err)
+	if w, ok := s.note.(interface {
+		Waiting(context.Context) (int, string)
+	}); ok {
+		out.Waiting, _ = w.Waiting(ctx)
+	}
+	s.log.Info("test notification", "delivered", out.Delivered, "cause", out.Cause)
+	return out
+}

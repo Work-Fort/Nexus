@@ -70,7 +70,7 @@ export function Submit() {
       <Panel card="submit" title="Job document" meta="JSON">
         <div class="ls-stack">
           <p class="ls-muted">
-            Paste a job document. Steps may only use the approved tools, and the server variant is a set of edits to the
+            Paste a job document. Steps may only use the approved tools, and the Gufo variant is a set of edits to the
             baseline unit. The format is described at <a href="/v1/job-format">/v1/job-format</a>.
           </p>
           <void-textarea
@@ -126,7 +126,7 @@ export function Submit() {
                 <Show when={d().before}>
                   , before <span class="ls-mono">{d().before}</span>
                 </Show>
-                . The model server {d().restart_before ? "would be restarted" : "would not be restarted"} for it.
+                . Gufo {d().restart_before ? "would be restarted" : "would not be restarted"} for it.
               </p>
               <Show when={d().id_taken}>
                 <void-alert color="warning">

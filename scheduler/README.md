@@ -172,6 +172,7 @@ nexus validate JOB.json      check only
 nexus render JOB.json        print the variant unit and its diff; changes nothing
 nexus list [--state S] [--owner O] [--json]
 nexus order                  pending jobs in run order; R marks a server restart
+nexus notify test            post a test notification now and say what happened
 nexus status [ID]            the queue's state, or one job with step results and spans
 nexus cancel ID              pending: removed. running: step stopped, baseline restored
 nexus reprioritize ID N      change a pending job's priority
@@ -199,7 +200,8 @@ records `retry_of` (the first job) and `attempt` (2, 3, ...).
 `nexus daemon` serves a page at `/ui/` (and `/` leads there): on the test machine,
 `http://head.example.internal:8377`. It shows the queue's state with a pause switch, what is
 installed on the model server, the running job with its step, elapsed time and memory guard
-reading, the pending jobs in run order with a mark where the server will be restarted, and
+reading, the pending jobs in run order (the section's summary says how many Gufo restarts are
+ahead, and a job on the same configuration as the one before it says "same as above"), and
 the last 50 finished jobs. From it you can cancel, change a priority, move a job within its
 priority level (from the menu at the end of its row, or by dragging its row onto another
 row of the same priority), requeue, pause, resume and clear a halt. A job's own page opens on its
@@ -279,10 +281,11 @@ foreign unit is unchanged: the runner refuses and halts.
 
 The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` walks through
 the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
-page, starts a daemon over the fake machine and the mock server, and goes through 20 steps,
+page, starts a daemon over the fake machine and the mock server, and goes through 21 steps,
 from an empty queue to a daemon restart with the page open, one that checks contrast and
 accessible names in both themes with axe-core (WCAG 2 A and AA rules), the progress bars
-(a tool that reports, one that does not, the queue's estimate) and a unit changed by hand. Each step leaves a screenshot in
+(a tool that reports, one that does not, the queue's estimate), a unit changed by hand, and
+the pending list with real shapes (every job different; a run of the same configuration). Each step leaves a screenshot in
 `web/e2e/screenshots/` (or the directory in `NEXUS_SHOTS`), and fails on any error in the
 browser's console or any failed request it did not expect. It uses the system's Chromium when there is one
 (`NEXUS_CHROMIUM` names another; `playwright` selects Playwright's own download).
@@ -297,8 +300,9 @@ The same steps by hand, with a daemon running (a fake machine is enough) and a f
    and move the job up, down, to the top and to the bottom. The order changes, and the
    entries that cannot apply are disabled. Reload: the order is the same.
 5. Press a priority number, change it and confirm. The job moves to its new level.
-6. Queue jobs with different server configurations. "server restart" rows appear exactly
-   where the configuration changes.
+6. Queue jobs with different Gufo configurations. The "Pending" summary says how many
+   Gufo restarts are ahead ("3 jobs · Gufo restarts before each", "5 jobs · 2 Gufo
+   restarts"); jobs that follow one with the same configuration say "same as above".
 7. Cancel a pending job and the running job. Both appear under "History" as cancelled.
    Press Requeue on one: a new job `ID.r2` appears under "Pending".
 8. Open a finished job. Steps show outcomes and exit codes; the results table has only
@@ -409,7 +413,15 @@ job_submit {"job": {"owner": "research", "steps": [{"tool": "bash", "args": ["-c
 4. Counts `capture_refused` and `snapshot...` log lines by reason, and `byte_capacity`
    lines, in the server's journal for the time the job ran.
 5. Posts to ntfy: job started, each finished span, each finished step, job finished. A
-   failure posts at priority 4. Posts wait in the database until ntfy takes them.
+   failure posts at priority 4. Posts wait in the database until ntfy takes them: a post
+   that cannot be delivered is kept and tried again, first after 30 s, then at growing
+   intervals up to 15 min, for 72 hours; then it is dropped with an error in the log. The
+   log names the cause of every failure as a class (`name_not_resolved`, `http_status_403`,
+   `connection_refused`, `timeout`, ...), never the URL or the host. The queue state has
+   `notifications_waiting` and `notifications_cause`, and the page shows them. The daemon
+   resolves the ntfy host through the system's resolver, as the clients do, so a short
+   host name that a search domain completes works. `nexus notify test` posts a test
+   message to the default topic now and prints what happened.
 6. When the queue is empty, on `pause`, on a stop signal and after a guard trip, it restores
    the baseline unit and checks its sha256 and `/props` (slots and context).
 
