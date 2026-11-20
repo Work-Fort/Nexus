@@ -174,6 +174,33 @@ func testShellServiceCommands(t *testing.T, m domain.Machine, home string) {
 	if ok, err := m.ImageExists(ctx, strings.Replace(image, "0.35.0", "0.36.0", 1)); err != nil || ok {
 		t.Errorf("missing image: %v %v", ok, err)
 	}
+	// a locally built image, with the id the store has for it; it is only ever looked up
+	const local = "localhost/gufo-runtime:main-0123456789ab"
+	id := strings.Repeat("ab", 32)
+	_ = os.WriteFile(filepath.Join(home, "images"), []byte(image+"\n"+local+" "+id+"\n"), 0o600)
+	if got, err := m.ImageID(ctx, local); err != nil || got != id {
+		t.Errorf("image id: %q %v", got, err)
+	}
+	if got, err := m.ImageID(ctx, image); err != nil || !domain.ValidImageID(got) || got == id {
+		t.Errorf("the release image's id: %q %v", got, err)
+	}
+	if got, err := m.ImageID(ctx, "localhost/gufo-runtime:main-ffffffffffff"); err != nil || got != "" {
+		t.Errorf("an absent image: %q %v", got, err)
+	}
+	if ok, err := m.ImageExists(ctx, local); err != nil || !ok {
+		t.Errorf("local image exists: %v %v", ok, err)
+	}
+	for _, bad := range []string{"localhost/x:tag; reboot", "localhost/x", "x:$(reboot)", ""} {
+		if _, err := m.ImageID(ctx, bad); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if err := m.StopService(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, "systemctl.log")); !strings.Contains(string(b), "--user stop gufo.service\n") {
+		t.Errorf("no stop of the service:\n%s", b)
+	}
 	if mem, err := m.MemAvailableGiB(ctx); err != nil || mem <= 0 {
 		t.Errorf("mem %v %v", mem, err)
 	}

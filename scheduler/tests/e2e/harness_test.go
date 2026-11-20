@@ -132,9 +132,18 @@ tools:
     restrict_optional: true
     flags: ["--model", "--models", "--model-label", "--spans", "--sleep", "--exit", "--marker", "--progress", "--out", "--config-tag", "--server-flags", "--base-url"]
     resumable: true
+  build:
+    argv: [python3, -I, %s]
+    subcommands: [exp1]
+    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+    needs_server: false
+    builds_images: true
+    resumable: true
 limits:
   companions: ["side-lock.service"]
-`, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool)
+  local_image_name: localhost/gufo-runtime
+  local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
+`, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
 	d.env = append(os.Environ(), "XDG_CONFIG_HOME="+filepath.Join(d.dir, "config"), "XDG_DATA_HOME="+filepath.Join(d.dir, "data"))

@@ -1031,3 +1031,74 @@ test("26 a job for another model family: [Service] settings and a stopped compan
   expect(done.run.stopped_companions).toEqual(["side-lock.service"]);
   await d.waitQueue("the baseline is back and the companion runs again", (q) => q.installed === "baseline" && !q.current_job && !q.stopped_companions);
 });
+
+test("27 an image built on the machine: a build with Gufo stopped, then a job from that image", async ({ page }) => {
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
+  const tag = "main-0123456789ab";
+  const ref = `localhost/gufo-runtime:${tag}`;
+  const id = "5e".repeat(32);
+  const uses = { id: "from-build", owner: "walk", server: { image_tag: tag, flags: { "--sessions": 6 } }, steps: [{ tool: "fake", args: ["exp1", "--spans", "4", "--sleep", "1"] }] };
+
+  // the image is not built yet: the submit page says so, and does not refuse
+  await open(page, "#/submit");
+  await fillJob(page, uses);
+  await button(page, "dry-run").click();
+  const warn = page.locator("[data-card='warnings']");
+  await expect(warn).toContainText(`the image ${ref} is not on the test machine now`);
+  await expect(warn).toContainText("image_absent");
+  await expect(page.locator("[data-card='dry-run']")).toContainText("Pull=never");
+  await shot(page, "27a-image-not-built-yet");
+
+  // the build runs with Gufo stopped
+  await d.submit({
+    id: "build-main",
+    owner: "walk",
+    priority: 5,
+    server: "stopped",
+    steps: [{ tool: "build", args: ["exp1", "--no-server", "--spans", "5", "--sleep", "1", "--progress", "yes", "--image-store", d.imagesPath(), "--image", `${ref} ${id}`] }],
+  });
+  await d.submit(uses);
+  await d.waitQueue("Gufo is stopped for the build", (q) => q.current_job === "build-main" && q.server_stopped === true);
+  await open(page);
+  const server = card(page, "Model server");
+  await expect(server.locator("[data-field='installed']")).toHaveText("Stopped");
+  await expect(server.locator("[data-field='server-stopped']")).toContainText("Stopped for build-main");
+  await expect(pendingRow(page, "from-build")).toContainText(`local image ${ref}`);
+  await shot(page, "27b-gufo-stopped-for-a-build");
+  const all: string[] = [];
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await page.waitForTimeout(400);
+    for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+      for (const n of v.nodes) all.push(`stopped, ${theme}: ${v.id} ${n.target.join(" ")}`);
+  }
+  expect(all).toEqual([]);
+  await open(page, "#/job/build-main");
+  await expect(page.locator("[data-card='job-server']")).toContainText("stopped while the job runs");
+  await expect(page.locator("[data-field='restarted']")).toHaveText("no: Gufo was stopped for this job");
+
+  // the job behind it runs from the image the build left
+  await d.waitJob("build-main", "done");
+  await d.waitJob("from-build", "running");
+  await open(page, "#/job/from-build");
+  await expect(page.locator("[data-field='image-id']")).toHaveText(`sha256:${id}`);
+  await expect(page.locator("[data-card='job-server']")).toContainText(`local image ${ref}`);
+  await expect(page.locator("void-tab-panel[tab='diff']")).toContainText("Pull=never");
+  await shot(page, "27c-job-from-a-built-image");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await open(page);
+  await expect(server.locator("[data-field='image-id']")).toHaveText(`(${id.slice(0, 12)})`);
+  await d.waitJob("from-build", "done");
+
+  // the tag is built again: the same job is another configuration, and its page says why Gufo restarted
+  await d.submit({ ...uses, id: "from-build-2" });
+  await d.waitJob("from-build-2", "running");
+  writeFileSync(d.imagesPath(), `${ref} ${"6f".repeat(32)}\n`);
+  await d.submit({ ...uses, id: "from-build-3" });
+  await d.waitJob("from-build-3", "done", "failed");
+  await open(page, "#/job/from-build-3");
+  await expect(page.locator("[data-field='image-id']")).toHaveText(`sha256:${"6f".repeat(32)}`);
+  await expect(page.locator("[data-field='restarted']")).toHaveText("yes: the image tag was rebuilt since Gufo was last started");
+  await shot(page, "27d-tag-rebuilt");
+  await d.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job && !q.server_stopped);
+});

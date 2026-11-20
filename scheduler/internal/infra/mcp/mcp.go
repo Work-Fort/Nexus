@@ -39,7 +39,11 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		jobArg,
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		spec, err := svc.Validate(ctx, jobBytes(req))
-		return result(map[string]any{"valid": true, "job": spec}, err)
+		out := map[string]any{"valid": true, "job": spec}
+		if w := svc.Warnings(ctx, spec); len(w) > 0 {
+			out["warnings"] = w
+		}
+		return result(out, err)
 	})
 
 	s.AddTool(mcp.NewTool("job_render",
@@ -61,7 +65,11 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		if err != nil {
 			return result(nil, err)
 		}
-		return result(svc.Get(ctx, job.ID))
+		d, err := svc.Get(ctx, job.ID)
+		if err == nil {
+			d.Warnings = svc.Warnings(ctx, &job.Spec)
+		}
+		return result(d, err)
 	})
 
 	s.AddTool(mcp.NewTool("job_list",

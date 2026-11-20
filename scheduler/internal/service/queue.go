@@ -36,6 +36,8 @@ type DryRun struct {
 	Before        string `json:"before,omitempty"`
 	RestartBefore bool   `json:"restart_before"`
 	IDTaken       bool   `json:"id_taken"` // a job with this id exists: a real submit would be refused
+	// Warnings: what will make the job fail unless something changes before it runs.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ChangeResult answers a wait for change.
@@ -111,7 +113,7 @@ func (s *Service) DryRun(ctx context.Context, raw []byte) (*DryRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &DryRun{Valid: true, Job: spec}
+	out := &DryRun{Valid: true, Job: spec, Warnings: s.Warnings(ctx, spec)}
 	if spec.ID != "" {
 		if _, err := s.store.GetJob(ctx, spec.ID); err == nil {
 			out.IDTaken = true

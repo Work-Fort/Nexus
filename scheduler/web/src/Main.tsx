@@ -257,12 +257,18 @@ function Now() {
           </Show>
           <Show when={q()?.installed !== "foreign"}>
             <span class="ls-value" classList={{ "ls-value-words": q()?.installed === "state" }} data-field="installed">
-              {q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : q()?.installed === "state" ? q()?.installed_state : "Unknown"}
+              {q()?.server_stopped ? "Stopped" : q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : q()?.installed === "state" ? q()?.installed_state : "Unknown"}
             </span>
           </Show>
           <span class="ls-muted ls-small" hidden={q()?.installed === "foreign"}>
-            <Show when={q()?.installed_image}>
+            <Show when={q()?.installed_image && !q()?.server_stopped}>
               image <span class="ls-mono">{q()?.installed_image}</span>
+              <Show when={q()?.installed_image_id}>
+                {" "}
+                <span class="ls-mono" data-field="image-id" title="The start of the image's id in the machine's store">
+                  ({q()?.installed_image_id})
+                </span>
+              </Show>
               {" · "}
             </Show>
             <Show when={q()?.installed === "variant"}>
@@ -273,7 +279,12 @@ function Now() {
                 {q()?.installed_state === q()?.default_state ? "the default state" : `a state applied by hand · not the default (${q()?.default_state || "the baseline unit"})`}
               </span>
             </Show>
-            <Show when={q()?.installed === "baseline"}>The baseline configuration is in place.</Show>
+            <Show when={q()?.installed === "baseline" && !q()?.server_stopped}>The baseline configuration is in place.</Show>
+            <Show when={q()?.server_stopped}>
+              <span data-field="server-stopped">
+                Stopped for <a href={jobHref(q()?.installed_job ?? "")}>{q()?.installed_job}</a>. The baseline unit is in place; Gufo is started again and checked when the job ends.
+              </span>
+            </Show>
           </span>
           <Show when={q()?.installed === "variant" || q()?.installed === "state"}>
             <Config spec={q()?.installed_server} />

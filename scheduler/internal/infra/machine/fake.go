@@ -231,14 +231,36 @@ func (m *Fake) ServiceState(context.Context) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-func (m *Fake) ImageExists(_ context.Context, ref string) (bool, error) {
+// The file "images" lists the images in the store, one per line: a reference, optionally
+// followed by its id. An image without an id has the sha256 of its reference as its id.
+func (m *Fake) ImageExists(ctx context.Context, ref string) (bool, error) {
+	id, err := m.ImageID(ctx, ref)
+	return id != "", err
+}
+
+func (m *Fake) ImageID(_ context.Context, ref string) (string, error) {
 	b, _ := os.ReadFile(m.path("images"))
-	for _, l := range strings.Fields(string(b)) {
-		if l == ref {
-			return true, nil
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 || f[0] != ref {
+			continue
 		}
+		if len(f) > 1 && domain.ValidImageID(f[1]) {
+			return f[1], nil
+		}
+		return domain.SHA256Text(ref), nil
 	}
-	return false, nil
+	return "", nil
+}
+
+// StopService stops the mock server. The file fail_stop makes the stop do nothing.
+func (m *Fake) StopService(context.Context) error {
+	m.appendLine("stops", "stop")
+	if _, err := os.Stat(m.path("fail_stop")); err == nil {
+		return nil
+	}
+	m.stopMock()
+	return os.WriteFile(m.path("state"), []byte("inactive"), 0o600)
 }
 
 func (m *Fake) MemAvailableGiB(context.Context) (float64, error) {

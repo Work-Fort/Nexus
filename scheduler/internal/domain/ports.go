@@ -91,6 +91,8 @@ type UnitControl interface {
 type ServiceControl interface {
 	// RestartService reloads units, stops the service and starts it without waiting.
 	RestartService(ctx context.Context) error
+	// StopService stops the model server's service and waits for it.
+	StopService(ctx context.Context) error
 	ServiceState(ctx context.Context) (string, error)
 	// StopCompanion and StartCompanion stop and start another user unit that belongs to
 	// the model server (and wait for it); CompanionActive reports whether it is active.
@@ -102,6 +104,9 @@ type ServiceControl interface {
 // MachineProbe reads facts from the test machine.
 type MachineProbe interface {
 	ImageExists(ctx context.Context, ref string) (bool, error)
+	// ImageID returns the id (64 hexadecimal digits) the machine's image store has for
+	// ref, or "" when the image is not there. It never pulls.
+	ImageID(ctx context.Context, ref string) (string, error)
 	MemAvailableGiB(ctx context.Context) (float64, error)
 	// Now returns the machine's time as "YYYY-MM-DD HH:MM:SS".
 	Now(ctx context.Context) (string, error)

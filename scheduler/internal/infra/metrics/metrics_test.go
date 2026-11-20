@@ -121,8 +121,16 @@ func TestRunningWithAndWithoutProgress(t *testing.T) {
 	// a tool that says how far it is and what it is on
 	src.jobs["cachecmp-1"] = runningJob("cachecmp-1", started, &domain.StepProgress{Done: 3, Total: 12, Current: "exp3-w102-rep1-ii@ram16g"})
 	text := scrapeText(t, m, src)
-	has(t, text, `nexus_job_running_info{job_id="cachecmp-1",owner="research",server_kind="variant",server_sha="c6c2edf759d5",step="01-cost-exp3",step_index="1",subcommand="exp3",tool="cost"} 1`)
+	has(t, text, `nexus_job_running_info{image="",job_id="cachecmp-1",owner="research",server_kind="variant",server_sha="c6c2edf759d5",step="01-cost-exp3",step_index="1",subcommand="exp3",tool="cost"} 1`)
 	has(t, text, `nexus_span_running_info{job_id="cachecmp-1",span="exp3-w102-rep1-ii@ram16g",step="01-cost-exp3"} 1`)
+	// the image the server was started from, shortened; a job that runs with the server stopped
+	withImage := runningJob("cachecmp-1", started, nil)
+	withImage.Run.ImageID = strings.Repeat("ab", 32)
+	src.jobs["cachecmp-1"] = withImage
+	has(t, scrapeText(t, m, src), `nexus_job_running_info{image="abababababab",job_id="cachecmp-1",owner="research",server_kind="variant",server_sha="c6c2edf759d5",step="01-cost-exp3",step_index="1",subcommand="exp3",tool="cost"} 1`)
+	withImage.Run.ImageID, withImage.Spec.Server = "not an id", domain.ServerSpec{Stopped: true}
+	has(t, scrapeText(t, m, src), `nexus_job_running_info{image="",job_id="cachecmp-1",owner="research",server_kind="stopped",server_sha="c6c2edf759d5",step="01-cost-exp3",step_index="1",subcommand="exp3",tool="cost"} 1`)
+	src.jobs["cachecmp-1"] = runningJob("cachecmp-1", started, &domain.StepProgress{Done: 3, Total: 12, Current: "exp3-w102-rep1-ii@ram16g"})
 	has(t, text, `nexus_installed_info{kind="variant",sha="c6c2edf759d5",state=""} 1`)
 	has(t, text, `nexus_job_started_timestamp_seconds{job_id="cachecmp-1"} 1.795e+09`)
 	has(t, text, `nexus_step_started_timestamp_seconds{job_id="cachecmp-1",step="01-cost-exp3"} 1.795e+09`)

@@ -215,7 +215,29 @@ export function JobView(props: { id: string }) {
                   <Config spec={j().spec.server as any} />
                 </dd>
                 <dt>Restarted for it</dt>
-                <dd>{j().started_at ? (j().run.restarted ? "yes" : "no") : <span class="ls-muted">not yet</span>}</dd>
+                <dd data-field="restarted">
+                  {j().started_at ? (
+                    j().run.server_stopped ? (
+                      "no: Gufo was stopped for this job"
+                    ) : j().run.restarted ? (
+                      j().run.image_rebuilt ? (
+                        "yes: the image tag was rebuilt since Gufo was last started"
+                      ) : (
+                        "yes"
+                      )
+                    ) : (
+                      "no"
+                    )
+                  ) : (
+                    <span class="ls-muted">not yet</span>
+                  )}
+                </dd>
+                <Show when={j().run.image_id}>
+                  <dt>Image id</dt>
+                  <dd class="ls-mono ls-break ls-small" data-field="image-id">
+                    sha256:{j().run.image_id}
+                  </dd>
+                </Show>
                 <Show when={j().run.server_sha}>
                   <dt>Unit sha256</dt>
                   <dd class="ls-mono ls-break ls-small">{j().run.server_sha}</dd>

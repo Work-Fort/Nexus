@@ -259,12 +259,19 @@ func (s *scrape) job(ch chan<- prometheus.Metric, job *domain.Job, q *domain.Que
 	if job.Spec.Server.Baseline {
 		kind = "baseline"
 	}
+	if job.Spec.Server.Stopped {
+		kind = "stopped"
+	}
+	image := ""
+	if domain.ValidImageID(job.Run.ImageID) {
+		image = job.Run.ImageID[:12]
+	}
 	sha := job.Run.ServerSHA
 	if len(sha) > 12 {
 		sha = sha[:12]
 	}
 	gauge(ch, "nexus_job_running_info", "The job that is running, with its current step. Present only while a job runs; always 1. Join other metrics with it.", 1,
-		jobLabel, job.ID, "owner", id(job.Owner, ""), "step", step, "step_index", index, "tool", tool, "subcommand", sub, "server_sha", id(sha, ""), "server_kind", kind)
+		jobLabel, job.ID, "owner", id(job.Owner, ""), "step", step, "step_index", index, "tool", tool, "subcommand", sub, "server_sha", id(sha, ""), "server_kind", kind, "image", image)
 	if job.StartedAt != nil {
 		gauge(ch, "nexus_job_started_timestamp_seconds", "When the running job started (Unix time).", float64(job.StartedAt.UnixNano())/1e9, jobLabel, job.ID)
 	}

@@ -1,6 +1,6 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
 
-export type ServerSpec = "baseline" | { image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
+export type ServerSpec = "baseline" | "stopped" | { image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
 
 export interface JobSummary {
   id: string;
@@ -135,6 +135,8 @@ export interface QueueState {
   run?: RunProgress;
   version?: string;
   steps_detached?: boolean;
+  server_stopped?: boolean;
+  installed_image_id?: string;
   installed_state?: string;
   installed_state_since?: string;
   default_state?: string;
@@ -172,6 +174,7 @@ export interface StepResult {
 }
 
 export interface JobDetail {
+  warnings?: string[];
   id: string;
   owner: string;
   priority: number;
@@ -187,6 +190,10 @@ export interface JobDetail {
   run: {
     server_sha?: string;
     restarted: boolean;
+    image_id?: string;
+    image_rebuilt?: boolean;
+    server_stopped?: boolean;
+    stopped_companions?: string[];
     configured?: string;
     props?: Record<string, unknown>;
     steps?: StepResult[];
@@ -205,6 +212,8 @@ export interface RenderResult {
   stopped_companions?: string[];
 }
 
+export const imageRef = (spec: ServerSpec | undefined) => (spec && typeof spec === "object" && spec.image_tag ? (spec.image_name ? `${spec.image_name}:${spec.image_tag}` : spec.image_tag) : "");
+
 export interface DryRun {
   valid: boolean;
   render?: RenderResult;
@@ -215,6 +224,7 @@ export interface DryRun {
   before?: string;
   restart_before: boolean;
   id_taken: boolean;
+  warnings?: string[];
 }
 
 export class ApiError extends Error {
@@ -272,7 +282,7 @@ export const api = {
   pause: () => call<QueueState>("POST", "/v1/queue/pause"),
   resume: () => call<QueueState>("POST", "/v1/queue/resume"),
   unhalt: () => call<QueueState>("POST", "/v1/queue/unhalt"),
-  validate: (doc: string) => call<{ valid: boolean }>("POST", "/v1/jobs/validate", doc),
+  validate: (doc: string) => call<{ valid: boolean; warnings?: string[] }>("POST", "/v1/jobs/validate", doc),
   dryRun: (doc: string) => call<DryRun>("POST", "/v1/jobs?dry_run=true", doc),
   submit: (doc: string) => call<JobDetail>("POST", "/v1/jobs", doc),
 };

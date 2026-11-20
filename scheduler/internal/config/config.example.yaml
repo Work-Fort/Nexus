@@ -60,6 +60,13 @@ limits:
   # its configuration is installed ("companions": {"NAME.service": "stop"}). The queue
   # starts them again when the machine leaves that configuration. Default: none.
   companions: []          # for example ["gufo-draft-mlock.service"]
+  # Images built on the test machine. A job's or state's image_tag that matches one of
+  # these patterns (regular expressions, anchored with ^ and $) names an image under
+  # local_image_name instead of a release of the baseline's image. Such an image is never
+  # pulled: the unit gets Pull=never, and a job whose image is not in the machine's store
+  # fails with image_absent before anything is touched. An empty name turns this off.
+  local_image_name: ""    # for example localhost/gufo-runtime
+  local_image_tags: []    # for example ["^(main|pr)-[0-9a-f]{12}$"]
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results
@@ -110,6 +117,11 @@ log_level: info           # debug, info, warn, error
 #                beside a forbidden --models). Without either list, anything that could
 #                abbreviate such a flag is refused.
 #   resumable    the tool skips finished work when run again with the same --out
+#   needs_server false: the tool does not use the model server. A job whose tools are all
+#                marked so may say "server": "stopped": the model server is stopped while
+#                the job runs and started again (and verified) afterwards. Default true.
+#   builds_images true marks a tool that builds model-server images into the machine's
+#                image store (see local_image_name). It changes nothing by itself.
 tools: {}
 #  compaction_cost:
 #    argv: [python3, -I, /path/to/repo/docs/inference/compaction/compaction_cost.py]

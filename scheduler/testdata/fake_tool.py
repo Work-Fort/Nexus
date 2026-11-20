@@ -20,12 +20,20 @@ ap.add_argument("--marker")
 ap.add_argument("--model", default="")  # a flag of its own beside --models and --model-label
 ap.add_argument("--model-label", default="")
 ap.add_argument("--models", default="")
+# a stand-in for a build tool: it does not use the model server (and says when it answers
+# although it should be down), and it can put an image into the fake machine's store
+ap.add_argument("--no-server", action="store_true")
+ap.add_argument("--image-store", default="")
+ap.add_argument("--image", default="")
 ap.add_argument("--progress", default="no", choices=["no", "yes", "bad"])
 a = ap.parse_args()
 try:
     urllib.request.build_opener(urllib.request.ProxyHandler({})).open(a.base_url + "/health", timeout=5).read()
+    if a.no_server:
+        sys.exit(9)  # the model server answers during a step that runs with it stopped
 except Exception:
-    sys.exit(7)
+    if not a.no_server:
+        sys.exit(7)
 out = Path(a.out)
 (out / "spans").mkdir(parents=True, exist_ok=True)
 with open(out / "invocations", "a") as f:
@@ -62,5 +70,8 @@ for i, p in enumerate(names):
     tmp.rename(p)
     done += 1
     progress(done, f"s{i:02d}")
+if a.image_store and a.image:
+    with open(a.image_store, "a") as f:  # "built": the image is in the store from now on
+        f.write(a.image + "\n")
 print("PRIVATE tool output stays in the step log")
 sys.exit(a.exit)

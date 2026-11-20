@@ -17,6 +17,7 @@ export function Submit() {
   const [problems, setProblems] = createSignal<string[]>([]);
   const [ok, setOk] = createSignal("");
   const [dry, setDry] = createSignal<DryRun | null>(null);
+  const [warnings, setWarnings] = createSignal<string[]>([]);
   const [busy, setBusy] = createSignal(false);
 
   const run = async (fn: () => Promise<void>) => {
@@ -35,17 +36,21 @@ export function Submit() {
   };
   const validate = () =>
     run(async () => {
-      await api.validate(doc());
+      const v = await api.validate(doc());
+      setWarnings(v.warnings ?? []);
       setOk("The job is valid. Nothing was queued.");
     });
   const dryRun = () =>
     run(async () => {
-      setDry(await api.dryRun(doc()));
+      const d = await api.dryRun(doc());
+      setWarnings(d.warnings ?? []);
+      setDry(d);
     });
   const submit = () =>
     run(async () => {
       const job = await api.submit(doc());
       toast(`Queued ${job.id} (priority ${job.priority})`, "success");
+      for (const w of job.warnings ?? []) toast(`${job.id}: ${w}`, "error");
       await refresh().catch(() => undefined);
       location.hash = "#/job/" + encodeURIComponent(job.id);
     });
@@ -113,6 +118,14 @@ export function Submit() {
           </Show>
         </div>
       </Panel>
+
+      <Show when={warnings().length > 0}>
+        <void-alert color="warning" data-card="warnings">
+          <span>
+            <For each={warnings()}>{(w) => <span class="ls-block">{w}</span>}</For>
+          </span>
+        </void-alert>
+      </Show>
 
       <Show when={dry()}>
         {(d) => (

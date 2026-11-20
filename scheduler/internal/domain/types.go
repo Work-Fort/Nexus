@@ -26,9 +26,16 @@ type JobSpec struct {
 // A job never supplies a whole unit.
 type ServerSpec struct {
 	Baseline bool
+	// Stopped: the model server is stopped while the job runs (a build that needs the
+	// machine's memory and cores). The unit is the baseline unit.
+	Stopped  bool
 	ImageTag string
-	Flags    map[string]FlagEdit
-	Volumes  map[string]string // host path under the home directory -> container path[:ro]
+	// ImageName is set for a locally built tag: the local repository the tag lives
+	// under. It comes from the daemon's configuration, never from a job. Such an image
+	// is never pulled.
+	ImageName string
+	Flags     map[string]FlagEdit
+	Volumes   map[string]string // host path under the home directory -> container path[:ro]
 	// Service holds settings for the unit's [Service] section (MemorySwapMax=0, say);
 	// only allowlisted keys, each with a checked value.
 	Service map[string]string
@@ -55,12 +62,18 @@ func (f FlagEdit) MarshalJSON() ([]byte, error) {
 }
 
 func (s ServerSpec) MarshalJSON() ([]byte, error) {
+	if s.Stopped {
+		return []byte(`"stopped"`), nil
+	}
 	if s.Baseline {
 		return []byte(`"baseline"`), nil
 	}
 	out := map[string]any{}
 	if s.ImageTag != "" {
 		out["image_tag"] = s.ImageTag
+	}
+	if s.ImageName != "" {
+		out["image_name"] = s.ImageName
 	}
 	if len(s.Flags) > 0 {
 		out["flags"] = s.Flags
@@ -173,6 +186,14 @@ type RunRecord struct {
 	ServerSHA   string `json:"server_sha,omitempty"`
 	ServerFlags string `json:"server_flags,omitempty"`
 	Restarted   bool   `json:"restarted"`
+	// ImageID is the id (sha256, 64 hexadecimal digits) of the image the model server was
+	// started from for this job, as the machine's image store had it under the unit's
+	// tag. ImageRebuilt: the unit was installed already, but its tag named another image
+	// than the one the server was started from, so the server was restarted.
+	ImageID      string `json:"image_id,omitempty"`
+	ImageRebuilt bool   `json:"image_rebuilt,omitempty"`
+	// ServerStopped: the job ran with the model server stopped.
+	ServerStopped bool `json:"server_stopped,omitempty"`
 	// RestartSeconds: how long installing the unit and restarting the server took.
 	RestartSeconds float64 `json:"restart_seconds,omitempty"`
 	// StoppedCompanions are the companion units that were stopped for this job.
@@ -316,6 +337,10 @@ type QueueState struct {
 	// for the baseline unit. StateFailed is a state that could not be installed.
 	// StoppedCompanions are the companion units the queue has stopped for what is installed.
 	StoppedCompanions []string `json:"stopped_companions,omitempty"`
+	// ServerStopped: the model server is stopped for the running job. InstalledImageID
+	// is the id of the image the server was last started from (12 characters).
+	ServerStopped    bool   `json:"server_stopped,omitempty"`
+	InstalledImageID string `json:"installed_image_id,omitempty"`
 	// UnitSHA is the sha256 (12 characters) of the unit that is installed, whatever its kind.
 	UnitSHA             string     `json:"unit_sha,omitempty"`
 	InstalledState      string     `json:"installed_state,omitempty"`
@@ -356,6 +381,11 @@ type MachineState struct {
 	StateSHA string `json:"state_sha,omitempty"`
 	// StoppedCompanions are the companion units this runner stopped and has to start again.
 	StoppedCompanions []string `json:"stopped_companions,omitempty"`
+	// ImageID is the id the unit's image tag had in the store when the server was last
+	// started by this runner ("" when not known). ServerStopped: this runner stopped the
+	// model server for a job and has to start it again.
+	ImageID       string `json:"image_id,omitempty"`
+	ServerStopped bool   `json:"server_stopped,omitempty"`
 	// InstalledSHA is the sha256 of the unit this runner last installed or verified.
 	InstalledSHA string     `json:"installed_sha,omitempty"`
 	StateSince   *time.Time `json:"state_since,omitempty"`

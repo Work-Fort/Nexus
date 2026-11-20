@@ -29,7 +29,8 @@ Last updated: 2026-11-19.
 | 8 | Machine settings in jobs | Not started | Milestone 4. |
 | 9 | Named states | Built and tested offline | A deploy between jobs, then a state made and applied on the test machine. |
 | 10 | Prometheus metrics | Built and tested offline | A scrape job on the machine's Prometheus (not part of this project). |
-| 11 | Server block for other model families | Built and tested offline | A deploy, then a job that uses it on the test machine. |
+| 11 | Server block for other model families | Done (proven on the test machine 2026-11-20) | Nothing. |
+| 12 | Images built on the machine | Built and tested offline | A build tool (from a recipe, not part of this milestone) and a deploy. |
 
 Open decisions are listed at the end.
 
@@ -312,11 +313,40 @@ units that must not run beside it, and a tool whose flags resemble one another.
   the README says how to add a model label
 - [x] Checked end to end offline: another model, slots and context, flags removed; the check after the
   restart expects the variant's own slots and context; protected flags stay protected
-- [ ] On the test machine: a job for the second model family runs with its memory setting and with
+- [x] On the test machine: a job for the second model family runs with its memory setting and with
   the companion unit stopped, and the baseline and the companion are back afterwards
+  Note: done on 2026-11-20: another model family (image 0.33.0, six sessions at 102,400, a `[Service]`
+  setting, the companion stopped) was installed in 31 s and ran; the queue went on to a baseline-model
+  job with the companion started again.
 
 **Exit test:** a job for the second model family runs unattended and the machine ends on the verified
 baseline with the companion unit active.
+
+## 12. Images built on the machine
+
+So that model-server images can be built from source on the test machine, as queue jobs, and then be
+chosen by jobs and states.
+
+- [x] `image_tag` accepts the tags of locally built images: `limits.local_image_tags` (anchored patterns)
+  under `limits.local_image_name`; such a tag renders `Image=<name>:<tag>` and `Pull=never`; any other
+  tag behaves as before; with no name configured the feature is off
+- [x] A local image is never pulled and is refused when absent: the runner asks the machine's image
+  store before it touches the unit and fails the job with `image_absent` without a restart; submit,
+  validate and dry run say so as a warning (they do not refuse, so a job can wait behind its build)
+- [x] `run.image_id` for every job (job page, `status`), and `image` (12 digits) on
+  `nexus_job_running_info`
+- [x] A tag that was built again is another configuration: the server is restarted although the unit is
+  the same, and the run record and the job's page say that the tag was rebuilt
+- [x] `"server": "stopped"`: the model server (and the units that belong to it) stopped for a job whose
+  tools are all marked `needs_server: false`; verified inactive, no health wait; the usual restore
+  afterwards, verified; `builds_images` marks a build tool
+- [x] Tests in the domain, the service over the fake machine, end to end and on the page; README and the
+  example configuration
+- [ ] On the test machine: a build job runs with the model server stopped and leaves an image; a job
+  runs from it; the baseline is back and verified afterwards
+
+**Exit test:** an image built from source by a queue job serves a job's experiment, and its id is in that
+job's record.
 
 ## Later, not scheduled
 

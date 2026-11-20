@@ -109,6 +109,9 @@ func ParseStateDoc(raw []byte, p *Policy) (string, ServerSpec, error) {
 	if rawServer, ok := doc["server"]; ok {
 		var more []string
 		server, more = parseServer(rawServer, p)
+		if server.Stopped {
+			more = append(more, `server: a state serves; "stopped" is for jobs`)
+		}
 		for _, msg := range more {
 			// the rules are a job's; the words are a state's
 			problems = append(problems, strings.NewReplacer("by a job", "by a state", "a job never supplies", "a state never supplies").Replace(msg))

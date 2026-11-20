@@ -12,7 +12,9 @@ import (
 var (
 	imageLineRE = regexp.MustCompile(`^Image=\S+:[0-9]+\.[0-9]+\.[0-9]+$`)
 	trailRE     = regexp.MustCompile(`\s*\\\s*$`)
-	imageRefRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9./-]*:[0-9]+\.[0-9]+\.[0-9]+$`)
+	imageRefRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9./-]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	imageNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9./-]{0,199}$`)
+	localTagRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	stampRE     = regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$`)
 	sha256RE    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -26,7 +28,13 @@ func SHA256Text(text string) string {
 // ValidSHA256 reports whether s is 64 hexadecimal digits.
 func ValidSHA256(s string) bool { return sha256RE.MatchString(s) }
 
-// ValidImageRef reports whether s is an image reference with an X.Y.Z tag.
+// ValidImageName reports whether s can be the repository name of local images.
+func ValidImageName(s string) bool { return imageNameRE.MatchString(s) && !strings.Contains(s, "..") }
+
+// ValidImageID reports whether s is an image id: 64 hexadecimal digits.
+func ValidImageID(s string) bool { return sha256RE.MatchString(s) }
+
+// ValidImageRef reports whether s is an image reference: a name and a tag.
 func ValidImageRef(s string) bool { return imageRefRE.MatchString(s) }
 
 // ValidStamp reports whether s is "YYYY-MM-DD HH:MM:SS".
@@ -78,12 +86,19 @@ func execTokens(lines []string, start, end int) [][]string {
 // RenderUnit applies a job's server edits to the baseline unit text. A flag the baseline has
 // is changed in place; a new flag is added at the end of the command, in name order.
 func RenderUnit(baseline string, s ServerSpec) (string, error) {
-	if s.Baseline {
-		return baseline, nil
+	if s.Baseline || s.Stopped {
+		return baseline, nil // a stopped server keeps the baseline unit
 	}
 	lines := strings.Split(baseline, "\n")
+	if s.ImageName != "" && s.ImageTag == "" {
+		return "", renderErr("server.image_tag: a local image needs a tag")
+	}
 	if s.ImageTag != "" {
-		if !tagRE.MatchString(s.ImageTag) {
+		local := s.ImageName != ""
+		if local && (!ValidImageName(s.ImageName) || !localTagRE.MatchString(s.ImageTag)) {
+			return "", renderErr("server.image_tag: bad local image")
+		}
+		if !local && !tagRE.MatchString(s.ImageTag) {
 			return "", renderErr("server.image_tag: must look like 0.35.0")
 		}
 		at := -1
@@ -98,7 +113,25 @@ func RenderUnit(baseline string, s ServerSpec) (string, error) {
 		if at < 0 {
 			return "", renderErr("the baseline unit has no Image=...:X.Y.Z line")
 		}
-		lines[at] = lines[at][:strings.LastIndex(lines[at], ":")+1] + s.ImageTag
+		if !local {
+			lines[at] = lines[at][:strings.LastIndex(lines[at], ":")+1] + s.ImageTag
+		} else {
+			// A locally built image: its own repository, and never a registry lookup.
+			// Quadlet's Pull= is podman's --pull; "never" fails the start when the image is
+			// not in the store.
+			lines[at] = "Image=" + s.ImageName + ":" + s.ImageTag
+			kept := lines[:0:0]
+			for i, l := range lines {
+				if strings.HasPrefix(strings.TrimSpace(l), "Pull=") {
+					if i < at {
+						at--
+					}
+					continue // the baseline's own pull policy does not apply to a local image
+				}
+				kept = append(kept, l)
+			}
+			lines = append(append(append([]string{}, kept[:at+1]...), "Pull=never"), kept[at+1:]...)
+		}
 	}
 
 	start, end, err := execBlock(lines)

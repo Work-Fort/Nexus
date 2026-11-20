@@ -76,7 +76,16 @@ runner:
   shutdown_timeout: 30s
 limits:
   companions: ["side-lock.service"]
+  local_image_name: localhost/gufo-runtime
+  local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
 tools:
+  build:
+    argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
+    subcommands: [exp1]
+    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+    needs_server: false
+    builds_images: true
+    resumable: true
   fake:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1, exp3]
@@ -87,6 +96,10 @@ tools:
     d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data") };
     await d.start();
     return d;
+  }
+
+  imagesPath() {
+    return join(this.dir, "machine", "images");
   }
 
   unitPath() {

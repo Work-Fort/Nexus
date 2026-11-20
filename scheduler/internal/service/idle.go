@@ -199,17 +199,19 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 			return false, err // a unit changed by someone else is never written over
 		}
 		if cur != c.sha || r.ms.DirtyRestart || !r.srv.Healthy(work) {
-			if st.Server.ImageTag != "" {
-				ok, err := r.mach.ImageExists(work, sum.Image)
-				if err != nil {
-					return false, err
-				}
-				if !ok {
-					return r.stateFailed(work, c, domain.CodeImageMissing, false)
-				}
+			imageID, err := r.mach.ImageID(work, sum.Image)
+			if err != nil {
+				return false, err
+			}
+			if st.Server.ImageName != "" && imageID == "" {
+				return r.stateFailed(work, c, domain.CodeImageAbsent, false) // a local image is never pulled
+			}
+			if st.Server.ImageTag != "" && imageID == "" {
+				return r.stateFailed(work, c, domain.CodeImageMissing, false)
 			}
 			r.remember(c.sha)
 			r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = true, true, "", st.Server.Key()
+			r.ms.ImageID = imageID
 			r.ms.State, r.ms.StateSHA, r.ms.StateSince = "", "", nil
 			if err := r.saveMS(work); err != nil {
 				return false, err
@@ -242,7 +244,7 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 				return r.stateFailed(work, c, why, true)
 			}
 			r.rec.ServerRestart("ok", time.Since(restartBegan).Seconds())
-			r.ms.DirtyRestart, r.ms.Configured, r.ms.Since = false, r.journal(work, since).Configured, since
+			r.ms.DirtyRestart, r.ms.ServerStopped, r.ms.Configured, r.ms.Since = false, false, r.journal(work, since).Configured, since
 			restarted = true
 		}
 		if err := r.companions(work, st.Server.StoppedCompanions()); err != nil {

@@ -126,7 +126,9 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 // JobDetail is a job with its cleaned spans.
 type JobDetail struct {
 	*domain.Job
-	Spans []domain.Span `json:"spans"`
+	// Warnings: set in the answer to a submit (see Service.Warnings).
+	Warnings []string      `json:"warnings,omitempty"`
+	Spans    []domain.Span `json:"spans"`
 	// Progress: how far the job is, while it is active.
 	Progress *domain.JobProgress `json:"progress,omitempty"`
 }
@@ -139,6 +141,38 @@ type RenderResult struct {
 	BaselineSHA256 string `json:"baseline_sha256"`
 	// StoppedCompanions: units that are stopped while this unit is installed.
 	StoppedCompanions []string `json:"stopped_companions,omitempty"`
+}
+
+// Warnings says what is not wrong with a job but will make it fail unless something changes
+// before it runs: today, an image that is not on the test machine. A job may be queued
+// behind the job that builds its image, so this never refuses; the runner's own check, at
+// the moment the job starts, is the one that counts.
+func (s *Service) Warnings(ctx context.Context, spec *domain.JobSpec) []string {
+	if spec == nil || spec.Server.ImageTag == "" || spec.Server.Stopped {
+		return nil
+	}
+	base := s.knownBaseline(ctx)
+	if base == "" {
+		return nil
+	}
+	unit, err := domain.RenderUnit(base, spec.Server)
+	if err != nil {
+		return nil
+	}
+	sum, err := domain.SummarizeUnit(unit)
+	if err != nil {
+		return nil
+	}
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	id, err := s.runner.mach.ImageID(c, sum.Image)
+	if err != nil || id != "" {
+		return nil
+	}
+	if spec.Server.ImageName != "" {
+		return []string{"the image " + sum.Image + " is not on the test machine now; it is never pulled, so the job fails with image_absent unless the image is built before the job runs"}
+	}
+	return []string{"the image " + sum.Image + " is not on the test machine now; the job fails with image_missing unless it is there when the job runs"}
 }
 
 // Validate checks a job document without storing it.
@@ -337,6 +371,9 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	q.Installed = "baseline"
 	if ms.Dirty {
 		q.Installed, q.InstalledJob, q.InstalledKey = "variant", ms.InstalledJob, ms.InstalledKey
+		if ms.ServerStopped {
+			q.Installed = "baseline" // the unit is the baseline; the server is stopped for the job
+		}
 		if j, err := s.store.GetJob(ctx, ms.InstalledJob); err == nil {
 			q.InstalledSpec = &j.Spec.Server
 		}
@@ -355,6 +392,10 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		q.UnitSHA = s.cfg.BaselineSHA[:min(12, len(s.cfg.BaselineSHA))]
 	}
 	q.StoppedCompanions = ms.StoppedCompanions
+	q.ServerStopped = ms.ServerStopped
+	if len(ms.ImageID) >= 12 && !ms.ServerStopped {
+		q.InstalledImageID = ms.ImageID[:12]
+	}
 	q.DefaultState, _, _ = s.store.GetSetting(ctx, keyStateDefault)
 	q.StateWanted, q.StateWhenIdle = wishName(readWish(ctx, s.store, keyStateWanted)), wishName(readWish(ctx, s.store, keyStateWhenIdle))
 	if f := readFailure(ctx, s.store); f != nil {
@@ -494,6 +535,9 @@ func Summarize(j *domain.Job) JobSummary {
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"
+	}
+	if j.Spec.Server.Stopped {
+		s.Server = "stopped"
 	}
 	for _, rec := range j.Run.Steps {
 		if rec.Final() {

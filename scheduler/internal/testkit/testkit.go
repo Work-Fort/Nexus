@@ -67,12 +67,23 @@ func FakeTool(resumable bool) domain.Tool {
 	}
 }
 
+// LocalImageName is the repository of locally built images in the tests' policy.
+const LocalImageName = "localhost/gufo-runtime"
+
+// buildTool stands for a tool that builds images and does not use the model server.
+func buildTool() domain.Tool {
+	t := FakeTool(true)
+	t.NoServer, t.BuildsImages = true, true
+	return t
+}
+
 // Policy is the policy the tests check jobs against. port is the mock server's port.
 func Policy(port int) *domain.Policy {
 	return &domain.Policy{
 		Tools: map[string]domain.Tool{
 			"fake":  FakeTool(true),
 			"plain": FakeTool(false),
+			"build": buildTool(),
 			"bench": {Argv: []string{"python3", "-I", Testdata("fake_tool.py")}, Subcommands: []string{"run"},
 				Forbid: []string{"--models"}, Restrict: map[string][]string{"--model-label": {"qwen", "qwen-fast"}}},
 		},
@@ -80,6 +91,8 @@ func Policy(port int) *domain.Policy {
 		VolumeHostPrefixes: []string{".local/share/gufo/"},
 		ServiceSettings:    []string{"MemorySwapMax", "MemoryHigh", "MemoryMax", "TimeoutStartSec"},
 		Companions:         []string{"side-lock.service", "side-other.service"},
+		LocalImageName:     LocalImageName,
+		LocalImageTags:     []string{`^(main|pr)-[0-9a-f]{12}$`},
 		ServerBaseURL:      "http://localhost:" + strconv.Itoa(port),
 		DefaultTopic:       "test-topic",
 		DefaultGuards:      domain.Guards{MinMemAvailableGiB: 6, StepTimeoutMin: 180, JobTimeoutMin: 720},

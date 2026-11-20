@@ -197,8 +197,11 @@ A job is one JSON document. See `examples/`.
   whose server configuration is already installed; then the order of submission. Priority
   never interrupts a running job. It can be changed while the job is pending
   (`nexus reprioritize ID N`), which also forgets any move.
-- `server`: `"baseline"`, or edits to the baseline unit:
-  - `image_tag`: for example `"0.35.0"`. The image must already be on the test machine.
+- `server`: `"baseline"`, `"stopped"` (see "Images built on the test machine"), or edits to
+  the baseline unit:
+  - `image_tag`: for example `"0.35.0"`: that release of the baseline's image. The image
+    must already be on the test machine. A tag that matches `limits.local_image_tags`
+    (`"main-0123456789ab"`, say) names an image built on the test machine instead.
   - `flags`: flags of the `gufo serve` line. A value replaces the flag's value in place. A
     flag the baseline does not have is added at the end of the command. `null` removes a
     flag. `true` adds a flag that takes no value.
@@ -252,6 +255,81 @@ After the restart the runner compares the server's `/props` with the slots and t
 of the unit it rendered (6 and 102,400 here), not with the baseline's. `--host` and
 `--port` (`limits.protected_flags`) cannot be changed or removed. `nexus render` shows
 the unit, the diff and the units that are stopped while it is installed.
+
+### Images built on the test machine
+
+Model-server images can be built from source on the test machine, by a queue job, and then
+used by other jobs and by states.
+
+**Configuration.** `limits.local_image_name` is the local repository such images live
+under (`localhost/gufo-runtime`); `limits.local_image_tags` lists anchored patterns for
+their tags (`"^(main|pr)-[0-9a-f]{12}$"`). With an empty name (the default) the feature is
+off and `image_tag` takes releases only.
+
+**Using one.** `"server": {"image_tag": "main-0123456789ab"}` renders
+`Image=localhost/gufo-runtime:main-0123456789ab` and, right below it, `Pull=never`
+(Quadlet's name for podman's `--pull never`; a `Pull=` line of the baseline is replaced).
+Every other tag keeps the baseline's image name and pull policy. A job cannot name the
+repository itself.
+
+**Never pulled, refused if absent.** Before the runner touches the unit it asks the
+machine's image store for the image (`podman image inspect`, which reads the local store
+only). If it is not there, the job fails with `image_absent`: nothing is written and
+nothing is restarted. `nexus validate`, `add` and `add --dry-run` (and the page and the
+MCP tools) check the same thing when the job is submitted and print a warning; they do not
+refuse, so a job can be queued behind the job that builds its image. The runner's check is
+the one that counts. A release image that is missing fails with `image_missing`, as before.
+
+**What ran.** For every job the run record has `image_id`: the id the store had for the
+unit's image tag when the model server was started for it (64 hexadecimal digits; shown
+as `sha256:...` on the job's page and in `nexus status ID`). The running job's metric
+carries its first 12 digits as the label `image`. A tag can be built again: two jobs with
+the same `image_tag` but different image ids are not the same configuration. When a job
+finds its unit installed but the tag now names another image than the one the server was
+started from, the server is restarted; the run record says `image_rebuilt: true` and the
+job's page "yes: the image tag was rebuilt since Gufo was last started". The order view's
+restart marks are computed from the job documents alone and do not foresee this.
+
+The id is read from the image store, not from the running container. For a server this
+daemon did not start itself (the baseline that was running when the daemon came up), it is
+the id the tag had when the daemon first looked.
+
+**Building one.** The build tool is an entry in `tools` like any other, marked for what
+it is:
+
+```yaml
+tools:
+  build_gufo:
+    argv: [/path/to/build-gufo-image]
+    needs_server: false     # it does not use the model server
+    builds_images: true     # it puts images into the machine's store
+```
+
+A job whose tools are all marked `needs_server: false` may say `"server": "stopped"`:
+
+```json
+{"owner": "kaz", "server": "stopped",
+ "steps": [{"tool": "build_gufo", "args": ["--ref", "main"]}]}
+```
+
+The model server is then stopped for the job, so the build has the machine's memory and
+cores:
+
+- The baseline unit is put back first if a variant or a state is installed (no restart for
+  that). The service is stopped and checked to be inactive and not answering; if it is
+  still there the job fails with `server_not_stopped`. Nothing waits for health.
+- Every unit in `limits.companions` is stopped with it: they belong to the model server.
+- The steps run. The memory guard and the time limits apply as for any job.
+- Afterwards the usual restore happens: the next job's configuration, or the default state,
+  or the baseline, is started and verified; companions are started again and checked. A
+  daemon that was killed during the build does the same when it comes back.
+- Two such jobs in a row stop the server once.
+
+`"stopped"` is refused for a job with any tool that needs the server, and for states. The
+queue state has `server_stopped: true` while it lasts, the page shows "Stopped" in the
+Gufo figure, the run record has `server_stopped: true`, and the metric's `server_kind` is
+`stopped`. `builds_images` is a mark only (it is shown by `nexus format --tools`); it
+changes nothing by itself.
 
 ### Companion units
 
@@ -648,7 +726,7 @@ true the series ends (it is not left at 0), so a join gives nothing outside the 
 
 | Metric | Labels | Present |
 |---|---|---|
-| `nexus_job_running_info` | `job_id`, `owner`, `step`, `step_index`, `tool`, `subcommand`, `server_sha`, `server_kind` (`baseline` or `variant`) | while a job runs |
+| `nexus_job_running_info` | `job_id`, `owner`, `step`, `step_index`, `tool`, `subcommand`, `server_sha`, `server_kind` (`baseline`, `variant` or `stopped`), `image` (the first 12 digits of the image id; empty when not known) | while a job runs |
 | `nexus_span_running_info` | `job_id`, `step`, `span` | while the tool's `progress.json` names its current unit |
 | `nexus_installed_info` | `kind` (`baseline`, `variant`, `state`, `foreign`), `state` (a state's name, else empty), `sha` (12 characters) | always |
 | `nexus_build_info` | `version`, `revision` | always |
@@ -889,7 +967,9 @@ otherwise the job is marked failed. A step process that outlived the daemon is k
 - **Nothing from a job reaches a shell unchecked.** Flag names must match `^--[a-z0-9-]+$`,
   values `^[A-Za-z0-9_./:=,+-]+$`, image tags `^[0-9]+\.[0-9]+\.[0-9]+$`. Volume host paths
   must be under an allowed directory with no `..`. `--host` and `--port` cannot be changed.
-  `[Service]` settings and companion units are allowlisted by name, and a setting's value
+  A locally built image is named by the daemon's configuration and a tag that matches a
+  configured pattern; it is never pulled. `[Service]` settings and companion units are
+  allowlisted by name, and a setting's value
   must match the rule for that setting (no spaces, no line breaks).
   The unit travels as base64. Tools are started with an argument list, never through a
   shell. The checks are in one place, so REST, MCP and command-line input get the same ones.
@@ -901,7 +981,9 @@ otherwise the job is marked failed. A step process that outlived the daemon is k
 Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
 `health_timeout`, `props_mismatch`, `step_failed`, `guard` (memory), `guard_unreadable`
 (memory could not be read), `timeout`, `cancelled`, `invalid_job`, `crash_not_resumable`,
-`too_many_resumes`, `companion_stop` (a companion unit did not stop). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
+`too_many_resumes`, `companion_stop` (a companion unit did not stop), `image_absent` (a
+locally built image is not in the machine's store), `server_not_stopped` (the model server
+did not stop for a job that runs with it stopped). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
 `backup_read_mismatch`, `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`,
 `companion_restore` (a companion unit did not start again), `remote_error` (the test
 machine could not be reached).

@@ -55,9 +55,14 @@ type Tool struct {
 	// compared with the injected, forbidden and restricted flags; an unknown or ambiguous
 	// flag is refused. Without the list, any abbreviation of a reserved flag is refused,
 	// except the exact names in Allow.
-	Flags     []string `json:"flags,omitempty"`
-	Allow     []string `json:"allow,omitempty"`
-	Resumable bool     `json:"resumable"`
+	Flags []string `json:"flags,omitempty"`
+	Allow []string `json:"allow,omitempty"`
+	// NoServer: the tool does not use the model server, so a job of such tools may run
+	// with the server stopped. BuildsImages marks a tool that builds model-server images
+	// into the machine's store.
+	NoServer     bool `json:"no_server,omitempty"`
+	BuildsImages bool `json:"builds_images,omitempty"`
+	Resumable    bool `json:"resumable"`
 }
 
 // Policy is what jobs are checked against. It comes from configuration.
@@ -66,12 +71,38 @@ type Policy struct {
 	ProtectedFlags []string
 	// ServiceSettings are the [Service] keys a server block may set; Companions the
 	// units it may stop.
-	ServiceSettings    []string
-	Companions         []string
+	ServiceSettings []string
+	Companions      []string
+	// LocalImageTags are anchored patterns for the tags of locally built images, which
+	// live under LocalImageName. With an empty name no local tag is accepted.
+	LocalImageTags     []string
+	LocalImageName     string
 	VolumeHostPrefixes []string
 	ServerBaseURL      string
 	DefaultTopic       string
 	DefaultGuards      Guards
+}
+
+// LocalTag reports whether tag is the tag of a locally built image under this policy.
+func (p *Policy) LocalTag(tag string) bool {
+	if p == nil || p.LocalImageName == "" || !localTagRE.MatchString(tag) || tagRE.MatchString(tag) {
+		return false
+	}
+	for _, pat := range p.LocalImageTags {
+		if re, err := regexp.Compile(pat); err == nil && ValidLocalTagPattern(pat) && re.MatchString(tag) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidLocalTagPattern reports whether pat is an anchored regular expression.
+func ValidLocalTagPattern(pat string) bool {
+	if !strings.HasPrefix(pat, "^") || !strings.HasSuffix(pat, "$") || strings.HasSuffix(pat, `\$`) || len(pat) > 200 {
+		return false
+	}
+	_, err := regexp.Compile(pat)
+	return err == nil
 }
 
 // ValidID reports whether s can be a job id.
@@ -139,6 +170,13 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	steps, problems := parseSteps(doc["steps"], p)
 	errs = append(errs, problems...)
 	job.Steps = steps
+	if job.Server.Stopped && p != nil {
+		for i, st := range steps {
+			if tool, ok := p.Tools[st.Tool]; ok && !tool.NoServer {
+				errs = append(errs, fmt.Sprintf(`steps[%d]: the tool %s needs the model server, so the job cannot run with "server": "stopped" (a tool is marked needs_server: false in the daemon's configuration)`, i, st.Tool))
+			}
+		}
+	}
 
 	if v, ok := doc["guards"]; ok {
 		var g map[string]json.RawMessage
@@ -213,13 +251,19 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 		if s == "baseline" {
 			return ServerSpec{Baseline: true}, nil
 		}
-		return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only`}
+		if s == "stopped" {
+			return ServerSpec{Stopped: true}, nil
+		}
+		return ServerSpec{}, []string{`server: "baseline", "stopped", or an object with image_tag, flags, volumes, service and companions only`}
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only`}
 	}
 	for k := range doc {
+		if k == "image_name" && p == nil {
+			continue // a stored block: the name was set from the configuration when the job was checked
+		}
 		if k != "image_tag" && k != "flags" && k != "volumes" && k != "service" && k != "companions" {
 			return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags, volumes, service and companions only (a job never supplies a whole unit)`}
 		}
@@ -230,9 +274,22 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 	var errs []string
 	spec := ServerSpec{}
 	if v, ok := doc["image_tag"]; ok {
-		if json.Unmarshal(v, &spec.ImageTag) != nil || !tagRE.MatchString(spec.ImageTag) {
+		_ = json.Unmarshal(v, &spec.ImageTag)
+		switch {
+		case p == nil && doc["image_name"] != nil:
+			if json.Unmarshal(doc["image_name"], &spec.ImageName) != nil || !ValidImageName(spec.ImageName) || !localTagRE.MatchString(spec.ImageTag) {
+				errs = append(errs, "server.image_tag: bad local image")
+			}
+		case tagRE.MatchString(spec.ImageTag):
+		case p != nil && p.LocalTag(spec.ImageTag):
+			spec.ImageName = p.LocalImageName
+		case p != nil && p.LocalImageName != "" && len(p.LocalImageTags) > 0:
+			errs = append(errs, "server.image_tag: must look like 0.35.0, or be the tag of a locally built image ("+strings.Join(p.LocalImageTags, " or ")+")")
+		default:
 			errs = append(errs, "server.image_tag: must look like 0.35.0")
 		}
+	} else if doc["image_name"] != nil {
+		errs = append(errs, "server.image_tag: a local image needs a tag")
 	}
 	if v, ok := doc["flags"]; ok {
 		var flags map[string]json.RawMessage
@@ -660,6 +717,8 @@ type JobFormat struct {
 	ProtectedFlags  []string          `json:"protected_flags"`
 	VolumePrefixes  []string          `json:"volume_host_prefixes"`
 	ServiceSettings []string          `json:"service_settings"`
+	LocalImageTags  []string          `json:"local_image_tags,omitempty"`
+	LocalImageName  string            `json:"local_image_name,omitempty"`
 	Companions      []string          `json:"companions"`
 	GuardDefaults   Guards            `json:"guard_defaults"`
 	DefaultTopic    string            `json:"default_topic"`
@@ -680,7 +739,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"owner":    "required; a short name (letters, digits, '.', '_', '-')",
 			"priority": fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
 			"notes":    "optional free text for people; never posted or logged",
-			"server":   `"baseline" (default), or an object of edits to the baseline unit: image_tag, flags, volumes`,
+			"server":   `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions`,
 			"steps":    "1 to 20 objects {tool, args, timeout_min?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell",
 			"guards":   "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":   "optional {topic, spans}; spans=false posts only the start and the finish of the job",
@@ -688,7 +747,7 @@ func DescribeFormat(p *Policy) JobFormat {
 		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),
 		Tools:   p.Tools,
 		ServerRules: map[string]string{
-			"image_tag":  "X.Y.Z; the image must already be on the test machine",
+			"image_tag":  "X.Y.Z (a release, on the baseline's image name), or a tag matching one of local_image_tags (an image built on the test machine, under local_image_name; never pulled); the image must already be on the test machine",
 			"flags":      "map of flag (^--[a-z0-9-]+$) to value: a string (^[A-Za-z0-9_./:=,+-]+$) or integer replaces the flag's value in place, or adds the flag at the end of the command if the baseline lacks it; null removes the flag; true adds a flag without a value",
 			"volumes":    "map of host path (~/<allowed prefix>..., no '..') to container path (absolute, optional :ro)",
 			"service":    "map of a [Service] setting to its value; only the settings in service_settings, each checked (sizes, percentages, times, infinity)",
@@ -698,6 +757,8 @@ func DescribeFormat(p *Policy) JobFormat {
 		ProtectedFlags:  p.ProtectedFlags,
 		VolumePrefixes:  p.VolumeHostPrefixes,
 		ServiceSettings: p.ServiceSettings,
+		LocalImageTags:  p.LocalImageTags,
+		LocalImageName:  p.LocalImageName,
 		Companions:      p.Companions,
 		GuardDefaults:   p.DefaultGuards,
 		DefaultTopic:    p.DefaultTopic,

@@ -1206,3 +1206,7 @@ void-toast-container.ls-notes void-toast {
   min-width: min(20rem, 100%);
   padding-right: var(--void-space-8);
 }
+
+.ls-block {
+  display: block;
+}

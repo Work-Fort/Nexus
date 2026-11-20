@@ -20,12 +20,15 @@ export function when(iso: string | undefined): string {
 // edits lists a server variant's changes to the baseline as short labels.
 export function edits(spec: ServerSpec | undefined): string[] {
   if (!spec || spec === "baseline") return [];
+  if (spec === "stopped") return ["Gufo stopped"];
   const out: string[] = [];
-  if (spec.image_tag) out.push(`image ${spec.image_tag}`);
+  if (spec.image_tag) out.push(spec.image_name ? `local image ${spec.image_tag}` : `image ${spec.image_tag}`);
   for (const [flag, v] of Object.entries(spec.flags ?? {})) {
     out.push(v === null ? `remove ${flag}` : v === true ? flag : `${flag} ${v}`);
   }
   for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push(`volume ${host} at ${path}`);
+  for (const [key, v] of Object.entries(spec.service ?? {})) out.push(`${key} ${v}`);
+  for (const [unit, what] of Object.entries(spec.companions ?? {})) if (what === "stop") out.push(`stop ${unit}`);
   return out;
 }
 

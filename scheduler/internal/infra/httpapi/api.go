@@ -155,6 +155,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			if err != nil {
 				return nil, mapDomainErr(err)
 			}
+			d.Warnings = svc.Warnings(ctx, &job.Spec)
 			return &submitOutput{Status: http.StatusCreated, Body: d}, nil
 		})
 
@@ -162,8 +163,9 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 		Summary: "Check a job document without queueing it", MaxBodyBytes: 1 << 20, SkipValidateBody: true},
 		func(ctx context.Context, in *jobDocInput) (*struct {
 			Body struct {
-				Valid bool            `json:"valid"`
-				Job   *domain.JobSpec `json:"job"`
+				Valid    bool            `json:"valid"`
+				Job      *domain.JobSpec `json:"job"`
+				Warnings []string        `json:"warnings,omitempty"`
 			}
 		}, error) {
 			spec, err := svc.Validate(ctx, in.RawBody)
@@ -172,11 +174,12 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			}
 			out := &struct {
 				Body struct {
-					Valid bool            `json:"valid"`
-					Job   *domain.JobSpec `json:"job"`
+					Valid    bool            `json:"valid"`
+					Job      *domain.JobSpec `json:"job"`
+					Warnings []string        `json:"warnings,omitempty"`
 				}
 			}{}
-			out.Body.Valid, out.Body.Job = true, spec
+			out.Body.Valid, out.Body.Job, out.Body.Warnings = true, spec, svc.Warnings(ctx, spec)
 			return out, nil
 		})
 

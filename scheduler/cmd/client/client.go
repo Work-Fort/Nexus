@@ -42,11 +42,12 @@ func printJSON(w io.Writer, b []byte) {
 }
 
 type jobView struct {
-	ID       string `json:"id"`
-	Owner    string `json:"owner"`
-	Priority int    `json:"priority"`
-	State    string `json:"state"`
-	Error    string `json:"error"`
+	ID       string   `json:"id"`
+	Owner    string   `json:"owner"`
+	Priority int      `json:"priority"`
+	State    string   `json:"state"`
+	Error    string   `json:"error"`
+	Warnings []string `json:"warnings"`
 }
 
 // Commands returns the client verbs. base yields the daemon's base URL.
@@ -65,13 +66,14 @@ func Commands(base func() string) []*cobra.Command {
 			}
 			if dryRun {
 				var d struct {
-					Index         int    `json:"index"`
-					Pending       int    `json:"pending"`
-					After         string `json:"after"`
-					Before        string `json:"before"`
-					RestartBefore bool   `json:"restart_before"`
-					IDTaken       bool   `json:"id_taken"`
-					RenderError   string `json:"render_error"`
+					Index         int      `json:"index"`
+					Pending       int      `json:"pending"`
+					After         string   `json:"after"`
+					Before        string   `json:"before"`
+					RestartBefore bool     `json:"restart_before"`
+					IDTaken       bool     `json:"id_taken"`
+					Warnings      []string `json:"warnings"`
+					RenderError   string   `json:"render_error"`
 					Render        *struct {
 						Diff   string `json:"diff"`
 						SHA256 string `json:"sha256"`
@@ -92,6 +94,9 @@ func Commands(base func() string) []*cobra.Command {
 				if d.IDTaken {
 					_, _ = fmt.Fprintln(out, "warning: a job with this id exists; a real submit would be refused")
 				}
+				for _, w := range d.Warnings {
+					_, _ = fmt.Fprintln(out, "warning: "+w)
+				}
 				if d.Render != nil {
 					_, _ = fmt.Fprintf(out, "variant sha256 %s\n%s", d.Render.SHA256, d.Render.Diff)
 				} else {
@@ -104,6 +109,9 @@ func Commands(base func() string) []*cobra.Command {
 				return err
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "queued %s (priority %d)\n", j.ID, j.Priority)
+			for _, w := range j.Warnings {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
+			}
 			return nil
 		}}
 
@@ -113,10 +121,16 @@ func Commands(base func() string) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := call(cmd.Context(), http.MethodPost, "/v1/jobs/validate", doc); err != nil {
+			var v struct {
+				Warnings []string `json:"warnings"`
+			}
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/validate", doc, &v); err != nil {
 				return err
 			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "ok")
+			for _, w := range v.Warnings {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
+			}
 			return nil
 		}}
 
@@ -447,6 +461,9 @@ func printTools(w io.Writer, f domain.JobFormat) {
 			_, _ = fmt.Fprintf(w, "  %-22s %s\n", label, strings.Join(values, " "))
 		}
 	}
+	if f.LocalImageName != "" && len(f.LocalImageTags) > 0 {
+		_, _ = fmt.Fprintf(w, "locally built images: %s:TAG, where TAG matches %s (never pulled)\n", f.LocalImageName, strings.Join(f.LocalImageTags, " or "))
+	}
 	for _, name := range names {
 		t := f.Tools[name]
 		_, _ = fmt.Fprintln(w, name)
@@ -478,5 +495,11 @@ func printTools(w io.Writer, f domain.JobFormat) {
 			_, _ = fmt.Fprintln(w, "  any other flag is passed on, unless it could abbreviate a forbidden or queue-set flag")
 		}
 		_, _ = fmt.Fprintf(w, "  %-22s %v\n", "resumable", t.Resumable)
+		if t.NoServer {
+			_, _ = fmt.Fprintf(w, "  %-22s %s\n", "needs the model server", `no: a job of such tools may say "server": "stopped"`)
+		}
+		if t.BuildsImages {
+			_, _ = fmt.Fprintf(w, "  %-22s %s\n", "builds images", "yes")
+		}
 	}
 }

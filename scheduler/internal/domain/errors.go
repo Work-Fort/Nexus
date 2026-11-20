@@ -74,6 +74,11 @@ const (
 	CodeCancelled      = "cancelled"
 	// CodeCompanionStop: a companion unit could not be stopped for a job (the job fails).
 	// CodeCompanionRestore: a companion unit could not be started again (the runner halts).
-	CodeCompanionStop    = "companion_stop"
+	CodeCompanionStop = "companion_stop"
+	// CodeImageAbsent: a locally built image is not in the machine's store (it is never
+	// pulled). CodeServerNotStopped: the model server did not stop for a job that runs
+	// with it stopped.
+	CodeImageAbsent      = "image_absent"
+	CodeServerNotStopped = "server_not_stopped"
 	CodeCompanionRestore = "companion_restore"
 )

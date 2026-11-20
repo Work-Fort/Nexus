@@ -222,6 +222,12 @@ func (m *Shell) CompanionActive(ctx context.Context, unit string) (bool, error) 
 	return strings.TrimSpace(out) == "active", nil
 }
 
+// StopService stops the model server's service; systemctl waits for the stop.
+func (m *Shell) StopService(ctx context.Context) error {
+	_, err := m.run(ctx, `systemctl --user stop "$S"`, max(3*time.Minute, m.cfg.Timeout))
+	return err
+}
+
 func (m *Shell) ServiceState(ctx context.Context) (string, error) {
 	out, err := m.run(ctx, `systemctl --user is-active "$S" || true`, 0)
 	if err != nil {
@@ -240,6 +246,26 @@ func (m *Shell) ImageExists(ctx context.Context, ref string) (bool, error) {
 	}
 	out, err := m.run(ctx, "if podman image exists "+ref+"; then echo yes; else echo no; fi", 0)
 	return strings.TrimSpace(out) == "yes", err
+}
+
+// ImageID asks the image store for the id of ref. "podman image inspect" reads the local
+// store only: it never contacts a registry.
+func (m *Shell) ImageID(ctx context.Context, ref string) (string, error) {
+	if !domain.ValidImageRef(ref) {
+		return "", fmt.Errorf("%w (bad image reference)", domain.ErrMachine)
+	}
+	out, err := m.run(ctx, "podman image inspect --format '{{.Id}}' "+ref+" 2>/dev/null || true", 0)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimPrefix(strings.TrimSpace(out), "sha256:")
+	if id == "" {
+		return "", nil
+	}
+	if !domain.ValidImageID(id) {
+		return "", fmt.Errorf("%w (unexpected image id)", domain.ErrMachine)
+	}
+	return id, nil
 }
 
 func (m *Shell) MemAvailableGiB(ctx context.Context) (float64, error) {

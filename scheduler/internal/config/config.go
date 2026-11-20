@@ -44,7 +44,10 @@ type Tool struct {
 	RestrictOptional bool                `koanf:"restrict_optional"`
 	Flags            []string            `koanf:"flags"`
 	Allow            []string            `koanf:"allow"`
-	Resumable        bool                `koanf:"resumable"`
+	// NeedsServer (default true): false marks a tool that does not use the model server.
+	NeedsServer  *bool `koanf:"needs_server"`
+	BuildsImages bool  `koanf:"builds_images"`
+	Resumable    bool  `koanf:"resumable"`
 }
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
@@ -79,6 +82,11 @@ type Config struct {
 		// units that belong to the model server and that a job or state may stop.
 		ServiceSettings []string `koanf:"service_settings"`
 		Companions      []string `koanf:"companions"`
+		// LocalImageTags: anchored patterns for the tags of images built on the machine.
+		// LocalImageName: the local repository those tags live under; empty turns the
+		// feature off.
+		LocalImageTags []string `koanf:"local_image_tags"`
+		LocalImageName string   `koanf:"local_image_name"`
 	} `koanf:"limits"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
@@ -306,6 +314,17 @@ func (c *Config) Validate(path string) error {
 			return errors.New("config: limits.companions: each must be a service unit name other than the model server's own")
 		}
 	}
+	if c.Limits.LocalImageName != "" && !domain.ValidImageName(c.Limits.LocalImageName) {
+		return errors.New("config: limits.local_image_name: a repository name such as localhost/gufo-runtime, without a tag")
+	}
+	for _, pat := range c.Limits.LocalImageTags {
+		if !domain.ValidLocalTagPattern(pat) {
+			return errors.New("config: limits.local_image_tags: each must be a regular expression anchored with ^ and $")
+		}
+	}
+	if len(c.Limits.LocalImageTags) > 0 && c.Limits.LocalImageName == "" {
+		return errors.New("config: limits.local_image_tags needs limits.local_image_name")
+	}
 	switch c.Runner.StepLaunch {
 	case "auto", "systemd", "detached", "child":
 	default:
@@ -352,11 +371,13 @@ func (c *Config) Policy() *domain.Policy {
 	tools := make(map[string]domain.Tool, len(c.Tools))
 	for name, t := range c.Tools {
 		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
-			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow}
+			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow,
+			NoServer: t.NeedsServer != nil && !*t.NeedsServer, BuildsImages: t.BuildsImages}
 	}
 	return &domain.Policy{
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,
 		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions,
+		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

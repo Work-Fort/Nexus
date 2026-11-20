@@ -432,6 +432,20 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 	target := domain.SHA256Text(text)
 	run := &job.Run
 	run.ServerSHA, run.ServerFlags = target, sum.ServerFlags
+	if job.Spec.Server.Stopped {
+		run.ServerFlags = "stopped"
+		return r.stopForJob(work, job)
+	}
+	// The image the unit names, as the machine's store has it now. A locally built image
+	// is never pulled: when it is not there the job fails before anything is touched.
+	imageID, err := r.mach.ImageID(work, sum.Image)
+	if err != nil {
+		return err
+	}
+	if job.Spec.Server.ImageName != "" && imageID == "" {
+		return &domain.JobFailure{Code: domain.CodeImageAbsent}
+	}
+	rebuilt := false
 	defer func() {
 		// what is installed now, for the status and the metrics
 		if cur, err := r.mach.UnitSHA(work); err == nil && cur != r.ms.InstalledSHA {
@@ -455,8 +469,8 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 		if err != nil {
 			return err
 		}
-	case cur == target && !r.ms.DirtyRestart && r.srv.Healthy(work):
-		// already installed and answering: no restart
+	case cur == target && !r.ms.DirtyRestart && r.srv.Healthy(work) && (imageID == "" || r.ms.ImageID == "" || imageID == r.ms.ImageID):
+		// already installed and answering, from the image the tag still names: no restart
 		if r.ms.State != "" {
 			r.leaveState(work, job.ID)
 			r.ms.InstalledJob, r.ms.InstalledKey = job.ID, job.ServerKey
@@ -465,20 +479,21 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 			}
 		}
 	default:
-		if job.Spec.Server.ImageTag != "" {
-			ok, err := r.mach.ImageExists(work, sum.Image)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return &domain.JobFailure{Code: domain.CodeImageMissing}
-			}
+		if job.Spec.Server.ImageTag != "" && imageID == "" {
+			return &domain.JobFailure{Code: domain.CodeImageMissing}
+		}
+		// The same unit, but its tag was built again since the server was started: the
+		// server runs the old image, so this is not the same configuration.
+		rebuilt = cur == target && !r.ms.DirtyRestart && imageID != "" && r.ms.ImageID != "" && imageID != r.ms.ImageID
+		if rebuilt {
+			r.log.Info("the image tag was rebuilt since the server was started: restarting", "job", job.ID, "was", short(r.ms.ImageID), "now", short(imageID))
 		}
 		// Remember the variant as ours before writing it, so a crash right after the write
 		// still recognises the unit.
 		r.remember(target)
 		r.leaveState(work, job.ID)
 		r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = true, true, job.ID, job.ServerKey
+		r.ms.ImageID = imageID
 		if err := r.saveMS(work); err != nil {
 			return err
 		}
@@ -517,12 +532,20 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 			return &domain.JobFailure{Code: domain.CodePropsMismatch} // the server that answered is not running this unit
 		}
 		r.rec.ServerRestart("ok", time.Since(restartBegan).Seconds())
-		r.ms.DirtyRestart, r.ms.Configured, r.ms.Since = false, r.journal(work, since).Configured, since
+		r.ms.DirtyRestart, r.ms.ServerStopped, r.ms.Configured, r.ms.Since = false, false, r.journal(work, since).Configured, since
 		if err := r.saveMS(work); err != nil {
 			return err
 		}
 		restarted = true
 	}
+	if r.ms.ImageID == "" && imageID != "" {
+		// not started by this runner: what the tag names now is the best that is known
+		r.ms.ImageID = imageID
+		if err := r.saveMS(work); err != nil {
+			return err
+		}
+	}
+	run.ImageID, run.ImageRebuilt = r.ms.ImageID, rebuilt
 	// also where nothing was restarted (the unit was installed already, or it is the baseline)
 	if err := r.companions(work, job.Spec.Server.StoppedCompanions()); err != nil {
 		return err
@@ -592,6 +615,10 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 		}
 		r.rec.ServerRestart("ok", time.Since(restartBegan).Seconds())
 		r.ms.Configured, r.ms.Since = r.journal(work, since).Configured, since
+		r.ms.ImageID = ""
+		if text, err := r.baselineText(work); err == nil {
+			r.ms.ImageID = r.storeImageID(work, text)
+		}
 	}
 	p, err := r.srv.Props(work)
 	if err != nil || p.TotalSlots != r.cfg.BaselineSlots || p.NCtx != r.cfg.BaselineNCtx {
@@ -607,6 +634,7 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 	}
 	r.ms.InstalledSHA = r.cfg.BaselineSHA
 	r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = false, false, "", domain.ServerSpec{Baseline: true}.Key()
+	r.ms.ServerStopped = false
 	if was := r.ms.State; was != "" {
 		_ = r.store.AddStateChange(work, domain.StateChange{Kind: domain.ChangeBaseline, From: was, By: "queue"})
 	}
@@ -616,6 +644,87 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 	}
 	r.log.Info("baseline verified", "sha", r.cfg.BaselineSHA[:12], "slots", p.TotalSlots, "n_ctx", p.NCtx, "restarted", restart)
 	return restart, nil
+}
+
+// storeImageID is the id the machine's store has for the image a unit names, or "".
+func (r *Runner) storeImageID(work context.Context, unit string) string {
+	sum, err := domain.SummarizeUnit(unit)
+	if err != nil {
+		return ""
+	}
+	id, err := r.mach.ImageID(work, sum.Image)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+func short(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
+// stopForJob stops the model server for a job that runs without it (a build that needs
+// the machine's memory and cores). The unit is put back to the baseline first, so what is
+// started again afterwards is the baseline; the units that belong to the model server
+// (the companions of the configuration) are stopped with it. Nothing waits for health. The
+// machine is marked as not as it should be, so the usual restore starts and verifies the
+// server afterwards, also after a crash.
+func (r *Runner) stopForJob(work context.Context, job *domain.Job) error {
+	kind, _, err := r.remoteKind(work)
+	if err != nil {
+		return err
+	}
+	r.leaveState(work, job.ID)
+	r.ms.Dirty, r.ms.DirtyRestart, r.ms.ServerStopped = true, true, true
+	r.ms.InstalledJob, r.ms.InstalledKey = job.ID, job.ServerKey
+	if err := r.saveMS(work); err != nil {
+		return err
+	}
+	if kind == "variant" {
+		if sha, err := r.mach.BackupSHA(work); err != nil {
+			return err
+		} else if sha != r.cfg.BaselineSHA {
+			return fatal(domain.CodeBackupMismatch)
+		}
+		if err := r.mach.RestoreBackup(work); err != nil {
+			return err
+		}
+	}
+	if sha, err := r.mach.UnitSHA(work); err != nil {
+		return err
+	} else if sha != r.cfg.BaselineSHA {
+		return fatal(domain.CodeRestoreSHA)
+	}
+	if err := r.mach.StopService(work); err != nil {
+		return err
+	}
+	state, err := r.mach.ServiceState(work)
+	if err != nil {
+		return err
+	}
+	if state != "inactive" && state != "failed" || r.srv.Healthy(work) {
+		r.log.Error("the model server did not stop", "job", job.ID, "state", state)
+		return &domain.JobFailure{Code: domain.CodeServerNotStopped}
+	}
+	if err := r.companions(work, r.cfg.Policy.Companions); err != nil {
+		return err
+	}
+	r.ms.ImageID = ""
+	if err := r.saveMS(work); err != nil {
+		return err
+	}
+	r.log.Info("model server stopped for the job", "job", job.ID)
+	run := &job.Run
+	run.Restarted, run.ServerStopped, run.Props, run.StoppedCompanions = false, true, nil, append([]string{}, r.ms.StoppedCompanions...)
+	if run.Since == "" {
+		if run.Since, err = r.mach.Now(work); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Runner) jobDir(id string) string { return filepath.Join(r.cfg.ResultsRoot, id) }
@@ -914,7 +1023,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 			return r.store.UpdateJob(work, job) // stays active; the next start resumes it
 		case errors.As(err, &failure):
-			final, code, forceRestore = domain.JobFailed, failure.Code, failure.Code != domain.CodeImageMissing
+			final, code, forceRestore = domain.JobFailed, failure.Code, failure.Code != domain.CodeImageMissing && failure.Code != domain.CodeImageAbsent
 		default:
 			// Not this job's fault: give it back to the queue untouched, then halt.
 			if !resumed {
