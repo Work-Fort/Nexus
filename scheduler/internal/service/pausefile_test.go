@@ -163,3 +163,59 @@ func TestPauseByFileWithdrawnNowAndPlainExit(t *testing.T) {
 	e.runAll()
 	eq(t, "exit 75 without a request", e.job("m5").State, domain.JobFailed)
 }
+
+// "Now" during the wait stops the step at once; and a tool that ends with 0 after a
+// request has completed its step: the pause then happens between the steps.
+func TestPauseByFileNowDuringTheWaitAndExitZero(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.cfg.Policy.Tools["multi"] = func() domain.Tool { t := e.cfg.Policy.Tools["multi"]; t.PauseWaitSeconds = 4 * 3600; return t }()
+	e.build()
+	e.multi("n1", "--spans", "60", "--sleep", "0.25", "--progress", "yes")
+	var asked time.Time
+	e.run(e.is("n1", domain.JobPaused), func() {
+		e.stepWith("n1", func(s domain.StepResult) bool { return s.Progress != nil && s.Progress.Done >= 1 })
+		if _, err := e.svc.PauseJob(ctx, "n1", "", ""); err != nil {
+			t.Error(err)
+		}
+		e.stepWith("n1", func(s domain.StepResult) bool { return s.PauseAsked != nil })
+		if q, _ := e.svc.Queue(ctx); q.PausingLimitSeconds != 4*3600 {
+			t.Errorf("the limit shown: %d", q.PausingLimitSeconds)
+		}
+		asked = time.Now()
+		if res, err := e.svc.PauseJob(ctx, "n1", domain.PauseNow, ""); err != nil || !res.LosesUnit {
+			t.Errorf("pause now during the wait: %+v %v", res, err)
+		}
+	})
+	if waited := time.Since(asked); waited > 5*time.Second {
+		t.Errorf("a pause now took %v during the wait", waited)
+	}
+	n1 := e.job("n1")
+	eq(t, "outcome", n1.Run.Steps[0].Outcome, domain.OutcomePaused)
+	eq(t, "mode", n1.Run.Pause != nil && n1.Run.Pause.Mode == domain.PauseNow, true)
+	if _, err := e.svc.Cancel(ctx, "n1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// two steps; the first ends by itself (exit 0) while a request waits: the step is
+	// complete, and the job pauses before the second
+	doc := `{"id":"n2","owner":"tester","steps":[{"tool":"multi","args":["exp1","--spans","4","--sleep","0.3","--progress","yes"]},{"tool":"multi","args":["exp1","--spans","2"]}]}`
+	e.submit(doc)
+	e.run(e.is("n2", domain.JobPaused), func() {
+		e.stepWith("n2", func(s domain.StepResult) bool { return s.Progress != nil && s.Progress.Done >= 1 })
+		if _, err := e.svc.PauseJob(ctx, "n2", "", ""); err != nil {
+			t.Error(err)
+		}
+	})
+	n2 := e.job("n2")
+	eq(t, "the first step", n2.Run.Steps[0].Outcome, domain.OutcomeOK)
+	eq(t, "its spans", n2.Run.Steps[0].Spans, 4)
+	eq(t, "forced", n2.Run.Steps[0].PauseForced, false)
+	eq(t, "the second step", n2.Run.Steps[1].Outcome, "")
+	if _, err := e.svc.ResumeJob(ctx, "n2"); err != nil {
+		t.Fatal(err)
+	}
+	e.run(e.is("n2", domain.JobDone), nil)
+	eq(t, "the second step after the resume", e.job("n2").Run.Steps[1].Outcome, domain.OutcomeOK)
+	eq(t, "no request file is left for the second step", exists(filepath.Join(e.job("n2").Run.Steps[1].Out, domain.PauseRequestFile)), false)
+}

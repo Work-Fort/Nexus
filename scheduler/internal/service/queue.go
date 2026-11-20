@@ -19,6 +19,10 @@ type QueueEntry struct {
 	// StartsInSeconds: the estimated time until this job starts. It is set only when the
 	// running job, every job before this one and every restart on the way have a basis.
 	StartsInSeconds *float64 `json:"starts_in_seconds,omitempty"`
+	// ImageAbsent: the job names a locally built image that is not in the machine's store
+	// now (not built yet). It fails with image_absent unless the image is there when its
+	// turn comes.
+	ImageAbsent bool `json:"image_absent,omitempty"`
 }
 
 // DryRun is what a submit would do, without doing it.
@@ -37,7 +41,9 @@ type DryRun struct {
 	RestartBefore bool   `json:"restart_before"`
 	IDTaken       bool   `json:"id_taken"` // a job with this id exists: a real submit would be refused
 	// Warnings: what will make the job fail unless something changes before it runs.
-	Warnings []string `json:"warnings,omitempty"`
+	// ImageAbsent: its locally built image is not in the machine's store yet.
+	Warnings    []string `json:"warnings,omitempty"`
+	ImageAbsent bool     `json:"image_absent,omitempty"`
 }
 
 // ChangeResult answers a wait for change.
@@ -85,7 +91,11 @@ func (s *Service) Order(ctx context.Context) ([]QueueEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.entries, nil
+	out := append([]QueueEntry{}, f.entries...)
+	for i := range out {
+		out[i].ImageAbsent = s.localImageAbsent(ctx, out[i].ServerSpec)
+	}
+	return out, nil
 }
 
 func order(pending []*domain.Job, key string) []QueueEntry {
@@ -113,7 +123,7 @@ func (s *Service) DryRun(ctx context.Context, raw []byte) (*DryRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &DryRun{Valid: true, Job: spec, Warnings: s.Warnings(ctx, spec)}
+	out := &DryRun{Valid: true, Job: spec, Warnings: s.Warnings(ctx, spec), ImageAbsent: s.localImageAbsent(ctx, spec.Server)}
 	if spec.ID != "" {
 		if _, err := s.store.GetJob(ctx, spec.ID); err == nil {
 			out.IDTaken = true
@@ -239,4 +249,38 @@ func (s *Service) WaitChange(ctx context.Context, since int64, wait time.Duratio
 	}
 	seq, changed := s.changes.Wait(ctx, since, wait)
 	return ChangeResult{Seq: seq, Changed: changed}
+}
+
+// localImageAbsent reports whether a server block names a locally built image that the
+// machine's store does not have. The answer is kept for a few seconds: the order view is
+// asked for often, and each question to the machine is a command there.
+func (s *Service) localImageAbsent(ctx context.Context, spec domain.ServerSpec) bool {
+	if spec.ImageName == "" || spec.ImageTag == "" {
+		return false
+	}
+	ref := spec.ImageName + ":" + spec.ImageTag
+	s.imgMu.Lock()
+	seen, ok := s.imgSeen[ref]
+	s.imgMu.Unlock()
+	if ok && time.Since(seen.at) < 5*time.Second {
+		return seen.absent
+	}
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	id, err := s.runner.mach.ImageID(c, ref)
+	if err != nil {
+		return false // not known: say nothing
+	}
+	s.imgMu.Lock()
+	if s.imgSeen == nil {
+		s.imgSeen = map[string]imageSeen{}
+	}
+	s.imgSeen[ref] = imageSeen{at: time.Now(), absent: id == ""}
+	s.imgMu.Unlock()
+	return id == ""
+}
+
+type imageSeen struct {
+	at     time.Time
+	absent bool
 }

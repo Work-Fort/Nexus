@@ -33,8 +33,14 @@ func TestLocalImageAbsent(t *testing.T) {
 	if w := e.svc.Warnings(ctx, &job.Spec); len(w) != 1 || !strings.Contains(w[0], localRef+" is not on the test machine now") || !strings.Contains(w[0], "image_absent") {
 		t.Errorf("the submit does not say that the image is absent: %v", w)
 	}
-	if d, err := e.svc.DryRun(ctx, []byte(e.doc("gone2", localBlock, 5, "fake"))); err != nil || len(d.Warnings) != 1 {
+	if d, err := e.svc.DryRun(ctx, []byte(e.doc("gone2", localBlock, 5, "fake"))); err != nil || len(d.Warnings) != 1 || !d.ImageAbsent {
 		t.Errorf("dry run: %+v %v", d, err)
+	}
+	if d, err := e.svc.DryRun(ctx, []byte(e.doc("rel2", `{"image_tag":"0.35.0"}`, 5, "fake"))); err != nil || d.ImageAbsent {
+		t.Errorf("dry run of a release image: %+v %v", d, err)
+	}
+	if order, err := e.svc.Order(ctx); err != nil || len(order) != 1 || !order[0].ImageAbsent {
+		t.Errorf("the order view does not say that the image is not built yet: %+v %v", order, err)
 	}
 	e.add("after", `"baseline"`, 1)
 	e.runAll()

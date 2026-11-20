@@ -912,9 +912,10 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			return ""
 		}
 		if pause == nil {
-			pause, pauseBase = req, -1
+			pauseBase = -1
 			r.log.Info("pause requested", "job", job.ID, "step", rec.Name, "mode", req.Mode, "server", req.Server)
 		}
+		pause = req // the latest request counts: "now" may follow a graceful one that still waits
 		if pause.Mode == domain.PauseNow {
 			return domain.OutcomePaused
 		}

@@ -277,7 +277,7 @@ machine's image store for the image (`podman image inspect`, which reads the loc
 only). If it is not there, the job fails with `image_absent`: nothing is written and
 nothing is restarted. `nexus validate`, `add` and `add --dry-run` (and the page and the
 MCP tools) check the same thing when the job is submitted and print a warning; they do not
-refuse, so a job can be queued behind the job that builds its image. The runner's check is
+refuse, so a job can be queued behind the job that builds its image. The order view (`nexus order`, the page's Pending list, `image_absent` in `/v1/queue/order`) and the dry run mark such a job "image not built yet" until the image is in the store. The runner's check is
 the one that counts. A release image that is missing fails with `image_missing`, as before.
 
 **What ran.** For every job the run record has `image_id`: the id the store had for the
@@ -560,10 +560,16 @@ ID` pauses the **job that is running**, part-way, and keeps its results:
     queue takes exit 75 after a request as "paused cleanly": the job is paused, nothing is
     counted as failed, and the step runs again on resume (the tool must be `resumable`).
     Exit 75 without a request is a failure like any other exit.
+  - Exit 0 after a request is fine too: the request came when nothing more would start, and
+    the step is complete. The pause then happens between this step and the next (after the
+    last step the job simply finishes). The tool may remove the request file itself when it
+    exits.
   - Meanwhile status and the page say "pausing: waiting for running tasks to finish" and
     for how long (`pausing: "tasks"`, `pausing_since`, `pausing_limit_seconds` in the
     queue state).
-  - `pause_wait` (default 30 minutes) limits the wait. Past it the step is stopped by
+  - `pause_wait` (default 30 minutes; set it per tool, there is no upper limit, a tool whose
+    tasks take hours says so) limits the wait. `pause-job --now` during the wait stops the
+    step at once. Past it the step is stopped by
     SIGTERM as for any other tool, and the step's record says `pause_forced: true`.
   - `resume-job` before the tool has exited takes the pause back and removes the file: a
     tool should treat a request file that disappears as withdrawn and carry on.

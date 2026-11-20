@@ -107,6 +107,9 @@ type Service struct {
 	note    domain.Notifier
 	stop    func()
 
+	imgMu   sync.Mutex
+	imgSeen map[string]imageSeen
+
 	baseMu    sync.Mutex
 	baseTried time.Time
 

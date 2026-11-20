@@ -24,6 +24,7 @@ export interface JobSummary {
 export interface QueueEntry extends JobSummary {
   index: number;
   restart_before: boolean;
+  image_absent?: boolean; // its locally built image is not in the store yet
   starts_in_seconds?: number; // only when there is a basis for it
 }
 
@@ -227,6 +228,7 @@ export interface DryRun {
   before?: string;
   restart_before: boolean;
   id_taken: boolean;
+  image_absent?: boolean;
   warnings?: string[];
 }
 

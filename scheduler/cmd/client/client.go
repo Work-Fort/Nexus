@@ -73,6 +73,7 @@ func Commands(base func() string) []*cobra.Command {
 					RestartBefore bool     `json:"restart_before"`
 					IDTaken       bool     `json:"id_taken"`
 					Warnings      []string `json:"warnings"`
+					ImageAbsent   bool     `json:"image_absent"`
 					RenderError   string   `json:"render_error"`
 					Render        *struct {
 						Diff   string `json:"diff"`
@@ -91,6 +92,9 @@ func Commands(base func() string) []*cobra.Command {
 					_, _ = fmt.Fprintf(out, ", before %s", d.Before)
 				}
 				_, _ = fmt.Fprintf(out, "; server restart before it: %t\n", d.RestartBefore)
+				if d.ImageAbsent {
+					_, _ = fmt.Fprintln(out, "image not built yet")
+				}
 				if d.IDTaken {
 					_, _ = fmt.Fprintln(out, "warning: a job with this id exists; a real submit would be refused")
 				}
@@ -362,6 +366,7 @@ func Commands(base func() string) []*cobra.Command {
 					Index         int    `json:"index"`
 					Server        string `json:"server"`
 					RestartBefore bool   `json:"restart_before"`
+					ImageAbsent   bool   `json:"image_absent"`
 				} `json:"jobs"`
 			}
 			if err := c().JSON(cmd.Context(), http.MethodGet, "/v1/queue/order", nil, &page); err != nil {
@@ -374,7 +379,11 @@ func Commands(base func() string) []*cobra.Command {
 				if j.RestartBefore {
 					mark = "R"
 				}
-				_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\t%s\n", j.Index, mark, j.Priority, j.ID, j.Owner, j.Server)
+				server := j.Server
+				if j.ImageAbsent {
+					server += " (image not built yet)"
+				}
+				_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\t%s\n", j.Index, mark, j.Priority, j.ID, j.Owner, server)
 			}
 			return tw.Flush()
 		}}

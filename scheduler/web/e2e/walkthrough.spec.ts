@@ -1047,6 +1047,7 @@ test("27 an image built on the machine: a build with Gufo stopped, then a job fr
   await expect(warn).toContainText(`the image ${ref} is not on the test machine now`);
   await expect(warn).toContainText("image_absent");
   await expect(page.locator("[data-card='dry-run']")).toContainText("Pull=never");
+  await expect(page.locator("[data-card='dry-run'] [data-field='image-absent']")).toHaveText("image not built yet");
   await shot(page, "27a-image-not-built-yet");
 
   // the build runs with Gufo stopped
@@ -1064,6 +1065,9 @@ test("27 an image built on the machine: a build with Gufo stopped, then a job fr
   await expect(server.locator("[data-field='installed']")).toHaveText("Stopped");
   await expect(server.locator("[data-field='server-stopped']")).toContainText("Stopped for build-main");
   await expect(pendingRow(page, "from-build")).toContainText(`local image ${ref}`);
+  await expect(pendingRow(page, "from-build").locator("[data-field='image-absent']")).toHaveText("image not built yet"); // queued behind its build
+  await expect(server.locator(".ls-state")).toHaveAttribute("data-state", "stopped"); // a neutral dot, not the baseline's green
+  expect((await d.api("GET", "/v1/queue/order")).jobs[0].image_absent).toBe(true);
   await shot(page, "27b-gufo-stopped-for-a-build");
   const all: string[] = [];
   for (const theme of ["light", "dark"]) {

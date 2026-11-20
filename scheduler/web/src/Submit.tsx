@@ -140,6 +140,12 @@ export function Submit() {
                   , before <span class="ls-mono">{d().before}</span>
                 </Show>
                 . Gufo {d().restart_before ? "would be restarted" : "would not be restarted"} for it.
+                <Show when={d().image_absent}>
+                  {" "}
+                  <void-badge color="warning" variant="outline" data-field="image-absent">
+                    image not built yet
+                  </void-badge>
+                </Show>
               </p>
               <Show when={d().id_taken}>
                 <void-alert color="warning">

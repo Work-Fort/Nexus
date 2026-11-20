@@ -238,7 +238,7 @@ function Now() {
           <span
             class="ls-label ls-state"
             data-state={
-              q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" || q()?.installed === "state" ? "baseline" : q()?.installed === "foreign" ? "foreign" : "unknown"
+              q()?.server_stopped ? "stopped" : q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" || q()?.installed === "state" ? "baseline" : q()?.installed === "foreign" ? "foreign" : "unknown"
             }
           >
             Gufo <i class="ls-dot" />
@@ -498,6 +498,12 @@ function Pending() {
                             <span class="ls-muted ls-same" data-field="same">
                               same as above
                             </span>
+                          </Show>
+                          <Show when={job.image_absent}>
+                            {" "}
+                            <void-badge color="warning" variant="outline" data-field="image-absent" title="The image is not in the machine's store. It is never pulled: the job fails with image_absent unless the image is built before its turn.">
+                              image not built yet
+                            </void-badge>
                           </Show>
                         </td>
                         <td class="ls-right ls-num" data-label="Steps">
