@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -119,12 +121,13 @@ func TestMCPBridge(t *testing.T) {
 			t.Errorf("tool %s has a thin description", tool["name"])
 		}
 	}
-	for _, want := range []string{"job_format", "job_validate", "job_render", "job_submit", "job_list", "job_get", "job_cancel", "job_reprioritize", "queue_status", "queue_pause", "queue_resume"} {
+	for _, want := range []string{"job_format", "job_validate", "job_render", "job_submit", "job_list", "job_get", "job_cancel", "job_reprioritize", "job_move", "job_requeue",
+		"queue_status", "queue_order", "queue_wait", "queue_pause", "queue_resume"} {
 		if !names[want] {
 			t.Errorf("tool %s is missing", want)
 		}
 	}
-	if len(tools) != 11 {
+	if len(tools) != 15 {
 		t.Errorf("%d tools", len(tools))
 	}
 
@@ -211,6 +214,53 @@ func TestMCPBridge(t *testing.T) {
 	if l, _, _ := m.Tool("job_list", map[string]any{"state": "pending"}); l["jobs"].([]any)[0].(map[string]any)["id"] != "p2" {
 		t.Errorf("the list does not show p2 first: %v", l)
 	}
+	// dry run, move, order and wait through MCP
+	var p3 map[string]any
+	must(t, json.Unmarshal([]byte(jobDoc("p3", ram16, 0)), &p3))
+	if dry, _, isErr := m.Tool("job_submit", map[string]any{"job": p3, "dry_run": true}); isErr || dry["index"] != 3.0 || dry["after"] != "p1" ||
+		dry["restart_before"] != true || dry["render"].(map[string]any)["sha256"] == "" {
+		t.Errorf("dry run: %v", dry)
+	}
+	if _, text, isErr := m.Tool("job_get", map[string]any{"id": "p3"}); !isErr {
+		t.Errorf("the dry run stored a job: %s", text)
+	}
+	m.Tool("job_submit", map[string]any{"job": p3})
+	var p4 map[string]any
+	must(t, json.Unmarshal([]byte(jobDoc("p4", `"baseline"`, 0)), &p4))
+	m.Tool("job_submit", map[string]any{"job": p4})
+	if _, text, isErr := m.Tool("job_move", map[string]any{"id": "p4", "to": "before", "ref": "p2"}); !isErr || !strings.Contains(text, "same priority") {
+		t.Errorf("a move across priority levels: %s", text)
+	}
+	if j, _, isErr := m.Tool("job_move", map[string]any{"id": "p4", "to": "top"}); isErr || j["id"] != "p4" {
+		t.Errorf("job_move: %v", j)
+	}
+	var ids []string
+	o, _, _ := m.Tool("queue_order", nil)
+	for _, raw := range o["jobs"].([]any) {
+		ids = append(ids, raw.(map[string]any)["id"].(string))
+	}
+	if strings.Join(ids, " ") != "p2 p4 p1 p3" || o["jobs"].([]any)[3].(map[string]any)["restart_before"] != true {
+		t.Errorf("queue_order: %v", o)
+	}
+	now, _, _ := m.Tool("queue_wait", map[string]any{})
+	start := time.Now()
+	if w, _, _ := m.Tool("queue_wait", map[string]any{"since": now["seq"], "wait_seconds": 1}); w["changed"] != false || time.Since(start) < 900*time.Millisecond {
+		t.Errorf("queue_wait with nothing happening: %v after %v", w, time.Since(start))
+	}
+	if _, _, isErr := m.Tool("job_cancel", map[string]any{"id": "p3"}); isErr {
+		t.Error("cancel p3")
+	}
+	if w, _, _ := m.Tool("queue_wait", map[string]any{"since": now["seq"], "wait_seconds": 20}); w["changed"] != true {
+		t.Errorf("queue_wait after a cancel: %v", w)
+	}
+	if j, _, isErr := m.Tool("job_requeue", map[string]any{"id": "p3"}); isErr || j["id"] != "p3.r2" || j["attempt"] != 2.0 || j["retry_of"] != "p3" {
+		t.Errorf("job_requeue: %v", j)
+	}
+	if _, text, isErr := m.Tool("job_requeue", map[string]any{"id": "p1"}); !isErr || !strings.Contains(text, "failed or cancelled") {
+		t.Errorf("requeue of a pending job: %s", text)
+	}
+	m.Tool("job_cancel", map[string]any{"id": "p3.r2"})
+	m.Tool("job_cancel", map[string]any{"id": "p4"})
 	if q, _, _ := m.Tool("queue_resume", nil); q["paused"] != false {
 		t.Errorf("queue_resume: %v", q)
 	}
@@ -235,7 +285,7 @@ func TestMCPBridge(t *testing.T) {
 		t.Errorf("cancel twice: %s", text)
 	}
 	d.WaitQueue("baseline restored after the cancel", baselineIdle)
-	if q, _, _ := m.Tool("queue_status", nil); q["installed"] != "baseline" || q["counts"].(map[string]any)["cancelled"] != 1.0 {
+	if q, _, _ := m.Tool("queue_status", nil); q["installed"] != "baseline" || q["counts"].(map[string]any)["cancelled"] != 4.0 || q["open_listen"] != false {
 		t.Errorf("queue_status: %v", q)
 	}
 }
@@ -292,7 +342,7 @@ func TestStartRefusals(t *testing.T) {
 	d := NewDaemonDir(t)
 	d.Start()
 	// a second daemon on the same database
-	second := exec.Command(bin, "daemon", "--addr", freeAddr(t))
+	second := exec.Command(bin, "daemon", "--listen", freeAddr(t))
 	second.Env = d.env
 	if out, err := second.CombinedOutput(); err == nil || !strings.Contains(string(out), "another nexus daemon") {
 		t.Errorf("a second daemon started: %v %s", err, out)
@@ -331,11 +381,175 @@ func TestStartRefusals(t *testing.T) {
 			t.Errorf("want %q, got: %v %s", s.want, err, out)
 		}
 	}
-	if out, err := run([]string{"NEXUS_LISTEN=0.0.0.0:7391"}, "config", "check"); err == nil || !strings.Contains(out, "loopback") {
-		t.Errorf("a non-loopback listen address was accepted: %s", out)
+	for _, addr := range []string{"0.0.0.0:8377", ":8377", "[::]:8377"} {
+		if out, err := run([]string{"NEXUS_LISTEN=" + addr}, "config", "check"); err == nil || !strings.Contains(out, "every interface") {
+			t.Errorf("listening on every interface (%s) was accepted: %s", addr, out)
+		}
+	}
+	// a client with nothing but NEXUS_URL reaches the daemon
+	bare := t.TempDir()
+	remote := exec.Command(bin, "status")
+	remote.Env = append(os.Environ(), "XDG_CONFIG_HOME="+bare, "XDG_DATA_HOME="+bare, "NEXUS_URL=http://"+d.addr+"/")
+	if out, err := remote.CombinedOutput(); err != nil || !strings.Contains(string(out), `"installed"`) {
+		t.Errorf("status through NEXUS_URL: %v %s", err, out)
 	}
 	// the client verbs say so when no daemon is there
-	if out, err := run(nil, "--addr", freeAddr(t), "list"); err == nil || !strings.Contains(out, "not reachable") {
+	if out, err := run(nil, "--url", "http://"+freeAddr(t), "list"); err == nil || !strings.Contains(out, "not reachable") {
 		t.Errorf("list without a daemon: %s", out)
+	}
+}
+
+// The queue controls over REST and the CLI: a paused queue is reordered, the daemon is
+// restarted, and the jobs then run in the order that was set.
+func TestQueueControlsSurviveARestart(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	if code, q := d.API("POST", "/v1/queue/pause", ""); code != 200 || q["paused"] != true {
+		t.Fatalf("pause: %d %v", code, q)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if code, j := d.API("POST", "/v1/jobs", jobDoc(id, `"baseline"`, 5)); code != 201 || j["attempt"] != 1.0 {
+			t.Fatalf("submit %s: %d %v", id, code, j)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	d.API("POST", "/v1/jobs", jobDoc("v", ram16, 5))
+	d.API("POST", "/v1/jobs", jobDoc("f", `"baseline"`, 1, "--exit", "3"))
+
+	order := func() string {
+		t.Helper()
+		code, o := d.API("GET", "/v1/queue/order", "")
+		if code != 200 {
+			t.Fatalf("order: %d %v", code, o)
+		}
+		var ids []string
+		for _, raw := range o["jobs"].([]any) {
+			j := raw.(map[string]any)
+			id := j["id"].(string)
+			if j["restart_before"] == true {
+				id = "R:" + id
+			}
+			ids = append(ids, id)
+		}
+		return strings.Join(ids, " ")
+	}
+	// the stopped baseline server needs no unit change for a, b and c; v does
+	if got := order(); got != "a b c R:v R:f" {
+		t.Errorf("order as submitted: %s", got)
+	}
+	if out, code := d.CLI("move", "c", "top"); code != 0 || !strings.Contains(out, "moved c") {
+		t.Fatalf("move: %d %s", code, out)
+	}
+	if code, j := d.API("POST", "/v1/jobs/v/move", `{"to":"after","ref":"c"}`); code != 200 || j["id"] != "v" {
+		t.Fatalf("move v: %d %v", code, j)
+	}
+	if out, code := d.CLI("move", "a", "before", "f"); code != 1 || !strings.Contains(out, "same priority") {
+		t.Errorf("a move across levels: %d %s", code, out)
+	}
+	if code, _ := d.API("POST", "/v1/jobs/a/move", `{"to":"sideways"}`); code != 422 {
+		t.Errorf("an unknown move target: %d", code)
+	}
+	const want = "c R:v R:a b f"
+	if got := order(); got != want {
+		t.Errorf("order after the moves: %s", got)
+	}
+	if out, code := d.CLI("order"); code != 0 || strings.Index(out, "c ") > strings.Index(out, "v ") || !strings.Contains(out, "R") {
+		t.Errorf("order: %d %s", code, out)
+	}
+
+	file := filepath.Join(d.dir, "new.json")
+	must(t, os.WriteFile(file, []byte(jobDoc("new", ram16, 5)), 0o600))
+	if out, code := d.CLI("add", "--dry-run", file); code != 0 || !strings.Contains(out, "would be number 5 of 6") || !strings.Contains(out, "after b") ||
+		!strings.Contains(out, "before f") || !strings.Contains(out, "--cache-ram-bytes 17179869184") {
+		t.Errorf("dry run: %d %s", code, out)
+	}
+	if code, dry := d.API("POST", "/v1/jobs?dry_run=true", jobDoc("a", `"baseline"`, 50)); code != 200 || dry["index"] != 1.0 || dry["id_taken"] != true {
+		t.Errorf("dry run of a taken id: %d %v", code, dry)
+	}
+	if code, _ := d.API("GET", "/v1/jobs/new", ""); code != 404 {
+		t.Error("the dry run stored a job")
+	}
+
+	d.Stop()
+	d.Start() // a new daemon over the same database
+	if got := order(); got != want {
+		t.Errorf("order after a restart of the daemon: %s", got)
+	}
+
+	// the change endpoint: nothing happens, then the resume ends a long poll
+	_, c0 := d.API("GET", "/v1/changes", "")
+	since := fmt.Sprintf("%.0f", c0["seq"])
+	if _, c := d.API("GET", "/v1/changes?wait=1&since="+since, ""); c["changed"] != false {
+		t.Errorf("a quiet queue reported a change: %v", c)
+	}
+	waited := make(chan map[string]any, 1)
+	go func() {
+		_, c := d.API("GET", "/v1/changes?wait=30&since="+since, "")
+		waited <- c
+	}()
+	time.Sleep(300 * time.Millisecond)
+	d.API("POST", "/v1/queue/resume", "")
+	select {
+	case c := <-waited:
+		if c["changed"] != true {
+			t.Errorf("the resume did not end the wait: %v", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the long poll did not return after a change")
+	}
+
+	d.WaitJob("f", "failed")
+	var ran []string
+	_, l := d.API("GET", "/v1/jobs?state=done,failed&limit=50", "")
+	started := map[string]string{}
+	for _, raw := range l["jobs"].([]any) {
+		j := raw.(map[string]any)
+		started[j["started_at"].(string)] = j["id"].(string)
+		ran = append(ran, j["started_at"].(string))
+	}
+	sort.Strings(ran)
+	for i, at := range ran {
+		ran[i] = started[at]
+	}
+	if got := strings.Join(ran, " "); got != "c v a b f" {
+		t.Errorf("run order: %s", got)
+	}
+
+	if out, code := d.CLI("requeue", "f"); code != 0 || !strings.Contains(out, "queued f.r2 (attempt 2, priority 1)") {
+		t.Fatalf("requeue: %d %s", code, out)
+	}
+	if out, code := d.CLI("requeue", "c"); code != 1 || !strings.Contains(out, "failed or cancelled") {
+		t.Errorf("requeue of a done job: %d %s", code, out)
+	}
+	r2 := d.WaitJob("f.r2", "failed")
+	if r2["retry_of"] != "f" || r2["attempt"] != 2.0 {
+		t.Errorf("f.r2: %v", r2)
+	}
+	_, fin := d.API("GET", "/v1/jobs?state=failed", "")
+	first := fin["jobs"].([]any)[0].(map[string]any)
+	if first["id"] != "f.r2" || first["exits"].([]any)[0] != 3.0 || first["seconds"] == nil && first["finished_at"] == nil {
+		t.Errorf("finished list: %v", first)
+	}
+	q := d.WaitQueue("baseline restored and idle", baselineIdle)
+	if q["seq"] == nil || q["open_listen"] != false {
+		t.Errorf("queue: %v", q)
+	}
+	if out, code := d.CLI("wait", "--seconds", "0"); code != 0 || !strings.Contains(out, `"seq"`) {
+		t.Errorf("wait: %d %s", code, out)
+	}
+}
+
+// An address this machine does not have is waited for, not refused at once.
+func TestListenWaitsForTheAddress(t *testing.T) {
+	d := NewDaemonDir(t)
+	cmd := exec.Command(bin, "daemon", "--listen", "192.0.2.1:8377") // TEST-NET-1: never assigned
+	cmd.Env = append(d.env, "NEXUS_LISTEN_WAIT=2s")
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "not up yet; waiting") || !strings.Contains(string(out), "listen on 192.0.2.1:8377") {
+		t.Errorf("daemon on a missing address: %v\n%s", err, out)
+	}
+	if took := time.Since(start); took < 2*time.Second || took > 15*time.Second {
+		t.Errorf("gave up after %v, want a little over 2s", took)
 	}
 }

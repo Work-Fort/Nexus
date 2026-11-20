@@ -1,4 +1,5 @@
-// Package machine holds the adapters for the test machine: SSH (the real one) and a fake
+// Package machine holds the adapters for the test machine: a shell adapter in a local form
+// (the normal one) and an SSH form, and a fake
 // that uses a local directory and a mock server.
 package machine
 

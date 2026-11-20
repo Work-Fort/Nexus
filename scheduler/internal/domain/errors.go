@@ -12,6 +12,7 @@ var (
 	ErrInvalidJob      = errors.New("invalid job")
 	ErrNotPending      = errors.New("job is not pending")
 	ErrAlreadyFinished = errors.New("job is already finished")
+	ErrNotRequeueable  = errors.New("only a failed or cancelled job can be requeued")
 	ErrNoBaseline      = errors.New("baseline unit text is not known yet")
 	ErrMachine         = errors.New("test machine command failed")
 )

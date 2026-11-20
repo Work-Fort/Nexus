@@ -14,12 +14,24 @@ type JobStore interface {
 	ListJobs(ctx context.Context, f JobFilter) ([]*Job, int, error)
 	// UpdateJob saves the run record, times and error. It does not change state or priority.
 	UpdateJob(ctx context.Context, j *Job) error
-	// SetPriority changes a pending job's priority; ErrNotPending otherwise.
+	// SetPriority changes a pending job's priority and clears its position; ErrNotPending
+	// otherwise.
 	SetPriority(ctx context.Context, id string, priority int) error
-	// NextPending returns the pending job to run next: highest priority; among equals one
-	// whose server configuration is installedKey; then the oldest. ErrNotFound when none.
+	// NextPending returns the pending job to run next, in the order RunsBefore defines.
+	// ErrNotFound when none.
 	NextPending(ctx context.Context, installedKey string) (*Job, error)
 	CountJobs(ctx context.Context) (map[JobState]int, error)
+}
+
+// QueueOrderStore serves the queue's order and the moves within it.
+type QueueOrderStore interface {
+	// PendingInOrder returns every pending job in the order the runner will take them.
+	PendingInOrder(ctx context.Context, installedKey string) ([]*Job, error)
+	// SetPositions sets the positions of pending jobs in one step; ErrNotPending if one of
+	// them is no longer pending (nothing is changed then).
+	SetPositions(ctx context.Context, positions map[string]int) error
+	// CountAttempts counts the job rootID and the jobs requeued from it.
+	CountAttempts(ctx context.Context, rootID string) (int, error)
 }
 
 // JobStateStore persists the state machine's state and the cancel request.
@@ -52,6 +64,7 @@ type HealthChecker interface {
 // Store combines the storage ports for the composition root.
 type Store interface {
 	JobStore
+	QueueOrderStore
 	JobStateStore
 	SpanStore
 	SettingStore
@@ -112,6 +125,7 @@ type Notifier interface {
 type StepCommand struct {
 	Argv    []string
 	Dir     string
+	Env     map[string]string // added to the daemon's own environment
 	LogPath string
 }
 

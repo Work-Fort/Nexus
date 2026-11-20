@@ -37,6 +37,9 @@ type Config struct {
 	IdlePoll             time.Duration
 	GuardMaxReadFailures int
 	MaxResumes           int
+	// OpenListen: the daemon listens on an address that is not loopback. There is no
+	// authentication, so status displays say so.
+	OpenListen bool
 }
 
 // Deps are the ports the service and the runner use.
@@ -75,19 +78,23 @@ func (t *transitions) fire(ctx context.Context, id string, trigger domain.JobTri
 // Service is the job service. Every front end goes through it, so the same validation
 // applies to REST, MCP and CLI input.
 type Service struct {
-	cfg    Config
-	store  domain.Store
-	units  domain.UnitControl
-	fsm    *transitions
-	runner *Runner
-	log    *slog.Logger
+	cfg     Config
+	store   domain.Store
+	units   domain.UnitControl
+	fsm     *transitions
+	runner  *Runner
+	changes *Changes
+	log     *slog.Logger
 }
 
 // New builds the service and its runner over the same ports.
 func New(cfg Config, d Deps) (*Service, *Runner) {
+	changes := newChanges()
+	d.Store = watchedStore{Store: d.Store, changes: changes}
 	fsm := &transitions{store: d.Store}
 	r := newRunner(cfg, d, fsm)
-	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, log: d.Log}, r
+	r.changes = changes
+	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log}, r
 }
 
 // JobDetail is a job with its cleaned spans.
@@ -115,7 +122,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, State: domain.JobPending,
+	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}
 	if err := s.store.CreateJob(ctx, job); err != nil {
 		return nil, err
@@ -168,6 +175,11 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 	if f.Offset < 0 {
 		f.Offset = 0
 	}
+	key, err := s.installedKey(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	f.InstalledKey = key
 	return s.store.ListJobs(ctx, f)
 }
 
@@ -264,7 +276,11 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	q.Installed = "baseline"
 	if ms.Dirty {
 		q.Installed, q.InstalledJob, q.InstalledKey = "variant", ms.InstalledJob, ms.InstalledKey
+		if j, err := s.store.GetJob(ctx, ms.InstalledJob); err == nil {
+			q.InstalledSpec = &j.Spec.Server
+		}
 	}
+	q.OpenListen, q.Seq = s.cfg.OpenListen, s.changes.Seq()
 	counts, err := s.store.CountJobs(ctx)
 	if err != nil {
 		return nil, err
@@ -307,12 +323,16 @@ type JobSummary struct {
 	ID          string          `json:"id"`
 	Owner       string          `json:"owner"`
 	Priority    int             `json:"priority"`
+	Attempt     int             `json:"attempt"`
+	RetryOf     string          `json:"retry_of,omitempty"`
 	State       domain.JobState `json:"state"`
 	Error       string          `json:"error,omitempty"`
 	Server      string          `json:"server"` // "baseline" or "variant"
 	ServerKey   string          `json:"server_key"`
 	Steps       int             `json:"steps"`
 	StepsDone   int             `json:"steps_done"`
+	Exits       []int           `json:"exits,omitempty"` // exit codes of the steps that ran
+	Seconds     float64         `json:"seconds,omitempty"`
 	SubmittedAt time.Time       `json:"submitted_at"`
 	StartedAt   *time.Time      `json:"started_at,omitempty"`
 	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
@@ -320,7 +340,7 @@ type JobSummary struct {
 
 // Summarize builds the short form of a job.
 func Summarize(j *domain.Job) JobSummary {
-	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, State: j.State, Error: j.Error, Server: "variant",
+	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, Server: "variant",
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"
@@ -329,6 +349,12 @@ func Summarize(j *domain.Job) JobSummary {
 		if rec.Final() {
 			s.StepsDone++
 		}
+		if rec.Exit != nil {
+			s.Exits = append(s.Exits, *rec.Exit)
+		}
+	}
+	if j.StartedAt != nil && j.FinishedAt != nil {
+		s.Seconds = j.FinishedAt.Sub(*j.StartedAt).Round(time.Second).Seconds()
 	}
 	return s
 }

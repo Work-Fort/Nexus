@@ -8,8 +8,18 @@ memory guard, posts the numbers to ntfy, and puts the original configuration bac
 It is one static binary, `nexus`:
 
 - `nexus daemon`: the runner, the REST API and the MCP endpoint (a systemd user service).
+  It runs on the test machine itself, beside the model server.
 - `nexus mcp`: a stdio bridge so an agent can drive the queue through MCP.
 - `nexus add`, `list`, `status`, ...: command-line verbs. Each is a call to the daemon.
+
+The bridge and the verbs run on any machine and reach the daemon at its URL
+(`http://head.example.internal:8377`). It is the same binary on both sides.
+
+**There is no authentication.** Anything that can reach the daemon's listen address can
+submit, cancel and reorder jobs. The default listen address is loopback. The daemon refuses
+to listen on every interface; give it one address (the test machine's VPN address) and
+let the VPN decide who can reach it. It writes a warning to its log when the address is
+not loopback, and the queue state says so (`open_listen`).
 
 ## Build
 
@@ -24,14 +34,22 @@ Or `mise run build:go`, which writes `build/nexus`. The binary needs nothing bes
 at run time: the database migrations and the starter configuration are built in. Do not
 commit binaries.
 
-## Install on another machine
+## Install
 
-1. Copy the `nexus` binary to `~/.local/bin/`.
+### On the test machine (the daemon)
+
+1. Copy the `nexus` binary to `~/.local/bin/`. Copy the experiment scripts and their
+   cases too: the steps run there, as subprocesses of the daemon.
 2. Run `nexus config init`. It writes `~/.config/nexus/config.yaml` with every key
-   explained. Fill in the keys marked REQUIRED: the model server's URL, the baseline unit's
-   sha256, the SSH wrapper script, the results directory and the tool allowlist (with
-   absolute paths to the experiment scripts on that machine). Then run
-   `nexus config check`. A missing key is named in the error.
+   explained. Fill in:
+   - `listen`: this machine's VPN address and port 8377 (from your VPN's address command).
+   - `server.base_url`: the model server on loopback.
+   - `baseline.unit_sha256`: `sha256sum` of the model server's unit as it should normally be.
+   - `machine.kind: local` (the default).
+   - `results_root`, and `tools`: the allowlist, with absolute paths to the scripts on this
+     machine. A tool's `env` sets variables such as the directory its cases are in.
+
+   Then run `nexus config check`. A missing key is named in the error.
 3. Install the user service and start it:
 
    ```ini
@@ -42,6 +60,7 @@ commit binaries.
    [Service]
    ExecStart=%h/.local/bin/nexus daemon
    Restart=on-failure
+   RestartSec=30
    # On stop, the runner restores the baseline server before it exits. Give it time.
    TimeoutStopSec=25min
 
@@ -52,8 +71,28 @@ commit binaries.
    ```
    systemctl --user daemon-reload
    systemctl --user enable --now nexus.service
+   loginctl enable-linger "$USER"    # once: the service then starts at boot, without a login
    ```
-4. For agents, add the MCP entry (see "MCP" below).
+
+   The unit needs no wait for the VPN. A user service cannot be ordered after the
+   system's VPN service, so right after boot the VPN address may not exist yet. The
+   daemon handles that itself: if the address cannot be bound yet, it tries again (after 1,
+   2, 4, 8, then every 15 seconds) for `listen_wait` (default 3 minutes) and only then gives
+   up; `Restart=on-failure` then starts it again. A port that is in use fails at once.
+
+### On every other machine (clients)
+
+1. Copy the same `nexus` binary to `~/.local/bin/`.
+2. Tell it where the daemon is: `export NEXUS_URL=http://head.example.internal:8377`, or
+   `url:` in `~/.config/nexus/config.yaml`, or `--url` on the command line. Clients need
+   no other configuration.
+3. For agents, add the MCP entry (see "MCP" below).
+
+### Other arrangements
+
+`machine.kind: ssh` runs the daemon on another machine and reaches the test machine through
+a wrapper script (`machine.ssh_wrapper`); the steps then run where the daemon is.
+`machine.kind: fake` uses a local directory as the machine, for tests and dry runs.
 
 Nothing about a machine is compiled in. Every key can also come from the environment:
 `NEXUS_` plus the key in capitals, with `__` between levels
@@ -83,10 +122,11 @@ A job is one JSON document. See `examples/`.
 
 - `id`: letters, digits, `.`, `_`, `-`, at most 48. It names the results directory and the
   `--config-tag` of every step. An id is never reused. Leave it out to get one assigned.
-- `priority`: an integer from -100 to 100, default 0. Higher runs first. Equal priorities run
-  in the order they were submitted, except that a job whose server configuration is already
-  installed goes first among its equals. Priority never interrupts a running job. It can be
-  changed while the job is pending (`nexus reprioritize ID N`).
+- `priority`: an integer from -100 to 100, default 0. Higher runs first. Within a priority,
+  jobs that were moved by hand (`nexus move`) come first, in the order given; then a job
+  whose server configuration is already installed; then the order of submission. Priority
+  never interrupts a running job. It can be changed while the job is pending
+  (`nexus reprioritize ID N`), which also forgets any move.
 - `server`: `"baseline"`, or edits to the baseline unit:
   - `image_tag`: for example `"0.35.0"`. The image must already be on the test machine.
   - `flags`: flags of the `gufo serve` line. A value replaces the flag's value in place. A
@@ -111,41 +151,63 @@ A job is one JSON document. See `examples/`.
 
 ```
 nexus add JOB.json           check the job and queue it (- reads standard input)
+nexus add --dry-run JOB.json check, render, and say where the job would land; stores nothing
 nexus validate JOB.json      check only
 nexus render JOB.json        print the variant unit and its diff; changes nothing
 nexus list [--state S] [--owner O] [--json]
+nexus order                  pending jobs in run order; R marks a server restart
 nexus status [ID]            the queue's state, or one job with step results and spans
 nexus cancel ID              pending: removed. running: step stopped, baseline restored
 nexus reprioritize ID N      change a pending job's priority
+nexus move ID top|bottom     move a pending job within its priority level
+nexus move ID before|after OTHER
+nexus requeue ID             queue a failed or cancelled job again (a new job, ID.r2)
+nexus wait [--since N] [--seconds S]   return when the queue changes
 nexus pause | resume         the runner finishes the current job, restores, waits
 nexus unhalt                 clear the halt flag after a fatal error has been looked at
 nexus format                 the job format, allowlisted tools and limits
 nexus config init | check | path
-nexus daemon                 run the queue
+nexus daemon [--listen ADDR] run the queue
 nexus mcp                    the MCP bridge (stdio)
 ```
 
-`--addr host:port` names another daemon; `--config FILE` another configuration file.
+`--url URL` names the daemon (default: `url` from the configuration or `NEXUS_URL`);
+`--config FILE` names another configuration file.
+
+A move stays within a priority level and is stored, so it survives a restart of the daemon.
+A requeue never changes the old job: the new job has the same document and priority, and
+records `retry_of` (the first job) and `attempt` (2, 3, ...).
 
 ## REST API
 
-The daemon listens on a loopback address only (default `127.0.0.1:7391`). The command line
-and the MCP tools use the same operations, so any session on the machine can also use plain
-HTTP. `/docs` shows the full API; `/openapi.json` is the schema.
+The daemon listens on the address in `listen` (default `127.0.0.1:8377`). The command line
+and the MCP tools use the same operations, so plain HTTP works too. `/docs` shows the full
+API; `/openapi.json` is the schema.
 
 ```
 POST /v1/jobs                  submit (the job document is the body)
+POST /v1/jobs?dry_run=true     check, render, and where it would land; stores nothing
 POST /v1/jobs/validate         check only
 POST /v1/jobs/render           the variant unit and its diff
 GET  /v1/jobs?state=&owner=&limit=&offset=
 GET  /v1/jobs/{id}             state, step results, log counts, results path, spans
 POST /v1/jobs/{id}/cancel
 PUT  /v1/jobs/{id}/priority    {"priority": N}
-GET  /v1/queue                 paused, halted, what is installed, current job and step
+POST /v1/jobs/{id}/move        {"to": "top|bottom|before|after", "ref": "OTHER"}
+POST /v1/jobs/{id}/requeue
+GET  /v1/queue                 paused, halted, what is installed, current job, step and guard reading, seq
+GET  /v1/queue/order           pending jobs in run order, with restart_before
+GET  /v1/changes?since=N&wait=S   long poll: answers when seq differs from N, or after S seconds (at most 60)
 POST /v1/queue/pause | resume | unhalt
 GET  /v1/job-format
 GET  /v1/health
 ```
+
+To follow the queue without polling: read `seq` from `GET /v1/queue`, then call
+`GET /v1/changes?since=<seq>`. It answers `{"seq": M, "changed": true}` as soon as anything
+changes (a job submitted, started, finished, moved; a step started or finished; pause, halt),
+or `changed: false` when the wait runs out. `seq` starts from the clock when the daemon
+starts, so a value from before a restart also answers at once.
 
 ## MCP
 
@@ -156,7 +218,8 @@ Add this to a Claude Code session's `.mcp.json`:
   "mcpServers": {
     "nexus": {
       "command": "nexus",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": {"NEXUS_URL": "http://head.example.internal:8377"}
     }
   }
 }
@@ -170,12 +233,16 @@ with the same checks as the REST API.
 | `job_format` | Describes the job document: fields, allowlisted tools, limits, defaults |
 | `job_validate` | Checks a job without queueing it |
 | `job_render` | Shows the unit a job would install and its diff against the baseline |
-| `job_submit` | Checks a job and queues it |
+| `job_submit` | Checks a job and queues it; `dry_run: true` only says where it would land |
 | `job_list` | Lists jobs; filter by state and owner |
 | `job_get` | One job: state, step results, exit codes, log counts, results path, spans |
 | `job_cancel` | Cancels a pending or running job |
 | `job_reprioritize` | Changes a pending job's priority |
+| `job_move` | Moves a pending job within its priority level |
+| `job_requeue` | Queues a failed or cancelled job again as a new attempt |
 | `queue_status` | Paused or halted, what is installed, the current job and step |
+| `queue_order` | Pending jobs in run order, with a mark where the server restarts |
+| `queue_wait` | Waits (at most 50 seconds) until the queue changes |
 | `queue_pause` | The runner finishes the current job, restores the baseline, waits |
 | `queue_resume` | Resumes a paused queue |
 
@@ -198,7 +265,7 @@ job_submit {"job": {"owner": "research", "steps": [{"tool": "bash", "args": ["-c
 
 ## What the runner does
 
-1. Takes the pending job with the highest priority (see `priority` above). If the server
+1. Takes the next pending job in the queue's order (see `priority` above). If the server
    already runs that job's configuration, it does not restart it.
 2. Otherwise it writes the variant unit, restarts the server and waits for `/health`. If the
    server does not come up, the job fails, the baseline is restored and the next job runs.
@@ -255,7 +322,7 @@ internal/service/        the job service and the runner
 internal/infra/sqlite/   the store and its migrations
 internal/infra/httpapi/  REST handlers
 internal/infra/mcp/      MCP tools
-internal/infra/machine/  the test machine: SSH adapter and a fake
+internal/infra/machine/  the test machine: local and SSH forms of one adapter, and a fake
 internal/infra/gufo/     the model server's /health and /props
 internal/infra/notify/   ntfy, a file sink, and the outbox
 internal/infra/steprun/  experiment tools as subprocesses
@@ -271,8 +338,8 @@ cd tests/e2e && mise exec -- go test -p 2 -count=1 ./...  # about 20 seconds
 ```
 
 The tests never contact a test machine. A local directory stands in for it, a small Python
-mock server stands in for Gufo, and the SSH adapter's remote commands run under a local
-stand-in for the wrapper script with stub `systemctl`, `journalctl` and `podman`
+mock server stands in for Gufo, and the machine adapter's commands (both the local and the
+SSH form) run with a scratch home directory and stub `systemctl`, `journalctl` and `podman`
 (`testdata/`). The end-to-end tests build the binary, run `nexus daemon` as a
 subprocess, and drive it over REST, the command line and `nexus mcp`. Scratch files go
 to `$TMPDIR`.

@@ -46,18 +46,55 @@ type jobView struct {
 	Error    string `json:"error"`
 }
 
-// Commands returns the client verbs. addr yields the daemon's address.
-func Commands(addr func() string) []*cobra.Command {
-	c := func() *api.Client { return api.New(addr()) }
+// Commands returns the client verbs. base yields the daemon's base URL.
+func Commands(base func() string) []*cobra.Command {
+	c := func() *api.Client { return api.New(base()) }
 	call := func(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 		return c().Do(ctx, method, path, body)
 	}
 
+	var dryRun bool
 	add := &cobra.Command{Use: "add JOB.json", Short: "Check a job file and put it in the queue (- reads standard input)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			doc, err := readJob(args[0])
 			if err != nil {
 				return err
+			}
+			if dryRun {
+				var d struct {
+					Index         int    `json:"index"`
+					Pending       int    `json:"pending"`
+					After         string `json:"after"`
+					Before        string `json:"before"`
+					RestartBefore bool   `json:"restart_before"`
+					IDTaken       bool   `json:"id_taken"`
+					RenderError   string `json:"render_error"`
+					Render        *struct {
+						Diff   string `json:"diff"`
+						SHA256 string `json:"sha256"`
+					} `json:"render"`
+				}
+				if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs?dry_run=true", doc, &d); err != nil {
+					return err
+				}
+				out := cmd.OutOrStdout()
+				_, _ = fmt.Fprintf(out, "ok: would be number %d of %d pending", d.Index, d.Pending+1)
+				if d.After != "" {
+					_, _ = fmt.Fprintf(out, ", after %s", d.After)
+				}
+				if d.Before != "" {
+					_, _ = fmt.Fprintf(out, ", before %s", d.Before)
+				}
+				_, _ = fmt.Fprintf(out, "; server restart before it: %t\n", d.RestartBefore)
+				if d.IDTaken {
+					_, _ = fmt.Fprintln(out, "warning: a job with this id exists; a real submit would be refused")
+				}
+				if d.Render != nil {
+					_, _ = fmt.Fprintf(out, "variant sha256 %s\n%s", d.Render.SHA256, d.Render.Diff)
+				} else {
+					_, _ = fmt.Fprintf(out, "not rendered: %s\n", d.RenderError)
+				}
+				return nil
 			}
 			var j jobView
 			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs", doc, &j); err != nil {
@@ -201,6 +238,73 @@ func Commands(addr func() string) []*cobra.Command {
 			return nil
 		}}
 
+	move := &cobra.Command{Use: "move ID top|bottom|before|after [REF]", Short: "Move a pending job within its priority level", Args: cobra.RangeArgs(2, 3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			req := map[string]string{"to": args[1]}
+			if len(args) == 3 {
+				req["ref"] = args[2]
+			}
+			body, _ := json.Marshal(req)
+			var j jobView
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/"+url.PathEscape(args[0])+"/move", body, &j); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "moved %s\n", j.ID)
+			return nil
+		}}
+
+	requeue := &cobra.Command{Use: "requeue ID", Short: "Queue a failed or cancelled job again as a new attempt", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var j struct {
+				jobView
+				Attempt int `json:"attempt"`
+			}
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/"+url.PathEscape(args[0])+"/requeue", nil, &j); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "queued %s (attempt %d, priority %d)\n", j.ID, j.Attempt, j.Priority)
+			return nil
+		}}
+
+	order := &cobra.Command{Use: "order", Short: "The pending jobs in the order they will run; R marks a server restart", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var page struct {
+				Jobs []struct {
+					jobView
+					Index         int    `json:"index"`
+					Server        string `json:"server"`
+					RestartBefore bool   `json:"restart_before"`
+				} `json:"jobs"`
+			}
+			if err := c().JSON(cmd.Context(), http.MethodGet, "/v1/queue/order", nil, &page); err != nil {
+				return err
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(tw, "#\tRESTART\tPRI\tID\tOWNER\tSERVER")
+			for _, j := range page.Jobs {
+				mark := ""
+				if j.RestartBefore {
+					mark = "R"
+				}
+				_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\t%s\n", j.Index, mark, j.Priority, j.ID, j.Owner, j.Server)
+			}
+			return tw.Flush()
+		}}
+
+	var since int64
+	var seconds int
+	wait := &cobra.Command{Use: "wait", Short: "Wait until the queue changes, or for --seconds; prints the change counter", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, err := call(cmd.Context(), http.MethodGet, fmt.Sprintf("/v1/changes?since=%d&wait=%d", since, seconds), nil)
+			if err != nil {
+				return err
+			}
+			printJSON(cmd.OutOrStdout(), b)
+			return nil
+		}}
+	wait.Flags().Int64Var(&since, "since", 0, "the counter value last seen (0 answers at once)")
+	wait.Flags().IntVar(&seconds, "seconds", 25, "longest wait, 0 to 60")
+
 	queueVerb := func(use, short, path, said string) *cobra.Command {
 		return &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
@@ -221,7 +325,8 @@ func Commands(addr func() string) []*cobra.Command {
 			return nil
 		}}
 
-	return []*cobra.Command{add, validate, render, list, status, cancel, reprioritize, format,
+	add.Flags().BoolVar(&dryRun, "dry-run", false, "check and render only, and say where the job would land")
+	return []*cobra.Command{add, validate, render, list, status, cancel, reprioritize, move, requeue, order, wait, format,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),

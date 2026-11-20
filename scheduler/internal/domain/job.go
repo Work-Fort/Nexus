@@ -42,6 +42,7 @@ const (
 type Tool struct {
 	Argv        []string            `json:"argv"`
 	Cwd         string              `json:"cwd,omitempty"`
+	Env         map[string]string   `json:"env,omitempty"` // added to the tool's environment
 	Subcommands []string            `json:"subcommands,omitempty"`
 	Inject      map[string]string   `json:"inject,omitempty"`   // flag -> inject kind
 	Forbid      []string            `json:"forbid,omitempty"`   // flags a job may not pass
@@ -544,4 +545,81 @@ func DescribeFormat(p *Policy) JobFormat {
 		States:         states,
 		Results:        "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
 	}
+}
+
+// RunsBefore is the queue's order: a runs before b when it has the higher priority; then
+// the lower position (set by a move); then, when its server configuration is the installed
+// one and b's is not (so the server is not restarted needlessly); then the earlier submit
+// time. Priority always wins over a matching configuration.
+func RunsBefore(a, b *Job, installedKey string) bool {
+	if a.Priority != b.Priority {
+		return a.Priority > b.Priority
+	}
+	if a.Position != b.Position {
+		return a.Position < b.Position
+	}
+	if am, bm := a.ServerKey == installedKey, b.ServerKey == installedKey; am != bm {
+		return am
+	}
+	if !a.SubmittedAt.Equal(b.SubmittedAt) {
+		return a.SubmittedAt.Before(b.SubmittedAt)
+	}
+	return a.ID < b.ID
+}
+
+// Move targets.
+const (
+	MoveTop    = "top"
+	MoveBottom = "bottom"
+	MoveBefore = "before"
+	MoveAfter  = "after"
+)
+
+// PlanMove works out the new positions for moving job id within its priority level. order
+// is every pending job in run order. The whole level is renumbered below zero, so its order
+// becomes explicit and jobs submitted later (position 0) come after it.
+func PlanMove(order []*Job, id, to, ref string) (map[string]int, error) {
+	bad := func(msg string) (map[string]int, error) { return nil, &ValidationError{Problems: []string{msg}} }
+	var job *Job
+	for _, j := range order {
+		if j.ID == id {
+			job = j
+		}
+	}
+	if job == nil {
+		return nil, ErrNotPending
+	}
+	var level []*Job // the job's priority level without the job, in run order
+	for _, j := range order {
+		if j.Priority == job.Priority && j.ID != id {
+			level = append(level, j)
+		}
+	}
+	at := -1
+	switch to {
+	case MoveTop:
+		at = 0
+	case MoveBottom:
+		at = len(level)
+	case MoveBefore, MoveAfter:
+		for i, j := range level {
+			if j.ID == ref {
+				at = i
+			}
+		}
+		if at < 0 {
+			return bad("ref: must be another pending job with the same priority (a move stays within a priority level; use reprioritize to change levels)")
+		}
+		if to == MoveAfter {
+			at++
+		}
+	default:
+		return bad("to: one of top, bottom, before, after")
+	}
+	next := append(append(append([]*Job{}, level[:at]...), job), level[at:]...)
+	out := make(map[string]int, len(next))
+	for i, j := range next {
+		out[j.ID] = i - len(next)
+	}
+	return out, nil
 }

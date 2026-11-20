@@ -60,6 +60,36 @@ func logger(level string) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
 }
 
+// listen binds the listen address. On a machine that serves on its VPN address, the
+// address may not exist yet when the service starts (a user unit cannot be ordered after the
+// system's VPN service), so "cannot assign requested address" is retried with a growing
+// pause for up to wait. Any other error, such as a port in use, fails at once.
+func listen(ctx context.Context, addr string, wait time.Duration, log *slog.Logger) (net.Listener, error) {
+	return listenWith(ctx, func() (net.Listener, error) { return net.Listen("tcp", addr) }, addr, wait, time.Second, log)
+}
+
+func listenWith(ctx context.Context, bind func() (net.Listener, error), addr string, wait, pause time.Duration, log *slog.Logger) (net.Listener, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		ln, err := bind()
+		if err == nil {
+			return ln, nil
+		}
+		if !errors.Is(err, syscall.EADDRNOTAVAIL) || time.Now().After(deadline) {
+			return nil, fmt.Errorf("listen on %s: %w", addr, err)
+		}
+		log.Info("the listen address is not up yet; waiting", "listen", addr, "retry_in", pause.String())
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("listen on %s: stopped while waiting for the address", addr)
+		case <-time.After(pause):
+		}
+		if pause *= 2; pause > 15*time.Second {
+			pause = 15 * time.Second
+		}
+	}
+}
+
 // Run starts every subsystem and blocks until ctx is cancelled or the HTTP server fails.
 // Exported so tests can call it with a cancellable context.
 func Run(ctx context.Context, cfg *config.Config, version string) error {
@@ -89,12 +119,15 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	defer func() { _ = store.Close() }()
 
 	var mach domain.Machine
-	switch cfg.Machine.Adapter {
+	shell := machine.ShellConfig{Wrapper: cfg.Machine.SSHWrapper, Unit: cfg.Machine.Unit, Backup: cfg.Machine.Backup,
+		Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout}
+	switch cfg.Machine.Kind {
 	case "fake":
 		mach, err = machine.NewFake(cfg.Machine.FakeRoot)
+	case "ssh":
+		mach, err = machine.NewSSH(shell)
 	default:
-		mach, err = machine.NewSSH(machine.SSHConfig{Wrapper: cfg.Machine.SSHWrapper, Unit: cfg.Machine.Unit, Backup: cfg.Machine.Backup,
-			Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout})
+		mach, err = machine.NewLocal(shell)
 	}
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
@@ -115,7 +148,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		Policy: cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
-		MaxResumes: cfg.Runner.MaxResumes,
+		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(),
 	}, service.Deps{Store: store, Machine: mach, Server: gufo.New(cfg.Server.BaseURL, cfg.Server.HealthPath), Notifier: outbox,
 		Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log})
 
@@ -124,9 +157,12 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	mcpHandler := mcpapi.NewHandler(svc, version)
 	mux.Handle("/mcp", mcpHandler)
 
-	ln, err := net.Listen("tcp", cfg.Listen)
+	ln, err := listen(ctx, cfg.Listen, cfg.ListenWait, log)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", cfg.Listen, err)
+		return err
+	}
+	if !cfg.Loopback() {
+		log.Warn("the listen address is not loopback: there is no authentication, so the API and the page are open to anything that can reach this address", "listen", cfg.Listen)
 	}
 	srv := &http.Server{
 		Handler:           httpapi.WithMiddleware(mux, log),
@@ -137,7 +173,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}
 	srvErr := make(chan error, 1)
 	go func() { srvErr <- srv.Serve(ln) }()
-	log.Info("nexus daemon started", "listen", ln.Addr().String(), "version", version, "machine", cfg.Machine.Adapter)
+	log.Info("nexus daemon started", "listen", ln.Addr().String(), "version", version, "machine", cfg.Machine.Kind)
 
 	// Each subsystem gets its own context so the shutdown can be ordered.
 	outboxCtx, outboxCancel := context.WithCancel(context.Background())

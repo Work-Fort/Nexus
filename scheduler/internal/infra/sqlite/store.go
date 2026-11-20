@@ -68,7 +68,9 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 // NewID returns a prefixed UUID.
 func NewID(prefix string) string { return fmt.Sprintf("%s_%s", prefix, uuid.New().String()) }
 
-const jobColumns = "id, owner, priority, state, server_key, error, cancel_requested, submitted_at, started_at, finished_at, spec, run"
+const queueOrder = "priority DESC, position ASC, (server_key = ?) DESC, submitted_at ASC, id ASC"
+
+const jobColumns = "id, owner, priority, position, attempt, retry_of, state, server_key, error, cancel_requested, submitted_at, started_at, finished_at, spec, run"
 
 func nanos(t *time.Time) any {
 	if t == nil {
@@ -85,7 +87,7 @@ func scanJob(row scanner) (*domain.Job, error) {
 	var submitted int64
 	var started, finished sql.NullInt64
 	var spec, run string
-	if err := row.Scan(&j.ID, &j.Owner, &j.Priority, &state, &j.ServerKey, &j.Error, &cancel, &submitted, &started, &finished, &spec, &run); err != nil {
+	if err := row.Scan(&j.ID, &j.Owner, &j.Priority, &j.Position, &j.Attempt, &j.RetryOf, &state, &j.ServerKey, &j.Error, &cancel, &submitted, &started, &finished, &spec, &run); err != nil {
 		return nil, err
 	}
 	j.State, j.CancelRequested, j.SubmittedAt = domain.JobState(state), cancel != 0, time.Unix(0, submitted).UTC()
@@ -122,9 +124,12 @@ func (s *Store) CreateJob(ctx context.Context, j *domain.Job) error {
 	if err != nil {
 		return fmt.Errorf("create job %s: %w", j.ID, err)
 	}
+	if j.Attempt < 1 {
+		j.Attempt = 1
+	}
 	_, err = s.db.ExecContext(ctx,
-		"INSERT INTO jobs (id, owner, priority, state, server_key, submitted_at, spec, run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		j.ID, j.Owner, j.Priority, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run))
+		"INSERT INTO jobs (id, owner, priority, attempt, retry_of, state, server_key, submitted_at, spec, run) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		j.ID, j.Owner, j.Priority, j.Attempt, j.RetryOf, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run))
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 			return fmt.Errorf("create job %s: %w", j.ID, domain.ErrAlreadyExists)
@@ -173,8 +178,10 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE "+cond+`
 		ORDER BY CASE WHEN state BETWEEN 1 AND 4 THEN 0 WHEN state = 0 THEN 1 ELSE 2 END,
 		         CASE WHEN state = 0 THEN -priority ELSE 0 END,
+		         CASE WHEN state = 0 THEN position ELSE 0 END,
+		         CASE WHEN state = 0 AND server_key = ? THEN 0 ELSE 1 END,
 		         CASE WHEN state = 0 THEN submitted_at ELSE -COALESCE(finished_at, submitted_at) END, id
-		LIMIT ? OFFSET ?`, append(args, limit, f.Offset)...)
+		LIMIT ? OFFSET ?`, append(args, f.InstalledKey, limit, f.Offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list jobs: %w", err)
 	}
@@ -207,7 +214,7 @@ func (s *Store) UpdateJob(ctx context.Context, j *domain.Job) error {
 }
 
 func (s *Store) SetPriority(ctx context.Context, id string, priority int) error {
-	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET priority = ? WHERE id = ? AND state = ?", priority, id, int(domain.JobPending))
+	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET priority = ?, position = 0 WHERE id = ? AND state = ?", priority, id, int(domain.JobPending))
 	if err != nil {
 		return fmt.Errorf("set priority of %s: %w", id, err)
 	}
@@ -221,8 +228,8 @@ func (s *Store) SetPriority(ctx context.Context, id string, priority int) error 
 }
 
 func (s *Store) NextPending(ctx context.Context, installedKey string) (*domain.Job, error) {
-	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+` FROM jobs WHERE state = ?
-		ORDER BY priority DESC, (server_key = ?) DESC, submitted_at ASC, id ASC LIMIT 1`, int(domain.JobPending), installedKey))
+	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? ORDER BY "+queueOrder+" LIMIT 1",
+		int(domain.JobPending), installedKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
 	}
@@ -329,4 +336,50 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 		return fmt.Errorf("delete setting %s: %w", key, err)
 	}
 	return nil
+}
+
+func (s *Store) PendingInOrder(ctx context.Context, installedKey string) ([]*domain.Job, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? ORDER BY "+queueOrder, int(domain.JobPending), installedKey)
+	if err != nil {
+		return nil, fmt.Errorf("pending jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []*domain.Job{}
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("pending jobs: %w", err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetPositions(ctx context.Context, positions map[string]int) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("set positions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for id, pos := range positions {
+		res, err := tx.ExecContext(ctx, "UPDATE jobs SET position = ? WHERE id = ? AND state = ?", pos, id, int(domain.JobPending))
+		if err != nil {
+			return fmt.Errorf("set position of %s: %w", id, err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("set position of %s: %w", id, domain.ErrNotPending)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("set positions: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) CountAttempts(ctx context.Context, rootID string) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE id = ? OR retry_of = ?", rootID, rootID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count attempts of %s: %w", rootID, err)
+	}
+	return n, nil
 }

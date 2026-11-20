@@ -19,9 +19,9 @@ type Client struct {
 	http *http.Client
 }
 
-// New returns a client for the daemon at addr (host:port).
-func New(addr string) *Client {
-	return &Client{base: "http://" + addr, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+// New returns a client for the daemon at base (for example http://head.example.internal:8377).
+func New(base string) *Client {
+	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 90 * time.Second, Transport: &http.Transport{Proxy: nil}}}
 }
 
 // APIError is an error answer from the daemon.
@@ -59,7 +59,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("the nexus daemon is not reachable at %s (start it with: nexus daemon)", strings.TrimPrefix(c.base, "http://"))
+		return nil, fmt.Errorf("the nexus daemon is not reachable at %s (start it with: nexus daemon)", c.base)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))

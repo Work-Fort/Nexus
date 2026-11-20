@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -21,7 +22,7 @@ var Version = "dev"
 
 // NewRootCmd builds the command tree.
 func NewRootCmd() *cobra.Command {
-	var cfgPath, addrFlag string
+	var cfgPath, urlFlag, listenFlag string
 	var cfg *config.Config
 
 	root := &cobra.Command{
@@ -41,13 +42,13 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors:     true,
 	}
 	root.PersistentFlags().StringVar(&cfgPath, "config", "", "configuration file (default "+config.Path()+")")
-	root.PersistentFlags().StringVar(&addrFlag, "addr", "", "the daemon's address, host:port (default: listen from the configuration)")
+	root.PersistentFlags().StringVar(&urlFlag, "url", "", "the daemon's base URL, for the client verbs and mcp (default: url from the configuration, or NEXUS_URL)")
 
-	addr := func() string {
-		if addrFlag != "" {
-			return addrFlag
+	base := func() string {
+		if urlFlag != "" {
+			return strings.TrimRight(urlFlag, "/")
 		}
-		return cfg.Listen
+		return cfg.URL
 	}
 	path := func() string {
 		if cfgPath != "" {
@@ -56,14 +57,16 @@ func NewRootCmd() *cobra.Command {
 		return config.Path()
 	}
 
-	root.AddCommand(daemon.NewCmd(Version, func() (*config.Config, string, error) {
-		if addrFlag != "" {
-			cfg.Listen = addrFlag
+	daemonCmd := daemon.NewCmd(Version, func() (*config.Config, string, error) {
+		if listenFlag != "" {
+			cfg.Listen = listenFlag
 		}
 		return cfg, path(), config.InitDirs()
-	}))
-	root.AddCommand(mcpbridge.NewCmd(addr))
-	root.AddCommand(client.Commands(addr)...)
+	})
+	daemonCmd.Flags().StringVar(&listenFlag, "listen", "", "listen address, host:port (default: listen from the configuration)")
+	root.AddCommand(daemonCmd)
+	root.AddCommand(mcpbridge.NewCmd(base))
+	root.AddCommand(client.Commands(base)...)
 
 	conf := &cobra.Command{Use: "config", Short: "Write or check the configuration file"}
 	var force bool
@@ -94,12 +97,12 @@ func NewRootCmd() *cobra.Command {
 				if err := cfg.Validate(path()); err != nil {
 					return err
 				}
-				if cfg.Machine.Adapter == "ssh" {
+				if cfg.Machine.Kind == "ssh" {
 					if st, err := os.Stat(cfg.Machine.SSHWrapper); err != nil || st.IsDir() {
 						return errors.New("config: machine.ssh_wrapper does not name a file")
 					}
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; listening on %s\n", len(cfg.Tools), cfg.Listen)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)
 				return nil
 			}})
 	root.AddCommand(conf)

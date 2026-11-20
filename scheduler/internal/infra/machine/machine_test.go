@@ -15,10 +15,22 @@ import (
 	"nexus/internal/testkit"
 )
 
-// newLocalSSH returns the real SSH adapter, driven through a local stand-in for the wrapper
-// script: the same remote scripts run under bash with a scratch HOME and stub systemctl,
-// journalctl and podman. The return type is the port.
-func newLocalSSH(t *testing.T) (domain.Machine, string) {
+// adapters are the two forms of the shell adapter under test. Both run the real command
+// scripts under bash with a scratch HOME and stub systemctl, journalctl and podman: "ssh"
+// through a local stand-in for the wrapper script, "local" directly.
+var adapters = []string{"ssh", "local"}
+
+func each(t *testing.T, fn func(t *testing.T, m domain.Machine, home string)) {
+	for _, kind := range adapters {
+		t.Run(kind, func(t *testing.T) {
+			m, home := newShellMachine(t, kind)
+			fn(t, m, home)
+		})
+	}
+}
+
+// newShellMachine returns the adapter as the port.
+func newShellMachine(t *testing.T, kind string) (domain.Machine, string) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home")
 	if err := os.MkdirAll(filepath.Join(home, ".config/containers/systemd"), 0o700); err != nil {
@@ -28,17 +40,27 @@ func newLocalSSH(t *testing.T) (domain.Machine, string) {
 	if err := os.WriteFile(filepath.Join(home, ".config/containers/systemd/gufo.container"), []byte(base), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NEXUS_FAKE_HOME", home)
-	m, err := machine.NewSSH(machine.SSHConfig{Wrapper: testkit.Testdata("local-wrapper.sh"), Unit: ".config/containers/systemd/gufo.container",
-		Backup: ".local/share/nexus/gufo.container.baseline", Service: "gufo.service", Timeout: 20 * time.Second})
+	cfg := machine.ShellConfig{Wrapper: testkit.Testdata("local-wrapper.sh"), Unit: ".config/containers/systemd/gufo.container",
+		Backup: ".local/share/nexus/gufo.container.baseline", Service: "gufo.service", Timeout: 20 * time.Second}
+	var m domain.Machine
+	var err error
+	if kind == "local" {
+		t.Setenv("HOME", home)
+		t.Setenv("PATH", testkit.Testdata("stubs")+":"+os.Getenv("PATH"))
+		m, err = machine.NewLocal(cfg)
+	} else {
+		t.Setenv("NEXUS_FAKE_HOME", home)
+		m, err = machine.NewSSH(cfg)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	return m, home
 }
 
-func TestSSHUnitBackupWriteRestore(t *testing.T) {
-	m, home := newLocalSSH(t)
+func TestShellUnitBackupWriteRestore(t *testing.T) { each(t, testShellUnitBackupWriteRestore) }
+
+func testShellUnitBackupWriteRestore(t *testing.T, m domain.Machine, home string) {
 	ctx := context.Background()
 	base, baseSHA := testkit.Baseline(t)
 	if sha, err := m.UnitSHA(ctx); err != nil || sha != baseSHA {
@@ -89,8 +111,9 @@ func TestSSHUnitBackupWriteRestore(t *testing.T) {
 	}
 }
 
-func TestSSHRefusesUncheckedText(t *testing.T) {
-	m, home := newLocalSSH(t)
+func TestShellRefusesUncheckedText(t *testing.T) { each(t, testShellRefusesUncheckedText) }
+
+func testShellRefusesUncheckedText(t *testing.T, m domain.Machine, home string) {
 	ctx := context.Background()
 	if err := m.WriteUnit(ctx, "x", []string{"x; touch pwned"}); !errors.Is(err, domain.ErrMachine) {
 		t.Errorf("volume directory: %v", err)
@@ -111,8 +134,9 @@ func TestSSHRefusesUncheckedText(t *testing.T) {
 	}
 }
 
-func TestSSHServiceCommands(t *testing.T) {
-	m, home := newLocalSSH(t)
+func TestShellServiceCommands(t *testing.T) { each(t, testShellServiceCommands) }
+
+func testShellServiceCommands(t *testing.T, m domain.Machine, home string) {
 	ctx := context.Background()
 	if err := m.RestartService(ctx); err != nil {
 		t.Fatal(err)
@@ -148,7 +172,10 @@ func TestSSHServiceCommands(t *testing.T) {
 // The SSH adapter counts on the remote side with grep and sed; the fake counts in Go. Both
 // must agree, and neither may return log text.
 func TestJournalCountsAgreeBetweenAdapters(t *testing.T) {
-	m, home := newLocalSSH(t)
+	each(t, testJournalCountsAgreeBetweenAdapters)
+}
+
+func testJournalCountsAgreeBetweenAdapters(t *testing.T, m domain.Machine, home string) {
 	ctx := context.Background()
 	lines := []string{
 		`gufo event=configured capacity_bytes=17179869184 ram_cache=enabled note="free text"`,

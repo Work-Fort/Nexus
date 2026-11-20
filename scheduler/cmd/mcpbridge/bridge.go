@@ -16,15 +16,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// NewCmd returns the mcp subcommand. addr yields the daemon's address.
-func NewCmd(addr func() string) *cobra.Command {
+// NewCmd returns the mcp subcommand. base yields the daemon's base URL.
+func NewCmd(base func() string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "mcp",
 		Short: "MCP bridge: relay MCP over stdio to the daemon",
-		Long:  "Reads MCP (JSON-RPC, one message per line) from standard input, forwards each message to the daemon's /mcp endpoint on the loopback address, and writes the answers to standard output.",
+		Long:  "Reads MCP (JSON-RPC, one message per line) from standard input, forwards each message to the daemon's /mcp endpoint (the daemon's URL comes from --url, NEXUS_URL or the configuration), and writes the answers to standard output.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return Relay(cmd.Context(), os.Stdin, os.Stdout, "http://"+addr()+"/mcp")
+			return Relay(cmd.Context(), os.Stdin, os.Stdout, base()+"/mcp")
 		},
 	}
 }

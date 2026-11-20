@@ -34,6 +34,7 @@ var Starter []byte
 type Tool struct {
 	Argv             []string            `koanf:"argv"`
 	Cwd              string              `koanf:"cwd"`
+	Env              map[string]string   `koanf:"env"`
 	Subcommands      []string            `koanf:"subcommands"`
 	Inject           map[string]string   `koanf:"inject"`
 	Forbid           []string            `koanf:"forbid"`
@@ -44,8 +45,10 @@ type Tool struct {
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
 type Config struct {
-	Listen string `koanf:"listen"`
-	Server struct {
+	Listen     string        `koanf:"listen"`
+	ListenWait time.Duration `koanf:"listen_wait"`
+	URL        string        `koanf:"url"` // where clients reach the daemon
+	Server     struct {
 		BaseURL       string        `koanf:"base_url"`
 		HealthPath    string        `koanf:"health_path"`
 		HealthTimeout time.Duration `koanf:"health_timeout"`
@@ -57,7 +60,7 @@ type Config struct {
 		NCtx       int    `koanf:"n_ctx"`
 	} `koanf:"baseline"`
 	Machine struct {
-		Adapter        string        `koanf:"adapter"`
+		Kind           string        `koanf:"kind"`
 		SSHWrapper     string        `koanf:"ssh_wrapper"`
 		FakeRoot       string        `koanf:"fake_root"`
 		Unit           string        `koanf:"unit"`
@@ -156,7 +159,10 @@ func Load(path string) (*Config, error) {
 			*d = v
 		}
 	}
-	def(&c.Listen, "127.0.0.1:7391")
+	def(&c.Listen, "127.0.0.1:8377")
+	dur(&c.ListenWait, 3*time.Minute)
+	def(&c.URL, "http://"+c.Listen)
+	c.URL = strings.TrimRight(c.URL, "/")
 	def(&c.Server.HealthPath, "/health")
 	dur(&c.Server.HealthTimeout, 15*time.Minute)
 	dur(&c.Server.HealthPoll, 10*time.Second)
@@ -166,7 +172,7 @@ func Load(path string) (*Config, error) {
 	if c.Baseline.NCtx == 0 {
 		c.Baseline.NCtx = 204800
 	}
-	def(&c.Machine.Adapter, "ssh")
+	def(&c.Machine.Kind, "local")
 	def(&c.Machine.Unit, ".config/containers/systemd/gufo.container")
 	def(&c.Machine.Backup, ".local/share/nexus/gufo.container.baseline")
 	def(&c.Machine.Service, "gufo.service")
@@ -210,16 +216,24 @@ func missing(key, path string) error {
 	return fmt.Errorf("config: %s is not set (set it in %s or as %s)", key, path, EnvKey(key))
 }
 
-// ValidateListen checks the listen address: loopback only.
+// ValidateListen checks the listen address. It must name one address: the daemon never
+// listens on every interface, because it has no authentication.
 func (c *Config) ValidateListen() error {
 	host, _, err := net.SplitHostPort(c.Listen)
 	if err != nil {
 		return fmt.Errorf("config: listen must be host:port: %w", err)
 	}
-	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("config: listen must be a loopback address, not %s", host)
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		return errors.New("config: listen must name one address (loopback, or this machine's VPN address), not every interface")
 	}
 	return nil
+}
+
+// Loopback reports whether the listen address is a loopback address.
+func (c *Config) Loopback() bool {
+	host, _, _ := net.SplitHostPort(c.Listen)
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 // Validate checks everything the daemon needs and names the first missing or bad key.
@@ -248,7 +262,8 @@ func (c *Config) Validate(path string) error {
 	case len(c.Tools) == 0:
 		return missing("tools", path)
 	}
-	switch c.Machine.Adapter {
+	switch c.Machine.Kind {
+	case "local":
 	case "ssh":
 		if c.Machine.SSHWrapper == "" {
 			return missing("machine.ssh_wrapper", path)
@@ -258,7 +273,7 @@ func (c *Config) Validate(path string) error {
 			return missing("machine.fake_root", path)
 		}
 	default:
-		return errors.New("config: machine.adapter must be ssh or fake")
+		return errors.New("config: machine.kind must be local, ssh or fake")
 	}
 	names := make([]string, 0, len(c.Tools))
 	for name := range c.Tools {
@@ -287,7 +302,7 @@ func (c *Config) Validate(path string) error {
 func (c *Config) Policy() *domain.Policy {
 	tools := make(map[string]domain.Tool, len(c.Tools))
 	for name, t := range c.Tools {
-		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
+		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
 			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable}
 	}
 	return &domain.Policy{

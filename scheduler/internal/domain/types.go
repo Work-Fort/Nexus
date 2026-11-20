@@ -116,6 +116,9 @@ type Job struct {
 	ID              string     `json:"id"`
 	Owner           string     `json:"owner"`
 	Priority        int        `json:"priority"`
+	Position        int        `json:"position"` // order within a priority level; 0 until the job is moved
+	Attempt         int        `json:"attempt"`  // 1, or more for a requeued job
+	RetryOf         string     `json:"retry_of,omitempty"`
 	State           JobState   `json:"state"`
 	ServerKey       string     `json:"server_key"`
 	Error           string     `json:"error,omitempty"`
@@ -215,23 +218,31 @@ type Notification struct {
 type JobFilter struct {
 	States []JobState
 	Owner  string
-	Limit  int
-	Offset int
+	// InstalledKey orders pending jobs as the runner will take them (see RunsBefore).
+	InstalledKey string
+	Limit        int
+	Offset       int
 }
 
 // QueueState is a snapshot of the runner for status displays.
 type QueueState struct {
-	Paused         bool           `json:"paused"`
-	Halted         string         `json:"halted,omitempty"`
-	Installed      string         `json:"installed"` // "baseline", "variant" or "unknown"
-	InstalledJob   string         `json:"installed_job,omitempty"`
-	InstalledKey   string         `json:"installed_key,omitempty"`
-	CurrentJob     string         `json:"current_job,omitempty"`
-	CurrentState   string         `json:"current_state,omitempty"`
-	CurrentStep    string         `json:"current_step,omitempty"`
-	CurrentSince   *time.Time     `json:"current_since,omitempty"`
-	ElapsedSeconds float64        `json:"elapsed_seconds,omitempty"`
-	Counts         map[string]int `json:"counts"`
+	Paused         bool        `json:"paused"`
+	Halted         string      `json:"halted,omitempty"`
+	OpenListen     bool        `json:"open_listen"` // the daemon listens beyond loopback, without authentication
+	Seq            int64       `json:"seq"`         // the change counter (see the change endpoint)
+	InstalledSpec  *ServerSpec `json:"installed_server,omitempty"`
+	Installed      string      `json:"installed"` // "baseline", "variant" or "unknown"
+	InstalledJob   string      `json:"installed_job,omitempty"`
+	InstalledKey   string      `json:"installed_key,omitempty"`
+	CurrentJob     string      `json:"current_job,omitempty"`
+	CurrentState   string      `json:"current_state,omitempty"`
+	CurrentStep    string      `json:"current_step,omitempty"`
+	CurrentSince   *time.Time  `json:"current_since,omitempty"`
+	ElapsedSeconds float64     `json:"elapsed_seconds,omitempty"`
+	// The memory guard's latest reading while a step runs, and the job's floor.
+	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
+	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`
+	Counts             map[string]int `json:"counts"`
 }
 
 // MachineState is what the runner remembers about the unit on the test machine.

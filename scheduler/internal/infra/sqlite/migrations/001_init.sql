@@ -3,6 +3,9 @@ CREATE TABLE jobs (
   id               TEXT PRIMARY KEY,
   owner            TEXT NOT NULL,
   priority         INTEGER NOT NULL DEFAULT 0,
+  position         INTEGER NOT NULL DEFAULT 0,
+  attempt          INTEGER NOT NULL DEFAULT 1,
+  retry_of         TEXT NOT NULL DEFAULT '',
   state            INTEGER NOT NULL DEFAULT 0,
   server_key       TEXT NOT NULL,
   error            TEXT NOT NULL DEFAULT '',
@@ -14,7 +17,8 @@ CREATE TABLE jobs (
   run              TEXT NOT NULL DEFAULT '{}'
 );
 -- "next job" is one ordered query over this index
-CREATE INDEX jobs_state_priority ON jobs (state, priority DESC, submitted_at);
+CREATE INDEX jobs_queue ON jobs (state, priority DESC, position, submitted_at);
+CREATE INDEX jobs_retry_of ON jobs (retry_of);
 CREATE INDEX jobs_owner ON jobs (owner);
 
 CREATE TABLE spans (

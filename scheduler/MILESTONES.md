@@ -49,27 +49,30 @@ the cases to port and is not committed.
 One static Go binary, `nexus`, following the owner's Go service guide (hexagonal layout, its library
 stack, `mise.toml`).
 
-- [ ] Module layout: `cmd/`, `internal/config`, flat `internal/domain`, `internal/infra/...`
-- [ ] Go pinned with mise; builds with `CGO_ENABLED=0`; migrations and default config embedded
-- [ ] Config from XDG paths with `nexus config init`; a missing key gives an error naming it
-- [ ] Clients reach a remote daemon through a configured base URL
-- [ ] Job document: owner, priority, server variant (edits to the baseline: image tag, flags, volumes), steps,
+- [x] Module layout: `cmd/`, `internal/config`, flat `internal/domain`, `internal/infra/...`
+- [x] Go pinned with mise; builds with `CGO_ENABLED=0`; migrations and default config embedded
+- [x] Config from XDG paths with `nexus config init`; a missing key gives an error naming it
+- [x] Clients reach a remote daemon through a configured base URL
+- [x] Job document: owner, priority, server variant (edits to the baseline: image tag, flags, volumes), steps,
       guards, notification topic
-- [ ] Validation in the domain service: approved tools only, argument rules, flag and path patterns, no host
+- [x] Validation in the domain service: approved tools only, argument rules, flag and path patterns, no host
       or port changes
-- [ ] Variant rendering and a diff against baseline (`nexus render`)
-- [ ] Job store in SQLite with migrations; job state machine
-- [ ] Machine-control port with a local adapter (the normal one: the daemon runs beside the model server),
+- [x] Variant rendering and a diff against baseline (`nexus render`)
+- [x] Job store in SQLite with migrations; job state machine
+- [x] Machine-control port with a local adapter (the normal one: the daemon runs beside the model server),
       an SSH adapter and a fake adapter
-- [ ] Runner: one job at a time; install variant; restart sequence; health and properties check; steps as
+- [x] Runner: one job at a time; install variant; restart sequence; health and properties check; steps as
       subprocesses; memory guard; timeouts; journal counts; restore and verify the baseline
-- [ ] Same-configuration jobs run back to back without a restart
-- [ ] Crash recovery; halt on fatal errors, with `unhalt`
-- [ ] Numbers-only ntfy posts, split into valid parts
-- [ ] REST API on a configured listen address (loopback by default; never all interfaces by default);
+- [x] Same-configuration jobs run back to back without a restart
+- [x] Crash recovery; halt on fatal errors, with `unhalt`
+- [x] Numbers-only ntfy posts, split into valid parts
+- [x] REST API on a configured listen address (loopback by default; never all interfaces by default);
       `nexus daemon`; client verbs `add`, `list`, `status`, `cancel`, `validate`,
       `render`
-- [ ] The prototype's 35 cases ported; end-to-end daemon tests
+- [x] The prototype's 35 cases ported; end-to-end daemon tests
+- [x] The daemon waits for a listen address that does not exist yet (`listen_wait`, retry with a growing
+      pause), so the user unit needs no wait for the VPN
+- [x] A tool in the approved list can set environment variables (for example where its cases are)
 
 **Exit test:** `go test ./...` passes offline, and an example job runs through the daemon against the fake
 machine and the mock server with the baseline restored. Reported: binary size, static-build check, idle
@@ -77,26 +80,28 @@ memory.
 
 ## 2. MCP bridge
 
-- [ ] `nexus mcp`: a stdio bridge to the daemon's API, with no logic of its own
-- [ ] Tools: submit, validate, render, list, status and results, cancel, reprioritize, pause, resume, wait for
+- [x] `nexus mcp`: a stdio bridge to the daemon's API, with no logic of its own
+- [x] Tools: submit, validate, render, list, status and results, cancel, reprioritize, pause, resume, wait for
       change, describe the job format
-- [ ] Tool descriptions complete enough to write a valid job without other documentation
-- [ ] Results carry numbers, booleans and short ids only
-- [ ] End-to-end tests through MCP: submit, run, status, results; a hostile job rejected; cancel; pause
-- [ ] `.mcp.json` snippet in the README
+- [x] Tool descriptions complete enough to write a valid job without other documentation
+- [x] Results carry numbers, booleans and short ids only
+- [x] End-to-end tests through MCP: submit, run, status, results; a hostile job rejected; cancel; pause
+- [x] `.mcp.json` snippet in the README
+- [x] Tools for the queue controls: move, requeue, run order, dry-run submit
 
 **Exit test:** a fresh agent session, given only the MCP server, submits a valid job and reads its results.
 
 ## 3. Queue controls
 
-- [ ] Priority: integer, −100 to 100, default 0; higher first, then position, then submit time
-- [ ] `reprioritize` while pending; refused on running or finished jobs; never pre-empts
-- [ ] Priority outranks same-configuration batching (tested)
-- [ ] `move`: top, bottom, before, after, within a priority level
-- [ ] `requeue` a failed or cancelled job as a new attempt
-- [ ] `pause` and `resume`; the runner finishes the current job, restores the baseline and waits
-- [ ] Dry-run submit: validate, render, and say where the job would land
-- [ ] Change endpoint (long-poll or server-sent events)
+- [x] Priority: integer, −100 to 100, default 0; higher first, then position, then submit time
+- [x] `reprioritize` while pending; refused on running or finished jobs; never pre-empts
+- [x] Priority outranks same-configuration batching (tested)
+- [x] `move`: top, bottom, before, after, within a priority level
+- [x] `requeue` a failed or cancelled job as a new attempt
+- [x] `pause` and `resume`; the runner finishes the current job, restores the baseline and waits
+- [x] Dry-run submit: validate, render, and say where the job would land
+- [x] Change endpoint (long-poll or server-sent events)
+- [x] `order`: the pending jobs in run order, with a mark where the model server will be restarted
 
 **Exit test:** the ordering tests pass, including priority against batching and a move followed by a restart
 of the daemon.

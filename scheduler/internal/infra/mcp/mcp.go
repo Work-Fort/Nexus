@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -22,7 +23,7 @@ const rules = " Rules: steps may only use the allowlisted tools (see job_format)
 // calls Shutdown during graceful shutdown.
 func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServer {
 	s := server.NewMCPServer("nexus", version, server.WithToolCapabilities(false),
-		server.WithInstructions("nexus queues inference experiments for a test machine. Call job_format first to learn the job document, job_validate or job_render to check a job, job_submit to queue it, then job_get to follow it. One job runs at a time, highest priority first."))
+		server.WithInstructions("nexus queues inference experiments for a test machine. Call job_format first to learn the job document, job_validate or job_render to check a job, job_submit to queue it (dry_run true to see where it would land), then queue_wait and job_get to follow it. One job runs at a time, highest priority first."))
 
 	jobArg := mcp.WithObject("job", mcp.Required(), mcp.Description("The job document (a JSON object). job_format describes its fields."))
 	idArg := mcp.WithString("id", mcp.Required(), mcp.Description("The job id"))
@@ -49,9 +50,13 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_submit",
-		mcp.WithDescription("Check a job document and put it in the queue. Returns the stored job (id, state \"pending\", priority, the job as stored). The runner takes the highest priority first (ties: a job whose server configuration is already installed, then submit order), restarts the model server only when the configuration differs, runs the steps under a memory guard, and restores and verifies the baseline when the queue is empty. An id is never reused; leave it out to get one assigned."+rules),
+		mcp.WithDescription("Check a job document and put it in the queue. Returns the stored job (id, state \"pending\", priority, the job as stored). The runner takes the highest priority first (ties: a job moved by hand, then a job whose server configuration is already installed, then submit order), restarts the model server only when the configuration differs, runs the steps under a memory guard, and restores and verifies the baseline when the queue is empty. An id is never reused; leave it out to get one assigned. With dry_run true nothing is queued: the answer is {valid, job, render:{unit, diff, sha256, baseline_sha256} (or render_error), index (1 = it would run next), pending, after, before (its neighbours in the queue), restart_before (the model server would be restarted for it), id_taken}."+rules),
 		jobArg,
+		mcp.WithBoolean("dry_run", mcp.Description("Check and render only, and say where the job would land in the queue (default false)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.GetBool("dry_run", false) {
+			return result(svc.DryRun(ctx, jobBytes(req)))
+		}
 		job, err := svc.Submit(ctx, jobBytes(req))
 		if err != nil {
 			return result(nil, err)
@@ -101,7 +106,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_reprioritize",
-		mcp.WithDescription("Change the priority of a pending job (integer -100 to 100; higher runs first; ties run in submit order). Refused for a job that is running or finished: priority never pre-empts a running job. Returns the job."),
+		mcp.WithDescription("Change the priority of a pending job (integer -100 to 100; higher runs first; ties run in submit order unless moved with job_move). Refused for a job that is running or finished: priority never pre-empts a running job. Returns the job."),
 		idArg,
 		mcp.WithNumber("priority", mcp.Required(), mcp.Description("The new priority, -100 to 100")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -116,6 +121,46 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		return result(svc.Get(ctx, id))
 	})
 
+	s.AddTool(mcp.NewTool("job_move",
+		mcp.WithDescription("Move a pending job within its priority level: to \"top\" or \"bottom\", or \"before\" / \"after\" another pending job with the same priority (ref). A move never crosses priority levels (use job_reprioritize for that) and never interrupts a running job. Returns the job; queue_order shows the new order."),
+		idArg,
+		mcp.WithString("to", mcp.Required(), mcp.Enum("top", "bottom", "before", "after"), mcp.Description("Where to put the job")),
+		mcp.WithString("ref", mcp.Description("The other job's id, for before and after")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := req.GetString("id", "")
+		if _, err := svc.Move(ctx, id, req.GetString("to", ""), req.GetString("ref", "")); err != nil {
+			return result(nil, err)
+		}
+		return result(svc.Get(ctx, id))
+	})
+
+	s.AddTool(mcp.NewTool("job_requeue",
+		mcp.WithDescription("Queue a failed or cancelled job again. A new pending job is created with the same document and priority; it records retry_of (the first job's id) and attempt (2, 3, ...), and its id is <first id>.r<attempt>. The old job is kept. Returns the new job."),
+		idArg,
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		job, err := svc.Requeue(ctx, req.GetString("id", ""))
+		if err != nil {
+			return result(nil, err)
+		}
+		return result(svc.Get(ctx, job.ID))
+	})
+
+	s.AddTool(mcp.NewTool("queue_order",
+		mcp.WithDescription("The pending jobs in the order they will run: {jobs:[{index (1 = next), id, owner, priority, server, steps, restart_before (the model server is restarted before this job)}]}."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		entries, err := svc.Order(ctx)
+		return result(map[string]any{"jobs": entries}, err)
+	})
+
+	s.AddTool(mcp.NewTool("queue_wait",
+		mcp.WithDescription("Wait until something in the queue changes (a job submitted, started, finished, moved; a step finished; pause, halt), or until the wait runs out. Returns {seq, changed}. Pass the seq from the last answer (or from queue_status) as since; since 0 answers at once with the current seq. Use this instead of polling job_get in a loop: call queue_wait, then job_get."),
+		mcp.WithNumber("since", mcp.Description("The seq last seen (default 0: answer at once)")),
+		mcp.WithNumber("wait_seconds", mcp.Description("Longest wait, 0 to 50 seconds (default 25)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		wait := min(max(req.GetInt("wait_seconds", 25), 0), 50)
+		return result(svc.WaitChange(ctx, int64(req.GetFloat("since", 0)), time.Duration(wait)*time.Second), nil)
+	})
+
 	queue := func(do func(context.Context) error) server.ToolHandlerFunc {
 		return func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if do != nil {
@@ -126,7 +171,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 			return result(svc.Queue(ctx))
 		}
 	}
-	const queueReturns = " Returns the queue state: {paused, halted (a fatal error code; the runner waits until an operator clears it), installed (baseline or variant), installed_job, current_job, current_state, current_step, elapsed_seconds, counts by state}."
+	const queueReturns = " Returns the queue state: {paused, halted (a fatal error code; the runner waits until an operator clears it), installed (baseline or variant), installed_job, installed_server (the variant's edits), current_job, current_state, current_step, elapsed_seconds, mem_available_gib (the memory guard's last reading), seq (the change counter for queue_wait), counts by state}."
 	s.AddTool(mcp.NewTool("queue_status", mcp.WithDescription("The queue and the runner right now."+queueReturns)), queue(nil))
 	s.AddTool(mcp.NewTool("queue_pause", mcp.WithDescription("Pause the queue: the runner finishes the job it is working on, restores and verifies the baseline server, then waits. Jobs can still be submitted."+queueReturns)), queue(svc.Pause))
 	s.AddTool(mcp.NewTool("queue_resume", mcp.WithDescription("Resume a paused queue."+queueReturns)), queue(svc.Resume))
@@ -164,7 +209,9 @@ func result(v any, err error) (*mcp.CallToolResult, error) {
 		case errors.Is(err, domain.ErrAlreadyExists):
 			return mcp.NewToolResultError("a job with this id already exists; ids are never reused"), nil
 		case errors.Is(err, domain.ErrNotPending):
-			return mcp.NewToolResultError("the job is not pending; only a pending job's priority can be changed"), nil
+			return mcp.NewToolResultError("the job is not pending; only a pending job can be reprioritized or moved"), nil
+		case errors.Is(err, domain.ErrNotRequeueable):
+			return mcp.NewToolResultError("only a failed or cancelled job can be requeued"), nil
 		case errors.Is(err, domain.ErrAlreadyFinished):
 			return mcp.NewToolResultError("the job is already finished"), nil
 		case errors.Is(err, domain.ErrNoBaseline):

@@ -17,32 +17,50 @@ import (
 	"nexus/internal/domain"
 )
 
-// SSHConfig says how to reach the test machine and where its unit lives.
-type SSHConfig struct {
-	Wrapper string        // a script called as: wrapper '<bash script>'
-	Unit    string        // unit path, relative to the remote home directory
-	Backup  string        // backup path, relative to the remote home directory
+// ShellConfig says where the model server's unit lives and how commands reach its machine.
+type ShellConfig struct {
+	Wrapper string        // SSH only: a script called as: wrapper '<bash script>'
+	Unit    string        // unit path, relative to the home directory on the test machine
+	Backup  string        // backup path, relative to that home directory
 	Service string        // the systemd user service
 	Timeout time.Duration // per command
 }
 
-// SSH runs a fixed set of commands on the test machine through the wrapper script. The only
-// job-derived text that reaches the remote shell is the base64 of the rendered unit,
-// validated volume directories and a validated image reference.
-type SSH struct {
-	cfg SSHConfig
-	pre string
+// Shell controls the test machine with a fixed set of bash commands. It has two forms: local
+// (the daemon runs on the test machine, as the user that owns the model server's unit) and
+// SSH (the commands go through a wrapper script to another machine). The only job-derived
+// text that reaches the shell is the base64 of the rendered unit, validated volume
+// directories and a validated image reference.
+type Shell struct {
+	cfg  ShellConfig
+	pre  string
+	argv func(script string) []string
 }
 
-var _ domain.Machine = (*SSH)(nil)
+var _ domain.Machine = (*Shell)(nil)
 
 var serviceRE = regexp.MustCompile(`^[A-Za-z0-9_.@-]+\.service$`)
 
-// NewSSH checks the configuration and returns the adapter.
-func NewSSH(cfg SSHConfig) (*SSH, error) {
+// NewSSH returns the adapter that reaches the test machine through the wrapper script.
+func NewSSH(cfg ShellConfig) (*Shell, error) {
 	if st, err := os.Stat(cfg.Wrapper); err != nil || st.IsDir() {
 		return nil, fmt.Errorf("machine.ssh_wrapper %q is not a file", cfg.Wrapper)
 	}
+	wrapper := cfg.Wrapper
+	return newShell(cfg, func(script string) []string { return []string{wrapper, script} })
+}
+
+// NewLocal returns the adapter for a daemon that runs on the test machine itself: the same
+// commands, run by a local bash, with no SSH.
+func NewLocal(cfg ShellConfig) (*Shell, error) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		return nil, errors.New("machine.kind local needs bash on PATH")
+	}
+	return newShell(cfg, func(script string) []string { return []string{bash, "-c", script} })
+}
+
+func newShell(cfg ShellConfig, argv func(string) []string) (*Shell, error) {
 	if !domain.ValidRelPath(cfg.Unit) || !domain.ValidRelPath(cfg.Backup) {
 		return nil, errors.New("machine.unit and machine.backup must be plain paths relative to the home directory")
 	}
@@ -53,18 +71,19 @@ func NewSSH(cfg SSHConfig) (*SSH, error) {
 		cfg.Timeout = time.Minute
 	}
 	pre := fmt.Sprintf(`set -u; U="$HOME/%s"; B="$HOME/%s"; S=%s; `, cfg.Unit, cfg.Backup, cfg.Service)
-	return &SSH{cfg: cfg, pre: pre}, nil
+	return &Shell{cfg: cfg, pre: pre, argv: argv}, nil
 }
 
 // run executes one fixed script. Exit status 255 is ssh itself failing and is retried.
-func (m *SSH) run(ctx context.Context, script string, timeout time.Duration) (string, error) {
+func (m *Shell) run(ctx context.Context, script string, timeout time.Duration) (string, error) {
 	if timeout <= 0 {
 		timeout = m.cfg.Timeout
 	}
 	last := ""
 	for attempt := 0; attempt < 3; attempt++ {
 		cctx, cancel := context.WithTimeout(ctx, timeout)
-		cmd := exec.CommandContext(cctx, m.cfg.Wrapper, m.pre+script)
+		argv := m.argv(m.pre + script)
+		cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.WaitDelay = 5 * time.Second
@@ -106,7 +125,7 @@ func shaOf(out string) (string, error) {
 	return s, nil
 }
 
-func (m *SSH) UnitSHA(ctx context.Context) (string, error) {
+func (m *Shell) UnitSHA(ctx context.Context) (string, error) {
 	out, err := m.run(ctx, `sha256sum "$U" | cut -d" " -f1`, 0)
 	if err != nil {
 		return "", err
@@ -114,7 +133,7 @@ func (m *SSH) UnitSHA(ctx context.Context) (string, error) {
 	return shaOf(out)
 }
 
-func (m *SSH) BackupSHA(ctx context.Context) (string, error) {
+func (m *Shell) BackupSHA(ctx context.Context) (string, error) {
 	out, err := m.run(ctx, `if [ -f "$B" ]; then sha256sum "$B" | cut -d" " -f1; else echo none; fi`, 0)
 	if err != nil {
 		return "", err
@@ -122,21 +141,21 @@ func (m *SSH) BackupSHA(ctx context.Context) (string, error) {
 	return shaOf(out)
 }
 
-func (m *SSH) ReadUnit(ctx context.Context) (string, error) { return m.run(ctx, `cat "$U"`, 0) }
+func (m *Shell) ReadUnit(ctx context.Context) (string, error) { return m.run(ctx, `cat "$U"`, 0) }
 
-func (m *SSH) ReadBackup(ctx context.Context) (string, error) { return m.run(ctx, `cat "$B"`, 0) }
+func (m *Shell) ReadBackup(ctx context.Context) (string, error) { return m.run(ctx, `cat "$B"`, 0) }
 
-func (m *SSH) BackupUnit(ctx context.Context) error {
+func (m *Shell) BackupUnit(ctx context.Context) error {
 	_, err := m.run(ctx, `mkdir -p "$(dirname "$B")" && cp -f "$U" "$B"`, 0)
 	return err
 }
 
-func (m *SSH) RestoreBackup(ctx context.Context) error {
+func (m *Shell) RestoreBackup(ctx context.Context) error {
 	_, err := m.run(ctx, `cp -f "$B" "$U"`, 0)
 	return err
 }
 
-func (m *SSH) WriteUnit(ctx context.Context, text string, mkdirs []string) error {
+func (m *Shell) WriteUnit(ctx context.Context, text string, mkdirs []string) error {
 	var sb strings.Builder
 	for _, d := range mkdirs {
 		if !domain.ValidRelPath(d) {
@@ -153,13 +172,13 @@ func (m *SSH) WriteUnit(ctx context.Context, text string, mkdirs []string) error
 // RestartService stops the service and starts it without waiting: the runner waits for the
 // server's health itself. reset-failed clears the unit's start-rate counter (StartLimitBurst)
 // so back-to-back jobs can start.
-func (m *SSH) RestartService(ctx context.Context) error {
+func (m *Shell) RestartService(ctx context.Context) error {
 	_, err := m.run(ctx, `systemctl --user daemon-reload && { systemctl --user stop "$S"; `+
 		`systemctl --user reset-failed "$S" 2>/dev/null; systemctl --user start --no-block "$S"; }`, max(3*time.Minute, m.cfg.Timeout))
 	return err
 }
 
-func (m *SSH) ServiceState(ctx context.Context) (string, error) {
+func (m *Shell) ServiceState(ctx context.Context) (string, error) {
 	out, err := m.run(ctx, `systemctl --user is-active "$S" || true`, 0)
 	if err != nil {
 		return "", err
@@ -171,7 +190,7 @@ func (m *SSH) ServiceState(ctx context.Context) (string, error) {
 	return s, nil
 }
 
-func (m *SSH) ImageExists(ctx context.Context, ref string) (bool, error) {
+func (m *Shell) ImageExists(ctx context.Context, ref string) (bool, error) {
 	if !domain.ValidImageRef(ref) {
 		return false, fmt.Errorf("%w (bad image reference)", domain.ErrMachine)
 	}
@@ -179,7 +198,7 @@ func (m *SSH) ImageExists(ctx context.Context, ref string) (bool, error) {
 	return strings.TrimSpace(out) == "yes", err
 }
 
-func (m *SSH) MemAvailableGiB(ctx context.Context) (float64, error) {
+func (m *Shell) MemAvailableGiB(ctx context.Context) (float64, error) {
 	out, err := m.run(ctx, `awk '/^MemAvailable:/ {printf "%.2f\n", $2/1048576}' /proc/meminfo`, 0)
 	if err != nil {
 		return 0, err
@@ -191,7 +210,7 @@ func (m *SSH) MemAvailableGiB(ctx context.Context) (float64, error) {
 	return f, nil
 }
 
-func (m *SSH) Now(ctx context.Context) (string, error) {
+func (m *Shell) Now(ctx context.Context) (string, error) {
 	out, err := m.run(ctx, `date "+%F %T"`, 0)
 	if err != nil {
 		return "", err
@@ -205,7 +224,7 @@ func (m *SSH) Now(ctx context.Context) (string, error) {
 
 // Journal counts log lines on the test machine and returns only the counts and the
 // key=value tokens of the event=configured line: no log text leaves the machine.
-func (m *SSH) Journal(ctx context.Context, since string) (domain.JournalCounts, error) {
+func (m *Shell) Journal(ctx context.Context, since string) (domain.JournalCounts, error) {
 	if !domain.ValidStamp(since) {
 		return domain.JournalCounts{}, fmt.Errorf("%w (bad journal start time)", domain.ErrMachine)
 	}
@@ -219,4 +238,4 @@ func (m *SSH) Journal(ctx context.Context, since string) (domain.JournalCounts, 
 	return parseJournal(strings.NewReader(out)), nil
 }
 
-func (m *SSH) Close() error { return nil }
+func (m *Shell) Close() error { return nil }

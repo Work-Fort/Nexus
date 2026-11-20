@@ -27,6 +27,7 @@ type Runner struct {
 
 	wakeCh   chan struct{}
 	cancelCh chan string
+	changes  *Changes
 
 	mu  sync.Mutex
 	cur domain.QueueState // CurrentJob, CurrentState, CurrentStep, CurrentSince only
@@ -68,6 +69,7 @@ func (r *Runner) snapshot() domain.QueueState {
 func (r *Runner) setCurrent(job, state, step string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.changes.bump()
 	if job == "" {
 		r.cur = domain.QueueState{}
 		return
@@ -137,7 +139,7 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	if job != nil {
 		return true, r.runJob(ctx, work, job, true)
 	}
-	job, err = r.store.NextPending(work, r.ms.InstalledKey)
+	job, err = r.store.NextPending(work, installedKey(r.ms))
 	if errors.Is(err, domain.ErrNotFound) {
 		_, err := r.restoreBaseline(work, false)
 		return false, err
@@ -483,6 +485,13 @@ func (r *Runner) collectSpans(ctx context.Context, job *domain.Job, rec *domain.
 	}
 }
 
+// setGuard records the latest guard reading for status displays.
+func (r *Runner) setGuard(mem, floor float64) {
+	r.mu.Lock()
+	r.cur.MemAvailableGiB, r.cur.MinMemAvailableGiB = &mem, floor
+	r.mu.Unlock()
+}
+
 // runStep runs one step under the guards and returns its outcome.
 func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobDeadline time.Time) string {
 	step := job.Spec.Steps[i]
@@ -517,7 +526,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 	if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
 		return finish(domain.OutcomeCancelled)
 	}
-	proc, err := r.steps.Start(work, domain.StepCommand{Argv: argv, Dir: tool.Cwd, LogPath: rec.Log})
+	proc, err := r.steps.Start(work, domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: tool.Env, LogPath: rec.Log})
 	if err != nil {
 		return finish(domain.OutcomeSpawnFailed)
 	}
@@ -549,6 +558,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			return ""
 		}
 		misses = 0
+		r.setGuard(mem, job.Spec.Guards.MinMemAvailableGiB)
 		if rec.MinMemSeenGiB == nil || mem < *rec.MinMemSeenGiB {
 			rec.MinMemSeenGiB = &mem
 		}

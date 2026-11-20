@@ -105,7 +105,7 @@ server:
 baseline:
   unit_sha256: %s
 machine:
-  adapter: fake
+  kind: fake
   fake_root: %s
 results_root: %s
 ntfy:
@@ -166,8 +166,8 @@ func (d *Daemon) wait(sig syscall.Signal, grace time.Duration) {
 	}
 	pgid := d.cmd.Process.Pid // pgid == pid because of Setpgid
 	_ = syscall.Kill(-pgid, sig)
-	done := make(chan error, 1)
-	go func() { done <- d.cmd.Wait() }()
+	done := make(chan struct{})
+	go func() { _ = d.cmd.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(grace):

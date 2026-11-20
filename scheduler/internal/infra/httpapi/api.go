@@ -20,7 +20,7 @@ import (
 // Register adds the REST routes to mux.
 func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChecker, version string) huma.API {
 	cfg := huma.DefaultConfig("nexus", version)
-	cfg.Info.Description = "Experiment queue for an inference test machine. Loopback only."
+	cfg.Info.Description = "Experiment queue for an inference test machine. There is no authentication: the API is open to anything that can reach the listen address."
 	api := humago.New(mux, cfg)
 	mux.HandleFunc("GET /v1/health", HandleHealth(checker))
 	registerJobRoutes(api, svc)
@@ -56,7 +56,9 @@ func mapDomainErr(err error) error {
 	case errors.Is(err, domain.ErrAlreadyExists):
 		return huma.Error409Conflict("a job with this id already exists; ids are never reused")
 	case errors.Is(err, domain.ErrNotPending):
-		return huma.Error409Conflict("the job is not pending; only a pending job's priority can be changed")
+		return huma.Error409Conflict("the job is not pending; only a pending job can be reprioritized or moved")
+	case errors.Is(err, domain.ErrNotRequeueable):
+		return huma.Error409Conflict("only a failed or cancelled job can be requeued")
 	case errors.Is(err, domain.ErrAlreadyFinished):
 		return huma.Error409Conflict("the job is already finished")
 	case errors.Is(err, domain.ErrNoBaseline):
@@ -71,6 +73,16 @@ func mapDomainErr(err error) error {
 // REST, MCP and CLI input get exactly the same validation.
 type jobDocInput struct {
 	RawBody []byte `contentType:"application/json"`
+}
+
+type submitInput struct {
+	DryRun  bool   `query:"dry_run" doc:"Check and render only: say where the job would land, store nothing"`
+	RawBody []byte `contentType:"application/json"`
+}
+
+type submitOutput struct {
+	Status int
+	Body   any
 }
 
 type jobIDInput struct {
@@ -108,12 +120,23 @@ func detail(ctx context.Context, svc *service.Service, id string) (*jobOutput, e
 func registerJobRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs", OperationID: "submit-job",
 		Summary: "Check a job document and queue it", DefaultStatus: http.StatusCreated, MaxBodyBytes: 1 << 20, SkipValidateBody: true},
-		func(ctx context.Context, in *jobDocInput) (*jobOutput, error) {
+		func(ctx context.Context, in *submitInput) (*submitOutput, error) {
+			if in.DryRun {
+				res, err := svc.DryRun(ctx, in.RawBody)
+				if err != nil {
+					return nil, mapDomainErr(err)
+				}
+				return &submitOutput{Status: http.StatusOK, Body: res}, nil
+			}
 			job, err := svc.Submit(ctx, in.RawBody)
 			if err != nil {
 				return nil, mapDomainErr(err)
 			}
-			return detail(ctx, svc, job.ID)
+			d, err := svc.Get(ctx, job.ID)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &submitOutput{Status: http.StatusCreated, Body: d}, nil
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/validate", OperationID: "validate-job",
@@ -195,6 +218,31 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			return detail(ctx, svc, in.ID)
 		})
 
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/move", OperationID: "move-job",
+		Summary: "Move a pending job within its priority level: to the top or bottom, or before or after another pending job of the same priority"},
+		func(ctx context.Context, in *struct {
+			ID   string `path:"id" maxLength:"48"`
+			Body struct {
+				To  string `json:"to" enum:"top,bottom,before,after"`
+				Ref string `json:"ref,omitempty" maxLength:"48" doc:"The other job, for before and after"`
+			}
+		}) (*jobOutput, error) {
+			if _, err := svc.Move(ctx, in.ID, in.Body.To, in.Body.Ref); err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return detail(ctx, svc, in.ID)
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/requeue", OperationID: "requeue-job",
+		Summary: "Queue a failed or cancelled job again: a new job with the same document, marked as the next attempt", DefaultStatus: http.StatusCreated},
+		func(ctx context.Context, in *jobIDInput) (*jobOutput, error) {
+			job, err := svc.Requeue(ctx, in.ID)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return detail(ctx, svc, job.ID)
+		})
+
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/job-format", OperationID: "get-job-format",
 		Summary: "The job document format: fields, allowlisted tools, server rules, guard defaults"},
 		func(ctx context.Context, _ *struct{}) (*struct{ Body domain.JobFormat }, error) {
@@ -217,6 +265,33 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue", OperationID: "get-queue",
 		Summary: "Queue state: paused or halted, what is installed, the current job and step, counts by state"},
 		func(ctx context.Context, _ *struct{}) (*queueOutput, error) { return state(ctx) })
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue/order", OperationID: "get-queue-order",
+		Summary: "The pending jobs in the order they will run, with a mark where the model server will be restarted"},
+		func(ctx context.Context, _ *struct{}) (*struct {
+			Body struct {
+				Jobs []service.QueueEntry `json:"jobs"`
+			}
+		}, error) {
+			entries, err := svc.Order(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &struct {
+				Body struct {
+					Jobs []service.QueueEntry `json:"jobs"`
+				}
+			}{}
+			out.Body.Jobs = entries
+			return out, nil
+		})
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/changes", OperationID: "wait-for-change",
+		Summary: "Long poll: answers when the queue has changed since the counter value given, or after the wait. The counter is also in the queue state (seq)"},
+		func(ctx context.Context, in *struct {
+			Since int64 `query:"since" doc:"The counter value last seen; 0 answers at once"`
+			Wait  int   `query:"wait" default:"25" minimum:"0" maximum:"60" doc:"Seconds to wait at most"`
+		}) (*struct{ Body service.ChangeResult }, error) {
+			return &struct{ Body service.ChangeResult }{Body: svc.WaitChange(ctx, in.Since, time.Duration(in.Wait)*time.Second)}, nil
+		})
 	for _, a := range []struct {
 		name, summary string
 		do            func(context.Context) error

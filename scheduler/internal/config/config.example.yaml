@@ -4,12 +4,22 @@
 # between levels (server.base_url is NEXUS_SERVER__BASE_URL).
 # Keys marked REQUIRED have no default; the daemon names the missing one and stops.
 
-# Where the daemon serves its REST API and MCP endpoint. Loopback only.
-listen: 127.0.0.1:7391
+# Where the daemon serves its REST API, its MCP endpoint and its web page. One address, never
+# every interface. The default is loopback. On the test machine, set this machine's VPN
+# address (the output of your VPN's address command, then :8377) so other machines can reach it. There is no
+# authentication: anything that can reach the address can use the queue.
+listen: 127.0.0.1:8377
+# If the address does not exist yet when the daemon starts (a VPN address right after
+# boot), the daemon retries for this long before giving up.
+listen_wait: 3m
+
+# Where the client verbs and "nexus mcp" reach the daemon. Set this (or NEXUS_URL) on
+# machines that only run clients. Default: http://<listen>.
+url: ""                   # for example http://head.example.internal:8377
 
 server:
   # REQUIRED. Where the experiment tools and the runner reach the model server.
-  base_url: ""            # for example http://head.example.internal:8080
+  base_url: ""            # for example http://127.0.0.1:8080 when the daemon runs beside the server
   health_path: /health
   health_timeout: 15m     # how long a restarted server may take to answer
   health_poll: 10s
@@ -23,7 +33,11 @@ baseline:
   n_ctx: 204800
 
 machine:
-  adapter: ssh            # ssh, or fake (a local directory; for tests and dry runs)
+  # local: the daemon runs on the test machine, as the user that owns the model server's
+  #        unit, and runs systemctl --user, journalctl --user and podman itself (the normal way)
+  # ssh:   the daemon runs elsewhere and reaches the test machine through ssh_wrapper
+  # fake:  a local directory stands in for the machine (tests and dry runs)
+  kind: local
   # REQUIRED for ssh. A script called as: wrapper '<bash script>'. It runs the script on
   # the test machine (for example: printf '%s\n' "$1" | ssh -o BatchMode=yes user@host bash -s).
   ssh_wrapper: ""
@@ -71,6 +85,7 @@ log_level: info           # debug, info, warn, error
 # REQUIRED. The allowlist of experiment tools. A job step names one of these.
 #   argv         run as is, then the job's args, then the injected flags; use absolute paths
 #   cwd          working directory
+#   env          variables added to the tool's environment (for example where its cases live)
 #   subcommands  the job's first argument must be one of these
 #   inject       flag -> out (the step's result directory), job_dir, job_id, server_flags or
 #                base_url; a job may not pass an injected flag itself
@@ -82,6 +97,7 @@ tools: {}
 #  compaction_cost:
 #    argv: [python3, -I, /path/to/repo/docs/inference/compaction/compaction_cost.py]
 #    cwd: /path/to/repo/docs/inference/compaction
+#    env: {COMPACTION_DATA_DIR: /path/to/benchmark/compaction}
 #    subcommands: [exp1, exp3]
 #    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
 #    forbid: ["--models"]
