@@ -45,9 +45,12 @@ type Tool struct {
 	Flags            []string            `koanf:"flags"`
 	Allow            []string            `koanf:"allow"`
 	// NeedsServer (default true): false marks a tool that does not use the model server.
-	NeedsServer  *bool `koanf:"needs_server"`
-	BuildsImages bool  `koanf:"builds_images"`
-	Resumable    bool  `koanf:"resumable"`
+	NeedsServer *bool `koanf:"needs_server"`
+	// Pause: "progress" (default) or "file". PauseWait: how long a pause by file waits.
+	Pause        string        `koanf:"pause"`
+	PauseWait    time.Duration `koanf:"pause_wait"`
+	BuildsImages bool          `koanf:"builds_images"`
+	Resumable    bool          `koanf:"resumable"`
 }
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
@@ -314,6 +317,20 @@ func (c *Config) Validate(path string) error {
 			return errors.New("config: limits.companions: each must be a service unit name other than the model server's own")
 		}
 	}
+	for name, t := range c.Tools {
+		switch t.Pause {
+		case "", domain.PauseByProgress:
+		case domain.PauseByFile:
+			if !t.Resumable {
+				return errors.New("config: tools." + name + ".pause: file needs resumable: true (the step runs again after the pause)")
+			}
+		default:
+			return errors.New("config: tools." + name + ".pause must be progress or file")
+		}
+		if t.PauseWait < 0 {
+			return errors.New("config: tools." + name + ".pause_wait must not be negative")
+		}
+	}
 	if c.Limits.LocalImageName != "" && !domain.ValidImageName(c.Limits.LocalImageName) {
 		return errors.New("config: limits.local_image_name: a repository name such as localhost/gufo-runtime, without a tag")
 	}
@@ -372,7 +389,8 @@ func (c *Config) Policy() *domain.Policy {
 	for name, t := range c.Tools {
 		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
 			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow,
-			NoServer: t.NeedsServer != nil && !*t.NeedsServer, BuildsImages: t.BuildsImages}
+			NoServer: t.NeedsServer != nil && !*t.NeedsServer, BuildsImages: t.BuildsImages,
+			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second)}
 	}
 	return &domain.Policy{
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,

@@ -251,6 +251,8 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 		res.LosesUnit, res.RestartsStep = true, !resumable
 	case !resumable:
 		return nil, domain.ErrPauseNotResumable
+	case s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Pause == domain.PauseByFile:
+		res.Wait = "tasks" // the tool is asked by file and exits by itself
 	case job.Run.Steps[cur].Progress != nil:
 		res.Wait = "unit"
 	default:

@@ -478,6 +478,23 @@ Below 760 px the job tables turn into one card per job.
 To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API
 calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it.
 
+### After a deploy
+
+A page that is open while a new version is deployed picks the new page up by itself. The
+daemon gives the page it serves a build id (the start of a sha256 over the embedded files),
+writes it into `index.html` and sends it with every queue state (`ui_build`). When an open
+page sees another id than its own, it loads itself again, once, on the same address
+(the `#/...` route stays). It does not do that under your hands: while a dialog is open or
+text is typed somewhere, it shows "New version available" above the page's head, with a
+Reload button, and reloads when the dialog is closed. If the page still is not the new
+build after that reload, it says so and stops; it never reloads in a loop. The foot of the
+page shows its build ("page 3f9c0a1b22de").
+
+`index.html` is served with `Cache-Control: no-cache`, and the files under `/ui/assets/`,
+whose names carry a hash of their content, with a year's lifetime and `immutable`: a reload
+always gets the new bundle. `NEXUS_UI_BUILD` replaces the id; it exists for the page's
+own tests.
+
 ### Progress
 
 The page, `status`, `queue_status` and `job_get` say how far the running job and the queue
@@ -532,6 +549,26 @@ ID` pauses the **job that is running**, part-way, and keeps its results:
 - Only tools marked `resumable` can be paused mid-step. For any other tool a graceful
   pause is refused; `--now` is accepted, and the step then starts from the beginning on
   resume. The confirmation says that too.
+- **Tools that run several things at once (`pause: file`).** Stopping such a tool by signal
+  when one unit finishes would kill the others in flight. A tool marked `pause: file` in
+  the configuration is asked instead:
+  - The queue creates `pause.request` in the step's result directory (the `--out`
+    directory), in one move. It holds the UTC time and the reason as JSON,
+    `{"at":"2026-11-20T18:04:11Z","reason":"pause-job"}`; the tool only needs to see that
+    it is there.
+  - The tool finishes what is running, starts nothing new, and exits with status 75. The
+    queue takes exit 75 after a request as "paused cleanly": the job is paused, nothing is
+    counted as failed, and the step runs again on resume (the tool must be `resumable`).
+    Exit 75 without a request is a failure like any other exit.
+  - Meanwhile status and the page say "pausing: waiting for running tasks to finish" and
+    for how long (`pausing: "tasks"`, `pausing_since`, `pausing_limit_seconds` in the
+    queue state).
+  - `pause_wait` (default 30 minutes) limits the wait. Past it the step is stopped by
+    SIGTERM as for any other tool, and the step's record says `pause_forced: true`.
+  - `resume-job` before the tool has exited takes the pause back and removes the file: a
+    tool should treat a request file that disappears as withdrawn and carry on.
+  - A resume removes a request file left in the directory before the step starts.
+  - `--now` writes no file and signals at once.
 
 While a job is paused, the server is either held or yielded, chosen per pause:
 

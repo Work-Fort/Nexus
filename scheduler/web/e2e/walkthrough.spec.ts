@@ -1102,3 +1102,96 @@ test("27 an image built on the machine: a build with Gufo stopped, then a job fr
   await shot(page, "27d-tag-rebuilt");
   await d.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job && !q.server_stopped);
 });
+
+test("27b a tool that runs several things at once is asked to pause by a file", async ({ page }) => {
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
+  await d.submit({ id: "many", owner: "walk", steps: [{ tool: "multi", args: ["exp1", "--spans", "6", "--sleep", "5", "--progress", "yes", "--honour-pause"] }] });
+  await d.waitQueue("the tool says how far it is", (q) => q.current_job === "many" && !!q.progress?.report);
+  await open(page, "#/job/many");
+  const head = page.locator(".ls-pagehead");
+  await button(head, "pause-job").click();
+  await head.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
+  await expect(page.locator("void-toast")).toContainText("Its tool is asked to finish the tasks that are running");
+  const badge = head.locator("[data-field='pausing']");
+  await expect(badge).toContainText("pausing: waiting for running tasks to finish");
+  await expect(badge).toContainText(/· \d+ s/, { timeout: 10_000 }); // how long it has waited
+  await expect(badge).toContainText("stopped by signal after 5 min");
+  await expect(button(head, "keep-running")).toBeVisible();
+  await shot(page, "27e-waiting-for-running-tasks");
+  const q = await d.api("GET", "/v1/queue");
+  expect(q.pausing).toBe("tasks");
+  expect(q.pausing_limit_seconds).toBe(300);
+  expect(Date.parse(q.pausing_since)).toBeGreaterThan(Date.now() - 60_000);
+  await open(page);
+  await expect(card(page, "Running now").locator("[data-field='pausing']")).toContainText("pausing: waiting for running tasks to finish");
+  // the tool finishes the span it is on and exits by itself: a clean pause
+  const paused = await d.waitJob("many", "paused");
+  expect(paused.run.steps[0].exit).toBe(75);
+  expect(paused.run.steps[0].pause_forced ?? false).toBe(false);
+  await d.api("POST", "/v1/jobs/many/cancel");
+  await d.waitJob("many", "cancelled");
+});
+
+test("28 an open page picks up a new build of itself after a deploy", async ({ page }) => {
+  expectProblems(/request failed/, /ERR_CONNECTION_REFUSED/, /Failed to load resource/); // while the daemon is down
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
+  const build = page.locator(".ls-foot [data-field='ui-build']");
+  const notice = page.locator("[data-card='new-version']");
+  const deploy = async (id: string) => {
+    await d.stop();
+    d.env.NEXUS_UI_BUILD = id; // the same binary stands for another build of the page
+    await d.start();
+  };
+  const marked = () => page.evaluate(() => (window as any).__walk === true);
+
+  // nothing open: the page loads itself again, on the same route
+  await open(page, "#/states");
+  const first = (await build.textContent())!.trim();
+  expect(first).toMatch(/^page [0-9a-f]{12}$/); // a hash of the embedded files
+  expect((await d.api("GET", "/v1/queue")).ui_build).toBe(first.slice(5));
+  await page.evaluate(() => ((window as any).__walk = true));
+  await deploy("walk-build-2");
+  await expect(build).toHaveText("page walk-build-2", { timeout: 40_000 });
+  expect(await marked()).toBe(false); // a real reload: the old page's memory is gone
+  expect(new URL(page.url()).hash).toBe("#/states");
+  await expect(page.locator("[data-card='states-now']")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await shot(page, "28a-reloaded-by-itself");
+
+  // a dialog with typed text is open: a notice, and the reload waits for the dialog
+  await button(page, "new-state").click();
+  const form = page.locator("[data-card='state-form']");
+  await form.locator("void-input[data-field='name'] input").fill("typed-but-not-saved");
+  await page.evaluate(() => ((window as any).__walk = true));
+  await deploy("walk-build-3");
+  await expect(notice).toContainText("New version available. The page reloads by itself when the dialog", { timeout: 40_000 });
+  await page.waitForTimeout(1500);
+  expect(await marked()).toBe(true); // not reloaded under the dialog
+  await expect(form.locator("void-input[data-field='name'] input")).toHaveValue("typed-but-not-saved");
+  await expect(build).toHaveText("page walk-build-2");
+  await shot(page, "28b-new-version-while-a-dialog-is-open");
+  await button(form, "keep-it").click();
+  await expect(build).toHaveText("page walk-build-3", { timeout: 20_000 });
+  expect(await marked()).toBe(false);
+  expect(new URL(page.url()).hash).toBe("#/states");
+
+  // never a loop: a page that already reloaded for a build and still is not that build says so and stops
+  await page.evaluate(() => {
+    sessionStorage.setItem("nexus.reloaded-for", "walk-build-4");
+    (window as any).__walk = true;
+  });
+  await deploy("walk-build-4");
+  await expect(notice).toContainText("this page still runs the old one after a reload", { timeout: 40_000 });
+  await page.waitForTimeout(1500);
+  expect(await marked()).toBe(true);
+  await shot(page, "28c-no-reload-loop");
+  await button(notice, "reload").click();
+  await expect(build).toHaveText("page walk-build-4", { timeout: 20_000 });
+  await expect(notice).toHaveCount(0);
+
+  // the page file is always asked for again; the hashed files are kept
+  const index = await page.request.get(d.url + "/ui/");
+  expect(index.headers()["cache-control"]).toBe("no-cache");
+  const asset = (await index.text()).match(/\/ui\/assets\/[^"]+\.js/)![0];
+  expect((await page.request.get(d.url + asset)).headers()["cache-control"]).toContain("immutable");
+});

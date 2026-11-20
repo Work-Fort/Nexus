@@ -70,6 +70,14 @@ func FakeTool(resumable bool) domain.Tool {
 // LocalImageName is the repository of locally built images in the tests' policy.
 const LocalImageName = "localhost/gufo-runtime"
 
+// multiTool stands for a tool that runs several things at once and is paused by a request
+// file. Its pause_wait is short, so that the forced path can be tested.
+func multiTool() domain.Tool {
+	t := FakeTool(true)
+	t.Pause, t.PauseWaitSeconds = domain.PauseByFile, 2
+	return t
+}
+
 // buildTool stands for a tool that builds images and does not use the model server.
 func buildTool() domain.Tool {
 	t := FakeTool(true)
@@ -84,6 +92,7 @@ func Policy(port int) *domain.Policy {
 			"fake":  FakeTool(true),
 			"plain": FakeTool(false),
 			"build": buildTool(),
+			"multi": multiTool(),
 			"bench": {Argv: []string{"python3", "-I", Testdata("fake_tool.py")}, Subcommands: []string{"run"},
 				Forbid: []string{"--models"}, Restrict: map[string][]string{"--model-label": {"qwen", "qwen-fast"}}},
 		},

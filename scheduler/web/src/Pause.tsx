@@ -18,7 +18,9 @@ async function pauseJob(id: string, now: boolean, server: string) {
     ? "Stopped now. Its tool cannot resume: the step starts from the beginning on resume."
     : r.loses_unit
       ? "Stopped now. The unit in flight is lost and is done again on resume."
-      : r.wait === "unit"
+      : r.wait === "tasks"
+        ? "Its tool is asked to finish the tasks that are running and to start no new ones; the job pauses when it exits."
+        : r.wait === "unit"
         ? "Pausing after the current unit."
         : "Pausing when this step ends: its tool reports no progress.";
   toast(`${r.job}: ${when} ${r.server === "yield" ? "The baseline is restored and other jobs run." : "The variant stays installed and no other job runs."}`);

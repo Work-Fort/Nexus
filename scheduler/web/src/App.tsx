@@ -1,6 +1,6 @@
 import { Match, Show, Switch, onCleanup, onMount } from "solid-js";
 import { useTheme } from "@voidable/ui-solid";
-import { follow, online, queue, route } from "./store";
+import { follow, newBuild, online, ownBuild, queue, reloadNow, route } from "./store";
 import { Main } from "./Main";
 import { JobView } from "./JobView";
 import { Submit } from "./Submit";
@@ -69,6 +69,21 @@ export function App() {
             <span>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</span>
           </void-alert>
         </Show>
+        <Show when={newBuild()}>
+          <void-alert color="info" data-card="new-version">
+            <span class="ls-row">
+              <span>
+                {newBuild() === "busy"
+                  ? "New version available. The page reloads by itself when the dialog or the text you are typing is closed."
+                  : "New version available, but this page still runs the old one after a reload. Reload again, or clear the browser's cache for this page."}
+              </span>
+              <span class="ls-grow" />
+              <void-button data-action="reload" size="sm" on:void-click={reloadNow}>
+                Reload
+              </void-button>
+            </span>
+          </void-alert>
+        </Show>
         <Show when={queue()?.open_listen}>
           <void-alert color="warning">
             <span>
@@ -98,6 +113,12 @@ export function App() {
             <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
               nexus {queue()?.version}
             </span>
+            <Show when={ownBuild}>
+              {" "}
+              <span class="ls-mono" data-field="ui-build" title="The build of this page">
+                page {ownBuild}
+              </span>
+            </Show>
             {queue()?.steps_detached ? " · a restart of the daemon leaves a running job alone" : " · a restart of the daemon interrupts a running job"}
           </Show>
         </p>

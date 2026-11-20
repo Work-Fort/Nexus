@@ -23,6 +23,9 @@ ap.add_argument("--models", default="")
 # a stand-in for a build tool: it does not use the model server (and says when it answers
 # although it should be down), and it can put an image into the fake machine's store
 ap.add_argument("--no-server", action="store_true")
+# a tool that pauses by request file: it finishes the span it is on, starts no new one,
+# and exits 75 when <out>/pause.request is there
+ap.add_argument("--honour-pause", action="store_true")
 ap.add_argument("--image-store", default="")
 ap.add_argument("--image", default="")
 ap.add_argument("--progress", default="no", choices=["no", "yes", "bad"])
@@ -62,6 +65,8 @@ progress(done)
 for i, p in enumerate(names):
     if p.exists():
         continue
+    if a.honour_pause and (out / "pause.request").exists():
+        sys.exit(75)
     time.sleep(a.sleep)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps({"span": p.stem, "case": "w1", "ttft_s": 1.23456, "tokens": 42 + i,

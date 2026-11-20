@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"io"
+	"time"
 )
 
 // JobStore keeps jobs. NextPending is the queue: one ordered query.
@@ -194,7 +195,25 @@ type SpanSource interface {
 	// ReadProgress returns the content of the step's progress file in dir, or false when
 	// there is none or it is larger than MaxProgressBytes.
 	ReadProgress(ctx context.Context, dir string) ([]byte, bool)
+	// RequestPause puts the pause request file into the step's result directory, in
+	// one move, for a tool that pauses by file; ClearPause removes it (a missing file is
+	// not an error).
+	RequestPause(ctx context.Context, dir string, at time.Time, reason string) error
+	ClearPause(ctx context.Context, dir string) error
 }
+
+// PauseRequestFile is the file a tool that pauses by file looks for in its result
+// directory. PausedExit is the exit status with which such a tool says "paused cleanly".
+const (
+	PauseRequestFile = "pause.request"
+	PausedExit       = 75
+)
+
+// How a tool is paused gracefully.
+const (
+	PauseByProgress = "progress" // stopped when "done" rises in its progress file
+	PauseByFile     = "file"     // asked by a request file; it exits by itself
+)
 
 // Recorder counts what the runner does, for metrics. Every argument is a short id written
 // by this program (an outcome, a tool's name, an error code), never text from a job.

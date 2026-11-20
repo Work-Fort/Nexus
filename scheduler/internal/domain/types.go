@@ -248,6 +248,11 @@ type StepResult struct {
 	Spans         int        `json:"spans"`
 	// Progress is what the tool reported in its progress file, when it writes one.
 	Progress *StepProgress `json:"progress,omitempty"`
+	// PauseAsked: when the pause request file was written for this step (a tool that
+	// pauses by file). PauseForced: the tool did not exit within its pause_wait and the
+	// step was stopped by signal.
+	PauseAsked  *time.Time `json:"pause_asked,omitempty"`
+	PauseForced bool       `json:"pause_forced,omitempty"`
 }
 
 // Final reports whether the step needs no more work.
@@ -307,8 +312,11 @@ type QueueState struct {
 	OpenListen bool   `json:"open_listen"` // the daemon listens beyond loopback, without authentication
 	// Version is the daemon's build. StepsDetached: steps run outside the daemon, so a
 	// restart of the daemon does not interrupt a job.
-	Version        string      `json:"version,omitempty"`
-	StepsDetached  bool        `json:"steps_detached"`
+	Version       string `json:"version,omitempty"`
+	StepsDetached bool   `json:"steps_detached"`
+	// UIBuild is the id of the web page's build that this daemon serves. An open page
+	// compares it with its own and loads itself again when they differ.
+	UIBuild        string      `json:"ui_build,omitempty"`
 	Seq            int64       `json:"seq"` // the change counter (see the change endpoint)
 	InstalledSpec  *ServerSpec `json:"installed_server,omitempty"`
 	InstalledImage string      `json:"installed_image,omitempty"` // the image tag in use, when known
@@ -353,9 +361,13 @@ type QueueState struct {
 	// Pausing: a pause of the running job was asked for and waits for a safe point:
 	// "unit" (the tool finishes its current unit) or "step" (the step ends). PausedJobs:
 	// the paused jobs. HeldBy: the paused job that holds the server (no other job runs).
-	Pausing    string      `json:"pausing,omitempty"`
-	PausedJobs []PausedJob `json:"paused_jobs,omitempty"`
-	HeldBy     string      `json:"held_by,omitempty"`
+	Pausing string `json:"pausing,omitempty"`
+	// PausingSince: when the running tasks were asked to finish (Pausing is "tasks").
+	// PausingLimitSeconds: after that long the step is stopped by signal.
+	PausingSince        *time.Time  `json:"pausing_since,omitempty"`
+	PausingLimitSeconds int         `json:"pausing_limit_seconds,omitempty"`
+	PausedJobs          []PausedJob `json:"paused_jobs,omitempty"`
+	HeldBy              string      `json:"held_by,omitempty"`
 	// Progress of the running job and of the queue's current run; nil when there is none.
 	Progress *JobProgress `json:"progress,omitempty"`
 	// NotificationsWaiting: posts queued and not yet delivered; NotificationsCause: why the

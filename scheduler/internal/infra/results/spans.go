@@ -5,11 +5,13 @@ package results
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"nexus/internal/domain"
 )
@@ -65,4 +67,30 @@ func (Reader) ReadProgress(_ context.Context, dir string) ([]byte, bool) {
 	}
 	raw, err := os.ReadFile(name)
 	return raw, err == nil
+}
+
+// RequestPause writes the pause request file: the UTC time and the reason, written beside
+// it first and moved into place, so a tool never sees half of it.
+func (Reader) RequestPause(_ context.Context, dir string, at time.Time, reason string) error {
+	body, err := json.Marshal(map[string]string{"at": at.UTC().Format(time.RFC3339), "reason": reason})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "."+domain.PauseRequestFile+".tmp")
+	if err := os.WriteFile(tmp, append(body, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, domain.PauseRequestFile))
+}
+
+// ClearPause removes the pause request file; a file that is not there is fine.
+func (Reader) ClearPause(_ context.Context, dir string) error {
+	err := os.Remove(filepath.Join(dir, domain.PauseRequestFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

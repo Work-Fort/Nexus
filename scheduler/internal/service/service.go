@@ -46,8 +46,10 @@ type Config struct {
 	// KeepStepOnStop: when the runner is stopped, a running step is left alone (if the
 	// step launcher runs steps outside the daemon) and the next daemon takes it over.
 	KeepStepOnStop bool
-	// Version is this build, for status displays.
+	// Version is this build, for status displays. UIBuild is the id of the page's build
+	// that this daemon serves ("" without the page).
 	Version string
+	UIBuild string
 	// UnitCheck: while no job runs, the unit's sha256 is read again when the last reading
 	// is older than this, so a change made by someone else shows in the status. 0 turns
 	// the reading off.
@@ -423,6 +425,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		}
 	}
 	q.OpenListen, q.Seq = s.cfg.OpenListen, seq
+	q.UIBuild = s.cfg.UIBuild
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
 		// the image of a unit nobody here rendered is not known

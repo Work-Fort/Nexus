@@ -26,9 +26,9 @@ func get(t *testing.T, srv *httptest.Server, path string) (*http.Response, strin
 func TestUIRoutesServeTheEmbeddedPage(t *testing.T) {
 	mux := http.NewServeMux()
 	httpapi.RegisterUI(mux, fstest.MapFS{
-		"index.html":       {Data: []byte("<html>page</html>")},
+		"index.html":       {Data: []byte("<html><head></head>page</html>")},
 		"assets/app-1a.js": {Data: []byte("console.log(1)")},
-	})
+	}, "abc123def456")
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
@@ -38,7 +38,7 @@ func TestUIRoutesServeTheEmbeddedPage(t *testing.T) {
 	if resp, _ := get(t, srv, "/"); resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/ui/" {
 		t.Errorf("/ must lead to the page: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	if resp, body := get(t, srv, "/ui/"); resp.StatusCode != 200 || body != "<html>page</html>" || resp.Header.Get("Cache-Control") != "no-cache" {
+	if resp, body := get(t, srv, "/ui/"); resp.StatusCode != 200 || !strings.Contains(body, "page</html>") || resp.Header.Get("Cache-Control") != "no-cache" {
 		t.Errorf("page: %d %q %q", resp.StatusCode, body, resp.Header.Get("Cache-Control"))
 	}
 	if resp, body := get(t, srv, "/ui/assets/app-1a.js"); resp.StatusCode != 200 || body != "console.log(1)" || !strings.Contains(resp.Header.Get("Cache-Control"), "immutable") {
@@ -54,7 +54,7 @@ func TestUIRoutesServeTheEmbeddedPage(t *testing.T) {
 
 func TestUIRoutesWithoutABuiltPage(t *testing.T) {
 	mux := http.NewServeMux()
-	httpapi.RegisterUI(mux, fstest.MapFS{".gitkeep": {}})
+	httpapi.RegisterUI(mux, fstest.MapFS{".gitkeep": {}}, "")
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	if resp, body := get(t, srv, "/ui/health"); resp.StatusCode != 503 || !strings.Contains(body, `"status":"unavailable"`) {
@@ -62,5 +62,31 @@ func TestUIRoutesWithoutABuiltPage(t *testing.T) {
 	}
 	if resp, body := get(t, srv, "/ui/"); resp.StatusCode != 503 || !strings.Contains(body, "release:ui") {
 		t.Errorf("page: %d %s", resp.StatusCode, body)
+	}
+}
+
+// The page knows its build, a reload always gets the new one, and the id follows the files.
+func TestUIBuildID(t *testing.T) {
+	one := fstest.MapFS{"index.html": {Data: []byte("<html><head></head></html>")}, "assets/app-1a.js": {Data: []byte("console.log(1)")}}
+	two := fstest.MapFS{"index.html": {Data: []byte("<html><head></head></html>")}, "assets/app-2b.js": {Data: []byte("console.log(2)")}}
+	a, b := httpapi.UIBuild(one), httpapi.UIBuild(two)
+	if !httpapi.ValidUIBuild(a) || len(a) != 12 || a == b || a != httpapi.UIBuild(one) {
+		t.Errorf("build ids %q and %q", a, b)
+	}
+	if got := httpapi.UIBuild(fstest.MapFS{".gitkeep": {}}); got != "" {
+		t.Errorf("a binary without the page has build %q", got)
+	}
+	mux := http.NewServeMux()
+	httpapi.RegisterUI(mux, one, a)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, path := range []string{"/ui/", "/ui/index.html"} {
+		resp, body := get(t, srv, path)
+		if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-cache" || !strings.Contains(body, `<meta name="nexus-ui-build" content="`+a+`" />`) {
+			t.Errorf("%s: %d %q %s", path, resp.StatusCode, resp.Header.Get("Cache-Control"), body)
+		}
+	}
+	if resp, _ := get(t, srv, "/ui/assets/app-1a.js"); resp.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Errorf("a hashed asset: %q", resp.Header.Get("Cache-Control"))
 	}
 }

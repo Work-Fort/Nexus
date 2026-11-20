@@ -33,7 +33,7 @@ export class Daemon {
   dir = "";
   url = "";
   private proc: ChildProcess | null = null;
-  private env: NodeJS.ProcessEnv = {};
+  env: NodeJS.ProcessEnv = {};
 
   static async create(): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
@@ -79,6 +79,13 @@ limits:
   local_image_name: localhost/gufo-runtime
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
 tools:
+  multi:
+    argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
+    subcommands: [exp1]
+    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+    resumable: true
+    pause: file
+    pause_wait: 5m
   build:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

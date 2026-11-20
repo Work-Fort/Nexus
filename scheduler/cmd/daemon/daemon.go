@@ -174,8 +174,21 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	meter := metrics.New(version)
 	outbox.Observe = meter.Notification
 
+	// The page's build id: a hash of the embedded files. NEXUS_UI_BUILD replaces it;
+	// that is for the page's own tests, which need one binary to stand for two builds.
+	var uiFS fs.FS
+	uiBuild := ""
+	if sub, err := fs.Sub(web.Dist, "dist"); err == nil {
+		if uiBuild = httpapi.UIBuild(sub); uiBuild != "" {
+			uiFS = sub
+		}
+	}
+	if v := os.Getenv("NEXUS_UI_BUILD"); uiBuild != "" && httpapi.ValidUIBuild(v) {
+		uiBuild = v
+	}
 	svc, runner := service.New(service.Config{
-		Policy: cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
+		UIBuild: uiBuild,
+		Policy:  cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(),
@@ -191,10 +204,10 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	if cfg.MetricsEnabled() {
 		mux.Handle("GET /metrics", meter.Handler(svc))
 	}
-	if uiFS, err := fs.Sub(web.Dist, "dist"); err == nil {
-		httpapi.RegisterUI(mux, uiFS)
+	if uiFS != nil {
+		httpapi.RegisterUI(mux, uiFS, uiBuild)
 	} else {
-		httpapi.RegisterUI(mux, web.Dist) // built without the page
+		httpapi.RegisterUI(mux, web.Dist, "") // built without the page
 	}
 
 	ln, err := listen(ctx, cfg.Listen, cfg.ListenWait, log)

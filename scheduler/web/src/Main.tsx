@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
-import { HISTORY_SHORT, act, finished, historyShown, historyTotal, now, order, queue, seq, setHistoryShown, toast } from "./store";
+import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, now, order, queue, seq, setHistoryShown, toast } from "./store";
 import { about, clock, duration, relative } from "./format";
 import { Bar, Config, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
 
@@ -49,8 +49,7 @@ function Now() {
   // a state is what the machine serves while the queue has no experiment; it has no end
   const serving = () => (q()?.installed === "state" && !q()?.halted ? q()?.installed_state : undefined);
   const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Job paused" : serving() ? "Serving" : "Idle");
-  const unitWord = () => (q()?.progress?.report?.unit ?? "unit").replace(/s$/, "") || "unit";
-  const pausingWords = () => (q()?.pausing === "unit" ? `pausing after the current ${unitWord()}` : q()?.pausing === "step" ? "pausing when this step ends" : "");
+  const pausingWords = () => pausingNow(q());
   // the second half of the headline sentence
   const haltWords: Record<string, string> = { foreign_unit: "the Gufo unit was changed by someone else" };
   const detail = () => {

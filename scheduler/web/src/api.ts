@@ -135,6 +135,7 @@ export interface QueueState {
   run?: RunProgress;
   version?: string;
   steps_detached?: boolean;
+  ui_build?: string;
   server_stopped?: boolean;
   installed_image_id?: string;
   installed_state?: string;
@@ -144,7 +145,9 @@ export interface QueueState {
   state_when_idle?: string;
   state_failed?: string;
   state_failed_code?: string;
-  pausing?: string; // a pause of the running job waits for "unit" or "step"
+  pausing_since?: string;
+  pausing_limit_seconds?: number;
+  pausing?: string; // a pause of the running job waits for "unit", "step" or "tasks"
   paused_jobs?: PausedJob[];
   held_by?: string;
   notifications_waiting?: number;

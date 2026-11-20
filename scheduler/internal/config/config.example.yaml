@@ -117,6 +117,13 @@ log_level: info           # debug, info, warn, error
 #                beside a forbidden --models). Without either list, anything that could
 #                abbreviate such a flag is refused.
 #   resumable    the tool skips finished work when run again with the same --out
+#   pause        how a graceful "pause-job" reaches the tool. progress (the default): the
+#                step is stopped by SIGTERM when "done" rises in its progress file. file:
+#                for a tool that runs several things at once. The queue creates
+#                <out>/pause.request and waits; the tool finishes what is running, starts
+#                nothing new and exits with status 75. Needs resumable: true.
+#   pause_wait   with pause: file, how long to wait for that exit before the step is
+#                stopped by SIGTERM after all (default 30m)
 #   needs_server false: the tool does not use the model server. A job whose tools are all
 #                marked so may say "server": "stopped": the model server is stopped while
 #                the job runs and started again (and verified) afterwards. Default true.

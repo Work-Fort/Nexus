@@ -60,9 +60,14 @@ type Tool struct {
 	// NoServer: the tool does not use the model server, so a job of such tools may run
 	// with the server stopped. BuildsImages marks a tool that builds model-server images
 	// into the machine's store.
-	NoServer     bool `json:"no_server,omitempty"`
-	BuildsImages bool `json:"builds_images,omitempty"`
-	Resumable    bool `json:"resumable"`
+	// Pause says how a graceful pause reaches the tool: "progress" (the default, also
+	// when empty) or "file". PauseWaitSeconds: how long a pause by file waits for the
+	// tool to exit by itself before the step is stopped by signal.
+	Pause            string `json:"pause,omitempty"`
+	PauseWaitSeconds int    `json:"pause_wait_seconds,omitempty"`
+	NoServer         bool   `json:"no_server,omitempty"`
+	BuildsImages     bool   `json:"builds_images,omitempty"`
+	Resumable        bool   `json:"resumable"`
 }
 
 // Policy is what jobs are checked against. It comes from configuration.

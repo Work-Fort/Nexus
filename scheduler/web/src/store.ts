@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
+import { duration } from "./format";
 import { api, ApiError, type JobSummary, type QueueEntry, type QueueState } from "./api";
 
 export const [queue, setQueue] = createSignal<QueueState | null>(null);
@@ -43,6 +44,72 @@ export function toast(message: string, color: "success" | "error" | "info" = "in
   container?.show({ message, color, duration: color === "error" ? 10000 : 5000, dismissable: true });
 }
 
+// pausingWords says what a pause of the running job waits for. A tool that runs several
+// things at once is asked to finish them; the words then say how long that has taken.
+export function pausingWords(q: QueueState | null | undefined): string {
+  if (!q?.pausing) return "";
+  if (q.pausing === "tasks") {
+    const waited = q.pausing_since ? duration(Math.max(0, (now() - Date.parse(q.pausing_since)) / 1000)) : "";
+    const limit = q.pausing_limit_seconds ? ` · stopped by signal after ${duration(q.pausing_limit_seconds).replace(/ 0 s$/, "")}` : "";
+    return `pausing: waiting for running tasks to finish${waited ? ` · ${waited}` : ""}${limit}`;
+  }
+  if (q.pausing === "step") return "pausing when this step ends";
+  const unit = (q.progress?.report?.unit ?? "unit").replace(/s$/, "") || "unit";
+  return `pausing after the current ${unit}`;
+}
+
+// ---------- a newer build of the page ----------
+// The daemon writes the build id of the page it serves into index.html, and every queue
+// state carries the id it serves now. When they differ, a new version was deployed while
+// this page was open: the page loads itself again, once, at a moment when nothing typed
+// can be lost. If the id still differs after that reload, it says so and stops: no loop.
+export const ownBuild = document.querySelector('meta[name="nexus-ui-build"]')?.getAttribute("content") ?? "";
+// "": nothing new. Otherwise why the page has not reloaded by itself: "busy" (a dialog
+// or typed text is open; it reloads when that is gone) or "stuck" (it reloaded already).
+export const [newBuild, setNewBuild] = createSignal<"" | "busy" | "stuck">("");
+const RELOADED_FOR = "nexus.reloaded-for";
+
+function typing(): boolean {
+  if (document.querySelector("void-dialog[open]")) return true;
+  for (const el of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input:not([type]), input[type='text'], input[type='number']"))
+    if (!el.readOnly && !el.disabled && el.value.trim() !== "") return true;
+  return false;
+}
+
+let waiting: ReturnType<typeof setInterval> | undefined;
+function checkBuild(serving: string | undefined) {
+  if (!serving || !ownBuild || serving === ownBuild) {
+    if (newBuild() !== "" && serving === ownBuild) setNewBuild("");
+    return;
+  }
+  let reloadedFor = "";
+  try {
+    reloadedFor = sessionStorage.getItem(RELOADED_FOR) ?? "";
+  } catch {
+    reloadedFor = serving; // without storage a loop cannot be ruled out: do not reload by itself
+  }
+  if (reloadedFor === serving) return void setNewBuild("stuck");
+  const go = () => {
+    if (typing()) return false;
+    try {
+      sessionStorage.setItem(RELOADED_FOR, serving);
+    } catch {
+      return false;
+    }
+    location.reload(); // the address, with its #/route, stays
+    return true;
+  };
+  if (go()) return;
+  setNewBuild("busy");
+  waiting ??= setInterval(() => {
+    if (go()) clearInterval(waiting);
+  }, 500);
+}
+
+export function reloadNow() {
+  location.reload();
+}
+
 // act runs one action and reports a failure as a toast.
 export async function act<T>(what: string, fn: () => Promise<T>): Promise<T | undefined> {
   try {
@@ -65,6 +132,7 @@ export async function refresh() {
   // stale picture over a newer one and leave it there until the next change.
   if (q.seq < newest) return newest;
   newest = q.seq;
+  checkBuild(q.ui_build);
   setQueue(q);
   setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
   setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));

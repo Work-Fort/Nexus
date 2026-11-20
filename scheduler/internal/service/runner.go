@@ -788,6 +788,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		now := time.Now().UTC()
 		rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
 		rec.Progress = nil // a step that runs again reports again
+		rec.PauseAsked, rec.PauseForced = nil, false
+		_ = r.spans.ClearPause(work, out) // a request left by the pause this step is resumed from
 		rec.Unit, rec.StatusFile, rec.Attached = "", "", 0
 	}
 
@@ -880,14 +882,32 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 	// A pause of this job: at once, or (graceful) when the tool has finished the unit it
 	// is on, which shows as "done" rising in its progress file. A tool that reports no
 	// progress is not stopped mid-step: the pause then takes effect when the step ends.
+	//
+	// A tool that pauses by file (it runs several things at once) is asked instead: the
+	// request file appears in its result directory, the tool finishes what is running,
+	// starts nothing new and exits with PausedExit. Past the tool's pause_wait the step is
+	// stopped by signal after all. A withdrawn pause removes the file again.
 	var pause *domain.PauseRequest
 	pauseBase := -1
+	byFile := tool.Pause == domain.PauseByFile
+	wait := time.Duration(tool.PauseWaitSeconds) * time.Second
+	if wait <= 0 {
+		wait = 30 * time.Minute
+	}
+	asked := func() bool { return byFile && rec.PauseAsked != nil }
 	checkPause := func() string {
 		req := r.pauseRequest(work, job.ID)
 		if req == nil {
-			if pause != nil {
+			if pause != nil || asked() {
 				pause = nil
-				r.setPausing("")
+				if asked() {
+					if err := r.spans.ClearPause(work, out); err != nil {
+						r.log.Warn("the pause request file could not be removed", "job", job.ID, "step", rec.Name)
+					}
+					rec.PauseAsked = nil
+					r.log.Info("pause withdrawn: the request file is removed", "job", job.ID, "step", rec.Name)
+				}
+				r.setPausingSince("", nil, 0)
 			}
 			return ""
 		}
@@ -897,6 +917,25 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		}
 		if pause.Mode == domain.PauseNow {
 			return domain.OutcomePaused
+		}
+		if byFile {
+			if rec.PauseAsked == nil {
+				now := time.Now().UTC()
+				if err := r.spans.RequestPause(work, out, now, "pause-job"); err != nil {
+					r.log.Warn("the pause request file could not be written; pausing by signal", "job", job.ID, "step", rec.Name)
+					rec.PauseForced = true
+					return domain.OutcomePaused
+				}
+				rec.PauseAsked = &now
+				r.log.Info("pause request file written; waiting for the tool to finish what is running", "job", job.ID, "step", rec.Name, "limit_s", int(wait.Seconds()))
+			}
+			r.setPausingSince("tasks", rec.PauseAsked, int(wait.Seconds()))
+			if time.Since(*rec.PauseAsked) >= wait {
+				rec.PauseForced = true
+				r.log.Warn("the tool did not exit within its pause_wait: stopping the step by signal", "job", job.ID, "step", rec.Name, "waited_s", int(time.Since(*rec.PauseAsked).Seconds()))
+				return domain.OutcomePaused
+			}
+			return ""
 		}
 		switch p := rec.Progress; {
 		case p == nil:
@@ -922,6 +961,10 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			rec.Exit = &code
 			if code == 0 {
 				return finish(domain.OutcomeOK)
+			}
+			// a tool that was asked to pause by file says "paused cleanly" with this status
+			if code == domain.PausedExit && asked() && r.pauseRequest(work, job.ID) != nil {
+				return finish(domain.OutcomePaused)
 			}
 			return finish(domain.OutcomeFailed)
 		case <-ctx.Done():
@@ -1197,10 +1240,14 @@ func (r *Runner) pauseRequest(work context.Context, id string) *domain.PauseRequ
 	return &req.PauseRequest
 }
 
-func (r *Runner) setPausing(what string) {
+func (r *Runner) setPausing(what string) { r.setPausingSince(what, nil, 0) }
+
+// setPausingSince also says since when the running tasks were asked to finish, and the
+// limit of that wait.
+func (r *Runner) setPausingSince(what string, since *time.Time, limit int) {
 	r.mu.Lock()
 	changed := r.cur.Pausing != what
-	r.cur.Pausing = what
+	r.cur.Pausing, r.cur.PausingSince, r.cur.PausingLimitSeconds = what, since, limit
 	r.mu.Unlock()
 	if changed {
 		r.changes.bump()

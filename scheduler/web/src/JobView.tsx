@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
-import { act, queue, seq, toast } from "./store";
+import { act, pausingWords, queue, seq, toast } from "./store";
 import { duration, exact, flatten } from "./format";
 import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, State, copyText } from "./ui";
 
@@ -96,8 +96,7 @@ export function JobView(props: { id: string }) {
   const pausing = () => {
     const q = queue();
     if (!q?.pausing || q.current_job !== job()?.id) return "";
-    const unit = (q.progress?.report?.unit ?? "unit").replace(/s$/, "") || "unit";
-    return q.pausing === "unit" ? `pausing after the current ${unit}` : "pausing when this step ends";
+    return pausingWords(q);
   };
   const again = () => ["failed", "cancelled"].includes(job()?.state ?? "");
   const spanRows = createMemo(() => (job()?.spans ?? []).map((s) => ({ step: s.step, name: s.name, data: flatten(s.data) })));

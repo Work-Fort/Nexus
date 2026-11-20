@@ -110,6 +110,10 @@ memory.
       the current unit (from `progress.json`) or `--now`; hold the server or yield it; state `paused`; resume
       re-runs the step with the same `--out` and counts it; survives a daemon restart; cancel while paused
 - [x] Pause, "Keep running" and Resume on the job's own page as well as on the queue's page
+- [x] Graceful pause by request file for tools that run several things at once (`pause: file`): the
+  queue writes `pause.request`, the tool finishes what runs and exits 75 (a clean pause); `pause_wait`
+  (default 30 min) then a stop by signal, recorded as forced; a withdrawn pause and a resume remove the
+  file; status and the page say what is waited for and for how long
 
 **Exit test:** the ordering tests pass, including priority against batching and a move followed by a restart
 of the daemon.
@@ -176,6 +180,9 @@ frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Vo
 - [x] Notes (toasts) appear in a strip above the page's head, cover nothing that is read, and expire
 - [x] A confirmation that restarts Gufo now (Apply, Make default, editing the installed state) names
   what is being served and says that clients of the model server are cut off
+- [x] An open page picks up a new build after a deploy: `ui_build` in the queue state, one reload by
+  itself on the same route when nothing is being typed, a notice otherwise, never a reload loop;
+  `index.html` is not cached and the hashed assets are immutable
 
 **Exit test:** a job is submitted, reordered, run and inspected from the page alone, at
 `http://head.example.internal:8377`.
