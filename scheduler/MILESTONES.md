@@ -4,6 +4,10 @@ Nexus is a mechanical experiment queue for the inference test machine (head.exam
 and a web page submit jobs; a daemon reconfigures the model server, runs approved benchmark steps, posts
 numbers-only results and restores the baseline. No AI agent sits in the loop.
 
+**Where it runs.** The daemon runs on the test machine itself, beside the model server, and serves its API
+and web page at `http://head.example.internal:8377`. The CLI and the MCP bridge run on other machines and talk to
+that address. It is the same binary on both sides.
+
 **How to read this file.** Each milestone has an exit test: it is done only when that test passes. Boxes are
 ticked when the item is finished and checked, not when it is started. The status table is updated whenever a
 milestone changes state.
@@ -18,8 +22,8 @@ Last updated: 2026-11-19.
 | 1 | Core: daemon, queue, runner, CLI | In progress | Nothing. |
 | 2 | MCP bridge | In progress (built with 1) | Nothing. |
 | 3 | Queue controls | In progress (built with 1) | Nothing. |
-| 4 | Live trial on the test machine | Not started | A free slot on the test machine (about 1 hour); milestones 1 to 3. |
-| 5 | Web UI | Not started | Milestone 1's API. |
+| 4 | Deploy and live trial on the test machine | Not started | A free slot on the test machine (about 1 hour); milestones 1 to 3. |
+| 5 | Web UI at `http://head.example.internal:8377` | Not started | Milestone 1's API; milestone 4's deployment to be visible at that address. |
 | 6 | Switch-over | Not started | Milestone 4; other sessions told to submit jobs. |
 | 7 | Ship to a second machine | Not started | A second machine to try it on. |
 
@@ -47,19 +51,22 @@ stack, `mise.toml`).
 - [ ] Module layout: `cmd/`, `internal/config`, flat `internal/domain`, `internal/infra/...`
 - [ ] Go pinned with mise; builds with `CGO_ENABLED=0`; migrations and default config embedded
 - [ ] Config from XDG paths with `nexus config init`; a missing key gives an error naming it
+- [ ] Clients reach a remote daemon through a configured base URL
 - [ ] Job document: owner, priority, server variant (edits to the baseline: image tag, flags, volumes), steps,
       guards, notification topic
 - [ ] Validation in the domain service: approved tools only, argument rules, flag and path patterns, no host
       or port changes
 - [ ] Variant rendering and a diff against baseline (`nexus render`)
 - [ ] Job store in SQLite with migrations; job state machine
-- [ ] Machine-control port with an SSH adapter and a fake adapter
+- [ ] Machine-control port with a local adapter (the normal one: the daemon runs beside the model server),
+      an SSH adapter and a fake adapter
 - [ ] Runner: one job at a time; install variant; restart sequence; health and properties check; steps as
       subprocesses; memory guard; timeouts; journal counts; restore and verify the baseline
 - [ ] Same-configuration jobs run back to back without a restart
 - [ ] Crash recovery; halt on fatal errors, with `unhalt`
 - [ ] Numbers-only ntfy posts, split into valid parts
-- [ ] REST API on loopback; `nexus daemon`; client verbs `add`, `list`, `status`, `cancel`, `validate`,
+- [ ] REST API on a configured listen address (loopback by default; never all interfaces by default);
+      `nexus daemon`; client verbs `add`, `list`, `status`, `cancel`, `validate`,
       `render`
 - [ ] The prototype's 35 cases ported; end-to-end daemon tests
 
@@ -93,12 +100,14 @@ memory.
 **Exit test:** the ordering tests pass, including priority against batching and a move followed by a restart
 of the daemon.
 
-## 4. Live trial on the test machine
+## 4. Deploy and live trial on the test machine
 
-The parts that cannot be checked offline.
+Installing the daemon on the test machine, and the parts that cannot be checked offline.
 
-- [ ] SSH wrapper and its known-hosts file moved to a durable place; config written with the baseline unit's
-      sha256
+- [ ] Binary, benchmark scripts and cases copied to the test machine; config written with the baseline unit's
+      sha256, the listen address and the local machine adapter
+- [ ] systemd user unit installed; it waits for the VPN address before listening
+- [ ] API answers at `http://head.example.internal:8377` from the development laptop; CLI and MCP work against it
 - [ ] `nexus render` of a real variant matches the hand-made unit used on 2026-11-19
 - [ ] Baseline job (no server change) runs; ntfy posts arrive
 - [ ] Variant job runs: restart sequence works on the real unit; health answers only after the model has
@@ -114,7 +123,9 @@ and the machine ends on the verified baseline.
 
 ## 5. Web UI
 
-Served by `nexus daemon` on loopback, embedded in the binary (the owner's Go frontend guide).
+Served by `nexus daemon` at `http://head.example.internal:8377`, embedded in the binary (the owner's Go
+frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Voidable component library
+(`@voidable/ui`, `@voidable/theme`), styled only through its tokens.
 
 - [ ] Main screen: queue state with pause and `unhalt`; what is installed on the server; the running job with
       step, elapsed time and guard readings; pending jobs in run order with a marker where a restart will
@@ -123,10 +134,12 @@ Served by `nexus daemon` on loopback, embedded in the binary (the owner's Go fro
 - [ ] Job detail: document, rendered variant and diff, step results, journal counts, numbers-only results table
 - [ ] Submit form: paste, validate, dry-run, submit
 - [ ] Live updates from the change endpoint
-- [ ] Refuses to serve on a non-loopback address unless config allows it; says so on the page
+- [ ] Uses Voidable components and tokens throughout; light and dark follow the theme
+- [ ] Warns in the log and on the page when the listen address is not loopback (there is no authentication)
 - [ ] Tests for the UI's API paths; a manual checklist for the page
 
-**Exit test:** a job is submitted, reordered, run and inspected from the page alone.
+**Exit test:** a job is submitted, reordered, run and inspected from the page alone, at
+`http://head.example.internal:8377`.
 
 ## 6. Switch-over
 
@@ -150,7 +163,7 @@ Served by `nexus daemon` on loopback, embedded in the binary (the owner's Go fro
 
 - Machine settings as job variants (for example firmware power limits, with their own guard and restore)
 - Other model servers and other machines behind the machine-control port (an Ansible adapter is possible)
-- Authentication, for serving beyond loopback
+- Authentication. Today the page and API are open to anything that can reach the listen address
 - Importing results into a dashboard
 
 ## Open decisions
@@ -159,4 +172,5 @@ Served by `nexus daemon` on loopback, embedded in the binary (the owner's Go fro
 |---|---|---|
 | Where the project lives | In this repository under `docs/inference/nexus/` (current) or its own repository | Milestone 6 |
 | Module path | Plain `nexus` (current) or a host-qualified path | Milestone 6 |
+| Licence | Not chosen | Milestone 6 |
 | Queue library | A plain SQLite table (current plan, for editable priority and reordering) or the guide's queue library | Milestone 1 |
