@@ -206,8 +206,10 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}
 	log.Info("shutting down: the runner stops the current step and restores the baseline")
 
-	// 1. Drain HTTP. 2. Close MCP sessions. 3. Stop the runner and wait for its restore.
+	// 0. End the long polls (a page left open holds one all the time). 1. Drain HTTP.
+	// 2. Close MCP sessions. 3. Stop the runner and wait for its restore.
 	// 4. Deliver what is left in the outbox. 5. The store closes via defer.
+	svc.StopWaiting()
 	httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := srv.Shutdown(httpCtx); err != nil {
 		log.Error("http shutdown", "error", err)

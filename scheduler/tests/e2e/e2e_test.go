@@ -617,3 +617,73 @@ func TestPageAPIPaths(t *testing.T) {
 		t.Errorf("/ led to %s", resp.Request.URL.Path)
 	}
 }
+
+// A page left open always holds one long poll. The daemon must not wait for it when it
+// is told to stop.
+func TestShutdownEndsLongPolls(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	// wait until the daemon has settled after its start: a poll of one second sees no change
+	var seq int64
+	for i := 0; ; i++ {
+		_, c := d.API("GET", fmt.Sprintf("/v1/changes?since=%d&wait=1", seq), "")
+		seq = int64(c["seq"].(float64))
+		if c["changed"] == false {
+			break
+		}
+		if i > 20 {
+			t.Fatalf("the queue never settled\n%s", d.Log())
+		}
+	}
+	type answer struct {
+		code int
+		body map[string]any
+		err  error
+	}
+	polls := make(chan answer, 2)
+	for range 2 { // two tabs, each on its own connection
+		go func() {
+			client := &http.Client{Transport: &http.Transport{}, Timeout: 90 * time.Second}
+			resp, err := client.Get(fmt.Sprintf("http://%s/v1/changes?since=%d&wait=60", d.addr, seq))
+			if err != nil {
+				polls <- answer{err: err}
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			var body map[string]any
+			err = json.NewDecoder(resp.Body).Decode(&body)
+			polls <- answer{resp.StatusCode, body, err}
+		}()
+	}
+	time.Sleep(500 * time.Millisecond) // both polls are waiting in the daemon now
+	select {
+	case a := <-polls:
+		t.Fatalf("a poll answered before anything changed: %+v", a)
+	default:
+	}
+
+	start := time.Now()
+	d.Stop()
+	took := time.Since(start)
+	if took > 3*time.Second {
+		t.Errorf("the daemon took %v to stop with long polls open\n%s", took, d.Log())
+	}
+	for range 2 {
+		select {
+		case a := <-polls:
+			// the poll is answered ("nothing changed"), not cut off
+			if a.err != nil || a.code != 200 || a.body["changed"] != false {
+				t.Errorf("the open poll: %+v", a)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("a long poll was still open after the daemon stopped")
+		}
+	}
+	log := d.Log()
+	if strings.Contains(log, "level=ERROR") || strings.Contains(log, "http shutdown") {
+		t.Errorf("errors in the log of a clean stop:\n%s", log)
+	}
+	if !strings.Contains(log, "nexus daemon stopped") {
+		t.Errorf("no clean stop in the log:\n%s", log)
+	}
+}

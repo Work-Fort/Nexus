@@ -12,13 +12,21 @@ import (
 // counter starts at the clock, so a value from before a restart of the daemon never equals
 // a value after it.
 type Changes struct {
-	mu  sync.Mutex
-	seq int64
-	ch  chan struct{}
+	mu     sync.Mutex
+	seq    int64
+	ch     chan struct{}
+	closed chan struct{}
+	once   sync.Once
 }
 
 func newChanges() *Changes {
-	return &Changes{seq: time.Now().UnixMilli(), ch: make(chan struct{})}
+	return &Changes{seq: time.Now().UnixMilli(), ch: make(chan struct{}), closed: make(chan struct{})}
+}
+
+// Close ends every Wait now and makes later ones return at once: the daemon is shutting
+// down and must not be held by callers that wait for a change.
+func (c *Changes) Close() {
+	c.once.Do(func() { close(c.closed) })
 }
 
 func (c *Changes) bump() {
@@ -36,7 +44,8 @@ func (c *Changes) Seq() int64 {
 	return c.seq
 }
 
-// Wait returns as soon as the counter differs from since, or after max, or when ctx ends.
+// Wait returns as soon as the counter differs from since, or after limit, or when ctx ends
+// or Close is called.
 // It reports the counter and whether it differs from since.
 func (c *Changes) Wait(ctx context.Context, since int64, limit time.Duration) (int64, bool) {
 	timer := time.NewTimer(limit)
@@ -53,6 +62,8 @@ func (c *Changes) Wait(ctx context.Context, since int64, limit time.Duration) (i
 		case <-timer.C:
 			return seq, false
 		case <-ctx.Done():
+			return seq, false
+		case <-c.closed:
 			return seq, false
 		}
 	}

@@ -298,3 +298,31 @@ func TestQueueStateForThePage(t *testing.T) {
 		t.Errorf("render of an unknown job: %v", err)
 	}
 }
+
+func TestStopWaitingEndsWaits(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	seq := e.svc.WaitChange(ctx, 0, 0).Seq
+	done := make(chan service.ChangeResult, 2)
+	for range 2 {
+		go func() { done <- e.svc.WaitChange(ctx, seq, 30*time.Second) }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	e.svc.StopWaiting()
+	e.svc.StopWaiting() // twice is fine
+	for range 2 {
+		select {
+		case got := <-done:
+			if got.Changed || got.Seq != seq {
+				t.Errorf("an ended wait reports no change: %+v", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("StopWaiting did not end a wait")
+		}
+	}
+	// a wait that starts afterwards returns at once
+	if got := e.svc.WaitChange(ctx, seq, 30*time.Second); got.Changed || time.Since(start) > 2*time.Second {
+		t.Errorf("a wait after StopWaiting: %+v after %v", got, time.Since(start))
+	}
+}

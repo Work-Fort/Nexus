@@ -45,6 +45,13 @@ function Now() {
     return i >= 0 ? `step ${i + 1} of ${steps().length}` : "";
   };
   const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : "Idle");
+  // the second half of the headline sentence
+  const haltWords: Record<string, string> = { foreign_unit: "the server unit was changed by someone else" };
+  const detail = () => {
+    if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
+    if (q()?.paused) return `${counts().pending ?? 0} waiting`;
+    return q()?.installed === "variant" ? "a variant is installed" : q()?.installed === "baseline" ? "baseline installed" : "";
+  };
   return (
     <>
       <section class="ls-status" data-state={state()} aria-label="What the machine is doing now">
@@ -70,20 +77,6 @@ function Now() {
           <Show when={q()?.paused && !q()?.halted}>
             <p class="ls-muted ls-small ls-wide">The runner finishes the job it is working on, restores the baseline server and waits.</p>
           </Show>
-          <Show when={q()?.halted}>
-            <void-alert color="error" class="ls-wide">
-              <div class="ls-row">
-                <span>
-                  Halted after a fatal error: <span class="ls-mono">{q()?.halted}</span>. No job runs until this is cleared. Look at
-                  the test machine first.
-                </span>
-                <span class="ls-grow" />
-                <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
-                  Clear the halt
-                </void-button>
-              </div>
-            </void-alert>
-          </Show>
         </div>
 
         <div class="ls-status-main" data-card="running">
@@ -93,8 +86,8 @@ function Now() {
               <div>
                 <p class="ls-headline">
                   {headline()}
-                  <Show when={q()?.halted}>
-                    <span class="ls-headline-sub ls-mono"> {q()?.halted}</span>
+                  <Show when={detail()}>
+                    <span class="ls-headline-sub"> · {detail()}</span>
                   </Show>
                 </p>
                 <p class="ls-muted">
@@ -107,11 +100,11 @@ function Now() {
               <p class="ls-headline">
                 <span class="ls-headline-sub">Running </span>
                 <a href={jobHref(q()!.current_job!)}>{q()!.current_job}</a>
+                <Show when={stepNo()}>
+                  <span class="ls-headline-sub"> · {stepNo()}</span>
+                </Show>
               </p>
               <p class="ls-muted">
-                <Show when={stepNo()}>
-                  <span class="ls-num">{stepNo()}</span> ·{" "}
-                </Show>
                 <span class="ls-mono">{q()!.current_step || "starting the server"}</span>
                 <Show when={q()!.current_state && q()!.current_state !== "running"}> · {q()!.current_state}</Show>
               </p>
@@ -139,6 +132,20 @@ function Now() {
             </Show>
           </Show>
         </div>
+        <Show when={q()?.halted}>
+          <void-alert color="error" data-card="halt">
+            <div class="ls-row">
+              <span>
+                Halted after a fatal error (<span class="ls-mono">{q()?.halted}</span>). No job runs until this is cleared. Look at the
+                test machine first.
+              </span>
+              <span class="ls-grow" />
+              <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
+                Clear the halt
+              </void-button>
+            </div>
+          </void-alert>
+        </Show>
       </section>
 
       <section class="ls-figures" aria-label="Key figures">

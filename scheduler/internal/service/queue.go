@@ -222,6 +222,12 @@ func (s *Service) Requeue(ctx context.Context, id string) (*domain.Job, error) {
 
 // WaitChange returns when the queue has changed since the counter value since, or after
 // wait (at most MaxWait). Pass 0 to get the current counter at once.
+// StopWaiting ends every WaitChange in progress and makes later ones return at once. The
+// daemon calls it first when it shuts down, so an open long poll does not hold the shutdown.
+func (s *Service) StopWaiting() {
+	s.changes.Close()
+}
+
 func (s *Service) WaitChange(ctx context.Context, since int64, wait time.Duration) ChangeResult {
 	if wait > MaxWait {
 		wait = MaxWait

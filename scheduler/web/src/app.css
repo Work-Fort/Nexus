@@ -375,10 +375,7 @@ body {
   color: var(--void-color-text-secondary);
 }
 
-.ls-headline-sub.ls-mono {
-  font-size: var(--void-text-xl);
-  letter-spacing: 0;
-}
+
 
 .ls-status-clock {
   display: flex;
@@ -530,9 +527,8 @@ body {
 }
 
 .ls-panel-body {
-  border: var(--ls-hairline);
-  border-radius: var(--void-radius-md);
-  padding: var(--void-space-5);
+  border-top: var(--ls-hairline);
+  padding: var(--void-space-5) 0;
 }
 
 .ls-panel-body.ls-flush {
@@ -540,7 +536,7 @@ body {
 }
 
 .ls-pad {
-  padding: var(--void-space-4) var(--void-space-5);
+  padding: var(--void-space-4) 0;
 }
 
 /* ---------- tables ---------- */
@@ -565,18 +561,15 @@ void-table.ls-table {
   font-size: var(--void-text-sm);
 }
 
+/* no frame: the first and last columns line up with the page's edges */
 .ls-table th:first-child,
 .ls-table td:first-child {
-  padding-left: var(--void-space-5);
+  padding-left: 0;
 }
 
 .ls-table th:last-child,
 .ls-table td:last-child {
-  padding-right: var(--void-space-5);
-}
-
-.ls-table tbody tr:last-child td {
-  border-bottom: 0;
+  padding-right: 0;
 }
 
 .ls-table td.ls-wrap {
@@ -603,7 +596,7 @@ void-table.ls-table {
 }
 
 .ls-col-grip {
-  width: 2.75rem;
+  width: 1.75rem;
   padding-right: 0 !important;
 }
 
@@ -638,7 +631,7 @@ tr.ls-drop td {
 
 /* the restart marker: a quiet divider with a small label */
 .ls-table tr.ls-restart td {
-  padding: 0 var(--void-space-5);
+  padding: 0;
   height: 1.375rem;
   line-height: 1;
   border-bottom: 0;
@@ -654,15 +647,13 @@ tr.ls-drop td {
   align-items: center;
   gap: var(--void-space-1);
   position: relative;
-  left: 2.25rem;
+  left: 1.5rem;
   padding: 0 var(--void-space-2);
   background: var(--void-color-bg);
   line-height: 1;
 }
 
-.ls-restart-label svg {
-  color: var(--void-color-warning);
-}
+
 
 /* configuration: quiet monospace, not pills */
 .ls-config {
@@ -732,7 +723,7 @@ void-table.ls-scroll {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-3);
-  padding: 0 var(--void-space-5) var(--void-space-5);
+  padding: 0 0 var(--void-space-2);
 }
 
 /* Voidable's inactive tab label is below AA contrast on this background */
@@ -740,9 +731,7 @@ void-table.ls-scroll {
   color: var(--void-color-text-secondary);
 }
 
-.ls-panel void-tabs .void-tabs-list {
-  padding: 0 var(--void-space-3);
-}
+
 
 .ls-code {
   font-family: var(--void-font-mono);
@@ -956,7 +945,7 @@ void-button[data-action="priority"] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: var(--void-space-1) var(--void-space-3);
-    padding: var(--void-space-3) var(--void-space-4);
+    padding: var(--void-space-3) 0;
     border-bottom: var(--ls-hairline);
     position: relative;
   }
@@ -1018,12 +1007,12 @@ void-button[data-action="priority"] {
   .ls-cards td.ls-col-menu {
     position: absolute;
     top: var(--void-space-3);
-    right: var(--void-space-4);
+    right: 0;
     width: auto;
   }
 
   .ls-cards tr.ls-restart td {
-    padding: var(--void-space-1) var(--void-space-4);
+    padding: var(--void-space-1) 0;
     height: auto;
     border-bottom: var(--ls-hairline);
     background: none;

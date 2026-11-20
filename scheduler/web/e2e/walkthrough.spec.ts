@@ -327,8 +327,9 @@ test("11 halt and clearing it", async ({ page }) => {
   await d.submit(jobDoc("after-halt", RAM16, 0, "--spans", "1"));
   await open(page);
   await expect(queueBadge(page)).toHaveText("halted", { timeout: 30_000 });
-  const alert = card(page, "Queue").locator("void-alert");
+  const alert = page.locator("void-alert[data-card='halt']");
   await expect(alert).toContainText("foreign_unit");
+  await expect(card(page, "Running now")).toContainText("Halted · the server unit was changed by someone else");
   await expect(alert).toContainText("No job runs until this is cleared");
   await expect(pendingRow(page, "after-halt")).toBeVisible(); // the job waits; it is not lost
   await shot(page, "11a-halted");
