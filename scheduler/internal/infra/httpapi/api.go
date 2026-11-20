@@ -26,6 +26,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	mux.HandleFunc("GET /v1/health", HandleHealth(checker))
 	registerJobRoutes(api, svc)
 	registerQueueRoutes(api, svc)
+	registerStateRoutes(api, svc)
 	return api
 }
 
@@ -61,6 +62,7 @@ func mapDomainErr(err error) error {
 		}
 		return huma.Error422UnprocessableEntity("invalid job", details...)
 	}
+	var refused *domain.RefusedError
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		return huma.Error404NotFound("not found")
@@ -74,6 +76,8 @@ func mapDomainErr(err error) error {
 		return huma.Error409Conflict("the job is already finished")
 	case errors.Is(err, domain.ErrNotRunning), errors.Is(err, domain.ErrNotPaused), errors.Is(err, domain.ErrPauseNotResumable):
 		return huma.Error409Conflict(pauseText(err))
+	case errors.As(err, &refused):
+		return huma.Error409Conflict(refused.Reason)
 	case errors.Is(err, domain.ErrBadPause):
 		return huma.Error422UnprocessableEntity(domain.ErrBadPause.Error())
 	case errors.Is(err, domain.ErrNoBaseline):

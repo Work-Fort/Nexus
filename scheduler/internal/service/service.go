@@ -316,6 +316,11 @@ func (s *Service) Unhalt(ctx context.Context) error {
 
 // Queue returns a snapshot of the queue and the runner.
 func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
+	// The counter is read before anything else: a change that happens while this answer
+	// is put together then leaves the answer with the older number, and whoever follows
+	// the queue asks again. Read last, a stale answer could carry the newest number and
+	// stay on a page until the next change.
+	seq := s.changes.Seq()
 	q := s.runner.snapshot()
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
@@ -330,11 +335,23 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			q.InstalledSpec = &j.Spec.Server
 		}
 	}
+	if ms.State != "" {
+		q.Installed, q.InstalledState, q.InstalledStateSince, q.InstalledJob, q.InstalledSpec = "state", ms.State, ms.StateSince, "", nil
+		if st, err := s.store.GetState(ctx, ms.State); err == nil {
+			q.InstalledSpec = &st.Server
+		}
+	}
+	q.DefaultState, _, _ = s.store.GetSetting(ctx, keyStateDefault)
+	q.StateWanted, q.StateWhenIdle = wishName(readWish(ctx, s.store, keyStateWanted)), wishName(readWish(ctx, s.store, keyStateWhenIdle))
+	if f := readFailure(ctx, s.store); f != nil {
+		q.StateFailed, q.StateFailedCode = f.Name, f.Code
+	}
 	// What is really in the unit file, read while no job runs. This only informs: nothing
 	// is halted, posted or changed because of it. The runner's own check before a job stays.
 	s.runner.observeUnit(ctx)
 	if sha, first := s.runner.seenUnit(); sha != "" && q.CurrentJob == "" && sha != s.cfg.BaselineSHA && !slices.Contains(ms.Ours, sha) {
 		q.Installed, q.InstalledJob, q.InstalledKey, q.InstalledSpec = "foreign", "", "", nil
+		q.InstalledState, q.InstalledStateSince = "", nil
 		q.InstalledSHA, q.InstalledSeen = sha[:min(12, len(sha))], &first
 	}
 	if paused, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50}); err == nil {
@@ -350,7 +367,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			q.PausedJobs = append(q.PausedJobs, pj)
 		}
 	}
-	q.OpenListen, q.Seq = s.cfg.OpenListen, s.changes.Seq()
+	q.OpenListen, q.Seq = s.cfg.OpenListen, seq
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
 		// the image of a unit nobody here rendered is not known

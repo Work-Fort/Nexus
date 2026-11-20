@@ -25,6 +25,7 @@ func TestPauseAndResumeAJob(t *testing.T) {
 	if n := float64(len(job["spans"].([]any))); n != done || done >= 30 {
 		t.Errorf("paused with %v units done and %v spans: want a stop at a unit's end", done, n)
 	}
+	d.WaitQueue("the paused job is no longer the running one", func(q map[string]any) bool { return q["current_job"] == nil })
 	_, q := d.API("GET", "/v1/queue", "")
 	if q["held_by"] != "pj" || len(q["paused_jobs"].([]any)) != 1 {
 		t.Errorf("queue state: held_by %v, paused_jobs %v", q["held_by"], q["paused_jobs"])

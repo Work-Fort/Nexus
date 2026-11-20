@@ -215,7 +215,7 @@ func (r *Runner) Run(ctx context.Context) {
 		return
 	}
 	if _, halted, _ := r.store.GetSetting(work, keyHalted); !halted {
-		if _, err := r.restoreBaseline(work, false); err != nil {
+		if _, err := r.restoreIdle(work, false); err != nil {
 			r.halt(work, err)
 		}
 	}
@@ -239,7 +239,7 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 		if held {
 			return false, nil
 		}
-		_, err := r.restoreBaseline(work, false)
+		_, err := r.restoreIdle(work, false)
 		return false, err
 	}
 	job, err := r.recover(work)
@@ -260,7 +260,8 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	}
 	job, err = r.store.NextPending(work, installedKey(r.ms))
 	if errors.Is(err, domain.ErrNotFound) {
-		_, err := r.restoreBaseline(work, false)
+		// The queue is empty: the machine goes to its idle configuration and stays there.
+		_, err := r.restoreIdle(work, false)
 		return false, err
 	}
 	if err != nil {
@@ -431,11 +432,19 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 	restarted := false
 	switch {
 	case target == r.cfg.BaselineSHA:
+		r.leaveState(work, job.ID)
 		if restarted, err = r.restoreBaseline(work, true); err != nil {
 			return err
 		}
 	case cur == target && !r.ms.DirtyRestart && r.srv.Healthy(work):
 		// already installed and answering: no restart
+		if r.ms.State != "" {
+			r.leaveState(work, job.ID)
+			r.ms.InstalledJob, r.ms.InstalledKey = job.ID, job.ServerKey
+			if err := r.saveMS(work); err != nil {
+				return err
+			}
+		}
 	default:
 		if job.Spec.Server.ImageTag != "" {
 			ok, err := r.mach.ImageExists(work, sum.Image)
@@ -446,18 +455,10 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 				return &domain.JobFailure{Code: domain.CodeImageMissing}
 			}
 		}
-		ours := make([]string, 0, 20)
-		for _, s := range r.ms.Ours {
-			if s != target {
-				ours = append(ours, s)
-			}
-		}
-		if len(ours) > 19 {
-			ours = ours[len(ours)-19:]
-		}
 		// Remember the variant as ours before writing it, so a crash right after the write
 		// still recognises the unit.
-		r.ms.Ours = append(ours, target)
+		r.remember(target)
+		r.leaveState(work, job.ID)
 		r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = true, true, job.ID, job.ServerKey
 		if err := r.saveMS(work); err != nil {
 			return err
@@ -562,6 +563,10 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 		return false, fatal(domain.CodeRestoreProps)
 	}
 	r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = false, false, "", domain.ServerSpec{Baseline: true}.Key()
+	if was := r.ms.State; was != "" {
+		_ = r.store.AddStateChange(work, domain.StateChange{Kind: domain.ChangeBaseline, From: was, By: "queue"})
+	}
+	r.ms.State, r.ms.StateSHA, r.ms.StateSince = "", "", nil
 	if err := r.saveMS(work); err != nil {
 		return false, err
 	}
@@ -822,6 +827,9 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
 			return nil // cancelled between the query and the start: nothing to do
 		}
+		// A state applied by hand lasts until the next job; after the queue's work the
+		// machine returns to the default.
+		_ = r.store.DeleteSetting(work, keyStateWanted)
 		if err := r.store.UpdateJob(work, job); err != nil {
 			return err
 		}
@@ -1003,7 +1011,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		if err := r.fsm.fire(work, job.ID, domain.TriggerRestore); err == nil {
 			r.setCurrent(job.ID, domain.JobRestoring.String(), "")
 		}
-		_, restoreErr = r.restoreBaseline(work, true)
+		_, restoreErr = r.restoreIdle(work, true)
 	}
 	if err := r.fsm.fire(work, job.ID, domain.TriggerFor(final)); err != nil {
 		return err
@@ -1062,7 +1070,7 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	r.log.Info("job paused", "job", job.ID, "step", info.Step, "mode", info.Mode, "server", info.Server)
 	r.notify(work, job.Spec.Notify.Topic, "job paused "+job.ID, body, 3)
 	if info.Server == domain.ServerYield {
-		_, err := r.restoreBaseline(work, false)
+		_, err := r.restoreIdle(work, false)
 		return err
 	}
 	return nil

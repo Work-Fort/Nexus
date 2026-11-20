@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
-import { act, finished, now, order, queue, seq, toast } from "./store";
+import { HISTORY_SHORT, act, finished, historyShown, historyTotal, now, order, queue, seq, setHistoryShown, toast } from "./store";
 import { about, clock, duration, relative } from "./format";
 import { Bar, Config, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
 
@@ -45,7 +45,9 @@ function Now() {
     return i >= 0 ? `step ${i + 1} of ${steps().length}` : "";
   };
   const held = () => (!q()?.halted && !q()?.paused ? q()?.held_by : undefined);
-  const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Job paused" : "Idle");
+  // a state is what the machine serves while the queue has no experiment; it has no end
+  const serving = () => (q()?.installed === "state" && !q()?.halted ? q()?.installed_state : undefined);
+  const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Job paused" : serving() ? "Serving" : "Idle");
   // pausing the running job: what was asked for, said back in words
   const pauseJob = async (now: boolean, server: string) => {
     const r = await act("Pause the job", () => api.pauseJob(q()!.current_job!, now, server));
@@ -73,6 +75,7 @@ function Now() {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
     if (q()?.paused) return `${counts().pending ?? 0} waiting`;
     if (held()) return `${held()} holds Gufo`;
+    if (serving()) return serving()!;
     // a unit someone else changed is headline news only when a job is about to run on it
     if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the Gufo unit was changed outside nexus" : "";
     return q()?.installed === "variant" ? "a variant is installed" : q()?.installed === "baseline" ? "baseline installed" : "";
@@ -109,7 +112,7 @@ function Now() {
         <div class="ls-status-top" data-card="queue">
           <span class="ls-label ls-state" data-state={state() === "idle" ? (held() ? "cancelled" : "done") : state() === "paused" ? "cancelled" : state() === "halted" ? "failed" : "running"}>
             <i class="ls-dot" />
-            <span data-field="state">{state() === "idle" && held() ? "job paused" : state()}</span>
+            <span data-field="state">{state() === "idle" && held() ? "job paused" : state() === "idle" && serving() ? "serving" : state()}</span>
           </span>
           <span class="ls-grow" />
           <label class="ls-inline">
@@ -140,6 +143,14 @@ function Now() {
                   <Show when={detail()}>
                     <span class="ls-headline-sub"> · {detail()}</span>
                   </Show>
+                  <Show when={serving() && state() === "idle" && !held() && q()?.installed_state_since}>
+                    <span class="ls-headline-sub ls-headline-since" data-field="serving-since">
+                      {" · since "}
+                      <time datetime={q()?.installed_state_since} title={q()?.installed_state_since}>
+                        {relative(q()?.installed_state_since, now()).replace(/ ago$/, "")}
+                      </time>
+                    </span>
+                  </Show>
                 </p>
                 <p class="ls-muted">
                   Nothing is running.{" "}
@@ -149,7 +160,9 @@ function Now() {
                       ? "Pending jobs wait until the queue is resumed."
                       : held()
                         ? "The variant stays installed. Pending jobs wait until the paused job is resumed or cancelled."
-                        : "The next pending job starts by itself."}
+                        : serving()
+                          ? "It stays until a job is queued. The next pending job starts by itself and takes the machine."
+                          : "The next pending job starts by itself."}
                 </p>
                 <Show when={q()?.halted}>
                   <p class="ls-halt-action" data-card="halt">
@@ -283,7 +296,9 @@ function Now() {
         <div class="ls-figure" data-card="server">
           <span
             class="ls-label ls-state"
-            data-state={q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" ? "baseline" : q()?.installed === "foreign" ? "foreign" : "unknown"}
+            data-state={
+              q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" || q()?.installed === "state" ? "baseline" : q()?.installed === "foreign" ? "foreign" : "unknown"
+            }
           >
             Gufo <i class="ls-dot" />
           </span>
@@ -299,20 +314,38 @@ function Now() {
             </span>
           </Show>
           <Show when={q()?.installed !== "foreign"}>
-            <span class="ls-value">{q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : "Unknown"}</span>
+            <span class="ls-value" classList={{ "ls-value-words": q()?.installed === "state" }} data-field="installed">
+              {q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : q()?.installed === "state" ? q()?.installed_state : "Unknown"}
+            </span>
           </Show>
           <span class="ls-muted ls-small" hidden={q()?.installed === "foreign"}>
             <Show when={q()?.installed_image}>
               image <span class="ls-mono">{q()?.installed_image}</span>
               {" · "}
             </Show>
-            <Show when={q()?.installed === "variant"} fallback="The baseline configuration is in place.">
-              installed for <a href={jobHref(q()?.installed_job ?? "")}>{q()?.installed_job}</a>
+            <Show when={q()?.installed === "variant"}>
+              variant for <a href={jobHref(q()?.installed_job ?? "")}>{q()?.installed_job}</a>
             </Show>
+            <Show when={q()?.installed === "state"}>
+              <span data-field="state-role">
+                {q()?.installed_state === q()?.default_state ? "the default state" : `a state applied by hand · not the default (${q()?.default_state || "the baseline unit"})`}
+              </span>
+            </Show>
+            <Show when={q()?.installed === "baseline"}>The baseline configuration is in place.</Show>
           </span>
-          <Show when={q()?.installed === "variant"}>
+          <Show when={q()?.installed === "variant" || q()?.installed === "state"}>
             <Config spec={q()?.installed_server} />
           </Show>
+          <span class="ls-muted ls-small" data-field="idle-state" hidden={q()?.installed === "foreign"}>
+            When the queue is empty: <a href="#/states">{q()?.state_when_idle ? (q()?.state_when_idle === "-" ? "the baseline unit" : q()?.state_when_idle) + " (once)" : q()?.default_state || "the baseline unit"}</a>
+            <Show when={q()?.state_failed}>
+              {" · "}
+              <span class="ls-state" data-state="failed">
+                <i class="ls-dot" />
+                <span class="ls-mono">{q()?.state_failed}</span> could not be installed
+              </span>
+            </Show>
+          </span>
         </div>
         <div class="ls-figure" data-card="memory">
           <span class="ls-label">Memory available</span>
@@ -683,7 +716,13 @@ function PausedJobs() {
 
 function Finished() {
   return (
-    <Panel card="finished" title="History" flush meta={finished().length > 0 ? `the last ${finished().length} finished, newest first` : undefined}>
+    <Panel
+      card="finished"
+      title="History"
+      flush
+      count={finished().length}
+      meta={finished().length > 0 ? `the last ${finished().length} of ${historyTotal()} finished, newest first` : undefined}
+    >
       <Show
         when={finished().length > 0}
         fallback={
@@ -759,6 +798,21 @@ function Finished() {
             </tbody>
           </table>
         </void-table>
+        <Show when={historyTotal() > finished().length || historyShown() > HISTORY_SHORT}>
+          <p class="ls-more">
+            <Show when={historyTotal() > finished().length}>
+              <void-button data-action="show-more" size="sm" on:void-click={() => setHistoryShown(historyShown() + 20)}>
+                Show more
+              </void-button>
+            </Show>
+            <Show when={historyShown() > HISTORY_SHORT}>
+              <void-button data-action="show-fewer" size="sm" on:void-click={() => setHistoryShown(HISTORY_SHORT)}>
+                Show the last {HISTORY_SHORT}
+              </void-button>
+            </Show>
+            <span class="ls-muted ls-small">This browser remembers the choice.</span>
+          </p>
+        </Show>
       </Show>
     </Panel>
   );

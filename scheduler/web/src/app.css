@@ -1112,3 +1112,72 @@ void-button[data-action="priority"] {
   font-size: var(--void-text-xs);
   font-style: italic;
 }
+
+/* "Show more" under a list */
+.ls-more {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) 0 0;
+}
+
+/* a name that opens its details: a button that looks like a link */
+.ls-linkbutton {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--void-color-border-strong, currentColor);
+  text-underline-offset: 3px;
+}
+
+.ls-linkbutton:focus-visible {
+  outline: 2px solid var(--void-color-focus, currentColor);
+  outline-offset: 2px;
+}
+
+.ls-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-3);
+  margin-top: var(--void-space-1);
+}
+
+.ls-state-detail > td {
+  padding-bottom: var(--void-space-5);
+}
+
+/* the details never widen the table: long ids wrap, the diff scrolls inside its box */
+.ls-state-detail p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ls-state-detail .ls-code {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (min-width: 761px) {
+  .ls-state-detail > td {
+    max-width: 0;
+  }
+}
+
+.ls-states-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-4) var(--void-space-8);
+}
+
+.ls-states-facts {
+  margin: var(--void-space-4) 0;
+}
+
+.ls-headline-since {
+  font-size: var(--void-text-xl);
+}

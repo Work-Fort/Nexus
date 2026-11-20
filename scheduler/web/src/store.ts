@@ -8,6 +8,30 @@ export const [queue, setQueue] = createSignal<QueueState | null>(null);
 const [lists, setLists] = createStore<{ order: QueueEntry[]; finished: JobSummary[] }>({ order: [], finished: [] });
 export const order = () => lists.order;
 export const finished = () => lists.finished;
+// How many finished jobs the History shows: ten, or what this browser's user last chose.
+// A convenience of this one viewer, so it is kept in the browser and not in the daemon.
+const HISTORY_KEY = "nexus.history";
+export const HISTORY_SHORT = 10;
+const stored = () => {
+  try {
+    const n = Number(localStorage.getItem(HISTORY_KEY));
+    return Number.isInteger(n) && n >= HISTORY_SHORT && n <= 500 ? n : HISTORY_SHORT;
+  } catch {
+    return HISTORY_SHORT;
+  }
+};
+export const [historyShown, setHistoryShownRaw] = createSignal(stored());
+export const [historyTotal, setHistoryTotal] = createSignal(0);
+export function setHistoryShown(n: number) {
+  const v = Math.max(HISTORY_SHORT, Math.min(500, n));
+  setHistoryShownRaw(v);
+  try {
+    localStorage.setItem(HISTORY_KEY, String(v));
+  } catch {
+    /* a browser without storage shows ten every time */
+  }
+  void refresh().catch(() => undefined);
+}
 export const [online, setOnline] = createSignal(true);
 // seq changes whenever the queue does; views that show one job reload on it.
 export const [seq, setSeq] = createSignal(0);
@@ -32,11 +56,19 @@ export async function act<T>(what: string, fn: () => Promise<T>): Promise<T | un
   }
 }
 
+let newest = 0;
+
 export async function refresh() {
-  const [q, o, f] = await Promise.all([api.queue(), api.order(), api.finished()]);
+  const [q, o, f] = await Promise.all([api.queue(), api.order(), api.finished(historyShown())]);
+  // Two loads can be under way at once (an action's own, and the one that follows the
+  // queue). An answer older than what is already shown is dropped, or it would put a
+  // stale picture over a newer one and leave it there until the next change.
+  if (q.seq < newest) return newest;
+  newest = q.seq;
   setQueue(q);
   setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
   setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));
+  setHistoryTotal(f.total ?? (f.jobs ?? []).length);
   setSeq(q.seq);
   setOnline(true);
   return q.seq;

@@ -220,6 +220,14 @@ nexus render JOB.json        print the variant unit and its diff; changes nothin
 nexus list [--state S] [--owner O] [--json]
 nexus order                  pending jobs in run order; R marks a server restart
 nexus notify test            post a test notification now and say what happened
+nexus state list             the states, which is the default and which is installed
+nexus state show NAME        a state's edits, the diff against the baseline, the unit's sha256
+nexus state set NAME FILE    create or replace a state from a JSON or YAML file
+nexus state remove NAME
+nexus state apply NAME [--when-idle]   switch the model server now (--baseline: the baseline unit)
+nexus state default NAME     where the machine returns when the queue's work ends (--none: no default)
+nexus state import FILE [--replace]    bring a seed file's states into the database
+nexus state log              what was switched, when, from what to what, by whom
 nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its results
 nexus resume-job ID          resume a paused job (or take back a pause that has not happened yet)
 nexus version                this program's build
@@ -253,7 +261,7 @@ records `retry_of` (the first job) and `attempt` (2, 3, ...).
 installed on the model server, the running job with its step, elapsed time and memory guard
 reading, the pending jobs in run order (the section's summary says how many Gufo restarts are
 ahead, and a job on the same configuration as the one before it says "same as above"), and
-the last 50 finished jobs. From it you can cancel, change a priority, move a job within its
+the last 10 finished jobs ("Show more" loads further ones; the browser remembers the choice). From it you can cancel, change a priority, move a job within its
 priority level (from the menu at the end of its row, or by dragging its row onto another
 row of the same priority), requeue, pause, resume and clear a halt. A job's own page opens on its
 changes to the baseline unit (added and removed lines marked), with the rendered unit and the
@@ -368,11 +376,11 @@ foreign unit is unchanged: the runner refuses and halts.
 
 The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` walks through
 the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
-page, starts a daemon over the fake machine and the mock server, and goes through 22 steps,
+page, starts a daemon over the fake machine and the mock server, and goes through 24 steps,
 from an empty queue to a daemon restart with the page open, one that checks contrast and
 accessible names in both themes with axe-core (WCAG 2 A and AA rules), the progress bars
 (a tool that reports, one that does not, the queue's estimate), a unit changed by hand, and
-the pending list with real shapes (every job different; a run of the same configuration). Each step leaves a screenshot in
+the pending list with real shapes (every job different; a run of the same configuration). The last steps pause and resume a job, go through the States view (make, apply, default, a switch put off until the queue empties), and open the shortened history. Each step leaves a screenshot in
 `web/e2e/screenshots/` (or the directory in `NEXUS_SHOTS`), and fails on any error in the
 browser's console or any failed request it did not expect. It uses the system's Chromium when there is one
 (`NEXUS_CHROMIUM` names another; `playwright` selects Playwright's own download).
@@ -402,6 +410,95 @@ The same steps by hand, with a daemon running (a fake machine is enough) and a f
 12. On a daemon that listens on an address other than loopback, the yellow "No
     authentication" notice is shown on every screen.
 
+## States: what the machine runs while the queue is empty
+
+The queue is for experiments. A job describes its own Gufo configuration in its `server`
+block, as edits to the baseline unit, and that never depends on anything else. A **state**
+is for the rest of the time: a named, managed Gufo configuration that the machine runs
+while no experiment is queued, such as general model serving with a set number of slots.
+
+- A state is a row in the daemon's database: a name, a one-line description, and the same
+  edits a job's `server` block allows (`image_tag`, `flags`, `volumes`), checked by exactly
+  the same rules. You create them; there may be none or hundreds. **None ships with the
+  program** and no name means anything to it.
+- One state may be the **default**. Where the runner used to restore the baseline (the queue
+  emptied or paused, after a failed or cancelled job, after a halt is cleared) it installs
+  the default state instead and verifies it: the unit's sha256, then the slots and context
+  that the state's own unit asks for. With no default (a new install has none), the baseline
+  unit is restored, exactly as before states existed.
+- **A state has no end.** It is not a job: no steps, no time limit, no progress, no entry in
+  the history. Once installed and verified it stays, for hours or weeks, until a job is
+  queued or another state is applied. The runner does not re-apply it. Guards and time
+  limits belong to jobs.
+- When a job arrives, the queue takes the machine: the job's unit is rendered from the
+  baseline unit plus the job's own edits, never from the state. Between jobs nothing extra
+  happens. When the queue's work ends, the machine returns to the default.
+- `state apply NAME` switches the machine by hand while the queue has no work. While a job
+  runs or jobs are queued it is refused; with `--when-idle` it is done once, when the queue
+  next empties. What was applied by hand stays until the next job; after that the default
+  returns. `state apply --baseline` applies the baseline unit the same way.
+- Changing the default while jobs are queued is allowed and takes effect when the queue's
+  work ends. If the queue is idle and nothing was applied by hand, the machine switches at
+  once; the command and the page say which before anything restarts.
+- A state that is the default, is installed, or is about to be applied cannot be removed.
+- A state that cannot be installed (its image is missing, the server does not come up, or
+  it answers with other slots or context) is marked as failed, reported once to ntfy, and
+  passed over until it is changed or applied again. The runner takes the next choice: the
+  default, and in the end the baseline unit. A unit changed outside nexus is never
+  written over, with or without states: the runner halts.
+
+An example, as commands you run (the names are yours to choose):
+
+```
+cat > serving-8.yaml <<'EOF'
+description: General serving, 8 slots
+server:
+  flags:
+    "--sessions": 8
+EOF
+nexus state set serving-8 serving-8.yaml
+nexus state show serving-8          # the diff against the baseline and the unit's sha256
+nexus state default serving-8       # the machine returns to it when the queue's work ends
+nexus state apply serving-8         # or switch now, while the queue is idle
+nexus state list
+nexus state log
+```
+
+`status` (and `GET /v1/queue`) show `installed: "state"` with `installed_state` and
+`installed_state_since`, `default_state`, `state_wanted` (applied by hand), `state_when_idle`
+and `state_failed`. `nexus state log` and the States view list every switch: when, what,
+from, to and who asked (`--by`, the login name by default).
+
+### Seeding states
+
+A new machine can be given its states, and a default, without typing commands. Put seed
+files in `states.d/` beside the configuration file (`states.seed_dir` names another place),
+or import one with `nexus state import FILE`:
+
+```yaml
+# ~/.config/nexus/states.d/serving.yaml
+states:
+  - name: serving-8
+    description: General serving, 8 slots
+    server:
+      flags:
+        "--sessions": 8
+default: serving-8
+```
+
+Seeds are data you supply; after seeding, a state is an ordinary row. Seeding is
+predictable:
+
+- A seed **only adds**. It creates a state when no state of that name exists and that seed
+  was not applied before. The daemon records each applied seed by name and content hash.
+- It **never overwrites or brings back** a state that was changed or removed through the
+  API. A state that is still exactly as its seed made it follows the seed when the seed file
+  changes.
+- A seed's `default` is taken once, and only while no default is designated.
+- `nexus state import --replace FILE` lets the seed win over all of that.
+- `state show` says whether a state came from a seed and is unchanged since. A seed file
+  that is not valid is reported in the log and skipped; the daemon starts all the same.
+
 ## REST API
 
 The daemon listens on the address in `listen` (default `127.0.0.1:8377`). The command line
@@ -425,6 +522,14 @@ GET  /v1/queue/order           pending jobs in run order, with restart_before
 GET  /v1/changes?since=N&wait=S   long poll: answers when seq differs from N, or after S seconds (at most 60)
 POST /v1/queue/pause | resume | unhalt
 GET  /v1/job-format
+GET  /v1/states?limit=&offset= states in name order, with default, installed, and what each renders to
+GET  /v1/states/{name}         one state with its unit, sha256 and diff against the baseline
+PUT  /v1/states/{name}         {"description": "...", "server": {...}}   create or replace
+DELETE /v1/states/{name}
+POST /v1/state/apply?name=N&when_idle=false   without name: the baseline unit
+POST /v1/state/default?name=N  without name: no default
+POST /v1/state/import?replace=false   {"states": [...], "default": "N"}
+GET  /v1/state/changes?limit=  the log of state changes, newest first
 GET  /v1/health
 GET  /ui/                      the web page; /ui/health says whether the page was built in
 ```
@@ -473,6 +578,12 @@ with the same checks as the REST API.
 | `queue_wait` | Waits (at most 50 seconds) until the queue changes |
 | `queue_pause` | The runner finishes the current job, restores the baseline, waits |
 | `queue_resume` | Resumes a paused queue |
+| `state_list` | Lists the states (paged), the default, what is installed, and the newest state changes |
+| `state_get` | One state: edits, rendered unit, sha256, diff, slots and context |
+| `state_set` | Creates or replaces a state |
+| `state_remove` | Removes a state (refused while it is the default, installed or about to be applied) |
+| `state_apply` | Switches the model server to a state now, or when the queue next empties |
+| `state_set_default` | Designates the state the machine returns to when the queue's work ends, or none |
 
 An example exchange (tool call, then the result's text):
 

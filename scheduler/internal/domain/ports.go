@@ -68,6 +68,7 @@ type Store interface {
 	JobStateStore
 	SpanStore
 	SettingStore
+	StateStore
 	HealthChecker
 	io.Closer
 }

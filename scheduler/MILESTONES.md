@@ -27,6 +27,7 @@ Last updated: 2026-11-19.
 | 6 | Switch-over | Not started | Milestone 4; other sessions told to submit jobs. |
 | 7 | Ship to a second machine | Not started | A second machine to try it on. |
 | 8 | Machine settings in jobs | Not started | Milestone 4. |
+| 9 | Named states | Built and tested offline | A deploy between jobs, then a state made and applied on the test machine. |
 
 Open decisions are listed at the end.
 
@@ -223,6 +224,41 @@ and are not part of this milestone.
 
 **Exit test:** a job runs a benchmark at a raised power limit and the machine ends on the verified baseline;
 a forced guard trip restores the baseline within one sample interval.
+
+## 9. Named states
+
+What the machine runs while the queue has no experiment. The queue is for experiments, and a job's
+configuration stays its own `server` block on the baseline unit. A state is a named, managed Gufo
+configuration for the rest of the time (general serving with a set number of slots, say). States are rows
+in the database: created through the API or from the operator's seed files, any number, none in the program.
+
+- [x] States in the database: name, description, the edits of a job's `server` block, checked by the same
+      rules; rendered sha256, slots and context shown; no state, name or limit in the code
+- [x] `nexus state list | show | set | remove | apply | default | import | log`, REST (`/v1/states`,
+      `/v1/state/...`) and MCP (`state_list`, `state_get`, `state_set`, `state_remove`, `state_apply`,
+      `state_set_default`); lists page and work with no states
+- [x] A default state (a pointer, or none): where the runner restored the baseline (queue emptied or paused,
+      after a failed or cancelled job, after a halt is cleared) it installs the default and verifies it by its
+      rendered sha256 and by the slots and context its own unit asks for; with no default the baseline unit is
+      restored as before
+- [x] `state apply`: now when the queue has no work; refused while it works, or once when it next empties with
+      `--when-idle`; what is applied stays until the next job; `--baseline` applies the baseline unit
+- [x] A state has no end: no steps, timeout, progress or history entry; installed once and left alone. A log
+      of state changes (when, what, from, to, by)
+- [x] A state that cannot be installed (image missing, health, props) is marked, reported once and passed
+      over; the next choice is taken, in the end the baseline unit
+- [x] Removal refused for the default, the installed state and one about to be applied
+- [x] Seeds: `states.d/*.yaml` beside the configuration and `state import FILE`; a seed only adds and never
+      overwrites or brings back what was changed or removed through the API, unless `--replace`; `state show`
+      says whether a state came from a seed
+- [x] Page: "Serving · NAME · since", the Gufo figure names the state and whether it is the default, a States
+      view with the diff, Apply, Make default, Edit and Remove with a confirmation that says what restarts,
+      and the log of changes
+- [ ] On the test machine: a serving state made, applied and set as the default; a job takes the machine and
+      the default returns
+
+**Exit test:** with a default state set, a variant job and a cancelled job each end with the machine on the
+verified default state, and nothing restarts while the queue stays empty.
 
 ## Later, not scheduled
 

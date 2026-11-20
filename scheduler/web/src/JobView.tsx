@@ -2,26 +2,9 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { act, seq, toast } from "./store";
 import { duration, exact, flatten } from "./format";
-import { Config, Empty, Icons, PageHead, Panel, Rel, State, copyText } from "./ui";
+import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
-function Diff(props: { text: string }) {
-  const lines = () => props.text.split("\n").filter((l) => l !== "");
-  return (
-    <pre class="ls-code" tabindex="0" role="region" aria-label="Changes to the baseline unit">
-      <For each={lines()}>
-        {(l) => (
-          <span class="ls-line" classList={{ "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }}>
-            <span class="ls-sign">{l[0]}</span>
-            <span class="ls-lineno">{l.slice(1, l.indexOf(":"))}</span>
-            {l.slice(l.indexOf(":") + 1) + "\n"}
-          </span>
-        )}
-      </For>
-    </pre>
-  );
-}
-
 // Unit shows a systemd unit with light colouring: comments, [sections], keys.
 function Unit(props: { text: string }) {
   const lines = () => props.text.replace(/\n$/, "").split("\n");

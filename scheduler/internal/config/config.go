@@ -98,9 +98,15 @@ type Config struct {
 		StepTimeoutMin     float64 `koanf:"step_timeout_min"`
 		JobTimeoutMin      float64 `koanf:"job_timeout_min"`
 	} `koanf:"guards"`
-	DB       string          `koanf:"db"`
-	LogLevel string          `koanf:"log_level"`
-	Tools    map[string]Tool `koanf:"tools"`
+	DB       string `koanf:"db"`
+	LogLevel string `koanf:"log_level"`
+	// States.SeedDir holds seed files (*.yaml, *.yml, *.json) with states to bring into
+	// the database at start. Default: states.d beside the configuration file. Seeds are
+	// data the operator supplies; the program itself knows no state.
+	States struct {
+		SeedDir string `koanf:"seed_dir"`
+	} `koanf:"states"`
+	Tools map[string]Tool `koanf:"tools"`
 }
 
 func xdg(envName, fallback string) string {
@@ -195,6 +201,8 @@ func Load(path string) (*Config, error) {
 	dur(&c.Runner.IdlePoll, 15*time.Second)
 	dur(&c.Runner.UnitCheck, 30*time.Second)
 	def(&c.Runner.StepLaunch, "auto")
+	def(&c.States.SeedDir, filepath.Join(Dir(), "states.d"))
+	c.States.SeedDir = Expand(c.States.SeedDir)
 	dur(&c.Runner.ShutdownTimeout, 20*time.Minute)
 	if c.Runner.GuardMaxReadFailures <= 0 {
 		c.Runner.GuardMaxReadFailures = 6

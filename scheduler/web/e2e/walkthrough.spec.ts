@@ -722,3 +722,176 @@ test("22 pause and resume a job", async ({ page }) => {
   expect(pz.run.steps[0].resumes).toBe(2);
   expect(pz.spans.length).toBeGreaterThan(0); // its results were kept
 });
+
+test("23 states: what the machine serves while the queue is empty", async ({ page }) => {
+  const installed = (name: string) => (q: any) => q.installed === "state" && q.installed_state === name && !q.current_job;
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job && q.installed === "baseline");
+  await open(page, "#/states");
+  const now = page.locator("[data-card='states-now']");
+  const states = page.locator("[data-card='states']");
+  const row = (name: string) => states.locator(`tr[data-state-name="${name}"]`);
+  const confirmBox = page.locator("[data-card='state-confirm']");
+  await expect(states).toContainText("No states."); // none ship with the program
+  await expect(now.locator("[data-field='default']")).toHaveText("Returns to the baseline unit");
+  await expect(now.locator("[data-field='installed']")).toHaveText("the baseline unit");
+  await shot(page, "23a-no-states");
+
+  // a state made on the page; the names are this walk-through's own
+  await button(page, "new-state").click();
+  const form = page.locator("[data-card='state-form']");
+  await form.locator("void-input[data-field='name'] input").fill("walk-wide");
+  await form.locator("void-input[data-field='description'] input").fill("serving with eight slots");
+  await form.locator("void-textarea[data-field='server'] textarea").fill('{"flags": {"--port": "1"}}');
+  expectProblems(/422/);
+  await button(form, "save-state").click();
+  await expect(page.locator("void-toast-container")).toContainText("Save the state"); // refused: the rules of a job's server block
+  await form.locator("void-textarea[data-field='server'] textarea").fill('{"flags": {"--sessions": "8"}}');
+  await button(form, "save-state").click();
+  await expect(row("walk-wide")).toBeVisible();
+  await expect(row("walk-wide")).toContainText("serving with eight slots");
+  await expect(row("walk-wide").locator("td").nth(3)).toHaveText("8");
+  await d.api("PUT", "/v1/states/walk-narrow?by=walk", { description: "serving with two slots", server: { flags: { "--sessions": "2" } } });
+  await expect(row("walk-narrow")).toBeVisible();
+  await expect(states).toHaveAttribute("data-count", "2");
+
+  // its unit: the diff against the baseline and the sha256
+  await button(row("walk-wide"), "show").click();
+  const detail = states.locator("tr[data-detail='walk-wide']");
+  await expect(detail).toContainText("--sessions 8");
+  await expect(detail).toContainText(/Unit sha256 [0-9a-f]{64}/);
+  await shot(page, "23b-states-list");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); // the details do not widen the page
+
+  // make it the default: the confirmation says what restarts
+  await button(row("walk-wide"), "make-default").click();
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("The queue is idle: Gufo restarts now with walk-wide");
+  await shot(page, "23c-confirm-default");
+  await button(confirmBox, "confirm").click();
+  await d.waitQueue("the default state is installed", installed("walk-wide"));
+  await expect(row("walk-wide")).toHaveAttribute("data-default", "true");
+  await expect(row("walk-wide")).toHaveAttribute("data-installed", "true");
+  await expect(now.locator("[data-field='default']")).toHaveText("Returns to walk-wide");
+  await expect(now.locator("[data-field='installed']")).toContainText("walk-wide · since");
+
+  // the queue page: serving, with no bar and no clock, and nothing in the history
+  await open(page);
+  const running = card(page, "Running now");
+  await expect(running.locator(".ls-headline")).toContainText("Serving · walk-wide · since");
+  await expect(queueBadge(page)).toHaveText("serving");
+  await expect(page.locator("[data-card='job-progress']")).toHaveCount(0);
+  await expect(running.locator("[data-field='elapsed']")).toHaveCount(0);
+  await expect(card(page, "Model server").locator("[data-field='installed']")).toHaveText("walk-wide");
+  await expect(card(page, "Model server").locator("[data-field='state-role']")).toHaveText("the default state");
+  await expect(card(page, "Model server").locator("[data-field='idle-state']")).toContainText("When the queue is empty: walk-wide");
+  await expect(card(page, "Finished").locator("tr[data-job='walk-wide']")).toHaveCount(0);
+  await shot(page, "23d-serving");
+
+  // another one applied by hand: it is not the default, and the page says so
+  await open(page, "#/states");
+  await button(row("walk-narrow"), "apply").click();
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo restarts now with walk-narrow (2 slots");
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("returns to walk-wide");
+  await button(confirmBox, "confirm").click();
+  await d.waitQueue("the applied state is installed", installed("walk-narrow"));
+  await expect(now.locator("[data-field='wanted']")).toContainText("walk-narrow · stays until the next job");
+  await open(page);
+  await expect(card(page, "Model server").locator("[data-field='state-role']")).toHaveText("a state applied by hand · not the default (walk-wide)");
+  await shot(page, "23e-applied-not-default");
+
+  // a job takes the machine; when the queue's work ends the default returns
+  await d.submit(jobDoc("takes", RAM16, 0, "--spans", "2"));
+  await d.waitJob("takes", "done");
+  await d.waitQueue("back to the default", installed("walk-wide"));
+  await expect(running.locator(".ls-headline")).toContainText("Serving · walk-wide");
+
+  // while the queue works, a switch is put off until it empties
+  await d.submit(jobDoc("busy", RAM16, 0, "--spans", "200", "--sleep", "0.3"));
+  await d.waitJob("busy", "running");
+  await open(page, "#/states");
+  await button(row("walk-narrow"), "apply").click();
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("The queue is working, so nothing changes now");
+  await expect(button(confirmBox, "confirm")).toContainText("Apply when idle");
+  await button(confirmBox, "confirm").click();
+  await expect(now.locator("[data-field='when-idle']")).toHaveText("walk-narrow · once");
+  await shot(page, "23f-when-idle");
+  await d.api("POST", "/v1/jobs/busy/cancel");
+  await d.waitQueue("the state asked for when idle", installed("walk-narrow"));
+  await expect(now.locator("[data-field='when-idle']")).toHaveCount(0);
+
+  // the default cannot be removed; the log says what was switched
+  expectProblems(/409/);
+  await button(row("walk-wide"), "remove").click();
+  await button(confirmBox, "confirm").click();
+  await expect(page.locator("void-toast-container")).toContainText("the state is the default");
+  await expect(row("walk-wide")).toBeVisible();
+  const log = page.locator("[data-card='state-changes']");
+  await expect(log.locator("tr[data-kind='installed']").first()).toBeVisible();
+  await expect(log.locator("tr[data-kind='job']").first()).toContainText("job");
+  await expect(page.locator("void-toast")).toHaveCount(0, { timeout: 20_000 });
+  await shot(page, "23g-state-changes");
+
+  // both themes pass the accessibility rules, with a state's details and a dialog open
+  const all: string[] = [];
+  await button(row("walk-narrow"), "show").click();
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await page.waitForTimeout(400);
+    for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+      for (const n of v.nodes) all.push(`states, ${theme}: ${v.id} ${n.target.join(" ")}`);
+  }
+  await button(row("walk-narrow"), "edit").click();
+  await page.waitForTimeout(400);
+  for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+    for (const n of v.nodes) all.push(`state form: ${v.id} ${n.target.join(" ")}`);
+  await button(page.locator("[data-card='state-form']"), "keep-it").click();
+  expect(all).toEqual([]);
+  await page.setViewportSize({ width: 420, height: 900 });
+  await shot(page, "23h-states-narrow");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1360, height: 900 });
+
+  // many states: the list pages
+  for (let i = 0; i < 60; i++) await d.api("PUT", `/v1/states/bulk-${String(i).padStart(2, "0")}`, { server: "baseline" });
+  await expect(states).toHaveAttribute("data-count", "62");
+  await expect(states.locator("tr[data-state-name]")).toHaveCount(50);
+  await button(states, "more-states").click();
+  await expect(states.locator("tr[data-state-name]")).toHaveCount(62);
+  for (let i = 0; i < 60; i++) await d.api("DELETE", `/v1/states/bulk-${String(i).padStart(2, "0")}`);
+
+  // back to a machine without states: no default, the baseline unit, the states removed
+  await button(now, "no-default").click();
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Nothing restarts now: walk-narrow was applied by hand");
+  await button(confirmBox, "confirm").click();
+  await button(now, "apply-baseline").click();
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo restarts now with the baseline unit");
+  await button(confirmBox, "confirm").click();
+  await d.waitQueue("the baseline unit", (q) => q.installed === "baseline");
+  for (const name of ["walk-wide", "walk-narrow"]) {
+    await button(row(name), "remove").click();
+    await button(confirmBox, "confirm").click();
+    await expect(row(name)).toHaveCount(0);
+  }
+  await expect(states).toContainText("No states.");
+});
+
+test("24 the history shows ten, and more on request", async ({ page }) => {
+  await open(page);
+  const history = card(page, "Finished");
+  const total = (await d.api("GET", "/v1/jobs?state=done,failed,cancelled&limit=1")).total;
+  expect(total).toBeGreaterThan(30);
+  await expect(history.locator("tbody tr")).toHaveCount(10);
+  await expect(history.locator("header")).toContainText(`the last 10 of ${total} finished`);
+  await expect(button(history, "show-fewer")).toHaveCount(0);
+  await shot(page, "24a-history-ten");
+  await button(history, "show-more").click();
+  await expect(history.locator("tbody tr")).toHaveCount(30);
+  await page.reload(); // the choice is this browser's, and it is remembered
+  await expect(history.locator("tbody tr")).toHaveCount(30);
+  await button(history, "show-more").click();
+  await expect(history.locator("tbody tr")).toHaveCount(Math.min(50, total));
+  await shot(page, "24b-history-more");
+  await button(history, "show-fewer").click();
+  await expect(history.locator("tbody tr")).toHaveCount(10);
+  await page.reload();
+  await expect(history.locator("tbody tr")).toHaveCount(10);
+});

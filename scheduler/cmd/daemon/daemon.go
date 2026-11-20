@@ -15,12 +15,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"nexus/internal/config"
+	"nexus/internal/docfile"
 	"nexus/internal/domain"
 	"nexus/internal/infra/gufo"
 	"nexus/internal/infra/httpapi"
@@ -177,6 +179,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}, service.Deps{Store: store, Machine: mach, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Log: log})
 	svc.SetStopHook(stopDaemon)
+	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, version)
@@ -257,4 +260,43 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	<-outboxDone
 	log.Info("nexus daemon stopped")
 	return nil
+}
+
+// seedStates brings the states of the seed files into the database. A seed only adds:
+// what was changed or removed through the API stays as it is. A file that cannot be used
+// is reported and skipped; the daemon starts all the same.
+func seedStates(ctx context.Context, svc *service.Service, dir string, log *slog.Logger) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return // no seed directory: nothing to seed
+	}
+	for _, e := range entries {
+		ext := filepath.Ext(e.Name())
+		if e.IsDir() || (ext != ".yaml" && ext != ".yml" && ext != ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			log.Error("seed file not read", "file", e.Name())
+			continue
+		}
+		doc, err := docfile.ToJSON(raw)
+		if err != nil {
+			log.Error("seed file not used", "file", e.Name(), "error", err)
+			continue
+		}
+		res, err := svc.ImportStates(ctx, doc, false, "seed")
+		if err != nil {
+			problems, _ := service.IsValidation(err)
+			log.Error("seed file not used", "file", e.Name(), "problems", strings.Join(problems, "; "))
+			continue
+		}
+		made := 0
+		for _, s := range res.States {
+			if s.Outcome == "created" || s.Outcome == "updated" {
+				made++
+			}
+		}
+		log.Info("seed file applied", "file", e.Name(), "states", len(res.States), "created_or_updated", made, "default", res.Default)
+	}
 }

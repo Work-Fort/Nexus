@@ -268,6 +268,19 @@ type QueueState struct {
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`
 	Counts             map[string]int `json:"counts"`
+	// States: what the machine runs while the queue has no experiment. InstalledState is
+	// the state that is installed (Installed is then "state"), since InstalledStateSince.
+	// DefaultState is where the machine returns when the queue's work ends ("" for the
+	// baseline unit). StateWanted was applied by hand and lasts until the next job;
+	// StateWhenIdle is installed once when the queue next empties. "-" in either stands
+	// for the baseline unit. StateFailed is a state that could not be installed.
+	InstalledState      string     `json:"installed_state,omitempty"`
+	InstalledStateSince *time.Time `json:"installed_state_since,omitempty"`
+	DefaultState        string     `json:"default_state,omitempty"`
+	StateWanted         string     `json:"state_wanted,omitempty"`
+	StateWhenIdle       string     `json:"state_when_idle,omitempty"`
+	StateFailed         string     `json:"state_failed,omitempty"`
+	StateFailedCode     string     `json:"state_failed_code,omitempty"`
 	// Pausing: a pause of the running job was asked for and waits for a safe point:
 	// "unit" (the tool finishes its current unit) or "step" (the step ends). PausedJobs:
 	// the paused jobs. HeldBy: the paused job that holds the server (no other job runs).
@@ -292,6 +305,12 @@ type MachineState struct {
 	InstalledKey string   `json:"installed_key,omitempty"`
 	Configured   string   `json:"configured,omitempty"`
 	Since        string   `json:"since,omitempty"`
+	// State is the named state that is installed and verified; empty for the baseline
+	// unit and for a job's variant. StateSHA is the unit it rendered to, StateSince when
+	// it was installed.
+	State      string     `json:"state,omitempty"`
+	StateSHA   string     `json:"state_sha,omitempty"`
+	StateSince *time.Time `json:"state_since,omitempty"`
 }
 
 // NotifyTest is the outcome of a test notification.

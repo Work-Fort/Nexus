@@ -196,6 +196,8 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	s.AddTool(mcp.NewTool("queue_pause", mcp.WithDescription("Pause the queue: the runner finishes the job it is working on, restores and verifies the baseline server, then waits. Jobs can still be submitted."+queueReturns)), queue(svc.Pause))
 	s.AddTool(mcp.NewTool("queue_resume", mcp.WithDescription("Resume a paused queue."+queueReturns)), queue(svc.Resume))
 
+	addStateTools(s, svc)
+
 	return server.NewStreamableHTTPServer(s, server.WithStateLess(true))
 }
 
@@ -223,7 +225,10 @@ func result(v any, err error) (*mcp.CallToolResult, error) {
 		if problems, ok := service.IsValidation(err); ok {
 			return mcp.NewToolResultError("invalid job: " + strings.Join(problems, "; ")), nil
 		}
+		var refused *domain.RefusedError
 		switch {
+		case errors.As(err, &refused):
+			return mcp.NewToolResultError(refused.Reason), nil
 		case errors.Is(err, domain.ErrNotFound):
 			return mcp.NewToolResultError("no such job"), nil
 		case errors.Is(err, domain.ErrAlreadyExists):

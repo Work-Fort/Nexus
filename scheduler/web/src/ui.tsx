@@ -177,3 +177,21 @@ export function Bar(props: { value?: number; label: string; text?: string; state
     </div>
   );
 }
+
+// Diff shows a unit's changes against the baseline, added and removed lines marked.
+export function Diff(props: { text: string }) {
+  const lines = () => props.text.split("\n").filter((l) => l !== "");
+  return (
+    <pre class="ls-code" tabindex="0" role="region" aria-label="Changes to the baseline unit">
+      <For each={lines()}>
+        {(l) => (
+          <span class="ls-line" classList={{ "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }}>
+            <span class="ls-sign">{l[0]}</span>
+            <span class="ls-lineno">{l.slice(1, l.indexOf(":"))}</span>
+            {l.slice(l.indexOf(":") + 1) + "\n"}
+          </span>
+        )}
+      </For>
+    </pre>
+  );
+}

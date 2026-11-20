@@ -58,6 +58,46 @@ export interface RunProgress {
   eta_seconds?: number;
 }
 
+export interface StateView {
+  name: string;
+  description: string;
+  server: ServerSpec;
+  updated_at: string;
+  default: boolean;
+  installed: boolean;
+  from_seed: boolean;
+  sha256?: string;
+  slots?: number;
+  context?: number;
+  image?: string;
+  render_error?: string;
+  failed_code?: string;
+}
+
+export interface StateDetail extends StateView {
+  unit?: string;
+  diff?: string;
+}
+
+export interface StateList {
+  states: StateView[];
+  total: number;
+  default?: string;
+  installed?: string;
+  wanted?: string;
+  when_idle?: string;
+}
+
+export interface StateChange {
+  at: string;
+  kind: string;
+  from?: string;
+  to?: string;
+  by?: string;
+  job?: string;
+  code?: string;
+}
+
 export interface PausedJob {
   id: string;
   server: string; // "hold" or "yield"
@@ -88,13 +128,20 @@ export interface QueueState {
   halted?: string;
   open_listen: boolean;
   seq: number;
-  installed: string; // "baseline", "variant" or "foreign"
+  installed: string; // "baseline", "variant", "state" or "foreign"
   installed_sha?: string;
   installed_seen?: string;
   progress?: JobProgress;
   run?: RunProgress;
   version?: string;
   steps_detached?: boolean;
+  installed_state?: string;
+  installed_state_since?: string;
+  default_state?: string;
+  state_wanted?: string;
+  state_when_idle?: string;
+  state_failed?: string;
+  state_failed_code?: string;
   pausing?: string; // a pause of the running job waits for "unit" or "step"
   paused_jobs?: PausedJob[];
   held_by?: string;
@@ -203,7 +250,15 @@ const job = (id: string) => "/v1/jobs/" + encodeURIComponent(id);
 export const api = {
   queue: () => call<QueueState>("GET", "/v1/queue"),
   order: () => call<{ jobs: QueueEntry[] }>("GET", "/v1/queue/order"),
-  finished: () => call<{ jobs: JobSummary[] }>("GET", "/v1/jobs?state=done,failed,cancelled&limit=50"),
+  finished: (limit: number) => call<{ jobs: JobSummary[]; total: number }>("GET", `/v1/jobs?state=done,failed,cancelled&limit=${limit}`),
+  states: (limit: number, offset: number) => call<StateList>("GET", `/v1/states?limit=${limit}&offset=${offset}`),
+  state: (name: string) => call<StateDetail>("GET", "/v1/states/" + encodeURIComponent(name)),
+  setState: (name: string, doc: string) => call<{ state: StateView; created: boolean; restarts_now: boolean }>("PUT", `/v1/states/${encodeURIComponent(name)}?by=page`, doc),
+  removeState: (name: string) => call<{ removed: string }>("DELETE", `/v1/states/${encodeURIComponent(name)}?by=page`),
+  applyState: (name: string, whenIdle: boolean) =>
+    call<{ state: string; applying: boolean; when_idle: boolean; restarts: boolean }>("POST", `/v1/state/apply?name=${encodeURIComponent(name)}&when_idle=${whenIdle}&by=page`),
+  defaultState: (name: string) => call<{ default: string; restarts_now: boolean; applied?: string }>("POST", `/v1/state/default?name=${encodeURIComponent(name)}&by=page`),
+  stateChanges: (limit: number) => call<{ changes: StateChange[] }>("GET", `/v1/state/changes?limit=${limit}`),
   changes: (since: number, signal: AbortSignal) => call<{ seq: number; changed: boolean }>("GET", `/v1/changes?since=${since}&wait=25`, undefined, signal),
   job: (id: string) => call<JobDetail>("GET", job(id)),
   renderJob: (id: string) => call<RenderResult>("GET", job(id) + "/render"),

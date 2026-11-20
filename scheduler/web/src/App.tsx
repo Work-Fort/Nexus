@@ -4,6 +4,7 @@ import { follow, online, queue, route } from "./store";
 import { Main } from "./Main";
 import { JobView } from "./JobView";
 import { Submit } from "./Submit";
+import { States } from "./States";
 import { Icons } from "./ui";
 
 function setTheme(theme: "dark" | "light") {
@@ -35,6 +36,9 @@ export function App() {
             </a>
             <a href="#/submit" data-action="submit-a-job" aria-current={route() === "#/submit" ? "page" : undefined}>
               Submit a job
+            </a>
+            <a href="#/states" data-action="states" aria-current={route() === "#/states" ? "page" : undefined}>
+              States
             </a>
           </nav>
           <span class="ls-grow" />
@@ -78,6 +82,9 @@ export function App() {
           </Match>
           <Match when={route() === "#/submit"}>
             <Submit />
+          </Match>
+          <Match when={route() === "#/states"}>
+            <States />
           </Match>
         </Switch>
 
