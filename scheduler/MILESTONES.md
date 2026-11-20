@@ -142,7 +142,14 @@ frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Vo
 - [ ] Live updates from the change endpoint
 - [ ] Uses Voidable components and tokens throughout; light and dark follow the theme
 - [ ] Warns in the log and on the page when the listen address is not loopback (there is no authentication)
-- [ ] Tests for the UI's API paths; a manual checklist for the page
+- [ ] Tests for the UI's API paths
+- [ ] The build agent has driven the page itself in a real browser with Playwright, step by step, reading a
+      screenshot after each step: empty queue, submit (validate, dry-run, submit), a rejected job, run order
+      with the restart marker, reprioritize, move, pause and resume, a running job updating live, cancel,
+      a failed job and requeue, halt and `unhalt`, job detail, the open-address warning, light and dark,
+      a narrow window, keyboard-only use, and a daemon restart with the page open
+- [ ] That walk-through kept as a repeatable Playwright suite with a `mise` task
+- [ ] Screenshots of each step reviewed before the page is shown to the owner
 
 **Exit test:** a job is submitted, reordered, run and inspected from the page alone, at
 `http://head.example.internal:8377`.
