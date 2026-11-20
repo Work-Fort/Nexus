@@ -34,7 +34,7 @@ export const Icons = {
   back: () => icon(<path d="M9.5 3.5L5 8l4.5 4.5" />, 14),
 };
 
-// Panel is a bordered region with a header row: a title, a short note on the right, actions.
+// Panel is a titled section: the heading stands outside, the content sits in a hairline frame.
 export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Element; actions?: JSX.Element; flush?: boolean; count?: number; children: JSX.Element }) {
   return (
     <section class="ls-panel" data-card={props.card} data-count={props.count} aria-label={typeof props.title === "string" ? props.title : undefined}>

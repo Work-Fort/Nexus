@@ -32,7 +32,7 @@ async function open(page: Page, hash = "") {
 // Selectors use attributes that are meant to stay: data-card, data-action, data-job and
 // data-restart on the page's own markup, and the reflected attributes of the void-* elements.
 const cards: Record<string, string> = {
-  Queue: "queue", "Model server": "server", "Running now": "running", Pending: "pending", Finished: "finished",
+  Queue: "queue", "Model server": "server", Memory: "memory", "Running now": "running", Pending: "pending", Finished: "finished",
   Job: "job", Server: "job-server", Steps: "steps", "Server log counts": "journal", Results: "results",
   "Document and server variant": "document", "Dry run": "dry-run",
 };
@@ -48,7 +48,7 @@ async function choose(page: Page, id: string, name: string) {
   await menuItem(page, id, name).click();
   await expect(pendingRow(page, id).locator("void-dropdown-menu[open]")).toHaveCount(0);
 }
-const queueBadge = (page: Page) => card(page, "Queue").locator("void-badge").first();
+const queueBadge = (page: Page) => card(page, "Queue").locator("[data-field='state']");
 
 // order reads the pending table top to bottom; "R" stands for a server restart row.
 async function order(page: Page): Promise<string> {
@@ -260,8 +260,9 @@ test("08 a running job updates by itself", async ({ page }) => {
   await open(page);
   const running = card(page, "Running now");
   await expect(running).toContainText("01-fake-exp1");
-  await expect(running).toContainText("GiB available; the step is stopped below 6 GiB");
-  await expect(card(page, "Model server")).toContainText("variant");
+  await expect(card(page, "Memory")).toContainText("The step is stopped below 6 GiB.");
+  await expect(running.locator("ol li[data-state='running']")).toHaveCount(1); // the steps strip
+  await expect(card(page, "Model server").locator("[data-state='variant']")).toBeVisible();
   await expect(card(page, "Model server")).toContainText("--cache-ram-bytes 17179869184");
   const elapsed = running.locator("[data-field='elapsed']");
   const before = await elapsed.textContent();

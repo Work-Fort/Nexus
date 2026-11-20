@@ -319,107 +319,207 @@ body {
   }
 }
 
-/* ---------- "now": what the machine is doing ---------- */
+/* ---------- status: the headline, the steps strip, the key figures ---------- */
 
-.ls-now {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
-  border: var(--ls-hairline);
-  border-radius: var(--void-radius-lg);
-  background: var(--void-color-bg-secondary);
-}
-
-.ls-now-cell {
+.ls-status {
   display: flex;
   flex-direction: column;
-  gap: var(--void-space-3);
-  padding: var(--void-space-5);
-  min-width: 0;
+  gap: var(--void-space-5);
+  padding: var(--void-space-4) 0 var(--void-space-2);
 }
 
-.ls-now-cell + .ls-now-cell {
-  border-left: var(--ls-hairline);
-}
-
-.ls-now-running {
-  border-radius: var(--void-radius-lg) 0 0 var(--void-radius-lg);
-}
-
-.ls-now[data-state="running"] .ls-now-running {
-  background: var(--void-color-info-subtle);
-}
-
-.ls-now[data-state="halted"] .ls-now-running {
-  background: var(--void-color-error-subtle);
-}
-
-.ls-now-title {
-  font-size: var(--void-text-lg);
-  font-weight: var(--void-weight-semibold);
-  letter-spacing: var(--void-tracking-snug);
-}
-
-.ls-now-facts {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) auto;
-  gap: var(--void-space-3) var(--void-space-6);
-  align-items: end;
-}
-
-.ls-now-facts dd {
-  margin-top: var(--void-space-1);
-  overflow-wrap: anywhere;
-}
-
-.ls-now-guard {
-  grid-column: 1 / -1;
-}
-
-.ls-now-guard void-progress {
-  display: block;
-  margin-top: var(--void-space-2);
-}
-
-.ls-big {
-  font-family: var(--void-font-mono);
-  font-size: var(--void-text-2xl);
-  font-weight: var(--void-weight-semibold);
-  line-height: var(--void-leading-none);
-}
-
-.ls-stats {
+.ls-status-top {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: var(--void-space-1) var(--void-space-4);
-  color: var(--void-color-text-secondary);
-  font-size: var(--void-text-sm);
+  gap: var(--void-space-3);
 }
 
-.ls-stats b {
-  font-family: var(--void-font-mono);
-  font-weight: var(--void-weight-semibold);
+.ls-status-top .ls-state {
+  font-size: var(--void-text-xs);
   color: var(--void-color-text);
 }
 
-/* ---------- panels ---------- */
+.ls-wide {
+  flex-basis: 100%;
+}
+
+.ls-status-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: var(--void-space-5) var(--void-space-8);
+}
+
+.ls-headline {
+  font-size: var(--void-text-4xl);
+  font-weight: var(--void-weight-semibold);
+  letter-spacing: var(--void-tracking-tight);
+  line-height: var(--void-leading-tight);
+  overflow-wrap: anywhere;
+  margin-bottom: var(--void-space-1);
+}
+
+.ls-headline a,
+.ls-main .ls-headline a:visited {
+  text-decoration: none;
+}
+
+.ls-main .ls-headline a:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
+
+.ls-headline-sub {
+  font-weight: var(--void-weight-normal);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-headline-sub.ls-mono {
+  font-size: var(--void-text-xl);
+  letter-spacing: 0;
+}
+
+.ls-status-clock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--void-space-1);
+}
+
+.ls-clock {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-4xl);
+  font-weight: 300;
+  letter-spacing: var(--void-tracking-wide);
+  line-height: var(--void-leading-tight);
+}
+
+.ls-status-main > void-button {
+  margin-bottom: var(--void-space-2);
+}
+
+/* the running job's steps: one thin bar per step */
+.ls-steps {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: var(--void-space-1);
+  list-style: none;
+  padding: 0;
+}
+
+.ls-steps li {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ls-steps .ls-mono {
+  font-size: var(--void-text-xs);
+}
+
+.ls-step-bar {
+  display: block;
+  height: 3px;
+  border-radius: var(--void-radius-full);
+  background: var(--void-color-border);
+}
+
+.ls-steps li[data-state="ok"] .ls-step-bar {
+  background: var(--ls-done);
+}
+
+.ls-steps li[data-state="running"] {
+  color: var(--void-color-text);
+}
+
+.ls-steps li[data-state="running"] .ls-step-bar {
+  background: linear-gradient(90deg, var(--ls-running) 0 40%, color-mix(in srgb, var(--ls-running) 35%, transparent) 60% 100%);
+  background-size: 250% 100%;
+  animation: ls-sweep 2.4s linear infinite;
+}
+
+.ls-steps li:is([data-state="failed"], [data-state="guard"], [data-state="timeout"], [data-state="spawn_failed"], [data-state="guard_unreadable"]) .ls-step-bar {
+  background: var(--ls-failed);
+}
+
+.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"]) .ls-step-bar {
+  background: var(--ls-cancelled);
+}
+
+@keyframes ls-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -66% 0;
+  }
+}
+
+.ls-figures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: var(--ls-hairline);
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-figure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  padding: var(--void-space-5) var(--void-space-5) var(--void-space-5) 0;
+  min-width: 0;
+}
+
+.ls-figure + .ls-figure {
+  padding-left: var(--void-space-5);
+  border-left: var(--ls-hairline);
+}
+
+.ls-figure .ls-label.ls-state {
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-value {
+  font-size: var(--void-text-3xl);
+  font-weight: 300;
+  letter-spacing: var(--void-tracking-tight);
+  line-height: var(--void-leading-tight);
+}
+
+.ls-value small {
+  font-size: var(--void-text-base);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: 0;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-figure void-progress {
+  display: block;
+}
+
+/* ---------- sections: a heading, then a hairline frame ---------- */
 
 .ls-panel {
-  border: var(--ls-hairline);
-  border-radius: var(--void-radius-lg);
-  background: var(--void-color-bg-secondary);
+  margin-top: var(--void-space-4);
 }
 
 .ls-panel-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--void-space-3);
-  padding: var(--void-space-3) var(--void-space-5);
-  border-bottom: var(--ls-hairline);
-  min-height: 2.75rem;
+  padding: 0 0 var(--void-space-3);
 }
 
 .ls-panel-head h2 {
-  font-size: var(--void-text-base);
+  font-size: var(--void-text-md);
   font-weight: var(--void-weight-semibold);
 }
 
@@ -430,6 +530,8 @@ body {
 }
 
 .ls-panel-body {
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md);
   padding: var(--void-space-5);
 }
 
@@ -554,13 +656,12 @@ tr.ls-drop td {
   position: relative;
   left: 2.25rem;
   padding: 0 var(--void-space-2);
-  background: var(--void-color-bg-secondary);
-  color: var(--void-color-warning);
+  background: var(--void-color-bg);
   line-height: 1;
 }
 
-[data-theme="light"] .ls-restart-label {
-  color: color-mix(in srgb, var(--void-color-warning) 70%, var(--void-black));
+.ls-restart-label svg {
+  color: var(--void-color-warning);
 }
 
 /* configuration: quiet monospace, not pills */
@@ -599,11 +700,11 @@ tr.ls-moved {
 void-table.ls-scroll {
   overflow-x: auto;
   background:
-    linear-gradient(to right, var(--void-color-bg-secondary) 30%, transparent) left / 3rem 100% no-repeat local,
-    linear-gradient(to left, var(--void-color-bg-secondary) 30%, transparent) right / 3rem 100% no-repeat local,
+    linear-gradient(to right, var(--void-color-bg) 30%, transparent) left / 3rem 100% no-repeat local,
+    linear-gradient(to left, var(--void-color-bg) 30%, transparent) right / 3rem 100% no-repeat local,
     linear-gradient(to right, var(--void-color-border-strong), transparent) left / 0.75rem 100% no-repeat scroll,
     linear-gradient(to left, var(--void-color-border-strong), transparent) right / 0.75rem 100% no-repeat scroll;
-  border-radius: 0 0 var(--void-radius-lg) var(--void-radius-lg);
+  border-radius: var(--void-radius-md);
 }
 
 /* ---------- job page ---------- */
@@ -647,7 +748,7 @@ void-table.ls-scroll {
   font-family: var(--void-font-mono);
   font-size: var(--void-text-xs);
   line-height: var(--void-leading-relaxed);
-  background: var(--void-color-bg);
+  background: var(--void-color-bg-secondary);
   border: var(--ls-hairline);
   border-radius: var(--void-radius-md);
   padding: var(--void-space-3) 0;
@@ -736,6 +837,12 @@ void-button[data-action="copy"] svg {
   margin-right: var(--void-space-1);
 }
 
+/* row controls stay quiet until they are used */
+void-button[data-action="priority"],
+void-button[data-action="menu"] {
+  background: transparent;
+}
+
 void-button[data-action="priority"] {
   font-family: var(--void-font-mono);
   font-variant-numeric: tabular-nums;
@@ -750,10 +857,7 @@ void-button[data-action="priority"] {
   flex-direction: column;
   align-items: center;
   gap: var(--void-space-2);
-  margin: var(--void-space-5);
-  padding: var(--void-space-8) var(--void-space-4);
-  border: 1px dashed var(--void-color-border);
-  border-radius: var(--void-radius-md);
+  padding: var(--void-space-10) var(--void-space-4);
   text-align: center;
 }
 
@@ -769,17 +873,21 @@ void-button[data-action="priority"] {
 /* ---------- narrow windows ---------- */
 
 @media (max-width: 900px) {
-  .ls-now {
-    grid-template-columns: minmax(0, 1fr);
+  .ls-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .ls-now-cell + .ls-now-cell {
+  .ls-figure:nth-child(odd) {
+    padding-left: 0;
     border-left: 0;
+  }
+
+  .ls-figure:nth-child(n + 3) {
     border-top: var(--ls-hairline);
   }
 
-  .ls-now-running {
-    border-radius: var(--void-radius-lg) var(--void-radius-lg) 0 0;
+  .ls-figure:nth-child(even) {
+    padding-right: 0;
   }
 
   .ls-summary {
@@ -804,6 +912,28 @@ void-button[data-action="priority"] {
 
   .ls-host {
     display: none;
+  }
+
+  .ls-headline,
+  .ls-clock {
+    font-size: var(--void-text-2xl);
+  }
+
+  .ls-value {
+    font-size: var(--void-text-2xl);
+  }
+
+  .ls-status-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--void-space-4);
+  }
+
+  .ls-status-job {
+    grid-column: 1 / -1;
+  }
+
+  .ls-status-clock {
+    align-items: flex-start;
   }
 
   .ls-facts {

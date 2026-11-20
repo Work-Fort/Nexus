@@ -1,80 +1,61 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
-import { act, finished, now, order, queue, toast } from "./store";
+import { act, finished, now, order, queue, seq, toast } from "./store";
 import { clock, duration } from "./format";
 import { Config, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
 
-// The top of the page: what the machine is doing right now. The running job leads.
+// The top of the page: one headline that says what the machine is doing, the running job's
+// steps as a strip, then a row of key figures.
 function Now() {
   const q = queue;
   const state = () => (q()?.halted ? "halted" : q()?.paused ? "paused" : q()?.current_job ? "running" : "idle");
-  const color = () => ({ halted: "error", paused: "warning", running: "info", idle: "success" })[state()];
   const counts = () => q()?.counts ?? {};
+  const finishedCount = () => (counts().done ?? 0) + (counts().failed ?? 0) + (counts().cancelled ?? 0);
   const elapsed = () => (q()?.current_since ? Math.max(0, (now() - Date.parse(q()!.current_since!)) / 1000) : undefined);
+  const restarts = () => order().filter((j) => j.restart_before).length;
   // how far the memory reading is above the floor, for the slim bar: full at 4 times the floor
   const headroom = () => {
     const mem = q()?.mem_available_gib;
     const floor = q()?.min_mem_available_gib || 0;
     return mem === undefined || floor <= 0 ? 0 : Math.max(0, Math.min(100, ((mem - floor) / (3 * floor)) * 100));
   };
+  // the running job's steps, for the strip: read again whenever the queue changes
+  const [steps, setSteps] = createSignal<{ name: string; state: string }[]>([]);
+  createEffect(
+    on([() => q()?.current_job, seq], async ([id]) => {
+      if (!id) return setSteps([]);
+      try {
+        const j = await api.job(id);
+        const ran = j.run.steps ?? [];
+        setSteps(
+          (j.spec.steps as unknown[]).map((_, i) => ({
+            name: ran[i]?.name ?? `step ${i + 1}`,
+            state: ran[i]?.outcome || "waiting",
+          })),
+        );
+      } catch {
+        /* the strip is an extra; the headline does not depend on it */
+      }
+    }),
+  );
+  const stepNo = () => {
+    const i = steps().findIndex((s) => s.state === "running");
+    return i >= 0 ? `step ${i + 1} of ${steps().length}` : "";
+  };
+  const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : "Idle");
   return (
-    <section class="ls-now" data-state={state()} aria-label="What the machine is doing now">
-      <div class="ls-now-cell ls-now-running" data-card="running">
-        <div class="ls-label">Running now</div>
-        <Show
-          when={q()?.current_job}
-          fallback={
-            <div class="ls-now-idle">
-              <p class="ls-now-title ls-muted">Nothing is running.</p>
-              <p class="ls-muted">{q()?.paused ? "The queue is paused." : q()?.halted ? "The queue is halted." : "The next pending job starts by itself."}</p>
-            </div>
-          }
-        >
-          <div class="ls-row">
-            <a class="ls-now-title ls-mono" href={jobHref(q()!.current_job!)}>
-              {q()!.current_job}
-            </a>
-            <State state={q()!.current_state} />
-            <span class="ls-grow" />
-            <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
-              Cancel
-            </void-button>
-          </div>
-          <dl class="ls-now-facts">
-            <div>
-              <dt>Step</dt>
-              <dd class="ls-mono">{q()!.current_step || "starting the server"}</dd>
-            </div>
-            <div>
-              <dt>Elapsed</dt>
-              <dd class="ls-num ls-big" data-field="elapsed">
-                {clock(elapsed())}
-              </dd>
-            </div>
-            <div class="ls-now-guard">
-              <dt>Memory guard</dt>
-              <dd>
-                <Show when={q()!.mem_available_gib !== undefined} fallback={<span class="ls-muted">no reading yet</span>}>
-                  <span class="ls-num">{q()!.mem_available_gib!.toFixed(1)} GiB available; the step is stopped below {q()!.min_mem_available_gib} GiB</span>
-                  <void-progress value={headroom()} max={100} size="sm" color={headroom() < 15 ? "warning" : "success"} aria-label="Memory above the guard's floor" />
-                </Show>
-              </dd>
-            </div>
-          </dl>
-        </Show>
-      </div>
-
-      <div class="ls-now-cell" data-card="queue">
-        <div class="ls-label">Queue</div>
-        <div class="ls-row">
-          <void-badge color={color()} size="lg">
-            {state()}
-          </void-badge>
+    <>
+      <section class="ls-status" data-state={state()} aria-label="What the machine is doing now">
+        <div class="ls-status-top" data-card="queue">
+          <span class="ls-label ls-state" data-state={state() === "idle" ? "done" : state() === "paused" ? "cancelled" : state() === "halted" ? "failed" : "running"}>
+            <i class="ls-dot" />
+            <span data-field="state">{state()}</span>
+          </span>
           <span class="ls-grow" />
           <label class="ls-inline">
-            <span class="ls-muted">Paused</span>
+            <span class="ls-label">Paused</span>
             <void-switch
               checked={!!q()?.paused}
               color="warning"
@@ -86,57 +67,136 @@ function Now() {
               }}
             />
           </label>
-        </div>
-        <p class="ls-stats" aria-label="Jobs by state">
-          <span>
-            <b class="ls-num">{counts().pending ?? 0}</b> pending
-          </span>
-          <span>
-            <b class="ls-num">{counts().done ?? 0}</b> done
-          </span>
-          <span>
-            <b class="ls-num">{counts().failed ?? 0}</b> failed
-          </span>
-          <span>
-            <b class="ls-num">{counts().cancelled ?? 0}</b> cancelled
-          </span>
-        </p>
-        <Show when={q()?.paused && !q()?.halted}>
-          <p class="ls-muted ls-small">The runner finishes the job it is working on, restores the baseline server and waits.</p>
-        </Show>
-        <Show when={q()?.halted}>
-          <void-alert color="error">
-            <div class="ls-stack">
-              <span>
-                Halted after a fatal error: <span class="ls-mono">{q()?.halted}</span>. No job runs until this is cleared. Look at
-                the test machine first.
-              </span>
-              <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
-                Clear the halt
-              </void-button>
-            </div>
-          </void-alert>
-        </Show>
-      </div>
-
-      <div class="ls-now-cell" data-card="server">
-        <div class="ls-label">Model server</div>
-        <div class="ls-row">
-          <State state={q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" ? "baseline" : "unknown"} />
-          <Show when={q()?.installed_image}>
-            <span class="ls-muted">
-              image <span class="ls-mono ls-text">{q()?.installed_image}</span>
-            </span>
+          <Show when={q()?.paused && !q()?.halted}>
+            <p class="ls-muted ls-small ls-wide">The runner finishes the job it is working on, restores the baseline server and waits.</p>
+          </Show>
+          <Show when={q()?.halted}>
+            <void-alert color="error" class="ls-wide">
+              <div class="ls-row">
+                <span>
+                  Halted after a fatal error: <span class="ls-mono">{q()?.halted}</span>. No job runs until this is cleared. Look at
+                  the test machine first.
+                </span>
+                <span class="ls-grow" />
+                <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
+                  Clear the halt
+                </void-button>
+              </div>
+            </void-alert>
           </Show>
         </div>
-        <Show when={q()?.installed === "variant"} fallback={<p class="ls-muted ls-small">The baseline configuration is in place.</p>}>
-          <p class="ls-muted ls-small">
-            Differs from the baseline, installed for <a href={jobHref(q()?.installed_job ?? "")}>{q()?.installed_job}</a>:
-          </p>
-          <Config spec={q()?.installed_server} />
-        </Show>
-      </div>
-    </section>
+
+        <div class="ls-status-main" data-card="running">
+          <Show
+            when={q()?.current_job}
+            fallback={
+              <div>
+                <p class="ls-headline">
+                  {headline()}
+                  <Show when={q()?.halted}>
+                    <span class="ls-headline-sub ls-mono"> {q()?.halted}</span>
+                  </Show>
+                </p>
+                <p class="ls-muted">
+                  Nothing is running. {q()?.paused ? "Pending jobs wait until the queue is resumed." : q()?.halted ? "Pending jobs wait until the halt is cleared." : "The next pending job starts by itself."}
+                </p>
+              </div>
+            }
+          >
+            <div class="ls-status-job">
+              <p class="ls-headline">
+                <span class="ls-headline-sub">Running </span>
+                <a href={jobHref(q()!.current_job!)}>{q()!.current_job}</a>
+              </p>
+              <p class="ls-muted">
+                <Show when={stepNo()}>
+                  <span class="ls-num">{stepNo()}</span> ·{" "}
+                </Show>
+                <span class="ls-mono">{q()!.current_step || "starting the server"}</span>
+                <Show when={q()!.current_state && q()!.current_state !== "running"}> · {q()!.current_state}</Show>
+              </p>
+            </div>
+            <div class="ls-status-clock">
+              <span class="ls-label">Elapsed</span>
+              <span class="ls-clock ls-num" data-field="elapsed">
+                {clock(elapsed())}
+              </span>
+            </div>
+            <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
+              Cancel
+            </void-button>
+            <Show when={steps().length > 0}>
+              <ol class="ls-steps" aria-label="Steps of the running job">
+                <For each={steps()}>
+                  {(s) => (
+                    <li data-state={s.state} title={`${s.name}: ${s.state}`}>
+                      <i class="ls-step-bar" />
+                      <span class="ls-mono">{s.name}</span>
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </Show>
+          </Show>
+        </div>
+      </section>
+
+      <section class="ls-figures" aria-label="Key figures">
+        <div class="ls-figure" data-card="pending-count">
+          <span class="ls-label">Pending</span>
+          <span class="ls-value ls-num">{counts().pending ?? 0}</span>
+          <span class="ls-muted ls-small">
+            {restarts()} server {restarts() === 1 ? "restart" : "restarts"} ahead
+          </span>
+        </div>
+        <div class="ls-figure" data-card="server">
+          <span class="ls-label ls-state" data-state={q()?.installed === "variant" ? "variant" : q()?.installed === "baseline" ? "baseline" : "unknown"}>
+            Model server <i class="ls-dot" />
+          </span>
+          <span class="ls-value">{q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : "Unknown"}</span>
+          <span class="ls-muted ls-small">
+            <Show when={q()?.installed_image}>
+              image <span class="ls-mono">{q()?.installed_image}</span>
+              {" · "}
+            </Show>
+            <Show when={q()?.installed === "variant"} fallback="The baseline configuration is in place.">
+              installed for <a href={jobHref(q()?.installed_job ?? "")}>{q()?.installed_job}</a>
+            </Show>
+          </span>
+          <Show when={q()?.installed === "variant"}>
+            <Config spec={q()?.installed_server} />
+          </Show>
+        </div>
+        <div class="ls-figure" data-card="memory">
+          <span class="ls-label">Memory available</span>
+          <Show
+            when={q()?.mem_available_gib !== undefined}
+            fallback={
+              <>
+                <span class="ls-value ls-muted">–</span>
+                <span class="ls-muted ls-small">
+                  Read while a step runs
+                  <Show when={q()?.min_mem_available_gib}>; the step is stopped below {q()?.min_mem_available_gib} GiB</Show>.
+                </span>
+              </>
+            }
+          >
+            <span class="ls-value ls-num">
+              {q()!.mem_available_gib!.toFixed(1)} <small>GiB</small>
+            </span>
+            <void-progress value={headroom()} max={100} size="sm" color={headroom() < 15 ? "warning" : "success"} aria-label="Memory above the guard's floor" />
+            <span class="ls-muted ls-small">The step is stopped below {q()!.min_mem_available_gib} GiB.</span>
+          </Show>
+        </div>
+        <div class="ls-figure" data-card="finished-count">
+          <span class="ls-label">Finished</span>
+          <span class="ls-value ls-num">{finishedCount()}</span>
+          <span class="ls-muted ls-small ls-num" aria-label="Finished jobs by state">
+            {counts().done ?? 0} done · {counts().failed ?? 0} failed · {counts().cancelled ?? 0} cancelled
+          </span>
+        </div>
+      </section>
+    </>
   );
 }
 
