@@ -223,7 +223,7 @@ func jobBytes(req mcp.CallToolRequest) []byte {
 func result(v any, err error) (*mcp.CallToolResult, error) {
 	if err != nil {
 		if problems, ok := service.IsValidation(err); ok {
-			return mcp.NewToolResultError("invalid job: " + strings.Join(problems, "; ")), nil
+			return mcp.NewToolResultError(service.ValidationTitle(err) + ": " + strings.Join(problems, "; ")), nil
 		}
 		var refused *domain.RefusedError
 		switch {

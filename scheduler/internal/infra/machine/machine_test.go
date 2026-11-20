@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +20,19 @@ import (
 // adapters are the two forms of the shell adapter under test. Both run the real command
 // scripts under bash with a scratch HOME and stub systemctl, journalctl and podman: "ssh"
 // through a local stand-in for the wrapper script, "local" directly.
-var adapters = []string{"ssh", "local"}
+//
+// "ssh-fish" is the SSH form with fish as the login shell on the far side: nothing may
+// assume a POSIX login shell there. It runs where fish is installed.
+var adapters = []string{"ssh", "ssh-fish", "local"}
 
 func each(t *testing.T, fn func(t *testing.T, m domain.Machine, home string)) {
 	for _, kind := range adapters {
 		t.Run(kind, func(t *testing.T) {
+			if kind == "ssh-fish" {
+				if _, err := exec.LookPath("fish"); err != nil {
+					t.Skip("fish is not installed")
+				}
+			}
 			m, home := newShellMachine(t, kind)
 			fn(t, m, home)
 		})
@@ -49,6 +59,9 @@ func newShellMachine(t *testing.T, kind string) (domain.Machine, string) {
 		t.Setenv("PATH", testkit.Testdata("stubs")+":"+os.Getenv("PATH"))
 		m, err = machine.NewLocal(cfg)
 	} else {
+		if kind == "ssh-fish" {
+			cfg.Wrapper = testkit.Testdata("fish-wrapper.sh")
+		}
 		t.Setenv("NEXUS_FAKE_HOME", home)
 		m, err = machine.NewSSH(cfg)
 	}
@@ -178,6 +191,7 @@ func TestJournalCountsAgreeBetweenAdapters(t *testing.T) {
 func testJournalCountsAgreeBetweenAdapters(t *testing.T, m domain.Machine, home string) {
 	ctx := context.Background()
 	lines := []string{
+		`gufo event=configured capacity_bytes=4294967296 ram_cache=enabled note="an earlier start in the same second"`,
 		`gufo event=configured capacity_bytes=17179869184 ram_cache=enabled note="free text"`,
 		"gufo event=capture_refused session=3 reason=byte_capacity some PRIVATE text",
 		"gufo event=capture_refused session=1 reason=byte_capacity",
@@ -219,5 +233,68 @@ func testJournalCountsAgreeBetweenAdapters(t *testing.T, m domain.Machine, home 
 	_ = os.WriteFile(filepath.Join(home, "journal.txt"), nil, 0o600)
 	if empty, err := m.Journal(ctx, "2026-11-19 22:00:00"); err != nil || empty.Configured != "" || len(empty.Counts) != 0 || empty.ByteCapacity != 0 {
 		t.Errorf("empty journal: %+v %v", empty, err)
+	}
+}
+
+// What goes to the far side is one command that every login shell reads the same way.
+func TestRemoteCommandIsShellNeutral(t *testing.T) {
+	script := "set -u; X='a b'; echo \"$X\" | sed 's/a/\\\\/' ; (exit 7)"
+	cmd := machine.RemoteCommand(script)
+	if !regexp.MustCompile(`^bash -c 'eval "\$\(echo [A-Za-z0-9+/=]+ \| base64 -d\)"'$`).MatchString(cmd) {
+		t.Fatalf("the command is not of the neutral form: %s", cmd)
+	}
+	for _, sh := range []string{"sh", "bash", "fish", "zsh"} {
+		path, err := exec.LookPath(sh)
+		if err != nil {
+			continue
+		}
+		out, err := exec.Command(path, "-c", cmd).Output()
+		var exit *exec.ExitError
+		if string(out) != "\\ b\n" || !errors.As(err, &exit) || exit.ExitCode() != 7 {
+			t.Errorf("%s: output %q, error %v; want the script's output and exit status 7", sh, out, err)
+		}
+	}
+}
+
+func TestShellCompanions(t *testing.T) { each(t, testShellCompanions) }
+
+func testShellCompanions(t *testing.T, m domain.Machine, home string) {
+	ctx := context.Background()
+	const unit = "side-lock.service"
+	if active, err := m.CompanionActive(ctx, unit); err != nil || !active {
+		t.Fatalf("at first: %v %v", active, err)
+	}
+	if err := m.StopCompanion(ctx, unit); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := m.CompanionActive(ctx, unit); err != nil || active {
+		t.Fatalf("after the stop: %v %v", active, err)
+	}
+	if err := m.StartCompanion(ctx, unit); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := m.CompanionActive(ctx, unit); err != nil || !active {
+		t.Fatalf("after the start: %v %v", active, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, "systemctl.log"))
+	for _, want := range []string{"--user stop " + unit, "--user start " + unit, "--user is-active " + unit} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("systemctl was not called with %q:\n%s", want, b)
+		}
+	}
+	// a name that is not a unit name never reaches a command
+	for _, bad := range []string{"side-lock.service; touch " + filepath.Join(home, "pwned"), "$(reboot).service", "x.timer", ""} {
+		if err := m.StopCompanion(ctx, bad); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("%q: %v", bad, err)
+		}
+		if err := m.StartCompanion(ctx, bad); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("%q: %v", bad, err)
+		}
+		if _, err := m.CompanionActive(ctx, bad); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "pwned")); err == nil {
+		t.Error("text from a unit name was run")
 	}
 }

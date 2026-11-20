@@ -53,6 +53,13 @@ limits:
   protected_flags: ["--host", "--port"]
   # Volume host paths must be under one of these (relative to the remote home directory).
   volume_host_prefixes: [".local/share/gufo/"]
+  # [Service] settings a job or a state may set in its server block ("service": {...}).
+  # Only settings this program has a value rule for can be listed: these four.
+  service_settings: [MemorySwapMax, MemoryHigh, MemoryMax, TimeoutStartSec]
+  # Other user units that belong to the model server, which a job or a state may stop while
+  # its configuration is installed ("companions": {"NAME.service": "stop"}). The queue
+  # starts them again when the machine leaves that configuration. Default: none.
+  companions: []          # for example ["gufo-draft-mlock.service"]
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results
@@ -91,7 +98,17 @@ log_level: info           # debug, info, warn, error
 #                base_url; a job may not pass an injected flag itself
 #   forbid       flags a job may not pass
 #   restrict     flag -> the only values it may take (restrict_optional: true lets a job
-#                leave the flag out)
+#                leave the flag out). To let jobs use another model label, add it to the
+#                list here and restart the daemon ("nexus format --tools" prints the
+#                lists the running daemon uses).
+#   flags        the tool's own long flags, all of them. With the list, a job's flag is
+#                resolved as the tool's argument parser does (an exact name, else a unique
+#                abbreviation) and only then compared with inject, forbid and restrict; a
+#                flag that is unknown or ambiguous is refused. Recommended.
+#   allow        without "flags": exact flag names that are flags of their own although
+#                they are a prefix of an injected, forbidden or restricted flag (--model
+#                beside a forbidden --models). Without either list, anything that could
+#                abbreviate such a flag is refused.
 #   resumable    the tool skips finished work when run again with the same --out
 tools: {}
 #  compaction_cost:

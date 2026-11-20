@@ -60,7 +60,7 @@ func mapDomainErr(err error) error {
 		for i, p := range problems {
 			details[i] = &huma.ErrorDetail{Message: p}
 		}
-		return huma.Error422UnprocessableEntity("invalid job", details...)
+		return huma.Error422UnprocessableEntity(service.ValidationTitle(err), details...)
 	}
 	var refused *domain.RefusedError
 	switch {

@@ -193,6 +193,36 @@ func (m *Fake) LogLine(text string) {
 	m.appendLine("journal.log", time.Now().Format("2006-01-02 15:04:05")+" "+text)
 }
 
+// Companion units are files named companion-<unit> holding "active" or "inactive"; a unit
+// without a file is active. Every stop and start is a line in companions.log. The file
+// fail_companion names a unit that does not change state.
+func (m *Fake) setCompanion(unit, verb, state string) error {
+	if !domain.ValidUnitName(unit) {
+		return fmt.Errorf("%w: bad companion unit name", domain.ErrMachine)
+	}
+	m.appendLine("companions.log", verb+" "+unit)
+	if fail, err := os.ReadFile(m.path("fail_companion")); err == nil && strings.TrimSpace(string(fail)) == unit {
+		return nil // the command "worked", the unit did not follow
+	}
+	return os.WriteFile(m.path("companion-"+unit), []byte(state), 0o600)
+}
+
+func (m *Fake) StopCompanion(_ context.Context, unit string) error {
+	return m.setCompanion(unit, "stop", "inactive")
+}
+
+func (m *Fake) StartCompanion(_ context.Context, unit string) error {
+	return m.setCompanion(unit, "start", "active")
+}
+
+func (m *Fake) CompanionActive(_ context.Context, unit string) (bool, error) {
+	if !domain.ValidUnitName(unit) {
+		return false, fmt.Errorf("%w: bad companion unit name", domain.ErrMachine)
+	}
+	b, err := os.ReadFile(m.path("companion-" + unit))
+	return err != nil || strings.TrimSpace(string(b)) == "active", nil
+}
+
 func (m *Fake) ServiceState(context.Context) (string, error) {
 	b, err := os.ReadFile(m.path("state"))
 	if err != nil {
@@ -245,7 +275,7 @@ func (m *Fake) Journal(_ context.Context, since string) (domain.JournalCounts, e
 			continue
 		}
 		body := line[20:]
-		if out.Configured == "" && strings.Contains(body, "event=configured") {
+		if strings.Contains(body, "event=configured") { // the last one: the server as it was last started
 			out.Configured = kvTokens(body)
 		}
 		if mm := journalEventRE.FindStringSubmatch(body); mm != nil {

@@ -46,7 +46,10 @@ type Runner struct {
 	baseline string
 	att      *attachment // a step an earlier daemon started, to be taken over
 	unpaused string      // the job that was just taken back from a pause
-	left     bool        // a step was left running when the runner stopped
+	// keepStopped: companion units a restore of the baseline leaves stopped, because the
+	// job being installed wants them so
+	keepStopped []string
+	left        bool // a step was left running when the runner stopped
 
 	// stopJob: this stop was asked to end the running job too (see Service.StopDaemon).
 	stopJob atomic.Bool
@@ -444,7 +447,12 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 	switch {
 	case target == r.cfg.BaselineSHA:
 		r.leaveState(work, job.ID)
-		if restarted, err = r.restoreBaseline(work, true); err != nil {
+		// the baseline unit, but this job may want companion units stopped: those that
+		// are stopped already stay so
+		r.keepStopped = job.Spec.Server.StoppedCompanions()
+		restarted, err = r.restoreBaseline(work, true)
+		r.keepStopped = nil
+		if err != nil {
 			return err
 		}
 	case cur == target && !r.ms.DirtyRestart && r.srv.Healthy(work):
@@ -490,6 +498,11 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 		if err := r.mach.RestartService(work); err != nil {
 			return err
 		}
+		// companion units are settled after the variant is installed and before the wait
+		// for the server: one that locks memory for another model must be gone by then
+		if err := r.companions(work, job.Spec.Server.StoppedCompanions()); err != nil {
+			return err
+		}
 		why, err := r.waitHealth(ctx, work, true)
 		if err != nil {
 			return err
@@ -510,7 +523,11 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 		}
 		restarted = true
 	}
-	run.Restarted, run.Configured = restarted, r.ms.Configured
+	// also where nothing was restarted (the unit was installed already, or it is the baseline)
+	if err := r.companions(work, job.Spec.Server.StoppedCompanions()); err != nil {
+		return err
+	}
+	run.Restarted, run.Configured, run.StoppedCompanions = restarted, r.ms.Configured, job.Spec.Server.StoppedCompanions()
 	if p, err := r.srv.Props(work); err == nil {
 		run.Props = &p
 	}
@@ -528,7 +545,7 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 // context from /props). It reports whether the server was restarted. Any failure to verify
 // is fatal.
 func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error) {
-	if !force && !r.ms.Dirty {
+	if !force && !r.ms.Dirty && len(r.ms.StoppedCompanions) == 0 {
 		return false, nil
 	}
 	kind, _, err := r.remoteKind(work)
@@ -579,6 +596,14 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 	p, err := r.srv.Props(work)
 	if err != nil || p.TotalSlots != r.cfg.BaselineSlots || p.NCtx != r.cfg.BaselineNCtx {
 		return false, fatal(domain.CodeRestoreProps)
+	}
+	// the companion units this runner stopped belong to the baseline: start them again
+	if err := r.companions(work, r.keepStopped); err != nil {
+		var failure *domain.JobFailure
+		if errors.As(err, &failure) {
+			return false, nil // the job that wants it stopped fails for it, in install
+		}
+		return false, err
 	}
 	r.ms.InstalledSHA = r.cfg.BaselineSHA
 	r.ms.Dirty, r.ms.DirtyRestart, r.ms.InstalledJob, r.ms.InstalledKey = false, false, "", domain.ServerSpec{Baseline: true}.Key()

@@ -29,6 +29,12 @@ type ServerSpec struct {
 	ImageTag string
 	Flags    map[string]FlagEdit
 	Volumes  map[string]string // host path under the home directory -> container path[:ro]
+	// Service holds settings for the unit's [Service] section (MemorySwapMax=0, say);
+	// only allowlisted keys, each with a checked value.
+	Service map[string]string
+	// Companions says what to do with other units that belong to the model server while
+	// this configuration is installed: "stop" or "keep". Only allowlisted unit names.
+	Companions map[string]string
 }
 
 // FlagEdit is one edit to a flag of the "gufo serve" line.
@@ -62,6 +68,20 @@ func (s ServerSpec) MarshalJSON() ([]byte, error) {
 	if len(s.Volumes) > 0 {
 		out["volumes"] = s.Volumes
 	}
+	if len(s.Service) > 0 {
+		out["service"] = s.Service
+	}
+	if stop := s.StoppedCompanions(); len(stop) > 0 {
+		// "keep" is the default and is left out, so that it does not change the identity
+		c := map[string]string{}
+		for _, name := range stop {
+			c[name] = CompanionStop
+		}
+		out["companions"] = c
+	}
+	if len(out) == 0 {
+		return []byte(`"baseline"`), nil // nothing differs from the baseline
+	}
 	return json.Marshal(out)
 }
 
@@ -79,6 +99,24 @@ func (s ServerSpec) Key() string {
 	b, _ := json.Marshal(s) // maps marshal with sorted keys
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// What a configuration does with a companion unit.
+const (
+	CompanionStop = "stop"
+	CompanionKeep = "keep"
+)
+
+// StoppedCompanions returns the companion units this configuration wants stopped, sorted.
+func (s ServerSpec) StoppedCompanions() []string {
+	var out []string
+	for name, what := range s.Companions {
+		if what == CompanionStop {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // SortedFlags returns the flag names in a fixed order.
@@ -136,14 +174,16 @@ type RunRecord struct {
 	ServerFlags string `json:"server_flags,omitempty"`
 	Restarted   bool   `json:"restarted"`
 	// RestartSeconds: how long installing the unit and restarting the server took.
-	RestartSeconds float64        `json:"restart_seconds,omitempty"`
-	Since          string         `json:"since,omitempty"`      // test machine time the journal window starts
-	Configured     string         `json:"configured,omitempty"` // key=value tokens of the server's event=configured line
-	Props          *Props         `json:"props,omitempty"`
-	Steps          []StepResult   `json:"steps,omitempty"`
-	Journal        *JournalCounts `json:"journal,omitempty"`
-	Results        string         `json:"results,omitempty"`
-	Resumes        int            `json:"resumes,omitempty"`
+	RestartSeconds float64 `json:"restart_seconds,omitempty"`
+	// StoppedCompanions are the companion units that were stopped for this job.
+	StoppedCompanions []string       `json:"stopped_companions,omitempty"`
+	Since             string         `json:"since,omitempty"`      // test machine time the journal window starts
+	Configured        string         `json:"configured,omitempty"` // key=value tokens of the server's event=configured line
+	Props             *Props         `json:"props,omitempty"`
+	Steps             []StepResult   `json:"steps,omitempty"`
+	Journal           *JournalCounts `json:"journal,omitempty"`
+	Results           string         `json:"results,omitempty"`
+	Resumes           int            `json:"resumes,omitempty"`
 	// Pause describes the pause of a paused job.
 	Pause *PauseInfo `json:"pause,omitempty"`
 	Final string     `json:"final,omitempty"` // the end state decided before the restore
@@ -274,6 +314,8 @@ type QueueState struct {
 	// baseline unit). StateWanted was applied by hand and lasts until the next job;
 	// StateWhenIdle is installed once when the queue next empties. "-" in either stands
 	// for the baseline unit. StateFailed is a state that could not be installed.
+	// StoppedCompanions are the companion units the queue has stopped for what is installed.
+	StoppedCompanions []string `json:"stopped_companions,omitempty"`
 	// UnitSHA is the sha256 (12 characters) of the unit that is installed, whatever its kind.
 	UnitSHA             string     `json:"unit_sha,omitempty"`
 	InstalledState      string     `json:"installed_state,omitempty"`
@@ -312,6 +354,8 @@ type MachineState struct {
 	// it was installed.
 	State    string `json:"state,omitempty"`
 	StateSHA string `json:"state_sha,omitempty"`
+	// StoppedCompanions are the companion units this runner stopped and has to start again.
+	StoppedCompanions []string `json:"stopped_companions,omitempty"`
 	// InstalledSHA is the sha256 of the unit this runner last installed or verified.
 	InstalledSHA string     `json:"installed_sha,omitempty"`
 	StateSince   *time.Time `json:"state_since,omitempty"`

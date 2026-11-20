@@ -62,6 +62,8 @@ export function App() {
       </void-nav-bar>
 
       <main class="ls-main">
+        {/* Notes appear in a strip of their own above the page's head, so they cover nothing that is read. */}
+        <void-toast-container position="top-right" class="ls-notes" />
         <Show when={!online()}>
           <void-alert color="error">
             <span>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</span>
@@ -100,7 +102,6 @@ export function App() {
           </Show>
         </p>
       </main>
-      <void-toast-container position="bottom-right" />
     </div>
   );
 }

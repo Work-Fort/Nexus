@@ -128,7 +128,12 @@ tools:
     subcommands: [exp1, exp3]
     inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
     forbid: ["--models"]
+    restrict: {"--model-label": [qwen, deepseek]}
+    restrict_optional: true
+    flags: ["--model", "--models", "--model-label", "--spans", "--sleep", "--exit", "--marker", "--progress", "--out", "--config-tag", "--server-flags", "--base-url"]
     resumable: true
+limits:
+  companions: ["side-lock.service"]
 `, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))

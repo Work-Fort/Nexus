@@ -1,6 +1,6 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
 
-export type ServerSpec = "baseline" | { image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string> };
+export type ServerSpec = "baseline" | { image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
 
 export interface JobSummary {
   id: string;
@@ -202,6 +202,7 @@ export interface RenderResult {
   diff: string;
   sha256: string;
   baseline_sha256: string;
+  stopped_companions?: string[];
 }
 
 export interface DryRun {

@@ -137,6 +137,8 @@ type RenderResult struct {
 	Diff           string `json:"diff"`
 	SHA256         string `json:"sha256"`
 	BaselineSHA256 string `json:"baseline_sha256"`
+	// StoppedCompanions: units that are stopped while this unit is installed.
+	StoppedCompanions []string `json:"stopped_companions,omitempty"`
 }
 
 // Validate checks a job document without storing it.
@@ -175,7 +177,8 @@ func (s *Service) Render(ctx context.Context, raw []byte) (*RenderResult, error)
 	if err != nil {
 		return nil, err
 	}
-	return &RenderResult{Unit: unit, Diff: domain.UnifiedDiff(base, unit), SHA256: domain.SHA256Text(unit), BaselineSHA256: s.cfg.BaselineSHA}, nil
+	return &RenderResult{Unit: unit, Diff: domain.UnifiedDiff(base, unit), SHA256: domain.SHA256Text(unit), BaselineSHA256: s.cfg.BaselineSHA,
+		StoppedCompanions: spec.Server.StoppedCompanions()}, nil
 }
 
 // RenderJob shows the unit a stored job installs and its diff against the baseline.
@@ -192,7 +195,8 @@ func (s *Service) RenderJob(ctx context.Context, id string) (*RenderResult, erro
 	if err != nil {
 		return nil, err
 	}
-	return &RenderResult{Unit: unit, Diff: domain.UnifiedDiff(base, unit), SHA256: domain.SHA256Text(unit), BaselineSHA256: s.cfg.BaselineSHA}, nil
+	return &RenderResult{Unit: unit, Diff: domain.UnifiedDiff(base, unit), SHA256: domain.SHA256Text(unit), BaselineSHA256: s.cfg.BaselineSHA,
+		StoppedCompanions: job.Spec.Server.StoppedCompanions()}, nil
 }
 
 // baseline returns the baseline unit text: the stored copy, else the installed unit when it
@@ -350,6 +354,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	case !ms.Dirty:
 		q.UnitSHA = s.cfg.BaselineSHA[:min(12, len(s.cfg.BaselineSHA))]
 	}
+	q.StoppedCompanions = ms.StoppedCompanions
 	q.DefaultState, _, _ = s.store.GetSetting(ctx, keyStateDefault)
 	q.StateWanted, q.StateWhenIdle = wishName(readWish(ctx, s.store, keyStateWanted)), wishName(readWish(ctx, s.store, keyStateWhenIdle))
 	if f := readFailure(ctx, s.store); f != nil {
@@ -445,6 +450,15 @@ func loadMachineState(ctx context.Context, st domain.SettingStore) (domain.Machi
 }
 
 // IsValidation reports whether err is a job validation failure, and its problems.
+// ValidationTitle is "invalid job" or "invalid state" for a validation error.
+func ValidationTitle(err error) string {
+	var ve *domain.ValidationError
+	if errors.As(err, &ve) {
+		return ve.Title()
+	}
+	return "invalid"
+}
+
 func IsValidation(err error) ([]string, bool) {
 	var ve *domain.ValidationError
 	if errors.As(err, &ve) {

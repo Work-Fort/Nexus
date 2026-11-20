@@ -92,6 +92,11 @@ type ServiceControl interface {
 	// RestartService reloads units, stops the service and starts it without waiting.
 	RestartService(ctx context.Context) error
 	ServiceState(ctx context.Context) (string, error)
+	// StopCompanion and StartCompanion stop and start another user unit that belongs to
+	// the model server (and wait for it); CompanionActive reports whether it is active.
+	StopCompanion(ctx context.Context, unit string) error
+	StartCompanion(ctx context.Context, unit string) error
+	CompanionActive(ctx context.Context, unit string) (bool, error)
 }
 
 // MachineProbe reads facts from the test machine.

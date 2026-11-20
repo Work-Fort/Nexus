@@ -90,7 +90,7 @@ func validDescription(s string) bool {
 func ParseStateDoc(raw []byte, p *Policy) (string, ServerSpec, error) {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
-		return "", ServerSpec{}, &ValidationError{Problems: []string{"a state is a JSON object with description and server"}}
+		return "", ServerSpec{}, &ValidationError{What: "state", Problems: []string{"a state is a JSON object with description and server"}}
 	}
 	var problems []string
 	for k := range doc {
@@ -109,12 +109,15 @@ func ParseStateDoc(raw []byte, p *Policy) (string, ServerSpec, error) {
 	if rawServer, ok := doc["server"]; ok {
 		var more []string
 		server, more = parseServer(rawServer, p)
-		problems = append(problems, more...)
+		for _, msg := range more {
+			// the rules are a job's; the words are a state's
+			problems = append(problems, strings.NewReplacer("by a job", "by a state", "a job never supplies", "a state never supplies").Replace(msg))
+		}
 	} else {
-		problems = append(problems, `server: "baseline", or an object with image_tag, flags and volumes`)
+		problems = append(problems, `server: "baseline", or an object with image_tag, flags, volumes, service and companions`)
 	}
 	if len(problems) > 0 {
-		return "", ServerSpec{}, &ValidationError{Problems: problems}
+		return "", ServerSpec{}, &ValidationError{What: "state", Problems: problems}
 	}
 	return desc, server, nil
 }
@@ -148,7 +151,7 @@ func ParseSeed(raw []byte, p *Policy) (states []SeedState, def *string, err erro
 		Default *string           `json:"default"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, nil, &ValidationError{Problems: []string{"a seed is a JSON or YAML object with states (a list) and, optionally, default"}}
+		return nil, nil, &ValidationError{What: "state", Problems: []string{"a seed is a JSON or YAML object with states (a list) and, optionally, default"}}
 	}
 	var problems []string
 	seen := map[string]bool{}
@@ -180,7 +183,7 @@ func ParseSeed(raw []byte, p *Policy) (states []SeedState, def *string, err erro
 		problems = append(problems, "default: the name of a state")
 	}
 	if len(problems) > 0 {
-		return nil, nil, &ValidationError{Problems: problems}
+		return nil, nil, &ValidationError{What: "state", Problems: problems}
 	}
 	return states, doc.Default, nil
 }

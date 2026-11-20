@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +42,8 @@ type Tool struct {
 	Forbid           []string            `koanf:"forbid"`
 	Restrict         map[string][]string `koanf:"restrict"`
 	RestrictOptional bool                `koanf:"restrict_optional"`
+	Flags            []string            `koanf:"flags"`
+	Allow            []string            `koanf:"allow"`
 	Resumable        bool                `koanf:"resumable"`
 }
 
@@ -71,6 +75,10 @@ type Config struct {
 	Limits struct {
 		ProtectedFlags     []string `koanf:"protected_flags"`
 		VolumeHostPrefixes []string `koanf:"volume_host_prefixes"`
+		// ServiceSettings: the [Service] settings a job or state may set. Companions: the
+		// units that belong to the model server and that a job or state may stop.
+		ServiceSettings []string `koanf:"service_settings"`
+		Companions      []string `koanf:"companions"`
 	} `koanf:"limits"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
@@ -198,6 +206,9 @@ func Load(path string) (*Config, error) {
 	if !k.Exists("limits.protected_flags") {
 		c.Limits.ProtectedFlags = []string{"--host", "--port"}
 	}
+	if !k.Exists("limits.service_settings") {
+		c.Limits.ServiceSettings = []string{"MemorySwapMax", "MemoryHigh", "MemoryMax", "TimeoutStartSec"}
+	}
 	if !k.Exists("limits.volume_host_prefixes") {
 		c.Limits.VolumeHostPrefixes = []string{".local/share/gufo/"}
 	}
@@ -284,6 +295,17 @@ func (c *Config) Validate(path string) error {
 	case len(c.Tools) == 0:
 		return missing("tools", path)
 	}
+	known := domain.KnownServiceSettings()
+	for _, key := range c.Limits.ServiceSettings {
+		if !slices.Contains(known, key) {
+			return errors.New("config: limits.service_settings: " + strconv.Quote(key) + " has no rule in this program; it knows " + strings.Join(known, ", "))
+		}
+	}
+	for _, name := range c.Limits.Companions {
+		if !domain.ValidUnitName(name) || name == c.Machine.Service {
+			return errors.New("config: limits.companions: each must be a service unit name other than the model server's own")
+		}
+	}
 	switch c.Runner.StepLaunch {
 	case "auto", "systemd", "detached", "child":
 	default:
@@ -330,10 +352,11 @@ func (c *Config) Policy() *domain.Policy {
 	tools := make(map[string]domain.Tool, len(c.Tools))
 	for name, t := range c.Tools {
 		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
-			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable}
+			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow}
 	}
 	return &domain.Policy{
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,
+		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions,
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

@@ -29,6 +29,7 @@ Last updated: 2026-11-19.
 | 8 | Machine settings in jobs | Not started | Milestone 4. |
 | 9 | Named states | Built and tested offline | A deploy between jobs, then a state made and applied on the test machine. |
 | 10 | Prometheus metrics | Built and tested offline | A scrape job on the machine's Prometheus (not part of this project). |
+| 11 | Server block for other model families | Built and tested offline | A deploy, then a job that uses it on the test machine. |
 
 Open decisions are listed at the end.
 
@@ -107,6 +108,7 @@ memory.
 - [x] `pause-job` and `resume-job` (CLI, REST, MCP `job_pause` and `job_resume`, page): graceful at the end of
       the current unit (from `progress.json`) or `--now`; hold the server or yield it; state `paused`; resume
       re-runs the step with the same `--out` and counts it; survives a daemon restart; cancel while paused
+- [x] Pause, "Keep running" and Resume on the job's own page as well as on the queue's page
 
 **Exit test:** the ordering tests pass, including priority against batching and a move followed by a restart
 of the daemon.
@@ -134,7 +136,12 @@ Installing the daemon on the test machine, and the parts that cannot be checked 
       result of a step that ended meanwhile, or falls back to the resume path. `daemon stop --with-job`,
       `nexus version`, the running build in `status` and on the page. Tested offline with detached
       processes and with systemd user units on the development laptop.
-- [ ] Deploy without interruption checked on the test machine: restart the service during a real job
+- [x] Deploy without interruption checked on the test machine: restart the service during a real job
+  Note: checked on the test machine on 2026-11-20: a running step kept its process through two
+  restarts of the daemon.
+- [x] The SSH form of the machine adapter assumes no POSIX login shell on the far side: every command
+  travels as one shell-neutral word and is run by `bash` (tested with fish as the login shell)
+- [x] Gufo's `event=configured` line is the last one since the restart, not the first
 
 **Exit test:** two jobs with different server variants and one baseline job run unattended in priority order,
 and the machine ends on the verified baseline.
@@ -165,6 +172,9 @@ frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Vo
 - [x] `GET /v1/jobs/{id}/render` for the job page; pending entries carry their server configuration
 - [x] `/ui/health` and `/ui/` say so when the binary was built without the page
 - [x] Node and pnpm pinned with mise; `mise run release:ui` builds the static binary with the page inside
+- [x] Notes (toasts) appear in a strip above the page's head, cover nothing that is read, and expire
+- [x] A confirmation that restarts Gufo now (Apply, Make default, editing the installed state) names
+  what is being served and says that clients of the model server are cut off
 
 **Exit test:** a job is submitted, reordered, run and inspected from the page alone, at
 `http://head.example.internal:8377`.
@@ -257,6 +267,7 @@ in the database: created through the API or from the operator's seed files, any 
       and the log of changes
 - [ ] On the test machine: a serving state made, applied and set as the default; a job takes the machine and
       the default returns
+- [x] A refused state says "invalid state" and "by a state" (it said "job")
 
 **Exit test:** with a default state set, a variant job and a cancelled job each end with the machine on the
 verified default state, and nothing restarts while the queue stays empty.
@@ -276,8 +287,36 @@ with the job, step and span that ran at the same moment.
       the number of series does not grow with the number of jobs (tested)
 - [x] README: every metric and label, a scrape job, and PromQL for shading, joining and power per span
 - [ ] Scraped by the machine's Prometheus; one dashboard panel joined with a real job
+  Note: the machine's Prometheus scrapes the daemon since 2026-11-20; the dashboard panel is still to do.
 
 **Exit test:** a power graph of a real run is cut per span with the documented query.
+
+## 11. Server block for other model families
+
+What a job (or a state) needs to run a model that is not the baseline's: memory settings of the unit,
+units that must not run beside it, and a tool whose flags resemble one another.
+
+- [x] `service` in a server block: allowlisted `[Service]` settings (`limits.service_settings`; the
+  program has a value rule for `MemorySwapMax`, `MemoryHigh`, `MemoryMax`, `TimeoutStartSec`), replaced
+  in place or added to the section, shown in the diff, part of the configuration's identity
+- [x] `companions` in a server block: allowlisted units (`limits.companions`) stopped after the variant
+  is installed and before the wait for the server, verified inactive; started again and verified active
+  when the machine leaves that configuration; a companion that does not start again halts the runner
+  (`companion_restore`), one that does not stop fails the job (`companion_stop`); recorded in the run
+- [x] Both work in states as well as in jobs
+- [x] Tool flags: with a tool's `flags` listed, a job's flag is resolved as the tool's parser does
+  (exact, else a unique abbreviation) before it is compared with the injected, forbidden and
+  restricted flags; without the list, `allow` names flags that are their own; the refusal says which
+  rule fired
+- [x] `nexus format --tools` prints what each tool accepts, with the values of restricted flags;
+  the README says how to add a model label
+- [x] Checked end to end offline: another model, slots and context, flags removed; the check after the
+  restart expects the variant's own slots and context; protected flags stay protected
+- [ ] On the test machine: a job for the second model family runs with its memory setting and with
+  the companion unit stopped, and the baseline and the companion are back afterwards
+
+**Exit test:** a job for the second model family runs unattended and the machine ends on the verified
+baseline with the companion unit active.
 
 ## Later, not scheduled
 

@@ -40,7 +40,7 @@ export const [route, setRoute] = createSignal(location.hash);
 
 export function toast(message: string, color: "success" | "error" | "info" = "info") {
   const container = customElements.get("void-toast-container") as any;
-  container?.show({ message, color, duration: color === "error" ? 8000 : 3000, dismissable: true });
+  container?.show({ message, color, duration: color === "error" ? 10000 : 5000, dismissable: true });
 }
 
 // act runs one action and reports a failure as a toast.

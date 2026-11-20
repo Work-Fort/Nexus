@@ -22,7 +22,7 @@ export function States() {
   const [open, setOpen] = createSignal<string | null>(null);
   const [detail, setDetail] = createSignal<StateDetail | null>(null);
   const [ask, setAsk] = createSignal<Ask | null>(null);
-  const [form, setForm] = createSignal<{ name: string; description: string; server: string; fresh: boolean } | null>(null);
+  const [form, setForm] = createSignal<{ name: string; description: string; server: string; fresh: boolean; installed?: boolean; sure?: boolean } | null>(null);
 
   const load = async () => {
     try {
@@ -47,6 +47,9 @@ export function States() {
           ? "a unit changed outside nexus"
           : "the baseline unit";
 
+  // A restart of the model server is not free: say what is being served and what it costs.
+  const cutOff = () => `Gufo is serving ${installedNow()} now: every client of the model server is cut off, and requests in flight are lost, until it is up again.`;
+
   const toggle = async (name: string) => {
     if (open() === name) return setOpen(null);
     setDetail(null);
@@ -64,13 +67,13 @@ export function States() {
       const what = s ? `${s.name} (${s.slots} slots, context ${s.context})` : "the baseline unit";
       if (busy()) return `The queue is working, so nothing changes now. ${s ? s.name : "The baseline unit"} is installed once, when the queue next empties.`;
       if (s ? s.installed : q()?.installed === "baseline") return `${s ? s.name : "The baseline unit"} is installed already. Nothing restarts.`;
-      return `Gufo restarts now with ${what}. It stays until the next job; after the queue's work the machine returns to ${unitName(list()?.default)}.`;
+      return `Gufo restarts now with ${what}. ${cutOff()} It stays until the next job; after the queue's work the machine returns to ${unitName(list()?.default)}.`;
     }
     const idle = !busy() && !q()?.halted;
     const applied = list()?.wanted;
     const target = s ? s.name : "the baseline unit";
     if (applied && applied !== (s?.name ?? "-")) return `Nothing restarts now: ${unitName(applied)} was applied by hand and stays until the next job. After that, the machine returns to ${target} when the queue's work ends.`;
-    if (idle && (s ? !s.installed : q()?.installed !== "baseline")) return `The queue is idle: Gufo restarts now with ${target}. From then on the machine returns to it whenever the queue's work ends.`;
+    if (idle && (s ? !s.installed : q()?.installed !== "baseline")) return `The queue is idle: Gufo restarts now with ${target}. ${cutOff()} From then on the machine returns to it whenever the queue's work ends.`;
     return `Nothing restarts now. The machine returns to ${target} when the queue's work ends.`;
   };
 
@@ -99,6 +102,8 @@ export function States() {
     } catch {
       return toast("The edits are not JSON.", "error");
     }
+    // the installed state: the save restarts the model server, so it is asked for twice
+    if (f.installed && !f.sure) return setForm({ ...f, sure: true });
     const r = await act("Save the state", () => api.setState(f.name.trim(), JSON.stringify({ description: f.description, server })));
     if (!r) return;
     setForm(null);
@@ -106,7 +111,7 @@ export function States() {
     await load();
   };
 
-  const edit = async (s: StateView) => setForm({ name: s.name, description: s.description, server: JSON.stringify(s.server, null, 1), fresh: false });
+  const edit = async (s: StateView) => setForm({ name: s.name, description: s.description, server: JSON.stringify(s.server, null, 1), fresh: false, installed: s.installed });
   const what: Record<string, string> = {
     installed: "installed",
     failed: "could not be installed",
@@ -393,7 +398,7 @@ export function States() {
               value={form()!.description}
               on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value })}
             />
-            <span class="ls-label">Edits to the baseline unit (JSON: image_tag, flags, volumes)</span>
+            <span class="ls-label">Edits to the baseline unit (JSON: image_tag, flags, volumes, service, companions)</span>
             <void-textarea
               rows={8}
               resize="vertical"
@@ -407,13 +412,20 @@ export function States() {
             <p class="ls-muted ls-small">
               The edits are checked by the rules of a job's <span class="ls-mono">server</span> block. Changing the installed state restarts Gufo with the new unit.
             </p>
+            <Show when={form()!.sure}>
+              <void-alert color="warning" data-field="restart-warning">
+                <span>
+                  {form()!.name} is installed: if the edits change its unit, Gufo restarts now with the changed unit. {cutOff()}
+                </span>
+              </void-alert>
+            </Show>
             <div class="ls-row">
               <span class="ls-grow" />
               <void-button data-action="keep-it" size="sm" on:void-click={() => setForm(null)}>
                 Keep it
               </void-button>
-              <void-button data-action="save-state" size="sm" variant="filled" color="info" on:void-click={save}>
-                Save
+              <void-button data-action="save-state" size="sm" variant="filled" color={form()!.sure ? "error" : "info"} on:void-click={save}>
+                {form()!.sure ? "Save and restart Gufo" : "Save"}
               </void-button>
             </div>
           </div>

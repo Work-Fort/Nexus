@@ -74,6 +74,8 @@ runner:
   step_launch: child
   idle_poll: 200ms
   shutdown_timeout: 30s
+limits:
+  companions: ["side-lock.service"]
 tools:
   fake:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]

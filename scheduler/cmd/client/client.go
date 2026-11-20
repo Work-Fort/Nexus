@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"nexus/internal/domain"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -125,6 +128,7 @@ func Commands(base func() string) []*cobra.Command {
 			}
 			var r struct {
 				Unit, Diff, SHA256 string
+				StoppedCompanions  []string `json:"stopped_companions"`
 			}
 			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/render", doc, &r); err != nil {
 				return err
@@ -132,6 +136,9 @@ func Commands(base func() string) []*cobra.Command {
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprint(out, r.Unit)
 			_, _ = fmt.Fprintf(out, "\n--- diff against the baseline (variant sha256 %s)\n%s", r.SHA256, r.Diff)
+			if len(r.StoppedCompanions) > 0 {
+				_, _ = fmt.Fprintf(out, "--- stopped while this unit is installed: %s\n", strings.Join(r.StoppedCompanions, ", "))
+			}
 			return nil
 		}}
 
@@ -380,15 +387,25 @@ func Commands(base func() string) []*cobra.Command {
 				return nil
 			}}
 	}
+	var formatTools bool
 	format := &cobra.Command{Use: "format", Short: "Print the job format: fields, allowlisted tools, server rules, guard defaults", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			b, err := call(cmd.Context(), http.MethodGet, "/v1/job-format", nil)
 			if err != nil {
 				return err
 			}
-			printJSON(cmd.OutOrStdout(), b)
+			if !formatTools {
+				printJSON(cmd.OutOrStdout(), b)
+				return nil
+			}
+			var f domain.JobFormat
+			if err := json.Unmarshal(b, &f); err != nil {
+				return err
+			}
+			printTools(cmd.OutOrStdout(), f)
 			return nil
 		}}
+	format.Flags().BoolVar(&formatTools, "tools", false, "print only what each tool accepts, as text: subcommands, the values of restricted flags, forbidden and queue-set flags")
 
 	add.Flags().BoolVar(&dryRun, "dry-run", false, "check and render only, and say where the job would land")
 	notifyCmd := &cobra.Command{Use: "notify", Short: "Notifications"}
@@ -415,5 +432,51 @@ func Commands(base func() string) []*cobra.Command {
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
 		queueVerb("unhalt", "Clear the halt flag after a fatal error has been looked at", "/v1/queue/unhalt", "halt flag cleared"),
+	}
+}
+
+// printTools prints, for each tool, what a job may and may not pass.
+func printTools(w io.Writer, f domain.JobFormat) {
+	names := make([]string, 0, len(f.Tools))
+	for name := range f.Tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	line := func(label string, values []string) {
+		if len(values) > 0 {
+			_, _ = fmt.Fprintf(w, "  %-22s %s\n", label, strings.Join(values, " "))
+		}
+	}
+	for _, name := range names {
+		t := f.Tools[name]
+		_, _ = fmt.Fprintln(w, name)
+		line("first argument", t.Subcommands)
+		flags := make([]string, 0, len(t.Restrict))
+		for flag := range t.Restrict {
+			flags = append(flags, flag)
+		}
+		sort.Strings(flags)
+		for _, flag := range flags {
+			need := "must be given, one of"
+			if t.RestrictOptional {
+				need = "if given, one of"
+			}
+			_, _ = fmt.Fprintf(w, "  %-22s %s: %s\n", flag, need, strings.Join(t.Restrict[flag], " "))
+		}
+		injected := make([]string, 0, len(t.Inject))
+		for flag := range t.Inject {
+			injected = append(injected, flag)
+		}
+		sort.Strings(injected)
+		line("set by the queue", injected)
+		line("forbidden", t.Forbid)
+		if len(t.Flags) > 0 {
+			line("the tool's flags", t.Flags)
+			_, _ = fmt.Fprintln(w, "  a flag may be abbreviated as the tool allows; an unknown or ambiguous flag is refused")
+		} else {
+			line("allowed beside those", t.Allow)
+			_, _ = fmt.Fprintln(w, "  any other flag is passed on, unless it could abbreviate a forbidden or queue-set flag")
+		}
+		_, _ = fmt.Fprintf(w, "  %-22s %v\n", "resumable", t.Resumable)
 	}
 }

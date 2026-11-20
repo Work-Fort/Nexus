@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
-import { act, seq, toast } from "./store";
+import { PauseControls } from "./Pause";
+import { act, queue, seq, toast } from "./store";
 import { duration, exact, flatten } from "./format";
 import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, State, copyText } from "./ui";
 
@@ -90,7 +91,14 @@ export function JobView(props: { id: string }) {
     const j = job();
     return j?.started_at && j.finished_at ? duration((Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000) : "";
   };
-  const active = () => ["pending", "installing", "running", "collecting"].includes(job()?.state ?? "");
+  const active = () => ["pending", "installing", "running", "collecting", "paused"].includes(job()?.state ?? "");
+  // a pause that waits for the current unit, in words
+  const pausing = () => {
+    const q = queue();
+    if (!q?.pausing || q.current_job !== job()?.id) return "";
+    const unit = (q.progress?.report?.unit ?? "unit").replace(/s$/, "") || "unit";
+    return q.pausing === "unit" ? `pausing after the current ${unit}` : "pausing when this step ends";
+  };
   const again = () => ["failed", "cancelled"].includes(job()?.state ?? "");
   const spanRows = createMemo(() => (job()?.spans ?? []).map((s) => ({ step: s.step, name: s.name, data: flatten(s.data) })));
   const spanColumns = createMemo(() => {
@@ -127,6 +135,11 @@ export function JobView(props: { id: string }) {
                 <span class="ls-row">
                   <span class="ls-mono">{j().id}</span>
                   <State state={j().state} />
+                  <Show when={pausing()}>
+                    <void-badge color="info" variant="outline" data-field="pausing">
+                      {pausing()}
+                    </void-badge>
+                  </Show>
                   <Show when={j().cancel_requested && active()}>
                     <void-badge color="warning" variant="outline">
                       cancel requested
@@ -138,6 +151,7 @@ export function JobView(props: { id: string }) {
               <void-button data-action="back-to-the-queue" size="sm" on:void-click={() => (location.hash = "#/")}>
                 Back to the queue
               </void-button>
+              <PauseControls job={j().id} />
               <Show when={active()}>
                 <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(j().id))}>
                   Cancel
@@ -225,6 +239,12 @@ export function JobView(props: { id: string }) {
                       <div class="ls-row">
                         <span class="ls-muted ls-small">
                           Variant sha256 <span class="ls-mono ls-break">{rendered()!.sha256}</span>
+                          <Show when={rendered()!.stopped_companions?.length}>
+                            <span data-field="companions">
+                              {" · stopped while it is installed: "}
+                              <span class="ls-mono">{rendered()!.stopped_companions!.join(", ")}</span>
+                            </span>
+                          </Show>
                         </span>
                         <span class="ls-grow" />
                         <Show when={rendered()!.diff}>

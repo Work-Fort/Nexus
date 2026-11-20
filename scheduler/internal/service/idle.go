@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"nexus/internal/domain"
@@ -229,6 +230,13 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 			if err := r.mach.RestartService(work); err != nil {
 				return false, err
 			}
+			if err := r.companions(work, st.Server.StoppedCompanions()); err != nil {
+				var failure *domain.JobFailure
+				if errors.As(err, &failure) {
+					return r.stateFailed(work, c, failure.Code, true)
+				}
+				return false, err
+			}
 			if why, _ := r.waitHealth(work, work, false); why != "" {
 				r.rec.ServerRestart(why, 0)
 				return r.stateFailed(work, c, why, true)
@@ -236,6 +244,13 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 			r.rec.ServerRestart("ok", time.Since(restartBegan).Seconds())
 			r.ms.DirtyRestart, r.ms.Configured, r.ms.Since = false, r.journal(work, since).Configured, since
 			restarted = true
+		}
+		if err := r.companions(work, st.Server.StoppedCompanions()); err != nil {
+			var failure *domain.JobFailure
+			if errors.As(err, &failure) {
+				return r.stateFailed(work, c, failure.Code, true)
+			}
+			return false, err
 		}
 		// the server that answers must be running this unit
 		if p, err := r.srv.Props(work); err != nil || (sum.Sessions > 0 && sum.Context > 0 && (p.TotalSlots != sum.Sessions || p.NCtx != sum.Context)) {
@@ -269,4 +284,69 @@ func (r *Runner) stateFailed(work context.Context, c idleChoice, code string, to
 	r.notify(work, r.cfg.Policy.DefaultTopic, "state failed "+c.st.Name, map[string]any{"state": c.st.Name, "error": code}, 4)
 	// If the unit was written the server may be down: make sure of the next choice.
 	return r.restoreIdle(work, touched)
+}
+
+// companions brings the model server's companion units in line with the configuration
+// that is being installed: those it wants stopped are stopped (and noted, before the
+// stop, as ours to start again); those this runner stopped earlier and that are no longer
+// to be stopped are started again. Each is verified afterwards. A unit that does not
+// follow is an error: a FatalError when one could not be started again (the machine is
+// not as it should be), a JobFailure when one could not be stopped.
+func (r *Runner) companions(work context.Context, stop []string) error {
+	want := map[string]bool{}
+	for _, unit := range stop {
+		want[unit] = true
+	}
+	// start again what an earlier configuration stopped
+	var still []string
+	for _, unit := range r.ms.StoppedCompanions {
+		if want[unit] {
+			still = append(still, unit)
+			continue
+		}
+		if err := r.mach.StartCompanion(work, unit); err != nil {
+			return err
+		}
+		if active, err := r.mach.CompanionActive(work, unit); err != nil {
+			return err
+		} else if !active {
+			r.log.Error("companion unit did not start again", "unit", unit)
+			return fatal(domain.CodeCompanionRestore)
+		}
+		r.log.Info("companion unit started again", "unit", unit)
+	}
+	if len(still) != len(r.ms.StoppedCompanions) {
+		r.ms.StoppedCompanions = still
+		if err := r.saveMS(work); err != nil {
+			return err
+		}
+	}
+	for _, unit := range stop {
+		if !slices.Contains(r.cfg.Policy.Companions, unit) {
+			return &domain.JobFailure{Code: domain.CodeCompanionStop} // no longer allowed by the configuration
+		}
+		if !slices.Contains(r.ms.StoppedCompanions, unit) {
+			r.ms.StoppedCompanions = append(r.ms.StoppedCompanions, unit)
+			if err := r.saveMS(work); err != nil {
+				return err
+			}
+		}
+		// a restart of the model server may have started it again: look before stopping
+		if active, err := r.mach.CompanionActive(work, unit); err != nil {
+			return err
+		} else if !active {
+			continue
+		}
+		if err := r.mach.StopCompanion(work, unit); err != nil {
+			return err
+		}
+		if active, err := r.mach.CompanionActive(work, unit); err != nil {
+			return err
+		} else if active {
+			r.log.Error("companion unit did not stop", "unit", unit)
+			return &domain.JobFailure{Code: domain.CodeCompanionStop}
+		}
+		r.log.Info("companion unit stopped", "unit", unit)
+	}
+	return nil
 }

@@ -1181,3 +1181,28 @@ void-button[data-action="priority"] {
 .ls-headline-since {
   font-size: var(--void-text-xl);
 }
+
+/* ---------- notes (toasts) ----------
+   In the page's flow, in a strip above the page's head: a note pushes the page down for the
+   few seconds it lives instead of lying over a heading or a figure. The strip is absent
+   while there is no note. */
+void-toast-container.ls-notes {
+  position: sticky;
+  top: var(--void-space-2);
+  inset-inline: auto;
+  bottom: auto;
+  transform: none;
+  align-items: flex-end;
+  padding: var(--void-space-3) 0 0;
+  margin-bottom: calc(-1 * var(--void-space-3));
+}
+
+void-toast-container.ls-notes:empty {
+  display: none;
+}
+
+void-toast-container.ls-notes void-toast {
+  max-width: min(40rem, 100%);
+  min-width: min(20rem, 100%);
+  padding-right: var(--void-space-8);
+}

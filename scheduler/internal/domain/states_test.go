@@ -72,3 +72,21 @@ func TestParseSeed(t *testing.T) {
 		}
 	}
 }
+
+// A state's refusal speaks of a state, not of a job.
+func TestStateErrorsSpeakOfAState(t *testing.T) {
+	p := &domain.Policy{ProtectedFlags: []string{"--port"}}
+	_, _, err := domain.ParseStateDoc([]byte(`{"server":{"flags":{"--port":"1"}}}`), p)
+	var v *domain.ValidationError
+	if !errors.As(err, &v) || v.Title() != "invalid state" || !strings.HasPrefix(err.Error(), "invalid state: ") ||
+		!strings.Contains(err.Error(), "--port may not be changed by a state") || strings.Contains(err.Error(), "job") {
+		t.Errorf("%v", err)
+	}
+	_, _, err = domain.ParseStateDoc([]byte(`{"server":{"unit":"x"}}`), p)
+	if err == nil || !strings.Contains(err.Error(), "a state never supplies a whole unit") {
+		t.Errorf("%v", err)
+	}
+	if _, err := domain.ParseJob([]byte(`{"owner":"o","server":{"flags":{"--port":"1"}},"steps":[]}`), p); err == nil || !strings.HasPrefix(err.Error(), "invalid job: ") || !strings.Contains(err.Error(), "by a job") {
+		t.Errorf("a job's refusal: %v", err)
+	}
+}

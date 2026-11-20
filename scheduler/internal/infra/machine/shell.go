@@ -19,7 +19,7 @@ import (
 
 // ShellConfig says where the model server's unit lives and how commands reach its machine.
 type ShellConfig struct {
-	Wrapper string        // SSH only: a script called as: wrapper '<bash script>'
+	Wrapper string        // SSH only: a script called as: wrapper '<command>'; the command runs under any login shell (see RemoteCommand)
 	Unit    string        // unit path, relative to the home directory on the test machine
 	Backup  string        // backup path, relative to that home directory
 	Service string        // the systemd user service
@@ -47,7 +47,16 @@ func NewSSH(cfg ShellConfig) (*Shell, error) {
 		return nil, fmt.Errorf("machine.ssh_wrapper %q is not a file", cfg.Wrapper)
 	}
 	wrapper := cfg.Wrapper
-	return newShell(cfg, func(script string) []string { return []string{wrapper, script} })
+	return newShell(cfg, func(script string) []string { return []string{wrapper, RemoteCommand(script)} })
+}
+
+// RemoteCommand wraps a bash script so that any login shell on the far side runs it with
+// bash. sshd hands a command to the account's login shell, which may not be a POSIX shell
+// (fish, say). The wrapping uses only what every such shell reads the same way: one
+// single-quoted word without quotes or backslashes inside. The script itself travels as
+// base64 and is decoded and run by bash; its exit status is the command's.
+func RemoteCommand(script string) string {
+	return `bash -c 'eval "$(echo ` + base64.StdEncoding.EncodeToString([]byte(script)) + ` | base64 -d)"'`
 }
 
 // NewLocal returns the adapter for a daemon that runs on the test machine itself: the same
@@ -178,6 +187,41 @@ func (m *Shell) RestartService(ctx context.Context) error {
 	return err
 }
 
+// companion checks a unit name before it goes into a command.
+func companion(unit string) error {
+	if !domain.ValidUnitName(unit) {
+		return fmt.Errorf("%w (bad companion unit name)", domain.ErrMachine)
+	}
+	return nil
+}
+
+func (m *Shell) StopCompanion(ctx context.Context, unit string) error {
+	if err := companion(unit); err != nil {
+		return err
+	}
+	_, err := m.run(ctx, `systemctl --user stop `+unit, max(2*time.Minute, m.cfg.Timeout))
+	return err
+}
+
+func (m *Shell) StartCompanion(ctx context.Context, unit string) error {
+	if err := companion(unit); err != nil {
+		return err
+	}
+	_, err := m.run(ctx, `systemctl --user reset-failed `+unit+` 2>/dev/null; systemctl --user start `+unit, max(2*time.Minute, m.cfg.Timeout))
+	return err
+}
+
+func (m *Shell) CompanionActive(ctx context.Context, unit string) (bool, error) {
+	if err := companion(unit); err != nil {
+		return false, err
+	}
+	out, err := m.run(ctx, `systemctl --user is-active `+unit+` || true`, 0)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) == "active", nil
+}
+
 func (m *Shell) ServiceState(ctx context.Context) (string, error) {
 	out, err := m.run(ctx, `systemctl --user is-active "$S" || true`, 0)
 	if err != nil {
@@ -229,7 +273,7 @@ func (m *Shell) Journal(ctx context.Context, since string) (domain.JournalCounts
 		return domain.JournalCounts{}, fmt.Errorf("%w (bad journal start time)", domain.ErrMachine)
 	}
 	out, err := m.run(ctx, `J() { journalctl --user -u "$S" --since "`+since+`" --no-pager -o cat; }; `+
-		`echo @@configured; J | grep -m1 'event=configured' | grep -oE '[a-z_]+=[A-Za-z0-9_./:-]+' | tr '\n' ' '; echo; `+
+		`echo @@configured; J | grep 'event=configured' | tail -n 1 | grep -oE '[a-z_]+=[A-Za-z0-9_./:-]+' | tr '\n' ' '; echo; `+
 		`echo @@counts; J | sed -nE 's/.*(capture_refused|snapshot[a-z_]*).*reason=([a-z_]+).*/\1 \2/p' | sort | uniq -c | sed -E 's/^ +//'; `+
 		`echo @@byte_capacity; J | grep -c byte_capacity || true`, 0)
 	if err != nil {

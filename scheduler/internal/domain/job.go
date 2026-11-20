@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -49,13 +50,24 @@ type Tool struct {
 	Restrict    map[string][]string `json:"restrict,omitempty"` // flag -> the only values allowed
 	// RestrictOptional: restricted flags may be left out.
 	RestrictOptional bool `json:"restrict_optional,omitempty"`
-	Resumable        bool `json:"resumable"`
+	// Flags, when given, lists the tool's real flags. A job's flag is then resolved the way
+	// the tool's own parser does (an exact name, else a unique abbreviation) before it is
+	// compared with the injected, forbidden and restricted flags; an unknown or ambiguous
+	// flag is refused. Without the list, any abbreviation of a reserved flag is refused,
+	// except the exact names in Allow.
+	Flags     []string `json:"flags,omitempty"`
+	Allow     []string `json:"allow,omitempty"`
+	Resumable bool     `json:"resumable"`
 }
 
 // Policy is what jobs are checked against. It comes from configuration.
 type Policy struct {
-	Tools              map[string]Tool
-	ProtectedFlags     []string
+	Tools          map[string]Tool
+	ProtectedFlags []string
+	// ServiceSettings are the [Service] keys a server block may set; Companions the
+	// units it may stop.
+	ServiceSettings    []string
+	Companions         []string
 	VolumeHostPrefixes []string
 	ServerBaseURL      string
 	DefaultTopic       string
@@ -208,8 +220,8 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 		return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only`}
 	}
 	for k := range doc {
-		if k != "image_tag" && k != "flags" && k != "volumes" {
-			return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only (a job never supplies a whole unit)`}
+		if k != "image_tag" && k != "flags" && k != "volumes" && k != "service" && k != "companions" {
+			return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags, volumes, service and companions only (a job never supplies a whole unit)`}
 		}
 	}
 	if len(doc) == 0 {
@@ -275,8 +287,83 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 			spec.Volumes[host] = c
 		}
 	}
+	if v, ok := doc["service"]; ok {
+		var settings map[string]json.RawMessage
+		if json.Unmarshal(v, &settings) != nil || settings == nil || len(settings) > 16 {
+			errs = append(errs, "server.service: a map of [Service] setting to value (at most 16)")
+		}
+		spec.Service = map[string]string{}
+		for _, key := range sortedKeys(settings) {
+			rule, known := serviceRules[key]
+			if !known || (p != nil && !contains(p.ServiceSettings, key)) {
+				allowed := sortedKeys(serviceRules)
+				if p != nil {
+					allowed = append([]string{}, p.ServiceSettings...)
+					sort.Strings(allowed)
+				}
+				errs = append(errs, "server.service: only these settings may be set: "+strings.Join(allowed, ", "))
+				continue
+			}
+			value := ""
+			if n, isInt := strictInt(settings[key]); isInt {
+				value = strconv.Itoa(n)
+			} else if json.Unmarshal(settings[key], &value) != nil {
+				value = ""
+			}
+			if !rule.re.MatchString(value) {
+				errs = append(errs, "server.service: "+key+" must be "+rule.what)
+				continue
+			}
+			spec.Service[key] = value
+		}
+	}
+	if v, ok := doc["companions"]; ok {
+		var comps map[string]json.RawMessage
+		if json.Unmarshal(v, &comps) != nil || comps == nil || len(comps) > 8 {
+			errs = append(errs, "server.companions: a map of unit name to stop or keep (at most 8)")
+		}
+		spec.Companions = map[string]string{}
+		for _, name := range sortedKeys(comps) {
+			if !unitNameRE.MatchString(name) || (p != nil && !contains(p.Companions, name)) {
+				errs = append(errs, "server.companions: only the companion units named in the daemon's configuration may be listed")
+				continue
+			}
+			var what string
+			if json.Unmarshal(comps[name], &what) != nil || (what != CompanionStop && what != CompanionKeep) {
+				errs = append(errs, "server.companions: "+name+" must be stop or keep")
+				continue
+			}
+			spec.Companions[name] = what
+		}
+	}
 	return spec, errs
 }
+
+var unitNameRE = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,80}\.service$`)
+
+// ValidUnitName reports whether s can name a companion unit.
+func ValidUnitName(s string) bool { return unitNameRE.MatchString(s) }
+
+type serviceRule struct {
+	re   *regexp.Regexp
+	what string
+}
+
+var (
+	sizeRE     = regexp.MustCompile(`^(infinity|[0-9]{1,15}[KMGT]?|(100|[0-9]{1,2})%)$`)
+	durationRE = regexp.MustCompile(`^(infinity|[0-9]{1,6}(s|min|h)?)$`)
+	// serviceRules are the [Service] settings this program knows how to check. A setting
+	// can be allowed by configuration only if it has a rule here.
+	serviceRules = map[string]serviceRule{
+		"MemorySwapMax":   {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
+		"MemoryHigh":      {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
+		"MemoryMax":       {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
+		"TimeoutStartSec": {durationRE, "a time in seconds (optionally with s, min or h), or infinity"},
+	}
+)
+
+// KnownServiceSettings lists the [Service] settings that can be allowed.
+func KnownServiceSettings() []string { return sortedKeys(serviceRules) }
 
 func parseFlagValue(raw json.RawMessage) (FlagEdit, bool) {
 	s := string(bytes.TrimSpace(raw))
@@ -340,17 +427,60 @@ func contains(list []string, s string) bool {
 
 // reservedHit reports the reserved flag that arg names. The Python tools use argparse, which
 // accepts unique prefixes (--ou for --out), so a prefix of a reserved flag counts too.
-func reservedHit(arg string, reserved []string) string {
+// resolveFlag says which of the tool's flags an argument sets ("" when the argument is not
+// a long flag). special are the flags the queue cares about: injected, forbidden and
+// restricted ones. problem is set when the argument must be refused as it stands.
+//
+// A tool's argument parser accepts unambiguous abbreviations, so "--mod" may mean
+// "--models". With the tool's flags listed, the abbreviation is resolved exactly as the
+// parser would. Without the list the rule is conservative: anything that could abbreviate
+// a special flag counts as that flag, unless it is an exact name in the tool's allow list.
+func resolveFlag(tool Tool, arg string, special []string) (name, problem string) {
 	head, _, _ := strings.Cut(arg, "=")
 	if !strings.HasPrefix(head, "--") || len(head) < 3 {
-		return ""
+		return "", ""
 	}
-	for _, r := range reserved {
+	if contains(special, head) {
+		return head, ""
+	}
+	if len(tool.Flags) > 0 {
+		if contains(tool.Flags, head) {
+			return head, ""
+		}
+		var match []string
+		for _, f := range append(append([]string{}, tool.Flags...), special...) {
+			if strings.HasPrefix(f, head) && !contains(match, f) {
+				match = append(match, f)
+			}
+		}
+		sort.Strings(match)
+		switch len(match) {
+		case 0:
+			return "", flagText(head) + " is not a flag of this tool (its flags are listed in the configuration)"
+		case 1:
+			return match[0], ""
+		}
+		return "", flagText(head) + " is ambiguous: it abbreviates " + strings.Join(match, " and ")
+	}
+	if contains(tool.Allow, head) {
+		return head, ""
+	}
+	for _, r := range special {
 		if strings.HasPrefix(r, head) {
-			return r
+			return r, ""
 		}
 	}
-	return ""
+	return head, ""
+}
+
+var flagNameRE = regexp.MustCompile(`^--[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+
+// flagText is a job's flag as it may be repeated in a message.
+func flagText(head string) string {
+	if flagNameRE.MatchString(head) {
+		return head
+	}
+	return "a flag"
 }
 
 func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
@@ -421,14 +551,38 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 			}
 			return "", false
 		}
+		special := append([]string{}, reserved...)
+		if baseFlag != "" {
+			special = append(special, baseFlag)
+		}
+		special = append(special, sortedKeys(tool.Restrict)...)
+		sort.Strings(special)
+		resolved := make([]string, len(args))
 		kept := []string{}
 		for n := 0; n < len(args); n++ {
 			a := args[n]
-			if hit := reservedHit(a, reserved); hit != "" {
-				errs = append(errs, w+": "+hit+" is set by the queue or forbidden; a job may not pass it")
+			name, problem := resolveFlag(tool, a, special)
+			if problem != "" {
+				errs = append(errs, w+": "+problem)
 				continue
 			}
-			if baseFlag != "" && reservedHit(a, []string{baseFlag}) != "" {
+			resolved[n] = name
+			if contains(reserved, name) {
+				head, _, _ := strings.Cut(a, "=")
+				what := "forbidden"
+				if _, injected := tool.Inject[name]; injected {
+					what = "set by the queue"
+				}
+				if head == name {
+					errs = append(errs, w+": "+name+" is "+what+"; a job may not pass it")
+				} else if len(tool.Flags) > 0 {
+					errs = append(errs, w+": "+flagText(head)+" abbreviates "+name+", which is "+what+"; a job may not pass it")
+				} else {
+					errs = append(errs, w+": "+flagText(head)+" is a prefix of "+name+", which is "+what+"; if it is a flag of its own, list the tool's flags (flags) or this one (allow) in the tool's configuration")
+				}
+				continue
+			}
+			if baseFlag != "" && name == baseFlag {
 				if v, has := value(n); !has || v != p.ServerBaseURL {
 					errs = append(errs, w+": "+baseFlag+" may only name the configured server")
 				}
@@ -442,8 +596,8 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 		for _, flag := range sortedKeys(tool.Restrict) {
 			allowed := tool.Restrict[flag]
 			seen := false
-			for n, a := range args {
-				if reservedHit(a, []string{flag}) == "" {
+			for n := range args {
+				if resolved[n] != flag {
 					continue
 				}
 				seen = true
@@ -499,17 +653,19 @@ func BuildArgv(t Tool, s Step, values map[string]string) []string {
 
 // JobFormat describes the job document for clients that write jobs.
 type JobFormat struct {
-	Fields         map[string]string `json:"fields"`
-	Example        json.RawMessage   `json:"example"`
-	Tools          map[string]Tool   `json:"tools"`
-	ServerRules    map[string]string `json:"server_rules"`
-	ProtectedFlags []string          `json:"protected_flags"`
-	VolumePrefixes []string          `json:"volume_host_prefixes"`
-	GuardDefaults  Guards            `json:"guard_defaults"`
-	DefaultTopic   string            `json:"default_topic"`
-	PriorityRange  [2]int            `json:"priority_range"`
-	States         []string          `json:"states"`
-	Results        string            `json:"results"`
+	Fields          map[string]string `json:"fields"`
+	Example         json.RawMessage   `json:"example"`
+	Tools           map[string]Tool   `json:"tools"`
+	ServerRules     map[string]string `json:"server_rules"`
+	ProtectedFlags  []string          `json:"protected_flags"`
+	VolumePrefixes  []string          `json:"volume_host_prefixes"`
+	ServiceSettings []string          `json:"service_settings"`
+	Companions      []string          `json:"companions"`
+	GuardDefaults   Guards            `json:"guard_defaults"`
+	DefaultTopic    string            `json:"default_topic"`
+	PriorityRange   [2]int            `json:"priority_range"`
+	States          []string          `json:"states"`
+	Results         string            `json:"results"`
 }
 
 // DescribeFormat builds the job format description from the policy.
@@ -532,18 +688,22 @@ func DescribeFormat(p *Policy) JobFormat {
 		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),
 		Tools:   p.Tools,
 		ServerRules: map[string]string{
-			"image_tag": "X.Y.Z; the image must already be on the test machine",
-			"flags":     "map of flag (^--[a-z0-9-]+$) to value: a string (^[A-Za-z0-9_./:=,+-]+$) or integer replaces the flag's value in place, or adds the flag at the end of the command if the baseline lacks it; null removes the flag; true adds a flag without a value",
-			"volumes":   "map of host path (~/<allowed prefix>..., no '..') to container path (absolute, optional :ro)",
-			"whole":     "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
+			"image_tag":  "X.Y.Z; the image must already be on the test machine",
+			"flags":      "map of flag (^--[a-z0-9-]+$) to value: a string (^[A-Za-z0-9_./:=,+-]+$) or integer replaces the flag's value in place, or adds the flag at the end of the command if the baseline lacks it; null removes the flag; true adds a flag without a value",
+			"volumes":    "map of host path (~/<allowed prefix>..., no '..') to container path (absolute, optional :ro)",
+			"service":    "map of a [Service] setting to its value; only the settings in service_settings, each checked (sizes, percentages, times, infinity)",
+			"companions": `map of a companion unit (only those in companions) to "stop" or "keep" (the default): a stopped companion is stopped after the variant is installed and started again when the machine leaves it`,
+			"whole":      "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
 		},
-		ProtectedFlags: p.ProtectedFlags,
-		VolumePrefixes: p.VolumeHostPrefixes,
-		GuardDefaults:  p.DefaultGuards,
-		DefaultTopic:   p.DefaultTopic,
-		PriorityRange:  [2]int{MinPriority, MaxPriority},
-		States:         states,
-		Results:        "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
+		ProtectedFlags:  p.ProtectedFlags,
+		VolumePrefixes:  p.VolumeHostPrefixes,
+		ServiceSettings: p.ServiceSettings,
+		Companions:      p.Companions,
+		GuardDefaults:   p.DefaultGuards,
+		DefaultTopic:    p.DefaultTopic,
+		PriorityRange:   [2]int{MinPriority, MaxPriority},
+		States:          states,
+		Results:         "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
 	}
 }
 

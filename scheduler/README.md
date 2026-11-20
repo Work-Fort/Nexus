@@ -154,7 +154,14 @@ the name did not resolve, the connection was refused, or no answer came in time.
 ### Other arrangements
 
 `machine.kind: ssh` runs the daemon on another machine and reaches the test machine through
-a wrapper script (`machine.ssh_wrapper`); the steps then run where the daemon is.
+a wrapper script (`machine.ssh_wrapper`); the steps then run where the daemon is. The
+wrapper is called with one argument, the command for the far side, and must pass it to
+`ssh` unchanged (`ssh HOST "$1"`). The command has the form
+`bash -c 'eval "$(echo BASE64 | base64 -d)"'`: one quoted word with no quotes inside, which
+every login shell reads the same way, so the account on the test machine may have fish (or
+anything else) as its login shell. It needs `bash` and `base64` on the far side's `PATH`.
+Nothing in nexus runs through a login shell otherwise: tools and `systemctl` are
+started with an argument list, and the local machine kind calls `bash -c` itself.
 `machine.kind: fake` uses a local directory as the machine, for tests and dry runs.
 
 Nothing about a machine is compiled in. Every key can also come from the environment:
@@ -197,6 +204,19 @@ A job is one JSON document. See `examples/`.
     flag. `true` adds a flag that takes no value.
   - `volumes`: host path (`~/.local/share/gufo/...`) to container path; add `:ro` for
     read-only.
+  - `service`: settings for the unit's `[Service]` section, for example
+    `{"MemorySwapMax": "0"}`. Only the settings in `limits.service_settings` (by default
+    `MemorySwapMax`, `MemoryHigh`, `MemoryMax` and `TimeoutStartSec`), each with a checked
+    value: a size in bytes with an optional `K`, `M`, `G` or `T`, a percentage or
+    `infinity`; for the timeout a time such as `1200`, `20min` or `infinity`. A setting the
+    baseline has is replaced in place; a new one is added to the section.
+  - `companions`: other units that belong to the model server and must not run beside this
+    configuration, for example `{"gufo-draft-mlock.service": "stop"}`. `stop` or `keep`
+    (the default). Only units named in `limits.companions`. See "Companion units" below.
+
+  The settings and the stopped companions are part of the configuration's identity: two
+  jobs with the same edits run back to back without a restart, and a job that differs in
+  either gets a restart.
 
   A job never supplies a whole unit file. `nexus render JOB.json` shows what would be
   installed.
@@ -208,7 +228,100 @@ A job is one JSON document. See `examples/`.
   step, 720 per job).
 - `notify`: `spans: false` posts only the start and the finish of the job.
 
-`nexus format` prints the format with the tools and limits this daemon allows.
+`nexus format` prints the format with the tools and limits this daemon allows;
+`nexus format --tools` prints, as text, what each tool accepts.
+
+### A job for another model
+
+A job can run a model other than the baseline's by editing the flags that name it. Flags
+the other model does not take are removed with `null`:
+
+```json
+"server": {
+ "flags": {
+  "--model": "/models/other/Other-Q4.gguf", "--served-model-name": "other",
+  "--sessions": 6, "--context": 102400,
+  "--speculative": null, "--dflash-model": null, "--temperature": null
+ },
+ "service": {"MemorySwapMax": "0"},
+ "companions": {"gufo-draft-mlock.service": "stop"}
+}
+```
+
+After the restart the runner compares the server's `/props` with the slots and the context
+of the unit it rendered (6 and 102,400 here), not with the baseline's. `--host` and
+`--port` (`limits.protected_flags`) cannot be changed or removed. `nexus render` shows
+the unit, the diff and the units that are stopped while it is installed.
+
+### Companion units
+
+Some units belong to the model server without being it: one that locks a second model's
+files in memory, say. A configuration for another model may need such a unit gone. The
+daemon's configuration names the units that may be stopped (`limits.companions`); a job or
+a state lists the ones it wants stopped.
+
+- After the variant is installed and the model server is restarted, and before the wait for
+  its health, each listed unit is stopped (`systemctl --user stop`) and checked to be
+  inactive. A unit that does not stop fails the job with `companion_stop`; the baseline is
+  restored and the queue goes on.
+- A stopped unit stays stopped across jobs with the same configuration.
+- When the machine leaves the configuration (another job's variant, a state, the baseline),
+  each unit this runner stopped is started again and checked to be active. A unit that does
+  not start again is a failed restore: the runner halts with `companion_restore` and posts
+  an urgent message, as for a baseline that does not verify.
+- The runner only starts what it stopped itself. The list is stored, so a daemon that was
+  killed starts them again when it restores the baseline.
+- The job's run record lists the units that were stopped for it (`stopped_companions`), and
+  `GET /v1/queue` lists the ones stopped now.
+
+### Tool flags a job may pass
+
+A tool's entry in the configuration says which flags the queue sets itself (`inject`),
+which a job may never pass (`forbid`) and which may only take listed values (`restrict`).
+A tool's argument parser accepts abbreviations (`--mod` for `--models`), so the queue has
+to know what a job's flag means before it compares it with those lists.
+
+- **With `flags`** (recommended): list every long flag of the tool. A job's flag is then
+  resolved the way the tool does it: an exact name wins, otherwise the flag must abbreviate
+  exactly one flag of the tool. The resolved name is what is compared. A flag that
+  abbreviates several (`--mod is ambiguous: it abbreviates --model and --model-label and
+  --models`) or none is refused. So `--model` is accepted beside a forbidden `--models`,
+  and `--ou` is refused because it means the queue's `--out`.
+- **Without `flags`**: any flag that could abbreviate an injected, forbidden or restricted
+  flag counts as that flag. `--model` is then refused beside a forbidden `--models`, and the
+  message says so: `--model is a prefix of --models, which is forbidden; if it is a flag of
+  its own, list the tool's flags (flags) or this one (allow) in the tool's configuration`.
+  `allow: ["--model"]` accepts exactly that name. `allow` cannot open a flag that is itself
+  injected or forbidden.
+
+The same holds for the `--flag=value` form and for restricted flags.
+
+```yaml
+tools:
+  compaction_cost:
+    argv: [python3, -I, /path/to/compaction_cost.py]
+    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+    forbid: ["--models"]
+    restrict: {"--model-label": [qwen, qwen-nothink]}
+    restrict_optional: true
+    flags: ["--model", "--models", "--model-label", "--cases", "--reps", "--arms",
+            "--out", "--config-tag", "--server-flags", "--base-url"]   # all of the tool's flags
+```
+
+**Adding a model label.** A restricted flag takes only the values listed for it. To let
+jobs use a new label, add it to the tool's `restrict` list in
+`~/.config/nexus/config.yaml` on the test machine (for each tool that takes the flag),
+run `nexus config check`, and restart the daemon (a running job is left alone, see
+"Deploying a new version"). `nexus format --tools` shows the lists the running daemon
+uses:
+
+```
+compaction_cost
+  first argument         exp1 exp3
+  --model-label          if given, one of: qwen qwen-nothink
+  set by the queue       --base-url --config-tag --out --server-flags
+  forbidden              --models
+```
 
 ## Commands
 
@@ -242,6 +355,7 @@ nexus wait [--since N] [--seconds S]   return when the queue changes
 nexus pause | resume         the runner finishes the current job, restores, waits
 nexus unhalt                 clear the halt flag after a fatal error has been looked at
 nexus format                 the job format, allowlisted tools and limits
+nexus format --tools         what each tool accepts: subcommands, values of restricted flags
 nexus config init | check | path
 nexus daemon [--listen ADDR] run the queue
 nexus mcp                    the MCP bridge (stdio)
@@ -360,6 +474,16 @@ does a pause that is still waiting. `job paused` and `job resumed` are posted to
 REST: `POST /v1/jobs/{id}/pause?now=false&server=hold|yield`, `POST /v1/jobs/{id}/resume`.
 On the page: "Pause job" beside the running job's headline, and "Resume" and "Cancel" in
 the paused job's row.
+The job's own page has the same buttons: "Pause job" while it runs, "Keep running" while a
+pause waits for the current unit (the page says "pausing after the current span"), and
+"Resume" and "Cancel" once it is paused.
+
+Notes about what an action did appear in a strip above the page's head and go away by
+themselves (after 5 seconds; 10 for an error). They push the page down while they are
+there and lie over nothing. A confirmation for anything that restarts the model server now
+(applying a state, changing the default while the queue is idle, saving edits to the
+installed state) says what Gufo is serving and that its clients are cut off until it is up
+again.
 
 ### The installed configuration
 
@@ -515,6 +639,8 @@ scrape_configs:
     scrape_interval: 15s
     static_configs:
       - targets: ["head.example.internal:8377"]
+        labels:
+          machine: head.example.internal   # the same label your other series of this machine carry
 ```
 
 **Join keys.** Each has the value 1 and exists only while it is true; when it stops being
@@ -587,7 +713,16 @@ For a mark at each start only, use `time() - nexus_job_started_timestamp_seconds
 `nexus_step_started_timestamp_seconds` for steps. `changes()` does not work here: each
 job is a series of its own.
 
-Join any metric with the running job, step and span:
+Join any metric with the running job, step and span. Join on the `machine` label, which
+the scrape job below gives every series of this daemon, so that a second machine's
+telemetry is never matched with this machine's job:
+
+```
+PKG_WATTS * on(machine) group_left(job_id, step, span) nexus_span_running_info
+```
+
+If your other series carry no `machine` label, `on()` works as long as one daemon is
+scraped:
 
 ```
 PKG_WATTS * on() group_left(job_id, step, span) nexus_span_running_info
@@ -601,7 +736,7 @@ Average package power per span, over the last six hours:
 ```
 avg by (job_id, step, span) (
   avg_over_time(
-    (PKG_WATTS * on() group_left(job_id, step, span) nexus_span_running_info)[6h:15s]
+    (PKG_WATTS * on(machine) group_left(job_id, step, span) nexus_span_running_info)[6h:15s]
   )
 )
 ```
@@ -754,6 +889,8 @@ otherwise the job is marked failed. A step process that outlived the daemon is k
 - **Nothing from a job reaches a shell unchecked.** Flag names must match `^--[a-z0-9-]+$`,
   values `^[A-Za-z0-9_./:=,+-]+$`, image tags `^[0-9]+\.[0-9]+\.[0-9]+$`. Volume host paths
   must be under an allowed directory with no `..`. `--host` and `--port` cannot be changed.
+  `[Service]` settings and companion units are allowlisted by name, and a setting's value
+  must match the rule for that setting (no spaces, no line breaks).
   The unit travels as base64. Tools are started with an argument list, never through a
   shell. The checks are in one place, so REST, MCP and command-line input get the same ones.
 - **Private data stays local.** ntfy posts, API results and MCP results hold numbers,
@@ -764,9 +901,10 @@ otherwise the job is marked failed. A step process that outlived the daemon is k
 Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
 `health_timeout`, `props_mismatch`, `step_failed`, `guard` (memory), `guard_unreadable`
 (memory could not be read), `timeout`, `cancelled`, `invalid_job`, `crash_not_resumable`,
-`too_many_resumes`. Halt codes: `foreign_unit`, `backup_sha_mismatch`,
+`too_many_resumes`, `companion_stop` (a companion unit did not stop). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
 `backup_read_mismatch`, `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`,
-`remote_error` (the test machine could not be reached).
+`companion_restore` (a companion unit did not start again), `remote_error` (the test
+machine could not be reached).
 
 ## Layout
 

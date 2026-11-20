@@ -213,6 +213,50 @@ func RenderUnit(baseline string, s ServerSpec) (string, error) {
 		}
 		lines = append(append(append([]string{}, lines[:at]...), add...), lines[at:]...)
 	}
+
+	// [Service] settings: a setting the baseline has is replaced in place; a new one goes
+	// to the end of the section; a unit without the section gets one.
+	for _, key := range sortedKeys(s.Service) {
+		rule, ok := serviceRules[key]
+		if !ok || !rule.re.MatchString(s.Service[key]) {
+			return "", renderErr("server.service: bad setting or value")
+		}
+		line := key + "=" + s.Service[key]
+		from, to, found := -1, len(lines), -1
+		for i, l := range lines {
+			t := strings.TrimSpace(l)
+			switch {
+			case t == "[Service]":
+				from = i
+			case from >= 0 && to == len(lines) && strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") && i > from:
+				to = i
+			case from >= 0 && to == len(lines) && strings.HasPrefix(t, key+"="):
+				if found >= 0 {
+					return "", renderErr(key + " appears more than once in the baseline unit")
+				}
+				found = i
+			}
+		}
+		switch {
+		case found >= 0:
+			lines[found] = line
+		case from < 0:
+			for len(lines) > 0 && lines[len(lines)-1] == "" {
+				lines = lines[:len(lines)-1]
+			}
+			lines = append(lines, "", "[Service]", line, "")
+		default:
+			at := to
+			// after the section's last setting: before any closing comments and blank lines
+			for at > from+1 {
+				if t := strings.TrimSpace(lines[at-1]); t != "" && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, ";") {
+					break
+				}
+				at--
+			}
+			lines = append(append(append([]string{}, lines[:at]...), line), lines[at:]...)
+		}
+	}
 	return strings.Join(lines, "\n"), nil
 }
 

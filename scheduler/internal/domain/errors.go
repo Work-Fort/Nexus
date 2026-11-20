@@ -24,9 +24,19 @@ var (
 // ValidationError lists every problem found in a job document. It is ErrInvalidJob.
 type ValidationError struct {
 	Problems []string
+	// What was checked: "job" (when empty) or "state".
+	What string
 }
 
-func (e *ValidationError) Error() string { return "invalid job: " + strings.Join(e.Problems, "; ") }
+// Title is "invalid job" or "invalid state".
+func (e *ValidationError) Title() string {
+	if e.What != "" {
+		return "invalid " + e.What
+	}
+	return "invalid job"
+}
+
+func (e *ValidationError) Error() string { return e.Title() + ": " + strings.Join(e.Problems, "; ") }
 func (e *ValidationError) Unwrap() error { return ErrInvalidJob }
 
 // FatalError stops the runner. Code is a short id (foreign_unit, backup_sha_mismatch, ...).
@@ -62,4 +72,8 @@ const (
 	CodeNotResumable   = "crash_not_resumable"
 	CodeTooManyResumes = "too_many_resumes"
 	CodeCancelled      = "cancelled"
+	// CodeCompanionStop: a companion unit could not be stopped for a job (the job fails).
+	// CodeCompanionRestore: a companion unit could not be started again (the runner halts).
+	CodeCompanionStop    = "companion_stop"
+	CodeCompanionRestore = "companion_restore"
 )

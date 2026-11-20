@@ -17,6 +17,9 @@ ap.add_argument("--spans", type=int, default=2)
 ap.add_argument("--sleep", type=float, default=0.0)
 ap.add_argument("--exit", type=int, default=0)
 ap.add_argument("--marker")
+ap.add_argument("--model", default="")  # a flag of its own beside --models and --model-label
+ap.add_argument("--model-label", default="")
+ap.add_argument("--models", default="")
 ap.add_argument("--progress", default="no", choices=["no", "yes", "bad"])
 a = ap.parse_args()
 try:

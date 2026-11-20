@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -127,6 +128,10 @@ default: front
 	}
 	if r, text, isErr := m.Tool("state_set", map[string]any{"name": "third", "description": "three slots", "server": map[string]any{"flags": map[string]any{"--sessions": 3}}, "by": "agent"}); isErr || r["created"] != true {
 		t.Fatalf("state_set: %v %s", r, text)
+	}
+	if code, body := d.API("PUT", "/v1/states/third", `{"server":{"flags":{"--port":"1"}}}`); code != 422 || body["title"] != "Unprocessable Entity" || body["detail"] != "invalid state" ||
+		!strings.Contains(fmt.Sprint(body["errors"]), "--port may not be changed by a state") {
+		t.Errorf("a refused state over REST: %d %v", code, body)
 	}
 	if _, text, isErr := m.Tool("state_set", map[string]any{"name": "third", "server": map[string]any{"unit": "x"}}); !isErr || !strings.Contains(text, "invalid state") {
 		t.Errorf("state_set with a whole unit: %s", text)

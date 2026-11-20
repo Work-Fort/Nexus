@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
+import { PauseControls, resumePaused } from "./Pause";
 import { HISTORY_SHORT, act, finished, historyShown, historyTotal, now, order, queue, seq, setHistoryShown, toast } from "./store";
 import { about, clock, duration, relative } from "./format";
 import { Bar, Config, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
@@ -48,27 +49,8 @@ function Now() {
   // a state is what the machine serves while the queue has no experiment; it has no end
   const serving = () => (q()?.installed === "state" && !q()?.halted ? q()?.installed_state : undefined);
   const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Job paused" : serving() ? "Serving" : "Idle");
-  // pausing the running job: what was asked for, said back in words
-  const pauseJob = async (now: boolean, server: string) => {
-    const r = await act("Pause the job", () => api.pauseJob(q()!.current_job!, now, server));
-    if (!r) return;
-    const when = r.restarts_step
-      ? "Stopped now. Its tool cannot resume: the step starts from the beginning on resume."
-      : r.loses_unit
-        ? "Stopped now. The unit in flight is lost and is done again on resume."
-        : r.wait === "unit"
-          ? "Pausing after the current unit."
-          : "Pausing when this step ends: its tool reports no progress.";
-    toast(`${r.job}: ${when} ${r.server === "yield" ? "The baseline is restored and other jobs run." : "The variant stays installed and no other job runs."}`);
-  };
   const unitWord = () => (q()?.progress?.report?.unit ?? "unit").replace(/s$/, "") || "unit";
   const pausingWords = () => (q()?.pausing === "unit" ? `pausing after the current ${unitWord()}` : q()?.pausing === "step" ? "pausing when this step ends" : "");
-  const pick = (e: Event, fn: () => unknown) => {
-    const menu = (e.currentTarget as HTMLElement).closest("void-dropdown-menu") as (HTMLElement & { open: boolean }) | null;
-    if (menu) menu.open = false;
-    (menu?.firstElementChild as HTMLElement | null)?.focus();
-    void fn();
-  };
   // the second half of the headline sentence
   const haltWords: Record<string, string> = { foreign_unit: "the Gufo unit was changed by someone else" };
   const detail = () => {
@@ -199,47 +181,7 @@ function Now() {
               </span>
             </div>
             <div class="ls-status-actions">
-              <Show
-                when={!q()?.pausing}
-                fallback={
-                  <void-button
-                    data-action="keep-running"
-                    size="sm"
-                    title="Take the pause back"
-                    on:void-click={() => act("Keep running", () => api.resumeJob(q()!.current_job!))}
-                  >
-                    Keep running
-                  </void-button>
-                }
-              >
-                <Show when={q()?.current_state === "running"}>
-                  <void-dropdown-menu position="bottom-end">
-                    <void-button
-                      data-action="pause-job"
-                      size="sm"
-                      aria-haspopup="menu"
-                      title="Pause this job and keep its results"
-                      onKeyDown={(e: KeyboardEvent) => {
-                        if (e.key === "Enter" || e.key === " ") (e.currentTarget as HTMLElement).click();
-                      }}
-                    >
-                      Pause job
-                    </void-button>
-                    <void-dropdown-menu-item data-action="pause-unit-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(false, "hold"))}>
-                      After the current unit · keep the variant, nothing else runs
-                    </void-dropdown-menu-item>
-                    <void-dropdown-menu-item data-action="pause-unit-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(false, "yield"))}>
-                      After the current unit · restore the baseline, other jobs run
-                    </void-dropdown-menu-item>
-                    <void-dropdown-menu-item data-action="pause-now-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(true, "hold"))}>
-                      Now, losing the unit in flight · keep the variant
-                    </void-dropdown-menu-item>
-                    <void-dropdown-menu-item data-action="pause-now-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(true, "yield"))}>
-                      Now, losing the unit in flight · restore the baseline
-                    </void-dropdown-menu-item>
-                  </void-dropdown-menu>
-                </Show>
-              </Show>
+              <PauseControls job={q()!.current_job!} />
               <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
                 Cancel
               </void-button>
@@ -640,12 +582,7 @@ function Pending() {
 // "Resume" or "Cancel". The section is absent when no job is paused.
 function PausedJobs() {
   const jobs = () => queue()?.paused_jobs ?? [];
-  const resume = async (id: string) => {
-    const r = await act("Resume", () => api.resumeJob(id));
-    if (!r) return;
-    const what = r.restarts_step ? `step ${r.step} starts from the beginning` : r.step ? `step ${r.step} continues from its finished units` : "its next step starts";
-    toast(`${r.job}: ${what}${r.queue_paused ? ", when the queue is resumed" : ""}.`);
-  };
+  const resume = resumePaused;
   return (
     <Show when={jobs().length > 0}>
       <Panel card="paused-jobs" title="Paused jobs" flush count={jobs().length} meta="each keeps its results until it is resumed or cancelled">

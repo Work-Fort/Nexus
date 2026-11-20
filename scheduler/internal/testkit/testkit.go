@@ -78,6 +78,8 @@ func Policy(port int) *domain.Policy {
 		},
 		ProtectedFlags:     []string{"--host", "--port"},
 		VolumeHostPrefixes: []string{".local/share/gufo/"},
+		ServiceSettings:    []string{"MemorySwapMax", "MemoryHigh", "MemoryMax", "TimeoutStartSec"},
+		Companions:         []string{"side-lock.service", "side-other.service"},
 		ServerBaseURL:      "http://localhost:" + strconv.Itoa(port),
 		DefaultTopic:       "test-topic",
 		DefaultGuards:      domain.Guards{MinMemAvailableGiB: 6, StepTimeoutMin: 180, JobTimeoutMin: 720},

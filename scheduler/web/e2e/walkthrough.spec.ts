@@ -24,6 +24,23 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
 }
 
+// A note (toast) lies over nothing that is read: no heading, no card.
+async function noteCoversNothing(page: Page) {
+  const covered = await page.evaluate(() => {
+    const hit: string[] = [];
+    for (const note of document.querySelectorAll("void-toast")) {
+      const n = note.getBoundingClientRect();
+      for (const el of document.querySelectorAll(".ls-pagehead, .ls-headline, h1, h2, [data-card]")) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && n.left < r.right && r.left < n.right && n.top < r.bottom && r.top < n.bottom)
+          hit.push(el.getAttribute("data-card") ?? el.className ?? el.tagName);
+      }
+    }
+    return hit;
+  });
+  expect(covered).toEqual([]);
+}
+
 async function open(page: Page, hash = "") {
   await page.goto(d.url + "/ui/" + hash);
   await expect(page.locator("void-nav-bar")).toContainText("nexus");
@@ -664,6 +681,7 @@ test("22 pause and resume a job", async ({ page }) => {
   await shot(page, "22a-pause-menu");
   await running.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
   await expect(page.locator("void-toast-container")).toContainText("Pausing after the current unit");
+  await noteCoversNothing(page);
   await expect(paused.locator("tr[data-job='pz']")).toBeVisible({ timeout: 15_000 });
   await expect(paused.locator("tr[data-job='pz']")).toHaveAttribute("data-server", "hold");
   await expect(paused.locator("tr[data-job='pz'] [data-field='server']")).toHaveText("variant kept · no other job runs");
@@ -765,6 +783,7 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   // make it the default: the confirmation says what restarts
   await button(row("walk-wide"), "make-default").click();
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("The queue is idle: Gufo restarts now with walk-wide");
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo is serving the baseline unit now: every client of the model server is cut off");
   await shot(page, "23c-confirm-default");
   await button(confirmBox, "confirm").click();
   await d.waitQueue("the default state is installed", installed("walk-wide"));
@@ -791,6 +810,8 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await button(row("walk-narrow"), "apply").click();
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo restarts now with walk-narrow (2 slots");
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("returns to walk-wide");
+  await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo is serving walk-wide now: every client of the model server is cut off, and requests in flight are lost");
+  await shot(page, "23e0-confirm-apply");
   await button(confirmBox, "confirm").click();
   await d.waitQueue("the applied state is installed", installed("walk-narrow"));
   await expect(now.locator("[data-field='wanted']")).toContainText("walk-narrow · stays until the next job");
@@ -810,6 +831,7 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await open(page, "#/states");
   await button(row("walk-narrow"), "apply").click();
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("The queue is working, so nothing changes now");
+  await expect(confirmBox.locator("[data-field='consequence']")).not.toContainText("cut off"); // nothing restarts now
   await expect(button(confirmBox, "confirm")).toContainText("Apply when idle");
   await button(confirmBox, "confirm").click();
   await expect(now.locator("[data-field='when-idle']")).toHaveText("walk-narrow · once");
@@ -817,6 +839,35 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await d.api("POST", "/v1/jobs/busy/cancel");
   await d.waitQueue("the state asked for when idle", installed("walk-narrow"));
   await expect(now.locator("[data-field='when-idle']")).toHaveCount(0);
+
+  // editing the installed state restarts the model server: the page asks twice and says what it costs
+  await button(row("walk-narrow"), "edit").click();
+  await form.locator("void-textarea[data-field='server'] textarea").fill('{"flags": {"--sessions": "3"}}');
+  await expect(button(form, "save-state")).toHaveText("Save");
+  await button(form, "save-state").click();
+  await expect(form.locator("[data-field='restart-warning']")).toContainText("walk-narrow is installed");
+  await expect(form.locator("[data-field='restart-warning']")).toContainText("Gufo is serving walk-narrow now: every client of the model server is cut off");
+  await expect(button(form, "save-state")).toHaveText("Save and restart Gufo");
+  expect((await d.api("GET", "/v1/states/walk-narrow")).slots).toBe(2); // nothing was saved yet
+  await shot(page, "23f2-edit-installed-state");
+  const warned: string[] = [];
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await page.waitForTimeout(400);
+    for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+      for (const n of v.nodes) warned.push(`the restart warning, ${theme}: ${v.id} ${n.target.join(" ")}`);
+  }
+  expect(warned).toEqual([]);
+  await button(form, "save-state").click();
+  await expect(page.locator("void-toast-container")).toContainText("walk-narrow is installed: Gufo restarts with the changed unit now.");
+  await noteCoversNothing(page);
+  await expect.poll(async () => (await d.api("GET", "/v1/states/walk-narrow")).slots).toBe(3);
+  await d.waitQueue("the changed state is installed", installed("walk-narrow"));
+  await expect(row("walk-narrow").locator("td").nth(3)).toHaveText("3");
+  // a state that is not installed is saved at once
+  await button(row("walk-wide"), "edit").click();
+  await button(form, "save-state").click();
+  await expect(form).toHaveCount(0);
 
   // the default cannot be removed; the log says what was switched
   expectProblems(/409/);
@@ -894,4 +945,89 @@ test("24 the history shows ten, and more on request", async ({ page }) => {
   await expect(history.locator("tbody tr")).toHaveCount(10);
   await page.reload();
   await expect(history.locator("tbody tr")).toHaveCount(10);
+});
+
+test("25 pause and resume from the job's own page; notes cover nothing and expire", async ({ page }) => {
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
+  // slow units, so that "pausing after the current span" can be seen
+  await d.submit(jobDoc("slowpz", RAM16, 0, "--spans", "8", "--sleep", "4", "--progress", "yes"));
+  await d.waitJob("slowpz", "running");
+  await d.waitQueue("the tool says how far it is", (q) => q.current_job === "slowpz" && !!q.progress?.report);
+  await open(page, "#/job/slowpz");
+  const head = page.locator(".ls-pagehead");
+  await expect(button(head, "pause-job")).toBeVisible({ timeout: 15_000 });
+  await expect(button(head, "resume-job")).toHaveCount(0);
+  await button(head, "pause-job").click();
+  await head.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
+  await expect(head.locator("[data-field='pausing']")).toHaveText("pausing after the current span");
+  await expect(button(head, "keep-running")).toBeVisible();
+  await expect(button(head, "pause-job")).toHaveCount(0);
+  await expect(page.locator("void-toast")).toContainText("Pausing after the current unit");
+  await noteCoversNothing(page);
+  await shot(page, "25a-job-page-pausing");
+  const found: string[] = [];
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await page.waitForTimeout(400);
+    for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+      for (const n of v.nodes) found.push(`job page while pausing, ${theme}: ${v.id} ${n.target.join(" ")}`);
+  }
+  expect(found).toEqual([]);
+
+  // the same on the queue's page
+  await open(page);
+  const running = card(page, "Running now");
+  await expect(running.locator("[data-field='pausing']")).toContainText("pausing after the current span");
+  await expect(button(running, "keep-running")).toBeVisible();
+  await shot(page, "25b-queue-pausing");
+  await button(running, "keep-running").click(); // the pause is taken back
+  await expect(running.locator("[data-field='pausing']")).toHaveCount(0);
+  await expect(button(running, "pause-job")).toBeVisible();
+  expect((await d.api("GET", "/v1/jobs/slowpz")).state).toBe("running");
+
+  // pause now from the job's page; the page then offers Resume and Cancel
+  await open(page, "#/job/slowpz");
+  await button(head, "pause-job").click();
+  await head.locator("void-dropdown-menu-item[data-action='pause-now-hold']").click();
+  await expect(button(head, "resume-job")).toBeVisible({ timeout: 15_000 });
+  await expect(button(head, "cancel")).toBeVisible();
+  await expect(head).toContainText("paused");
+  await expect(page.locator("void-toast")).toHaveCount(0, { timeout: 15_000 }); // a note expires by itself
+  await expect(page.locator("void-toast-container")).toBeHidden(); // and its strip goes with it
+  await shot(page, "25c-job-page-paused");
+  await button(head, "resume-job").click();
+  await d.waitJob("slowpz", "running");
+  await expect(button(head, "pause-job")).toBeVisible({ timeout: 15_000 });
+  await button(head, "cancel").click();
+  await d.waitJob("slowpz", "cancelled");
+
+  // the foot says what a restart of the daemon does to a running job, as this daemon is set up
+  const detached = (await d.api("GET", "/v1/queue")).steps_detached;
+  await expect(page.locator(".ls-foot")).toContainText(detached ? "a restart of the daemon leaves a running job alone" : "a restart of the daemon interrupts a running job");
+});
+
+test("26 a job for another model family: [Service] settings and a stopped companion unit", async ({ page }) => {
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
+  const other = {
+    flags: { "--sessions": 6, "--context": 102400, "--temperature": null, "--top-p": null, "--top-k": null },
+    service: { MemorySwapMax: "0" },
+    companions: { "side-lock.service": "stop" },
+  };
+  await d.submit(jobDoc("family-b", other, 0, "--spans", "6", "--sleep", "1", "--progress", "yes"));
+  await d.waitQueue("the companion is stopped for the job", (q) => q.current_job === "family-b" && q.stopped_companions?.[0] === "side-lock.service");
+  await open(page, "#/job/family-b");
+  const server = page.locator("[data-card='job-server']");
+  await expect(server).toContainText("MemorySwapMax 0");
+  await expect(server).toContainText("stop side-lock.service");
+  await expect(server).toContainText("remove --temperature");
+  await expect(page.locator("[data-field='companions']")).toContainText("stopped while it is installed: side-lock.service");
+  await expect(page.locator("void-tab-panel[tab='diff']")).toContainText("MemorySwapMax=0");
+  await expect(page.locator("void-tab-panel[tab='diff']")).toContainText("--sessions 6 --context 102400");
+  await shot(page, "26a-another-model-family");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const done = await d.waitJob("family-b", "done");
+  expect(done.run.props.total_slots).toBe(6); // checked against the variant's own numbers
+  expect(done.run.props.n_ctx).toBe(102400);
+  expect(done.run.stopped_companions).toEqual(["side-lock.service"]);
+  await d.waitQueue("the baseline is back and the companion runs again", (q) => q.installed === "baseline" && !q.current_job && !q.stopped_companions);
 });
