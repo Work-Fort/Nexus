@@ -1,0 +1,164 @@
+/* Layout only. Every colour, size and radius comes from Voidable's tokens. */
+
+.ls-main {
+  max-width: 90rem;
+  margin: 0 auto;
+  padding: var(--void-space-6, 1.5rem) var(--void-space-4, 1rem);
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4, 1rem);
+}
+
+.ls-nav,
+.ls-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.ls-nav {
+  width: 100%;
+}
+
+.ls-brand {
+  font-weight: var(--void-weight-semibold, 600);
+  font-size: var(--void-text-lg);
+  color: var(--void-color-text);
+  text-decoration: none;
+}
+
+.ls-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.ls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: var(--void-space-4, 1rem);
+  align-items: start;
+}
+
+.ls-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.ls-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2, 0.5rem);
+}
+
+.ls-buttons,
+.ls-tags {
+  display: inline-flex;
+  gap: var(--void-space-1, 0.25rem);
+}
+
+.ls-tags {
+  flex-wrap: wrap;
+}
+
+/* Table cells keep to one line; a table wider than its card scrolls inside the card. */
+.ls-main td,
+.ls-main th {
+  white-space: nowrap;
+}
+
+.ls-main td.ls-wrap {
+  white-space: normal;
+  min-width: 14rem;
+}
+
+.ls-grow {
+  flex: 1;
+}
+
+.ls-muted {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-strong,
+.ls-title {
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.ls-title {
+  font-size: var(--void-text-xl);
+}
+
+.ls-mono,
+.ls-mono textarea {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-sm);
+}
+
+.ls-break {
+  overflow-wrap: anywhere;
+}
+
+.ls-keep {
+  white-space: nowrap;
+}
+
+.ls-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ls-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--void-space-2, 0.5rem) var(--void-space-4, 1rem);
+}
+
+.ls-facts dt {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-pre {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-sm);
+  background: var(--void-color-bg-secondary);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md);
+  padding: var(--void-space-3, 0.75rem);
+  overflow: auto;
+  max-height: 32rem;
+}
+
+.ls-list {
+  padding-left: var(--void-space-5, 1.25rem);
+}
+
+.ls-restart td {
+  background: var(--void-color-warning-subtle);
+}
+
+.ls-foot {
+  font-size: var(--void-text-sm);
+}
+
+.ls-main a {
+  color: var(--void-color-accent);
+}
+
+/* Long values wrap inside their card on a narrow window instead of running past its edge. */
+.ls-grid > *,
+.ls-facts dd {
+  min-width: 0;
+}
+
+.ls-facts dd {
+  overflow-wrap: anywhere;
+}
+
+.ls-tags void-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

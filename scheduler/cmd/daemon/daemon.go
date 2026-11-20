@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"nexus/internal/infra/sqlite"
 	"nexus/internal/infra/steprun"
 	"nexus/internal/service"
+	"nexus/web"
 )
 
 // NewCmd returns the daemon subcommand. load yields the configuration and its path.
@@ -156,6 +158,11 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	httpapi.Register(mux, svc, store, version)
 	mcpHandler := mcpapi.NewHandler(svc, version)
 	mux.Handle("/mcp", mcpHandler)
+	if uiFS, err := fs.Sub(web.Dist, "dist"); err == nil {
+		httpapi.RegisterUI(mux, uiFS)
+	} else {
+		httpapi.RegisterUI(mux, web.Dist) // built without the page
+	}
 
 	ln, err := listen(ctx, cfg.Listen, cfg.ListenWait, log)
 	if err != nil {

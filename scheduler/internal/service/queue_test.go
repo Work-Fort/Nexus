@@ -252,3 +252,49 @@ func TestWaitForChange(t *testing.T) {
 		t.Error("an unknown counter value must answer at once")
 	}
 }
+
+// What the page shows about the server and the listen address comes from the queue state.
+func TestQueueStateForThePage(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	q, err := e.svc.Queue(ctx)
+	if err != nil || q.OpenListen {
+		t.Fatalf("a loopback daemon must not be flagged as open: %+v %v", q, err)
+	}
+	e.cfg.OpenListen = true // as the daemon sets it when listen is not loopback
+	e.build()
+	e.add("v1", `{"image_tag":"0.35.0","flags":{"--cache-ram-bytes":"8589934592"}}`, 5, "--spans", "200", "--sleep", "1")
+	e.add("next", base, 1)
+	e.run(e.queueEmpty, func() {
+		q, err := e.svc.Queue(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		eq(t, "open listen", q.OpenListen, true)
+		eq(t, "installed", q.Installed, "variant")
+		eq(t, "installed job", q.InstalledJob, "v1")
+		eq(t, "installed image", q.InstalledImage, "0.35.0")
+		if q.InstalledSpec == nil || q.InstalledSpec.Flags["--cache-ram-bytes"].Value != "8589934592" {
+			t.Errorf("installed server: %+v", q.InstalledSpec)
+		}
+		eq(t, "current job", q.CurrentJob, "v1")
+		if q.MemAvailableGiB == nil || q.MinMemAvailableGiB != 6 {
+			t.Errorf("guard reading: %v, floor %v", q.MemAvailableGiB, q.MinMemAvailableGiB)
+		}
+		eq(t, "next needs a restart", e.order(), "R:next")
+		r, err := e.svc.RenderJob(ctx, "v1")
+		if err != nil || !strings.Contains(r.Diff, "0.35.0") || r.SHA256 == e.baseSHA {
+			t.Errorf("render of a stored job: %v", err)
+		}
+		if _, err := e.svc.Cancel(ctx, "v1"); err != nil {
+			t.Error(err)
+		}
+	})
+	q, _ = e.svc.Queue(ctx)
+	eq(t, "installed afterwards", q.Installed, "baseline")
+	eq(t, "baseline image", q.InstalledImage, "0.34.0")
+	if _, err := e.svc.RenderJob(ctx, "nobody"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("render of an unknown job: %v", err)
+	}
+}

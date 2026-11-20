@@ -133,23 +133,26 @@ Served by `nexus daemon` at `http://head.example.internal:8377`, embedded in the
 frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Voidable component library
 (`@voidable/ui`, `@voidable/theme`), styled only through its tokens.
 
-- [ ] Main screen: queue state with pause and `unhalt`; what is installed on the server; the running job with
+- [x] Main screen: queue state with pause and `unhalt`; what is installed on the server; the running job with
       step, elapsed time and guard readings; pending jobs in run order with a marker where a restart will
       happen; the last 50 finished jobs
-- [ ] Actions: cancel, reprioritize, move (drag or buttons), requeue, pause, resume
-- [ ] Job detail: document, rendered variant and diff, step results, journal counts, numbers-only results table
-- [ ] Submit form: paste, validate, dry-run, submit
-- [ ] Live updates from the change endpoint
-- [ ] Uses Voidable components and tokens throughout; light and dark follow the theme
-- [ ] Warns in the log and on the page when the listen address is not loopback (there is no authentication)
-- [ ] Tests for the UI's API paths
-- [ ] The build agent has driven the page itself in a real browser with Playwright, step by step, reading a
+- [x] Actions: cancel, reprioritize, move (drag or buttons), requeue, pause, resume
+- [x] Job detail: document, rendered variant and diff, step results, journal counts, numbers-only results table
+- [x] Submit form: paste, validate, dry-run, submit
+- [x] Live updates from the change endpoint
+- [x] Uses Voidable components and tokens throughout; light and dark follow the theme
+- [x] Warns in the log and on the page when the listen address is not loopback (there is no authentication)
+- [x] Tests for the UI's API paths
+- [x] The build agent has driven the page itself in a real browser with Playwright, step by step, reading a
       screenshot after each step: empty queue, submit (validate, dry-run, submit), a rejected job, run order
       with the restart marker, reprioritize, move, pause and resume, a running job updating live, cancel,
       a failed job and requeue, halt and `unhalt`, job detail, the open-address warning, light and dark,
       a narrow window, keyboard-only use, and a daemon restart with the page open
-- [ ] That walk-through kept as a repeatable Playwright suite with a `mise` task
-- [ ] Screenshots of each step reviewed before the page is shown to the owner
+- [x] That walk-through kept as a repeatable Playwright suite with a `mise` task
+- [x] Screenshots of each step reviewed before the page is shown to the owner
+- [x] `GET /v1/jobs/{id}/render` for the job page; pending entries carry their server configuration
+- [x] `/ui/health` and `/ui/` say so when the binary was built without the page
+- [x] Node and pnpm pinned with mise; `mise run release:ui` builds the static binary with the page inside
 
 **Exit test:** a job is submitted, reordered, run and inspected from the page alone, at
 `http://head.example.internal:8377`.

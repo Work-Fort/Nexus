@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Build the static nexus binary with the web page embedded (the ui build tag) into build/"
+#MISE depends=["build:web"]
+set -euo pipefail
+
+mkdir -p build
+CGO_ENABLED=0 go build -tags ui -trimpath \
+    -ldflags "-s -w -X nexus/cmd.Version=$(git describe --always --dirty 2>/dev/null || echo dev)" \
+    -o build/nexus .

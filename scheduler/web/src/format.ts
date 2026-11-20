@@ -1,0 +1,61 @@
+import type { ServerSpec } from "./api";
+
+export function duration(seconds: number | undefined): string {
+  if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
+  const s = Math.round(seconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0) return `${h} h ${m} min`;
+  if (m > 0) return `${m} min ${s % 60} s`;
+  return `${s} s`;
+}
+
+export function when(iso: string | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// edits lists a server variant's changes to the baseline as short labels.
+export function edits(spec: ServerSpec | undefined): string[] {
+  if (!spec || spec === "baseline") return [];
+  const out: string[] = [];
+  if (spec.image_tag) out.push(`image ${spec.image_tag}`);
+  for (const [flag, v] of Object.entries(spec.flags ?? {})) {
+    out.push(v === null ? `remove ${flag}` : v === true ? flag : `${flag} ${v}`);
+  }
+  for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push(`volume ${host} at ${path}`);
+  return out;
+}
+
+const stateColors: Record<string, string> = {
+  pending: "default",
+  installing: "info",
+  running: "info",
+  collecting: "info",
+  restoring: "notice",
+  done: "success",
+  failed: "error",
+  cancelled: "warning",
+  ok: "success",
+  skipped: "default",
+  guard: "error",
+  guard_unreadable: "error",
+  timeout: "error",
+  spawn_failed: "error",
+};
+
+export const stateColor = (state: string | undefined) => stateColors[state ?? ""] ?? "default";
+
+// flatten turns a span's cleaned data into dotted keys with scalar values.
+export function flatten(value: unknown, prefix = "", out: Record<string, string> = {}): Record<string, string> {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    for (const [k, v] of Object.entries(value)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
+  } else if (Array.isArray(value)) {
+    out[prefix] = value.map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(", ");
+  } else if (value !== null && value !== undefined) {
+    out[prefix] = String(value);
+  }
+  return out;
+}

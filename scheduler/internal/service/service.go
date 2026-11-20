@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,6 +86,9 @@ type Service struct {
 	runner  *Runner
 	changes *Changes
 	log     *slog.Logger
+
+	baseMu    sync.Mutex
+	baseTried time.Time
 }
 
 // New builds the service and its runner over the same ports.
@@ -143,6 +147,23 @@ func (s *Service) Render(ctx context.Context, raw []byte) (*RenderResult, error)
 		return nil, err
 	}
 	unit, err := domain.RenderUnit(base, spec.Server)
+	if err != nil {
+		return nil, err
+	}
+	return &RenderResult{Unit: unit, Diff: domain.UnifiedDiff(base, unit), SHA256: domain.SHA256Text(unit), BaselineSHA256: s.cfg.BaselineSHA}, nil
+}
+
+// RenderJob shows the unit a stored job installs and its diff against the baseline.
+func (s *Service) RenderJob(ctx context.Context, id string) (*RenderResult, error) {
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	base, err := s.baseline(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unit, err := domain.RenderUnit(base, job.Spec.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -281,6 +302,13 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		}
 	}
 	q.OpenListen, q.Seq = s.cfg.OpenListen, s.changes.Seq()
+	if q.InstalledSpec != nil && q.InstalledSpec.ImageTag != "" {
+		q.InstalledImage = q.InstalledSpec.ImageTag
+	} else if text := s.knownBaseline(ctx); text != "" {
+		if sum, err := domain.SummarizeUnit(text); err == nil {
+			q.InstalledImage = sum.Image[strings.LastIndex(sum.Image, ":")+1:]
+		}
+	}
 	counts, err := s.store.CountJobs(ctx)
 	if err != nil {
 		return nil, err
@@ -290,6 +318,25 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		q.Counts[st.String()] = counts[st]
 	}
 	return &q, nil
+}
+
+// knownBaseline returns the baseline unit text for status displays, or "". When it is not
+// stored yet it is read from the machine (a read only), at most once in 30 seconds.
+func (s *Service) knownBaseline(ctx context.Context) string {
+	if text, ok, _ := s.store.GetSetting(ctx, keyBaseline); ok {
+		return text
+	}
+	s.baseMu.Lock()
+	recent := time.Since(s.baseTried) < 30*time.Second
+	if !recent {
+		s.baseTried = time.Now()
+	}
+	s.baseMu.Unlock()
+	if recent {
+		return ""
+	}
+	text, _ := s.baseline(ctx)
+	return text
 }
 
 // Describe returns the job format: fields, allowlisted tools, server rules, guard defaults.
@@ -320,27 +367,28 @@ func IsValidation(err error) ([]string, bool) {
 
 // JobSummary is the short form of a job for listings.
 type JobSummary struct {
-	ID          string          `json:"id"`
-	Owner       string          `json:"owner"`
-	Priority    int             `json:"priority"`
-	Attempt     int             `json:"attempt"`
-	RetryOf     string          `json:"retry_of,omitempty"`
-	State       domain.JobState `json:"state"`
-	Error       string          `json:"error,omitempty"`
-	Server      string          `json:"server"` // "baseline" or "variant"
-	ServerKey   string          `json:"server_key"`
-	Steps       int             `json:"steps"`
-	StepsDone   int             `json:"steps_done"`
-	Exits       []int           `json:"exits,omitempty"` // exit codes of the steps that ran
-	Seconds     float64         `json:"seconds,omitempty"`
-	SubmittedAt time.Time       `json:"submitted_at"`
-	StartedAt   *time.Time      `json:"started_at,omitempty"`
-	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
+	ID          string            `json:"id"`
+	Owner       string            `json:"owner"`
+	Priority    int               `json:"priority"`
+	Attempt     int               `json:"attempt"`
+	RetryOf     string            `json:"retry_of,omitempty"`
+	State       domain.JobState   `json:"state"`
+	Error       string            `json:"error,omitempty"`
+	Server      string            `json:"server"` // "baseline" or "variant"
+	ServerSpec  domain.ServerSpec `json:"server_spec"`
+	ServerKey   string            `json:"server_key"`
+	Steps       int               `json:"steps"`
+	StepsDone   int               `json:"steps_done"`
+	Exits       []int             `json:"exits,omitempty"` // exit codes of the steps that ran
+	Seconds     float64           `json:"seconds,omitempty"`
+	SubmittedAt time.Time         `json:"submitted_at"`
+	StartedAt   *time.Time        `json:"started_at,omitempty"`
+	FinishedAt  *time.Time        `json:"finished_at,omitempty"`
 }
 
 // Summarize builds the short form of a job.
 func Summarize(j *domain.Job) JobSummary {
-	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, Server: "variant",
+	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"

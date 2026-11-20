@@ -1,0 +1,157 @@
+// A nexus daemon for the walk-through: the real binary (built with the page inside),
+// a directory standing in for the test machine, and the mock model server.
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const binary = process.env.NEXUS_BIN ?? join(root, "build", "nexus");
+
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const srv = createServer();
+    srv.once("error", fail);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address() as { port: number };
+      srv.close(() => done(port));
+    });
+  });
+}
+
+export const RAM16 = { flags: { "--cache-ram-bytes": "17179869184", "--log-level": "debug" } };
+export const RAM4 = { flags: { "--cache-ram-bytes": "4294967296" }, volumes: { "~/.local/share/gufo/cache-disk": "/cache" } };
+
+export function jobDoc(id: string, server: unknown, priority: number, ...args: string[]) {
+  return { id, owner: "walk", priority, server, steps: [{ tool: "fake", args: ["exp1", ...args] }] };
+}
+
+export class Daemon {
+  dir = "";
+  url = "";
+  private proc: ChildProcess | null = null;
+  private env: NodeJS.ProcessEnv = {};
+
+  static async create(): Promise<Daemon> {
+    if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
+    const d = new Daemon();
+    d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
+    const [port, mock] = [await freePort(), await freePort()];
+    d.url = `http://127.0.0.1:${port}`;
+    const machine = join(d.dir, "machine");
+    mkdirSync(machine, { recursive: true });
+    mkdirSync(join(d.dir, "config", "nexus"), { recursive: true });
+    copyFileSync(join(root, "testdata", "gufo.container"), join(machine, "gufo.container"));
+    writeFileSync(join(machine, "port"), String(mock));
+    writeFileSync(join(machine, "images"), "ghcr.io/gufo-org/toolboxes/gufo-runtime:0.35.0\n");
+    writeFileSync(
+      join(machine, "mock_cmd.json"),
+      JSON.stringify(["python3", "-I", join(root, "testdata", "mock_gufo.py"), "--port", "{port}", "--slots", "{slots}", "--n-ctx", "{n_ctx}", "--gufo"]),
+    );
+    const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
+    writeFileSync(
+      join(d.dir, "config", "nexus", "config.yaml"),
+      `listen: 127.0.0.1:${port}
+server:
+  base_url: http://localhost:${mock}
+  health_timeout: 8s
+  health_poll: 100ms
+baseline:
+  unit_sha256: ${sha}
+machine:
+  kind: fake
+  fake_root: ${machine}
+results_root: ${join(d.dir, "results")}
+ntfy:
+  sink_file: ${join(d.dir, "ntfy.jsonl")}
+  topic: walk
+runner:
+  guard_poll: 500ms
+  idle_poll: 200ms
+  shutdown_timeout: 30s
+tools:
+  fake:
+    argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
+    subcommands: [exp1, exp3]
+    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+    resumable: true
+`,
+    );
+    d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data") };
+    await d.start();
+    return d;
+  }
+
+  unitPath() {
+    return join(this.dir, "machine", "gufo.container");
+  }
+
+  async start() {
+    this.proc = spawn(binary, ["daemon"], { env: this.env, stdio: "ignore", detached: true });
+    for (let i = 0; i < 100; i++) {
+      try {
+        if ((await fetch(this.url + "/v1/health")).ok) return;
+      } catch {
+        /* not up yet */
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("the daemon did not start");
+  }
+
+  // stop ends the daemon (it restores the baseline first) and the mock server it started.
+  async stop() {
+    const proc = this.proc;
+    this.proc = null;
+    if (proc && proc.exitCode === null) {
+      const gone = new Promise((r) => proc.once("exit", r));
+      proc.kill("SIGTERM");
+      await Promise.race([gone, new Promise((r) => setTimeout(r, 40_000))]);
+      try {
+        process.kill(-proc.pid!, "SIGKILL");
+      } catch {
+        /* the group is gone */
+      }
+    }
+    try {
+      process.kill(Number(readFileSync(join(this.dir, "machine", "mock.pid"), "utf8")), "SIGKILL");
+    } catch {
+      /* no mock server left */
+    }
+  }
+
+  async api(method: string, path: string, body?: unknown): Promise<any> {
+    const resp = await fetch(this.url + path, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    });
+    const text = await resp.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  submit(doc: unknown) {
+    return this.api("POST", "/v1/jobs", doc);
+  }
+
+  async waitJob(id: string, ...states: string[]) {
+    for (let i = 0; i < 300; i++) {
+      const job = await this.api("GET", "/v1/jobs/" + encodeURIComponent(id));
+      if (states.includes(job?.state)) return job;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`job ${id} did not reach ${states.join(" or ")}`);
+  }
+
+  async waitQueue(what: string, ok: (q: any) => boolean) {
+    for (let i = 0; i < 300; i++) {
+      const q = await this.api("GET", "/v1/queue");
+      if (ok(q)) return q;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("the queue never reached: " + what);
+  }
+}

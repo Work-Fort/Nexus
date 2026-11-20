@@ -195,6 +195,16 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 		Summary: "One job: state, step results, log counts, results path and numbers-only spans"},
 		func(ctx context.Context, in *jobIDInput) (*jobOutput, error) { return detail(ctx, svc, in.ID) })
 
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/jobs/{id}/render", OperationID: "render-stored-job",
+		Summary: "The unit a stored job installs and its diff against the baseline; changes nothing"},
+		func(ctx context.Context, in *jobIDInput) (*struct{ Body *service.RenderResult }, error) {
+			res, err := svc.RenderJob(ctx, in.ID)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *service.RenderResult }{Body: res}, nil
+		})
+
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/cancel", OperationID: "cancel-job",
 		Summary: "Cancel a job: a pending job leaves the queue; a running job's step is stopped and the baseline restored"},
 		func(ctx context.Context, in *jobIDInput) (*jobOutput, error) {

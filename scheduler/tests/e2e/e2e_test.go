@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -551,5 +552,68 @@ func TestListenWaitsForTheAddress(t *testing.T) {
 	}
 	if took := time.Since(start); took < 2*time.Second || took > 15*time.Second {
 		t.Errorf("gave up after %v, want a little over 2s", took)
+	}
+}
+
+// The API paths the web page uses, against the real daemon.
+func TestPageAPIPaths(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	d.API("POST", "/v1/queue/pause", "")
+	d.API("POST", "/v1/jobs", jobDoc("u1", ram16, 3))
+	d.API("POST", "/v1/jobs", jobDoc("u2", `"baseline"`, 3))
+
+	_, o := d.API("GET", "/v1/queue/order", "")
+	first := o["jobs"].([]any)[0].(map[string]any)
+	if first["id"] != "u2" || first["restart_before"] != false || o["jobs"].([]any)[1].(map[string]any)["restart_before"] != true {
+		t.Errorf("order: %v", o) // the baseline job matches what is installed, so it goes first
+	}
+	second := o["jobs"].([]any)[1].(map[string]any)
+	spec, _ := second["server_spec"].(map[string]any)
+	flags, _ := spec["flags"].(map[string]any)
+	if flags["--cache-ram-bytes"] != "17179869184" || second["owner"] != "e2e" || second["priority"] != 3.0 || second["steps"] != 1.0 {
+		t.Errorf("a pending entry must carry its configuration: %v", second)
+	}
+	if first["server_spec"] != "baseline" {
+		t.Errorf("baseline entry: %v", first["server_spec"])
+	}
+	if code, r := d.API("GET", "/v1/jobs/u1/render", ""); code != 200 || !strings.Contains(r["diff"].(string), "--cache-ram-bytes 17179869184") || r["sha256"] == r["baseline_sha256"] {
+		t.Errorf("render of a stored job: %d %v", code, r)
+	}
+	if code, r := d.API("GET", "/v1/jobs/u2/render", ""); code != 200 || r["diff"] != "" {
+		t.Errorf("render of a baseline job: %d %v", code, r)
+	}
+	if code, _ := d.API("GET", "/v1/jobs/nobody/render", ""); code != 404 {
+		t.Errorf("render of an unknown job: %d", code)
+	}
+	if d.Machine("restarts") != "" {
+		t.Error("looking at jobs touched the machine")
+	}
+
+	d.API("POST", "/v1/queue/resume", "")
+	d.WaitJob("u1", "done")
+	d.WaitJob("u2", "done")
+	q := d.WaitQueue("baseline restored and idle", baselineIdle)
+	if q["installed_image"] != "0.34.0" || q["paused"] != false || q["seq"] == nil {
+		t.Errorf("queue state: %v", q)
+	}
+	_, f := d.API("GET", "/v1/jobs?state=done,failed,cancelled&limit=50", "")
+	done := f["jobs"].([]any)[0].(map[string]any)
+	if len(f["jobs"].([]any)) != 2 || done["finished_at"] == nil || done["exits"].([]any)[0] != 0.0 || done["steps_done"] != 1.0 || done["attempt"] != 1.0 {
+		t.Errorf("finished list: %v", f)
+	}
+
+	// this binary is built without the page: it says so, and / still leads to /ui/
+	resp, err := http.Get("http://" + d.addr + "/ui/health")
+	must(t, err)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 503 {
+		t.Errorf("/ui/health without the page: %d", resp.StatusCode)
+	}
+	resp, err = http.Get("http://" + d.addr + "/")
+	must(t, err)
+	_ = resp.Body.Close()
+	if resp.Request.URL.Path != "/ui/" {
+		t.Errorf("/ led to %s", resp.Request.URL.Path)
 	}
 }

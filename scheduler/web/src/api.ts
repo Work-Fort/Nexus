@@ -1,0 +1,151 @@
+// Calls to the daemon's REST API. The page holds no rules of its own.
+
+export type ServerSpec = "baseline" | { image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string> };
+
+export interface JobSummary {
+  id: string;
+  owner: string;
+  priority: number;
+  attempt: number;
+  retry_of?: string;
+  state: string;
+  error?: string;
+  server: string;
+  server_spec: ServerSpec;
+  steps: number;
+  steps_done: number;
+  exits?: number[];
+  seconds?: number;
+  submitted_at: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface QueueEntry extends JobSummary {
+  index: number;
+  restart_before: boolean;
+}
+
+export interface QueueState {
+  paused: boolean;
+  halted?: string;
+  open_listen: boolean;
+  seq: number;
+  installed: string;
+  installed_job?: string;
+  installed_server?: ServerSpec;
+  installed_image?: string;
+  current_job?: string;
+  current_state?: string;
+  current_step?: string;
+  current_since?: string;
+  mem_available_gib?: number;
+  min_mem_available_gib?: number;
+  counts: Record<string, number>;
+}
+
+export interface StepResult {
+  name: string;
+  tool: string;
+  outcome?: string;
+  exit?: number;
+  started_at?: string;
+  finished_at?: string;
+  min_mem_seen_gib?: number;
+  spans: number;
+}
+
+export interface JobDetail {
+  id: string;
+  owner: string;
+  priority: number;
+  attempt: number;
+  retry_of?: string;
+  state: string;
+  error?: string;
+  cancel_requested?: boolean;
+  submitted_at: string;
+  started_at?: string;
+  finished_at?: string;
+  spec: Record<string, unknown>;
+  run: {
+    server_sha?: string;
+    restarted: boolean;
+    configured?: string;
+    props?: Record<string, unknown>;
+    steps?: StepResult[];
+    journal?: { counts: Record<string, number> | null; byte_capacity: number; error?: string };
+    results?: string;
+    resumes?: number;
+  };
+  spans: { step: string; name: string; data: unknown }[];
+}
+
+export interface RenderResult {
+  unit: string;
+  diff: string;
+  sha256: string;
+  baseline_sha256: string;
+}
+
+export interface DryRun {
+  valid: boolean;
+  render?: RenderResult;
+  render_error?: string;
+  index: number;
+  pending: number;
+  after?: string;
+  before?: string;
+  restart_before: boolean;
+  id_taken: boolean;
+}
+
+export class ApiError extends Error {
+  problems: string[];
+  constructor(message: string, problems: string[] = []) {
+    super(message);
+    this.problems = problems;
+  }
+}
+
+async function call<T>(method: string, path: string, body?: string, signal?: AbortSignal): Promise<T> {
+  let resp: Response;
+  try {
+    resp = await fetch(path, { method, body, signal, headers: body === undefined ? {} : { "Content-Type": "application/json" } });
+  } catch {
+    throw new ApiError("The daemon cannot be reached.");
+  }
+  const text = await resp.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    /* not JSON */
+  }
+  if (!resp.ok) {
+    const problems = Array.isArray(data?.errors) ? data.errors.map((e: any) => String(e.message ?? "")).filter(Boolean) : [];
+    throw new ApiError(String(data?.detail ?? data?.title ?? `The daemon answered ${resp.status}.`), problems);
+  }
+  return data as T;
+}
+
+const job = (id: string) => "/v1/jobs/" + encodeURIComponent(id);
+
+export const api = {
+  queue: () => call<QueueState>("GET", "/v1/queue"),
+  order: () => call<{ jobs: QueueEntry[] }>("GET", "/v1/queue/order"),
+  finished: () => call<{ jobs: JobSummary[] }>("GET", "/v1/jobs?state=done,failed,cancelled&limit=50"),
+  changes: (since: number, signal: AbortSignal) => call<{ seq: number; changed: boolean }>("GET", `/v1/changes?since=${since}&wait=25`, undefined, signal),
+  job: (id: string) => call<JobDetail>("GET", job(id)),
+  renderJob: (id: string) => call<RenderResult>("GET", job(id) + "/render"),
+  cancel: (id: string) => call<JobDetail>("POST", job(id) + "/cancel"),
+  requeue: (id: string) => call<JobDetail>("POST", job(id) + "/requeue"),
+  move: (id: string, to: string, ref?: string) => call<JobDetail>("POST", job(id) + "/move", JSON.stringify({ to, ref })),
+  priority: (id: string, priority: number) => call<JobDetail>("PUT", job(id) + "/priority", JSON.stringify({ priority })),
+  pause: () => call<QueueState>("POST", "/v1/queue/pause"),
+  resume: () => call<QueueState>("POST", "/v1/queue/resume"),
+  unhalt: () => call<QueueState>("POST", "/v1/queue/unhalt"),
+  validate: (doc: string) => call<{ valid: boolean }>("POST", "/v1/jobs/validate", doc),
+  dryRun: (doc: string) => call<DryRun>("POST", "/v1/jobs?dry_run=true", doc),
+  submit: (doc: string) => call<JobDetail>("POST", "/v1/jobs", doc),
+};

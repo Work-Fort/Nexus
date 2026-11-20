@@ -30,9 +30,17 @@ cd docs/inference/nexus
 CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o ~/.local/bin/nexus .
 ```
 
-Or `mise run build:go`, which writes `build/nexus`. The binary needs nothing beside it
-at run time: the database migrations and the starter configuration are built in. Do not
-commit binaries.
+Or `mise run build:go`, which writes `build/nexus`. That binary has no web page.
+
+To build the binary with the web page inside it (the one to install on the test machine):
+
+```
+mise run release:ui      # builds web/dist with Vite, then go build -tags ui into build/nexus
+```
+
+Node and pnpm are pinned in `mise.toml` too. Either way the binary is one static file that
+needs nothing beside it at run time: the database migrations, the starter configuration and
+the page are built in. Do not commit binaries or `web/dist`.
 
 ## Install
 
@@ -178,6 +186,62 @@ A move stays within a priority level and is stored, so it survives a restart of 
 A requeue never changes the old job: the new job has the same document and priority, and
 records `retry_of` (the first job) and `attempt` (2, 3, ...).
 
+## Web page
+
+`nexus daemon` serves a page at `/ui/` (and `/` leads there): on the test machine,
+`http://head.example.internal:8377`. It shows the queue's state with a pause switch, what is
+installed on the model server, the running job with its step, elapsed time and memory guard
+reading, the pending jobs in run order with a mark where the server will be restarted, and
+the last 50 finished jobs. From it you can cancel, change a priority, move a job within its
+priority level, requeue, pause, resume and clear a halt. A job's own page shows its
+document, the rendered unit and its changes to the baseline, step results, the server log
+counts and the results as a table. "Submit a job" takes a pasted document and can validate
+it, dry-run it or submit it. The page follows the queue through the change endpoint, so it
+updates by itself.
+
+The page has no login, like the API. It shows a warning when the daemon listens on an
+address that is not loopback. It shows numbers, booleans and short ids only, never free
+text from the tools' output.
+
+It is built with SolidJS and the Voidable components (`@voidable/ui`, `@voidable/theme`,
+`@voidable/ui-solid`); colours, sizes and light or dark come from Voidable's tokens. The
+first visit follows the system's light or dark setting; the switch in the top bar changes it.
+
+To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API
+calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it.
+
+### Checking the page by hand
+
+The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` walks through
+the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
+page, starts a daemon over the fake machine and the mock server, and goes through 17 steps,
+from an empty queue to a daemon restart with the page open. Each step leaves a screenshot in
+`web/e2e/screenshots/`. It uses the system's Chromium when there is one
+(`NEXUS_CHROMIUM` names another; `playwright` selects Playwright's own download).
+
+The same steps by hand, with a daemon running (a fake machine is enough) and a few jobs queued:
+
+1. `/` opens the page. The top bar shows the address. The queue, server and running cards
+   fill in within a second.
+2. Submit a job from another terminal. It appears in "Pending" without a reload.
+3. Turn "Paused" on. The badge says paused once the running job has ended. Turn it off.
+4. With three pending jobs of one priority, press Up, Down, Top and Bottom. The order
+   changes, and the buttons that cannot apply are disabled. Reload: the order is the same.
+5. Press a priority number, change it and confirm. The job moves to its new level.
+6. Queue jobs with different server configurations. "server restart" rows appear exactly
+   where the configuration changes.
+7. Cancel a pending job and the running job. Both appear under "Finished" as cancelled.
+   Press Requeue on one: a new job `ID.r2` appears under "Pending".
+8. Open a finished job. Steps show outcomes and exit codes; the results table has only
+   numbers and short ids; the three tabs show the document, the changes and the unit.
+9. "Submit a job": paste a job with a tool that is not approved and press Validate. Every
+   problem is listed. Paste a good job, press Dry run (it says where the job would land and
+   shows the changes), then Submit (the job's page opens).
+10. Stop the daemon. A red notice appears within half a minute; start it and the notice goes.
+11. Switch between light and dark. Every card, table and badge changes with it.
+12. On a daemon that listens on an address other than loopback, the yellow "No
+    authentication" notice is shown on every screen.
+
 ## REST API
 
 The daemon listens on the address in `listen` (default `127.0.0.1:8377`). The command line
@@ -191,6 +255,7 @@ POST /v1/jobs/validate         check only
 POST /v1/jobs/render           the variant unit and its diff
 GET  /v1/jobs?state=&owner=&limit=&offset=
 GET  /v1/jobs/{id}             state, step results, log counts, results path, spans
+GET  /v1/jobs/{id}/render      the unit this job installs and its diff
 POST /v1/jobs/{id}/cancel
 PUT  /v1/jobs/{id}/priority    {"priority": N}
 POST /v1/jobs/{id}/move        {"to": "top|bottom|before|after", "ref": "OTHER"}
@@ -201,6 +266,7 @@ GET  /v1/changes?since=N&wait=S   long poll: answers when seq differs from N, or
 POST /v1/queue/pause | resume | unhalt
 GET  /v1/job-format
 GET  /v1/health
+GET  /ui/                      the web page; /ui/health says whether the page was built in
 ```
 
 To follow the queue without polling: read `seq` from `GET /v1/queue`, then call
@@ -327,6 +393,7 @@ internal/infra/gufo/     the model server's /health and /props
 internal/infra/notify/   ntfy, a file sink, and the outbox
 internal/infra/steprun/  experiment tools as subprocesses
 internal/infra/results/  span files
+web/                     the web page (SolidJS and Voidable; Vite builds web/dist, embedded with -tags ui)
 tests/e2e/               end-to-end tests (their own module)
 ```
 
@@ -335,6 +402,7 @@ tests/e2e/               end-to-end tests (their own module)
 ```
 mise exec -- go test -p 2 ./...                           # about 20 seconds
 cd tests/e2e && mise exec -- go test -p 2 -count=1 ./...  # about 20 seconds
+mise run test:web                                         # the page in Chromium, about 50 seconds
 ```
 
 The tests never contact a test machine. A local directory stands in for it, a small Python

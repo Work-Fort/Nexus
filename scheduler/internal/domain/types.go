@@ -231,7 +231,8 @@ type QueueState struct {
 	OpenListen     bool        `json:"open_listen"` // the daemon listens beyond loopback, without authentication
 	Seq            int64       `json:"seq"`         // the change counter (see the change endpoint)
 	InstalledSpec  *ServerSpec `json:"installed_server,omitempty"`
-	Installed      string      `json:"installed"` // "baseline", "variant" or "unknown"
+	InstalledImage string      `json:"installed_image,omitempty"` // the image tag in use, when known
+	Installed      string      `json:"installed"`                 // "baseline", "variant" or "unknown"
 	InstalledJob   string      `json:"installed_job,omitempty"`
 	InstalledKey   string      `json:"installed_key,omitempty"`
 	CurrentJob     string      `json:"current_job,omitempty"`
