@@ -20,10 +20,14 @@ import (
 
 // Setting keys.
 const (
-	keyPaused   = "paused"
-	keyHalted   = "halted"
-	keyMachine  = "machine"
-	keyBaseline = "baseline_unit"
+	keyPaused = "paused"
+	keyHalted = "halted"
+	// keyJobPause holds the pause asked for the running job (a jobPause as JSON) until it
+	// takes effect. keyJobResume plus a job id marks a paused job that is to resume.
+	keyJobPause  = "job_pause"
+	keyJobResume = "job_resume:"
+	keyMachine   = "machine"
+	keyBaseline  = "baseline_unit"
 )
 
 // Config is the part of the configuration the service and the runner need.
@@ -274,6 +278,7 @@ func (s *Service) Cancel(ctx context.Context, id string) (*domain.Job, error) {
 		return nil, err
 	}
 	s.runner.cancel(id)
+	s.runner.wake() // a paused job is cancelled by the idle runner
 	s.log.Info("cancel requested", "job", id)
 	return s.store.GetJob(ctx, id)
 }
@@ -331,6 +336,19 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	if sha, first := s.runner.seenUnit(); sha != "" && q.CurrentJob == "" && sha != s.cfg.BaselineSHA && !slices.Contains(ms.Ours, sha) {
 		q.Installed, q.InstalledJob, q.InstalledKey, q.InstalledSpec = "foreign", "", "", nil
 		q.InstalledSHA, q.InstalledSeen = sha[:min(12, len(sha))], &first
+	}
+	if paused, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50}); err == nil {
+		for _, j := range paused {
+			pj := domain.PausedJob{ID: j.ID, Server: domain.ServerHold}
+			if p := j.Run.Pause; p != nil {
+				pj.Server, pj.At, pj.Step = p.Server, p.At, p.Step
+			}
+			_, pj.ResumeRequested, _ = s.store.GetSetting(ctx, keyJobResume+j.ID)
+			if pj.Server == domain.ServerHold && q.HeldBy == "" {
+				q.HeldBy = j.ID
+			}
+			q.PausedJobs = append(q.PausedJobs, pj)
+		}
 	}
 	q.OpenListen, q.Seq = s.cfg.OpenListen, s.changes.Seq()
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()

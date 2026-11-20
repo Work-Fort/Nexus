@@ -44,12 +44,35 @@ function Now() {
     const i = steps().findIndex((s) => s.state === "running");
     return i >= 0 ? `step ${i + 1} of ${steps().length}` : "";
   };
-  const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : "Idle");
+  const held = () => (!q()?.halted && !q()?.paused ? q()?.held_by : undefined);
+  const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Job paused" : "Idle");
+  // pausing the running job: what was asked for, said back in words
+  const pauseJob = async (now: boolean, server: string) => {
+    const r = await act("Pause the job", () => api.pauseJob(q()!.current_job!, now, server));
+    if (!r) return;
+    const when = r.restarts_step
+      ? "Stopped now. Its tool cannot resume: the step starts from the beginning on resume."
+      : r.loses_unit
+        ? "Stopped now. The unit in flight is lost and is done again on resume."
+        : r.wait === "unit"
+          ? "Pausing after the current unit."
+          : "Pausing when this step ends: its tool reports no progress.";
+    toast(`${r.job}: ${when} ${r.server === "yield" ? "The baseline is restored and other jobs run." : "The variant stays installed and no other job runs."}`);
+  };
+  const unitWord = () => (q()?.progress?.report?.unit ?? "unit").replace(/s$/, "") || "unit";
+  const pausingWords = () => (q()?.pausing === "unit" ? `pausing after the current ${unitWord()}` : q()?.pausing === "step" ? "pausing when this step ends" : "");
+  const pick = (e: Event, fn: () => unknown) => {
+    const menu = (e.currentTarget as HTMLElement).closest("void-dropdown-menu") as (HTMLElement & { open: boolean }) | null;
+    if (menu) menu.open = false;
+    (menu?.firstElementChild as HTMLElement | null)?.focus();
+    void fn();
+  };
   // the second half of the headline sentence
   const haltWords: Record<string, string> = { foreign_unit: "the Gufo unit was changed by someone else" };
   const detail = () => {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
     if (q()?.paused) return `${counts().pending ?? 0} waiting`;
+    if (held()) return `${held()} holds Gufo`;
     // a unit someone else changed is headline news only when a job is about to run on it
     if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the Gufo unit was changed outside nexus" : "";
     return q()?.installed === "variant" ? "a variant is installed" : q()?.installed === "baseline" ? "baseline installed" : "";
@@ -77,15 +100,16 @@ function Now() {
     const jobs = `${r.finished} of ${r.total} ${r.total === 1 ? "job" : "jobs"}`;
     if (q()?.halted) return `${jobs} · halted`;
     if (q()?.paused) return `${jobs} · paused`;
+    if (q()?.held_by && !q()?.current_job) return `${jobs} · waiting for the paused job`;
     return r.eta_seconds !== undefined ? `${jobs} · ${about(r.eta_seconds)} left` : `${jobs} · no estimate yet`;
   };
   return (
     <>
       <section class="ls-status" data-state={state()} aria-label="What the machine is doing now">
         <div class="ls-status-top" data-card="queue">
-          <span class="ls-label ls-state" data-state={state() === "idle" ? "done" : state() === "paused" ? "cancelled" : state() === "halted" ? "failed" : "running"}>
+          <span class="ls-label ls-state" data-state={state() === "idle" ? (held() ? "cancelled" : "done") : state() === "paused" ? "cancelled" : state() === "halted" ? "failed" : "running"}>
             <i class="ls-dot" />
-            <span data-field="state">{state()}</span>
+            <span data-field="state">{state() === "idle" && held() ? "job paused" : state()}</span>
           </span>
           <span class="ls-grow" />
           <label class="ls-inline">
@@ -123,7 +147,9 @@ function Now() {
                     ? "No job runs until the halt is cleared. Look at the test machine first."
                     : q()?.paused
                       ? "Pending jobs wait until the queue is resumed."
-                      : "The next pending job starts by itself."}
+                      : held()
+                        ? "The variant stays installed. Pending jobs wait until the paused job is resumed or cancelled."
+                        : "The next pending job starts by itself."}
                 </p>
                 <Show when={q()?.halted}>
                   <p class="ls-halt-action" data-card="halt">
@@ -148,6 +174,9 @@ function Now() {
                   <span class="ls-num">{jobWords()}</span>
                 </Show>
                 <Show when={q()!.current_state && q()!.current_state !== "running"}> · {q()!.current_state}</Show>
+                <Show when={pausingWords()}>
+                  <span data-field="pausing"> · {pausingWords()}</span>
+                </Show>
               </p>
             </div>
             <div class="ls-status-clock">
@@ -156,9 +185,52 @@ function Now() {
                 {clock(elapsed())}
               </span>
             </div>
-            <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
-              Cancel
-            </void-button>
+            <div class="ls-status-actions">
+              <Show
+                when={!q()?.pausing}
+                fallback={
+                  <void-button
+                    data-action="keep-running"
+                    size="sm"
+                    title="Take the pause back"
+                    on:void-click={() => act("Keep running", () => api.resumeJob(q()!.current_job!))}
+                  >
+                    Keep running
+                  </void-button>
+                }
+              >
+                <Show when={q()?.current_state === "running"}>
+                  <void-dropdown-menu position="bottom-end">
+                    <void-button
+                      data-action="pause-job"
+                      size="sm"
+                      aria-haspopup="menu"
+                      title="Pause this job and keep its results"
+                      onKeyDown={(e: KeyboardEvent) => {
+                        if (e.key === "Enter" || e.key === " ") (e.currentTarget as HTMLElement).click();
+                      }}
+                    >
+                      Pause job
+                    </void-button>
+                    <void-dropdown-menu-item data-action="pause-unit-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(false, "hold"))}>
+                      After the current unit · keep the variant, nothing else runs
+                    </void-dropdown-menu-item>
+                    <void-dropdown-menu-item data-action="pause-unit-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(false, "yield"))}>
+                      After the current unit · restore the baseline, other jobs run
+                    </void-dropdown-menu-item>
+                    <void-dropdown-menu-item data-action="pause-now-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(true, "hold"))}>
+                      Now, losing the unit in flight · keep the variant
+                    </void-dropdown-menu-item>
+                    <void-dropdown-menu-item data-action="pause-now-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(true, "yield"))}>
+                      Now, losing the unit in flight · restore the baseline
+                    </void-dropdown-menu-item>
+                  </void-dropdown-menu>
+                </Show>
+              </Show>
+              <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
+                Cancel
+              </void-button>
+            </div>
             <Show when={steps().length > 0}>
               {/* The job's bar is the strip of its steps: a determinate bar when the current
                   step's tool reports how far it is, a moving one when it does not. */}
@@ -531,6 +603,84 @@ function Pending() {
   );
 }
 
+// PausedJobs lists the jobs that were paused: each keeps its results and waits for
+// "Resume" or "Cancel". The section is absent when no job is paused.
+function PausedJobs() {
+  const jobs = () => queue()?.paused_jobs ?? [];
+  const resume = async (id: string) => {
+    const r = await act("Resume", () => api.resumeJob(id));
+    if (!r) return;
+    const what = r.restarts_step ? `step ${r.step} starts from the beginning` : r.step ? `step ${r.step} continues from its finished units` : "its next step starts";
+    toast(`${r.job}: ${what}${r.queue_paused ? ", when the queue is resumed" : ""}.`);
+  };
+  return (
+    <Show when={jobs().length > 0}>
+      <Panel card="paused-jobs" title="Paused jobs" flush count={jobs().length} meta="each keeps its results until it is resumed or cancelled">
+        <void-table class="ls-table ls-cards">
+          <table>
+            <thead>
+              <tr>
+                <th>State</th>
+                <th>Job</th>
+                <th>Stopped in</th>
+                <th>Paused</th>
+                <th>Gufo</th>
+                <th>
+                  <span class="ls-sr">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={jobs()}>
+                {(job) => (
+                  <tr data-job={job.id} data-server={job.server}>
+                    <td data-label="State">
+                      <State state="paused" />
+                    </td>
+                    <td data-label="Job">
+                      <a class="ls-mono" href={jobHref(job.id)}>
+                        {job.id}
+                      </a>
+                    </td>
+                    <td data-label="Stopped in" class="ls-mono">
+                      {job.step || "between two steps"}
+                    </td>
+                    <td data-label="Paused">
+                      <Rel iso={job.at} />
+                    </td>
+                    <td data-label="Gufo" data-field="server">
+                      {job.server === "yield" ? "baseline restored · other jobs run" : "variant kept · no other job runs"}
+                    </td>
+                    <td class="ls-right">
+                      <span class="ls-inline">
+                        <Show
+                          when={!job.resume_requested}
+                          fallback={
+                            <span class="ls-muted ls-small" data-field="resuming">
+                              {queue()?.paused ? "resumes when the queue does" : "resuming"}
+                            </span>
+                          }
+                        >
+                          <void-button data-action="resume-job" size="sm" variant="filled" color="info" on:void-click={() => resume(job.id)}>
+                            Resume
+                          </void-button>
+                        </Show>
+                        <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(job.id))}>
+                          Cancel
+                        </void-button>
+                      </span>
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </void-table>
+      </Panel>
+    </Show>
+  );
+}
+
 function Finished() {
   return (
     <Panel card="finished" title="History" flush meta={finished().length > 0 ? `the last ${finished().length} finished, newest first` : undefined}>
@@ -636,6 +786,7 @@ export function Main() {
       </PageHead>
       <Show when={queue()} fallback={<void-spinner label="Loading the queue" />}>
         <Now />
+        <PausedJobs />
         <Pending />
         <Finished />
       </Show>

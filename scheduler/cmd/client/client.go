@@ -209,7 +209,7 @@ func Commands(base func() string) []*cobra.Command {
 			return nil
 		}}
 
-	cancel := &cobra.Command{Use: "cancel ID", Short: "Cancel a job (pending: removed; running: the step is stopped, the baseline restored)", Args: cobra.ExactArgs(1),
+	cancel := &cobra.Command{Use: "cancel ID", Short: "Cancel a job (pending: removed; running or paused: the step is stopped, the baseline restored)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var j jobView
 			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/"+url.PathEscape(args[0])+"/cancel", nil, &j); err != nil {
@@ -219,6 +219,71 @@ func Commands(base func() string) []*cobra.Command {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cancelled %s\n", j.ID)
 			} else {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cancel requested for %s (%s): the runner stops the step, then restores the baseline\n", j.ID, j.State)
+			}
+			return nil
+		}}
+
+	var pauseNow, pauseYield bool
+	pauseJob := &cobra.Command{Use: "pause-job ID", Short: "Pause the running job; it keeps its results until resume-job or cancel", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			server := "hold"
+			if pauseYield {
+				server = "yield"
+			}
+			var r struct {
+				Job, Step, Wait, Server string
+				LosesUnit               bool `json:"loses_unit"`
+				RestartsStep            bool `json:"restarts_step"`
+			}
+			path := fmt.Sprintf("/v1/jobs/%s/pause?now=%t&server=%s", url.PathEscape(args[0]), pauseNow, server)
+			if err := c().JSON(cmd.Context(), http.MethodPost, path, nil, &r); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch {
+			case r.RestartsStep:
+				_, _ = fmt.Fprintf(out, "pausing %s now: step %s is stopped; its tool cannot resume, so the step starts from the beginning on resume\n", r.Job, r.Step)
+			case r.LosesUnit:
+				_, _ = fmt.Fprintf(out, "pausing %s now: step %s is stopped; the unit in flight is lost and is done again on resume\n", r.Job, r.Step)
+			case r.Wait == "unit":
+				_, _ = fmt.Fprintf(out, "pausing %s after the current unit of step %s\n", r.Job, r.Step)
+			default:
+				_, _ = fmt.Fprintf(out, "pausing %s when step %s ends: its tool reports no progress, so it is not stopped mid-step (use --now to stop it at once)\n", r.Job, r.Step)
+			}
+			if r.Server == "yield" {
+				_, _ = fmt.Fprintln(out, "the baseline is then restored and other jobs run; the variant is installed again on resume")
+			} else {
+				_, _ = fmt.Fprintln(out, "the variant stays installed and no other job runs until resume-job or cancel")
+			}
+			return nil
+		}}
+	pauseJob.Flags().BoolVar(&pauseNow, "now", false, "stop at once; the unit in flight is lost")
+	pauseJob.Flags().BoolVar(&pauseYield, "yield", false, "restore the baseline and let other jobs run while this one is paused (default: hold the server)")
+
+	resumeJob := &cobra.Command{Use: "resume-job ID", Short: "Resume a paused job (or take back a pause that has not happened yet)", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var r struct {
+				Job, Step    string
+				Withdrawn    bool
+				QueuePaused  bool `json:"queue_paused"`
+				RestartsStep bool `json:"restarts_step"`
+			}
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/"+url.PathEscape(args[0])+"/resume", nil, &r); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch {
+			case r.Withdrawn:
+				_, _ = fmt.Fprintf(out, "%s was not paused yet: the pause is taken back and the job runs on\n", r.Job)
+			case r.RestartsStep:
+				_, _ = fmt.Fprintf(out, "resuming %s: step %s starts from the beginning\n", r.Job, r.Step)
+			case r.Step != "":
+				_, _ = fmt.Fprintf(out, "resuming %s: step %s runs again and continues from its finished units\n", r.Job, r.Step)
+			default:
+				_, _ = fmt.Fprintf(out, "resuming %s with its next step\n", r.Job)
+			}
+			if r.QueuePaused && !r.Withdrawn {
+				_, _ = fmt.Fprintln(out, "the queue is paused: the job resumes when the queue does (nexus resume)")
 			}
 			return nil
 		}}
@@ -345,7 +410,7 @@ func Commands(base func() string) []*cobra.Command {
 			return nil
 		}})
 
-	return []*cobra.Command{notifyCmd, add, validate, render, list, status, cancel, reprioritize, move, requeue, order, wait, format,
+	return []*cobra.Command{notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),

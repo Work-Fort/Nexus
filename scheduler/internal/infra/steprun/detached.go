@@ -257,13 +257,20 @@ func (d *Detached) KillOrphan(ctx context.Context, pid int, marker string) bool 
 
 // Supervise is the "step-exec" command: run argv with its output in logPath, wait for it,
 // and leave its exit code in statusPath (written to a temporary name, then renamed). It
-// ignores SIGTERM and SIGINT itself: whoever stops the step signals the whole group, the
+// survives SIGTERM and SIGINT itself: whoever stops the step signals the whole group, the
 // tool ends, and the supervisor still records how.
 func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, argv []string) error {
 	if len(argv) == 0 || statusPath == "" {
 		return errors.New("step-exec: a status path and a command are needed")
 	}
-	signal.Ignore(syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	// Caught, not ignored: an ignored signal would stay ignored in the tool (that is
+	// inherited across exec), and the tool has to get SIGTERM to end in an orderly way.
+	sig := make(chan os.Signal, 8)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	go func() {
+		for range sig { //nolint:revive // drained: the supervisor outlives the signal to record the exit code
+		}
+	}()
 	write := func(st Status) error {
 		st.Finished = time.Now().UTC()
 		b, _ := json.Marshal(st)

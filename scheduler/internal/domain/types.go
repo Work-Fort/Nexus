@@ -144,7 +144,9 @@ type RunRecord struct {
 	Journal        *JournalCounts `json:"journal,omitempty"`
 	Results        string         `json:"results,omitempty"`
 	Resumes        int            `json:"resumes,omitempty"`
-	Final          string         `json:"final,omitempty"` // the end state decided before the restore
+	// Pause describes the pause of a paused job.
+	Pause *PauseInfo `json:"pause,omitempty"`
+	Final string     `json:"final,omitempty"` // the end state decided before the restore
 }
 
 // Step outcomes.
@@ -159,6 +161,8 @@ const (
 	OutcomeSkipped     = "skipped"
 	OutcomeSpawnFailed = "spawn_failed"
 	OutcomeInterrupted = "interrupted"
+	// OutcomePaused: the step was stopped by a pause of its job; it runs again on resume.
+	OutcomePaused = "paused"
 )
 
 // StepResult is one step's outcome.
@@ -171,6 +175,8 @@ type StepResult struct {
 	// Unit and StatusFile find the step again after a daemon restart (see StepHandle).
 	Unit       string `json:"unit,omitempty"`
 	StatusFile string `json:"status_file,omitempty"`
+	// Resumes counts the times the step was run again after a pause of its job.
+	Resumes int `json:"resumes,omitempty"`
 	// Attached counts the times a restarted daemon took this step over while it ran.
 	Attached      int        `json:"attached,omitempty"`
 	Out           string     `json:"out,omitempty"`
@@ -262,6 +268,12 @@ type QueueState struct {
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`
 	Counts             map[string]int `json:"counts"`
+	// Pausing: a pause of the running job was asked for and waits for a safe point:
+	// "unit" (the tool finishes its current unit) or "step" (the step ends). PausedJobs:
+	// the paused jobs. HeldBy: the paused job that holds the server (no other job runs).
+	Pausing    string      `json:"pausing,omitempty"`
+	PausedJobs []PausedJob `json:"paused_jobs,omitempty"`
+	HeldBy     string      `json:"held_by,omitempty"`
 	// Progress of the running job and of the queue's current run; nil when there is none.
 	Progress *JobProgress `json:"progress,omitempty"`
 	// NotificationsWaiting: posts queued and not yet delivered; NotificationsCause: why the
@@ -288,4 +300,36 @@ type NotifyTest struct {
 	Cause     string `json:"cause,omitempty"` // why not, as a class; never a URL
 	Topic     string `json:"topic"`
 	Waiting   int    `json:"waiting"` // posts queued and not yet delivered
+}
+
+// Pause modes and what happens to the server while a job is paused.
+const (
+	PauseGraceful = "graceful" // at the next safe point: when the tool finishes its current unit
+	PauseNow      = "now"      // at once; the unit in flight is lost and redone on resume
+	ServerHold    = "hold"     // the variant stays installed and no other job runs
+	ServerYield   = "yield"    // the baseline is restored and other jobs run
+)
+
+// PauseRequest asks the runner to pause the running job.
+type PauseRequest struct {
+	Mode   string    `json:"mode"`
+	Server string    `json:"server"`
+	At     time.Time `json:"at"`
+}
+
+// PauseInfo describes a paused job.
+type PauseInfo struct {
+	Mode   string    `json:"mode"`
+	Server string    `json:"server"`
+	At     time.Time `json:"at"`   // when the job was paused
+	Step   string    `json:"step"` // the step that runs again on resume; empty when the next one has not started
+}
+
+// PausedJob is a paused job in the queue state.
+type PausedJob struct {
+	ID              string    `json:"id"`
+	Server          string    `json:"server"`
+	At              time.Time `json:"at"`
+	Step            string    `json:"step,omitempty"`
+	ResumeRequested bool      `json:"resume_requested"`
 }

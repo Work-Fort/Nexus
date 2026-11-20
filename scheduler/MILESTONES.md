@@ -102,6 +102,9 @@ memory.
 - [x] Dry-run submit: validate, render, and say where the job would land
 - [x] Change endpoint (long-poll or server-sent events)
 - [x] `order`: the pending jobs in run order, with a mark where the model server will be restarted
+- [x] `pause-job` and `resume-job` (CLI, REST, MCP `job_pause` and `job_resume`, page): graceful at the end of
+      the current unit (from `progress.json`) or `--now`; hold the server or yield it; state `paused`; resume
+      re-runs the step with the same `--out` and counts it; survives a daemon restart; cancel while paused
 
 **Exit test:** the ordering tests pass, including priority against batching and a move followed by a restart
 of the daemon.

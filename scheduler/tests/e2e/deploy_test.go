@@ -186,10 +186,15 @@ func TestCancelAndGuardAfterTheTakeOver(t *testing.T) {
 	pid := runningStep(t, d, "c1", "--spans", "400", "--sleep", "0.1")
 	d.Stop()
 	d.Start()
+	asked := time.Now()
 	if code, _ := d.API("POST", "/v1/jobs/c1/cancel", ""); code != 200 {
 		t.Fatalf("cancel: %d", code)
 	}
 	job := d.WaitJob("c1", "cancelled")
+	// the tool gets SIGTERM and ends at once; it is not left to the SIGKILL after the grace period
+	if took := time.Since(asked); took > 6*time.Second {
+		t.Errorf("the cancel took %v", took)
+	}
 	if step0(job)["outcome"] != "cancelled" {
 		t.Errorf("outcome %v", step0(job)["outcome"])
 	}
@@ -301,8 +306,12 @@ func TestSystemdUnitStep(t *testing.T) {
 	id2 := id + "b"
 	t.Cleanup(func() { _ = exec.Command("systemctl", "--user", "stop", "nexus-step-"+id2+"-1-r0.service").Run() })
 	runningStep(t, d, id2, "--spans", "400", "--sleep", "0.1")
+	asked := time.Now()
 	d.API("POST", "/v1/jobs/"+id2+"/cancel", "")
 	d.WaitJob(id2, "cancelled")
+	if took := time.Since(asked); took > 8*time.Second {
+		t.Errorf("stopping the unit took %v: the tool should end on SIGTERM", took)
+	}
 	if out, _ := exec.Command("systemctl", "--user", "is-active", "nexus-step-"+id2+"-1-r0.service").Output(); strings.TrimSpace(string(out)) == "active" {
 		t.Error("the cancelled unit is still active")
 	}

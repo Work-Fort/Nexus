@@ -122,13 +122,13 @@ func TestMCPBridge(t *testing.T) {
 			t.Errorf("tool %s has a thin description", tool["name"])
 		}
 	}
-	for _, want := range []string{"job_format", "job_validate", "job_render", "job_submit", "job_list", "job_get", "job_cancel", "job_reprioritize", "job_move", "job_requeue",
+	for _, want := range []string{"job_format", "job_validate", "job_render", "job_submit", "job_list", "job_get", "job_cancel", "job_pause", "job_resume", "job_reprioritize", "job_move", "job_requeue",
 		"queue_status", "queue_order", "queue_wait", "queue_pause", "queue_resume"} {
 		if !names[want] {
 			t.Errorf("tool %s is missing", want)
 		}
 	}
-	if len(tools) != 15 {
+	if len(tools) != 17 {
 		t.Errorf("%d tools", len(tools))
 	}
 

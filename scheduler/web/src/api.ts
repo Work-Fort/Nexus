@@ -58,6 +58,31 @@ export interface RunProgress {
   eta_seconds?: number;
 }
 
+export interface PausedJob {
+  id: string;
+  server: string; // "hold" or "yield"
+  at: string;
+  step?: string;
+  resume_requested: boolean;
+}
+
+export interface PauseResult {
+  job: string;
+  step: string;
+  server: string;
+  wait?: string;
+  loses_unit: boolean;
+  restarts_step: boolean;
+}
+
+export interface ResumeResult {
+  job: string;
+  withdrawn: boolean;
+  queue_paused: boolean;
+  step?: string;
+  restarts_step: boolean;
+}
+
 export interface QueueState {
   paused: boolean;
   halted?: string;
@@ -70,6 +95,9 @@ export interface QueueState {
   run?: RunProgress;
   version?: string;
   steps_detached?: boolean;
+  pausing?: string; // a pause of the running job waits for "unit" or "step"
+  paused_jobs?: PausedJob[];
+  held_by?: string;
   notifications_waiting?: number;
   notifications_cause?: string;
   installed_job?: string;
@@ -183,6 +211,8 @@ export const api = {
   requeue: (id: string) => call<JobDetail>("POST", job(id) + "/requeue"),
   move: (id: string, to: string, ref?: string) => call<JobDetail>("POST", job(id) + "/move", JSON.stringify({ to, ref })),
   priority: (id: string, priority: number) => call<JobDetail>("PUT", job(id) + "/priority", JSON.stringify({ priority })),
+  pauseJob: (id: string, now: boolean, server: string) => call<PauseResult>("POST", `${job(id)}/pause?now=${now}&server=${server}`),
+  resumeJob: (id: string) => call<ResumeResult>("POST", job(id) + "/resume"),
   pause: () => call<QueueState>("POST", "/v1/queue/pause"),
   resume: () => call<QueueState>("POST", "/v1/queue/resume"),
   unhalt: () => call<QueueState>("POST", "/v1/queue/unhalt"),

@@ -646,3 +646,79 @@ test("21 real shapes: every job differs, and a run of the same", async ({ page }
   await expect(pending(page).locator("header")).not.toContainText("Gufo");
   await d.api("POST", "/v1/queue/resume");
 });
+
+test("22 pause and resume a job", async ({ page }) => {
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
+  await d.submit(jobDoc("pz", RAM16, 5, "--spans", "40", "--sleep", "0.4", "--progress", "yes"));
+  await d.submit(jobDoc("behind", "baseline", 0, "--spans", "2"));
+  await open(page);
+  const running = card(page, "Running now");
+  const words = running.locator("[data-field='job-words']");
+  const paused = page.locator("[data-card='paused-jobs']");
+  await expect(running.locator("a")).toHaveText("pz");
+  await expect(words).toContainText(/\d+ of 40 spans/);
+  await expect(paused).toHaveCount(0); // no paused job, no section
+
+  // graceful: the tool finishes the span it is on; the variant stays and nothing else runs
+  await button(running, "pause-job").click();
+  await shot(page, "22a-pause-menu");
+  await running.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
+  await expect(page.locator("void-toast-container")).toContainText("Pausing after the current unit");
+  await expect(paused.locator("tr[data-job='pz']")).toBeVisible({ timeout: 15_000 });
+  await expect(paused.locator("tr[data-job='pz']")).toHaveAttribute("data-server", "hold");
+  await expect(paused.locator("tr[data-job='pz'] [data-field='server']")).toHaveText("variant kept · no other job runs");
+  await expect(running.locator(".ls-headline")).toHaveText("Job paused · pz holds Gufo");
+  await expect(queueBadge(page)).toHaveText("job paused");
+  await expect(page.locator("[data-card='run-progress'] [data-field='run-words']")).toContainText("waiting for the paused job");
+  await expect(pendingRow(page, "behind")).toBeVisible(); // it waits
+  await expect(pending(page).locator("[data-field='starts']")).toHaveCount(0);
+  await shot(page, "22b-job-paused-hold");
+  const atPause = (await d.api("GET", "/v1/jobs/pz")).run.steps[0];
+  expect(atPause.outcome).toBe("paused");
+  expect(atPause.progress.done).toBeLessThan(40);
+
+  // both themes of the paused state pass the accessibility rules
+  const all: string[] = [];
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await page.waitForTimeout(400);
+    const found = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    for (const v of found.violations) for (const n of v.nodes) all.push(`paused, ${theme}: ${v.id} ${n.target.join(" ")}`);
+  }
+  expect(all).toEqual([]);
+
+  // resume: the step runs again and continues; then "keep running" takes a pause back
+  await button(paused.locator("tr[data-job='pz']"), "resume-job").click();
+  await expect(running.locator("a")).toHaveText("pz");
+  await expect(paused).toHaveCount(0);
+  await expect(words).toContainText(/\d+ of 40 spans/);
+  await button(running, "pause-job").click();
+  await running.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
+  const keep = button(running, "keep-running");
+  if (await keep.isVisible().catch(() => false)) await shot(page, "22c-pausing");
+  await d.waitJob("pz", "paused");
+  await button(paused.locator("tr[data-job='pz']"), "resume-job").click();
+  await expect(running.locator("a")).toHaveText("pz");
+
+  // now, and yield: the unit in flight is lost, the baseline comes back, the next job runs
+  await button(running, "pause-job").click();
+  await running.locator("void-dropdown-menu-item[data-action='pause-now-yield']").click();
+  await expect(paused.locator("tr[data-job='pz']")).toHaveAttribute("data-server", "yield", { timeout: 15_000 });
+  await d.waitJob("behind", "done");
+  await expect(paused.locator("tr[data-job='pz'] [data-field='server']")).toHaveText("baseline restored · other jobs run");
+  await d.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job);
+  await expect(running.locator(".ls-headline")).toContainText("Idle");
+  await shot(page, "22d-job-paused-yield");
+  await page.setViewportSize({ width: 420, height: 900 });
+  await expect(page.locator("void-toast")).toHaveCount(0, { timeout: 20_000 }); // the notes have gone
+  await shot(page, "22e-job-paused-narrow");
+  await page.setViewportSize({ width: 1360, height: 900 });
+
+  // a paused job can be cancelled from its row
+  await button(paused.locator("tr[data-job='pz']"), "cancel").click();
+  await expect(paused).toHaveCount(0);
+  await expect(finishedRow(page, "pz")).toContainText("cancelled");
+  const pz = await d.api("GET", "/v1/jobs/pz");
+  expect(pz.run.steps[0].resumes).toBe(2);
+  expect(pz.spans.length).toBeGreaterThan(0); // its results were kept
+});

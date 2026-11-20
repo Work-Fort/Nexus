@@ -1,0 +1,146 @@
+package e2e
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// Job pause over the command line, the REST API and MCP, with steps that outlive the
+// daemon: a paused job survives a daemon restart, and so does a pause that still waits.
+func TestPauseAndResumeAJob(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	pid := runningStep(t, d, "pj", "--spans", "30", "--sleep", "0.2", "--progress", "yes")
+	variant := d.Machine("gufo.container")
+	out, code := d.CLI("pause-job", "pj")
+	if code != 0 || !strings.Contains(out, "after the current unit") || !strings.Contains(out, "stays installed") {
+		t.Fatalf("pause-job: %d %s", code, out)
+	}
+	job := d.WaitJob("pj", "paused")
+	if step0(job)["outcome"] != "paused" || alive(pid) {
+		t.Errorf("outcome %v, the tool still runs: %v", step0(job)["outcome"], alive(pid))
+	}
+	done := step0(job)["progress"].(map[string]any)["done"].(float64)
+	if n := float64(len(job["spans"].([]any))); n != done || done >= 30 {
+		t.Errorf("paused with %v units done and %v spans: want a stop at a unit's end", done, n)
+	}
+	_, q := d.API("GET", "/v1/queue", "")
+	if q["held_by"] != "pj" || len(q["paused_jobs"].([]any)) != 1 {
+		t.Errorf("queue state: held_by %v, paused_jobs %v", q["held_by"], q["paused_jobs"])
+	}
+	if out, code := d.CLI("pause-job", "pj"); code == 0 || !strings.Contains(out, "not running a step") {
+		t.Errorf("pause of a paused job: %d %s", code, out)
+	}
+
+	d.Stop() // a new version is deployed while the job is paused
+	if d.Machine("gufo.container") != variant {
+		t.Error("the stop restored the baseline under a job that holds the server")
+	}
+	d.Start()
+	if _, job := d.API("GET", "/v1/jobs/pj", ""); job["state"] != "paused" {
+		t.Fatalf("after the restart the job is %v", job["state"])
+	}
+	restarts := d.Machine("restarts")
+	out, code = d.CLI("resume-job", "pj")
+	if code != 0 || !strings.Contains(out, "continues from its finished units") {
+		t.Fatalf("resume-job: %d %s", code, out)
+	}
+	job = d.WaitJob("pj", "done", "failed", "cancelled")
+	if job["state"] != "done" || step0(job)["resumes"] != 1.0 || job["run"].(map[string]any)["resumes"] != nil || len(job["spans"].([]any)) != 30 {
+		t.Errorf("state %v, step resumes %v, job resumes %v, spans %d\n%s", job["state"], step0(job)["resumes"], job["run"].(map[string]any)["resumes"], len(job["spans"].([]any)), d.Log())
+	}
+	d.WaitQueue("baseline restored", baselineIdle)
+	if got := strings.TrimPrefix(d.Machine("restarts"), restarts); len(strings.Fields(got)) != 1 {
+		t.Errorf("restarts after the resume %q: only the restore of the baseline is expected", got)
+	}
+	onceEach(t, d, 30)
+	if n := titles(t, d); n["nexus job paused pj"] != 1 || n["nexus job resumed pj"] != 1 {
+		t.Errorf("pause and resume posts: %v", n)
+	}
+
+	// REST: pause at once and yield the server; then a refusal and a cancel
+	pid = runningStep(t, d, "py", "--spans", "200", "--sleep", "0.2")
+	code, res := d.API("POST", "/v1/jobs/py/pause?now=true&server=yield", "")
+	if code != 200 || res["loses_unit"] != true || res["server"] != "yield" {
+		t.Fatalf("pause now: %d %v", code, res)
+	}
+	d.WaitJob("py", "paused")
+	d.WaitQueue("baseline restored for the yield", func(q map[string]any) bool { return q["installed"] == "baseline" && q["held_by"] == nil })
+	if alive(pid) {
+		t.Error("the tool still runs after a pause now")
+	}
+	if code, _ := d.API("POST", "/v1/jobs/py/pause?server=sideways", ""); code != 422 {
+		t.Errorf("unknown server choice: %d", code)
+	}
+	if code, _ := d.API("POST", "/v1/jobs/pj/resume", ""); code != 409 {
+		t.Errorf("resume of a finished job: %d", code)
+	}
+	d.API("POST", "/v1/jobs/py/cancel", "")
+	if job := d.WaitJob("py", "cancelled"); step0(job)["outcome"] != "cancelled" {
+		t.Errorf("outcome of the cancelled paused job: %v", step0(job)["outcome"])
+	}
+	d.WaitQueue("baseline", baselineIdle)
+
+	// MCP, and a pause that is still waiting when the daemon is replaced
+	m := d.StartMCP()
+	pid = runningStep(t, d, "pm", "--spans", "40", "--sleep", "0.25", "--progress", "yes")
+	if r, text, isErr := m.Tool("job_pause", map[string]any{"id": "pm"}); isErr || r["wait"] != "unit" {
+		t.Fatalf("job_pause: %v %s", r, text)
+	}
+	if _, text, isErr := m.Tool("job_resume", map[string]any{"id": "pj"}); !isErr || !strings.Contains(text, "not paused") {
+		t.Errorf("job_resume of a finished job: %s", text)
+	}
+	job = d.WaitJob("pm", "paused")
+	if r, text, isErr := m.Tool("job_resume", map[string]any{"id": "pm"}); isErr || r["withdrawn"] != false {
+		t.Fatalf("job_resume: %v %s", r, text)
+	}
+	d.WaitJob("pm", "running")
+	time.Sleep(300 * time.Millisecond)
+	if code, _ := d.API("POST", "/v1/jobs/pm/pause?now=true", ""); code != 200 {
+		t.Fatalf("second pause: %d", code)
+	}
+	d.WaitJob("pm", "paused")
+	d.API("POST", "/v1/jobs/pm/cancel", "")
+	d.WaitJob("pm", "cancelled")
+	d.WaitQueue("baseline", baselineIdle)
+	_ = pid
+}
+
+func TestPauseWaitsAcrossADaemonRestart(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	// no progress file: the pause waits for the step to end, and the job has a second step
+	doc := `{"id":"w2","owner":"e2e","priority":0,"server":` + ram16 + `,"steps":[
+		{"tool":"fake","args":["exp1","--spans","12","--sleep","0.2"]},
+		{"tool":"fake","args":["exp3","--spans","2","--sleep","0.1"]}]}`
+	if code, out := d.API("POST", "/v1/jobs", doc); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	d.WaitJob("w2", "running")
+	for i := 0; i < 100; i++ {
+		if _, job := d.API("GET", "/v1/jobs/w2", ""); step0(job)["pid"] != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	out, code := d.CLI("pause-job", "w2")
+	if code != 0 || !strings.Contains(out, "when step") || !strings.Contains(out, "reports no progress") {
+		t.Fatalf("pause-job: %d %s", code, out)
+	}
+	d.WaitQueue("pausing shown", func(q map[string]any) bool { return q["pausing"] == "step" })
+	d.Stop() // the request is stored; the step runs on
+	d.Start()
+	job := d.WaitJob("w2", "paused", "done", "failed")
+	steps := job["run"].(map[string]any)["steps"].([]any)
+	if job["state"] != "paused" || steps[0].(map[string]any)["outcome"] != "ok" || steps[0].(map[string]any)["attached"] != 1.0 || steps[1].(map[string]any)["outcome"] != nil {
+		t.Fatalf("state %v, steps %v\n%s", job["state"], steps, d.Log())
+	}
+	if out, code := d.CLI("resume-job", "w2"); code != 0 || !strings.Contains(out, "with its next step") {
+		t.Errorf("resume-job: %d %s", code, out)
+	}
+	if job := d.WaitJob("w2", "done", "failed"); job["state"] != "done" || len(job["spans"].([]any)) != 14 {
+		t.Errorf("state %v, spans %d", job["state"], len(job["spans"].([]any)))
+	}
+	d.WaitQueue("baseline", baselineIdle)
+}

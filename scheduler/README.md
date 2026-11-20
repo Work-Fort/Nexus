@@ -220,6 +220,8 @@ nexus render JOB.json        print the variant unit and its diff; changes nothin
 nexus list [--state S] [--owner O] [--json]
 nexus order                  pending jobs in run order; R marks a server restart
 nexus notify test            post a test notification now and say what happened
+nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its results
+nexus resume-job ID          resume a paused job (or take back a pause that has not happened yet)
 nexus version                this program's build
 nexus daemon stop [--with-job]   stop the daemon; a running step is left for the next one unless --with-job
 nexus status [ID]            the queue's state, or one job with step results and spans
@@ -315,6 +317,42 @@ same tool and the same arguments (the same arguments are the same planned work);
 server restart ahead, the median of the restarts timed so far. `GET /v1/queue/order` then
 also gives `starts_in_seconds` for each pending job.
 
+### Pausing a job
+
+`nexus pause` pauses the **queue**: the current job finishes first. `nexus pause-job
+ID` pauses the **job that is running**, part-way, and keeps its results:
+
+- **Graceful (the default).** The tool is stopped when it has finished the unit it is on:
+  the runner waits until `done` rises in the step's `progress.json`, then sends SIGTERM (and
+  SIGKILL after the grace period). Status and the page say "pausing after the current
+  span". A tool that writes no progress file is not stopped mid-step: the pause takes
+  effect when the step ends (and if that was the last step, the job simply finishes).
+- **`--now`.** The step is stopped at once. The unit in flight is lost and is done again on
+  resume; the confirmation says so.
+- Only tools marked `resumable` can be paused mid-step. For any other tool a graceful
+  pause is refused; `--now` is accepted, and the step then starts from the beginning on
+  resume. The confirmation says that too.
+
+While a job is paused, the server is either held or yielded, chosen per pause:
+
+- **hold (the default):** the variant stays installed and no other job runs, also across a
+  restart of the daemon and under a paused queue.
+- **`--yield`:** the baseline is restored and other jobs run. The variant is installed again
+  on resume.
+
+A paused job has state `paused`. `nexus resume-job ID` runs its current step again with
+the same `--out` directory (a resumable tool skips its finished units) and counts the resume
+in the step's record (`resumes`). A job resumed while the queue is paused waits for the
+queue. `resume-job` on a job whose pause has not happened yet takes the pause back. `cancel`
+works on a paused job: its step is marked cancelled, the rest skipped, and the baseline is
+restored if the job held the server. A paused job survives a restart of the daemon, and so
+does a pause that is still waiting. `job paused` and `job resumed` are posted to ntfy
+(numbers and ids only).
+
+REST: `POST /v1/jobs/{id}/pause?now=false&server=hold|yield`, `POST /v1/jobs/{id}/resume`.
+On the page: "Pause job" beside the running job's headline, and "Resume" and "Cancel" in
+the paused job's row.
+
 ### The installed configuration
 
 While no job runs, the daemon reads the unit's sha256 again when its last reading is older
@@ -330,7 +368,7 @@ foreign unit is unchanged: the runner refuses and halts.
 
 The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` walks through
 the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
-page, starts a daemon over the fake machine and the mock server, and goes through 21 steps,
+page, starts a daemon over the fake machine and the mock server, and goes through 22 steps,
 from an empty queue to a daemon restart with the page open, one that checks contrast and
 accessible names in both themes with axe-core (WCAG 2 A and AA rules), the progress bars
 (a tool that reports, one that does not, the queue's estimate), a unit changed by hand, and
@@ -425,6 +463,8 @@ with the same checks as the REST API.
 | `job_list` | Lists jobs; filter by state and owner |
 | `job_get` | One job: state, step results, exit codes, log counts, results path, spans |
 | `job_cancel` | Cancels a pending or running job |
+| `job_pause` | Pauses the running job: at the end of its current unit, or at once; holding the server or yielding it |
+| `job_resume` | Resumes a paused job, or takes back a pause that has not taken effect |
 | `job_reprioritize` | Changes a pending job's priority |
 | `job_move` | Moves a pending job within its priority level |
 | `job_requeue` | Queues a failed or cancelled job again as a new attempt |

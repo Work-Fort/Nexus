@@ -105,6 +105,26 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		return result(svc.Get(ctx, id))
 	})
 
+	s.AddTool(mcp.NewTool("job_pause",
+		mcp.WithDescription("Pause the job that is running a step. The job keeps its results, gets state paused and stays the runner's job until job_resume or job_cancel. Default (graceful): the tool is stopped when it has finished the unit it is on (seen as done rising in its progress file); the answer has wait unit. A tool that reports no progress is not stopped mid-step: the pause takes effect when the step ends (wait step). now true stops at once: the unit in flight is lost and done again on resume (loses_unit true). A tool that is not resumable can only be paused with now true, and its step then starts from the beginning on resume (restarts_step true). server hold (default): the variant stays installed and no other job runs. server yield: the baseline is restored, other jobs run, and the variant is installed again on resume. Refused for a job that is not running a step."),
+		idArg,
+		mcp.WithBoolean("now", mcp.Description("Stop at once instead of at the end of the current unit")),
+		mcp.WithString("server", mcp.Description("hold (default) or yield"), mcp.Enum("hold", "yield")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		mode := domain.PauseGraceful
+		if req.GetBool("now", false) {
+			mode = domain.PauseNow
+		}
+		return result(svc.PauseJob(ctx, req.GetString("id", ""), mode, req.GetString("server", "")))
+	})
+
+	s.AddTool(mcp.NewTool("job_resume",
+		mcp.WithDescription("Resume a paused job: its current step runs again with the same output directory (a resumable tool continues from its finished units; restarts_step true means the step starts from the beginning) and the step record counts the resume. If the job was asked to pause but has not paused yet, the pause is taken back (withdrawn true). queue_paused true: the queue itself is paused, so the job resumes when the queue does. Refused for a job that is not paused."),
+		idArg,
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return result(svc.ResumeJob(ctx, req.GetString("id", "")))
+	})
+
 	s.AddTool(mcp.NewTool("job_reprioritize",
 		mcp.WithDescription("Change the priority of a pending job (integer -100 to 100; higher runs first; ties run in submit order unless moved with job_move). Refused for a job that is running or finished: priority never pre-empts a running job. Returns the job."),
 		idArg,
@@ -214,6 +234,14 @@ func result(v any, err error) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultError("only a failed or cancelled job can be requeued"), nil
 		case errors.Is(err, domain.ErrAlreadyFinished):
 			return mcp.NewToolResultError("the job is already finished"), nil
+		case errors.Is(err, domain.ErrNotRunning):
+			return mcp.NewToolResultError(domain.ErrNotRunning.Error()), nil
+		case errors.Is(err, domain.ErrNotPaused):
+			return mcp.NewToolResultError(domain.ErrNotPaused.Error()), nil
+		case errors.Is(err, domain.ErrPauseNotResumable):
+			return mcp.NewToolResultError(domain.ErrPauseNotResumable.Error()), nil
+		case errors.Is(err, domain.ErrBadPause):
+			return mcp.NewToolResultError(domain.ErrBadPause.Error()), nil
 		case errors.Is(err, domain.ErrNoBaseline):
 			return mcp.NewToolResultError("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached"), nil
 		}

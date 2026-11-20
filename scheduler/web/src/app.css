@@ -296,6 +296,7 @@ body {
 }
 
 [data-state="cancelled"] > .ls-dot,
+[data-state="paused"] > .ls-dot,
 [data-state="interrupted"] > .ls-dot {
   background: var(--ls-cancelled);
 }
@@ -392,8 +393,15 @@ body {
   line-height: var(--void-leading-tight);
 }
 
-.ls-status-main > void-button {
+.ls-status-main > void-button,
+.ls-status-actions {
   margin-bottom: var(--void-space-2);
+}
+
+.ls-status-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-2);
 }
 
 /* the running job's steps: one thin bar per step */
@@ -460,7 +468,7 @@ body {
   background: var(--ls-failed);
 }
 
-.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"]) .ls-step-bar i {
+.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"], [data-state="paused"]) .ls-step-bar i {
   background: var(--ls-cancelled);
 }
 

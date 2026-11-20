@@ -176,7 +176,7 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 	}
 	// Active jobs first, then the queue in the order it will run, then the newest finished.
 	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE "+cond+`
-		ORDER BY CASE WHEN state BETWEEN 1 AND 4 THEN 0 WHEN state = 0 THEN 1 ELSE 2 END,
+		ORDER BY CASE WHEN state BETWEEN 1 AND 4 OR state = 8 THEN 0 WHEN state = 0 THEN 1 ELSE 2 END,
 		         CASE WHEN state = 0 THEN -priority ELSE 0 END,
 		         CASE WHEN state = 0 THEN position ELSE 0 END,
 		         CASE WHEN state = 0 AND server_key = ? THEN 0 ELSE 1 END,

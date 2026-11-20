@@ -19,13 +19,16 @@ const (
 	JobDone
 	JobFailed
 	JobCancelled
+	// JobPaused: a running job that was paused on request. It keeps its results and the
+	// runner picks it up again on resume. (Added last: states are stored as numbers.)
+	JobPaused
 )
 
-var jobStateNames = [...]string{"pending", "installing", "running", "collecting", "restoring", "done", "failed", "cancelled"}
+var jobStateNames = [...]string{"pending", "installing", "running", "collecting", "restoring", "done", "failed", "cancelled", "paused"}
 
 // AllJobStates lists every state in life-cycle order.
 func AllJobStates() []JobState {
-	return []JobState{JobPending, JobInstalling, JobRunning, JobCollecting, JobRestoring, JobDone, JobFailed, JobCancelled}
+	return []JobState{JobPending, JobInstalling, JobRunning, JobPaused, JobCollecting, JobRestoring, JobDone, JobFailed, JobCancelled}
 }
 
 func (s JobState) String() string {
@@ -75,11 +78,14 @@ const (
 	TriggerCancel                      // -> cancelled
 	TriggerRequeue                     // installing -> pending (the machine could not be used; not the job's fault)
 	TriggerResume                      // an active state -> installing (after a runner restart)
+	TriggerPause                       // running -> paused (on request)
+	TriggerUnpause                     // paused -> installing (on request)
 )
 
 // ConfigureJobMachine builds the job state machine over externally stored state.
 //
 //	pending -> installing -> running -> collecting -> [restoring ->] done | failed | cancelled
+//	running -> paused -> installing (pause and resume of a job, on request)
 func ConfigureJobMachine(
 	accessor func(ctx context.Context) (stateless.State, error),
 	mutator func(ctx context.Context, state stateless.State) error,
@@ -104,7 +110,10 @@ func ConfigureJobMachine(
 		Permit(TriggerRestore, JobRestoring).
 		Permit(TriggerRequeue, JobPending).
 		PermitReentry(TriggerResume)
+	end(JobPaused).
+		Permit(TriggerUnpause, JobInstalling)
 	end(JobRunning).
+		Permit(TriggerPause, JobPaused).
 		Permit(TriggerCollect, JobCollecting).
 		Permit(TriggerRestore, JobRestoring).
 		Permit(TriggerResume, JobInstalling)

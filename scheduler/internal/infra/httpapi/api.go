@@ -43,6 +43,16 @@ func HandleHealth(checker domain.HealthChecker) http.HandlerFunc {
 	}
 }
 
+// pauseText is the fixed text of a pause or resume refusal (never the wrapped error).
+func pauseText(err error) string {
+	for _, e := range []error{domain.ErrNotRunning, domain.ErrNotPaused, domain.ErrPauseNotResumable} {
+		if errors.Is(err, e) {
+			return e.Error()
+		}
+	}
+	return "refused"
+}
+
 func mapDomainErr(err error) error {
 	if problems, ok := service.IsValidation(err); ok {
 		details := make([]error, len(problems))
@@ -62,6 +72,10 @@ func mapDomainErr(err error) error {
 		return huma.Error409Conflict("only a failed or cancelled job can be requeued")
 	case errors.Is(err, domain.ErrAlreadyFinished):
 		return huma.Error409Conflict("the job is already finished")
+	case errors.Is(err, domain.ErrNotRunning), errors.Is(err, domain.ErrNotPaused), errors.Is(err, domain.ErrPauseNotResumable):
+		return huma.Error409Conflict(pauseText(err))
+	case errors.Is(err, domain.ErrBadPause):
+		return huma.Error422UnprocessableEntity(domain.ErrBadPause.Error())
 	case errors.Is(err, domain.ErrNoBaseline):
 		return huma.Error409Conflict("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached")
 	default:
@@ -213,6 +227,34 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 				return nil, mapDomainErr(err)
 			}
 			return detail(ctx, svc, in.ID)
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/pause", OperationID: "pause-job",
+		Summary: "Pause the running job. It keeps its results and stays the runner's job until it is resumed or cancelled"},
+		func(ctx context.Context, in *struct {
+			ID     string `path:"id" maxLength:"48"`
+			Now    bool   `query:"now" doc:"Stop at once; the unit in flight is lost. Default: wait until the tool finishes its current unit"`
+			Server string `query:"server" enum:"hold,yield" default:"hold" doc:"hold: the variant stays installed and no other job runs. yield: restore the baseline and let other jobs run"`
+		}) (*struct{ Body *service.PauseResult }, error) {
+			mode := domain.PauseGraceful
+			if in.Now {
+				mode = domain.PauseNow
+			}
+			res, err := svc.PauseJob(ctx, in.ID, mode, in.Server)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *service.PauseResult }{Body: res}, nil
+		})
+
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/resume", OperationID: "resume-job",
+		Summary: "Resume a paused job, or take back a pause that has not taken effect yet"},
+		func(ctx context.Context, in *jobIDInput) (*struct{ Body *service.ResumeResult }, error) {
+			res, err := svc.ResumeJob(ctx, in.ID)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *service.ResumeResult }{Body: res}, nil
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPut, Path: "/v1/jobs/{id}/priority", OperationID: "reprioritize-job",

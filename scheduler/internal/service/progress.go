@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"nexus/internal/domain"
@@ -111,6 +112,13 @@ func (s *Service) forecast(ctx context.Context) (*forecast, error) {
 	if paused || halted {
 		return f, nil
 	}
+	if held, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50}); err == nil {
+		for _, j := range held {
+			if j.Run.Pause == nil || j.Run.Pause.Server != domain.ServerYield {
+				return f, nil // a paused job holds the server: nothing moves, so no times
+			}
+		}
+	}
 	ahead := 0.0
 	if f.job != nil {
 		if f.job.EtaSeconds == nil {
@@ -185,4 +193,125 @@ func (s *Service) StopDaemon(withJob bool) {
 	if s.stop != nil {
 		go s.stop()
 	}
+}
+
+// jobPause is the stored form of a pause request.
+type jobPause struct {
+	Job string `json:"job"`
+	domain.PauseRequest
+}
+
+// PauseResult says what a pause request will do.
+type PauseResult struct {
+	Job    string `json:"job"`
+	Mode   string `json:"mode"`
+	Server string `json:"server"`
+	Step   string `json:"step"`
+	// Wait: what the pause waits for. "unit": the tool finishes the unit it is on.
+	// "step": the tool reports no progress, so the step runs to its end. "": nothing.
+	Wait string `json:"wait,omitempty"`
+	// LosesUnit: the unit in flight is thrown away and done again on resume.
+	// RestartsStep: the tool cannot resume, so the whole step starts again on resume.
+	LosesUnit    bool `json:"loses_unit"`
+	RestartsStep bool `json:"restarts_step"`
+}
+
+// PauseJob asks the runner to pause the job it is running. mode is graceful (the
+// default) or now; server is hold (the default) or yield.
+func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*PauseResult, error) {
+	if mode == "" {
+		mode = domain.PauseGraceful
+	}
+	if server == "" {
+		server = domain.ServerHold
+	}
+	if (mode != domain.PauseGraceful && mode != domain.PauseNow) || (server != domain.ServerHold && server != domain.ServerYield) {
+		return nil, domain.ErrBadPause
+	}
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if job.State.Terminal() {
+		return nil, domain.ErrAlreadyFinished
+	}
+	cur := -1
+	for i, rec := range job.Run.Steps {
+		if rec.Outcome == domain.OutcomeRunning {
+			cur = i
+		}
+	}
+	if job.State != domain.JobRunning || cur < 0 || cur >= len(job.Spec.Steps) || s.runner.snapshot().CurrentJob != id {
+		return nil, domain.ErrNotRunning
+	}
+	res := &PauseResult{Job: id, Mode: mode, Server: server, Step: job.Run.Steps[cur].Name}
+	resumable := s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable
+	switch {
+	case mode == domain.PauseNow:
+		res.LosesUnit, res.RestartsStep = true, !resumable
+	case !resumable:
+		return nil, domain.ErrPauseNotResumable
+	case job.Run.Steps[cur].Progress != nil:
+		res.Wait = "unit"
+	default:
+		res.Wait = "step"
+	}
+	b, err := json.Marshal(jobPause{Job: id, PauseRequest: domain.PauseRequest{Mode: mode, Server: server, At: time.Now().UTC()}})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.SetSetting(ctx, keyJobPause, string(b)); err != nil {
+		return nil, err
+	}
+	s.log.Info("job pause requested", "job", id, "mode", mode, "server", server)
+	s.runner.pauseWake()
+	s.changes.bump()
+	return res, nil
+}
+
+// ResumeResult says what a resume request did.
+type ResumeResult struct {
+	Job string `json:"job"`
+	// Withdrawn: the job was not paused yet; the pending pause was taken back.
+	Withdrawn bool `json:"withdrawn"`
+	// QueuePaused: the queue itself is paused, so the job resumes when the queue does.
+	QueuePaused bool `json:"queue_paused"`
+	// Step is the step that runs again; RestartsStep: from its beginning (the tool cannot resume).
+	Step         string `json:"step,omitempty"`
+	RestartsStep bool   `json:"restarts_step"`
+}
+
+// ResumeJob lets a paused job run again, or takes back a pause that has not happened yet.
+func (s *Service) ResumeJob(ctx context.Context, id string) (*ResumeResult, error) {
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	res := &ResumeResult{Job: id}
+	if job.State != domain.JobPaused {
+		if s.runner.pauseRequest(ctx, id) == nil {
+			return nil, domain.ErrNotPaused
+		}
+		if err := s.store.DeleteSetting(ctx, keyJobPause); err != nil {
+			return nil, err
+		}
+		res.Withdrawn = true
+		s.log.Info("job pause withdrawn", "job", id)
+		s.runner.pauseWake()
+		s.changes.bump()
+		return res, nil
+	}
+	for i, rec := range job.Run.Steps {
+		if rec.Outcome == domain.OutcomePaused && i < len(job.Spec.Steps) {
+			res.Step, res.RestartsStep = rec.Name, !s.cfg.Policy.Tools[job.Spec.Steps[i].Tool].Resumable
+		}
+	}
+	if err := s.store.SetSetting(ctx, keyJobResume+id, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return nil, err
+	}
+	_, res.QueuePaused, _ = s.store.GetSetting(ctx, keyPaused)
+	s.log.Info("job resume requested", "job", id)
+	s.runner.wake()
+	s.changes.bump()
+	return res, nil
 }

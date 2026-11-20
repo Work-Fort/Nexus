@@ -7,14 +7,18 @@ import (
 
 // Error sentinels. Infra wraps them with context; callers check with errors.Is.
 var (
-	ErrNotFound        = errors.New("not found")
-	ErrAlreadyExists   = errors.New("already exists")
-	ErrInvalidJob      = errors.New("invalid job")
-	ErrNotPending      = errors.New("job is not pending")
-	ErrAlreadyFinished = errors.New("job is already finished")
-	ErrNotRequeueable  = errors.New("only a failed or cancelled job can be requeued")
-	ErrNoBaseline      = errors.New("baseline unit text is not known yet")
-	ErrMachine         = errors.New("test machine command failed")
+	ErrNotFound          = errors.New("not found")
+	ErrAlreadyExists     = errors.New("already exists")
+	ErrInvalidJob        = errors.New("invalid job")
+	ErrNotPending        = errors.New("job is not pending")
+	ErrAlreadyFinished   = errors.New("job is already finished")
+	ErrNotRequeueable    = errors.New("only a failed or cancelled job can be requeued")
+	ErrNoBaseline        = errors.New("baseline unit text is not known yet")
+	ErrNotRunning        = errors.New("the job is not running a step; only a job with a running step can be paused")
+	ErrNotPaused         = errors.New("the job is not paused")
+	ErrPauseNotResumable = errors.New("the running step's tool is not marked resumable: it can only be paused at once (--now), and the step then starts from the beginning on resume")
+	ErrBadPause          = errors.New("the server choice of a pause is hold or yield")
+	ErrMachine           = errors.New("test machine command failed")
 )
 
 // ValidationError lists every problem found in a job document. It is ErrInvalidJob.
