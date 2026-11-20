@@ -19,11 +19,11 @@ Last updated: 2026-11-19.
 | # | Milestone | State | Needs |
 |---|---|---|---|
 | 0 | Prototype (Python) | Done | Nothing. Reference only; not shipped. |
-| 1 | Core: daemon, queue, runner, CLI | In progress | Nothing. |
-| 2 | MCP bridge | In progress (built with 1) | Nothing. |
-| 3 | Queue controls | In progress (built with 1) | Nothing. |
+| 1 | Core: daemon, queue, runner, CLI | Done (offline exit test passed 2026-11-19) | Nothing. |
+| 2 | MCP bridge | Built and tested; exit test not yet run | A fresh agent session to try it, after milestone 4. |
+| 3 | Queue controls | Done (exit test passed 2026-11-19) | Nothing. |
 | 4 | Deploy and live trial on the test machine | Not started | A free slot on the test machine (about 1 hour); milestones 1 to 3. |
-| 5 | Web UI at `http://head.example.internal:8377` | Not started | Milestone 1's API; milestone 4's deployment to be visible at that address. |
+| 5 | Web UI at `http://head.example.internal:8377` | In progress | Milestone 1's API; milestone 4's deployment to be visible at that address. |
 | 6 | Switch-over | Not started | Milestone 4; other sessions told to submit jobs. |
 | 7 | Ship to a second machine | Not started | A second machine to try it on. |
 | 8 | Machine settings in jobs | Not started | Milestone 4. |
