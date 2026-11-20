@@ -93,7 +93,7 @@ memory.
 
 ## 3. Queue controls
 
-- [x] Priority: integer, −100 to 100, default 0; higher first, then position, then submit time
+- [x] Priority: integer, −100 to 100, default 0; higher first, then position, then installed configuration, then submit time
 - [x] `reprioritize` while pending; refused on running or finished jobs; never pre-empts
 - [x] Priority outranks same-configuration batching (tested)
 - [x] `move`: top, bottom, before, after, within a priority level

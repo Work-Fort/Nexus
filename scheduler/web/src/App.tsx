@@ -28,14 +28,14 @@ export function App() {
           </a>
           <span class="ls-muted">{location.host}</span>
           <span class="ls-grow" />
-          <void-button
+          <void-button data-action="queue"
             variant={route() === "" || route() === "#/" ? "filled" : "outline"}
             size="sm"
             on:void-click={() => (location.hash = "#/")}
           >
             Queue
           </void-button>
-          <void-button
+          <void-button data-action="submit-a-job"
             variant={route() === "#/submit" ? "filled" : "outline"}
             size="sm"
             on:void-click={() => (location.hash = "#/submit")}

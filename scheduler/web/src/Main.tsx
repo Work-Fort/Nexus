@@ -33,7 +33,7 @@ function QueueCard() {
   const color = () => ({ halted: "error", paused: "warning", running: "info", idle: "success" })[state()];
   const counts = () => q()?.counts ?? {};
   return (
-    <void-card heading="Queue">
+    <void-card heading="Queue" data-card="queue">
       <div class="ls-stack">
         <div class="ls-row">
           <void-badge color={color()} size="lg">
@@ -63,7 +63,7 @@ function QueueCard() {
                 Halted after a fatal error: <span class="ls-mono">{q()?.halted}</span>. No job runs until this is cleared. Look at
                 the test machine first.
               </span>
-              <void-button color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
+              <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
                 Clear the halt
               </void-button>
             </div>
@@ -83,7 +83,7 @@ function QueueCard() {
 function ServerCard() {
   const q = queue;
   return (
-    <void-card heading="Model server">
+    <void-card heading="Model server" data-card="server">
       <div class="ls-stack">
         <div class="ls-row">
           <void-badge color={q()?.installed === "variant" ? "notice" : "success"} size="lg">
@@ -114,7 +114,7 @@ function RunningCard() {
   // never below zero: this clock and the daemon's can differ by a moment
   const elapsed = () => (q()?.current_since ? Math.max(0, (now() - Date.parse(q()!.current_since!)) / 1000) : undefined);
   return (
-    <void-card heading="Running now">
+    <void-card heading="Running now" data-card="running">
       <div class="ls-stack">
         <Show when={q()?.current_job} fallback={<p class="ls-muted">Nothing is running.</p>}>
           <div class="ls-row">
@@ -123,7 +123,7 @@ function RunningCard() {
             </a>
             <StateBadge state={q()!.current_state} />
             <span class="ls-grow" />
-            <void-button color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
+            <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
               Cancel
             </void-button>
           </div>
@@ -148,6 +148,8 @@ function RunningCard() {
 function PendingCard() {
   const [editing, setEditing] = createSignal<QueueEntry | null>(null);
   const [priority, setPriority] = createSignal(0);
+  const [dragged, setDragged] = createSignal<QueueEntry | null>(null);
+  const [over, setOver] = createSignal("");
   // the neighbour within the same priority level, if any
   const neighbour = (i: number, step: number) => {
     const jobs = order();
@@ -162,7 +164,7 @@ function PendingCard() {
     if (await act("Change priority", () => api.priority(job.id, priority()))) toast(`${job.id} now has priority ${priority()}`, "success");
   };
   return (
-    <void-card heading="Pending, in the order they will run">
+    <void-card heading="Pending, in the order they will run" data-card="pending">
       <div class="ls-stack">
         <Show when={order().length > 0} fallback={<p class="ls-muted">No pending jobs.</p>}>
           <void-table hoverable compact>
@@ -175,7 +177,7 @@ function PendingCard() {
                   <th>Priority</th>
                   <th>Server configuration</th>
                   <th>Steps</th>
-                  <th>Move within its priority</th>
+                  <th>Move within its priority (or drag the row)</th>
                   <th />
                 </tr>
               </thead>
@@ -184,7 +186,7 @@ function PendingCard() {
                   {(job, i) => (
                     <>
                       <Show when={job.restart_before}>
-                        <tr class="ls-restart">
+                        <tr class="ls-restart" data-restart>
                           <td colspan="8">
                             <void-badge color="warning" variant="outline" size="sm">
                               server restart
@@ -192,7 +194,37 @@ function PendingCard() {
                           </td>
                         </tr>
                       </Show>
-                      <tr>
+                      <tr
+                        data-job={job.id}
+                        draggable={!!(neighbour(i(), -1) || neighbour(i(), 1))}
+                        classList={{ "ls-drop": over() === job.id }}
+                        onDragStart={(e) => {
+                          setDragged(job);
+                          e.dataTransfer?.setData("text/plain", job.id);
+                          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                        }}
+                        onDragOver={(e) => {
+                          // only a job of the same priority is a place to drop
+                          if (dragged() && dragged()!.id !== job.id && dragged()!.priority === job.priority) {
+                            e.preventDefault();
+                            setOver(job.id);
+                          }
+                        }}
+                        onDragLeave={() => over() === job.id && setOver("")}
+                        onDragEnd={() => {
+                          setDragged(null);
+                          setOver("");
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const from = dragged();
+                          setDragged(null);
+                          setOver("");
+                          if (!from || from.id === job.id || from.priority !== job.priority) return;
+                          // dropped on a job further down: go after it; further up: before it
+                          void move(from.id, from.index < job.index ? "after" : "before", job.id);
+                        }}
+                      >
                         <td>{job.index}</td>
                         <td>
                           <a href={"#/job/" + encodeURIComponent(job.id)}>{job.id}</a>
@@ -203,6 +235,7 @@ function PendingCard() {
                         <td>{job.owner}</td>
                         <td>
                           <void-button
+                            data-action="priority"
                             size="sm"
                             title="Change priority"
                             on:void-click={() => {
@@ -219,30 +252,30 @@ function PendingCard() {
                         <td>{job.steps}</td>
                         <td>
                           <span class="ls-buttons">
-                            <void-button size="sm" disabled={!neighbour(i(), -1)} on:void-click={() => move(job.id, "top")}>
+                            <void-button data-action="top" size="sm" disabled={!neighbour(i(), -1)} on:void-click={() => move(job.id, "top")}>
                               Top
                             </void-button>
-                            <void-button
+                            <void-button data-action="up"
                               size="sm"
                               disabled={!neighbour(i(), -1)}
                               on:void-click={() => move(job.id, "before", neighbour(i(), -1))}
                             >
                               Up
                             </void-button>
-                            <void-button
+                            <void-button data-action="down"
                               size="sm"
                               disabled={!neighbour(i(), 1)}
                               on:void-click={() => move(job.id, "after", neighbour(i(), 1))}
                             >
                               Down
                             </void-button>
-                            <void-button size="sm" disabled={!neighbour(i(), 1)} on:void-click={() => move(job.id, "bottom")}>
+                            <void-button data-action="bottom" size="sm" disabled={!neighbour(i(), 1)} on:void-click={() => move(job.id, "bottom")}>
                               Bottom
                             </void-button>
                           </span>
                         </td>
                         <td>
-                          <void-button size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(job.id))}>
+                          <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(job.id))}>
                             Cancel
                           </void-button>
                         </td>
@@ -276,10 +309,10 @@ function PendingCard() {
               />
               <div class="ls-row">
                 <span class="ls-grow" />
-                <void-button size="sm" on:void-click={() => setEditing(null)}>
+                <void-button data-action="keep-it" size="sm" on:void-click={() => setEditing(null)}>
                   Keep it
                 </void-button>
-                <void-button size="sm" variant="filled" color="info" on:void-click={save}>
+                <void-button data-action="change-priority" size="sm" variant="filled" color="info" on:void-click={save}>
                   Change priority
                 </void-button>
               </div>
@@ -293,7 +326,7 @@ function PendingCard() {
 
 function FinishedCard() {
   return (
-    <void-card heading="Finished, newest first (the last 50)">
+    <void-card heading="Finished, newest first (the last 50)" data-card="finished">
       <div class="ls-stack">
         <Show when={finished().length > 0} fallback={<p class="ls-muted">No finished jobs yet.</p>}>
           <void-table hoverable compact>
@@ -314,7 +347,7 @@ function FinishedCard() {
               <tbody>
                 <For each={finished()}>
                   {(job) => (
-                    <tr>
+                    <tr data-job={job.id}>
                       <td>
                         <StateBadge state={job.state} />
                       </td>
@@ -334,7 +367,7 @@ function FinishedCard() {
                       <td class="ls-mono">{job.error}</td>
                       <td>
                         <Show when={job.state === "failed" || job.state === "cancelled"}>
-                          <void-button
+                          <void-button data-action="requeue"
                             size="sm"
                             on:void-click={async () => {
                               const again = await act("Requeue", () => api.requeue(job.id));

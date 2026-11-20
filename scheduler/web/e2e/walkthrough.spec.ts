@@ -5,10 +5,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { Daemon, RAM16, RAM4, jobDoc } from "./daemon";
 
 let d: Daemon;
+const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
 
 test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
-  mkdirSync("e2e/screenshots", { recursive: true });
+  mkdirSync(shots, { recursive: true });
   d = await Daemon.create();
 });
 test.afterAll(async () => {
@@ -19,7 +20,7 @@ test.afterAll(async () => {
 async function shot(page: Page, name: string) {
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(500);
-  await page.screenshot({ path: `e2e/screenshots/${name}.png`, fullPage: true });
+  await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
 }
 
 async function open(page: Page, hash = "") {
@@ -27,19 +28,48 @@ async function open(page: Page, hash = "") {
   await expect(page.locator("void-nav-bar")).toContainText("Nexus");
 }
 
-const card = (page: Page, heading: string | RegExp) => page.locator("void-card", { has: page.locator(".void-card-heading", { hasText: heading }) });
-const button = (scope: Page | Locator, name: string) => scope.locator("void-button", { hasText: new RegExp(`^\\s*${name}\\s*$`) });
+// Selectors use attributes that are meant to stay: data-card, data-action, data-job and
+// data-restart on the page's own markup, and the reflected attributes of the void-* elements.
+const cards: Record<string, string> = {
+  Queue: "queue", "Model server": "server", "Running now": "running", Pending: "pending", Finished: "finished",
+  Job: "job", Server: "job-server", Steps: "steps", "Server log counts": "journal", Results: "results",
+  "Document and server variant": "document", "Dry run": "dry-run",
+};
+const card = (page: Page, name: string) => page.locator(`void-card[data-card="${cards[name]}"]`);
+const button = (scope: Page | Locator, name: string) => scope.locator(`void-button[data-action="${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}"]`);
 const pending = (page: Page) => card(page, "Pending");
-const pendingRow = (page: Page, id: string) => pending(page).locator("tbody tr", { has: page.locator(`a[href="#/job/${id}"]`) });
-const finishedRow = (page: Page, id: string) => card(page, "Finished").locator("tbody tr", { has: page.locator(`a[href="#/job/${id}"]`) });
+const pendingRow = (page: Page, id: string) => pending(page).locator(`tr[data-job="${id}"]`);
+const finishedRow = (page: Page, id: string) => card(page, "Finished").locator(`tr[data-job="${id}"]`);
 const queueBadge = (page: Page) => card(page, "Queue").locator("void-badge").first();
 
 // order reads the pending table top to bottom; "R" stands for a server restart row.
 async function order(page: Page): Promise<string> {
   return pending(page)
     .locator("tbody tr")
-    .evaluateAll((rows) => rows.map((r) => (r.classList.contains("ls-restart") ? "R" : (r.querySelector("td:nth-child(2) a")?.textContent ?? "?"))).join(" "));
+    .evaluateAll((rows) => rows.map((r) => (r.hasAttribute("data-restart") ? "R" : (r.getAttribute("data-job") ?? "?"))).join(" "));
 }
+
+// Every step also watches the browser's console and the network. Anything a step does not
+// expect (an error in the console, a script error, a request that failed or was refused)
+// fails that step. A long poll cut off by leaving the page is not a failure.
+let problems: string[] = [];
+let expected: RegExp[] = [];
+const expectProblems = (...patterns: RegExp[]) => expected.push(...patterns);
+
+test.beforeEach(async ({ page }) => {
+  problems = [];
+  expected = [];
+  page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
+  page.on("pageerror", (e) => problems.push(`script error: ${e.message}`));
+  page.on("requestfailed", (r) => {
+    const why = r.failure()?.errorText ?? "";
+    if (!(why.includes("ERR_ABORTED") && r.url().includes("/v1/"))) problems.push(`request failed: ${r.method()} ${new URL(r.url()).pathname} ${why}`);
+  });
+  page.on("response", (r) => r.status() >= 400 && problems.push(`response ${r.status()}: ${r.request().method()} ${new URL(r.url()).pathname}`));
+});
+test.afterEach(async () => {
+  expect(problems.filter((p) => !expected.some((re) => re.test(p)))).toEqual([]);
+});
 
 const expectOrder = (page: Page, want: string) => expect.poll(() => order(page)).toBe(want);
 
@@ -94,6 +124,7 @@ test("02 submit: validate, dry run, submit", async ({ page }) => {
 });
 
 test("03 a rejected job", async ({ page }) => {
+  expectProblems(/422/); // the daemon refuses both documents; that is the point of this step
   await open(page, "#/submit");
   await fillJob(page, { id: "bad", owner: "walk", server: { flags: { "--a": "$(id)", "--port": "1" } }, steps: [{ tool: "bash", args: ["-c", "id"] }] });
   await button(page, "Submit").click();
@@ -122,13 +153,13 @@ test("04 run order with the restart marker", async ({ page }) => {
   await expect(pendingRow(page, "b4")).toContainText("--cache-ram-bytes 4294967296");
   await expect(pendingRow(page, "b4")).toContainText("volume ~/.local/share/gufo/cache-disk at /cache");
   await expect(pendingRow(page, "first")).toContainText("baseline");
-  await expect(pending(page).locator("tr.ls-restart").first()).toContainText("server restart");
+  await expect(pending(page).locator("tr[data-restart] void-badge[color='warning']").first()).toHaveText("server restart");
   await shot(page, "04-run-order");
 });
 
 test("05 reprioritize", async ({ page }) => {
   await open(page);
-  await pendingRow(page, "b4").locator("void-button[title='Change priority']").click();
+  await button(pendingRow(page, "b4"), "priority").click();
   const dialog = page.locator("void-dialog[open]");
   await expect(dialog).toContainText("b4");
   await dialog.locator("void-number-input input").fill("20");
@@ -137,12 +168,12 @@ test("05 reprioritize", async ({ page }) => {
   await button(dialog, "Change priority").click();
   await expect(page.locator("void-dialog[open]")).toHaveCount(0);
   await expectOrder(page, "R b4 R first base2 R a16 c16");
-  await expect(pendingRow(page, "b4").locator("void-button[title='Change priority']")).toHaveText("20");
+  await expect(button(pendingRow(page, "b4"), "priority")).toHaveText("20");
   await expect(page.locator("void-toast")).toContainText("b4 now has priority 20");
   await shot(page, "05b-reprioritized");
 
   // closing the dialog changes nothing
-  await pendingRow(page, "a16").locator("void-button[title='Change priority']").click();
+  await button(pendingRow(page, "a16"), "priority").click();
   await button(page.locator("void-dialog[open]"), "Keep it").click();
   await expect(page.locator("void-dialog[open]")).toHaveCount(0);
   expect((await d.api("GET", "/v1/jobs/a16")).priority).toBe(5);
@@ -164,10 +195,27 @@ test("06 move within a priority level", async ({ page }) => {
   await expectOrder(page, "R b4 R c16 R base2 R a16 R first");
   await button(pendingRow(page, "first"), "Top").click();
   await expectOrder(page, "R b4 R first R c16 R base2 R a16");
-  await shot(page, "06-moved");
+  await shot(page, "06a-moved");
 
   await page.reload();
   await expectOrder(page, "R b4 R first R c16 R base2 R a16"); // the order is stored, not kept in the page
+
+  // the same by dragging a row: down onto a16 puts it after a16, up onto first puts it before first
+  await pendingRow(page, "a16").scrollIntoViewIfNeeded(); // a scroll in the middle of a drag would end it
+  await pendingRow(page, "c16").dragTo(pendingRow(page, "a16"));
+  await expectOrder(page, "R b4 R first base2 R a16 c16");
+  await pendingRow(page, "a16").dragTo(pendingRow(page, "first"));
+  await expectOrder(page, "R b4 R a16 R first base2 R c16");
+  await shot(page, "06b-dragged");
+  // a drop on a job of another priority does nothing; a job alone in its level cannot be dragged
+  await pendingRow(page, "a16").dragTo(pendingRow(page, "b4"));
+  await expect(pendingRow(page, "b4")).toHaveAttribute("draggable", "false");
+  await expectOrder(page, "R b4 R a16 R first base2 R c16");
+  // back to the order the later steps start from
+  await button(pendingRow(page, "first"), "Top").click();
+  await button(pendingRow(page, "a16"), "Bottom").click();
+  await button(pendingRow(page, "c16"), "Up").click();
+  await expectOrder(page, "R b4 R first R c16 R base2 R a16");
 });
 
 test("07 pause and resume", async ({ page }) => {
@@ -177,6 +225,9 @@ test("07 pause and resume", async ({ page }) => {
   await expect(queueBadge(page)).toHaveText("paused");
   await expect(sw).toHaveAttribute("aria-checked", "true");
   await expect(card(page, "Queue")).toContainText("restores the baseline server and waits");
+  // three priorities now (50, 20, 5): the highest is first, whatever is installed
+  await expectOrder(page, "R long R b4 R first R c16 R base2 R a16");
+  await expect(button(pendingRow(page, "long"), "priority")).toHaveText("50");
   await shot(page, "07a-paused");
 
   await sw.click(); // resume
@@ -207,7 +258,7 @@ test("08 a running job updates by itself", async ({ page }) => {
   await running.locator("a").click();
   await expect(page).toHaveURL(/#\/job\/long$/);
   const results = card(page, "Results");
-  const count = async () => Number(((await results.locator(".void-card-heading").textContent()) ?? "").match(/(\d+) spans/)?.[1] ?? -1);
+  const count = async () => Number(((await results.evaluate((el) => (el as HTMLElement & { heading: string }).heading)) ?? "").match(/(\d+) spans/)?.[1] ?? -1);
   const first = await count();
   await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(first); // new spans arrive without a reload
   await expect(card(page, "Steps")).toContainText("running");
@@ -281,9 +332,9 @@ test("12 job detail", async ({ page }) => {
   await finishedRow(page, "c16").locator("a").click();
   await expect(page).toHaveURL(/#\/job\/c16$/);
   await expect(page.locator("h1")).toHaveText("c16");
-  await expect(card(page, /^Job$/)).toContainText("walk");
-  await expect(card(page, /^Server$/)).toContainText("--cache-ram-bytes 17179869184");
-  await expect(card(page, /^Server$/)).toContainText("capacity_bytes=17179869184");
+  await expect(card(page, "Job")).toContainText("walk");
+  await expect(card(page, "Server")).toContainText("--cache-ram-bytes 17179869184");
+  await expect(card(page, "Server")).toContainText("capacity_bytes=17179869184");
   const steps = card(page, "Steps");
   await expect(steps).toContainText("01-fake-exp1");
   await expect(steps.locator("tbody tr").first().locator("td").nth(1)).toHaveText("ok");
@@ -298,15 +349,16 @@ test("12 job detail", async ({ page }) => {
   await expect(doc.locator("void-tab-panel[active] pre")).toContainText('"id": "c16"');
   await shot(page, "12a-job-detail");
 
-  await doc.locator("button[role='tab']", { hasText: "Changes to the baseline unit" }).click();
+  await doc.locator("button[role='tab'][aria-controls='diff']").click();
   await expect(doc.locator("void-tab-panel[active] pre")).toContainText("--cache-ram-bytes 17179869184");
   await shot(page, "12b-job-diff");
-  await doc.locator("button[role='tab']", { hasText: "Rendered unit" }).click();
+  await doc.locator("button[role='tab'][aria-controls='unit']").click();
   await expect(doc.locator("void-tab-panel[active] pre")).toContainText("Image=");
   await shot(page, "12c-job-unit");
 
   await button(page, "Back to the queue").click();
   await expect(page).toHaveURL(/#\/$/);
+  expectProblems(/404/);
   await page.goto(d.url + "/ui/#/job/no-such-job");
   await expect(page.locator("void-alert")).toContainText("no-such-job");
 });
@@ -320,7 +372,7 @@ test("13 the open-address warning", async ({ page }) => {
   });
   for (const hash of ["", "#/submit", "#/job/first"]) {
     await open(page, hash);
-    await expect(page.locator("void-alert", { hasText: "No authentication" })).toBeVisible();
+    await expect(page.locator("void-alert[color='warning']", { hasText: "No authentication" })).toBeVisible();
   }
   await open(page);
   await shot(page, "13-open-address-warning");
@@ -378,7 +430,7 @@ test("16 keyboard only", async ({ page }) => {
     throw new Error("the keyboard never reached: " + what);
   };
 
-  await tabTo("Bottom in the row of n1", (el) => el.matches("void-button") && el.textContent!.trim() === "Bottom" && !!el.closest("tr")?.querySelector('a[href="#/job/n1"]'));
+  await tabTo("Bottom in the row of n1", (el) => el.matches('tr[data-job="n1"] void-button[data-action="bottom"]'));
   await shot(page, "16a-keyboard-focus");
   await page.keyboard.press("Enter");
   await expectOrder(page, "n3 R n2 R n1");
@@ -394,26 +446,27 @@ test("16 keyboard only", async ({ page }) => {
   await expect(sw).toHaveAttribute("aria-checked", "true");
   await expect(queueBadge(page)).toHaveText("paused");
 
-  await tabTo("Submit a job", (el) => el.matches("void-nav-bar void-button") && el.textContent!.trim() === "Submit a job", "Shift+Tab");
+  await tabTo("Submit a job", (el) => el.matches('void-nav-bar void-button[data-action="submit-a-job"]'), "Shift+Tab");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/#\/submit$/);
   await tabTo("the job text", (el) => el.matches("void-textarea textarea"));
   await page.keyboard.insertText(JSON.stringify(jobDoc("typed", "baseline", 1)));
-  await tabTo("Validate", (el) => el.matches("void-button") && el.textContent!.trim() === "Validate");
+  await tabTo("Validate", (el) => el.matches('void-button[data-action="validate"]'));
   await page.keyboard.press("Enter");
   await expect(page.locator("void-alert")).toContainText("The job is valid");
-  await tabTo("Submit", (el) => el.matches("void-button") && el.textContent!.trim() === "Submit");
+  await tabTo("Submit", (el) => el.matches('void-button[data-action="submit"]'));
   await page.keyboard.press("Space");
   await expect(page).toHaveURL(/#\/job\/typed$/);
   await shot(page, "16b-keyboard-submitted");
 });
 
 test("17 the daemon restarts while the page is open", async ({ page }) => {
+  expectProblems(/request failed/, /ERR_CONNECTION_REFUSED/, /Failed to load resource/); // while the daemon is down
   await open(page);
   await expect(pendingRow(page, "typed")).toBeVisible();
   const before = await order(page);
   await d.stop();
-  const lost = page.locator("void-alert", { hasText: "The daemon cannot be reached" });
+  const lost = page.locator("void-alert[color='error']", { hasText: "The daemon cannot be reached" });
   await expect(lost).toBeVisible({ timeout: 40_000 });
   await shot(page, "17a-daemon-gone");
   await d.start();

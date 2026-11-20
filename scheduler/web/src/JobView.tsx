@@ -63,7 +63,7 @@ export function JobView(props: { id: string }) {
         {(j) => (
           <>
             <div class="ls-row">
-              <void-button size="sm" on:void-click={() => (location.hash = "#/")}>
+              <void-button data-action="back-to-the-queue" size="sm" on:void-click={() => (location.hash = "#/")}>
                 Back to the queue
               </void-button>
               <h1 class="ls-title ls-mono">{j().id}</h1>
@@ -75,12 +75,12 @@ export function JobView(props: { id: string }) {
               </Show>
               <span class="ls-grow" />
               <Show when={active()}>
-                <void-button size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(j().id))}>
+                <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(j().id))}>
                   Cancel
                 </void-button>
               </Show>
               <Show when={again()}>
-                <void-button
+                <void-button data-action="requeue"
                   size="sm"
                   on:void-click={async () => {
                     const next = await act("Requeue", () => api.requeue(j().id));
@@ -96,7 +96,7 @@ export function JobView(props: { id: string }) {
             </div>
 
             <div class="ls-grid">
-              <void-card heading="Job">
+              <void-card heading="Job" data-card="job">
                 <dl class="ls-facts">
                   <dt>Owner</dt>
                   <dd>{j().owner}</dd>
@@ -123,7 +123,7 @@ export function JobView(props: { id: string }) {
                   </Show>
                 </dl>
               </void-card>
-              <void-card heading="Server">
+              <void-card heading="Server" data-card="job-server">
                 <dl class="ls-facts">
                   <dt>Configuration</dt>
                   <dd>
@@ -147,7 +147,7 @@ export function JobView(props: { id: string }) {
               </void-card>
             </div>
 
-            <void-card heading="Steps">
+            <void-card heading="Steps" data-card="steps">
               <div class="ls-stack">
                 <Show when={(j().run.steps ?? []).length > 0} fallback={<p class="ls-muted">No step has started.</p>}>
                   <void-table compact>
@@ -190,7 +190,7 @@ export function JobView(props: { id: string }) {
               </div>
             </void-card>
 
-            <void-card heading="Server log counts while the job ran">
+            <void-card heading="Server log counts while the job ran" data-card="journal">
               <div class="ls-stack">
                 <Show when={j().run.journal} fallback={<p class="ls-muted">Counted when the job ends.</p>}>
                   <Show when={j().run.journal!.error}>
@@ -226,7 +226,7 @@ export function JobView(props: { id: string }) {
               </div>
             </void-card>
 
-            <void-card heading={`Results: ${spanRows().length} spans`}>
+            <void-card heading={`Results: ${spanRows().length} spans`} data-card="results">
               <div class="ls-stack">
                 <p class="ls-muted">Numbers, booleans and short ids only. Every other value from the tools' output is left out.</p>
                 <Show when={spanRows().length > 0}>
@@ -254,7 +254,7 @@ export function JobView(props: { id: string }) {
               </div>
             </void-card>
 
-            <void-card heading="Document and server variant">
+            <void-card heading="Document and server variant" data-card="document">
               <div>
                 <void-tabs value="document">
                   <void-tab-panel tab="document" label="Job document">

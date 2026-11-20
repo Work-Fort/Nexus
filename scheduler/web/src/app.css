@@ -162,3 +162,11 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+tr[draggable="true"] {
+  cursor: grab;
+}
+
+tr.ls-drop td {
+  background: var(--void-color-bg-accent);
+}

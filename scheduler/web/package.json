@@ -9,16 +9,16 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@voidable/theme": "^0.7.0",
+    "@voidable/theme": "0.7.0",
     "@voidable/ui": "0.6.1",
     "@voidable/ui-solid": "0.1.4",
-    "solid-js": "^1.9.19"
+    "solid-js": "1.9.19"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
-    "@types/node": "^26.6.6",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.8",
-    "vite-plugin-solid": "^2.11.17"
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vite-plugin-solid": "2.11.17"
   }
 }

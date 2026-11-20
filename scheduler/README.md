@@ -193,7 +193,8 @@ records `retry_of` (the first job) and `attempt` (2, 3, ...).
 installed on the model server, the running job with its step, elapsed time and memory guard
 reading, the pending jobs in run order with a mark where the server will be restarted, and
 the last 50 finished jobs. From it you can cancel, change a priority, move a job within its
-priority level, requeue, pause, resume and clear a halt. A job's own page shows its
+priority level (with the Top, Up, Down and Bottom buttons, or by dragging its row onto another
+row of the same priority), requeue, pause, resume and clear a halt. A job's own page shows its
 document, the rendered unit and its changes to the baseline, step results, the server log
 counts and the results as a table. "Submit a job" takes a pasted document and can validate
 it, dry-run it or submit it. The page follows the queue through the change endpoint, so it
@@ -216,7 +217,8 @@ The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` wa
 the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
 page, starts a daemon over the fake machine and the mock server, and goes through 17 steps,
 from an empty queue to a daemon restart with the page open. Each step leaves a screenshot in
-`web/e2e/screenshots/`. It uses the system's Chromium when there is one
+`web/e2e/screenshots/` (or the directory in `NEXUS_SHOTS`), and fails on any error in the
+browser's console or any failed request it did not expect. It uses the system's Chromium when there is one
 (`NEXUS_CHROMIUM` names another; `playwright` selects Playwright's own download).
 
 The same steps by hand, with a daemon running (a fake machine is enough) and a few jobs queued:

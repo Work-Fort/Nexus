@@ -51,7 +51,7 @@ export function Submit() {
 
   return (
     <div class="ls-stack">
-      <void-card heading="Submit a job">
+      <void-card heading="Submit a job" data-card="submit">
         <div class="ls-stack">
           <p class="ls-muted">
             Paste a job document (JSON). Steps may only use the approved tools, and the server variant is a set of edits to the
@@ -66,13 +66,13 @@ export function Submit() {
             on:void-input={(e: CustomEvent<{ value: string }>) => setDoc(e.detail.value)}
           />
           <div class="ls-row">
-            <void-button disabled={busy() || !doc().trim()} on:void-click={validate}>
+            <void-button data-action="validate" disabled={busy() || !doc().trim()} on:void-click={validate}>
               Validate
             </void-button>
-            <void-button disabled={busy() || !doc().trim()} on:void-click={dryRun}>
+            <void-button data-action="dry-run" disabled={busy() || !doc().trim()} on:void-click={dryRun}>
               Dry run
             </void-button>
-            <void-button variant="filled" color="info" disabled={busy() || !doc().trim()} on:void-click={submit}>
+            <void-button data-action="submit" variant="filled" color="info" disabled={busy() || !doc().trim()} on:void-click={submit}>
               Submit
             </void-button>
             <Show when={busy()}>
@@ -99,7 +99,7 @@ export function Submit() {
 
       <Show when={dry()}>
         {(d) => (
-          <void-card heading="Dry run: nothing was queued">
+          <void-card heading="Dry run: nothing was queued" data-card="dry-run">
             <div class="ls-stack">
               <p>
                 The job is valid. It would be number {d().index} of {d().pending + 1} pending jobs

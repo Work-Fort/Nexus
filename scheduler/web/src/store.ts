@@ -1,9 +1,13 @@
 import { createSignal } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { api, ApiError, type JobSummary, type QueueEntry, type QueueState } from "./api";
 
 export const [queue, setQueue] = createSignal<QueueState | null>(null);
-export const [order, setOrder] = createSignal<QueueEntry[]>([]);
-export const [finished, setFinished] = createSignal<JobSummary[]>([]);
+// The job lists are reconciled by id, so a row on the page stays the same element when the
+// data is loaded again (a drag in progress, or the keyboard focus, survives an update).
+const [lists, setLists] = createStore<{ order: QueueEntry[]; finished: JobSummary[] }>({ order: [], finished: [] });
+export const order = () => lists.order;
+export const finished = () => lists.finished;
 export const [online, setOnline] = createSignal(true);
 // seq changes whenever the queue does; views that show one job reload on it.
 export const [seq, setSeq] = createSignal(0);
@@ -31,8 +35,8 @@ export async function act<T>(what: string, fn: () => Promise<T>): Promise<T | un
 export async function refresh() {
   const [q, o, f] = await Promise.all([api.queue(), api.order(), api.finished()]);
   setQueue(q);
-  setOrder(o.jobs ?? []);
-  setFinished(f.jobs ?? []);
+  setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
+  setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));
   setSeq(q.seq);
   setOnline(true);
   return q.seq;
