@@ -25,6 +25,7 @@ export interface QueueEntry extends JobSummary {
   index: number;
   restart_before: boolean;
   image_absent?: boolean; // its locally built image is not in the store yet
+  resumes?: boolean; // a paused job that yielded the server and waits for its turn to resume
   starts_in_seconds?: number; // only when there is a basis for it
 }
 
@@ -122,6 +123,8 @@ export interface ResumeResult {
   queue_paused: boolean;
   step?: string;
   restarts_step: boolean;
+  in_turn?: boolean; // it yielded the server: it waits in the order by its priority
+  ahead?: number;
 }
 
 export interface QueueState {

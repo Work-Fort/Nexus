@@ -126,7 +126,7 @@ func TestPauseWaitsAcrossADaemonRestart(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	out, code := d.CLI("pause-job", "w2")
-	if code != 0 || !strings.Contains(out, "when step") || !strings.Contains(out, "reports no progress") {
+	if code != 0 || !strings.Contains(out, "at the next unit boundary if the tool reports progress") || !strings.Contains(out, "otherwise when the step ends") {
 		t.Fatalf("pause-job: %d %s", code, out)
 	}
 	d.WaitQueue("pausing shown", func(q map[string]any) bool { return q["pausing"] == "step" })

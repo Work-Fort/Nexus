@@ -248,6 +248,9 @@ type StepResult struct {
 	Spans         int        `json:"spans"`
 	// Progress is what the tool reported in its progress file, when it writes one.
 	Progress *StepProgress `json:"progress,omitempty"`
+	// ProgressSeen: the tool has reported progress for this step, now or in an earlier
+	// attempt of it (before a pause).
+	ProgressSeen bool `json:"progress_seen,omitempty"`
 	// PauseAsked: when the pause request file was written for this step (a tool that
 	// pauses by file). PauseForced: the tool did not exit within its pause_wait and the
 	// step was stopped by signal.

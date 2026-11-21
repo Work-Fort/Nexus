@@ -23,6 +23,28 @@ type QueueEntry struct {
 	// now (not built yet). It fails with image_absent unless the image is there when its
 	// turn comes.
 	ImageAbsent bool `json:"image_absent,omitempty"`
+	// Resumes: not a pending job but a paused one that yielded the server and was asked
+	// to resume: it waits for its turn here and continues with the results it has.
+	Resumes bool `json:"resumes,omitempty"`
+}
+
+// waiting returns the jobs that wait for their turn: the pending ones, and the paused
+// ones that yielded the server and were asked to resume.
+func (s *Service) waiting(ctx context.Context, key string) ([]*domain.Job, error) {
+	pending, err := s.store.PendingInOrder(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	paused, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50})
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range paused {
+		if _, want, _ := s.store.GetSetting(ctx, keyJobResume+j.ID); want && j.Run.Pause != nil && j.Run.Pause.Server == domain.ServerYield && !j.CancelRequested {
+			pending = append(pending, j)
+		}
+	}
+	return pending, nil
 }
 
 // DryRun is what a submit would do, without doing it.
@@ -110,7 +132,7 @@ func order(pending []*domain.Job, key string) []QueueEntry {
 		}
 		j := rest[best]
 		rest = append(rest[:best], rest[best+1:]...)
-		out = append(out, QueueEntry{JobSummary: Summarize(j), Index: len(out) + 1, RestartBefore: j.ServerKey != key})
+		out = append(out, QueueEntry{JobSummary: Summarize(j), Index: len(out) + 1, RestartBefore: j.ServerKey != key, Resumes: j.State == domain.JobPaused})
 		key = j.ServerKey
 	}
 	return out
@@ -146,7 +168,7 @@ func (s *Service) DryRun(ctx context.Context, raw []byte) (*DryRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	pending, err := s.store.PendingInOrder(ctx, key)
+	pending, err := s.waiting(ctx, key)
 	if err != nil {
 		return nil, err
 	}

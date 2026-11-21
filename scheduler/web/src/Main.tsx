@@ -477,10 +477,17 @@ function Pending() {
                             {job.owner}
                             <Show when={job.attempt > 1}> · attempt {job.attempt}</Show>
                           </span>
+                          <Show when={job.resumes}>
+                            {" "}
+                            <void-badge color="info" variant="outline" data-field="resumes" title="A paused job that gave the server away. It waits for its turn here and continues with the results it has.">
+                              resumes
+                            </void-badge>
+                          </Show>
                         </td>
                         <td class="ls-right" data-label="Priority">
                           <void-button
                             data-action="priority"
+                            disabled={job.resumes}
                             size="sm"
                             title="Change priority"
                             aria-label={`Priority ${job.priority} of ${job.id}; change it`}
@@ -515,7 +522,8 @@ function Pending() {
                           </td>
                         </Show>
                         <td class="ls-right ls-col-menu">
-                          <void-dropdown-menu position="bottom-end">
+                          {/* a job that resumes is cancelled or held back from the Paused jobs list */}
+                          <void-dropdown-menu position="bottom-end" style={job.resumes ? "display: none" : undefined}>
                             <void-button
                               data-action="menu"
                               size="sm"
@@ -643,7 +651,7 @@ function PausedJobs() {
                           when={!job.resume_requested}
                           fallback={
                             <span class="ls-muted ls-small" data-field="resuming">
-                              {queue()?.paused ? "resumes when the queue does" : "resuming"}
+                              {queue()?.paused ? "resumes when the queue does" : job.server === "yield" ? "resumes in its turn" : "resuming"}
                             </span>
                           }
                         >

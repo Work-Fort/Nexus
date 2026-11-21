@@ -69,7 +69,7 @@ func (s *Service) forecast(ctx context.Context) (*forecast, error) {
 	if err != nil {
 		return nil, err
 	}
-	pending, err := s.store.PendingInOrder(ctx, key)
+	pending, err := s.waiting(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +208,9 @@ type PauseResult struct {
 	Server string `json:"server"`
 	Step   string `json:"step"`
 	// Wait: what the pause waits for. "unit": the tool finishes the unit it is on.
-	// "step": the tool reports no progress, so the step runs to its end. "": nothing.
+	// "unit-or-step": the tool has reported nothing yet; at the next unit boundary if it
+	// reports progress, otherwise when the step ends. "tasks": the tool is asked by file
+	// and exits by itself. "": nothing.
 	Wait string `json:"wait,omitempty"`
 	// LosesUnit: the unit in flight is thrown away and done again on resume.
 	// RestartsStep: the tool cannot resume, so the whole step starts again on resume.
@@ -253,10 +255,12 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 		return nil, domain.ErrPauseNotResumable
 	case s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Pause == domain.PauseByFile:
 		res.Wait = "tasks" // the tool is asked by file and exits by itself
-	case job.Run.Steps[cur].Progress != nil:
-		res.Wait = "unit"
+	case job.Run.Steps[cur].Progress != nil || job.Run.Steps[cur].ProgressSeen:
+		res.Wait = "unit" // it reports progress (now, or in an earlier attempt of this step)
 	default:
-		res.Wait = "step"
+		// nothing reported yet: at the next unit if the tool turns out to report, else
+		// when the step ends
+		res.Wait = "unit-or-step"
 	}
 	b, err := json.Marshal(jobPause{Job: id, PauseRequest: domain.PauseRequest{Mode: mode, Server: server, At: time.Now().UTC()}})
 	if err != nil {
@@ -281,6 +285,10 @@ type ResumeResult struct {
 	// Step is the step that runs again; RestartsStep: from its beginning (the tool cannot resume).
 	Step         string `json:"step,omitempty"`
 	RestartsStep bool   `json:"restarts_step"`
+	// InTurn: the job yielded the server when it was paused, so it does not run next: it
+	// waits in the order by its priority, like a pending job. Ahead: jobs before it now.
+	InTurn bool `json:"in_turn"`
+	Ahead  int  `json:"ahead"`
 }
 
 // ResumeJob lets a paused job run again, or takes back a pause that has not happened yet.
@@ -312,7 +320,17 @@ func (s *Service) ResumeJob(ctx context.Context, id string) (*ResumeResult, erro
 		return nil, err
 	}
 	_, res.QueuePaused, _ = s.store.GetSetting(ctx, keyPaused)
-	s.log.Info("job resume requested", "job", id)
+	if job.Run.Pause != nil && job.Run.Pause.Server == domain.ServerYield {
+		res.InTurn = true
+		if entries, err := s.Order(ctx); err == nil {
+			for _, e := range entries {
+				if e.ID == id {
+					res.Ahead = e.Index - 1
+				}
+			}
+		}
+	}
+	s.log.Info("job resume requested", "job", id, "in_turn", res.InTurn)
 	s.runner.wake()
 	s.changes.bump()
 	return res, nil

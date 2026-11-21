@@ -275,7 +275,7 @@ func Commands(base func() string) []*cobra.Command {
 			case r.Wait == "unit":
 				_, _ = fmt.Fprintf(out, "pausing %s after the current unit of step %s\n", r.Job, r.Step)
 			default:
-				_, _ = fmt.Fprintf(out, "pausing %s when step %s ends: its tool reports no progress, so it is not stopped mid-step (use --now to stop it at once)\n", r.Job, r.Step)
+				_, _ = fmt.Fprintf(out, "pausing %s in step %s: at the next unit boundary if the tool reports progress (it has reported none yet), otherwise when the step ends (use --now to stop it at once)\n", r.Job, r.Step)
 			}
 			if r.Server == "yield" {
 				_, _ = fmt.Fprintln(out, "the baseline is then restored and other jobs run; the variant is installed again on resume")
@@ -288,12 +288,23 @@ func Commands(base func() string) []*cobra.Command {
 	pauseJob.Flags().BoolVar(&pauseYield, "yield", false, "restore the baseline and let other jobs run while this one is paused (default: hold the server)")
 
 	resumeJob := &cobra.Command{Use: "resume-job ID", Short: "Resume a paused job (or take back a pause that has not happened yet)", Args: cobra.ExactArgs(1),
+		Long: `Resume a paused job, or take back a pause that has not happened yet.
+
+A job paused with the server held (the default) is the runner's own: it runs next, as soon
+as the runner is free, ahead of every pending job.
+
+A job paused with --yield gave the server and its turn away: on resume it waits in the
+order like a pending job (priority, then position, then submit time) and runs when it is
+first. It keeps its results and continues where it stopped. "nexus order" lists it with
+the mark "resumes".`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var r struct {
 				Job, Step    string
 				Withdrawn    bool
 				QueuePaused  bool `json:"queue_paused"`
 				RestartsStep bool `json:"restarts_step"`
+				InTurn       bool `json:"in_turn"`
+				Ahead        int
 			}
 			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/"+url.PathEscape(args[0])+"/resume", nil, &r); err != nil {
 				return err
@@ -308,6 +319,9 @@ func Commands(base func() string) []*cobra.Command {
 				_, _ = fmt.Fprintf(out, "resuming %s: step %s runs again and continues from its finished units\n", r.Job, r.Step)
 			default:
 				_, _ = fmt.Fprintf(out, "resuming %s with its next step\n", r.Job)
+			}
+			if r.InTurn {
+				_, _ = fmt.Fprintf(out, "it yielded the server, so it waits for its turn by priority: %d job(s) run before it (nexus order)\n", r.Ahead)
 			}
 			if r.QueuePaused && !r.Withdrawn {
 				_, _ = fmt.Fprintln(out, "the queue is paused: the job resumes when the queue does (nexus resume)")
@@ -367,6 +381,7 @@ func Commands(base func() string) []*cobra.Command {
 					Server        string `json:"server"`
 					RestartBefore bool   `json:"restart_before"`
 					ImageAbsent   bool   `json:"image_absent"`
+					Resumes       bool   `json:"resumes"`
 				} `json:"jobs"`
 			}
 			if err := c().JSON(cmd.Context(), http.MethodGet, "/v1/queue/order", nil, &page); err != nil {
@@ -382,6 +397,9 @@ func Commands(base func() string) []*cobra.Command {
 				server := j.Server
 				if j.ImageAbsent {
 					server += " (image not built yet)"
+				}
+				if j.Resumes {
+					server += " (resumes)"
 				}
 				_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\t%s\n", j.Index, mark, j.Priority, j.ID, j.Owner, server)
 			}

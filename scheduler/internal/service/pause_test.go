@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nexus/internal/domain"
+	"nexus/internal/service"
 )
 
 // stepWith waits (inside a run hook) until the running step of a job satisfies ok.
@@ -149,7 +150,7 @@ func TestPauseJobGracefulWithoutProgress(t *testing.T) {
 	sawPausing := false
 	e.run(e.is("two", domain.JobPaused), func() {
 		res, err := e.svc.PauseJob(ctx, "two", domain.PauseGraceful, domain.ServerHold)
-		if err != nil || res.Wait != "step" {
+		if err != nil || res.Wait != "unit-or-step" {
 			t.Errorf("pause: %+v %v", res, err)
 		}
 		for i := 0; i < 50 && !sawPausing; i++ {
@@ -305,4 +306,129 @@ func TestCancelAPausedJobAndRefusals(t *testing.T) {
 		t.Errorf("queue state after the cancel: %+v", q.PausedJobs)
 	}
 	e.assertBaseline()
+}
+
+// A job that yielded the server gave its turn away: on resume it waits in the order by its
+// priority. A job that holds the server runs next, whatever waits.
+func TestYieldedJobResumesInItsTurn(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.add("low", ram16, 0, "--spans", "30", "--sleep", "0.2", "--progress", "yes")
+	e.run(e.is("low", domain.JobPaused), func() {
+		e.stepWith("low", func(s domain.StepResult) bool { return s.Progress != nil && s.Progress.Done >= 2 })
+		if _, err := e.svc.PauseJob(ctx, "low", "", domain.ServerYield); err != nil {
+			t.Error(err)
+		}
+	})
+	kept := len(spanFiles(e.job("low"), 0))
+	e.add("high", ram8, 9, "--spans", "3", "--sleep", "0.2")
+	e.add("same", ram16, 0) // same priority and configuration as the paused job, submitted later
+	e.add("lower", `"baseline"`, -5)
+	res, err := e.svc.ResumeJob(ctx, "low")
+	if err != nil || !res.InTurn || res.Ahead != 1 || res.RestartsStep {
+		t.Fatalf("resume: %+v %v", res, err)
+	}
+	order, err := e.svc.Order(ctx)
+	if err != nil || len(order) != 4 {
+		t.Fatalf("order: %+v %v", order, err)
+	}
+	got := ""
+	for _, en := range order {
+		got += en.ID
+		if en.Resumes {
+			got += "(resumes)"
+		}
+		got += " "
+	}
+	eq(t, "the order view", got, "high low(resumes) same lower ")
+	if q, _ := e.svc.Queue(ctx); len(q.PausedJobs) != 1 || !q.PausedJobs[0].ResumeRequested {
+		t.Errorf("paused jobs: %+v", q.PausedJobs)
+	}
+	e.write("order.log", "")
+	e.runAll()
+	for _, id := range []string{"high", "low", "same", "lower"} {
+		eq(t, id, e.job(id).State, domain.JobDone)
+	}
+	high, low, same := e.job("high"), e.job("low"), e.job("same")
+	if !high.FinishedAt.Before(*low.Run.Steps[0].FinishedAt) || !low.FinishedAt.Before(*same.StartedAt) {
+		t.Errorf("ran out of turn: high finished %v, low finished %v, same started %v", high.FinishedAt, low.FinishedAt, same.StartedAt)
+	}
+	eq(t, "resumes", low.Run.Steps[0].Resumes, 1)
+	eq(t, "spans", len(spanFiles(low, 0)), 30)
+	if kept < 3 {
+		t.Errorf("only %d spans were kept across the pause", kept)
+	}
+	e.assertBaseline()
+
+	// the plain pause: the job is the runner's and runs next, ahead of a higher priority
+	e.add("held", ram16, 0, "--spans", "20", "--sleep", "0.2", "--progress", "yes")
+	e.run(e.is("held", domain.JobPaused), func() {
+		e.stepWith("held", func(s domain.StepResult) bool { return s.Progress != nil && s.Progress.Done >= 1 })
+		if _, err := e.svc.PauseJob(ctx, "held", "", ""); err != nil {
+			t.Error(err)
+		}
+	})
+	e.add("high2", ram8, 9)
+	res, err = e.svc.ResumeJob(ctx, "held")
+	if err != nil || res.InTurn {
+		t.Fatalf("resume of a held job: %+v %v", res, err)
+	}
+	if order, _ := e.svc.Order(ctx); len(order) != 1 || order[0].ID != "high2" || order[0].Resumes {
+		t.Errorf("a held job is not in the order view: %+v", order)
+	}
+	e.runAll()
+	if held, high2 := e.job("held"), e.job("high2"); held.State != domain.JobDone || !held.FinishedAt.Before(*high2.StartedAt) {
+		t.Errorf("the held job did not run first: %v %v", held.FinishedAt, high2.StartedAt)
+	}
+}
+
+// The reply to a pause says what will happen, also before the tool has reported anything.
+func TestPauseReplyBeforeTheFirstProgress(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.add("early", `"baseline"`, 0, "--spans", "12", "--sleep", "0.6", "--progress", "yes")
+	var first *service.PauseResult
+	e.run(e.is("early", domain.JobPaused), func() {
+		// the hook runs as soon as the step runs: nothing is reported yet
+		res, err := e.svc.PauseJob(ctx, "early", "", "")
+		if err != nil {
+			t.Error(err)
+		}
+		first = res
+	})
+	if first == nil || (first.Wait != "unit-or-step" && first.Wait != "unit") {
+		t.Fatalf("reply: %+v", first)
+	}
+	step := e.job("early").Run.Steps[0]
+	if step.Progress == nil || step.Progress.Done == 0 || step.Progress.Done >= 12 || !step.ProgressSeen {
+		t.Errorf("paused at %+v: want a unit boundary inside the step", step.Progress)
+	}
+	// resumed: the same step again; its tool is known to report, so the reply is exact at once
+	if _, err := e.svc.ResumeJob(ctx, "early"); err != nil {
+		t.Fatal(err)
+	}
+	var second *service.PauseResult
+	e.run(func() bool { return second != nil && e.is("early", domain.JobPaused)() }, func() {
+		res, err := e.svc.PauseJob(ctx, "early", "", "")
+		if err != nil {
+			t.Error(err)
+		}
+		second = res
+	})
+	if second == nil || second.Wait != "unit" {
+		t.Errorf("reply for a step with a progress history: %+v", second)
+	}
+	// a tool that never reports: the same honest reply, and the pause comes when the step ends
+	e.submit(`{"id":"silent","owner":"tester","steps":[{"tool":"fake","args":["exp1","--spans","3","--sleep","0.3"]},{"tool":"fake","args":["exp1"]}]}`)
+	if _, err := e.svc.Cancel(ctx, "early"); err != nil {
+		t.Fatal(err)
+	}
+	var third *service.PauseResult
+	e.run(e.is("silent", domain.JobPaused), func() {
+		third, _ = e.svc.PauseJob(ctx, "silent", "", "")
+	})
+	if third == nil || third.Wait != "unit-or-step" {
+		t.Errorf("reply for a tool that reports nothing: %+v", third)
+	}
+	eq(t, "the silent step ran to its end", e.job("silent").Run.Steps[0].Outcome, domain.OutcomeOK)
 }

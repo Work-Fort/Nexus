@@ -30,7 +30,7 @@ Last updated: 2026-11-19.
 | 9 | Named states | Built and tested offline | A deploy between jobs, then a state made and applied on the test machine. |
 | 10 | Prometheus metrics | Built and tested offline | A scrape job on the machine's Prometheus (not part of this project). |
 | 11 | Server block for other model families | Done (proven on the test machine 2026-11-20) | Nothing. |
-| 12 | Images built on the machine | Built and tested offline | A build tool (from a recipe, not part of this milestone) and a deploy. |
+| 12 | Images built on the machine | Done (proven on the test machine 2026-11-20) | Nothing. |
 
 Open decisions are listed at the end.
 
@@ -114,6 +114,9 @@ memory.
   queue writes `pause.request`, the tool finishes what runs and exits 75 (a clean pause); `pause_wait`
   (default 30 min) then a stop by signal, recorded as forced; a withdrawn pause and a resume remove the
   file; status and the page say what is waited for and for how long
+- [x] A job that yielded the server resumes in its turn (priority, position, submit time), not ahead of
+  the queue; a job that holds the server still runs next; the order view marks it "resumes"
+- [x] The answer to `pause-job` says what will happen when the step has reported no progress yet
 
 **Exit test:** the ordering tests pass, including priority against batching and a move followed by a restart
 of the daemon.
@@ -349,8 +352,10 @@ chosen by jobs and states.
   afterwards, verified; `builds_images` marks a build tool
 - [x] Tests in the domain, the service over the fake machine, end to end and on the page; README and the
   example configuration
-- [ ] On the test machine: a build job runs with the model server stopped and leaves an image; a job
+- [x] On the test machine: a build job runs with the model server stopped and leaves an image; a job
   runs from it; the baseline is back and verified afterwards
+  Note: done on 2026-11-20: a build job ran with the server stopped and the server was restored; a job
+  then ran on a locally built `rel-` tag with `Pull=never` and its image id recorded.
 
 **Exit test:** an image built from source by a queue job serves a job's experiment, and its id is in that
 job's record.

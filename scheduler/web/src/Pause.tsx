@@ -7,7 +7,8 @@ export async function resumePaused(id: string) {
   const r = await act("Resume", () => api.resumeJob(id));
   if (!r) return;
   const what = r.restarts_step ? `step ${r.step} starts from the beginning` : r.step ? `step ${r.step} continues from its finished units` : "its next step starts";
-  toast(`${r.job}: ${what}${r.queue_paused ? ", when the queue is resumed" : ""}.`);
+  const turn = r.in_turn ? (r.ahead ? `, in its turn: ${r.ahead} ${r.ahead === 1 ? "job runs" : "jobs run"} before it` : ", next") : "";
+  toast(`${r.job}: ${what}${turn}${r.queue_paused ? ", when the queue is resumed" : ""}.`);
 }
 
 // pauseJob asks for a pause and says back what was asked for.
@@ -20,6 +21,8 @@ async function pauseJob(id: string, now: boolean, server: string) {
       ? "Stopped now. The unit in flight is lost and is done again on resume."
       : r.wait === "tasks"
         ? "Its tool is asked to finish the tasks that are running and to start no new ones; the job pauses when it exits."
+        : r.wait === "unit-or-step"
+        ? "Pausing at the next unit boundary if its tool reports progress (none yet), otherwise when this step ends."
         : r.wait === "unit"
         ? "Pausing after the current unit."
         : "Pausing when this step ends: its tool reports no progress.";
@@ -79,7 +82,7 @@ export function PauseControls(props: { job: string }) {
             when={!j().resume_requested}
             fallback={
               <span class="ls-muted ls-small" data-field="resuming">
-                {q()?.paused ? "resumes when the queue does" : "resuming"}
+                {q()?.paused ? "resumes when the queue does" : j().server === "yield" ? "resumes in its turn" : "resuming"}
               </span>
             }
           >

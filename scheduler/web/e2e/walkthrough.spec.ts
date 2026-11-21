@@ -732,12 +732,30 @@ test("22 pause and resume a job", async ({ page }) => {
   await shot(page, "22e-job-paused-narrow");
   await page.setViewportSize({ width: 1360, height: 900 });
 
+  // a job that yielded resumes in its turn: behind a job of a higher priority, marked in the order
+  await d.api("POST", "/v1/queue/pause");
+  await d.submit(jobDoc("ahead", "baseline", 9, "--spans", "2"));
+  await button(paused.locator("tr[data-job='pz']"), "resume-job").click();
+  await expect(page.locator("void-toast-container")).toContainText("in its turn: 1 job runs before it");
+  await expect(paused.locator("tr[data-job='pz'] [data-field='resuming']")).toHaveText("resumes when the queue does");
+  await expectOrder(page, "ahead R pz"); // R: Gufo restarts for its variant
+  await expect(pendingRow(page, "pz").locator("[data-field='resumes']")).toHaveText("resumes");
+  await expect(button(pendingRow(page, "pz"), "menu")).toBeHidden(); // it is cancelled from the Paused jobs list
+  await shot(page, "22f-yielded-job-resumes-in-its-turn");
+  await d.api("POST", "/v1/queue/resume");
+  await d.waitJob("ahead", "done");
+  await d.waitJob("pz", "running");
+  await button(running, "pause-job").click();
+  await running.locator("void-dropdown-menu-item[data-action='pause-now-yield']").click();
+  await expect(paused.locator("tr[data-job='pz']")).toBeVisible({ timeout: 15_000 });
+  await d.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job);
+
   // a paused job can be cancelled from its row
   await button(paused.locator("tr[data-job='pz']"), "cancel").click();
   await expect(paused).toHaveCount(0);
   await expect(finishedRow(page, "pz")).toContainText("cancelled");
   const pz = await d.api("GET", "/v1/jobs/pz");
-  expect(pz.run.steps[0].resumes).toBe(2);
+  expect(pz.run.steps[0].resumes).toBe(3);
   expect(pz.spans.length).toBeGreaterThan(0); // its results were kept
 });
 

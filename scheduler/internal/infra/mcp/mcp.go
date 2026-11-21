@@ -127,7 +127,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_resume",
-		mcp.WithDescription("Resume a paused job: its current step runs again with the same output directory (a resumable tool continues from its finished units; restarts_step true means the step starts from the beginning) and the step record counts the resume. If the job was asked to pause but has not paused yet, the pause is taken back (withdrawn true). queue_paused true: the queue itself is paused, so the job resumes when the queue does. Refused for a job that is not paused."),
+		mcp.WithDescription("Resume a paused job: its current step runs again with the same output directory (a resumable tool continues from its finished units; restarts_step true means the step starts from the beginning) and the step record counts the resume. If the job was asked to pause but has not paused yet, the pause is taken back (withdrawn true). queue_paused true: the queue itself is paused, so the job resumes when the queue does. A job paused with server hold runs next, ahead of every pending job. A job paused with server yield gave its turn away: in_turn is true, and it waits in the order like a pending job (priority, then position, then submit time; ahead says how many jobs run before it now) and is listed by queue_order with resumes true. Refused for a job that is not paused."),
 		idArg,
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return result(svc.ResumeJob(ctx, req.GetString("id", "")))

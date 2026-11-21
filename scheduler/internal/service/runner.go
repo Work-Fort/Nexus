@@ -217,7 +217,7 @@ func (r *Runner) Run(ctx context.Context) {
 		r.log.Info("runner stopped; the running step is left for the next daemon to take over")
 		return
 	}
-	if _, held, _ := r.pausedJobs(work, false); held {
+	if _, held, _, _ := r.pausedJobs(work, false); held {
 		r.log.Info("runner stopped; a paused job holds the server, so the variant stays installed")
 		return
 	}
@@ -238,7 +238,10 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	// Paused jobs: a cancelled one is finished here; one asked to resume runs next (not
 	// while the queue itself is paused); one that holds the server keeps every other job
 	// waiting and the variant installed.
-	resume, held, err := r.pausedJobs(work, !queuePaused)
+	//
+	// A job that yielded the server gave its turn away: asked to resume, it waits in the
+	// order like a pending job (priority, position, submit time) and runs when it is first.
+	resume, held, yielded, err := r.pausedJobs(work, !queuePaused)
 	if err != nil {
 		return false, err
 	}
@@ -266,6 +269,15 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 		return false, nil
 	}
 	job, err = r.store.NextPending(work, installedKey(r.ms))
+	if back := firstOf(yielded, installedKey(r.ms)); back != nil && (job == nil || domain.RunsBefore(back, job, installedKey(r.ms))) {
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return false, err
+		}
+		if err := r.unpause(work, back); err != nil {
+			return false, err
+		}
+		return true, r.runJob(ctx, work, back, true)
+	}
 	if errors.Is(err, domain.ErrNotFound) {
 		// The queue is empty: the machine goes to its idle configuration and stays there.
 		_, err := r.restoreIdle(work, false)
@@ -787,7 +799,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 	if att == nil {
 		now := time.Now().UTC()
 		rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
-		rec.Progress = nil // a step that runs again reports again
+		rec.Progress = nil // a step that runs again reports again (ProgressSeen stays)
 		rec.PauseAsked, rec.PauseForced = nil, false
 		_ = r.spans.ClearPause(work, out) // a request left by the pause this step is resumed from
 		rec.Unit, rec.StatusFile, rec.Attached = "", "", 0
@@ -1017,7 +1029,7 @@ func (r *Runner) readProgress(rec *domain.StepResult) {
 		return
 	}
 	p = p.Observe(rec.Progress, time.Now().UTC())
-	rec.Progress = &p
+	rec.Progress, rec.ProgressSeen = &p, true
 }
 
 // runJob takes one job from installing to its end state.
@@ -1292,10 +1304,13 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 // pausedJobs looks at the paused jobs. A cancelled one is finished (and the baseline
 // restored if it held the server). It returns the first job asked to resume, when
 // mayResume, and whether a job that is not about to resume holds the server.
-func (r *Runner) pausedJobs(work context.Context, mayResume bool) (resume *domain.Job, held bool, err error) {
+//
+// A job asked to resume: one that holds the server is returned as resume and runs next;
+// one that yielded it is returned in yielded and takes its place in the order.
+func (r *Runner) pausedJobs(work context.Context, mayResume bool) (resume *domain.Job, held bool, yielded []*domain.Job, err error) {
 	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50})
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	for _, job := range jobs {
 		holds := job.Run.Pause == nil || job.Run.Pause.Server != domain.ServerYield
@@ -1311,17 +1326,34 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool) (resume *domai
 			_ = r.store.DeleteSetting(work, keyJobResume+job.ID)
 			r.log.Info("paused job cancelled", "job", job.ID)
 			if err := r.finish(work, job, domain.JobCancelled, domain.CodeCancelled, holds); err != nil {
-				return nil, false, err
+				return nil, false, nil, err
 			}
 			continue
 		}
-		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want && mayResume && resume == nil {
-			resume = job
-			continue
+		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want && mayResume {
+			if !holds {
+				yielded = append(yielded, job)
+				continue
+			}
+			if resume == nil {
+				resume = job
+				continue
+			}
 		}
 		held = held || holds
 	}
-	return resume, held, nil
+	return resume, held, yielded, nil
+}
+
+// firstOf returns the job that runs first among jobs, or nil.
+func firstOf(jobs []*domain.Job, key string) *domain.Job {
+	var best *domain.Job
+	for _, j := range jobs {
+		if best == nil || domain.RunsBefore(j, best, key) {
+			best = j
+		}
+	}
+	return best
 }
 
 // unpause takes a paused job back: the step that was stopped runs again with the same

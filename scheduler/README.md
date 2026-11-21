@@ -544,6 +544,10 @@ ID` pauses the **job that is running**, part-way, and keeps its results:
   SIGKILL after the grace period). Status and the page say "pausing after the current
   span". A tool that writes no progress file is not stopped mid-step: the pause takes
   effect when the step ends (and if that was the last step, the job simply finishes).
+  The answer to `pause-job` says which it will be. When the step has not reported anything
+  yet, it says "at the next unit boundary if the tool reports progress, otherwise when the
+  step ends"; when the step reported progress before (now, or before an earlier pause of
+  the same step), it says "after the current unit".
 - **`--now`.** The step is stopped at once. The unit in flight is lost and is done again on
   resume; the confirmation says so.
 - Only tools marked `resumable` can be paused mid-step. For any other tool a graceful
@@ -582,6 +586,20 @@ While a job is paused, the server is either held or yielded, chosen per pause:
   restart of the daemon and under a paused queue.
 - **`--yield`:** the baseline is restored and other jobs run. The variant is installed again
   on resume.
+
+**Resuming.** The two cases differ:
+
+- A job paused with the server **held** is the runner's own. `resume-job` makes it run next,
+  as soon as the runner is free, ahead of every pending job, whatever their priority: it
+  must not starve while it keeps the server.
+- A job paused with **`--yield`** gave the server and its turn away. `resume-job` puts it
+  back into the order like a pending job: by priority, then position, then (as for any
+  job) a configuration that is already installed, then submit time. It stays `paused`
+  until its turn comes, keeps its results, and continues where it stopped. `nexus
+  order` and the page's Pending list show it with the mark "resumes"
+  (`resumes: true` in `/v1/queue/order`), and the answer to `resume-job` says how many jobs
+  run before it (`in_turn`, `ahead`). Its priority and position are the ones it had; they
+  cannot be changed while it is paused.
 
 A paused job has state `paused`. `nexus resume-job ID` runs its current step again with
 the same `--out` directory (a resumable tool skips its finished units) and counts the resume
