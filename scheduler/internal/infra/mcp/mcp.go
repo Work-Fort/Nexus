@@ -134,7 +134,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_reprioritize",
-		mcp.WithDescription("Change the priority of a pending job (integer -100 to 100; higher runs first; ties run in submit order unless moved with job_move). Refused for a job that is running or finished: priority never pre-empts a running job. Returns the job."),
+		mcp.WithDescription("Change the priority of a pending job, or of a paused job that waits for its turn to resume (integer -100 to 100; higher runs first; ties run in submit order unless moved with job_move). Refused for a job that is running, finished, or paused without a resume request: priority never pre-empts a running job. Returns the job."),
 		idArg,
 		mcp.WithNumber("priority", mcp.Required(), mcp.Description("The new priority, -100 to 100")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -150,7 +150,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_move",
-		mcp.WithDescription("Move a pending job within its priority level: to \"top\" or \"bottom\", or \"before\" / \"after\" another pending job with the same priority (ref). A move never crosses priority levels (use job_reprioritize for that) and never interrupts a running job. Returns the job; queue_order shows the new order."),
+		mcp.WithDescription("Move a pending job, or a paused job that waits for its turn to resume, within its priority level: to \"top\" or \"bottom\", or \"before\" / \"after\" another pending job with the same priority (ref). A move never crosses priority levels (use job_reprioritize for that) and never interrupts a running job. Returns the job; queue_order shows the new order."),
 		idArg,
 		mcp.WithString("to", mcp.Required(), mcp.Enum("top", "bottom", "before", "after"), mcp.Description("Where to put the job")),
 		mcp.WithString("ref", mcp.Description("The other job's id, for before and after")),
@@ -242,7 +242,7 @@ func result(v any, err error) (*mcp.CallToolResult, error) {
 		case errors.Is(err, domain.ErrAlreadyExists):
 			return mcp.NewToolResultError("a job with this id already exists; ids are never reused"), nil
 		case errors.Is(err, domain.ErrNotPending):
-			return mcp.NewToolResultError("the job is not pending; only a pending job can be reprioritized or moved"), nil
+			return mcp.NewToolResultError("the job is not pending and does not wait to resume; only a pending job, or a paused job that waits for its turn to resume, can be reprioritized or moved"), nil
 		case errors.Is(err, domain.ErrNotRequeueable):
 			return mcp.NewToolResultError("only a failed or cancelled job can be requeued"), nil
 		case errors.Is(err, domain.ErrAlreadyFinished):

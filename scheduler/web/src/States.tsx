@@ -37,7 +37,7 @@ export function States() {
   createEffect(on([seq, shown], load));
 
   const q = queue;
-  const busy = () => !!q()?.current_job || (!q()?.paused && (q()?.counts?.pending ?? 0) > 0) || !!q()?.held_by;
+  const busy = () => !!q()?.current_job || (!q()?.paused && (q()?.counts?.pending ?? 0) + (q()?.resuming ?? 0) > 0) || !!q()?.held_by;
   const installedNow = () =>
     q()?.installed === "state"
       ? q()!.installed_state!

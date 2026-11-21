@@ -194,18 +194,14 @@ func (s *Service) DryRun(ctx context.Context, raw []byte) (*DryRun, error) {
 // Move changes a pending job's place within its priority level: to "top", "bottom", or
 // "before" / "after" the pending job ref of the same priority.
 func (s *Service) Move(ctx context.Context, id, to, ref string) (*domain.Job, error) {
-	job, err := s.store.GetJob(ctx, id)
-	if err != nil {
+	if err := s.mayReorder(ctx, id); err != nil {
 		return nil, err
-	}
-	if job.State != domain.JobPending {
-		return nil, domain.ErrNotPending
 	}
 	key, err := s.installedKey(ctx)
 	if err != nil {
 		return nil, err
 	}
-	pending, err := s.store.PendingInOrder(ctx, key)
+	pending, err := s.waiting(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -305,4 +301,22 @@ func (s *Service) localImageAbsent(ctx context.Context, spec domain.ServerSpec) 
 type imageSeen struct {
 	at     time.Time
 	absent bool
+}
+
+// mayReorder says whether a job's priority and position may be changed: a pending job, or
+// a paused one that waits in the order for its turn to resume.
+func (s *Service) mayReorder(ctx context.Context, id string) error {
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return err
+	}
+	if job.State == domain.JobPending {
+		return nil
+	}
+	if job.State == domain.JobPaused && !job.CancelRequested && job.Run.Pause != nil && job.Run.Pause.Server == domain.ServerYield {
+		if _, want, _ := s.store.GetSetting(ctx, keyJobResume+id); want {
+			return nil
+		}
+	}
+	return domain.ErrNotPending
 }

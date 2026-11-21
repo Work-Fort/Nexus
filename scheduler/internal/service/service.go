@@ -333,9 +333,13 @@ func (s *Service) Reprioritize(ctx context.Context, id string, priority int) (*d
 	if !domain.ValidPriority(priority) {
 		return nil, &domain.ValidationError{Problems: []string{fmt.Sprintf("priority: an integer from %d to %d", domain.MinPriority, domain.MaxPriority)}}
 	}
+	if err := s.mayReorder(ctx, id); err != nil {
+		return nil, err
+	}
 	if err := s.store.SetPriority(ctx, id, priority); err != nil {
 		return nil, err
 	}
+	s.changes.bump()
 	s.log.Info("job reprioritized", "job", id, "priority", priority)
 	return s.store.GetJob(ctx, id)
 }
@@ -421,6 +425,9 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 				pj.Server, pj.At, pj.Step = p.Server, p.At, p.Step
 			}
 			_, pj.ResumeRequested, _ = s.store.GetSetting(ctx, keyJobResume+j.ID)
+			if pj.ResumeRequested && pj.Server == domain.ServerYield && !j.CancelRequested {
+				q.Resuming++ // it waits for its turn, like a pending job
+			}
 			if pj.Server == domain.ServerHold && q.HeldBy == "" {
 				q.HeldBy = j.ID
 			}

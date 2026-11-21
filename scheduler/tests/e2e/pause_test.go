@@ -145,3 +145,87 @@ func TestPauseWaitsAcrossADaemonRestart(t *testing.T) {
 	}
 	d.WaitQueue("baseline", baselineIdle)
 }
+
+// A job that waits for its turn to resume is reprioritised and moved over the command
+// line, the REST API and MCP like a pending job, and the queue state counts it.
+func TestReorderAJobThatWaitsToResume(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	runningStep(t, d, "ry", "--spans", "30", "--sleep", "0.2", "--progress", "yes")
+	if code, res := d.API("POST", "/v1/jobs/ry/pause?now=true&server=yield", ""); code != 200 {
+		t.Fatalf("pause: %d %v", code, res)
+	}
+	d.WaitJob("ry", "paused")
+	d.WaitQueue("baseline restored for the yield", func(q map[string]any) bool { return q["installed"] == "baseline" && q["held_by"] == nil })
+	if code, res := d.API("POST", "/v1/queue/pause", ""); code != 200 {
+		t.Fatalf("queue pause: %d %v", code, res)
+	}
+	for _, id := range []string{"n1", "n2"} {
+		if code, out := d.API("POST", "/v1/jobs", jobDoc(id, ram16, 0, "--spans", "2")); code != 201 {
+			t.Fatalf("submit: %d %v", code, out)
+		}
+	}
+	if out, code := d.CLI("reprioritize", "ry", "5"); code == 0 || !strings.Contains(out, "waits for its turn to resume") {
+		t.Errorf("reprioritize of a paused job with no resume request: %d %s", code, out)
+	}
+	if code, _ := d.API("POST", "/v1/jobs/ry/move", `{"to":"bottom"}`); code != 409 {
+		t.Errorf("move of a paused job with no resume request: %d", code)
+	}
+	if out, code := d.CLI("resume-job", "ry"); code != 0 {
+		t.Fatalf("resume-job: %d %s", code, out)
+	}
+	ids := func() string {
+		_, o := d.API("GET", "/v1/queue/order", "")
+		out := []string{}
+		for _, j := range o["jobs"].([]any) {
+			out = append(out, j.(map[string]any)["id"].(string))
+		}
+		return strings.Join(out, " ")
+	}
+	is := func(what, want string) {
+		t.Helper()
+		if got := ids(); got != want {
+			t.Errorf("%s: order %q, want %q", what, got, want)
+		}
+	}
+	is("at first", "ry n1 n2")
+	_, q := d.API("GET", "/v1/queue", "")
+	if q["resuming"] != 1.0 || q["counts"].(map[string]any)["pending"] != 2.0 {
+		t.Errorf("queue state: resuming %v, counts %v", q["resuming"], q["counts"])
+	}
+	if out, code := d.CLI("move", "ry", "bottom"); code != 0 {
+		t.Fatalf("move: %d %s", code, out)
+	}
+	is("moved over the command line", "n1 n2 ry")
+	if code, res := d.API("POST", "/v1/jobs/ry/move", `{"to":"before","ref":"n2"}`); code != 200 {
+		t.Fatalf("move over REST: %d %v", code, res)
+	}
+	is("moved over REST", "n1 ry n2")
+	if code, res := d.API("PUT", "/v1/jobs/ry/priority", `{"priority":-4}`); code != 200 || res["state"] != "paused" || res["priority"] != -4.0 {
+		t.Fatalf("priority over REST: %d %v", code, res)
+	}
+	is("behind new work", "n1 n2 ry")
+	m := d.StartMCP()
+	if _, text, isErr := m.Tool("job_reprioritize", map[string]any{"id": "ry", "priority": 8}); isErr {
+		t.Fatalf("job_reprioritize: %s", text)
+	}
+	is("ahead over MCP", "ry n1 n2")
+	if _, text, isErr := m.Tool("job_move", map[string]any{"id": "ry", "to": "top"}); isErr {
+		t.Fatalf("job_move: %s", text)
+	}
+	if code, res := d.API("POST", "/v1/queue/resume", ""); code != 200 {
+		t.Fatalf("queue resume: %d %v", code, res)
+	}
+	ry := d.WaitJob("ry", "done", "failed", "cancelled")
+	n1 := d.WaitJob("n1", "done", "failed", "cancelled")
+	d.WaitJob("n2", "done", "failed", "cancelled")
+	if ry["state"] != "done" || ry["priority"] != 8.0 || step0(ry)["resumes"] != 1.0 {
+		t.Errorf("ry: state %v, priority %v, resumes %v\n%s", ry["state"], ry["priority"], step0(ry)["resumes"], d.Log())
+	}
+	if ry["finished_at"].(string) > n1["started_at"].(string) {
+		t.Errorf("ry finished %v after n1 started %v: it did not run first", ry["finished_at"], n1["started_at"])
+	}
+	if _, q := d.API("GET", "/v1/queue", ""); q["resuming"] != nil {
+		t.Errorf("resuming after the run: %v", q["resuming"])
+	}
+}

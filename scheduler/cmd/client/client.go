@@ -329,7 +329,7 @@ the mark "resumes".`,
 			return nil
 		}}
 
-	reprioritize := &cobra.Command{Use: "reprioritize ID N", Short: "Change the priority of a pending job (-100 to 100; higher runs first)", Args: cobra.ExactArgs(2),
+	reprioritize := &cobra.Command{Use: "reprioritize ID N", Short: "Change the priority of a pending job, or of one waiting to resume (-100 to 100; higher runs first)", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n, err := strconv.Atoi(args[1])
 			if err != nil {
@@ -344,7 +344,7 @@ the mark "resumes".`,
 			return nil
 		}}
 
-	move := &cobra.Command{Use: "move ID top|bottom|before|after [REF]", Short: "Move a pending job within its priority level", Args: cobra.RangeArgs(2, 3),
+	move := &cobra.Command{Use: "move ID top|bottom|before|after [REF]", Short: "Move a pending job, or one waiting to resume, within its priority level", Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			req := map[string]string{"to": args[1]}
 			if len(args) == 3 {

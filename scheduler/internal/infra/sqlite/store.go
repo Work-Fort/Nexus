@@ -214,7 +214,9 @@ func (s *Store) UpdateJob(ctx context.Context, j *domain.Job) error {
 }
 
 func (s *Store) SetPriority(ctx context.Context, id string, priority int) error {
-	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET priority = ?, position = 0 WHERE id = ? AND state = ?", priority, id, int(domain.JobPending))
+	// pending, or paused: the service lets a paused job through only when it waits for
+	// its turn to resume
+	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET priority = ?, position = 0 WHERE id = ? AND state IN (?, ?)", priority, id, int(domain.JobPending), int(domain.JobPaused))
 	if err != nil {
 		return fmt.Errorf("set priority of %s: %w", id, err)
 	}
@@ -362,7 +364,7 @@ func (s *Store) SetPositions(ctx context.Context, positions map[string]int) erro
 	}
 	defer func() { _ = tx.Rollback() }()
 	for id, pos := range positions {
-		res, err := tx.ExecContext(ctx, "UPDATE jobs SET position = ? WHERE id = ? AND state = ?", pos, id, int(domain.JobPending))
+		res, err := tx.ExecContext(ctx, "UPDATE jobs SET position = ? WHERE id = ? AND state IN (?, ?)", pos, id, int(domain.JobPending), int(domain.JobPaused))
 		if err != nil {
 			return fmt.Errorf("set position of %s: %w", id, err)
 		}

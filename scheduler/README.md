@@ -598,8 +598,13 @@ While a job is paused, the server is either held or yielded, chosen per pause:
   until its turn comes, keeps its results, and continues where it stopped. `nexus
   order` and the page's Pending list show it with the mark "resumes"
   (`resumes: true` in `/v1/queue/order`), and the answer to `resume-job` says how many jobs
-  run before it (`in_turn`, `ahead`). Its priority and position are the ones it had; they
-  cannot be changed while it is paused.
+  run before it (`in_turn`, `ahead`). Its priority and position are the ones it had, and
+  `reprioritize` and `move` (and the page's row controls) change them exactly as for a
+  pending job, so a long job that yielded can be put behind or ahead of new work. A paused
+  job with no resume request is not in the order and cannot be moved. The queue state
+  counts these jobs in `resuming`; the page's Pending figure and the "waiting" figure
+  include them ("3 waiting (1 resuming)"), while `counts.pending` stays the number of
+  jobs in the pending state.
 
 A paused job has state `paused`. `nexus resume-job ID` runs its current step again with
 the same `--out` directory (a resumable tool skips its finished units) and counts the resume

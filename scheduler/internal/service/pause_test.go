@@ -432,3 +432,67 @@ func TestPauseReplyBeforeTheFirstProgress(t *testing.T) {
 	}
 	eq(t, "the silent step ran to its end", e.job("silent").Run.Steps[0].Outcome, domain.OutcomeOK)
 }
+
+// A job that waits for its turn to resume is reprioritised and moved like a pending one;
+// a paused job that was not asked to resume is not.
+func TestResumingJobIsReorderedLikeAPendingOne(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.add("y", ram16, 0, "--spans", "20", "--sleep", "0.2", "--progress", "yes")
+	e.run(e.is("y", domain.JobPaused), func() {
+		e.stepWith("y", func(s domain.StepResult) bool { return s.Progress != nil && s.Progress.Done >= 1 })
+		if _, err := e.svc.PauseJob(ctx, "y", "", domain.ServerYield); err != nil {
+			t.Error(err)
+		}
+	})
+	e.add("a", ram16, 0)
+	e.add("b", ram16, 0)
+	if _, err := e.svc.Reprioritize(ctx, "y", 5); !errors.Is(err, domain.ErrNotPending) {
+		t.Errorf("a paused job that does not resume was reprioritised: %v", err)
+	}
+	if _, err := e.svc.Move(ctx, "y", domain.MoveBottom, ""); !errors.Is(err, domain.ErrNotPending) {
+		t.Errorf("a paused job that does not resume was moved: %v", err)
+	}
+	if _, err := e.svc.ResumeJob(ctx, "y"); err != nil {
+		t.Fatal(err)
+	}
+	ids := func() string {
+		order, err := e.svc.Order(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, en := range order {
+			out = append(out, en.ID)
+		}
+		return strings.Join(out, " ")
+	}
+	eq(t, "at first", ids(), "y a b")
+	if q, _ := e.svc.Queue(ctx); q.Resuming != 1 || q.Counts["pending"] != 2 {
+		t.Errorf("counts: %d resuming, %d pending", q.Resuming, q.Counts["pending"])
+	}
+	if _, err := e.svc.Move(ctx, "y", domain.MoveBottom, ""); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "moved to the bottom", ids(), "a b y")
+	if _, err := e.svc.Move(ctx, "b", domain.MoveAfter, "y"); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "a pending job moved behind it", ids(), "a y b")
+	if j, err := e.svc.Reprioritize(ctx, "y", -3); err != nil || j.Priority != -3 || j.State != domain.JobPaused {
+		t.Fatalf("reprioritize: %+v %v", j, err)
+	}
+	eq(t, "behind new work", ids(), "a b y")
+	if _, err := e.svc.Reprioritize(ctx, "y", 7); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "ahead of it", ids(), "y a b")
+	e.runAll()
+	y, a := e.job("y"), e.job("a")
+	eq(t, "y", y.State, domain.JobDone)
+	eq(t, "its priority", y.Priority, 7)
+	eq(t, "resumes", y.Run.Steps[0].Resumes, 1)
+	if !y.FinishedAt.Before(*a.StartedAt) {
+		t.Error("the resuming job did not run where it was put")
+	}
+}

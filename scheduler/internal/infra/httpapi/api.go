@@ -69,7 +69,7 @@ func mapDomainErr(err error) error {
 	case errors.Is(err, domain.ErrAlreadyExists):
 		return huma.Error409Conflict("a job with this id already exists; ids are never reused")
 	case errors.Is(err, domain.ErrNotPending):
-		return huma.Error409Conflict("the job is not pending; only a pending job can be reprioritized or moved")
+		return huma.Error409Conflict("the job is not pending and does not wait to resume; only a pending job, or a paused job that waits for its turn to resume, can be reprioritized or moved")
 	case errors.Is(err, domain.ErrNotRequeueable):
 		return huma.Error409Conflict("only a failed or cancelled job can be requeued")
 	case errors.Is(err, domain.ErrAlreadyFinished):
@@ -265,7 +265,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPut, Path: "/v1/jobs/{id}/priority", OperationID: "reprioritize-job",
-		Summary: "Change the priority of a pending job"},
+		Summary: "Change the priority of a pending job, or of a paused job that waits for its turn to resume"},
 		func(ctx context.Context, in *struct {
 			ID   string `path:"id" maxLength:"48"`
 			Body struct {
@@ -279,7 +279,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/move", OperationID: "move-job",
-		Summary: "Move a pending job within its priority level: to the top or bottom, or before or after another pending job of the same priority"},
+		Summary: "Move a pending job (or a paused job that waits for its turn to resume) within its priority level: to the top or bottom, or before or after another pending job of the same priority"},
 		func(ctx context.Context, in *struct {
 			ID   string `path:"id" maxLength:"48"`
 			Body struct {

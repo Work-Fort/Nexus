@@ -365,6 +365,9 @@ type QueueState struct {
 	// "unit" (the tool finishes its current unit) or "step" (the step ends). PausedJobs:
 	// the paused jobs. HeldBy: the paused job that holds the server (no other job runs).
 	Pausing string `json:"pausing,omitempty"`
+	// Resuming: paused jobs that yielded the server and wait in the order for their turn
+	// to resume. They are not in Counts["pending"], but they will run.
+	Resuming int `json:"resuming,omitempty"`
 	// PausingSince: when the running tasks were asked to finish (Pausing is "tasks").
 	// PausingLimitSeconds: after that long the step is stopped by signal.
 	PausingSince        *time.Time  `json:"pausing_since,omitempty"`

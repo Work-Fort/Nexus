@@ -51,10 +51,12 @@ function Now() {
   const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Job paused" : serving() ? "Serving" : "Idle");
   const pausingWords = () => pausingNow(q());
   // the second half of the headline sentence
+  // jobs that will run: the pending ones and those that wait for their turn to resume
+  const waitingCount = () => (counts().pending ?? 0) + (q()?.resuming ?? 0);
   const haltWords: Record<string, string> = { foreign_unit: "the Gufo unit was changed by someone else" };
   const detail = () => {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
-    if (q()?.paused) return `${counts().pending ?? 0} waiting`;
+    if (q()?.paused) return `${waitingCount()} waiting${q()?.resuming ? ` (${q()!.resuming} resuming)` : ""}`;
     if (held()) return `${held()} holds Gufo`;
     if (serving()) return serving()!;
     // a unit someone else changed is headline news only when a job is about to run on it
@@ -229,8 +231,11 @@ function Now() {
       <section class="ls-figures" aria-label="Key figures">
         <div class="ls-figure" data-card="pending-count">
           <span class="ls-label">Pending</span>
-          <span class="ls-value ls-num">{counts().pending ?? 0}</span>
+          <span class="ls-value ls-num">{waitingCount()}</span>
           <span class="ls-muted ls-small">
+            <Show when={q()?.resuming}>
+              <span data-field="resuming-count">{q()?.resuming} resuming · </span>
+            </Show>
             {restarts()} Gufo {restarts() === 1 ? "restart" : "restarts"} ahead
           </span>
         </div>
@@ -487,7 +492,6 @@ function Pending() {
                         <td class="ls-right" data-label="Priority">
                           <void-button
                             data-action="priority"
-                            disabled={job.resumes}
                             size="sm"
                             title="Change priority"
                             aria-label={`Priority ${job.priority} of ${job.id}; change it`}
@@ -522,8 +526,7 @@ function Pending() {
                           </td>
                         </Show>
                         <td class="ls-right ls-col-menu">
-                          {/* a job that resumes is cancelled or held back from the Paused jobs list */}
-                          <void-dropdown-menu position="bottom-end" style={job.resumes ? "display: none" : undefined}>
+                          <void-dropdown-menu position="bottom-end">
                             <void-button
                               data-action="menu"
                               size="sm"

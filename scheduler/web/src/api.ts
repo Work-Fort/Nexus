@@ -149,6 +149,7 @@ export interface QueueState {
   state_when_idle?: string;
   state_failed?: string;
   state_failed_code?: string;
+  resuming?: number; // paused jobs that wait in the order for their turn to resume
   pausing_since?: string;
   pausing_limit_seconds?: number;
   pausing?: string; // a pause of the running job waits for "unit", "step" or "tasks"

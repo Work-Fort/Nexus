@@ -740,7 +740,15 @@ test("22 pause and resume a job", async ({ page }) => {
   await expect(paused.locator("tr[data-job='pz'] [data-field='resuming']")).toHaveText("resumes when the queue does");
   await expectOrder(page, "ahead R pz"); // R: Gufo restarts for its variant
   await expect(pendingRow(page, "pz").locator("[data-field='resumes']")).toHaveText("resumes");
-  await expect(button(pendingRow(page, "pz"), "menu")).toBeHidden(); // it is cancelled from the Paused jobs list
+  // it counts as waiting, and it is reprioritised and moved like a pending job
+  await expect(page.locator("[data-card='pending-count'] .ls-value")).toHaveText("2");
+  await expect(page.locator("[data-field='resuming-count']")).toContainText("1 resuming");
+  await expect(running.locator(".ls-headline")).toContainText("2 waiting (1 resuming)");
+  await expect(button(pendingRow(page, "pz"), "menu")).toBeVisible();
+  await d.api("PUT", "/v1/jobs/pz/priority", { priority: 20 });
+  await expect.poll(async () => (await d.api("GET", "/v1/queue/order")).jobs.map((j: any) => j.id).join(" ")).toBe("pz ahead");
+  await d.api("PUT", "/v1/jobs/pz/priority", { priority: 0 });
+  await expect.poll(async () => (await d.api("GET", "/v1/queue/order")).jobs.map((j: any) => j.id).join(" ")).toBe("ahead pz");
   await shot(page, "22f-yielded-job-resumes-in-its-turn");
   await d.api("POST", "/v1/queue/resume");
   await d.waitJob("ahead", "done");
