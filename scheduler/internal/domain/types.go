@@ -11,21 +11,42 @@ import (
 )
 
 // JobSpec is the job document a client submits (JSON).
+// Lanes a job can run in. The main lane runs one job at a time with the model server; the
+// background lane runs jobs that never touch the server (downloads, model moves) beside it.
+const (
+	LaneMain       = "main"
+	LaneBackground = "background"
+)
+
+// LaneName returns the lane of a job document: "background" when it says so, else "main"
+// (a job without a lane, or with "main", is a main job).
+func (s JobSpec) LaneName() string {
+	if s.Lane == LaneBackground {
+		return LaneBackground
+	}
+	return LaneMain
+}
+
 type JobSpec struct {
-	ID       string     `json:"id"`
-	Owner    string     `json:"owner"`
-	Priority int        `json:"priority"`
-	Notes    string     `json:"notes,omitempty"`
-	Server   ServerSpec `json:"server"`
-	Steps    []Step     `json:"steps"`
-	Guards   Guards     `json:"guards"`
-	Notify   Notify     `json:"notify"`
+	ID       string `json:"id"`
+	Owner    string `json:"owner"`
+	Priority int    `json:"priority"`
+	// Lane is "main" (the default, left out) or "background". See LaneName.
+	Lane   string     `json:"lane,omitempty"`
+	Notes  string     `json:"notes,omitempty"`
+	Server ServerSpec `json:"server"`
+	Steps  []Step     `json:"steps"`
+	Guards Guards     `json:"guards"`
+	Notify Notify     `json:"notify"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
 // A job never supplies a whole unit.
 type ServerSpec struct {
 	Baseline bool
+	// Any: a background job's server block. The job does not change the model server, does
+	// not restart it and does not check it; "any" is the only server a background job may name.
+	Any bool
 	// Stopped: the model server is stopped while the job runs (a build that needs the
 	// machine's memory and cores). The unit is the baseline unit.
 	Stopped  bool
@@ -66,6 +87,9 @@ func (f FlagEdit) MarshalJSON() ([]byte, error) {
 }
 
 func (s ServerSpec) MarshalJSON() ([]byte, error) {
+	if s.Any {
+		return []byte(`"any"`), nil
+	}
 	if s.Stopped {
 		return []byte(`"stopped"`), nil
 	}
@@ -309,6 +333,8 @@ type Notification struct {
 type JobFilter struct {
 	States []JobState
 	Owner  string
+	// Lane restricts the jobs to one lane ("main" or "background"); empty is every lane.
+	Lane string
 	// InstalledKey orders pending jobs as the runner will take them (see RunsBefore).
 	InstalledKey string
 	Limit        int
@@ -343,6 +369,11 @@ type QueueState struct {
 	CurrentStep    string     `json:"current_step,omitempty"`
 	CurrentSince   *time.Time `json:"current_since,omitempty"`
 	ElapsedSeconds float64    `json:"elapsed_seconds,omitempty"`
+	// Background: the background jobs working now (beside the current job). BackgroundPending
+	// counts the background jobs waiting for a slot; BackgroundSlots is limits.background_slots.
+	Background        []BackgroundRun `json:"background,omitempty"`
+	BackgroundPending int             `json:"background_pending,omitempty"`
+	BackgroundSlots   int             `json:"background_slots"`
 	// The memory guard's latest reading while a step runs, and the job's floor.
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`
@@ -447,9 +478,21 @@ type PauseInfo struct {
 	Step   string    `json:"step"` // the step that runs again on resume; empty when the next one has not started
 }
 
+// BackgroundRun is a background job that is working now: its state and the step it runs.
+type BackgroundRun struct {
+	ID    string     `json:"id"`
+	Owner string     `json:"owner"`
+	State string     `json:"state"`
+	Step  string     `json:"step,omitempty"`
+	Since *time.Time `json:"since,omitempty"`
+	// Pausing: "tasks" while a pause waits for the running tasks to finish; empty otherwise.
+	Pausing string `json:"pausing,omitempty"`
+}
+
 // PausedJob is a paused job in the queue state.
 type PausedJob struct {
 	ID              string    `json:"id"`
+	Lane            string    `json:"lane,omitempty"`
 	Server          string    `json:"server"`
 	At              time.Time `json:"at"`
 	Step            string    `json:"step,omitempty"`

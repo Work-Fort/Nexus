@@ -47,7 +47,7 @@ func drain(t *testing.T, s domain.Store, installed string) string {
 	ctx := context.Background()
 	var order []string
 	for {
-		j, err := s.NextPending(ctx, installed)
+		j, err := s.NextPending(ctx, domain.LaneMain, installed)
 		if errors.Is(err, domain.ErrNotFound) {
 			return strings.Join(order, " ")
 		}
@@ -114,7 +114,7 @@ func TestSetPriorityOnlyWhilePending(t *testing.T) {
 	if err := s.SetPriority(ctx, "second", 7); err != nil {
 		t.Fatal(err)
 	}
-	if j, _ := s.NextPending(ctx, ""); j.ID != "second" || j.Priority != 7 {
+	if j, _ := s.NextPending(ctx, domain.LaneMain, ""); j.ID != "second" || j.Priority != 7 {
 		t.Errorf("next = %s (priority %d)", j.ID, j.Priority)
 	}
 	for _, st := range []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobDone, domain.JobCancelled} {
@@ -242,5 +242,49 @@ func TestDatabaseSurvivesReopen(t *testing.T) {
 	defer func() { _ = second.Close() }()
 	if j, err := second.GetJob(context.Background(), "kept"); err != nil || j.Priority != 4 {
 		t.Errorf("job lost across a reopen: %v", err)
+	}
+}
+
+// The lane is stored with each job: the listing, the next pending job and the counts see
+// only the lane asked for. A row written before the lane column existed is a main job.
+func TestLanesAreStoredAndSeparate(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	add(t, s, "m1", 0, baseline)
+	bg := &domain.Job{ID: "b1", Owner: "tester", SubmittedAt: clock, ServerKey: domain.ServerSpec{Any: true}.Key(),
+		Spec: domain.JobSpec{ID: "b1", Owner: "tester", Lane: domain.LaneBackground, Server: domain.ServerSpec{Any: true},
+			Steps: []domain.Step{{Tool: "fetch", Args: []string{"exp1"}}}}}
+	if err := s.CreateJob(ctx, bg); err != nil {
+		t.Fatal(err)
+	}
+	jobs, total, err := s.ListJobs(ctx, domain.JobFilter{Lane: domain.LaneBackground, Limit: 10})
+	if err != nil || total != 1 || len(jobs) != 1 || jobs[0].ID != "b1" {
+		t.Errorf("background listing: %d %v %v", total, jobs, err)
+	}
+	if next, err := s.NextPending(ctx, domain.LaneMain, ""); err != nil || next.ID != "m1" {
+		t.Errorf("next main: %v %v", next, err)
+	}
+	if next, err := s.NextPending(ctx, domain.LaneBackground, ""); err != nil || next.ID != "b1" {
+		t.Errorf("next background: %v %v", next, err)
+	}
+	if got, _ := s.PendingInOrder(ctx, domain.LaneBackground, ""); len(got) != 1 {
+		t.Errorf("background order: %d", len(got))
+	}
+	if c, _ := s.CountJobsIn(ctx, domain.LaneBackground); c[domain.JobPending] != 1 {
+		t.Errorf("background counts: %v", c)
+	}
+	if c, _ := s.CountJobsIn(ctx, domain.LaneMain); c[domain.JobPending] != 1 {
+		t.Errorf("main counts: %v", c)
+	}
+	db := s.(*sqlite.Store).DB()
+	if _, err := db.ExecContext(ctx, "INSERT INTO jobs (id, owner, priority, attempt, retry_of, state, server_key, submitted_at, spec, run) VALUES ('old', 'tester', 0, 1, '', 0, 'k', 1, '{\"owner\":\"tester\",\"steps\":[]}', '{}')"); err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.GetJob(ctx, "old")
+	if err != nil || old.Spec.LaneName() != domain.LaneMain {
+		t.Errorf("a row from before the lane is a main job: %v %v", old, err)
+	}
+	if got, _, _ := s.ListJobs(ctx, domain.JobFilter{Lane: domain.LaneBackground, Limit: 10}); len(got) != 1 {
+		t.Errorf("the old row is not in the background lane: %d", len(got))
 	}
 }

@@ -29,14 +29,17 @@ ap.add_argument("--honour-pause", action="store_true")
 ap.add_argument("--image-store", default="")
 ap.add_argument("--image", default="")
 ap.add_argument("--progress", default="no", choices=["no", "yes", "bad"])
+# a background-lane stand-in: it does not need the model server (none is started for it)
+ap.add_argument("--ignore-server", action="store_true")
 a = ap.parse_args()
-try:
-    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(a.base_url + "/health", timeout=5).read()
-    if a.no_server:
-        sys.exit(9)  # the model server answers during a step that runs with it stopped
-except Exception:
-    if not a.no_server:
-        sys.exit(7)
+if not a.ignore_server:
+    try:
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(a.base_url + "/health", timeout=5).read()
+        if a.no_server:
+            sys.exit(9)  # the model server answers during a step that runs with it stopped
+    except Exception:
+        if not a.no_server:
+            sys.exit(7)
 out = Path(a.out)
 (out / "spans").mkdir(parents=True, exist_ok=True)
 with open(out / "invocations", "a") as f:

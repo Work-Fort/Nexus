@@ -125,6 +125,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	fsm := &transitions{store: d.Store}
 	r := newRunner(cfg, d, fsm)
 	r.changes = changes
+	r.bg.changes = changes
 	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier}, r
 }
 
@@ -371,6 +372,10 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	// stay on a page until the next change.
 	seq := s.changes.Seq()
 	q := s.runner.snapshot()
+	q.BackgroundSlots = s.cfg.Policy.BackgroundSlots
+	if bgCounts, err := s.store.CountJobsIn(ctx, domain.LaneBackground); err == nil {
+		q.BackgroundPending = bgCounts[domain.JobPending]
+	}
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	ms, err := loadMachineState(ctx, s.store)
@@ -420,11 +425,16 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	if paused, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50}); err == nil {
 		for _, j := range paused {
-			pj := domain.PausedJob{ID: j.ID, Server: domain.ServerHold}
+			pj := domain.PausedJob{ID: j.ID, Server: domain.ServerHold, Lane: j.Spec.LaneName()}
 			if p := j.Run.Pause; p != nil {
 				pj.Server, pj.At, pj.Step = p.Server, p.At, p.Step
 			}
 			_, pj.ResumeRequested, _ = s.store.GetSetting(ctx, keyJobResume+j.ID)
+			if pj.Lane == domain.LaneBackground {
+				// a background job holds nothing: it is listed, and does not hold the queue
+				q.PausedJobs = append(q.PausedJobs, pj)
+				continue
+			}
 			if pj.ResumeRequested && pj.Server == domain.ServerYield && !j.CancelRequested {
 				q.Resuming++ // it waits for its turn, like a pending job
 			}
@@ -540,6 +550,8 @@ type JobSummary struct {
 	SubmittedAt time.Time         `json:"submitted_at"`
 	StartedAt   *time.Time        `json:"started_at,omitempty"`
 	FinishedAt  *time.Time        `json:"finished_at,omitempty"`
+	// Lane is set for a background job only; a main job's summary is as it was.
+	Lane string `json:"lane,omitempty"`
 }
 
 // Summarize builds the short form of a job.
@@ -551,6 +563,12 @@ func Summarize(j *domain.Job) JobSummary {
 	}
 	if j.Spec.Server.Stopped {
 		s.Server = "stopped"
+	}
+	if j.Spec.Server.Any {
+		s.Server = "any"
+	}
+	if j.Spec.LaneName() == domain.LaneBackground {
+		s.Lane = domain.LaneBackground
 	}
 	for _, rec := range j.Run.Steps {
 		if rec.Final() {

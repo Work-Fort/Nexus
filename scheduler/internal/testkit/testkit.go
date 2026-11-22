@@ -90,6 +90,7 @@ func Policy(port int) *domain.Policy {
 	return &domain.Policy{
 		Tools: map[string]domain.Tool{
 			"fake":  FakeTool(true),
+			"fetch": FakeTool(true), // a background-lane tool (see BackgroundTools)
 			"plain": FakeTool(false),
 			"build": buildTool(),
 			"multi": multiTool(),
@@ -106,5 +107,7 @@ func Policy(port int) *domain.Policy {
 		ServerBaseURL:      "http://localhost:" + strconv.Itoa(port),
 		DefaultTopic:       "test-topic",
 		DefaultGuards:      domain.Guards{MinMemAvailableGiB: 6, StepTimeoutMin: 180, JobTimeoutMin: 720},
+		BackgroundTools:    []string{"fetch"},
+		BackgroundSlots:    1,
 	}
 }

@@ -86,7 +86,7 @@ func execTokens(lines []string, start, end int) [][]string {
 // RenderUnit applies a job's server edits to the baseline unit text. A flag the baseline has
 // is changed in place; a new flag is added at the end of the command, in name order.
 func RenderUnit(baseline string, s ServerSpec) (string, error) {
-	if s.Baseline || s.Stopped {
+	if s.Baseline || s.Stopped || s.Any {
 		return baseline, nil // a stopped server keeps the baseline unit
 	}
 	lines := strings.Split(baseline, "\n")

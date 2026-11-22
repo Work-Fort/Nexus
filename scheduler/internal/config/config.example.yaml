@@ -72,6 +72,11 @@ limits:
   # fails with image_absent before anything is touched. An empty name turns this off.
   local_image_name: ""    # for example localhost/gufo-runtime
   local_image_tags: []    # for example ["^(main|pr)-[0-9a-f]{12}$"]
+  # The background lane: jobs with "lane": "background" run beside the main lane and never
+  # touch the model server (their server is left out or "any"). Every step's tool must be
+  # in background_tools. Up to background_slots of them run at once (1 to 8, default 1).
+  background_tools: ["model_fetch", "model_store"]
+  background_slots: 1
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results

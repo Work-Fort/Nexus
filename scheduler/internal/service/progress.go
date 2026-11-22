@@ -16,7 +16,7 @@ const historyJobs = 300
 // markRun notes the start of a run of the queue: called before a job is added, it sets
 // the start when the queue is empty and idle at that moment.
 func (s *Service) markRun(ctx context.Context) {
-	counts, err := s.store.CountJobs(ctx)
+	counts, err := s.store.CountJobsIn(ctx, domain.LaneMain)
 	if err != nil {
 		return
 	}
@@ -61,7 +61,7 @@ func (s *Service) forecast(ctx context.Context) (*forecast, error) {
 	finishedAll := counts[domain.JobDone] + counts[domain.JobFailed] + counts[domain.JobCancelled]
 	hist := s.history(ctx, finishedAll)
 
-	active, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting, domain.JobRestoring}, Limit: 1})
+	active, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting, domain.JobRestoring}, Lane: domain.LaneMain, Limit: 1})
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +73,7 @@ func (s *Service) forecast(ctx context.Context) (*forecast, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &forecast{entries: order(pending, key)}
+	f := &forecast{entries: order(pending, key, domain.LaneMain)}
 	if len(active) > 0 {
 		f.job = domain.ProgressOf(active[0], hist, now)
 	}
@@ -89,7 +89,7 @@ func (s *Service) forecast(ctx context.Context) (*forecast, error) {
 		run.Since = now.UTC()
 		_ = s.store.SetSetting(ctx, keyRunSince, run.Since.Format(time.RFC3339Nano))
 	}
-	done, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobDone, domain.JobFailed, domain.JobCancelled}, Limit: 500})
+	done, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobDone, domain.JobFailed, domain.JobCancelled}, Lane: domain.LaneMain, Limit: 500})
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (s *Service) forecast(ctx context.Context) (*forecast, error) {
 	if paused || halted {
 		return f, nil
 	}
-	if held, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50}); err == nil {
+	if held, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: domain.LaneMain, Limit: 50}); err == nil {
 		for _, j := range held {
 			if j.Run.Pause == nil || j.Run.Pause.Server != domain.ServerYield {
 				return f, nil // a paused job holds the server: nothing moves, so no times
@@ -243,7 +243,7 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 			cur = i
 		}
 	}
-	if job.State != domain.JobRunning || cur < 0 || cur >= len(job.Spec.Steps) || s.runner.snapshot().CurrentJob != id {
+	if job.State != domain.JobRunning || cur < 0 || cur >= len(job.Spec.Steps) || !s.runner.holdsJob(id) {
 		return nil, domain.ErrNotRunning
 	}
 	res := &PauseResult{Job: id, Mode: mode, Server: server, Step: job.Run.Steps[cur].Name}
@@ -266,11 +266,11 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.SetSetting(ctx, keyJobPause, string(b)); err != nil {
+	if err := s.store.SetSetting(ctx, pauseKey(job), string(b)); err != nil {
 		return nil, err
 	}
 	s.log.Info("job pause requested", "job", id, "mode", mode, "server", server)
-	s.runner.pauseWake()
+	s.runner.pauseWakeJob(job)
 	s.changes.bump()
 	return res, nil
 }
@@ -299,15 +299,15 @@ func (s *Service) ResumeJob(ctx context.Context, id string) (*ResumeResult, erro
 	}
 	res := &ResumeResult{Job: id}
 	if job.State != domain.JobPaused {
-		if s.runner.pauseRequest(ctx, id) == nil {
+		if s.runner.pauseRequest(ctx, job) == nil {
 			return nil, domain.ErrNotPaused
 		}
-		if err := s.store.DeleteSetting(ctx, keyJobPause); err != nil {
+		if err := s.store.DeleteSetting(ctx, pauseKey(job)); err != nil {
 			return nil, err
 		}
 		res.Withdrawn = true
 		s.log.Info("job pause withdrawn", "job", id)
-		s.runner.pauseWake()
+		s.runner.pauseWakeJob(job)
 		s.changes.bump()
 		return res, nil
 	}

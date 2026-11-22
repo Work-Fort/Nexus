@@ -89,6 +89,10 @@ type Policy struct {
 	ServerBaseURL      string
 	DefaultTopic       string
 	DefaultGuards      Guards
+	// BackgroundTools: the tools a background job may run (limits.background_tools).
+	// BackgroundSlots: how many background jobs run at once (limits.background_slots).
+	BackgroundTools []string
+	BackgroundSlots int
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -135,7 +139,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -163,6 +167,14 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		}
 		job.Priority = n
 	}
+	if v, ok := doc["lane"]; ok {
+		var lane string
+		if json.Unmarshal(v, &lane) != nil || (lane != LaneMain && lane != LaneBackground) {
+			errs = append(errs, `lane: "main" (the default) or "background"`)
+		}
+		job.Lane = lane
+	}
+	background := job.LaneName() == LaneBackground
 	if v, ok := doc["notes"]; ok {
 		if json.Unmarshal(v, &job.Notes) != nil || len(job.Notes) > 2000 {
 			errs = append(errs, "notes: text of at most 2000 characters")
@@ -175,9 +187,25 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	} else {
 		job.Server = ServerSpec{Baseline: true}
 	}
+	_, hasServer := doc["server"]
+	switch {
+	case background && !hasServer:
+		job.Server = ServerSpec{Any: true} // left out: the same as "any"
+	case background && !job.Server.Any:
+		errs = append(errs, `server: a background job never touches the model server, so it may only be left out or "any"`)
+	case !background && job.Server.Any:
+		errs = append(errs, `server: "any" is for background jobs only (lane "background"); a main job names the server configuration it needs`)
+	}
 	steps, problems := parseSteps(doc["steps"], p)
 	errs = append(errs, problems...)
 	job.Steps = steps
+	if background {
+		for i, st := range steps {
+			if !contains(p.BackgroundTools, st.Tool) {
+				errs = append(errs, fmt.Sprintf("steps[%d]: the tool %s is not in limits.background_tools, so it cannot run in the background lane (allowed: %s)", i, st.Tool, strings.Join(p.BackgroundTools, ", ")))
+			}
+		}
+	}
 	if job.Server.Stopped && p != nil {
 		for i, st := range steps {
 			if tool, ok := p.Tools[st.Tool]; ok && !tool.NoServer {
@@ -261,6 +289,9 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 		}
 		if s == "stopped" {
 			return ServerSpec{Stopped: true}, nil
+		}
+		if s == "any" {
+			return ServerSpec{Any: true}, nil
 		}
 		return ServerSpec{}, []string{`server: "baseline", "stopped", or an object with image_tag, flags, volumes, service, companions and environment only`}
 	}
@@ -794,6 +825,9 @@ type JobFormat struct {
 	PriorityRange    [2]int            `json:"priority_range"`
 	States           []string          `json:"states"`
 	Results          string            `json:"results"`
+	// BackgroundTools and BackgroundSlots: the background lane (see limits.background_tools).
+	BackgroundTools []string `json:"background_tools"`
+	BackgroundSlots int      `json:"background_slots"`
 }
 
 // DescribeFormat builds the job format description from the policy.
@@ -807,8 +841,9 @@ func DescribeFormat(p *Policy) JobFormat {
 			"id":       "optional; letters, digits, '.', '_', '-', at most 48; names the results directory and the configuration tag of every step; never reused; assigned when left out",
 			"owner":    "required; a short name (letters, digits, '.', '_', '-')",
 			"priority": fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
+			"lane":     `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":    "optional free text for people; never posted or logged",
-			"server":   `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
+			"server":   `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
 			"steps":    "1 to 20 objects {tool, args, timeout_min?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell",
 			"guards":   "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":   "optional {topic, spans}; spans=false posts only the start and the finish of the job",
@@ -836,6 +871,8 @@ func DescribeFormat(p *Policy) JobFormat {
 		PriorityRange:    [2]int{MinPriority, MaxPriority},
 		States:           states,
 		Results:          "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
+		BackgroundTools:  p.BackgroundTools,
+		BackgroundSlots:  p.BackgroundSlots,
 	}
 }
 

@@ -184,6 +184,7 @@ func Commands(base func() string) []*cobra.Command {
 				Jobs []struct {
 					jobView
 					Server      string     `json:"server"`
+					Lane        string     `json:"lane"` // "" is the main lane
 					Steps       int        `json:"steps"`
 					StepsDone   int        `json:"steps_done"`
 					SubmittedAt time.Time  `json:"submitted_at"`
@@ -196,7 +197,7 @@ func Commands(base func() string) []*cobra.Command {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tSERVER\tSTEPS\tWHEN (UTC)\tERROR")
+			_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tSERVER\tLANE\tSTEPS\tWHEN (UTC)\tERROR")
 			for _, j := range page.Jobs {
 				when := j.SubmittedAt
 				if j.StartedAt != nil {
@@ -205,7 +206,11 @@ func Commands(base func() string) []*cobra.Command {
 				if j.FinishedAt != nil {
 					when = *j.FinishedAt
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%d/%d\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, j.Server,
+				lane := "main"
+				if j.Lane != "" {
+					lane = j.Lane
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, j.Server, lane,
 					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error)
 			}
 			_ = tw.Flush()

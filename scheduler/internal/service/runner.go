@@ -32,6 +32,8 @@ type Runner struct {
 	cancelCh chan string
 	pauseCh  chan struct{} // a pause of the running job was asked for or withdrawn
 	changes  *Changes
+	// bg is the background lane: the jobs that run beside the main job (see background.go).
+	bg *backgroundLane
 
 	mu  sync.Mutex
 	cur domain.QueueState // CurrentJob, CurrentState, CurrentStep, CurrentSince only
@@ -49,7 +51,7 @@ type Runner struct {
 	// keepStopped: companion units a restore of the baseline leaves stopped, because the
 	// job being installed wants them so
 	keepStopped []string
-	left        bool // a step was left running when the runner stopped
+	left        atomic.Bool // a main step was left running when the runner stopped
 
 	// stopJob: this stop was asked to end the running job too (see Service.StopDaemon).
 	stopJob atomic.Bool
@@ -77,14 +79,17 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 		d.Recorder = domain.NoRecorder{}
 	}
 	return &Runner{rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
-		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1)}
+		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
+		bg: newBackgroundLane()}
 }
 
+// wake tells both lanes that the queue changed.
 func (r *Runner) wake() {
 	select {
 	case r.wakeCh <- struct{}{}:
 	default:
 	}
+	r.bg.wakeLoop()
 }
 
 func (r *Runner) pauseWake() {
@@ -95,6 +100,9 @@ func (r *Runner) pauseWake() {
 }
 
 func (r *Runner) cancel(id string) {
+	if r.bg.cancel(id) {
+		return
+	}
 	select {
 	case r.cancelCh <- id:
 	default: // the persisted flag is read before each step
@@ -103,11 +111,12 @@ func (r *Runner) cancel(id string) {
 
 func (r *Runner) snapshot() domain.QueueState {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	q := r.cur
+	r.mu.Unlock()
 	if q.CurrentSince != nil {
 		q.ElapsedSeconds = time.Since(*q.CurrentSince).Round(time.Second).Seconds()
 	}
+	q.Background = r.bg.snapshot()
 	return q
 }
 
@@ -199,6 +208,8 @@ func (r *Runner) Run(ctx context.Context) {
 			r.halt(work, err)
 		}
 	}
+	bgDone := make(chan struct{})
+	go func() { defer close(bgDone); r.bgLoop(ctx, work) }()
 	for ctx.Err() == nil {
 		if _, halted, _ := r.store.GetSetting(work, keyHalted); halted {
 			r.idle(ctx) // wait for "unhalt"; the API stays up meanwhile
@@ -213,7 +224,9 @@ func (r *Runner) Run(ctx context.Context) {
 			r.idle(ctx)
 		}
 	}
-	if r.left {
+	<-bgDone
+	r.bg.wait() // background jobs end (their steps are stopped or left) before the restore
+	if r.left.Load() {
 		r.log.Info("runner stopped; the running step is left for the next daemon to take over")
 		return
 	}
@@ -268,7 +281,7 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	if held {
 		return false, nil
 	}
-	job, err = r.store.NextPending(work, installedKey(r.ms))
+	job, err = r.store.NextPending(work, domain.LaneMain, installedKey(r.ms))
 	if back := firstOf(yielded, installedKey(r.ms)); back != nil && (job == nil || domain.RunsBefore(back, job, installedKey(r.ms))) {
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return false, err
@@ -783,7 +796,7 @@ func (r *Runner) setGuard(mem, floor float64) {
 }
 
 // runStep runs one step under the guards and returns its outcome.
-func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobDeadline time.Time, att domain.StepProcess) string {
+func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobDeadline time.Time, att domain.StepProcess, sig laneSig) string {
 	step := job.Spec.Steps[i]
 	rec := &job.Run.Steps[i]
 	tool := r.cfg.Policy.Tools[step.Tool]
@@ -836,7 +849,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 	if att != nil {
 		// taken over from an earlier daemon: nothing is started, nothing is counted as a resume
 		rec.Attached++
-		r.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
+		sig.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
 		_ = r.store.UpdateJob(work, job)
 		r.log.Info("step taken over", "job", job.ID, "step", rec.Name, "pid", rec.PID, "unit", rec.Unit)
 	} else {
@@ -858,7 +871,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		}
 		h := proc.Handle()
 		rec.PID, rec.Unit = h.PID, h.Unit
-		r.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
+		sig.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
 		_ = r.store.UpdateJob(work, job)
 		r.log.Info("step started", "job", job.ID, "step", rec.Name, "pid", rec.PID)
 	}
@@ -882,7 +895,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			return ""
 		}
 		misses = 0
-		r.setGuard(mem, job.Spec.Guards.MinMemAvailableGiB)
+		sig.setGuard(mem, job.Spec.Guards.MinMemAvailableGiB)
 		if rec.MinMemSeenGiB == nil || mem < *rec.MinMemSeenGiB {
 			rec.MinMemSeenGiB = &mem
 		}
@@ -908,7 +921,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 	}
 	asked := func() bool { return byFile && rec.PauseAsked != nil }
 	checkPause := func() string {
-		req := r.pauseRequest(work, job.ID)
+		req := r.pauseRequest(work, job)
 		if req == nil {
 			if pause != nil || asked() {
 				pause = nil
@@ -919,7 +932,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 					rec.PauseAsked = nil
 					r.log.Info("pause withdrawn: the request file is removed", "job", job.ID, "step", rec.Name)
 				}
-				r.setPausingSince("", nil, 0)
+				sig.setPausing("", nil, 0)
 			}
 			return ""
 		}
@@ -942,7 +955,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 				rec.PauseAsked = &now
 				r.log.Info("pause request file written; waiting for the tool to finish what is running", "job", job.ID, "step", rec.Name, "limit_s", int(wait.Seconds()))
 			}
-			r.setPausingSince("tasks", rec.PauseAsked, int(wait.Seconds()))
+			sig.setPausing("tasks", rec.PauseAsked, int(wait.Seconds()))
 			if time.Since(*rec.PauseAsked) >= wait {
 				rec.PauseForced = true
 				r.log.Warn("the tool did not exit within its pause_wait: stopping the step by signal", "job", job.ID, "step", rec.Name, "waited_s", int(time.Since(*rec.PauseAsked).Seconds()))
@@ -952,10 +965,10 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		}
 		switch p := rec.Progress; {
 		case p == nil:
-			r.setPausing("step")
+			sig.setPausing("step", nil, 0)
 		case pauseBase < 0:
 			pauseBase = p.Done
-			r.setPausing("unit")
+			sig.setPausing("unit", nil, 0)
 		case p.Done > pauseBase && p.Done < p.Total:
 			return domain.OutcomePaused
 		}
@@ -976,7 +989,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 				return finish(domain.OutcomeOK)
 			}
 			// a tool that was asked to pause by file says "paused cleanly" with this status
-			if code == domain.PausedExit && asked() && r.pauseRequest(work, job.ID) != nil {
+			if code == domain.PausedExit && asked() && r.pauseRequest(work, job) != nil {
 				return finish(domain.OutcomePaused)
 			}
 			return finish(domain.OutcomeFailed)
@@ -986,18 +999,18 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 				// daemon takes it over
 				r.collectSpans(work, job, rec, seen)
 				r.readProgress(rec)
-				r.left = true
+				r.left.Store(true)
 				r.log.Info("step left running", "job", job.ID, "step", rec.Name, "pid", rec.PID, "unit", rec.Unit)
 				return outcomeLeft
 			}
 			why = domain.OutcomeInterrupted
-		case id := <-r.cancelCh:
+		case id := <-sig.cancel:
 			if id == job.ID {
 				why = domain.OutcomeCancelled
 			}
 		case <-timeout.C:
 			why = domain.OutcomeTimeout
-		case <-r.pauseCh:
+		case <-sig.pause:
 			r.readProgress(rec)
 			why = checkPause()
 		case <-ticker.C:
@@ -1134,7 +1147,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			if att != nil && att.step == i {
 				taken = att.proc
 			}
-			outcome := r.runStep(ctx, work, job, i, jobDeadline, taken)
+			outcome := r.runStep(ctx, work, job, i, jobDeadline, taken, r.mainSig())
 			_ = r.store.UpdateJob(work, job)
 			switch outcome {
 			case outcomeLeft:
@@ -1148,7 +1161,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			}
 			// A graceful pause that waited for the step to end takes effect here, between
 			// two steps. After the last step there is nothing left to pause.
-			if req := r.pauseRequest(work, job.ID); req != nil && stopped == "" {
+			if req := r.pauseRequest(work, job); req != nil && stopped == "" {
 				next := -1
 				for k := i + 1; k < len(job.Run.Steps); k++ {
 					if !job.Run.Steps[k].Final() {
@@ -1159,7 +1172,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 				if next >= 0 {
 					return r.pauseJob(work, job, -1)
 				}
-				_ = r.store.DeleteSetting(work, keyJobPause)
+				_ = r.store.DeleteSetting(work, pauseKey(job))
 			}
 		}
 		if todo {
@@ -1193,8 +1206,8 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 // finish records a job's end: notification, the restore when one is due, then the end state.
 func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobState, code string, forceRestore bool) error {
 	now := time.Now().UTC()
-	if r.pauseRequest(work, job.ID) != nil {
-		_ = r.store.DeleteSetting(work, keyJobPause) // the job ended before the pause took effect
+	if r.pauseRequest(work, job) != nil {
+		_ = r.store.DeleteSetting(work, pauseKey(job)) // the job ended before the pause took effect
 	}
 	job.Run.Pause = nil
 	job.FinishedAt, job.Error, job.Run.Final = &now, code, final.String()
@@ -1225,7 +1238,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	if final != domain.JobDone {
 		prio = 4
 	}
-	r.notify(work, job.Spec.Notify.Topic, "job "+final.String()+" "+job.ID, body, prio)
+	r.notify(work, job.Spec.Notify.Topic, "job "+final.String()+" "+job.ID, laneBody(body, job), prio)
 
 	var restoreErr error
 	if forceRestore {
@@ -1241,13 +1254,13 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 }
 
 // pauseRequest returns the pause asked for the given job, if any.
-func (r *Runner) pauseRequest(work context.Context, id string) *domain.PauseRequest {
-	raw, ok, err := r.store.GetSetting(work, keyJobPause)
+func (r *Runner) pauseRequest(work context.Context, job *domain.Job) *domain.PauseRequest {
+	raw, ok, err := r.store.GetSetting(work, pauseKey(job))
 	if err != nil || !ok {
 		return nil
 	}
 	var req jobPause
-	if json.Unmarshal([]byte(raw), &req) != nil || req.Job != id {
+	if json.Unmarshal([]byte(raw), &req) != nil || req.Job != job.ID {
 		return nil
 	}
 	return &req.PauseRequest
@@ -1272,7 +1285,7 @@ func (r *Runner) setPausingSince(what string, since *time.Time, limit int) {
 // With "yield" the baseline is restored and other jobs run; with "hold" the variant stays.
 func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error {
 	info := domain.PauseInfo{Mode: domain.PauseGraceful, Server: domain.ServerHold, At: time.Now().UTC()}
-	if req := r.pauseRequest(work, job.ID); req != nil {
+	if req := r.pauseRequest(work, job); req != nil {
 		info.Mode, info.Server = req.Mode, req.Server
 	}
 	body := map[string]any{"job": job.ID, "mode": info.Mode, "server": info.Server}
@@ -1291,10 +1304,11 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	if err := r.fsm.fire(work, job.ID, domain.TriggerPause); err != nil {
 		return err
 	}
-	_ = r.store.DeleteSetting(work, keyJobPause)
+	_ = r.store.DeleteSetting(work, pauseKey(job))
 	r.log.Info("job paused", "job", job.ID, "step", info.Step, "mode", info.Mode, "server", info.Server)
 	r.notify(work, job.Spec.Notify.Topic, "job paused "+job.ID, body, 3)
-	if info.Server == domain.ServerYield {
+	// A background job never holds or yields the server: there is nothing to restore.
+	if info.Server == domain.ServerYield && job.Spec.LaneName() == domain.LaneMain {
 		_, err := r.restoreIdle(work, false)
 		return err
 	}
@@ -1308,7 +1322,7 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 // A job asked to resume: one that holds the server is returned as resume and runs next;
 // one that yielded it is returned in yielded and takes its place in the order.
 func (r *Runner) pausedJobs(work context.Context, mayResume bool) (resume *domain.Job, held bool, yielded []*domain.Job, err error) {
-	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50})
+	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: domain.LaneMain, Limit: 50})
 	if err != nil {
 		return nil, false, nil, err
 	}
@@ -1382,7 +1396,7 @@ func (r *Runner) unpause(work context.Context, job *domain.Job) error {
 // watched). When there is one it returns its job, ready for runJob to take the step over:
 // no resume is counted and nothing is restarted or reinstalled.
 func (r *Runner) reattach(work context.Context) *domain.Job {
-	active, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobRunning}, Limit: 10})
+	active, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobRunning}, Lane: domain.LaneMain, Limit: 10})
 	if err != nil {
 		return nil
 	}
@@ -1420,7 +1434,7 @@ func (r *Runner) reattach(work context.Context) *domain.Job {
 // go on, and finishes it otherwise.
 func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 	active, _, err := r.store.ListJobs(work, domain.JobFilter{
-		States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting, domain.JobRestoring}, Limit: 10})
+		States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting, domain.JobRestoring}, Lane: domain.LaneMain, Limit: 10})
 	if err != nil {
 		return nil, err
 	}

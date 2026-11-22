@@ -93,6 +93,11 @@ type Config struct {
 		// feature off.
 		LocalImageTags []string `koanf:"local_image_tags"`
 		LocalImageName string   `koanf:"local_image_name"`
+		// BackgroundTools: the tools a background-lane job may run. BackgroundSlots: how many
+		// background jobs run at once, beside the one main job. Defaults: the download and
+		// model-move tools, one slot.
+		BackgroundTools []string `koanf:"background_tools"`
+		BackgroundSlots int      `koanf:"background_slots"`
 	} `koanf:"limits"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
@@ -240,6 +245,12 @@ func Load(path string) (*Config, error) {
 	if !k.Exists("runner.max_resumes") {
 		c.Runner.MaxResumes = 2
 	}
+	if !k.Exists("limits.background_tools") {
+		c.Limits.BackgroundTools = []string{"model_fetch", "model_store"}
+	}
+	if c.Limits.BackgroundSlots == 0 {
+		c.Limits.BackgroundSlots = 1
+	}
 	if !k.Exists("guards.min_mem_available_gib") {
 		c.Guards.MinMemAvailableGiB = 6
 	}
@@ -350,6 +361,14 @@ func (c *Config) Validate(path string) error {
 	if len(c.Limits.LocalImageTags) > 0 && c.Limits.LocalImageName == "" {
 		return errors.New("config: limits.local_image_tags needs limits.local_image_name")
 	}
+	if c.Limits.BackgroundSlots != 0 && (c.Limits.BackgroundSlots < 1 || c.Limits.BackgroundSlots > 8) {
+		return errors.New("config: limits.background_slots: a number from 1 to 8")
+	}
+	for _, name := range c.Limits.BackgroundTools {
+		if !domain.ValidID(name) {
+			return errors.New("config: limits.background_tools: each must be a plain tool name (a tool of the allowlist)")
+		}
+	}
 	switch c.Runner.StepLaunch {
 	case "auto", "systemd", "detached", "child":
 	default:
@@ -404,6 +423,7 @@ func (c *Config) Policy() *domain.Policy {
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,
 		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions, EnvironmentNames: c.Limits.EnvironmentNames,
 		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
+		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots,
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

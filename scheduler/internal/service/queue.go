@@ -31,11 +31,16 @@ type QueueEntry struct {
 // waiting returns the jobs that wait for their turn: the pending ones, and the paused
 // ones that yielded the server and were asked to resume.
 func (s *Service) waiting(ctx context.Context, key string) ([]*domain.Job, error) {
-	pending, err := s.store.PendingInOrder(ctx, key)
+	return s.waitingIn(ctx, domain.LaneMain, key)
+}
+
+// waitingIn is waiting for one lane: the main lane's order is the one that needs the server.
+func (s *Service) waitingIn(ctx context.Context, lane, key string) ([]*domain.Job, error) {
+	pending, err := s.store.PendingInOrder(ctx, lane, key)
 	if err != nil {
 		return nil, err
 	}
-	paused, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50})
+	paused, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: lane, Limit: 50})
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +99,7 @@ func installedKey(ms domain.MachineState) string {
 // runningKey is the server configuration in place when the next pending job starts: the
 // active job's, else the installed one.
 func (s *Service) runningKey(ctx context.Context) (string, error) {
-	active, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting}, Limit: 1})
+	active, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting}, Lane: domain.LaneMain, Limit: 1})
 	if err != nil {
 		return "", err
 	}
@@ -120,7 +125,10 @@ func (s *Service) Order(ctx context.Context) ([]QueueEntry, error) {
 	return out, nil
 }
 
-func order(pending []*domain.Job, key string) []QueueEntry {
+// order works out the run order of one lane's pending jobs. Only the main lane restarts the
+// server, so only its entries can say RestartBefore, and only it prefers the installed
+// configuration (background jobs run in priority and submit order).
+func order(pending []*domain.Job, key, lane string) []QueueEntry {
 	rest := append([]*domain.Job{}, pending...)
 	out := make([]QueueEntry, 0, len(rest))
 	for len(rest) > 0 {
@@ -132,8 +140,10 @@ func order(pending []*domain.Job, key string) []QueueEntry {
 		}
 		j := rest[best]
 		rest = append(rest[:best], rest[best+1:]...)
-		out = append(out, QueueEntry{JobSummary: Summarize(j), Index: len(out) + 1, RestartBefore: j.ServerKey != key, Resumes: j.State == domain.JobPaused})
-		key = j.ServerKey
+		out = append(out, QueueEntry{JobSummary: Summarize(j), Index: len(out) + 1, RestartBefore: lane == domain.LaneMain && j.ServerKey != key, Resumes: j.State == domain.JobPaused})
+		if lane == domain.LaneMain {
+			key = j.ServerKey
+		}
 	}
 	return out
 }
@@ -164,17 +174,19 @@ func (s *Service) DryRun(ctx context.Context, raw []byte) (*DryRun, error) {
 		}
 		out.RenderError = "not_renderable"
 	}
-	key, err := s.runningKey(ctx)
-	if err != nil {
-		return nil, err
+	lane, key := spec.LaneName(), ""
+	if lane == domain.LaneMain {
+		if key, err = s.runningKey(ctx); err != nil {
+			return nil, err
+		}
 	}
-	pending, err := s.waiting(ctx, key)
+	pending, err := s.waitingIn(ctx, lane, key)
 	if err != nil {
 		return nil, err
 	}
 	const probe = "\x00dry-run"
 	ghost := &domain.Job{ID: probe, Owner: spec.Owner, Priority: spec.Priority, ServerKey: spec.Server.Key(), SubmittedAt: time.Now().UTC(), Spec: *spec}
-	entries := order(append(pending, ghost), key)
+	entries := order(append(pending, ghost), key, lane)
 	out.Pending = len(pending)
 	for i, e := range entries {
 		if e.ID != probe {
@@ -197,11 +209,18 @@ func (s *Service) Move(ctx context.Context, id, to, ref string) (*domain.Job, er
 	if err := s.mayReorder(ctx, id); err != nil {
 		return nil, err
 	}
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	key, err := s.installedKey(ctx)
 	if err != nil {
 		return nil, err
 	}
-	pending, err := s.waiting(ctx, key)
+	if job.Spec.LaneName() == domain.LaneBackground {
+		key = "" // a background job's order ignores the server's configuration
+	}
+	pending, err := s.waitingIn(ctx, job.Spec.LaneName(), key)
 	if err != nil {
 		return nil, err
 	}

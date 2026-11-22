@@ -360,6 +360,33 @@ chosen by jobs and states.
 **Exit test:** an image built from source by a queue job serves a job's experiment, and its id is in that
 job's record.
 
+## 13. Background lane
+
+So that the test machine stays busy: downloads and model moves (tools `model_fetch` and `model_store`)
+run beside the one-at-a-time GPU jobs, without touching the model server.
+
+- [x] Job field `lane`: `"main"` (the default, as before) or `"background"`; a job without it is unchanged
+- [x] A background job's `server` is left out or `"any"` (a new value: the server is neither changed,
+  restarted nor checked); `baseline`, `stopped` and edits are refused for it, and `"any"` is refused for
+  a main job
+- [x] Every step's tool of a background job is in `limits.background_tools` (default `model_fetch`,
+  `model_store`); refused at submit, validate and dry run otherwise
+- [x] `limits.background_slots` (default 1, from 1 to 8) background jobs run at once, beside the one main
+  job; they start in priority then submit order, as the main lane does
+- [x] Progress, heartbeat and stall detection, guards, spans, notifications (the lane is in the start and
+  the finish messages of a background job), results under `results_root/<id>/`, cancel, pause and
+  resume, reprioritize, move, order and requeue work as in the main lane
+- [x] Global `pause` pauses both lanes: what runs finishes, nothing new starts
+- [x] The lane is stored with each job (migration 004, existing jobs read as main); after a daemon restart
+  a background job is taken over, or resumed (a resume is counted), as a main job is
+- [x] `nexus list` shows a LANE column; `status` shows the background jobs that run and how many wait
+- [x] Tests: domain rules, store, service over the fake machine (a background job beside a main one, the
+  slot limit, pause of both lanes, cancel, pause and resume, restart), configuration, end to end
+- [ ] On the test machine: a `model_fetch` job runs beside a GPU job, and the server is not restarted for it
+
+**Exit test:** a weight download queued as a background job finishes while a benchmark job runs on the
+server, and neither waits for the other.
+
 ## Later, not scheduled
 
 - Firmware-setup settings that need a reboot (the GPU memory carve-out), driven through the network KVM

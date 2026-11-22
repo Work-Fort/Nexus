@@ -47,7 +47,7 @@ func TestEnvironmentValidation(t *testing.T) {
 		"a value of 257 characters":               `{"environment":{"GUFO_LOG":"` + strings.Repeat("a", 257) + `"}}`,
 		"an integer value":                        `{"environment":{"GUFO_LOG":1}}`,
 		"a list value":                            `{"environment":{"GUFO_LOG":["x"]}}`,
-		"a list instead of a map":                `{"environment":["GUFO_LOG=x"]}`,
+		"a list instead of a map":                 `{"environment":["GUFO_LOG=x"]}`,
 	} {
 		if _, err := serverOf(t, p, server); !errors.Is(err, domain.ErrInvalidJob) {
 			t.Errorf("%s was accepted (%v)", what, err)

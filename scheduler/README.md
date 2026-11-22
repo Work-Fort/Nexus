@@ -192,13 +192,15 @@ A job is one JSON document. See `examples/`.
 
 - `id`: letters, digits, `.`, `_`, `-`, at most 48. It names the results directory and the
   `--config-tag` of every step. An id is never reused. Leave it out to get one assigned.
+- `lane`: `"main"` (the default: one job at a time, with the model server) or `"background"`: a job
+  that runs beside the main lane and never touches the model server. See "The background lane".
 - `priority`: an integer from -100 to 100, default 0. Higher runs first. Within a priority,
   jobs that were moved by hand (`nexus move`) come first, in the order given; then a job
   whose server configuration is already installed; then the order of submission. Priority
   never interrupts a running job. It can be changed while the job is pending
   (`nexus reprioritize ID N`), which also forgets any move.
-- `server`: `"baseline"`, `"stopped"` (see "Images built on the test machine"), or edits to
-  the baseline unit:
+- `server`: `"baseline"`, `"stopped"` (see "Images built on the test machine"), `"any"` (a background
+  job only: the server is neither changed nor checked), or edits to the baseline unit:
   - `image_tag`: for example `"0.35.0"`: that release of the baseline's image. The image
     must already be on the test machine. A tag that matches `limits.local_image_tags`
     (`"main-0123456789ab"`, say) names an image built on the test machine instead.
@@ -408,6 +410,53 @@ compaction_cost
   forbidden              --models
 ```
 
+## The background lane
+
+Downloads and model moves take hours, use the network and the disk, and need neither the GPU
+nor the model server. A job with `"lane": "background"` runs beside the main lane, so the machine
+stays busy while a benchmark runs:
+
+```json
+{
+ "id": "fetch-weights-01",
+ "owner": "kaz",
+ "lane": "background",
+ "steps": [{"tool": "model_fetch", "args": ["--repo", "ORG/MODEL", "--revision", "SHA"]}],
+ "guards": {"min_mem_available_gib": 2, "step_timeout_min": 600, "job_timeout_min": 720}
+}
+```
+
+The arguments are the tool's own (here, placeholders). A background job:
+
+- has no `server` (or `"server": "any"`): the model server is never stopped, started, restarted,
+  checked or waited for by it, and it never takes the server or the restore. `baseline`, `stopped`
+  and edits are refused for it; `"any"` is refused for a main job.
+- may run only the tools in `limits.background_tools` (default `["model_fetch", "model_store"]`).
+  Any other tool is refused at submit, validate and dry run.
+- runs with the same steps, guards, time limits, progress, spans, notifications, cancel, pause and
+  resume as a main job. Its start and finish messages say `lane: background`.
+
+Up to `limits.background_slots` background jobs run at once (default 1, from 1 to 8), beside the one
+main job. They are ordered by priority and then submit order, as the main lane is. A background job
+does not change the order of the main lane, and it does not keep a server state from being applied
+(the state's switch is about the server).
+
+- **Pause.** `nexus pause` pauses both lanes: the jobs that run finish, and no new job starts in
+  either lane. `resume` lets both go on. `pause-job` on a background job works as on a main one; its
+  `--yield` or hold choice changes nothing, since a background job holds no server.
+- **Halt.** A halt of the main lane (a server that does not verify) stops new starts in the background
+  lane too; background jobs that run carry on to their end. `unhalt` lets both lanes go on.
+- **Restart.** The lane is stored with each job. A background step still running when the daemon
+  restarts is taken over, as a main step is; a step that ended meanwhile is read; a step that is gone
+  is run again, and a resume is counted, when its tool is resumable. A paused background job stays
+  paused until resumed.
+- **Status.** `nexus list` has a LANE column (`main` or `background`). `nexus status` lists the
+  background jobs that run (`background`: id, state, step, since), the count waiting
+  (`background_pending`) and the slots (`background_slots`). The order (`nexus order`) and the
+  page's pending list are the main lane's.
+- **Configuration.** `limits.background_tools` and `limits.background_slots` (see
+  `config.example.yaml`). Changing them takes effect when the daemon restarts.
+
 ## Commands
 
 ```
@@ -437,7 +486,7 @@ nexus move ID top|bottom     move a pending job within its priority level
 nexus move ID before|after OTHER
 nexus requeue ID             queue a failed or cancelled job again (a new job, ID.r2)
 nexus wait [--since N] [--seconds S]   return when the queue changes
-nexus pause | resume         the runner finishes the current job, restores, waits
+nexus pause | resume         the runner finishes the current job, restores, waits (both lanes: see "The background lane")
 nexus unhalt                 clear the halt flag after a fatal error has been looked at
 nexus format                 the job format, allowlisted tools and limits
 nexus format --tools         what each tool accepts: subcommands, values of restricted flags

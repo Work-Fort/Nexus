@@ -159,7 +159,7 @@ func (r *Runner) restoreIdle(work context.Context, force bool) (bool, error) {
 	// as soon as nothing is pending (also right after the last job, so that the default
 	// is not installed first only to be replaced).
 	if v, ok, _ := r.store.GetSetting(work, keyStateWhenIdle); ok {
-		if counts, err := r.store.CountJobs(work); err == nil && counts[domain.JobPending] == 0 {
+		if counts, err := r.store.CountJobsIn(work, domain.LaneMain); err == nil && counts[domain.JobPending] == 0 {
 			_ = r.store.SetSetting(work, keyStateWanted, v)
 			_ = r.store.DeleteSetting(work, keyStateWhenIdle)
 		}

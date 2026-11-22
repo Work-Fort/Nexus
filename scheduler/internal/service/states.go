@@ -269,7 +269,7 @@ func (s *Service) idleNow(ctx context.Context) (bool, string) {
 	if s.runner.snapshot().CurrentJob != "" {
 		return false, "a job is running: the queue has the machine. Ask again with when_idle (--when-idle) to switch when the queue next empties"
 	}
-	if held, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Limit: 50}); err == nil {
+	if held, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: domain.LaneMain, Limit: 50}); err == nil {
 		for _, j := range held {
 			if j.Run.Pause == nil || j.Run.Pause.Server != domain.ServerYield {
 				return false, "a paused job holds the server: resume or cancel it first, or ask again with when_idle (--when-idle)"
@@ -277,7 +277,8 @@ func (s *Service) idleNow(ctx context.Context) (bool, string) {
 		}
 	}
 	_, paused, _ := s.store.GetSetting(ctx, keyPaused)
-	if counts, err := s.store.CountJobs(ctx); err == nil && !paused {
+	// Background jobs do not use the server, so they do not keep a state from taking it.
+	if counts, err := s.store.CountJobsIn(ctx, domain.LaneMain); err == nil && !paused {
 		if counts[domain.JobPending]+counts[domain.JobInstalling]+counts[domain.JobRunning]+counts[domain.JobCollecting]+counts[domain.JobRestoring] > 0 {
 			return false, "jobs are queued: the queue has the machine. Ask again with when_idle (--when-idle) to switch when the queue next empties"
 		}

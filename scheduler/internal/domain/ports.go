@@ -18,16 +18,18 @@ type JobStore interface {
 	// SetPriority changes a pending job's priority and clears its position; ErrNotPending
 	// otherwise.
 	SetPriority(ctx context.Context, id string, priority int) error
-	// NextPending returns the pending job to run next, in the order RunsBefore defines.
-	// ErrNotFound when none.
-	NextPending(ctx context.Context, installedKey string) (*Job, error)
+	// NextPending returns the pending job of a lane to run next, in the order RunsBefore
+	// defines. ErrNotFound when none.
+	NextPending(ctx context.Context, lane, installedKey string) (*Job, error)
 	CountJobs(ctx context.Context) (map[JobState]int, error)
+	// CountJobsIn counts the jobs of one lane by state.
+	CountJobsIn(ctx context.Context, lane string) (map[JobState]int, error)
 }
 
 // QueueOrderStore serves the queue's order and the moves within it.
 type QueueOrderStore interface {
-	// PendingInOrder returns every pending job in the order the runner will take them.
-	PendingInOrder(ctx context.Context, installedKey string) ([]*Job, error)
+	// PendingInOrder returns every pending job of a lane in the order the runner will take them.
+	PendingInOrder(ctx context.Context, lane, installedKey string) ([]*Job, error)
 	// SetPositions sets the positions of pending jobs in one step; ErrNotPending if one of
 	// them is no longer pending (nothing is changed then).
 	SetPositions(ctx context.Context, positions map[string]int) error

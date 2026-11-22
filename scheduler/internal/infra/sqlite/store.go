@@ -128,8 +128,8 @@ func (s *Store) CreateJob(ctx context.Context, j *domain.Job) error {
 		j.Attempt = 1
 	}
 	_, err = s.db.ExecContext(ctx,
-		"INSERT INTO jobs (id, owner, priority, attempt, retry_of, state, server_key, submitted_at, spec, run) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		j.ID, j.Owner, j.Priority, j.Attempt, j.RetryOf, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run))
+		"INSERT INTO jobs (id, owner, priority, attempt, retry_of, state, server_key, submitted_at, spec, run, lane) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		j.ID, j.Owner, j.Priority, j.Attempt, j.RetryOf, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run), j.Spec.LaneName())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 			return fmt.Errorf("create job %s: %w", j.ID, domain.ErrAlreadyExists)
@@ -164,6 +164,10 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 	if f.Owner != "" {
 		where = append(where, "owner = ?")
 		args = append(args, f.Owner)
+	}
+	if f.Lane != "" {
+		where = append(where, "lane = ?")
+		args = append(args, f.Lane)
 	}
 	cond := strings.Join(where, " AND ")
 	var total int
@@ -229,9 +233,9 @@ func (s *Store) SetPriority(ctx context.Context, id string, priority int) error 
 	return fmt.Errorf("set priority of %s: %w", id, domain.ErrNotPending)
 }
 
-func (s *Store) NextPending(ctx context.Context, installedKey string) (*domain.Job, error) {
-	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? ORDER BY "+queueOrder+" LIMIT 1",
-		int(domain.JobPending), installedKey))
+func (s *Store) NextPending(ctx context.Context, lane, installedKey string) (*domain.Job, error) {
+	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ? ORDER BY "+queueOrder+" LIMIT 1",
+		int(domain.JobPending), lane, installedKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
 	}
@@ -242,7 +246,16 @@ func (s *Store) NextPending(ctx context.Context, installedKey string) (*domain.J
 }
 
 func (s *Store) CountJobs(ctx context.Context) (map[domain.JobState]int, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT state, COUNT(*) FROM jobs GROUP BY state")
+	return s.countJobs(ctx, "SELECT state, COUNT(*) FROM jobs GROUP BY state")
+}
+
+// CountJobsIn counts the jobs of one lane by state.
+func (s *Store) CountJobsIn(ctx context.Context, lane string) (map[domain.JobState]int, error) {
+	return s.countJobs(ctx, "SELECT state, COUNT(*) FROM jobs WHERE lane = ? GROUP BY state", lane)
+}
+
+func (s *Store) countJobs(ctx context.Context, query string, args ...any) (map[domain.JobState]int, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("count jobs: %w", err)
 	}
@@ -340,8 +353,8 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 	return nil
 }
 
-func (s *Store) PendingInOrder(ctx context.Context, installedKey string) ([]*domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? ORDER BY "+queueOrder, int(domain.JobPending), installedKey)
+func (s *Store) PendingInOrder(ctx context.Context, lane, installedKey string) ([]*domain.Job, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ? ORDER BY "+queueOrder, int(domain.JobPending), lane, installedKey)
 	if err != nil {
 		return nil, fmt.Errorf("pending jobs: %w", err)
 	}
