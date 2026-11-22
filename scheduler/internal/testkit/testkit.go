@@ -100,6 +100,7 @@ func Policy(port int) *domain.Policy {
 		VolumeHostPrefixes: []string{".local/share/gufo/"},
 		ServiceSettings:    []string{"MemorySwapMax", "MemoryHigh", "MemoryMax", "TimeoutStartSec"},
 		Companions:         []string{"side-lock.service", "side-other.service"},
+		EnvironmentNames:   []string{`GUFO_[A-Z_]+`, `OMP_NUM_THREADS`},
 		LocalImageName:     LocalImageName,
 		LocalImageTags:     []string{`^(main|pr)-[0-9a-f]{12}$`},
 		ServerBaseURL:      "http://localhost:" + strconv.Itoa(port),

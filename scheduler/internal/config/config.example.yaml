@@ -56,6 +56,11 @@ limits:
   # [Service] settings a job or a state may set in its server block ("service": {...}).
   # Only settings this program has a value rule for can be listed: these four.
   service_settings: [MemorySwapMax, MemoryHigh, MemoryMax, TimeoutStartSec]
+  # Variable names a job or a state may set in its server block ("environment": {...}), as
+  # regular expressions anchored by the program with ^(?: and )$. Each becomes an
+  # Environment=NAME=VALUE line of the unit's [Container] section. Default: none (the
+  # feature is off). For example ["OMP_NUM_THREADS", "GUFO_[A-Z_]+"].
+  environment_names: []
   # Other user units that belong to the model server, which a job or a state may stop while
   # its configuration is installed ("companions": {"NAME.service": "stop"}). The queue
   # starts them again when the machine leaves that configuration. Default: none.

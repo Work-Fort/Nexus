@@ -213,13 +213,20 @@ A job is one JSON document. See `examples/`.
     value: a size in bytes with an optional `K`, `M`, `G` or `T`, a percentage or
     `infinity`; for the timeout a time such as `1200`, `20min` or `infinity`. A setting the
     baseline has is replaced in place; a new one is added to the section.
+  - `environment`: variables for the unit's `[Container]` section, for example
+    `{"OMP_NUM_THREADS": "8"}`, rendered as one `Environment=NAME=VALUE` line each, sorted by
+    name. Only names that match a pattern in `limits.environment_names` (a list of regular
+    expressions, anchored by the program; empty by default, which refuses every variable).
+    A value is a string of letters, digits and `_ . , : = / + -`, at most 256 characters:
+    no spaces, quotes, `$` or backslashes. `null` removes a variable the baseline sets. A
+    variable the baseline has is replaced in place; a new one is added to the section.
   - `companions`: other units that belong to the model server and must not run beside this
     configuration, for example `{"gufo-draft-mlock.service": "stop"}`. `stop` or `keep`
     (the default). Only units named in `limits.companions`. See "Companion units" below.
 
-  The settings and the stopped companions are part of the configuration's identity: two
-  jobs with the same edits run back to back without a restart, and a job that differs in
-  either gets a restart.
+  The settings, the environment and the stopped companions are part of the configuration's
+  identity: two jobs with the same edits run back to back without a restart, and a job that
+  differs in any of them gets a restart.
 
   A job never supplies a whole unit file. `nexus render JOB.json` shows what would be
   installed.

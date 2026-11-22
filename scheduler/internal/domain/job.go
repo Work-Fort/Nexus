@@ -78,6 +78,9 @@ type Policy struct {
 	// units it may stop.
 	ServiceSettings []string
 	Companions      []string
+	// EnvironmentNames are regular expressions (anchored by the code) for the variables a
+	// server block may set in the unit's [Container] section. Empty: none may be set.
+	EnvironmentNames []string
 	// LocalImageTags are anchored patterns for the tags of locally built images, which
 	// live under LocalImageName. With an empty name no local tag is accepted.
 	LocalImageTags     []string
@@ -259,7 +262,7 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 		if s == "stopped" {
 			return ServerSpec{Stopped: true}, nil
 		}
-		return ServerSpec{}, []string{`server: "baseline", "stopped", or an object with image_tag, flags, volumes, service and companions only`}
+		return ServerSpec{}, []string{`server: "baseline", "stopped", or an object with image_tag, flags, volumes, service, companions and environment only`}
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
@@ -269,8 +272,8 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 		if k == "image_name" && p == nil {
 			continue // a stored block: the name was set from the configuration when the job was checked
 		}
-		if k != "image_tag" && k != "flags" && k != "volumes" && k != "service" && k != "companions" {
-			return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags, volumes, service and companions only (a job never supplies a whole unit)`}
+		if k != "image_tag" && k != "flags" && k != "volumes" && k != "service" && k != "companions" && k != "environment" {
+			return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags, volumes, service, companions and environment only (a job never supplies a whole unit)`}
 		}
 	}
 	if len(doc) == 0 {
@@ -379,6 +382,19 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 			spec.Service[key] = value
 		}
 	}
+	if v, ok := doc["environment"]; ok {
+		var env map[string]json.RawMessage
+		switch {
+		case json.Unmarshal(v, &env) != nil || env == nil || len(env) > 16:
+			errs = append(errs, "server.environment: a map of variable name to value (at most 16)")
+		case p != nil && len(p.EnvironmentNames) == 0:
+			errs = append(errs, "server.environment: this daemon allows no environment variables (limits.environment_names is empty)")
+		default:
+			var more []string
+			spec.Environment, more = parseEnvironment(env, p)
+			errs = append(errs, more...)
+		}
+	}
 	if v, ok := doc["companions"]; ok {
 		var comps map[string]json.RawMessage
 		if json.Unmarshal(v, &comps) != nil || comps == nil || len(comps) > 8 {
@@ -399,6 +415,53 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 		}
 	}
 	return spec, errs
+}
+
+var (
+	envNameRE  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+	envValueRE = regexp.MustCompile(`^[A-Za-z0-9_.,:=/+-]{0,256}$`)
+)
+
+// EnvironmentNameAllowed reports whether name matches one of the configured patterns. Each
+// pattern is anchored here: ^(?:pattern)$.
+func EnvironmentNameAllowed(patterns []string, name string) bool {
+	for _, pat := range patterns {
+		if re, err := regexp.Compile("^(?:" + pat + ")$"); err == nil && re.MatchString(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidEnvironmentPattern reports whether pat is a usable name pattern for the configuration.
+func ValidEnvironmentPattern(pat string) bool {
+	_, err := regexp.Compile("^(?:" + pat + ")$")
+	return err == nil && len(pat) <= 200
+}
+
+// parseEnvironment checks a server block's environment: each name must be a variable name
+// the configuration allows, each value a plain string of the allowed characters, or null to
+// remove the baseline's variable. Nothing else reaches the unit file.
+func parseEnvironment(env map[string]json.RawMessage, p *Policy) (map[string]FlagEdit, []string) {
+	out := map[string]FlagEdit{}
+	var errs []string
+	for _, name := range sortedKeys(env) {
+		if !envNameRE.MatchString(name) || (p != nil && !EnvironmentNameAllowed(p.EnvironmentNames, name)) {
+			errs = append(errs, "server.environment: "+name+" is not allowed (its name must match limits.environment_names)")
+			continue
+		}
+		var value *string
+		if json.Unmarshal(env[name], &value) != nil || (value != nil && !envValueRE.MatchString(*value)) {
+			errs = append(errs, "server.environment: bad value for "+name+" (a string matching ^[A-Za-z0-9_.,:=/+-]{0,256}$, or null)")
+			continue
+		}
+		if value == nil {
+			out[name] = FlagEdit{Remove: true}
+		} else {
+			out[name] = FlagEdit{Value: *value}
+		}
+	}
+	return out, errs
 }
 
 var unitNameRE = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,80}\.service$`)
@@ -715,21 +778,22 @@ func BuildArgv(t Tool, s Step, values map[string]string) []string {
 
 // JobFormat describes the job document for clients that write jobs.
 type JobFormat struct {
-	Fields          map[string]string `json:"fields"`
-	Example         json.RawMessage   `json:"example"`
-	Tools           map[string]Tool   `json:"tools"`
-	ServerRules     map[string]string `json:"server_rules"`
-	ProtectedFlags  []string          `json:"protected_flags"`
-	VolumePrefixes  []string          `json:"volume_host_prefixes"`
-	ServiceSettings []string          `json:"service_settings"`
-	LocalImageTags  []string          `json:"local_image_tags,omitempty"`
-	LocalImageName  string            `json:"local_image_name,omitempty"`
-	Companions      []string          `json:"companions"`
-	GuardDefaults   Guards            `json:"guard_defaults"`
-	DefaultTopic    string            `json:"default_topic"`
-	PriorityRange   [2]int            `json:"priority_range"`
-	States          []string          `json:"states"`
-	Results         string            `json:"results"`
+	Fields           map[string]string `json:"fields"`
+	Example          json.RawMessage   `json:"example"`
+	Tools            map[string]Tool   `json:"tools"`
+	ServerRules      map[string]string `json:"server_rules"`
+	ProtectedFlags   []string          `json:"protected_flags"`
+	VolumePrefixes   []string          `json:"volume_host_prefixes"`
+	ServiceSettings  []string          `json:"service_settings"`
+	EnvironmentNames []string          `json:"environment_names"`
+	LocalImageTags   []string          `json:"local_image_tags,omitempty"`
+	LocalImageName   string            `json:"local_image_name,omitempty"`
+	Companions       []string          `json:"companions"`
+	GuardDefaults    Guards            `json:"guard_defaults"`
+	DefaultTopic     string            `json:"default_topic"`
+	PriorityRange    [2]int            `json:"priority_range"`
+	States           []string          `json:"states"`
+	Results          string            `json:"results"`
 }
 
 // DescribeFormat builds the job format description from the policy.
@@ -744,7 +808,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"owner":    "required; a short name (letters, digits, '.', '_', '-')",
 			"priority": fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
 			"notes":    "optional free text for people; never posted or logged",
-			"server":   `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions`,
+			"server":   `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
 			"steps":    "1 to 20 objects {tool, args, timeout_min?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell",
 			"guards":   "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":   "optional {topic, spans}; spans=false posts only the start and the finish of the job",
@@ -752,24 +816,26 @@ func DescribeFormat(p *Policy) JobFormat {
 		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),
 		Tools:   p.Tools,
 		ServerRules: map[string]string{
-			"image_tag":  "X.Y.Z (a release, on the baseline's image name), or a tag matching one of local_image_tags (an image built on the test machine, under local_image_name; never pulled); the image must already be on the test machine",
-			"flags":      "map of flag (^--[a-z0-9-]+$) to value: a string (^[A-Za-z0-9_./:=,+-]+$) or integer replaces the flag's value in place, or adds the flag at the end of the command if the baseline lacks it; null removes the flag; true adds a flag without a value",
-			"volumes":    "map of host path (~/<allowed prefix>..., no '..') to container path (absolute, optional :ro)",
-			"service":    "map of a [Service] setting to its value; only the settings in service_settings, each checked (sizes, percentages, times, infinity)",
-			"companions": `map of a companion unit (only those in companions) to "stop" or "keep" (the default): a stopped companion is stopped after the variant is installed and started again when the machine leaves it`,
-			"whole":      "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
+			"image_tag":   "X.Y.Z (a release, on the baseline's image name), or a tag matching one of local_image_tags (an image built on the test machine, under local_image_name; never pulled); the image must already be on the test machine",
+			"flags":       "map of flag (^--[a-z0-9-]+$) to value: a string (^[A-Za-z0-9_./:=,+-]+$) or integer replaces the flag's value in place, or adds the flag at the end of the command if the baseline lacks it; null removes the flag; true adds a flag without a value",
+			"volumes":     "map of host path (~/<allowed prefix>..., no '..') to container path (absolute, optional :ro)",
+			"service":     "map of a [Service] setting to its value; only the settings in service_settings, each checked (sizes, percentages, times, infinity)",
+			"environment": "map of variable name (matching environment_names) to a string of ^[A-Za-z0-9_.,:=/+-]{0,256}$, or null to remove the baseline's variable; each becomes an Environment= line of the [Container] section",
+			"companions":  `map of a companion unit (only those in companions) to "stop" or "keep" (the default): a stopped companion is stopped after the variant is installed and started again when the machine leaves it`,
+			"whole":       "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
 		},
-		ProtectedFlags:  p.ProtectedFlags,
-		VolumePrefixes:  p.VolumeHostPrefixes,
-		ServiceSettings: p.ServiceSettings,
-		LocalImageTags:  p.LocalImageTags,
-		LocalImageName:  p.LocalImageName,
-		Companions:      p.Companions,
-		GuardDefaults:   p.DefaultGuards,
-		DefaultTopic:    p.DefaultTopic,
-		PriorityRange:   [2]int{MinPriority, MaxPriority},
-		States:          states,
-		Results:         "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
+		ProtectedFlags:   p.ProtectedFlags,
+		VolumePrefixes:   p.VolumeHostPrefixes,
+		ServiceSettings:  p.ServiceSettings,
+		EnvironmentNames: p.EnvironmentNames,
+		LocalImageTags:   p.LocalImageTags,
+		LocalImageName:   p.LocalImageName,
+		Companions:       p.Companions,
+		GuardDefaults:    p.DefaultGuards,
+		DefaultTopic:     p.DefaultTopic,
+		PriorityRange:    [2]int{MinPriority, MaxPriority},
+		States:           states,
+		Results:          "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
 	}
 }
 

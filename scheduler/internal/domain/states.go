@@ -117,7 +117,7 @@ func ParseStateDoc(raw []byte, p *Policy) (string, ServerSpec, error) {
 			problems = append(problems, strings.NewReplacer("by a job", "by a state", "a job never supplies", "a state never supplies").Replace(msg))
 		}
 	} else {
-		problems = append(problems, `server: "baseline", or an object with image_tag, flags, volumes, service and companions`)
+		problems = append(problems, `server: "baseline", or an object with image_tag, flags, volumes, service, companions and environment`)
 	}
 	if len(problems) > 0 {
 		return "", ServerSpec{}, &ValidationError{What: "state", Problems: problems}

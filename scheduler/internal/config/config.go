@@ -85,6 +85,9 @@ type Config struct {
 		// units that belong to the model server and that a job or state may stop.
 		ServiceSettings []string `koanf:"service_settings"`
 		Companions      []string `koanf:"companions"`
+		// EnvironmentNames: regular expressions (anchored by the code) for the variables a
+		// job or state may set in its server block. Empty (the default): none may be set.
+		EnvironmentNames []string `koanf:"environment_names"`
 		// LocalImageTags: anchored patterns for the tags of images built on the machine.
 		// LocalImageName: the local repository those tags live under; empty turns the
 		// feature off.
@@ -331,6 +334,11 @@ func (c *Config) Validate(path string) error {
 			return errors.New("config: tools." + name + ".pause_wait must not be negative")
 		}
 	}
+	for _, pat := range c.Limits.EnvironmentNames {
+		if !domain.ValidEnvironmentPattern(pat) {
+			return errors.New("config: limits.environment_names: each must be a regular expression (it is anchored with ^(?: and )$)")
+		}
+	}
 	if c.Limits.LocalImageName != "" && !domain.ValidImageName(c.Limits.LocalImageName) {
 		return errors.New("config: limits.local_image_name: a repository name such as localhost/gufo-runtime, without a tag")
 	}
@@ -394,7 +402,7 @@ func (c *Config) Policy() *domain.Policy {
 	}
 	return &domain.Policy{
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,
-		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions,
+		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions, EnvironmentNames: c.Limits.EnvironmentNames,
 		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},

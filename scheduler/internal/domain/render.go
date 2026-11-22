@@ -247,6 +247,13 @@ func RenderUnit(baseline string, s ServerSpec) (string, error) {
 		lines = append(append(append([]string{}, lines[:at]...), add...), lines[at:]...)
 	}
 
+	if len(s.Environment) > 0 {
+		var err error
+		if lines, err = setEnvironment(lines, s.Environment); err != nil {
+			return "", err
+		}
+	}
+
 	// [Service] settings: a setting the baseline has is replaced in place; a new one goes
 	// to the end of the section; a unit without the section gets one.
 	for _, key := range sortedKeys(s.Service) {
@@ -291,6 +298,79 @@ func RenderUnit(baseline string, s ServerSpec) (string, error) {
 		}
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// setEnvironment sets the Environment= lines of the [Container] section. A variable the unit
+// has is replaced in place, or removed by a null edit; a new one goes after the section's
+// last setting, in name order. A null edit for a variable the unit lacks changes nothing.
+func setEnvironment(lines []string, env map[string]FlagEdit) ([]string, error) {
+	from, to := -1, len(lines)
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		switch {
+		case t == "[Container]":
+			from = i
+		case from >= 0 && to == len(lines) && strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") && i > from:
+			to = i
+		}
+	}
+	name := func(l string) (string, bool) {
+		t := strings.TrimSpace(l)
+		if from < 0 || !strings.HasPrefix(t, "Environment=") {
+			return "", false
+		}
+		n, _, _ := strings.Cut(strings.TrimPrefix(t, "Environment="), "=")
+		return n, true
+	}
+	present := map[string]int{}
+	for i := from + 1; from >= 0 && i < to; i++ {
+		if n, ok := name(lines[i]); ok {
+			present[n]++
+		}
+	}
+	var add []string
+	for _, n := range sortedKeys(env) {
+		edit := env[n]
+		if present[n] > 1 {
+			return nil, renderErr("Environment " + n + " appears more than once in the baseline unit")
+		}
+		if present[n] == 0 && !edit.Remove {
+			add = append(add, "Environment="+n+"="+edit.Value)
+		}
+	}
+	if from < 0 {
+		if len(add) > 0 {
+			return nil, renderErr("the baseline unit has no [Container] section")
+		}
+		return lines, nil // only removals, and nothing to remove
+	}
+	// insert before the trailing comments and blank lines of the section
+	at := to
+	for at > from+1 {
+		if t := strings.TrimSpace(lines[at-1]); t != "" && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, ";") {
+			break
+		}
+		at--
+	}
+	var out []string
+	for i, l := range lines {
+		if i == at {
+			out = append(out, add...)
+		}
+		if n, ok := name(l); ok && i > from && i < to {
+			if edit, set := env[n]; set {
+				if !edit.Remove {
+					out = append(out, "Environment="+n+"="+edit.Value)
+				}
+				continue
+			}
+		}
+		out = append(out, l)
+	}
+	if at == len(lines) {
+		out = append(out, add...)
+	}
+	return out, nil
 }
 
 // UnitSummary is what a unit says about the server it starts.

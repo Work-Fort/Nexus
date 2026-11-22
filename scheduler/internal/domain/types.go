@@ -39,6 +39,10 @@ type ServerSpec struct {
 	// Service holds settings for the unit's [Service] section (MemorySwapMax=0, say);
 	// only allowlisted keys, each with a checked value.
 	Service map[string]string
+	// Environment sets variables of the unit's [Container] section (NAME=VALUE lines). A
+	// null edit (FlagEdit.Remove) removes the baseline's variable. Only the names in
+	// limits.environment_names; values are plain strings (see parseEnvironment).
+	Environment map[string]FlagEdit
 	// Companions says what to do with other units that belong to the model server while
 	// this configuration is installed: "stop" or "keep". Only allowlisted unit names.
 	Companions map[string]string
@@ -83,6 +87,9 @@ func (s ServerSpec) MarshalJSON() ([]byte, error) {
 	}
 	if len(s.Service) > 0 {
 		out["service"] = s.Service
+	}
+	if len(s.Environment) > 0 {
+		out["environment"] = s.Environment
 	}
 	if stop := s.StoppedCompanions(); len(stop) > 0 {
 		// "keep" is the default and is left out, so that it does not change the identity
