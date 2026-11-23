@@ -64,7 +64,7 @@ export interface QueueEntry extends JobSummary {
 export interface StepProgress {
   done: number;
   total: number;
-  unit?: string;
+  unit?: "items" | "bytes" | "MiB" | "tasks"; // what done and total count; items when absent
   current?: string;
 }
 
@@ -165,7 +165,8 @@ export interface BackgroundRun {
   owner: string;
   state: string;
   step?: string;
-  since?: string;
+  since?: string; // when the job began
+  step_since?: string; // when its current step began
   pausing?: string;
   progress?: JobProgress;
 }

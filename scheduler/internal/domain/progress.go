@@ -2,22 +2,39 @@ package domain
 
 import (
 	"encoding/json"
+	"math"
 	"sort"
 	"strings"
 	"time"
 )
 
 // ProgressFile is the name of the file a step's tool may write in its output directory
-// to say how far it is: {"done": N, "total": M, "unit": "spans", "updated": <epoch>} and,
-// optionally, "current": "<short id>". The tool writes it to a temporary name and renames
+// to say how far it is: {"done": N, "total": M, "unit": "items", "updated": <epoch>} and,
+// optionally, "current": "<short id>". unit says what done and total count (ProgressUnits). The tool writes it to a temporary name and renames
 // it, so a reader never sees half a file.
 const ProgressFile = "progress.json"
 
 // Limits on a progress file.
 const (
 	MaxProgressBytes = 4096
-	MaxProgressTotal = 10_000_000
+	// MaxProgressTotal is 2^53-1: the greatest whole number a JavaScript reader keeps exactly,
+	// and enough for a byte count of a large download.
+	MaxProgressTotal = 1<<53 - 1
 )
+
+// ProgressUnits are the units a progress file may name. The page shows "bytes" and "MiB" as
+// sizes. An absent or unknown unit means items.
+var ProgressUnits = []string{"items", "bytes", "MiB", "tasks"}
+
+// ProgressUnit returns u when it is one of ProgressUnits, else "items".
+func ProgressUnit(u string) string {
+	for _, k := range ProgressUnits {
+		if u == k {
+			return k
+		}
+	}
+	return "items"
+}
 
 // StepProgress is what a step's tool last reported, with what the runner needs to work
 // out a rate: the count at the runner's first reading and the times of the first reading
@@ -25,7 +42,7 @@ const (
 type StepProgress struct {
 	Done    int    `json:"done"`
 	Total   int    `json:"total"`
-	Unit    string `json:"unit,omitempty"`
+	Unit    string `json:"unit,omitempty"` // one of ProgressUnits
 	Current string `json:"current,omitempty"`
 	// Base is Done at the first reading (not 0 when the tool resumed finished work).
 	Base   int       `json:"base"`
@@ -37,8 +54,9 @@ type StepProgress struct {
 }
 
 // ParseProgress reads a progress file's content. It reports false for anything that is
-// not a sane report: the step then has no determinate progress. Text other than short
-// id-like strings and span names is dropped, as everywhere else.
+// not a sane report: the step then has no determinate progress. A unit that is not in
+// ProgressUnits counts as items; text other than short id-like strings and span names is
+// dropped, as everywhere else.
 func ParseProgress(raw []byte) (StepProgress, bool) {
 	if len(raw) == 0 || len(raw) > MaxProgressBytes {
 		return StepProgress{}, false
@@ -53,13 +71,10 @@ func ParseProgress(raw []byte) (StepProgress, bool) {
 		return StepProgress{}, false
 	}
 	done, total := *in.Done, *in.Total
-	if done != float64(int(done)) || total != float64(int(total)) || total < 1 || total > MaxProgressTotal || done < 0 || done > total {
+	if total < 1 || total > MaxProgressTotal || done < 0 || done > total || done != math.Trunc(done) || total != math.Trunc(total) {
 		return StepProgress{}, false
 	}
-	p := StepProgress{Done: int(done), Total: int(total)}
-	if IDLike(in.Unit) && len(in.Unit) <= 16 {
-		p.Unit = in.Unit
-	}
+	p := StepProgress{Done: int(done), Total: int(total), Unit: ProgressUnit(in.Unit)}
 	if IDLike(in.Current) || ValidSpanName(in.Current) {
 		p.Current = in.Current
 	}

@@ -131,3 +131,33 @@ export function gpuStat(s: { min: number; mean: number; max: number } | undefine
   const n = (v: number) => String(Math.round(v * 10) / 10);
   return s.min === s.max ? n(s.max) : `${n(s.min)}–${n(s.max)} (mean ${n(s.mean)})`;
 }
+
+// size says a byte count as a human size: 512 B, 1.5 KiB, 4.2 GiB. Three significant figures at most, so the
+// figure stays short.
+export function size(bytes: number | undefined): string {
+  if (bytes === undefined || !isFinite(bytes) || bytes < 0) return "";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  if (i === 0) return `${Math.round(v)} B`;
+  return `${parseFloat(v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2))} ${units[i]}`;
+}
+
+// progressWords says what a tool's progress report counts: "14 of 36 items", "12 of 16 tasks",
+// "1.2 GiB of 4.5 GiB". The unit is items, bytes, MiB or tasks (see the README's Progress).
+export function progressWords(r: { done: number; total: number; unit?: string }): string {
+  switch (r.unit) {
+    case "bytes":
+      return `${size(r.done)} of ${size(r.total)}`;
+    case "MiB":
+      return `${size(r.done * 1048576)} of ${size(r.total * 1048576)}`;
+    case "tasks":
+      return `${r.done} of ${r.total} tasks`;
+    default:
+      return `${r.done} of ${r.total} items`;
+  }
+}

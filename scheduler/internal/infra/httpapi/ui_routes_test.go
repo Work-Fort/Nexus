@@ -1,7 +1,10 @@
 package httpapi_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -88,5 +91,80 @@ func TestUIBuildID(t *testing.T) {
 	}
 	if resp, _ := get(t, srv, "/ui/assets/app-1a.js"); resp.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
 		t.Errorf("a hashed asset: %q", resp.Header.Get("Cache-Control"))
+	}
+}
+
+func TestUIAssetsAreGzippedForClientsThatAcceptIt(t *testing.T) {
+	big := strings.Repeat("console.log('page');\n", 500)
+	mux := http.NewServeMux()
+	httpapi.RegisterUI(mux, fstest.MapFS{
+		"index.html":        {Data: []byte("<html><head></head>page</html>")},
+		"assets/app-1a.js":  {Data: []byte(big)},
+		"assets/font.woff2": {Data: []byte(big)},
+	}, "abc123def456")
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	fetch := func(path, accept string) (*http.Response, int) {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("Accept-Encoding", accept)
+		tr := &http.Transport{DisableCompression: true}
+		resp, err := (&http.Client{Transport: tr}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, len(b)
+	}
+	resp, n := fetch("/ui/assets/app-1a.js", "gzip, br")
+	if resp.Header.Get("Content-Encoding") != "gzip" || n >= len(big)/5 || !strings.Contains(resp.Header.Get("Content-Type"), "javascript") || !strings.Contains(resp.Header.Get("Cache-Control"), "immutable") {
+		t.Errorf("gzip asset: %q %d bytes %q %q", resp.Header.Get("Content-Encoding"), n, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"))
+	}
+	if resp, n := fetch("/ui/assets/app-1a.js", "identity"); resp.Header.Get("Content-Encoding") != "" || n != len(big) {
+		t.Errorf("plain asset: %q %d", resp.Header.Get("Content-Encoding"), n)
+	}
+	if resp, n := fetch("/ui/assets/app-1a.js", "gzip;q=0"); resp.Header.Get("Content-Encoding") != "" || n != len(big) {
+		t.Errorf("gzip refused: %q %d", resp.Header.Get("Content-Encoding"), n)
+	}
+	if resp, _ := fetch("/ui/assets/font.woff2", "gzip"); resp.Header.Get("Content-Encoding") != "" {
+		t.Errorf("a font is not recompressed: %q", resp.Header.Get("Content-Encoding"))
+	}
+}
+
+func TestAPIJSONIsGzippedWhenLarge(t *testing.T) {
+	big := `{"jobs":"` + strings.Repeat("x", 5000) + `"}`
+	small := `{"ok":true}`
+	mux := http.NewServeMux()
+	for path, body := range map[string]string{"/v1/big": big, "/v1/small": small, "/v1/changes": big, "/other": big} {
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		})
+	}
+	srv := httptest.NewServer(httpapi.WithMiddleware(mux, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+	get := func(path string) (*http.Response, []byte) {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		resp, err := (&http.Client{Transport: &http.Transport{DisableCompression: true}}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, b
+	}
+	resp, raw := get("/v1/big")
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil || resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("a large answer is gzipped: %v %q", err, resp.Header.Get("Content-Encoding"))
+	}
+	if plain, _ := io.ReadAll(zr); string(plain) != big {
+		t.Error("the gzipped body differs")
+	}
+	for _, p := range []string{"/v1/small", "/v1/changes", "/other"} {
+		if resp, raw := get(p); resp.Header.Get("Content-Encoding") != "" || len(raw) == 0 {
+			t.Errorf("%s must be sent as it is: %q", p, resp.Header.Get("Content-Encoding"))
+		}
 	}
 }

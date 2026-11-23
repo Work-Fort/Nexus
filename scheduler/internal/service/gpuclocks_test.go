@@ -660,3 +660,85 @@ func TestGPUOtherClockNames(t *testing.T) {
 	}
 	eqCalls(t, e.gpuCalls(), []string{"apply manual gfx=1410", restoreAuto})
 }
+
+// readStub wraps the GPU port and counts, and can fail, the reads the queue state makes.
+type readStub struct {
+	domain.GPUClocker
+	mu    sync.Mutex
+	reads int
+	fail  bool
+}
+
+func (s *readStub) Read(ctx context.Context) (domain.GPUClockState, error) {
+	s.mu.Lock()
+	s.reads++
+	fail := s.fail
+	s.mu.Unlock()
+	if fail {
+		return domain.GPUClockState{}, fmt.Errorf("sysfs: read failed")
+	}
+	return s.GPUClocker.Read(ctx)
+}
+
+func (s *readStub) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
+// With nothing sampled the queue state shows what the port reads (also while a job without
+// clocks runs), reuses a reading for about two seconds, and says "clocks_unreadable" when
+// the reading fails, without level or clocks.
+func TestGPUQueueIdleRead(t *testing.T) {
+	e := gpuEnv(t)
+	stub := &readStub{GPUClocker: e.gpu}
+	e.gpu = stub
+	e.build()
+	ctx := context.Background()
+	q, err := e.svc.Queue(ctx)
+	if err != nil || q.GPUClocks == nil || q.GPUClocks.Level != "auto" || q.GPUClocks.Clocks["sclk"] != 600 || q.GPUClocks.Reason != "" || q.GPUClocks.Pinned || q.GPUClocks.Sampling {
+		t.Fatalf("idle read: %+v %v", q.GPUClocks, err)
+	}
+	for i := 0; i < 5; i++ {
+		_, _ = e.svc.Queue(ctx)
+	}
+	eq(t, "reads within the cache time", stub.count(), 1)
+	time.Sleep(2100 * time.Millisecond)
+	_, _ = e.svc.Queue(ctx)
+	eq(t, "reads after it", stub.count(), 2)
+
+	// a failing read: the reason, no dashes' worth of data
+	stub.mu.Lock()
+	stub.fail = true
+	stub.mu.Unlock()
+	time.Sleep(2100 * time.Millisecond)
+	q, _ = e.svc.Queue(ctx)
+	if g := q.GPUClocks; g == nil || !g.Available || g.Reason != "clocks_unreadable" || g.Level != "" || len(g.Clocks) != 0 || len(g.Domains) == 0 {
+		t.Fatalf("unreadable: %+v", g)
+	}
+	n := stub.count()
+	_, _ = e.svc.Queue(ctx)
+	eq(t, "a failure is cached too", stub.count(), n)
+}
+
+// A running job that sets no clocks does not stop the status from showing the device.
+func TestGPUQueueReadWhileJobRuns(t *testing.T) {
+	e := gpuEnv(t)
+	e.submit(e.gdoc("plain-run", "", gs{sleep: "0.3"}))
+	var mu sync.Mutex
+	var seen *domain.GPUQueue
+	e.run(e.queueEmpty, func() {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			q, err := e.svc.Queue(context.Background())
+			if err == nil && q.CurrentJob == "plain-run" {
+				mu.Lock()
+				seen = q.GPUClocks
+				mu.Unlock()
+				return
+			}
+		}
+	})
+	if seen == nil || seen.Level != "auto" || seen.Clocks["mclk"] != 400 || seen.Sampling || seen.Pinned {
+		t.Errorf("while a plain job runs: %+v", seen)
+	}
+}

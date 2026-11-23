@@ -1,11 +1,21 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
-import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, now, order, queue, seq, setHistoryShown, toast } from "./store";
-import { about, clock, duration, gpuWords, relative } from "./format";
-import { Bar, Config, Empty, Icons, PageHead, Panel, Rel, StallBadge, State } from "./ui";
+import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast } from "./store";
+import { about, clock, duration, gpuWords, progressWords, relative } from "./format";
+import { Bar, Config, ConfigDisclosure, Empty, Icons, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
+
+// Loading stands in a panel whose list is on its way: the page is already there, so only
+// this part says that it is still coming.
+function Loading(props: { what: string }) {
+  return (
+    <p class="ls-loading ls-muted ls-small" role="status" data-field="loading">
+      Loading {props.what}…
+    </p>
+  );
+}
 
 // The top of the page: one headline that says what the machine is doing, the running job's
 // steps as a strip, then a row of key figures.
@@ -69,7 +79,7 @@ function Now() {
     if (!p) return "";
     const parts: string[] = [];
     if (p.step > 0) parts.push(`step ${p.step} of ${p.steps}`);
-    if (p.report) parts.push(`${p.report.done} of ${p.report.total} ${p.report.unit || "done"}`);
+    if (p.report) parts.push(progressWords(p.report));
     if (p.eta_seconds !== undefined) parts.push(`${about(p.eta_seconds)} left`);
     else if (p.step_eta_seconds !== undefined) parts.push(`${about(p.step_eta_seconds)} left in this step`);
     return parts.join(" · ");
@@ -237,7 +247,9 @@ function Now() {
             <Show when={q()?.resuming}>
               <span data-field="resuming-count">{q()?.resuming} resuming · </span>
             </Show>
-            {restarts()} Gufo {restarts() === 1 ? "restart" : "restarts"} ahead
+            <Show when={listsReady()} fallback={<span data-field="restarts-loading">loading the order…</span>}>
+              {restarts()} Gufo {restarts() === 1 ? "restart" : "restarts"} ahead
+            </Show>
           </span>
         </div>
         <Show when={(q()?.background_slots ?? 0) > 0}>
@@ -303,7 +315,7 @@ function Now() {
             </Show>
           </span>
           <Show when={q()?.installed === "variant" || q()?.installed === "state"}>
-            <Config spec={q()?.installed_server} />
+            <ConfigDisclosure spec={q()?.installed_server} what={q()?.installed === "state" ? "baseline unit" : "baseline"} />
           </Show>
           <span class="ls-muted ls-small" data-field="idle-state" hidden={q()?.installed === "foreign"}>
             When the queue is empty: <a href="#/states">{q()?.state_when_idle ? (q()?.state_when_idle === "-" ? "the baseline unit" : q()?.state_when_idle) + " (once)" : q()?.default_state || "the baseline unit"}</a>
@@ -364,7 +376,9 @@ function GpuClocks() {
   };
   return (
     <Show when={queue()?.gpu_clocks}>
-      {(g) => (
+      {(g) => {
+        const readable = () => !!g().level || Object.keys(g().clocks ?? {}).length > 0;
+        return (
         <section class="ls-gpu" data-card="gpu-clocks" aria-label="GPU clocks">
           <span class="ls-label">GPU clocks</span>
           <Show
@@ -375,21 +389,31 @@ function GpuClocks() {
               </span>
             }
           >
-            <span class="ls-gpu-level ls-mono" data-field="gpu-level">
-              {g().level || "–"}
-            </span>
-            <dl class="ls-gpu-clocks" aria-label="Clock in use, MHz">
-              <For each={g().domains ?? Object.keys(g().clocks ?? {})}>
-                {(d) => (
-                  <div data-domain={d}>
-                    <dt>{d}</dt>
-                    <dd class="ls-num" data-field={"gpu-" + d}>
-                      {g().clocks?.[d] ?? "–"} <small>MHz</small>
-                    </dd>
-                  </div>
-                )}
-              </For>
-            </dl>
+            {/* a row of dashes says nothing: without a reading it says why */}
+            <Show
+              when={readable()}
+              fallback={
+                <span class="ls-muted ls-small" data-field="gpu-unreadable">
+                  {g().reason === "clocks_unreadable" ? "clocks unreadable" : "no reading yet"}
+                </span>
+              }
+            >
+              <span class="ls-gpu-level ls-mono" data-field="gpu-level">
+                {g().level || "–"}
+              </span>
+              <dl class="ls-gpu-clocks" aria-label="Clock in use, MHz">
+                <For each={g().domains ?? Object.keys(g().clocks ?? {})}>
+                  {(d) => (
+                    <div data-domain={d}>
+                      <dt>{d}</dt>
+                      <dd class="ls-num" data-field={"gpu-" + d}>
+                        {g().clocks?.[d] ?? "–"} <small>MHz</small>
+                      </dd>
+                    </div>
+                  )}
+                </For>
+              </dl>
+            </Show>
             <Show when={g().pinned}>
               <span class="ls-gpu-pin">
                 <void-badge color="info" variant="outline" data-field="gpu-pinned" title="nexus has a GPU clock setting applied; it is put back when the step ends.">
@@ -404,7 +428,8 @@ function GpuClocks() {
             </Show>
           </Show>
         </section>
-      )}
+        );
+      }}
     </Show>
   );
 }
@@ -435,7 +460,14 @@ function BackgroundRuns() {
             <tbody>
               <For each={runs()}>
                 {(run) => {
-                  const words = () => (run.progress?.report ? `${run.progress.report.done} of ${run.progress.report.total} ${run.progress.report.unit || "done"}` : "");
+                  // what the tool reported, or the plain fact that it reported nothing usable
+                  const words = () => (run.progress?.report ? progressWords(run.progress.report) : "");
+                  // how long the step has run, as the main job's area shows its elapsed time
+                  const elapsed = () => {
+                    const t = Date.parse(run.step_since ?? run.since ?? "");
+                    return isNaN(t) ? "" : clock(Math.max(0, (now() - t) / 1000));
+                  };
+                  const barText = () => [words() || "no progress reported", elapsed() ? `running ${elapsed()}` : ""].filter(Boolean).join(", ");
                   return (
                     <tr data-job={run.id} data-lane="background" data-state={run.state}>
                       <td data-label="Job">
@@ -453,11 +485,20 @@ function BackgroundRuns() {
                         {run.step ?? ""}
                       </td>
                       <td data-label="Progress">
-                        <Bar value={run.progress?.fraction} label={`Progress of background job ${run.id}`} text={words() || run.step} state="running" />
-                        <span class="ls-num ls-small ls-muted" data-field="background-words">
-                          {words()}
+                        <div class="ls-bgcell">
+                        <Bar value={run.progress?.fraction} label={`Progress of background job ${run.id}`} text={barText()} state="running" />
+                        <span class="ls-bgwords ls-num ls-small">
+                          <Show when={words()} fallback={<span class="ls-muted" data-field="background-words">no progress reported</span>}>
+                            <span class="ls-muted" data-field="background-words">{words()}</span>
+                          </Show>
+                          <Show when={elapsed()}>
+                            <span data-field="background-elapsed" title="How long the step has run">
+                              {elapsed()}
+                            </span>
+                          </Show>
                         </span>
                         <StallBadge since={run.progress?.stalled_since} nowMs={now()} />
+                        </div>
                       </td>
                     </tr>
                   );
@@ -526,9 +567,11 @@ function Pending() {
       <Show
         when={order().length + waiting().length > 0}
         fallback={
-          <Empty icon={<Icons.queue />} title="No pending jobs.">
-            Submit a job from the top bar, the command line or an agent's tools.
-          </Empty>
+          <Show when={listsReady()} fallback={<Loading what="the pending jobs" />}>
+            <Empty icon={<Icons.queue />} title="No pending jobs.">
+              Submit a job from the top bar, the command line or an agent's tools.
+            </Empty>
+          </Show>
         }
       >
         <void-table hoverable class="ls-table ls-cards">
@@ -872,9 +915,11 @@ function Finished() {
       <Show
         when={finished().length > 0}
         fallback={
-          <Empty icon={<Icons.history />} title="No finished jobs yet.">
-            Jobs appear here when they are done, have failed or were cancelled.
-          </Empty>
+          <Show when={listsReady()} fallback={<Loading what="the history" />}>
+            <Empty icon={<Icons.history />} title="No finished jobs yet.">
+              Jobs appear here when they are done, have failed or were cancelled.
+            </Empty>
+          </Show>
         }
       >
         <void-table hoverable class="ls-table ls-cards">

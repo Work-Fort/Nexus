@@ -510,7 +510,9 @@ type BackgroundRun struct {
 	Owner string     `json:"owner"`
 	State string     `json:"state"`
 	Step  string     `json:"step,omitempty"`
-	Since *time.Time `json:"since,omitempty"`
+	Since *time.Time `json:"since,omitempty"` // when the job began
+	// StepSince: when the current step began; absent between steps.
+	StepSince *time.Time `json:"step_since,omitempty"`
 	// Pausing: "tasks" while a pause waits for the running tasks to finish; empty otherwise.
 	Pausing string `json:"pausing,omitempty"`
 	// Progress: how far this background job is (its own progress bar), as the main job's.

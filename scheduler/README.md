@@ -526,7 +526,11 @@ memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the seco
 The step record has `gpu_clocks: {"requested", "applied": {"level", "clocks": {domain: [MHz]}},
 "summary": {"clocks": {domain: {"min","mean","max"}}}, "samples"}`. The queue state and `nexus
 status` have `gpu_clocks`: `available`, `reason`, `domains`, `level`, `clocks` (MHz per domain), `pinned`,
-`sampling`, `requested`; `status` prints one line for it on stderr. Metrics:
+`sampling`, `requested`; `status` prints one line for it on stderr. While no step is sampled (idle,
+or a job that sets no clocks runs) `level` and `clocks` come from the driver's unprivileged read
+(no helper, no sudo, no write), reused for 2 seconds, so frequent polls do not hit the device. When
+that read fails, `reason` is `clocks_unreadable` and there is no level or clocks; the page then
+says "clocks unreadable". Metrics:
 `nexus_gpu_clocks_applied` (1 while a pin is applied) and `nexus_gpu_clock_mhz{domain}` (while a
 step is sampled; the label is the device's own clock name). The page has a "GPU clocks" row with a
 "pinned" badge, and the job page lists what each step asked for and the least, mean and greatest
@@ -705,7 +709,19 @@ panel, with its own progress bar, and the queue's summary says how many backgrou
 running and how many background jobs wait. Background jobs that wait for a slot are in the pending
 list, after the main lane's, with a "background" marker and no moves: they run in their own order
 and are only cancelled from the page. A step that stalls (see "Stalled steps") shows its badge on
-the bar where the step runs.
+the bar where the step runs. The row's bar always carries the step's elapsed time; when the tool
+reports no usable progress (no file, or one that breaks the rules in "Progress") it says "no
+progress reported" beside the time, and a report in `bytes` or `MiB` is shown as a size.
+`step_since` in a background run of the queue state is when its current step began.
+
+**First paint.** The page shows the queue state as soon as `GET /v1/queue` answers. The pending
+order and the history load beside it and fill in when they arrive; their panels say "Loading"
+until then. The page's files and the API's larger JSON answers are sent gzipped to a client that
+accepts it (the long poll and `/mcp` are not), so a first visit over a slow link waits for about
+a quarter of the bytes.
+
+**The Gufo figure** shows the summary (image, the job it is a variant for) and a disclosure,
+"N changes", that opens the list of flags, volumes and settings.
 
 The page has no login, like the API. It shows a warning when the daemon listens on an
 address that is not loopback. It shows numbers, booleans and short ids only, never free
@@ -748,14 +764,18 @@ are. Nothing is made up: a percentage or a time appears only when there is a bas
 **A tool reports its progress** by writing `progress.json` in its `--out` directory:
 
 ```json
-{"done": 14, "total": 36, "unit": "spans", "updated": 1795000000, "current": "exp1-w102-rep1-B"}
+{"done": 14, "total": 36, "unit": "items", "updated": 1795000000, "current": "exp1-w102-rep1-B"}
 ```
 
 - Write it to a temporary name and rename it, so the queue never reads half a file.
-- `done` and `total` are whole numbers, `0 <= done <= total`, `total` from 1 to 10,000,000.
-  Work finished by an earlier run of the same step counts as done from the start.
-- `unit` is a short word; `current` is a short id or a span name. Anything else in them is
-  dropped. `updated` is not used by the queue.
+- `done` and `total` are whole numbers, `0 <= done <= total`, `total` from 1 to 9007199254740991
+  (2^53-1, the greatest whole number a browser keeps exactly; enough for a download counted
+  in bytes). Work finished by an earlier run of the same step counts as done from the start.
+- `unit` says what `done` and `total` count: `items` (the default), `bytes`, `MiB` or `tasks`.
+  An absent or any other unit means `items`. The page shows `bytes` and `MiB` as sizes
+  (KiB, MiB, GiB, TiB) and the others as plain counts.
+- `current` is a short id or a span name. Anything else in it is dropped. `updated` is not used
+  by the queue.
 - The runner reads the file at every guard poll. No file, a file over 4 KiB or one that
   breaks these rules: the step has no determinate progress, and the page shows a moving bar
   and "step k of n" only.

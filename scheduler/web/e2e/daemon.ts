@@ -1,6 +1,7 @@
 // A nexus daemon for the walk-through: the real binary (built with the page inside),
 // a directory standing in for the test machine, and the mock model server.
 import { spawn, type ChildProcess } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -24,6 +25,22 @@ function freePort(): Promise<number> {
 
 export const RAM16 = { flags: { "--cache-ram-bytes": "17179869184", "--log-level": "debug" } };
 export const RAM4 = { flags: { "--cache-ram-bytes": "4294967296" }, volumes: { "~/.local/share/gufo/cache-disk": "/cache" } };
+
+// A variant with many long values, as a real experiment has.
+export const LONG_VARIANT = {
+  image_tag: "0.35.0",
+  flags: {
+    "--cache-ram-bytes": "17179869184",
+    "--context": "135168",
+    "--dflash-model": null,
+    "--model": "/models/example-model-mini/UD-Q4_K_XL-example/Example-Model-Mini-UD-Q4_K_XL-long-file-name.gguf",
+    "--served-model-name": "example-model-mini",
+    "--sessions": "4",
+    "--speculative": "off",
+  },
+  volumes: { "~/.local/share/gufo/extensions-example-variant-with-a-long-name": "/opt/gufo/share/extensions-with-a-long-target-path" },
+  service: { TimeoutStartSec: "20min" },
+};
 
 export function jobDoc(id: string, server: unknown, priority: number, ...args: string[]) {
   return { id, owner: "walk", priority, server, steps: [{ tool: "fake", args: ["exp1", ...args] }] };
@@ -120,6 +137,40 @@ ${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}tools:
     d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data") };
     await d.start();
     return d;
+  }
+
+  // seedFinished stores n finished jobs with spans straight into the daemon's database, the
+  // way a long-lived queue has them: about a hundred jobs of forty spans each, most done, some
+  // failed or cancelled. The daemon is stopped while the rows are written and started again.
+  // It needs one finished job to copy from (submit and wait for one first).
+  async seedFinished(n: number, spansPerJob = 40) {
+    await this.stop();
+    const db = new DatabaseSync(join(this.dir, "data", "nexus", "nexus.db"));
+    try {
+      const tpl = db.prepare("SELECT owner, server_key, spec, run FROM jobs WHERE state = 5 LIMIT 1").get() as Record<string, any> | undefined;
+      if (!tpl) throw new Error("seedFinished needs a finished job to copy");
+      const base = BigInt(Date.now()) * 1_000_000n - BigInt(n) * 60_000_000_000n - 3_600_000_000_000n; // nanoseconds
+      const addJob = db.prepare(
+        "INSERT INTO jobs (id, owner, priority, position, attempt, retry_of, state, server_key, error, cancel_requested, submitted_at, started_at, finished_at, spec, run) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      );
+      const addSpan = db.prepare("INSERT INTO spans (job_id, step, name, data, created_at) VALUES (?,?,?,?,?)");
+      db.exec("BEGIN");
+      for (let i = 0; i < n; i++) {
+        const id = `old-run-${String(i).padStart(3, "0")}`;
+        const state = i % 7 === 3 ? 6 : i % 7 === 5 ? 7 : 5; // failed, cancelled, else done
+        const at = base + BigInt(i) * 60_000_000_000n;
+        const spec = JSON.parse(tpl.spec);
+        spec.id = id;
+        addJob.run(id, tpl.owner, 0, 0, 1, "", state, tpl.server_key, "", 0, at, at + 1_000_000_000n, at + 50_000_000_000n, JSON.stringify(spec), tpl.run);
+        for (let k = 0; k < spansPerJob; k++) {
+          addSpan.run(id, "01-exp1", `exp1-case-${k}-rep1-s${String(k).padStart(2, "0")}@old`, JSON.stringify({ ttft_s: 1.2 + k / 100, tokens: 40 + k, nested: { n: k, values: [1, 2, 3, 4, 5, 6, 7, 8] } }), at + BigInt(k) * 1_000_000n);
+        }
+      }
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    await this.start();
   }
 
   imagesPath() {

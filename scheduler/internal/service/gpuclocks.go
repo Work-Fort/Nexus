@@ -37,8 +37,8 @@ const (
 	defaultGPUPoll   = 250 * time.Millisecond
 	// gpuRestoreWait is how long a restore waits for the device to show the baseline.
 	gpuRestoreWait = 3 * time.Second
-	// gpuIdleCache is how long a reading made for the status is reused.
-	gpuIdleCache = 5 * time.Second
+	// gpuIdleCache is how long a reading made for the status, or its failure, is reused.
+	gpuIdleCache = 2 * time.Second
 )
 
 // gpuMark says which step the applied setting is for.
@@ -50,16 +50,18 @@ type gpuMark struct {
 
 // gpuState is the runner's view of the GPU clocks. Its mutex covers every field.
 type gpuState struct {
-	mu        sync.Mutex
-	checked   bool
-	avail     bool
-	reason    string
-	dev       domain.GPUDevice // what the device offered when it was last described
-	baseline  *domain.GPUClockState
-	mark      *gpuMark
-	sampling  bool
-	latest    *domain.GPUClockState
-	latestAt  time.Time
+	mu       sync.Mutex
+	checked  bool
+	avail    bool
+	reason   string
+	dev      domain.GPUDevice // what the device offered when it was last described
+	baseline *domain.GPUClockState
+	mark     *gpuMark
+	sampling bool
+	latest   *domain.GPUClockState
+	latestAt time.Time
+	// readErr: the status reading made at latestAt failed (cleared by any good reading).
+	readErr   bool
 	requested *domain.GPUClockSetting
 	// halt: a restore failed in a step; runJob ends the job and halts the runner.
 	halt bool
@@ -270,7 +272,7 @@ func (r *Runner) gpuVerify(work context.Context, verify func(domain.GPUClockStat
 			return err
 		}
 		r.gpu.mu.Lock()
-		r.gpu.latest, r.gpu.latestAt = &st, time.Now()
+		r.gpu.latest, r.gpu.latestAt, r.gpu.readErr = &st, time.Now(), false
 		r.gpu.mu.Unlock()
 		verr := verify(st)
 		if verr == nil || !time.Now().Before(deadline) {
@@ -459,7 +461,7 @@ func (r *Runner) gpuSampling(work context.Context, g *gpuStep, rec *domain.StepR
 		}
 		_, _ = f.WriteString(sample.Line() + "\n")
 		r.gpu.mu.Lock()
-		r.gpu.latest, r.gpu.latestAt = &reading, now
+		r.gpu.latest, r.gpu.latestAt, r.gpu.readErr = &reading, now, false
 		r.gpu.mu.Unlock()
 		r.changes.bump()
 	}
@@ -571,9 +573,12 @@ func gpuTag(g *domain.GPUClockSetting) string {
 }
 
 // gpuQueue is the GPU clocks' part of the queue state: nil unless the feature is on (gpu_clocks.driver).
-// While a step is sampled it shows the latest sample; otherwise a reading made now, reused
-// for a few seconds, and only while no job runs (a job that sets no clocks is not touched).
-func (r *Runner) gpuQueue(ctx context.Context, busy bool) *domain.GPUQueue {
+// While a step is sampled it shows the latest sample; otherwise a reading made now through the
+// port's Read (an unprivileged read, never a write), reused for gpuIdleCache so frequent polls
+// do not hit the device. That holds while a job runs too: a job without clocks is not touched,
+// but its status still shows what the device does. When the reading fails, Reason says
+// "clocks_unreadable" and the level and clocks stay empty.
+func (r *Runner) gpuQueue(ctx context.Context) *domain.GPUQueue {
 	if !r.gpuOn() {
 		return nil
 	}
@@ -585,18 +590,25 @@ func (r *Runner) gpuQueue(ctx context.Context, busy bool) *domain.GPUQueue {
 	q.Domains = r.gpuDevice().DomainNames()
 	r.gpu.mu.Lock()
 	q.Pinned, q.Sampling, q.Requested = r.gpu.mark != nil, r.gpu.sampling, r.gpu.requested
-	latest, at := r.gpu.latest, r.gpu.latestAt
+	latest, at, failed := r.gpu.latest, r.gpu.latestAt, r.gpu.readErr
 	r.gpu.mu.Unlock()
-	if !q.Sampling && !busy && time.Since(at) > gpuIdleCache {
+	if !q.Sampling && time.Since(at) > gpuIdleCache {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
 		reading, err := r.gpuc.Read(c)
 		cancel()
+		r.gpu.mu.Lock()
 		if err == nil {
-			latest = &reading
-			r.gpu.mu.Lock()
-			r.gpu.latest, r.gpu.latestAt = latest, time.Now()
-			r.gpu.mu.Unlock()
+			latest, failed = &reading, false
+			r.gpu.latest = latest
+		} else {
+			latest, failed = nil, true
 		}
+		r.gpu.readErr, r.gpu.latestAt = failed, time.Now()
+		r.gpu.mu.Unlock()
+	}
+	if failed && !q.Sampling {
+		q.Reason = "clocks_unreadable"
+		return q
 	}
 	if latest != nil {
 		q.Level, q.Clocks = latest.Level, latest.Clocks

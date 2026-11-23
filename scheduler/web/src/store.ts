@@ -54,8 +54,8 @@ export function pausingWords(q: QueueState | null | undefined): string {
     return `pausing: waiting for running tasks to finish${waited ? ` · ${waited}` : ""}${limit}`;
   }
   if (q.pausing === "step") return "pausing when this step ends";
-  const unit = (q.progress?.report?.unit ?? "unit").replace(/s$/, "") || "unit";
-  return `pausing after the current ${unit}`;
+  // a count of tasks pauses between tasks; items, bytes and MiB have no named unit
+  return `pausing after the current ${q.progress?.report?.unit === "tasks" ? "task" : "unit"}`;
 }
 
 // ---------- a newer build of the page ----------
@@ -124,22 +124,41 @@ export async function act<T>(what: string, fn: () => Promise<T>): Promise<T | un
 }
 
 let newest = 0;
+let newestLists = 0;
+// false until the pending order and the history have been loaded once: the page shows the
+// queue as soon as the queue state is in, and these two panels say "loading" until then.
+export const [listsReady, setListsReady] = createSignal(false);
 
+// refresh loads the queue state, the pending order and the history at once. The page is
+// painted from the queue state alone, as soon as it arrives; the two lists fill in when they
+// are in and never hold the first paint back. The returned promise ends when all three are in.
 export async function refresh() {
-  const [q, o, f] = await Promise.all([api.queue(), api.order(), api.finished(historyShown())]);
+  const limit = historyShown();
+  const ordered = api.order();
+  const done = api.finished(limit);
+  ordered.catch(() => undefined); // an unread failure is reported by the await below
+  done.catch(() => undefined);
+  const q = await api.queue();
   // Two loads can be under way at once (an action's own, and the one that follows the
   // queue). An answer older than what is already shown is dropped, or it would put a
   // stale picture over a newer one and leave it there until the next change.
-  if (q.seq < newest) return newest;
-  newest = q.seq;
-  checkBuild(q.ui_build);
-  setQueue(q);
-  setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
-  setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));
-  setHistoryTotal(f.total ?? (f.jobs ?? []).length);
-  setSeq(q.seq);
-  setOnline(true);
-  return q.seq;
+  const current = q.seq >= newest;
+  if (current) {
+    newest = q.seq;
+    checkBuild(q.ui_build);
+    setQueue(q);
+    setSeq(q.seq);
+    setOnline(true);
+  }
+  const [o, f] = await Promise.all([ordered, done]);
+  if (q.seq >= newestLists) {
+    newestLists = q.seq;
+    setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
+    setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));
+    setHistoryTotal(f.total ?? (f.jobs ?? []).length);
+    setListsReady(true);
+  }
+  return Math.max(q.seq, newest);
 }
 
 // follow keeps the page current: load everything, then wait on the change endpoint.

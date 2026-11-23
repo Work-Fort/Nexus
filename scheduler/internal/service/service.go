@@ -476,7 +476,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
 	q.UIBuild = s.cfg.UIBuild
-	q.GPUClocks = s.runner.gpuQueue(ctx, q.CurrentJob != "")
+	q.GPUClocks = s.runner.gpuQueue(ctx)
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
 		// the image of a unit nobody here rendered is not known

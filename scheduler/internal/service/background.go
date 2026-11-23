@@ -52,14 +52,16 @@ type backgroundLane struct {
 
 // bgRun is a background job that works now: what it shows and how it is signalled.
 type bgRun struct {
-	id      string
-	owner   string
-	state   string
-	step    string
-	since   time.Time
-	pausing string
-	cancel  chan string
-	pause   chan struct{}
+	id    string
+	owner string
+	state string
+	step  string
+	since time.Time
+	// stepSince: when the current step began (set when the step's name changes).
+	stepSince time.Time
+	pausing   string
+	cancel    chan string
+	pause     chan struct{}
 }
 
 func newBackgroundLane() *backgroundLane {
@@ -143,7 +145,12 @@ func (b *backgroundLane) sig(run *bgRun) laneSig {
 	return laneSig{
 		cancel: run.cancel, pause: run.pause,
 		setCurrent: func(_, state, step string) {
-			b.update(run, func() { run.state, run.step = state, step })
+			b.update(run, func() {
+				if step != run.step {
+					run.stepSince = time.Now().UTC()
+				}
+				run.state, run.step = state, step
+			})
 		},
 		setGuard: func(float64, float64) {}, // the guard reading shown is the main lane's
 		setPausing: func(what string, _ *time.Time, _ int) {
@@ -162,7 +169,12 @@ func (b *backgroundLane) snapshot() []domain.BackgroundRun {
 	out := make([]domain.BackgroundRun, 0, len(b.runs))
 	for _, run := range b.runs {
 		since := run.since
-		out = append(out, domain.BackgroundRun{ID: run.id, Owner: run.owner, State: run.state, Step: run.step, Since: &since, Pausing: run.pausing})
+		br := domain.BackgroundRun{ID: run.id, Owner: run.owner, State: run.state, Step: run.step, Since: &since, Pausing: run.pausing}
+		if !run.stepSince.IsZero() && run.step != "" {
+			ss := run.stepSince
+			br.StepSince = &ss
+		}
+		out = append(out, br)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].Since.Equal(*out[j].Since) {

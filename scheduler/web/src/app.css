@@ -803,6 +803,82 @@ tr.ls-drop td {
   overflow-wrap: anywhere;
 }
 
+/* a list that is shut until asked for: the key figure shows its summary, not every flag */
+.ls-disclosure {
+  min-width: 0;
+}
+
+.ls-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  cursor: pointer;
+  padding: var(--void-space-1) 0;
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+  list-style: none;
+  border-radius: var(--void-radius-sm);
+}
+
+.ls-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ls-disclosure > summary::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--void-duration-fast, 120ms) ease-out;
+}
+
+.ls-disclosure[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.ls-disclosure > summary:hover {
+  color: var(--void-color-text);
+}
+
+.ls-disclosure > summary:focus-visible {
+  outline: 2px solid var(--void-color-border-focus, currentColor);
+  outline-offset: 2px;
+}
+
+/* opened: the flags as in the pending table, one wrapped line each, a hairline to the left */
+.ls-disclosure[open] > .ls-config {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: var(--void-space-1);
+  margin-top: var(--void-space-2);
+  padding-left: var(--void-space-3);
+  border-left: var(--ls-hairline);
+}
+
+.ls-disclosure .ls-kv {
+  overflow-wrap: anywhere;
+}
+
+.ls-loading {
+  padding: var(--void-space-5) var(--void-space-4);
+  margin: 0;
+}
+
+/* the background row's words: what was reported on the left, how long the step has run on the right */
+.ls-bgcell {
+  min-width: 0;
+}
+
+.ls-bgwords {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--void-space-3);
+  margin-top: var(--void-space-1);
+}
+
 .ls-k {
   color: var(--void-color-text-secondary);
 }

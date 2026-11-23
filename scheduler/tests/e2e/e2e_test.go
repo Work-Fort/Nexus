@@ -707,7 +707,7 @@ func TestProgressAndForeignUnitOverTheAPI(t *testing.T) {
 	})
 	p := q["progress"].(map[string]any)
 	report := p["report"].(map[string]any)
-	if report["total"] != 40.0 || report["unit"] != "spans" || p["step"] != 1.0 || p["fraction"].(float64) <= 0 {
+	if report["total"] != 40.0 || report["unit"] != "items" || p["step"] != 1.0 || p["fraction"].(float64) <= 0 {
 		t.Errorf("progress: %v", p)
 	}
 	if s := fmt.Sprint(q); strings.Contains(s, "PRIVATE") {

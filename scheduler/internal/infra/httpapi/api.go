@@ -434,6 +434,6 @@ func WithMiddleware(next http.Handler, log *slog.Logger) http.Handler {
 			}
 			log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
 		}()
-		next.ServeHTTP(sw, r)
+		gzipJSON(next).ServeHTTP(sw, r)
 	})
 }

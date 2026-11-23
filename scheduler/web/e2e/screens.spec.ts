@@ -2,17 +2,20 @@
 // light and dark, 16 PNGs in e2e/screenshots/ (or NEXUS_SHOTS). Run it with "mise run screens"
 // after a UI change, then open every picture. Sets: a-pinned-running (a pinned step running, the
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
-// A/B job), d-narrow-figures (the five-figure grid; look at the 390 files).
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+// A/B job), d-narrow-figures (the five-figure grid; look at the 390 files), e-* (a long variant
+// running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs).
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { Daemon, jobDoc } from "./daemon";
+import { Daemon, LONG_VARIANT, jobDoc } from "./daemon";
 
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
 const sizes = [{ n: "1440", w: 1440, h: 900 }, { n: "390", w: 390, h: 844 }];
 const themes = ["light", "dark"] as const;
 
 test("screens", async ({ browser }) => {
+  test.setTimeout(400_000);
   mkdirSync(shots, { recursive: true });
   const s = await Daemon.create({ gpu: true, stallMinutes: 0.05 });
   const take = async (name: string, hash = "", fn?: (p: import("@playwright/test").Page) => Promise<void>) => {
@@ -49,6 +52,34 @@ test("screens", async ({ browser }) => {
       { tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.5"], gpu_clocks: "auto" } ] });
     await s.waitJob("ab", "done");
     await take("c-job-ab", "#/job/ab");
+
+    // a long variant runs, with the GPU on its own clocks and a background job beside it
+    const hold2 = join(s.dir, "hold2");
+    writeFileSync(hold2, "");
+    const dev = join(s.dir, "machine", "gpu", "device.json");
+    const state = JSON.parse(readFileSync(dev, "utf8"));
+    state.level = "auto";
+    state.clocks = { sclk: 1500, mclk: 800, fclk: 1000, socclk: 900 };
+    writeFileSync(dev, JSON.stringify(state));
+    await s.submit({ id: "variant-run", owner: "kaz", server: LONG_VARIANT, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold2] }] });
+    await s.submit({ id: "bg-bad", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "bad", "--ignore-server", "--hold", hold2] }] });
+    await s.waitQueue("variant and background running", (q) => q.current_job === "variant-run" && q.installed === "variant" && (q.background ?? []).length === 1);
+    await take("e1-gufo-collapsed-gpu-live");
+    await take("e2-gufo-expanded", "", async (p) => { await p.locator("[data-card='server'] summary").click(); });
+    await take("f1-background-no-progress", "", async (p) => { await p.locator("[data-card='background-runs']").scrollIntoViewIfNeeded(); });
+    renameSync(dev, dev + ".gone");
+    await s.waitQueue("clocks unreadable", (q) => q.gpu_clocks?.reason === "clocks_unreadable");
+    await take("e3-gpu-unreadable");
+    renameSync(dev + ".gone", dev);
+    unlinkSync(hold2);
+    await s.waitJob("bg-bad", "done");
+    await s.submit({ id: "bg-bytes", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "40", "--sleep", "2", "--progress", "yes", "--ignore-server", "--unit", "bytes", "--scale", "150000000"] }] });
+    await s.waitQueue("bytes progress", (q) => (q.background ?? []).some((b: any) => b.id === "bg-bytes" && b.progress?.report?.done > 0));
+    await take("f2-background-bytes", "", async (p) => { await p.locator("[data-card='background-runs']").scrollIntoViewIfNeeded(); });
+    await s.api("POST", "/v1/jobs/bg-bytes/cancel");
+    await s.waitJob("variant-run", "done");
+    await s.seedFinished(125);
+    await take("g-long-history");
   } finally {
     await s.stop();
   }

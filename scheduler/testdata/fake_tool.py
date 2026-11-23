@@ -29,6 +29,9 @@ ap.add_argument("--honour-pause", action="store_true")
 ap.add_argument("--image-store", default="")
 ap.add_argument("--image", default="")
 ap.add_argument("--progress", default="no", choices=["no", "yes", "bad"])
+# the unit a progress report names, and a factor on done and total (bytes of a download: --unit bytes --scale 1000000000)
+ap.add_argument("--unit", default="spans")
+ap.add_argument("--scale", type=int, default=1)
 # a background-lane stand-in: it does not need the model server (none is started for it)
 ap.add_argument("--ignore-server", action="store_true")
 # a stalled tool: while this file exists, the tool reports nothing new and waits (before each unit)
@@ -59,7 +62,7 @@ def progress(done, current=""):
     if a.progress == "bad":
         tmp.write_text(json.dumps({"done": done + a.spans + 1, "total": a.spans, "unit": "PRIVATE free text"}))
     else:
-        tmp.write_text(json.dumps({"done": done, "total": a.spans, "unit": "spans", "updated": int(time.time()),
+        tmp.write_text(json.dumps({"done": done * a.scale, "total": a.spans * a.scale, "unit": a.unit, "updated": int(time.time()),
                                    "current": current or "PRIVATE text, not an id"}))
     tmp.rename(out / "progress.json")
 

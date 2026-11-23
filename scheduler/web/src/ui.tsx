@@ -103,20 +103,22 @@ export function StallBadge(props: { since?: string; nowMs: number }) {
   );
 }
 
+// configItems lists a server variant's edits to the baseline as key and value pairs.
+function configItems(spec: ServerSpec | undefined): { k: string; v: string }[] {
+  if (!spec || spec === "baseline") return [];
+  if (spec === "stopped") return [{ k: "Gufo", v: "stopped while the job runs" }];
+  const out: { k: string; v: string }[] = [];
+  if (spec.image_tag) out.push(spec.image_name ? { k: "local image", v: `${spec.image_name}:${spec.image_tag}` } : { k: "image", v: spec.image_tag });
+  for (const [flag, v] of Object.entries(spec.flags ?? {})) out.push(v === null ? { k: "remove", v: flag } : { k: flag, v: v === true ? "" : String(v) });
+  for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push({ k: "volume", v: `${host} at ${path}` });
+  for (const [key, v] of Object.entries(spec.service ?? {})) out.push({ k: key, v });
+  for (const [unit, what] of Object.entries(spec.companions ?? {})) if (what === "stop") out.push({ k: "stop", v: unit });
+  return out;
+}
+
 // Config shows a server variant's edits as quiet monospace text; "baseline" when none.
 export function Config(props: { spec: ServerSpec | undefined }) {
-  const items = () => {
-    const spec = props.spec;
-    if (!spec || spec === "baseline") return [];
-    if (spec === "stopped") return [{ k: "Gufo", v: "stopped while the job runs" }];
-    const out: { k: string; v: string }[] = [];
-    if (spec.image_tag) out.push(spec.image_name ? { k: "local image", v: `${spec.image_name}:${spec.image_tag}` } : { k: "image", v: spec.image_tag });
-    for (const [flag, v] of Object.entries(spec.flags ?? {})) out.push(v === null ? { k: "remove", v: flag } : { k: flag, v: v === true ? "" : String(v) });
-    for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push({ k: "volume", v: `${host} at ${path}` });
-    for (const [key, v] of Object.entries(spec.service ?? {})) out.push({ k: key, v });
-    for (const [unit, what] of Object.entries(spec.companions ?? {})) if (what === "stop") out.push({ k: "stop", v: unit });
-    return out;
-  };
+  const items = () => configItems(props.spec);
   return (
     <Show when={items().length > 0} fallback={<span class="ls-muted">baseline</span>}>
       <span class="ls-config">
@@ -128,6 +130,23 @@ export function Config(props: { spec: ServerSpec | undefined }) {
           )}
         </For>
       </span>
+    </Show>
+  );
+}
+
+// ConfigDisclosure is Config behind a native disclosure, for a narrow place such as a key
+// figure: the summary says how many changes there are, the list opens on request.
+export function ConfigDisclosure(props: { spec: ServerSpec | undefined; what?: string }) {
+  const n = () => configItems(props.spec).length;
+  return (
+    <Show when={n() > 0} fallback={<span class="ls-muted">baseline</span>}>
+      <details class="ls-disclosure" data-field="config-details">
+        <summary>
+          {n()} {n() === 1 ? "change" : "changes"}
+          <span class="ls-sr"> to the {props.what ?? "baseline"}</span>
+        </summary>
+        <Config spec={props.spec} />
+      </details>
     </Show>
   );
 }

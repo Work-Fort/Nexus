@@ -65,6 +65,7 @@ func RegisterUI(mux *http.ServeMux, fsys fs.FS, build string) {
 	if uiBuildRE.MatchString(build) {
 		index = []byte(strings.Replace(string(index), "<head>", `<head><meta name="nexus-ui-build" content="`+build+`" />`, 1))
 	}
+	cache := &assetCache{}
 	files := http.StripPrefix("/ui/", http.FileServer(http.FS(fsys)))
 	mux.Handle("GET /ui/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rest := strings.TrimPrefix(r.URL.Path, "/ui/"); rest == "" || rest == "index.html" {
@@ -77,6 +78,12 @@ func RegisterUI(mux *http.ServeMux, fsys fs.FS, build string) {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if rest := strings.TrimPrefix(r.URL.Path, "/ui/"); compressible(rest) && acceptsGzip(r) {
+			if z, ok := cache.get(rest, func() ([]byte, error) { return fs.ReadFile(fsys, rest) }); ok {
+				serveGzipped(w, r, rest, z)
+				return
+			}
 		}
 		files.ServeHTTP(w, r)
 	}))

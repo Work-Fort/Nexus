@@ -1,10 +1,10 @@
 // A walk through the whole page in a real browser, one step after another, against a real
 // daemon over the fake machine. Every step leaves a screenshot in e2e/screenshots/.
-import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { Daemon, RAM16, RAM4, jobDoc } from "./daemon";
+import { Daemon, LONG_VARIANT, RAM16, RAM4, jobDoc } from "./daemon";
 
 let d: Daemon;
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
@@ -571,7 +571,7 @@ test("19 progress of the job and of the queue", async ({ page }) => {
   const run = page.locator("[data-card='run-progress']");
   await expect(card(page, "Running now").locator("a")).toHaveText("says");
   await expect(job).toHaveAttribute("data-determinate", "true");
-  await expect(words).toContainText(/step 1 of 1 · \d+ of 40 spans/);
+  await expect(words).toContainText(/step 1 of 1 · \d+ of 40 items/);
   await expect(words).toContainText(/(about \d+ min|less than a minute) left/, { timeout: 15_000 }); // its own rate, once two are done
   const first = Number(await job.getAttribute("aria-valuenow"));
   await expect.poll(async () => Number(await job.getAttribute("aria-valuenow")), { timeout: 15_000 }).toBeGreaterThan(first);
@@ -588,7 +588,7 @@ test("19 progress of the job and of the queue", async ({ page }) => {
   await expect(run.locator("[data-field='run-words']")).toHaveText("1 of 2 jobs · no estimate yet");
   await shot(page, "19b-progress-indeterminate");
   await page.goto(d.url + "/ui/#/job/says");
-  await expect(card(page, "Steps").locator("[data-field='progress']")).toHaveText("40 of 40 spans");
+  await expect(card(page, "Steps").locator("[data-field='progress']")).toHaveText("40 of 40 items");
   await d.waitJob("silent", "done");
 
   // an estimate for the queue needs three finished runs of the same work
@@ -674,7 +674,7 @@ test("22 pause and resume a job", async ({ page }) => {
   const words = running.locator("[data-field='job-words']");
   const paused = page.locator("[data-card='paused-jobs']");
   await expect(running.locator("a")).toHaveText("pz");
-  await expect(words).toContainText(/\d+ of 40 spans/);
+  await expect(words).toContainText(/\d+ of 40 items/);
   await expect(paused).toHaveCount(0); // no paused job, no section
 
   // graceful: the tool finishes the span it is on; the variant stays and nothing else runs
@@ -710,7 +710,7 @@ test("22 pause and resume a job", async ({ page }) => {
   await button(paused.locator("tr[data-job='pz']"), "resume-job").click();
   await expect(running.locator("a")).toHaveText("pz");
   await expect(paused).toHaveCount(0);
-  await expect(words).toContainText(/\d+ of 40 spans/);
+  await expect(words).toContainText(/\d+ of 40 items/);
   await button(running, "pause-job").click();
   await running.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
   const keep = button(running, "keep-running");
@@ -976,7 +976,7 @@ test("24 the history shows ten, and more on request", async ({ page }) => {
 
 test("25 pause and resume from the job's own page; notes cover nothing and expire", async ({ page }) => {
   await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
-  // slow units, so that "pausing after the current span" can be seen
+  // slow units, so that "pausing after the current unit" can be seen
   await d.submit(jobDoc("slowpz", RAM16, 0, "--spans", "6", "--sleep", "12", "--progress", "yes"));
   await d.waitJob("slowpz", "running");
   await d.waitQueue("the tool says how far it is", (q) => q.current_job === "slowpz" && !!q.progress?.report);
@@ -986,7 +986,7 @@ test("25 pause and resume from the job's own page; notes cover nothing and expir
   await expect(button(head, "resume-job")).toHaveCount(0);
   await button(head, "pause-job").click();
   await head.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
-  await expect(head.locator("[data-field='pausing']")).toHaveText("pausing after the current span");
+  await expect(head.locator("[data-field='pausing']")).toHaveText("pausing after the current unit");
   await expect(button(head, "keep-running")).toBeVisible();
   await expect(button(head, "pause-job")).toHaveCount(0);
   await expect(page.locator("void-toast")).toContainText("Pausing after the current unit");
@@ -1004,7 +1004,7 @@ test("25 pause and resume from the job's own page; notes cover nothing and expir
   // the same on the queue's page
   await open(page);
   const running = card(page, "Running now");
-  await expect(running.locator("[data-field='pausing']")).toContainText("pausing after the current span");
+  await expect(running.locator("[data-field='pausing']")).toContainText("pausing after the current unit");
   await expect(button(running, "keep-running")).toBeVisible();
   await shot(page, "25b-queue-pausing");
   await button(running, "keep-running").click(); // the pause is taken back
@@ -1341,4 +1341,208 @@ test("30 GPU clocks: the row, a pinned step, and the job's settings and summary"
 test("31 without gpu_clocks the page has no GPU row", async ({ page }) => {
   await open(page);
   await expect(page.locator("[data-card='gpu-clocks']")).toHaveCount(0);
+});
+
+const noAxeViolations = async (page: Page) => {
+  const found = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+  expect(found.violations.map((v) => `${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(";")}`)).toEqual([]);
+};
+
+// first seen: when (ms since the navigation began) each card first existed in the page
+const watchCards = (page: Page) =>
+  page.addInitScript(() => {
+    const seen: Record<string, number> = {};
+    (window as any).__seen = seen;
+    new MutationObserver(() => {
+      for (const k of ["queue", "finished-count", "pending", "finished"]) if (!seen[k] && document.querySelector(`[data-card='${k}']`)) seen[k] = Math.round(performance.now());
+    }).observe(document, { childList: true, subtree: true });
+  });
+const firstSeen = (page: Page, card: string) => page.evaluate((k) => (window as any).__seen?.[k] as number | undefined, card);
+
+test("32 the queue paints at once on a long history, on a slow link, and when the lists are slow", async ({ page }) => {
+  test.setTimeout(120_000);
+  const s = await Daemon.create();
+  try {
+    // a queue that has been used: 125 finished jobs of 40 spans, one job running, one waiting
+    await s.submit(jobDoc("template", "baseline", 0, "--spans", "3"));
+    await s.waitJob("template", "done");
+    await s.seedFinished(125);
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await s.submit({ id: "run-now", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await s.submit(jobDoc("next-up", "baseline", 0, "--spans", "2"));
+    await s.waitQueue("running", (q) => q.current_job === "run-now");
+
+    // (a) a slow link (about 100 KiB/s and 100 ms): what travels first is the page itself
+    await watchCards(page);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 100, downloadThroughput: 100 * 1024, uploadThroughput: 1024 * 1024 });
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-card='finished-count']")).toBeVisible();
+    await expect(page.locator("[data-card='finished-count'] .ls-value")).toHaveText("126");
+    const slowLink = (await firstSeen(page, "finished-count"))!;
+    console.log(`first render on a 100 KiB/s link: ${slowLink} ms`);
+    expect(slowLink).toBeLessThan(3000);
+    await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await expect(page.locator("[data-card='finished'] tbody tr")).toHaveCount(10);
+
+    // (b) the pending order and the history take 5 s to answer: the figures must not wait for them
+    const slow = async (route: import("@playwright/test").Route) => {
+      await new Promise((r) => setTimeout(r, 5000));
+      await route.continue().catch(() => undefined);
+    };
+    await page.route("**/v1/queue/order", slow);
+    await page.route("**/v1/jobs?state=done*", slow);
+    await page.goto("about:blank");
+    const t0 = Date.now();
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-card='finished-count'] .ls-value")).toHaveText("126", { timeout: 3000 });
+    expect(Date.now() - t0).toBeLessThan(3000);
+    await expect(page.locator("[data-card='pending'] [data-field='loading']")).toContainText("Loading the pending jobs");
+    await expect(page.locator("[data-card='finished'] [data-field='loading']")).toContainText("Loading the history");
+    await expect(page.locator("[data-card='pending'] [data-field='loading']")).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.locator("[data-card='pending'] tr[data-job='next-up']")).toBeVisible();
+    await expect(page.locator("[data-card='finished'] tbody tr")).toHaveCount(10);
+    await shot(page, "32a-long-history");
+    await noAxeViolations(page);
+    await page.unroute("**/v1/queue/order");
+    await page.unroute("**/v1/jobs?state=done*");
+    unlinkSync(hold);
+    await s.waitJob("run-now", "done");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("33 the background row says when there is no usable progress, and shows sizes", async ({ page }) => {
+  const s = await Daemon.create();
+  try {
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    // a tool whose report is not usable (more done than total): the row says so, and still shows the time
+    await s.submit({ id: "bg-bad", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "bad", "--ignore-server", "--hold", hold] }] });
+    const row = page.locator("[data-card='background-runs'] tr[data-job='bg-bad']");
+    await expect(row).toBeVisible();
+    await expect(row.locator("[data-field='background-words']")).toHaveText("no progress reported");
+    await expect(row.locator("[data-field='background-words']")).toHaveClass(/ls-muted/);
+    await expect(row.locator("[data-field='background-elapsed']")).toHaveText(/^\d+:\d\d$/);
+    await expect(row.locator("[role='progressbar']")).toHaveAttribute("aria-valuetext", /no progress reported, running \d+:\d\d/);
+    await shot(page, "33a-background-no-progress");
+    await noAxeViolations(page);
+    unlinkSync(hold);
+    await s.waitJob("bg-bad", "done");
+
+    // a download counted in bytes, over the old cap of ten million: shown as a size, with the time
+    await s.submit({ id: "bg-bytes", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "4", "--sleep", "1.5", "--progress", "yes", "--ignore-server", "--unit", "bytes", "--scale", "1500000000"] }] });
+    const bytes = page.locator("[data-card='background-runs'] tr[data-job='bg-bytes']");
+    await expect(bytes.locator("[data-field='background-words']")).toHaveText(/^\d+(\.\d+)? (MiB|GiB) of 5\.59 GiB$/, { timeout: 30_000 });
+    await expect(bytes.locator("[data-field='background-elapsed']")).toHaveText(/^\d+:\d\d$/);
+    await expect(bytes.locator("[role='progressbar']")).toHaveAttribute("data-determinate", "true");
+    await shot(page, "33b-background-bytes");
+    await noAxeViolations(page);
+    await s.waitJob("bg-bytes", "done");
+    expect((await s.api("GET", "/v1/jobs/bg-bytes")).run.steps[0].progress.unit).toBe("bytes");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("34 the GPU row shows the clocks while a job without clocks runs, and says so when they cannot be read", async ({ page }) => {
+  const s = await Daemon.create({ gpu: true });
+  try {
+    const dev = join(s.dir, "machine", "gpu", "device.json");
+    const text = readFileSync(dev, "utf8");
+    const state = JSON.parse(text);
+    state.level = "auto";
+    state.clocks = { sclk: 1500, mclk: 800, fclk: 1000, socclk: 900 };
+    writeFileSync(dev, JSON.stringify(state));
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await s.submit({ id: "plain", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await s.waitQueue("running", (q) => q.current_job === "plain");
+    await page.goto(s.url + "/ui/");
+    const row = page.locator("[data-card='gpu-clocks']");
+    // nothing pinned, nothing sampled: the values are read from the device, not left as dashes
+    await expect(row.locator("[data-field='gpu-level']")).toHaveText("auto");
+    await expect(row.locator("[data-field='gpu-sclk']")).toContainText("1500");
+    await expect(row.locator("[data-field='gpu-mclk']")).toContainText("800");
+    await expect(row.locator("[data-field='gpu-pinned']")).toHaveCount(0);
+    expect((await s.api("GET", "/v1/queue")).gpu_clocks).toMatchObject({ available: true, pinned: false, level: "auto", clocks: { sclk: 1500 } });
+    await shot(page, "34a-gpu-idle-values");
+    await noAxeViolations(page);
+
+    // the device cannot be read: words, never a row of dashes
+    renameSync(dev, dev + ".gone");
+    await expect(row.locator("[data-field='gpu-unreadable']")).toHaveText("clocks unreadable", { timeout: 15_000 });
+    await expect(row).not.toContainText("–");
+    expect((await s.api("GET", "/v1/queue")).gpu_clocks).toMatchObject({ available: true, reason: "clocks_unreadable" });
+    await shot(page, "34b-gpu-unreadable");
+    await noAxeViolations(page);
+    renameSync(dev + ".gone", dev);
+    await expect(row.locator("[data-field='gpu-sclk']")).toContainText("1500", { timeout: 15_000 });
+    unlinkSync(hold);
+    await s.waitJob("plain", "done");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("35 the Gufo figure is compact: the variant's changes are behind a disclosure", async ({ page }) => {
+  const s = await Daemon.create();
+  try {
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await s.submit({ id: "long-variant-job", owner: "walk", server: LONG_VARIANT, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold] }] });
+    await s.waitQueue("running on the variant", (q) => q.current_job === "long-variant-job" && q.installed === "variant");
+    await page.goto(s.url + "/ui/");
+    const figure = page.locator("[data-card='server']");
+    await expect(figure.locator("[data-field='installed']")).toHaveText("Variant");
+    const details = figure.locator("details.ls-disclosure");
+    await expect(details.locator("summary")).toContainText("10 changes");
+    await expect(details).not.toHaveAttribute("open", "");
+    await expect(figure.locator(".ls-kv").first()).toBeHidden();
+    const closed = (await figure.boundingBox())!.height;
+    expect(closed).toBeLessThan(260); // it was about 600 px with every flag on its own line
+    // the figures start at the same height, and none is stretched by the others' content
+    const tops = await page.locator(".ls-figures > .ls-figure").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    expect(new Set(tops).size).toBe(1);
+    await shot(page, "35a-gufo-collapsed");
+    await noAxeViolations(page);
+
+    await details.locator("summary").click();
+    await expect(details).toHaveAttribute("open", "");
+    await expect(figure.locator(".ls-kv").first()).toBeVisible();
+    await expect(figure).toContainText("--served-model-name");
+    await expect(figure).toContainText("remove --dflash-model");
+    // long values wrap: nothing runs past the figure's edge
+    const over = await figure.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return [...el.querySelectorAll(".ls-kv")].filter((k) => k.getBoundingClientRect().right > box.right + 1).map((k) => `${k.textContent} right ${Math.round(k.getBoundingClientRect().right)} > ${Math.round(box.right)}`);
+    });
+    expect(over).toEqual([]);
+    await shot(page, "35b-gufo-expanded");
+    await noAxeViolations(page);
+
+    // keyboard: the summary takes the focus and Enter closes it again
+    await details.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(details).not.toHaveAttribute("open", "");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await details.locator("summary").click();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, "35c-gufo-expanded-narrow");
+    await noAxeViolations(page);
+    unlinkSync(hold);
+    await s.waitJob("long-variant-job", "done");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
 });

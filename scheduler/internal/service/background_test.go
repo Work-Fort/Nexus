@@ -76,13 +76,25 @@ func TestBackgroundSlotsLimitTheLane(t *testing.T) {
 	eq(t, "background jobs waiting", q.BackgroundPending, 3)
 	eq(t, "slots", q.BackgroundSlots, 2)
 	most := 0
+	stepSince := false
 	e.run(func() bool {
 		if q, err := e.svc.Queue(ctx); err == nil && len(q.Background) > most {
 			most = len(q.Background)
 		}
+		if q, err := e.svc.Queue(ctx); err == nil {
+			for _, r := range q.Background {
+				// the step's own start: set once a step runs, never before the job's
+				if r.Step != "" && r.StepSince != nil && r.Since != nil && !r.StepSince.Before(*r.Since) {
+					stepSince = true
+				}
+			}
+		}
 		return e.job("b1").State == domain.JobDone && e.job("b2").State == domain.JobDone && e.job("b3").State == domain.JobDone
 	}, nil)
 	eq(t, "most background jobs at once", most, 2)
+	if !stepSince {
+		t.Error("a running background job reported no step_since")
+	}
 }
 
 // A pause of the queue stops both lanes: what runs finishes, nothing new starts.

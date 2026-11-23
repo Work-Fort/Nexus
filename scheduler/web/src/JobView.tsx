@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords } from "./format";
+import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords, progressWords } from "./format";
 import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -344,7 +344,7 @@ export function JobView(props: { id: string }) {
                               {s.spans}
                             </td>
                             <td class="ls-right ls-num" data-label="Progress" data-field="progress">
-                              {s.progress ? `${s.progress.done} of ${s.progress.total} ${s.progress.unit ?? ""}` : ""}
+                              {s.progress ? progressWords(s.progress) : ""}
                               <StallBadge since={s.outcome === "running" ? s.stalled_since : undefined} nowMs={now()} />
                             </td>
                             <td class="ls-right ls-num" data-label="Took">

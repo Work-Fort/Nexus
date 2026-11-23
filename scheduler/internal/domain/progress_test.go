@@ -8,7 +8,7 @@ import (
 func TestParseProgress(t *testing.T) {
 	good := `{"done": 14, "total": 36, "unit": "spans", "updated": 1795000000, "current": "w102-k3wjpm"}`
 	p, ok := ParseProgress([]byte(good))
-	if !ok || p.Done != 14 || p.Total != 36 || p.Unit != "spans" || p.Current != "w102-k3wjpm" {
+	if !ok || p.Done != 14 || p.Total != 36 || p.Unit != "items" || p.Current != "w102-k3wjpm" {
 		t.Fatalf("a good report: %+v %v", p, ok)
 	}
 	// what the experiment scripts write: indented, "current" null at first, then a span name
@@ -22,7 +22,7 @@ func TestParseProgress(t *testing.T) {
 	}
 	// free text is dropped, the numbers stay
 	p, ok = ParseProgress([]byte(`{"done": 1, "total": 2, "unit": "some long words here", "current": "a sentence, not an id"}`))
-	if !ok || p.Unit != "" || p.Current != "" || p.Done != 1 {
+	if !ok || p.Unit != "items" || p.Current != "" || p.Done != 1 {
 		t.Errorf("free text must be dropped: %+v %v", p, ok)
 	}
 	for name, raw := range map[string]string{
@@ -34,7 +34,8 @@ func TestParseProgress(t *testing.T) {
 		"negative":         `{"done": -1, "total": 5}`,
 		"more than total":  `{"done": 6, "total": 5}`,
 		"fraction":         `{"done": 1.5, "total": 5}`,
-		"huge total":       `{"done": 1, "total": 10000001}`,
+		"huge total":       `{"done": 1, "total": 9007199254740992}`,
+		"far too big":      `{"done": 1, "total": 1e300}`,
 		"strings":          `{"done": "1", "total": "5"}`,
 		"an array instead": `[1, 5]`,
 	} {
@@ -44,6 +45,26 @@ func TestParseProgress(t *testing.T) {
 	}
 	if _, ok := ParseProgress(make([]byte, MaxProgressBytes+1)); ok {
 		t.Error("a file over the size limit was accepted")
+	}
+}
+
+func TestParseProgressUnitsAndCap(t *testing.T) {
+	for in, want := range map[string]string{"": "items", "items": "items", "bytes": "bytes", "MiB": "MiB", "tasks": "tasks", "spans": "items", "Bytes": "items", "GiB": "items"} {
+		raw := `{"done": 1, "total": 2}`
+		if in != "" {
+			raw = `{"done": 1, "total": 2, "unit": "` + in + `"}`
+		}
+		if p, ok := ParseProgress([]byte(raw)); !ok || p.Unit != want {
+			t.Errorf("unit %q: %+v %v, want %q", in, p, ok, want)
+		}
+	}
+	// a model download in bytes, over the old cap of 10,000,000, up to 2^53-1
+	p, ok := ParseProgress([]byte(`{"done": 4500000000, "total": 9007199254740991, "unit": "bytes"}`))
+	if !ok || p.Done != 4500000000 || p.Total != 9007199254740991 || p.Unit != "bytes" {
+		t.Errorf("a byte count over the old cap: %+v %v", p, ok)
+	}
+	if p, ok := ParseProgress([]byte(`{"done": 9007199254740991, "total": 9007199254740991, "unit": "bytes"}`)); !ok || p.Fraction() != 1 {
+		t.Errorf("done at the cap: %+v %v", p, ok)
 	}
 }
 
