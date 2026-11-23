@@ -633,8 +633,17 @@ body {
 }
 
 /* a step's error code sits under its outcome */
-td[data-field="outcome"] .ls-error {
+td[data-field="outcome"] .ls-error,
+td[data-field="outcome"] void-badge {
   display: block;
+  width: fit-content;
+  margin-top: var(--void-space-1);
+}
+
+/* why a job yielded: wraps inside its cell instead of widening the row */
+.ls-yield {
+  max-width: 28rem;
+  white-space: normal;
 }
 
 /* ---------- sections: a heading, then a hairline frame ---------- */
