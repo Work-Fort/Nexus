@@ -20,8 +20,9 @@
 // It never writes power limits, pp_od_clk_voltage, pp_power_profile_mode, hwmon files or
 // firmware. It trusts nothing from its environment: the sysfs root is the constant below, it
 // ignores PATH and every other variable (the invoking user, SUDO_USER, is only logged), runs
-// no other program and reads no configuration. Every write is logged to the system journal:
-// file, old value, new value and the user.
+// no other program and reads no configuration. Every write is logged to the system journal
+// under a fixed tag, before it is made (file, old value, new value, user) and again with its
+// result. If the journal cannot be opened or written, set and restore write nothing.
 //
 // Install it root-owned (mode 0755, not writable by the user it serves) and allow only its
 // path in sudoers. Exit status: 0 done, 2 usage error or the request was refused, 3 a write
@@ -32,7 +33,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"log/syslog"
 	"os"
 	"path/filepath"
@@ -84,15 +84,46 @@ type who struct {
 	uid      int
 }
 
+// logTag is the syslog tag. It is a constant: argv[0] is chosen by the caller and must never
+// reach the journal.
+const logTag = "nexus-amdgpu-clocks"
+
+// journal is where writes are recorded; *syslog.Writer is one.
+type journal interface{ Notice(msg string) error }
+
+// openJournal dials the journal with the fixed tag.
+func openJournal(dial func(p syslog.Priority, tag string) (journal, error)) (journal, error) {
+	return dial(syslog.LOG_NOTICE|syslog.LOG_AUTH, logTag)
+}
+
+func syslogDial(p syslog.Priority, tag string) (journal, error) {
+	w, err := syslog.New(p, tag)
+	if err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// guarded runs f; a panic ends as exit status 3, never as the "refused" status 2.
+func guarded(errOut io.Writer, f func() int) (code int) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintln(errOut, "nexus-amdgpu-clocks: internal error")
+			code = exitWrite
+		}
+	}()
+	return f()
+}
+
 func main() {
 	// SUDO_USER is read for the log line and for nothing else.
 	w := who{sudoUser: logSafe(os.Getenv("SUDO_USER")), uid: os.Getuid()}
-	lg, err := syslog.NewLogger(syslog.LOG_NOTICE|syslog.LOG_AUTH, 0)
+	jnl, err := openJournal(syslogDial)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nexus-amdgpu-clocks: warning: the system journal is not available; writes are not logged")
-		lg = log.New(io.Discard, "", 0)
+		fmt.Fprintln(os.Stderr, "nexus-amdgpu-clocks: warning: the system journal is not available; set and restore will not write")
+		jnl = nil
 	}
-	os.Exit(run(sysRoot, os.Args[1:], os.Stdout, os.Stderr, lg, w))
+	os.Exit(guarded(os.Stderr, func() int { return run(sysRoot, os.Args[1:], os.Stdout, os.Stderr, jnl, w) }))
 }
 
 // logSafe keeps a name to characters that cannot forge a log line.
@@ -121,7 +152,7 @@ func usage(errOut io.Writer) int {
 }
 
 // run does one request against the sysfs tree at root.
-func run(root string, args []string, out, errOut io.Writer, lg *log.Logger, user who) int {
+func run(root string, args []string, out, errOut io.Writer, jnl journal, user who) int {
 	if len(args) == 0 {
 		return usage(errOut)
 	}
@@ -146,9 +177,9 @@ func run(root string, args []string, out, errOut io.Writer, lg *log.Logger, user
 	}
 	switch verb {
 	case "set":
-		return doSet(dev, rest[0], rest[1], errOut, lg, user)
+		return doSet(dev, rest[0], rest[1], errOut, jnl, user)
 	case "restore":
-		return doRestore(dev, errOut, lg, user)
+		return doRestore(dev, errOut, jnl, user)
 	}
 	return doShow(dev, out, errOut)
 }
@@ -216,15 +247,16 @@ func selectDevice(root, addr string) (device, string) {
 	return device{}, "several amdgpu devices were found; name one by its PCI address"
 }
 
-// file resolves a file of the device and checks that it is a regular file inside the device's
-// own directory (a symbolic link may not lead out of it).
+// file resolves a file of the device and checks that it is a regular file that, once resolved,
+// is exactly the device directory's own file of that name: a symbolic link may neither leave
+// the directory nor point at another file inside it.
 func (d device) file(name string) (string, error) {
 	target, err := filepath.EvalSymlinks(filepath.Join(d.dir, name))
 	if err != nil {
 		return "", fmt.Errorf("the device has no such file")
 	}
-	if !strings.HasPrefix(target, d.dir+string(filepath.Separator)) {
-		return "", fmt.Errorf("the file is outside the device's directory")
+	if target != filepath.Join(d.dir, name) {
+		return "", fmt.Errorf("the file is not the device's own file of that name")
 	}
 	if st, err := os.Stat(target); err != nil || !st.Mode().IsRegular() {
 		return "", fmt.Errorf("not a regular file")
@@ -232,7 +264,7 @@ func (d device) file(name string) (string, error) {
 	return target, nil
 }
 
-func doSet(d device, file, value string, errOut io.Writer, lg *log.Logger, user who) int {
+func doSet(d device, file, value string, errOut io.Writer, jnl journal, user who) int {
 	if file != levelFile && !isClockFile(file) {
 		return refuse(errOut, "not a file this helper writes")
 	}
@@ -244,12 +276,23 @@ func doSet(d device, file, value string, errOut io.Writer, lg *log.Logger, user 
 	if bad != "" {
 		return refuse(errOut, bad)
 	}
-	return put(d, file, target, text, errOut, lg, user)
+	return put(d, file, target, text, errOut, jnl, user)
 }
 
-// put writes one allowlisted file and logs it: file, old value, new value, user.
-func put(d device, file, target, text string, errOut io.Writer, lg *log.Logger, user who) int {
+// put writes one allowlisted file. The intent (file, old value, new value, user) is logged
+// before the write and the result after it; when the intent cannot be logged nothing is written.
+func put(d device, file, target, text string, errOut io.Writer, jnl journal, user who) int {
+	if jnl == nil {
+		fmt.Fprintln(errOut, "nexus-amdgpu-clocks: the system journal is not available; nothing was written")
+		return exitWrite
+	}
 	old := describe(file, target)
+	who := fmt.Sprintf("user_uid=%d sudo_user=%s", user.uid, user.sudoUser)
+	if err := jnl.Notice(fmt.Sprintf("nexus-amdgpu-clocks: phase=intent device=%s file=%s old=%q new=%q %s",
+		d.addr, file, old, text, who)); err != nil {
+		fmt.Fprintln(errOut, "nexus-amdgpu-clocks: the intent could not be logged; nothing was written")
+		return exitWrite
+	}
 	f, err := os.OpenFile(target, os.O_WRONLY|os.O_TRUNC, 0)
 	var werr error
 	if err == nil {
@@ -264,10 +307,14 @@ func put(d device, file, target, text string, errOut io.Writer, lg *log.Logger, 
 	if werr != nil {
 		result = "failed"
 	}
-	lg.Printf("nexus-amdgpu-clocks: device=%s file=%s old=%q new=%q result=%s user_uid=%d sudo_user=%s",
-		d.addr, file, old, text, result, user.uid, user.sudoUser)
+	lerr := jnl.Notice(fmt.Sprintf("nexus-amdgpu-clocks: phase=result device=%s file=%s new=%q result=%s %s",
+		d.addr, file, text, result, who))
 	if werr != nil {
 		fmt.Fprintln(errOut, "nexus-amdgpu-clocks: write failed")
+		return exitWrite
+	}
+	if lerr != nil {
+		fmt.Fprintln(errOut, "nexus-amdgpu-clocks: the result could not be logged")
 		return exitWrite
 	}
 	return exitOK
@@ -291,13 +338,16 @@ func describe(file, path string) string {
 	return "active " + strings.Join(act, " ")
 }
 
-// doRestore: manual, the full mask of every clock, then auto; the level is read back.
-func doRestore(d device, errOut io.Writer, lg *log.Logger, user who) int {
+// doRestore: manual, the full mask of every clock, then auto; the level is read back. A step
+// that fails does not stop the others: the final auto write and the read-back are always
+// attempted, and any failure makes the status 3.
+func doRestore(d device, errOut io.Writer, jnl journal, user who) int {
 	lvl, err := d.file(levelFile)
 	if err != nil {
 		return refuse(errOut, err.Error())
 	}
 	type step struct{ file, target, text string }
+	failed := false
 	steps := []step{{levelFile, lvl, "manual"}}
 	for _, n := range clockNames {
 		target, err := d.file(clockFile(n))
@@ -306,7 +356,9 @@ func doRestore(d device, errOut io.Writer, lg *log.Logger, user who) int {
 		}
 		b, err := os.ReadFile(target)
 		if err != nil {
-			return refuse(errOut, "a clock table cannot be read")
+			fmt.Fprintln(errOut, "nexus-amdgpu-clocks: a clock table cannot be read")
+			failed = true
+			continue
 		}
 		var idx []string
 		for _, l := range parseTable(string(b)) {
@@ -318,12 +370,15 @@ func doRestore(d device, errOut io.Writer, lg *log.Logger, user who) int {
 	}
 	steps = append(steps, step{levelFile, lvl, "auto"})
 	for _, s := range steps {
-		if code := put(d, s.file, s.target, s.text, errOut, lg, user); code != exitOK {
-			return code
+		if code := put(d, s.file, s.target, s.text, errOut, jnl, user); code != exitOK {
+			failed = true
 		}
 	}
 	if b, err := os.ReadFile(lvl); err != nil || strings.TrimSpace(string(b)) != "auto" {
 		fmt.Fprintln(errOut, "nexus-amdgpu-clocks: restore could not be verified: the level is not auto")
+		return exitWrite
+	}
+	if failed {
 		return exitWrite
 	}
 	return exitOK
@@ -425,7 +480,7 @@ func checkValue(file, value, path string) (string, string) {
 			return "", "a level is not one the file lists"
 		}
 		seen[n] = true
-		out = append(out, tok)
+		out = append(out, strconv.Itoa(n))
 	}
 	return strings.Join(out, " "), ""
 }

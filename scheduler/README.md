@@ -574,18 +574,30 @@ domain or service code changes.
 
 The daemon never writes to sysfs itself. The amdgpu adapter reads `/sys` without privilege (level and
 clock tables) and runs `sudo -n <helper> ...` for every write. Build `nexus-amdgpu-clocks` (see
-Build), then on the machine, as root:
+Build; `mise run build:go` and `mise run release:ui` build it static), then on the machine, as root.
+
+`/usr/local`, `/usr/local/libexec` and every other parent directory of the helper must be owned by root
+and not writable by anyone else (check with `namei -l /usr/local/libexec/nexus-amdgpu-clocks`);
+otherwise the user the daemon runs as could swap the helper for another program that sudo then runs as
+root.
 
 ```
-install -o root -g root -m 0755 build/nexus-amdgpu-clocks /usr/local/libexec/nexus-amdgpu-clocks
+install -D -o root -g root -m 0755 build/nexus-amdgpu-clocks /usr/local/libexec/nexus-amdgpu-clocks
 visudo -f /etc/sudoers.d/nexus-amdgpu-clocks
+visudo -c
 ```
 
-with this one line in the drop-in (replace `nexus-user` with the account the daemon runs as):
+The drop-in is created by `visudo -f` and must end up owned by `root:root` with mode `0440`
+(`ls -l /etc/sudoers.d/nexus-amdgpu-clocks`). Its content is this one line, plus an optional second
+one (replace `nexus-user` with the account the daemon runs as):
 
 ```
 nexus-user ALL=(root) NOPASSWD: /usr/local/libexec/nexus-amdgpu-clocks
+Defaults!/usr/local/libexec/nexus-amdgpu-clocks !setenv, env_reset
 ```
+
+The `Defaults!` line makes sudo give the helper a clean environment and refuse any variable the caller
+tries to pass in, as a second layer on top of the helper ignoring its environment itself.
 
 The helper is stdlib-only and static:
 
@@ -615,9 +627,15 @@ nexus-amdgpu-clocks show [<pci-address>]
 - It trusts nothing from its environment: the sysfs root is the constant `/sys`, `PATH` and every other
   variable are ignored (`SUDO_USER` is read for the log line only, never for a decision), it starts no
   other program, takes no flag and reads no configuration.
-- Every write is logged to the system journal (syslog, `/dev/log`, facility auth): device, file, old value
-  (the level, or for a table the active levels), new value, result, the user id and `SUDO_USER`. If the
-  journal is not available the write still happens and the helper prints a warning on stderr.
+- Every write is logged to the system journal (syslog, `/dev/log`, facility auth, the fixed tag
+  `nexus-amdgpu-clocks`, never derived from how the helper was invoked) twice: the intent before the
+  write (device, file, old value (the level, or for a table the active levels), new value, user id and
+  `SUDO_USER`) and the result after it. If the journal cannot be opened, or the intent cannot be logged,
+  `set` and `restore` write nothing and exit 3; `show` does not need the journal.
+- `restore` does not stop at a failed step: whatever fails, it still writes `auto` and reads the level
+  back, and it exits 3 if any step failed or the level is not `auto`.
+- A file must resolve to exactly the device directory's own file of that name; a link to another file
+  inside the directory is refused as well. A panic exits 3, never 2.
 
 ## Commands
 

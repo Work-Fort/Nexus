@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"log"
+	"errors"
+	"io"
+	"log/syslog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,10 +74,36 @@ type result struct {
 	journal     string
 }
 
+// memJournal records the log lines; from the failFrom-th call on (1-based, 0 never) it fails.
+type memJournal struct {
+	buf      bytes.Buffer
+	calls    int
+	failFrom int
+}
+
+func (m *memJournal) Notice(msg string) error {
+	m.calls++
+	if m.failFrom > 0 && m.calls >= m.failFrom {
+		return errors.New("journal write failed")
+	}
+	m.buf.WriteString(msg + "\n")
+	return nil
+}
+
 func do(root string, args ...string) result {
-	var out, errOut, journal bytes.Buffer
-	code := run(root, args, &out, &errOut, log.New(&journal, "", 0), testUser)
-	return result{code, out.String(), errOut.String(), journal.String()}
+	m := &memJournal{}
+	return doJ(root, m, m, args...)
+}
+
+// doJ runs with the given journal; m is the memJournal whose lines are reported (may be nil).
+func doJ(root string, j journal, m *memJournal, args ...string) result {
+	var out, errOut bytes.Buffer
+	code := run(root, args, &out, &errOut, j, testUser)
+	r := result{code: code, out: out.String(), errOut: errOut.String()}
+	if m != nil {
+		r.journal = m.buf.String()
+	}
+	return r
 }
 
 func TestSetAcceptsEveryAllowedFileAndValue(t *testing.T) {
@@ -117,7 +145,11 @@ func TestRefusals(t *testing.T) {
 	// a clock file that is a symlink to somewhere else
 	must(t, os.Remove(filepath.Join(dev, "pp_dpm_fclk")))
 	must(t, os.Symlink(outside, filepath.Join(dev, "pp_dpm_fclk")))
-	// a level file that is a symlink to a sibling file of the device
+	// a clock file that is a symlink to another file inside the device's own directory
+	must(t, os.MkdirAll(filepath.Join(dev, "hwmon", "hwmon1"), 0o755))
+	write(t, filepath.Join(dev, "hwmon", "hwmon1", "power1_cap"), "0: 1Mhz\n1: 2Mhz\n")
+	must(t, os.Remove(filepath.Join(dev, "pp_dpm_socclk")))
+	must(t, os.Symlink("hwmon/hwmon1/power1_cap", filepath.Join(dev, "pp_dpm_socclk")))
 	// a second device whose driver is not amdgpu
 	addDevice(t, root, "0000:04:00.0", "snd_hda_intel")
 
@@ -157,6 +189,7 @@ func TestRefusals(t *testing.T) {
 		{"duplicate index", []string{"set", "pp_dpm_sclk", "1 1"}},
 		{"hex index", []string{"set", "pp_dpm_sclk", "0x1"}},
 		{"three digit index", []string{"set", "pp_dpm_sclk", "001"}},
+		{"file that is a link to a sibling file", []string{"set", "pp_dpm_socclk", "1"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -175,6 +208,9 @@ func TestRefusals(t *testing.T) {
 				t.Errorf("a file changed")
 			}
 		})
+	}
+	if got := read(t, filepath.Join(dev, "hwmon", "hwmon1", "power1_cap")); got != "0: 1Mhz\n1: 2Mhz\n" {
+		t.Errorf("the sibling file was written: %q", got)
 	}
 	if got := read(t, outside); got != "0: 1Mhz\n" {
 		t.Errorf("the file outside the device was written: %q", got)
@@ -233,7 +269,12 @@ func TestRestore(t *testing.T) {
 		}
 	}
 	// the order: manual, the four full masks, auto; each logged once
-	lines := strings.Split(strings.TrimSpace(r.journal), "\n")
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(r.journal), "\n") {
+		if strings.Contains(l, "phase=intent") {
+			lines = append(lines, l)
+		}
+	}
 	wantOrder := []string{"file=" + levelFile + ` old="manual" new="manual"`, "file=pp_dpm_sclk", "file=pp_dpm_mclk", "file=pp_dpm_fclk", "file=pp_dpm_socclk", "file=" + levelFile + ` old="manual" new="auto"`}
 	if len(lines) != len(wantOrder) {
 		t.Fatalf("journal:\n%s", r.journal)
@@ -330,5 +371,138 @@ func TestNoEnvironmentTrust(t *testing.T) {
 	// the user name in a log line cannot forge another line
 	if got := logSafe("kaz\nresult=ok"); strings.ContainsAny(got, "\n= ") {
 		t.Errorf("logSafe: %q", got)
+	}
+}
+
+// The index written is the canonical one, never the token as typed.
+func TestIndicesAreWrittenCanonically(t *testing.T) {
+	root, dev := tree(t)
+	if r := do(root, "set", "pp_dpm_sclk", "01, 2"); r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.errOut)
+	}
+	if got := read(t, filepath.Join(dev, "pp_dpm_sclk")); got != "1 2\n" {
+		t.Errorf("the file holds %q, want %q", got, "1 2\n")
+	}
+	if !strings.Contains(do(root, "set", "pp_dpm_mclk", "02").journal, `new="2"`) {
+		t.Error("the log shows a non-canonical value")
+	}
+}
+
+// With no journal, or a journal that fails, set and restore write nothing; show still works.
+func TestNoWriteWithoutTheJournal(t *testing.T) {
+	cases := []struct {
+		name string
+		j    func() (journal, *memJournal)
+	}{
+		{"journal unavailable", func() (journal, *memJournal) { return nil, nil }},
+		{"the intent cannot be logged", func() (journal, *memJournal) { m := &memJournal{failFrom: 1}; return m, m }},
+	}
+	for _, c := range cases {
+		for _, args := range [][]string{{"set", "pp_dpm_mclk", "2"}, {"set", levelFile, "manual"}, {"restore"}} {
+			t.Run(c.name+" "+strings.Join(args, " "), func(t *testing.T) {
+				root, dev := tree(t)
+				before := map[string]string{}
+				for _, f := range []string{levelFile, "pp_dpm_sclk", "pp_dpm_mclk", "pp_dpm_fclk", "pp_dpm_socclk"} {
+					before[f] = read(t, filepath.Join(dev, f))
+				}
+				j, m := c.j()
+				r := doJ(root, j, m, args...)
+				if r.code != 3 {
+					t.Errorf("exit %d (%q), want 3", r.code, r.errOut)
+				}
+				for f, want := range before {
+					if got := read(t, filepath.Join(dev, f)); got != want {
+						t.Errorf("%s was written: %q", f, got)
+					}
+				}
+			})
+		}
+	}
+	root, _ := tree(t)
+	if r := doJ(root, nil, nil, "show"); r.code != 0 {
+		t.Errorf("show without a journal: %d %q", r.code, r.errOut)
+	}
+}
+
+// The intent is logged before the write is made.
+func TestIntentIsLoggedBeforeTheWrite(t *testing.T) {
+	root, dev := tree(t)
+	var seen string
+	j := journalFunc(func(msg string) error {
+		if strings.Contains(msg, "phase=intent") {
+			seen = read(t, filepath.Join(dev, "pp_dpm_mclk"))
+		}
+		return nil
+	})
+	if r := doJ(root, j, nil, "set", "pp_dpm_mclk", "2"); r.code != 0 {
+		t.Fatal(r.errOut)
+	}
+	if seen != "0: 400Mhz\n1: 800Mhz *\n2: 1000Mhz\n" {
+		t.Errorf("the file had already changed when the intent was logged: %q", seen)
+	}
+}
+
+type journalFunc func(string) error
+
+func (f journalFunc) Notice(m string) error { return f(m) }
+
+// restore does not stop at a failed step: auto is still written and the status is 3.
+func TestRestoreContinuesAfterAFailedStep(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a read-only file")
+	}
+	root, dev := tree(t)
+	write(t, filepath.Join(dev, levelFile), "manual\n")
+	must(t, os.Chmod(filepath.Join(dev, "pp_dpm_mclk"), 0o444))
+	r := do(root, "restore")
+	if r.code != 3 {
+		t.Errorf("exit %d (%q), want 3", r.code, r.errOut)
+	}
+	if got := read(t, filepath.Join(dev, levelFile)); got != "auto\n" {
+		t.Errorf("auto was not written after the failed mask: %q", got)
+	}
+	for _, f := range []string{"pp_dpm_fclk", "pp_dpm_socclk"} {
+		if got := read(t, filepath.Join(dev, f)); got != "0 1 2\n" {
+			t.Errorf("%s was not restored after the failed step: %q", f, got)
+		}
+	}
+	if !strings.Contains(r.journal, "result=failed") {
+		t.Errorf("the failure is not in the journal: %s", r.journal)
+	}
+}
+
+// The syslog tag is a constant; argv[0] cannot reach it.
+func TestJournalTagDoesNotDependOnArgv0(t *testing.T) {
+	old := os.Args[0]
+	defer func() { os.Args[0] = old }()
+	os.Args[0] = "/tmp/evil\nforged: record"
+	var tag string
+	var prio syslog.Priority
+	_, err := openJournal(func(p syslog.Priority, tg string) (journal, error) {
+		prio, tag = p, tg
+		return &memJournal{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag != "nexus-amdgpu-clocks" || prio != syslog.LOG_NOTICE|syslog.LOG_AUTH {
+		t.Errorf("tag %q priority %v", tag, prio)
+	}
+	src, _ := os.ReadFile("main.go")
+	for _, banned := range []string{"NewLogger", "os.Args[0]"} {
+		if strings.Contains(string(src), banned) {
+			t.Errorf("main.go uses %s", banned)
+		}
+	}
+}
+
+// A panic ends as status 3, not as the refused status 2.
+func TestPanicIsNotARefusal(t *testing.T) {
+	var errOut bytes.Buffer
+	if code := guarded(&errOut, func() int { panic("boom") }); code != 3 {
+		t.Errorf("exit %d, want 3", code)
+	}
+	if code := guarded(io.Discard, func() int { return 0 }); code != 0 {
+		t.Errorf("exit %d, want 0", code)
 	}
 }
