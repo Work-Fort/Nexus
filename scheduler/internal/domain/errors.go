@@ -72,6 +72,8 @@ const (
 	CodeNotResumable   = "crash_not_resumable"
 	CodeTooManyResumes = "too_many_resumes"
 	CodeCancelled      = "cancelled"
+	// CodeYieldLimit: a step's tool yielded more than limits.max_tool_yields times (the step fails).
+	CodeYieldLimit = "yield_limit"
 	// CodeCompanionStop: a companion unit could not be stopped for a job (the job fails).
 	// CodeCompanionRestore: a companion unit could not be started again (the runner halts).
 	CodeCompanionStop = "companion_stop"

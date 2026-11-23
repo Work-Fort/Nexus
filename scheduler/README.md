@@ -372,7 +372,8 @@ a state lists the ones it wants stopped.
 
 ### Tool flags a job may pass
 
-(A tool's entry may also set `stall_minutes`, its own stall threshold: see "Stalled steps".)
+(A tool's entry may also set `stall_minutes`, its own stall threshold: see "Stalled steps", and
+`yield_exits`, the exit statuses that mean "run me again": see "A tool that asks to be run again".)
 
 A tool's entry in the configuration says which flags the queue sets itself (`inject`),
 which a job may never pass (`forbid`) and which may only take listed values (`restrict`).
@@ -453,8 +454,12 @@ does not change the order of the main lane, and it does not keep a server state 
 (the state's switch is about the server).
 
 - **Pause.** `nexus pause` pauses both lanes: the jobs that run finish, and no new job starts in
-  either lane. `resume` lets both go on. `pause-job` on a background job works as on a main one; its
-  `--yield` or hold choice changes nothing, since a background job holds no server.
+  either lane. `resume` lets both go on. `pause-job` on a background job works as on a main one, with
+  one difference: a background job holds no server, so its `--yield` or hold choice changes nothing. A
+  paused background job frees its slot at once (another background job may take it), and the main lane
+  carries on; the reply says "this job's background slot is freed while it is paused (resume-job takes a
+  slot again when one is free); the main lane continues", and the `job paused` post has `lane:
+  background` and no `server`. `resume-job` starts the job again as soon as a slot is free.
 - **Halt.** A halt of the main lane (a server that does not verify) stops new starts in the background
   lane too; background jobs that run carry on to their end. `unhalt` lets both lanes go on.
 - **Restart.** The lane is stored with each job. A background step still running when the daemon
@@ -871,7 +876,8 @@ ID` pauses the **job that is running**, part-way, and keeps its results:
   - The tool finishes what is running, starts nothing new, and exits with status 75. The
     queue takes exit 75 after a request as "paused cleanly": the job is paused, nothing is
     counted as failed, and the step runs again on resume (the tool must be `resumable`).
-    Exit 75 without a request is a failure like any other exit.
+    Exit 75 without a request is a failure like any other exit, unless the tool lists 75 in its
+    `yield_exits`: then it is a yield (see "A tool that asks to be run again").
   - Exit 0 after a request is fine too: the request came when nothing more would start, and
     the step is complete. The pause then happens between this step and the next (after the
     last step the job simply finishes). The tool may remove the request file itself when it
@@ -890,8 +896,13 @@ ID` pauses the **job that is running**, part-way, and keeps its results:
 
 While a job is paused, the server is either held or yielded, chosen per pause:
 
-- **hold (the default):** the variant stays installed and no other job runs, also across a
-  restart of the daemon and under a paused queue.
+- **hold (the default):** the variant stays installed and the **main lane is held**: no other job
+  runs, also across a restart of the daemon and under a paused queue. The reply says so: "the variant
+  stays installed and no other job runs until resume-job or cancel; the main lane is held; use --yield
+  (pause-job --yield) to let other jobs run". The page's status area says "Main lane held by paused
+  job ID" with a link to the job, and that resume-job continues it, cancel releases the lane and
+  `pause-job --yield` lets other jobs run. (A background job's pause holds nothing: see "The
+  background lane".)
 - **`--yield`:** the baseline is restored and other jobs run. The variant is installed again
   on resume.
 
@@ -936,6 +947,48 @@ there and lie over nothing. A confirmation for anything that restarts the model 
 (applying a state, changing the default while the queue is idle, saving edits to the
 installed state) says what Gufo is serving and that its clients are cut off until it is up
 again.
+
+### A tool that asks to be run again
+
+A tool may say "temporary failure, run me again": a benchmark whose external container host went away
+exits 75 (`EX_TEMPFAIL`) and, run again with the same `--out`, keeps its finished tasks. Without more,
+nexus would call that a failed step, run the steps after it (an aggregate over a half-finished run)
+and fail the job. A tool's entry under `tools` may list such exit statuses as `yield_exits`:
+
+```yaml
+tools:
+  swebench_run:
+    argv: [python3, -I, /path/to/swebench_run.py]
+    resumable: true
+    yield_exits: [75]       # 1 to 255, at most 8, no duplicates; default none
+limits:
+  max_tool_yields: 3        # 1 to 20
+```
+
+A step that exits with one of them **yields**, unless a pause was asked for (below):
+
+- The step's outcome is `yielded` (not `failed`); `exit` is recorded, `error` is empty, and the
+  step has `yield_reason: "tool_exit"` and `yield_exit: 75` (so does `run.pause` of the job, and the
+  job's paused entry in the queue state, with `yields`, how many times the job yielded). The later
+  steps do not run, and the job does not fail.
+- The job is paused as by `pause-job --yield`: state `paused`, the baseline restored (and the GPU clocks
+  put back, as at the end of any step), the variant **not** kept, and other jobs run. A background job
+  frees its slot and touches no server or clocks. The job keeps its priority and position.
+- One `step yielded JOB/STEP` post at priority 4 (body: `job`, `step`, `exit`, `yields`, `lane`), and
+  `nexus_steps_finished_total{outcome="yielded"}`. There is no `job paused` post for it.
+- `resume-job` puts the job back in the order like any job that yielded (see "Resuming"): when its turn
+  comes it installs its server again and runs **the same step again with the same `--out`**, so a
+  tool that skips finished work (`resumable: true`) carries on; steps before it that finished are
+  not run again. The step's `resumes` counts it, the job posts `job resumed`. A job can be cancelled
+  while it waits. It survives a restart of the daemon. Nothing resumes it by itself yet.
+- **The cap.** The fourth yield of one job (more than `limits.max_tool_yields`, default 3) does not
+  yield: the step fails with the error `yield_limit`, as an exit status that is not listed does, and
+  the job's error is `step_failed`.
+- **Exit 75 and a pause.** For a tool that is paused by file (`pause: file`) status 75 is also the
+  answer to a pause request. When a pause was asked for, the exit is handled exactly as before
+  (a clean pause for a tool asked by file; a failure otherwise), whatever `yield_exits` says. Only a
+  listed status with **no** pause asked for is a yield.
+- A status that is not listed fails the step as always.
 
 ### The installed configuration
 
@@ -1132,7 +1185,7 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | Metric | Labels |
 |---|---|
 | `nexus_jobs_finished_total` | `outcome` (`done`, `failed`, `cancelled`) |
-| `nexus_steps_finished_total` | `tool`, `outcome` |
+| `nexus_steps_finished_total` | `tool`, `outcome` (`ok`, `failed`, `yielded` and so on) |
 | `nexus_spans_finished_total` | `tool` |
 | `nexus_server_restarts_total` | `outcome` (`ok`, or a code such as `health_timeout`) |
 | `nexus_server_restart_seconds` | a histogram of the time until Gufo answered after a restart |
@@ -1307,7 +1360,9 @@ job_submit {"job": {"owner": "research", "steps": [{"tool": "bash", "args": ["-c
 2. Otherwise it writes the variant unit, restarts the server and waits for `/health`. If the
    server does not come up, the job fails, the baseline is restored and the next job runs.
 3. Runs the steps one after another. A step that exits with an error is recorded and the
-   next step still runs. A guard trip, a time limit or a cancel stops the job.
+   next step still runs. A guard trip, a time limit or a cancel stops the job. A step whose
+   tool exits with one of its `yield_exits` stops the job too, but parks it to be resumed (see "A tool
+   that asks to be run again").
 4. Counts `capture_refused` and `snapshot...` log lines by reason, and `byte_capacity`
    lines, in the server's journal for the time the job ran.
 5. Posts to ntfy: job started, each finished span, each finished step, job finished. A
@@ -1359,7 +1414,8 @@ Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
 `too_many_resumes`, `companion_stop` (a companion unit did not stop), `image_absent` (a
 locally built image is not in the machine's store), `server_not_stopped` (the model server
 did not stop for a job that runs with it stopped). On a step: `gpu_clocks_mismatch` (the clocks did not
-read back as asked) and `gpu_clocks_apply` (the helper failed); the step did not run. Halt codes: `foreign_unit`, `backup_sha_mismatch`,
+read back as asked) and `gpu_clocks_apply` (the helper failed); the step did not run; `yield_limit` (the
+tool asked to be run again more than `limits.max_tool_yields` times). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
 `backup_read_mismatch`, `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`,
 `companion_restore` (a companion unit did not start again), `gpu_clocks_restore` (the GPU clocks could
 not be put back), `remote_error` (the test

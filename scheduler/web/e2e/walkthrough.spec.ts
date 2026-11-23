@@ -682,11 +682,15 @@ test("22 pause and resume a job", async ({ page }) => {
   await shot(page, "22a-pause-menu");
   await running.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
   await expect(page.locator("void-toast-container")).toContainText("Pausing after the current unit");
+  await expect(page.locator("void-toast-container")).toContainText("the main lane is held; use --yield (pause-job --yield) to let other jobs run");
   await noteCoversNothing(page);
   await expect(paused.locator("tr[data-job='pz']")).toBeVisible({ timeout: 15_000 });
   await expect(paused.locator("tr[data-job='pz']")).toHaveAttribute("data-server", "hold");
   await expect(paused.locator("tr[data-job='pz'] [data-field='server']")).toHaveText("variant kept · no other job runs");
-  await expect(running.locator(".ls-headline")).toHaveText("Job paused · pz holds Gufo");
+  await expect(running.locator(".ls-headline")).toHaveText("Main lane held by paused job pz");
+  await expect(running.locator(".ls-headline a")).toHaveAttribute("href", "#/job/pz");
+  await expect(running.locator("[data-field='held-by']")).toBeVisible();
+  await expect(running).toContainText("resume-job continues the paused job, cancel releases the lane. pause-job --yield lets other jobs run.");
   await expect(queueBadge(page)).toHaveText("job paused");
   await expect(page.locator("[data-card='run-progress'] [data-field='run-words']")).toContainText("waiting for the paused job");
   await expect(pendingRow(page, "behind")).toBeVisible(); // it waits
@@ -1587,6 +1591,86 @@ test("36 a slow change poll does not hold the first paint, and a hidden tab lets
     expect(polls).toBe(1); // nothing new while it is hidden
     await setHidden(false);
     await expect.poll(() => polls).toBe(2);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("37 a tool that asks to be run again: the yielded job, and what a pause says in each lane", async ({ page }) => {
+  const s = await Daemon.create();
+  try {
+    const go = async (hash = "") => {
+      await page.goto(s.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    };
+    // a background job paused: its slot is freed, the main lane carries on; nothing is held
+    await s.submit({ id: "bgx", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "40", "--sleep", "0.3", "--progress", "yes", "--ignore-server"] }] });
+    await s.waitQueue("bgx reports progress", (q) => (q.background ?? []).some((b: any) => b.id === "bgx" && b.progress?.report?.done > 0));
+    const reply = await s.api("POST", "/v1/jobs/bgx/pause?server=hold");
+    expect(reply.message).toBe("this job's background slot is freed while it is paused (resume-job takes a slot again when one is free); the main lane continues");
+    expect(reply.lane).toBe("background");
+    await s.waitJob("bgx", "paused");
+    await go();
+    const paused = page.locator("[data-card='paused-jobs']");
+    await expect(paused.locator("tr[data-job='bgx'] [data-field='server']")).toHaveText("background slot freed · main lane continues");
+    await expect(page.locator("[data-card='running'] .ls-headline")).not.toContainText("Main lane held");
+    await expect(page.locator("[data-card='running']")).not.toContainText("no other job runs");
+    await shot(page, "37a-background-job-paused");
+    await s.api("POST", "/v1/jobs/bgx/cancel");
+
+    // a yield: the step is parked, not failed; the next job runs; the row and the job view say why
+    await s.submit({ id: "yj", owner: "walk", priority: 5, server: RAM16, steps: [
+      { tool: "fake", args: ["exp1", "--spans", "2"] },
+      { tool: "yielder", args: ["exp1", "--spans", "3", "--sleep", "0.1", "--exit-first", "75"] } ] });
+    await s.submit(jobDoc("after-yield", "baseline", 0, "--spans", "2"));
+    await s.waitJob("yj", "paused");
+    await s.waitJob("after-yield", "done");
+    await s.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job);
+    await go();
+    const words = "yielded: the tool exited 75 (temporary failure); resume-job reruns step 02 with its results kept";
+    await expect(paused.locator("tr[data-job='yj']")).toHaveAttribute("data-server", "yield");
+    await expect(paused.locator("tr[data-job='yj'] [data-field='yielded']")).toHaveText(words);
+    await expect(paused.locator("tr[data-job='yj'] [data-field='server']")).toHaveText("baseline restored · other jobs run");
+    await expect(page.locator("[data-card='running'] .ls-headline")).toContainText("Idle");
+    await shot(page, "37b-yielded-job-row");
+    await go("#/job/yj");
+    await expect(page.locator("[data-field='yielded-note']")).toHaveText(words);
+    await expect(page.locator(".ls-pagehead [data-field='yielded']")).toHaveText("yielded");
+    const rows = page.locator("[data-card='steps'] tbody tr");
+    await expect(rows.nth(1).locator("[data-field='outcome']")).toContainText("yielded");
+    await expect(rows.nth(1).locator("[data-field='outcome'] [data-field='yielded']")).toHaveText("temporary failure");
+    await expect(rows.nth(1).locator("[data-field='exit']")).toHaveText("75");
+    await expect(rows.nth(1).locator("[data-field='step-error']")).toHaveCount(0);
+    await shot(page, "37c-yielded-job-view");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("[data-field='yielded-note']")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    await shot(page, "37d-yielded-job-view-narrow");
+    await page.setViewportSize({ width: 1360, height: 900 });
+
+    // resumed: it runs again with its results kept and finishes; the notes are gone
+    await button(page, "resume-job").click();
+    await s.waitJob("yj", "done");
+    await expect(page.locator("[data-field='yielded-note']")).toHaveCount(0);
+    await expect(rows.nth(1).locator("[data-field='outcome']")).toContainText("ok");
+
+    // a held main lane says so, with a link to the job and the way out
+    await s.submit(jobDoc("holder", RAM16, 5, "--spans", "40", "--sleep", "0.3", "--progress", "yes"));
+    await s.waitQueue("holder reports progress", (q) => q.current_job === "holder" && q.progress?.report?.done > 0);
+    const held = await s.api("POST", "/v1/jobs/holder/pause");
+    expect(held.message).toContain("the main lane is held; use --yield (pause-job --yield) to let other jobs run");
+    await s.waitJob("holder", "paused");
+    await go();
+    const running = page.locator("[data-card='running']");
+    await expect(running.locator(".ls-headline")).toHaveText("Main lane held by paused job holder");
+    await expect(running.locator(".ls-headline a")).toHaveAttribute("href", "#/job/holder");
+    await expect(running).toContainText("resume-job continues the paused job, cancel releases the lane. pause-job --yield lets other jobs run.");
+    await shot(page, "37e-main-lane-held");
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    await shot(page, "37f-main-lane-held-narrow");
+    await s.api("POST", "/v1/jobs/holder/cancel");
   } finally {
     await page.goto("about:blank");
     await s.stop();

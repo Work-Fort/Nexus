@@ -265,6 +265,7 @@ func TestCountersAndBoundedSeries(t *testing.T) {
 
 	m.JobFinished("failed")
 	m.StepFinished("cost", domain.OutcomeGuard)
+	m.StepFinished("cost", domain.OutcomeYielded) // a tool's yield_exits status: the step is parked, not failed
 	m.GuardTrip("memory")
 	m.ServerRestart(domain.CodeHealthTimeout, 0)
 	m.Notification("delivered")
@@ -278,6 +279,7 @@ func TestCountersAndBoundedSeries(t *testing.T) {
 	has(t, text, `nexus_jobs_finished_total{outcome="failed"} 1`)
 	has(t, text, `nexus_steps_finished_total{outcome="ok",tool="cost"} 202`)
 	has(t, text, `nexus_steps_finished_total{outcome="guard",tool="cost"} 1`)
+	has(t, text, `nexus_steps_finished_total{outcome="yielded",tool="cost"} 1`)
 	has(t, text, `nexus_steps_finished_total{outcome="other",tool="other"} 1`)
 	has(t, text, `nexus_spans_finished_total{tool="cost"} 202`)
 	has(t, text, `nexus_server_restarts_total{outcome="ok"} 202`)

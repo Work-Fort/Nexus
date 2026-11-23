@@ -78,6 +78,18 @@ func multiTool() domain.Tool {
 	return t
 }
 
+// yieldTool stands for a tool whose exit status 75 means "the host is gone, run me again"
+// (yield_exits: [75]); byFile also makes it a tool that is paused by request file, where
+// the same status 75 is the answer to a pause request.
+func yieldTool(byFile bool) domain.Tool {
+	t := FakeTool(true)
+	if byFile {
+		t = multiTool()
+	}
+	t.YieldExits = []int{domain.PausedExit}
+	return t
+}
+
 // buildTool stands for a tool that builds images and does not use the model server.
 func buildTool() domain.Tool {
 	t := FakeTool(true)
@@ -94,6 +106,9 @@ func Policy(port int) *domain.Policy {
 			"plain": FakeTool(false),
 			"build": buildTool(),
 			"multi": multiTool(),
+			// a tool that yields on exit 75, in the main lane and in the background lane,
+			// and one that does so and is paused by file as well
+			"yielder": yieldTool(false), "yielder_file": yieldTool(true), "fetchy": yieldTool(false),
 			"bench": {Argv: []string{"python3", "-I", Testdata("fake_tool.py")}, Subcommands: []string{"run"},
 				Forbid: []string{"--models"}, Restrict: map[string][]string{"--model-label": {"qwen", "qwen-fast"}}},
 		},

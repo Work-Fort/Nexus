@@ -132,6 +132,12 @@ ${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}tools:
     subcommands: [exp1, exp3]
     inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
     resumable: true
+  yielder:
+    argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
+    subcommands: [exp1]
+    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+    resumable: true
+    yield_exits: [75]
 `,
     );
     d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data") };

@@ -454,6 +454,29 @@ So that a job or a step can pin a GPU's clocks and be compared with another at `
   fake GPU (including a device with other clock names), configuration, metrics, end to end, Playwright
 - [ ] On the test machine: the helper is installed, a pinned and an auto step run in one job, and the clocks read back as requested
 
+## 16. A tool's temporary failure yields
+
+A tool that exits with a status that means "run me again when the host is back" (75, EX_TEMPFAIL, for a
+benchmark whose external container host disappeared) must not fail the step and run the aggregate after it.
+
+- [x] `yield_exits` in a tool's entry (1 to 255, at most 8, no duplicates; default none); `limits.max_tool_yields`
+  (default 3, 1 to 20)
+- [x] A status in `yield_exits` with no pause asked for ends the step as `yielded` (not failed, `exit` kept, no
+  `error`); the later steps do not run; the job is paused with the server given up, as `pause-job --yield` does
+  (baseline and GPU clocks restored, other jobs run; a background job frees its slot); it keeps its priority and
+  position. A status 75 that answers a pause request (`pause: file`) is still a clean pause
+- [x] `resume-job` puts the job back in line; it installs its server again and runs the same step again with the
+  same `--out`; the steps before it do not run again
+- [x] The record: `yield_reason` (`tool_exit`) and `yield_exit` on the step and the pause, `yields` on the job's
+  run; the `yield_limit` step error after more than `max_tool_yields` yields of one job
+- [x] ntfy `step yielded JOB/STEP` (priority 4), metric `nexus_steps_finished_total{outcome="yielded"}`, the page
+  (row, job view, badge)
+- [x] Pause wording: a main job's hold says the main lane is held and names `--yield`; a background job's pause
+  says its slot is freed and the main lane continues (no `server` in its ntfy post); the page says
+  "Main lane held by paused job ID"
+- [ ] A "wait until" trigger that resumes a yielded job by itself (the host answers again, a time of day). Future
+  work: today `resume-job` is by hand
+
 ## Later, not scheduled
 
 - Firmware-setup settings that need a reboot (the GPU memory carve-out), driven through the network KVM

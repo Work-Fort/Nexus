@@ -26,7 +26,8 @@ async function pauseJob(id: string, now: boolean, server: string) {
         : r.wait === "unit"
         ? "Pausing after the current unit."
         : "Pausing when this step ends: its tool reports no progress.";
-  toast(`${r.job}: ${when} ${r.server === "yield" ? "The baseline is restored and other jobs run." : "The variant stays installed and no other job runs."}`);
+  const msg = r.message ? r.message.charAt(0).toUpperCase() + r.message.slice(1) : "";
+  toast(`${r.job}: ${when} ${msg}.`);
 }
 
 // PauseControls are the pause and resume actions of one job, the same on the queue's page

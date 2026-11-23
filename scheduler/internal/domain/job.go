@@ -71,6 +71,19 @@ type Tool struct {
 	// StallMinutes is the tool's stall threshold (stall_minutes in its allowlist entry). Nil:
 	// limits.stall_minutes applies. 0: the stall check is off for the tool.
 	StallMinutes *float64 `json:"stall_minutes,omitempty"`
+	// YieldExits: exit statuses that mean "temporary failure, run me again": the step
+	// yields (its job is parked, to be resumed) instead of failing. Empty: none.
+	YieldExits []int `json:"yield_exits,omitempty"`
+}
+
+// YieldsOn reports whether an exit status of the tool is one of its yield_exits.
+func (t Tool) YieldsOn(code int) bool {
+	for _, c := range t.YieldExits {
+		if c == code {
+			return true
+		}
+	}
+	return false
 }
 
 // Policy is what jobs are checked against. It comes from configuration.

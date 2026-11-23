@@ -137,13 +137,20 @@ export interface PausedJob {
   server: string; // "hold" or "yield"
   at: string;
   step?: string;
+  lane?: string; // "main" or "background"
   resume_requested: boolean;
+  // set when the job's tool exited with a status of its yield_exits (a temporary failure)
+  yield_reason?: string;
+  yield_exit?: number;
+  yields?: number;
 }
 
 export interface PauseResult {
   job: string;
   step: string;
-  server: string;
+  server?: string; // absent for a background job
+  lane?: string;
+  message: string; // what the pause does to the server and the other jobs, in words
   wait?: string;
   loses_unit: boolean;
   restarts_step: boolean;
@@ -240,6 +247,8 @@ export interface StepResult {
   progress?: StepProgress;
   stalled_since?: string;
   error?: string; // gpu_clocks_apply or gpu_clocks_mismatch: the clocks could not be set, the step did not run
+  yield_reason?: string; // "tool_exit": the tool's exit status asked to be run again
+  yield_exit?: number;
   gpu_clocks?: GpuRecord;
 }
 
@@ -270,6 +279,8 @@ export interface JobDetail {
     journal?: { counts: Record<string, number> | null; byte_capacity: number; error?: string };
     results?: string;
     resumes?: number;
+    yields?: number;
+    pause?: { mode: string; server: string; at: string; step: string; yield_reason?: string; yield_exit?: number };
   };
   spans: { step: string; name: string; data: unknown }[];
 }

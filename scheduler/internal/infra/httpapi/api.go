@@ -248,7 +248,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 		func(ctx context.Context, in *struct {
 			ID     string `path:"id" maxLength:"48"`
 			Now    bool   `query:"now" doc:"Stop at once; the unit in flight is lost. Default: wait until the tool finishes its current unit"`
-			Server string `query:"server" enum:"hold,yield" default:"hold" doc:"hold: the variant stays installed and no other job runs. yield: restore the baseline and let other jobs run"`
+			Server string `query:"server" enum:"hold,yield" default:"hold" doc:"hold: the variant stays installed and no other job runs (the main lane is held; use yield to let other jobs run). yield: restore the baseline and let other jobs run. No effect on a background job: its slot is freed and the main lane continues"`
 		}) (*struct{ Body *service.PauseResult }, error) {
 			mode := domain.PauseGraceful
 			if in.Now {

@@ -247,7 +247,10 @@ type RunRecord struct {
 	Resumes           int            `json:"resumes,omitempty"`
 	// Pause describes the pause of a paused job.
 	Pause *PauseInfo `json:"pause,omitempty"`
-	Final string     `json:"final,omitempty"` // the end state decided before the restore
+	// Yields counts the times a tool's exit status (yield_exits) parked this job. More than
+	// limits.max_tool_yields of them fail the step with yield_limit.
+	Yields int    `json:"yields,omitempty"`
+	Final  string `json:"final,omitempty"` // the end state decided before the restore
 }
 
 // Step outcomes.
@@ -266,7 +269,14 @@ const (
 	OutcomeInterrupted = "interrupted"
 	// OutcomePaused: the step was stopped by a pause of its job; it runs again on resume.
 	OutcomePaused = "paused"
+	// OutcomeYielded: the tool exited with a status listed in its yield_exits ("run me again
+	// when the host is back") and no pause was asked for. The step runs again, with the same
+	// output directory, when its job is resumed.
+	OutcomeYielded = "yielded"
 )
+
+// YieldToolExit is the reason of a yield caused by a tool's exit status.
+const YieldToolExit = "tool_exit"
 
 // StepResult is one step's outcome.
 type StepResult struct {
@@ -280,6 +290,10 @@ type StepResult struct {
 	StatusFile string `json:"status_file,omitempty"`
 	// Resumes counts the times the step was run again after a pause of its job.
 	Resumes int `json:"resumes,omitempty"`
+	// YieldReason and YieldExit: why the step yielded (tool_exit) and the exit status that
+	// did it. They stay on the record after the step has run again.
+	YieldReason string `json:"yield_reason,omitempty"`
+	YieldExit   int    `json:"yield_exit,omitempty"`
 	// Attached counts the times a restarted daemon took this step over while it ran.
 	Attached      int        `json:"attached,omitempty"`
 	Out           string     `json:"out,omitempty"`
@@ -316,6 +330,12 @@ func (s StepResult) Final() bool {
 		return true
 	}
 	return false
+}
+
+// Parked reports whether the step was stopped by a pause or a yield of its job and runs
+// again, with the same output directory, when the job is resumed.
+func (s StepResult) Parked() bool {
+	return s.Outcome == OutcomePaused || s.Outcome == OutcomeYielded
 }
 
 // Props is what the model server reports about itself.
@@ -485,8 +505,11 @@ type NotifyTest struct {
 const (
 	PauseGraceful = "graceful" // at the next safe point: when the tool finishes its current unit
 	PauseNow      = "now"      // at once; the unit in flight is lost and redone on resume
-	ServerHold    = "hold"     // the variant stays installed and no other job runs
-	ServerYield   = "yield"    // the baseline is restored and other jobs run
+	// PauseToolExit is the mode of a job parked by a yield: nobody asked for it, the tool's
+	// exit status did (see YieldExit).
+	PauseToolExit = "tool_exit"
+	ServerHold    = "hold"  // the variant stays installed and no other job runs
+	ServerYield   = "yield" // the baseline is restored and other jobs run
 )
 
 // PauseRequest asks the runner to pause the running job.
@@ -496,12 +519,29 @@ type PauseRequest struct {
 	At     time.Time `json:"at"`
 }
 
+// PauseMessage says in words what pausing a job does to the server and the other jobs. lane
+// is the job's lane; server is hold or yield (ignored for a background job). The command
+// line, the page and the MCP tool give it back as it is.
+func PauseMessage(lane, server string) string {
+	switch {
+	case lane == LaneBackground:
+		return "this job's background slot is freed while it is paused (resume-job takes a slot again when one is free); the main lane continues"
+	case server == ServerYield:
+		return "the baseline is then restored and other jobs run; the variant is installed again on resume"
+	}
+	return "the variant stays installed and no other job runs until resume-job or cancel; the main lane is held; use --yield (pause-job --yield) to let other jobs run"
+}
+
 // PauseInfo describes a paused job.
 type PauseInfo struct {
 	Mode   string    `json:"mode"`
 	Server string    `json:"server"`
 	At     time.Time `json:"at"`   // when the job was paused
 	Step   string    `json:"step"` // the step that runs again on resume; empty when the next one has not started
+	// YieldReason and YieldExit: set when a tool's exit status parked the job (a yield):
+	// "tool_exit" and the status. Server is then yield.
+	YieldReason string `json:"yield_reason,omitempty"`
+	YieldExit   int    `json:"yield_exit,omitempty"`
 }
 
 // BackgroundRun is a background job that is working now: its state and the step it runs.
@@ -536,4 +576,9 @@ type PausedJob struct {
 	At              time.Time `json:"at"`
 	Step            string    `json:"step,omitempty"`
 	ResumeRequested bool      `json:"resume_requested"`
+	// YieldReason and YieldExit: the job yielded because its tool exited with a status of
+	// its yield_exits. Yields is the number of such yields so far.
+	YieldReason string `json:"yield_reason,omitempty"`
+	YieldExit   int    `json:"yield_exit,omitempty"`
+	Yields      int    `json:"yields,omitempty"`
 }

@@ -862,7 +862,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		r.gpuEnd(work, job, i, rec, gp)
 		r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", outcome, "exit", rec.Exit)
 		if outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused {
-			r.rec.StepFinished(rec.Tool, outcome)
+			r.rec.StepFinished(rec.Tool, outcome) // a yield counts as outcome "yielded"
 		}
 		switch outcome {
 		case domain.OutcomeGuard:
@@ -870,7 +870,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		case domain.OutcomeGuardRead:
 			r.rec.GuardTrip("unreadable")
 		}
-		if job.Spec.Notify.Spans && outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused {
+		// a yield posts its own message (see yieldJob)
+		if job.Spec.Notify.Spans && outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused && outcome != domain.OutcomeYielded {
 			prio := 3
 			if outcome != domain.OutcomeOK {
 				prio = 4
@@ -1060,6 +1061,19 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			// a tool that was asked to pause by file says "paused cleanly" with this status
 			if code == domain.PausedExit && asked() && r.pauseRequest(work, job) != nil {
 				return finish(domain.OutcomePaused)
+			}
+			// A status in the tool's yield_exits, with no pause asked for (the same status 75
+			// is also "paused cleanly" above): a temporary failure. The step is parked, not
+			// failed, and runs again with the same --out when the job is resumed. Past
+			// limits.max_tool_yields yields of one job it fails with yield_limit.
+			if tool.YieldsOn(code) && pause == nil && rec.PauseAsked == nil && r.pauseRequest(work, job) == nil {
+				if job.Run.Yields >= r.maxToolYields() {
+					rec.Error = domain.CodeYieldLimit
+					return finish(domain.OutcomeFailed)
+				}
+				job.Run.Yields++
+				rec.YieldReason, rec.YieldExit = domain.YieldToolExit, code
+				return finish(domain.OutcomeYielded)
 			}
 			return finish(domain.OutcomeFailed)
 		case <-ctx.Done():
@@ -1295,7 +1309,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			if r.gpuTakeHalt() {
 				// the GPU clocks could not be put back: the job ends here and the runner halts
 				for k := range job.Run.Steps {
-					if rk := &job.Run.Steps[k]; !rk.Final() && rk.Outcome != domain.OutcomePaused {
+					if rk := &job.Run.Steps[k]; !rk.Final() && !rk.Parked() {
 						rk.Outcome = domain.OutcomeSkipped
 					}
 				}
@@ -1309,6 +1323,8 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 				return nil // stays running; the next start resumes it
 			case domain.OutcomePaused:
 				return r.pauseJob(work, job, i)
+			case domain.OutcomeYielded:
+				return r.yieldJob(work, job, i)
 			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 				stopped = outcome
 			}
@@ -1441,7 +1457,12 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	if req := r.pauseRequest(work, job); req != nil {
 		info.Mode, info.Server = req.Mode, req.Server
 	}
-	body := map[string]any{"job": job.ID, "mode": info.Mode, "server": info.Server}
+	// A background job holds and yields no server, so its message says nothing of one;
+	// the lane says it is the background slot that is freed.
+	body := map[string]any{"job": job.ID, "mode": info.Mode}
+	if job.Spec.LaneName() == domain.LaneMain {
+		body["server"] = info.Server
+	}
 	if step >= 0 {
 		rec := &job.Run.Steps[step]
 		info.Step = rec.Name
@@ -1459,9 +1480,45 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	}
 	_ = r.store.DeleteSetting(work, pauseKey(job))
 	r.log.Info("job paused", "job", job.ID, "step", info.Step, "mode", info.Mode, "server", info.Server)
-	r.notify(work, job.Spec.Notify.Topic, "job paused "+job.ID, body, 3)
+	r.notify(work, job.Spec.Notify.Topic, "job paused "+job.ID, laneBody(body, job), 3)
 	// A background job never holds or yields the server: there is nothing to restore.
 	if info.Server == domain.ServerYield && job.Spec.LaneName() == domain.LaneMain {
+		_, err := r.restoreIdle(work, false)
+		return err
+	}
+	return nil
+}
+
+// maxToolYields is limits.max_tool_yields (3 when the service was built without it).
+func (r *Runner) maxToolYields() int {
+	if r.cfg.MaxToolYields > 0 {
+		return r.cfg.MaxToolYields
+	}
+	return 3
+}
+
+// yieldJob parks a job whose step yielded (its tool exited with a status of its
+// yield_exits): the job is paused with the server given up, as by pause-job --yield, and
+// its priority and position are kept. A main job restores the baseline (and, through the
+// step's end, the GPU clocks) so that other jobs run; a background job frees its slot.
+// resume-job puts it back in line; the step then runs again with the same --out.
+func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error {
+	rec := &job.Run.Steps[step]
+	lane := job.Spec.LaneName()
+	info := domain.PauseInfo{Mode: domain.PauseToolExit, Server: domain.ServerYield, At: time.Now().UTC(), Step: rec.Name,
+		YieldReason: rec.YieldReason, YieldExit: rec.YieldExit}
+	job.Run.Pause = &info
+	if err := r.store.UpdateJob(work, job); err != nil {
+		return err
+	}
+	if err := r.fsm.fire(work, job.ID, domain.TriggerPause); err != nil {
+		return err
+	}
+	_ = r.store.DeleteSetting(work, pauseKey(job))
+	r.log.Info("job yielded", "job", job.ID, "step", rec.Name, "exit", rec.YieldExit, "yields", job.Run.Yields, "lane", lane)
+	body := map[string]any{"job": job.ID, "step": rec.Name, "exit": rec.YieldExit, "yields": job.Run.Yields, "lane": lane}
+	r.notify(work, job.Spec.Notify.Topic, "step yielded "+job.ID+"/"+rec.Name, body, 4)
+	if lane == domain.LaneMain {
 		_, err := r.restoreIdle(work, false)
 		return err
 	}
@@ -1484,7 +1541,7 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool) (resume *domai
 		if job.CancelRequested {
 			for i := range job.Run.Steps {
 				switch rec := &job.Run.Steps[i]; {
-				case rec.Outcome == domain.OutcomePaused:
+				case rec.Parked():
 					rec.Outcome = domain.OutcomeCancelled
 				case !rec.Final():
 					rec.Outcome = domain.OutcomeSkipped
@@ -1527,7 +1584,7 @@ func firstOf(jobs []*domain.Job, key string) *domain.Job {
 // output directory, and the step's record counts it.
 func (r *Runner) unpause(work context.Context, job *domain.Job) error {
 	for i := range job.Run.Steps {
-		if rec := &job.Run.Steps[i]; rec.Outcome == domain.OutcomePaused {
+		if rec := &job.Run.Steps[i]; rec.Parked() {
 			rec.Resumes++
 			rec.FinishedAt = nil
 		}

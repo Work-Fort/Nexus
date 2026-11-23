@@ -315,6 +315,7 @@ body {
 }
 
 [data-state="variant"] > .ls-dot,
+[data-state="yielded"] > .ls-dot,
 [data-state="restoring"] > .ls-dot {
   background: var(--ls-variant);
 }
@@ -481,7 +482,7 @@ body {
   background: var(--ls-failed);
 }
 
-.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"], [data-state="paused"]) .ls-step-bar i {
+.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"], [data-state="paused"], [data-state="yielded"]) .ls-step-bar i {
   background: var(--ls-cancelled);
 }
 

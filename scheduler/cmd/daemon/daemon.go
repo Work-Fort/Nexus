@@ -215,7 +215,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		Policy:  cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
-		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(), MachineName: cfg.Machine.Name,
+		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, OpenListen: !cfg.Loopback(), MachineName: cfg.Machine.Name,
 		GPUSettle: cfg.GPUClocks.SettleSeconds,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter})

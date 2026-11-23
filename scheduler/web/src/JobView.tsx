@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords, progressWords } from "./format";
+import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords, progressWords, yieldWords } from "./format";
 import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -138,6 +138,11 @@ export function JobView(props: { id: string }) {
                 <span class="ls-row">
                   <span class="ls-mono">{j().id}</span>
                   <State state={j().state} />
+                  <Show when={j().state === "paused" && j().run.pause?.yield_reason}>
+                    <void-badge color="info" variant="outline" data-field="yielded">
+                      yielded
+                    </void-badge>
+                  </Show>
                   <Show when={pausing()}>
                     <void-badge color="info" variant="outline" data-field="pausing">
                       {pausing()}
@@ -177,6 +182,12 @@ export function JobView(props: { id: string }) {
                 </void-button>
               </Show>
             </PageHead>
+
+            <Show when={j().state === "paused" && j().run.pause?.yield_reason}>
+              <void-alert color="info" data-field="yielded-note">
+                <span>{yieldWords(j().run.pause?.step, j().run.pause?.yield_exit)}</span>
+              </void-alert>
+            </Show>
 
             <section class="ls-summary" aria-label="Summary">
               <dl class="ls-facts" data-card="job">
@@ -331,6 +342,11 @@ export function JobView(props: { id: string }) {
                             </td>
                             <td data-label="Outcome" data-field="outcome">
                               <State state={s.outcome} fallback="waiting" />
+                              <Show when={s.outcome === "yielded"}>
+                                <void-badge color="info" variant="outline" data-field="yielded" title="The tool exited with a status of its yield_exits: a temporary failure, not a failed step. resume-job runs it again.">
+                                  temporary failure
+                                </void-badge>
+                              </Show>
                               <Show when={s.error}>
                                 <span class="ls-mono ls-small ls-error" data-field="step-error" title="The GPU clocks could not be set as asked, so the step did not run.">
                                   {s.error}

@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast } from "./store";
-import { about, clock, duration, gpuWords, progressWords, relative } from "./format";
+import { about, clock, duration, gpuWords, progressWords, relative, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -58,7 +58,7 @@ function Now() {
   const held = () => (!q()?.halted && !q()?.paused ? q()?.held_by : undefined);
   // a state is what the machine serves while the queue has no experiment; it has no end
   const serving = () => (q()?.installed === "state" && !q()?.halted ? q()?.installed_state : undefined);
-  const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Job paused" : serving() ? "Serving" : "Idle");
+  const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Main lane held" : serving() ? "Serving" : "Idle");
   const pausingWords = () => pausingNow(q());
   // the second half of the headline sentence
   // jobs that will run: the pending ones and those that wait for their turn to resume
@@ -67,7 +67,7 @@ function Now() {
   const detail = () => {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
     if (q()?.paused) return `${waitingCount()} waiting${q()?.resuming ? ` (${q()!.resuming} resuming)` : ""}`;
-    if (held()) return `${held()} holds Gufo`;
+    if (held()) return "";
     if (serving()) return serving()!;
     // a unit someone else changed is headline news only when a job is about to run on it
     if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the Gufo unit was changed outside nexus" : "";
@@ -133,6 +133,12 @@ function Now() {
               <div>
                 <p class="ls-headline">
                   {headline()}
+                  <Show when={held() && state() === "idle"}>
+                    <span data-field="held-by">
+                      {" by paused job "}
+                      <a href={jobHref(held()!)}>{held()}</a>
+                    </span>
+                  </Show>
                   <Show when={detail()}>
                     <span class="ls-headline-sub"> · {detail()}</span>
                   </Show>
@@ -152,7 +158,7 @@ function Now() {
                     : q()?.paused
                       ? "Pending jobs wait until the queue is resumed."
                       : held()
-                        ? "The variant stays installed. Pending jobs wait until the paused job is resumed or cancelled."
+                        ? "The variant stays installed and pending jobs wait: resume-job continues the paused job, cancel releases the lane. pause-job --yield lets other jobs run."
                         : serving()
                           ? "It stays until a job is queued. The next pending job starts by itself and takes the machine."
                           : "The next pending job starts by itself."}
@@ -863,6 +869,11 @@ function PausedJobs() {
                       <a class="ls-mono" href={jobHref(job.id)}>
                         {job.id}
                       </a>
+                      <Show when={job.yield_reason}>
+                        <div class="ls-muted ls-small ls-yield" data-field="yielded">
+                          {yieldWords(job.step, job.yield_exit)}
+                        </div>
+                      </Show>
                     </td>
                     <td data-label="Stopped in" class="ls-mono">
                       {job.step || "between two steps"}
@@ -871,7 +882,11 @@ function PausedJobs() {
                       <Rel iso={job.at} />
                     </td>
                     <td data-label="Gufo" data-field="server">
-                      {job.server === "yield" ? "baseline restored · other jobs run" : "variant kept · no other job runs"}
+                      {job.lane === "background"
+                        ? "background slot freed · main lane continues"
+                        : job.server === "yield"
+                          ? "baseline restored · other jobs run"
+                          : "variant kept · no other job runs"}
                     </td>
                     <td class="ls-right">
                       <span class="ls-inline">

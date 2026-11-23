@@ -203,10 +203,16 @@ type jobPause struct {
 
 // PauseResult says what a pause request will do.
 type PauseResult struct {
-	Job    string `json:"job"`
-	Mode   string `json:"mode"`
+	Job  string `json:"job"`
+	Mode string `json:"mode"`
+	// Server: the choice asked for, hold or yield. It changes nothing for a background job,
+	// which holds and yields no server (Lane says which lane the job is in).
 	Server string `json:"server"`
+	Lane   string `json:"lane"`
 	Step   string `json:"step"`
+	// Message says what the pause does to the server and the other jobs, in words. The
+	// command line, the page and the MCP tool give it back as it is.
+	Message string `json:"message"`
 	// Wait: what the pause waits for. "unit": the tool finishes the unit it is on.
 	// "unit-or-step": the tool has reported nothing yet; at the next unit boundary if it
 	// reports progress, otherwise when the step ends. "tasks": the tool is asked by file
@@ -246,7 +252,8 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	if job.State != domain.JobRunning || cur < 0 || cur >= len(job.Spec.Steps) || !s.runner.holdsJob(id) {
 		return nil, domain.ErrNotRunning
 	}
-	res := &PauseResult{Job: id, Mode: mode, Server: server, Step: job.Run.Steps[cur].Name}
+	res := &PauseResult{Job: id, Mode: mode, Server: server, Lane: job.Spec.LaneName(), Step: job.Run.Steps[cur].Name}
+	res.Message = domain.PauseMessage(res.Lane, server)
 	resumable := s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable
 	switch {
 	case mode == domain.PauseNow:
@@ -312,7 +319,7 @@ func (s *Service) ResumeJob(ctx context.Context, id string) (*ResumeResult, erro
 		return res, nil
 	}
 	for i, rec := range job.Run.Steps {
-		if rec.Outcome == domain.OutcomePaused && i < len(job.Spec.Steps) {
+		if rec.Parked() && i < len(job.Spec.Steps) {
 			res.Step, res.RestartsStep = rec.Name, !s.cfg.Policy.Tools[job.Spec.Steps[i].Tool].Resumable
 		}
 	}
@@ -320,7 +327,7 @@ func (s *Service) ResumeJob(ctx context.Context, id string) (*ResumeResult, erro
 		return nil, err
 	}
 	_, res.QueuePaused, _ = s.store.GetSetting(ctx, keyPaused)
-	if job.Run.Pause != nil && job.Run.Pause.Server == domain.ServerYield {
+	if job.Run.Pause != nil && job.Run.Pause.Server == domain.ServerYield && job.Spec.LaneName() == domain.LaneMain {
 		res.InTurn = true
 		if entries, err := s.Order(ctx); err == nil {
 			for _, e := range entries {

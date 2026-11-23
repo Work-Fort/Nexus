@@ -270,9 +270,9 @@ func Commands(base func() string) []*cobra.Command {
 				server = "yield"
 			}
 			var r struct {
-				Job, Step, Wait, Server string
-				LosesUnit               bool `json:"loses_unit"`
-				RestartsStep            bool `json:"restarts_step"`
+				Job, Step, Wait, Server, Message string
+				LosesUnit                        bool `json:"loses_unit"`
+				RestartsStep                     bool `json:"restarts_step"`
 			}
 			path := fmt.Sprintf("/v1/jobs/%s/pause?now=%t&server=%s", url.PathEscape(args[0]), pauseNow, server)
 			if err := c().JSON(cmd.Context(), http.MethodPost, path, nil, &r); err != nil {
@@ -291,11 +291,7 @@ func Commands(base func() string) []*cobra.Command {
 			default:
 				_, _ = fmt.Fprintf(out, "pausing %s in step %s: at the next unit boundary if the tool reports progress (it has reported none yet), otherwise when the step ends (use --now to stop it at once)\n", r.Job, r.Step)
 			}
-			if r.Server == "yield" {
-				_, _ = fmt.Fprintln(out, "the baseline is then restored and other jobs run; the variant is installed again on resume")
-			} else {
-				_, _ = fmt.Fprintln(out, "the variant stays installed and no other job runs until resume-job or cancel")
-			}
+			_, _ = fmt.Fprintln(out, r.Message)
 			return nil
 		}}
 	pauseJob.Flags().BoolVar(&pauseNow, "now", false, "stop at once; the unit in flight is lost")

@@ -77,6 +77,38 @@ test("screens", async ({ browser }) => {
     await take("f2-background-bytes", "", async (p) => { await p.locator("[data-card='background-runs']").scrollIntoViewIfNeeded(); });
     await s.api("POST", "/v1/jobs/bg-bytes/cancel");
     await s.waitJob("variant-run", "done");
+
+    // a background job paused: its slot is freed, the main lane carries on, nothing is held
+    await s.submit({ id: "bg-paused", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "40", "--sleep", "0.3", "--progress", "yes", "--ignore-server"] }] });
+    await s.waitQueue("bg-paused reports progress", (q) => (q.background ?? []).some((b: any) => b.id === "bg-paused" && b.progress?.report?.done > 0));
+    await s.api("POST", "/v1/jobs/bg-paused/pause");
+    await s.waitJob("bg-paused", "paused");
+    await take("j-background-paused", "", async (p) => { await p.locator("[data-card='paused-jobs']").scrollIntoViewIfNeeded(); });
+    await s.api("POST", "/v1/jobs/bg-paused/cancel");
+
+    // a tool that asked to be run again: the job is parked as yielded and the next job runs
+    await s.submit({ id: "swe-run", owner: "kaz", priority: 5, server: "baseline", steps: [
+      { tool: "fake", args: ["exp1", "--spans", "2"] },
+      { tool: "yielder", args: ["exp1", "--spans", "3", "--sleep", "0.1", "--exit-first", "75"] },
+      { tool: "fake", args: ["exp1", "--spans", "1"] } ] });
+    await s.submit(jobDoc("after-swe", "baseline", 0, "--spans", "2"));
+    await s.waitJob("swe-run", "paused");
+    await s.waitJob("after-swe", "done");
+    await s.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job);
+    await take("h1-yielded-row", "", async (p) => { await p.locator("[data-card='paused-jobs']").scrollIntoViewIfNeeded(); });
+    await take("h2-yielded-job-view", "#/job/swe-run");
+    await s.api("POST", "/v1/jobs/swe-run/resume");
+    await s.waitJob("swe-run", "done");
+
+    // a main job paused with the server held: the main lane is held
+    await s.submit({ id: "holder", owner: "kaz", server: LONG_VARIANT, steps: [{ tool: "fake", args: ["exp1", "--spans", "30", "--sleep", "0.3", "--progress", "yes"] }] });
+    await s.waitQueue("holder reports progress", (q) => q.current_job === "holder" && q.progress?.report?.done > 0);
+    await s.api("POST", "/v1/jobs/holder/pause");
+    await s.waitJob("holder", "paused");
+    await s.submit(jobDoc("waits-for-holder", "baseline", 0, "--spans", "2"));
+    await take("i-main-lane-held");
+    await s.api("POST", "/v1/jobs/holder/cancel");
+    await s.api("POST", "/v1/jobs/waits-for-holder/cancel");
     await s.seedFinished(125);
     await take("g-long-history");
   } finally {

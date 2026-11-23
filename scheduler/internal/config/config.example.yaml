@@ -87,6 +87,9 @@ limits:
   # Steps whose tool reports no progress are never flagged. 0 turns the check off. A tool may
   # set its own value (stall_minutes in its entry under tools).
   stall_minutes: 15
+  # How many times one job may yield because of a tool's yield_exits (see tools). The yield
+  # after that fails the step with the code yield_limit. From 1 to 20.
+  max_tool_yields: 3
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results
@@ -166,6 +169,15 @@ log_level: info           # debug, info, warn, error
 #   stall_minutes  this tool's stall threshold (see limits.stall_minutes). Absent: the global
 #                value applies. 0: the stall check is off for this tool's steps. From 1 to
 #                1440: that many minutes. Use it for a tool whose progress unit is long.
+#   yield_exits  exit statuses (1 to 255, at most 8, no duplicates) with which the tool says
+#                "temporary failure, run me again" (an external host is gone). With no pause
+#                asked for, such an exit does not fail the step: the step is "yielded" and
+#                its job is paused with the server given up (as pause-job --yield does), the
+#                later steps do not run, and other jobs run. resume-job puts the job back in
+#                line; the same step then runs again with the same --out (the tool must skip
+#                its finished work: resumable: true). Example: yield_exits: [75]. A status 75
+#                that answers a pause request (pause: file) is still a clean pause. Default:
+#                none. See limits.max_tool_yields.
 #   builds_images true marks a tool that builds model-server images into the machine's
 #                image store (see local_image_name). It changes nothing by itself.
 tools: {}
@@ -193,3 +205,9 @@ tools: {}
 #    forbid: ["--models"]
 #    restrict: {"--model-label": [qwen, qwen-nothink, qwen-fast, qwen-b512]}
 #    resumable: false
+#  swebench_run:
+#    # exits 75 when its container host is gone; run again with the same --out it keeps its
+#    # finished tasks and skips them
+#    argv: [python3, -I, /path/to/repo/swebench_run.py]
+#    resumable: true
+#    yield_exits: [75]

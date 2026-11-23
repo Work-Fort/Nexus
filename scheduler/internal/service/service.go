@@ -43,6 +43,8 @@ type Config struct {
 	IdlePoll             time.Duration
 	GuardMaxReadFailures int
 	MaxResumes           int
+	// MaxToolYields: how many times one job may yield because of a tool's yield_exits (limits.max_tool_yields); 0 means 3.
+	MaxToolYields int
 	// KeepStepOnStop: when the runner is stopped, a running step is left alone (if the
 	// step launcher runs steps outside the daemon) and the next daemon takes it over.
 	KeepStepOnStop bool
@@ -458,6 +460,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			pj := domain.PausedJob{ID: j.ID, Server: domain.ServerHold, Lane: j.Spec.LaneName()}
 			if p := j.Run.Pause; p != nil {
 				pj.Server, pj.At, pj.Step = p.Server, p.At, p.Step
+				pj.YieldReason, pj.YieldExit, pj.Yields = p.YieldReason, p.YieldExit, j.Run.Yields
 			}
 			_, pj.ResumeRequested, _ = s.store.GetSetting(ctx, keyJobResume+j.ID)
 			if pj.Lane == domain.LaneBackground {

@@ -167,3 +167,10 @@ export function unitWord(unit: string | undefined): string {
   if (!unit || unit === "items" || unit === "bytes" || unit === "MiB") return "unit";
   return unit.replace(/s$/, "") || "unit";
 }
+
+// yieldWords says why a job that its tool parked waits, and what resume-job does. step is the
+// name of the step ("03-name"); its number is the part before the first dash.
+export function yieldWords(step: string | undefined, exit: number | undefined): string {
+  const no = (step ?? "").split("-")[0] || "the step";
+  return `yielded: the tool exited ${exit ?? "with a yield status"} (temporary failure); resume-job reruns step ${no} with its results kept`;
+}

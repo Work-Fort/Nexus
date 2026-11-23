@@ -17,6 +17,9 @@ ap.add_argument("--spans", type=int, default=2)
 ap.add_argument("--sleep", type=float, default=0.0)
 ap.add_argument("--exit", type=int, default=0)
 ap.add_argument("--marker")
+# a tool that says "temporary failure, run me again" (a lost host): this exit status, on the first run in
+# this --out only; a run in a directory the tool has run in before exits with --exit
+ap.add_argument("--exit-first", type=int, default=0)
 ap.add_argument("--model", default="")  # a flag of its own beside --models and --model-label
 ap.add_argument("--model-label", default="")
 ap.add_argument("--models", default="")
@@ -46,6 +49,7 @@ if not a.ignore_server:
         if not a.no_server:
             sys.exit(7)
 out = Path(a.out)
+first_run = not (out / "invocations").exists()
 (out / "spans").mkdir(parents=True, exist_ok=True)
 with open(out / "invocations", "a") as f:
     f.write(a.server_flags + "\n")
@@ -89,4 +93,4 @@ if a.image_store and a.image:
     with open(a.image_store, "a") as f:  # "built": the image is in the store from now on
         f.write(a.image + "\n")
 print("PRIVATE tool output stays in the step log")
-sys.exit(a.exit)
+sys.exit(a.exit_first if first_run and a.exit_first else a.exit)

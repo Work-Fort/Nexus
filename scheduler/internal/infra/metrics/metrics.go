@@ -61,7 +61,7 @@ func New(version string) *Metrics {
 		return c
 	}
 	m.jobs = counter("nexus_jobs_finished_total", "Jobs that ended, by end state (done, failed, cancelled).", "outcome")
-	m.steps = counter("nexus_steps_finished_total", "Steps that ended, by tool and outcome.", "tool", "outcome")
+	m.steps = counter("nexus_steps_finished_total", "Steps that ended, by tool and outcome (ok, failed, yielded: the tool asked to be run again, and so on).", "tool", "outcome")
 	m.spans = counter("nexus_spans_finished_total", "Result spans collected, by tool.", "tool")
 	m.restarts = counter("nexus_server_restarts_total", "Restarts of the model server by the queue: ok, or why it did not come up as expected.", "outcome")
 	m.guards = counter("nexus_guard_trips_total", "Steps stopped by a guard, by reason (memory, unreadable).", "reason")

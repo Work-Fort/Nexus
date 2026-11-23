@@ -54,6 +54,9 @@ type Tool struct {
 	// StallMinutes: this tool's stall threshold. Absent: limits.stall_minutes applies; 0: the
 	// check is off for the tool; otherwise 1 to 1440.
 	StallMinutes *float64 `koanf:"stall_minutes"`
+	// YieldExits: exit statuses (1 to 255, at most 8, no duplicates) with which the tool
+	// says "temporary failure, run me again": the step yields instead of failing.
+	YieldExits []int `koanf:"yield_exits"`
 }
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
@@ -107,6 +110,9 @@ type Config struct {
 		// StallMinutes: a running step whose progress has not moved for this long is flagged
 		// stalled. 0 turns the check off. Default 15.
 		StallMinutes float64 `koanf:"stall_minutes"`
+		// MaxToolYields: how many times one job may yield because of a tool's yield_exits;
+		// one more fails the step with yield_limit. Default 3, 1 to 20.
+		MaxToolYields int `koanf:"max_tool_yields"`
 	} `koanf:"limits"`
 	// GPUClocks lets jobs pin the GPU's clocks (see README, "GPU clocks"). Driver chooses the
 	// adapter: "none" (default: jobs that set gpu_clocks are refused), "amdgpu", or "fake" (a
@@ -289,6 +295,11 @@ func Load(path string) (*Config, error) {
 	if !k.Exists("gpu_clocks.settle_seconds") {
 		c.GPUClocks.SettleSeconds = 2
 	}
+	if !k.Exists("limits.max_tool_yields") {
+		c.Limits.MaxToolYields = 3
+	} else if c.Limits.MaxToolYields == 0 {
+		c.Limits.MaxToolYields = -1 // written as 0: Validate refuses it (a struct that leaves it 0 means the default)
+	}
 	if !k.Exists("limits.stall_minutes") {
 		c.Limits.StallMinutes = 15
 	}
@@ -400,6 +411,22 @@ func (c *Config) Validate(path string) error {
 		if m := t.StallMinutes; m != nil && (*m < 0 || (*m > 0 && *m < 1) || *m > 1440) {
 			return errors.New("config: tools." + name + ".stall_minutes: a number of minutes from 1 to 1440, or 0 (the stall check is off for this tool); absent: limits.stall_minutes")
 		}
+		if len(t.YieldExits) > 8 {
+			return errors.New("config: tools." + name + ".yield_exits: at most 8 exit statuses")
+		}
+		seen := map[int]bool{}
+		for _, code := range t.YieldExits {
+			if code < 1 || code > 255 {
+				return errors.New("config: tools." + name + ".yield_exits: each must be an exit status from 1 to 255")
+			}
+			if seen[code] {
+				return errors.New("config: tools." + name + ".yield_exits: a status is listed twice")
+			}
+			seen[code] = true
+		}
+	}
+	if c.Limits.MaxToolYields < 0 || c.Limits.MaxToolYields > 20 {
+		return errors.New("config: limits.max_tool_yields: a number from 1 to 20")
 	}
 	for _, pat := range c.Limits.EnvironmentNames {
 		if !domain.ValidEnvironmentPattern(pat) {
@@ -500,7 +527,7 @@ func (c *Config) Policy() *domain.Policy {
 		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
 			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow,
 			NoServer: t.NeedsServer != nil && !*t.NeedsServer, BuildsImages: t.BuildsImages,
-			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second), StallMinutes: t.StallMinutes}
+			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second), StallMinutes: t.StallMinutes, YieldExits: t.YieldExits}
 	}
 	return &domain.Policy{
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,

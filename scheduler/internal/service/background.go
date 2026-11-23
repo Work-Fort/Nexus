@@ -359,7 +359,7 @@ func (r *Runner) bgPaused(ctx, work context.Context) {
 		if job.CancelRequested {
 			for i := range job.Run.Steps {
 				switch rec := &job.Run.Steps[i]; {
-				case rec.Outcome == domain.OutcomePaused:
+				case rec.Parked():
 					rec.Outcome = domain.OutcomeCancelled
 				case !rec.Final():
 					rec.Outcome = domain.OutcomeSkipped
@@ -386,7 +386,7 @@ func (r *Runner) bgPaused(ctx, work context.Context) {
 // bgUnpause takes a paused background job back: its stopped step runs again.
 func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 	for i := range job.Run.Steps {
-		if rec := &job.Run.Steps[i]; rec.Outcome == domain.OutcomePaused {
+		if rec := &job.Run.Steps[i]; rec.Parked() {
 			rec.Resumes++
 			rec.FinishedAt = nil
 		}
@@ -510,6 +510,8 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 			return nil // the step runs on, or stays running: the next start picks the job up
 		case domain.OutcomePaused:
 			return r.pauseJob(work, job, i)
+		case domain.OutcomeYielded:
+			return r.yieldJob(work, job, i)
 		case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 			stopped = outcome
 		}
