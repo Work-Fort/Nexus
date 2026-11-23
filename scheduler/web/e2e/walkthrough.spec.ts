@@ -571,7 +571,7 @@ test("19 progress of the job and of the queue", async ({ page }) => {
   const run = page.locator("[data-card='run-progress']");
   await expect(card(page, "Running now").locator("a")).toHaveText("says");
   await expect(job).toHaveAttribute("data-determinate", "true");
-  await expect(words).toContainText(/step 1 of 1 · \d+ of 40 items/);
+  await expect(words).toContainText(/step 1 of 1 · \d+ of 40 spans/);
   await expect(words).toContainText(/(about \d+ min|less than a minute) left/, { timeout: 15_000 }); // its own rate, once two are done
   const first = Number(await job.getAttribute("aria-valuenow"));
   await expect.poll(async () => Number(await job.getAttribute("aria-valuenow")), { timeout: 15_000 }).toBeGreaterThan(first);
@@ -588,7 +588,7 @@ test("19 progress of the job and of the queue", async ({ page }) => {
   await expect(run.locator("[data-field='run-words']")).toHaveText("1 of 2 jobs · no estimate yet");
   await shot(page, "19b-progress-indeterminate");
   await page.goto(d.url + "/ui/#/job/says");
-  await expect(card(page, "Steps").locator("[data-field='progress']")).toHaveText("40 of 40 items");
+  await expect(card(page, "Steps").locator("[data-field='progress']")).toHaveText("40 of 40 spans");
   await d.waitJob("silent", "done");
 
   // an estimate for the queue needs three finished runs of the same work
@@ -674,7 +674,7 @@ test("22 pause and resume a job", async ({ page }) => {
   const words = running.locator("[data-field='job-words']");
   const paused = page.locator("[data-card='paused-jobs']");
   await expect(running.locator("a")).toHaveText("pz");
-  await expect(words).toContainText(/\d+ of 40 items/);
+  await expect(words).toContainText(/\d+ of 40 spans/);
   await expect(paused).toHaveCount(0); // no paused job, no section
 
   // graceful: the tool finishes the span it is on; the variant stays and nothing else runs
@@ -710,7 +710,7 @@ test("22 pause and resume a job", async ({ page }) => {
   await button(paused.locator("tr[data-job='pz']"), "resume-job").click();
   await expect(running.locator("a")).toHaveText("pz");
   await expect(paused).toHaveCount(0);
-  await expect(words).toContainText(/\d+ of 40 items/);
+  await expect(words).toContainText(/\d+ of 40 spans/);
   await button(running, "pause-job").click();
   await running.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
   const keep = button(running, "keep-running");
@@ -976,7 +976,7 @@ test("24 the history shows ten, and more on request", async ({ page }) => {
 
 test("25 pause and resume from the job's own page; notes cover nothing and expire", async ({ page }) => {
   await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
-  // slow units, so that "pausing after the current unit" can be seen
+  // slow units, so that "pausing after the current span" can be seen
   await d.submit(jobDoc("slowpz", RAM16, 0, "--spans", "6", "--sleep", "12", "--progress", "yes"));
   await d.waitJob("slowpz", "running");
   await d.waitQueue("the tool says how far it is", (q) => q.current_job === "slowpz" && !!q.progress?.report);
@@ -986,7 +986,7 @@ test("25 pause and resume from the job's own page; notes cover nothing and expir
   await expect(button(head, "resume-job")).toHaveCount(0);
   await button(head, "pause-job").click();
   await head.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
-  await expect(head.locator("[data-field='pausing']")).toHaveText("pausing after the current unit");
+  await expect(head.locator("[data-field='pausing']")).toHaveText("pausing after the current span");
   await expect(button(head, "keep-running")).toBeVisible();
   await expect(button(head, "pause-job")).toHaveCount(0);
   await expect(page.locator("void-toast")).toContainText("Pausing after the current unit");
@@ -1004,7 +1004,7 @@ test("25 pause and resume from the job's own page; notes cover nothing and expir
   // the same on the queue's page
   await open(page);
   const running = card(page, "Running now");
-  await expect(running.locator("[data-field='pausing']")).toContainText("pausing after the current unit");
+  await expect(running.locator("[data-field='pausing']")).toContainText("pausing after the current span");
   await expect(button(running, "keep-running")).toBeVisible();
   await shot(page, "25b-queue-pausing");
   await button(running, "keep-running").click(); // the pause is taken back
@@ -1445,6 +1445,14 @@ test("33 the background row says when there is no usable progress, and shows siz
     await noAxeViolations(page);
     await s.waitJob("bg-bytes", "done");
     expect((await s.api("GET", "/v1/jobs/bg-bytes")).run.steps[0].progress.unit).toBe("bytes");
+
+    // a count of tasks, and a tool that says "spans": shown as the word the tool reported
+    await s.submit({ id: "bg-tasks", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "16", "--sleep", "0.5", "--progress", "yes", "--ignore-server", "--unit", "tasks"] }] });
+    await expect(page.locator("[data-card='background-runs'] tr[data-job='bg-tasks'] [data-field='background-words']")).toHaveText(/^\d+ of 16 tasks$/, { timeout: 30_000 });
+    await s.waitJob("bg-tasks", "done");
+    await s.submit({ id: "bg-spans", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "16", "--sleep", "0.5", "--progress", "yes", "--ignore-server"] }] });
+    await expect(page.locator("[data-card='background-runs'] tr[data-job='bg-spans'] [data-field='background-words']")).toHaveText(/^\d+ of 16 spans$/, { timeout: 30_000 });
+    await s.waitJob("bg-spans", "done");
   } finally {
     await page.goto("about:blank");
     await s.stop();
@@ -1541,6 +1549,44 @@ test("35 the Gufo figure is compact: the variant's changes are behind a disclosu
     await noAxeViolations(page);
     unlinkSync(hold);
     await s.waitJob("long-variant-job", "done");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("36 a slow change poll does not hold the first paint, and a hidden tab lets go of its poll", async ({ page }) => {
+  const s = await Daemon.create();
+  try {
+    // the change long poll never answers: the page must be shown from the three loads before it
+    await page.route("**/v1/changes*", () => undefined); // held open, never answered
+    await watchCards(page);
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-card='finished-count']")).toBeVisible({ timeout: 3000 });
+    expect((await firstSeen(page, "finished-count"))!).toBeLessThan(3000);
+    await page.unroute("**/v1/changes*");
+    await page.goto("about:blank");
+
+    // a hidden tab aborts its poll (frees the connection), and loads again when it is shown
+    let polls = 0;
+    let aborted = 0;
+    page.on("request", (r) => r.url().includes("/v1/changes") && polls++);
+    page.on("requestfailed", (r) => r.url().includes("/v1/changes") && r.failure()?.errorText.includes("ERR_ABORTED") && aborted++);
+    expectProblems(/ERR_ABORTED/);
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-card='finished-count']")).toBeVisible();
+    await expect.poll(() => polls).toBe(1);
+    const setHidden = (hidden: boolean) =>
+      page.evaluate((h) => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+    await setHidden(true);
+    await expect.poll(() => aborted).toBe(1);
+    await page.waitForTimeout(1000);
+    expect(polls).toBe(1); // nothing new while it is hidden
+    await setHidden(false);
+    await expect.poll(() => polls).toBe(2);
   } finally {
     await page.goto("about:blank");
     await s.stop();

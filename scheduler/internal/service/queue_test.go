@@ -435,7 +435,7 @@ func TestProgressOfTheRunningJob(t *testing.T) {
 		return seen != nil
 	})
 	p := seen.Progress
-	if p.Step != 1 || p.Steps != 1 || p.Fraction == nil || *p.Fraction <= 0 || *p.Fraction > 1 || p.Report.Total != 30 || p.Report.Unit != "items" {
+	if p.Step != 1 || p.Steps != 1 || p.Fraction == nil || *p.Fraction <= 0 || *p.Fraction > 1 || p.Report.Total != 30 || p.Report.Unit != "spans" {
 		t.Fatalf("progress of a reporting tool: %+v report %+v", p, p.Report)
 	}
 	if strings.Contains(p.Report.Current, "PRIVATE") || strings.Contains(p.Report.Unit, "PRIVATE") {

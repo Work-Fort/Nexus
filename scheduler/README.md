@@ -764,16 +764,16 @@ are. Nothing is made up: a percentage or a time appears only when there is a bas
 **A tool reports its progress** by writing `progress.json` in its `--out` directory:
 
 ```json
-{"done": 14, "total": 36, "unit": "items", "updated": 1795000000, "current": "exp1-w102-rep1-B"}
+{"done": 14, "total": 36, "unit": "spans", "updated": 1795000000, "current": "exp1-w102-rep1-B"}
 ```
 
 - Write it to a temporary name and rename it, so the queue never reads half a file.
 - `done` and `total` are whole numbers, `0 <= done <= total`, `total` from 1 to 9007199254740991
   (2^53-1, the greatest whole number a browser keeps exactly; enough for a download counted
   in bytes). Work finished by an earlier run of the same step counts as done from the start.
-- `unit` says what `done` and `total` count: `items` (the default), `bytes`, `MiB` or `tasks`.
-  An absent or any other unit means `items`. The page shows `bytes` and `MiB` as sizes
-  (KiB, MiB, GiB, TiB) and the others as plain counts.
+- `unit` says what `done` and `total` count: a short word such as `items` (the default when absent),
+  `spans` or `tasks`. The page shows it as written ("12 of 16 tasks"), except `bytes` and `MiB`,
+  which it shows as sizes (KiB, MiB, GiB, TiB). Free text, or a word over 16 characters, counts as `items`.
 - `current` is a short id or a span name. Anything else in it is dropped. `updated` is not used
   by the queue.
 - The runner reads the file at every guard poll. No file, a file over 4 KiB or one that

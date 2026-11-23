@@ -8,7 +8,7 @@ import (
 func TestParseProgress(t *testing.T) {
 	good := `{"done": 14, "total": 36, "unit": "spans", "updated": 1795000000, "current": "w102-k3wjpm"}`
 	p, ok := ParseProgress([]byte(good))
-	if !ok || p.Done != 14 || p.Total != 36 || p.Unit != "items" || p.Current != "w102-k3wjpm" {
+	if !ok || p.Done != 14 || p.Total != 36 || p.Unit != "spans" || p.Current != "w102-k3wjpm" {
 		t.Fatalf("a good report: %+v %v", p, ok)
 	}
 	// what the experiment scripts write: indented, "current" null at first, then a span name
@@ -49,7 +49,7 @@ func TestParseProgress(t *testing.T) {
 }
 
 func TestParseProgressUnitsAndCap(t *testing.T) {
-	for in, want := range map[string]string{"": "items", "items": "items", "bytes": "bytes", "MiB": "MiB", "tasks": "tasks", "spans": "items", "Bytes": "items", "GiB": "items"} {
+	for in, want := range map[string]string{"": "items", "items": "items", "bytes": "bytes", "MiB": "MiB", "tasks": "tasks", "spans": "spans", "GiB": "GiB", "some long words here": "items", "a-unit-name-over-16-chars": "items", "PRIVATE free text": "items"} {
 		raw := `{"done": 1, "total": 2}`
 		if in != "" {
 			raw = `{"done": 1, "total": 2, "unit": "` + in + `"}`

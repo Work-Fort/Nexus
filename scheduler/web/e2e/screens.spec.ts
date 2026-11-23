@@ -2,7 +2,7 @@
 // light and dark, 16 PNGs in e2e/screenshots/ (or NEXUS_SHOTS). Run it with "mise run screens"
 // after a UI change, then open every picture. Sets: a-pinned-running (a pinned step running, the
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
-// A/B job), d-narrow-figures (the five-figure grid; look at the 390 files), e-* (a long variant
+// A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
 // f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs).
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -43,7 +43,6 @@ test("screens", async ({ browser }) => {
     await s.submit(jobDoc("next-up", "baseline", 0, "--spans", "2"));
     await s.waitQueue("pinned and stalled", (q) => q.gpu_clocks?.pinned === true && !!q.progress?.stalled_since);
     await take("a-pinned-running");
-    await take("d-narrow-figures", "", async (p) => { await p.locator(".ls-figures").scrollIntoViewIfNeeded(); });
     unlinkSync(hold);
     await s.waitJob("pinned-run", "done");
     await s.waitJob("next-up", "done");

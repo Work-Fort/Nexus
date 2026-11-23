@@ -9,7 +9,7 @@ import (
 )
 
 // ProgressFile is the name of the file a step's tool may write in its output directory
-// to say how far it is: {"done": N, "total": M, "unit": "items", "updated": <epoch>} and,
+// to say how far it is: {"done": N, "total": M, "unit": "spans", "updated": <epoch>} and,
 // optionally, "current": "<short id>". unit says what done and total count (ProgressUnits). The tool writes it to a temporary name and renames
 // it, so a reader never sees half a file.
 const ProgressFile = "progress.json"
@@ -22,16 +22,16 @@ const (
 	MaxProgressTotal = 1<<53 - 1
 )
 
-// ProgressUnits are the units a progress file may name. The page shows "bytes" and "MiB" as
-// sizes. An absent or unknown unit means items.
+// ProgressUnits are the units a progress file is documented to name: "items" (the default),
+// "bytes", "MiB" and "tasks". The page shows "bytes" and "MiB" as sizes; any other unit is
+// shown as the word it is.
 var ProgressUnits = []string{"items", "bytes", "MiB", "tasks"}
 
-// ProgressUnit returns u when it is one of ProgressUnits, else "items".
+// ProgressUnit returns the unit to keep for u: any short id-like word (at most 16 characters,
+// such as "spans" or "tasks") as it is, and "items" for an absent unit or free text.
 func ProgressUnit(u string) string {
-	for _, k := range ProgressUnits {
-		if u == k {
-			return k
-		}
+	if u != "" && len(u) <= 16 && IDLike(u) {
+		return u
 	}
 	return "items"
 }
@@ -54,8 +54,8 @@ type StepProgress struct {
 }
 
 // ParseProgress reads a progress file's content. It reports false for anything that is
-// not a sane report: the step then has no determinate progress. A unit that is not in
-// ProgressUnits counts as items; text other than short id-like strings and span names is
+// not a sane report: the step then has no determinate progress. An absent unit means
+// items; text other than short id-like strings and span names is
 // dropped, as everywhere else.
 func ParseProgress(raw []byte) (StepProgress, bool) {
 	if len(raw) == 0 || len(raw) > MaxProgressBytes {

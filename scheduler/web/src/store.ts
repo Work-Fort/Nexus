@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { duration } from "./format";
+import { duration, unitWord } from "./format";
 import { api, ApiError, type JobSummary, type QueueEntry, type QueueState } from "./api";
 
 export const [queue, setQueue] = createSignal<QueueState | null>(null);
@@ -54,8 +54,7 @@ export function pausingWords(q: QueueState | null | undefined): string {
     return `pausing: waiting for running tasks to finish${waited ? ` · ${waited}` : ""}${limit}`;
   }
   if (q.pausing === "step") return "pausing when this step ends";
-  // a count of tasks pauses between tasks; items, bytes and MiB have no named unit
-  return `pausing after the current ${q.progress?.report?.unit === "tasks" ? "task" : "unit"}`;
+  return `pausing after the current ${unitWord(q.progress?.report?.unit)}`;
 }
 
 // ---------- a newer build of the page ----------
@@ -161,17 +160,45 @@ export async function refresh() {
   return Math.max(q.seq, newest);
 }
 
-// follow keeps the page current: load everything, then wait on the change endpoint.
+// follow keeps the page current: load everything, then wait on the change endpoint. The wait
+// is a long poll that holds one connection (a browser allows six to one address, shared by
+// all its tabs). A tab that is not shown therefore lets go of it, and loads everything again
+// when it is shown, so tabs left open in the background do not use the connections up.
 export function follow() {
   const stop = new AbortController();
+  let poll: AbortController | null = null;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const shown = () =>
+    new Promise<void>((done) => {
+      const on = () => {
+        if (!document.hidden) {
+          document.removeEventListener("visibilitychange", on);
+          done();
+        }
+      };
+      document.addEventListener("visibilitychange", on);
+    });
+  const onVisibility = () => document.hidden && poll?.abort();
+  document.addEventListener("visibilitychange", onVisibility);
   (async () => {
     while (!stop.signal.aborted) {
+      poll = null;
       try {
+        if (document.hidden) await Promise.race([shown(), new Promise((r) => stop.signal.addEventListener("abort", r))]);
+        if (stop.signal.aborted) return;
         const at = await refresh();
-        await api.changes(at, stop.signal);
+        if (document.hidden) continue;
+        poll = new AbortController();
+        const cancel = () => poll?.abort();
+        stop.signal.addEventListener("abort", cancel);
+        try {
+          await api.changes(at, poll.signal);
+        } finally {
+          stop.signal.removeEventListener("abort", cancel);
+        }
       } catch {
         if (stop.signal.aborted) return;
+        if (poll?.signal.aborted) continue; // the tab was hidden: wait until it is shown
         setOnline(false);
         await sleep(3000);
       }
@@ -184,5 +211,6 @@ export function follow() {
     stop.abort();
     clearInterval(tick);
     window.removeEventListener("hashchange", onHash);
+    document.removeEventListener("visibilitychange", onVisibility);
   };
 }

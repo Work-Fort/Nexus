@@ -64,7 +64,7 @@ export interface QueueEntry extends JobSummary {
 export interface StepProgress {
   done: number;
   total: number;
-  unit?: "items" | "bytes" | "MiB" | "tasks"; // what done and total count; items when absent
+  unit?: string; // what done and total count: "items" (default), "bytes", "MiB", "tasks" or another short word such as "spans"
   current?: string;
 }
 

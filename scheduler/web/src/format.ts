@@ -147,17 +147,23 @@ export function size(bytes: number | undefined): string {
   return `${parseFloat(v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2))} ${units[i]}`;
 }
 
-// progressWords says what a tool's progress report counts: "14 of 36 items", "12 of 16 tasks",
-// "1.2 GiB of 4.5 GiB". The unit is items, bytes, MiB or tasks (see the README's Progress).
+// progressWords says what a tool's progress report counts: "14 of 36 spans", "12 of 16 tasks",
+// "1.2 GiB of 4.5 GiB". A unit of bytes or MiB is shown as a size; any other unit is the word
+// the tool reported (items when it named none).
 export function progressWords(r: { done: number; total: number; unit?: string }): string {
   switch (r.unit) {
     case "bytes":
       return `${size(r.done)} of ${size(r.total)}`;
     case "MiB":
       return `${size(r.done * 1048576)} of ${size(r.total * 1048576)}`;
-    case "tasks":
-      return `${r.done} of ${r.total} tasks`;
     default:
-      return `${r.done} of ${r.total} items`;
+      return `${r.done} of ${r.total} ${r.unit || "items"}`;
   }
+}
+
+// unitWord is the singular of a report's unit for "pausing after the current ...": span, task,
+// unit when the count is a size or has no named unit.
+export function unitWord(unit: string | undefined): string {
+  if (!unit || unit === "items" || unit === "bytes" || unit === "MiB") return "unit";
+  return unit.replace(/s$/, "") || "unit";
 }
