@@ -74,6 +74,14 @@ func (r *Runner) leaveSteps() bool {
 	return r.cfg.KeepStepOnStop && r.steps.Detached() && !r.stopJob.Load()
 }
 
+// now is the runner's clock (Config.Now, else the system's).
+func (r *Runner) now() time.Time {
+	if r.cfg.Now != nil {
+		return r.cfg.Now()
+	}
+	return time.Now()
+}
+
 func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	if d.Recorder == nil {
 		d.Recorder = domain.NoRecorder{}
@@ -813,6 +821,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		now := time.Now().UTC()
 		rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
 		rec.Progress = nil // a step that runs again reports again (ProgressSeen stays)
+		rec.StalledSince = nil
 		rec.PauseAsked, rec.PauseForced = nil, false
 		_ = r.spans.ClearPause(work, out) // a request left by the pause this step is resumed from
 		rec.Unit, rec.StatusFile, rec.Attached = "", "", 0
@@ -983,6 +992,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		case <-proc.Done():
 			r.collectSpans(work, job, rec, seen)
 			r.readProgress(rec)
+			// a step that ends between two polls may have moved since the last one: a stall
+			// that moved is cleared (and announced) here too; no stop is decided at the end
+			_ = r.stallCheck(work, job, rec, 0)
 			code := proc.ExitCode()
 			rec.Exit = &code
 			if code == 0 {
@@ -1017,6 +1029,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			why = guard()
 			r.collectSpans(work, job, rec, seen)
 			r.readProgress(rec)
+			if why == "" {
+				why = r.stallCheck(work, job, rec, step.StallFailMin)
+			}
 			_ = r.store.UpdateJob(work, job)
 			if why == "" {
 				why = checkPause()
@@ -1027,6 +1042,50 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 	r.collectSpans(work, job, rec, seen)
 	r.readProgress(rec)
 	return finish(why)
+}
+
+// stallCheck watches a running step's progress (limits.stall_minutes). A step whose
+// progress has not moved for that long is flagged stalled, and one message says so; when
+// progress moves again the flag is cleared, with one message. A flagged step that has been
+// stalled for failMin minutes (its stall_fail_min) is stopped: the result is OutcomeStalled.
+// Only a step whose tool reports progress is checked.
+func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.StepResult, failMin float64) string {
+	limit := r.cfg.Policy.StallMinutes
+	p := rec.Progress
+	if limit <= 0 || p == nil {
+		return ""
+	}
+	now, topic := r.now(), job.Spec.Notify.Topic
+	body := func(extra map[string]any) map[string]any {
+		b := map[string]any{"job": job.ID, "step": rec.Name, "done": p.Done, "total": p.Total, "lane": job.Spec.LaneName()}
+		for k, v := range extra {
+			b[k] = v
+		}
+		return b
+	}
+	if rec.StalledSince != nil && p.Moved.After(*rec.StalledSince) {
+		stalled := int(p.Moved.Sub(*rec.StalledSince).Minutes())
+		rec.StalledSince = nil
+		r.log.Info("step progress moved again", "job", job.ID, "step", rec.Name)
+		r.notify(work, topic, "step resumed progress "+job.ID+"/"+rec.Name, body(map[string]any{"stalled_minutes": stalled}), 3)
+		r.changes.bump()
+	}
+	if rec.StalledSince == nil {
+		quiet := now.Sub(p.Moved)
+		if quiet < time.Duration(limit*float64(time.Minute)) {
+			return ""
+		}
+		since := p.Moved
+		rec.StalledSince = &since
+		r.log.Warn("step stalled", "job", job.ID, "step", rec.Name, "done", p.Done, "total", p.Total)
+		r.notify(work, topic, "step stalled "+job.ID+"/"+rec.Name, body(map[string]any{"minutes_since_change": int(quiet.Minutes())}), 4)
+		r.changes.bump()
+	}
+	if failMin > 0 && now.Sub(*rec.StalledSince) >= time.Duration(failMin*float64(time.Minute)) {
+		r.log.Warn("step stopped: stalled", "job", job.ID, "step", rec.Name, "stall_fail_min", failMin)
+		return domain.OutcomeStalled
+	}
+	return ""
 }
 
 // readProgress takes in the step's progress file, when its tool writes one. A missing or
@@ -1041,7 +1100,7 @@ func (r *Runner) readProgress(rec *domain.StepResult) {
 	if !ok {
 		return
 	}
-	p = p.Observe(rec.Progress, time.Now().UTC())
+	p = p.Observe(rec.Progress, r.now().UTC())
 	rec.Progress, rec.ProgressSeen = &p, true
 }
 
@@ -1156,7 +1215,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 				return nil // stays running; the next start resumes it
 			case domain.OutcomePaused:
 				return r.pauseJob(work, job, i)
-			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeCancelled:
+			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 				stopped = outcome
 			}
 			// A graceful pause that waited for the step to end takes effect here, between

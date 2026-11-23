@@ -1,6 +1,7 @@
 // A walk through the whole page in a real browser, one step after another, against a real
 // daemon over the fake machine. Every step leaves a screenshot in e2e/screenshots/.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { Daemon, RAM16, RAM4, jobDoc } from "./daemon";
@@ -976,7 +977,7 @@ test("24 the history shows ten, and more on request", async ({ page }) => {
 test("25 pause and resume from the job's own page; notes cover nothing and expire", async ({ page }) => {
   await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
   // slow units, so that "pausing after the current span" can be seen
-  await d.submit(jobDoc("slowpz", RAM16, 0, "--spans", "8", "--sleep", "4", "--progress", "yes"));
+  await d.submit(jobDoc("slowpz", RAM16, 0, "--spans", "6", "--sleep", "12", "--progress", "yes"));
   await d.waitJob("slowpz", "running");
   await d.waitQueue("the tool says how far it is", (q) => q.current_job === "slowpz" && !!q.progress?.report);
   await open(page, "#/job/slowpz");
@@ -1224,4 +1225,57 @@ test("28 an open page picks up a new build of itself after a deploy", async ({ p
   expect(index.headers()["cache-control"]).toBe("no-cache");
   const asset = (await index.text()).match(/\/ui\/assets\/[^"]+\.js/)![0];
   expect((await page.request.get(d.url + asset)).headers()["cache-control"]).toContain("immutable");
+});
+
+test("29 the background lane, and a step whose progress stops", async ({ page }) => {
+  // a daemon of its own: a stall limit of 3 seconds, and the fake tool allowed in the background lane
+  const s = await Daemon.create({ stallMinutes: 0.05 });
+  try {
+    const hold = join(s.dir, "hold"); // while this file exists the fake tools report nothing and wait
+    writeFileSync(hold, "");
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    await expect(page.locator("[data-field='machine-name']")).toHaveText("walk-box");
+
+    await s.submit(jobDoc("stuck", "baseline", 5, "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold));
+    await s.submit({ id: "bgrun", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await s.submit({ id: "bgwait", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+
+    // the main job's bar says it is stalled, in words
+    const jobBar = page.locator("[data-card='job-progress']");
+    await expect(page.locator("[data-field='job-words'] [data-field='stalled']")).toContainText(/stalled \d+ min/, { timeout: 30_000 });
+    await expect(jobBar).toHaveAttribute("aria-valuetext", /stalled/);
+
+    // the background lane: a figure for the queue, a panel with the running job's own bar, and the waiting job in the pending list
+    const figure = page.locator("[data-card='background']");
+    await expect(figure.locator("[data-field='background-running']")).toContainText("1 of 1");
+    await expect(figure.locator("[data-field='background-pending']")).toContainText("1 pending");
+    const bgRow = page.locator("[data-card='background-runs'] tr[data-job='bgrun']");
+    await expect(bgRow).toBeVisible();
+    await expect(bgRow.locator("[role='progressbar']")).toHaveAttribute("aria-label", "Progress of background job bgrun");
+    await expect(bgRow.locator("[data-field='stalled']")).toContainText(/stalled \d+ min/, { timeout: 30_000 });
+    const waitRow = page.locator("[data-card='pending'] tr[data-job='bgwait']");
+    await expect(waitRow.locator("[data-field='lane']")).toHaveText("background");
+    await shot(page, "29a-background-and-stalled");
+
+    const found = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    expect(found.violations.map((v) => `${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(";")}`)).toEqual([]);
+
+    // the tools go on: the flags clear, and each lane's job finishes
+    unlinkSync(hold);
+    await expect(page.locator("[data-field='job-words'] [data-field='stalled']")).toHaveCount(0, { timeout: 30_000 });
+    await expect(bgRow.locator("[data-field='stalled']")).toHaveCount(0);
+    await expect(waitRow).toHaveCount(0);
+    await s.waitJob("stuck", "done");
+    await s.waitJob("bgrun", "done");
+    await s.waitJob("bgwait", "done");
+    const posts = readFileSync(join(s.dir, "ntfy.jsonl"), "utf8");
+    expect(posts).toContain("nexus step stalled stuck/");
+    expect(posts).toContain("nexus step resumed progress stuck/");
+    expect(posts).toContain("nexus step stalled bgrun/");
+    expect(posts).toContain('machine\\":\\"walk-box');
+  } finally {
+    await page.goto("about:blank"); // the page must not poll a daemon that is going away
+    await s.stop();
+  }
 });

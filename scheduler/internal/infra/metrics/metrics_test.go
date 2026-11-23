@@ -303,3 +303,34 @@ func TestCountersAndBoundedSeries(t *testing.T) {
 		}
 	}
 }
+
+// nexus_step_stalled: 0 while the running step's progress moves, 1 while it is flagged
+// stalled, for a main job and for a background job alike; absent without progress.
+func TestStalledStepGauge(t *testing.T) {
+	m := New("v1")
+	started := time.Unix(1795000000, 0)
+	q := idle()
+	q.CurrentJob, q.Counts = "stall-1", map[string]int{"running": 1}
+	src := &fakeSource{q: q, jobs: map[string]*domain.Job{}}
+	src.jobs["stall-1"] = runningJob("stall-1", started, &domain.StepProgress{Done: 3, Total: 12})
+	has(t, scrapeText(t, m, src), `nexus_step_stalled{job_id="stall-1",step="01-cost-exp3"} 0`)
+
+	since := started
+	src.jobs["stall-1"].Run.Steps[0].StalledSince = &since
+	has(t, scrapeText(t, m, src), `nexus_step_stalled{job_id="stall-1",step="01-cost-exp3"} 1`)
+
+	// a background job that is stalled
+	q.CurrentJob, q.Background = "", []domain.BackgroundRun{{ID: "bg-1", State: "running", Step: "01-cost-exp3"}}
+	bg := runningJob("bg-1", started, &domain.StepProgress{Done: 1, Total: 4})
+	bg.Run.Steps[0].StalledSince = &since
+	src.jobs["bg-1"] = bg
+	text := scrapeText(t, m, src)
+	has(t, text, `nexus_step_stalled{job_id="bg-1",step="01-cost-exp3"} 1`)
+	if strings.Contains(text, `job_id="stall-1"`) {
+		t.Error("a job that is no longer running still has series")
+	}
+
+	// no progress reported: no series at all
+	src.jobs["bg-1"].Run.Steps[0].Progress = nil
+	absent(t, scrapeText(t, m, src), "nexus_step_stalled")
+}

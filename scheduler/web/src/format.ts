@@ -46,6 +46,7 @@ const stateColors: Record<string, string> = {
   guard: "error",
   guard_unreadable: "error",
   timeout: "error",
+  stalled: "error",
   spawn_failed: "error",
 };
 

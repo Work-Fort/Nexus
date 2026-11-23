@@ -35,7 +35,8 @@ export class Daemon {
   private proc: ChildProcess | null = null;
   env: NodeJS.ProcessEnv = {};
 
-  static async create(): Promise<Daemon> {
+  // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
+  static async create(options: { stallMinutes?: number } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -62,6 +63,7 @@ server:
 baseline:
   unit_sha256: ${sha}
 machine:
+  name: walk-box
   kind: fake
   fake_root: ${machine}
 results_root: ${join(d.dir, "results")}
@@ -78,6 +80,8 @@ limits:
   companions: ["side-lock.service"]
   local_image_name: localhost/gufo-runtime
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
+  background_tools: [fake]
+  stall_minutes: ${options.stallMinutes ?? 15}
 tools:
   multi:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]

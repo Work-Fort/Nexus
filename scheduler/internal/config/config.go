@@ -70,6 +70,9 @@ type Config struct {
 		NCtx       int    `koanf:"n_ctx"`
 	} `koanf:"baseline"`
 	Machine struct {
+		// Name: how this machine is called on the page and in notifications. Default: the
+		// OS hostname.
+		Name           string        `koanf:"name"`
 		Kind           string        `koanf:"kind"`
 		SSHWrapper     string        `koanf:"ssh_wrapper"`
 		FakeRoot       string        `koanf:"fake_root"`
@@ -98,6 +101,9 @@ type Config struct {
 		// model-move tools, one slot.
 		BackgroundTools []string `koanf:"background_tools"`
 		BackgroundSlots int      `koanf:"background_slots"`
+		// StallMinutes: a running step whose progress has not moved for this long is flagged
+		// stalled. 0 turns the check off. Default 15.
+		StallMinutes float64 `koanf:"stall_minutes"`
 	} `koanf:"limits"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
@@ -218,6 +224,13 @@ func Load(path string) (*Config, error) {
 		c.Baseline.NCtx = 204800
 	}
 	def(&c.Machine.Kind, "local")
+	if c.Machine.Name == "" {
+		if h, err := os.Hostname(); err == nil && ValidMachineName(h) {
+			c.Machine.Name = h
+		} else {
+			c.Machine.Name = "unknown"
+		}
+	}
 	def(&c.Machine.Unit, ".config/containers/systemd/gufo.container")
 	def(&c.Machine.Backup, ".local/share/nexus/gufo.container.baseline")
 	def(&c.Machine.Service, "gufo.service")
@@ -250,6 +263,9 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Limits.BackgroundSlots == 0 {
 		c.Limits.BackgroundSlots = 1
+	}
+	if !k.Exists("limits.stall_minutes") {
+		c.Limits.StallMinutes = 15
 	}
 	if !k.Exists("guards.min_mem_available_gib") {
 		c.Guards.MinMemAvailableGiB = 6
@@ -296,6 +312,9 @@ func (c *Config) Loopback() bool {
 
 // Validate checks everything the daemon needs and names the first missing or bad key.
 func (c *Config) Validate(path string) error {
+	if c.Machine.Name != "" && !ValidMachineName(c.Machine.Name) {
+		return errors.New("config: machine.name: a short name, letters, digits, dots, dashes and underscores, at most 63 characters, starting with a letter or digit")
+	}
 	if path == "" {
 		path = Path()
 	}
@@ -364,6 +383,9 @@ func (c *Config) Validate(path string) error {
 	if c.Limits.BackgroundSlots != 0 && (c.Limits.BackgroundSlots < 1 || c.Limits.BackgroundSlots > 8) {
 		return errors.New("config: limits.background_slots: a number from 1 to 8")
 	}
+	if c.Limits.StallMinutes < 0 || c.Limits.StallMinutes > 1440 {
+		return errors.New("config: limits.stall_minutes: a number of minutes from 0 (off) to 1440")
+	}
 	for _, name := range c.Limits.BackgroundTools {
 		if !domain.ValidID(name) {
 			return errors.New("config: limits.background_tools: each must be a plain tool name (a tool of the allowlist)")
@@ -423,7 +445,7 @@ func (c *Config) Policy() *domain.Policy {
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,
 		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions, EnvironmentNames: c.Limits.EnvironmentNames,
 		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
-		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots,
+		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots, StallMinutes: c.Limits.StallMinutes,
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}
@@ -444,3 +466,8 @@ func (c *Config) NtfyURL() string {
 
 // MetricsEnabled reports whether /metrics is served: yes unless the configuration says no.
 func (c *Config) MetricsEnabled() bool { return c.Metrics.Enabled == nil || *c.Metrics.Enabled }
+
+var machineName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+// ValidMachineName reports whether s is a usable machine.name.
+func ValidMachineName(s string) bool { return machineName.MatchString(s) }

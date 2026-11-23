@@ -15,6 +15,7 @@ export interface JobSummary {
   steps: number;
   steps_done: number;
   exits?: number[];
+  lane?: string; // "background" for a background job; absent for a main job
   seconds?: number;
   submitted_at: string;
   started_at?: string;
@@ -47,6 +48,7 @@ export interface JobProgress {
   report?: StepProgress;
   step_eta_seconds?: number;
   eta_seconds?: number;
+  stalled_since?: string; // the step's progress has not moved since then (limits.stall_minutes)
 }
 
 // How far the queue is through its current run.
@@ -127,10 +129,31 @@ export interface ResumeResult {
   ahead?: number;
 }
 
+// A background job that works now, beside the main job, with its own progress.
+export interface BackgroundRun {
+  id: string;
+  owner: string;
+  state: string;
+  step?: string;
+  since?: string;
+  pausing?: string;
+  progress?: JobProgress;
+}
+
+// A background job waiting for a slot, in run order.
+export interface BackgroundWait {
+  id: string;
+  owner: string;
+  priority: number;
+  index: number;
+  steps: number;
+}
+
 export interface QueueState {
   paused: boolean;
   halted?: string;
   open_listen: boolean;
+  machine?: string; // machine.name
   seq: number;
   installed: string; // "baseline", "variant", "state" or "foreign"
   installed_sha?: string;
@@ -166,6 +189,10 @@ export interface QueueState {
   current_since?: string;
   mem_available_gib?: number;
   min_mem_available_gib?: number;
+  background?: BackgroundRun[];
+  background_pending?: number;
+  background_slots?: number;
+  background_waiting?: BackgroundWait[];
   counts: Record<string, number>;
 }
 
@@ -179,6 +206,7 @@ export interface StepResult {
   min_mem_seen_gib?: number;
   spans: number;
   progress?: StepProgress;
+  stalled_since?: string;
 }
 
 export interface JobDetail {

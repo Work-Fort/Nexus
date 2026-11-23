@@ -178,6 +178,9 @@ type Step struct {
 	Tool       string   `json:"tool"`
 	Args       []string `json:"args"`
 	TimeoutMin float64  `json:"timeout_min,omitempty"`
+	// StallFailMin: a step whose progress has not moved for this many minutes, once it is
+	// flagged stalled (limits.stall_minutes), is stopped with outcome "stalled". 0: never.
+	StallFailMin float64 `json:"stall_fail_min,omitempty"`
 }
 
 // Guards stop a step when the test machine runs low on memory or time runs out.
@@ -243,12 +246,14 @@ type RunRecord struct {
 
 // Step outcomes.
 const (
-	OutcomeRunning     = "running"
-	OutcomeOK          = "ok"
-	OutcomeFailed      = "failed"
-	OutcomeGuard       = "guard"
-	OutcomeGuardRead   = "guard_unreadable"
-	OutcomeTimeout     = "timeout"
+	OutcomeRunning   = "running"
+	OutcomeOK        = "ok"
+	OutcomeFailed    = "failed"
+	OutcomeGuard     = "guard"
+	OutcomeGuardRead = "guard_unreadable"
+	OutcomeTimeout   = "timeout"
+	// OutcomeStalled: the tool reported progress, then stopped moving for stall_fail_min.
+	OutcomeStalled     = "stalled"
 	OutcomeCancelled   = "cancelled"
 	OutcomeSkipped     = "skipped"
 	OutcomeSpawnFailed = "spawn_failed"
@@ -287,12 +292,15 @@ type StepResult struct {
 	// step was stopped by signal.
 	PauseAsked  *time.Time `json:"pause_asked,omitempty"`
 	PauseForced bool       `json:"pause_forced,omitempty"`
+	// StalledSince: set while the step is flagged stalled (limits.stall_minutes): when its
+	// progress last moved. It stays after the step ends, as the record of the stall.
+	StalledSince *time.Time `json:"stalled_since,omitempty"`
 }
 
 // Final reports whether the step needs no more work.
 func (s StepResult) Final() bool {
 	switch s.Outcome {
-	case OutcomeOK, OutcomeFailed, OutcomeGuard, OutcomeGuardRead, OutcomeTimeout, OutcomeCancelled, OutcomeSkipped, OutcomeSpawnFailed:
+	case OutcomeOK, OutcomeFailed, OutcomeGuard, OutcomeGuardRead, OutcomeTimeout, OutcomeStalled, OutcomeCancelled, OutcomeSkipped, OutcomeSpawnFailed:
 		return true
 	}
 	return false
@@ -343,8 +351,10 @@ type JobFilter struct {
 
 // QueueState is a snapshot of the runner for status displays.
 type QueueState struct {
-	Paused     bool   `json:"paused"`
-	Halted     string `json:"halted,omitempty"`
+	Paused bool   `json:"paused"`
+	Halted string `json:"halted,omitempty"`
+	// Machine is machine.name: what the page and the notifications call this machine.
+	Machine    string `json:"machine,omitempty"`
 	OpenListen bool   `json:"open_listen"` // the daemon listens beyond loopback, without authentication
 	// Version is the daemon's build. StepsDetached: steps run outside the daemon, so a
 	// restart of the daemon does not interrupt a job.
@@ -374,6 +384,8 @@ type QueueState struct {
 	Background        []BackgroundRun `json:"background,omitempty"`
 	BackgroundPending int             `json:"background_pending,omitempty"`
 	BackgroundSlots   int             `json:"background_slots"`
+	// BackgroundWaiting: the background jobs waiting for a slot, in run order.
+	BackgroundWaiting []BackgroundWait `json:"background_waiting,omitempty"`
 	// The memory guard's latest reading while a step runs, and the job's floor.
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`
@@ -487,6 +499,17 @@ type BackgroundRun struct {
 	Since *time.Time `json:"since,omitempty"`
 	// Pausing: "tasks" while a pause waits for the running tasks to finish; empty otherwise.
 	Pausing string `json:"pausing,omitempty"`
+	// Progress: how far this background job is (its own progress bar), as the main job's.
+	Progress *JobProgress `json:"progress,omitempty"`
+}
+
+// BackgroundWait is a background job waiting for a slot, in run order.
+type BackgroundWait struct {
+	ID       string `json:"id"`
+	Owner    string `json:"owner"`
+	Priority int    `json:"priority"`
+	Index    int    `json:"index"` // 1 is next in the background lane
+	Steps    int    `json:"steps"`
 }
 
 // PausedJob is a paused job in the queue state.

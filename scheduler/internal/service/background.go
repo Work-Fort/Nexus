@@ -493,7 +493,7 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 			return nil // the step runs on, or stays running: the next start picks the job up
 		case domain.OutcomePaused:
 			return r.pauseJob(work, job, i)
-		case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeCancelled:
+		case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 			stopped = outcome
 		}
 		if req := r.pauseRequest(work, job); req != nil && stopped == "" {

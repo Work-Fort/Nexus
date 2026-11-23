@@ -1,9 +1,9 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
-import { act, pausingWords, queue, seq, toast } from "./store";
+import { act, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, exact, flatten } from "./format";
-import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, State, copyText } from "./ui";
+import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
 // Unit shows a systemd unit with light colouring: comments, [sections], keys.
@@ -336,6 +336,7 @@ export function JobView(props: { id: string }) {
                             </td>
                             <td class="ls-right ls-num" data-label="Progress" data-field="progress">
                               {s.progress ? `${s.progress.done} of ${s.progress.total} ${s.progress.unit ?? ""}` : ""}
+                              <StallBadge since={s.outcome === "running" ? s.stalled_since : undefined} nowMs={now()} />
                             </td>
                             <td class="ls-right ls-num" data-label="Took">
                               {s.started_at && s.finished_at ? duration((Date.parse(s.finished_at) - Date.parse(s.started_at)) / 1000) : ""}

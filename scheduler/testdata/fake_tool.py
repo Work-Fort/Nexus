@@ -31,6 +31,8 @@ ap.add_argument("--image", default="")
 ap.add_argument("--progress", default="no", choices=["no", "yes", "bad"])
 # a background-lane stand-in: it does not need the model server (none is started for it)
 ap.add_argument("--ignore-server", action="store_true")
+# a stalled tool: while this file exists, the tool reports nothing new and waits (before each unit)
+ap.add_argument("--hold", default="")
 a = ap.parse_args()
 if not a.ignore_server:
     try:
@@ -68,6 +70,8 @@ progress(done)
 for i, p in enumerate(names):
     if p.exists():
         continue
+    while a.hold and Path(a.hold).exists():
+        time.sleep(0.02)
     if a.honour_pause and (out / "pause.request").exists():
         sys.exit(75)
     time.sleep(a.sleep)

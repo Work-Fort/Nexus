@@ -57,6 +57,10 @@ type Config struct {
 	// OpenListen: the daemon listens on an address that is not loopback. There is no
 	// authentication, so status displays say so.
 	OpenListen bool
+	// MachineName is machine.name, shown on the page.
+	MachineName string
+	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
+	Now func() time.Time
 }
 
 // Deps are the ports the service and the runner use.
@@ -376,6 +380,11 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	if bgCounts, err := s.store.CountJobsIn(ctx, domain.LaneBackground); err == nil {
 		q.BackgroundPending = bgCounts[domain.JobPending]
 	}
+	if waiting, err := s.waitingIn(ctx, domain.LaneBackground, ""); err == nil {
+		for _, e := range order(waiting, "", domain.LaneBackground) {
+			q.BackgroundWaiting = append(q.BackgroundWaiting, domain.BackgroundWait{ID: e.ID, Owner: e.Owner, Priority: e.Priority, Index: e.Index, Steps: e.Steps})
+		}
+	}
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	ms, err := loadMachineState(ctx, s.store)
@@ -444,7 +453,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			q.PausedJobs = append(q.PausedJobs, pj)
 		}
 	}
-	q.OpenListen, q.Seq = s.cfg.OpenListen, seq
+	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
 	q.UIBuild = s.cfg.UIBuild
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
@@ -463,6 +472,16 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	q.Counts = map[string]int{}
 	for _, st := range domain.AllJobStates() {
 		q.Counts[st.String()] = counts[st]
+	}
+	// each background job that works now has its own progress, as the main job has
+	if len(q.Background) > 0 {
+		finished := counts[domain.JobDone] + counts[domain.JobFailed] + counts[domain.JobCancelled]
+		hist, now := s.history(ctx, finished), time.Now()
+		for i := range q.Background {
+			if j, err := s.store.GetJob(ctx, q.Background[i].ID); err == nil {
+				q.Background[i].Progress = domain.ProgressOf(j, hist, now)
+			}
+		}
 	}
 	f, err := s.forecast(ctx)
 	if err != nil {

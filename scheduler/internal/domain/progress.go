@@ -31,6 +31,9 @@ type StepProgress struct {
 	Base   int       `json:"base"`
 	BaseAt time.Time `json:"base_at"`
 	At     time.Time `json:"at"` // when Done last changed, as the runner saw it
+	// Moved: when Done or Current last changed, as the runner saw it. The stall check
+	// (limits.stall_minutes) counts from it; the rate uses At.
+	Moved time.Time `json:"moved"`
 }
 
 // ParseProgress reads a progress file's content. It reports false for anything that is
@@ -66,12 +69,15 @@ func ParseProgress(raw []byte) (StepProgress, bool) {
 // Observe folds a new reading into the previous one (nil at the first reading).
 func (p StepProgress) Observe(prev *StepProgress, now time.Time) StepProgress {
 	if prev == nil || p.Done < prev.Base || p.Total != prev.Total {
-		p.Base, p.BaseAt, p.At = p.Done, now, now // first reading, or the tool started over
+		p.Base, p.BaseAt, p.At, p.Moved = p.Done, now, now, now // first reading, or the tool started over
 		return p
 	}
-	p.Base, p.BaseAt, p.At = prev.Base, prev.BaseAt, prev.At
+	p.Base, p.BaseAt, p.At, p.Moved = prev.Base, prev.BaseAt, prev.At, prev.Moved
 	if p.Done != prev.Done {
 		p.At = now
+	}
+	if p.Done != prev.Done || p.Current != prev.Current {
+		p.Moved = now
 	}
 	return p
 }
@@ -109,6 +115,9 @@ type JobProgress struct {
 	// job. Each is set only when there is a basis for it.
 	StepEtaSeconds *float64 `json:"step_eta_seconds,omitempty"`
 	EtaSeconds     *float64 `json:"eta_seconds,omitempty"`
+	// StalledSince: the current step is flagged stalled, and its progress last moved then
+	// (see limits.stall_minutes). Absent otherwise.
+	StalledSince *time.Time `json:"stalled_since,omitempty"`
 }
 
 // StepKey names the work of a step for comparing durations: the tool and its arguments.
@@ -228,6 +237,7 @@ func ProgressOf(j *Job, h History, now time.Time) *JobProgress {
 		}
 	}
 	p.StepEtaSeconds = stepLeft
+	p.StalledSince = rec.StalledSince
 	if stepLeft != nil && laterOK {
 		total := *stepLeft + later
 		p.EtaSeconds = &total

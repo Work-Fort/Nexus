@@ -42,9 +42,16 @@ export function App() {
             </a>
           </nav>
           <span class="ls-grow" />
-          <span class="ls-host" title="The daemon this page talks to">
-            <i class="ls-dot" data-state={online() ? "done" : "failed"} />
-            {location.host}
+          <span class="ls-host">
+            <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
+            <Show when={queue()?.machine}>
+              <strong class="ls-machine" data-field="machine-name" title="The machine this daemon runs on (machine.name)">
+                {queue()?.machine}
+              </strong>
+            </Show>
+            <span class="ls-hostaddr" title="The daemon this page talks to">
+              {location.host}
+            </span>
           </span>
           <void-button
             data-action="theme"

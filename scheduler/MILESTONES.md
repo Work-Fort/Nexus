@@ -387,6 +387,31 @@ run beside the one-at-a-time GPU jobs, without touching the model server.
 **Exit test:** a weight download queued as a background job finishes while a benchmark job runs on the
 server, and neither waits for the other.
 
+## 14. Stall detection and the page's lanes
+
+So that a step whose tool stops moving is noticed, and so that the page shows the background lane.
+
+- [x] `limits.stall_minutes` (default 15; 0 off; from 0 to 1440): a running step whose tool reports progress
+  and whose `done` or `current` has not changed for that long is flagged stalled, in either lane
+- [x] One notification `nexus step stalled JOB/STEP` (priority 4; `job`, `step`, `done`, `total`,
+  `minutes_since_change`, `lane`) and one `nexus step resumed progress JOB/STEP` (priority 3) when
+  progress moves again; a stall is announced once, also across a restart
+- [x] Metric `nexus_step_stalled` (1 while stalled, 0 while it moves; `job_id`, `step`), for both lanes
+- [x] `stalled_since` on the step's record and in `progress` (status, job_get, the queue's progress, and
+  each background job's progress)
+- [x] Job field `stall_fail_min` (a step, 1 to 1440 whole minutes): a step stalled that long is stopped as a
+  timeout is, with outcome and error `stalled` (the job fails and the baseline is restored)
+- [x] Steps whose tool reports no progress are never checked; documented in the README
+- [x] Page: the background lane shows its running jobs with their own bars and the pending background
+  jobs in the pending list with a "background" marker; the queue summary shows background running,
+  pending and slots; a stalled step shows a "stalled N min" badge (text, not colour alone)
+- [x] Page checks: the accessibility checks (axe-core) run on the new elements; walk-through test 29
+  runs a stalled main job, a stalled and a waiting background job on a daemon of its own
+- [x] Unit tests: domain (`stall_fail_min` parsing, progress movement), configuration bounds, service
+  (flagged then resumed, check off, no progress, stopped by `stall_fail_min`, background stall in the
+  queue state), metrics
+- [ ] On the test machine: a real tool's stall is posted and shown on the page (not done in this change)
+
 ## Later, not scheduled
 
 - Firmware-setup settings that need a reboot (the GPU memory carve-out), driven through the network KVM

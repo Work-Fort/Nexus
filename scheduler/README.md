@@ -54,6 +54,10 @@ the page are built in. Do not commit binaries or `web/dist`.
    - `server.base_url`: the model server on loopback.
    - `baseline.unit_sha256`: `sha256sum` of the model server's unit as it should normally be.
    - `machine.kind: local` (the default).
+   - `machine.name` (optional): what the page header and the notifications call this machine;
+     default the OS hostname. A short name (`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`). The page
+     shows it beside the connection dot, and every ntfy message body carries it as
+     `"machine": "<name>"`.
    - `results_root`, and `tools`: the allowlist, with absolute paths to the scripts on this
      machine. A tool's `env` sets variables such as the directory its cases are in.
 
@@ -234,7 +238,7 @@ A job is one JSON document. See `examples/`.
   installed.
 - `steps`: each names a tool from the allowlist in the configuration and its arguments. The
   queue adds `--out`, `--config-tag`, `--server-flags` and `--base-url` itself; a job may
-  not pass them. A step may set `timeout_min`.
+  not pass them. A step may set `timeout_min`, and `stall_fail_min` (see "Stalled steps").
 - `guards`: a step is stopped if the test machine's `MemAvailable` falls below
   `min_mem_available_gib` (default 6), or a time limit passes (defaults: 180 minutes per
   step, 720 per job).
@@ -518,6 +522,13 @@ counts and the results as a table. "Submit a job" takes a pasted document and ca
 it, dry-run it or submit it. The page follows the queue through the change endpoint, so it
 updates by itself.
 
+A background job (see "The background lane") has a row of its own in the page's "Background lane"
+panel, with its own progress bar, and the queue's summary says how many background slots are
+running and how many background jobs wait. Background jobs that wait for a slot are in the pending
+list, after the main lane's, with a "background" marker and no moves: they run in their own order
+and are only cancelled from the page. A step that stalls (see "Stalled steps") shows its badge on
+the bar where the step runs.
+
 The page has no login, like the API. It shows a warning when the daemon listens on an
 address that is not loopback. It shows numbers, booleans and short ids only, never free
 text from the tools' output.
@@ -589,6 +600,33 @@ ahead has a basis: for a step, the median duration of at least three finished st
 same tool and the same arguments (the same arguments are the same planned work); for each
 server restart ahead, the median of the restarts timed so far. `GET /v1/queue/order` then
 also gives `starts_in_seconds` for each pending job.
+
+### Stalled steps
+
+A running step whose tool reports progress (see "Progress") is watched for movement: a change of
+`done` or of `current` is movement. When neither has changed for `limits.stall_minutes` (default 15;
+0 turns the check off; from 0 to 1440), the step is **stalled**:
+
+- one notification, `nexus step stalled JOB/STEP`, at priority 4, with a JSON body: `job`, `step`,
+  `done`, `total`, `minutes_since_change` and `lane` (`main` or `background`);
+- the page shows a warning badge, "stalled N min", on the job's bar (and on a background job's bar), and
+  the bar's accessible text says "stalled" too: the colour is never the only signal;
+- the metric `nexus_step_stalled` is 1 for the step (see Metrics);
+- `stalled_since` is set on the step's record and in `progress` (of the main job, of the queue, and of a
+  background job): the time its progress last moved.
+
+When progress moves again the flag is cleared and one notification, `nexus step resumed progress
+JOB/STEP`, at priority 3, says so; its body has `job`, `step`, `done`, `total`, `lane` and
+`stalled_minutes`. A stall is announced once, also across a daemon restart.
+
+A job may stop a step that stays stalled: `"stall_fail_min": N` on a step (a whole number of minutes from
+1 to 1440). Once the step has been stalled that long, measured from when its progress last moved, the
+runner stops it the way it stops a timeout: the step's outcome and the job's error are `stalled`, the
+baseline is restored and the job ends failed. Without `limits.stall_minutes` above 0 there is no stall to
+count, and `stall_fail_min` does nothing.
+
+A step whose tool reports no progress is never checked: nothing says it has stopped. A job's `progress`
+has no `stalled_since` then.
 
 ### Pausing a job
 
@@ -870,6 +908,7 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_guard_min_mem_available_bytes` | `job_id` | the running job's memory guard limit |
 | `nexus_step_started_timestamp_seconds` | `job_id`, `step` | Unix time |
 | `nexus_step_progress_done`, `nexus_step_progress_total` | `job_id`, `step` | from `progress.json` |
+| `nexus_step_stalled` | `job_id`, `step` | 1 while the running step's progress is stalled (see "Stalled steps"), 0 while it moves; absent when the step reports no progress; main and background jobs |
 | `nexus_step_min_mem_available_bytes` | `job_id`, `step` | least available memory seen in the step |
 | `nexus_mem_available_bytes` | | the guard's last reading; absent while no step runs |
 | `nexus_notifications_pending` | | |

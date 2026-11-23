@@ -98,6 +98,19 @@ body {
   color: var(--void-color-text-secondary);
 }
 
+[data-field="stalled"] {
+  margin-inline-start: var(--void-space-2);
+}
+
+.ls-machine {
+  font-weight: var(--void-font-weight-semibold, 600);
+  color: var(--void-color-text);
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- page ---------- */
 
 .ls-main {
@@ -533,7 +546,9 @@ body {
 
 .ls-figures {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* one column per figure: four, or five while the background lane is on */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   border-top: var(--ls-hairline);
   border-bottom: var(--ls-hairline);
 }
@@ -934,6 +949,7 @@ void-button[data-action="priority"] {
 
 @media (max-width: 900px) {
   .ls-figures {
+    grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -970,8 +986,24 @@ void-button[data-action="priority"] {
     justify-self: start;
   }
 
+  /* the machine's name gets a row of its own under the menu, so nothing is pushed off the side */
+  .ls-nav {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
   .ls-host {
+    order: 9;
+    flex: 1 0 100%;
+    padding-bottom: var(--void-space-2);
+  }
+
+  .ls-hostaddr {
     display: none;
+  }
+
+  .ls-machine {
+    max-width: 100%;
   }
 
   .ls-headline,

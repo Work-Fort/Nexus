@@ -15,7 +15,7 @@ listen_wait: 3m
 
 # Where the client verbs and "nexus mcp" reach the daemon. Set this (or NEXUS_URL) on
 # machines that only run clients. Default: http://<listen>.
-url: ""                   # for example http://head.example.internal:8377
+url: ""                   # for example http://<test-machine>:8377
 
 server:
   # REQUIRED. Where the experiment tools and the runner reach the model server.
@@ -33,6 +33,10 @@ baseline:
   n_ctx: 204800
 
 machine:
+  # How the page header and the notifications name this machine (the "machine" field of every
+  # ntfy message body). Optional; default: the OS hostname. A short name: letters, digits,
+  # dots, dashes and underscores, at most 63 characters.
+  # name: ""
   # local: the daemon runs on the test machine, as the user that owns the model server's
   #        unit, and runs systemctl --user, journalctl --user and podman itself (the normal way)
   # ssh:   the daemon runs elsewhere and reaches the test machine through ssh_wrapper
@@ -77,6 +81,11 @@ limits:
   # in background_tools. Up to background_slots of them run at once (1 to 8, default 1).
   background_tools: ["model_fetch", "model_store"]
   background_slots: 1
+  # A running step whose progress (progress.json) has not moved for this many minutes is
+  # flagged stalled: one notification, a stall badge on the page, and the step's
+  # nexus_step_stalled metric. A step may also be stopped then (its "stall_fail_min").
+  # Steps whose tool reports no progress are never flagged. 0 turns the check off.
+  stall_minutes: 15
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results

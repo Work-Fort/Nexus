@@ -148,6 +148,27 @@ func (s *Sink) Notify(_ context.Context, m domain.Notification) error {
 	return err
 }
 
+// stamped adds "machine": name to the body of every notification before it is delivered.
+type stamped struct {
+	next    domain.Notifier
+	machine string
+}
+
+// Stamp returns a notifier that adds "machine": name to every body, then delivers through next.
+func Stamp(next domain.Notifier, machine string) domain.Notifier {
+	return stamped{next: next, machine: machine}
+}
+
+func (s stamped) Notify(ctx context.Context, m domain.Notification) error {
+	b := make(map[string]any, len(m.Body)+1)
+	for k, v := range m.Body {
+		b[k] = v
+	}
+	b["machine"] = s.machine
+	m.Body = b
+	return s.next.Notify(ctx, m)
+}
+
 // Discard drops every notification (no ntfy URL configured).
 type Discard struct{}
 

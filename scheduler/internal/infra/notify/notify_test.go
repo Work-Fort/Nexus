@@ -23,6 +23,26 @@ import (
 
 var post = domain.Notification{Topic: "tests", Title: "nexus step finished j1/01", Priority: 3, Body: map[string]any{"job": "j1", "spans": 3}}
 
+// Stamp adds the machine's name to every body, and leaves the caller's body alone.
+func TestStampAddsTheMachineName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sink.jsonl")
+	n := notify.Stamp(notify.NewSink(path), "strix-1")
+	m := domain.Notification{Topic: "tests", Title: "t", Priority: 3, Body: map[string]any{"job": "j1"}}
+	if err := n.Notify(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `machine\":\"strix-1\"`) || !strings.Contains(string(raw), `job\":\"j1\"`) {
+		t.Errorf("sink line: %s", raw)
+	}
+	if _, has := m.Body["machine"]; has {
+		t.Error("the caller's body was changed")
+	}
+}
+
 // ntfyServer answers posts with status and counts them.
 func ntfyServer(t *testing.T, status func() int) (addr string, got func() int) {
 	t.Helper()

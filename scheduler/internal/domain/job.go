@@ -93,6 +93,9 @@ type Policy struct {
 	// BackgroundSlots: how many background jobs run at once (limits.background_slots).
 	BackgroundTools []string
 	BackgroundSlots int
+	// StallMinutes: limits.stall_minutes. A running step whose progress has not moved for
+	// this long is flagged stalled. 0 turns the check off.
+	StallMinutes float64
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -650,12 +653,12 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 		w := fmt.Sprintf("step %d", i+1)
 		bad := d == nil
 		for k := range d {
-			if k != "tool" && k != "args" && k != "timeout_min" {
+			if k != "tool" && k != "args" && k != "timeout_min" && k != "stall_fail_min" {
 				bad = true
 			}
 		}
 		if bad {
-			errs = append(errs, w+": an object with tool, args and optionally timeout_min")
+			errs = append(errs, w+": an object with tool, args and optionally timeout_min and stall_fail_min")
 			continue
 		}
 		var name string
@@ -771,6 +774,11 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 				errs = append(errs, w+": timeout_min must be a number of minutes from 1 to 2880")
 			}
 		}
+		if v, has := d["stall_fail_min"]; has {
+			if json.Unmarshal(v, &st.StallFailMin) != nil || st.StallFailMin < 1 || st.StallFailMin > 1440 || st.StallFailMin != float64(int(st.StallFailMin)) || v[0] == '"' {
+				errs = append(errs, w+": stall_fail_min must be a whole number of minutes from 1 to 1440")
+			}
+		}
 		out = append(out, st)
 	}
 	return out, errs
@@ -844,7 +852,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"lane":     `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":    "optional free text for people; never posted or logged",
 			"server":   `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
-			"steps":    "1 to 20 objects {tool, args, timeout_min?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell",
+			"steps":    "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs limits.stall_minutes > 0)",
 			"guards":   "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":   "optional {topic, spans}; spans=false posts only the start and the finish of the job",
 		},

@@ -160,6 +160,16 @@ const gib = 1 << 30
 // rename ours to "exported_job".
 const jobLabel = "job_id"
 
+// stalledGauge is 1 while a running step's progress is flagged stalled (limits.stall_minutes)
+// and 0 while it moves. Produced only for a step whose tool reports progress.
+func stalledGauge(ch chan<- prometheus.Metric, jobID string, rec domain.StepResult) {
+	if rec.Progress == nil || rec.Outcome != domain.OutcomeRunning || !domain.ValidID(jobID) || !domain.IDLike(rec.Name) {
+		return
+	}
+	gauge(ch, "nexus_step_stalled", "1 while the running step's progress has not moved for limits.stall_minutes; 0 while it moves. Absent when the step reports no progress.",
+		flag(rec.StalledSince != nil), jobLabel, jobID, "step", rec.Name)
+}
+
 func (s *scrape) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -195,6 +205,17 @@ func (s *scrape) Collect(ch chan<- prometheus.Metric) {
 	}
 	gauge(ch, "nexus_installed_info", "The model server configuration that is installed: kind is baseline, variant, state or foreign. Always 1.", 1,
 		"kind", kind, "state", state, "sha", id(q.UnitSHA, ""))
+
+	// a background job that works now: its stall state (its other series are the main job's)
+	for _, bg := range q.Background {
+		if d, err := s.src.Get(ctx, bg.ID); err == nil && len(d.Run.Steps) > 0 {
+			for _, rec := range d.Run.Steps {
+				if rec.Outcome == domain.OutcomeRunning {
+					stalledGauge(ch, d.ID, rec)
+				}
+			}
+		}
+	}
 
 	// the running job: the join keys
 	if q.CurrentJob != "" {
@@ -295,6 +316,7 @@ func (s *scrape) job(ch chan<- prometheus.Metric, job *domain.Job, q *domain.Que
 	if p := rec.Progress; p != nil {
 		gauge(ch, "nexus_step_progress_done", "Units of work the current step's tool has finished.", float64(p.Done), jobLabel, job.ID, "step", step)
 		gauge(ch, "nexus_step_progress_total", "Units of work the current step's tool plans.", float64(p.Total), jobLabel, job.ID, "step", step)
+		stalledGauge(ch, job.ID, rec)
 		if !ended && domain.ValidSpanName(p.Current) {
 			gauge(ch, "nexus_span_running_info", "The unit of work in progress, from the tool's progress file. Present only while known; always 1.", 1,
 				jobLabel, job.ID, "step", step, "span", p.Current)

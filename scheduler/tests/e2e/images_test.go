@@ -33,9 +33,9 @@ func TestLocalImagesEndToEnd(t *testing.T) {
 		t.Fatalf("render: %d\n%s", code, out)
 	}
 	for want, doc := range map[string]string{
-		"or be the tag of a locally built image":   `{"owner":"e","server":{"image_tag":"latest"},"steps":[{"tool":"fake","args":["exp1"]}]}`,
-		"image_tag, flags, volumes, service and c": `{"owner":"e","server":{"image_tag":"` + tag + `","image_name":"docker.io/x/y"},"steps":[{"tool":"fake","args":["exp1"]}]}`,
-		"the tool fake needs the model server":     `{"owner":"e","server":"stopped","steps":[{"tool":"fake","args":["exp1"]}]}`,
+		"or be the tag of a locally built image":                         `{"owner":"e","server":{"image_tag":"latest"},"steps":[{"tool":"fake","args":["exp1"]}]}`,
+		"image_tag, flags, volumes, service, companions and environment": `{"owner":"e","server":{"image_tag":"` + tag + `","image_name":"docker.io/x/y"},"steps":[{"tool":"fake","args":["exp1"]}]}`,
+		"the tool fake needs the model server":                           `{"owner":"e","server":"stopped","steps":[{"tool":"fake","args":["exp1"]}]}`,
 	} {
 		if out, code := d.CLI("validate", write("bad.json", doc)); code == 0 || !strings.Contains(out, want) {
 			t.Errorf("validate: want %q, got (%d) %s", want, code, out)

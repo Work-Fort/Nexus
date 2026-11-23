@@ -80,6 +80,23 @@ export function State(props: { state: string | undefined; fallback?: string }) {
   );
 }
 
+// StallBadge says, in words, how long a running step's progress has not moved. Empty unless
+// the step is flagged stalled; the colour is a second signal, never the only one.
+export function StallBadge(props: { since?: string; nowMs: number }) {
+  return (
+    <Show when={props.since}>
+      <void-badge
+        color="warning"
+        variant="outline"
+        data-field="stalled"
+        title="The step's progress has not moved for this long. A step can be set to stop once it has been stalled for its stall_fail_min."
+      >
+        {`stalled ${Math.max(0, Math.floor((props.nowMs - Date.parse(props.since ?? "")) / 60000))} min`}
+      </void-badge>
+    </Show>
+  );
+}
+
 // Config shows a server variant's edits as quiet monospace text; "baseline" when none.
 export function Config(props: { spec: ServerSpec | undefined }) {
   const items = () => {
