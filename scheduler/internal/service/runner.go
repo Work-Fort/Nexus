@@ -566,6 +566,7 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 		if err != nil {
 			return err
 		}
+		r.openJournalWindow(work, job, since, true)
 		restartBegan := time.Now()
 		if err := r.mach.RestartService(work); err != nil {
 			return err
@@ -618,6 +619,8 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 			return err
 		}
 	}
+	// the steps are about to start: the window opens here when no restart opened it
+	r.openJournalWindow(work, job, run.Since, restarted)
 	return nil
 }
 
@@ -1372,6 +1375,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 		}
 		forceRestore = stopped != ""
 	}
+	r.captureServerJournal(work, job)
 	return r.finish(work, job, final, code, forceRestore)
 }
 

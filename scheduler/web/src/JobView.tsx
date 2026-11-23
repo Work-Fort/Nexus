@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords, progressWords, yieldWords } from "./format";
+import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, size, yieldWords } from "./format";
 import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -259,6 +259,53 @@ export function JobView(props: { id: string }) {
                 <Show when={j().run.configured}>
                   <dt>Gufo reported</dt>
                   <dd class="ls-mono ls-break ls-small">{j().run.configured}</dd>
+                </Show>
+                <Show when={j().run.server_journal}>
+                  {(sj) => (
+                    <>
+                      <dt>Server journal</dt>
+                      <dd data-field="server-journal">
+                        <div class="ls-sj-line">
+                          <span class="ls-num" data-field="server-journal-window" title="the machine's clock">
+                            {journalWindow(sj().since, sj().until)}
+                          </span>
+                        </div>
+                        <div class="ls-sj-line">
+                          <span data-field="server-journal-load">{sj().load_in_window ? "includes model load" : "no load in window"}</span>
+                          <Show when={sj().path}>
+                            <span class="ls-muted">
+                              {" · "}
+                              <span class="ls-num" data-field="server-journal-size">
+                                {size(sj().bytes)}
+                              </span>{" "}
+                              compressed
+                            </span>
+                          </Show>
+                          <Show when={sj().truncated}>
+                            {" "}
+                            <void-badge color="warning" variant="outline" data-field="server-journal-truncated">
+                              truncated at the size cap
+                            </void-badge>
+                          </Show>
+                        </div>
+                        <Show when={sj().error}>
+                          <div class="ls-sj-line ls-error" data-field="server-journal-error">
+                            not saved: <span class="ls-mono">{sj().error}</span>
+                            <span class="ls-muted"> ({journalErrorWords(sj().error!)})</span>
+                          </div>
+                        </Show>
+                        <Show when={sj().path}>
+                          <div class="ls-sj-path">
+                            <code class="ls-mono ls-break ls-small" data-field="server-journal-path">
+                              {j().id}/{sj().path}
+                            </code>
+                            <Copy text={() => `${j().id}/${sj().path}`} what="the journal path" />
+                          </div>
+                          <div class="ls-muted ls-small">On the test machine, in the results directory. Not served by the API.</div>
+                        </Show>
+                      </dd>
+                    </>
+                  )}
                 </Show>
                 <Show when={j().run.results}>
                   <dt>Results directory</dt>

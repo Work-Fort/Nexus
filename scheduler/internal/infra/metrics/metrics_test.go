@@ -272,6 +272,10 @@ func TestCountersAndBoundedSeries(t *testing.T) {
 	m.Notification("failed")
 	m.LogEvents(map[string]int{"capture_refused:byte_capacity": 3, "snapshot_saved:": 2, "PRIVATE text:x": 9, "ok:not an id": 4})
 	m.LogEvents(map[string]int{"capture_refused:byte_capacity": 1})
+	m.ServerJournal("ok")
+	m.ServerJournal("ok")
+	m.ServerJournal("truncated")
+	m.ServerJournal("zstd_missing") // anything else is an error: no free text becomes a label
 	// text that is not an id never becomes a label value
 	m.StepFinished("a tool with spaces", "an outcome\nwith a line break")
 	text := scrapeText(t, m, &fakeSource{q: idle()})
@@ -287,6 +291,9 @@ func TestCountersAndBoundedSeries(t *testing.T) {
 	has(t, text, `nexus_server_restart_seconds_bucket{le="45"} 202`)
 	has(t, text, `nexus_server_restart_seconds_count 202`)
 	has(t, text, `nexus_guard_trips_total{reason="memory"} 1`)
+	has(t, text, `nexus_server_journal_captures_total{outcome="ok"} 2`)
+	has(t, text, `nexus_server_journal_captures_total{outcome="truncated"} 1`)
+	has(t, text, `nexus_server_journal_captures_total{outcome="error"} 1`)
 	has(t, text, `nexus_notifications_total{outcome="delivered"} 1`)
 	has(t, text, `nexus_notifications_total{outcome="failed"} 1`)
 	has(t, text, `nexus_server_log_events_total{event="capture_refused",reason="byte_capacity"} 4`)

@@ -243,8 +243,10 @@ type RunRecord struct {
 	Props             *Props         `json:"props,omitempty"`
 	Steps             []StepResult   `json:"steps,omitempty"`
 	Journal           *JournalCounts `json:"journal,omitempty"`
-	Results           string         `json:"results,omitempty"`
-	Resumes           int            `json:"resumes,omitempty"`
+	// ServerJournal records the saved journal of the model server for the job's window.
+	ServerJournal *ServerJournalRecord `json:"server_journal,omitempty"`
+	Results       string               `json:"results,omitempty"`
+	Resumes       int                  `json:"resumes,omitempty"`
 	// Pause describes the pause of a paused job.
 	Pause *PauseInfo `json:"pause,omitempty"`
 	// Yields counts the times a tool's exit status (yield_exits) parked this job. More than
@@ -344,6 +346,22 @@ type Props struct {
 	NCtx       int    `json:"n_ctx"`
 	BuildInfo  string `json:"build_info,omitempty"`
 }
+
+// ServerJournalRecord says what was saved of the model server's journal for a job. The file
+// is on the test machine; the record holds numbers, ids and times only. While the window
+// is open (Until and Error empty) the job's end has not come yet.
+type ServerJournalRecord struct {
+	Path         string `json:"path"`  // relative to the job's directory; empty when nothing was saved
+	Since        string `json:"since"` // RFC 3339, the machine's clock
+	Until        string `json:"until"`
+	LoadInWindow bool   `json:"load_in_window"` // the window holds a start of the server (the model load)
+	Bytes        int64  `json:"bytes"`          // compressed size
+	Truncated    bool   `json:"truncated"`
+	Error        string `json:"error,omitempty"`
+}
+
+// Closed reports whether the capture was done or has failed.
+func (r *ServerJournalRecord) Closed() bool { return r.Until != "" || r.Error != "" }
 
 // JournalCounts are the log counts collected for a job's window.
 type JournalCounts struct {

@@ -314,4 +314,77 @@ func (m *Shell) Journal(ctx context.Context, since string) (domain.JournalCounts
 	return parseJournal(strings.NewReader(out)), nil
 }
 
+var (
+	destRE = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,400}\.zst$`)
+	zoneRE = regexp.MustCompile(`^[+-][01][0-9]:[0-5][0-9]$`)
+)
+
+// ServerJournalLevel is the zstd level of the saved journal. Level 19 compresses a few
+// percent better but runs near 3 MB/s on one thread, and the next job waits for it;
+// level 12 is about five times faster at nearly the same size.
+const ServerJournalLevel = 12
+
+// maxJournalBytes is the largest cap accepted (limits.server_journal_max_mib tops at 4096).
+const maxJournalBytes = int64(4096) << 20
+
+// journalCaptureScript builds the command that saves a unit's journal. Every value in it is
+// validated by the caller; the quoting is a second line of defence. The journal goes from
+// journalctl through zstd into a temporary file on the machine; the script prints one result
+// line ("@@ok BYTES TRUNCATED" or "@@err CODE"), nothing of the journal. The output is cut
+// at limit bytes (one more is read, to tell a cut from an exact fit).
+func journalCaptureScript(unit, since, until, dest string, limit int64) string {
+	dir := dest[:strings.LastIndex(dest, "/")]
+	fail := func(code string) string { return `{ rm -f "$T"; echo '@@err ` + code + `'; exit 0; }` }
+	return fmt.Sprintf(`set -o pipefail; D='%s'; F='%s'; T="$F.tmp"; `+
+		`command -v zstd >/dev/null 2>&1 || { echo '@@err zstd_missing'; exit 0; }; `+
+		`command -v journalctl >/dev/null 2>&1 || { echo '@@err journal_failed'; exit 0; }; `+
+		`mkdir -p "$D" 2>/dev/null || { echo '@@err write_failed'; exit 0; }; `+
+		`journalctl --user -u '%s' --since '%s' --until '%s' -o short-iso-precise --no-pager 2>/dev/null `+
+		`| zstd -q -T1 -%d -c 2>/dev/null | head -c %d > "$T" 2>/dev/null; st=("${PIPESTATUS[@]}"); `+
+		`n=$(stat -c %%s "$T" 2>/dev/null) || %s; cut=0; `+
+		`if [ "$n" -gt %d ]; then truncate -s %d "$T" 2>/dev/null || %s; n=%d; cut=1; `+
+		`elif [ "${st[0]}" -ne 0 ]; then %s; `+
+		`elif [ "${st[1]}" -ne 0 ]; then %s; fi; `+
+		`mv -f "$T" "$F" 2>/dev/null || %s; echo "@@ok $n $cut"`,
+		dir, dest, unit, since, until, ServerJournalLevel, limit+1,
+		fail("write_failed"), limit, limit, fail("write_failed"), limit,
+		fail("journal_failed"), fail("zstd_failed"), fail("write_failed"))
+}
+
+var journalResultRE = regexp.MustCompile(`(?m)^@@(?:ok ([0-9]{1,15}) ([01])|err ([a-z_]{1,24}))$`)
+
+// ServerJournal saves the unit's journal for [since, until) as zstd on the machine.
+func (m *Shell) ServerJournal(ctx context.Context, unit, since, until, dest string, limit int64) (domain.ServerJournalResult, error) {
+	if !domain.ValidUnitName(unit) || !domain.ValidStamp(since) || !domain.ValidStamp(until) ||
+		!destRE.MatchString(dest) || strings.Contains(dest, "..") || limit < 1 || limit > maxJournalBytes {
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: "bad_request"}
+	}
+	out, err := m.run(ctx, journalCaptureScript(unit, since, until, dest, limit), max(10*time.Minute, m.cfg.Timeout))
+	if err != nil {
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: "journal_failed"}
+	}
+	r := journalResultRE.FindStringSubmatch(out)
+	switch {
+	case r == nil:
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: "journal_failed"}
+	case r[3] != "":
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: r[3]}
+	}
+	n, _ := strconv.ParseInt(r[1], 10, 64)
+	return domain.ServerJournalResult{Bytes: n, Truncated: r[2] == "1"}, nil
+}
+
+// Zone returns the machine's UTC offset.
+func (m *Shell) Zone(ctx context.Context) (string, error) {
+	out, err := m.run(ctx, `date +%:z`, 0)
+	if err != nil {
+		return "", err
+	}
+	z := strings.TrimSpace(out)
+	if !zoneRE.MatchString(z) {
+		return "", fmt.Errorf("%w (unexpected date output)", domain.ErrMachine)
+	}
+	return z, nil
+}
+
 func (m *Shell) Close() error { return nil }

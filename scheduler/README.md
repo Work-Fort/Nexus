@@ -1129,6 +1129,78 @@ predictable:
 - `state show` says whether a state came from a seed and is unchanged since. A seed file
   that is not valid is reported in the log and skipped; the daemon starts all the same.
 
+## Server journal
+
+For every main-lane job that has a model server, the runner saves the server unit's journal for
+the job's time window to `<results_root>/<job id>/server-journal.log.zst`, so the people who
+analyse a run have the cache events, decode throughput, capture refusals, model load time and the
+memory reservations logged at load without pulling the journal by hand. A background job (server
+`any`) gets none, and neither does a job that runs with the server stopped.
+
+**The window.**
+
+- It starts at the moment the install began, when the job installed its server or restarted it
+  (the machine's time taken right before the restart), so the model load and the reservations
+  logged at load are inside it. The record says `"load_in_window": true`.
+- When the job found its server installed and answering, there is no restart. The window starts
+  when the install ends, just before the first step starts, and the record says
+  `"load_in_window": false`: no load happened in the window.
+- It ends at the job's end: after the last step, before the baseline is restored. The restore
+  is not part of this job's experiment, so its stop and start are left out. (The end is the
+  machine's clock plus one second, because the clock counts whole seconds and the last lines
+  would be cut otherwise; `until` is exclusive.) A job stopped by a guard, a time limit or a
+  cancel, or one that fails to install, still gets its journal up to that point.
+- Every time is the test machine's clock (`MachineProbe.Now`), so a skew between the machine and
+  the computer the daemon runs on does not matter.
+- The window start is written on the job's record when the window opens. A daemon that restarts
+  in the middle of the job closes the window with the original start. If the job's server had to
+  be started again in between, the record keeps the first start and `load_in_window` is true.
+
+**Where it is saved.** The machine does the work: `journalctl --user -u <unit> --since <start>
+--until <end> -o short-iso-precise --no-pager`, piped through `zstd -q -T1 -12` into a temporary
+name next to the destination, then renamed. The journal never passes through the daemon: no
+journal text is read back, put in the API, in MCP or in ntfy. The file is on the test machine
+(the daemon's own results directory when it runs there), and the API never serves it. `zstd` must
+be installed on the machine. Level 12 instead of 19: level 19 compresses a few percent better
+but runs near 3 MB/s on one thread, and the next job waits for it. The unit is `machine.service`;
+the unit, both times and the path are checked against strict patterns before they reach a
+command, and none of them comes from a job. The port is `ServerJournaler`, so a server of another
+engine can be given its own unit later.
+
+**The cap.** `limits.server_journal_max_mib` (default 256, 1 to 4096) caps the size of the
+compressed file. At the cap the file is cut and kept, and the record says `"truncated": true`
+(`zstd -d` reads the part that is there and then complains about the missing end).
+
+```yaml
+server_journal:
+  enabled: true            # default; false saves nothing
+limits:
+  server_journal_max_mib: 256
+```
+
+**The record.** `run.server_journal` in the job (`job_get`, `GET /v1/jobs/ID`, and
+`nexus status ID`): numbers, ids and times only.
+
+```json
+"server_journal": {"path": "server-journal.log.zst", "since": "2030-05-04T10:00:00+02:00",
+                   "until": "2030-05-04T10:42:17+02:00", "load_in_window": true,
+                   "bytes": 5242880, "truncated": false}
+```
+
+`path` is relative to the job's directory. While the job runs, only `since` and `load_in_window`
+are there. A capture that failed never fails the job: the record has `"error": "<code>"` instead
+of a path and size, the log has a warning, and the metric counts it. Codes: `journal_failed`
+(journalctl is missing or failed, or the machine could not be reached), `zstd_missing`,
+`zstd_failed`, `write_failed` (the directory or file could not be written) and `clock_unreadable`
+(the machine's clock could not be read).
+
+**The page.** The job view's details have a "Server journal" line: the window (the machine's
+times and its length), "includes model load" or "no load in window", the compressed size,
+"truncated" or the error, and the path relative to the results directory as text to copy. It is
+not a link: the file is on the test machine.
+
+Metric: `nexus_server_journal_captures_total{outcome}`, with `ok`, `truncated` and `error`.
+
 ## Metrics: joining other telemetry with a job
 
 `GET /metrics` on the daemon's listener answers in the Prometheus text format. Its purpose
@@ -1193,6 +1265,7 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_guard_trips_total` | `reason` (`memory`, `unreadable`) |
 | `nexus_notifications_total` | `outcome` (`delivered`, `failed`, `dropped`) |
 | `nexus_server_log_events_total` | `event`, `reason` (Gufo's log counts, added when a job ends) |
+| `nexus_server_journal_captures_total` | `outcome` (`ok`, `truncated`, `error`): the saves of the server's journal (see "Server journal") |
 
 Plus the client library's `process_*` metrics. The Go runtime's metrics are not exported.
 
@@ -1365,7 +1438,8 @@ job_submit {"job": {"owner": "research", "steps": [{"tool": "bash", "args": ["-c
    tool exits with one of its `yield_exits` stops the job too, but parks it to be resumed (see "A tool
    that asks to be run again").
 4. Counts `capture_refused` and `snapshot...` log lines by reason, and `byte_capacity`
-   lines, in the server's journal for the time the job ran.
+   lines, in the server's journal for the time the job ran, and saves that journal, compressed,
+   in the job's results directory on the machine (see "Server journal").
 5. Posts to ntfy: job started, each finished span, each finished step, job finished. A
    failure posts at priority 4. Posts wait in the database until ntfy takes them: a post
    that cannot be delivered is kept and tried again, first after 30 s, then at growing
@@ -1416,7 +1490,8 @@ Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
 locally built image is not in the machine's store), `server_not_stopped` (the model server
 did not stop for a job that runs with it stopped). On a step: `gpu_clocks_mismatch` (the clocks did not
 read back as asked) and `gpu_clocks_apply` (the helper failed); the step did not run; `yield_limit` (the
-tool asked to be run again more than `limits.max_tool_yields` times; also the error of the job, which ends there). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
+tool asked to be run again more than `limits.max_tool_yields` times; also the error of the job, which ends there). The saved server journal has its own error codes in `run.server_journal.error`, which never fail the job: `journal_failed`,
+`zstd_missing`, `zstd_failed`, `write_failed`, `clock_unreadable`. Halt codes: `foreign_unit`, `backup_sha_mismatch`,
 `backup_read_mismatch`, `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`,
 `companion_restore` (a companion unit did not start again), `gpu_clocks_restore` (the GPU clocks could
 not be put back), `remote_error` (the test
@@ -1457,7 +1532,7 @@ mise run test:web                                         # the page in Chromium
 
 The tests never contact a test machine. A local directory stands in for it, a small Python
 mock server stands in for Gufo, and the machine adapter's commands (both the local and the
-SSH form) run with a scratch home directory and stub `systemctl`, `journalctl` and `podman`
+SSH form) run with a scratch home directory and stub `systemctl`, `journalctl`, `zstd` and `podman`
 (`testdata/`). The end-to-end tests build the binary, run `nexus daemon` as a
 subprocess, and drive it over REST, the command line and `nexus mcp`. Scratch files go
 to `$TMPDIR`.

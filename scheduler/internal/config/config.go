@@ -113,7 +113,15 @@ type Config struct {
 		// MaxToolYields: how many times one job may yield because of a tool's yield_exits;
 		// one more fails the step with yield_limit. Default 3, 1 to 20.
 		MaxToolYields int `koanf:"max_tool_yields"`
+		// ServerJournalMaxMiB: the size cap of a job's saved server journal (compressed),
+		// in MiB. Default 256, 1 to 4096.
+		ServerJournalMaxMiB int `koanf:"server_journal_max_mib"`
 	} `koanf:"limits"`
+	// ServerJournal: whether the runner saves the model server's journal for each main-lane
+	// job's window (see README, "Server journal"). Default true.
+	ServerJournal struct {
+		Enabled bool `koanf:"enabled"`
+	} `koanf:"server_journal"`
 	// GPUClocks lets jobs pin the GPU's clocks (see README, "GPU clocks"). Driver chooses the
 	// adapter: "none" (default: jobs that set gpu_clocks are refused), "amdgpu", or "fake" (a
 	// directory under machine.fake_root, for tests; needs machine.kind fake). SettleSeconds
@@ -300,6 +308,14 @@ func Load(path string) (*Config, error) {
 	} else if c.Limits.MaxToolYields == 0 {
 		c.Limits.MaxToolYields = -1 // written as 0: Validate refuses it (a struct that leaves it 0 means the default)
 	}
+	if !k.Exists("server_journal.enabled") {
+		c.ServerJournal.Enabled = true
+	}
+	if !k.Exists("limits.server_journal_max_mib") {
+		c.Limits.ServerJournalMaxMiB = 256
+	} else if c.Limits.ServerJournalMaxMiB == 0 {
+		c.Limits.ServerJournalMaxMiB = -1 // written as 0: Validate refuses it
+	}
 	if !k.Exists("limits.stall_minutes") {
 		c.Limits.StallMinutes = 15
 	}
@@ -427,6 +443,9 @@ func (c *Config) Validate(path string) error {
 	}
 	if c.Limits.MaxToolYields < 0 || c.Limits.MaxToolYields > 20 {
 		return errors.New("config: limits.max_tool_yields: a number from 1 to 20")
+	}
+	if c.Limits.ServerJournalMaxMiB < 0 || c.Limits.ServerJournalMaxMiB > 4096 {
+		return errors.New("config: limits.server_journal_max_mib: a number from 1 to 4096")
 	}
 	for _, pat := range c.Limits.EnvironmentNames {
 		if !domain.ValidEnvironmentPattern(pat) {

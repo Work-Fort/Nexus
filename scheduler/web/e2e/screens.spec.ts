@@ -4,7 +4,7 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs).
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error).
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -77,6 +77,35 @@ test("screens", async ({ browser }) => {
     await take("f2-background-bytes", "", async (p) => { await p.locator("[data-card='background-runs']").scrollIntoViewIfNeeded(); });
     await s.api("POST", "/v1/jobs/bg-bytes/cancel");
     await s.waitJob("variant-run", "done");
+
+    // the server journal line of the job view: a job that restarted the server (the window holds
+    // the model load), one that found it running (no load), and one whose capture failed. The line
+    // shows times, a size and a path to copy; there is no link to a file.
+    const line = (p: import("@playwright/test").Page) => p.locator("[data-field='server-journal']");
+    await take("k1-server-journal-load", "#/job/variant-run", async (p) => {
+      await expect(line(p)).toBeVisible();
+      await expect(p.locator("[data-field='server-journal-load']")).toHaveText("includes model load");
+      await expect(p.locator("[data-field='server-journal-window']")).toContainText(" to ");
+      await expect(p.locator("[data-field='server-journal-size']")).toContainText(/\d+ (B|KiB|MiB)/);
+      await expect(p.locator("[data-field='server-journal-path']")).toHaveText("variant-run/server-journal.log.zst");
+      await expect(line(p).locator("a")).toHaveCount(0);
+      await line(p).scrollIntoViewIfNeeded();
+    });
+    await take("k2-server-journal-no-load", "#/job/ab", async (p) => {
+      await expect(p.locator("[data-field='server-journal-load']")).toHaveText("no load in window");
+      await expect(p.locator("[data-field='server-journal-path']")).toHaveText("ab/server-journal.log.zst");
+      await line(p).scrollIntoViewIfNeeded();
+    });
+    const failFile = join(s.dir, "machine", "fail_server_journal");
+    writeFileSync(failFile, "zstd_missing");
+    await s.submit(jobDoc("sj-error", "baseline", 0, "--spans", "2"));
+    await s.waitJob("sj-error", "done");
+    unlinkSync(failFile);
+    await take("k3-server-journal-error", "#/job/sj-error", async (p) => {
+      await expect(p.locator("[data-field='server-journal-error']")).toContainText("zstd_missing");
+      await expect(p.locator("[data-field='server-journal-path']")).toHaveCount(0);
+      await line(p).scrollIntoViewIfNeeded();
+    });
 
     // a background job paused: its slot is freed, the main lane carries on, nothing is held
     await s.submit({ id: "bg-paused", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "40", "--sleep", "0.3", "--progress", "yes", "--ignore-server"] }] });

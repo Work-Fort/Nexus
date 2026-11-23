@@ -90,6 +90,15 @@ limits:
   # How many times one job may yield because of a tool's yield_exits (see tools). The yield
   # after that fails the step with the code yield_limit. From 1 to 20.
   max_tool_yields: 3
+  # The size cap of a job's saved server journal (compressed), in MiB; the file is cut there
+  # and the job's record says truncated. From 1 to 4096.
+  server_journal_max_mib: 256
+
+# Save the model server's journal for each main-lane job's window to
+# <results_root>/<job id>/server-journal.log.zst on the test machine (needs zstd there). A
+# failure never fails the job. The unit is machine.service.
+server_journal:
+  enabled: true
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results

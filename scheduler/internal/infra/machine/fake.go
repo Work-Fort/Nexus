@@ -322,3 +322,47 @@ func (m *Fake) Close() error {
 	}
 	return nil
 }
+
+// ServerJournal writes the lines of the file journal.log between since and until to dest.
+// The fake does not compress: the file holds plain text under the same name. The file
+// fail_server_journal makes a capture fail with the code it holds (journal_failed if empty).
+func (m *Fake) ServerJournal(_ context.Context, unit, since, until, dest string, limit int64) (domain.ServerJournalResult, error) {
+	if !domain.ValidUnitName(unit) || !domain.ValidStamp(since) || !domain.ValidStamp(until) || limit < 1 || !filepath.IsAbs(dest) {
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: "bad_request"}
+	}
+	if b, err := os.ReadFile(m.path("fail_server_journal")); err == nil {
+		code := strings.TrimSpace(string(b))
+		if code == "" {
+			code = "journal_failed"
+		}
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: code}
+	}
+	var out []byte
+	if b, err := os.ReadFile(m.path("journal.log")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if len(line) >= 19 && line[:19] >= since && line[:19] < until {
+				out = append(out, line...)
+				out = append(out, '\n')
+			}
+		}
+	}
+	res := domain.ServerJournalResult{}
+	if int64(len(out)) > limit {
+		out, res.Truncated = out[:limit], true
+	}
+	res.Bytes = int64(len(out))
+	tmp := dest + ".tmp"
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: "write_failed"}
+	}
+	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: "write_failed"}
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		return domain.ServerJournalResult{}, &domain.CaptureError{Code: "write_failed"}
+	}
+	return res, nil
+}
+
+// Zone returns the daemon's own offset: the fake machine is this computer.
+func (m *Fake) Zone(context.Context) (string, error) { return time.Now().Format("-07:00"), nil }

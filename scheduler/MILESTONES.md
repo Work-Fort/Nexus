@@ -477,6 +477,24 @@ benchmark whose external container host disappeared) must not fail the step and 
 - [ ] A "wait until" trigger that resumes a yielded job by itself (the host answers again, a time of day). Future
   work: today `resume-job` is by hand
 
+## 17. Server journal per job
+
+People who analyse runs pulled the model server's journal by hand for each job's window. The runner saves it.
+
+- [x] Port `ServerJournaler` (`ServerJournal` and `Zone`): the machine writes `server-journal.log.zst` in the
+  job's results directory (journalctl, then zstd level 12, a temporary name, a rename), capped by
+  `limits.server_journal_max_mib`; only a size and a flag come back. Shell adapter (local and SSH), fake
+- [x] Window: from the install or restart (or the first step when the server is reused), to the job's end before the
+  restore, on the machine's clock; the start is kept on the job record, so a daemon restart keeps it
+- [x] `run.server_journal` (path, since, until, load_in_window, bytes, truncated, error); a failure never fails the
+  job; metric `nexus_server_journal_captures_total{outcome}`; `server_journal.enabled`
+- [x] Page: a "Server journal" line in the job view (window, load or no load, size, copyable path, truncated or error)
+- [x] Tests: configuration, service over the fake machine (window rules, daemon restart, failure, cap, background,
+  stopped, disabled), adapters (the command line in both forms, refusals, failure codes), metrics, end to end,
+  Playwright
+- [ ] On the test machine: a job's journal is saved, `zstd -dc` reads it, and it holds the model load and the memory
+  reservations logged at load
+
 ## Later, not scheduled
 
 - Firmware-setup settings that need a reboot (the GPU memory carve-out), driven through the network KVM

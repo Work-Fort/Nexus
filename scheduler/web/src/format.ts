@@ -174,3 +174,40 @@ export function yieldWords(step: string | undefined, exit: number | undefined): 
   const no = (step ?? "").split("-")[0] || "the step";
   return `yielded: the tool exited ${exit ?? "with a yield status"} (temporary failure); resume-job reruns step ${no} with its results kept`;
 }
+
+// machineTime shows an RFC 3339 time as the machine's own wall clock, "2030-05-04 10:00:00", without
+// converting it to the browser's zone: the saved journal is read against the machine's clock.
+export function machineTime(iso: string | undefined): string {
+  const m = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)/.exec(iso ?? "");
+  return m ? `${m[1]} ${m[2]}` : "";
+}
+
+// journalWindow says a saved journal's window: "2030-05-04 10:00:00 to 10:42:17 (42 min 17 s)". The
+// end is left out while the job runs.
+export function journalWindow(since: string, until: string): string {
+  const from = machineTime(since);
+  if (!from) return "";
+  const to = machineTime(until);
+  if (!to) return `from ${from}`;
+  const sameDay = from.slice(0, 10) === to.slice(0, 10);
+  const secs = (Date.parse(until) - Date.parse(since)) / 1000;
+  return `${from} to ${sameDay ? to.slice(11) : to} (${duration(secs)})`;
+}
+
+// journalErrorWords explains a capture's error code.
+export function journalErrorWords(code: string): string {
+  switch (code) {
+    case "zstd_missing":
+      return "zstd is not installed on the machine";
+    case "journal_failed":
+      return "journalctl failed";
+    case "zstd_failed":
+      return "zstd failed";
+    case "write_failed":
+      return "the file could not be written";
+    case "clock_unreadable":
+      return "the machine's clock could not be read";
+    default:
+      return "the capture failed";
+  }
+}

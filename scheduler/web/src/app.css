@@ -206,6 +206,23 @@ body {
   font-size: var(--void-text-sm);
 }
 
+/* the server journal line of the job view: the window, what it holds, and the path with its copy button */
+.ls-sj-line {
+  display: block;
+}
+
+.ls-sj-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+  margin-top: var(--void-space-1);
+}
+
+.ls-sj-path code {
+  min-width: 0;
+}
+
 .ls-strong {
   font-weight: var(--void-weight-semibold);
 }

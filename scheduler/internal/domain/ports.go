@@ -116,11 +116,39 @@ type MachineProbe interface {
 	Journal(ctx context.Context, since string) (JournalCounts, error)
 }
 
+// ServerJournalFile is the name of the saved server journal in a job's directory.
+const ServerJournalFile = "server-journal.log.zst"
+
+// ServerJournalResult is what a capture tells the daemon: a size and a flag, never text.
+type ServerJournalResult struct {
+	Bytes     int64 // the size of the file written (after the cap)
+	Truncated bool  // the output reached the cap and was cut
+}
+
+// CaptureError is a capture that failed, with a short code (journal_failed, zstd_missing,
+// zstd_failed, write_failed, bad_request).
+type CaptureError struct{ Code string }
+
+func (e *CaptureError) Error() string { return "server journal capture failed: " + e.Code }
+
+// ServerJournaler saves a unit's journal on the test machine. The journal never passes
+// through the daemon: the machine writes it, compressed, to dest and reports only a size.
+type ServerJournaler interface {
+	// ServerJournal writes the journal of the user unit for since (inclusive) to until
+	// (exclusive), both machine times as "YYYY-MM-DD HH:MM:SS", zstd compressed, to dest
+	// on the machine (a temporary name first, then a rename). The output is cut at
+	// maxBytes; Truncated says so. A failure is a *CaptureError.
+	ServerJournal(ctx context.Context, unit, since, until, dest string, maxBytes int64) (ServerJournalResult, error)
+	// Zone returns the machine's UTC offset as "+HH:MM", to give its times a zone.
+	Zone(ctx context.Context) (string, error)
+}
+
 // Machine is everything done on the test machine.
 type Machine interface {
 	UnitControl
 	ServiceControl
 	MachineProbe
+	ServerJournaler
 	io.Closer
 }
 
@@ -229,6 +257,8 @@ type Recorder interface {
 	GuardTrip(reason string)
 	// LogEvents adds the model server's log counts of one job, by event and reason.
 	LogEvents(counts map[string]int)
+	// ServerJournal counts one capture of the server's journal: "ok", "truncated" or "error".
+	ServerJournal(outcome string)
 }
 
 // NoRecorder records nothing.
@@ -240,3 +270,4 @@ func (NoRecorder) SpanFinished(string)           {}
 func (NoRecorder) ServerRestart(string, float64) {}
 func (NoRecorder) GuardTrip(string)              {}
 func (NoRecorder) LogEvents(map[string]int)      {}
+func (NoRecorder) ServerJournal(string)          {}

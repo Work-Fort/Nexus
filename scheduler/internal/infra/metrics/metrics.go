@@ -40,8 +40,8 @@ type Source interface {
 type Metrics struct {
 	reg *prometheus.Registry
 
-	jobs, steps, spans, restarts, guards, notes, logEvents *prometheus.CounterVec
-	restartSeconds                                         prometheus.Histogram
+	jobs, steps, spans, restarts, guards, notes, logEvents, journals *prometheus.CounterVec
+	restartSeconds                                                   prometheus.Histogram
 
 	mu      sync.Mutex
 	sampled map[string]bool // job ids that a scrape saw running (the last few)
@@ -67,6 +67,7 @@ func New(version string) *Metrics {
 	m.guards = counter("nexus_guard_trips_total", "Steps stopped by a guard, by reason (memory, unreadable).", "reason")
 	m.notes = counter("nexus_notifications_total", "Tries to post a notification: delivered, failed (kept for another try), dropped.", "outcome")
 	m.logEvents = counter("nexus_server_log_events_total", "Events counted in the model server's log during jobs, by event and reason.", "event", "reason")
+	m.journals = counter("nexus_server_journal_captures_total", "Saves of the model server's journal for a job's window: ok, truncated (cut at the size cap), error.", "outcome")
 	m.restartSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "nexus_server_restart_seconds",
 		Help: "Time from a restart of the model server until it answered.", Buckets: []float64{5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900}})
 	m.reg.MustRegister(m.restartSeconds)
@@ -105,6 +106,14 @@ func (m *Metrics) ServerRestart(outcome string, seconds float64) {
 	if outcome == "ok" {
 		m.restartSeconds.Observe(seconds)
 	}
+}
+
+// ServerJournal counts one capture; any outcome but ok and truncated counts as error.
+func (m *Metrics) ServerJournal(outcome string) {
+	if outcome != "ok" && outcome != "truncated" {
+		outcome = "error"
+	}
+	m.journals.WithLabelValues(outcome).Inc()
 }
 func (m *Metrics) GuardTrip(reason string) { m.guards.WithLabelValues(id(reason, "other")).Inc() }
 

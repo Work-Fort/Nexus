@@ -45,6 +45,12 @@ type Config struct {
 	MaxResumes           int
 	// MaxToolYields: how many times one job may yield because of a tool's yield_exits (limits.max_tool_yields); 0 means 3.
 	MaxToolYields int
+	// ServerJournal turns the saving of the server's journal on (server_journal.enabled);
+	// ServerJournalMaxMiB is its size cap (0 means 256); ServerUnit is the journal unit of
+	// the model server (machine.service).
+	ServerJournal       bool
+	ServerJournalMaxMiB int
+	ServerUnit          string
 	// KeepStepOnStop: when the runner is stopped, a running step is left alone (if the
 	// step launcher runs steps outside the daemon) and the next daemon takes it over.
 	KeepStepOnStop bool

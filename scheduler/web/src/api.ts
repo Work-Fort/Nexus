@@ -252,6 +252,18 @@ export interface StepResult {
   gpu_clocks?: GpuRecord;
 }
 
+// The model server's journal saved for a job's window. The file is on the test machine; the record
+// holds numbers, times and a path relative to the job's directory. until is empty while the job runs.
+export interface ServerJournal {
+  path: string;
+  since: string;
+  until: string;
+  load_in_window: boolean;
+  bytes: number;
+  truncated: boolean;
+  error?: string;
+}
+
 export interface JobDetail {
   warnings?: string[];
   id: string;
@@ -277,6 +289,7 @@ export interface JobDetail {
     props?: Record<string, unknown>;
     steps?: StepResult[];
     journal?: { counts: Record<string, number> | null; byte_capacity: number; error?: string };
+    server_journal?: ServerJournal;
     results?: string;
     resumes?: number;
     yields?: number;

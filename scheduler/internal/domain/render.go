@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -472,4 +473,26 @@ func UnifiedDiff(a, b string) string {
 		}
 	}
 	return sb.String()
+}
+
+// StampRFC3339 gives a machine time "YYYY-MM-DD HH:MM:SS" its zone ("+HH:MM") as RFC 3339.
+func StampRFC3339(stamp, zone string) string { return stamp[:10] + "T" + stamp[11:] + zone }
+
+// StampFromRFC3339 turns an RFC 3339 time back into the machine's own "YYYY-MM-DD HH:MM:SS",
+// in the zone the time carries.
+func StampFromRFC3339(s string) (string, error) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return "", err
+	}
+	return t.Format("2006-01-02 15:04:05"), nil
+}
+
+// StampAdd returns the machine time d later.
+func StampAdd(stamp string, d time.Duration) (string, error) {
+	t, err := time.Parse("2006-01-02 15:04:05", stamp)
+	if err != nil {
+		return "", err
+	}
+	return t.Add(d).Format("2006-01-02 15:04:05"), nil
 }
