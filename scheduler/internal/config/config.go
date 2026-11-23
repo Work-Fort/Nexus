@@ -105,6 +105,19 @@ type Config struct {
 		// stalled. 0 turns the check off. Default 15.
 		StallMinutes float64 `koanf:"stall_minutes"`
 	} `koanf:"limits"`
+	// GPUClocks lets jobs pin the AMD GPU's clocks through amdgpu sysfs (see README, "GPU
+	// clocks"). Enabled (default false): jobs that set gpu_clocks are refused while false.
+	// Helper: the root helper that does the writes, run with "sudo -n". Device: the GPU's PCI
+	// address; empty finds the one amdgpu device. SettleSeconds (default 2, 0 to 60): the
+	// wait after the clocks are set and verified, before the step starts. Sudo: the command
+	// that runs the helper without a password (default sudo).
+	GPUClocks struct {
+		Enabled       bool   `koanf:"enabled"`
+		Helper        string `koanf:"helper"`
+		Device        string `koanf:"device"`
+		SettleSeconds int    `koanf:"settle_seconds"`
+		Sudo          string `koanf:"sudo"`
+	} `koanf:"gpu_clocks"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
 		URLFile  string `koanf:"url_file"`
@@ -264,6 +277,11 @@ func Load(path string) (*Config, error) {
 	if c.Limits.BackgroundSlots == 0 {
 		c.Limits.BackgroundSlots = 1
 	}
+	def(&c.GPUClocks.Helper, DefaultGPUHelper)
+	def(&c.GPUClocks.Sudo, "sudo")
+	if !k.Exists("gpu_clocks.settle_seconds") {
+		c.GPUClocks.SettleSeconds = 2
+	}
 	if !k.Exists("limits.stall_minutes") {
 		c.Limits.StallMinutes = 15
 	}
@@ -283,6 +301,15 @@ func Load(path string) (*Config, error) {
 	}
 	return &c, nil
 }
+
+// DefaultGPUHelper is where the root helper of the GPU clocks is installed.
+const DefaultGPUHelper = "/usr/local/libexec/nexus-gpu-clocks"
+
+var (
+	pciAddress  = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+	helperPath  = regexp.MustCompile(`^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
+	sudoCommand = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$|^[A-Za-z0-9_.-]+$`)
+)
 
 var baseURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.\[\]:-]+$`)
 
@@ -391,6 +418,18 @@ func (c *Config) Validate(path string) error {
 			return errors.New("config: limits.background_tools: each must be a plain tool name (a tool of the allowlist)")
 		}
 	}
+	if c.GPUClocks.SettleSeconds < 0 || c.GPUClocks.SettleSeconds > domain.GPUSettleMax {
+		return fmt.Errorf("config: gpu_clocks.settle_seconds: a number of seconds from 0 to %d", domain.GPUSettleMax)
+	}
+	if c.GPUClocks.Device != "" && !pciAddress.MatchString(c.GPUClocks.Device) {
+		return errors.New("config: gpu_clocks.device: a PCI address such as 0000:03:00.0 (lower-case), or empty to find the one amdgpu device")
+	}
+	if c.GPUClocks.Helper != "" && !helperPath.MatchString(c.GPUClocks.Helper) {
+		return errors.New("config: gpu_clocks.helper: an absolute path of letters, digits, '.', '_', '-' and '/'")
+	}
+	if c.GPUClocks.Sudo != "" && !sudoCommand.MatchString(c.GPUClocks.Sudo) {
+		return errors.New("config: gpu_clocks.sudo: a command name or an absolute path")
+	}
 	switch c.Runner.StepLaunch {
 	case "auto", "systemd", "detached", "child":
 	default:
@@ -446,6 +485,7 @@ func (c *Config) Policy() *domain.Policy {
 		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions, EnvironmentNames: c.Limits.EnvironmentNames,
 		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
 		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots, StallMinutes: c.Limits.StallMinutes,
+		GPUClocks:     c.GPUClocks.Enabled,
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

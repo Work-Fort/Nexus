@@ -1,4 +1,4 @@
-import type { ServerSpec } from "./api";
+import type { GpuClocks, ServerSpec } from "./api";
 
 export function duration(seconds: number | undefined): string {
   if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
@@ -96,4 +96,26 @@ export function about(seconds: number | undefined): string {
   const h = Math.floor(min / 60);
   const m = Math.round((min % 60) / 5) * 5;
   return m === 0 ? `about ${h} h` : m === 60 ? `about ${h + 1} h` : `about ${h} h ${m} min`;
+}
+
+// GPU clock domains in the order they are shown.
+export const gpuDomains = ["sclk", "mclk", "fclk", "socclk"] as const;
+
+// gpuWords says a GPU clock setting in a few words: "auto", "mclk 1000 · fclk 1700".
+export function gpuWords(g: GpuClocks | undefined): string {
+  if (g === undefined) return "";
+  if (g === "auto") return "auto";
+  const parts: string[] = [];
+  for (const d of gpuDomains) {
+    const v = g[d];
+    if (v !== undefined) parts.push(`${d} ${Array.isArray(v) ? v.join("/") : v}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : (g.performance_level ?? "auto");
+}
+
+// gpuStat shows a domain's least, mean and greatest clock: one number when they agree.
+export function gpuStat(s: { min: number; mean: number; max: number } | undefined): string {
+  if (!s) return "";
+  const n = (v: number) => String(Math.round(v * 10) / 10);
+  return s.min === s.max ? n(s.max) : `${n(s.min)}–${n(s.max)} (mean ${n(s.mean)})`;
 }

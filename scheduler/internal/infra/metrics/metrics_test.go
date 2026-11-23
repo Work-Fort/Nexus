@@ -334,3 +334,28 @@ func TestStalledStepGauge(t *testing.T) {
 	src.jobs["bg-1"].Run.Steps[0].Progress = nil
 	absent(t, scrapeText(t, m, src), "nexus_step_stalled")
 }
+
+// The GPU clocks' two series: applied while a setting is on (0 when not), and the sampled
+// MHz per domain only while a step is sampled. Without the feature there is neither.
+func TestGPUClockSeries(t *testing.T) {
+	m := New("test")
+	q := idle()
+	text := scrapeText(t, m, &fakeSource{q: q})
+	absent(t, text, "nexus_gpu_clock")
+
+	q.GPUClocks = &domain.GPUQueue{Available: false, Reason: "no_device"}
+	absent(t, scrapeText(t, m, &fakeSource{q: q}), "nexus_gpu_clock")
+
+	q.GPUClocks = &domain.GPUQueue{Available: true, Level: "auto", Active: map[string]int{"sclk": 600, "mclk": 800}}
+	text = scrapeText(t, m, &fakeSource{q: q})
+	has(t, text, "nexus_gpu_clocks_applied 0")
+	absent(t, text, "nexus_gpu_clock_mhz")
+
+	q.GPUClocks = &domain.GPUQueue{Available: true, Pinned: true, Sampling: true, Level: "manual",
+		Active: map[string]int{"sclk": 1500, "mclk": 1000, "fclk": 1600, "socclk": 900}}
+	text = scrapeText(t, m, &fakeSource{q: q})
+	has(t, text, "nexus_gpu_clocks_applied 1")
+	for d, mhz := range map[string]string{"sclk": "1500", "mclk": "1000", "fclk": "1600", "socclk": "900"} {
+		has(t, text, `nexus_gpu_clock_mhz{domain="`+d+`"} `+mhz)
+	}
+}

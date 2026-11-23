@@ -1,0 +1,614 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"nexus/internal/domain"
+)
+
+// GPU clocks (gpu_clocks in a job or a step). The runner writes the amdgpu clock files only
+// through the machine's helper (see domain.GPUControl) and only for a main-lane step that has
+// a setting. The sequence of a step: record the baseline (once, at start, while nothing of
+// ours is applied); mark "applied" (persisted); write the level, then the four masks; read
+// back until the device shows what was asked or the settle time is up; wait out the settle
+// time; run the step while sampling at 1 Hz; put the baseline back and read it back; clear
+// the mark. A restore that cannot be verified halts the runner (gpu_clocks_restore).
+
+// Setting keys.
+const (
+	// keyGPUBaseline is the performance level and clocks as they were before nexus
+	// changed them (a domain.GPUBaseline). keyGPUApplied marks that nexus has a setting
+	// applied: the job and step it was applied for (a gpuMark).
+	keyGPUBaseline = "gpu_baseline"
+	keyGPUApplied  = "gpu_applied"
+)
+
+// Defaults of the GPU timings (Config.GPUSample and Config.GPUPoll).
+const (
+	defaultGPUSample = time.Second
+	defaultGPUPoll   = 250 * time.Millisecond
+	// gpuRestoreWait is how long a restore waits for the device to show the baseline.
+	gpuRestoreWait = 3 * time.Second
+	// gpuIdleCache is how long a reading made for the status is reused.
+	gpuIdleCache = 5 * time.Second
+)
+
+// gpuMark says which step the applied setting is for.
+type gpuMark struct {
+	Job  string    `json:"job"`
+	Step int       `json:"step"`
+	At   time.Time `json:"at"`
+}
+
+// gpuState is the runner's view of the GPU clocks. Its mutex covers every field.
+type gpuState struct {
+	mu        sync.Mutex
+	checked   bool
+	avail     bool
+	reason    string
+	baseline  *domain.GPUBaseline
+	mark      *gpuMark
+	sampling  bool
+	latest    *domain.GPUReading
+	latestAt  time.Time
+	requested *domain.GPUClocks
+	// halt: a restore failed in a step; runJob ends the job and halts the runner.
+	halt bool
+}
+
+// gpuStep is what runStep keeps for the step it runs: the setting and the sampler.
+type gpuStep struct {
+	eff     *domain.GPUClocks
+	sampler *gpuSampler
+}
+
+func (r *Runner) gpuOn() bool { return r.cfg.Policy != nil && r.cfg.Policy.GPUClocks }
+
+func (r *Runner) gpuSampleEvery() time.Duration {
+	if r.cfg.GPUSample > 0 {
+		return r.cfg.GPUSample
+	}
+	return defaultGPUSample
+}
+
+func (r *Runner) gpuPollEvery() time.Duration {
+	if r.cfg.GPUPoll > 0 {
+		return r.cfg.GPUPoll
+	}
+	return defaultGPUPoll
+}
+
+// gpuReasonText says why the clocks cannot be used, in words for a refusal.
+func gpuReasonText(reason string) string {
+	switch reason {
+	case "no_device":
+		return "no amdgpu device with clock tables was found"
+	case "several_devices":
+		return "more than one amdgpu device was found; name one in gpu_clocks.device"
+	case "device_not_amdgpu", "bad_device":
+		return "gpu_clocks.device is not an amdgpu device of this machine"
+	case "helper_missing":
+		return "the root helper is not installed (gpu_clocks.helper)"
+	case "sudo_denied":
+		return "sudo does not let this user run the root helper without a password"
+	}
+	return "the device's clocks could not be read"
+}
+
+// gpuCheck finds the device and checks the helper, once: the answer holds until the daemon
+// restarts. It reports whether gpu_clocks jobs can run, and if not, why.
+func (r *Runner) gpuCheck(ctx context.Context) (bool, string) {
+	if !r.gpuOn() {
+		return false, "disabled"
+	}
+	r.gpu.mu.Lock()
+	defer r.gpu.mu.Unlock()
+	if r.gpu.checked {
+		return r.gpu.avail, r.gpu.reason
+	}
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	reason := ""
+	if _, err := r.mach.GPUDevice(c); err != nil {
+		reason = gpuReason(err)
+	} else if err := r.mach.GPUHelper(c); err != nil {
+		reason = gpuReason(err)
+	}
+	r.gpu.checked, r.gpu.avail, r.gpu.reason = true, reason == "", reason
+	if reason != "" {
+		r.log.Warn("gpu_clocks is enabled but cannot be used; jobs that set gpu_clocks are refused", "reason", reason)
+	} else {
+		r.log.Info("gpu_clocks is available")
+	}
+	return r.gpu.avail, r.gpu.reason
+}
+
+func gpuReason(err error) string {
+	var g *domain.GPUError
+	if errors.As(err, &g) {
+		return g.Reason
+	}
+	return "unreadable"
+}
+
+// gpuValidate is the check a job document with gpu_clocks passes before it is queued: the
+// feature is usable, and every MHz is a level the device lists (read without privilege).
+func (r *Runner) gpuValidate(ctx context.Context, spec *domain.JobSpec) error {
+	if !spec.GPUWants() {
+		return nil
+	}
+	if ok, reason := r.gpuCheck(ctx); !ok {
+		return &domain.ValidationError{Problems: []string{"gpu_clocks: GPU clocks cannot be set now: " + gpuReasonText(reason)}}
+	}
+	c, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	reading, err := r.mach.GPURead(c)
+	if err != nil {
+		return &domain.ValidationError{Problems: []string{"gpu_clocks: GPU clocks cannot be set now: " + gpuReasonText(gpuReason(err))}}
+	}
+	if problems := spec.GPUCheck(reading); len(problems) > 0 {
+		return &domain.ValidationError{Problems: problems}
+	}
+	return nil
+}
+
+// gpuStart runs when the runner starts: the availability check, and the baseline. With
+// nothing of ours applied the current level and clocks are the baseline; with a setting
+// still marked as applied (a crash, a restart) the stored baseline stays. Reads only.
+func (r *Runner) gpuStart(work context.Context) {
+	if !r.gpuOn() {
+		return
+	}
+	ok, _ := r.gpuCheck(work)
+	if raw, has, _ := r.store.GetSetting(work, keyGPUApplied); has {
+		var m gpuMark
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			r.gpu.mu.Lock()
+			r.gpu.mark = &m
+			r.gpu.mu.Unlock()
+		}
+	}
+	if raw, has, _ := r.store.GetSetting(work, keyGPUBaseline); has {
+		var b domain.GPUBaseline
+		if json.Unmarshal([]byte(raw), &b) == nil {
+			r.gpu.mu.Lock()
+			r.gpu.baseline = &b
+			r.gpu.mu.Unlock()
+		}
+	}
+	if !ok || r.gpuMark() != nil {
+		return
+	}
+	c, cancel := context.WithTimeout(work, 30*time.Second)
+	defer cancel()
+	reading, err := r.mach.GPURead(c)
+	if err != nil {
+		r.log.Warn("the GPU clocks could not be read at start; the baseline is read before the first use", "reason", gpuReason(err))
+		return
+	}
+	b := domain.BaselineOf(reading)
+	raw, _ := json.Marshal(b)
+	_ = r.store.SetSetting(work, keyGPUBaseline, string(raw))
+	r.gpu.mu.Lock()
+	r.gpu.baseline = &b
+	r.gpu.mu.Unlock()
+	r.log.Info("GPU clock baseline recorded", "level", b.Level)
+}
+
+func (r *Runner) gpuMark() *gpuMark {
+	r.gpu.mu.Lock()
+	defer r.gpu.mu.Unlock()
+	return r.gpu.mark
+}
+
+func (r *Runner) gpuMarked(job string, step int) bool {
+	m := r.gpuMark()
+	return m != nil && m.Job == job && m.Step == step
+}
+
+func (r *Runner) setGPUMark(work context.Context, m *gpuMark) error {
+	if m == nil {
+		if err := r.store.DeleteSetting(work, keyGPUApplied); err != nil {
+			return err
+		}
+	} else {
+		raw, _ := json.Marshal(m)
+		if err := r.store.SetSetting(work, keyGPUApplied, string(raw)); err != nil {
+			return err
+		}
+	}
+	r.gpu.mu.Lock()
+	r.gpu.mark = m
+	r.gpu.mu.Unlock()
+	r.changes.bump()
+	return nil
+}
+
+// gpuBaseline returns the stored baseline, reading it from the device when there is none
+// (nothing applied yet). A baseline that cannot be known is "auto".
+func (r *Runner) gpuBaseline(work context.Context) domain.GPUBaseline {
+	r.gpu.mu.Lock()
+	b := r.gpu.baseline
+	r.gpu.mu.Unlock()
+	if b != nil {
+		return *b
+	}
+	nb := domain.GPUBaseline{Level: "auto"}
+	if reading, err := r.mach.GPURead(work); err == nil {
+		nb = domain.BaselineOf(reading)
+	}
+	raw, _ := json.Marshal(nb)
+	_ = r.store.SetSetting(work, keyGPUBaseline, string(raw))
+	r.gpu.mu.Lock()
+	r.gpu.baseline = &nb
+	r.gpu.mu.Unlock()
+	return nb
+}
+
+// gpuWritePlan writes a plan through the helper: the level first, then, for "manual", the
+// masks of the domains that have one.
+func (r *Runner) gpuWritePlan(work context.Context, p domain.GPUPlan) error {
+	if err := r.mach.GPUWrite(work, domain.GPULevelFile, p.Level); err != nil {
+		return err
+	}
+	if p.Level != "manual" {
+		return nil
+	}
+	for _, d := range domain.GPUDomains {
+		if mask := p.Masks[d]; len(mask) > 0 {
+			if err := r.mach.GPUWrite(work, domain.GPUClockFile(d), domain.MaskText(mask)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// gpuVerify reads the device until it shows the plan, or until wait is over. It returns the
+// last difference found, nil once the plan is shown.
+func (r *Runner) gpuVerify(work context.Context, p domain.GPUPlan, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		reading, err := r.mach.GPURead(work)
+		if err != nil {
+			return err
+		}
+		r.gpu.mu.Lock()
+		r.gpu.latest, r.gpu.latestAt = &reading, time.Now()
+		r.gpu.mu.Unlock()
+		verr := p.Verify(reading)
+		if verr == nil || !time.Now().Before(deadline) {
+			return verr
+		}
+		select {
+		case <-time.After(r.gpuPollEvery()):
+		case <-work.Done():
+			return work.Err()
+		}
+	}
+}
+
+// gpuApply sets the clocks a step asks for, verifies them and waits out the settle time.
+// It returns the code of why the step cannot run (gpu_clocks_apply, gpu_clocks_mismatch),
+// or, when the wait was cut short by a cancel or the runner's stop, that outcome.
+func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *domain.GPUClocks, sig laneSig) (code, outcome string, rec *domain.GPUApplied) {
+	reading, err := r.mach.GPURead(work)
+	if err != nil {
+		r.log.Warn("GPU clocks: the device could not be read", "job", job.ID, "reason", gpuReason(err))
+		return domain.CodeGPUApply, "", nil
+	}
+	plan, err := g.Plan(reading)
+	if err != nil {
+		r.log.Warn("GPU clocks: the setting does not fit the device now", "job", job.ID, "cause", errText(err))
+		return domain.CodeGPUApply, "", nil
+	}
+	// the baseline is known before anything is written
+	r.gpuBaseline(work)
+	if err := r.setGPUMark(work, &gpuMark{Job: job.ID, Step: i, At: time.Now().UTC()}); err != nil {
+		r.log.Error("GPU clocks: the applied mark could not be stored", "error", errText(err))
+		return domain.CodeGPUApply, "", nil
+	}
+	if err := r.gpuWritePlan(work, plan); err != nil {
+		r.log.Warn("GPU clocks: a write failed", "job", job.ID, "cause", errText(err))
+		return domain.CodeGPUApply, "", nil
+	}
+	settle := time.Duration(r.cfg.GPUSettle) * time.Second
+	if job.Spec.GPUSettleS != nil {
+		settle = time.Duration(*job.Spec.GPUSettleS) * time.Second
+	}
+	began := time.Now()
+	if err := r.gpuVerify(work, plan, settle); err != nil {
+		var ge *domain.GPUError
+		if errors.As(err, &ge) || errors.Is(err, domain.ErrMachine) {
+			r.log.Warn("GPU clocks: the read-back failed", "job", job.ID, "cause", errText(err))
+			return domain.CodeGPUApply, "", nil
+		}
+		r.log.Warn("GPU clocks: the device does not show what was asked", "job", job.ID, "step", i+1, "difference", errText(err))
+		return domain.CodeGPUMismatch, "", nil
+	}
+	if left := settle - time.Since(began); left > 0 {
+		t := time.NewTimer(left)
+		defer t.Stop()
+		for waiting := true; waiting; {
+			select {
+			case <-t.C:
+				waiting = false
+			case id := <-sig.cancel:
+				if id == job.ID {
+					return "", domain.OutcomeCancelled, nil
+				}
+			case <-ctx.Done():
+				return "", domain.OutcomeInterrupted, nil
+			}
+		}
+	}
+	return "", "", &domain.GPUApplied{Level: plan.Level, MHz: plan.MHz}
+}
+
+// gpuRestore puts the baseline back and reads it back; only then is the mark cleared.
+func (r *Runner) gpuRestore(work context.Context) error {
+	base := r.gpuBaseline(work)
+	if err := r.gpuWritePlan(work, base.Plan()); err != nil {
+		return err
+	}
+	if err := r.gpuVerify(work, base.Plan(), gpuRestoreWait); err != nil {
+		return err
+	}
+	return r.setGPUMark(work, nil)
+}
+
+// gpuRestoreOrFatal restores; a restore that cannot be verified is a fatal error, which
+// halts the runner with an urgent notification.
+func (r *Runner) gpuRestoreOrFatal(work context.Context) error {
+	if err := r.gpuRestore(work); err != nil {
+		r.log.Error("GPU clocks could not be restored", "cause", errText(err))
+		return fatal(domain.CodeGPURestore)
+	}
+	r.log.Info("GPU clocks restored")
+	return nil
+}
+
+// gpuRecover runs at start, after a step an earlier daemon left running was found. With a
+// setting still marked as applied: if that step still runs, the clocks stay and are restored
+// when it ends; otherwise they are restored now.
+func (r *Runner) gpuRecover(work context.Context) error {
+	if !r.gpuOn() || r.gpuMark() == nil {
+		return nil
+	}
+	if m := r.gpuMark(); r.att != nil && r.att.job == m.Job && r.att.step == m.Step {
+		r.log.Info("GPU clocks stay as they are: the step they were set for still runs", "job", m.Job)
+		r.changes.bump()
+		return nil
+	}
+	return r.gpuRestoreOrFatal(work)
+}
+
+// gpuPending restores clocks that are still marked as applied while no step runs (a retry
+// after a halt, say). It runs between jobs.
+func (r *Runner) gpuPending(work context.Context) error {
+	if !r.gpuOn() || r.gpuMark() == nil {
+		return nil
+	}
+	return r.gpuRestoreOrFatal(work)
+}
+
+// gpuSampler samples the clocks at 1 Hz into a step's gpu_clocks.jsonl.
+type gpuSampler struct {
+	stop chan struct{}
+	done chan struct{}
+}
+
+// gpuBegin prepares the GPU side of a step of a job that sets gpu_clocks anywhere. It
+// returns nil when the job has no GPU involvement or this is not a main-lane step, and a
+// code when the step cannot run because the feature cannot be used.
+func (r *Runner) gpuBegin(job *domain.Job, i int, rec *domain.StepResult, fresh bool) (*gpuStep, string) {
+	if job.Spec.LaneName() != domain.LaneMain || !job.Spec.GPUWants() {
+		return nil, ""
+	}
+	if ok, _ := r.gpuCheck(context.Background()); !ok {
+		// a job queued while the feature worked, run while it does not: it does not run
+		// with clocks other than it asked for
+		if fresh {
+			return nil, domain.CodeGPUApply
+		}
+		return nil, ""
+	}
+	g := &gpuStep{eff: job.Spec.GPUFor(i)}
+	if fresh {
+		rec.GPU = &domain.GPURecord{Requested: g.eff}
+		rec.Error = ""
+		_ = os.Remove(filepath.Join(rec.Out, "gpu_clocks.jsonl"))
+	} else if rec.GPU == nil {
+		rec.GPU = &domain.GPURecord{Requested: g.eff}
+	}
+	r.gpu.mu.Lock()
+	r.gpu.requested = g.eff
+	r.gpu.mu.Unlock()
+	r.changes.bump()
+	return g, ""
+}
+
+// gpuSampling starts the 1 Hz sampler of a step that has started.
+func (r *Runner) gpuSampling(work context.Context, g *gpuStep, rec *domain.StepResult) {
+	if g == nil || rec.StartedAt == nil {
+		return
+	}
+	if err := os.MkdirAll(rec.Out, 0o755); err != nil {
+		r.log.Warn("GPU clocks: the step's directory cannot be made; not sampling", "step", rec.Name)
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(rec.Out, "gpu_clocks.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		r.log.Warn("GPU clocks: the sample file cannot be opened; not sampling", "step", rec.Name)
+		return
+	}
+	s := &gpuSampler{stop: make(chan struct{}), done: make(chan struct{})}
+	g.sampler = s
+	start := *rec.StartedAt
+	r.gpu.mu.Lock()
+	r.gpu.sampling = true
+	r.gpu.mu.Unlock()
+	r.changes.bump()
+	take := func() {
+		c, cancel := context.WithTimeout(work, 10*time.Second)
+		reading, err := r.mach.GPURead(c)
+		cancel()
+		if err != nil {
+			return
+		}
+		now := time.Now()
+		sample := domain.GPUSample{T: now.Sub(start).Seconds(), TS: now.UTC().Format(time.RFC3339Nano), Level: reading.Level, MHz: reading.ActiveMap()}
+		if sample.T < 0 {
+			sample.T = 0
+		}
+		_, _ = f.WriteString(sample.Line() + "\n")
+		r.gpu.mu.Lock()
+		r.gpu.latest, r.gpu.latestAt = &reading, now
+		r.gpu.mu.Unlock()
+		r.changes.bump()
+	}
+	go func() {
+		defer close(s.done)
+		defer func() { _ = f.Close() }()
+		tick := time.NewTicker(r.gpuSampleEvery())
+		defer tick.Stop()
+		take()
+		for {
+			select {
+			case <-s.stop:
+				take()
+				return
+			case <-tick.C:
+				take()
+			}
+		}
+	}()
+}
+
+// gpuLeave stops the sampler without restoring: the step is left running for the next daemon.
+func (r *Runner) gpuLeave(g *gpuStep) {
+	if g == nil {
+		return
+	}
+	r.gpuStopSampler(g)
+	r.gpu.mu.Lock()
+	r.gpu.requested = nil
+	r.gpu.mu.Unlock()
+}
+
+func (r *Runner) gpuStopSampler(g *gpuStep) {
+	if g == nil || g.sampler == nil {
+		return
+	}
+	close(g.sampler.stop)
+	<-g.sampler.done
+	g.sampler = nil
+	r.gpu.mu.Lock()
+	r.gpu.sampling = false
+	r.gpu.mu.Unlock()
+	r.changes.bump()
+}
+
+// gpuEnd closes the GPU side of a step that ended (any outcome): the sampler stops, the
+// summary is taken from the samples, and the baseline is put back when the clocks were set
+// for this step. A restore that fails marks the runner to halt.
+func (r *Runner) gpuEnd(work context.Context, job *domain.Job, i int, rec *domain.StepResult, g *gpuStep) {
+	if g == nil {
+		return
+	}
+	r.gpuStopSampler(g)
+	if rec.GPU != nil {
+		if b, err := os.ReadFile(filepath.Join(rec.Out, "gpu_clocks.jsonl")); err == nil {
+			rec.GPU.Samples, rec.GPU.Summary = domain.SummarizeGPUSamples(b)
+		}
+	}
+	if r.gpuMarked(job.ID, i) {
+		if err := r.gpuRestore(work); err != nil {
+			r.log.Error("GPU clocks could not be restored after the step", "job", job.ID, "step", rec.Name, "cause", errText(err))
+			r.gpu.mu.Lock()
+			r.gpu.halt = true
+			r.gpu.mu.Unlock()
+		} else {
+			r.log.Info("GPU clocks restored", "job", job.ID, "step", rec.Name)
+		}
+	}
+	r.gpu.mu.Lock()
+	r.gpu.requested = nil
+	r.gpu.mu.Unlock()
+	r.changes.bump()
+}
+
+// gpuTakeHalt reports, and clears, a failed restore.
+func (r *Runner) gpuTakeHalt() bool {
+	r.gpu.mu.Lock()
+	defer r.gpu.mu.Unlock()
+	h := r.gpu.halt
+	r.gpu.halt = false
+	return h
+}
+
+// gpuTag is a setting in the form a notification can carry (ids and numbers only).
+func gpuTag(g *domain.GPUClocks) string {
+	if g == nil {
+		return ""
+	}
+	if !g.Pins() {
+		return g.EffectiveLevel()
+	}
+	var parts []string
+	for _, d := range domain.GPUDomains {
+		if mhz := g.Clocks[d]; len(mhz) > 0 {
+			s := make([]string, len(mhz))
+			for k, v := range mhz {
+				s[k] = fmt.Sprint(v)
+			}
+			parts = append(parts, d+":"+strings.Join(s, "."))
+		}
+	}
+	tag := strings.Join(parts, "+")
+	if !domain.IDLike(tag) {
+		return "pinned"
+	}
+	return tag
+}
+
+// gpuQueue is the GPU clocks' part of the queue state: nil unless gpu_clocks.enabled.
+// While a step is sampled it shows the latest sample; otherwise a reading made now, reused
+// for a few seconds, and only while no job runs (a job that sets no clocks is not touched).
+func (r *Runner) gpuQueue(ctx context.Context, busy bool) *domain.GPUQueue {
+	if !r.gpuOn() {
+		return nil
+	}
+	ok, reason := r.gpuCheck(ctx)
+	q := &domain.GPUQueue{Available: ok, Reason: reason}
+	if !ok {
+		return q
+	}
+	r.gpu.mu.Lock()
+	q.Pinned, q.Sampling, q.Requested = r.gpu.mark != nil, r.gpu.sampling, r.gpu.requested
+	latest, at := r.gpu.latest, r.gpu.latestAt
+	r.gpu.mu.Unlock()
+	if !q.Sampling && !busy && time.Since(at) > gpuIdleCache {
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		reading, err := r.mach.GPURead(c)
+		cancel()
+		if err == nil {
+			latest = &reading
+			r.gpu.mu.Lock()
+			r.gpu.latest, r.gpu.latestAt = latest, time.Now()
+			r.gpu.mu.Unlock()
+		}
+	}
+	if latest != nil {
+		q.Level, q.Active = latest.Level, latest.ActiveMap()
+	}
+	return q
+}

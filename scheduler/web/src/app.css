@@ -588,6 +588,54 @@ body {
   display: block;
 }
 
+/* the GPU clocks row under the figures: level, the four clocks, a "pinned" badge */
+.ls-gpu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--void-space-2) var(--void-space-6);
+  padding: var(--void-space-3) 0;
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-gpu-clocks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-5);
+  margin: 0;
+}
+
+.ls-gpu-clocks > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-2);
+}
+
+.ls-gpu-clocks dt {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-gpu-clocks dd {
+  margin: 0;
+}
+
+.ls-gpu-clocks small {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-gpu-pin {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--void-space-2);
+}
+
+/* a step's error code sits under its outcome */
+td[data-field="outcome"] .ls-error {
+  display: block;
+}
+
 /* ---------- sections: a heading, then a hairline frame ---------- */
 
 .ls-panel {
@@ -975,6 +1023,15 @@ void-button[data-action="priority"] {
   .ls-summary {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--void-space-5);
+  }
+}
+
+@media (max-width: 600px) {
+  /* the four clocks in two columns, level and badge above */
+  .ls-gpu-clocks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
   }
 }
 

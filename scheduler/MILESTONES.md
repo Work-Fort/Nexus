@@ -413,6 +413,32 @@ So that a step whose tool stops moving is noticed, and so that the page shows th
   queue state), metrics
 - [ ] On the test machine: a real tool's stall is posted and shown on the page (not done in this change)
 
+## 15. GPU clocks
+
+So that a job or a step can pin the AMD GPU's clocks and be compared with another at `auto`.
+
+- [x] Job and step field `gpu_clocks` (`"auto"` or `performance_level`, `sclk`, `mclk`, `fclk`, `socclk`; a
+  clock is an MHz value or a list); the step's replaces the job's; any clock implies `manual`;
+  unmentioned domains get the full mask; `gpu_settle_s`
+- [x] One check for REST, MCP and the command line, reading the device's levels through the machine port:
+  every MHz is a listed level (the refusal names the domain and the offered levels), 1 to 10000 MHz,
+  not in the background lane, refused when `gpu_clocks.enabled` is false
+- [x] Runner (main lane): baseline at start; apply after the server is healthy, read back, settle, sample
+  at 1 Hz into `gpu_clocks.jsonl`; restore and verify after every outcome; an applied mark that
+  survives a restart; `gpu_clocks_mismatch`, `gpu_clocks_apply`, and halt `gpu_clocks_restore` with an
+  urgent ntfy
+- [x] Step record `gpu_clocks` (requested, applied, summary min/mean/max, samples); queue state
+  `gpu_clocks`; `nexus status` line; metrics `nexus_gpu_clocks_applied` and
+  `nexus_gpu_clock_mhz{domain}`
+- [x] Root helper `nexus-gpu-clocks` (stdlib only, static): five files, checked values, driver and path
+  checks, fixed sysfs root; install and sudoers steps in the README
+- [x] Build tasks: `mise run release:ui` builds the page and both binaries; `build:web` and `build:go` exist
+- [x] Page: a GPU clocks row with a "pinned" badge on the queue page; per-step setting and summary on the
+  job page, readable at 390 px
+- [x] Tests: helper, domain validation and masks, service over the fake GPU, configuration, metrics,
+  end to end (a pinned and an auto step in one job; a restart with a pinned step), Playwright
+- [ ] On the test machine: the helper is installed, a pinned and an auto step run in one job, and the clocks read back as requested
+
 ## Later, not scheduled
 
 - Firmware-setup settings that need a reboot (the GPU memory carve-out), driven through the network KVM

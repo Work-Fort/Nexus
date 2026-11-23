@@ -148,7 +148,8 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 
 	var mach domain.Machine
 	shell := machine.ShellConfig{Wrapper: cfg.Machine.SSHWrapper, Unit: cfg.Machine.Unit, Backup: cfg.Machine.Backup,
-		Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout}
+		Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout,
+		GPU: machine.GPUConfig{Device: cfg.GPUClocks.Device, Helper: cfg.GPUClocks.Helper, Sudo: cfg.GPUClocks.Sudo}}
 	switch cfg.Machine.Kind {
 	case "fake":
 		mach, err = machine.NewFake(cfg.Machine.FakeRoot)
@@ -200,6 +201,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(), MachineName: cfg.Machine.Name,
+		GPUSettle: cfg.GPUClocks.SettleSeconds,
 	}, service.Deps{Store: store, Machine: mach, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter})
 	svc.SetStopHook(stopDaemon)

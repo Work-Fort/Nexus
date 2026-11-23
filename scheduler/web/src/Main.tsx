@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, now, order, queue, seq, setHistoryShown, toast } from "./store";
-import { about, clock, duration, relative } from "./format";
+import { about, clock, duration, gpuDomains, gpuWords, relative } from "./format";
 import { Bar, Config, Empty, Icons, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -345,7 +345,66 @@ function Now() {
           </span>
         </div>
       </section>
+      <GpuClocks />
     </>
+  );
+}
+
+// GpuClocks is a compact row under the key figures: the GPU's performance level and the clock
+// each domain runs at, with a "pinned" badge while nexus has a setting applied. It is not
+// there at all while gpu_clocks is off.
+function GpuClocks() {
+  const reason: Record<string, string> = {
+    no_device: "no amdgpu device found",
+    several_devices: "more than one amdgpu device; name one in gpu_clocks.device",
+    device_not_amdgpu: "gpu_clocks.device is not an amdgpu device",
+    helper_missing: "the root helper is not installed",
+    sudo_denied: "sudo does not allow the root helper",
+  };
+  return (
+    <Show when={queue()?.gpu_clocks}>
+      {(g) => (
+        <section class="ls-gpu" data-card="gpu-clocks" aria-label="GPU clocks">
+          <span class="ls-label">GPU clocks</span>
+          <Show
+            when={g().available}
+            fallback={
+              <span class="ls-muted ls-small" data-field="gpu-unavailable">
+                unavailable: {reason[g().reason ?? ""] ?? "not readable"}
+              </span>
+            }
+          >
+            <span class="ls-gpu-level ls-mono" data-field="gpu-level">
+              {g().level || "–"}
+            </span>
+            <dl class="ls-gpu-clocks" aria-label="Clock in use, MHz">
+              <For each={[...gpuDomains]}>
+                {(d) => (
+                  <div data-domain={d}>
+                    <dt>{d}</dt>
+                    <dd class="ls-num" data-field={"gpu-" + d}>
+                      {g().active?.[d] ?? "–"} <small>MHz</small>
+                    </dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+            <Show when={g().pinned}>
+              <span class="ls-gpu-pin">
+                <void-badge color="info" variant="outline" data-field="gpu-pinned" title="nexus has a GPU clock setting applied; it is put back when the step ends.">
+                  pinned
+                </void-badge>
+                <Show when={g().requested}>
+                  <span class="ls-small ls-muted" data-field="gpu-requested">
+                    {gpuWords(g().requested)}
+                  </span>
+                </Show>
+              </span>
+            </Show>
+          </Show>
+        </section>
+      )}
+    </Show>
   );
 }
 

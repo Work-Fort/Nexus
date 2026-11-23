@@ -198,6 +198,18 @@ func (s *scrape) Collect(ch chan<- prometheus.Metric) {
 		gauge(ch, "nexus_mem_available_bytes", "Available memory on the test machine as the guard last read it. Absent while no step runs.", *q.MemAvailableGiB*gib)
 	}
 
+	// the GPU clocks, when gpu_clocks is enabled and usable
+	if g := q.GPUClocks; g != nil && g.Available {
+		gauge(ch, "nexus_gpu_clocks_applied", "1 while nexus has a GPU clock setting applied that is not the baseline; 0 otherwise.", flag(g.Pinned))
+		if g.Sampling {
+			for _, d := range domain.GPUDomains {
+				if mhz, ok := g.Active[d]; ok {
+					gauge(ch, "nexus_gpu_clock_mhz", "The GPU clock of a domain (sclk, mclk, fclk, socclk) as last sampled, in MHz. Absent while no step is sampled.", float64(mhz), "domain", d)
+				}
+			}
+		}
+	}
+
 	// what is installed
 	kind, state := id(q.Installed, "unknown"), ""
 	if q.Installed == "state" {

@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, exact, flatten } from "./format";
+import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords } from "./format";
 import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -105,6 +105,8 @@ export function JobView(props: { id: string }) {
     for (const row of spanRows()) for (const k of Object.keys(row.data)) seen.add(k);
     return [...seen];
   });
+  // the steps that have GPU clock data: the setting they ran with, and what was read back
+  const gpuSteps = () => (job()?.run.steps ?? []).filter((s) => s.gpu_clocks);
   const journal = () => Object.entries(job()?.run.journal?.counts ?? {}).sort();
   const isNumber = (v: string | undefined) => v !== undefined && v !== "" && !isNaN(Number(v));
 
@@ -327,6 +329,11 @@ export function JobView(props: { id: string }) {
                             </td>
                             <td data-label="Outcome" data-field="outcome">
                               <State state={s.outcome} fallback="waiting" />
+                              <Show when={s.error}>
+                                <span class="ls-mono ls-small ls-error" data-field="step-error" title="The GPU clocks could not be set as asked, so the step did not run.">
+                                  {s.error}
+                                </span>
+                              </Show>
                             </td>
                             <td class="ls-right ls-num" data-label="Exit code" data-field="exit">
                               {s.exit ?? ""}
@@ -352,6 +359,47 @@ export function JobView(props: { id: string }) {
                 </void-table>
               </Show>
             </Panel>
+
+            <Show when={gpuSteps().length > 0}>
+              <Panel card="gpu-clocks" count={gpuSteps().length} title="GPU clocks" flush meta="MHz read at 1 Hz">
+                <void-table class="ls-table ls-cards">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Step</th>
+                        <th>Asked</th>
+                        <For each={[...gpuDomains]}>{(d) => <th class="ls-right">{d}</th>}</For>
+                        <th class="ls-right">Samples</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={gpuSteps()}>
+                        {(s) => (
+                          <tr data-step={s.name}>
+                            <td class="ls-mono" data-label="Step">
+                              {s.name}
+                            </td>
+                            <td data-label="Asked" data-field="gpu-requested">
+                              {gpuWords(s.gpu_clocks?.requested) || <span class="ls-muted">as it was</span>}
+                            </td>
+                            <For each={[...gpuDomains]}>
+                              {(d) => (
+                                <td class="ls-right ls-num" data-label={d} data-field={"gpu-" + d}>
+                                  {gpuStat(s.gpu_clocks?.summary?.[d])}
+                                </td>
+                              )}
+                            </For>
+                            <td class="ls-right ls-num" data-label="Samples" data-field="gpu-samples">
+                              {s.gpu_clocks?.samples ?? ""}
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </void-table>
+              </Panel>
+            </Show>
 
             <Panel card="results" count={spanRows().length} title="Results" flush meta={`${spanRows().length} spans · numbers, booleans and short ids only`}>
               <Show

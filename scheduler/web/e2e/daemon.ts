@@ -36,7 +36,7 @@ export class Daemon {
   env: NodeJS.ProcessEnv = {};
 
   // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
-  static async create(options: { stallMinutes?: number } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -52,6 +52,14 @@ export class Daemon {
       join(machine, "mock_cmd.json"),
       JSON.stringify(["python3", "-I", join(root, "testdata", "mock_gufo.py"), "--port", "{port}", "--slots", "{slots}", "--n-ctx", "{n_ctx}", "--gufo"]),
     );
+    if (options.gpu) {
+      // a fake amdgpu device in the machine directory: generic levels, one active level per domain
+      const g = join(machine, "gpu");
+      mkdirSync(g, { recursive: true });
+      writeFileSync(join(g, "power_dpm_force_performance_level"), "auto\n");
+      const tables: Record<string, number[]> = { sclk: [600, 1500, 2500], mclk: [400, 800, 1000], fclk: [400, 1000, 1600], socclk: [600, 900, 1200] };
+      for (const [dom, mhz] of Object.entries(tables)) writeFileSync(join(g, "pp_dpm_" + dom), mhz.map((v, i) => `${i}: ${v}Mhz${i === 0 ? " *" : ""}\n`).join(""));
+    }
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
     writeFileSync(
       join(d.dir, "config", "nexus", "config.yaml"),
@@ -82,7 +90,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-tools:
+${options.gpu ? "gpu_clocks:\n  enabled: true\n  settle_seconds: 0\n" : ""}tools:
   multi:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

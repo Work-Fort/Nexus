@@ -61,6 +61,11 @@ type Config struct {
 	MachineName string
 	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
 	Now func() time.Time
+	// GPUSettle is gpu_clocks.settle_seconds. GPUSample is the interval of the clock
+	// sampler (1 s when 0); GPUPoll the interval of the read-back (250 ms when 0).
+	GPUSettle int
+	GPUSample time.Duration
+	GPUPoll   time.Duration
 }
 
 // Deps are the ports the service and the runner use.
@@ -186,13 +191,26 @@ func (s *Service) Warnings(ctx context.Context, spec *domain.JobSpec) []string {
 }
 
 // Validate checks a job document without storing it.
-func (s *Service) Validate(_ context.Context, raw []byte) (*domain.JobSpec, error) {
-	return domain.ParseJob(raw, s.cfg.Policy)
+func (s *Service) Validate(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
+	return s.parse(ctx, raw)
+}
+
+// parse is the one check of a job document: its syntax and the policy (domain.ParseJob),
+// then, for a job that sets GPU clocks, the device (clocks it offers, feature usable).
+func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
+	spec, err := domain.ParseJob(raw, s.cfg.Policy)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.runner.gpuValidate(ctx, spec); err != nil {
+		return nil, err
+	}
+	return spec, nil
 }
 
 // Submit checks a job document and queues it.
 func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
-	spec, err := domain.ParseJob(raw, s.cfg.Policy)
+	spec, err := s.parse(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +227,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 
 // Render shows the unit a job document would install. It changes nothing on the test machine.
 func (s *Service) Render(ctx context.Context, raw []byte) (*RenderResult, error) {
-	spec, err := domain.ParseJob(raw, s.cfg.Policy)
+	spec, err := s.parse(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -455,6 +473,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
 	q.UIBuild = s.cfg.UIBuild
+	q.GPUClocks = s.runner.gpuQueue(ctx, q.CurrentJob != "")
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
 		// the image of a unit nobody here rendered is not known

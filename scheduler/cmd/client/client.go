@@ -236,6 +236,15 @@ func Commands(base func() string) []*cobra.Command {
 				return err
 			}
 			printJSON(cmd.OutOrStdout(), b)
+			if len(args) == 0 {
+				// the queue's JSON stays on stdout; the GPU clocks get one line of their own on stderr
+				var q struct {
+					GPU *domain.GPUQueue `json:"gpu_clocks"`
+				}
+				if json.Unmarshal(b, &q) == nil && q.GPU != nil {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), GPULine(q.GPU))
+				}
+			}
 			return nil
 		}}
 
@@ -536,4 +545,30 @@ func printTools(w io.Writer, f domain.JobFormat) {
 			_, _ = fmt.Fprintf(w, "  %-22s %s\n", "builds images", "yes")
 		}
 	}
+}
+
+// GPULine is the one line "nexus status" prints for the GPU clocks.
+func GPULine(g *domain.GPUQueue) string {
+	if !g.Available {
+		return "gpu clocks: unavailable (" + g.Reason + ")"
+	}
+	line := "gpu clocks: " + g.Level
+	if line == "gpu clocks: " {
+		line = "gpu clocks: level unknown"
+	}
+	for _, d := range domain.GPUDomains {
+		if mhz, ok := g.Active[d]; ok {
+			line += fmt.Sprintf(" %s %d", d, mhz)
+		}
+	}
+	if len(g.Active) > 0 {
+		line += " MHz"
+	}
+	if g.Pinned {
+		line += "; pinned by nexus"
+		if g.Requested != nil {
+			line += " (" + g.Requested.Short() + ")"
+		}
+	}
+	return line
 }

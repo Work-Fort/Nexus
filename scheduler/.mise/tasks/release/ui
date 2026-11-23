@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Build the static nexus binary with the web page embedded (the ui build tag) into build/"
+#MISE description="Build the web page, then the static nexus binary with it embedded (the ui build tag) and nexus-gpu-clocks, into build/"
 #MISE depends=["build:web"]
 set -euo pipefail
 
 mkdir -p build
-CGO_ENABLED=0 go build -tags ui -trimpath \
-    -ldflags "-s -w -X nexus/cmd.Version=$(git describe --always --dirty 2>/dev/null || echo dev)" \
-    -o build/nexus .
+version="${NEXUS_VERSION:-$(git describe --always --dirty 2>/dev/null || echo dev)}"
+CGO_ENABLED=0 go build -tags ui -trimpath -ldflags "-s -w -X nexus/cmd.Version=${version}" -o build/nexus .
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/nexus-gpu-clocks ./cmd/nexus-gpu-clocks

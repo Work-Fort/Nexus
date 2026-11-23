@@ -38,6 +38,10 @@ type JobSpec struct {
 	Steps  []Step     `json:"steps"`
 	Guards Guards     `json:"guards"`
 	Notify Notify     `json:"notify"`
+	// GPUClocks pins the GPU's clocks for every step of the job (a step's own setting
+	// replaces it); GPUSettleS overrides gpu_clocks.settle_seconds. Main lane only.
+	GPUClocks  *GPUClocks `json:"gpu_clocks,omitempty"`
+	GPUSettleS *int       `json:"gpu_settle_s,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
@@ -181,6 +185,8 @@ type Step struct {
 	// StallFailMin: a step whose progress has not moved for this many minutes, once it is
 	// flagged stalled (limits.stall_minutes), is stopped with outcome "stalled". 0: never.
 	StallFailMin float64 `json:"stall_fail_min,omitempty"`
+	// GPUClocks is the GPU clock setting of this step; it replaces the job's entirely.
+	GPUClocks *GPUClocks `json:"gpu_clocks,omitempty"`
 }
 
 // Guards stop a step when the test machine runs low on memory or time runs out.
@@ -295,6 +301,12 @@ type StepResult struct {
 	// StalledSince: set while the step is flagged stalled (limits.stall_minutes): when its
 	// progress last moved. It stays after the step ends, as the record of the stall.
 	StalledSince *time.Time `json:"stalled_since,omitempty"`
+	// Error is the code of why the step did not run or end as asked, when it is not the
+	// tool's own failure: gpu_clocks_apply or gpu_clocks_mismatch.
+	Error string `json:"error,omitempty"`
+	// GPU records the GPU clocks of the step: what was asked, what was written, and the
+	// least, mean and greatest clock seen (see <step dir>/gpu_clocks.jsonl).
+	GPU *GPURecord `json:"gpu_clocks,omitempty"`
 }
 
 // Final reports whether the step needs no more work.
@@ -431,6 +443,8 @@ type QueueState struct {
 	NotificationsWaiting int          `json:"notifications_waiting"`
 	NotificationsCause   string       `json:"notifications_cause,omitempty"`
 	Run                  *RunProgress `json:"run,omitempty"`
+	// GPUClocks: the GPU's clocks, when gpu_clocks.enabled; nil otherwise.
+	GPUClocks *GPUQueue `json:"gpu_clocks,omitempty"`
 }
 
 // MachineState is what the runner remembers about the unit on the test machine.

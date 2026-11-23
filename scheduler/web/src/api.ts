@@ -22,6 +22,34 @@ export interface JobSummary {
   finished_at?: string;
 }
 
+// A GPU clock setting: "auto", or a performance level and the clocks to pin (MHz).
+export type GpuClocks = "auto" | { performance_level?: string; sclk?: number | number[]; mclk?: number | number[]; fclk?: number | number[]; socclk?: number | number[] };
+
+// The GPU clocks of the queue state, present when gpu_clocks.enabled.
+export interface GpuQueue {
+  available: boolean;
+  reason?: string; // why not, as an id: no_device, helper_missing, ...
+  level?: string;
+  active?: Record<string, number>; // MHz per domain: sclk, mclk, fclk, socclk
+  pinned: boolean; // nexus has a clock setting applied
+  sampling?: boolean; // a step is being sampled now
+  requested?: GpuClocks; // the running step's setting
+}
+
+export interface GpuStat {
+  min: number;
+  mean: number;
+  max: number;
+}
+
+// What a step records about the GPU clocks: numbers and ids only.
+export interface GpuRecord {
+  requested?: GpuClocks;
+  applied?: { level: string } & Record<string, number[] | string>;
+  summary?: Record<string, GpuStat>;
+  samples: number;
+}
+
 export interface QueueEntry extends JobSummary {
   index: number;
   restart_before: boolean;
@@ -193,6 +221,7 @@ export interface QueueState {
   background_pending?: number;
   background_slots?: number;
   background_waiting?: BackgroundWait[];
+  gpu_clocks?: GpuQueue;
   counts: Record<string, number>;
 }
 
@@ -207,6 +236,8 @@ export interface StepResult {
   spans: number;
   progress?: StepProgress;
   stalled_since?: string;
+  error?: string; // gpu_clocks_apply or gpu_clocks_mismatch: the clocks could not be set, the step did not run
+  gpu_clocks?: GpuRecord;
 }
 
 export interface JobDetail {

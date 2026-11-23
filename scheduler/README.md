@@ -26,16 +26,21 @@ not loopback, and the queue state says so (`open_listen`).
 Go is pinned in `mise.toml`. Use mise so the pinned version is the one that builds:
 
 ```
-cd docs/inference/nexus
+cd <the nexus checkout>
 CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o ~/.local/bin/nexus .
+CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o build/nexus-gpu-clocks ./cmd/nexus-gpu-clocks
 ```
 
-Or `mise run build:go`, which writes `build/nexus`. That binary has no web page.
+Or `mise run build:go`, which writes `build/nexus` and `build/nexus-gpu-clocks`. Those
+binaries have no web page. `nexus-gpu-clocks` is the small root helper for GPU clocks (see
+"GPU clocks"); it is needed only when `gpu_clocks.enabled` is true.
 
 To build the binary with the web page inside it (the one to install on the test machine):
 
 ```
-mise run release:ui      # builds web/dist with Vite, then go build -tags ui into build/nexus
+mise run release:ui      # builds web/dist with Vite (mise run build:web), then go build -tags ui
+                         # into build/nexus, and build/nexus-gpu-clocks beside it
+NEXUS_VERSION=<commit sha> mise run release:ui   # to stamp the version the binary reports
 ```
 
 Node and pnpm are pinned in `mise.toml` too. Either way the binary is one static file that
@@ -460,6 +465,100 @@ does not change the order of the main lane, and it does not keep a server state 
   page's pending list are the main lane's.
 - **Configuration.** `limits.background_tools` and `limits.background_slots` (see
   `config.example.yaml`). Changing them takes effect when the daemon restarts.
+
+## GPU clocks
+
+A job, or one of its steps, can pin the AMD GPU's clocks for the run, so that two steps can be
+compared at different clocks with everything else equal. It is off by default.
+
+```json
+{
+ "id": "mclk-ab",
+ "owner": "kaz",
+ "server": "baseline",
+ "gpu_clocks": "auto",
+ "steps": [
+  {"tool": "bench", "args": ["exp1"], "gpu_clocks": {"mclk": 1000, "fclk": [1000, 1600]}},
+  {"tool": "bench", "args": ["exp1"]}
+ ]
+}
+```
+
+(`bench` stands for any allowlisted tool; the MHz values are examples.) The first step runs with the
+memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the second runs at `auto`.
+
+- **A value** is `"auto"` or an object with any of `performance_level`, `sclk`, `mclk`, `fclk`,
+  `socclk`. A clock is one MHz value or a list of them. Any clock implies `manual`; a clock with a
+  `performance_level` other than `manual` is refused; an empty object is refused. A domain you do not
+  name gets every level the device lists (the full mask) under `manual`.
+- **Job and step.** A step's `gpu_clocks` replaces the job's entirely (it does not merge). A step
+  without one runs with the job's. A job with none anywhere never touches the GPU files.
+- **`gpu_settle_s`** (job field, 0 to 60, default `gpu_clocks.settle_seconds`): the wait after the
+  clocks read back as asked and before the step starts.
+- **Checks at submit, validate and dry run** (one place, shared by REST, MCP and the command line):
+  every MHz must be a level the device lists (the refusal names the domain and the offered levels,
+  for example `mclk: 900 MHz is not a level of this device (offered: 400, 800, 1000)`); MHz run from
+  1 to 10000; a background job may not set clocks; a disabled or unusable feature refuses.
+
+### What the runner does with them (main lane only)
+
+1. At daemon start, when no pin is marked as applied, it records the **baseline**: the performance
+   level and the clocks in use. Sysfs does not show a written mask, so for a `manual` baseline the
+   active levels are what is recorded and restored.
+2. For a step with clocks: after the server is healthy and before the step starts, it marks the pin
+   as applied (persisted), writes the level, then the four masks, reads them back, and waits the
+   settle time. A mismatch or a helper failure means the step does not run: its record has
+   `error: gpu_clocks_mismatch` or `gpu_clocks_apply`, outcome `failed`.
+3. While the step runs it reads the clocks once a second into `<step dir>/gpu_clocks.jsonl`
+   (`{"t":12.003,"ts":"...","level":"manual","sclk":1500,"mclk":1000,"fclk":1600,"socclk":900}`).
+4. After every outcome of the step (done, failed, cancelled, timeout, guard, pause) it restores
+   the baseline and verifies it. If that fails it posts an urgent ntfy message (priority 5) and halts
+   with `gpu_clocks_restore`; `nexus unhalt` after fixing it.
+5. After a daemon restart with a pin marked: if the pinned step still runs and is taken over, the
+   clocks are kept and restored when it ends; otherwise they are restored at once.
+
+The step record has `gpu_clocks: {"requested", "applied", "summary": {"mclk": {"min","mean","max"}, ...},
+"samples"}`. The queue state and `nexus status` have `gpu_clocks`: `available`, `reason`, `level`,
+`active` (MHz per domain), `pinned`, `sampling`, `requested`; `status` prints one line for it on
+stderr. Metrics: `nexus_gpu_clocks_applied` (1 while a pin is applied) and
+`nexus_gpu_clock_mhz{domain}` (while a step is sampled). The page has a "GPU clocks" row with a
+"pinned" badge, and the job page lists what each step asked for and the least, mean and greatest
+clock per domain.
+
+### Configuration
+
+```yaml
+gpu_clocks:
+  enabled: false                                # default; a job that sets gpu_clocks is refused
+  helper: /usr/local/libexec/nexus-gpu-clocks
+  device: ""                                    # PCI address; empty finds the one amdgpu device
+  settle_seconds: 2                             # 0 to 60
+  sudo: sudo                                    # the command that runs the helper as root
+```
+
+### Installing the helper
+
+The daemon never writes to sysfs itself. It runs `sudo -n <helper> set <pci-address> <file> <value>`.
+Build `nexus-gpu-clocks` (see Build), then on the machine, as root:
+
+```
+install -o root -g root -m 0755 build/nexus-gpu-clocks /usr/local/libexec/nexus-gpu-clocks
+visudo -f /etc/sudoers.d/nexus-gpu-clocks
+```
+
+with this one line in the drop-in (replace `nexus-user` with the account the daemon runs as):
+
+```
+nexus-user ALL=(root) NOPASSWD: /usr/local/libexec/nexus-gpu-clocks
+```
+
+The helper is stdlib-only and static. It can write exactly these files of one amdgpu device, and
+nothing else: `power_dpm_force_performance_level` (`auto`, `manual`, `high`, `low`, `profile_peak`) and `pp_dpm_sclk`, `pp_dpm_mclk`, `pp_dpm_fclk`,
+`pp_dpm_socclk` (level indices, written as a mask of indices the file lists). It refuses, with exit
+status 2: a wrong argument count; an address that is not `dddd:dd:dd.d`; a device whose driver is not
+`amdgpu`; any file outside those five; a value that is empty, malformed, or an index the file does not
+list; a file whose symbolic links lead out of the device's directory. A failed write exits 3. The
+sysfs root is fixed in the binary (`/sys`); no flag or variable changes it.
 
 ## Commands
 
@@ -1144,9 +1243,11 @@ Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
 (memory could not be read), `timeout`, `cancelled`, `invalid_job`, `crash_not_resumable`,
 `too_many_resumes`, `companion_stop` (a companion unit did not stop), `image_absent` (a
 locally built image is not in the machine's store), `server_not_stopped` (the model server
-did not stop for a job that runs with it stopped). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
+did not stop for a job that runs with it stopped). On a step: `gpu_clocks_mismatch` (the clocks did not
+read back as asked) and `gpu_clocks_apply` (the helper failed); the step did not run. Halt codes: `foreign_unit`, `backup_sha_mismatch`,
 `backup_read_mismatch`, `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`,
-`companion_restore` (a companion unit did not start again), `remote_error` (the test
+`companion_restore` (a companion unit did not start again), `gpu_clocks_restore` (the GPU clocks could
+not be put back), `remote_error` (the test
 machine could not be reached).
 
 ## Layout
@@ -1154,6 +1255,7 @@ machine could not be reached).
 ```
 main.go                  entry point
 cmd/                     command wiring: root, daemon, mcpbridge, client verbs
+cmd/nexus-gpu-clocks/ the root helper for GPU clocks (its own binary, stdlib only)
 internal/config/         configuration (koanf) and XDG paths
 internal/domain/         types, job rules, unit rendering, result cleaning, ports
 internal/service/        the job service and the runner

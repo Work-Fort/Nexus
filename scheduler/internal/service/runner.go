@@ -53,6 +53,9 @@ type Runner struct {
 	keepStopped []string
 	left        atomic.Bool // a main step was left running when the runner stopped
 
+	// gpu: the GPU clocks (see gpuclocks.go).
+	gpu gpuState
+
 	// stopJob: this stop was asked to end the running job too (see Service.StopDaemon).
 	stopJob atomic.Bool
 }
@@ -209,9 +212,16 @@ func (r *Runner) Run(ctx context.Context) {
 		r.log.Error("load machine state", "error", err)
 	}
 	r.log.Info("runner started")
+	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is
 	// taken over as it is, and the model server is not touched.
-	if job := r.reattach(work); job != nil {
+	job := r.reattach(work)
+	// clocks still marked as applied by a daemon that ended: kept while their step runs,
+	// else put back now
+	if err := r.gpuRecover(work); err != nil {
+		r.halt(work, err)
+	}
+	if job != nil {
 		if err := r.runJob(ctx, work, job, true); err != nil {
 			r.halt(work, err)
 		}
@@ -273,6 +283,9 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 		_, err := r.restoreIdle(work, false)
 		return false, err
 	}
+	if err := r.gpuPending(work); err != nil {
+		return false, err
+	}
 	job, err := r.recover(work)
 	if err != nil {
 		return false, err
@@ -321,6 +334,11 @@ func (r *Runner) halt(work context.Context, err error) {
 	if code != domain.CodeForeignUnit {
 		if _, rerr := r.restoreBaseline(work, true); rerr == nil {
 			r.log.Info("baseline is in place after the fatal error")
+		}
+	}
+	if r.gpuMark() != nil && code != domain.CodeGPURestore {
+		if rerr := r.gpuRestore(work); rerr == nil {
+			r.log.Info("GPU clocks are restored after the fatal error")
 		}
 	}
 	r.log.Error("runner halted", "code", code, "cause", errText(err))
@@ -827,9 +845,13 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		rec.Unit, rec.StatusFile, rec.Attached = "", "", 0
 	}
 
+	// gp is the GPU side of the step (nil without GPU clocks): sampled while the step runs,
+	// the baseline put back when it ends, whatever the outcome
+	var gp *gpuStep
 	finish := func(outcome string) string {
 		end := time.Now().UTC()
 		rec.PID, rec.FinishedAt, rec.Outcome = 0, &end, outcome
+		r.gpuEnd(work, job, i, rec, gp)
 		r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", outcome, "exit", rec.Exit)
 		if outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused {
 			r.rec.StepFinished(rec.Tool, outcome)
@@ -849,6 +871,12 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			if rec.Exit != nil {
 				body["exit"] = *rec.Exit
 			}
+			if rec.GPU != nil && rec.GPU.Requested != nil {
+				body["clocks"] = gpuTag(rec.GPU.Requested)
+			}
+			if rec.Error != "" {
+				body["error"] = rec.Error
+			}
 			r.notify(work, job.Spec.Notify.Topic, "step finished "+job.ID+"/"+rec.Name, body, prio)
 		}
 		return outcome
@@ -861,9 +889,29 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		sig.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
 		_ = r.store.UpdateJob(work, job)
 		r.log.Info("step taken over", "job", job.ID, "step", rec.Name, "pid", rec.PID, "unit", rec.Unit)
+		gp, _ = r.gpuBegin(job, i, rec, false)
+		r.gpuSampling(work, gp, rec)
 	} else {
 		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
 			return finish(domain.OutcomeCancelled)
+		}
+		// GPU clocks: set, read back and settled before the step starts, never during the
+		// model's load and never while a step of the job runs
+		var refuse string
+		if gp, refuse = r.gpuBegin(job, i, rec, true); refuse != "" {
+			rec.Error = refuse
+			return finish(domain.OutcomeFailed)
+		}
+		if gp != nil && gp.eff != nil {
+			code, stop, applied := r.gpuApply(ctx, work, job, i, gp.eff, sig)
+			switch {
+			case code != "":
+				rec.Error = code
+				return finish(domain.OutcomeFailed)
+			case stop != "":
+				return finish(stop)
+			}
+			rec.GPU.Applied = applied
 		}
 		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: tool.Env, LogPath: rec.Log, MaxSeconds: int(limit * 60)}
 		if r.steps.Detached() {
@@ -883,6 +931,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		sig.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
 		_ = r.store.UpdateJob(work, job)
 		r.log.Info("step started", "job", job.ID, "step", rec.Name, "pid", rec.PID)
+		r.gpuSampling(work, gp, rec)
 	}
 
 	deadline := rec.StartedAt.Add(time.Duration(limit * float64(time.Minute)))
@@ -1012,6 +1061,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 				r.collectSpans(work, job, rec, seen)
 				r.readProgress(rec)
 				r.left.Store(true)
+				r.gpuLeave(gp) // the clocks stay: the next daemon takes the step over and restores them
 				r.log.Info("step left running", "job", job.ID, "step", rec.Name, "pid", rec.PID, "unit", rec.Unit)
 				return outcomeLeft
 			}
@@ -1208,6 +1258,16 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			}
 			outcome := r.runStep(ctx, work, job, i, jobDeadline, taken, r.mainSig())
 			_ = r.store.UpdateJob(work, job)
+			if r.gpuTakeHalt() {
+				// the GPU clocks could not be put back: the job ends here and the runner halts
+				for k := range job.Run.Steps {
+					if rk := &job.Run.Steps[k]; !rk.Final() && rk.Outcome != domain.OutcomePaused {
+						rk.Outcome = domain.OutcomeSkipped
+					}
+				}
+				_ = r.finish(work, job, domain.JobFailed, domain.CodeGPURestore, true)
+				return fatal(domain.CodeGPURestore)
+			}
 			switch outcome {
 			case outcomeLeft:
 				return nil // the step runs on; the next daemon takes it over

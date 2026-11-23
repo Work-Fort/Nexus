@@ -1279,3 +1279,66 @@ test("29 the background lane, and a step whose progress stops", async ({ page })
     await s.stop();
   }
 });
+
+test("30 GPU clocks: the row, a pinned step, and the job's settings and summary", async ({ page }) => {
+  const s = await Daemon.create({ gpu: true });
+  try {
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const row = page.locator("[data-card='gpu-clocks']");
+    await expect(row).toBeVisible();
+    await expect(row.locator("[data-field='gpu-level']")).toHaveText("auto");
+    await expect(row.locator("[data-field='gpu-mclk']")).toContainText("400");
+    await expect(row.locator("[data-field='gpu-pinned']")).toHaveCount(0);
+    await shot(page, "30b-gpu-idle");
+
+    const steps = [
+      { tool: "fake", args: ["exp1", "--spans", "12", "--sleep", "0.5"], gpu_clocks: { mclk: 1000, fclk: 1600 } },
+      { tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.2"], gpu_clocks: "auto" },
+    ];
+    await s.submit({ id: "ab", owner: "walk", server: "baseline", steps });
+    await expect(row.locator("[data-field='gpu-pinned']")).toBeVisible({ timeout: 30_000 });
+    await expect(row.locator("[data-field='gpu-level']")).toHaveText("manual");
+    await expect(row.locator("[data-field='gpu-mclk']")).toContainText("1000");
+    await expect(row.locator("[data-field='gpu-fclk']")).toContainText("1600");
+    await expect(row.locator("[data-field='gpu-requested']")).toContainText("mclk 1000");
+    await shot(page, "30a-gpu-pinned");
+    const found = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    expect(found.violations.map((v) => `${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(";")}`)).toEqual([]);
+
+    await s.waitJob("ab", "done");
+    await expect(row.locator("[data-field='gpu-pinned']")).toHaveCount(0, { timeout: 15_000 });
+    await expect(row.locator("[data-field='gpu-level']")).toHaveText("auto");
+    await page.goto(s.url + "/ui/#/job/ab");
+    const panel = page.locator("[data-card='gpu-clocks']");
+    await expect(panel).toBeVisible();
+    const pinned = panel.locator("tr[data-step]").nth(0);
+    const auto = panel.locator("tr[data-step]").nth(1);
+    await expect(pinned.locator("[data-field='gpu-requested']")).toHaveText("mclk 1000 · fclk 1600");
+    await expect(pinned.locator("[data-field='gpu-mclk']")).toHaveText("1000");
+    await expect(pinned.locator("[data-field='gpu-fclk']")).toHaveText("1600");
+    await expect(auto.locator("[data-field='gpu-requested']")).toHaveText("auto");
+    await expect(auto.locator("[data-field='gpu-mclk']")).toHaveText("400");
+    await shot(page, "30c-gpu-job");
+    const found2 = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    expect(found2.violations.map((v) => `${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(";")}`)).toEqual([]);
+
+    // a narrow window: nothing runs past the edge, and the settings are still readable
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(pinned.locator("[data-field='gpu-requested']")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, "30d-gpu-job-narrow");
+    await page.goto(s.url + "/ui/");
+    await expect(row).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, "30e-gpu-idle-narrow");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("31 without gpu_clocks the page has no GPU row", async ({ page }) => {
+  await open(page);
+  await expect(page.locator("[data-card='gpu-clocks']")).toHaveCount(0);
+});

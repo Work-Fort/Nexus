@@ -24,6 +24,7 @@ type ShellConfig struct {
 	Backup  string        // backup path, relative to that home directory
 	Service string        // the systemd user service
 	Timeout time.Duration // per command
+	GPU     GPUConfig     // the GPU clocks (see gpu.go)
 }
 
 // Shell controls the test machine with a fixed set of bash commands. It has two forms: local
@@ -35,6 +36,7 @@ type Shell struct {
 	cfg  ShellConfig
 	pre  string
 	argv func(script string) []string
+	gpu  gpuShell
 }
 
 var _ domain.Machine = (*Shell)(nil)
@@ -80,7 +82,10 @@ func newShell(cfg ShellConfig, argv func(string) []string) (*Shell, error) {
 		cfg.Timeout = time.Minute
 	}
 	pre := fmt.Sprintf(`set -u; U="$HOME/%s"; B="$HOME/%s"; S=%s; `, cfg.Unit, cfg.Backup, cfg.Service)
-	return &Shell{cfg: cfg, pre: pre, argv: argv}, nil
+	if cfg.GPU.Sudo == "" {
+		cfg.GPU.Sudo = "sudo"
+	}
+	return &Shell{cfg: cfg, pre: pre, argv: argv, gpu: gpuShell{cfg: cfg.GPU}}, nil
 }
 
 // run executes one fixed script. Exit status 255 is ssh itself failing and is retried.

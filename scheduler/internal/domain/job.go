@@ -96,6 +96,8 @@ type Policy struct {
 	// StallMinutes: limits.stall_minutes. A running step whose progress has not moved for
 	// this long is flagged stalled. 0 turns the check off.
 	StallMinutes float64
+	// GPUClocks: gpu_clocks.enabled. While false, a job that sets gpu_clocks is refused.
+	GPUClocks bool
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -142,7 +144,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -202,6 +204,26 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	steps, problems := parseSteps(doc["steps"], p)
 	errs = append(errs, problems...)
 	job.Steps = steps
+	if v, ok := doc["gpu_clocks"]; ok {
+		g, problems := parseGPUClocks(v, "gpu_clocks")
+		errs = append(errs, problems...)
+		job.GPUClocks = g
+	}
+	if v, ok := doc["gpu_settle_s"]; ok {
+		n, ok := strictInt(v)
+		if !ok || n < 0 || n > GPUSettleMax {
+			errs = append(errs, fmt.Sprintf("gpu_settle_s: a whole number of seconds from 0 to %d", GPUSettleMax))
+		}
+		job.GPUSettleS = &n
+	}
+	if job.GPUWants() || job.GPUSettleS != nil {
+		switch {
+		case background:
+			errs = append(errs, "gpu_clocks: a background job may not set GPU clocks (the background lane never touches the machine's hardware state)")
+		case !p.GPUClocks:
+			errs = append(errs, "gpu_clocks: the feature is off on this daemon (gpu_clocks.enabled is false), so a job cannot set GPU clocks")
+		}
+	}
 	if background {
 		for i, st := range steps {
 			if !contains(p.BackgroundTools, st.Tool) {
@@ -653,12 +675,12 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 		w := fmt.Sprintf("step %d", i+1)
 		bad := d == nil
 		for k := range d {
-			if k != "tool" && k != "args" && k != "timeout_min" && k != "stall_fail_min" {
+			if k != "tool" && k != "args" && k != "timeout_min" && k != "stall_fail_min" && k != "gpu_clocks" {
 				bad = true
 			}
 		}
 		if bad {
-			errs = append(errs, w+": an object with tool, args and optionally timeout_min and stall_fail_min")
+			errs = append(errs, w+": an object with tool, args and optionally timeout_min, stall_fail_min and gpu_clocks")
 			continue
 		}
 		var name string
@@ -779,6 +801,11 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 				errs = append(errs, w+": stall_fail_min must be a whole number of minutes from 1 to 1440")
 			}
 		}
+		if v, has := d["gpu_clocks"]; has {
+			g, problems := parseGPUClocks(v, w+" gpu_clocks")
+			errs = append(errs, problems...)
+			st.GPUClocks = g
+		}
 		out = append(out, st)
 	}
 	return out, errs
@@ -846,15 +873,17 @@ func DescribeFormat(p *Policy) JobFormat {
 	}
 	return JobFormat{
 		Fields: map[string]string{
-			"id":       "optional; letters, digits, '.', '_', '-', at most 48; names the results directory and the configuration tag of every step; never reused; assigned when left out",
-			"owner":    "required; a short name (letters, digits, '.', '_', '-')",
-			"priority": fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
-			"lane":     `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
-			"notes":    "optional free text for people; never posted or logged",
-			"server":   `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
-			"steps":    "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs limits.stall_minutes > 0)",
-			"guards":   "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
-			"notify":   "optional {topic, spans}; spans=false posts only the start and the finish of the job",
+			"id":           "optional; letters, digits, '.', '_', '-', at most 48; names the results directory and the configuration tag of every step; never reused; assigned when left out",
+			"owner":        "required; a short name (letters, digits, '.', '_', '-')",
+			"priority":     fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
+			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
+			"notes":        "optional free text for people; never posted or logged",
+			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
+			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs limits.stall_minutes > 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step",
+			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
+			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
+			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.enabled: pins the AMD GPU's clocks for the steps, through amdgpu sysfs. \"auto\", or an object {performance_level?: auto|manual|high|low|profile_peak, sclk?, mclk?, fclk?, socclk?}; a clock is a MHz value or a list of them and must be a level the device lists (the refusal names the levels it offers); any clock implies performance_level manual, and with another level it is refused; under manual a clock that is not named gets all its levels. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, sclk, mclk, fclk, socclk) and a gpu_clocks summary (min, mean, max MHz per domain)",
+			"gpu_settle_s": "optional, 0 to 60: seconds to wait after the clocks are set and verified, before the step starts; default gpu_clocks.settle_seconds (2)",
 		},
 		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),
 		Tools:   p.Tools,

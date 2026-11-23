@@ -151,7 +151,7 @@ func order(pending []*domain.Job, key, lane string) []QueueEntry {
 // DryRun checks a job document, renders its variant and says where it would land in the
 // queue. Nothing is stored or changed.
 func (s *Service) DryRun(ctx context.Context, raw []byte) (*DryRun, error) {
-	spec, err := domain.ParseJob(raw, s.cfg.Policy)
+	spec, err := s.parse(ctx, raw)
 	if err != nil {
 		return nil, err
 	}

@@ -25,7 +25,7 @@ import (
 // Files in the directory: gufo.container (the unit), backup, journal.log, mem_available_gib,
 // images (one reference per line), fail_start (a start fails when the unit holds this text),
 // mock_cmd.json (argv of the mock server, with {port}, {slots}, {n_ctx}), port, mock.pid,
-// state, restarts (one unit sha256 per restart).
+// state, restarts (one unit sha256 per restart), gpu/ (a fake GPU, see fake_gpu.go).
 type Fake struct {
 	root string
 	mu   sync.Mutex
