@@ -10,6 +10,8 @@ const executablePath = wanted !== "playwright" && existsSync(wanted) ? wanted : 
 
 export default defineConfig({
   testDir: "e2e",
+  // the screenshot spec runs only on its own ("mise run screens" sets NEXUS_SCREENS)
+  testMatch: process.env.NEXUS_SCREENS ? "screens.spec.ts" : /walkthrough\.spec\.ts/,
   outputDir: "e2e/test-results",
   workers: 1, // one daemon, one browser: keep the machine quiet
   fullyParallel: false,

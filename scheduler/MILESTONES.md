@@ -415,28 +415,33 @@ So that a step whose tool stops moving is noticed, and so that the page shows th
 
 ## 15. GPU clocks
 
-So that a job or a step can pin the AMD GPU's clocks and be compared with another at `auto`.
+So that a job or a step can pin a GPU's clocks and be compared with another at `auto`, with the vendor in one adapter.
 
-- [x] Job and step field `gpu_clocks` (`"auto"` or `performance_level`, `sclk`, `mclk`, `fclk`, `socclk`; a
-  clock is an MHz value or a list); the step's replaces the job's; any clock implies `manual`;
-  unmentioned domains get the full mask; `gpu_settle_s`
-- [x] One check for REST, MCP and the command line, reading the device's levels through the machine port:
-  every MHz is a listed level (the refusal names the domain and the offered levels), 1 to 10000 MHz,
-  not in the background lane, refused when `gpu_clocks.enabled` is false
-- [x] Runner (main lane): baseline at start; apply after the server is healthy, read back, settle, sample
-  at 1 Hz into `gpu_clocks.jsonl`; restore and verify after every outcome; an applied mark that
-  survives a restart; `gpu_clocks_mismatch`, `gpu_clocks_apply`, and halt `gpu_clocks_restore` with an
-  urgent ntfy
-- [x] Step record `gpu_clocks` (requested, applied, summary min/mean/max, samples); queue state
-  `gpu_clocks`; `nexus status` line; metrics `nexus_gpu_clocks_applied` and
+- [x] Job and step field `gpu_clocks` (`"auto"` or `performance_level` and clocks named as the device names
+  them, each an MHz value or a list); the step's replaces the job's; any clock implies the device's pin
+  level; unmentioned clocks stay free; `gpu_settle_s`
+- [x] Vendor-neutral port in `internal/domain/gpu.go` (`GPUClockReader`: Describe, Read; `GPUClockControl`:
+  Apply, Restore; sentinels `ErrGPUUnavailable`, `ErrGPUClockMismatch`, `ErrGPUApply`); clock names, MHz
+  levels and performance levels are data from `Describe`, not constants
+- [x] One check for REST, MCP and the command line against the device's description (unknown clock, MHz not
+  offered with the levels it offers, level not offered, clocks with another level, 1 to 10000 MHz, not in
+  the background lane, refused when `gpu_clocks.driver` is `none`)
+- [x] Runner (main lane): baseline at start; apply after the server is healthy, read back, settle, sample at
+  1 Hz into `gpu_clocks.jsonl` (`clocks` map); restore and verify after every outcome; an applied mark that
+  survives a restart; `gpu_clocks_mismatch`, `gpu_clocks_apply`, and halt `gpu_clocks_restore` with an urgent ntfy
+- [x] Step record `gpu_clocks` (requested, applied, summary `clocks`, samples); queue state `gpu_clocks`
+  (`clocks`, `domains`); `nexus status` line; metrics `nexus_gpu_clocks_applied` and
   `nexus_gpu_clock_mhz{domain}`
-- [x] Root helper `nexus-gpu-clocks` (stdlib only, static): five files, checked values, driver and path
-  checks, fixed sysfs root; install and sudoers steps in the README
+- [x] Adapters in `internal/infra/gpu/`: `amdgpu` (sysfs reads and root-helper writes over the machine's
+  command channel, local or ssh), `fake`, `none`; chosen by `gpu_clocks.driver` in `cmd/daemon` only
+- [x] Root helper `nexus-amdgpu-clocks` (stdlib only, static): `set`, `restore`, `show`; its own device scan;
+  five files and checked values; symlinks stay inside the device directory; fixed sysfs root, no environment
+  or flags; every write logged to the system journal; install and sudoers steps in the README
 - [x] Build tasks: `mise run release:ui` builds the page and both binaries; `build:web` and `build:go` exist
 - [x] Page: a GPU clocks row with a "pinned" badge on the queue page; per-step setting and summary on the
   job page, readable at 390 px
-- [x] Tests: helper, domain validation and masks, service over the fake GPU, configuration, metrics,
-  end to end (a pinned and an auto step in one job; a restart with a pinned step), Playwright
+- [x] Tests: helper, domain validation, adapters (amdgpu over a fake sysfs, fake, none), service over the
+  fake GPU (including a device with other clock names), configuration, metrics, end to end, Playwright
 - [ ] On the test machine: the helper is installed, a pinned and an auto step run in one job, and the clocks read back as requested
 
 ## Later, not scheduled

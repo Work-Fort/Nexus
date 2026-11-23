@@ -53,12 +53,17 @@ export class Daemon {
       JSON.stringify(["python3", "-I", join(root, "testdata", "mock_gufo.py"), "--port", "{port}", "--slots", "{slots}", "--n-ctx", "{n_ctx}", "--gufo"]),
     );
     if (options.gpu) {
-      // a fake amdgpu device in the machine directory: generic levels, one active level per domain
+      // a fake GPU in the machine directory (gpu_clocks.driver fake): generic levels, each clock at its lowest
       const g = join(machine, "gpu");
       mkdirSync(g, { recursive: true });
-      writeFileSync(join(g, "power_dpm_force_performance_level"), "auto\n");
-      const tables: Record<string, number[]> = { sclk: [600, 1500, 2500], mclk: [400, 800, 1000], fclk: [400, 1000, 1600], socclk: [600, 900, 1200] };
-      for (const [dom, mhz] of Object.entries(tables)) writeFileSync(join(g, "pp_dpm_" + dom), mhz.map((v, i) => `${i}: ${v}Mhz${i === 0 ? " *" : ""}\n`).join(""));
+      const domains = [
+        { name: "sclk", mhz: [600, 1500, 2500] },
+        { name: "mclk", mhz: [400, 800, 1000] },
+        { name: "fclk", mhz: [400, 1000, 1600] },
+        { name: "socclk", mhz: [600, 900, 1200] },
+      ];
+      const clocks = Object.fromEntries(domains.map((d) => [d.name, d.mhz[0]]));
+      writeFileSync(join(g, "device.json"), JSON.stringify({ id: "fake-0", levels: ["auto", "manual", "high", "low"], pin_level: "manual", domains, level: "auto", clocks }));
     }
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
     writeFileSync(
@@ -90,7 +95,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  enabled: true\n  settle_seconds: 0\n" : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}tools:
   multi:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

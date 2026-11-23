@@ -105,18 +105,21 @@ type Config struct {
 		// stalled. 0 turns the check off. Default 15.
 		StallMinutes float64 `koanf:"stall_minutes"`
 	} `koanf:"limits"`
-	// GPUClocks lets jobs pin the AMD GPU's clocks through amdgpu sysfs (see README, "GPU
-	// clocks"). Enabled (default false): jobs that set gpu_clocks are refused while false.
-	// Helper: the root helper that does the writes, run with "sudo -n". Device: the GPU's PCI
-	// address; empty finds the one amdgpu device. SettleSeconds (default 2, 0 to 60): the
-	// wait after the clocks are set and verified, before the step starts. Sudo: the command
-	// that runs the helper without a password (default sudo).
+	// GPUClocks lets jobs pin the GPU's clocks (see README, "GPU clocks"). Driver chooses the
+	// adapter: "none" (default: jobs that set gpu_clocks are refused), "amdgpu", or "fake" (a
+	// directory under machine.fake_root, for tests; needs machine.kind fake). SettleSeconds
+	// (default 2, 0 to 60): the wait after the clocks are set and verified, before the step
+	// starts. Amdgpu holds the settings of that adapter: Helper, the root helper that does the
+	// writes, run with Sudo ("sudo -n", default sudo); Device, the GPU's PCI address, empty to
+	// find the one amdgpu device.
 	GPUClocks struct {
-		Enabled       bool   `koanf:"enabled"`
-		Helper        string `koanf:"helper"`
-		Device        string `koanf:"device"`
+		Driver        string `koanf:"driver"`
 		SettleSeconds int    `koanf:"settle_seconds"`
-		Sudo          string `koanf:"sudo"`
+		Amdgpu        struct {
+			Helper string `koanf:"helper"`
+			Device string `koanf:"device"`
+			Sudo   string `koanf:"sudo"`
+		} `koanf:"amdgpu"`
 	} `koanf:"gpu_clocks"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
@@ -277,8 +280,9 @@ func Load(path string) (*Config, error) {
 	if c.Limits.BackgroundSlots == 0 {
 		c.Limits.BackgroundSlots = 1
 	}
-	def(&c.GPUClocks.Helper, DefaultGPUHelper)
-	def(&c.GPUClocks.Sudo, "sudo")
+	def(&c.GPUClocks.Driver, "none")
+	def(&c.GPUClocks.Amdgpu.Helper, DefaultAmdgpuHelper)
+	def(&c.GPUClocks.Amdgpu.Sudo, "sudo")
 	if !k.Exists("gpu_clocks.settle_seconds") {
 		c.GPUClocks.SettleSeconds = 2
 	}
@@ -302,8 +306,8 @@ func Load(path string) (*Config, error) {
 	return &c, nil
 }
 
-// DefaultGPUHelper is where the root helper of the GPU clocks is installed.
-const DefaultGPUHelper = "/usr/local/libexec/nexus-gpu-clocks"
+// DefaultAmdgpuHelper is where the root helper of the amdgpu adapter is installed.
+const DefaultAmdgpuHelper = "/usr/local/libexec/nexus-amdgpu-clocks"
 
 var (
 	pciAddress  = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
@@ -421,14 +425,26 @@ func (c *Config) Validate(path string) error {
 	if c.GPUClocks.SettleSeconds < 0 || c.GPUClocks.SettleSeconds > domain.GPUSettleMax {
 		return fmt.Errorf("config: gpu_clocks.settle_seconds: a number of seconds from 0 to %d", domain.GPUSettleMax)
 	}
-	if c.GPUClocks.Device != "" && !pciAddress.MatchString(c.GPUClocks.Device) {
-		return errors.New("config: gpu_clocks.device: a PCI address such as 0000:03:00.0 (lower-case), or empty to find the one amdgpu device")
+	switch c.GPUClocks.Driver {
+	case "", "none", "amdgpu":
+	case "fake":
+		if c.Machine.Kind != "fake" {
+			return errors.New("config: gpu_clocks.driver fake needs machine.kind fake")
+		}
+	default:
+		return errors.New("config: gpu_clocks.driver: none, amdgpu or fake")
 	}
-	if c.GPUClocks.Helper != "" && !helperPath.MatchString(c.GPUClocks.Helper) {
-		return errors.New("config: gpu_clocks.helper: an absolute path of letters, digits, '.', '_', '-' and '/'")
+	if c.GPUClocks.Driver == "amdgpu" && c.Machine.Kind == "fake" {
+		return errors.New("config: gpu_clocks.driver amdgpu reaches the GPU through the machine's command channel; machine.kind fake has none (use the fake driver)")
 	}
-	if c.GPUClocks.Sudo != "" && !sudoCommand.MatchString(c.GPUClocks.Sudo) {
-		return errors.New("config: gpu_clocks.sudo: a command name or an absolute path")
+	if c.GPUClocks.Amdgpu.Device != "" && !pciAddress.MatchString(c.GPUClocks.Amdgpu.Device) {
+		return errors.New("config: gpu_clocks.amdgpu.device: a PCI address such as 0000:03:00.0 (lower-case), or empty to find the one amdgpu device")
+	}
+	if c.GPUClocks.Amdgpu.Helper != "" && !helperPath.MatchString(c.GPUClocks.Amdgpu.Helper) {
+		return errors.New("config: gpu_clocks.amdgpu.helper: an absolute path of letters, digits, '.', '_', '-' and '/'")
+	}
+	if c.GPUClocks.Amdgpu.Sudo != "" && !sudoCommand.MatchString(c.GPUClocks.Amdgpu.Sudo) {
+		return errors.New("config: gpu_clocks.amdgpu.sudo: a command name or an absolute path")
 	}
 	switch c.Runner.StepLaunch {
 	case "auto", "systemd", "detached", "child":
@@ -485,7 +501,7 @@ func (c *Config) Policy() *domain.Policy {
 		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions, EnvironmentNames: c.Limits.EnvironmentNames,
 		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
 		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots, StallMinutes: c.Limits.StallMinutes,
-		GPUClocks:     c.GPUClocks.Enabled,
+		GPUClocks:     c.GPUClocks.Driver != "" && c.GPUClocks.Driver != "none",
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

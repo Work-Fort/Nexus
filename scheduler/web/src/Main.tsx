@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, now, order, queue, seq, setHistoryShown, toast } from "./store";
-import { about, clock, duration, gpuDomains, gpuWords, relative } from "./format";
+import { about, clock, duration, gpuWords, relative } from "./format";
 import { Bar, Config, Empty, Icons, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -355,9 +355,10 @@ function Now() {
 // there at all while gpu_clocks is off.
 function GpuClocks() {
   const reason: Record<string, string> = {
-    no_device: "no amdgpu device found",
-    several_devices: "more than one amdgpu device; name one in gpu_clocks.device",
-    device_not_amdgpu: "gpu_clocks.device is not an amdgpu device",
+    no_device: "no supported GPU found",
+    several_devices: "more than one supported GPU; name one in the driver's device setting",
+    device_not_supported: "the configured device is not a supported GPU",
+    bad_device: "the configured device is not an address",
     helper_missing: "the root helper is not installed",
     sudo_denied: "sudo does not allow the root helper",
   };
@@ -378,12 +379,12 @@ function GpuClocks() {
               {g().level || "–"}
             </span>
             <dl class="ls-gpu-clocks" aria-label="Clock in use, MHz">
-              <For each={[...gpuDomains]}>
+              <For each={g().domains ?? Object.keys(g().clocks ?? {})}>
                 {(d) => (
                   <div data-domain={d}>
                     <dt>{d}</dt>
                     <dd class="ls-num" data-field={"gpu-" + d}>
-                      {g().active?.[d] ?? "–"} <small>MHz</small>
+                      {g().clocks?.[d] ?? "–"} <small>MHz</small>
                     </dd>
                   </div>
                 )}
@@ -396,7 +397,7 @@ function GpuClocks() {
                 </void-badge>
                 <Show when={g().requested}>
                   <span class="ls-small ls-muted" data-field="gpu-requested">
-                    {gpuWords(g().requested)}
+                    {gpuWords(g().requested, g().domains)}
                   </span>
                 </Show>
               </span>

@@ -98,22 +98,34 @@ export function about(seconds: number | undefined): string {
   return m === 0 ? `about ${h} h` : m === 60 ? `about ${h + 1} h` : `about ${h} h ${m} min`;
 }
 
-// GPU clock domains in the order they are shown.
-export const gpuDomains = ["sclk", "mclk", "fclk", "socclk"] as const;
-
-// gpuWords says a GPU clock setting in a few words: "auto", "mclk 1000 · fclk 1700".
-export function gpuWords(g: GpuClocks | undefined): string {
+// gpuWords says a GPU clock setting in a few words: "auto", "mclk 1000 · fclk 1700". The
+// clock names are the device's own, shown in the order given (sorted when none is).
+export function gpuWords(g: GpuClocks | undefined, order: string[] = []): string {
   if (g === undefined) return "";
   if (g === "auto") return "auto";
-  const parts: string[] = [];
-  for (const d of gpuDomains) {
+  const names = Object.keys(g).filter((k) => k !== "performance_level");
+  names.sort((a, b) => rank(order, a) - rank(order, b) || a.localeCompare(b));
+  const parts = names.map((d) => {
     const v = g[d];
-    if (v !== undefined) parts.push(`${d} ${Array.isArray(v) ? v.join("/") : v}`);
-  }
+    return `${d} ${Array.isArray(v) ? v.join("/") : v}`;
+  });
   return parts.length > 0 ? parts.join(" · ") : (g.performance_level ?? "auto");
 }
 
-// gpuStat shows a domain's least, mean and greatest clock: one number when they agree.
+const rank = (order: string[], d: string) => {
+  const i = order.indexOf(d);
+  return i < 0 ? order.length : i;
+};
+
+// gpuDomains lists the clock names to show as columns: the device's order when the queue
+// state has one, then any others the steps' summaries have.
+export function gpuDomains(order: string[] | undefined, seen: string[]): string[] {
+  const out = [...(order ?? [])];
+  for (const d of [...seen].sort()) if (!out.includes(d)) out.push(d);
+  return out;
+}
+
+// gpuStat shows a clock's least, mean and greatest MHz: one number when they agree.
 export function gpuStat(s: { min: number; mean: number; max: number } | undefined): string {
   if (!s) return "";
   const n = (v: number) => String(Math.round(v * 10) / 10);

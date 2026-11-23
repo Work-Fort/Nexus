@@ -28,18 +28,18 @@ Go is pinned in `mise.toml`. Use mise so the pinned version is the one that buil
 ```
 cd <the nexus checkout>
 CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o ~/.local/bin/nexus .
-CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o build/nexus-gpu-clocks ./cmd/nexus-gpu-clocks
+CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o build/nexus-amdgpu-clocks ./cmd/nexus-amdgpu-clocks
 ```
 
-Or `mise run build:go`, which writes `build/nexus` and `build/nexus-gpu-clocks`. Those
-binaries have no web page. `nexus-gpu-clocks` is the small root helper for GPU clocks (see
-"GPU clocks"); it is needed only when `gpu_clocks.enabled` is true.
+Or `mise run build:go`, which writes `build/nexus` and `build/nexus-amdgpu-clocks`. Those
+binaries have no web page. `nexus-amdgpu-clocks` is the small root helper for AMD GPU clocks (see
+"GPU clocks"); it is needed only when `gpu_clocks.driver` is `amdgpu`.
 
 To build the binary with the web page inside it (the one to install on the test machine):
 
 ```
 mise run release:ui      # builds web/dist with Vite (mise run build:web), then go build -tags ui
-                         # into build/nexus, and build/nexus-gpu-clocks beside it
+                         # into build/nexus, and build/nexus-amdgpu-clocks beside it
 NEXUS_VERSION=<commit sha> mise run release:ui   # to stamp the version the binary reports
 ```
 
@@ -468,8 +468,9 @@ does not change the order of the main lane, and it does not keep a server state 
 
 ## GPU clocks
 
-A job, or one of its steps, can pin the AMD GPU's clocks for the run, so that two steps can be
-compared at different clocks with everything else equal. It is off by default.
+A job, or one of its steps, can pin the GPU's clocks for the run, so that two steps can be
+compared at different clocks with everything else equal. It is off by default
+(`gpu_clocks.driver: none`). The only driver today is `amdgpu`.
 
 ```json
 {
@@ -487,41 +488,45 @@ compared at different clocks with everything else equal. It is off by default.
 (`bench` stands for any allowlisted tool; the MHz values are examples.) The first step runs with the
 memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the second runs at `auto`.
 
-- **A value** is `"auto"` or an object with any of `performance_level`, `sclk`, `mclk`, `fclk`,
-  `socclk`. A clock is one MHz value or a list of them. Any clock implies `manual`; a clock with a
-  `performance_level` other than `manual` is refused; an empty object is refused. A domain you do not
-  name gets every level the device lists (the full mask) under `manual`.
+- **A value** is `"auto"` or an object with `performance_level` and any number of clocks, each named
+  as the device names it (`sclk`, `mclk`, `fclk`, `socclk` on an AMD GPU) and given as one MHz value
+  or a list. Any clock implies the device's pinning level (`manual` on an AMD GPU). A clock that is not
+  named stays free to run at any of its levels. An empty object is refused.
+- **What may be asked is what the device describes.** The clock names, their MHz levels and the
+  performance levels come from the device, not from the daemon. A submit, validate or dry run refuses
+  a clock the device does not have (`gfx: this device has no such clock (offered: sclk, mclk, fclk,
+  socclk)`), an MHz it does not list (`mclk: 900 MHz is not a level of this device (offered: 400, 800,
+  1000)`), a performance level it does not support, and clocks combined with another level. MHz run
+  from 1 to 10000. One check serves REST, MCP and the command line.
 - **Job and step.** A step's `gpu_clocks` replaces the job's entirely (it does not merge). A step
-  without one runs with the job's. A job with none anywhere never touches the GPU files.
+  without one runs with the job's. A job with none anywhere never touches the GPU.
 - **`gpu_settle_s`** (job field, 0 to 60, default `gpu_clocks.settle_seconds`): the wait after the
   clocks read back as asked and before the step starts.
-- **Checks at submit, validate and dry run** (one place, shared by REST, MCP and the command line):
-  every MHz must be a level the device lists (the refusal names the domain and the offered levels,
-  for example `mclk: 900 MHz is not a level of this device (offered: 400, 800, 1000)`); MHz run from
-  1 to 10000; a background job may not set clocks; a disabled or unusable feature refuses.
+- A background job may not set clocks, and a daemon with the driver `none` refuses them.
 
 ### What the runner does with them (main lane only)
 
 1. At daemon start, when no pin is marked as applied, it records the **baseline**: the performance
-   level and the clocks in use. Sysfs does not show a written mask, so for a `manual` baseline the
-   active levels are what is recorded and restored.
+   level and the clock in use of each domain. (An AMD GPU does not show a written mask, so a
+   `manual` baseline is recorded and restored as the active levels.)
 2. For a step with clocks: after the server is healthy and before the step starts, it marks the pin
-   as applied (persisted), writes the level, then the four masks, reads them back, and waits the
-   settle time. A mismatch or a helper failure means the step does not run: its record has
-   `error: gpu_clocks_mismatch` or `gpu_clocks_apply`, outcome `failed`.
+   as applied (persisted), applies the setting, reads it back, and waits the settle time. A mismatch
+   or a failed write means the step does not run: its record has `error: gpu_clocks_mismatch` or
+   `gpu_clocks_apply`, outcome `failed`.
 3. While the step runs it reads the clocks once a second into `<step dir>/gpu_clocks.jsonl`
-   (`{"t":12.003,"ts":"...","level":"manual","sclk":1500,"mclk":1000,"fclk":1600,"socclk":900}`).
+   (`{"t":12.003,"ts":"...","level":"manual","clocks":{"sclk":1500,"mclk":1000}}`).
 4. After every outcome of the step (done, failed, cancelled, timeout, guard, pause) it restores
    the baseline and verifies it. If that fails it posts an urgent ntfy message (priority 5) and halts
    with `gpu_clocks_restore`; `nexus unhalt` after fixing it.
 5. After a daemon restart with a pin marked: if the pinned step still runs and is taken over, the
    clocks are kept and restored when it ends; otherwise they are restored at once.
 
-The step record has `gpu_clocks: {"requested", "applied", "summary": {"mclk": {"min","mean","max"}, ...},
-"samples"}`. The queue state and `nexus status` have `gpu_clocks`: `available`, `reason`, `level`,
-`active` (MHz per domain), `pinned`, `sampling`, `requested`; `status` prints one line for it on
-stderr. Metrics: `nexus_gpu_clocks_applied` (1 while a pin is applied) and
-`nexus_gpu_clock_mhz{domain}` (while a step is sampled). The page has a "GPU clocks" row with a
+The step record has `gpu_clocks: {"requested", "applied": {"level", "clocks": {domain: [MHz]}},
+"summary": {"clocks": {domain: {"min","mean","max"}}}, "samples"}`. The queue state and `nexus
+status` have `gpu_clocks`: `available`, `reason`, `domains`, `level`, `clocks` (MHz per domain), `pinned`,
+`sampling`, `requested`; `status` prints one line for it on stderr. Metrics:
+`nexus_gpu_clocks_applied` (1 while a pin is applied) and `nexus_gpu_clock_mhz{domain}` (while a
+step is sampled; the label is the device's own clock name). The page has a "GPU clocks" row with a
 "pinned" badge, and the job page lists what each step asked for and the least, mean and greatest
 clock per domain.
 
@@ -529,36 +534,90 @@ clock per domain.
 
 ```yaml
 gpu_clocks:
-  enabled: false                                # default; a job that sets gpu_clocks is refused
-  helper: /usr/local/libexec/nexus-gpu-clocks
-  device: ""                                    # PCI address; empty finds the one amdgpu device
-  settle_seconds: 2                             # 0 to 60
-  sudo: sudo                                    # the command that runs the helper as root
+  driver: none                  # none (default) | amdgpu
+  settle_seconds: 2             # 0 to 60
+  amdgpu:
+    helper: /usr/local/libexec/nexus-amdgpu-clocks
+    device: ""                  # PCI address; empty finds the one amdgpu device
+    sudo: sudo                  # the command that runs the helper as root
 ```
 
-### Installing the helper
+`amdgpu` needs `machine.kind` `local` or `ssh`: the adapter runs on the machine's own command channel
+(the local shell, or ssh to the machine the jobs run on), so the GPU it sets is the one the steps use.
+(`driver: fake` exists for the tests: a directory `gpu/` under `machine.fake_root`, with `machine.kind: fake`.)
 
-The daemon never writes to sysfs itself. It runs `sudo -n <helper> set <pci-address> <file> <value>`.
-Build `nexus-gpu-clocks` (see Build), then on the machine, as root:
+### Ports and adapters
+
+The domain has a vendor-neutral port (`internal/domain/gpu.go`, the architecture is described in
+[docs/go-service-patterns.md](docs/go-service-patterns.md)):
+
+```go
+type GPUClockReader interface {
+    Describe(ctx context.Context) (GPUDevice, error)   // clocks, their MHz levels, performance levels
+    Read(ctx context.Context) (GPUClockState, error)   // the level and the MHz in use now
+}
+type GPUClockControl interface {
+    Apply(ctx context.Context, set GPUClockSetting) error
+    Restore(ctx context.Context, baseline GPUClockState) error
+}
+```
+
+Errors are the sentinels `ErrGPUUnavailable`, `ErrGPUClockMismatch` and `ErrGPUApply`. The service and the
+validation use only this port. Adapters live in `internal/infra/gpu/`: `amdgpu/` (sysfs reads, writes
+through the root helper), `fake/` (tests) and `none/` (the feature off). The driver is chosen in one
+place, `cmd/daemon`. An NVIDIA adapter would implement the same two interfaces (its `Describe` lists its
+clock domains, MHz levels and the level its locking needs as `PinLevel`; `Apply` and `Restore` use its
+own privileged mechanism with its own helper), and be one new case at the composition root; no
+domain or service code changes.
+
+### Installing the amdgpu helper
+
+The daemon never writes to sysfs itself. The amdgpu adapter reads `/sys` without privilege (level and
+clock tables) and runs `sudo -n <helper> ...` for every write. Build `nexus-amdgpu-clocks` (see
+Build), then on the machine, as root:
 
 ```
-install -o root -g root -m 0755 build/nexus-gpu-clocks /usr/local/libexec/nexus-gpu-clocks
-visudo -f /etc/sudoers.d/nexus-gpu-clocks
+install -o root -g root -m 0755 build/nexus-amdgpu-clocks /usr/local/libexec/nexus-amdgpu-clocks
+visudo -f /etc/sudoers.d/nexus-amdgpu-clocks
 ```
 
 with this one line in the drop-in (replace `nexus-user` with the account the daemon runs as):
 
 ```
-nexus-user ALL=(root) NOPASSWD: /usr/local/libexec/nexus-gpu-clocks
+nexus-user ALL=(root) NOPASSWD: /usr/local/libexec/nexus-amdgpu-clocks
 ```
 
-The helper is stdlib-only and static. It can write exactly these files of one amdgpu device, and
-nothing else: `power_dpm_force_performance_level` (`auto`, `manual`, `high`, `low`, `profile_peak`) and `pp_dpm_sclk`, `pp_dpm_mclk`, `pp_dpm_fclk`,
-`pp_dpm_socclk` (level indices, written as a mask of indices the file lists). It refuses, with exit
-status 2: a wrong argument count; an address that is not `dddd:dd:dd.d`; a device whose driver is not
-`amdgpu`; any file outside those five; a value that is empty, malformed, or an index the file does not
-list; a file whose symbolic links lead out of the device's directory. A failed write exits 3. The
-sysfs root is fixed in the binary (`/sys`); no flag or variable changes it.
+The helper is stdlib-only and static:
+
+```
+nexus-amdgpu-clocks set [<pci-address>] <file> <value>
+nexus-amdgpu-clocks restore [<pci-address>]
+nexus-amdgpu-clocks show [<pci-address>]
+```
+
+- The device is the helper's own choice: it scans `/sys/bus/pci/devices` for devices driven by `amdgpu`
+  that have `pp_dpm_sclk`. An address argument may only select one of those and is refused otherwise;
+  without one, exactly one device must be found. No argument is ever a path.
+- `set` writes one of five files: `power_dpm_force_performance_level` (`auto`, `manual`, `high`, `low`,
+  `profile_peak`) or `pp_dpm_sclk`, `pp_dpm_mclk`, `pp_dpm_fclk`, `pp_dpm_socclk` (distinct level indices
+  that file lists now, 0 to 15, separated by spaces or commas). Nothing else is ever written: no power
+  limits, no `pp_od_clk_voltage`, no `pp_power_profile_mode`, no hwmon file.
+- `restore` returns the device to `auto` with every level allowed: `manual`, then the full mask to each
+  `pp_dpm_*` file, then `auto`; it reads the level back and exits 3 if it is not `auto`. The daemon uses
+  it whenever the baseline is `auto` (the normal case); a recorded `manual` baseline is put back with `set`.
+- `show` only reads. It prints JSON: `{"device", "level", "clocks": {"sclk": [{"index", "mhz", "active"}]}}`.
+  The daemon reads sysfs itself and does not call `show` (a `sudo` call every second for sampling would
+  fill the authentication log); it is for the person installing the helper.
+- It refuses, with exit status 2: no verb or the wrong arguments; an address that is not `dddd:dd:dd.d` or
+  is not a scanned device; no device or several without an address; any other file; a value that is empty,
+  malformed, or an index the file does not list; a file whose symbolic links lead out of the device's
+  directory (`/sys/bus/pci/devices/<device>/`). A failed write exits 3.
+- It trusts nothing from its environment: the sysfs root is the constant `/sys`, `PATH` and every other
+  variable are ignored (`SUDO_USER` is read for the log line only, never for a decision), it starts no
+  other program, takes no flag and reads no configuration.
+- Every write is logged to the system journal (syslog, `/dev/log`, facility auth): device, file, old value
+  (the level, or for a table the active levels), new value, result, the user id and `SUDO_USER`. If the
+  journal is not available the write still happens and the helper prints a warning on stderr.
 
 ## Commands
 
@@ -1252,10 +1311,13 @@ machine could not be reached).
 
 ## Layout
 
+The code follows the service patterns in [docs/go-service-patterns.md](docs/go-service-patterns.md): ports in
+`internal/domain`, adapters in `internal/infra`, one composition root in `cmd/daemon`.
+
 ```
 main.go                  entry point
 cmd/                     command wiring: root, daemon, mcpbridge, client verbs
-cmd/nexus-gpu-clocks/ the root helper for GPU clocks (its own binary, stdlib only)
+cmd/nexus-amdgpu-clocks/ the root helper of the amdgpu adapter (its own binary, stdlib only)
 internal/config/         configuration (koanf) and XDG paths
 internal/domain/         types, job rules, unit rendering, result cleaning, ports
 internal/service/        the job service and the runner
@@ -1263,6 +1325,7 @@ internal/infra/sqlite/   the store and its migrations
 internal/infra/httpapi/  REST handlers
 internal/infra/mcp/      MCP tools
 internal/infra/machine/  the test machine: local and SSH forms of one adapter, and a fake
+internal/infra/gpu/      GPU clocks adapters: amdgpu, fake, none
 internal/infra/gufo/     the model server's /health and /props
 internal/infra/notify/   ntfy, a file sink, and the outbox
 internal/infra/steprun/  experiment tools as subprocesses

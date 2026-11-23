@@ -11,35 +11,43 @@ import (
 	"time"
 )
 
-// The GPU clocks over the real binary and the fake machine: the machine's gpu/ directory is a
-// fake amdgpu device (level, four clock tables in the sysfs text format) that logs every write
-// the helper would have made. Generic levels; no real device's table.
+// The GPU clocks over the real binary and the fake machine: with gpu_clocks.driver fake the
+// machine's gpu/ directory is a device (device.json: its levels and clocks) that logs every
+// apply and restore it gets (calls.log). Generic levels; no real device's table.
 
-var gpuTables = map[string][]int{"sclk": {600, 1500, 2500}, "mclk": {400, 800, 1000}, "fclk": {400, 1000, 1600}, "socclk": {600, 900, 1200}}
+type fakeDomain struct {
+	Name string `json:"name"`
+	MHz  []int  `json:"mhz"`
+}
 
-// gpuDaemon is a daemon with gpu_clocks on and a fake GPU in "auto".
+var gpuDomains = []fakeDomain{{"sclk", []int{600, 1500, 2500}}, {"mclk", []int{400, 800, 1000}}, {"fclk", []int{400, 1000, 1600}}, {"socclk", []int{600, 900, 1200}}}
+
+// gpuDaemon is a daemon with the fake GPU driver and a device in "auto".
 func gpuDaemon(t *testing.T) *Daemon {
 	t.Helper()
 	d := NewDaemonDir(t)
 	cfg := filepath.Join(d.dir, "config", "nexus", "config.yaml")
 	b, err := os.ReadFile(cfg)
 	must(t, err)
-	must(t, os.WriteFile(cfg, append(b, []byte("gpu_clocks:\n  enabled: true\n  settle_seconds: 0\n")...), 0o600))
+	must(t, os.WriteFile(cfg, append(b, []byte("gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n")...), 0o600))
 	g := filepath.Join(d.dir, "machine", "gpu")
 	must(t, os.MkdirAll(g, 0o700))
-	must(t, os.WriteFile(filepath.Join(g, "power_dpm_force_performance_level"), []byte("auto\n"), 0o600))
-	for dom, mhz := range gpuTables {
-		var sb strings.Builder
-		for i, v := range mhz {
-			fmt.Fprintf(&sb, "%d: %dMhz", i, v)
-			if i == 0 {
-				sb.WriteString(" *")
-			}
-			sb.WriteString("\n")
-		}
-		must(t, os.WriteFile(filepath.Join(g, "pp_dpm_"+dom), []byte(sb.String()), 0o600))
+	clocks := map[string]int{}
+	for _, dom := range gpuDomains {
+		clocks[dom.Name] = dom.MHz[0]
 	}
+	dev, _ := json.Marshal(map[string]any{"id": "fake-0", "levels": []string{"auto", "manual", "high", "low"}, "pin_level": "manual", "domains": gpuDomains, "level": "auto", "clocks": clocks})
+	must(t, os.WriteFile(filepath.Join(g, "device.json"), dev, 0o600))
 	return d
+}
+
+// gpuLevel is the level the fake device is at.
+func (d *Daemon) gpuLevel() string {
+	var dev struct {
+		Level string `json:"level"`
+	}
+	_ = json.Unmarshal([]byte(d.Machine("gpu/device.json")), &dev)
+	return dev.Level
 }
 
 func (d *Daemon) gpuCalls() []string {
@@ -67,7 +75,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 	d := gpuDaemon(t)
 	d.Start()
 	_, q := d.API("GET", "/v1/queue", "")
-	if g, _ := q["gpu_clocks"].(map[string]any); g == nil || g["available"] != true || g["level"] != "auto" || g["pinned"] != false {
+	if g, _ := q["gpu_clocks"].(map[string]any); g == nil || g["available"] != true || g["level"] != "auto" || g["pinned"] != false || fmt.Sprint(g["domains"]) != "[sclk mclk fclk socclk]" {
 		t.Fatalf("idle queue state: %v", q["gpu_clocks"])
 	}
 	// refused with the levels the device offers
@@ -85,7 +93,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 	for deadline := time.Now().Add(30 * time.Second); !pinnedSeen || !scraped; time.Sleep(50 * time.Millisecond) {
 		_, q := d.API("GET", "/v1/queue", "")
 		if g, _ := q["gpu_clocks"].(map[string]any); g != nil && g["pinned"] == true && g["sampling"] == true {
-			active, _ := g["active"].(map[string]any)
+			active, _ := g["clocks"].(map[string]any)
 			if g["level"] != "manual" || active["mclk"] != 1000.0 || active["fclk"] != 1600.0 || g["requested"] == nil {
 				t.Errorf("while pinned: %v", g)
 			}
@@ -119,7 +127,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 		if applied := rec["applied"].(map[string]any); applied["level"] != want.level {
 			t.Errorf("step %d applied: %v", i+1, applied)
 		}
-		if sum := rec["summary"].(map[string]any)["mclk"].(map[string]any); sum["min"] != want.mclk || sum["max"] != want.mclk {
+		if sum := rec["summary"].(map[string]any)["clocks"].(map[string]any)["mclk"].(map[string]any); sum["min"] != want.mclk || sum["max"] != want.mclk {
 			t.Errorf("step %d mclk summary: %v", i+1, sum)
 		}
 		f, err := os.Open(filepath.Join(st["out"].(string), "gpu_clocks.jsonl"))
@@ -127,13 +135,13 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 		sc, n, prev := bufio.NewScanner(f), 0, -1.0
 		for sc.Scan() {
 			var line struct {
-				T     float64 `json:"t"`
-				TS    string  `json:"ts"`
-				Level string  `json:"level"`
-				Mclk  float64 `json:"mclk"`
+				T      float64            `json:"t"`
+				TS     string             `json:"ts"`
+				Level  string             `json:"level"`
+				Clocks map[string]float64 `json:"clocks"`
 			}
 			must(t, json.Unmarshal(sc.Bytes(), &line))
-			if line.T < prev || line.TS == "" || line.Level != want.level || line.Mclk != want.mclk {
+			if line.T < prev || line.TS == "" || line.Level != want.level || line.Clocks["mclk"] != want.mclk {
 				t.Errorf("step %d line %d: %s", i+1, n, sc.Text())
 			}
 			prev = line.T
@@ -144,10 +152,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 			t.Errorf("step %d: %d lines, record says %v", i+1, n, rec["samples"])
 		}
 	}
-	want := []string{
-		"power_dpm_force_performance_level manual", "pp_dpm_sclk 0 1 2", "pp_dpm_mclk 2", "pp_dpm_fclk 2", "pp_dpm_socclk 0 1 2", "power_dpm_force_performance_level auto",
-		"power_dpm_force_performance_level auto", "power_dpm_force_performance_level auto",
-	}
+	want := []string{"apply manual fclk=1600 mclk=1000", "restore auto", "apply auto", "restore auto"}
 	if got := d.gpuCalls(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("helper calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -163,7 +168,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 		t.Errorf("status: %d\n%s", code, out)
 	}
 	posts, _ := os.ReadFile(filepath.Join(d.dir, "ntfy.jsonl"))
-	if !strings.Contains(string(posts), "mclk:1000+fclk:1600") {
+	if !strings.Contains(string(posts), "fclk:1600+mclk:1000") {
 		t.Errorf("the step-finished post does not name the clocks:\n%s", posts)
 	}
 }
@@ -187,10 +192,10 @@ func TestGPUClocksStayAcrossADaemonRestart(t *testing.T) {
 		}
 	}
 	d.Stop()
-	if lvl := strings.TrimSpace(d.Machine("gpu/power_dpm_force_performance_level")); lvl != "manual" {
+	if lvl := d.gpuLevel(); lvl != "manual" {
 		t.Errorf("the daemon's stop changed the clocks: level %s", lvl)
 	}
-	if calls := d.gpuCalls(); len(calls) != 5 {
+	if calls := d.gpuCalls(); len(calls) != 1 {
 		t.Errorf("writes while the daemon was away or stopping: %v", calls)
 	}
 	d.Start()
@@ -200,12 +205,12 @@ func TestGPUClocksStayAcrossADaemonRestart(t *testing.T) {
 	}
 	st := job["run"].(map[string]any)["steps"].([]any)[0].(map[string]any)
 	rec := st["gpu_clocks"].(map[string]any)
-	if st["attached"] != 1.0 || rec["summary"].(map[string]any)["mclk"].(map[string]any)["max"] != 1000.0 {
+	if st["attached"] != 1.0 || rec["summary"].(map[string]any)["clocks"].(map[string]any)["mclk"].(map[string]any)["max"] != 1000.0 {
 		t.Errorf("attached %v, record %v", st["attached"], rec)
 	}
 	d.WaitQueue("clocks back", baselineIdle)
 	calls := d.gpuCalls()
-	if len(calls) != 6 || calls[5] != "power_dpm_force_performance_level auto" || strings.TrimSpace(d.Machine("gpu/power_dpm_force_performance_level")) != "auto" {
+	if len(calls) != 2 || calls[1] != "restore auto" || d.gpuLevel() != "auto" {
 		t.Errorf("helper calls: %v", calls)
 	}
 }
@@ -216,7 +221,7 @@ func TestGPUClocksOffByDefault(t *testing.T) {
 	d := NewDaemonDir(t)
 	d.Start()
 	code, body := d.API("POST", "/v1/jobs", gpuJob("off", gpuStep(`"auto"`, "1", "0")))
-	if code != 422 && code != 400 || !strings.Contains(fmt.Sprint(body), "gpu_clocks.enabled is false") {
+	if code != 422 && code != 400 || !strings.Contains(fmt.Sprint(body), "gpu_clocks.driver is none") {
 		t.Errorf("%d %v", code, body)
 	}
 	if _, q := d.API("GET", "/v1/queue", ""); q["gpu_clocks"] != nil {

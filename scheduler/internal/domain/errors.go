@@ -82,9 +82,3 @@ const (
 	CodeServerNotStopped = "server_not_stopped"
 	CodeCompanionRestore = "companion_restore"
 )
-
-// GPUError says why the GPU clocks cannot be used: Reason is a short id (no_device,
-// several_devices, device_not_amdgpu, helper_missing, sudo_denied, unreadable).
-type GPUError struct{ Reason string }
-
-func (e *GPUError) Error() string { return "gpu clocks unavailable: " + e.Reason }

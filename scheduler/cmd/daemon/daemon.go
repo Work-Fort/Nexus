@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io/fs"
 	api "nexus/internal/client"
+	"nexus/internal/infra/gpu/amdgpu"
+	gpufake "nexus/internal/infra/gpu/fake"
+	gpunone "nexus/internal/infra/gpu/none"
 	"log/slog"
 	"net"
 	"net/http"
@@ -148,8 +151,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 
 	var mach domain.Machine
 	shell := machine.ShellConfig{Wrapper: cfg.Machine.SSHWrapper, Unit: cfg.Machine.Unit, Backup: cfg.Machine.Backup,
-		Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout,
-		GPU: machine.GPUConfig{Device: cfg.GPUClocks.Device, Helper: cfg.GPUClocks.Helper, Sudo: cfg.GPUClocks.Sudo}}
+		Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout}
 	switch cfg.Machine.Kind {
 	case "fake":
 		mach, err = machine.NewFake(cfg.Machine.FakeRoot)
@@ -160,6 +162,19 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+
+	// The GPU clocks adapter is chosen here, once; nothing else names a driver.
+	var gpuc domain.GPUClocker = gpunone.Adapter{}
+	switch cfg.GPUClocks.Driver {
+	case "amdgpu":
+		sh, ok := mach.(*machine.Shell)
+		if !ok {
+			return errors.New("config: gpu_clocks.driver amdgpu needs machine.kind local or ssh")
+		}
+		gpuc = amdgpu.New(sh, amdgpu.Config{Device: cfg.GPUClocks.Amdgpu.Device, Helper: cfg.GPUClocks.Amdgpu.Helper, Sudo: cfg.GPUClocks.Amdgpu.Sudo})
+	case "fake":
+		gpuc = gpufake.New(filepath.Join(cfg.Machine.FakeRoot, "gpu"))
 	}
 
 	var deliver domain.Notifier = notify.Discard{}
@@ -202,7 +217,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, OpenListen: !cfg.Loopback(), MachineName: cfg.Machine.Name,
 		GPUSettle: cfg.GPUClocks.SettleSeconds,
-	}, service.Deps{Store: store, Machine: mach, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
+	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)

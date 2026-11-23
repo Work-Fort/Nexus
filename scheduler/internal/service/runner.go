@@ -20,6 +20,7 @@ type Runner struct {
 	cfg   Config
 	store domain.Store
 	mach  domain.Machine
+	gpuc  domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
 	srv   domain.ModelServer
 	note  domain.Notifier
 	steps domain.StepRunner
@@ -89,7 +90,10 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	if d.Recorder == nil {
 		d.Recorder = domain.NoRecorder{}
 	}
-	return &Runner{rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
+	if d.GPU == nil {
+		d.GPU = noClocks{}
+	}
+	return &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		bg: newBackgroundLane()}
 }

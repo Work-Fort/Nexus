@@ -70,8 +70,11 @@ type Config struct {
 
 // Deps are the ports the service and the runner use.
 type Deps struct {
-	Store    domain.Store
-	Machine  domain.Machine
+	Store   domain.Store
+	Machine domain.Machine
+	// GPU sets and reads the GPU's clocks; nil means the feature is off (the daemon's
+	// composition root chooses the adapter by gpu_clocks.driver).
+	GPU      domain.GPUClocker
 	Server   domain.ModelServer
 	Notifier domain.Notifier
 	Steps    domain.StepRunner

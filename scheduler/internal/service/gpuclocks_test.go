@@ -14,23 +14,24 @@ import (
 	"time"
 
 	"nexus/internal/domain"
+	gpufake "nexus/internal/infra/gpu/fake"
 	"nexus/internal/infra/gufo"
-	"nexus/internal/infra/machine"
 	"nexus/internal/infra/results"
 	"nexus/internal/infra/steprun"
 	"nexus/internal/service"
 )
 
-// The GPU clocks over the fake machine: its fake GPU (see machine/fake_gpu.go) keeps the
-// level and clock tables in files and logs every write the helper would have done.
+// The GPU clocks over the fake GPU adapter (internal/infra/gpu/fake): a device in a directory
+// that logs every call the adapter would have made. The service sees only the port.
 
-const (
-	levelFile = "power_dpm_force_performance_level"
-	pinned    = `{"mclk":1000,"fclk":1600}`
-)
+const pinned = `{"mclk":1000,"fclk":1600}`
 
 // the fixture levels (generic numbers)
-var gpuLevels = map[string][]int{"sclk": {600, 1500, 2500}, "mclk": {400, 800, 1000}, "fclk": {400, 1000, 1600}, "socclk": {600, 900, 1200}}
+var gpuLevels = []domain.GPUDomain{{Name: "sclk", MHz: []int{600, 1500, 2500}}, {Name: "mclk", MHz: []int{400, 800, 1000}}, {Name: "fclk", MHz: []int{400, 1000, 1600}}, {Name: "socclk", MHz: []int{600, 900, 1200}}}
+
+var pinnedSetting = domain.GPUClockSetting{Clocks: map[string][]int{"mclk": {1000}, "fclk": {1600}}}
+
+func (e *env) gpuDir() string { return filepath.Join(e.fake, "gpu") }
 
 // gpuEnv is a queue with the feature on, a fake GPU in "auto", no settle wait, and a fast
 // sampler.
@@ -41,9 +42,10 @@ func gpuEnv(t *testing.T) *env {
 	e.cfg.GPUSettle = 0
 	e.cfg.GPUSample = 20 * time.Millisecond
 	e.cfg.GPUPoll = 10 * time.Millisecond
-	if err := machine.SetFakeGPU(e.fake, "auto", gpuLevels); err != nil {
+	if err := gpufake.Set(e.gpuDir(), "auto", gpuLevels); err != nil {
 		t.Fatal(err)
 	}
+	e.gpu = gpufake.New(e.gpuDir())
 	e.build()
 	return e
 }
@@ -73,12 +75,14 @@ func (e *env) gdoc(id, top string, steps ...gs) string {
 	return fmt.Sprintf(`{"id":%q,"owner":"tester","server":"baseline"%s,"steps":[%s]}`, id, top, strings.Join(parts, ","))
 }
 
-func (e *env) gpuCalls() []string { return machine.GPUCalls(e.fake) }
+func (e *env) gpuCalls() []string { return gpufake.Calls(e.gpuDir()) }
 
-func (e *env) gpuLevel() string {
-	b, _ := os.ReadFile(filepath.Join(e.fake, "gpu", levelFile))
-	return strings.TrimSpace(string(b))
+func (e *env) gpuState() domain.GPUClockState {
+	st, _ := e.gpu.Read(context.Background())
+	return st
 }
+
+func (e *env) gpuLevel() string { return e.gpuState().Level }
 
 func (e *env) gpuMarked() bool {
 	_, ok, _ := e.store.GetSetting(context.Background(), "gpu_applied")
@@ -92,20 +96,17 @@ func eqCalls(t *testing.T, got, want []string) {
 	}
 }
 
-// the writes of one pinned step with {"mclk":1000,"fclk":1600}, and of its restore
+// the calls of one pinned step with {"mclk":1000,"fclk":1600}, and of its restore
 var (
-	applyPinned = []string{levelFile + " manual", "pp_dpm_sclk 0 1 2", "pp_dpm_mclk 2", "pp_dpm_fclk 2", "pp_dpm_socclk 0 1 2"}
-	restoreAuto = levelFile + " auto"
+	applyPinned = []string{"apply manual fclk=1600 mclk=1000"}
+	restoreAuto = "restore auto"
 )
 
 type sampleLine struct {
-	T     float64 `json:"t"`
-	TS    string  `json:"ts"`
-	Level string  `json:"level"`
-	Sclk  int     `json:"sclk"`
-	Mclk  int     `json:"mclk"`
-	Fclk  int     `json:"fclk"`
-	Soc   int     `json:"socclk"`
+	T      float64        `json:"t"`
+	TS     string         `json:"ts"`
+	Level  string         `json:"level"`
+	Clocks map[string]int `json:"clocks"`
 }
 
 func readSamples(t *testing.T, step domain.StepResult) []sampleLine {
@@ -140,7 +141,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 	var want []string
 	for i := 0; i < 3; i++ {
 		if i == 1 {
-			want = append(want, restoreAuto, restoreAuto) // the "auto" step: level written, then the baseline put back
+			want = append(want, "apply auto", restoreAuto) // the "auto" step: auto applied, then the baseline put back
 			continue
 		}
 		want = append(want, applyPinned...)
@@ -177,29 +178,29 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 		// the summary is what the samples say
 		minM, maxM, sum := 1e9, 0.0, 0.0
 		for _, s := range samples {
-			m := float64(s.Mclk)
+			m := float64(s.Clocks["mclk"])
 			minM, maxM, sum = min(minM, m), max(maxM, m), sum+m
 		}
-		st := g.Summary["mclk"]
+		st := g.Summary.Clocks["mclk"]
 		if st.Min != minM || st.Max != maxM || st.Mean < sum/float64(len(samples))-0.06 || st.Mean > sum/float64(len(samples))+0.06 {
 			t.Errorf("step %d: summary %+v, samples min %v max %v mean %v", i+1, st, minM, maxM, sum/float64(len(samples)))
 		}
 		if i == 1 {
 			eq(t, "auto step level", samples[0].Level, "auto")
-			eq(t, "auto step mclk", samples[0].Mclk, 400)
-			if g.Applied == nil || g.Applied.Level != "auto" || len(g.Applied.MHz) != 0 {
+			eq(t, "auto step mclk", samples[0].Clocks["mclk"], 400)
+			if g.Applied == nil || g.Applied.Level != "auto" || len(g.Applied.Clocks) != 0 {
 				t.Errorf("auto step applied: %+v", g.Applied)
 			}
 			continue
 		}
 		// the first sample is after the apply and the settle: the step starts on the pinned clocks
 		eq(t, "pinned level", samples[0].Level, "manual")
-		eq(t, "pinned mclk", samples[0].Mclk, 1000)
-		eq(t, "pinned fclk", samples[0].Fclk, 1600)
-		if g.Applied == nil || g.Applied.Level != "manual" || len(g.Applied.MHz["mclk"]) != 1 || g.Applied.MHz["mclk"][0] != 1000 || len(g.Applied.MHz["sclk"]) != 3 {
+		eq(t, "pinned mclk", samples[0].Clocks["mclk"], 1000)
+		eq(t, "pinned fclk", samples[0].Clocks["fclk"], 1600)
+		if g.Applied == nil || g.Applied.Level != "manual" || len(g.Applied.Clocks["mclk"]) != 1 || g.Applied.Clocks["mclk"][0] != 1000 || len(g.Applied.Clocks) != 2 {
 			t.Errorf("step %d applied: %+v", i+1, g.Applied)
 		}
-		if st.Min != 1000 || st.Max != 1000 || g.Summary["fclk"].Mean != 1600 {
+		if st.Min != 1000 || st.Max != 1000 || g.Summary.Clocks["fclk"].Mean != 1600 {
 			t.Errorf("pinned summary: %+v", g.Summary)
 		}
 	}
@@ -210,7 +211,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 			clocks[n.Title] = fmt.Sprint(n.Body["clocks"])
 		}
 	}
-	eq(t, "step 1 post", clocks["nexus step finished ab/"+j.Run.Steps[0].Name], "mclk:1000+fclk:1600")
+	eq(t, "step 1 post", clocks["nexus step finished ab/"+j.Run.Steps[0].Name], "fclk:1600+mclk:1000")
 	eq(t, "step 2 post", clocks["nexus step finished ab/"+j.Run.Steps[1].Name], "auto")
 	e.assertBaseline()
 }
@@ -221,8 +222,8 @@ func TestGPUStepOverridesTheJobsSetting(t *testing.T) {
 	e := gpuEnv(t)
 	e.submit(e.gdoc("ov", `"gpu_clocks":{"sclk":600}`, gs{gpu: `{"mclk":800}`}))
 	e.runAll()
-	// the step's {"mclk":800} replaced the job's {"sclk":600}: sclk got its full mask
-	eqCalls(t, e.gpuCalls(), []string{levelFile + " manual", "pp_dpm_sclk 0 1 2", "pp_dpm_mclk 1", "pp_dpm_fclk 0 1 2", "pp_dpm_socclk 0 1 2", restoreAuto})
+	// the step's {"mclk":800} replaced the job's {"sclk":600}: sclk is not pinned at all
+	eqCalls(t, e.gpuCalls(), []string{"apply manual mclk=800", restoreAuto})
 }
 
 // A step that cannot be set as asked does not run; the baseline is restored; the job goes on
@@ -231,15 +232,15 @@ func TestGPUMismatchAndApplyFailuresDoNotRunTheStep(t *testing.T) {
 	for _, c := range []struct {
 		name, inject, code string
 	}{
-		{"mismatch", "pp_dpm_mclk\n", domain.CodeGPUMismatch}, // the write is accepted and does nothing
+		{"mismatch", "x", domain.CodeGPUMismatch}, // the apply is accepted and does nothing
 		{"apply", "", domain.CodeGPUApply},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := gpuEnv(t)
 			if c.inject != "" {
-				e.write("gpu/ignore_write", c.inject)
+				e.write("gpu/ignore", c.inject)
 			} else {
-				e.write("gpu/fail_write", "pp_dpm_fclk *\n")
+				e.write("gpu/fail", "apply manual\n")
 			}
 			e.submit(e.gdoc("bad", "", gs{gpu: pinned}, gs{gpu: `"auto"`}))
 			e.runAll()
@@ -273,7 +274,7 @@ func TestGPUMismatchAndApplyFailuresDoNotRunTheStep(t *testing.T) {
 // A level that does not show (ignored write) is a mismatch too.
 func TestGPULevelMismatch(t *testing.T) {
 	e := gpuEnv(t)
-	e.write("gpu/ignore_write", levelFile+"\n")
+	e.write("gpu/ignore", "")
 	e.submit(e.gdoc("lv", "", gs{gpu: `{"performance_level":"high"}`}))
 	e.runAll()
 	eq(t, "step error", e.job("lv").Run.Steps[0].Error, domain.CodeGPUMismatch)
@@ -300,7 +301,8 @@ func TestGPURestoredWhateverEndsTheStep(t *testing.T) {
 		e.cfg.Policy.DefaultGuards.StepTimeoutMin = 0.01
 		e.cfg.Policy.GPUClocks = true
 		e.cfg.GPUSample, e.cfg.GPUPoll = 20*time.Millisecond, 10*time.Millisecond
-		_ = machine.SetFakeGPU(e.fake, "auto", gpuLevels)
+		_ = gpufake.Set(e.gpuDir(), "auto", gpuLevels)
+		e.gpu = gpufake.New(e.gpuDir())
 		e.build()
 		e.submit(e.gdoc("to", "", slow))
 		e.runAll()
@@ -348,7 +350,7 @@ func TestGPURestoredWhateverEndsTheStep(t *testing.T) {
 // urgent post. The clocks stay marked until the restore works; clearing the halt retries it.
 func TestGPURestoreFailureHalts(t *testing.T) {
 	e := gpuEnv(t)
-	e.write("gpu/fail_write", levelFile+" auto\n")
+	e.write("gpu/fail", "restore\n")
 	e.submit(e.gdoc("rf", "", gs{gpu: pinned}, gs{gpu: pinned}))
 	e.run(func() bool { return e.halted() != "" }, nil)
 	eq(t, "halted", e.halted(), domain.CodeGPURestore)
@@ -370,7 +372,7 @@ func TestGPURestoreFailureHalts(t *testing.T) {
 		t.Fatalf("the urgent post: %+v (posts: %v)", urgent, e.note.titles())
 	}
 	// fixed and cleared: the clocks are put back
-	_ = os.Remove(filepath.Join(e.fake, "gpu", "fail_write"))
+	_ = os.Remove(filepath.Join(e.gpuDir(), "fail"))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.runner.Run(ctx); close(done) }()
@@ -415,14 +417,14 @@ func TestGPUJobWithoutClocksTouchesNothing(t *testing.T) {
 // With nothing marked at start, the current level is the baseline; it is what is put back.
 func TestGPUBaselineIsWhatTheDeviceHadAtStart(t *testing.T) {
 	e := gpuEnv(t)
-	if err := machine.SetFakeGPU(e.fake, "high", gpuLevels); err != nil {
+	if err := gpufake.Set(e.gpuDir(), "high", gpuLevels); err != nil {
 		t.Fatal(err)
 	}
 	e.submit(e.gdoc("hb", "", gs{gpu: pinned}))
 	e.runAll()
 	eq(t, "level", e.gpuLevel(), "high")
 	calls := e.gpuCalls()
-	eq(t, "last call", calls[len(calls)-1], levelFile+" high")
+	eq(t, "last call", calls[len(calls)-1], "restore high")
 	if len(calls) != len(applyPinned)+1 {
 		t.Errorf("calls %v", calls)
 	}
@@ -434,8 +436,7 @@ func TestGPURestartWithMarkAndNoStepRestores(t *testing.T) {
 	ctx := context.Background()
 	_ = e.store.SetSetting(ctx, "gpu_baseline", `{"level":"auto"}`)
 	_ = e.store.SetSetting(ctx, "gpu_applied", `{"job":"gone","step":0,"at":"2026-01-01T00:00:00Z"}`)
-	_ = e.mach.GPUWrite(ctx, levelFile, "manual")
-	_ = e.mach.GPUWrite(ctx, "pp_dpm_mclk", "2")
+	_ = e.gpu.Apply(ctx, pinnedSetting)
 	before := len(e.gpuCalls())
 	e.run(func() bool { return !e.gpuMarked() && e.gpuLevel() == "auto" }, nil)
 	eq(t, "calls", strings.Join(e.gpuCalls()[before:], "|"), restoreAuto)
@@ -490,14 +491,12 @@ func TestGPURestartWithARunningPinnedStepKeepsTheClocks(t *testing.T) {
 	// the clocks as the earlier daemon left them: pinned, marked, baseline known
 	_ = e.store.SetSetting(ctx, "gpu_baseline", `{"level":"auto"}`)
 	_ = e.store.SetSetting(ctx, "gpu_applied", `{"job":"held","step":0,"at":"2026-01-01T00:00:00Z"}`)
-	_ = e.mach.GPUWrite(ctx, levelFile, "manual")
-	_ = e.mach.GPUWrite(ctx, "pp_dpm_mclk", "2")
-	_ = e.mach.GPUWrite(ctx, "pp_dpm_fclk", "2")
+	_ = e.gpu.Apply(ctx, pinnedSetting)
 	before := len(e.gpuCalls())
 
 	proc := heldProc{done: make(chan struct{})}
 	log := slog.New(slog.NewTextHandler(&lockedWriter{w: e.logs}, nil))
-	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
+	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: heldRunner{proc: proc}, Spans: results.Reader{}, Log: log})
 
 	rctx, cancel := context.WithCancel(ctx)
@@ -524,7 +523,7 @@ func TestGPURestartWithARunningPinnedStepKeepsTheClocks(t *testing.T) {
 		t.Error("the mark was cleared while the step runs")
 	}
 	q, err := e.svc.Queue(ctx)
-	if err != nil || q.GPUClocks == nil || !q.GPUClocks.Pinned || !q.GPUClocks.Sampling || q.GPUClocks.Requested == nil || q.GPUClocks.Requested.Short() != "mclk 1000 fclk 1600" {
+	if err != nil || q.GPUClocks == nil || !q.GPUClocks.Pinned || !q.GPUClocks.Sampling || q.GPUClocks.Requested == nil || q.GPUClocks.Requested.Short() != "fclk 1600 mclk 1000" {
 		t.Errorf("queue state while pinned: %+v %v", q.GPUClocks, err)
 	}
 	close(proc.done) // the step ends
@@ -535,7 +534,7 @@ func TestGPURestartWithARunningPinnedStepKeepsTheClocks(t *testing.T) {
 	eq(t, "level", e.gpuLevel(), "auto")
 	eq(t, "calls", strings.Join(e.gpuCalls()[before:], "|"), restoreAuto)
 	st := e.job("held").Run.Steps[0]
-	if st.GPU == nil || st.GPU.Samples < 3 || st.GPU.Summary["mclk"].Max != 1000 || st.Attached != 1 {
+	if st.GPU == nil || st.GPU.Samples < 3 || st.GPU.Summary.Clocks["mclk"].Max != 1000 || st.Attached != 1 {
 		t.Errorf("step record: %+v attached %d", st.GPU, st.Attached)
 	}
 }
@@ -555,7 +554,7 @@ func TestGPUValidationAtSubmit(t *testing.T) {
 		}
 	}
 	refuse("an MHz the device lacks", e.gdoc("v1", "", gs{gpu: `{"mclk":900}`}), "mclk: 900 MHz is not a level of this device (offered: 400, 800, 1000)")
-	refuse("job level", e.gdoc("v2", `"gpu_clocks":{"sclk":[600,601]}`, gs{}), "gpu_clocks: sclk: 601 MHz")
+	refuse("job level", e.gdoc("v2", `"gpu_clocks":{"sclk":[600,601]}`, gs{}), "gpu_clocks.sclk: 601 MHz")
 	refuse("empty object", e.gdoc("v3", "", gs{gpu: `{}`}), "an empty object")
 	refuse("clocks with a level", e.gdoc("v4", "", gs{gpu: `{"performance_level":"low","mclk":800}`}), "not low")
 	refuse("a background job", `{"owner":"o","lane":"background","gpu_clocks":"auto","steps":[{"tool":"fetch","args":["exp1"]}]}`, "background job may not set GPU clocks")
@@ -575,7 +574,7 @@ func TestGPUDisabledAndUnavailableRefuseTheJobsButNotTheRest(t *testing.T) {
 	t.Run("disabled", func(t *testing.T) {
 		e := newEnv(t) // the policy's gpu_clocks is off
 		_, err := e.svc.Submit(ctx, []byte(e.gdoc("off", "", gs{gpu: `"auto"`})))
-		if err == nil || !strings.Contains(err.Error(), "gpu_clocks.enabled is false") {
+		if err == nil || !strings.Contains(err.Error(), "gpu_clocks.driver is none") {
 			t.Errorf("%v", err)
 		}
 		q, err := e.svc.Queue(ctx)
@@ -584,8 +583,8 @@ func TestGPUDisabledAndUnavailableRefuseTheJobsButNotTheRest(t *testing.T) {
 		}
 	})
 	for name, setup := range map[string]func(e *env){
-		"no device":      func(e *env) { _ = os.RemoveAll(filepath.Join(e.fake, "gpu")) },
-		"helper missing": func(e *env) { e.write("gpu/helper_missing", "") },
+		"no device":      func(e *env) { _ = os.RemoveAll(e.gpuDir()) },
+		"helper missing": func(e *env) { e.write("gpu/unavailable", "helper_missing\n") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := gpuEnv(t)
@@ -615,7 +614,7 @@ func TestGPUQueueState(t *testing.T) {
 	e := gpuEnv(t)
 	ctx := context.Background()
 	q, err := e.svc.Queue(ctx)
-	if err != nil || q.GPUClocks == nil || !q.GPUClocks.Available || q.GPUClocks.Level != "auto" || q.GPUClocks.Active["mclk"] != 400 || q.GPUClocks.Pinned {
+	if err != nil || q.GPUClocks == nil || !q.GPUClocks.Available || q.GPUClocks.Level != "auto" || q.GPUClocks.Clocks["mclk"] != 400 || q.GPUClocks.Pinned {
 		t.Fatalf("idle: %+v %v", q.GPUClocks, err)
 	}
 	e.submit(e.gdoc("qs", "", gs{gpu: pinned, sleep: "0.3"}))
@@ -624,7 +623,7 @@ func TestGPUQueueState(t *testing.T) {
 	e.run(e.queueEmpty, func() {
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			q, err := e.svc.Queue(ctx)
-			if err == nil && q.GPUClocks != nil && q.GPUClocks.Sampling && q.GPUClocks.Active["mclk"] == 1000 {
+			if err == nil && q.GPUClocks != nil && q.GPUClocks.Sampling && q.GPUClocks.Clocks["mclk"] == 1000 {
 				mu.Lock()
 				seen = q.GPUClocks
 				mu.Unlock()
@@ -632,11 +631,32 @@ func TestGPUQueueState(t *testing.T) {
 			}
 		}
 	})
-	if seen == nil || !seen.Pinned || seen.Level != "manual" || seen.Requested == nil || seen.Requested.Short() != "mclk 1000 fclk 1600" || seen.Active["fclk"] != 1600 {
+	if seen == nil || !seen.Pinned || seen.Level != "manual" || seen.Requested == nil || seen.Requested.Short() != "fclk 1600 mclk 1000" || seen.Clocks["fclk"] != 1600 {
 		t.Errorf("while pinned: %+v", seen)
 	}
 	q, _ = e.svc.Queue(ctx)
 	if q.GPUClocks.Pinned || q.GPUClocks.Sampling || q.GPUClocks.Requested != nil {
 		t.Errorf("after the step: %+v", q.GPUClocks)
 	}
+}
+
+// Nothing in the service knows the clock names: a device that calls its clocks something else
+// is validated, applied, sampled and summarized the same way.
+func TestGPUOtherClockNames(t *testing.T) {
+	e := gpuEnv(t)
+	if err := gpufake.Set(e.gpuDir(), "auto", []domain.GPUDomain{{Name: "gfx", MHz: []int{210, 900, 1410}}, {Name: "mem", MHz: []int{5001}}}); err != nil {
+		t.Fatal(err)
+	}
+	e.submit(e.gdoc("names", "", gs{gpu: `{"gfx":1410}`}))
+	if _, err := e.svc.Validate(context.Background(), []byte(e.gdoc("bad", "", gs{gpu: `{"mclk":800}`}))); err == nil || !strings.Contains(err.Error(), "mclk: this device has no such clock (offered: gfx, mem)") {
+		t.Errorf("an unknown clock: %v", err)
+	}
+	e.runAll()
+	j := e.job("names")
+	eq(t, "state", j.State, domain.JobDone)
+	st := j.Run.Steps[0].GPU
+	if st == nil || st.Summary == nil || st.Summary.Clocks["gfx"].Max != 1410 || st.Summary.Clocks["mem"].Max != 5001 {
+		t.Errorf("record: %+v", st)
+	}
+	eqCalls(t, e.gpuCalls(), []string{"apply manual gfx=1410", restoreAuto})
 }

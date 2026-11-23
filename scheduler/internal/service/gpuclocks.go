@@ -14,18 +14,18 @@ import (
 	"nexus/internal/domain"
 )
 
-// GPU clocks (gpu_clocks in a job or a step). The runner writes the amdgpu clock files only
-// through the machine's helper (see domain.GPUControl) and only for a main-lane step that has
-// a setting. The sequence of a step: record the baseline (once, at start, while nothing of
-// ours is applied); mark "applied" (persisted); write the level, then the four masks; read
-// back until the device shows what was asked or the settle time is up; wait out the settle
-// time; run the step while sampling at 1 Hz; put the baseline back and read it back; clear
-// the mark. A restore that cannot be verified halts the runner (gpu_clocks_restore).
+// GPU clocks (gpu_clocks in a job or a step). The runner reaches the device only through the
+// domain's GPUClocker port, and only for a main-lane step that has a setting; it names no
+// vendor, driver or file. The sequence of a step: record the baseline (once, at start, while
+// nothing of ours is applied); mark "applied" (persisted); apply the setting; read back until
+// the device shows what was asked or the settle time is up; wait out the settle time; run the
+// step while sampling at 1 Hz; put the baseline back and read it back; clear the mark. A
+// restore that cannot be verified halts the runner (gpu_clocks_restore).
 
 // Setting keys.
 const (
 	// keyGPUBaseline is the performance level and clocks as they were before nexus
-	// changed them (a domain.GPUBaseline). keyGPUApplied marks that nexus has a setting
+	// changed them (a domain.GPUClockState). keyGPUApplied marks that nexus has a setting
 	// applied: the job and step it was applied for (a gpuMark).
 	keyGPUBaseline = "gpu_baseline"
 	keyGPUApplied  = "gpu_applied"
@@ -54,19 +54,20 @@ type gpuState struct {
 	checked   bool
 	avail     bool
 	reason    string
-	baseline  *domain.GPUBaseline
+	dev       domain.GPUDevice // what the device offered when it was last described
+	baseline  *domain.GPUClockState
 	mark      *gpuMark
 	sampling  bool
-	latest    *domain.GPUReading
+	latest    *domain.GPUClockState
 	latestAt  time.Time
-	requested *domain.GPUClocks
+	requested *domain.GPUClockSetting
 	// halt: a restore failed in a step; runJob ends the job and halts the runner.
 	halt bool
 }
 
 // gpuStep is what runStep keeps for the step it runs: the setting and the sampler.
 type gpuStep struct {
-	eff     *domain.GPUClocks
+	eff     *domain.GPUClockSetting
 	sampler *gpuSampler
 }
 
@@ -89,14 +90,16 @@ func (r *Runner) gpuPollEvery() time.Duration {
 // gpuReasonText says why the clocks cannot be used, in words for a refusal.
 func gpuReasonText(reason string) string {
 	switch reason {
+	case "disabled":
+		return "gpu_clocks.driver is none"
 	case "no_device":
-		return "no amdgpu device with clock tables was found"
+		return "no supported GPU with clock tables was found"
 	case "several_devices":
-		return "more than one amdgpu device was found; name one in gpu_clocks.device"
-	case "device_not_amdgpu", "bad_device":
-		return "gpu_clocks.device is not an amdgpu device of this machine"
+		return "more than one supported GPU was found; name one in the driver's device setting"
+	case "device_not_supported", "bad_device":
+		return "the configured GPU device is not a supported GPU of this machine"
 	case "helper_missing":
-		return "the root helper is not installed (gpu_clocks.helper)"
+		return "the root helper is not installed (see the driver's helper setting)"
 	case "sudo_denied":
 		return "sudo does not let this user run the root helper without a password"
 	}
@@ -117,11 +120,11 @@ func (r *Runner) gpuCheck(ctx context.Context) (bool, string) {
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	reason := ""
-	if _, err := r.mach.GPUDevice(c); err != nil {
-		reason = gpuReason(err)
-	} else if err := r.mach.GPUHelper(c); err != nil {
+	dev, err := r.gpuc.Describe(c)
+	if err != nil {
 		reason = gpuReason(err)
 	}
+	r.gpu.dev = dev
 	r.gpu.checked, r.gpu.avail, r.gpu.reason = true, reason == "", reason
 	if reason != "" {
 		r.log.Warn("gpu_clocks is enabled but cannot be used; jobs that set gpu_clocks are refused", "reason", reason)
@@ -132,9 +135,8 @@ func (r *Runner) gpuCheck(ctx context.Context) (bool, string) {
 }
 
 func gpuReason(err error) string {
-	var g *domain.GPUError
-	if errors.As(err, &g) {
-		return g.Reason
+	if u, ok := errors.AsType[*domain.GPUUnavailable](err); ok {
+		return u.Reason
 	}
 	return "unreadable"
 }
@@ -150,11 +152,11 @@ func (r *Runner) gpuValidate(ctx context.Context, spec *domain.JobSpec) error {
 	}
 	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	reading, err := r.mach.GPURead(c)
+	dev, err := r.gpuc.Describe(c)
 	if err != nil {
 		return &domain.ValidationError{Problems: []string{"gpu_clocks: GPU clocks cannot be set now: " + gpuReasonText(gpuReason(err))}}
 	}
-	if problems := spec.GPUCheck(reading); len(problems) > 0 {
+	if problems := spec.GPUCheck(dev); len(problems) > 0 {
 		return &domain.ValidationError{Problems: problems}
 	}
 	return nil
@@ -177,7 +179,7 @@ func (r *Runner) gpuStart(work context.Context) {
 		}
 	}
 	if raw, has, _ := r.store.GetSetting(work, keyGPUBaseline); has {
-		var b domain.GPUBaseline
+		var b domain.GPUClockState
 		if json.Unmarshal([]byte(raw), &b) == nil {
 			r.gpu.mu.Lock()
 			r.gpu.baseline = &b
@@ -189,12 +191,11 @@ func (r *Runner) gpuStart(work context.Context) {
 	}
 	c, cancel := context.WithTimeout(work, 30*time.Second)
 	defer cancel()
-	reading, err := r.mach.GPURead(c)
+	b, err := r.gpuc.Read(c)
 	if err != nil {
 		r.log.Warn("the GPU clocks could not be read at start; the baseline is read before the first use", "reason", gpuReason(err))
 		return
 	}
-	b := domain.BaselineOf(reading)
 	raw, _ := json.Marshal(b)
 	_ = r.store.SetSetting(work, keyGPUBaseline, string(raw))
 	r.gpu.mu.Lock()
@@ -233,17 +234,17 @@ func (r *Runner) setGPUMark(work context.Context, m *gpuMark) error {
 }
 
 // gpuBaseline returns the stored baseline, reading it from the device when there is none
-// (nothing applied yet). A baseline that cannot be known is "auto".
-func (r *Runner) gpuBaseline(work context.Context) domain.GPUBaseline {
+// (nothing applied yet). A baseline that cannot be known is the automatic level.
+func (r *Runner) gpuBaseline(work context.Context) domain.GPUClockState {
 	r.gpu.mu.Lock()
 	b := r.gpu.baseline
 	r.gpu.mu.Unlock()
 	if b != nil {
 		return *b
 	}
-	nb := domain.GPUBaseline{Level: "auto"}
-	if reading, err := r.mach.GPURead(work); err == nil {
-		nb = domain.BaselineOf(reading)
+	nb := domain.GPUClockState{Level: domain.GPULevelAuto}
+	if st, err := r.gpuc.Read(work); err == nil {
+		nb = st
 	}
 	raw, _ := json.Marshal(nb)
 	_ = r.store.SetSetting(work, keyGPUBaseline, string(raw))
@@ -253,38 +254,25 @@ func (r *Runner) gpuBaseline(work context.Context) domain.GPUBaseline {
 	return nb
 }
 
-// gpuWritePlan writes a plan through the helper: the level first, then, for "manual", the
-// masks of the domains that have one.
-func (r *Runner) gpuWritePlan(work context.Context, p domain.GPUPlan) error {
-	if err := r.mach.GPUWrite(work, domain.GPULevelFile, p.Level); err != nil {
-		return err
-	}
-	if p.Level != "manual" {
-		return nil
-	}
-	for _, d := range domain.GPUDomains {
-		if mask := p.Masks[d]; len(mask) > 0 {
-			if err := r.mach.GPUWrite(work, domain.GPUClockFile(d), domain.MaskText(mask)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+func (r *Runner) gpuDevice() domain.GPUDevice {
+	r.gpu.mu.Lock()
+	defer r.gpu.mu.Unlock()
+	return r.gpu.dev
 }
 
-// gpuVerify reads the device until it shows the plan, or until wait is over. It returns the
-// last difference found, nil once the plan is shown.
-func (r *Runner) gpuVerify(work context.Context, p domain.GPUPlan, wait time.Duration) error {
+// gpuVerify reads the device until verify accepts what it shows, or until wait is over. It
+// returns the last difference found, nil once the device shows what was asked.
+func (r *Runner) gpuVerify(work context.Context, verify func(domain.GPUClockState) error, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	for {
-		reading, err := r.mach.GPURead(work)
+		st, err := r.gpuc.Read(work)
 		if err != nil {
 			return err
 		}
 		r.gpu.mu.Lock()
-		r.gpu.latest, r.gpu.latestAt = &reading, time.Now()
+		r.gpu.latest, r.gpu.latestAt = &st, time.Now()
 		r.gpu.mu.Unlock()
-		verr := p.Verify(reading)
+		verr := verify(st)
 		if verr == nil || !time.Now().Before(deadline) {
 			return verr
 		}
@@ -299,25 +287,25 @@ func (r *Runner) gpuVerify(work context.Context, p domain.GPUPlan, wait time.Dur
 // gpuApply sets the clocks a step asks for, verifies them and waits out the settle time.
 // It returns the code of why the step cannot run (gpu_clocks_apply, gpu_clocks_mismatch),
 // or, when the wait was cut short by a cancel or the runner's stop, that outcome.
-func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *domain.GPUClocks, sig laneSig) (code, outcome string, rec *domain.GPUApplied) {
-	reading, err := r.mach.GPURead(work)
+func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *domain.GPUClockSetting, sig laneSig) (code, outcome string, rec *domain.GPUApplied) {
+	dev, err := r.gpuc.Describe(work)
 	if err != nil {
-		r.log.Warn("GPU clocks: the device could not be read", "job", job.ID, "reason", gpuReason(err))
+		r.log.Warn("GPU clocks: the device could not be described", "job", job.ID, "reason", gpuReason(err))
 		return domain.CodeGPUApply, "", nil
 	}
-	plan, err := g.Plan(reading)
-	if err != nil {
-		r.log.Warn("GPU clocks: the setting does not fit the device now", "job", job.ID, "cause", errText(err))
+	if problems := g.Check(dev); len(problems) > 0 {
+		r.log.Warn("GPU clocks: the setting does not fit the device now", "job", job.ID, "cause", strings.Join(problems, "; "))
 		return domain.CodeGPUApply, "", nil
 	}
+	set := domain.GPUClockSetting{Level: g.Effective(dev), Clocks: g.Clocks}
 	// the baseline is known before anything is written
 	r.gpuBaseline(work)
 	if err := r.setGPUMark(work, &gpuMark{Job: job.ID, Step: i, At: time.Now().UTC()}); err != nil {
 		r.log.Error("GPU clocks: the applied mark could not be stored", "error", errText(err))
 		return domain.CodeGPUApply, "", nil
 	}
-	if err := r.gpuWritePlan(work, plan); err != nil {
-		r.log.Warn("GPU clocks: a write failed", "job", job.ID, "cause", errText(err))
+	if err := r.gpuc.Apply(work, set); err != nil {
+		r.log.Warn("GPU clocks: the clocks could not be set", "job", job.ID, "cause", errText(err))
 		return domain.CodeGPUApply, "", nil
 	}
 	settle := time.Duration(r.cfg.GPUSettle) * time.Second
@@ -325,9 +313,8 @@ func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *
 		settle = time.Duration(*job.Spec.GPUSettleS) * time.Second
 	}
 	began := time.Now()
-	if err := r.gpuVerify(work, plan, settle); err != nil {
-		var ge *domain.GPUError
-		if errors.As(err, &ge) || errors.Is(err, domain.ErrMachine) {
+	if err := r.gpuVerify(work, func(st domain.GPUClockState) error { return set.Verify(dev, st) }, settle); err != nil {
+		if !errors.Is(err, domain.ErrGPUClockMismatch) {
 			r.log.Warn("GPU clocks: the read-back failed", "job", job.ID, "cause", errText(err))
 			return domain.CodeGPUApply, "", nil
 		}
@@ -350,16 +337,17 @@ func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *
 			}
 		}
 	}
-	return "", "", &domain.GPUApplied{Level: plan.Level, MHz: plan.MHz}
+	return "", "", &domain.GPUApplied{Level: set.Level, Clocks: set.Clocks}
 }
 
 // gpuRestore puts the baseline back and reads it back; only then is the mark cleared.
 func (r *Runner) gpuRestore(work context.Context) error {
 	base := r.gpuBaseline(work)
-	if err := r.gpuWritePlan(work, base.Plan()); err != nil {
+	dev := r.gpuDevice()
+	if err := r.gpuc.Restore(work, base); err != nil {
 		return err
 	}
-	if err := r.gpuVerify(work, base.Plan(), gpuRestoreWait); err != nil {
+	if err := r.gpuVerify(work, func(st domain.GPUClockState) error { return domain.VerifyRestore(dev, base, st) }, gpuRestoreWait); err != nil {
 		return err
 	}
 	return r.setGPUMark(work, nil)
@@ -459,13 +447,13 @@ func (r *Runner) gpuSampling(work context.Context, g *gpuStep, rec *domain.StepR
 	r.changes.bump()
 	take := func() {
 		c, cancel := context.WithTimeout(work, 10*time.Second)
-		reading, err := r.mach.GPURead(c)
+		reading, err := r.gpuc.Read(c)
 		cancel()
 		if err != nil {
 			return
 		}
 		now := time.Now()
-		sample := domain.GPUSample{T: now.Sub(start).Seconds(), TS: now.UTC().Format(time.RFC3339Nano), Level: reading.Level, MHz: reading.ActiveMap()}
+		sample := domain.GPUSample{T: now.Sub(start).Seconds(), TS: now.UTC().Format(time.RFC3339Nano), Level: reading.Level, Clocks: reading.Clocks}
 		if sample.T < 0 {
 			sample.T = 0
 		}
@@ -556,22 +544,24 @@ func (r *Runner) gpuTakeHalt() bool {
 }
 
 // gpuTag is a setting in the form a notification can carry (ids and numbers only).
-func gpuTag(g *domain.GPUClocks) string {
+func gpuTag(g *domain.GPUClockSetting) string {
 	if g == nil {
 		return ""
 	}
 	if !g.Pins() {
-		return g.EffectiveLevel()
+		if g.Level == "" {
+			return domain.GPULevelAuto
+		}
+		return g.Level
 	}
 	var parts []string
-	for _, d := range domain.GPUDomains {
-		if mhz := g.Clocks[d]; len(mhz) > 0 {
-			s := make([]string, len(mhz))
-			for k, v := range mhz {
-				s[k] = fmt.Sprint(v)
-			}
-			parts = append(parts, d+":"+strings.Join(s, "."))
+	for _, d := range g.Domains() {
+		mhz := g.Clocks[d]
+		s := make([]string, len(mhz))
+		for k, v := range mhz {
+			s[k] = fmt.Sprint(v)
 		}
+		parts = append(parts, d+":"+strings.Join(s, "."))
 	}
 	tag := strings.Join(parts, "+")
 	if !domain.IDLike(tag) {
@@ -580,7 +570,7 @@ func gpuTag(g *domain.GPUClocks) string {
 	return tag
 }
 
-// gpuQueue is the GPU clocks' part of the queue state: nil unless gpu_clocks.enabled.
+// gpuQueue is the GPU clocks' part of the queue state: nil unless the feature is on (gpu_clocks.driver).
 // While a step is sampled it shows the latest sample; otherwise a reading made now, reused
 // for a few seconds, and only while no job runs (a job that sets no clocks is not touched).
 func (r *Runner) gpuQueue(ctx context.Context, busy bool) *domain.GPUQueue {
@@ -592,13 +582,14 @@ func (r *Runner) gpuQueue(ctx context.Context, busy bool) *domain.GPUQueue {
 	if !ok {
 		return q
 	}
+	q.Domains = r.gpuDevice().DomainNames()
 	r.gpu.mu.Lock()
 	q.Pinned, q.Sampling, q.Requested = r.gpu.mark != nil, r.gpu.sampling, r.gpu.requested
 	latest, at := r.gpu.latest, r.gpu.latestAt
 	r.gpu.mu.Unlock()
 	if !q.Sampling && !busy && time.Since(at) > gpuIdleCache {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		reading, err := r.mach.GPURead(c)
+		reading, err := r.gpuc.Read(c)
 		cancel()
 		if err == nil {
 			latest = &reading
@@ -608,7 +599,23 @@ func (r *Runner) gpuQueue(ctx context.Context, busy bool) *domain.GPUQueue {
 		}
 	}
 	if latest != nil {
-		q.Level, q.Active = latest.Level, latest.ActiveMap()
+		q.Level, q.Clocks = latest.Level, latest.Clocks
 	}
 	return q
+}
+
+// noClocks is the GPU port of a daemon that was given none: there is no device.
+type noClocks struct{}
+
+func (noClocks) Describe(context.Context) (domain.GPUDevice, error) {
+	return domain.GPUDevice{}, &domain.GPUUnavailable{Reason: "disabled"}
+}
+func (noClocks) Read(context.Context) (domain.GPUClockState, error) {
+	return domain.GPUClockState{}, &domain.GPUUnavailable{Reason: "disabled"}
+}
+func (noClocks) Apply(context.Context, domain.GPUClockSetting) error {
+	return &domain.GPUUnavailable{Reason: "disabled"}
+}
+func (noClocks) Restore(context.Context, domain.GPUClockState) error {
+	return &domain.GPUUnavailable{Reason: "disabled"}
 }

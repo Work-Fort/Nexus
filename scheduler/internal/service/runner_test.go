@@ -69,6 +69,7 @@ type env struct {
 	cfg     service.Config
 	store   domain.Store
 	mach    domain.Machine
+	gpu     domain.GPUClocker // nil: the feature is off
 	note    *recorder
 	svc     *service.Service
 	runner  *service.Runner
@@ -129,7 +130,7 @@ func newEnv(t *testing.T) *env {
 // build makes a new service and runner over the same store, as a daemon restart would.
 func (e *env) build() {
 	log := slog.New(slog.NewTextHandler(&lockedWriter{w: e.logs}, nil))
-	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
+	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log})
 }
 

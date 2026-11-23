@@ -1,0 +1,334 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const addr = "0000:03:00.0"
+
+// a table of three levels
+const gpuTable = "0: 600Mhz *\n1: 1500Mhz\n2: 2500Mhz\n"
+
+var testUser = who{sudoUser: "kaz", uid: 1000}
+
+// tree builds a fake sysfs under a temporary directory: one amdgpu device with the five
+// files, a table of three levels each, and files that must never be touched.
+func tree(t *testing.T) (root, dev string) {
+	t.Helper()
+	root = t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "bus", "pci", "drivers", "amdgpu"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(root, "bus", "pci", "drivers", "snd_hda_intel"), 0o755))
+	dev = addDevice(t, root, addr, "amdgpu")
+	return root, dev
+}
+
+func addDevice(t *testing.T, root, a, driver string) string {
+	t.Helper()
+	dev := filepath.Join(root, "bus", "pci", "devices", a)
+	must(t, os.MkdirAll(dev, 0o755))
+	must(t, os.Symlink(filepath.Join(root, "bus", "pci", "drivers", driver), filepath.Join(dev, "driver")))
+	write(t, filepath.Join(dev, levelFile), "auto\n")
+	for name, tab := range map[string]string{
+		"pp_dpm_sclk":       "0: 600Mhz *\n1: 1500Mhz\n2: 2500Mhz\n",
+		"pp_dpm_mclk":       "0: 400Mhz\n1: 800Mhz *\n2: 1000Mhz\n",
+		"pp_dpm_fclk":       "0: 400Mhz *\n1: 1000Mhz\n2: 1600Mhz\n",
+		"pp_dpm_socclk":     "0: 600Mhz *\n1: 900Mhz\n2: 1200Mhz\n",
+		"pp_od_clk_voltage": "OD_SCLK:\n0: 600Mhz\n",
+		"power1_cap":        "100000000\n",
+	} {
+		write(t, filepath.Join(dev, name), tab)
+	}
+	return dev
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	must(t, os.WriteFile(path, []byte(text), 0o644))
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	must(t, err)
+	return string(b)
+}
+
+type result struct {
+	code        int
+	out, errOut string
+	journal     string
+}
+
+func do(root string, args ...string) result {
+	var out, errOut, journal bytes.Buffer
+	code := run(root, args, &out, &errOut, log.New(&journal, "", 0), testUser)
+	return result{code, out.String(), errOut.String(), journal.String()}
+}
+
+func TestSetAcceptsEveryAllowedFileAndValue(t *testing.T) {
+	root, dev := tree(t)
+	for _, level := range []string{"auto", "manual", "high", "low", "profile_peak"} {
+		t.Run("level "+level, func(t *testing.T) {
+			if r := do(root, "set", levelFile, level); r.code != 0 {
+				t.Fatalf("%d %s", r.code, r.errOut)
+			}
+			if got := read(t, filepath.Join(dev, levelFile)); got != level+"\n" {
+				t.Errorf("level file holds %q", got)
+			}
+		})
+	}
+	for _, f := range []string{"pp_dpm_sclk", "pp_dpm_mclk", "pp_dpm_fclk", "pp_dpm_socclk"} {
+		for value, want := range map[string]string{"1": "1\n", "0 2": "0 2\n", "2,1": "2 1\n", "0, 1": "0 1\n"} {
+			t.Run(f+" "+value, func(t *testing.T) {
+				// the fake file is a plain file that the write replaces; sysfs keeps listing its levels
+				write(t, filepath.Join(dev, f), gpuTable)
+				if r := do(root, "set", f, value); r.code != 0 {
+					t.Fatalf("%d %s", r.code, r.errOut)
+				}
+				if got := read(t, filepath.Join(dev, f)); got != want {
+					t.Errorf("the file holds %q, want %q", got, want)
+				}
+			})
+		}
+	}
+	// with the address, which only selects
+	if r := do(root, "set", addr, levelFile, "manual"); r.code != 0 {
+		t.Fatalf("with an address: %d %s", r.code, r.errOut)
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	root, dev := tree(t)
+	outside := filepath.Join(t.TempDir(), "outside")
+	write(t, outside, "0: 1Mhz\n")
+	// a clock file that is a symlink to somewhere else
+	must(t, os.Remove(filepath.Join(dev, "pp_dpm_fclk")))
+	must(t, os.Symlink(outside, filepath.Join(dev, "pp_dpm_fclk")))
+	// a level file that is a symlink to a sibling file of the device
+	// a second device whose driver is not amdgpu
+	addDevice(t, root, "0000:04:00.0", "snd_hda_intel")
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"no arguments", nil},
+		{"wrong verb", []string{"get", levelFile, "auto"}},
+		{"set too few", []string{"set", levelFile}},
+		{"set too many", []string{"set", levelFile, "auto", "x"}},
+		{"restore with a file", []string{"restore", levelFile}},
+		{"show with a value", []string{"show", levelFile, "auto"}},
+		{"power limit file", []string{"set", "power1_cap", "1"}},
+		{"overdrive file", []string{"set", "pp_od_clk_voltage", "r"}},
+		{"traversal in the file", []string{"set", "../../../../etc/passwd", "1"}},
+		{"traversal to a sibling", []string{"set", "hwmon/hwmon1/power1_cap", "1"}},
+		{"absolute file", []string{"set", "/etc/passwd", "1"}},
+		{"path as the first argument", []string{"set", "../" + addr, levelFile, "auto"}},
+		{"upper-case address", []string{"set", "0000:03:00.A", levelFile, "auto"}},
+		{"address without function", []string{"set", "0000:03:00", levelFile, "auto"}},
+		{"function 8", []string{"set", "0000:03:00.8", levelFile, "auto"}},
+		{"address that is not scanned", []string{"set", "0000:09:00.0", levelFile, "auto"}},
+		{"address of a device that is not amdgpu", []string{"set", "0000:04:00.0", levelFile, "auto"}},
+		{"restore of a device that is not amdgpu", []string{"restore", "0000:04:00.0"}},
+		{"show of a device that is not amdgpu", []string{"show", "0000:04:00.0"}},
+		{"symlink out of the device", []string{"set", "pp_dpm_fclk", "0"}},
+		{"bad level", []string{"set", levelFile, "turbo"}},
+		{"level with a newline", []string{"set", levelFile, "auto\nmanual"}},
+		{"empty level", []string{"set", levelFile, ""}},
+		{"empty mask", []string{"set", "pp_dpm_sclk", ""}},
+		{"separators only", []string{"set", "pp_dpm_sclk", " , "}},
+		{"index out of range", []string{"set", "pp_dpm_sclk", "16"}},
+		{"index not listed", []string{"set", "pp_dpm_sclk", "3"}},
+		{"negative index", []string{"set", "pp_dpm_sclk", "-1"}},
+		{"not a number", []string{"set", "pp_dpm_sclk", "a"}},
+		{"duplicate index", []string{"set", "pp_dpm_sclk", "1 1"}},
+		{"hex index", []string{"set", "pp_dpm_sclk", "0x1"}},
+		{"three digit index", []string{"set", "pp_dpm_sclk", "001"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := read(t, filepath.Join(dev, "pp_dpm_sclk"))
+			r := do(root, c.args...)
+			if r.code != 2 {
+				t.Errorf("exit %d (%q), want 2", r.code, r.errOut)
+			}
+			if !strings.Contains(r.errOut, "nexus-amdgpu-clocks") {
+				t.Errorf("message %q", r.errOut)
+			}
+			if r.journal != "" {
+				t.Errorf("a refused request was logged as a write: %q", r.journal)
+			}
+			if read(t, filepath.Join(dev, "pp_dpm_sclk")) != before {
+				t.Errorf("a file changed")
+			}
+		})
+	}
+	if got := read(t, outside); got != "0: 1Mhz\n" {
+		t.Errorf("the file outside the device was written: %q", got)
+	}
+	for f, want := range map[string]string{"power1_cap": "100000000\n", "pp_od_clk_voltage": "OD_SCLK:\n0: 600Mhz\n"} {
+		if got := read(t, filepath.Join(dev, f)); got != want {
+			t.Errorf("%s was written: %q", f, got)
+		}
+	}
+}
+
+// The device is the helper's own choice: a scan for amdgpu devices with a clock table.
+func TestDeviceSelection(t *testing.T) {
+	root, _ := tree(t)
+	// no address, several devices: refused
+	second := addDevice(t, root, "0000:44:00.0", "amdgpu")
+	if r := do(root, "show"); r.code != 2 || !strings.Contains(r.errOut, "several") {
+		t.Errorf("two devices, no address: %d %q", r.code, r.errOut)
+	}
+	// an address selects among the scanned
+	r := do(root, "show", "0000:44:00.0")
+	if r.code != 0 || !strings.Contains(r.out, `"device": "0000:44:00.0"`) {
+		t.Errorf("select the second: %d %q %q", r.code, r.out, r.errOut)
+	}
+	if r := do(root, "set", "0000:44:00.0", "pp_dpm_mclk", "2"); r.code != 0 || read(t, filepath.Join(second, "pp_dpm_mclk")) != "2\n" {
+		t.Errorf("a write to the second device: %d %q", r.code, r.errOut)
+	}
+	// an amdgpu-driven device without a clock table is not a candidate
+	must(t, os.Remove(filepath.Join(second, "pp_dpm_sclk")))
+	if r := do(root, "show", "0000:44:00.0"); r.code != 2 {
+		t.Errorf("a device without pp_dpm_sclk was selected: %d", r.code)
+	}
+	if r := do(root, "show"); r.code != 0 || !strings.Contains(r.out, addr) {
+		t.Errorf("the one left: %d %q", r.code, r.errOut)
+	}
+	// none at all
+	empty := t.TempDir()
+	if r := do(empty, "show"); r.code != 2 || !strings.Contains(r.errOut, "no amdgpu") {
+		t.Errorf("no device: %d %q", r.code, r.errOut)
+	}
+}
+
+func TestRestore(t *testing.T) {
+	root, dev := tree(t)
+	write(t, filepath.Join(dev, levelFile), "manual\n")
+	r := do(root, "restore")
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.errOut)
+	}
+	if got := read(t, filepath.Join(dev, levelFile)); got != "auto\n" {
+		t.Errorf("level %q", got)
+	}
+	for f, want := range map[string]string{"pp_dpm_sclk": "0 1 2\n", "pp_dpm_mclk": "0 1 2\n", "pp_dpm_fclk": "0 1 2\n", "pp_dpm_socclk": "0 1 2\n"} {
+		if got := read(t, filepath.Join(dev, f)); got != want {
+			t.Errorf("%s: %q", f, got)
+		}
+	}
+	// the order: manual, the four full masks, auto; each logged once
+	lines := strings.Split(strings.TrimSpace(r.journal), "\n")
+	wantOrder := []string{"file=" + levelFile + ` old="manual" new="manual"`, "file=pp_dpm_sclk", "file=pp_dpm_mclk", "file=pp_dpm_fclk", "file=pp_dpm_socclk", "file=" + levelFile + ` old="manual" new="auto"`}
+	if len(lines) != len(wantOrder) {
+		t.Fatalf("journal:\n%s", r.journal)
+	}
+	for i, w := range wantOrder {
+		if !strings.Contains(lines[i], w) {
+			t.Errorf("write %d: %q does not contain %q", i+1, lines[i], w)
+		}
+	}
+	// a level file that stays "manual" after the writes is a failed restore (exit 3)
+	write(t, filepath.Join(dev, levelFile), "manual\n")
+	must(t, os.Chmod(filepath.Join(dev, levelFile), 0o444))
+	if os.Geteuid() != 0 {
+		if r := do(root, "restore"); r.code != 3 {
+			t.Errorf("a restore that cannot write the level: %d %q", r.code, r.errOut)
+		}
+	}
+}
+
+func TestShow(t *testing.T) {
+	root, _ := tree(t)
+	r := do(root, "show")
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.errOut)
+	}
+	var doc struct {
+		Device string `json:"device"`
+		Level  string `json:"level"`
+		Clocks map[string][]struct {
+			Index  int  `json:"index"`
+			MHz    int  `json:"mhz"`
+			Active bool `json:"active"`
+		} `json:"clocks"`
+	}
+	must(t, json.Unmarshal([]byte(r.out), &doc))
+	if doc.Device != addr || doc.Level != "auto" || len(doc.Clocks) != 4 {
+		t.Fatalf("%+v", doc)
+	}
+	if m := doc.Clocks["mclk"]; len(m) != 3 || m[1].MHz != 800 || !m[1].Active || m[0].Active {
+		t.Errorf("mclk %+v", m)
+	}
+	if r.journal != "" {
+		t.Errorf("show wrote the journal: %q", r.journal)
+	}
+}
+
+// Every write is logged with the file, the old and the new value and the user; a refusal is not.
+func TestEveryWriteIsLogged(t *testing.T) {
+	root, _ := tree(t)
+	r := do(root, "set", "pp_dpm_mclk", "2")
+	if r.code != 0 {
+		t.Fatal(r.errOut)
+	}
+	for _, want := range []string{"device=" + addr, "file=pp_dpm_mclk", `old="active 1"`, `new="2"`, "result=ok", "user_uid=1000", "sudo_user=kaz"} {
+		if !strings.Contains(r.journal, want) {
+			t.Errorf("the journal lacks %q: %s", want, r.journal)
+		}
+	}
+	r = do(root, "set", levelFile, "manual")
+	if !strings.Contains(r.journal, `old="auto" new="manual"`) {
+		t.Errorf("level write: %s", r.journal)
+	}
+}
+
+func TestWriteFailureHasItsOwnStatusAndIsLogged(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a read-only file")
+	}
+	root, dev := tree(t)
+	must(t, os.Chmod(filepath.Join(dev, "pp_dpm_mclk"), 0o444))
+	r := do(root, "set", "pp_dpm_mclk", "1")
+	if r.code != 3 || !strings.Contains(r.errOut, "write failed") || !strings.Contains(r.journal, "result=failed") {
+		t.Errorf("exit %d %q %q", r.code, r.errOut, r.journal)
+	}
+}
+
+// The root is a constant, nothing in the environment moves it, and the helper starts no
+// program, reads no flag and reads no variable but SUDO_USER (for the log).
+func TestNoEnvironmentTrust(t *testing.T) {
+	if sysRoot != "/sys" {
+		t.Fatalf("sysRoot = %q", sysRoot)
+	}
+	src, err := os.ReadFile("main.go")
+	must(t, err)
+	text := string(src)
+	for _, banned := range []string{"os/exec", "os.LookupEnv", "os.Environ", "flag.", "exec.Command", "os.ReadFile(os.Args", "viper", "koanf", "yaml"} {
+		if strings.Contains(text, banned) {
+			t.Errorf("main.go uses %s", banned)
+		}
+	}
+	if n := strings.Count(text, "os.Getenv("); n != 1 || !strings.Contains(text, `os.Getenv("SUDO_USER")`) {
+		t.Errorf("main.go reads %d variables; only SUDO_USER, for the log, is allowed", n)
+	}
+	// the user name in a log line cannot forge another line
+	if got := logSafe("kaz\nresult=ok"); strings.ContainsAny(got, "\n= ") {
+		t.Errorf("logSafe: %q", got)
+	}
+}

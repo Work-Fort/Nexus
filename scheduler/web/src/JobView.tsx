@@ -107,6 +107,8 @@ export function JobView(props: { id: string }) {
   });
   // the steps that have GPU clock data: the setting they ran with, and what was read back
   const gpuSteps = () => (job()?.run.steps ?? []).filter((s) => s.gpu_clocks);
+  // the clock columns: the device's own names and order, and any others the summaries have
+  const gpuColumns = () => gpuDomains(queue()?.gpu_clocks?.domains, gpuSteps().flatMap((s) => Object.keys(s.gpu_clocks?.summary?.clocks ?? {})));
   const journal = () => Object.entries(job()?.run.journal?.counts ?? {}).sort();
   const isNumber = (v: string | undefined) => v !== undefined && v !== "" && !isNaN(Number(v));
 
@@ -368,7 +370,7 @@ export function JobView(props: { id: string }) {
                       <tr>
                         <th>Step</th>
                         <th>Asked</th>
-                        <For each={[...gpuDomains]}>{(d) => <th class="ls-right">{d}</th>}</For>
+                        <For each={gpuColumns()}>{(d) => <th class="ls-right">{d}</th>}</For>
                         <th class="ls-right">Samples</th>
                       </tr>
                     </thead>
@@ -380,12 +382,12 @@ export function JobView(props: { id: string }) {
                               {s.name}
                             </td>
                             <td data-label="Asked" data-field="gpu-requested">
-                              {gpuWords(s.gpu_clocks?.requested) || <span class="ls-muted">as it was</span>}
+                              {gpuWords(s.gpu_clocks?.requested, queue()?.gpu_clocks?.domains) || <span class="ls-muted">as it was</span>}
                             </td>
-                            <For each={[...gpuDomains]}>
+                            <For each={gpuColumns()}>
                               {(d) => (
                                 <td class="ls-right ls-num" data-label={d} data-field={"gpu-" + d}>
-                                  {gpuStat(s.gpu_clocks?.summary?.[d])}
+                                  {gpuStat(s.gpu_clocks?.summary?.clocks?.[d])}
                                 </td>
                               )}
                             </For>

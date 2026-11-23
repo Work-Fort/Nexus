@@ -556,12 +556,21 @@ func GPULine(g *domain.GPUQueue) string {
 	if line == "gpu clocks: " {
 		line = "gpu clocks: level unknown"
 	}
-	for _, d := range domain.GPUDomains {
-		if mhz, ok := g.Active[d]; ok {
+	names := g.Domains
+	if len(names) == 0 {
+		for d := range g.Clocks {
+			names = append(names, d)
+		}
+		sort.Strings(names)
+	}
+	shown := false
+	for _, d := range names {
+		if mhz, ok := g.Clocks[d]; ok {
 			line += fmt.Sprintf(" %s %d", d, mhz)
+			shown = true
 		}
 	}
-	if len(g.Active) > 0 {
+	if shown {
 		line += " MHz"
 	}
 	if g.Pinned {

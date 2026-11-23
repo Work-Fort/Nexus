@@ -116,29 +116,11 @@ type MachineProbe interface {
 	Journal(ctx context.Context, since string) (JournalCounts, error)
 }
 
-// GPUControl reads the amdgpu device's clocks and sets them through the root helper. Only
-// the files of gpu.go (GPULevelFile and the four pp_dpm_* files) are ever written, by the
-// helper alone; reading needs no privilege. Errors that mean "not usable" are *GPUError.
-type GPUControl interface {
-	// GPUDevice finds the device: gpu_clocks.device when set, else the one amdgpu device
-	// that has pp_dpm_sclk (none or several is an error).
-	GPUDevice(ctx context.Context) (string, error)
-	// GPUHelper checks that the root helper is installed and that sudo lets this user run
-	// it without a password.
-	GPUHelper(ctx context.Context) error
-	// GPURead reads the performance level and the four clock tables.
-	GPURead(ctx context.Context) (GPUReading, error)
-	// GPUWrite writes one allowlisted file through the helper: file is GPULevelFile or a
-	// GPUClockFile, value a performance level or space-separated level indices.
-	GPUWrite(ctx context.Context, file, value string) error
-}
-
 // Machine is everything done on the test machine.
 type Machine interface {
 	UnitControl
 	ServiceControl
 	MachineProbe
-	GPUControl
 	io.Closer
 }
 

@@ -111,19 +111,21 @@ guards:
   step_timeout_min: 180
   job_timeout_min: 720
 
-# GPU clocks: lets a job, or one step of it, pin the AMD GPU's clocks through amdgpu sysfs
-# (job and step field "gpu_clocks"; see the README). Off by default: while enabled is false a
-# job that sets gpu_clocks is refused. The writes are done by a small separate root helper,
-# never by the daemon, which does not run as root: install it root-owned and allow exactly
-# that path with a sudoers rule (README, "GPU clocks"). The daemon checks the device and the
-# helper when it starts; if either is missing it logs a warning, refuses gpu_clocks jobs and
-# runs everything else as usual.
+# GPU clocks: lets a job, or one step of it, pin the GPU's clocks (job and step field
+# "gpu_clocks"; see the README). driver chooses the adapter: none (default; a job that sets
+# gpu_clocks is refused) or amdgpu. The amdgpu adapter reads the device's clock tables itself and
+# does the writes through a small separate root helper, never as the daemon: install it
+# root-owned and allow exactly that path with a sudoers rule (README, "GPU clocks"). The daemon
+# checks the device and the helper when it starts; if either is missing it logs a warning,
+# refuses gpu_clocks jobs and runs everything else as usual. amdgpu needs machine.kind local or
+# ssh: it acts on the machine the jobs run on.
 gpu_clocks:
-  enabled: false
-  helper: /usr/local/libexec/nexus-gpu-clocks
-  device: ""              # the GPU's PCI address (0000:03:00.0); empty finds the one amdgpu device
+  driver: none
   settle_seconds: 2       # 0 to 60: the wait after the clocks are set and verified, before the step
-  sudo: sudo              # the command that runs the helper without a password
+  amdgpu:
+    helper: /usr/local/libexec/nexus-amdgpu-clocks
+    device: ""            # the GPU's PCI address (0000:03:00.0); empty finds the one amdgpu device
+    sudo: sudo            # the command that runs the helper without a password
 
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
 db: ""

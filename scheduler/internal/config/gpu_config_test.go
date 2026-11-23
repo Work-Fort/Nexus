@@ -33,11 +33,11 @@ func validGPU(c *Config) *Config {
 	return c
 }
 
-// gpu_clocks: off by default, the helper in its usual place, two seconds of settling.
+// gpu_clocks: driver none by default, the amdgpu helper in its usual place, two seconds of settling.
 func TestGPUClocksDefaults(t *testing.T) {
 	c := loadGPU(t, "")
 	g := c.GPUClocks
-	if g.Enabled || g.Helper != "/usr/local/libexec/nexus-gpu-clocks" || g.Device != "" || g.SettleSeconds != 2 || g.Sudo != "sudo" {
+	if g.Driver != "none" || g.Amdgpu.Helper != "/usr/local/libexec/nexus-amdgpu-clocks" || g.Amdgpu.Device != "" || g.SettleSeconds != 2 || g.Amdgpu.Sudo != "sudo" {
 		t.Errorf("defaults: %+v", g)
 	}
 	if c.Policy().GPUClocks {
@@ -47,9 +47,9 @@ func TestGPUClocksDefaults(t *testing.T) {
 	if c := loadGPU(t, "gpu_clocks:\n  settle_seconds: 0\n"); c.GPUClocks.SettleSeconds != 0 {
 		t.Errorf("settle 0 became %d", c.GPUClocks.SettleSeconds)
 	}
-	on := loadGPU(t, "gpu_clocks:\n  enabled: true\n  device: \"0000:03:00.0\"\n  helper: /opt/nexus/gpu-clocks\n")
-	if !on.Policy().GPUClocks || on.GPUClocks.Device != "0000:03:00.0" || on.GPUClocks.Helper != "/opt/nexus/gpu-clocks" {
-		t.Errorf("enabled: %+v", on.GPUClocks)
+	on := loadGPU(t, "gpu_clocks:\n  driver: amdgpu\n  amdgpu:\n    device: \"0000:03:00.0\"\n    helper: /opt/nexus/amdgpu-clocks\n")
+	if !on.Policy().GPUClocks || on.GPUClocks.Amdgpu.Device != "0000:03:00.0" || on.GPUClocks.Amdgpu.Helper != "/opt/nexus/amdgpu-clocks" || on.GPUClocks.Amdgpu.Sudo != "sudo" {
+		t.Errorf("amdgpu: %+v", on.GPUClocks)
 	}
 }
 
@@ -68,19 +68,26 @@ func TestGPUClocksRanges(t *testing.T) {
 			t.Errorf("settle %d: %v", n, err)
 		}
 	}
-	for field, bad := range map[string]string{"device": "0000:03:00", "helper": "relative/helper", "sudo": "sudo -n"} {
-		c := validGPU(loadGPU(t, ""))
-		switch field {
-		case "device":
-			c.GPUClocks.Device = bad
-		case "helper":
-			c.GPUClocks.Helper = bad
-		case "sudo":
-			c.GPUClocks.Sudo = bad
-		}
-		if err := c.Validate("x"); err == nil || !strings.Contains(err.Error(), "gpu_clocks."+field) {
-			t.Errorf("%s %q: %v", field, bad, err)
-		}
+	cases := []struct {
+		name  string
+		set   func(*Config)
+		field string
+	}{
+		{"device", func(c *Config) { c.GPUClocks.Amdgpu.Device = "0000:03:00" }, "gpu_clocks.amdgpu.device"},
+		{"helper", func(c *Config) { c.GPUClocks.Amdgpu.Helper = "relative/helper" }, "gpu_clocks.amdgpu.helper"},
+		{"sudo", func(c *Config) { c.GPUClocks.Amdgpu.Sudo = "sudo -n" }, "gpu_clocks.amdgpu.sudo"},
+		{"driver", func(c *Config) { c.GPUClocks.Driver = "nvidia" }, "gpu_clocks.driver"},
+		{"fake needs a fake machine", func(c *Config) { c.GPUClocks.Driver = "fake" }, "needs machine.kind fake"},
+		{"amdgpu needs a command channel", func(c *Config) { c.GPUClocks.Driver = "amdgpu"; c.Machine.Kind = "fake" }, "machine.kind fake has none"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := validGPU(loadGPU(t, ""))
+			c.set(cfg)
+			if err := cfg.Validate("x"); err == nil || !strings.Contains(err.Error(), c.field) {
+				t.Errorf("err = %v, want %q", err, c.field)
+			}
+		})
 	}
 	if err := validGPU(loadGPU(t, "")).Validate("x"); err != nil {
 		t.Errorf("defaults do not validate: %v", err)

@@ -22,15 +22,17 @@ export interface JobSummary {
   finished_at?: string;
 }
 
-// A GPU clock setting: "auto", or a performance level and the clocks to pin (MHz).
-export type GpuClocks = "auto" | { performance_level?: string; sclk?: number | number[]; mclk?: number | number[]; fclk?: number | number[]; socclk?: number | number[] };
+// A GPU clock setting: "auto", or a performance level and the clocks to pin (MHz). The clock
+// names are the device's own (an AMD GPU has sclk, mclk, fclk, socclk).
+export type GpuClocks = "auto" | { performance_level?: string; [clock: string]: string | number | number[] | undefined };
 
-// The GPU clocks of the queue state, present when gpu_clocks.enabled.
+// The GPU clocks of the queue state, present when gpu_clocks.driver is set.
 export interface GpuQueue {
   available: boolean;
   reason?: string; // why not, as an id: no_device, helper_missing, ...
+  domains?: string[]; // the device's clock names, in the order to show them
   level?: string;
-  active?: Record<string, number>; // MHz per domain: sclk, mclk, fclk, socclk
+  clocks?: Record<string, number>; // MHz per clock in use
   pinned: boolean; // nexus has a clock setting applied
   sampling?: boolean; // a step is being sampled now
   requested?: GpuClocks; // the running step's setting
@@ -45,8 +47,8 @@ export interface GpuStat {
 // What a step records about the GPU clocks: numbers and ids only.
 export interface GpuRecord {
   requested?: GpuClocks;
-  applied?: { level: string } & Record<string, number[] | string>;
-  summary?: Record<string, GpuStat>;
+  applied?: { level: string; clocks?: Record<string, number[]> };
+  summary?: { clocks?: Record<string, GpuStat> };
   samples: number;
 }
 

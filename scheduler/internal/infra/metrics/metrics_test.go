@@ -346,16 +346,19 @@ func TestGPUClockSeries(t *testing.T) {
 	q.GPUClocks = &domain.GPUQueue{Available: false, Reason: "no_device"}
 	absent(t, scrapeText(t, m, &fakeSource{q: q}), "nexus_gpu_clock")
 
-	q.GPUClocks = &domain.GPUQueue{Available: true, Level: "auto", Active: map[string]int{"sclk": 600, "mclk": 800}}
+	q.GPUClocks = &domain.GPUQueue{Available: true, Level: "auto", Clocks: map[string]int{"sclk": 600, "mclk": 800}}
 	text = scrapeText(t, m, &fakeSource{q: q})
 	has(t, text, "nexus_gpu_clocks_applied 0")
 	absent(t, text, "nexus_gpu_clock_mhz")
 
 	q.GPUClocks = &domain.GPUQueue{Available: true, Pinned: true, Sampling: true, Level: "manual",
-		Active: map[string]int{"sclk": 1500, "mclk": 1000, "fclk": 1600, "socclk": 900}}
+		Clocks: map[string]int{"sclk": 1500, "mclk": 1000, "fclk": 1600, "socclk": 900}}
 	text = scrapeText(t, m, &fakeSource{q: q})
 	has(t, text, "nexus_gpu_clocks_applied 1")
 	for d, mhz := range map[string]string{"sclk": "1500", "mclk": "1000", "fclk": "1600", "socclk": "900"} {
 		has(t, text, `nexus_gpu_clock_mhz{domain="`+d+`"} `+mhz)
 	}
+	// the label takes whatever clock names the device has
+	q.GPUClocks = &domain.GPUQueue{Available: true, Sampling: true, Level: "locked", Clocks: map[string]int{"gfx": 1410}}
+	has(t, scrapeText(t, m, &fakeSource{q: q}), `nexus_gpu_clock_mhz{domain="gfx"} 1410`)
 }

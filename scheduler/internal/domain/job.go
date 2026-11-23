@@ -96,7 +96,7 @@ type Policy struct {
 	// StallMinutes: limits.stall_minutes. A running step whose progress has not moved for
 	// this long is flagged stalled. 0 turns the check off.
 	StallMinutes float64
-	// GPUClocks: gpu_clocks.enabled. While false, a job that sets gpu_clocks is refused.
+	// GPUClocks: gpu_clocks.driver is not none. While false, a job that sets gpu_clocks is refused.
 	GPUClocks bool
 }
 
@@ -205,7 +205,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	errs = append(errs, problems...)
 	job.Steps = steps
 	if v, ok := doc["gpu_clocks"]; ok {
-		g, problems := parseGPUClocks(v, "gpu_clocks")
+		g, problems := parseGPUSetting(v, "gpu_clocks")
 		errs = append(errs, problems...)
 		job.GPUClocks = g
 	}
@@ -221,7 +221,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		case background:
 			errs = append(errs, "gpu_clocks: a background job may not set GPU clocks (the background lane never touches the machine's hardware state)")
 		case !p.GPUClocks:
-			errs = append(errs, "gpu_clocks: the feature is off on this daemon (gpu_clocks.enabled is false), so a job cannot set GPU clocks")
+			errs = append(errs, "gpu_clocks: the feature is off on this daemon (gpu_clocks.driver is none), so a job cannot set GPU clocks")
 		}
 	}
 	if background {
@@ -802,7 +802,7 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 			}
 		}
 		if v, has := d["gpu_clocks"]; has {
-			g, problems := parseGPUClocks(v, w+" gpu_clocks")
+			g, problems := parseGPUSetting(v, w+" gpu_clocks")
 			errs = append(errs, problems...)
 			st.GPUClocks = g
 		}
@@ -882,7 +882,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs limits.stall_minutes > 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
-			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.enabled: pins the AMD GPU's clocks for the steps, through amdgpu sysfs. \"auto\", or an object {performance_level?: auto|manual|high|low|profile_peak, sclk?, mclk?, fclk?, socclk?}; a clock is a MHz value or a list of them and must be a level the device lists (the refusal names the levels it offers); any clock implies performance_level manual, and with another level it is refused; under manual a clock that is not named gets all its levels. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, sclk, mclk, fclk, socclk) and a gpu_clocks summary (min, mean, max MHz per domain)",
+			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.driver set on the daemon: pins the GPU's clocks for the steps. \"auto\", or an object {performance_level?, <clock>: MHz or a list of MHz, ...}; the clock names (for example sclk, mclk, fclk, socclk on an AMD GPU) and the MHz levels are those the device lists, and a request for another is refused with the levels it offers; any clock implies the device's pinning level (manual on an AMD GPU), and a different performance_level with clocks is refused; a clock that is not named stays free. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, clocks{domain: MHz}) and a gpu_clocks summary (clocks{domain: min, mean, max MHz})",
 			"gpu_settle_s": "optional, 0 to 60: seconds to wait after the clocks are set and verified, before the step starts; default gpu_clocks.settle_seconds (2)",
 		},
 		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),
