@@ -508,5 +508,5 @@ People who analyse runs pulled the model server's journal by hand for each job's
 |---|---|---|
 | Where the project lives | In this repository under `docs/inference/nexus/` (current) or its own repository | Milestone 6 |
 | Module path | Plain `nexus` (current) or a host-qualified path | Milestone 6 |
-| Licence | Not chosen | Milestone 6 |
+| Licence | Apache-2.0 (`LICENSE`) | Milestone 6 |
 | Queue library | A plain SQLite table (current plan, for editable priority and reordering) or the guide's queue library | Milestone 1 |

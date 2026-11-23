@@ -1536,3 +1536,7 @@ SSH form) run with a scratch home directory and stub `systemctl`, `journalctl`, 
 (`testdata/`). The end-to-end tests build the binary, run `nexus daemon` as a
 subprocess, and drive it over REST, the command line and `nexus mcp`. Scratch files go
 to `$TMPDIR`.
+
+## License
+
+Apache License 2.0. See `LICENSE`.
