@@ -372,6 +372,8 @@ a state lists the ones it wants stopped.
 
 ### Tool flags a job may pass
 
+(A tool's entry may also set `stall_minutes`, its own stall threshold: see "Stalled steps".)
+
 A tool's entry in the configuration says which flags the queue sets itself (`inject`),
 which a job may never pass (`forbid`) and which may only take listed values (`restrict`).
 A tool's argument parser accepts abbreviations (`--mod` for `--models`), so the queue has
@@ -780,7 +782,7 @@ also gives `starts_in_seconds` for each pending job.
 ### Stalled steps
 
 A running step whose tool reports progress (see "Progress") is watched for movement: a change of
-`done` or of `current` is movement. When neither has changed for `limits.stall_minutes` (default 15;
+`done` or of `current` is movement. When neither has changed for its stall threshold (default 15 minutes;
 0 turns the check off; from 0 to 1440), the step is **stalled**:
 
 - one notification, `nexus step stalled JOB/STEP`, at priority 4, with a JSON body: `job`, `step`,
@@ -791,15 +793,31 @@ A running step whose tool reports progress (see "Progress") is watched for movem
 - `stalled_since` is set on the step's record and in `progress` (of the main job, of the queue, and of a
   background job): the time its progress last moved.
 
+The threshold is per tool. A tool's entry under `tools` in the configuration may set `stall_minutes`
+(for a tool whose unit of progress takes a long time, such as one benchmark task per unit of
+progress). Absent, `limits.stall_minutes` applies; `0`, the check is off for that tool's steps; a
+number from 1 to 1440, that tool's threshold:
+
+```yaml
+tools:
+  model_bench:
+    argv: [python3, -I, /path/to/bench.py]
+    stall_minutes: 150      # one task takes up to 135 minutes; 0 would turn the check off
+```
+
 When progress moves again the flag is cleared and one notification, `nexus step resumed progress
 JOB/STEP`, at priority 3, says so; its body has `job`, `step`, `done`, `total`, `lane` and
-`stalled_minutes`. A stall is announced once, also across a daemon restart.
+`stalled_minutes`. A stall is announced once per stall. A step taken over after a daemon restart
+starts its stall clock at the takeover (or at its progress file's modification time, when that is
+later): a flag set before the restart is dropped without a message, and a step that is still stuck is
+flagged once the threshold has passed since the takeover.
 
 A job may stop a step that stays stalled: `"stall_fail_min": N` on a step (a whole number of minutes from
 1 to 1440). Once the step has been stalled that long, measured from when its progress last moved, the
 runner stops it the way it stops a timeout: the step's outcome and the job's error are `stalled`, the
-baseline is restored and the job ends failed. Without `limits.stall_minutes` above 0 there is no stall to
-count, and `stall_fail_min` does nothing.
+baseline is restored and the job ends failed. A step's `stall_fail_min` needs the stall check on for the
+step's tool (its `stall_minutes`, else `limits.stall_minutes`, above 0): a job that asks for it while the
+check is off for that tool is refused at submit.
 
 A step whose tool reports no progress is never checked: nothing says it has stopped. A job's `progress`
 has no `stalled_since` then.

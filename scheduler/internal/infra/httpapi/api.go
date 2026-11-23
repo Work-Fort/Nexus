@@ -82,6 +82,13 @@ func mapDomainErr(err error) error {
 		return huma.Error422UnprocessableEntity(domain.ErrBadPause.Error())
 	case errors.Is(err, domain.ErrNoBaseline):
 		return huma.Error409Conflict("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached")
+	case errors.Is(err, context.Canceled):
+		// the client went away, or the daemon is stopping: not a fault of the daemon
+		slog.Debug("request cancelled", "error", err)
+		return huma.Error503ServiceUnavailable("the request was cancelled")
+	case errors.Is(err, context.DeadlineExceeded):
+		slog.Debug("request timed out", "error", err)
+		return huma.Error504GatewayTimeout("the request timed out")
 	default:
 		slog.Error("unhandled domain error", "error", err)
 		return huma.Error500InternalServerError("internal error")

@@ -51,6 +51,9 @@ type Tool struct {
 	PauseWait    time.Duration `koanf:"pause_wait"`
 	BuildsImages bool          `koanf:"builds_images"`
 	Resumable    bool          `koanf:"resumable"`
+	// StallMinutes: this tool's stall threshold. Absent: limits.stall_minutes applies; 0: the
+	// check is off for the tool; otherwise 1 to 1440.
+	StallMinutes *float64 `koanf:"stall_minutes"`
 }
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
@@ -394,6 +397,9 @@ func (c *Config) Validate(path string) error {
 		if t.PauseWait < 0 {
 			return errors.New("config: tools." + name + ".pause_wait must not be negative")
 		}
+		if m := t.StallMinutes; m != nil && (*m < 0 || (*m > 0 && *m < 1) || *m > 1440) {
+			return errors.New("config: tools." + name + ".stall_minutes: a number of minutes from 1 to 1440, or 0 (the stall check is off for this tool); absent: limits.stall_minutes")
+		}
 	}
 	for _, pat := range c.Limits.EnvironmentNames {
 		if !domain.ValidEnvironmentPattern(pat) {
@@ -494,7 +500,7 @@ func (c *Config) Policy() *domain.Policy {
 		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
 			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow,
 			NoServer: t.NeedsServer != nil && !*t.NeedsServer, BuildsImages: t.BuildsImages,
-			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second)}
+			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second), StallMinutes: t.StallMinutes}
 	}
 	return &domain.Policy{
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,

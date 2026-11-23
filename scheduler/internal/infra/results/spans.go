@@ -58,15 +58,15 @@ func (Reader) ReadSpans(ctx context.Context, dir string, skip func(string) bool,
 	return nil
 }
 
-// ReadProgress returns the content of the progress file in dir.
-func (Reader) ReadProgress(_ context.Context, dir string) ([]byte, bool) {
+// ReadProgress returns the content of the progress file in dir and its modification time.
+func (Reader) ReadProgress(_ context.Context, dir string) ([]byte, time.Time, bool) {
 	name := filepath.Join(dir, domain.ProgressFile)
 	st, err := os.Lstat(name)
 	if err != nil || !st.Mode().IsRegular() || st.Size() > domain.MaxProgressBytes {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	raw, err := os.ReadFile(name)
-	return raw, err == nil
+	return raw, st.ModTime(), err == nil
 }
 
 // RequestPause writes the pause request file: the UTC time and the reason, written beside

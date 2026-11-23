@@ -212,6 +212,7 @@ func (r *Runner) bgStart(ctx, work context.Context) {
 	stopped := paused || halted
 	r.bgUnfinished(ctx, work, stopped)
 	if stopped {
+		r.log.Debug("background lane held; no background job starts", "paused", paused, "halted", halted)
 		return
 	}
 	r.bgPaused(ctx, work)
@@ -392,13 +393,17 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 // bgPending starts pending background jobs while slots are free. A job is moved to its
 // installing state before it is handed to its goroutine, so it is not picked twice.
 func (r *Runner) bgPending(ctx, work context.Context) {
-	for ctx.Err() == nil && r.bg.count() < r.bgSlots() {
+	for ctx.Err() == nil {
 		job, err := r.store.NextPending(work, domain.LaneBackground, "")
 		if errors.Is(err, domain.ErrNotFound) {
 			return
 		}
 		if err != nil {
 			r.log.Error("next background job", "error", errText(err))
+			return
+		}
+		if n := r.bg.count(); n >= r.bgSlots() {
+			r.log.Debug("background job waits for a free slot", "job", job.ID, "running", n, "slots", r.bgSlots())
 			return
 		}
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {

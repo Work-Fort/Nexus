@@ -412,6 +412,16 @@ So that a step whose tool stops moving is noticed, and so that the page shows th
   (flagged then resumed, check off, no progress, stopped by `stall_fail_min`, background stall in the
   queue state), metrics
 - [ ] On the test machine: a real tool's stall is posted and shown on the page (not done in this change)
+- [x] Per-tool stall threshold: a tool's `stall_minutes` in `tools` (absent: `limits.stall_minutes`; 0: off
+  for that tool; 1 to 1440). A step's `stall_fail_min` needs the check on for its tool. Documented in the
+  README ("Stalled steps") and in `config.example.yaml`. For a tool whose progress unit is a whole SWE-bench
+  task (5 to 135 minutes), a fixed 15 minutes fired constantly
+- [x] A step taken over after a restart starts its stall clock at the takeover (later of the takeover and
+  the progress file's modification time); a flag from before the restart is dropped without a message
+- [x] The background lane starts after a restart that takes a running main step over (the lane used to wait
+  for that job to end); a background job that cannot start logs at debug level why (no slot, paused, halted)
+- [x] A request whose context ended (client gone, shutdown) maps to 503 (cancelled) or 504 (timed out) and is
+  logged at debug level, not as "unhandled domain error" at error level
 
 ## 15. GPU clocks
 

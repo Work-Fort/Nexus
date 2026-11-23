@@ -225,13 +225,15 @@ func (r *Runner) Run(ctx context.Context) {
 	if err := r.gpuRecover(work); err != nil {
 		r.halt(work, err)
 	}
+	// The background lane starts before a taken-over main job runs: runJob returns only when
+	// that job ends, and the lane must not wait for it.
+	bgDone := make(chan struct{})
+	go func() { defer close(bgDone); r.bgLoop(ctx, work) }()
 	if job != nil {
 		if err := r.runJob(ctx, work, job, true); err != nil {
 			r.halt(work, err)
 		}
 	}
-	bgDone := make(chan struct{})
-	go func() { defer close(bgDone); r.bgLoop(ctx, work) }()
 	for ctx.Err() == nil {
 		if _, halted, _ := r.store.GetSetting(work, keyHalted); halted {
 			r.idle(ctx) // wait for "unhalt"; the API stays up meanwhile
@@ -847,6 +849,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		rec.PauseAsked, rec.PauseForced = nil, false
 		_ = r.spans.ClearPause(work, out) // a request left by the pause this step is resumed from
 		rec.Unit, rec.StatusFile, rec.Attached = "", "", 0
+	} else {
+		r.restartStallClock(work, rec)
 	}
 
 	// gp is the GPU side of the step (nil without GPU clocks): sampled while the step runs,
@@ -1104,12 +1108,20 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 // stalled for failMin minutes (its stall_fail_min) is stopped: the result is OutcomeStalled.
 // Only a step whose tool reports progress is checked.
 func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.StepResult, failMin float64) string {
-	limit := r.cfg.Policy.StallMinutes
+	limit := r.cfg.Policy.StallLimit(rec.Tool)
 	p := rec.Progress
 	if limit <= 0 || p == nil {
 		return ""
 	}
 	now, topic := r.now(), job.Spec.Notify.Topic
+	// A zero time is no time: a record without a change time counts from now, and a zero
+	// stall start is dropped (no minutes are ever computed from the zero time.Time).
+	if p.Moved.IsZero() {
+		p.Moved = now
+	}
+	if rec.StalledSince != nil && rec.StalledSince.IsZero() {
+		rec.StalledSince = nil
+	}
 	body := func(extra map[string]any) map[string]any {
 		b := map[string]any{"job": job.ID, "step": rec.Name, "done": p.Done, "total": p.Total, "lane": job.Spec.LaneName()}
 		for k, v := range extra {
@@ -1142,11 +1154,29 @@ func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.S
 	return ""
 }
 
+// restartStallClock starts a taken-over step's stall clock at the takeover. Its progress
+// counts as moved then, or at the progress file's own modification time when that is later,
+// never at an earlier time persisted by the daemon that left the step. A stall flagged before
+// the restart is dropped without a message: it was announced already, and the clock runs
+// again from here, so a step still stuck is flagged (and announced) once the limit has
+// passed since the takeover. Nothing is posted here, so a stale record cannot post "resumed".
+func (r *Runner) restartStallClock(work context.Context, rec *domain.StepResult) {
+	rec.StalledSince = nil
+	if rec.Progress == nil {
+		return // the first reading starts the clock
+	}
+	moved := r.now().UTC() // also when the record has no change time (a zero time)
+	if _, mod, ok := r.spans.ReadProgress(work, rec.Out); ok && mod.After(moved) {
+		moved = mod
+	}
+	rec.Progress.Moved = moved
+}
+
 // readProgress takes in the step's progress file, when its tool writes one. A missing or
 // unusable file leaves the step without determinate progress; a file that turns unusable
 // later keeps the last good reading.
 func (r *Runner) readProgress(rec *domain.StepResult) {
-	raw, ok := r.spans.ReadProgress(context.Background(), rec.Out)
+	raw, _, ok := r.spans.ReadProgress(context.Background(), rec.Out)
 	if !ok {
 		return
 	}

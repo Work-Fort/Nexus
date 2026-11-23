@@ -169,3 +169,14 @@ func TestBuildHistory(t *testing.T) {
 		t.Error("no restart seen: no basis")
 	}
 }
+
+// A record whose change time is the zero time has not been seen to move: its first
+// reading after that counts from now, so no duration is ever measured from the zero time.
+func TestObserveZeroMovedCountsFromNow(t *testing.T) {
+	t0 := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+	prev := StepProgress{Done: 2, Total: 10}
+	got := StepProgress{Done: 2, Total: 10}.Observe(&prev, t0)
+	if got.Moved.IsZero() || !got.Moved.Equal(t0) {
+		t.Errorf("moved = %v, want %v", got.Moved, t0)
+	}
+}

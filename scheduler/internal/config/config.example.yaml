@@ -84,7 +84,8 @@ limits:
   # A running step whose progress (progress.json) has not moved for this many minutes is
   # flagged stalled: one notification, a stall badge on the page, and the step's
   # nexus_step_stalled metric. A step may also be stopped then (its "stall_fail_min").
-  # Steps whose tool reports no progress are never flagged. 0 turns the check off.
+  # Steps whose tool reports no progress are never flagged. 0 turns the check off. A tool may
+  # set its own value (stall_minutes in its entry under tools).
   stall_minutes: 15
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
@@ -162,6 +163,9 @@ log_level: info           # debug, info, warn, error
 #   needs_server false: the tool does not use the model server. A job whose tools are all
 #                marked so may say "server": "stopped": the model server is stopped while
 #                the job runs and started again (and verified) afterwards. Default true.
+#   stall_minutes  this tool's stall threshold (see limits.stall_minutes). Absent: the global
+#                value applies. 0: the stall check is off for this tool's steps. From 1 to
+#                1440: that many minutes. Use it for a tool whose progress unit is long.
 #   builds_images true marks a tool that builds model-server images into the machine's
 #                image store (see local_image_name). It changes nothing by itself.
 tools: {}

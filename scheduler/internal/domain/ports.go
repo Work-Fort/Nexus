@@ -194,9 +194,9 @@ type StepProcess interface {
 type SpanSource interface {
 	// ReadSpans calls fn for each span file under dir whose name skip does not report.
 	ReadSpans(ctx context.Context, dir string, skip func(name string) bool, fn func(name string, raw map[string]any)) error
-	// ReadProgress returns the content of the step's progress file in dir, or false when
-	// there is none or it is larger than MaxProgressBytes.
-	ReadProgress(ctx context.Context, dir string) ([]byte, bool)
+	// ReadProgress returns the content of the step's progress file in dir and the file's
+	// modification time, or false when there is none or it is larger than MaxProgressBytes.
+	ReadProgress(ctx context.Context, dir string) ([]byte, time.Time, bool)
 	// RequestPause puts the pause request file into the step's result directory, in
 	// one move, for a tool that pauses by file; ClearPause removes it (a missing file is
 	// not an error).

@@ -68,6 +68,9 @@ type Tool struct {
 	NoServer         bool   `json:"no_server,omitempty"`
 	BuildsImages     bool   `json:"builds_images,omitempty"`
 	Resumable        bool   `json:"resumable"`
+	// StallMinutes is the tool's stall threshold (stall_minutes in its allowlist entry). Nil:
+	// limits.stall_minutes applies. 0: the stall check is off for the tool.
+	StallMinutes *float64 `json:"stall_minutes,omitempty"`
 }
 
 // Policy is what jobs are checked against. It comes from configuration.
@@ -101,6 +104,15 @@ type Policy struct {
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
+// StallLimit is the stall threshold, in minutes, of a step of the tool: the tool's own
+// stall_minutes when it has one, else limits.stall_minutes. 0 means the check is off.
+func (p *Policy) StallLimit(tool string) float64 {
+	if t, ok := p.Tools[tool]; ok && t.StallMinutes != nil {
+		return *t.StallMinutes
+	}
+	return p.StallMinutes
+}
+
 func (p *Policy) LocalTag(tag string) bool {
 	if p == nil || p.LocalImageName == "" || !localTagRE.MatchString(tag) || tagRE.MatchString(tag) {
 		return false
@@ -799,6 +811,8 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 		if v, has := d["stall_fail_min"]; has {
 			if json.Unmarshal(v, &st.StallFailMin) != nil || st.StallFailMin < 1 || st.StallFailMin > 1440 || st.StallFailMin != float64(int(st.StallFailMin)) || v[0] == '"' {
 				errs = append(errs, w+": stall_fail_min must be a whole number of minutes from 1 to 1440")
+			} else if p.StallLimit(name) <= 0 {
+				errs = append(errs, w+": stall_fail_min needs the stall check on for the tool "+name+" (its stall_minutes, else limits.stall_minutes, is 0)")
 			}
 		}
 		if v, has := d["gpu_clocks"]; has {
@@ -879,7 +893,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":        "optional free text for people; never posted or logged",
 			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
-			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs limits.stall_minutes > 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step",
+			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
 			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.driver set on the daemon: pins the GPU's clocks for the steps. \"auto\", or an object {performance_level?, <clock>: MHz or a list of MHz, ...}; the clock names (for example sclk, mclk, fclk, socclk on an AMD GPU) and the MHz levels are those the device lists, and a request for another is refused with the levels it offers; any clock implies the device's pinning level (manual on an AMD GPU), and a different performance_level with clocks is refused; a clock that is not named stays free. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, clocks{domain: MHz}) and a gpu_clocks summary (clocks{domain: min, mean, max MHz})",

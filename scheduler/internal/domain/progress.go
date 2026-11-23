@@ -79,6 +79,9 @@ func (p StepProgress) Observe(prev *StepProgress, now time.Time) StepProgress {
 	if p.Done != prev.Done || p.Current != prev.Current {
 		p.Moved = now
 	}
+	if p.Moved.IsZero() { // a record without a change time: it has not been seen to move yet
+		p.Moved = now
+	}
 	return p
 }
 
@@ -237,7 +240,9 @@ func ProgressOf(j *Job, h History, now time.Time) *JobProgress {
 		}
 	}
 	p.StepEtaSeconds = stepLeft
-	p.StalledSince = rec.StalledSince
+	if rec.StalledSince != nil && !rec.StalledSince.IsZero() {
+		p.StalledSince = rec.StalledSince
+	}
 	if stepLeft != nil && laterOK {
 		total := *stepLeft + later
 		p.EtaSeconds = &total

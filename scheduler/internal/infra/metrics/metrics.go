@@ -168,7 +168,7 @@ func stalledGauge(ch chan<- prometheus.Metric, jobID string, rec domain.StepResu
 		return
 	}
 	gauge(ch, "nexus_step_stalled", "1 while the running step's progress has not moved for limits.stall_minutes; 0 while it moves. Absent when the step reports no progress.",
-		flag(rec.StalledSince != nil), jobLabel, jobID, "step", rec.Name)
+		flag(rec.StalledSince != nil && !rec.StalledSince.IsZero()), jobLabel, jobID, "step", rec.Name)
 }
 
 func (s *scrape) Collect(ch chan<- prometheus.Metric) {
