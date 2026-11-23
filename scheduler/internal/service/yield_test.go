@@ -196,12 +196,12 @@ func TestYieldLimit(t *testing.T) {
 			e.cfg.MaxToolYields = limit
 			e.build()
 			ctx := context.Background()
-			e.submit(e.ydoc("l1", base, 0, "", []string{"yielder", "--spans", "1", "--exit", "75"}))
+			e.submit(e.ydoc("l1", base, 0, "", []string{"yielder", "--spans", "1", "--exit", "75"}, []string{"fake", "--spans", "1"}))
 			for n := 1; n <= want; n++ {
 				e.run(func() bool { j := e.job("l1"); return j.State == domain.JobPaused && j.Run.Yields == n }, nil)
 				l1 := e.job("l1")
 				eq(t, fmt.Sprint("yields after ", n), l1.Run.Yields, n)
-				eq(t, fmt.Sprint("outcome after ", n), outcomes(l1), domain.OutcomeYielded)
+				eq(t, fmt.Sprint("outcome after ", n), outcomes(l1), domain.OutcomeYielded+" ")
 				if _, err := e.svc.ResumeJob(ctx, "l1"); err != nil {
 					t.Fatal(err)
 				}
@@ -209,9 +209,14 @@ func TestYieldLimit(t *testing.T) {
 			e.run(e.is("l1", domain.JobFailed), nil)
 			l1 := e.job("l1")
 			eq(t, "yields", l1.Run.Yields, want)
-			eq(t, "outcome", outcomes(l1), domain.OutcomeFailed)
+			eq(t, "outcomes: the later step did not run", outcomes(l1), domain.OutcomeFailed+" "+domain.OutcomeSkipped)
 			eq(t, "step error", l1.Run.Steps[0].Error, domain.CodeYieldLimit)
-			eq(t, "job error", l1.Error, domain.CodeStepFailed)
+			eq(t, "job error", l1.Error, domain.CodeYieldLimit)
+			eq(t, "the later step's directory", exists(filepath.Join(l1.Run.Results, l1.Run.Steps[1].Name)), false)
+			if n, ok := e.postBody("nexus job failed l1"); !ok || fmt.Sprint(n.Body["error"]) != domain.CodeYieldLimit || n.Priority != 4 {
+				t.Errorf("job failed post: %+v %v", n, ok)
+			}
+			e.assertBaseline()
 			eq(t, "yield posts", count(e.note.titles(), "nexus step yielded l1/"+l1.Run.Steps[0].Name), want)
 			eq(t, "step resumes", l1.Run.Steps[0].Resumes, want)
 		})

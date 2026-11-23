@@ -1328,6 +1328,9 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 				stopped = outcome
 			}
+			if rec.Error == domain.CodeYieldLimit {
+				stopped = domain.CodeYieldLimit // too many yields: the job ends here, the later steps do not run
+			}
 			// A graceful pause that waited for the step to end takes effect here, between
 			// two steps. After the last step there is nothing left to pause.
 			if req := r.pauseRequest(work, job); req != nil && stopped == "" {

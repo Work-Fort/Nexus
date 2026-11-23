@@ -982,8 +982,9 @@ A step that exits with one of them **yields**, unless a pause was asked for (bel
   not run again. The step's `resumes` counts it, the job posts `job resumed`. A job can be cancelled
   while it waits. It survives a restart of the daemon. Nothing resumes it by itself yet.
 - **The cap.** The fourth yield of one job (more than `limits.max_tool_yields`, default 3) does not
-  yield: the step fails with the error `yield_limit`, as an exit status that is not listed does, and
-  the job's error is `step_failed`.
+  yield: the step fails with the error `yield_limit`, and the job stops there: the later steps do not
+  run (an aggregate over a half-finished run would be wrong), the job fails with the error
+  `yield_limit` (also in the `job failed` post), and the baseline and the GPU clocks are restored.
 - **Exit 75 and a pause.** For a tool that is paused by file (`pause: file`) status 75 is also the
   answer to a pause request. When a pause was asked for, the exit is handled exactly as before
   (a clean pause for a tool asked by file; a failure otherwise), whatever `yield_exits` says. Only a
@@ -1415,7 +1416,7 @@ Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
 locally built image is not in the machine's store), `server_not_stopped` (the model server
 did not stop for a job that runs with it stopped). On a step: `gpu_clocks_mismatch` (the clocks did not
 read back as asked) and `gpu_clocks_apply` (the helper failed); the step did not run; `yield_limit` (the
-tool asked to be run again more than `limits.max_tool_yields` times). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
+tool asked to be run again more than `limits.max_tool_yields` times; also the error of the job, which ends there). Halt codes: `foreign_unit`, `backup_sha_mismatch`,
 `backup_read_mismatch`, `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`,
 `companion_restore` (a companion unit did not start again), `gpu_clocks_restore` (the GPU clocks could
 not be put back), `remote_error` (the test

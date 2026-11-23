@@ -468,7 +468,7 @@ benchmark whose external container host disappeared) must not fail the step and 
 - [x] `resume-job` puts the job back in line; it installs its server again and runs the same step again with the
   same `--out`; the steps before it do not run again
 - [x] The record: `yield_reason` (`tool_exit`) and `yield_exit` on the step and the pause, `yields` on the job's
-  run; the `yield_limit` step error after more than `max_tool_yields` yields of one job
+  run; the `yield_limit` error (step and job; the job stops) after more than `max_tool_yields` yields of one job
 - [x] ntfy `step yielded JOB/STEP` (priority 4), metric `nexus_steps_finished_total{outcome="yielded"}`, the page
   (row, job view, badge)
 - [x] Pause wording: a main job's hold says the main lane is held and names `--yield`; a background job's pause

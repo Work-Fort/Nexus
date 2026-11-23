@@ -515,6 +515,9 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 		case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 			stopped = outcome
 		}
+		if rec.Error == domain.CodeYieldLimit {
+			stopped = domain.CodeYieldLimit
+		}
 		if req := r.pauseRequest(work, job); req != nil && stopped == "" {
 			next := -1
 			for k := i + 1; k < len(job.Run.Steps); k++ {
