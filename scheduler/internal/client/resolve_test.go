@@ -154,9 +154,9 @@ func TestClientThroughTheSystemResolver(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
-	sock, _ := stubResolved(t, map[string][]int{"head.example.internal": {127, 0, 0, 1}})
+	sock, _ := stubResolved(t, map[string][]int{"test-machine": {127, 0, 0, 1}})
 	r := &Resolver{Socket: sock, Timeout: 2 * time.Second, Fallback: never}
-	c := &Client{base: "http://head.example.internal:" + port, http: &http.Client{Transport: Transport(r)}}
+	c := &Client{base: "http://test-machine:" + port, http: &http.Client{Transport: Transport(r)}}
 	var out struct{ Installed string }
 	if err := c.JSON(context.Background(), "GET", "/v1/queue", nil, &out); err != nil || out.Installed != "baseline" {
 		t.Fatalf("by short name: %v %+v", err, out)

@@ -13,7 +13,7 @@ It is one static binary, `nexus`:
 - `nexus add`, `list`, `status`, ...: command-line verbs. Each is a call to the daemon.
 
 The bridge and the verbs run on any machine and reach the daemon at its URL
-(`http://head.example.internal:8377`). It is the same binary on both sides.
+(`http://<test-machine>:8377`). It is the same binary on both sides.
 
 **There is no authentication.** Anything that can reach the daemon's listen address can
 submit, cancel and reorder jobs. The default listen address is loopback. The daemon refuses
@@ -142,7 +142,7 @@ the previous one.
 ### On every other machine (clients)
 
 1. Copy the same `nexus` binary to `~/.local/bin/`.
-2. Tell it where the daemon is: `export NEXUS_URL=http://head.example.internal:8377`, or
+2. Tell it where the daemon is: `export NEXUS_URL=http://<test-machine>:8377`, or
    `url:` in `~/.config/nexus/config.yaml`, or `--url` on the command line. Clients need
    no other configuration.
 3. For agents, add the MCP entry (see "MCP" below).
@@ -509,7 +509,7 @@ records `retry_of` (the first job) and `attempt` (2, 3, ...).
 ## Web page
 
 `nexus daemon` serves a page at `/ui/` (and `/` leads there): on the test machine,
-`http://head.example.internal:8377`. It shows the queue's state with a pause switch, what is
+`http://<test-machine>:8377`. It shows the queue's state with a pause switch, what is
 installed on the model server, the running job with its step, elapsed time and memory guard
 reading, the pending jobs in run order (the section's summary says how many Gufo restarts are
 ahead, and a job on the same configuration as the one before it says "same as above"), and
@@ -876,9 +876,9 @@ scrape_configs:
   - job_name: nexus
     scrape_interval: 15s
     static_configs:
-      - targets: ["head.example.internal:8377"]
+      - targets: ["<test-machine>:8377"]
         labels:
-          machine: head.example.internal   # the same label your other series of this machine carry
+          machine: <test-machine>   # the same label your other series of this machine carry
 ```
 
 **Join keys.** Each has the value 1 and exists only while it is true; when it stops being
@@ -1034,7 +1034,7 @@ Add this to a Claude Code session's `.mcp.json`:
     "nexus": {
       "command": "nexus",
       "args": ["mcp"],
-      "env": {"NEXUS_URL": "http://head.example.internal:8377"}
+      "env": {"NEXUS_URL": "http://<test-machine>:8377"}
     }
   }
 }

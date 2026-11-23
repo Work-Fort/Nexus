@@ -1243,7 +1243,7 @@ test("29 the background lane, and a step whose progress stops", async ({ page })
 
     // the main job's bar says it is stalled, in words
     const jobBar = page.locator("[data-card='job-progress']");
-    await expect(page.locator("[data-field='job-words'] [data-field='stalled']")).toContainText(/stalled \d+ min/, { timeout: 30_000 });
+    await expect(page.locator("[data-field='job-words'] [data-field='stalled']")).toContainText(/stalled (<1|\d+) min/, { timeout: 30_000 });
     await expect(jobBar).toHaveAttribute("aria-valuetext", /stalled/);
 
     // the background lane: a figure for the queue, a panel with the running job's own bar, and the waiting job in the pending list
@@ -1253,7 +1253,7 @@ test("29 the background lane, and a step whose progress stops", async ({ page })
     const bgRow = page.locator("[data-card='background-runs'] tr[data-job='bgrun']");
     await expect(bgRow).toBeVisible();
     await expect(bgRow.locator("[role='progressbar']")).toHaveAttribute("aria-label", "Progress of background job bgrun");
-    await expect(bgRow.locator("[data-field='stalled']")).toContainText(/stalled \d+ min/, { timeout: 30_000 });
+    await expect(bgRow.locator("[data-field='stalled']")).toContainText(/stalled (<1|\d+) min/, { timeout: 30_000 });
     const waitRow = page.locator("[data-card='pending'] tr[data-job='bgwait']");
     await expect(waitRow.locator("[data-field='lane']")).toHaveText("background");
     await shot(page, "29a-background-and-stalled");

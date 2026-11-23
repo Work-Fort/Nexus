@@ -966,6 +966,12 @@ void-button[data-action="priority"] {
     padding-right: 0;
   }
 
+  /* an odd figure out (five while the background lane is on) spans the row */
+  .ls-figure:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    padding-right: 0;
+  }
+
   .ls-summary {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--void-space-5);

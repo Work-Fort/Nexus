@@ -1,11 +1,11 @@
 # Nexus milestones
 
-Nexus is a mechanical experiment queue for the inference test machine (head.example.internal). Agents, a CLI
+Nexus is a mechanical experiment queue for the inference test machine (<test-machine>). Agents, a CLI
 and a web page submit jobs; a daemon reconfigures the model server, runs approved benchmark steps, posts
 numbers-only results and restores the baseline. No AI agent sits in the loop.
 
 **Where it runs.** The daemon runs on the test machine itself, beside the model server, and serves its API
-and web page at `http://head.example.internal:8377`. The CLI and the MCP bridge run on other machines and talk to
+and web page at `http://<test-machine>:8377`. The CLI and the MCP bridge run on other machines and talk to
 that address. It is the same binary on both sides.
 
 **How to read this file.** Each milestone has an exit test: it is done only when that test passes. Boxes are
@@ -23,7 +23,7 @@ Last updated: 2026-11-19.
 | 2 | MCP bridge | Built and tested; exit test not yet run | A fresh agent session to try it, after milestone 4. |
 | 3 | Queue controls | Done (exit test passed 2026-11-19) | Nothing. |
 | 4 | Deploy and live trial on the test machine | Not started | A free slot on the test machine (about 1 hour); milestones 1 to 3. |
-| 5 | Web UI at `http://head.example.internal:8377` | In progress | Milestone 1's API; milestone 4's deployment to be visible at that address. |
+| 5 | Web UI at `http://<test-machine>:8377` | In progress | Milestone 1's API; milestone 4's deployment to be visible at that address. |
 | 6 | Switch-over | Not started | Milestone 4; other sessions told to submit jobs. |
 | 7 | Ship to a second machine | Not started | A second machine to try it on. |
 | 8 | Machine settings in jobs | Not started | Milestone 4. |
@@ -65,8 +65,9 @@ stack, `mise.toml`).
 - [x] Job store in SQLite with migrations; job state machine
 - [x] Machine-control port with a local adapter (the normal one: the daemon runs beside the model server),
       an SSH adapter and a fake adapter
-- [x] Runner: one job at a time; install variant; restart sequence; health and properties check; steps as
-      subprocesses; memory guard; timeouts; journal counts; restore and verify the baseline
+- [x] Runner: one main-lane job at a time (background-lane jobs run beside it, section 13); install
+      variant; restart sequence; health and properties check; steps as subprocesses; memory guard;
+      timeouts; journal counts; restore and verify the baseline
 - [x] Same-configuration jobs run back to back without a restart
 - [x] Crash recovery; halt on fatal errors, with `unhalt`
 - [x] Numbers-only ntfy posts, split into valid parts
@@ -128,7 +129,7 @@ Installing the daemon on the test machine, and the parts that cannot be checked 
 - [ ] Binary, benchmark scripts and cases copied to the test machine; config written with the baseline unit's
       sha256, the listen address and the local machine adapter
 - [ ] systemd user unit installed; it waits for the VPN address before listening
-- [ ] API answers at `http://head.example.internal:8377` from the development laptop; CLI and MCP work against it
+- [ ] API answers at `http://<test-machine>:8377` from the development laptop; CLI and MCP work against it
 - [ ] `nexus render` of a real variant matches the hand-made unit used on 2026-11-19
 - [ ] Baseline job (no server change) runs; ntfy posts arrive
 - [ ] Variant job runs: restart sequence works on the real unit; health answers only after the model has
@@ -156,7 +157,7 @@ and the machine ends on the verified baseline.
 
 ## 5. Web UI
 
-Served by `nexus daemon` at `http://head.example.internal:8377`, embedded in the binary (the owner's Go
+Served by `nexus daemon` at `http://<test-machine>:8377`, embedded in the binary (the owner's Go
 frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Voidable component library
 (`@voidable/ui`, `@voidable/theme`), styled only through its tokens.
 
@@ -188,7 +189,7 @@ frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Vo
   `index.html` is not cached and the hashed assets are immutable
 
 **Exit test:** a job is submitted, reordered, run and inspected from the page alone, at
-`http://head.example.internal:8377`.
+`http://<test-machine>:8377`.
 
 ## 6. Switch-over
 

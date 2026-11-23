@@ -370,7 +370,7 @@ func TestStartRefusals(t *testing.T) {
 		want string
 	}{
 		{"", "server.base_url is not set"},
-		{"NEXUS_SERVER__BASE_URL=http://head.example.internal:8080", "baseline.unit_sha256 is not set"},
+		{"NEXUS_SERVER__BASE_URL=http://test-machine:8080", "baseline.unit_sha256 is not set"},
 		{"NEXUS_BASELINE__UNIT_SHA256=" + strings.Repeat("0", 64), "results_root is not set"},
 		{"NEXUS_RESULTS_ROOT=" + filepath.Join(fresh, "results"), "tools is not set"},
 	}
