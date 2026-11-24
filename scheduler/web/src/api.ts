@@ -488,7 +488,7 @@ export const api = {
   stateChanges: (limit: number) => call<{ changes: StateChange[] }>("GET", `/v1/state/changes?limit=${limit}`),
   changes: (since: number, signal: AbortSignal) => call<{ seq: number; changed: boolean }>("GET", `/v1/changes?since=${since}&wait=25`, undefined, signal),
   job: (id: string) => call<JobDetail>("GET", job(id)),
-  format: () => call<{ engines?: EngineInfo[] }>("GET", "/v1/job-format"),
+  format: () => call<{ engines?: EngineInfo[]; tools?: Record<string, unknown> }>("GET", "/v1/job-format"),
   renderJob: (id: string) => call<RenderResult>("GET", job(id) + "/render"),
   cancel: (id: string) => call<JobDetail>("POST", job(id) + "/cancel"),
   requeue: (id: string) => call<JobDetail>("POST", job(id) + "/requeue"),

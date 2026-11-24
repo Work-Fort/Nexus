@@ -12,22 +12,28 @@ const example = `{
  ]
 }`;
 
-// sample gives an example value for an env variable from its rule in words.
-function sample(rule: string): string {
+// sample gives an example value for an env variable from its rule in words, or undefined when
+// no value can be derived from the rule (a pattern): such a variable is left out of the example.
+function sample(rule: string): string | undefined {
   const range = /^an integer from (\d+) to \d+$/.exec(rule);
   if (range) return range[1];
   if (rule === "a positive number") return "1";
-  return "VALUE";
+  return undefined;
 }
 
 // engineExampleFor writes a job on an engine from what the daemon says of it (the job
 // format): only what the engine takes, with placeholders where a value is the job's own.
-export function engineExampleFor(e: EngineInfo): string {
+// The example validates as given: the tool is the first one the daemon lists (a placeholder when it lists none).
+export function engineExampleFor(e: EngineInfo, tool = "TOOL"): string {
   const server: Record<string, unknown> = { engine: e.name, image_tag: "TAG" };
   if (e.models_mount === "job_dir") server.models_dir = "family/variant";
   if (e.params === "env") {
     const env: Record<string, string> = {};
-    for (const [name, rule] of Object.entries(e.allowed_env ?? {}).slice(0, 3)) env[name] = sample(rule);
+    for (const [name, rule] of Object.entries(e.allowed_env ?? {})) {
+      if (Object.keys(env).length >= 3) break;
+      const value = sample(rule);
+      if (value !== undefined) env[name] = value;
+    }
     for (const name of (e.env_path_vars ?? []).slice(0, 1)) env[name] = "path/in/models_dir";
     server.env = env;
   } else {
@@ -38,14 +44,19 @@ export function engineExampleFor(e: EngineInfo): string {
     server.flags = flags;
   }
   server.memory_gib = 64;
-  return JSON.stringify({ owner: "your-name", server, steps: [{ tool: "TOOL", args: ["exp1"] }] }, null, 1);
+  return JSON.stringify({ owner: "your-name", server, steps: [{ tool, args: ["exp1"] }] }, null, 1);
 }
 
 export function Submit() {
   // what each configured engine takes, from the job format (asked once the queue says there are engines)
   const [engines, setEngines] = createSignal<EngineInfo[]>([]);
+  const [tool, setTool] = createSignal("");
   createEffect(() => {
-    if (queue()?.engines?.length && engines().length === 0) api.format().then((f) => setEngines(f.engines ?? []), () => undefined);
+    if (queue()?.engines?.length && engines().length === 0)
+      api.format().then((f) => {
+        setEngines(f.engines ?? []);
+        setTool(Object.keys(f.tools ?? {}).sort()[0] ?? "");
+      }, () => undefined);
   });
   const [doc, setDoc] = createSignal("");
   const [problems, setProblems] = createSignal<string[]>([]);
@@ -135,7 +146,7 @@ export function Submit() {
                   {(e.extra_mounts?.length ?? 0) > 0 ? `, with ${e.extra_mounts!.map((m) => m.target).join(", ")}` : ""}; it must exist)
                 </Show>
                 , and optionally <span class="ls-mono">"memory_gib"</span>. Gufo is stopped while that job runs and started again afterwards.{" "}
-                <void-button data-action="engine-example" attr:data-engine={e.name} size="sm" on:void-click={() => setDoc(engineExampleFor(e))}>
+                <void-button data-action="engine-example" attr:data-engine={e.name} size="sm" on:void-click={() => setDoc(engineExampleFor(e, tool() || undefined))}>
                   Use an example for {e.name}
                 </void-button>
               </p>

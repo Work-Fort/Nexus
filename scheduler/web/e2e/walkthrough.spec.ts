@@ -2263,3 +2263,19 @@ test("45 a job on the env engine: its help and dry run, the queue card, the sett
     await s.stop();
   }
 });
+
+test("46 the example for an env engine validates as given: no placeholder value, the daemon accepts it", async ({ page }) => {
+  const s = await Daemon.create({ engine: true });
+  try {
+    await page.goto(s.url + "/ui/#/submit");
+    await page.locator("[data-action='engine-example'][data-engine='env-engine']").click();
+    const box = page.locator("void-textarea textarea");
+    await expect(box).toHaveValue(/"engine": "env-engine"/);
+    await expect(box).not.toHaveValue(/VALUE/);
+    await button(page, "Validate").click();
+    await expect(page.locator("void-alert[color='success']")).toContainText("The job is valid. Nothing was queued.");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
