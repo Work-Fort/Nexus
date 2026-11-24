@@ -161,6 +161,17 @@ limits:
   companions: ["side-lock.service"]
   local_image_name: localhost/gufo-runtime
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
+engines:
+  llama_server:
+    unit: nexus-llama-server
+    image_name: localhost/llamacpp-image
+    models_root_host: /path/to/models
+    publish: ["127.0.0.1:8080:8080"]
+    devices: [/dev/kfd, /dev/dri/renderD128]
+    extra_run_args: ["--init"]
+    health_timeout_min: 1
+    allowed_flags: ["--model", "-m", "-md", "--ctx-size", "--parallel", "--flash-attn", "--alias", "--jinja"]
+    model_flags: ["--model", "-m", "-md"]
 `, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool, tool, tool, tool, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
