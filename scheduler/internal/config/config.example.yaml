@@ -203,6 +203,27 @@ disk:
 #     allowed_flags: ["--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model", "--ctx-size", "-c", "--parallel", "-np", "--flash-attn", "-fa", "--n-gpu-layers", "-ngl", "--cache-type-k", "--cache-type-v", "--cache-ram", "--load-mode", "--alias", "--temp", "--top-p", "--top-k", "--min-p", "--batch-size", "-b", "--ubatch-size", "-ub", "--threads", "-t", "--spec-type", "--spec-draft-n-max", "--draft-max", "--draft-min", "--jinja", "--reasoning-format", "--mlock", "--no-mmap", "--cont-batching", "--metrics", "--slots"]
 #     model_flags: ["--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model"]
 #     flag_ranges: {"--parallel": [1, 8], "-np": [1, 8]}   # optional: the integers a job may give a flag
+#   # A second engine, configured by environment variables (params: env). The job's name for it
+#   # is "env-engine" (the key with _ as -, or name:). models_mount job_dir mounts only the
+#   # job's models_dir, read-only; extra_mounts are read-only too; container_port may differ
+#   # from the host port in publish; the health probe uses the host side.
+#   env_engine:
+#     params: env
+#     unit: nexus-env-engine
+#     image_name: localhost/example-engine
+#     models_root_host: /path/to/models
+#     models_mount: job_dir
+#     container_port: 8731
+#     publish: ["127.0.0.1:8080:8731"]
+#     health_timeout_min: 60
+#     allowed_env:
+#       EXAMPLE_CTX: {range: [1024, 1048576]}
+#       EXAMPLE_MODE: {pattern: "^(fast|slow)$"}
+#       EXAMPLE_TEMP: {positive_number: true}
+#     forbidden_env: [EXAMPLE_FETCH_URL, "EXAMPLE_DOWNLOAD*"]
+#     env_path_vars: [EXAMPLE_MODEL_FILE]
+#     extra_mounts:
+#       - {from: tokenizer, to: /tokenizer}
 
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
 db: ""

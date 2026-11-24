@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeF
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { Daemon, ENGINE_IMAGE, ENGINE_SERVER, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
+import { Daemon, ENGINE_IMAGE, ENGINE_SERVER, ENV_ENGINE_IMAGE, ENV_ENGINE_SERVER, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
 
 let d: Daemon;
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
@@ -2071,8 +2071,9 @@ test("44 a job on the llama-server engine: the submit help, the queue card with 
   const s = await Daemon.create({ engine: true });
   try {
     await page.goto(s.url + "/ui/#/submit");
-    await expect(page.locator("[data-field='engine-help']")).toContainText("llama-server");
-    await page.locator("[data-action='engine-example']").click();
+    await expect(page.locator("[data-field='engine-help']")).toHaveCount(2); // one for each configured engine
+    await expect(page.locator("[data-field='engine-help'][data-engine='llama-server']")).toContainText("llama-server");
+    await page.locator("[data-action='engine-example'][data-engine='llama-server']").click();
     await expect(page.locator("void-textarea textarea")).toHaveValue(/"engine": "llama-server"/);
     await expect(page.locator("void-textarea textarea")).toHaveValue(/"image_tag": "TAG"/);
 
@@ -2145,6 +2146,118 @@ test("44 a job on the llama-server engine: the submit help, the queue card with 
     await page.goto(s.url + "/ui/#/job/eng1");
     await expect(page.locator("[data-card='job-server'] [data-field='server-config']")).toContainText("llama-server 12d47ba-r2");
     await expect(page.locator("[data-card='job-server'] [data-field='engine-image']")).toHaveText(ENGINE_IMAGE);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("45 a job on the env engine: its help and dry run, the queue card, the settings as NAME=value, the mounts, the served model, and the server wording", async ({ page }) => {
+  expectProblems(/422/); // the forbidden variable is refused: that is the point
+  const s = await Daemon.create({ engine: true });
+  try {
+    // the help and the example for each configured engine, built from what the daemon says of it
+    await page.goto(s.url + "/ui/#/submit");
+    const help = page.locator("[data-field='engine-help'][data-engine='env-engine']");
+    await expect(help).toContainText("EXAMPLE_CTX");
+    await expect(help).toContainText("models_dir");
+    await expect(help).toContainText("never EXAMPLE_FETCH_URL, EXAMPLE_DOWNLOAD*");
+    await expect(help).toContainText("/tokenizer");
+    await page.locator("[data-action='engine-example'][data-engine='env-engine']").click();
+    const box = page.locator("void-textarea textarea");
+    await expect(box).toHaveValue(/"engine": "env-engine"/);
+    await expect(box).toHaveValue(/"models_dir": "family\/variant"/);
+    await expect(box).toHaveValue(/"EXAMPLE_CTX": "1024"/);
+    await expect(box).not.toHaveValue(/"flags"/);
+
+    // a dry run shows the settings and the read-only mounts, and a forbidden variable is refused
+    await fillJob(page, { id: "env-dry", owner: "walk", server: ENV_ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1"] }] });
+    await button(page, "Dry run").click();
+    const dry = card(page, "Dry run");
+    await expect(dry).toContainText("Gufo would be stopped for it and started again afterwards; env-engine would run in its place");
+    await expect(dry.locator("[data-field='engine-command']")).toContainText("EXAMPLE_CTX=65536");
+    await expect(dry.locator("[data-field='engine-command']")).toContainText("EXAMPLE_MODEL_FILE=/models/weights/model.bin");
+    await expect(dry.locator("[data-mount='/models']")).toContainText("family/variant");
+    await expect(dry.locator("[data-mount='/tokenizer']")).toContainText("family/variant/tokenizer");
+    await expect(dry).not.toContainText("/path/to");
+    await shot(page, "45a-env-dry-run");
+    await fillJob(page, { id: "env-bad", owner: "walk", server: { ...ENV_ENGINE_SERVER, env: { EXAMPLE_FETCH_URL: "http://example.invalid" } }, steps: [{ tool: "fake", args: ["exp1"] }] });
+    await button(page, "Validate").click();
+    await expect(page.locator("void-alert")).toContainText("EXAMPLE_FETCH_URL is forbidden on this engine");
+    await fillJob(page, { id: "env-bad", owner: "walk", server: { ...ENV_ENGINE_SERVER, models_dir: "family/missing" }, steps: [{ tool: "fake", args: ["exp1"] }] });
+    await button(page, "Validate").click();
+    await expect(page.locator("void-alert")).toContainText("family/missing is not a directory under the models root");
+
+    // two jobs: the first runs on the engine, the second waits; the wording says server changes, not Gufo restarts
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await s.submit({ id: "env1", owner: "walk", priority: 5, server: ENV_ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await s.submit({ id: "env2", owner: "walk", priority: 1, server: { ...ENV_ENGINE_SERVER, env: { EXAMPLE_CTX: "4096" } }, steps: [{ tool: "fake", args: ["exp1", "--spans", "2"] }] });
+    await s.waitQueue("the env engine runs and answers", (q) => q.current_job === "env1" && q.engine?.name === "env-engine" && q.engine?.healthy === true);
+    await page.goto(s.url + "/ui/");
+    const engine = page.locator("[data-card='server'] [data-field='engine']");
+    await expect(engine).toContainText("env-engine running for job env1");
+    await expect(engine).toContainText("v1");
+    await expect(page.locator("[data-card='pending-count']")).toContainText("server change ahead");
+    await expect(page.locator("[data-card='pending-count']")).not.toContainText("Gufo restart");
+    await expect(pending(page).locator("header")).toContainText("server change");
+    const row = pendingRow(page, "env2");
+    await expect(row).toContainText("env-engine v1");
+    await expect(row).toContainText("EXAMPLE_CTX=4096");
+    await expect(row).toContainText("models_dir family/variant");
+    await expect(row.locator("[data-label='Server configuration']")).toHaveCount(1); // the card layout's label, at every width
+    await expect(row).not.toContainText("/path/to");
+    await shot(page, "45b-env-queue");
+
+    // the job view: Engine, the variables as NAME=value, the directory, the mounts (read-only) and the served model
+    await page.goto(s.url + "/ui/#/job/env1");
+    const facts = page.locator("[data-card='job-server']");
+    await expect(facts.locator("dt").first()).toHaveText("Engine");
+    const config = facts.locator("[data-field='server-config']");
+    await expect(config).toContainText("env-engine v1");
+    await expect(config).toContainText("memory 64 GiB");
+    await expect(config).toContainText("models_dir family/variant");
+    await expect(config).toContainText("EXAMPLE_CTX=65536");
+    await expect(config).toContainText("EXAMPLE_MODEL_FILE=weights/model.bin");
+    await expect(config).not.toContainText("/path/to");
+    const mounts = facts.locator("[data-field='engine-mounts']");
+    await expect(mounts.locator("[data-mount='/models']")).toContainText("family/variant");
+    await expect(mounts.locator("[data-mount='/tokenizer']")).toContainText("family/variant/tokenizer");
+    await expect(mounts.locator("[data-mount]")).toHaveCount(2);
+    await expect(mounts).toContainText("read-only");
+    await expect(facts.locator("[data-field='served-models']")).toHaveText("example-model");
+    await expect(facts.locator("[data-field='engine-image']")).toHaveText(ENV_ENGINE_IMAGE);
+    await expect(page.locator("[data-field='engine-command']")).toContainText("EXAMPLE_MODEL_FILE=/models/weights/model.bin");
+    await expect(page.locator("[data-field='engine-command']")).not.toContainText("/path/to");
+    await expect(page.locator("[data-card='document']")).toContainText("Engine and document");
+    await expect(page.locator("[data-card='document'] void-tab-panel[tab='unit']")).toHaveCount(0);
+    await shot(page, "45c-env-job");
+
+    // contrast and names, both themes, wide and narrow
+    const found: string[] = [];
+    for (const hash of ["#/submit", "", "#/job/env1"]) {
+      await page.goto(s.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      for (const [w, h] of [[1360, 900], [420, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const theme of ["light", "dark"]) {
+          await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+          await page.waitForTimeout(400);
+          for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+            for (const n of v.nodes) found.push(`env engine ${hash || "queue"} ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+        }
+      }
+    }
+    expect(found).toEqual([]);
+    await page.setViewportSize({ width: 1360, height: 900 });
+
+    // the end: the engine is gone, the baseline is back, and the finished job still shows the served model
+    unlinkSync(hold);
+    await s.waitJob("env1", "done");
+    await s.waitJob("env2", "done");
+    await s.waitQueue("the baseline is back", (q) => q.current_job === undefined && q.installed === "baseline" && !q.server_stopped && !q.engine);
+    await page.goto(s.url + "/ui/#/job/env1");
+    await expect(page.locator("[data-card='job-server'] [data-field='served-models']")).toHaveText("example-model");
   } finally {
     await page.goto("about:blank");
     await s.stop();

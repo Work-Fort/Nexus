@@ -436,14 +436,23 @@ compaction_cost
   forbidden              --models
 ```
 
-## A second server: llama-server as a job's engine
+## A second server: an engine for a job
 
-Gufo is the baseline server. A job may instead ask for **llama-server** as its engine. The
+Gufo is the baseline server. A job may instead ask for one of the configured **engines**:
+llama-server (configured by flags) or any other container image (configured by environment
+variables, see "An engine configured by environment variables"). The
 queue stops Gufo as it does for `"server": "stopped"`, starts llama-server in a container for the
 job, waits until it answers, runs the steps against the same base URL (`server.base_url`, port
 8080 in the example), and at the end of the job stops it and starts Gufo again. The engine is off
-until the configuration has an `engines.llama_server` block; a job that asks for it then is
-refused with `engine_not_configured`.
+until the configuration has an `engines` block; a job that names an engine that is not in it is
+refused with `engine_not_configured` (the message lists the configured engines).
+
+### Named engines
+
+`engines` is a map; a job's `server.engine` names one entry. The entry's name is its `name:` key,
+or, without it, the map key with `_` replaced by `-`. So the block `engines.llama_server` is the
+engine `llama-server`, and jobs that say `"engine": "llama-server"` work unchanged. Names are
+lowercase letters, digits and `-`. Each entry has its own unit, image, port, models root and rules.
 
 ### The job
 
@@ -459,7 +468,7 @@ refused with `engine_not_configured`.
  "steps": [{"tool": "multi", "args": ["exp1"]}]}
 ```
 
-- `engine`: `"llama-server"`, the only engine.
+- `engine`: the name of a configured engine (`"llama-server"` here).
 - `image_tag` (required): the tag of the engine's image on the test machine; the image is
   `image_name:image_tag` of the configuration. "nexus render" and the dry run warn when it is
   not there.
@@ -523,6 +532,73 @@ model flag. The daemon refuses to start if the unit is the
 baseline's own service or a companion, or if `allowed_flags` has a forbidden flag.
 `nexus format --tools` lists the engine and its flags.
 
+### An engine configured by environment variables
+
+An entry with `params: env` takes `env` instead of `flags`: the job gives variables and the
+queue passes each one as `-e NAME=value` to `podman run` (no shell anywhere). The block below
+uses generic names:
+
+```yaml
+engines:
+  env_engine:                       # the engine "env-engine"
+    params: env                     # flags (the default) or env
+    unit: nexus-env-engine
+    image_name: localhost/example-engine
+    models_root_host: /path/to/models
+    models_mount: job_dir           # root (the whole models root) or job_dir
+    container_models: /models
+    container_port: 8731            # may differ from the host port in publish
+    publish: ["127.0.0.1:8080:8731"]
+    health_path: /health            # probed at server.base_url, the HOST address and port
+    health_timeout_min: 60          # 1 to 120
+    command: []                     # optional; {port} is the container port; none by default for env
+    allowed_env:                    # name -> one rule
+      EXAMPLE_CTX: {range: [1024, 1048576]}     # an integer in the range
+      EXAMPLE_MODE: {pattern: "^(fast|slow)$"}  # a regular expression, the whole value
+      EXAMPLE_TEMP: {positive_number: true}
+    forbidden_env: [EXAMPLE_FETCH_URL, "EXAMPLE_DOWNLOAD*"]  # always refused; a trailing * is a prefix
+    env_path_vars: [EXAMPLE_MODEL_FILE]   # values are paths relative to the job's models_dir
+    extra_mounts:
+      - {from: tokenizer, to: /tokenizer}  # relative to the job's models_dir; always read-only
+```
+
+A job:
+
+```json
+{"owner": "kaz",
+ "server": {"engine": "env-engine", "image_tag": "v1", "models_dir": "family/variant",
+            "env": {"EXAMPLE_CTX": "65536", "EXAMPLE_MODE": "fast",
+                    "EXAMPLE_MODEL_FILE": "weights/model.bin"},
+            "memory_gib": 64},
+ "steps": [{"tool": "multi", "args": ["exp1"]}]}
+```
+
+- A variable must be in `allowed_env` and pass its rule. A name in `forbidden_env` is refused with
+  an error that says so, even when a pattern would match. A value with a newline, NUL or more than
+  256 characters is refused; at most 40 variables.
+- `env_path_vars` are resolved like `model_flags`: relative to the job's models directory, joined
+  under `container_models` (`EXAMPLE_MODEL_FILE=/models/weights/model.bin`); an absolute path or
+  `..` is refused.
+- `models_mount: job_dir`: the job gives `models_dir`, relative to `models_root_host` (no `..`,
+  not absolute). Only that directory is mounted, read-only, at `container_models`. The daemon
+  checks on the machine at submit and again at start that it exists and, with symlinks followed,
+  lies inside the root; otherwise the job is refused with `engine_models_dir`. With `root` the
+  whole root is mounted and `models_dir` is not allowed.
+- `extra_mounts` add read-only mounts of directories under the job's `models_dir`, checked the
+  same way. Nothing a job writes can reach the machine.
+- Ports: the container listens on `container_port`; `publish` maps the host port. The health probe
+  and the steps use the host address of `server.base_url`, never `container_port`.
+- A flag given as an empty string (`"--jinja": ""`) is refused: use `true` for a flag without a
+  value.
+
+### The served model
+
+After the health path answers, the queue reads `/v1/models` of the engine and records the model id(s)
+as `served_models` in the run record (an engine that cannot be read gives `served_models_note`; this
+is a warning, never a failure). The job page, `nexus status ID`, `nexus list` and the MCP
+job view show them, for every engine. The run record's `engine_mounts` lists the mounts (all
+read-only, the source relative to the models root).
+
 ### What the runner does
 
 1. Install: stops Gufo as a stopped job does (and the companions), then starts the engine's unit
@@ -546,9 +622,11 @@ restore and "daemon stop --with-job" stop the engine first. The server journal o
 is the engine unit's.
 
 The queue page's Gufo card says "Gufo stopped · llama-server running for job X", with the image
-tag and a health dot (read at most every few seconds). The job view says Engine, with the flags
-(model paths relative to the models root), the image and the command line (container paths). The submit page offers the engine
-example when the daemon has it configured.
+tag and a health dot (read at most every few seconds). The job view says Engine, with the flags or
+NAME=value settings, `models_dir`, the read-only mounts, the served model, the image and the
+command line (container paths). The submit page has a help text and an example for each
+configured engine. The pending list says "server change" instead of "Gufo restart" when an engine
+job is ahead.
 
 ### The clients
 
@@ -563,7 +641,7 @@ tools run against it unchanged. `/metrics` is available when the job passes `--m
   network: they are the configuration's. The models are mounted read-only.
 - A job's flag values are never passed through a shell, and a value that starts with `-` is
   refused unless it is a number.
-- Only one engine, llama-server. States (the idle machine) are Gufo only.
+- States (the idle machine) are Gufo only.
 - No reuse: the engine is started for each job and stopped after it, so a model loads each time.
 - "The port is free" is judged by the engine's health path no longer answering, not by a bind.
 - `models_root_host` is expanded with the daemon user's home; with an ssh machine kind that is the

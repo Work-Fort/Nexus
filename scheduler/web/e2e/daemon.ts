@@ -55,10 +55,39 @@ const ENGINE_CONFIG = `engines:
     health_timeout_min: 1
     allowed_flags: ["--model", "-m", "-md", "--ctx-size", "--parallel", "--flash-attn", "--alias", "--jinja"]
     model_flags: ["--model", "-m", "-md"]
+  env_engine:
+    name: env-engine
+    params: env
+    unit: nexus-env-engine
+    image_name: localhost/example-engine
+    models_root_host: /path/to/models
+    models_mount: job_dir
+    container_port: 8731
+    publish: ["127.0.0.1:8080:8731"]
+    health_timeout_min: 1
+    allowed_env:
+      EXAMPLE_CTX: {range: [1024, 1048576]}
+      EXAMPLE_MODE: {pattern: "^(fast|slow)$"}
+      EXAMPLE_TEMP: {positive_number: true}
+    forbidden_env: [EXAMPLE_FETCH_URL, "EXAMPLE_DOWNLOAD*"]
+    env_path_vars: [EXAMPLE_MODEL_FILE]
+    extra_mounts:
+      - {from: tokenizer, to: /tokenizer}
 `;
 
 // The engine's image, as the fake machine's store lists it.
 export const ENGINE_IMAGE = "localhost/llamacpp-image:12d47ba-r2";
+
+// The env engine's image, and a job's server block for it: one directory of the models root
+// (mounted read-only, with its tokenizer directory) and the variables the engine takes.
+export const ENV_ENGINE_IMAGE = "localhost/example-engine:v1";
+export const ENV_ENGINE_SERVER = {
+  engine: "env-engine",
+  image_tag: "v1",
+  models_dir: "family/variant",
+  env: { EXAMPLE_CTX: "65536", EXAMPLE_MODE: "fast", EXAMPLE_TEMP: "0.7", EXAMPLE_MODEL_FILE: "weights/model.bin" },
+  memory_gib: 64,
+};
 
 // An engine job's server block: a model and its draft model (paths relative to the models root).
 export const ENGINE_SERVER = {
@@ -186,7 +215,11 @@ export class Daemon {
       writeFileSync(join(g, "device.json"), JSON.stringify({ id: "fake-0", levels: ["auto", "manual", "high", "low"], pin_level: "manual", domains, level: "auto", clocks }));
     }
     if (options.disk) diskFixture(machine);
-    if (options.engine) appendFileSync(join(machine, "images"), ENGINE_IMAGE + "\n");
+    if (options.engine) {
+      appendFileSync(join(machine, "images"), ENGINE_IMAGE + "\n" + ENV_ENGINE_IMAGE + "\n");
+      // the directories of the env engine's model, as the fake machine has them under its fs/
+      mkdirSync(join(machine, "fs", "path", "to", "models", "family", "variant", "tokenizer"), { recursive: true });
+    }
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
     writeFileSync(
       join(d.dir, "config", "nexus", "config.yaml"),

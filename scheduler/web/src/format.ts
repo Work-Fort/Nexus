@@ -25,7 +25,9 @@ export function edits(spec: ServerSpec | undefined): string[] {
   if (spec.engine) {
     out.push(`${spec.engine} ${spec.image_tag ?? ""}`.trim());
     if (spec.memory_gib) out.push(`memory ${spec.memory_gib} GiB`);
+    if (spec.models_dir) out.push(`models_dir ${spec.models_dir}`);
   } else if (spec.image_tag) out.push(spec.image_name ? `local image ${spec.image_tag}` : `image ${spec.image_tag}`);
+  for (const [name, v] of Object.entries(spec.env ?? {})) out.push(`${name}=${v}`);
   for (const [flag, v] of Object.entries(spec.flags ?? {})) {
     out.push(v === null ? `remove ${flag}` : v === true ? flag : `${flag} ${v}`);
   }

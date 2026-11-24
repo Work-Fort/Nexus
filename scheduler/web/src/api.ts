@@ -1,6 +1,6 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
 
-export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
+export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; env?: Record<string, string | number>; models_dir?: string; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
 
 // An engine (a server other than Gufo) that runs for a job; healthy: it answered its health path at the last look.
 export interface EngineStatus {
@@ -371,6 +371,10 @@ export interface JobDetail {
     image_rebuilt?: boolean;
     engine?: string;
     engine_image?: string;
+    server_flags?: string;
+    engine_mounts?: EngineMount[];
+    served_models?: string[];
+    served_models_note?: string;
     server_stopped?: boolean;
     stopped_companions?: string[];
     configured?: string;
@@ -388,6 +392,28 @@ export interface JobDetail {
   spans: { step: string; name: string; data: unknown }[];
 }
 
+// A mount of an engine's container: the source is a directory under the models root ("" is the root itself). All of them are read-only.
+export interface EngineMount {
+  source: string;
+  target: string;
+  read_only: boolean;
+}
+
+// An engine the daemon is configured for, as the job format describes it.
+export interface EngineInfo {
+  name: string;
+  image_name: string;
+  params: "flags" | "env";
+  allowed_flags?: string[];
+  model_flags?: string[];
+  flag_ranges?: Record<string, [number, number]>;
+  allowed_env?: Record<string, string>; // variable -> its rule in words
+  forbidden_env?: string[];
+  env_path_vars?: string[];
+  models_mount: "root" | "job_dir";
+  extra_mounts?: EngineMount[]; // the source is relative to the job's models_dir
+}
+
 export interface RenderResult {
   unit: string;
   diff: string;
@@ -398,6 +424,7 @@ export interface RenderResult {
   engine?: string;
   image?: string;
   command?: string[];
+  mounts?: EngineMount[];
 }
 
 export const imageRef = (spec: ServerSpec | undefined) => (spec && typeof spec === "object" && spec.image_tag ? (spec.image_name ? `${spec.image_name}:${spec.image_tag}` : spec.image_tag) : "");
@@ -461,6 +488,7 @@ export const api = {
   stateChanges: (limit: number) => call<{ changes: StateChange[] }>("GET", `/v1/state/changes?limit=${limit}`),
   changes: (since: number, signal: AbortSignal) => call<{ seq: number; changed: boolean }>("GET", `/v1/changes?since=${since}&wait=25`, undefined, signal),
   job: (id: string) => call<JobDetail>("GET", job(id)),
+  format: () => call<{ engines?: EngineInfo[] }>("GET", "/v1/job-format"),
   renderJob: (id: string) => call<RenderResult>("GET", job(id) + "/render"),
   cancel: (id: string) => call<JobDetail>("POST", job(id) + "/cancel"),
   requeue: (id: string) => call<JobDetail>("POST", job(id) + "/requeue"),

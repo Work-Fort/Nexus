@@ -9,6 +9,11 @@ import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, PageHead, Pane
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
 
+// A queue with a job on an engine changes the model server for it (Gufo stops and the engine starts), so "Gufo restarts" would mislead.
+const engineAhead = () => order().some((j) => typeof j.server_spec === "object" && !!j.server_spec.engine);
+const serverWord = () => (engineAhead() ? "server" : "Gufo");
+const serverChange = () => (engineAhead() ? { one: "change", many: "changes" } : { one: "restart", many: "restarts" });
+
 // Loading stands in a panel whose list is on its way: the page is already there, so only
 // this part says that it is still coming.
 function Loading(props: { what: string }) {
@@ -267,7 +272,7 @@ function Now() {
               <span data-field="resuming-count">{q()?.resuming} resuming · </span>
             </Show>
             <Show when={listsReady()} fallback={<span data-field="restarts-loading">loading the order…</span>}>
-              {restarts()} Gufo {restarts() === 1 ? "restart" : "restarts"} ahead
+              {restarts()} {serverWord()} {restarts() === 1 ? serverChange().one : serverChange().many} ahead
             </Show>
           </span>
         </div>
@@ -588,8 +593,8 @@ function Pending() {
     const jobs = `${n} ${n === 1 ? "job" : "jobs"}`;
     const r = restarts();
     if (r === 0) return jobs;
-    if (n > 1 && r === n) return `${jobs} · Gufo restarts before each`;
-    return `${jobs} · ${r} Gufo ${r === 1 ? "restart" : "restarts"}`;
+    if (n > 1 && r === n) return `${jobs} · ${serverWord()} ${serverChange().many} before each`;
+    return `${jobs} · ${r} ${serverWord()} ${r === 1 ? serverChange().one : serverChange().many}`;
   };
   // a start time is shown only when the queue has an estimate
   const estimates = () => order().some((j) => j.starts_in_seconds !== undefined);
@@ -736,7 +741,7 @@ function Pending() {
                             {job.priority}
                           </void-button>
                         </td>
-                        <td class="ls-wrap" data-label="Gufo">
+                        <td class="ls-wrap" data-label="Server configuration">
                           {/* only what differs is shown: a job on the configuration of the one before it saves a restart */}
                           <Show when={!job.restart_before && i() > 0} fallback={<Config spec={job.server_spec} />}>
                             <span class="ls-muted ls-same" data-field="same">
@@ -832,7 +837,7 @@ function Pending() {
                     <td class="ls-right" data-label="Priority">
                       {job.priority}
                     </td>
-                    <td class="ls-wrap" data-label="Gufo">
+                    <td class="ls-wrap" data-label="Server configuration">
                       <span class="ls-muted">no server</span>
                     </td>
                     <td class="ls-right ls-num" data-label="Steps">

@@ -89,6 +89,7 @@ export function JobView(props: { id: string }) {
 
   // a job that runs on an engine (a server other than Gufo): its name, from the record once it ran
   const engine = () => job()?.run.engine || ((job()?.spec.server as { engine?: string } | undefined)?.engine ?? "");
+  const envEngine = () => !!(job()?.spec.server as { env?: unknown } | undefined)?.env;
   const took = () => {
     const j = job();
     return j?.started_at && j.finished_at ? duration((Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000) : "";
@@ -271,6 +272,34 @@ export function JobView(props: { id: string }) {
                     {j().run.engine_image}
                   </dd>
                 </Show>
+                <Show when={(j().run.engine_mounts ?? []).length > 0}>
+                  <dt>Mounts</dt>
+                  <dd class="ls-small" data-field="engine-mounts">
+                    <For each={j().run.engine_mounts}>
+                      {(m) => (
+                        <div data-mount={m.target}>
+                          <span class="ls-mono ls-break">{m.source || "the models root"}</span> at <span class="ls-mono">{m.target}</span>
+                          <span class="ls-muted"> · read-only</span>
+                        </div>
+                      )}
+                    </For>
+                  </dd>
+                </Show>
+                <Show when={engine() && j().run.engine}>
+                  <dt>Served model</dt>
+                  <dd class="ls-small" data-field="served-models">
+                    <Show
+                      when={(j().run.served_models ?? []).length > 0}
+                      fallback={
+                        <span class="ls-muted" data-field="served-models-note">
+                          {j().run.served_models_note || "not read yet"}
+                        </span>
+                      }
+                    >
+                      <span class="ls-mono ls-break">{j().run.served_models!.join(", ")}</span>
+                    </Show>
+                  </dd>
+                </Show>
                 <Show when={j().run.image_id}>
                   <dt>Image id</dt>
                   <dd class="ls-mono ls-break ls-small" data-field="image-id">
@@ -348,12 +377,13 @@ export function JobView(props: { id: string }) {
                         <div class="ls-stack" data-field="engine-command">
                           <span class="ls-muted ls-small">
                             Gufo is stopped while this job runs; {rendered()!.engine} runs from the image{" "}
-                            <span class="ls-mono ls-break">{rendered()!.image}</span> with this command line (the models are read from the models root):
+                            <span class="ls-mono ls-break">{rendered()!.image}</span>{" "}
+                            {envEngine() ? "with these variables (a path as the container sees it)" : "with this command line (the models are read from the models mount)"}:
                           </span>
-                          <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label="The engine's command line">
-                            {(rendered()!.command ?? []).join(" ")}
+                          <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label={envEngine() ? "The engine's variables" : "The engine's command line"}>
+                            {(rendered()!.command ?? []).join(envEngine() ? "\n" : " ")}
                           </pre>
-                          <Copy what="the command line" text={() => (rendered()!.command ?? []).join(" ")} />
+                          <Copy what={envEngine() ? "the variables" : "the command line"} text={() => (rendered()!.command ?? []).join(envEngine() ? "\n" : " ")} />
                         </div>
                       </Show>
                       <Show when={!rendered()!.engine}>

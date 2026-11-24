@@ -4,11 +4,11 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden), s-engine (a job on the llama-server engine, 1440 and 390, light and dark: s-engine-1-queue, the queue page while the job runs: "Gufo stopped", "llama-server running for job ..." with the image tag and a green health dot, and a second engine job pending with its flags; s-engine-2-job, that job's view with Engine as the server fact, the flags with the model paths relative to the models root, the engine image and the engine's command line).
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden), s-engine (a job on the llama-server engine, 1440 and 390, light and dark: s-engine-1-queue, the queue page while the job runs: "Gufo stopped", "llama-server running for job ..." with the image tag and a green health dot, and a second engine job pending with its flags; s-engine-2-job, that job's view with Engine as the server fact, the flags with the model paths relative to the models root, the engine image and the engine's command line), s-engine-env (a job on an engine configured by environment variables, 1440 and 390, light and dark: s-engine-env-1-queue, the queue page while the job runs: "Gufo stopped", "env-engine running for job ..." with the tag and a health dot, the pending row with models_dir and NAME=value settings, and "1 server change ahead"; s-engine-env-2-job, the job view with Engine as the server fact (models_dir and the NAME=value settings), the read-only mounts, the served model name, the image, and the variables the engine runs with; s-engine-env-3-submit, the submit page with the help and the example button for each configured engine).
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { Daemon, ENGINE_SERVER, LONG_VARIANT, jobDoc, stateFixtures } from "./daemon";
+import { Daemon, ENGINE_SERVER, ENV_ENGINE_SERVER, LONG_VARIANT, jobDoc, stateFixtures } from "./daemon";
 
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
 const sizes = [{ n: "1440", w: 1440, h: 900 }, { n: "390", w: 390, h: 844 }];
@@ -371,6 +371,31 @@ test("screens", async ({ browser }) => {
       await expect(p.locator("[data-field='engine-command']")).toBeVisible();
     });
     unlinkSync(hold);
+    await g.waitJob("inkling-ctx131k", "done");
+    await g.waitJob("inkling-ctx32k", "done");
+
+    // the same daemon, a job on the engine configured by environment variables
+    const hold3 = join(g.dir, "hold3");
+    writeFileSync(hold3, "");
+    await g.submit({ id: "env-run-64k", owner: "kaz", priority: 5, server: ENV_ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "6", "--sleep", "0.3", "--progress", "yes", "--hold", hold3] }] });
+    await g.submit({ id: "env-run-4k", owner: "kaz", priority: 1, server: { ...ENV_ENGINE_SERVER, env: { ...ENV_ENGINE_SERVER.env, EXAMPLE_CTX: "4096", EXAMPLE_MODE: "slow" } }, steps: [{ tool: "fake", args: ["exp1", "--spans", "2"] }] });
+    await g.waitQueue("the env engine runs and answers", (q) => q.current_job === "env-run-64k" && q.engine?.name === "env-engine" && q.engine?.healthy === true);
+    await shotsEngine("s-engine-env-1-queue", "", async (p) => {
+      await expect(p.locator("[data-card='server'] [data-field='engine']")).toContainText("env-engine running for job env-run-64k");
+      await expect(p.locator("[data-card='pending-count']")).toContainText("server change ahead");
+    });
+    await shotsEngine("s-engine-env-2-job", "#/job/env-run-64k", async (p) => {
+      await expect(p.locator("[data-card='job-server'] [data-field='server-config']")).toContainText("EXAMPLE_CTX=65536");
+      await expect(p.locator("[data-card='job-server'] [data-field='engine-mounts']")).toContainText("read-only");
+      await expect(p.locator("[data-card='job-server'] [data-field='served-models']")).toHaveText("example-model");
+      await expect(p.locator("[data-field='engine-command']")).toBeVisible();
+    });
+    await shotsEngine("s-engine-env-3-submit", "#/submit", async (p) => {
+      await expect(p.locator("[data-field='engine-help']")).toHaveCount(2);
+      await p.locator("[data-action='engine-example'][data-engine='env-engine']").click();
+      await expect(p.locator("void-textarea textarea")).toHaveValue(/"engine": "env-engine"/);
+    });
+    unlinkSync(hold3);
   } finally {
     await g.stop();
   }

@@ -1,5 +1,5 @@
-import { For, Show, createSignal } from "solid-js";
-import { api, ApiError, type DryRun } from "./api";
+import { For, Show, createEffect, createSignal } from "solid-js";
+import { api, ApiError, type DryRun, type EngineInfo } from "./api";
 import { queue, refresh, toast } from "./store";
 import { PageHead, Panel } from "./ui";
 
@@ -12,21 +12,41 @@ const example = `{
  ]
 }`;
 
-// What a job on an engine looks like; offered only where the daemon is configured for it.
-const engineExample = `{
- "owner": "your-name",
- "server": {
-  "engine": "llama-server",
-  "image_tag": "TAG",
-  "flags": {"--model": "family/model-Q4_K_M.gguf", "--ctx-size": "32768", "--parallel": "2"},
-  "memory_gib": 64
- },
- "steps": [
-  {"tool": "TOOL", "args": ["exp1"]}
- ]
-}`;
+// sample gives an example value for an env variable from its rule in words.
+function sample(rule: string): string {
+  const range = /^an integer from (\d+) to \d+$/.exec(rule);
+  if (range) return range[1];
+  if (rule === "a positive number") return "1";
+  return "VALUE";
+}
+
+// engineExampleFor writes a job on an engine from what the daemon says of it (the job
+// format): only what the engine takes, with placeholders where a value is the job's own.
+export function engineExampleFor(e: EngineInfo): string {
+  const server: Record<string, unknown> = { engine: e.name, image_tag: "TAG" };
+  if (e.models_mount === "job_dir") server.models_dir = "family/variant";
+  if (e.params === "env") {
+    const env: Record<string, string> = {};
+    for (const [name, rule] of Object.entries(e.allowed_env ?? {}).slice(0, 3)) env[name] = sample(rule);
+    for (const name of (e.env_path_vars ?? []).slice(0, 1)) env[name] = "path/in/models_dir";
+    server.env = env;
+  } else {
+    const flags: Record<string, string> = {};
+    if (e.model_flags?.[0]) flags[e.model_flags[0]] = "family/model-Q4_K_M.gguf";
+    if (e.allowed_flags?.includes("--ctx-size")) flags["--ctx-size"] = "32768";
+    for (const [flag, [lo]] of Object.entries(e.flag_ranges ?? {}).slice(0, 1)) flags[flag] = String(lo);
+    server.flags = flags;
+  }
+  server.memory_gib = 64;
+  return JSON.stringify({ owner: "your-name", server, steps: [{ tool: "TOOL", args: ["exp1"] }] }, null, 1);
+}
 
 export function Submit() {
+  // what each configured engine takes, from the job format (asked once the queue says there are engines)
+  const [engines, setEngines] = createSignal<EngineInfo[]>([]);
+  createEffect(() => {
+    if (queue()?.engines?.length && engines().length === 0) api.format().then((f) => setEngines(f.engines ?? []), () => undefined);
+  });
   const [doc, setDoc] = createSignal("");
   const [problems, setProblems] = createSignal<string[]>([]);
   const [ok, setOk] = createSignal("");
@@ -92,17 +112,35 @@ export function Submit() {
             Paste a job document. Steps may only use the approved tools, and the Gufo variant is a set of edits to the
             baseline unit. The format is described at <a href="/v1/job-format">/v1/job-format</a>.
           </p>
-          <Show when={queue()?.engines?.length}>
-            <p class="ls-muted" data-field="engine-help">
-              This daemon can also run a job on <span class="ls-mono">{queue()!.engines!.join(", ")}</span>: write the server as an object with{" "}
-              <span class="ls-mono">"engine"</span>, <span class="ls-mono">"image_tag"</span> (the tag of an image on the test machine), <span class="ls-mono">"flags"</span> (only the
-              engine's allowed flags; a model flag takes a path relative to the models root) and optionally <span class="ls-mono">"memory_gib"</span>. Gufo is stopped while that job runs
-              and started again afterwards.{" "}
-              <void-button data-action="engine-example" size="sm" on:void-click={() => setDoc(engineExample)}>
-                Use an engine example
-              </void-button>
-            </p>
-          </Show>
+          <For each={engines()}>
+            {(e) => (
+              <p class="ls-muted" data-field="engine-help" data-engine={e.name}>
+                This daemon can also run a job on <span class="ls-mono">{e.name}</span>: write the server as an object with <span class="ls-mono">"engine": "{e.name}"</span>,{" "}
+                <span class="ls-mono">"image_tag"</span> (the tag of an image on the test machine),{" "}
+                <Show
+                  when={e.params === "env"}
+                  fallback={
+                    <>
+                      <span class="ls-mono">"flags"</span> (only its allowed flags: {(e.allowed_flags ?? []).slice(0, 6).join(", ")}
+                      {(e.allowed_flags?.length ?? 0) > 6 ? ", …" : ""}; a model flag takes a path relative to the models root; <span class="ls-mono">true</span> is a flag without a value)
+                    </>
+                  }
+                >
+                  <span class="ls-mono">"env"</span> (only its variables: {Object.keys(e.allowed_env ?? {}).concat(e.env_path_vars ?? []).join(", ")}
+                  {(e.forbidden_env?.length ?? 0) > 0 ? `; never ${e.forbidden_env!.join(", ")}` : ""})
+                </Show>
+                <Show when={e.models_mount === "job_dir"}>
+                  {" "}
+                  and <span class="ls-mono">"models_dir"</span> (the one directory under the models root that is mounted read-only
+                  {(e.extra_mounts?.length ?? 0) > 0 ? `, with ${e.extra_mounts!.map((m) => m.target).join(", ")}` : ""}; it must exist)
+                </Show>
+                , and optionally <span class="ls-mono">"memory_gib"</span>. Gufo is stopped while that job runs and started again afterwards.{" "}
+                <void-button data-action="engine-example" attr:data-engine={e.name} size="sm" on:void-click={() => setDoc(engineExampleFor(e))}>
+                  Use an example for {e.name}
+                </void-button>
+              </p>
+            )}
+          </For>
           <void-textarea
             rows={16}
             resize="vertical"
@@ -199,6 +237,13 @@ export function Submit() {
                       <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label="The engine's command line">
                         {(d().render!.command ?? []).join(" ")}
                       </pre>
+                      <For each={d().render!.mounts ?? []}>
+                        {(m) => (
+                          <p class="ls-muted ls-small" data-mount={m.target}>
+                            Mount (read-only): <span class="ls-mono">{m.source || "the models root"}</span> at <span class="ls-mono">{m.target}</span>
+                          </p>
+                        )}
+                      </For>
                     </div>
                   }
                 >

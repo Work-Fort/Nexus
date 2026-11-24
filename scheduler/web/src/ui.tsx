@@ -112,7 +112,10 @@ export function configItems(spec: ServerSpec | undefined): { k: string; v: strin
     // a job on an engine: the engine and its image tag, the memory limit, then the flags
     out.push({ k: "engine", v: `${spec.engine} ${spec.image_tag ?? ""}`.trim() });
     if (spec.memory_gib) out.push({ k: "memory", v: `${spec.memory_gib} GiB` });
+    if (spec.models_dir) out.push({ k: "models_dir", v: spec.models_dir });
   } else if (spec.image_tag) out.push(spec.image_name ? { k: "local image", v: `${spec.image_name}:${spec.image_tag}` } : { k: "image", v: spec.image_tag });
+  // the variables of an engine configured by environment, as NAME=value
+  for (const [name, v] of Object.entries(spec.env ?? {})) out.push({ k: `${name}=${v}`, v: "" });
   for (const [flag, v] of Object.entries(spec.flags ?? {})) out.push(v === null ? { k: "remove", v: flag } : { k: flag, v: v === true ? "" : String(v) });
   for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push({ k: "volume", v: `${host} at ${path}` });
   for (const [key, v] of Object.entries(spec.service ?? {})) out.push({ k: key, v });
