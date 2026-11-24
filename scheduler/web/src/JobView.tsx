@@ -87,6 +87,8 @@ export function JobView(props: { id: string }) {
     ),
   );
 
+  // a job that runs on an engine (a server other than Gufo): its name, from the record once it ran
+  const engine = () => job()?.run.engine || ((job()?.spec.server as { engine?: string } | undefined)?.engine ?? "");
   const took = () => {
     const j = job();
     return j?.started_at && j.finished_at ? duration((Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000) : "";
@@ -237,15 +239,19 @@ export function JobView(props: { id: string }) {
                 </Show>
               </dl>
               <dl class="ls-facts" data-card="job-server">
-                <dt>Gufo</dt>
-                <dd>
+                <dt>{engine() ? "Engine" : "Gufo"}</dt>
+                <dd data-field="server-config">
                   <Config spec={j().spec.server as any} />
                 </dd>
                 <dt>Restarted for it</dt>
                 <dd data-field="restarted">
                   {j().started_at ? (
                     j().run.server_stopped ? (
-                      "no: Gufo was stopped for this job"
+                      engine() ? (
+                        `no: Gufo was stopped for this job, and ${engine()} ran in its place`
+                      ) : (
+                        "no: Gufo was stopped for this job"
+                      )
                     ) : j().run.restarted ? (
                       j().run.image_rebuilt ? (
                         "yes: the image tag was rebuilt since Gufo was last started"
@@ -259,6 +265,12 @@ export function JobView(props: { id: string }) {
                     <span class="ls-muted">not yet</span>
                   )}
                 </dd>
+                <Show when={j().run.engine_image}>
+                  <dt>Engine image</dt>
+                  <dd class="ls-mono ls-break ls-small" data-field="engine-image">
+                    {j().run.engine_image}
+                  </dd>
+                </Show>
                 <Show when={j().run.image_id}>
                   <dt>Image id</dt>
                   <dd class="ls-mono ls-break ls-small" data-field="image-id">
@@ -327,11 +339,24 @@ export function JobView(props: { id: string }) {
               </dl>
             </section>
 
-            <Panel card="document" title="Gufo variant and document" flush>
+            <Panel card="document" title={engine() ? "Engine and document" : "Gufo variant and document"} flush>
               <void-tabs value="diff">
-                <void-tab-panel tab="diff" label="Changes">
+                <void-tab-panel tab="diff" label={engine() ? "Engine" : "Changes"}>
                   <div class="ls-tab">
                     <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
+                      <Show when={rendered()!.engine}>
+                        <div class="ls-stack" data-field="engine-command">
+                          <span class="ls-muted ls-small">
+                            Gufo is stopped while this job runs; {rendered()!.engine} runs from the image{" "}
+                            <span class="ls-mono ls-break">{rendered()!.image}</span> with this command line (the models are read from the models root):
+                          </span>
+                          <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label="The engine's command line">
+                            {(rendered()!.command ?? []).join(" ")}
+                          </pre>
+                          <Copy what="the command line" text={() => (rendered()!.command ?? []).join(" ")} />
+                        </div>
+                      </Show>
+                      <Show when={!rendered()!.engine}>
                       <div class="ls-row">
                         <span class="ls-muted ls-small">
                           Variant sha256 <span class="ls-mono ls-break">{rendered()!.sha256}</span>
@@ -347,21 +372,28 @@ export function JobView(props: { id: string }) {
                           <Copy what="the changes" text={() => rendered()!.diff} />
                         </Show>
                       </div>
-                      <Show when={rendered()!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
-                        <Diff text={rendered()!.diff} />
+                      </Show>
+                      <Show when={!rendered()!.engine}>
+                        <Show when={rendered()!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
+                          <Diff text={rendered()!.diff} />
+                        </Show>
                       </Show>
                     </Show>
                   </div>
                 </void-tab-panel>
-                <void-tab-panel tab="unit" label="Rendered unit">
+                <void-tab-panel tab="unit" label="Rendered unit" hidden={!!rendered()?.engine}>
                   <div class="ls-tab">
                     <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
                       <div class="ls-row">
-                        <span class="ls-muted ls-small">The whole unit file this job installs.</span>
+                        <span class="ls-muted ls-small">{rendered()!.engine ? "A job on an engine installs no unit file: Gufo's unit stays as it is." : "The whole unit file this job installs."}</span>
                         <span class="ls-grow" />
-                        <Copy what="the unit" text={() => rendered()!.unit} />
+                        <Show when={!rendered()!.engine}>
+                          <Copy what="the unit" text={() => rendered()!.unit} />
+                        </Show>
                       </div>
-                      <Unit text={rendered()!.unit} />
+                      <Show when={!rendered()!.engine}>
+                        <Unit text={rendered()!.unit} />
+                      </Show>
                     </Show>
                   </div>
                 </void-tab-panel>
@@ -522,7 +554,7 @@ export function JobView(props: { id: string }) {
               </Show>
             </Panel>
 
-            <Panel card="journal" title="Gufo log counts" flush meta="while the job ran">
+            <Panel card="journal" title="Gufo log counts" flush meta={engine() ? "Gufo was stopped for this job" : "while the job ran"}>
               <Show when={j().run.journal} fallback={<Empty icon={<Icons.history />} title="Counted when the job ends." />}>
                 <Show when={j().run.journal!.error}>
                   <p class="ls-muted ls-pad">

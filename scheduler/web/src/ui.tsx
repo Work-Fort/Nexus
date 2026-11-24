@@ -108,7 +108,11 @@ export function configItems(spec: ServerSpec | undefined): { k: string; v: strin
   if (!spec || spec === "baseline") return [];
   if (spec === "stopped") return [{ k: "Gufo", v: "stopped while the job runs" }];
   const out: { k: string; v: string }[] = [];
-  if (spec.image_tag) out.push(spec.image_name ? { k: "local image", v: `${spec.image_name}:${spec.image_tag}` } : { k: "image", v: spec.image_tag });
+  if (spec.engine) {
+    // a job on an engine: the engine and its image tag, the memory limit, then the flags
+    out.push({ k: "engine", v: `${spec.engine} ${spec.image_tag ?? ""}`.trim() });
+    if (spec.memory_gib) out.push({ k: "memory", v: `${spec.memory_gib} GiB` });
+  } else if (spec.image_tag) out.push(spec.image_name ? { k: "local image", v: `${spec.image_name}:${spec.image_tag}` } : { k: "image", v: spec.image_tag });
   for (const [flag, v] of Object.entries(spec.flags ?? {})) out.push(v === null ? { k: "remove", v: flag } : { k: flag, v: v === true ? "" : String(v) });
   for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push({ k: "volume", v: `${host} at ${path}` });
   for (const [key, v] of Object.entries(spec.service ?? {})) out.push({ k: key, v });

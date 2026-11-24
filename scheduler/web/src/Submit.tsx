@@ -1,6 +1,6 @@
 import { For, Show, createSignal } from "solid-js";
 import { api, ApiError, type DryRun } from "./api";
-import { refresh, toast } from "./store";
+import { queue, refresh, toast } from "./store";
 import { PageHead, Panel } from "./ui";
 
 const example = `{
@@ -9,6 +9,20 @@ const example = `{
  "server": {"flags": {"--cache-ram-bytes": "17179869184"}},
  "steps": [
   {"tool": "compaction_cost", "args": ["exp1", "--cases", "w102-k3wjpm", "--reps", "1"]}
+ ]
+}`;
+
+// What a job on an engine looks like; offered only where the daemon is configured for it.
+const engineExample = `{
+ "owner": "your-name",
+ "server": {
+  "engine": "llama-server",
+  "image_tag": "TAG",
+  "flags": {"--model": "family/model-Q4_K_M.gguf", "--ctx-size": "32768", "--parallel": "2"},
+  "memory_gib": 64
+ },
+ "steps": [
+  {"tool": "TOOL", "args": ["exp1"]}
  ]
 }`;
 
@@ -78,6 +92,17 @@ export function Submit() {
             Paste a job document. Steps may only use the approved tools, and the Gufo variant is a set of edits to the
             baseline unit. The format is described at <a href="/v1/job-format">/v1/job-format</a>.
           </p>
+          <Show when={queue()?.engines?.length}>
+            <p class="ls-muted" data-field="engine-help">
+              This daemon can also run a job on <span class="ls-mono">{queue()!.engines!.join(", ")}</span>: write the server as an object with{" "}
+              <span class="ls-mono">"engine"</span>, <span class="ls-mono">"image_tag"</span> (the tag of an image on the test machine), <span class="ls-mono">"flags"</span> (only the
+              engine's allowed flags; a model flag takes a path relative to the models root) and optionally <span class="ls-mono">"memory_gib"</span>. Gufo is stopped while that job runs
+              and started again afterwards.{" "}
+              <void-button data-action="engine-example" size="sm" on:void-click={() => setDoc(engineExample)}>
+                Use an engine example
+              </void-button>
+            </p>
+          </Show>
           <void-textarea
             rows={16}
             resize="vertical"
@@ -139,7 +164,10 @@ export function Submit() {
                 <Show when={d().before}>
                   , before <span class="ls-mono">{d().before}</span>
                 </Show>
-                . Gufo {d().restart_before ? "would be restarted" : "would not be restarted"} for it.
+                .{" "}
+                <Show when={d().render?.engine} fallback={<>Gufo {d().restart_before ? "would be restarted" : "would not be restarted"} for it.</>}>
+                  Gufo would be stopped for it and started again afterwards; {d().render!.engine} would run in its place.
+                </Show>
                 <Show when={d().image_absent}>
                   {" "}
                   <void-badge color="warning" variant="outline" data-field="image-absent">
@@ -161,11 +189,25 @@ export function Submit() {
                   </p>
                 }
               >
-                <p class="ls-muted ls-small">
-                  Variant sha256 <span class="ls-mono ls-break">{d().render!.sha256}</span>
-                </p>
-                <Show when={d().render!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
-                  <Diff text={d().render!.diff} />
+                <Show
+                  when={!d().render!.engine}
+                  fallback={
+                    <div class="ls-stack" data-field="engine-command">
+                      <p class="ls-muted ls-small">
+                        Image <span class="ls-mono ls-break">{d().render!.image}</span>, command line:
+                      </p>
+                      <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label="The engine's command line">
+                        {(d().render!.command ?? []).join(" ")}
+                      </pre>
+                    </div>
+                  }
+                >
+                  <p class="ls-muted ls-small">
+                    Variant sha256 <span class="ls-mono ls-break">{d().render!.sha256}</span>
+                  </p>
+                  <Show when={d().render!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
+                    <Diff text={d().render!.diff} />
+                  </Show>
                 </Show>
               </Show>
             </div>

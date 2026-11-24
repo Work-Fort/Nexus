@@ -994,6 +994,11 @@ void-table.ls-scroll {
   min-width: max-content;
 }
 
+.ls-code.ls-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 pre.ls-code:not(:has(.ls-line)) {
   padding: var(--void-space-3) var(--void-space-4);
 }

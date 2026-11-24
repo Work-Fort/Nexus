@@ -329,7 +329,34 @@ function Now() {
             <Show when={q()?.installed === "baseline" && !q()?.server_stopped}>The baseline configuration is in place.</Show>
             <Show when={q()?.server_stopped}>
               <span data-field="server-stopped">
-                Stopped for <a href={jobHref(q()?.installed_job ?? "")}>{q()?.installed_job}</a>. The baseline unit is in place; Gufo is started again and checked when the job ends.
+                <Show
+                  when={q()?.engine}
+                  fallback={
+                    <>
+                      Stopped for <a href={jobHref(q()?.installed_job ?? "")}>{q()?.installed_job}</a>. The baseline unit is in place; Gufo is started again and checked when the job ends.
+                    </>
+                  }
+                >
+                  {(e) => (
+                    <>
+                      Gufo stopped ·{" "}
+                      <span class="ls-engine" data-field="engine" data-health={e().healthy ? "ok" : "loading"}>
+                        <span class="ls-state" data-state={e().healthy ? "ok" : "waiting"} data-field="engine-health">
+                          <i class="ls-dot" />
+                          <span class="ls-sr">{e().healthy ? "healthy" : "loading"}</span>
+                        </span>{" "}
+                        {e().name} running for job <a href={jobHref(e().job)}>{e().job}</a>
+                        <Show when={e().image_tag}>
+                          {" "}
+                          · image tag <span class="ls-mono">{e().image_tag}</span>
+                        </Show>
+                        {" · "}
+                        {e().healthy ? "answering" : "loading the model"}
+                      </span>
+                      . Gufo is started again and checked when the job ends.
+                    </>
+                  )}
+                </Show>
               </span>
             </Show>
           </span>

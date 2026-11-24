@@ -1,6 +1,14 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
 
-export type ServerSpec = "baseline" | "stopped" | { image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
+export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
+
+// An engine (a server other than Gufo) that runs for a job; healthy: it answered its health path at the last look.
+export interface EngineStatus {
+  name: string;
+  job: string;
+  image_tag?: string;
+  healthy: boolean;
+}
 
 export interface JobSummary {
   id: string;
@@ -278,6 +286,8 @@ export interface QueueState {
   steps_detached?: boolean;
   ui_build?: string;
   server_stopped?: boolean;
+  engines?: string[]; // the engines the daemon is configured for
+  engine?: EngineStatus; // the engine that runs for a job now (the baseline server is then stopped)
   installed_image_id?: string;
   installed_state?: string;
   installed_state_since?: string;
@@ -359,6 +369,8 @@ export interface JobDetail {
     restarted: boolean;
     image_id?: string;
     image_rebuilt?: boolean;
+    engine?: string;
+    engine_image?: string;
     server_stopped?: boolean;
     stopped_companions?: string[];
     configured?: string;
@@ -382,6 +394,10 @@ export interface RenderResult {
   sha256: string;
   baseline_sha256: string;
   stopped_companions?: string[];
+  // a job on an engine has no unit: these say what runs instead
+  engine?: string;
+  image?: string;
+  command?: string[];
 }
 
 export const imageRef = (spec: ServerSpec | undefined) => (spec && typeof spec === "object" && spec.image_tag ? (spec.image_name ? `${spec.image_name}:${spec.image_tag}` : spec.image_tag) : "");
