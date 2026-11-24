@@ -500,7 +500,10 @@ memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the seco
   or a list. Any clock implies the device's pinning level (`manual` on an AMD GPU). A clock that is not
   named stays free to run at any of its levels. An empty object is refused.
 - **What may be asked is what the device describes.** The clock names, their MHz levels and the
-  performance levels come from the device, not from the daemon. A submit, validate or dry run refuses
+  performance levels come from the device, not from the daemon. A clock the device does not let
+  nexus set (listed in `gpu_clocks.amdgpu.fixed_domains`) can be read but not pinned: a submit
+  or validate that pins one is refused, naming them all (`sclk, mclk: not settable on this machine
+  (settable: fclk, socclk)`), and no write ever names a fixed clock. A submit, validate or dry run refuses
   a clock the device does not have (`gfx: this device has no such clock (offered: sclk, mclk, fclk,
   socclk)`), an MHz it does not list (`mclk: 900 MHz is not a level of this device (offered: 400, 800,
   1000)`), a performance level it does not support, and clocks combined with another level. MHz run
@@ -519,19 +522,24 @@ memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the seco
 2. For a step with clocks: after the server is healthy and before the step starts, it marks the pin
    as applied (persisted), applies the setting, reads it back, and waits the settle time. A mismatch
    or a failed write means the step does not run: its record has `error: gpu_clocks_mismatch` or
-   `gpu_clocks_apply`, outcome `failed`.
+   `gpu_clocks_apply`, outcome `failed`. A write the driver refuses (the helper exits non-zero) is not
+   retried; the log names the clock where the write stopped. The job goes on under the usual rules, and
+   the baseline is put back as below. An apply failure never halts the queue.
 3. While the step runs it reads the clocks once a second into `<step dir>/gpu_clocks.jsonl`
    (`{"t":12.003,"ts":"...","level":"manual","clocks":{"sclk":1500,"mclk":1000}}`).
 4. After every outcome of the step (done, failed, cancelled, timeout, guard, pause) it restores
-   the baseline and verifies it. If that fails it posts an urgent ntfy message (priority 5) and halts
-   with `gpu_clocks_restore`; `nexus unhalt` after fixing it.
+   the baseline and verifies it. The verification is the read-back, not the helper's exit status: a
+   restore whose write the driver refused (the helper exits non-zero) still counts when the device
+   shows the baseline, and logs a warning with the exit status. Only a restore the device does not show
+   halts: it posts an urgent ntfy message (priority 5) and halts with `gpu_clocks_restore`;
+   `nexus unhalt` after fixing it. A refused write is not retried.
 5. After a daemon restart with a pin marked: if the pinned step still runs and is taken over, the
    clocks are kept and restored when it ends; otherwise they are restored at once.
 
 The step record has `gpu_clocks: {"requested", "applied": {"level", "clocks": {domain: [MHz]}},
 "summary": {"clocks": {domain: {"min","mean","max"}}}, "samples"}`. The queue state and `nexus
-status` have `gpu_clocks`: `available`, `reason`, `domains`, `level`, `clocks` (MHz per domain), `pinned`,
-`sampling`, `requested`; `status` prints one line for it on stderr. While no step is sampled (idle,
+status` have `gpu_clocks`: `available`, `reason`, `domains`, `fixed` (the clocks nexus may not set;
+absent when none), `level`, `clocks` (MHz per domain), `pinned`, `sampling`, `requested`; `status` prints one line for it on stderr. While no step is sampled (idle,
 or a job that sets no clocks runs) `level` and `clocks` come from the driver's unprivileged read
 (no helper, no sudo, no write), reused for 2 seconds, so frequent polls do not hit the device. When
 that read fails, `reason` is `clocks_unreadable` and there is no level or clocks; the page then
@@ -551,7 +559,14 @@ gpu_clocks:
     helper: /usr/local/libexec/nexus-amdgpu-clocks
     device: ""                  # PCI address; empty finds the one amdgpu device
     sudo: sudo                  # the command that runs the helper as root
+    fixed_domains: []           # clocks the driver refuses to set, e.g. [sclk, mclk]: read only, never pinned
 ```
+
+`fixed_domains` names the clocks this machine's driver will not set (on the AMD APU the helper's writes
+to `pp_dpm_sclk` and `pp_dpm_mclk` fail, even in manual mode). Each name is a short lower-case clock name
+the device lists. With `[sclk, mclk]` a job may pin `fclk` and `socclk`; a pin of `sclk` or `mclk` is
+refused at submit, and applies and read-backs skip those two. The helper's `restore` still writes every
+clock and exits non-zero on the refused ones, so the restore is judged by the read-back (step 4 above).
 
 `amdgpu` needs `machine.kind` `local` or `ssh`: the adapter runs on the machine's own command channel
 (the local shell, or ssh to the machine the jobs run on), so the GPU it sets is the one the steps use.

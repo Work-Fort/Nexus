@@ -9,6 +9,12 @@
 //	fail            a call whose text starts with a line of this file fails (an ErrGPUApply)
 //	ignore          a file that exists: calls are logged and change nothing (clocks that do not follow)
 //	unavailable     a file whose text is the reason the device is unavailable
+//	fixed           clock names, one per line (or space separated): described as not settable, as a
+//	                machine's fixed_domains are; a pin of one is refused and no write names it
+//	refuse          clock names: a write that would name one (a pin of it, or any write to automatic
+//	                levels, which the helper's restore makes for every clock) sets the level and the
+//	                other clocks, leaves the refused clock as it was, and fails (an ErrGPUApply), as
+//	                the root helper exits 3 when the driver refuses a mask
 package fake
 
 import (
@@ -94,7 +100,24 @@ func (a *Adapter) Describe(context.Context) (domain.GPUDevice, error) {
 	if err != nil {
 		return domain.GPUDevice{}, err
 	}
-	return domain.GPUDevice{ID: f.ID, Domains: f.Domains, Levels: f.Levels, PinLevel: f.PinLevel}, nil
+	fixed := a.names("fixed")
+	doms := make([]domain.GPUDomain, len(f.Domains))
+	for i, d := range f.Domains {
+		doms[i] = d
+		doms[i].Settable = !fixed[d.Name]
+	}
+	return domain.GPUDevice{ID: f.ID, Domains: doms, Levels: f.Levels, PinLevel: f.PinLevel}, nil
+}
+
+// names reads a file of clock names (one per line or space separated) in the device's dir.
+func (a *Adapter) names(file string) map[string]bool {
+	out := map[string]bool{}
+	if b, err := os.ReadFile(filepath.Join(a.dir, file)); err == nil {
+		for _, n := range strings.Fields(string(b)) {
+			out[n] = true
+		}
+	}
+	return out
 }
 
 func (a *Adapter) Read(context.Context) (domain.GPUClockState, error) {
@@ -115,8 +138,12 @@ func (a *Adapter) Apply(_ context.Context, set domain.GPUClockSetting) error {
 		return err
 	}
 	level := set.Effective(domain.GPUDevice{PinLevel: f.PinLevel})
+	fixed := a.names("fixed")
 	pinned := map[string]int{}
 	for d, mhz := range set.Clocks {
+		if fixed[d] {
+			return fmt.Errorf("%w: %s is not settable", domain.ErrGPUApply, d)
+		}
 		pinned[d] = mhz[0] // the lowest: lists are sorted
 	}
 	return a.change(f, "apply", level, pinned)
@@ -129,10 +156,13 @@ func (a *Adapter) Restore(_ context.Context, base domain.GPUClockState) error {
 	if err != nil {
 		return err
 	}
+	fixed := a.names("fixed")
 	pinned := map[string]int{}
 	if base.Level == f.PinLevel {
 		for d, mhz := range base.Clocks {
-			pinned[d] = mhz
+			if !fixed[d] {
+				pinned[d] = mhz
+			}
 		}
 	}
 	return a.change(f, "restore", base.Level, pinned)
@@ -154,14 +184,42 @@ func (a *Adapter) change(f file, verb, level string, pinned map[string]int) erro
 	if _, err := os.Stat(filepath.Join(a.dir, "ignore")); err == nil {
 		return nil
 	}
+	// The masks the helper writes: every clock for an automatic level (its restore), the
+	// settable clocks for the pin level, none for another level.
+	fixed, refuse := a.names("fixed"), a.names("refuse")
+	var refused []string
+	for _, d := range f.Domains {
+		written := level == domain.GPULevelAuto || (level == f.PinLevel && !fixed[d.Name])
+		if written && refuse[d.Name] {
+			refused = append(refused, d.Name)
+		}
+	}
 	f.Level = level
 	for _, d := range f.Domains {
+		if contains(refused, d.Name) {
+			continue // the driver refused its mask: the clock stays as it was
+		}
 		f.Clocks[d.Name] = d.MHz[0]
 		if mhz, ok := pinned[d.Name]; ok {
 			f.Clocks[d.Name] = mhz
 		}
 	}
-	return write(a.dir, f)
+	if err := write(a.dir, f); err != nil {
+		return err
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("%w: the fake refused %s", domain.ErrGPUApply, strings.Join(refused, ", "))
+	}
+	return nil
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func appendLine(dir, line string) {

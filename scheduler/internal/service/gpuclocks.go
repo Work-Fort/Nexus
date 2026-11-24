@@ -342,15 +342,23 @@ func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *
 	return "", "", &domain.GPUApplied{Level: set.Level, Clocks: set.Clocks}
 }
 
-// gpuRestore puts the baseline back and reads it back; only then is the mark cleared.
+// gpuRestore puts the baseline back and reads it back; only then is the mark cleared. A restore
+// that reports a failed write (the driver refused a clock; the helper exits non-zero) is judged
+// by the read-back, not by that report: when the device shows the baseline the restore is done,
+// with a warning. Only a device that does not show it is a failed restore.
 func (r *Runner) gpuRestore(work context.Context) error {
 	base := r.gpuBaseline(work)
 	dev := r.gpuDevice()
-	if err := r.gpuc.Restore(work, base); err != nil {
+	restoreErr := r.gpuc.Restore(work, base)
+	if err := r.gpuVerify(work, func(st domain.GPUClockState) error { return domain.VerifyRestore(dev, base, st) }, gpuRestoreWait); err != nil {
+		if restoreErr != nil {
+			r.log.Warn("GPU clocks: the restore failed and the device does not show the baseline", "cause", errText(restoreErr), "difference", errText(err))
+			return restoreErr
+		}
 		return err
 	}
-	if err := r.gpuVerify(work, func(st domain.GPUClockState) error { return domain.VerifyRestore(dev, base, st) }, gpuRestoreWait); err != nil {
-		return err
+	if restoreErr != nil {
+		r.log.Warn("GPU clocks: the restore reported a failed write, but the device shows the baseline; the restore counts as done", "cause", errText(restoreErr))
 	}
 	return r.setGPUMark(work, nil)
 }
@@ -587,7 +595,8 @@ func (r *Runner) gpuQueue(ctx context.Context) *domain.GPUQueue {
 	if !ok {
 		return q
 	}
-	q.Domains = r.gpuDevice().DomainNames()
+	dev := r.gpuDevice()
+	q.Domains, q.Fixed = dev.DomainNames(), dev.FixedNames()
 	r.gpu.mu.Lock()
 	q.Pinned, q.Sampling, q.Requested = r.gpu.mark != nil, r.gpu.sampling, r.gpu.requested
 	latest, at, failed := r.gpu.latest, r.gpu.latestAt, r.gpu.readErr

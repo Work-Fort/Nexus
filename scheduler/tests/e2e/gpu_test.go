@@ -228,3 +228,46 @@ func TestGPUClocksOffByDefault(t *testing.T) {
 		t.Errorf("queue: %v", q["gpu_clocks"])
 	}
 }
+
+// A machine whose driver does not let sclk and mclk be set (fixed) and refuses their writes: a
+// job may not pin them (refused at submit, by name), a job that pins fclk runs, and the restore
+// the driver refuses for those two clocks still counts, because the device shows its baseline:
+// the queue does not halt.
+func TestGPUFixedDomainsAreNotPinnedAndARefusedRestoreDoesNotHalt(t *testing.T) {
+	d := gpuDaemon(t)
+	for _, name := range []string{"fixed", "refuse"} {
+		must(t, os.WriteFile(filepath.Join(d.dir, "machine", "gpu", name), []byte("sclk mclk\n"), 0o600))
+	}
+	d.Start()
+	_, q := d.API("GET", "/v1/queue", "")
+	g, _ := q["gpu_clocks"].(map[string]any)
+	if g == nil || fmt.Sprint(g["fixed"]) != "[sclk mclk]" {
+		t.Fatalf("queue gpu_clocks: %v", g)
+	}
+	code, body := d.API("POST", "/v1/jobs", gpuJob("fx", gpuStep(`{"mclk":1000,"fclk":1600}`, "1", "0")))
+	if code != 422 && code != 400 {
+		t.Errorf("a pin of a fixed clock: %d %v", code, body)
+	} else if !strings.Contains(fmt.Sprint(body), "mclk: not settable on this machine (settable: fclk, socclk)") {
+		t.Errorf("the refusal does not name the fixed clock: %v", body)
+	}
+
+	doc := gpuJob("fk", gpuStep(`{"fclk":1600}`, "2", "0.1"), `{"tool":"fake","args":["exp1","--spans","2","--sleep","0.1"]}`)
+	if code, out := d.API("POST", "/v1/jobs", doc); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	job := d.WaitJob("fk", "done", "failed")
+	if job["state"] != "done" {
+		t.Fatalf("job: %v %v\n%s", job["state"], job["error"], d.Log())
+	}
+	_, q = d.API("GET", "/v1/queue", "")
+	if q["halted"] != nil {
+		t.Errorf("the queue halted: %v", q["halted"])
+	}
+	want := "apply manual fclk=1600|restore auto"
+	if got := strings.Join(d.gpuCalls(), "|"); got != want {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+	if d.gpuLevel() != "auto" {
+		t.Errorf("level %s", d.gpuLevel())
+	}
+}

@@ -61,6 +61,9 @@ func (e *GPUUnavailable) Unwrap() error { return ErrGPUUnavailable }
 type GPUDomain struct {
 	Name string `json:"name"`
 	MHz  []int  `json:"mhz"`
+	// Settable: nexus may set this clock. A fixed clock (not settable) is only read: it is
+	// never pinned, and no write names it. The adapter says which, from the machine's config.
+	Settable bool `json:"settable"`
 }
 
 // GPUDevice describes what a device offers. Domains are in the order they are shown.
@@ -91,6 +94,34 @@ func (d GPUDevice) DomainNames() []string {
 		out[i] = dom.Name
 	}
 	return out
+}
+
+// SettableNames lists the names of the domains nexus may set, in order.
+func (d GPUDevice) SettableNames() []string {
+	var out []string
+	for _, dom := range d.Domains {
+		if dom.Settable {
+			out = append(out, dom.Name)
+		}
+	}
+	return out
+}
+
+// FixedNames lists the names of the device's clocks nexus may not set, in order.
+func (d GPUDevice) FixedNames() []string {
+	var out []string
+	for _, dom := range d.Domains {
+		if !dom.Settable {
+			out = append(out, dom.Name)
+		}
+	}
+	return out
+}
+
+// settable reports whether the device has the domain and nexus may set it.
+func (d GPUDevice) settable(name string) bool {
+	dom, ok := d.Domain(name)
+	return ok && dom.Settable
 }
 
 // Offered lists a domain's levels as text, for messages: "400, 800, 1000".
@@ -168,11 +199,23 @@ func (g GPUClockSetting) Check(dev GPUDevice) []string {
 	if len(g.Clocks) > 0 && g.Level != "" && g.Level != dev.PinLevel {
 		problems = append(problems, fmt.Sprintf("clocks are pinned with the performance level %s, not %s", dev.PinLevel, g.Level))
 	}
+	var fixed []string
+	for _, name := range g.Domains() {
+		if dom, ok := dev.Domain(name); ok && !dom.Settable {
+			fixed = append(fixed, name)
+		}
+	}
+	if len(fixed) > 0 {
+		problems = append(problems, fmt.Sprintf("%s: not settable on this machine (settable: %s)", strings.Join(fixed, ", "), orNone(dev.SettableNames())))
+	}
 	for _, name := range g.Domains() {
 		dom, ok := dev.Domain(name)
 		if !ok {
 			problems = append(problems, fmt.Sprintf("%s: this device has no such clock (offered: %s)", name, strings.Join(dev.DomainNames(), ", ")))
 			continue
+		}
+		if !dom.Settable {
+			continue // reported above, with the others
 		}
 		for _, mhz := range g.Clocks[name] {
 			if !containsInt(dom.MHz, mhz) {
@@ -190,6 +233,9 @@ func (g GPUClockSetting) Verify(dev GPUDevice, st GPUClockState) error {
 		return fmt.Errorf("%w: the performance level is %s, asked for %s", ErrGPUClockMismatch, st.Level, want)
 	}
 	for _, name := range g.Domains() {
+		if dom, ok := dev.Domain(name); ok && !dom.Settable {
+			continue // a fixed clock is not verified: nexus does not set it
+		}
 		mhz, ok := st.Clocks[name]
 		switch {
 		case !ok:
@@ -202,7 +248,8 @@ func (g GPUClockSetting) Verify(dev GPUDevice, st GPUClockState) error {
 }
 
 // VerifyRestore compares what the device shows with a baseline state: the level and, when
-// the baseline had clocks pinned (its level is the pin level), each of its clocks.
+// the baseline had clocks pinned (its level is the pin level), each settable clock of it.
+// A fixed clock is not compared: nexus does not set it, so it shows what it shows.
 func VerifyRestore(dev GPUDevice, baseline, st GPUClockState) error {
 	if st.Level != baseline.Level {
 		return fmt.Errorf("%w: the performance level is %s, the baseline is %s", ErrGPUClockMismatch, st.Level, baseline.Level)
@@ -211,11 +258,22 @@ func VerifyRestore(dev GPUDevice, baseline, st GPUClockState) error {
 		return nil
 	}
 	for _, name := range sortedKeys(baseline.Clocks) {
+		if !dev.settable(name) {
+			continue
+		}
 		if st.Clocks[name] != baseline.Clocks[name] {
 			return fmt.Errorf("%w: %s runs at %d MHz, the baseline is %d", ErrGPUClockMismatch, name, st.Clocks[name], baseline.Clocks[name])
 		}
 	}
 	return nil
+}
+
+// orNone joins a list for a message; an empty one reads "none".
+func orNone(list []string) string {
+	if len(list) == 0 {
+		return "none"
+	}
+	return strings.Join(list, ", ")
 }
 
 func containsInt(list []int, n int) bool {
@@ -355,6 +413,9 @@ type GPUQueue struct {
 	// a step is sampled, else a reading made for the status.
 	Level  string         `json:"level,omitempty"`
 	Clocks map[string]int `json:"clocks,omitempty"`
+	// Fixed lists the device's clocks that nexus may not set (the machine's fixed_domains):
+	// a job cannot pin them. Absent when every clock can be set.
+	Fixed []string `json:"fixed,omitempty"`
 	// Pinned: the daemon has a clock setting applied that is not the baseline.
 	Pinned bool `json:"pinned"`
 	// Sampling: a step is being sampled now.

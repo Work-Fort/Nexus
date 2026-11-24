@@ -105,19 +105,24 @@ func (m *Shell) run(ctx context.Context, script string, timeout time.Duration) (
 		var stdout bytes.Buffer
 		cmd.Stdout = &stdout
 		err := cmd.Run()
+		// read the deadline before cancel: cancel alone makes cctx.Err() non-nil, which used
+		// to report every failure, a quick non-zero exit included, as a timeout
+		deadline := errors.Is(cctx.Err(), context.DeadlineExceeded)
 		cancel()
 		if err == nil {
 			return stdout.String(), nil
 		}
 		var exit *exec.ExitError
 		switch {
-		case cctx.Err() != nil:
+		case deadline:
 			last = "timeout"
-		case errors.As(err, &exit):
+		case errors.As(err, &exit) && exit.ExitCode() >= 0:
 			last = "exit " + strconv.Itoa(exit.ExitCode())
 			if exit.ExitCode() != 255 {
 				return "", fmt.Errorf("%w (%s)", domain.ErrMachine, last)
 			}
+		case ctx.Err() != nil:
+			last = "cancelled"
 		default:
 			last = "not started"
 		}

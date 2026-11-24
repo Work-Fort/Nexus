@@ -172,7 +172,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		if !ok {
 			return errors.New("config: gpu_clocks.driver amdgpu needs machine.kind local or ssh")
 		}
-		gpuc = amdgpu.New(sh, amdgpu.Config{Device: cfg.GPUClocks.Amdgpu.Device, Helper: cfg.GPUClocks.Amdgpu.Helper, Sudo: cfg.GPUClocks.Amdgpu.Sudo})
+		gpuc = amdgpu.New(sh, amdgpu.Config{Device: cfg.GPUClocks.Amdgpu.Device, Helper: cfg.GPUClocks.Amdgpu.Helper, Sudo: cfg.GPUClocks.Amdgpu.Sudo, FixedDomains: cfg.GPUClocks.Amdgpu.FixedDomains})
 	case "fake":
 		gpuc = gpufake.New(filepath.Join(cfg.Machine.FakeRoot, "gpu"))
 	}

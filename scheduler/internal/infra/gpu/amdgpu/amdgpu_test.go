@@ -76,6 +76,12 @@ type rig struct {
 
 func newRig(t *testing.T, devices map[string]string, device string) rig {
 	t.Helper()
+	return newRigWith(t, devices, amdgpu.Config{Device: device})
+}
+
+// newRigWith is newRig with the adapter's whole config (the helper, sudo and sysfs are the stand-ins).
+func newRigWith(t *testing.T, devices map[string]string, cfg amdgpu.Config) rig {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "helper")
 	must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
@@ -85,7 +91,8 @@ func newRig(t *testing.T, devices map[string]string, device string) rig {
 	sudo := filepath.Join(dir, "fakesudo")
 	must(t, os.WriteFile(sudo, []byte("#!/usr/bin/env bash\n[ ! -e \""+dir+"/deny\" ] || exit 1\n[ \"$1\" = -n ] && shift\nif [ \"$1\" = -l ]; then exit 0; fi\nexec \"$@\"\n"), 0o755))
 	root := newSysfs(t, devices)
-	return rig{a: amdgpu.New(bash{}, amdgpu.Config{Device: device, Helper: helper, Sudo: sudo, SysRoot: root}), calls: calls, dir: dir, root: root}
+	cfg.Helper, cfg.Sudo, cfg.SysRoot = helper, sudo, root
+	return rig{a: amdgpu.New(bash{}, cfg), calls: calls, dir: dir, root: root}
 }
 
 func (r rig) helperCalls(t *testing.T) []string {

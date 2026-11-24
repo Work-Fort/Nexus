@@ -18,9 +18,9 @@ func device() domain.GPUDevice {
 		Levels:   []string{"auto", "manual", "high", "low"},
 		PinLevel: "manual",
 		Domains: []domain.GPUDomain{
-			{Name: "sclk", MHz: []int{600, 1500, 2500}},
-			{Name: "mclk", MHz: []int{400, 800, 1000}},
-			{Name: "fclk", MHz: []int{400, 1000, 1600}},
+			{Name: "sclk", MHz: []int{600, 1500, 2500}, Settable: true},
+			{Name: "mclk", MHz: []int{400, 800, 1000}, Settable: true},
+			{Name: "fclk", MHz: []int{400, 1000, 1600}, Settable: true},
 		},
 	}
 }
@@ -32,8 +32,8 @@ func otherDevice() domain.GPUDevice {
 		Levels:   []string{"auto", "locked"},
 		PinLevel: "locked",
 		Domains: []domain.GPUDomain{
-			{Name: "gfx", MHz: []int{210, 1410}},
-			{Name: "mem", MHz: []int{5001}},
+			{Name: "gfx", MHz: []int{210, 1410}, Settable: true},
+			{Name: "mem", MHz: []int{5001}, Settable: true},
 		},
 	}
 }

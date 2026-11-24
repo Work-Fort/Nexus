@@ -128,14 +128,16 @@ type Config struct {
 	// (default 2, 0 to 60): the wait after the clocks are set and verified, before the step
 	// starts. Amdgpu holds the settings of that adapter: Helper, the root helper that does the
 	// writes, run with Sudo ("sudo -n", default sudo); Device, the GPU's PCI address, empty to
-	// find the one amdgpu device.
+	// find the one amdgpu device; FixedDomains, the clocks this machine's driver refuses to set
+	// (they are only read: a job may not pin them, and no write names them).
 	GPUClocks struct {
 		Driver        string `koanf:"driver"`
 		SettleSeconds int    `koanf:"settle_seconds"`
 		Amdgpu        struct {
-			Helper string `koanf:"helper"`
-			Device string `koanf:"device"`
-			Sudo   string `koanf:"sudo"`
+			Helper       string   `koanf:"helper"`
+			Device       string   `koanf:"device"`
+			Sudo         string   `koanf:"sudo"`
+			FixedDomains []string `koanf:"fixed_domains"`
 		} `koanf:"amdgpu"`
 	} `koanf:"gpu_clocks"`
 	ResultsRoot string `koanf:"results_root"`
@@ -343,6 +345,7 @@ var (
 	pciAddress  = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
 	helperPath  = regexp.MustCompile(`^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
 	sudoCommand = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$|^[A-Za-z0-9_.-]+$`)
+	clockName   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
 )
 
 var baseURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.\[\]:-]+$`)
@@ -497,6 +500,11 @@ func (c *Config) Validate(path string) error {
 	}
 	if c.GPUClocks.Amdgpu.Sudo != "" && !sudoCommand.MatchString(c.GPUClocks.Amdgpu.Sudo) {
 		return errors.New("config: gpu_clocks.amdgpu.sudo: a command name or an absolute path")
+	}
+	for _, name := range c.GPUClocks.Amdgpu.FixedDomains {
+		if !clockName.MatchString(name) {
+			return errors.New("config: gpu_clocks.amdgpu.fixed_domains: a list of clock names as the device lists them, such as [sclk, mclk] (short lower-case ids)")
+		}
 	}
 	switch c.Runner.StepLaunch {
 	case "auto", "systemd", "detached", "child":

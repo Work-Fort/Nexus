@@ -139,6 +139,9 @@ gpu_clocks:
     helper: /usr/local/libexec/nexus-amdgpu-clocks
     device: ""            # the GPU's PCI address (0000:03:00.0); empty finds the one amdgpu device
     sudo: sudo            # the command that runs the helper without a password
+    # the clocks this machine's driver refuses to set, by the names the device lists (e.g. [sclk, mclk]):
+    # they are read only; a job may not pin them (refused at submit) and no write names them
+    fixed_domains: []
 
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
 db: ""

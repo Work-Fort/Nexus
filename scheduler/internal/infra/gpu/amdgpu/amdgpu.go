@@ -28,12 +28,15 @@ type Exec interface {
 
 // Config says how the device is reached. Device is a PCI address ("" finds the one amdgpu
 // device). Helper is the root helper's path and Sudo the command that runs it without a
-// password. SysRoot is where sysfs is mounted: "/sys" except in tests.
+// password. SysRoot is where sysfs is mounted: "/sys" except in tests. FixedDomains names
+// the clocks this machine does not let nexus set (its driver refuses their writes): they
+// are described as not settable, and no write names them.
 type Config struct {
-	Device  string
-	Helper  string
-	Sudo    string
-	SysRoot string
+	Device       string
+	Helper       string
+	Sudo         string
+	SysRoot      string
+	FixedDomains []string
 }
 
 // The amdgpu clock domains, in the order they are shown, and their sysfs files.
@@ -64,8 +67,9 @@ const timeout = 15 * time.Second
 
 // Adapter is the amdgpu implementation of domain.GPUClocker.
 type Adapter struct {
-	x   Exec
-	cfg Config
+	x     Exec
+	cfg   Config
+	fixed map[string]bool // cfg.FixedDomains
 
 	mu      sync.Mutex
 	dev     string
@@ -82,7 +86,11 @@ func New(x Exec, cfg Config) *Adapter {
 	if cfg.SysRoot == "" {
 		cfg.SysRoot = "/sys"
 	}
-	return &Adapter{x: x, cfg: cfg}
+	fixed := map[string]bool{}
+	for _, name := range cfg.FixedDomains {
+		fixed[name] = true
+	}
+	return &Adapter{x: x, cfg: cfg, fixed: fixed}
 }
 
 func unavailable(reason string) error { return &domain.GPUUnavailable{Reason: reason} }
@@ -187,7 +195,7 @@ func (a *Adapter) Describe(ctx context.Context) (domain.GPUDevice, error) {
 	d := domain.GPUDevice{ID: dev, Levels: append([]string(nil), performanceLevels...), PinLevel: pinLevel}
 	for _, name := range domains {
 		if t := snap.tables[name]; len(t) > 0 {
-			dom := domain.GPUDomain{Name: name}
+			dom := domain.GPUDomain{Name: name, Settable: !a.fixed[name]}
 			for _, l := range t {
 				dom.MHz = append(dom.MHz, l.mhz)
 			}
@@ -291,12 +299,18 @@ func parseTable(text string) ([]tableLevel, error) {
 }
 
 // masks maps a setting's pinned clocks to level indices: a pinned domain holds the indices
-// of its MHz values, every other domain all its levels.
-func (snap snapshot) masks(pinned map[string][]int) (map[string][]int, error) {
+// of its MHz values, every other settable domain all its levels. A fixed domain gets no mask
+// at all (it is not written), and a pin of one is refused.
+func (snap snapshot) masks(pinned map[string][]int, fixed map[string]bool) (map[string][]int, error) {
+	for name := range pinned {
+		if fixed[name] {
+			return nil, fmt.Errorf("%w: %s is not settable on this machine", domain.ErrGPUApply, name)
+		}
+	}
 	out := map[string][]int{}
 	for _, name := range domains {
 		table := snap.tables[name]
-		if len(table) == 0 {
+		if len(table) == 0 || fixed[name] {
 			continue
 		}
 		want, ok := pinned[name]
@@ -346,10 +360,13 @@ func (a *Adapter) Apply(ctx context.Context, set domain.GPUClockSetting) error {
 
 // Restore puts back a state: the automatic level through the helper's "restore", the pin level
 // with each domain's active clock as its mask, any other level as it is.
+// A fixed clock of the baseline is not pinned: nexus does not set it.
 func (a *Adapter) Restore(ctx context.Context, base domain.GPUClockState) error {
 	pinned := map[string][]int{}
 	for name, mhz := range base.Clocks {
-		pinned[name] = []int{mhz}
+		if !a.fixed[name] {
+			pinned[name] = []int{mhz}
+		}
 	}
 	return a.put(ctx, base.Level, pinned)
 }
@@ -372,17 +389,18 @@ func (a *Adapter) put(ctx context.Context, level string, pinned map[string][]int
 		if err != nil {
 			return err
 		}
-		if masks, err = snap.masks(pinned); err != nil {
+		if masks, err = snap.masks(pinned, a.fixed); err != nil {
 			return err
 		}
 	}
+	// a refused write names the clock it was for (its id), so the failure says where it stopped
 	if err := a.helperRun(ctx, "set", dev, levelFile, level); err != nil {
-		return err
+		return fmt.Errorf("performance level: %w", err)
 	}
 	for _, name := range domains {
 		if m := masks[name]; len(m) > 0 {
 			if err := a.helperRun(ctx, "set", dev, clockFile(name), maskText(m)); err != nil {
-				return err
+				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
 	}
