@@ -918,6 +918,8 @@ type EngineInfo struct {
 	ImageName    string   `json:"image_name"`
 	AllowedFlags []string `json:"allowed_flags"`
 	ModelFlags   []string `json:"model_flags"`
+	// FlagRanges: flag -> [low, high] for the flags that take an integer in a range.
+	FlagRanges map[string][2]int `json:"flag_ranges,omitempty"`
 }
 
 // engineInfos describes the configured engines, by name.
@@ -925,7 +927,7 @@ func (p *Policy) engineInfos() []EngineInfo {
 	var out []EngineInfo
 	for _, name := range sortedKeys(p.Engines) {
 		e := p.Engines[name]
-		out = append(out, EngineInfo{Name: name, ImageName: e.ImageName, AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags})
+		out = append(out, EngineInfo{Name: name, ImageName: e.ImageName, AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.FlagRanges})
 	}
 	return out
 }

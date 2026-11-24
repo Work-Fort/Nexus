@@ -735,6 +735,12 @@ func printTools(w io.Writer, f domain.JobFormat) {
 		_, _ = fmt.Fprintf(w, "engine %s: image %s:TAG on the machine (never pulled); the baseline server is stopped while the job runs\n", e.Name, e.ImageName)
 		line("allowed flags", e.AllowedFlags)
 		line("model flags (a path in the models root)", e.ModelFlags)
+		var ranges []string
+		for flag, r := range e.FlagRanges {
+			ranges = append(ranges, fmt.Sprintf("%s %d-%d", flag, r[0], r[1]))
+		}
+		sort.Strings(ranges)
+		line("integer ranges", ranges)
 	}
 	for _, name := range names {
 		t := f.Tools[name]
