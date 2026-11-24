@@ -15,7 +15,7 @@ const sizes = [{ n: "1440", w: 1440, h: 900 }, { n: "390", w: 390, h: 844 }];
 const themes = ["light", "dark"] as const;
 
 test("screens", async ({ browser }) => {
-  test.setTimeout(600_000);
+  test.setTimeout(900_000);
   mkdirSync(shots, { recursive: true });
   const s = await Daemon.create({ gpu: true, stallMinutes: 0.05 });
   const take = async (name: string, hash = "", fn?: (p: import("@playwright/test").Page) => Promise<void>, only = sizes) => {
@@ -141,19 +141,28 @@ test("screens", async ({ browser }) => {
     await s.seedFinished(125);
     await take("g-long-history");
 
-    // the note after clearing a halt: the unit is changed by someone else, then put back
+    // the note after clearing a halt: the unit is changed by someone else, then put back; each
+    // picture needs a halt of its own
     const unit = readFileSync(s.unitPath(), "utf8");
-    appendFileSync(s.unitPath(), "# changed by someone else\n");
-    await s.submit(jobDoc("after-halt", "baseline", 0, "--spans", "1"));
-    await s.waitQueue("halted", (q) => !!q.halted);
-    writeFileSync(s.unitPath(), unit);
-    await take("n-halt-cleared", "", async (p) => {
-      await p.locator("[data-action='clear-the-halt']").click();
-      await expect(p.locator("void-toast").first()).toContainText("Halt cleared: ");
-      await p.waitForTimeout(300);
-    });
-    await s.waitJob("after-halt", "done");
-    await s.waitQueue("idle", (q) => !q.halted && !q.current_job);
+    let halts = 0;
+    for (const t of themes) for (const z of sizes) {
+      appendFileSync(s.unitPath(), "# changed by someone else\n");
+      const id = `after-halt-${++halts}`;
+      await s.submit(jobDoc(id, "baseline", 0, "--spans", "1"));
+      await s.waitQueue("halted", (q) => !!q.halted);
+      writeFileSync(s.unitPath(), unit);
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(s.url + "/ui/");
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await page.locator("[data-action='clear-the-halt']").click();
+      await expect(page.locator("void-toast").first()).toContainText("Halt cleared: ");
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${shots}/n-halt-cleared-${z.n}-${t}.png`, fullPage: true });
+      await ctx.close();
+      await s.waitJob(id, "done");
+      await s.waitQueue("idle", (q) => !q.halted && !q.current_job);
+    }
 
     // a job stopped by its time limit, and its detail
     await s.submit({ id: "timed-out", owner: "kaz", server: "baseline", guards: { job_timeout_min: 1 }, steps: [{ tool: "fake", args: ["exp1", "--spans", "200", "--sleep", "1"] }] });
