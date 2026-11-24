@@ -227,7 +227,7 @@ test("screens", async ({ browser }) => {
       const page = await ctx.newPage();
       await page.goto(f.url + "/ui/" + hash);
       await expect(page.locator("void-nav-bar")).toContainText("nexus");
-      await expect(page.locator("[data-field='gpu-fixed']").first()).toBeVisible();
+      await expect(page.locator("[data-field='gpu-fixed']:visible").first()).toBeVisible();
       if (hash) await page.locator("[data-card='gpu-clocks']").scrollIntoViewIfNeeded();
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));

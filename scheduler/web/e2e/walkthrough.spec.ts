@@ -1756,6 +1756,11 @@ test("39 GPU clocks the machine cannot set are badged as fixed", async ({ page }
     await expect(panel).toBeVisible();
     await expect(panel.locator("th [data-field='gpu-fixed']")).toHaveCount(2);
     await expect(panel.locator("th", { hasText: "fclk" }).locator("[data-field='gpu-fixed']")).toHaveCount(0);
+    // a narrow window has no table header: the cell says it
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(panel.locator("td[data-field='gpu-sclk'] [data-field='gpu-fixed']")).toBeVisible();
+    await expect(panel.locator("td[data-field='gpu-fclk'] [data-field='gpu-fixed']")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     // a job asking to pin a fixed clock is refused: it is never offered
     const refused = await s.submit({ id: "pin-fixed", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"], gpu_clocks: { sclk: 1500 } }] });
     expect(JSON.stringify(refused)).toContain("sclk");

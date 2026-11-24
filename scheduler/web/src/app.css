@@ -1210,6 +1210,11 @@ void-button[data-action="priority"] {
     display: none;
   }
 
+  /* what the header says in the wide table is said in the cell when there is no header */
+  .ls-cards .ls-cards-only {
+    display: inline;
+  }
+
   .ls-cards tbody tr:not(.ls-restart) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1407,6 +1412,10 @@ void-toast-container.ls-notes void-toast {
 
 .ls-block {
   display: block;
+}
+
+.ls-cards-only {
+  display: none;
 }
 
 /* the state a confirmation is about: its name, what it is for, its size */
