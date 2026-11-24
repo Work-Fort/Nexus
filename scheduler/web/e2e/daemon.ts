@@ -3,7 +3,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -40,6 +40,32 @@ export const LONG_VARIANT = {
   },
   volumes: { "~/.local/share/gufo/extensions-example-variant-with-a-long-name": "/opt/gufo/share/extensions-with-a-long-target-path" },
   service: { TimeoutStartSec: "20min" },
+};
+
+// The engines block of the configuration the engine tests use: llama-server over the fake
+// machine, with generic values.
+const ENGINE_CONFIG = `engines:
+  llama_server:
+    unit: nexus-llama-server
+    image_name: localhost/llamacpp-image
+    models_root_host: /path/to/models
+    publish: ["127.0.0.1:8080:8080"]
+    devices: [/dev/kfd, /dev/dri/renderD128]
+    extra_run_args: ["--init"]
+    health_timeout_min: 1
+    allowed_flags: ["--model", "-m", "-md", "--ctx-size", "--parallel", "--flash-attn", "--alias", "--jinja"]
+    model_flags: ["--model", "-m", "-md"]
+`;
+
+// The engine's image, as the fake machine's store lists it.
+export const ENGINE_IMAGE = "localhost/llamacpp-image:12d47ba-r2";
+
+// An engine job's server block: a model and its draft model (paths relative to the models root).
+export const ENGINE_SERVER = {
+  engine: "llama-server",
+  image_tag: "12d47ba-r2",
+  flags: { "--model": "example-model-mini/Example-Model-Mini-Q4_K_M.gguf", "-md": "example-model-mini/draft-Q8_0.gguf", "--ctx-size": "131072", "--parallel": "4", "--flash-attn": "on", "--alias": "example-model-mini" },
+  memory_gib: 100,
 };
 
 const GiB = 2 ** 30;
@@ -127,8 +153,9 @@ export class Daemon {
   env: NodeJS.ProcessEnv = {};
 
   // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
-  // disk turns the Disk panel on over the fake machine's disk files (see diskFixture).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean } = {}): Promise<Daemon> {
+  // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
+  // configures llama-server as an engine and puts its image in the machine's store.
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -159,6 +186,7 @@ export class Daemon {
       writeFileSync(join(g, "device.json"), JSON.stringify({ id: "fake-0", levels: ["auto", "manual", "high", "low"], pin_level: "manual", domains, level: "auto", clocks }));
     }
     if (options.disk) diskFixture(machine);
+    if (options.engine) appendFileSync(join(machine, "images"), ENGINE_IMAGE + "\n");
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
     writeFileSync(
       join(d.dir, "config", "nexus", "config.yaml"),
@@ -189,7 +217,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}tools:
   multi:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

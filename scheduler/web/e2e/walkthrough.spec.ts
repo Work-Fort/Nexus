@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeF
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { Daemon, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
+import { Daemon, ENGINE_IMAGE, ENGINE_SERVER, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
 
 let d: Daemon;
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
@@ -2058,6 +2058,93 @@ test("43 a volume that is not mounted: muted on the page, no free space, its roo
       }
     }
     expect(found).toEqual([]);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("44 a job on the llama-server engine: the submit help, the queue card with its health, the job view, and the end of the job", async ({ page }) => {
+  // the help and the example are offered only where the daemon is configured for the engine
+  await open(page, "#/submit");
+  await expect(page.locator("[data-field='engine-help']")).toHaveCount(0);
+  const s = await Daemon.create({ engine: true });
+  try {
+    await page.goto(s.url + "/ui/#/submit");
+    await expect(page.locator("[data-field='engine-help']")).toContainText("llama-server");
+    await page.locator("[data-action='engine-example']").click();
+    await expect(page.locator("void-textarea textarea")).toHaveValue(/"engine": "llama-server"/);
+    await expect(page.locator("void-textarea textarea")).toHaveValue(/"image_tag": "TAG"/);
+
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await s.submit({ id: "eng1", owner: "walk", priority: 5, server: ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await s.submit({ id: "eng2", owner: "walk", priority: 1, server: ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "2"] }] });
+    await s.waitQueue("the engine runs for eng1 and answers", (q) => q.current_job === "eng1" && q.engine?.healthy === true);
+
+    // the queue page: Gufo is stopped, the engine runs for the job, with its tag and a health dot
+    await page.goto(s.url + "/ui/");
+    const server = page.locator("[data-card='server']");
+    await expect(server).toContainText("Gufo stopped");
+    const engine = server.locator("[data-field='engine']");
+    await expect(engine).toContainText("llama-server running for job eng1");
+    await expect(engine).toContainText("12d47ba-r2");
+    await expect(engine).toHaveAttribute("data-health", "ok");
+    await expect(engine.locator("[data-field='engine-health']")).toHaveAttribute("data-state", "ok");
+    await expect(server.locator("[data-field='installed']")).toHaveText("Stopped");
+    await expect(engine.locator("a")).toHaveAttribute("href", "#/job/eng1");
+    // the pending row shows the engine and its flags, the model paths relative
+    const row = pendingRow(page, "eng2");
+    await expect(row).toContainText("llama-server 12d47ba-r2");
+    await expect(row).toContainText("--model example-model-mini/Example-Model-Mini-Q4_K_M.gguf");
+    await expect(row).not.toContainText("/path/to");
+    await shot(page, "44a-engine-queue");
+
+    // the job view while it runs: Engine, not Gufo, and the flags as the Gufo edits are shown
+    await page.goto(s.url + "/ui/#/job/eng1");
+    const facts = page.locator("[data-card='job-server']");
+    await expect(facts.locator("dt").first()).toHaveText("Engine");
+    await expect(facts.locator("[data-field='server-config']")).toContainText("llama-server 12d47ba-r2");
+    await expect(facts.locator("[data-field='server-config']")).toContainText("memory 100 GiB");
+    await expect(facts.locator("[data-field='server-config']")).toContainText("-md example-model-mini/draft-Q8_0.gguf");
+    await expect(facts.locator("[data-field='server-config']")).not.toContainText("/path/to");
+    await expect(facts.locator("[data-field='restarted']")).toHaveText("no: Gufo was stopped for this job, and llama-server ran in its place");
+    await expect(facts.locator("[data-field='engine-image']")).toHaveText(ENGINE_IMAGE);
+    await expect(page.locator("[data-card='document']")).toContainText("Engine and document");
+    await expect(page.locator("[data-field='engine-command']")).toContainText("llama-server --host 0.0.0.0 --port 8080 --no-webui");
+    await expect(page.locator("[data-field='engine-command']")).not.toContainText("/path/to");
+    await shot(page, "44b-engine-job");
+
+    // contrast and names, wide and narrow, both themes: the queue card with the engine and the job view
+    const found: string[] = [];
+    for (const hash of ["", "#/job/eng1"]) {
+      await page.goto(s.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      for (const [w, h] of [[1360, 900], [420, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const theme of ["light", "dark"]) {
+          await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+          await page.waitForTimeout(400);
+          for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+            for (const n of v.nodes) found.push(`engine ${hash || "queue"} ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+        }
+      }
+    }
+    expect(found).toEqual([]);
+    await page.setViewportSize({ width: 1360, height: 900 });
+
+    // the end: the engine is gone from the card, the baseline is back, the finished row shows the engine
+    unlinkSync(hold);
+    await s.waitJob("eng1", "done");
+    await s.waitJob("eng2", "done");
+    await s.waitQueue("the baseline is back", (q) => q.current_job === undefined && q.installed === "baseline" && !q.server_stopped && !q.engine);
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-field='engine']")).toHaveCount(0);
+    await expect(page.locator("[data-card='server'] [data-field='installed']")).toHaveText("Baseline");
+    // the finished job's view keeps the engine and its image
+    await page.goto(s.url + "/ui/#/job/eng1");
+    await expect(page.locator("[data-card='job-server'] [data-field='server-config']")).toContainText("llama-server 12d47ba-r2");
+    await expect(page.locator("[data-card='job-server'] [data-field='engine-image']")).toHaveText(ENGINE_IMAGE);
   } finally {
     await page.goto("about:blank");
     await s.stop();

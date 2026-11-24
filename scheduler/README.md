@@ -436,6 +436,126 @@ compaction_cost
   forbidden              --models
 ```
 
+## A second server: llama-server as a job's engine
+
+Gufo is the baseline server. A job may instead ask for **llama-server** as its engine. The
+queue stops Gufo as it does for `"server": "stopped"`, starts llama-server in a container for the
+job, waits until it answers, runs the steps against the same base URL (`server.base_url`, port
+8080 in the example), and at the end of the job stops it and starts Gufo again. The engine is off
+until the configuration has an `engines.llama_server` block; a job that asks for it then is
+refused with `engine_not_configured`.
+
+### The job
+
+```json
+{"owner": "kaz",
+ "server": {"engine": "llama-server",
+            "image_tag": "12d47ba-r2",
+            "flags": {"--model": "inkling-2-mini/Inkling-2-Mini-Q4_K_M.gguf",
+                      "-md": "inkling-2-mini/draft-Q8_0.gguf",
+                      "--ctx-size": "131072", "--parallel": "4",
+                      "--flash-attn": "on", "--alias": "inkling-2-mini"},
+            "memory_gib": 100},
+ "steps": [{"tool": "multi", "args": ["exp1"]}]}
+```
+
+- `engine`: `"llama-server"`, the only engine.
+- `image_tag` (required): the tag of the engine's image on the test machine; the image is
+  `image_name:image_tag` of the configuration. "nexus render" and the dry run warn when it is
+  not there.
+- `flags`: only the flags of `allowed_flags`. A value is a string. A flag the queue sets itself
+  (`--host`, `--port`, `--no-webui`), a download (`--hf*`, `-hf*`, `--model-url`, `-mu`), a file
+  or directory that is not a model (a log, a prompt cache, a LoRA, a template, a key) and
+  `--api-key*` are refused, and a configuration that allows one does not load. A flag of `model_flags` takes a path
+  relative to the models root (`family/model.gguf`; no leading `/`, no `..`, no empty part).
+- `memory_gib`: optional, 1 to 1024; the container's memory limit (`--memory Ng`).
+- `volumes`, `service`, `environment`, `companions` are refused: a job cannot add a mount or an
+  environment variable to the engine.
+- `"server": {"engine": ...}` is for the main lane. A background job and a state (see "States")
+  cannot use it: "states support only gufo for now".
+
+The run record has `engine`, `engine_image` (the image reference), `image_id` and `server_flags`:
+the llama-server command line the job ran with (`llama-server --host 0.0.0.0 --port 8080
+--no-webui` and the job's flags, sorted by name). No host path is in it; the models root is not
+part of the record. The same text is the page's and `nexus render`'s "command line".
+
+The command the queue runs for the job above, with the configuration of the starter file's block
+(models root `/path/to/models`):
+
+```
+podman run --rm --device /dev/kfd --device /dev/dri/renderD128 <extra_run_args> --memory 100g \
+  -v /path/to/models:/models:ro -p 127.0.0.1:8080:8080 localhost/llamacpp-image:12d47ba-r2 \
+  llama-server --host 0.0.0.0 --port 8080 --no-webui \
+  --alias inkling-2-mini --ctx-size 131072 --flash-attn on \
+  --model inkling-2-mini/Inkling-2-Mini-Q4_K_M.gguf --parallel 4 -md inkling-2-mini/draft-Q8_0.gguf
+```
+
+The model paths stay relative in the command, as the job wrote them; they are read relative to
+the container's working directory, so the image must start in `container_models` (see the limits).
+
+### The configuration
+
+```yaml
+engines:
+  llama_server:
+    unit: nexus-llama-server      # the transient user unit the engine runs in (".service" is added)
+    image_name: localhost/llamacpp-image
+    models_root_host: ~/models        # read-only mount; ~ is the daemon user's home
+    container_models: /models
+    container_port: 8080
+    publish: ["127.0.0.1:8080:8080"]
+    devices: [/dev/kfd, /dev/dri/renderD128]
+    extra_run_args: ["--init"]        # fixed arguments of podman run, set by the operator only
+    health_path: /health
+    health_timeout_min: 20            # how long a model may take to load
+    allowed_flags: ["--model", "-m", "-md", "--ctx-size", "--parallel", "--flash-attn", "--alias"]
+    model_flags: ["--model", "-m", "-md"]
+```
+
+Defaults: `unit` `nexus-llama-server`, `container_models` `/models`, `container_port` 8080,
+`health_path` `/health`, `health_timeout_min` 20. The daemon refuses to start if the unit is the
+baseline's own service or a companion, or if `allowed_flags` has a forbidden flag.
+`nexus format --tools` lists the engine and its flags.
+
+### What the runner does
+
+1. Install: stops Gufo as a stopped job does (and the companions), then starts the engine's unit
+   with `systemd-run --user --collect` around `podman run`, every word of the command quoted.
+2. Waits for `health_path`, for at most `health_timeout_min`. `engine_exited` if the unit ends
+   first, `engine_health_timeout` if the limit passes; a cancel during the wait ends the job as
+   cancelled. In both failures the engine is stopped and Gufo comes back.
+3. Runs the steps. The memory, GPU and disk guards are the same as for any job.
+4. At the end (done, failed or cancelled): stops the unit, waits until it is gone and the port no
+   longer answers, then restores Gufo as after a stopped job. If the engine does not stop, the
+   runner halts (`engine_not_stopped`) rather than start Gufo beside it.
+
+Every engine job starts the engine fresh: two jobs in a row do not share a running server.
+A pause with hold keeps the engine running; a pause that yields stops it and starts Gufo, and the
+resume starts the engine again. A restart of the daemon keeps the engine of a running or held
+job; an engine that no job owns is stopped, with a log line, before Gufo is restored. The idle
+restore and "daemon stop --with-job" stop the engine first. The server journal of an engine job
+is the engine unit's.
+
+The queue page's Gufo card says "Gufo stopped · llama-server running for job X", with the image
+tag and a health dot (read at most every few seconds). The job view says Engine, with the flags
+(model paths relative), the image and the command line. The submit page offers the engine
+example when the daemon has it configured.
+
+### Safety rules and limits of this first version
+
+- A job cannot choose the image name, a mount, a device, an environment variable, the port or the
+  network: they are the configuration's. The models are mounted read-only.
+- A job's flag values are never passed through a shell, and a value that starts with `-` is
+  refused unless it is a number.
+- Only one engine, llama-server. States (the idle machine) are Gufo only.
+- No reuse: the engine is started for each job and stopped after it, so a model loads each time.
+- "The port is free" is judged by the engine's health path no longer answering, not by a bind.
+- `models_root_host` is expanded with the daemon user's home; with an ssh machine kind that is the
+  daemon's home, not the machine's: write an absolute path there.
+- The queue does not set the container's working directory: the image's own must be the models
+  mount (`container_models`) for the relative model paths to resolve.
+- The engine's output is in the journal of its unit; the results directory has only the counts.
+
 ## The background lane
 
 Downloads and model moves take hours, use the network and the disk, and need neither the GPU
