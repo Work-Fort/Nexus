@@ -180,6 +180,22 @@ type RenderResult struct {
 	BaselineSHA256 string `json:"baseline_sha256"`
 	// StoppedCompanions: units that are stopped while this unit is installed.
 	StoppedCompanions []string `json:"stopped_companions,omitempty"`
+	// Engine, Image and Command: for a job on an engine there is no unit file; this is
+	// what runs instead (the image and the server's command line, without any host
+	// path). Unit and Diff are then empty and SHA256 is that of Image and Command.
+	Engine  string   `json:"engine,omitempty"`
+	Image   string   `json:"image,omitempty"`
+	Command []string `json:"command,omitempty"`
+}
+
+// renderEngine describes what a job on an engine runs.
+func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
+	set := s.cfg.Policy.Engine(spec.Engine)
+	if set == nil {
+		return nil, &domain.ValidationError{Problems: []string{"engine " + spec.Engine + " is not configured"}}
+	}
+	ref, cmd := domain.EngineImageRef(set, spec), domain.EngineCommand(set, spec)
+	return &RenderResult{SHA256: domain.SHA256Text(ref + "\n" + strings.Join(cmd, " ")), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd}, nil
 }
 
 // Warnings says what is not wrong with a job but will make it fail unless something changes
@@ -188,6 +204,15 @@ type RenderResult struct {
 // the moment the job starts, is the one that counts.
 func (s *Service) Warnings(ctx context.Context, spec *domain.JobSpec) []string {
 	if spec == nil || spec.Server.ImageTag == "" || spec.Server.Stopped {
+		return nil
+	}
+	if spec.Server.Engine != "" {
+		ref := spec.Server.ImageName + ":" + spec.Server.ImageTag
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if id, err := s.runner.mach.ImageID(c, ref); err == nil && id == "" {
+			return []string{"the image " + ref + " is not on the test machine now; it is never pulled, so the job fails with image_absent unless the image is built before the job runs"}
+		}
 		return nil
 	}
 	base := s.knownBaseline(ctx)
@@ -255,6 +280,9 @@ func (s *Service) Render(ctx context.Context, raw []byte) (*RenderResult, error)
 	if err != nil {
 		return nil, err
 	}
+	if spec.Server.Engine != "" {
+		return s.renderEngine(spec.Server)
+	}
 	base, err := s.baseline(ctx)
 	if err != nil {
 		return nil, err
@@ -272,6 +300,9 @@ func (s *Service) RenderJob(ctx context.Context, id string) (*RenderResult, erro
 	job, err := s.store.GetJob(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if job.Spec.Server.Engine != "" {
+		return s.renderEngine(job.Spec.Server)
 	}
 	base, err := s.baseline(ctx)
 	if err != nil {

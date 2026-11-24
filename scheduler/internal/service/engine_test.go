@@ -539,3 +539,31 @@ func TestQueueShowsTheEngine(t *testing.T) {
 		t.Error("the job format shows a path of the machine")
 	}
 }
+
+// A job on an engine has no unit file: render says what runs instead, without a host path,
+// and the dry-run says when the image is not on the machine.
+func TestEngineRenderAndWarnings(t *testing.T) {
+	e := engineEnv(t)
+	ctx := context.Background()
+	r, err := e.svc.Render(ctx, []byte(e.doc("r", eng1, 0, "fake")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Engine != "llama-server" || r.Image != engRef || r.Unit != "" || r.Diff != "" || r.SHA256 == "" ||
+		strings.Join(r.Command, " ") != "llama-server --host 0.0.0.0 --port 8080 --no-webui --ctx-size 4096 --model fam/m-Q4.gguf" {
+		t.Errorf("render: %+v", r)
+	}
+	e.add("stored", eng1, 0)
+	if r2, err := e.svc.RenderJob(ctx, "stored"); err != nil || r2.SHA256 != r.SHA256 {
+		t.Errorf("render of a stored job: %+v %v", r2, err)
+	}
+	spec, err := e.svc.Validate(ctx, []byte(e.doc("w", eng1, 0, "fake")))
+	if err != nil || len(e.svc.Warnings(ctx, spec)) != 0 {
+		t.Errorf("a present image warns: %v %v", err, e.svc.Warnings(ctx, spec))
+	}
+	other := strings.Replace(eng1, `"t1"`, `"t9"`, 1)
+	spec, err = e.svc.Validate(ctx, []byte(e.doc("w2", other, 0, "fake")))
+	if w := e.svc.Warnings(ctx, spec); err != nil || len(w) != 1 || !strings.Contains(w[0], "localhost/llamacpp-test:t9 is not on the test machine") {
+		t.Errorf("an absent image: %v %v", err, w)
+	}
+}

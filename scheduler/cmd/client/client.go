@@ -147,11 +147,18 @@ func Commands(base func() string) []*cobra.Command {
 			var r struct {
 				Unit, Diff, SHA256 string
 				StoppedCompanions  []string `json:"stopped_companions"`
+				Engine, Image      string
+				Command            []string
 			}
 			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/render", doc, &r); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if r.Engine != "" {
+				// a job on an engine has no unit file: the baseline server is stopped and this runs
+				_, _ = fmt.Fprintf(out, "engine %s, image %s (sha256 %s)\nthe baseline server is stopped while the job runs; the engine runs:\n%s\n", r.Engine, r.Image, r.SHA256, strings.Join(r.Command, " "))
+				return nil
+			}
 			_, _ = fmt.Fprint(out, r.Unit)
 			_, _ = fmt.Fprintf(out, "\n--- diff against the baseline (variant sha256 %s)\n%s", r.SHA256, r.Diff)
 			if len(r.StoppedCompanions) > 0 {
