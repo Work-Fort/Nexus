@@ -563,11 +563,122 @@ With no arguments the reservation in force is shown.`,
 			return nil
 		}})
 
-	return []*cobra.Command{stateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
+	var dsk struct{ rescan, asJSON bool }
+	diskCmd := &cobra.Command{Use: "disk", Short: "Show the watched volumes and the models on disk (--rescan: measure the model roots again first)", Args: cobra.NoArgs,
+		Long: `Show what the daemon watches on the test machine's disks: each volume's size, used and free space against its minimum (status ok, low or unknown), and for each model root the size of each model and variant, and the unfinished downloads (*.incomplete files and .cache directories) with the ten largest.
+The sizes of the model roots are as of the last scan (every disk.scan_minutes). --rescan starts a scan now and waits for it (a scan can take minutes); it is refused while one is already running. This only reads: nothing is deleted. --json prints the answer as the API gives it (sizes in bytes).`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if dsk.rescan {
+				if _, err := call(cmd.Context(), http.MethodPost, "/v1/disk/scan", nil); err != nil {
+					return err
+				}
+			}
+			var st domain.DiskStatus
+			var raw []byte
+			for deadline := time.Now().Add(domain.DiskScanTimeout + time.Minute); ; {
+				b, err := call(cmd.Context(), http.MethodGet, "/v1/disk", nil)
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal(b, &st); err != nil {
+					return fmt.Errorf("disk: the answer is not understood: %w", err)
+				}
+				raw = b
+				if !dsk.rescan || !st.Scan.Scanning || time.Now().After(deadline) {
+					break
+				}
+				select {
+				case <-cmd.Context().Done():
+					return cmd.Context().Err()
+				case <-time.After(time.Second):
+				}
+			}
+			if dsk.asJSON {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), strings.TrimSpace(string(raw)))
+				return nil
+			}
+			printDisk(cmd.OutOrStdout(), &st)
+			return nil
+		}}
+	diskCmd.Flags().BoolVar(&dsk.rescan, "rescan", false, "measure the model roots again now and wait for the result")
+	diskCmd.Flags().BoolVar(&dsk.asJSON, "json", false, "print the answer as JSON, sizes in bytes")
+
+	return []*cobra.Command{diskCmd, stateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
 		unhalt,
+	}
+}
+
+// humanBytes writes a size in the largest binary unit that keeps it above 1.
+func humanBytes(n int64) string {
+	const k = 1024.0
+	f := float64(n)
+	for _, u := range []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"} {
+		if f < k || u == "PiB" {
+			if u == "B" {
+				return fmt.Sprintf("%d B", n)
+			}
+			return fmt.Sprintf("%.1f %s", f, u)
+		}
+		f /= k
+	}
+	return ""
+}
+
+// printDisk writes the disk status as text.
+func printDisk(w io.Writer, st *domain.DiskStatus) {
+	if !st.Enabled {
+		_, _ = fmt.Fprintln(w, "the disk panel is off: the daemon watches no volume and no model root (disk.volumes, disk.model_roots)")
+		return
+	}
+	if len(st.Volumes) > 0 {
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "VOLUME\tPATH\tSIZE\tUSED\tFREE\tMIN FREE\tSTATUS")
+		for _, v := range st.Volumes {
+			if v.Status == domain.VolumeUnknown {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t-\t-\t-\t%s GiB\t%s (%s)\n", v.Name, v.Path, domain.FmtGiB(v.MinFreeGiB), v.Status, v.Error)
+				continue
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s GiB\t%s\n", v.Name, v.Path, humanBytes(v.SizeBytes), humanBytes(v.UsedBytes), humanBytes(v.FreeBytes), domain.FmtGiB(v.MinFreeGiB), v.Status)
+		}
+		_ = tw.Flush()
+	}
+	for _, r := range st.Roots {
+		_, _ = fmt.Fprintf(w, "\nmodel root %s (%s)", r.Name, r.Path)
+		if st.Scan.At == nil {
+			_, _ = fmt.Fprintln(w, ": not scanned yet")
+			continue
+		}
+		if r.Error != "" {
+			_, _ = fmt.Fprintf(w, ": %s\n", r.Error)
+			continue
+		}
+		_, _ = fmt.Fprintf(w, ": %s in %d models\n", humanBytes(r.TotalBytes), len(r.Models))
+		for _, m := range r.Models {
+			_, _ = fmt.Fprintf(w, "  %10s  %s\n", humanBytes(m.Bytes), m.Name)
+			for _, v := range m.Variants {
+				_, _ = fmt.Fprintf(w, "  %10s    %s/%s\n", humanBytes(v.Bytes), m.Name, v.Name)
+			}
+		}
+		p := r.Partials
+		_, _ = fmt.Fprintf(w, "  partials: %d files, %s (.cache directories: %s)\n", p.Count, humanBytes(p.Bytes), humanBytes(p.CacheBytes))
+		for _, f := range p.Largest {
+			_, _ = fmt.Fprintf(w, "  %10s    %s (%s)\n", humanBytes(f.Bytes), f.Path, f.Mtime.Local().Format("2006-01-02 15:04"))
+		}
+	}
+	switch {
+	case st.Scan.Scanning:
+		_, _ = fmt.Fprintln(w, "\nscan: running")
+	case st.Scan.At != nil:
+		_, _ = fmt.Fprintf(w, "\nscan: %s, took %.0f s", st.Scan.At.Local().Format("2006-01-02 15:04"), st.Scan.Seconds)
+		if st.Scan.Error != "" {
+			_, _ = fmt.Fprintf(w, "; failed: %s", st.Scan.Error)
+		}
+		_, _ = fmt.Fprintln(w)
+	case len(st.Roots) > 0:
+		_, _ = fmt.Fprintln(w, "\nscan: none yet")
 	}
 }
 

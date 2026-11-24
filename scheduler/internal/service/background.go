@@ -523,6 +523,9 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 		if rec.Error == domain.CodeYieldLimit {
 			stopped = domain.CodeYieldLimit
 		}
+		if rec.Error == domain.CodeDiskLow || rec.Error == CodeDiskUnreadable {
+			stopped = rec.Error
+		}
 		if req := r.pauseRequest(work, job); req != nil && stopped == "" {
 			next := -1
 			for k := i + 1; k < len(job.Run.Steps); k++ {

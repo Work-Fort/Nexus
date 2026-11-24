@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
+import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast } from "./store";
 import { about, clock, duration, gpuWords, progressWords, relative, yieldWords } from "./format";
@@ -255,6 +256,7 @@ function Now() {
         </Show>
       </section>
       <ReservationBanner />
+      <DiskLine />
 
       <section class="ls-figures" aria-label="Key figures">
         <div class="ls-figure" data-card="pending-count">

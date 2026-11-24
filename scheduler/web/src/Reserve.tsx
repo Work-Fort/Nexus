@@ -104,7 +104,7 @@ export function ReserveForm() {
             on:void-change={(e: CustomEvent<{ value: number }>) => setGrace(Math.round(Number(e.detail.value)))}
           />
         </div>
-        <div class="ls-reserve-field">
+        <div class="ls-reserve-field ls-wide">
           <span class="ls-label">Note</span>
           <void-input
             aria-label="Note"

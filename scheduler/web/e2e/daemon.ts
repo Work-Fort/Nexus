@@ -42,6 +42,79 @@ export const LONG_VARIANT = {
   service: { TimeoutStartSec: "20min" },
 };
 
+const GiB = 2 ** 30;
+
+// The disk block of the configuration the panel's tests use: two volumes and two model roots.
+const DISK_CONFIG = `disk:
+  volumes:
+    - {name: root, path: /, min_free_gib: 60}
+    - {name: cold, path: /mnt/cold, min_free_gib: 100}
+  model_roots:
+    - {name: models, path: /models}
+    - {name: cold-models, path: /mnt/cold/models}
+  scan_minutes: 15
+`;
+
+// diskFixture writes what the fake machine answers to the disk reads: root 1.8 TiB with 44 GiB
+// free (below its minimum of 60), cold 7.3 TiB with room, a root of models of 4 to 400 GiB with
+// two to four variants each, and 256 GiB of abandoned partial downloads under the cold root.
+// Names are generic but shaped like real ones. Times are relative to now.
+export function diskFixture(machine: string) {
+  const days = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+  setDiskFree(machine, 44, 2150);
+  const v = (name: string, gib: number, ago: number) => ({ name, bytes: Math.round(gib * GiB), newest: days(ago) });
+  const model = (name: string, ago: number, variants: [string, number, number][]) => ({
+    name,
+    bytes: Math.round(variants.reduce((a, x) => a + x[1], 0) * GiB),
+    newest: days(ago),
+    variants: variants.map(([n, g, a]) => v(n, g, a)),
+  });
+  const sort = (m: ReturnType<typeof model>[]) => m.sort((a, b) => b.bytes - a.bytes);
+  const total = (m: ReturnType<typeof model>[]) => m.reduce((a, x) => a + x.bytes, 0) + 4096;
+  const hot = sort([
+    model("DeepSeek-V4.1-Flash", 6, [["FP8-block-scaled-safetensors", 285, 6], ["UD-Q4_K_XL-gguf", 115, 6]]),
+    model("Qwen3.5-27B-Instruct", 2, [["BF16-safetensors", 54, 40], ["Q8_0-gguf", 28.7, 9], ["UD-Q4_K_XL-gguf", 17.6, 2], ["Q4_K_M-gguf", 16.4, 2]]),
+    model("Llama-4.1-Scout-17B-16E-Instruct-Original-Release", 21, [["Q4_K_M-gguf", 61, 21], ["IQ3_XXS-gguf", 41.5, 21], ["Q8_0-gguf", 113, 33]]),
+    model("Mistral-Small-3.3-24B-Instruct-2506", 12, [["BF16-gguf", 47.2, 12], ["Q6_K-gguf", 19.3, 12], ["Q4_K_M-gguf", 14.3, 12]]),
+    model("gemma-4-12b-it-qat", 3, [["Q4_0-qat-gguf", 7.6, 3], ["BF16-safetensors", 24.4, 52]]),
+    model("bge-m3", 90, [["fp16-safetensors", 4.3, 90]]),
+  ]);
+  const cold = sort([
+    model("Qwen3-235B-A22B-Instruct-2507", 130, [["Q4_K_M-gguf", 142, 130], ["Q2_K_XL-gguf", 88, 130], ["BF16-safetensors", 470, 140]]),
+    model("Qwen3-Coder-480B-A35B-Instruct-1M-extended-context", 75, [["UD-Q2_K_XL-gguf", 182, 75], ["UD-Q4_K_XL-gguf", 276, 80]]),
+    model("GLM-4.6-Air-FP8", 160, [["FP8-safetensors", 110, 160]]),
+  ]);
+  const part = (path: string, gib: number, ago: number) => ({ path, bytes: Math.round(gib * GiB), mtime: days(ago) });
+  const dl = (model: string, file: string) => `${model}/.cache/huggingface/download/${file}.incomplete`;
+  const partials = [
+    part(dl("Qwen3-235B-A22B-Instruct-2507", "Q4_K_M/Qwen3-235B-A22B-Instruct-2507-Q4_K_M-00001-of-00005.gguf.9f3c1e0a7b5d4c2e8a6f"), 49.6, 140),
+    part(dl("Qwen3-235B-A22B-Instruct-2507", "Q4_K_M/Qwen3-235B-A22B-Instruct-2507-Q4_K_M-00002-of-00005.gguf.2b7d95c4e1a03f68d9ab"), 48.8, 140),
+    part(dl("Qwen3-Coder-480B-A35B-Instruct-1M-extended-context", "UD-Q4_K_XL/Qwen3-Coder-480B-A35B-Instruct-1M-UD-Q4_K_XL-00003-of-00006.gguf.c41e08d7a2b95f36e170"), 47.9, 82),
+    part(dl("Qwen3-Coder-480B-A35B-Instruct-1M-extended-context", "UD-Q4_K_XL/Qwen3-Coder-480B-A35B-Instruct-1M-UD-Q4_K_XL-00004-of-00006.gguf.7a90b3e6d1c48f25a0be"), 46.2, 82),
+    part(dl("GLM-4.6-Air-FP8", "model-00007-of-00024.safetensors.e5a18c3f70b2d946a1c8"), 20.4, 161),
+    part(dl("GLM-4.6-Air-FP8", "model-00008-of-00024.safetensors.1d6f92b0a7c3e854f2a9"), 19.8, 161),
+    part(dl("Qwen3-235B-A22B-Instruct-2507", "BF16/model-00031-of-00094.safetensors.b08e47a15c9d3f62e7a0"), 18.1, 141),
+    part(dl("Qwen3-235B-A22B-Instruct-2507", "BF16/model-00032-of-00094.safetensors.4c7a1e93d5b0f82a6e19"), 5.2, 141),
+  ].sort((a, b) => b.bytes - a.bytes);
+  const partialBytes = partials.reduce((a, x) => a + x.bytes, 0);
+  const scan = {
+    "/models": { total_bytes: total(hot), models: hot, partials: { count: 0, bytes: 0, cache_bytes: 0, largest: [] } },
+    "/mnt/cold/models": {
+      total_bytes: total(cold),
+      models: cold,
+      partials: { count: partials.length, bytes: partialBytes, cache_bytes: Math.round(257.3 * GiB), largest: partials },
+    },
+  };
+  writeFileSync(join(machine, "disk_scan.json"), JSON.stringify(scan));
+}
+
+// setDiskFree sets the free space the fake machine reports for the root volume (1.8 TiB) and
+// the cold volume (7.3 TiB), in GiB.
+export function setDiskFree(machine: string, rootGiB: number, coldGiB: number) {
+  const vol = (sizeGiB: number, freeGiB: number) => ({ size_bytes: Math.round(sizeGiB * GiB), used_bytes: Math.round((sizeGiB - freeGiB) * GiB), free_bytes: Math.round(freeGiB * GiB) });
+  writeFileSync(join(machine, "disk_free.json"), JSON.stringify({ "/": vol(1.8 * 1024, rootGiB), "/mnt/cold": vol(7.3 * 1024, coldGiB) }));
+}
+
 export function jobDoc(id: string, server: unknown, priority: number, ...args: string[]) {
   return { id, owner: "walk", priority, server, steps: [{ tool: "fake", args: ["exp1", ...args] }] };
 }
@@ -53,7 +126,8 @@ export class Daemon {
   env: NodeJS.ProcessEnv = {};
 
   // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[] } = {}): Promise<Daemon> {
+  // disk turns the Disk panel on over the fake machine's disk files (see diskFixture).
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -83,6 +157,7 @@ export class Daemon {
       if (options.fixed) writeFileSync(join(g, "fixed"), options.fixed.join("\n") + "\n"); // clocks the machine cannot set (read when the daemon starts)
       writeFileSync(join(g, "device.json"), JSON.stringify({ id: "fake-0", levels: ["auto", "manual", "high", "low"], pin_level: "manual", domains, level: "auto", clocks }));
     }
+    if (options.disk) diskFixture(machine);
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
     writeFileSync(
       join(d.dir, "config", "nexus", "config.yaml"),
@@ -113,7 +188,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}tools:
   multi:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]
@@ -178,6 +253,11 @@ ${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}tools:
       db.close();
     }
     await this.start();
+  }
+
+  // setDiskFree changes what the fake machine says is free (GiB on the root and the cold volume).
+  setDiskFree(rootGiB: number, coldGiB: number) {
+    setDiskFree(join(this.dir, "machine"), rootGiB, coldGiB);
   }
 
   imagesPath() {

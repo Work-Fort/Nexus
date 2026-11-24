@@ -34,6 +34,8 @@ type Source interface {
 	Queue(ctx context.Context) (*domain.QueueState, error)
 	Get(ctx context.Context, id string) (*service.JobDetail, error)
 	List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, int, error)
+	// Disk is the disk status; an error (it is off) leaves the disk series out.
+	Disk(ctx context.Context) (*domain.DiskStatus, error)
 }
 
 // Metrics holds the registry and the counters. It is a domain.Recorder.
@@ -41,6 +43,7 @@ type Metrics struct {
 	reg *prometheus.Registry
 
 	jobs, steps, spans, restarts, guards, notes, logEvents, journals, reservations *prometheus.CounterVec
+	diskRefusals                                                                   prometheus.Counter
 	restartSeconds                                                                 prometheus.Histogram
 
 	mu      sync.Mutex
@@ -69,6 +72,8 @@ func New(version string) *Metrics {
 	m.logEvents = counter("nexus_server_log_events_total", "Events counted in the model server's log during jobs, by event and reason.", "event", "reason")
 	m.journals = counter("nexus_server_journal_captures_total", "Saves of the model server's journal for a job's window: ok, truncated (cut at the size cap), error.", "outcome")
 	m.reservations = counter("nexus_reservations_total", "Reservations of the main lane that ended, by how: time (the deadline), grace (the owner had no job for the grace period), cancelled, unused (the deadline passed and no job of the owner had started).", "end")
+	m.diskRefusals = prometheus.NewCounter(prometheus.CounterOpts{Name: "nexus_disk_low_refusals_total", Help: "Steps not started because their volume would be left below its minimum free space."})
+	m.reg.MustRegister(m.diskRefusals)
 	m.restartSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "nexus_server_restart_seconds",
 		Help: "Time from a restart of the model server until it answered.", Buckets: []float64{5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900}})
 	m.reg.MustRegister(m.restartSeconds)
@@ -119,6 +124,7 @@ func (m *Metrics) ServerJournal(outcome string) {
 
 // Reservation counts one ended reservation; an unknown end counts as other.
 func (m *Metrics) Reservation(end string)  { m.reservations.WithLabelValues(id(end, "other")).Inc() }
+func (m *Metrics) DiskLowRefusal()         { m.diskRefusals.Inc() }
 func (m *Metrics) GuardTrip(reason string) { m.guards.WithLabelValues(id(reason, "other")).Inc() }
 
 // Notification counts one try to deliver a notification.
@@ -210,6 +216,23 @@ func (s *scrape) Collect(ch chan<- prometheus.Metric) {
 	gauge(ch, "nexus_notifications_pending", "Notifications queued and not yet delivered.", float64(q.NotificationsWaiting))
 	if q.MemAvailableGiB != nil {
 		gauge(ch, "nexus_mem_available_bytes", "Available memory on the test machine as the guard last read it. Absent while no step runs.", *q.MemAvailableGiB*gib)
+	}
+
+	// the disks, when disk.volumes or disk.model_roots is set
+	if d, err := s.src.Disk(ctx); err == nil && d != nil && d.Enabled {
+		for _, v := range d.Volumes {
+			if v.Status != domain.VolumeUnknown && domain.IDLike(v.Name) {
+				gauge(ch, "nexus_disk_free_bytes", "Free space of a watched volume (disk.volumes) as last read.", float64(v.FreeBytes), "volume", v.Name)
+			}
+		}
+		for _, r := range d.Roots {
+			if r.Error == "" && d.Scan.At != nil && domain.IDLike(r.Name) {
+				gauge(ch, "nexus_disk_partials_bytes", "Bytes of unfinished downloads (*.incomplete files) under a model root, as of the last scan.", float64(r.Partials.Bytes), "root", r.Name)
+			}
+		}
+		if d.Scan.At != nil {
+			gauge(ch, "nexus_disk_scan_seconds", "How long the last full scan of the model roots took.", d.Scan.Seconds)
+		}
 	}
 
 	// the GPU clocks, when gpu_clocks.driver is set and usable

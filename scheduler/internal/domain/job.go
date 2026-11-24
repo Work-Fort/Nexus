@@ -114,6 +114,9 @@ type Policy struct {
 	StallMinutes float64
 	// GPUClocks: gpu_clocks.driver is not none. While false, a job that sets gpu_clocks is refused.
 	GPUClocks bool
+	// Disk: the volumes and model roots the daemon watches (the config's disk block). A
+	// step's disk field must name one of its volumes.
+	Disk DiskSettings
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -700,12 +703,12 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 		w := fmt.Sprintf("step %d", i+1)
 		bad := d == nil
 		for k := range d {
-			if k != "tool" && k != "args" && k != "timeout_min" && k != "stall_fail_min" && k != "gpu_clocks" {
+			if k != "tool" && k != "args" && k != "timeout_min" && k != "stall_fail_min" && k != "gpu_clocks" && k != "disk" {
 				bad = true
 			}
 		}
 		if bad {
-			errs = append(errs, w+": an object with tool, args and optionally timeout_min, stall_fail_min and gpu_clocks")
+			errs = append(errs, w+": an object with tool, args and optionally timeout_min, stall_fail_min, gpu_clocks and disk")
 			continue
 		}
 		var name string
@@ -833,6 +836,11 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 			errs = append(errs, problems...)
 			st.GPUClocks = g
 		}
+		if v, has := d["disk"]; has {
+			dk, problems := parseStepDisk(v, p, w)
+			errs = append(errs, problems...)
+			st.Disk = dk
+		}
 		out = append(out, st)
 	}
 	return out, errs
@@ -906,7 +914,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":        "optional free text for people; never posted or logged",
 			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
-			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step",
+			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a step without disk is not checked",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
 			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.driver set on the daemon: pins the GPU's clocks for the steps. \"auto\", or an object {performance_level?, <clock>: MHz or a list of MHz, ...}; the clock names (for example sclk, mclk, fclk, socclk on an AMD GPU) and the MHz levels are those the device lists, and a request for another is refused with the levels it offers; any clock implies the device's pinning level (manual on an AMD GPU), and a different performance_level with clocks is refused; a clock that is not named stays free. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, clocks{domain: MHz}) and a gpu_clocks summary (clocks{domain: min, mean, max MHz})",

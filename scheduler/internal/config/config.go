@@ -143,6 +143,23 @@ type Config struct {
 			FixedDomains []string `koanf:"fixed_domains"`
 		} `koanf:"amdgpu"`
 	} `koanf:"gpu_clocks"`
+	// Disk: the filesystems and model directories the daemon watches (see README, "Disk").
+	// Volumes: filesystems with the free space below which a step that declares a disk
+	// need is refused and a warning is posted. ModelRoots: directories that hold models,
+	// <root>/<model>/<variant>/...; they are measured by a scan every ScanMinutes (default
+	// 15, 1 to 1440). Both lists default to empty: the feature is off.
+	Disk struct {
+		Volumes []struct {
+			Name       string  `koanf:"name"`
+			Path       string  `koanf:"path"`
+			MinFreeGiB float64 `koanf:"min_free_gib"`
+		} `koanf:"volumes"`
+		ModelRoots []struct {
+			Name string `koanf:"name"`
+			Path string `koanf:"path"`
+		} `koanf:"model_roots"`
+		ScanMinutes int `koanf:"scan_minutes"`
+	} `koanf:"disk"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
 		URLFile  string `koanf:"url_file"`
@@ -324,6 +341,11 @@ func Load(path string) (*Config, error) {
 	} else if c.Limits.ServerJournalMaxMiB == 0 {
 		c.Limits.ServerJournalMaxMiB = -1 // written as 0: Validate refuses it
 	}
+	if !k.Exists("disk.scan_minutes") {
+		c.Disk.ScanMinutes = domain.DefaultScanMin
+	} else if c.Disk.ScanMinutes == 0 {
+		c.Disk.ScanMinutes = -1 // written as 0: Validate refuses it
+	}
 	if !k.Exists("limits.stall_minutes") {
 		c.Limits.StallMinutes = 15
 	}
@@ -450,6 +472,9 @@ func (c *Config) Validate(path string) error {
 			seen[code] = true
 		}
 	}
+	if err := c.DiskSettings().Validate(); err != nil {
+		return errors.New("config: " + err.Error())
+	}
 	if c.Limits.MaxToolYields < 0 || c.Limits.MaxToolYields > 20 {
 		return errors.New("config: limits.max_tool_yields: a number from 1 to 20")
 	}
@@ -556,6 +581,18 @@ func (c *Config) Validate(path string) error {
 	return nil
 }
 
+// DiskSettings is the disk block as the domain takes it.
+func (c *Config) DiskSettings() domain.DiskSettings {
+	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes}
+	for _, v := range c.Disk.Volumes {
+		d.Volumes = append(d.Volumes, domain.DiskVolume{Name: v.Name, Path: v.Path, MinFreeGiB: v.MinFreeGiB})
+	}
+	for _, r := range c.Disk.ModelRoots {
+		d.Roots = append(d.Roots, domain.DiskRoot{Name: r.Name, Path: r.Path})
+	}
+	return d
+}
+
 // Policy builds the rules jobs are checked against.
 func (c *Config) Policy() *domain.Policy {
 	tools := make(map[string]domain.Tool, len(c.Tools))
@@ -571,6 +608,7 @@ func (c *Config) Policy() *domain.Policy {
 		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
 		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots, StallMinutes: c.Limits.StallMinutes,
 		GPUClocks:     c.GPUClocks.Driver != "" && c.GPUClocks.Driver != "none",
+		Disk:          c.DiskSettings(),
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

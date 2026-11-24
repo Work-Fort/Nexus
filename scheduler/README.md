@@ -243,7 +243,8 @@ A job is one JSON document. See `examples/`.
   installed.
 - `steps`: each names a tool from the allowlist in the configuration and its arguments. The
   queue adds `--out`, `--config-tag`, `--server-flags` and `--base-url` itself; a job may
-  not pass them. A step may set `timeout_min`, and `stall_fail_min` (see "Stalled steps").
+  not pass them. A step may set `timeout_min`, `stall_fail_min` (see "Stalled steps") and `disk`
+  (see "The free-space guard").
 - `guards`: a step is stopped if the test machine's `MemAvailable` falls below
   `min_mem_available_gib` (default 6), or a time limit passes (defaults: 180 minutes per
   step, 720 per job).
@@ -720,6 +721,7 @@ nexus state apply NAME [--when-idle]   switch the model server now (--baseline: 
 nexus state default NAME     where the machine returns when the queue's work ends (--none: no default)
 nexus state import FILE [--replace]    bring a seed file's states into the database
 nexus state log              what was switched, when, from what to what, by whom
+nexus disk [--rescan] [--json]   the volumes and the models on disk (see "Disk")
 nexus reserve --owner O --minutes N [--grace M] [--hold-background] [--note TEXT]   keep the main lane for one owner
 nexus reserve [--cancel]     show the reservation; --cancel ends it
 nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its results
@@ -1316,6 +1318,136 @@ not a link: the file is on the test machine.
 
 Metric: `nexus_server_journal_captures_total{outcome}`, with `ok`, `truncated` and `error`.
 
+## Disk
+
+Model downloads and stores run in the background lane for hours and can fill a disk without
+warning; abandoned partial downloads (Hugging Face leaves `*.incomplete` files under a model
+directory's `.cache/huggingface/download`) are easy to miss and can reach hundreds of GiB. The
+Disk panel shows what is on the disks, and a free-space guard keeps a step from filling a
+volume. Nothing is deleted by it: it only shows and refuses.
+
+The feature is off until `disk.volumes` or `disk.model_roots` is set. Every path comes from the
+configuration; the program knows none.
+
+```yaml
+disk:
+  volumes:                  # filesystems to watch
+    - {name: root, path: /, min_free_gib: 60}          # warn and refuse below this
+    - {name: cold, path: /mnt/cold, min_free_gib: 100}
+  model_roots:              # directories that hold models: <root>/<model>/<variant>/...
+    - {name: models, path: /models}
+    - {name: cold-models, path: /mnt/cold/models}
+  scan_minutes: 15          # 1 to 1440: the full size scan; free space is read on every poll
+```
+
+Names are letters, digits, `.`, `_` and `-` (at most 32) and are unique within their list; a path
+is absolute and clean, without control characters (a space or a quote is fine: every path is
+quoted where it is used); `min_free_gib` is 0 to 100000. `scan_minutes` defaults to 15; written as
+0 it is refused. The daemon refuses to start with a bad block.
+
+### What is read, and how
+
+Two reads, both through the machine's command channel (the local shell or SSH; the fake machine
+for tests), behind the vendor-neutral port `domain.DiskReader` (`Free` and `Scan`).
+
+- **Free space**, on every poll of the runner (`runner.idle_poll`), cheap, cached:
+  `df -B1 --output=size,used,avail -- PATH` for each volume. The paths are single-quoted words in a
+  fixed script (`'` becomes `'\''`), and df's answer carries no path, so no file name can confuse
+  the parser. A volume that cannot be read has status `unknown` and no numbers.
+- **The scan**, every `scan_minutes` and on demand: for each model root, under
+  `nice -n 19 ionice -c3 timeout -k 10 600`, so it never competes with a model load or a
+  benchmark and never runs past 10 minutes:
+  `du -b -0 --max-depth=2` (the size of the root, of each model directory and of each variant
+  directory), `find -mindepth 1 -maxdepth 2 -type d -printf '%T@\t%P\0'` (the age of those
+  directories: the time something was last added or removed directly in them, not the newest
+  file inside), `find -type f -name '*.incomplete' -printf '%s\t%T@\t%P\0'` (every partial) and
+  `find -type d -name .cache -prune -exec du -b -s -0` (the size of each `.cache` directory).
+  Records end with NUL, so any file name, newlines included, is read back as it is. The first
+  scan runs when the daemon starts, unless a scan from the last `scan_minutes` is kept.
+
+The scan does not take a lane: it is light IO at the lowest priority, and a model fetch must be
+able to run while it measures what the fetch is writing. It runs in a goroutine of its own, one at
+a time: a rescan while one runs is answered with "already scanning", and neither the runner nor
+the free-space reading waits for it. Its result is cached in memory with its time and kept in the
+store (the setting `disk_scan`), so a restart of the daemon shows the last scan at once. A scan
+that fails keeps the earlier result and reports the error; the next try is due after the
+interval.
+
+### What is shown
+
+`GET /v1/disk`, `nexus disk [--rescan] [--json]` and the MCP tool `disk_status` give the same
+answer; every size is in bytes:
+
+```
+{"enabled": true,
+ "volumes": [{"name", "path", "size_bytes", "used_bytes", "free_bytes", "min_free_bytes", "min_free_gib",
+              "status": "ok" | "low" | "unknown", "error"}],
+ "model_roots": [{"name", "path", "total_bytes", "error",
+                  "models": [{"name", "bytes", "newest", "variants": [{"name", "bytes", "newest"}]}],
+                  "partials": {"count", "bytes", "cache_bytes", "largest": [{"path", "bytes", "mtime"}]}}],
+ "read_at": "...",
+ "scan": {"at", "seconds", "scanning", "error"},
+ "scan_minutes": 15}
+```
+
+Models and variants are largest first. A volume is `low` when its free space is below
+`min_free_gib`, `unknown` when it could not be read. `partials` counts the `*.incomplete` files
+under the root and their bytes, the bytes of every `.cache` directory, and lists the ten largest
+partial files with their path relative to the root. (A `.cache` directory is also listed as a
+variant of its model, so hidden bytes are not left out of the model's size.) `POST /v1/disk/scan`
+starts a scan and answers 202 with the status (`scan.scanning` is true until it ends); `nexus
+disk --rescan` starts one and waits for it; the MCP tool takes `rescan: true` and returns at once.
+With nothing configured `enabled` is false.
+
+`nexus status` and `GET /v1/queue` carry a `disk` list (`name`, `free_bytes`, `min_free_bytes`,
+`status`) for the compact line on the queue page.
+
+### The free-space guard
+
+A step can say how much it will write:
+
+```json
+{"tool": "model_fetch", "args": ["--repo", "ORG/MODEL"], "disk": {"volume": "root", "expect_gib": 120}}
+```
+
+`volume` is a name from `disk.volumes` and `expect_gib` a number from 0.1 to 100000; anything else
+is refused when the job is submitted, validated or dry-run (a daemon without volumes refuses the
+field). Before such a step starts, in either lane, the daemon reads the volume's free space then
+(not the cache) and refuses the step when
+
+    free - expect_gib < min_free_gib
+
+The step is not started: it fails with error code `disk_low` and the job's `error_detail` says, for
+example, "root: 180 GiB free, the step expects 120 GiB, which would leave 60 GiB, below the 100
+GiB minimum". The later steps are skipped, the job fails, and the usual restore happens. Exactly the
+minimum left is allowed. A step without `disk` is never checked. If the volume cannot be read the
+step is refused with the code `disk_unreadable`: the guard cannot say the step is safe. A step that
+runs does not stop when the disk fills later; the guard is before the start, and the warning below
+is during.
+
+### Warning
+
+Whenever a volume's free space falls below its minimum, one ntfy message is posted on the default
+topic at priority 4: `nexus disk low: root 44 GiB free, minimum 60 GiB` (the body has `volume`,
+`free_bytes` and `min_free_gib`). A volume that stays low, or goes lower, posts nothing more. It
+posts again only after the volume has recovered (free space at or above the minimum) and fallen
+again; a reading that fails changes nothing. The warning state is kept in the store, so a restart
+of the daemon does not repeat a warning. The queue page shows the volume in the warning colour as
+long as it is low.
+
+### The page
+
+The **Disk** tab, beside States, has a card per volume with a usage bar and the minimum marked
+(a low volume is in the warning colour), and for each model root a table of models, largest first,
+that opens to the variants, with sizes right-aligned. Each root has a "Partials" line (count, bytes
+and `.cache` bytes) that opens to the ten largest partial files and is highlighted when the
+partials exceed 1 GiB. "Rescan" starts a scan; the last scan's time and duration are shown. The
+queue page has a compact line with each volume's free space, in the warning colour when low, that
+links to the tab. The tab has no delete action.
+
+Metrics: `nexus_disk_free_bytes{volume}`, `nexus_disk_partials_bytes{root}`,
+`nexus_disk_scan_seconds` and `nexus_disk_low_refusals_total` (see "Metrics").
+
 ## Metrics: joining other telemetry with a job
 
 `GET /metrics` on the daemon's listener answers in the Prometheus text format. Its purpose
@@ -1367,6 +1499,9 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_step_min_mem_available_bytes` | `job_id`, `step` | least available memory seen in the step |
 | `nexus_mem_available_bytes` | | the guard's last reading; absent while no step runs |
 | `nexus_notifications_pending` | | |
+| `nexus_disk_free_bytes` | `volume` | free space of a watched volume (`disk.volumes`) as last read; absent while the volume cannot be read |
+| `nexus_disk_partials_bytes` | `root` | bytes of unfinished downloads (`*.incomplete`) under a model root, as of the last scan; absent before the first scan and while the root cannot be scanned |
+| `nexus_disk_scan_seconds` | | how long the last full scan took |
 
 **Counters** (they start at 0 when the daemon starts; use `rate` or `increase`).
 
@@ -1381,6 +1516,7 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_notifications_total` | `outcome` (`delivered`, `failed`, `dropped`) |
 | `nexus_server_log_events_total` | `event`, `reason` (Gufo's log counts, added when a job ends) |
 | `nexus_reservations_total` | `end` (`time`, `grace`, `cancelled`, `unused`): the reservations of the main lane that ended (see "Reserving the main lane") |
+| `nexus_disk_low_refusals_total` | | steps not started because their volume would be left below its minimum (see "The free-space guard") |
 | `nexus_server_journal_captures_total` | `outcome` (`ok`, `truncated`, `error`): the saves of the server's journal (see "Server journal") |
 
 Plus the client library's `process_*` metrics. The Go runtime's metrics are not exported.
@@ -1465,6 +1601,8 @@ GET  /v1/queue/reservation     {"reservation": {...}} or {"reservation": null}
 POST /v1/queue/reservation     {"owner","minutes","grace_minutes","hold_background","note"}: reserve the main lane (see "Reserving the main lane")
 DELETE /v1/queue/reservation   cancel it; {"ended": {...}}; 404 when there is none
 POST /v1/queue/unhalt          clears the halt; the answer is the queue state with message (what the runner does first)
+GET  /v1/disk                  the watched volumes, the models and the partials (see "Disk"); sizes in bytes
+POST /v1/disk/scan             start a scan of the model roots now (202); 409 "already scanning" while one runs
 GET  /v1/job-format
 GET  /v1/states?limit=&offset= states in name order, with default, installed, and what each renders to
 GET  /v1/states/{name}         one state with its unit, sha256 and diff against the baseline
@@ -1525,6 +1663,7 @@ with the same checks as the REST API.
 | `queue_resume` | Resumes a paused queue |
 | `queue_reserve` | Reserves the main lane for one owner for a while (`owner`, `minutes`, `grace_minutes`, `hold_background`, `note`) |
 | `queue_unreserve` | Cancels the reservation |
+| `disk_status` | The watched volumes (free space against the minimum), the models on disk by size, and the unfinished downloads; `rescan: true` starts a scan |
 | `state_list` | Lists the states (paged), the default, what is installed, and the newest state changes |
 | `state_get` | One state: edits, rendered unit, sha256, diff, slots and context |
 | `state_set` | Creates or replaces a state |

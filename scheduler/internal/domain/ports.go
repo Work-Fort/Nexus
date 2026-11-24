@@ -149,6 +149,7 @@ type Machine interface {
 	ServiceControl
 	MachineProbe
 	ServerJournaler
+	DiskReader
 	io.Closer
 }
 
@@ -262,6 +263,9 @@ type Recorder interface {
 	// Reservation counts the end of a main-lane reservation: "time", "grace", "cancelled"
 	// or "unused" (the time ran out and no job of the owner had started).
 	Reservation(end string)
+	// DiskLowRefusal counts a step that was not started because its volume would be left
+	// below its minimum free space.
+	DiskLowRefusal()
 }
 
 // NoRecorder records nothing.
@@ -275,3 +279,4 @@ func (NoRecorder) GuardTrip(string)              {}
 func (NoRecorder) LogEvents(map[string]int)      {}
 func (NoRecorder) ServerJournal(string)          {}
 func (NoRecorder) Reservation(string)            {}
+func (NoRecorder) DiskLowRefusal()               {}

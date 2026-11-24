@@ -61,6 +61,8 @@ type Runner struct {
 	stopJob atomic.Bool
 	// resv is the main-lane reservation (shared with the service).
 	resv *reserver
+	// disk watches the volumes and guards the steps that declare a disk need.
+	disk *diskWatch
 }
 
 // attachment is a step that an earlier daemon started and that is still running, or ended
@@ -218,6 +220,7 @@ func (r *Runner) Run(ctx context.Context) {
 		r.log.Error("load machine state", "error", err)
 	}
 	r.log.Info("runner started")
+	go r.disk.run(ctx, r.cfg.IdlePoll)
 	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is
 	// taken over as it is, and the model server is not touched.
@@ -961,6 +964,16 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
 			return finish(domain.OutcomeCancelled)
 		}
+		// The disk guard: a step that declares what it will write does not start when that
+		// would leave its volume below the minimum free space.
+		if code, detail := r.disk.guard(work, step.Disk); code != "" {
+			rec.Error, job.Run.ErrorDetail = code, detail
+			if code == domain.CodeDiskLow {
+				r.rec.DiskLowRefusal()
+			}
+			r.log.Warn("step refused by the disk guard", "job", job.ID, "step", rec.Name, "code", code, "detail", detail)
+			return finish(domain.OutcomeFailed)
+		}
 		// GPU clocks: set, read back and settled before the step starts, never during the
 		// model's load and never while a step of the job runs
 		var refuse string
@@ -1405,6 +1418,9 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			}
 			if rec.Error == domain.CodeYieldLimit {
 				stopped = domain.CodeYieldLimit // too many yields: the job ends here, the later steps do not run
+			}
+			if rec.Error == domain.CodeDiskLow || rec.Error == CodeDiskUnreadable {
+				stopped = rec.Error // the disk guard refused the step: the later steps do not run
 			}
 			// A graceful pause that waited for the step to end takes effect here, between
 			// two steps. After the last step there is nothing left to pause.

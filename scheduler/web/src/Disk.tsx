@@ -1,0 +1,319 @@
+import { For, Show, createEffect, createSignal, on } from "solid-js";
+import { api, ApiError, type DiskModel, type DiskRoot, type DiskStatus, type DiskVolume } from "./api";
+import { queue, seq, toast } from "./store";
+import { size } from "./format";
+import { Empty, Icons, PageHead, Panel, Rel } from "./ui";
+
+const GiB = 1024 ** 3;
+// Partials above this are highlighted: a download that was abandoned and forgotten.
+const PARTIALS_WARN = 1 * GiB;
+
+const [status, setStatus] = createSignal<DiskStatus | null>(null);
+
+// DiskLine is the compact line on the queue page: each volume's free space, in the warning
+// colour when it is below its minimum, linking to the Disk tab.
+export function DiskLine() {
+  const lines = () => queue()?.disk ?? [];
+  const anyLow = () => lines().some((l) => l.status === "low");
+  return (
+    <Show when={lines().length > 0}>
+      <a class="ls-diskline" href="#/disk" data-card="disk-line" data-low={anyLow()} aria-label="Free disk space; opens the Disk tab">
+        <span class="ls-label">Disk</span>
+        <For each={lines()}>
+          {(l) => (
+            <span class="ls-diskline-volume" data-volume={l.name} data-status={l.status} title={l.status === "low" ? `Below the minimum of ${size(l.min_free_bytes)}` : undefined}>
+              <span class="ls-mono">{l.name}</span>{" "}
+              <span class="ls-num" data-field="disk-free">
+                {l.status === "unknown" ? "unknown" : `${size(l.free_bytes)} free`}
+              </span>
+              <Show when={l.status === "low"}>
+                <span class="ls-diskline-low" data-field="disk-low">
+                  low · minimum {size(l.min_free_bytes)}
+                </span>
+              </Show>
+            </span>
+          )}
+        </For>
+      </a>
+    </Show>
+  );
+}
+
+// Volume is one filesystem: a usage bar with the minimum marked, and the numbers.
+function Volume(props: { v: DiskVolume }) {
+  const v = () => props.v;
+  const known = () => v().status !== "unknown" && v().size_bytes > 0;
+  const used = () => (known() ? Math.min(100, (v().used_bytes / v().size_bytes) * 100) : 0);
+  // the minimum is marked where the free space reaches it: used past the mark means low
+  const mark = () => (known() ? Math.max(0, Math.min(100, 100 - (v().min_free_bytes / v().size_bytes) * 100)) : 0);
+  return (
+    <section class="ls-volume" data-card="disk-volume" data-volume={v().name} data-status={v().status} aria-label={`Volume ${v().name}`}>
+      <header class="ls-volume-head">
+        <h3 class="ls-mono">{v().name}</h3>
+        <span class="ls-muted ls-mono ls-small ls-volume-path">{v().path}</span>
+        <span class="ls-grow" />
+        <span class="ls-state" data-state={v().status === "low" ? "failed" : v().status === "ok" ? "ok" : "unknown"} data-field="volume-status">
+          <i class="ls-dot" />
+          {v().status}
+        </span>
+      </header>
+      <Show when={known()} fallback={<p class="ls-muted ls-small">The free space could not be read{v().error ? ` (${v().error})` : ""}.</p>}>
+        <div
+          class="ls-usage"
+          role="img"
+          aria-label={`${size(v().used_bytes)} used of ${size(v().size_bytes)}; ${size(v().free_bytes)} free; minimum free ${size(v().min_free_bytes)}`}
+        >
+          <i class="ls-usage-fill" style={{ width: `${used()}%` }} />
+          <Show when={v().min_free_bytes > 0}>
+            <i class="ls-usage-min" style={{ left: `${mark()}%` }} title={`Minimum free space: ${size(v().min_free_bytes)}`} />
+          </Show>
+        </div>
+        <p class="ls-volume-free">
+          <span class="ls-value ls-num" data-field="volume-free">
+            {size(v().free_bytes)}
+          </span>{" "}
+          <span class="ls-muted">free of {size(v().size_bytes)}</span>
+        </p>
+        <p class="ls-muted ls-small ls-num" data-field="volume-min">
+          {size(v().used_bytes)} used · minimum free {size(v().min_free_bytes)}
+          <Show when={v().status === "low"}>
+            {" · "}
+            <strong class="ls-low" data-field="volume-short">
+              {size(v().min_free_bytes - v().free_bytes)} below it
+            </strong>
+          </Show>
+        </p>
+      </Show>
+    </section>
+  );
+}
+
+// Models is the table of one root: a row per model, each opening to its variants.
+function Models(props: { models: DiskModel[] }) {
+  const [open, setOpen] = createSignal<Record<string, boolean>>({});
+  return (
+    <void-table class="ls-table ls-disk-table">
+      <table>
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th class="ls-right">Size</th>
+            <th class="ls-right">Last change</th>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={props.models}>
+            {(m) => (
+              <>
+                <tr data-model={m.name}>
+                  <td class="ls-wrap">
+                    <Show when={m.variants.length > 0} fallback={<span class="ls-mono ls-disk-name">{m.name}</span>}>
+                      <button
+                        class="ls-linkbutton ls-mono ls-disk-name"
+                        data-action="show-variants"
+                        aria-expanded={!!open()[m.name]}
+                        on:click={() => setOpen({ ...open(), [m.name]: !open()[m.name] })}
+                      >
+                        {m.name}
+                      </button>
+                      <span class="ls-muted ls-small"> · {m.variants.length} {m.variants.length === 1 ? "variant" : "variants"}</span>
+                    </Show>
+                  </td>
+                  <td class="ls-right ls-num" data-field="model-size">
+                    {size(m.bytes)}
+                  </td>
+                  <td class="ls-right ls-muted">{m.newest ? <Rel iso={m.newest} /> : "–"}</td>
+                </tr>
+                <Show when={open()[m.name]}>
+                  <For each={m.variants}>
+                    {(v) => (
+                      <tr class="ls-disk-variant" data-variant={v.name}>
+                        <td class="ls-wrap">
+                          <span class="ls-mono ls-disk-name">{v.name}</span>
+                        </td>
+                        <td class="ls-right ls-num" data-field="variant-size">
+                          {size(v.bytes)}
+                        </td>
+                        <td class="ls-right ls-muted">{v.newest ? <Rel iso={v.newest} /> : "–"}</td>
+                      </tr>
+                    )}
+                  </For>
+                </Show>
+              </>
+            )}
+          </For>
+        </tbody>
+      </table>
+    </void-table>
+  );
+}
+
+// Partials is the line that makes unfinished downloads visible: a count and the bytes they
+// hold, and the largest files on demand. It is highlighted when they add up to more than 1 GiB.
+function Partials(props: { root: DiskRoot }) {
+  const [open, setOpen] = createSignal(false);
+  const p = () => props.root.partials;
+  const heavy = () => p().bytes > PARTIALS_WARN;
+  return (
+    <div class="ls-partials" data-card="disk-partials" data-root={props.root.name} data-heavy={heavy()}>
+      <div class="ls-partials-line">
+        <span class="ls-label">Partials</span>
+        <span class="ls-num" data-field="partials-summary">
+          <strong data-field="partials-count">{p().count} {p().count === 1 ? "file" : "files"}</strong>
+          {" · "}
+          <strong data-field="partials-bytes">{size(p().bytes)}</strong>
+          <span class="ls-muted"> in unfinished downloads · .cache directories hold </span>
+          <span data-field="partials-cache">{size(p().cache_bytes)}</span>
+        </span>
+        <span class="ls-grow" />
+        <Show when={p().largest.length > 0}>
+          <void-button data-action="show-partials" size="sm" aria-expanded={open()} on:void-click={() => setOpen(!open())}>
+            {open() ? "Hide the largest" : `Show the ${p().largest.length === 1 ? "file" : `${p().largest.length} largest`}`}
+          </void-button>
+        </Show>
+      </div>
+      <Show when={heavy()}>
+        <p class="ls-small ls-low" data-field="partials-warning">
+          Abandoned downloads can sit here for months. Nothing on this page deletes them.
+        </p>
+      </Show>
+      <Show when={open()}>
+        <void-table class="ls-table ls-disk-table" data-field="partials-list">
+          <table>
+            <thead>
+              <tr>
+                <th>File, relative to {props.root.path}</th>
+                <th class="ls-right">Size</th>
+                <th class="ls-right">Last written</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={p().largest}>
+                {(f) => (
+                  <tr data-partial={f.path}>
+                    <td class="ls-wrap">
+                      <span class="ls-mono ls-disk-name">{f.path}</span>
+                    </td>
+                    <td class="ls-right ls-num">{size(f.bytes)}</td>
+                    <td class="ls-right ls-muted">
+                      <Rel iso={f.mtime} />
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </void-table>
+      </Show>
+    </div>
+  );
+}
+
+function Root(props: { root: DiskRoot; scanned: boolean }) {
+  const r = () => props.root;
+  return (
+    <Panel
+      card="disk-root"
+      title={
+        <>
+          Models: <span class="ls-mono">{r().name}</span>
+        </>
+      }
+      meta={
+        <span class="ls-mono" data-field="root-path">
+          {r().path}
+          {props.scanned && !r().error ? ` · ${size(r().total_bytes)} · ${r().models.length} ${r().models.length === 1 ? "model" : "models"}` : ""}
+        </span>
+      }
+      flush
+    >
+      <div data-root={r().name}>
+        <Show
+          when={props.scanned}
+          fallback={<p class="ls-muted ls-pad" data-field="root-unscanned">Not scanned yet. The first scan runs when the daemon starts; Rescan runs one now.</p>}
+        >
+          <Show when={!r().error} fallback={<p class="ls-pad ls-low" data-field="root-error">This directory could not be scanned: {r().error}.</p>}>
+            <Partials root={r()} />
+            <Show when={r().models.length > 0} fallback={<p class="ls-muted ls-pad">No model directories here.</p>}>
+              <Models models={r().models} />
+            </Show>
+          </Show>
+        </Show>
+      </div>
+    </Panel>
+  );
+}
+
+// Disk shows the watched volumes and the models on disk. It only shows: nothing here deletes.
+export function Disk() {
+  const [busy, setBusy] = createSignal(false);
+  const load = async () => {
+    try {
+      setStatus(await api.disk());
+    } catch {
+      /* the banner at the top says when the daemon cannot be reached */
+    }
+  };
+  createEffect(on(seq, load));
+
+  const rescan = async () => {
+    setBusy(true);
+    try {
+      setStatus(await api.rescanDisk());
+    } catch (e) {
+      const err = e as ApiError;
+      toast(`Rescan: ${err.message}`, err.message === "already scanning" ? "info" : "error");
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const st = () => status();
+  const scanning = () => !!st()?.scan.scanning;
+  const scanned = () => !!st()?.scan.at;
+  return (
+    <>
+      <PageHead crumb="Disk" title="Disks and models">
+        <span class="ls-muted ls-small ls-num" data-field="scan-time">
+          <Show when={scanning()} fallback={<Show when={st()?.scan.at}>last scan <Rel iso={st()?.scan.at} /> · took {Math.round(st()?.scan.seconds ?? 0)} s</Show>}>
+            scanning…
+          </Show>
+        </span>
+        <Show when={(st()?.model_roots.length ?? 0) > 0}>
+          <void-button data-action="rescan" variant="filled" size="sm" disabled={busy() || scanning()} on:void-click={rescan}>
+            {scanning() ? "Scanning…" : "Rescan"}
+          </void-button>
+        </Show>
+      </PageHead>
+
+      <Show when={st()?.scan.error}>
+        <void-alert color="warning" data-field="scan-error">
+          <span>The last scan failed ({st()?.scan.error}). What is shown is from the scan before it.</span>
+        </void-alert>
+      </Show>
+
+      <Show
+        when={st()?.enabled}
+        fallback={
+          <Show when={st()}>
+            <Empty icon={<Icons.idle />} title="No disk is watched.">
+              Name the filesystems to watch and the directories that hold models in <span class="ls-mono">disk.volumes</span> and{" "}
+              <span class="ls-mono">disk.model_roots</span> of the daemon's configuration.
+            </Empty>
+          </Show>
+        }
+      >
+        <Show when={(st()?.volumes.length ?? 0) > 0}>
+          <section class="ls-volumes" aria-label="Volumes">
+            <For each={st()?.volumes ?? []}>{(v) => <Volume v={v} />}</For>
+          </section>
+          <p class="ls-muted ls-small ls-num" data-field="read-time">
+            Free space read <Rel iso={st()?.read_at} />, on every poll. Model sizes are from the last scan, which runs every {st()?.scan_minutes} min at the lowest priority.
+          </p>
+        </Show>
+        <For each={st()?.model_roots ?? []}>{(r) => <Root root={r} scanned={scanned()} />}</For>
+      </Show>
+    </>
+  );
+}

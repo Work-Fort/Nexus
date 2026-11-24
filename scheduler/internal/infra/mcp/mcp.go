@@ -227,6 +227,17 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		})
 	s.AddTool(mcp.NewTool("queue_resume", mcp.WithDescription("Resume a paused queue."+queueReturns)), queue(svc.Resume))
 
+	s.AddTool(mcp.NewTool("disk_status", mcp.WithDescription("The disks of the test machine, as the Disk panel shows them. Returns {enabled (false when the daemon watches nothing: disk.volumes and disk.model_roots are empty), volumes:[{name, path, size_bytes, used_bytes, free_bytes, min_free_bytes, min_free_gib, status (ok, low: free is below the minimum, or unknown)}], model_roots:[{name, path, total_bytes, models:[{name, bytes, newest, variants:[{name, bytes, newest}]}] (largest first), partials:{count, bytes (of *.incomplete files), cache_bytes (of .cache directories), largest:[{path (relative to the root), bytes, mtime}] (at most 10)}, error}], read_at (when the free space was last read), scan:{at, seconds, scanning, error}, scan_minutes}. All sizes are bytes. Free space is read on every poll; the model roots are measured by a scan every scan_minutes, so their sizes can be that old. A step that declares {disk:{volume, expect_gib}} is refused (error code disk_low) when the volume's free space minus expect_gib would be below its minimum. This only reads: nothing is deleted."),
+		mcp.WithBoolean("rescan", mcp.Description("Start a full scan of the model roots now, in the background, and return the status with scan.scanning true; call again later for the result. Refused with \"already scanning\" while one runs")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if v, _ := req.GetArguments()["rescan"].(bool); v {
+			if err := svc.DiskRescan(ctx); err != nil {
+				return result(nil, err)
+			}
+		}
+		return result(svc.Disk(ctx))
+	})
+
 	addStateTools(s, svc)
 
 	return server.NewStreamableHTTPServer(s, server.WithStateLess(true))
@@ -281,6 +292,8 @@ func result(v any, err error) (*mcp.CallToolResult, error) {
 		case errors.Is(err, domain.ErrReservationOwner), errors.Is(err, domain.ErrReservationMinutes), errors.Is(err, domain.ErrReservationGrace),
 			errors.Is(err, domain.ErrReservationNote), errors.Is(err, domain.ErrReservationField), errors.Is(err, domain.ErrReservationActive),
 			errors.Is(err, domain.ErrNoReservation):
+			return mcp.NewToolResultError(err.Error()), nil
+		case errors.Is(err, domain.ErrAlreadyScanning), errors.Is(err, domain.ErrDiskOff):
 			return mcp.NewToolResultError(err.Error()), nil
 		case errors.Is(err, domain.ErrNoBaseline):
 			return mcp.NewToolResultError("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached"), nil

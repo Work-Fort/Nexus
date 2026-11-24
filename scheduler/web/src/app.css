@@ -1582,3 +1582,218 @@ void-toast-container.ls-notes void-toast {
   gap: var(--void-space-1);
   min-width: 0;
 }
+
+/* the reservation's note takes the form's whole width */
+.ls-reserve-field void-input,
+.ls-reserve-field void-number-input {
+  width: 100%;
+}
+
+/* ---------- disk: the compact line, the volume cards, the partials ---------- */
+
+/* warning as text: the warning hue, darkened (or lightened) towards the text colour until it reads */
+.ls-low,
+.ls-diskline-volume[data-status="low"],
+.ls-volume[data-status="low"] [data-field="volume-status"] {
+  --ls-warn-text: color-mix(in srgb, var(--void-color-warning) 45%, var(--void-color-text));
+  color: var(--ls-warn-text);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-diskline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--void-space-1) var(--void-space-5);
+  padding: var(--void-space-2) var(--void-space-3);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+  color: var(--void-color-text);
+  text-decoration: none;
+  font-size: var(--void-text-sm);
+}
+
+.ls-diskline:hover {
+  background: var(--void-color-bg-hover);
+}
+
+.ls-diskline[data-low="true"] {
+  border-color: var(--void-color-warning);
+  border-left-width: 3px;
+}
+
+.ls-diskline-volume[data-status="low"] {
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-diskline-low {
+  margin-inline-start: var(--void-space-2);
+  font-size: var(--void-text-xs);
+}
+
+.ls-volumes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: var(--void-space-4);
+  padding-top: var(--void-space-4);
+}
+
+.ls-volume {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  min-width: 0;
+  padding: var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-volume[data-status="low"] {
+  border-color: var(--void-color-warning);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-volume-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-3);
+  min-width: 0;
+}
+
+.ls-volume-head h3 {
+  margin: 0;
+  font-size: var(--void-text-md);
+}
+
+.ls-volume-path {
+  overflow-wrap: anywhere;
+}
+
+
+.ls-usage {
+  position: relative;
+  height: 0.75rem;
+  border-radius: var(--void-radius-sm, 4px);
+  background: var(--void-color-bg-accent);
+  box-shadow: inset 0 0 0 1px var(--void-color-border);
+  overflow: visible;
+}
+
+.ls-usage-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--void-radius-sm, 4px);
+  background: var(--ls-running);
+}
+
+.ls-volume[data-status="low"] .ls-usage-fill {
+  background: var(--void-color-warning);
+}
+
+.ls-usage-min {
+  position: absolute;
+  top: -0.25rem;
+  bottom: -0.25rem;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--void-color-text);
+}
+
+.ls-volume-free {
+  margin: 0;
+}
+
+.ls-volume-free .ls-value {
+  font-size: var(--void-text-xl, 1.5rem);
+}
+
+.ls-partials {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  padding: var(--void-space-3) var(--void-space-4);
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-partials[data-heavy="true"] {
+  background: color-mix(in srgb, var(--void-color-warning) 12%, transparent);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-partials-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-4);
+}
+
+.ls-partials .ls-table {
+  margin-top: var(--void-space-1);
+}
+
+.ls-disk-name {
+  overflow-wrap: anywhere;
+}
+
+.ls-disk-table td,
+.ls-disk-table th {
+  vertical-align: top;
+}
+
+.ls-disk-table td.ls-right {
+  white-space: nowrap;
+}
+
+.ls-disk-variant td:first-child {
+  padding-left: var(--void-space-6);
+}
+
+.ls-disk-variant {
+  background: var(--void-color-bg-accent);
+}
+
+@media (max-width: 760px) {
+  .ls-disk-table td,
+  .ls-disk-table th {
+    padding-left: var(--void-space-2);
+    padding-right: var(--void-space-2);
+  }
+
+  .ls-partials,
+  .ls-diskline {
+    padding-left: var(--void-space-3);
+    padding-right: var(--void-space-3);
+  }
+}
+
+/* the disk tables keep their columns inside the page: the name wraps, the numbers do not */
+.ls-disk-table table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.ls-disk-table th:nth-child(2) {
+  width: 6.5rem;
+}
+
+.ls-disk-table th:nth-child(3) {
+  width: 10rem;
+}
+
+.ls-disk-table .ls-linkbutton {
+  text-align: left;
+}
+
+@media (max-width: 760px) {
+  .ls-disk-table th:nth-child(2) {
+    width: 5rem;
+  }
+
+  .ls-disk-table th:nth-child(3) {
+    width: 5.5rem;
+  }
+
+  .ls-disk-table td.ls-right {
+    white-space: normal;
+  }
+}

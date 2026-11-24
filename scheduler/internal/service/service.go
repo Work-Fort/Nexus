@@ -129,6 +129,7 @@ type Service struct {
 	log     *slog.Logger
 	note    domain.Notifier
 	resv    *reserver
+	disk    *diskWatch
 	stop    func()
 
 	imgMu   sync.Mutex
@@ -151,7 +152,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.changes = changes
 	r.bg.changes = changes
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
-	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv}, r
+	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
+	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk}, r
 }
 
 // JobDetail is a job with its cleaned spans.
@@ -556,6 +558,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
 	q.UIBuild = s.cfg.UIBuild
 	q.GPUClocks = s.runner.gpuQueue(ctx)
+	q.Disk = s.disk.lines()
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
 		// the image of a unit nobody here rendered is not known

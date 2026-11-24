@@ -17,6 +17,7 @@ type fakeSource struct {
 	q    *domain.QueueState
 	jobs map[string]*domain.Job
 	last *domain.Job // the most recently finished job
+	disk *domain.DiskStatus
 	err  error
 }
 
@@ -26,6 +27,12 @@ func (f *fakeSource) Get(_ context.Context, id string) (*service.JobDetail, erro
 		return &service.JobDetail{Job: j}, nil
 	}
 	return nil, domain.ErrNotFound
+}
+func (f *fakeSource) Disk(context.Context) (*domain.DiskStatus, error) {
+	if f.disk == nil {
+		return nil, domain.ErrDiskOff
+	}
+	return f.disk, nil
 }
 func (f *fakeSource) List(context.Context, domain.JobFilter) ([]*domain.Job, int, error) {
 	if f.last == nil {
@@ -375,4 +382,47 @@ func TestGPUClockSeries(t *testing.T) {
 	// the label takes whatever clock names the device has
 	q.GPUClocks = &domain.GPUQueue{Available: true, Sampling: true, Level: "locked", Clocks: map[string]int{"gfx": 1410}}
 	has(t, scrapeText(t, m, &fakeSource{q: q}), `nexus_gpu_clock_mhz{domain="gfx"} 1410`)
+}
+
+// The disk series: free space per volume, unfinished downloads per model root, the scan's
+// duration, and the counter of refused steps. Nothing is shown while the feature is off, and
+// an unreadable volume has no free-space sample.
+func TestDiskSeries(t *testing.T) {
+	m := New("test")
+	off := scrapeText(t, m, &fakeSource{q: idle()})
+	if got := series(off, "nexus_disk_free_bytes"); len(got) != 0 {
+		t.Errorf("series with the feature off: %v", got)
+	}
+	has(t, off, "nexus_disk_low_refusals_total 0")
+	m.DiskLowRefusal()
+	m.DiskLowRefusal()
+	at := time.Now()
+	d := &domain.DiskStatus{Enabled: true, ReadAt: &at, Scan: domain.DiskScanInfo{At: &at, Seconds: 41.5},
+		Volumes: []domain.VolumeStatus{
+			{Name: "root", Status: domain.VolumeLow, FreeBytes: 44 << 30},
+			{Name: "cold", Status: domain.VolumeOK, FreeBytes: 500 << 30},
+			{Name: "gone", Status: domain.VolumeUnknown},
+			{Name: "not an id!", Status: domain.VolumeOK, FreeBytes: 1},
+		},
+		Roots: []domain.DiskRootStatus{
+			{Name: "models", ModelRootScan: domain.ModelRootScan{Partials: domain.Partials{Bytes: 256 << 30}}},
+			{Name: "missing", ModelRootScan: domain.ModelRootScan{Error: "not a directory"}},
+		}}
+	text := scrapeText(t, m, &fakeSource{q: idle(), disk: d})
+	has(t, text, `nexus_disk_free_bytes{volume="root"} 4.7244640256e+10`)
+	has(t, text, `nexus_disk_free_bytes{volume="cold"} 5.36870912e+11`)
+	has(t, text, `nexus_disk_partials_bytes{root="models"} 2.74877906944e+11`)
+	has(t, text, `nexus_disk_scan_seconds 41.5`)
+	has(t, text, `nexus_disk_low_refusals_total 2`)
+	if got := series(text, "nexus_disk_free_bytes"); len(got) != 2 {
+		t.Errorf("free-space series: %v", got)
+	}
+	if got := series(text, "nexus_disk_partials_bytes"); len(got) != 1 {
+		t.Errorf("partials series: %v", got)
+	}
+	// before the first scan there are no scan series
+	d.Scan.At = nil
+	if got := series(scrapeText(t, m, &fakeSource{q: idle(), disk: d}), "nexus_disk_scan_seconds"); len(got) != 0 {
+		t.Errorf("scan series before a scan: %v", got)
+	}
 }

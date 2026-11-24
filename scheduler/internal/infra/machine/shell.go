@@ -91,11 +91,16 @@ func (m *Shell) Exec(ctx context.Context, script string) (string, error) {
 
 // run executes one fixed script. Exit status 255 is ssh itself failing and is retried.
 func (m *Shell) run(ctx context.Context, script string, timeout time.Duration) (string, error) {
+	return m.try(ctx, script, timeout, 3)
+}
+
+// try is run with a number of attempts: a long read-only scan is tried once.
+func (m *Shell) try(ctx context.Context, script string, timeout time.Duration, attempts int) (string, error) {
 	if timeout <= 0 {
 		timeout = m.cfg.Timeout
 	}
 	last := ""
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		cctx, cancel := context.WithTimeout(ctx, timeout)
 		argv := m.argv(m.pre + script)
 		cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)

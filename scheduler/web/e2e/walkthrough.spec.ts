@@ -1791,6 +1791,10 @@ test("40 a reservation of the main lane: the form, the banner, the waiting note,
     await button(page, "reserve").click();
     const form = page.locator("[data-card='reserve-form']");
     await expect(form).toBeVisible();
+    // the note spans the form's width
+    const formBox = (await form.boundingBox())!;
+    const noteBox = (await form.locator("void-input[data-field='reserve-note']").boundingBox())!;
+    expect(noteBox.width).toBeGreaterThan(formBox.width * 0.95);
     await form.locator("void-input[data-field='reserve-owner'] input").fill("alice");
     await form.locator("void-number-input[data-field='reserve-minutes'] input").fill("30");
     await form.locator("void-number-input[data-field='reserve-minutes'] input").press("Tab");
@@ -1858,4 +1862,150 @@ test("40 a reservation of the main lane: the form, the banner, the waiting note,
     await page.goto("about:blank");
     await s.stop();
   }
+});
+
+test("41 the Disk tab: the volumes with a low one, the models, the partials, Rescan, and the queue page's disk line", async ({ page }) => {
+  const s = await Daemon.create({ disk: true });
+  try {
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    // the compact line on the queue page: each volume's free space, the low one flagged in words too
+    const line = page.locator("[data-card='disk-line']");
+    await expect(line).toBeVisible();
+    await expect(line).toHaveAttribute("data-low", "true");
+    await expect(line.locator("[data-volume='root']")).toHaveAttribute("data-status", "low");
+    await expect(line.locator("[data-volume='root'] [data-field='disk-free']")).toHaveText("44 GiB free");
+    await expect(line.locator("[data-volume='root'] [data-field='disk-low']")).toHaveText("low · minimum 60 GiB");
+    await expect(line.locator("[data-volume='cold']")).toHaveAttribute("data-status", "ok");
+    await expect(line.locator("[data-volume='cold'] [data-field='disk-free']")).toHaveText("2.1 TiB free");
+    await expect(line.locator("[data-volume='cold'] [data-field='disk-low']")).toHaveCount(0);
+    await shot(page, "41a-queue-disk-line");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(line).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, "41b-queue-disk-line-narrow");
+    await page.setViewportSize({ width: 1360, height: 900 });
+
+    // it links to the tab, which has its own place in the top bar
+    await line.click();
+    await expect(page).toHaveURL(/#\/disk$/);
+    await expect(page.locator("void-nav-bar [data-action='disk']")).toHaveAttribute("aria-current", "page");
+    const rootCard = page.locator("[data-card='disk-volume'][data-volume='root']");
+    const coldCard = page.locator("[data-card='disk-volume'][data-volume='cold']");
+    await expect(rootCard).toHaveAttribute("data-status", "low");
+    await expect(rootCard.locator("[data-field='volume-status']")).toHaveText("low");
+    await expect(rootCard.locator("[data-field='volume-free']")).toHaveText("44 GiB");
+    await expect(rootCard.locator("[data-field='volume-min']")).toContainText("minimum free 60 GiB");
+    await expect(rootCard.locator("[data-field='volume-short']")).toHaveText("16 GiB below it");
+    await expect(rootCard.locator(".ls-usage-min")).toHaveCount(1);
+    await expect(coldCard).toHaveAttribute("data-status", "ok");
+    await expect(coldCard.locator("[data-field='volume-short']")).toHaveCount(0);
+    // the bar: used is almost all of the root; the minimum is marked just before the end
+    const bar = (await rootCard.locator(".ls-usage").boundingBox())!;
+    const fill = (await rootCard.locator(".ls-usage-fill").boundingBox())!;
+    const mark = (await rootCard.locator(".ls-usage-min").boundingBox())!;
+    expect(fill.width / bar.width).toBeGreaterThan(0.95);
+    expect(mark.x - bar.x).toBeLessThan(fill.width);
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector("[data-volume='root'] .ls-usage-fill")!).backgroundColor)).not.toBe(
+      await page.evaluate(() => getComputedStyle(document.querySelector("[data-volume='cold'] .ls-usage-fill")!).backgroundColor),
+    );
+
+    // the models: largest first; a row opens to its variants
+    const models = page.locator("[data-card='disk-root'] [data-root='models']");
+    const names = await models.locator("tbody tr[data-model]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-model")));
+    expect(names).toEqual(["DeepSeek-V4.1-Flash", "Llama-4.1-Scout-17B-16E-Instruct-Original-Release", "Qwen3.5-27B-Instruct", "Mistral-Small-3.3-24B-Instruct-2506", "gemma-4-12b-it-qat", "bge-m3"]);
+    await expect(models.locator("tr[data-model='DeepSeek-V4.1-Flash'] [data-field='model-size']")).toHaveText("400 GiB");
+    await expect(models.locator("tr[data-model='bge-m3'] [data-field='model-size']")).toHaveText("4.3 GiB");
+    await expect(models.locator("tr[data-variant]")).toHaveCount(0);
+    await models.locator("tr[data-model='Qwen3.5-27B-Instruct'] [data-action='show-variants']").click();
+    await expect(models.locator("tr[data-variant]")).toHaveCount(4);
+    await expect(models.locator("tr[data-variant='BF16-safetensors'] [data-field='variant-size']")).toHaveText("54 GiB");
+    await models.locator("tr[data-model='Qwen3.5-27B-Instruct'] [data-action='show-variants']").click();
+    await expect(models.locator("tr[data-variant]")).toHaveCount(0);
+    // sizes line up on the right edge
+    const rights = await models.locator("td[data-field='model-size']").evaluateAll((cells) => cells.map((c) => Math.round(c.getBoundingClientRect().right)));
+    expect(new Set(rights).size).toBe(1);
+
+    // partials: none under the first root (no highlight), 256 GiB under the second (highlighted, opens to the list)
+    const clean = page.locator("[data-card='disk-partials'][data-root='models']");
+    await expect(clean).toHaveAttribute("data-heavy", "false");
+    await expect(clean.locator("[data-field='partials-count']")).toHaveText("0 files");
+    await expect(clean.locator("[data-action='show-partials']")).toHaveCount(0);
+    const heavy = page.locator("[data-card='disk-partials'][data-root='cold-models']");
+    await expect(heavy).toHaveAttribute("data-heavy", "true");
+    await expect(heavy.locator("[data-field='partials-count']")).toHaveText("8 files");
+    await expect(heavy.locator("[data-field='partials-bytes']")).toHaveText("256 GiB");
+    await expect(heavy.locator("[data-field='partials-cache']")).toHaveText("257 GiB");
+    await expect(heavy.locator("[data-field='partials-warning']")).toContainText("Nothing on this page deletes them");
+    await expect(heavy.locator("[data-field='partials-list']")).toHaveCount(0);
+    await heavy.locator("[data-action='show-partials']").click();
+    await expect(heavy.locator("tr[data-partial]")).toHaveCount(8);
+    await expect(heavy.locator("tr[data-partial]").first()).toContainText("Qwen3-235B-A22B-Instruct-2507/.cache/huggingface/download/Q4_K_M/");
+    await expect(heavy.locator("tr[data-partial]").first()).toContainText("49.6 GiB");
+    // the tab deletes nothing: there is no such action anywhere on it
+    await expect(page.locator("[data-action*='delete'], [data-action*='remove'], [data-action*='clean']")).toHaveCount(0);
+    await expect(page.locator("[data-field='scan-time']")).toContainText(/last scan .* · took \d+ s/);
+    await shot(page, "41c-disk-tab");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, "41d-disk-tab-narrow");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 1360, height: 900 });
+
+    // Rescan: the button waits while the scan runs, and the scan is counted on the machine
+    const scans = () => readFileSync(join(s.dir, "machine", "scans"), "utf8").split("\n").filter(Boolean).length;
+    await expect.poll(scans).toBe(1); // the first scan, at the daemon's start
+    writeFileSync(join(s.dir, "machine", "hold.scan"), "");
+    await button(page, "rescan").click();
+    await expect(button(page, "rescan")).toHaveText("Scanning…");
+    await expect(button(page, "rescan")).toHaveAttribute("disabled", "");
+    await expect(page.locator("[data-field='scan-time']")).toHaveText("scanning…");
+    await expect.poll(scans).toBe(2);
+    unlinkSync(join(s.dir, "machine", "hold.scan"));
+    await expect(button(page, "rescan")).toHaveText("Rescan");
+    await expect(button(page, "rescan")).not.toHaveAttribute("disabled", "");
+    await expect(page.locator("[data-field='scan-time']")).toContainText("last scan just now");
+    expect(scans()).toBe(2);
+    // a scan that fails says so and keeps the numbers
+    writeFileSync(join(s.dir, "machine", "disk_scan.json"), "not json");
+    await button(page, "rescan").click();
+    await expect(page.locator("[data-field='scan-error']")).toContainText("The last scan failed");
+    await expect(models.locator("tr[data-model]")).toHaveCount(6);
+    // the free space follows the machine: root recovers, the warning goes
+    s.setDiskFree(200, 2150);
+    await expect(rootCard).toHaveAttribute("data-status", "ok");
+    await expect(rootCard.locator("[data-field='volume-short']")).toHaveCount(0);
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-card='disk-line']")).toHaveAttribute("data-low", "false");
+    await expect(page.locator("[data-card='disk-line'] [data-field='disk-low']")).toHaveCount(0);
+    s.setDiskFree(30, 2150);
+    await expect(page.locator("[data-card='disk-line']")).toHaveAttribute("data-low", "true");
+
+    // no contrast or naming problems, in both themes, wide and narrow
+    await page.goto(s.url + "/ui/#/disk");
+    await heavy.locator("[data-action='show-partials']").click();
+    const found: string[] = [];
+    for (const [w, h] of [[1360, 900], [420, 900]]) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        await page.waitForTimeout(400);
+        for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+          for (const n of v.nodes) found.push(`disk tab ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+      }
+    }
+    expect(found).toEqual([]);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("42 without disk settings the tab says so and the queue page has no disk line", async ({ page }) => {
+  await page.goto(d.url + "/ui/");
+  await expect(page.locator("void-nav-bar")).toContainText("nexus");
+  await expect(page.locator("[data-card='disk-line']")).toHaveCount(0);
+  await page.locator("void-nav-bar [data-action='disk']").click();
+  await expect(page.locator("main")).toContainText("No disk is watched.");
+  await expect(button(page, "rescan")).toHaveCount(0);
+  await expect(page.locator("[data-card='disk-volume']")).toHaveCount(0);
 });

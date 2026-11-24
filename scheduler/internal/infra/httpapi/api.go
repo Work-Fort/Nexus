@@ -87,6 +87,8 @@ func mapDomainErr(err error) error {
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, domain.ErrNoReservation):
 		return huma.Error404NotFound(err.Error())
+	case errors.Is(err, domain.ErrAlreadyScanning), errors.Is(err, domain.ErrDiskOff):
+		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, domain.ErrNoBaseline):
 		return huma.Error409Conflict("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached")
 	case errors.Is(err, context.Canceled):
@@ -441,6 +443,27 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 			out := &reservationOutput{}
 			out.Body.Ended = r
 			return out, nil
+		})
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/disk", OperationID: "get-disk",
+		Summary: "The watched volumes (name, path, size_bytes, used_bytes, free_bytes, min_free_bytes, status ok, low or unknown), and for each model root the sizes by model and variant and the unfinished downloads (partials: count, bytes, cache_bytes, the largest files), as of the last scan. Every size is in bytes. enabled is false when no volume or model root is configured"},
+		func(ctx context.Context, _ *struct{}) (*struct{ Body *domain.DiskStatus }, error) {
+			d, err := svc.Disk(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *domain.DiskStatus }{Body: d}, nil
+		})
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/disk/scan", OperationID: "rescan-disk", DefaultStatus: http.StatusAccepted,
+		Summary: "Start a full scan of the model roots now; it runs in the background (scan.scanning in GET /v1/disk is true until it ends). 409 \"already scanning\" while one runs"},
+		func(ctx context.Context, _ *struct{}) (*struct{ Body *domain.DiskStatus }, error) {
+			if err := svc.DiskRescan(ctx); err != nil {
+				return nil, mapDomainErr(err)
+			}
+			d, err := svc.Disk(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *domain.DiskStatus }{Body: d}, nil
 		})
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/queue/unhalt", OperationID: "unhalt-queue",
 		Summary: "Clear the halt flag after a fatal error has been looked at. The answer's message says what the runner does first"},

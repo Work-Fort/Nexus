@@ -187,6 +187,9 @@ type Step struct {
 	StallFailMin float64 `json:"stall_fail_min,omitempty"`
 	// GPUClocks is the GPU clock setting of this step; it replaces the job's entirely.
 	GPUClocks *GPUClockSetting `json:"gpu_clocks,omitempty"`
+	// Disk declares how much the step will write to a volume; the step does not start
+	// when that would leave the volume below its minimum free space.
+	Disk *StepDisk `json:"disk,omitempty"`
 }
 
 // Guards stop a step when the test machine runs low on memory or time runs out.
@@ -493,6 +496,8 @@ type QueueState struct {
 	GPUClocks *GPUQueue `json:"gpu_clocks,omitempty"`
 	// Reservation: the main lane is reserved for one owner (see Reservation); nil when not.
 	Reservation *Reservation `json:"reservation,omitempty"`
+	// Disk: the free space of each watched volume as last read; empty when none is watched.
+	Disk []DiskLine `json:"disk,omitempty"`
 }
 
 // Reservation keeps the main lane for one owner for a while: the main-lane jobs of other

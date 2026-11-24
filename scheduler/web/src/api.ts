@@ -209,7 +209,58 @@ export interface ReserveRequest {
   note?: string;
 }
 
+// The free space of one watched volume, as the queue state carries it (see DiskStatus).
+export interface DiskLine {
+  name: string;
+  free_bytes: number;
+  min_free_bytes: number;
+  status: "ok" | "low" | "unknown";
+}
+
+// GET /v1/disk: every size is in bytes.
+export interface DiskVolume {
+  name: string;
+  path: string;
+  size_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  min_free_bytes: number;
+  min_free_gib: number;
+  status: "ok" | "low" | "unknown";
+  error?: string;
+}
+export interface DiskVariant {
+  name: string;
+  bytes: number;
+  newest?: string;
+}
+export interface DiskModel extends DiskVariant {
+  variants: DiskVariant[];
+}
+export interface DiskPartial {
+  path: string; // relative to the model root
+  bytes: number;
+  mtime: string;
+}
+export interface DiskRoot {
+  name: string;
+  path: string;
+  total_bytes: number;
+  models: DiskModel[];
+  partials: { count: number; bytes: number; cache_bytes: number; largest: DiskPartial[] };
+  error?: string;
+}
+export interface DiskStatus {
+  enabled: boolean;
+  volumes: DiskVolume[];
+  model_roots: DiskRoot[];
+  read_at?: string;
+  scan: { at?: string; seconds?: number; scanning: boolean; error?: string };
+  scan_minutes: number;
+}
+
 export interface QueueState {
+  disk?: DiskLine[]; // the watched volumes' free space; absent when none is watched
   paused: boolean;
   reservation?: Reservation;
   halted?: string;
@@ -403,6 +454,8 @@ export const api = {
   resume: () => call<QueueState>("POST", "/v1/queue/resume"),
   reserve: (req: ReserveRequest) => call<{ reservation: Reservation }>("POST", "/v1/queue/reservation", JSON.stringify(req)),
   unreserve: () => call<{ ended: Reservation }>("DELETE", "/v1/queue/reservation"),
+  disk: () => call<DiskStatus>("GET", "/v1/disk"),
+  rescanDisk: () => call<DiskStatus>("POST", "/v1/disk/scan"),
   unhalt: () => call<QueueState & { message?: string }>("POST", "/v1/queue/unhalt"),
   validate: (doc: string) => call<{ valid: boolean; warnings?: string[] }>("POST", "/v1/jobs/validate", doc),
   dryRun: (doc: string) => call<DryRun>("POST", "/v1/jobs?dry_run=true", doc),
