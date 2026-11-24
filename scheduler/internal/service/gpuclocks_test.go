@@ -377,7 +377,7 @@ func TestGPURestoreFailureHalts(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.runner.Run(ctx); close(done) }()
-	if err := e.svc.Unhalt(context.Background()); err != nil {
+	if _, err := e.svc.Unhalt(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(15 * time.Second); (e.gpuMarked() || e.gpuLevel() != "auto") && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {

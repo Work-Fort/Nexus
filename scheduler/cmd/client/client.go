@@ -440,6 +440,25 @@ the mark "resumes".`,
 				return nil
 			}}
 	}
+	// unhalt prints what the runner does first, as the daemon says it
+	unhalt := &cobra.Command{Use: "unhalt", Short: "Clear the halt flag after a fatal error has been looked at", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			body, err := call(cmd.Context(), http.MethodPost, "/v1/queue/unhalt", nil)
+			if err != nil {
+				return err
+			}
+			var ans struct {
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(body, &ans); err != nil {
+				return fmt.Errorf("unhalt: the answer is not understood: %w", err)
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "halt flag cleared")
+			if ans.Message != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), ans.Message)
+			}
+			return nil
+		}}
 	var formatTools bool
 	format := &cobra.Command{Use: "format", Short: "Print the job format: fields, allowlisted tools, server rules, guard defaults", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -484,7 +503,7 @@ the mark "resumes".`,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
-		queueVerb("unhalt", "Clear the halt flag after a fatal error has been looked at", "/v1/queue/unhalt", "halt flag cleared"),
+		unhalt,
 	}
 }
 

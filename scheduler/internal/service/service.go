@@ -393,11 +393,73 @@ func (s *Service) Resume(ctx context.Context) error {
 	return err
 }
 
-// Unhalt clears the halt flag after a fatal error has been looked at.
-func (s *Service) Unhalt(ctx context.Context) error {
-	err := s.store.DeleteSetting(ctx, keyHalted)
+// UnhaltResult is the answer to an unhalt: what the runner does first now.
+type UnhaltResult struct {
+	// Halted is the code the runner had halted with; empty when nothing was halted.
+	Halted string `json:"halted,omitempty"`
+	// Message says what the runner does first, in words.
+	Message string `json:"message"`
+}
+
+// Unhalt clears the halt flag after a fatal error has been looked at. The answer is worked
+// out from the halt's code before the flag goes: see unhaltMessage.
+func (s *Service) Unhalt(ctx context.Context) (*UnhaltResult, error) {
+	code, halted, err := s.store.GetSetting(ctx, keyHalted)
+	if err != nil {
+		return nil, err
+	}
+	res := &UnhaltResult{}
+	if halted {
+		res.Halted = code
+	}
+	res.Message, err = s.unhaltMessage(ctx, code, halted)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.DeleteSetting(ctx, keyHalted); err != nil {
+		return nil, err
+	}
 	s.runner.wake()
-	return err
+	return res, nil
+}
+
+// unhaltMessage says what the runner does first once the halt is cleared. A failed GPU clock
+// restore is retried first (before any job runs), and a baseline that could not be restored
+// is restored first (by the next install, or when the queue goes idle). Otherwise the queue
+// goes on with the job it would run next, or with the paused job that holds the main lane. A
+// paused queue runs nothing until it is resumed.
+func (s *Service) unhaltMessage(ctx context.Context, code string, halted bool) (string, error) {
+	if !halted {
+		return "nothing was halted", nil
+	}
+	var what string
+	switch code {
+	case domain.CodeGPURestore:
+		what = "the GPU clock restore is retried first; if it fails again the queue halts again"
+	case domain.CodeRestoreSHA, domain.CodeRestoreHealth, domain.CodeRestoreProps:
+		what = "the baseline unit is restored first; if it fails again the queue halts again"
+	default:
+		q, err := s.Queue(ctx)
+		if err != nil {
+			return "", err
+		}
+		entries, err := s.Order(ctx)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case q.HeldBy != "":
+			what = "the main lane stays held by paused job " + q.HeldBy + " until it is resumed or cancelled"
+		case len(entries) > 0:
+			what = "the queue continues with job " + entries[0].ID
+		default:
+			what = "the queue is empty and waits for a job"
+		}
+	}
+	if _, paused, _ := s.store.GetSetting(ctx, keyPaused); paused {
+		return "the queue is paused: nothing runs until it is resumed, and then " + what, nil
+	}
+	return what, nil
 }
 
 // Queue returns a snapshot of the queue and the runner.

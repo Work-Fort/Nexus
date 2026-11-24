@@ -628,7 +628,7 @@ func TestRestoreWithAChangedBackupHaltsUrgently(t *testing.T) {
 	}
 
 	e.write("backup", baseline)
-	_ = e.svc.Unhalt(ctx)
+	_, _ = e.svc.Unhalt(ctx)
 	e.runAll()
 	eq(t, "h2 after unhalt", e.job("h2").State, domain.JobDone)
 	e.assertBaseline()

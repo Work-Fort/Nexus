@@ -545,7 +545,8 @@ memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the seco
    restore whose write the driver refused (the helper exits non-zero) still counts when the device
    shows the baseline, and logs a warning with the exit status. Only a restore the device does not show
    halts: it posts an urgent ntfy message (priority 5) and halts with `gpu_clocks_restore`;
-   `nexus unhalt` after fixing it. A refused write is not retried.
+   `nexus unhalt` after fixing it (its answer says the restore is retried first). A refused
+   write is not retried.
 5. After a daemon restart with a pin marked: if the pinned step still runs and is taken over, the
    clocks are kept and restored when it ends; otherwise they are restored at once.
 
@@ -713,7 +714,7 @@ nexus move ID before|after OTHER
 nexus requeue ID             queue a failed or cancelled job again (a new job, ID.r2)
 nexus wait [--since N] [--seconds S]   return when the queue changes
 nexus pause | resume         the runner finishes the current job, restores, waits (both lanes: see "The background lane")
-nexus unhalt                 clear the halt flag after a fatal error has been looked at
+nexus unhalt                 clear the halt flag after a fatal error has been looked at; prints what the runner does first
 nexus format                 the job format, allowlisted tools and limits
 nexus format --tools         what each tool accepts: subcommands, values of restricted flags
 nexus config init | check | path
@@ -1379,7 +1380,8 @@ POST /v1/jobs/{id}/requeue
 GET  /v1/queue                 paused, halted, what is installed, current job, step and guard reading, seq
 GET  /v1/queue/order           pending jobs in run order, with restart_before
 GET  /v1/changes?since=N&wait=S   long poll: answers when seq differs from N, or after S seconds (at most 60)
-POST /v1/queue/pause | resume | unhalt
+POST /v1/queue/pause | resume
+POST /v1/queue/unhalt          clears the halt; the answer is the queue state with message (what the runner does first)
 GET  /v1/job-format
 GET  /v1/states?limit=&offset= states in name order, with default, installed, and what each renders to
 GET  /v1/states/{name}         one state with its unit, sha256 and diff against the baseline
@@ -1504,6 +1506,16 @@ otherwise the job is marked failed. A step process that outlived the daemon is k
 - **The baseline must verify.** If the backup or the restored unit has the wrong sha256, or
   `/props` is wrong after the restore, the runner posts an urgent message (priority 5) and
   halts. The API stays up; jobs wait until someone runs `nexus unhalt`.
+
+  `unhalt` clears the halt and answers with a `message` (the queue state, and the same
+  `message` in the CLI's second line) that says what the runner does first, from the halt's
+  code: a failed GPU clock restore (`gpu_clocks_restore`) is retried first, and the queue halts
+  again if it fails again; a baseline that did not verify (`restore_sha_mismatch`,
+  `restore_health`, `restore_props_mismatch`) is restored first (by the next install, or when the
+  queue goes idle); otherwise the queue goes on with the next job ("the queue continues with job
+  ID"), or says that it is empty or that a paused job holds the main lane. A paused queue
+  says that nothing runs until it is resumed. `unhalt` with nothing halted answers "nothing was
+  halted".
 - **Nothing from a job reaches a shell unchecked.** Flag names must match `^--[a-z0-9-]+$`,
   values `^[A-Za-z0-9_./:=,+-]+$`, image tags `^[0-9]+\.[0-9]+\.[0-9]+$`. Volume host paths
   must be under an allowed directory with no `..`. `--host` and `--port` cannot be changed.

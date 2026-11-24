@@ -321,6 +321,14 @@ type queueOutput struct {
 	Body *domain.QueueState
 }
 
+// unhaltOutput is the queue state, with the message of what the runner does first.
+type unhaltOutput struct {
+	Body struct {
+		domain.QueueState
+		Message string `json:"message" doc:"What the runner does first now: the GPU clock restore or the baseline is retried, or the queue goes on with its next job"`
+	}
+}
+
 func registerQueueRoutes(api huma.API, svc *service.Service) {
 	state := func(ctx context.Context) (*queueOutput, error) {
 		q, err := svc.Queue(ctx)
@@ -384,13 +392,28 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 		}) (*struct{ Body service.ChangeResult }, error) {
 			return &struct{ Body service.ChangeResult }{Body: svc.WaitChange(ctx, in.Since, time.Duration(in.Wait)*time.Second)}, nil
 		})
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/queue/unhalt", OperationID: "unhalt-queue",
+		Summary: "Clear the halt flag after a fatal error has been looked at. The answer's message says what the runner does first"},
+		func(ctx context.Context, _ *struct{}) (*unhaltOutput, error) {
+			res, err := svc.Unhalt(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			q, err := svc.Queue(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &unhaltOutput{}
+			out.Body.QueueState = *q
+			out.Body.Message = res.Message
+			return out, nil
+		})
 	for _, a := range []struct {
 		name, summary string
 		do            func(context.Context) error
 	}{
 		{"pause", "The runner finishes the current job, restores the baseline and waits", svc.Pause},
 		{"resume", "The runner takes jobs again", svc.Resume},
-		{"unhalt", "Clear the halt flag after a fatal error has been looked at", svc.Unhalt},
 	} {
 		huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/queue/" + a.name, OperationID: a.name + "-queue", Summary: a.summary},
 			func(ctx context.Context, _ *struct{}) (*queueOutput, error) {
