@@ -976,10 +976,10 @@ test("23b states with long edits: the table fits the page, the buttons are reach
       expect(box.x + box.width).toBeLessThanOrEqual(w);
     }
     // the widest state, opened: its edits and unit wrap or scroll inside their own box
-    await button(states.locator("tr[data-state-name='deepseek41-max']"), "show").click();
-    await expect(states.locator("tr[data-detail='deepseek41-max'] [data-field='edits']")).toContainText("DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf");
+    await button(states.locator("tr[data-state-name='deepseek41-4x']"), "show").click();
+    await expect(states.locator("tr[data-detail='deepseek41-4x'] [data-field='edits']")).toContainText("DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf");
     expect(await fits()).toBe(true);
-    await button(states.locator("tr[data-state-name='deepseek41-max']"), "show").click();
+    await button(states.locator("tr[data-state-name='deepseek41-4x']"), "show").click();
   }
   await page.setViewportSize({ width: 1360, height: 900 });
   for (const [name] of stateFixtures()) await d.api("DELETE", `/v1/states/${name}`);

@@ -4,7 +4,7 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and with the Apply confirmation open).
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open).
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -18,8 +18,8 @@ test("screens", async ({ browser }) => {
   test.setTimeout(400_000);
   mkdirSync(shots, { recursive: true });
   const s = await Daemon.create({ gpu: true, stallMinutes: 0.05 });
-  const take = async (name: string, hash = "", fn?: (p: import("@playwright/test").Page) => Promise<void>) => {
-    for (const t of themes) for (const z of sizes) {
+  const take = async (name: string, hash = "", fn?: (p: import("@playwright/test").Page) => Promise<void>, only = sizes) => {
+    for (const t of themes) for (const z of only) {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(s.url + "/ui/" + hash);
@@ -159,10 +159,11 @@ test("screens", async ({ browser }) => {
       }
     };
     await take("m-states", "#/states", reachable);
+    await take("m-states", "#/states", reachable, [{ n: "1000", w: 1000, h: 900 }]);
     await take("m-states-detail", "#/states", async (p) => {
-      await p.locator("tr[data-state-name='deepseek41-max'] [data-action='show']").click();
-      await expect(p.locator("tr[data-detail='deepseek41-max'] [data-field='edits']")).toBeVisible();
-      await expect(p.locator("tr[data-detail='deepseek41-max'] pre")).toBeVisible();
+      await p.locator("tr[data-state-name='deepseek41-4x'] [data-action='show']").click();
+      await expect(p.locator("tr[data-detail='deepseek41-4x'] [data-field='edits']")).toBeVisible();
+      await expect(p.locator("tr[data-detail='deepseek41-4x'] pre")).toBeVisible();
       await reachable(p);
     });
     await take("m-states-apply", "#/states", async (p) => {
