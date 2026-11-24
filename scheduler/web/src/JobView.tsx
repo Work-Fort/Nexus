@@ -381,7 +381,8 @@ export function JobView(props: { id: string }) {
                     </Show>
                   </div>
                 </void-tab-panel>
-                <void-tab-panel tab="unit" label="Rendered unit" hidden={!!rendered()?.engine}>
+                <Show when={!engine()}>
+                <void-tab-panel tab="unit" label="Rendered unit">
                   <div class="ls-tab">
                     <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
                       <div class="ls-row">
@@ -397,6 +398,7 @@ export function JobView(props: { id: string }) {
                     </Show>
                   </div>
                 </void-tab-panel>
+                </Show>
                 <void-tab-panel tab="document" label="Document">
                   <div class="ls-tab">
                     <div class="ls-row">

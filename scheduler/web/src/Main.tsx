@@ -633,7 +633,7 @@ function Pending() {
                 <th class="ls-right">#</th>
                 <th>Job</th>
                 <th class="ls-right">Priority</th>
-                <th>Gufo configuration</th>
+                <th>Server configuration</th>
                 <th class="ls-right">Steps</th>
                 <Show when={estimates()}>
                   <th class="ls-right">Starts</th>
