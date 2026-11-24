@@ -64,7 +64,7 @@ export class Daemon {
     mkdirSync(join(d.dir, "config", "nexus"), { recursive: true });
     copyFileSync(join(root, "testdata", "gufo.container"), join(machine, "gufo.container"));
     writeFileSync(join(machine, "port"), String(mock));
-    writeFileSync(join(machine, "images"), "ghcr.io/gufo-org/toolboxes/gufo-runtime:0.35.0\n");
+    writeFileSync(join(machine, "images"), ["0.33.0", "0.34.0", "0.35.0"].map((t) => `ghcr.io/gufo-org/toolboxes/gufo-runtime:${t}\n`).join(""));
     writeFileSync(
       join(machine, "mock_cmd.json"),
       JSON.stringify(["python3", "-I", join(root, "testdata", "mock_gufo.py"), "--port", "{port}", "--slots", "{slots}", "--n-ctx", "{n_ctx}", "--gufo"]),
