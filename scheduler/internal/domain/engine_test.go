@@ -151,8 +151,8 @@ func TestBuildEngineArgv(t *testing.T) {
 		"--memory", "100g", "-v", "/path/to/models:/models:ro", "-p", "127.0.0.1:8080:8080",
 		"localhost/llamacpp-test:12d47ba-r2",
 		"llama-server", "--host", "0.0.0.0", "--port", "8080", "--no-webui",
-		"--alias", "inkling-2-mini", "--ctx-size", "131072", "--flash-attn", "on", "--model", "inkling-2-mini/Inkling-2-Mini-Q4_K_M.gguf",
-		"--parallel", "4", "-md", "inkling-2-mini/draft-Q8_0.gguf"}
+		"--alias", "inkling-2-mini", "--ctx-size", "131072", "--flash-attn", "on", "--model", "/models/inkling-2-mini/Inkling-2-Mini-Q4_K_M.gguf",
+		"--parallel", "4", "-md", "/models/inkling-2-mini/draft-Q8_0.gguf"}
 	// the flags come sorted by name: "--" sorts before "-m"
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("argv:\n got %q\nwant %q", got, want)

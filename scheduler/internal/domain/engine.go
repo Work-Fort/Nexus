@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -210,13 +211,19 @@ func (e *EngineSettings) Validate() error {
 
 // EngineCommand is the command the container runs: the server and its fixed and chosen flags.
 // The chosen flags come in a fixed order (sorted by name). It is also what a job's record
-// keeps as its server flags: nothing in it names a path outside the models root.
+// keeps as its server flags. A model flag's value is the job's relative path joined to
+// container_models (/models/family/model.gguf); no path of the host is in it.
 func EngineCommand(e *EngineSettings, s ServerSpec) []string {
 	cmd := []string{EngineLlamaServer, "--host", "0.0.0.0", "--port", strconv.Itoa(e.ContainerPort), "--no-webui"}
 	for _, name := range s.SortedFlags() {
 		edit := s.Flags[name]
 		cmd = append(cmd, name)
-		if !edit.Bare {
+		switch {
+		case edit.Bare:
+		case contains(e.ModelFlags, name):
+			// the job holds the path relative to the models root; the container gets it under its mount
+			cmd = append(cmd, path.Join(e.ContainerModels, edit.Value))
+		default:
 			cmd = append(cmd, edit.Value)
 		}
 	}

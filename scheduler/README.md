@@ -487,11 +487,12 @@ podman run --rm --device /dev/kfd --device /dev/dri/renderD128 <extra_run_args> 
   -v /path/to/models:/models:ro -p 127.0.0.1:8080:8080 localhost/llamacpp-image:12d47ba-r2 \
   llama-server --host 0.0.0.0 --port 8080 --no-webui \
   --alias inkling-2-mini --ctx-size 131072 --flash-attn on \
-  --model inkling-2-mini/Inkling-2-Mini-Q4_K_M.gguf --parallel 4 -md inkling-2-mini/draft-Q8_0.gguf
+  --model /models/inkling-2-mini/Inkling-2-Mini-Q4_K_M.gguf --parallel 4 -md /models/inkling-2-mini/draft-Q8_0.gguf
 ```
 
-The model paths stay relative in the command, as the job wrote them; they are read relative to
-the container's working directory, so the image must start in `container_models` (see the limits).
+A job writes its model paths relative to the models root; in the command they are joined to
+`container_models` (`--model /models/inkling-2-mini/...`), so the container's working directory
+does not matter. The record and the page show that command: container paths, never a host path.
 
 ### The configuration
 
@@ -546,7 +547,7 @@ is the engine unit's.
 
 The queue page's Gufo card says "Gufo stopped · llama-server running for job X", with the image
 tag and a health dot (read at most every few seconds). The job view says Engine, with the flags
-(model paths relative), the image and the command line. The submit page offers the engine
+(model paths relative to the models root), the image and the command line (container paths). The submit page offers the engine
 example when the daemon has it configured.
 
 ### The clients
@@ -567,8 +568,6 @@ tools run against it unchanged. `/metrics` is available when the job passes `--m
 - "The port is free" is judged by the engine's health path no longer answering, not by a bind.
 - `models_root_host` is expanded with the daemon user's home; with an ssh machine kind that is the
   daemon's home, not the machine's: write an absolute path there.
-- The queue does not set the container's working directory: the image's own must be the models
-  mount (`container_models`) for the relative model paths to resolve.
 - The engine's output is in the journal of its unit; the results directory has only the counts.
 
 ## The background lane
