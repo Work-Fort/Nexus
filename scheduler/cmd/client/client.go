@@ -724,6 +724,11 @@ func printTools(w io.Writer, f domain.JobFormat) {
 	if f.LocalImageName != "" && len(f.LocalImageTags) > 0 {
 		_, _ = fmt.Fprintf(w, "locally built images: %s:TAG, where TAG matches %s (never pulled)\n", f.LocalImageName, strings.Join(f.LocalImageTags, " or "))
 	}
+	for _, e := range f.Engines {
+		_, _ = fmt.Fprintf(w, "engine %s: image %s:TAG on the machine (never pulled); the baseline server is stopped while the job runs\n", e.Name, e.ImageName)
+		line("allowed flags", e.AllowedFlags)
+		line("model flags (a path in the models root)", e.ModelFlags)
+	}
 	for _, name := range names {
 		t := f.Tools[name]
 		_, _ = fmt.Fprintln(w, name)

@@ -504,3 +504,38 @@ func TestEngineJournalWindowReadsTheEngineUnit(t *testing.T) {
 		t.Errorf("journal record: %+v", rec)
 	}
 }
+
+// The queue's state says which engine runs for which job, whether it is healthy, and which
+// engines the daemon is configured for; it says nothing of an engine once the job is over.
+func TestQueueShowsTheEngine(t *testing.T) {
+	e := engineEnv(t)
+	ctx := context.Background()
+	e.add("q1", eng1, 5, "--spans", "3", "--sleep", "0.3")
+	var during *domain.QueueState
+	e.run(e.queueEmpty, func() {
+		var err error
+		if during, err = e.svc.Queue(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if during == nil || during.Engine == nil {
+		t.Fatalf("no engine in the state while the job ran: %+v", during)
+	}
+	eq(t, "engine", *during.Engine, domain.EngineStatus{Name: "llama-server", Job: "q1", ImageTag: "t1", Healthy: true})
+	eq(t, "engines", strings.Join(during.Engines, ","), "llama-server")
+	eq(t, "server stopped", during.ServerStopped, true)
+	after, err := e.svc.Queue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Engine != nil || after.ServerStopped {
+		t.Errorf("after the job: engine %+v, server stopped %v", after.Engine, after.ServerStopped)
+	}
+	f := e.svc.Describe(ctx)
+	if len(f.Engines) != 1 || f.Engines[0].Name != "llama-server" || f.Engines[0].ImageName != "localhost/llamacpp-test" {
+		t.Errorf("job format engines: %+v", f.Engines)
+	}
+	if b, _ := json.Marshal(f); strings.Contains(string(b), "/path/to") {
+		t.Error("the job format shows a path of the machine")
+	}
+}

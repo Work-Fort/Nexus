@@ -135,6 +135,12 @@ type Service struct {
 	imgMu   sync.Mutex
 	imgSeen map[string]imageSeen
 
+	// the last look at the engine's health (see engineStatus)
+	engMu      sync.Mutex
+	engAt      time.Time
+	engJob     string
+	engHealthy bool
+
 	baseMu    sync.Mutex
 	baseTried time.Time
 
@@ -514,6 +520,12 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.StoppedCompanions = ms.StoppedCompanions
 	q.ServerStopped = ms.ServerStopped
+	for _, name := range domain.KnownEngines() {
+		if s.cfg.Policy.Engine(name) != nil {
+			q.Engines = append(q.Engines, name)
+		}
+	}
+	q.Engine = s.engineStatus(ctx, ms)
 	if len(ms.ImageID) >= 12 && !ms.ServerStopped {
 		q.InstalledImageID = ms.ImageID[:12]
 	}

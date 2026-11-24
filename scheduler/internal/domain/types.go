@@ -480,6 +480,10 @@ type QueueState struct {
 	// is the id of the image the server was last started from (12 characters).
 	ServerStopped    bool   `json:"server_stopped,omitempty"`
 	InstalledImageID string `json:"installed_image_id,omitempty"`
+	// Engines: the names of the engines this daemon is configured for. Engine: the engine
+	// that runs now, for the job that owns it (the baseline server is then stopped).
+	Engines []string      `json:"engines,omitempty"`
+	Engine  *EngineStatus `json:"engine,omitempty"`
 	// UnitSHA is the sha256 (12 characters) of the unit that is installed, whatever its kind.
 	UnitSHA             string     `json:"unit_sha,omitempty"`
 	InstalledState      string     `json:"installed_state,omitempty"`
@@ -515,6 +519,15 @@ type QueueState struct {
 	Reservation *Reservation `json:"reservation,omitempty"`
 	// Disk: the free space of each watched volume as last read; empty when none is watched.
 	Disk []DiskLine `json:"disk,omitempty"`
+}
+
+// EngineStatus is an engine that runs for a job. Healthy: it answered its health path at the
+// last look (a few seconds old at most); false while it loads.
+type EngineStatus struct {
+	Name     string `json:"name"`
+	Job      string `json:"job"`
+	ImageTag string `json:"image_tag,omitempty"`
+	Healthy  bool   `json:"healthy"`
 }
 
 // Reservation keeps the main lane for one owner for a while: the main-lane jobs of other

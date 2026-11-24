@@ -288,3 +288,32 @@ func (r *Runner) engineOwnerLives(work context.Context, id string) bool {
 	}
 	return false
 }
+
+// engineProbeEvery is how long an answer of the engine's health is trusted by the status.
+const engineProbeEvery = 3 * time.Second
+
+// engineStatus describes the engine that runs for a job, or nil. The health is asked of the
+// server at most every few seconds, whatever the number of pages that ask for the status.
+func (s *Service) engineStatus(ctx context.Context, ms domain.MachineState) *domain.EngineStatus {
+	if ms.EngineJob == "" {
+		return nil
+	}
+	job, err := s.store.GetJob(ctx, ms.EngineJob)
+	if err != nil || job.Spec.Server.Engine == "" {
+		return nil
+	}
+	st := &domain.EngineStatus{Name: job.Spec.Server.Engine, Job: job.ID, ImageTag: job.Spec.Server.ImageTag}
+	set := s.cfg.Policy.Engine(st.Name)
+	if set == nil {
+		return st
+	}
+	s.engMu.Lock()
+	defer s.engMu.Unlock()
+	if time.Since(s.engAt) > engineProbeEvery || s.engJob != job.ID {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		s.engHealthy, s.engAt, s.engJob = s.runner.srv.HealthyAt(c, set.HealthPath), time.Now(), job.ID
+		cancel()
+	}
+	st.Healthy = s.engHealthy
+	return st
+}
