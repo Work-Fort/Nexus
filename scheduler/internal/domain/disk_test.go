@@ -116,6 +116,8 @@ func TestDiskSettingsValidate(t *testing.T) {
 		{"a trailing slash", func(d *domain.DiskSettings) { d.Volumes[0].Path = "/mnt/" }, "disk.volumes[0].path"},
 		{"a newline in a path", func(d *domain.DiskSettings) { d.Roots[0].Path = "/mnt/a\nb" }, "disk.model_roots[0].path"},
 		{"a negative minimum", func(d *domain.DiskSettings) { d.Volumes[0].MinFreeGiB = -1 }, "disk.volumes[0].min_free_gib"},
+		{"a root on a volume", func(d *domain.DiskSettings) { d.Roots[0].Volume = "root" }, ""},
+		{"a root on an unknown volume", func(d *domain.DiskSettings) { d.Roots[0].Volume = "cold" }, `disk.model_roots[0].volume: "cold" is not one of disk.volumes`},
 		{"a duplicate volume", func(d *domain.DiskSettings) { d.Volumes = append(d.Volumes, d.Volumes[0]) }, `disk.volumes[1].name: "root" is used twice`},
 		{"a duplicate root", func(d *domain.DiskSettings) { d.Roots = append(d.Roots, d.Roots[0]) }, `disk.model_roots[1].name: "models" is used twice`},
 	}

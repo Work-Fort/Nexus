@@ -4,7 +4,7 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width).
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden).
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -313,6 +313,19 @@ test("screens", async ({ browser }) => {
       await p.locator("[data-card='disk-partials'][data-root='cold-models'] [data-action='show-partials']").click();
       await expect(p.locator("tr[data-partial]")).toHaveCount(8);
     });
+    // the cold volume out: muted "not mounted", no numbers, its model root not shown
+    k.setDiskFree(200, 2150, false);
+    await shotsDisk("r-disk-4-tab-cold-not-mounted", "#/disk", async (p) => {
+      await expect(p.locator("[data-card='disk-volume'][data-volume='cold']")).toHaveAttribute("data-status", "not_mounted");
+      await expect(p.locator("[data-field='root-unmounted']")).toBeVisible();
+    });
+    await shotsDisk("r-disk-5-queue-line-cold-not-mounted", "", async (p) => {
+      await expect(p.locator("[data-card='disk-line'] [data-volume='cold']")).toHaveAttribute("data-status", "not_mounted");
+    });
+    k.setDiskFree(44, 2150, true);
+    await expect(async () => {
+      expect((await k.api("GET", "/v1/disk")).volumes[1].status).toBe("ok");
+    }).toPass();
     await shotsDisk("r-disk-2-queue-line", "", async (p) => {
       await expect(p.locator("[data-card='disk-line'] [data-volume='root'] [data-field='disk-low']")).toBeVisible();
     });

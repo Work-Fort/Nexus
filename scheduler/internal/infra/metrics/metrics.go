@@ -221,12 +221,22 @@ func (s *scrape) Collect(ch chan<- prometheus.Metric) {
 	// the disks, when disk.volumes or disk.model_roots is set
 	if d, err := s.src.Disk(ctx); err == nil && d != nil && d.Enabled {
 		for _, v := range d.Volumes {
-			if v.Status != domain.VolumeUnknown && domain.IDLike(v.Name) {
-				gauge(ch, "nexus_disk_free_bytes", "Free space of a watched volume (disk.volumes) as last read.", float64(v.FreeBytes), "volume", v.Name)
+			if !domain.IDLike(v.Name) {
+				continue
+			}
+			if v.Status != domain.VolumeUnknown {
+				mounted := 1.0
+				if v.Status == domain.VolumeNotMounted {
+					mounted = 0
+				}
+				gauge(ch, "nexus_disk_mounted", "1 when a watched volume (disk.volumes) is a mount point, 0 when it is not mounted.", mounted, "volume", v.Name)
+			}
+			if v.Status != domain.VolumeUnknown && v.Status != domain.VolumeNotMounted {
+				gauge(ch, "nexus_disk_free_bytes", "Free space of a watched volume (disk.volumes) as last read. Absent while the volume is not mounted.", float64(v.FreeBytes), "volume", v.Name)
 			}
 		}
 		for _, r := range d.Roots {
-			if r.Error == "" && d.Scan.At != nil && domain.IDLike(r.Name) {
+			if r.Error == "" && !r.NotMounted && d.Scan.At != nil && domain.IDLike(r.Name) {
 				gauge(ch, "nexus_disk_partials_bytes", "Bytes of unfinished downloads (*.incomplete files) under a model root, as of the last scan.", float64(r.Partials.Bytes), "root", r.Name)
 			}
 		}

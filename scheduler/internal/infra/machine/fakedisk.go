@@ -18,7 +18,7 @@ import (
 //	hold.scan       while it exists a scan waits (a test can then ask for a second one)
 //	scans           one line per scan that started
 //
-// A path that is not in the file is unreadable (a volume with that path is "unknown"; a
+// An entry {"not_mounted": true} is a volume that is not mounted. A path that is not in the file is unreadable (a volume with that path is "unknown"; a
 // model root, an error).
 
 func (m *Fake) readJSON(name string, into any) error {

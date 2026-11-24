@@ -26,10 +26,12 @@ func quoteAll(paths []string) string {
 
 // freeScript reads size, used and available bytes of the filesystem of each path. The
 // answer is one marker line per path ("@@<index> ok" followed by the numbers, or
-// "@@<index> err"): paths never appear in the output, so no path can confuse the parser.
+// "@@<index> nomount" when the path is not a mount point, "@@<index> err"): paths never appear in the output, so no path can confuse the parser.
 func freeScript(paths []string) string {
-	return `i=0; for p in ` + quoteAll(paths) + `; do ` +
-		`if o=$(df -B1 --output=size,used,avail -- "$p" 2>/dev/null); then printf '@@%d ok\n' "$i"; printf '%s\n' "$o" | tail -n 1; ` +
+	return `m() { if command -v findmnt >/dev/null 2>&1; then findmnt -n -o TARGET --mountpoint "$1" >/dev/null 2>&1; else mountpoint -q "$1" 2>/dev/null; fi; }; ` +
+		`i=0; for p in ` + quoteAll(paths) + `; do ` +
+		`if [ "$p" != / ] && ! m "$p"; then printf '@@%d nomount\n' "$i"; ` +
+		`elif o=$(df -B1 --output=size,used,avail -- "$p" 2>/dev/null); then printf '@@%d ok\n' "$i"; printf '%s\n' "$o" | tail -n 1; ` +
 		`else printf '@@%d err\n' "$i"; fi; i=$((i+1)); done`
 }
 
@@ -94,9 +96,12 @@ func parseFree(out string, paths []string) ([]domain.VolumeFree, error) {
 			cur = -1
 			if len(f) == 2 {
 				if n, err := strconv.Atoi(f[0]); err == nil && n >= 0 && n < len(paths) {
-					if f[1] == "ok" {
+					switch f[1] {
+					case "ok":
 						cur = n
-					} else {
+					case "nomount":
+						res[n].NotMounted, res[n].Error = true, ""
+					default:
 						res[n].Error = "unreadable"
 					}
 				}

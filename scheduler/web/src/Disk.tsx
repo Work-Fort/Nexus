@@ -22,9 +22,9 @@ export function DiskLine() {
         <For each={lines()}>
           {(l) => (
             <span class="ls-diskline-volume" data-volume={l.name} data-status={l.status} title={l.status === "low" ? `Below the minimum of ${size(l.min_free_bytes)}` : undefined}>
-              <span class="ls-mono">{l.name}</span>{" "}
-              <span class="ls-num" data-field="disk-free">
-                {l.status === "unknown" ? "unknown" : `${size(l.free_bytes)} free`}
+              <span class="ls-mono">{l.name}</span>{l.status === "not_mounted" ? ":" : ""}{" "}
+              <span class={l.status === "not_mounted" ? "ls-muted" : "ls-num"} data-field="disk-free">
+                {l.status === "unknown" ? "unknown" : l.status === "not_mounted" ? "not mounted" : `${size(l.free_bytes)} free`}
               </span>
               <Show when={l.status === "low"}>
                 <span class="ls-diskline-low" data-field="disk-low">
@@ -42,7 +42,7 @@ export function DiskLine() {
 // Volume is one filesystem: a usage bar with the minimum marked, and the numbers.
 function Volume(props: { v: DiskVolume }) {
   const v = () => props.v;
-  const known = () => v().status !== "unknown" && v().size_bytes > 0;
+  const known = () => v().status !== "unknown" && v().status !== "not_mounted" && v().size_bytes > 0;
   const used = () => (known() ? Math.min(100, (v().used_bytes / v().size_bytes) * 100) : 0);
   // the minimum is marked where the free space reaches it: used past the mark means low
   const mark = () => (known() ? Math.max(0, Math.min(100, 100 - (v().min_free_bytes / v().size_bytes) * 100)) : 0);
@@ -54,10 +54,14 @@ function Volume(props: { v: DiskVolume }) {
         <span class="ls-grow" />
         <span class="ls-state" data-state={v().status === "low" ? "failed" : v().status === "ok" ? "ok" : "unknown"} data-field="volume-status">
           <i class="ls-dot" />
-          {v().status}
+          {v().status === "not_mounted" ? "not mounted" : v().status}
         </span>
       </header>
-      <Show when={known()} fallback={<p class="ls-muted ls-small">The free space could not be read{v().error ? ` (${v().error})` : ""}.</p>}>
+      <Show when={known()} fallback={
+          <p class="ls-muted ls-small" data-field="volume-unmounted">
+            {v().status === "not_mounted" ? `Not mounted: ${v().path} is not a mount point, so no free space is shown.` : `The free space could not be read${v().error ? ` (${v().error})` : ""}.`}
+          </p>
+        }>
         <div
           class="ls-usage"
           role="img"
@@ -222,12 +226,20 @@ function Root(props: { root: DiskRoot; scanned: boolean }) {
       meta={
         <span class="ls-mono" data-field="root-path">
           {r().path}
-          {props.scanned && !r().error ? ` · ${size(r().total_bytes)} · ${r().models.length} ${r().models.length === 1 ? "model" : "models"}` : ""}
+          {props.scanned && !r().error && !r().not_mounted ? ` · ${size(r().total_bytes)} · ${r().models.length} ${r().models.length === 1 ? "model" : "models"}` : ""}
         </span>
       }
       flush
     >
       <div data-root={r().name}>
+        <Show
+          when={!r().not_mounted}
+          fallback={
+            <p class="ls-muted ls-pad" data-field="root-unmounted">
+              not mounted (volume {r().volume})
+            </p>
+          }
+        >
         <Show
           when={props.scanned}
           fallback={<p class="ls-muted ls-pad" data-field="root-unscanned">Not scanned yet. The first scan runs when the daemon starts; Rescan runs one now.</p>}
@@ -238,6 +250,7 @@ function Root(props: { root: DiskRoot; scanned: boolean }) {
               <Models models={r().models} />
             </Show>
           </Show>
+        </Show>
         </Show>
       </div>
     </Panel>

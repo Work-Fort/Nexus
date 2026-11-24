@@ -51,7 +51,7 @@ const DISK_CONFIG = `disk:
     - {name: cold, path: /mnt/cold, min_free_gib: 100}
   model_roots:
     - {name: models, path: /models}
-    - {name: cold-models, path: /mnt/cold/models}
+    - {name: cold-models, path: /mnt/cold/models, volume: cold}
   scan_minutes: 15
 `;
 
@@ -110,9 +110,10 @@ export function diskFixture(machine: string) {
 
 // setDiskFree sets the free space the fake machine reports for the root volume (1.8 TiB) and
 // the cold volume (7.3 TiB), in GiB.
-export function setDiskFree(machine: string, rootGiB: number, coldGiB: number) {
+// With coldMounted false the cold volume is not a mount point (a removable disk that is out).
+export function setDiskFree(machine: string, rootGiB: number, coldGiB: number, coldMounted = true) {
   const vol = (sizeGiB: number, freeGiB: number) => ({ size_bytes: Math.round(sizeGiB * GiB), used_bytes: Math.round((sizeGiB - freeGiB) * GiB), free_bytes: Math.round(freeGiB * GiB) });
-  writeFileSync(join(machine, "disk_free.json"), JSON.stringify({ "/": vol(1.8 * 1024, rootGiB), "/mnt/cold": vol(7.3 * 1024, coldGiB) }));
+  writeFileSync(join(machine, "disk_free.json"), JSON.stringify({ "/": vol(1.8 * 1024, rootGiB), "/mnt/cold": coldMounted ? vol(7.3 * 1024, coldGiB) : { not_mounted: true } }));
 }
 
 export function jobDoc(id: string, server: unknown, priority: number, ...args: string[]) {
@@ -256,8 +257,8 @@ ${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${opti
   }
 
   // setDiskFree changes what the fake machine says is free (GiB on the root and the cold volume).
-  setDiskFree(rootGiB: number, coldGiB: number) {
-    setDiskFree(join(this.dir, "machine"), rootGiB, coldGiB);
+  setDiskFree(rootGiB: number, coldGiB: number, coldMounted = true) {
+    setDiskFree(join(this.dir, "machine"), rootGiB, coldGiB, coldMounted);
   }
 
   imagesPath() {

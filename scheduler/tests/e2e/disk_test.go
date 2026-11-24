@@ -284,3 +284,53 @@ func TestDiskOff(t *testing.T) {
 		t.Errorf("queue disk: %v", q["disk"])
 	}
 }
+
+// A volume that is not mounted (a removable disk): status not_mounted with no numbers, no
+// warning, its model root (which names the volume) is not scanned, a step that declares it is
+// refused with disk_unavailable, and the next poll after a mount shows it again.
+func TestDiskVolumeNotMounted(t *testing.T) {
+	d := diskDaemon(t, 500*gib, 500*gib)
+	cfg := filepath.Join(d.dir, "config", "nexus", "config.yaml")
+	b, err := os.ReadFile(cfg)
+	must(t, err)
+	must(t, os.WriteFile(cfg, []byte(strings.Replace(string(b), "{name: cold-models, path: /mnt/cold/models}", "{name: cold-models, path: /mnt/cold/models, volume: cold}", 1)), 0o600))
+	setCold := func(mounted bool) {
+		free := map[string]any{"size_bytes": 2000 * gib, "used_bytes": 1500 * gib, "free_bytes": 500 * gib}
+		cold := any(free)
+		if !mounted {
+			cold = map[string]any{"not_mounted": true}
+		}
+		b, _ := json.Marshal(map[string]any{"/": free, "/mnt/cold": cold})
+		must(t, os.WriteFile(filepath.Join(d.dir, "machine", "disk_free.json"), b, 0o600))
+	}
+	setCold(false)
+	d.Start()
+	m := d.waitDisk("the first scan", scanned)
+	cold := m["volumes"].([]any)[1].(map[string]any)
+	if cold["status"] != "not_mounted" || cold["free_bytes"] != 0.0 || cold["size_bytes"] != 0.0 {
+		t.Errorf("cold: %v", cold)
+	}
+	if r := m["model_roots"].([]any)[1].(map[string]any); r["not_mounted"] != true || r["volume"] != "cold" || r["error"] != nil {
+		t.Errorf("the root on cold: %v", r)
+	}
+	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "not mounted") || !strings.Contains(out, "model root cold-models (/mnt/cold/models): not mounted (volume cold)") {
+		t.Errorf("nexus disk: %d\n%s", code, out)
+	}
+	if _, text := d.scrape(t); !strings.Contains(text, `nexus_disk_mounted{volume="cold"} 0`) || strings.Contains(text, `nexus_disk_free_bytes{volume="cold"}`) {
+		t.Errorf("metrics: %v", metricLines(text, "nexus_disk"))
+	}
+	if code, out := d.API("POST", "/v1/jobs", diskStepJob("no-disk", `{"volume":"cold","expect_gib":1}`)); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	job := d.WaitJob("no-disk", "done", "failed")
+	_, full := d.API("GET", "/v1/jobs/no-disk", "")
+	run := full["run"].(map[string]any)
+	if job["state"] != "failed" || job["error"] != "disk_unavailable" || run["error_detail"] != "cold: not mounted at /mnt/cold" {
+		t.Errorf("job: %v detail %v", job, run["error_detail"])
+	}
+	d.WaitQueue("the baseline back", baselineIdle)
+	setCold(true)
+	d.waitDisk("cold mounted", func(m map[string]any) bool {
+		return m["volumes"].([]any)[1].(map[string]any)["status"] == "ok"
+	})
+}

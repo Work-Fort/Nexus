@@ -155,8 +155,9 @@ type Config struct {
 			MinFreeGiB float64 `koanf:"min_free_gib"`
 		} `koanf:"volumes"`
 		ModelRoots []struct {
-			Name string `koanf:"name"`
-			Path string `koanf:"path"`
+			Name   string `koanf:"name"`
+			Path   string `koanf:"path"`
+			Volume string `koanf:"volume"`
 		} `koanf:"model_roots"`
 		ScanMinutes int `koanf:"scan_minutes"`
 	} `koanf:"disk"`
@@ -588,7 +589,7 @@ func (c *Config) DiskSettings() domain.DiskSettings {
 		d.Volumes = append(d.Volumes, domain.DiskVolume{Name: v.Name, Path: v.Path, MinFreeGiB: v.MinFreeGiB})
 	}
 	for _, r := range c.Disk.ModelRoots {
-		d.Roots = append(d.Roots, domain.DiskRoot{Name: r.Name, Path: r.Path})
+		d.Roots = append(d.Roots, domain.DiskRoot{Name: r.Name, Path: r.Path, Volume: r.Volume})
 	}
 	return d
 }

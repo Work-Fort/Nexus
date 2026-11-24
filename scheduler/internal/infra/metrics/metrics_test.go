@@ -402,10 +402,12 @@ func TestDiskSeries(t *testing.T) {
 			{Name: "root", Status: domain.VolumeLow, FreeBytes: 44 << 30},
 			{Name: "cold", Status: domain.VolumeOK, FreeBytes: 500 << 30},
 			{Name: "gone", Status: domain.VolumeUnknown},
+			{Name: "usb", Status: domain.VolumeNotMounted},
 			{Name: "not an id!", Status: domain.VolumeOK, FreeBytes: 1},
 		},
 		Roots: []domain.DiskRootStatus{
 			{Name: "models", ModelRootScan: domain.ModelRootScan{Partials: domain.Partials{Bytes: 256 << 30}}},
+			{Name: "usbroot", NotMounted: true, Volume: "usb", ModelRootScan: domain.ModelRootScan{Partials: domain.Partials{Bytes: 9}}},
 			{Name: "missing", ModelRootScan: domain.ModelRootScan{Error: "not a directory"}},
 		}}
 	text := scrapeText(t, m, &fakeSource{q: idle(), disk: d})
@@ -414,6 +416,11 @@ func TestDiskSeries(t *testing.T) {
 	has(t, text, `nexus_disk_partials_bytes{root="models"} 2.74877906944e+11`)
 	has(t, text, `nexus_disk_scan_seconds 41.5`)
 	has(t, text, `nexus_disk_low_refusals_total 2`)
+	has(t, text, `nexus_disk_mounted{volume="root"} 1`)
+	has(t, text, `nexus_disk_mounted{volume="usb"} 0`)
+	if got := series(text, "nexus_disk_mounted"); len(got) != 3 {
+		t.Errorf("mounted series: %v", got)
+	}
 	if got := series(text, "nexus_disk_free_bytes"); len(got) != 2 {
 		t.Errorf("free-space series: %v", got)
 	}

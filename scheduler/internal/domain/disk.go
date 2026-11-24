@@ -36,11 +36,18 @@ const (
 	VolumeOK      = "ok"
 	VolumeLow     = "low"
 	VolumeUnknown = "unknown"
+	// VolumeNotMounted: the path is not a mount point (a removable disk that is not
+	// plugged in). No free space is reported for it, and it raises no warning.
+	VolumeNotMounted = "not_mounted"
 )
 
 // CodeDiskLow is the error code of a step refused because its volume would be left with
 // less free space than its minimum.
 const CodeDiskLow = "disk_low"
+
+// CodeDiskUnavailable is the error code of a step refused because the volume it declares
+// is not mounted.
+const CodeDiskUnavailable = "disk_unavailable"
 
 // ErrAlreadyScanning answers a rescan asked for while a scan runs.
 var ErrAlreadyScanning = errors.New("already scanning")
@@ -59,6 +66,9 @@ type DiskVolume struct {
 type DiskRoot struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// Volume, when set, names the volume the root lives on: while that volume is not
+	// mounted the root is not scanned. Empty: the root is always scanned.
+	Volume string `json:"volume,omitempty"`
 }
 
 // DiskSettings is what the daemon watches. The zero value watches nothing.
@@ -127,6 +137,8 @@ func (d DiskSettings) Validate() error {
 			return fmt.Errorf("%s.name: %q is used twice", w, r.Name)
 		case !ValidDiskPath(r.Path):
 			return fmt.Errorf("%s.path: a clean absolute path without control characters", w)
+		case r.Volume != "" && !names[r.Volume]:
+			return fmt.Errorf("%s.volume: %q is not one of disk.volumes", w, r.Volume)
 		}
 		roots[r.Name] = true
 	}
@@ -188,6 +200,11 @@ func FmtGiB(g float64) string {
 	return strconv.FormatFloat(math.Round(g*10)/10, 'f', -1, 64)
 }
 
+// DiskUnavailableDetail is the detail of a step refused because its volume is not mounted.
+func DiskUnavailableDetail(volume, path string) string {
+	return volume + ": not mounted at " + path
+}
+
 // DiskGuard decides whether a step that will write expectGiB may start on a volume with
 // freeBytes free and a minimum of minFreeGiB. When it may not, detail says why.
 func DiskGuard(volume string, freeBytes int64, minFreeGiB, expectGiB float64) (ok bool, detail string) {
@@ -208,6 +225,8 @@ type VolumeFree struct {
 	UsedBytes int64  `json:"used_bytes"`
 	FreeBytes int64  `json:"free_bytes"`
 	Error     string `json:"error,omitempty"`
+	// NotMounted: the path is not a mount point, so there is no free space to report.
+	NotMounted bool `json:"not_mounted,omitempty"`
 }
 
 // VariantScan is a directory at depth 2 of a model root.
@@ -278,6 +297,11 @@ type VolumeStatus struct {
 // the latest scan.
 type DiskRootStatus struct {
 	Name string `json:"name"`
+	// Volume is the volume the root lives on, when the configuration says so; NotMounted
+	// is set while that volume is not mounted (the root is then not scanned and its old
+	// numbers are not shown).
+	Volume     string `json:"volume,omitempty"`
+	NotMounted bool   `json:"not_mounted,omitempty"`
 	ModelRootScan
 }
 

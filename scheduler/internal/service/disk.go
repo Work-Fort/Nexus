@@ -53,6 +53,7 @@ type diskWatch struct {
 	vols     []domain.VolumeStatus
 	readAt   time.Time
 	warned   map[string]bool // volumes whose low warning stands until they recover
+	remount  bool            // a volume came back since the last scan: its roots are due
 	scan     storedScan
 	scanning bool
 	ctx      context.Context // the scans' lifetime: the daemon's
@@ -103,6 +104,10 @@ func (w *diskWatch) load(ctx context.Context) {
 // status is a volume's status from a reading.
 func volumeStatus(v domain.DiskVolume, f domain.VolumeFree) domain.VolumeStatus {
 	s := domain.VolumeStatus{Name: v.Name, Path: v.Path, MinFreeGiB: v.MinFreeGiB, MinFreeBytes: int64(v.MinFreeGiB * float64(domain.GiB))}
+	if f.NotMounted {
+		s.Status = domain.VolumeNotMounted
+		return s
+	}
 	if f.Error != "" {
 		s.Status, s.Error = domain.VolumeUnknown, f.Error
 		return s
@@ -146,6 +151,9 @@ func (w *diskWatch) poll(ctx context.Context) error {
 	flagsChanged := false
 	changed := len(old) != len(vols)
 	for i, v := range vols {
+		if i < len(old) && old[i].Status == domain.VolumeNotMounted && v.Status != domain.VolumeNotMounted && v.Status != domain.VolumeUnknown {
+			w.remount = true
+		}
 		if i < len(old) && (old[i].Status != v.Status || old[i].FreeBytes/(domain.GiB/10) != v.FreeBytes/(domain.GiB/10)) {
 			changed = true
 		}
@@ -211,7 +219,7 @@ func (w *diskWatch) tick(ctx context.Context) {
 	}
 	w.mu.Lock()
 	w.load(ctx)
-	due := w.scan.At.IsZero() || w.now().Sub(w.scan.At) >= w.interval()
+	due := w.scan.At.IsZero() || w.remount || w.now().Sub(w.scan.At) >= w.interval()
 	w.mu.Unlock()
 	if due {
 		_ = w.startScan(ctx)
@@ -267,16 +275,54 @@ func (w *diskWatch) startScan(ctx context.Context) error {
 	return nil
 }
 
+// rootNotMounted reports whether the root's volume is known not to be mounted. Called
+// with mu held.
+func (w *diskWatch) rootNotMounted(r domain.DiskRoot) bool {
+	if r.Volume == "" || len(w.vols) != len(w.set.Volumes) {
+		return false
+	}
+	for i, v := range w.set.Volumes {
+		if v.Name == r.Volume {
+			return w.vols[i].Status == domain.VolumeNotMounted
+		}
+	}
+	return false
+}
+
 // scanNow runs one scan and keeps the result. The caller has set scanning.
 func (w *diskWatch) scanNow(ctx context.Context) {
-	roots := make([]string, len(w.set.Roots))
+	// A root on a volume that is not mounted is left out: it would measure the empty
+	// mount point. It stays in the result as an empty entry.
+	w.mu.Lock()
+	w.remount = false
+	var roots []string
+	var at []int
 	for i, r := range w.set.Roots {
-		roots[i] = r.Path
+		if w.rootNotMounted(r) {
+			continue
+		}
+		roots = append(roots, r.Path)
+		at = append(at, i)
 	}
+	w.mu.Unlock()
 	began := w.now()
-	res, err := w.rd.Scan(ctx, roots)
-	if err == nil && len(res) != len(roots) {
-		err = fmt.Errorf("%w (scan of the wrong length)", domain.ErrMachine)
+	var got []domain.ModelRootScan
+	var err error
+	if len(roots) > 0 {
+		got, err = w.rd.Scan(ctx, roots)
+		if err == nil && len(got) != len(roots) {
+			err = fmt.Errorf("%w (scan of the wrong length)", domain.ErrMachine)
+		}
+	}
+	var res []domain.ModelRootScan
+	if err == nil {
+		res = make([]domain.ModelRootScan, len(w.set.Roots))
+		for i, r := range w.set.Roots {
+			res[i] = domain.ModelRootScan{Path: r.Path, Models: []domain.ModelScan{}, Partials: domain.Partials{Largest: []domain.PartialFile{}}}
+		}
+		for k, i := range at {
+			res[i] = got[k]
+		}
 	}
 	w.mu.Lock()
 	s := storedScan{At: w.now(), Seconds: w.now().Sub(began).Seconds(), Roots: w.scan.Roots}
@@ -322,7 +368,12 @@ func (w *diskWatch) status(ctx context.Context) *domain.DiskStatus {
 		st.Scan.At, st.Scan.Seconds = &t, w.scan.Seconds
 	}
 	for i, r := range w.set.Roots {
-		rs := domain.DiskRootStatus{Name: r.Name, ModelRootScan: domain.ModelRootScan{Path: r.Path, Models: []domain.ModelScan{}, Partials: domain.Partials{Largest: []domain.PartialFile{}}}}
+		rs := domain.DiskRootStatus{Name: r.Name, Volume: r.Volume, ModelRootScan: domain.ModelRootScan{Path: r.Path, Models: []domain.ModelScan{}, Partials: domain.Partials{Largest: []domain.PartialFile{}}}}
+		if w.rootNotMounted(r) {
+			rs.NotMounted = true // the old numbers are not shown: the disk is not there
+			st.Roots = append(st.Roots, rs)
+			continue
+		}
 		if i < len(w.scan.Roots) && w.scan.Roots[i].Path == r.Path {
 			rs.ModelRootScan = w.scan.Roots[i]
 			if rs.Models == nil {
@@ -365,6 +416,9 @@ func (w *diskWatch) guard(ctx context.Context, d *domain.StepDisk) (code, detail
 		return CodeDiskUnreadable, fmt.Sprintf("%s: the volume is not configured on this daemon", d.Volume)
 	}
 	free, err := w.rd.Free(ctx, []string{vol.Path})
+	if err == nil && len(free) == 1 && free[0].NotMounted {
+		return domain.CodeDiskUnavailable, domain.DiskUnavailableDetail(vol.Name, vol.Path)
+	}
 	if err != nil || len(free) != 1 || free[0].Error != "" {
 		return CodeDiskUnreadable, fmt.Sprintf("%s: the free space could not be read", d.Volume)
 	}

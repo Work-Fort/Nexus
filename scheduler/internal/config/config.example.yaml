@@ -156,6 +156,9 @@ gpu_clocks:
 #   model_roots  directories that hold models, laid out as <root>/<model>/<variant>/...
 #                A scan (nice and ionice, at most 10 minutes) measures each model and
 #                variant and finds unfinished downloads (*.incomplete files, .cache directories).
+#                An optional volume: <name> says which volume the root lives on; while that
+#                volume is not mounted (a removable disk) the root is not scanned.
+#                Every volume is checked to be a mount point; "/" always is.
 #   scan_minutes how often the full scan runs, 1 to 1440 (default 15). The Rescan action
 #                runs one at once.
 disk:
@@ -164,7 +167,7 @@ disk:
 #    - {name: cold, path: /mnt/cold, min_free_gib: 100}
   model_roots: []
 #    - {name: models, path: /models}
-#    - {name: cold-models, path: /mnt/cold/models}
+#    - {name: cold-models, path: /mnt/cold/models, volume: cold}
   scan_minutes: 15
 
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.

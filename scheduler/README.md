@@ -1336,7 +1336,7 @@ disk:
     - {name: cold, path: /mnt/cold, min_free_gib: 100}
   model_roots:              # directories that hold models: <root>/<model>/<variant>/...
     - {name: models, path: /models}
-    - {name: cold-models, path: /mnt/cold/models}
+    - {name: cold-models, path: /mnt/cold/models, volume: cold}   # volume: optional, see below
   scan_minutes: 15          # 1 to 1440: the full size scan; free space is read on every poll
 ```
 
@@ -1344,6 +1344,13 @@ Names are letters, digits, `.`, `_` and `-` (at most 32) and are unique within t
 is absolute and clean, without control characters (a space or a quote is fine: every path is
 quoted where it is used); `min_free_gib` is 0 to 100000. `scan_minutes` defaults to 15; written as
 0 it is refused. The daemon refuses to start with a bad block.
+
+A volume can be absent: a removable disk that is mounted by hand or by the desktop, with no
+`fstab` entry. Every volume is therefore checked to be a mount point, not just a path that
+exists (an unmounted path would report the free space of the filesystem above it). `/` is always
+one. A model root may name the volume it lives on with `volume: <name>` (it must be one of
+`disk.volumes`); while that volume is not mounted the root is not scanned. A root without
+`volume` is always scanned.
 
 ### What is read, and how
 
@@ -1353,7 +1360,11 @@ for tests), behind the vendor-neutral port `domain.DiskReader` (`Free` and `Scan
 - **Free space**, on every poll of the runner (`runner.idle_poll`), cheap, cached:
   `df -B1 --output=size,used,avail -- PATH` for each volume. The paths are single-quoted words in a
   fixed script (`'` becomes `'\''`), and df's answer carries no path, so no file name can confuse
-  the parser. A volume that cannot be read has status `unknown` and no numbers.
+  the parser. A volume that cannot be read has status `unknown` and no numbers. Before the `df`,
+each volume other than `/` is checked with `findmnt -n -o TARGET --mountpoint PATH` (or
+`mountpoint -q PATH` where `findmnt` is missing), quoted the same way. A path that is not a
+mount point has status `not_mounted`: no numbers, no warning, no error. When it is mounted
+again the next poll shows it, and its model roots are scanned at once.
 - **The scan**, every `scan_minutes` and on demand: for each model root, under
   `nice -n 19 ionice -c3 timeout -k 10 600`, so it never competes with a model load or a
   benchmark and never runs past 10 minutes:
@@ -1381,7 +1392,7 @@ answer; every size is in bytes:
 ```
 {"enabled": true,
  "volumes": [{"name", "path", "size_bytes", "used_bytes", "free_bytes", "min_free_bytes", "min_free_gib",
-              "status": "ok" | "low" | "unknown", "error"}],
+              "status": "ok" | "low" | "unknown" | "not_mounted", "error"}],
  "model_roots": [{"name", "path", "total_bytes", "error",
                   "models": [{"name", "bytes", "newest", "variants": [{"name", "bytes", "newest"}]}],
                   "partials": {"count", "bytes", "cache_bytes", "largest": [{"path", "bytes", "mtime"}]}}],
@@ -1421,7 +1432,9 @@ The step is not started: it fails with error code `disk_low` and the job's `erro
 example, "root: 180 GiB free, the step expects 120 GiB, which would leave 60 GiB, below the 100
 GiB minimum". The later steps are skipped, the job fails, and the usual restore happens. Exactly the
 minimum left is allowed. A step without `disk` is never checked. If the volume cannot be read the
-step is refused with the code `disk_unreadable`: the guard cannot say the step is safe. A step that
+step is refused with the code `disk_unreadable`: the guard cannot say the step is safe. If the
+volume is not mounted the step is refused with the code `disk_unavailable` and the detail
+"cold: not mounted at /mnt/cold" (the later steps are skipped and the job fails as for `disk_low`). A step that
 runs does not stop when the disk fills later; the guard is before the start, and the warning below
 is during.
 
@@ -1499,7 +1512,8 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_step_min_mem_available_bytes` | `job_id`, `step` | least available memory seen in the step |
 | `nexus_mem_available_bytes` | | the guard's last reading; absent while no step runs |
 | `nexus_notifications_pending` | | |
-| `nexus_disk_free_bytes` | `volume` | free space of a watched volume (`disk.volumes`) as last read; absent while the volume cannot be read |
+| `nexus_disk_free_bytes` | `volume` | free space of a watched volume (`disk.volumes`) as last read; absent while the volume cannot be read or is not mounted |
+| `nexus_disk_mounted` | `volume` | 1 when a watched volume is a mount point, 0 when it is not mounted; absent while it cannot be read |
 | `nexus_disk_partials_bytes` | `root` | bytes of unfinished downloads (`*.incomplete`) under a model root, as of the last scan; absent before the first scan and while the root cannot be scanned |
 | `nexus_disk_scan_seconds` | | how long the last full scan took |
 

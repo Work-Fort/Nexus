@@ -48,12 +48,13 @@ func TestDiskBlockIsRead(t *testing.T) {
 
 func TestDiskValidation(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, want string }{
-		"scan 0 written":      {"disk:\n  scan_minutes: 0\n", "disk.scan_minutes"},
-		"scan too large":      {"disk:\n  scan_minutes: 1441\n", "disk.scan_minutes"},
-		"a relative path":     {"disk:\n  volumes: [{name: root, path: mnt, min_free_gib: 1}]\n", "disk.volumes[0].path"},
-		"a bad name":          {"disk:\n  model_roots: [{name: \"a b\", path: /m}]\n", "disk.model_roots[0].name"},
-		"a negative minimum":  {"disk:\n  volumes: [{name: root, path: /, min_free_gib: -1}]\n", "min_free_gib"},
-		"the same name twice": {"disk:\n  volumes: [{name: root, path: /}, {name: root, path: /mnt}]\n", "used twice"},
+		"scan 0 written":              {"disk:\n  scan_minutes: 0\n", "disk.scan_minutes"},
+		"scan too large":              {"disk:\n  scan_minutes: 1441\n", "disk.scan_minutes"},
+		"a relative path":             {"disk:\n  volumes: [{name: root, path: mnt, min_free_gib: 1}]\n", "disk.volumes[0].path"},
+		"a bad name":                  {"disk:\n  model_roots: [{name: \"a b\", path: /m}]\n", "disk.model_roots[0].name"},
+		"a negative minimum":          {"disk:\n  volumes: [{name: root, path: /, min_free_gib: -1}]\n", "min_free_gib"},
+		"a root on an unknown volume": {"disk:\n  volumes: [{name: root, path: /}]\n  model_roots: [{name: m, path: /m, volume: cold}]\n", "disk.model_roots[0].volume"},
+		"the same name twice":         {"disk:\n  volumes: [{name: root, path: /}, {name: root, path: /mnt}]\n", "used twice"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := load(t, tc.doc)

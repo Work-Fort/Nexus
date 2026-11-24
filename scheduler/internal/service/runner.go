@@ -1419,7 +1419,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			if rec.Error == domain.CodeYieldLimit {
 				stopped = domain.CodeYieldLimit // too many yields: the job ends here, the later steps do not run
 			}
-			if rec.Error == domain.CodeDiskLow || rec.Error == CodeDiskUnreadable {
+			if rec.Error == domain.CodeDiskLow || rec.Error == CodeDiskUnreadable || rec.Error == domain.CodeDiskUnavailable {
 				stopped = rec.Error // the disk guard refused the step: the later steps do not run
 			}
 			// A graceful pause that waited for the step to end takes effect here, between

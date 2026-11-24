@@ -214,7 +214,7 @@ export interface DiskLine {
   name: string;
   free_bytes: number;
   min_free_bytes: number;
-  status: "ok" | "low" | "unknown";
+  status: "ok" | "low" | "unknown" | "not_mounted";
 }
 
 // GET /v1/disk: every size is in bytes.
@@ -226,7 +226,7 @@ export interface DiskVolume {
   free_bytes: number;
   min_free_bytes: number;
   min_free_gib: number;
-  status: "ok" | "low" | "unknown";
+  status: "ok" | "low" | "unknown" | "not_mounted";
   error?: string;
 }
 export interface DiskVariant {
@@ -245,6 +245,8 @@ export interface DiskPartial {
 export interface DiskRoot {
   name: string;
   path: string;
+  volume?: string; // the volume it lives on, when the configuration says so
+  not_mounted?: boolean; // that volume is not mounted: the root is not scanned
   total_bytes: number;
   models: DiskModel[];
   partials: { count: number; bytes: number; cache_bytes: number; largest: DiskPartial[] };

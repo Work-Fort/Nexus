@@ -523,7 +523,7 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 		if rec.Error == domain.CodeYieldLimit {
 			stopped = domain.CodeYieldLimit
 		}
-		if rec.Error == domain.CodeDiskLow || rec.Error == CodeDiskUnreadable {
+		if rec.Error == domain.CodeDiskLow || rec.Error == CodeDiskUnreadable || rec.Error == domain.CodeDiskUnavailable {
 			stopped = rec.Error
 		}
 		if req := r.pauseRequest(work, job); req != nil && stopped == "" {

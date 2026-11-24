@@ -39,6 +39,9 @@ func TestDiskScriptsBuildTheExpectedCommands(t *testing.T) {
 	for _, want := range []string{
 		`for p in '/' '/mnt/my disk' '/mnt/it'\''s'; do `,
 		`df -B1 --output=size,used,avail -- "$p"`,
+		`findmnt -n -o TARGET --mountpoint "$1"`,
+		`mountpoint -q "$1"`,
+		`if [ "$p" != / ] && ! m "$p"; then printf '@@%d nomount\n' "$i"`,
 		`printf '@@%d err\n' "$i"`,
 	} {
 		if !strings.Contains(free, want) {
@@ -66,8 +69,8 @@ func TestDiskScriptsBuildTheExpectedCommands(t *testing.T) {
 }
 
 func TestParseFree(t *testing.T) {
-	paths := []string{"/", "/mnt/cold", "/gone"}
-	out := "@@0 ok\n1968351641600 1921051770880 47299870720\n@@1 ok\n 8001563222016  7500000000000  501563222016 \n@@2 err\n"
+	paths := []string{"/", "/mnt/cold", "/gone", "/mnt/usb"}
+	out := "@@0 ok\n1968351641600 1921051770880 47299870720\n@@1 ok\n 8001563222016  7500000000000  501563222016 \n@@2 err\n@@3 nomount\n"
 	got, err := parseFree(out, paths)
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +79,7 @@ func TestParseFree(t *testing.T) {
 		{Path: "/", SizeBytes: 1968351641600, UsedBytes: 1921051770880, FreeBytes: 47299870720},
 		{Path: "/mnt/cold", SizeBytes: 8001563222016, UsedBytes: 7500000000000, FreeBytes: 501563222016},
 		{Path: "/gone", Error: "unreadable"},
+		{Path: "/mnt/usb", NotMounted: true},
 	}
 	for i := range want {
 		if got[i] != want[i] {
@@ -277,18 +281,22 @@ func TestShellFreeOverRealPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := localDisk(t)
-	got, err := m.Free(context.Background(), []string{base, odd, filepath.Join(base, "nope")})
+	got, err := m.Free(context.Background(), []string{"/", "/dev", base, odd, filepath.Join(base, "nope")})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// "/" always is a mount point, and so is /dev; a directory that merely exists is not
+	// (it would otherwise report the free space of the filesystem above it)
 	for i := 0; i < 2; i++ {
 		v := got[i]
-		if v.Error != "" || v.SizeBytes <= 0 || v.FreeBytes <= 0 || v.UsedBytes <= 0 || v.FreeBytes > v.SizeBytes {
+		if v.Error != "" || v.NotMounted || v.SizeBytes <= 0 || v.FreeBytes <= 0 || v.FreeBytes > v.SizeBytes {
 			t.Errorf("[%d] %+v", i, v)
 		}
 	}
-	if got[2].Error == "" || got[2].FreeBytes != 0 {
-		t.Errorf("a missing path: %+v", got[2])
+	for i := 2; i < 5; i++ {
+		if !got[i].NotMounted || got[i].Error != "" || got[i].FreeBytes != 0 || got[i].SizeBytes != 0 {
+			t.Errorf("[%d] a directory that is not a mount point: %+v", i, got[i])
+		}
 	}
 	if _, err := m.Free(context.Background(), []string{"relative"}); err == nil {
 		t.Error("a relative path was accepted")
@@ -318,6 +326,11 @@ func TestFakeDisk(t *testing.T) {
 	got, err = f.Free(context.Background(), []string{"/", "/other"})
 	if err != nil || got[0].FreeBytes != 600 || got[0].Path != "/" || got[1].Error == "" {
 		t.Fatalf("free: %+v %v", got, err)
+	}
+	put("disk_free.json", `{"/": {"size_bytes": 1000, "used_bytes": 400, "free_bytes": 600}, "/mnt/usb": {"not_mounted": true}}`)
+	got, err = f.Free(context.Background(), []string{"/", "/mnt/usb"})
+	if err != nil || got[0].NotMounted || !got[1].NotMounted || got[1].Error != "" || got[1].Path != "/mnt/usb" {
+		t.Fatalf("free with a volume not mounted: %+v %v", got, err)
 	}
 	put("disk_scan.json", `{"/models": {"total_bytes": 50, "models": [{"name": "m", "bytes": 50, "variants": []}], "partials": {"count": 1, "bytes": 5}}}`)
 	put("hold.scan", "")

@@ -565,7 +565,7 @@ With no arguments the reservation in force is shown.`,
 
 	var dsk struct{ rescan, asJSON bool }
 	diskCmd := &cobra.Command{Use: "disk", Short: "Show the watched volumes and the models on disk (--rescan: measure the model roots again first)", Args: cobra.NoArgs,
-		Long: `Show what the daemon watches on the test machine's disks: each volume's size, used and free space against its minimum (status ok, low or unknown), and for each model root the size of each model and variant, and the unfinished downloads (*.incomplete files and .cache directories) with the ten largest.
+		Long: `Show what the daemon watches on the test machine's disks: each volume's size, used and free space against its minimum (status ok, low, unknown or not_mounted), and for each model root the size of each model and variant, and the unfinished downloads (*.incomplete files and .cache directories) with the ten largest.
 The sizes of the model roots are as of the last scan (every disk.scan_minutes). --rescan starts a scan now and waits for it (a scan can take minutes); it is refused while one is already running. This only reads: nothing is deleted. --json prints the answer as the API gives it (sizes in bytes).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if dsk.rescan {
@@ -637,6 +637,10 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, "VOLUME\tPATH\tSIZE\tUSED\tFREE\tMIN FREE\tSTATUS")
 		for _, v := range st.Volumes {
+			if v.Status == domain.VolumeNotMounted {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t-\t-\t-\t%s GiB\tnot mounted\n", v.Name, v.Path, domain.FmtGiB(v.MinFreeGiB))
+				continue
+			}
 			if v.Status == domain.VolumeUnknown {
 				_, _ = fmt.Fprintf(tw, "%s\t%s\t-\t-\t-\t%s GiB\t%s (%s)\n", v.Name, v.Path, domain.FmtGiB(v.MinFreeGiB), v.Status, v.Error)
 				continue
@@ -647,6 +651,10 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 	}
 	for _, r := range st.Roots {
 		_, _ = fmt.Fprintf(w, "\nmodel root %s (%s)", r.Name, r.Path)
+		if r.NotMounted {
+			_, _ = fmt.Fprintf(w, ": not mounted (volume %s)\n", r.Volume)
+			continue
+		}
 		if st.Scan.At == nil {
 			_, _ = fmt.Fprintln(w, ": not scanned yet")
 			continue

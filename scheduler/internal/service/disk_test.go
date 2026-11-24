@@ -19,6 +19,7 @@ type stubDisk struct {
 	mu        sync.Mutex
 	free      map[string]int64
 	unreadble map[string]bool
+	unmounted map[string]bool // paths that are not mount points
 	scanRes   []domain.ModelRootScan
 	scanErr   error
 	gate      chan struct{} // while non-nil, a scan waits for it to close
@@ -35,6 +36,10 @@ func (s *stubDisk) Free(_ context.Context, paths []string) ([]domain.VolumeFree,
 	s.frees++
 	out := make([]domain.VolumeFree, len(paths))
 	for i, p := range paths {
+		if s.unmounted[p] {
+			out[i] = domain.VolumeFree{Path: p, NotMounted: true}
+			continue
+		}
 		if s.unreadble[p] {
 			out[i] = domain.VolumeFree{Path: p, Error: "unreadable"}
 			continue

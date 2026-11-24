@@ -2009,3 +2009,57 @@ test("42 without disk settings the tab says so and the queue page has no disk li
   await expect(button(page, "rescan")).toHaveCount(0);
   await expect(page.locator("[data-card='disk-volume']")).toHaveCount(0);
 });
+
+test("43 a volume that is not mounted: muted on the page, no free space, its root not shown, and back when mounted", async ({ page }) => {
+  const s = await Daemon.create({ disk: true });
+  try {
+    s.setDiskFree(200, 2150, false); // the removable disk is out; root has room
+    await page.goto(s.url + "/ui/#/disk");
+    const coldCard = page.locator("[data-card='disk-volume'][data-volume='cold']");
+    await expect(coldCard).toHaveAttribute("data-status", "not_mounted");
+    await expect(coldCard.locator("[data-field='volume-status']")).toHaveText("not mounted");
+    await expect(coldCard.locator("[data-field='volume-unmounted']")).toContainText("Not mounted");
+    await expect(coldCard.locator("[data-field='volume-free']")).toHaveCount(0);
+    await expect(coldCard.locator(".ls-usage")).toHaveCount(0);
+    await expect(coldCard.locator("[data-field='volume-short']")).toHaveCount(0);
+    // not the warning colour: the root card is not low either, and the cold card has no warning style
+    await expect(page.locator("[data-card='disk-volume'][data-volume='root']")).toHaveAttribute("data-status", "ok");
+    const root = page.locator("[data-card='disk-root'] [data-field='root-unmounted']");
+    await expect(root).toHaveText("not mounted (volume cold)");
+    await expect(page.locator("[data-card='disk-partials'][data-root='cold-models']")).toHaveCount(0);
+    await expect(page.locator("[data-root='cold-models'] tr[data-model]")).toHaveCount(0);
+    await expect(root).toHaveClass(/ls-muted/);
+    await expect(root).not.toHaveClass(/ls-low/);
+    await expect(coldCard.locator("[data-field='volume-status']")).toHaveAttribute("data-state", "unknown"); // not the failed (warning) state
+    // the queue page's line: "cold: not mounted", muted, and not counted as low
+    await page.goto(s.url + "/ui/");
+    const line = page.locator("[data-card='disk-line']");
+    await expect(line).toHaveAttribute("data-low", "false");
+    await expect(line.locator("[data-volume='cold']")).toHaveAttribute("data-status", "not_mounted");
+    await expect(line.locator("[data-volume='cold']")).toHaveText("cold: not mounted");
+    await expect(line.locator("[data-volume='cold'] [data-field='disk-low']")).toHaveCount(0);
+    // mounted again: the next poll shows the numbers and its root
+    s.setDiskFree(200, 2150, true);
+    await expect(line.locator("[data-volume='cold'] [data-field='disk-free']")).toHaveText("2.1 TiB free");
+    await page.goto(s.url + "/ui/#/disk");
+    await expect(page.locator("[data-card='disk-volume'][data-volume='cold'] [data-field='volume-free']")).toHaveText("2.1 TiB");
+    await expect(page.locator("[data-card='disk-partials'][data-root='cold-models']")).toHaveCount(1, { timeout: 30000 });
+    // no contrast or naming problems with the muted state, in both themes
+    s.setDiskFree(200, 2150, false);
+    await expect(page.locator("[data-card='disk-volume'][data-volume='cold']")).toHaveAttribute("data-status", "not_mounted");
+    const found: string[] = [];
+    for (const [w, h] of [[1360, 900], [420, 900]]) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        await page.waitForTimeout(400);
+        for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+          for (const n of v.nodes) found.push(`not mounted ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+      }
+    }
+    expect(found).toEqual([]);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
