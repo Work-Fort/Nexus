@@ -831,7 +831,53 @@ func (r *Runner) setGuard(mem, floor float64) {
 }
 
 // runStep runs one step under the guards and returns its outcome.
-func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobDeadline time.Time, att domain.StepProcess, sig laneSig) string {
+// jobGrace is the time a job gets when its time budget is used up already. It is what a job
+// that is resumed or taken over gets, so that it is never timed out the moment it starts.
+const jobGrace = time.Minute
+
+// jobClock is a job's time budget for one run of a step. The budget (guards.job_timeout_min)
+// counts only the time the job was running: its server's install and its steps, across
+// daemon restarts (RunRecord.RanSeconds). Time paused, yielded or waiting does not count.
+type jobClock struct {
+	limitMin float64       // guards.job_timeout_min
+	budget   time.Duration // the same, as a duration
+	ran      time.Duration // running time the job had before this run of the step
+	began    time.Time     // when this run of the step began
+}
+
+func newJobClock(job *domain.Job, now time.Time) jobClock {
+	m := job.Spec.Guards.JobTimeoutMin
+	return jobClock{
+		limitMin: m,
+		budget:   time.Duration(m * float64(time.Minute)),
+		ran:      time.Duration(job.Run.RanSeconds * float64(time.Second)),
+		began:    now,
+	}
+}
+
+// deadline is when the job's budget runs out: what is left of it, counted from began. A
+// budget that is used up already gets jobGrace.
+func (c jobClock) deadline() time.Time {
+	left := c.budget - c.ran
+	if left <= 0 {
+		left = jobGrace
+	}
+	return c.began.Add(left)
+}
+
+// detail is the error text of a job stopped by its time limit: the running time used, and
+// the time that does not count (paused, yielded or waiting since the job first started).
+func (c jobClock) detail(now time.Time, started *time.Time) string {
+	ran := c.ran + now.Sub(c.began)
+	var notCounted time.Duration
+	if started != nil {
+		notCounted = max(now.Sub(*started)-ran, 0)
+	}
+	return fmt.Sprintf("job time limit %g min reached (%d min running, not counting %d min paused or waiting)",
+		c.limitMin, int(ran.Minutes()), int(notCounted.Minutes()))
+}
+
+func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, clock jobClock, att domain.StepProcess, sig laneSig) string {
 	step := job.Spec.Steps[i]
 	rec := &job.Run.Steps[i]
 	tool := r.cfg.Policy.Tools[step.Tool]
@@ -946,9 +992,17 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 		r.gpuSampling(work, gp, rec)
 	}
 
-	deadline := rec.StartedAt.Add(time.Duration(limit * float64(time.Minute)))
-	if jobDeadline.Before(deadline) {
-		deadline = jobDeadline
+	// The step's own limit counts from its start in this run: a step that was started now
+	// counts from its record's start, a step taken over from the takeover on. The job's
+	// limit is what its budget has left (see jobClock).
+	began := time.Now()
+	if att == nil && rec.StartedAt != nil {
+		began = *rec.StartedAt
+	}
+	deadline := began.Add(time.Duration(limit * float64(time.Minute)))
+	byJob := clock.deadline().Before(deadline)
+	if byJob {
+		deadline = clock.deadline()
 	}
 	timeout := time.NewTimer(time.Until(deadline))
 	defer timeout.Stop()
@@ -1097,6 +1151,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, jobD
 			}
 		case <-timeout.C:
 			why = domain.OutcomeTimeout
+			if byJob {
+				job.Run.ErrorDetail = clock.detail(time.Now(), job.StartedAt)
+			} else {
+				job.Run.ErrorDetail = fmt.Sprintf("step time limit %g min reached", limit)
+			}
 		case <-sig.pause:
 			r.readProgress(rec)
 			why = checkPause()
@@ -1243,6 +1302,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 	if todo && att == nil {
 		began := time.Now()
 		err := r.install(ctx, work, job)
+		job.Run.RanSeconds += time.Since(began).Seconds() // installing the server is running time
 		if err == nil && job.Run.Restarted {
 			job.Run.RestartSeconds = time.Since(began).Seconds()
 		}
@@ -1289,10 +1349,6 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			}
 			r.notify(work, topic, title+job.ID, body, 3)
 		}
-		jobDeadline := time.Now().Add(time.Duration(job.Spec.Guards.JobTimeoutMin * float64(time.Minute)))
-		if att != nil && job.StartedAt != nil {
-			jobDeadline = job.StartedAt.Add(time.Duration(job.Spec.Guards.JobTimeoutMin * float64(time.Minute)))
-		}
 		stopped := ""
 		for i := range job.Run.Steps {
 			rec := &job.Run.Steps[i]
@@ -1307,7 +1363,9 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			if att != nil && att.step == i {
 				taken = att.proc
 			}
-			outcome := r.runStep(ctx, work, job, i, jobDeadline, taken, r.mainSig())
+			clock := newJobClock(job, time.Now())
+			outcome := r.runStep(ctx, work, job, i, clock, taken, r.mainSig())
+			job.Run.RanSeconds += time.Since(clock.began).Seconds()
 			_ = r.store.UpdateJob(work, job)
 			if r.gpuTakeHalt() {
 				// the GPU clocks could not be put back: the job ends here and the runner halts
@@ -1402,6 +1460,9 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	body := map[string]any{"job": job.ID, "state": final.String(), "results": job.Run.Results, "exits": exits, "outcomes": outcomes}
 	if code != "" {
 		body["error"] = code
+	}
+	if job.Run.ErrorDetail != "" {
+		body["error_detail"] = job.Run.ErrorDetail
 	}
 	if j := job.Run.Journal; j != nil {
 		counts := map[string]any{}

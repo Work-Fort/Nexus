@@ -247,6 +247,17 @@ A job is one JSON document. See `examples/`.
 - `guards`: a step is stopped if the test machine's `MemAvailable` falls below
   `min_mem_available_gib` (default 6), or a time limit passes (defaults: 180 minutes per
   step, 720 per job).
+  - The **step's** limit (`step_timeout_min`, or the step's `timeout_min`) counts from the
+    step's start in this run. A step that yields and runs again starts its own clock.
+  - The **job's** limit (`job_timeout_min`) counts only the running time: the server's install
+    and the time its steps run. Time paused, yielded, waiting for a resume or pending after a
+    yield does not count, and a pause spends none of the budget: a job resumed after 25 hours
+    of pause still has what it had left. The running time is kept with the job and survives a
+    restart of the daemon. A job whose budget is used up when it starts again (a resume, or a
+    takeover after a restart) gets one minute, so it is never stopped at the moment it starts.
+  - A job stopped by its limit fails with `timeout`; its `run.error_detail` says the limit and
+    the running time used, for example "job time limit 720 min reached (721 min running, not
+    counting 1510 min paused or waiting)".
 - `notify`: `spans: false` posts only the start and the finish of the job.
 
 `nexus format` prints the format with the tools and limits this daemon allows;

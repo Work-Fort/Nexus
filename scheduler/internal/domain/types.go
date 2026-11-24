@@ -253,6 +253,14 @@ type RunRecord struct {
 	// limits.max_tool_yields of them fail the step with yield_limit.
 	Yields int    `json:"yields,omitempty"`
 	Final  string `json:"final,omitempty"` // the end state decided before the restore
+	// RanSeconds is the job's running time so far: its server's install and the time its
+	// steps ran. The job's time limit (guards.job_timeout_min) counts this, not the time it
+	// was paused, yielded or waiting, and it is kept across daemon restarts. It is added to
+	// when a step or the install ends.
+	RanSeconds float64 `json:"ran_seconds,omitempty"`
+	// ErrorDetail says why the job ended with its error code, where the code alone does
+	// not say it: a time limit names the running time used and the time not counted.
+	ErrorDetail string `json:"error_detail,omitempty"`
 }
 
 // Step outcomes.

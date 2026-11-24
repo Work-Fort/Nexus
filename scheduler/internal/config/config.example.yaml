@@ -118,7 +118,9 @@ runner:
   max_resumes: 2          # how often a job is resumed after runner restarts
   shutdown_timeout: 20m   # on stop the runner restores the baseline first
 
-# Guard defaults for jobs that set none.
+# Guard defaults for jobs that set none. The time limits count running time only: a step's
+# counts from its start (a rerun after a yield starts its own), a job's counts the time its
+# install and its steps run, not the time it is paused, yielded or waiting.
 guards:
   min_mem_available_gib: 6
   step_timeout_min: 180

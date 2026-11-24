@@ -485,10 +485,6 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 	for _, rec := range job.Run.Steps {
 		todo = todo || !rec.Final()
 	}
-	jobDeadline := time.Now().Add(time.Duration(job.Spec.Guards.JobTimeoutMin * float64(time.Minute)))
-	if att != nil && job.StartedAt != nil {
-		jobDeadline = job.StartedAt.Add(time.Duration(job.Spec.Guards.JobTimeoutMin * float64(time.Minute)))
-	}
 	stopped := ""
 	for i := range job.Run.Steps {
 		rec := &job.Run.Steps[i]
@@ -503,7 +499,9 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 		if att != nil && att.step == i {
 			taken = att.proc
 		}
-		outcome := r.runStep(ctx, work, job, i, jobDeadline, taken, sig)
+		clock := newJobClock(job, time.Now())
+		outcome := r.runStep(ctx, work, job, i, clock, taken, sig)
+		job.Run.RanSeconds += time.Since(clock.began).Seconds()
 		_ = r.store.UpdateJob(work, job)
 		switch outcome {
 		case outcomeLeft, domain.OutcomeInterrupted:
