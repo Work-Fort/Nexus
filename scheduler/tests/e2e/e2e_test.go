@@ -124,12 +124,12 @@ func TestMCPBridge(t *testing.T) {
 	}
 	for _, want := range []string{"job_format", "job_validate", "job_render", "job_submit", "job_list", "job_get", "job_cancel", "job_pause", "job_resume", "job_reprioritize", "job_move", "job_requeue",
 		"state_list", "state_get", "state_set", "state_remove", "state_apply", "state_set_default",
-		"queue_status", "queue_order", "queue_wait", "queue_pause", "queue_resume", "queue_reserve", "queue_unreserve"} {
+		"queue_status", "queue_order", "queue_wait", "queue_pause", "queue_resume", "queue_reserve", "queue_unreserve", "disk_status"} {
 		if !names[want] {
 			t.Errorf("tool %s is missing", want)
 		}
 	}
-	if len(tools) != 25 {
+	if len(tools) != 26 {
 		t.Errorf("%d tools", len(tools))
 	}
 
