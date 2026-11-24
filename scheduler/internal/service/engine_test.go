@@ -172,6 +172,34 @@ func TestEngineJobRefusedWithoutConfigOrImage(t *testing.T) {
 	eq(t, "stops of the baseline server", e.read("stops"), "") // the baseline server was never touched
 }
 
+// A step that fails (and one that exits non-zero while another follows): the job fails, the
+// engine is stopped, the baseline server is restored, and the next job does not find the
+// engine running.
+func TestEngineStoppedAndGufoRestoredWhenAStepFails(t *testing.T) {
+	e := engineEnv(t)
+	e.add("bad", eng1, 5, "--spans", "1", "--exit", "3")
+	e.runAll()
+	j := e.job("bad")
+	eq(t, "state", j.State, domain.JobFailed)
+	if j.Run.Engine != "llama-server" {
+		t.Errorf("run record engine = %q", j.Run.Engine)
+	}
+	eq(t, "starts", e.engineCount("start"), 1)
+	eq(t, "stops", e.engineCount("stop"), 1)
+	e.engineGone()
+	e.assertBaseline()
+	if e.health() != 200 {
+		t.Errorf("the baseline server does not answer: %d", e.health())
+	}
+	// the next engine job starts its engine afresh after the failure
+	e.add("good", eng1, 0, "--spans", "1")
+	e.runAll()
+	eq(t, "state", e.job("good").State, domain.JobDone)
+	eq(t, "starts", e.engineCount("start"), 2)
+	e.engineGone()
+	e.assertBaseline()
+}
+
 // An engine that never answers: the job fails with engine_health_timeout, the engine is
 // stopped, the baseline server comes back, no step ran.
 func TestEngineHealthTimeout(t *testing.T) {

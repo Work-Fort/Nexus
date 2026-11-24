@@ -109,8 +109,9 @@ func Engine() *domain.EngineSettings {
 		ExtraRunArgs: []string{"--group-add", "keep-groups", "--ulimit", "memlock=-1:-1", "--tmpfs", "/root/.cache", "--tmpfs", "/tmp", "--init"},
 		HealthPath:   "/health", HealthTimeout: 6 * time.Second,
 		AllowedFlags: []string{"--model", "-m", "-md", "--model-draft", "--mtp-model", "--ctx-size", "-c", "--parallel", "-np", "--flash-attn", "-fa",
-			"--n-gpu-layers", "-ngl", "--alias", "--temp", "--jinja", "--metrics"},
-		ModelFlags: []string{"--model", "-m", "-md", "--model-draft", "--mtp-model"},
+			"--n-gpu-layers", "-ngl", "--alias", "--temp", "--jinja", "--metrics", "--slots", "--draft-model", "--spec-draft-n-max", "--cache-ram", "--load-mode"},
+		ModelFlags: []string{"--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model"},
+		FlagRanges: map[string][2]int{"--parallel": {1, 8}, "-np": {1, 8}},
 	}
 }
 

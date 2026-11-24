@@ -184,9 +184,10 @@ disk:
 #   devices           --device arguments
 #   extra_run_args    further arguments of "podman run", one word each
 #   health_path       answers 200 when the server is ready (503 while it loads)
-#   health_timeout_min  how long to wait for it (default 20)
+#   health_timeout_min  how long to wait for it, 1 to 120 (default 20; big models load slowly)
 #   allowed_flags     the only flags a job may set (never --host, --port, a file or a download)
 #   model_flags       the allowed flags whose value is a model path relative to the root
+#   flag_ranges       optional: flag -> [low, high]; a job's value must be an integer in it
 # engines:
 #   llama_server:
 #     unit: nexus-llama-server
@@ -198,9 +199,10 @@ disk:
 #     devices: [/dev/kfd, /dev/dri/renderD128]
 #     extra_run_args: ["--group-add", "keep-groups", "--ulimit", "memlock=-1:-1", "--tmpfs", "/root/.cache", "--tmpfs", "/tmp", "--init"]
 #     health_path: /health
-#     health_timeout_min: 20
-#     allowed_flags: ["--model", "-m", "-md", "--model-draft", "--mtp-model", "--ctx-size", "-c", "--parallel", "-np", "--flash-attn", "-fa", "--n-gpu-layers", "-ngl", "--cache-type-k", "--cache-type-v", "--alias", "--temp", "--top-p", "--top-k", "--min-p", "--batch-size", "-b", "--ubatch-size", "-ub", "--threads", "-t", "--spec-type", "--draft-max", "--draft-min", "--jinja", "--reasoning-format", "--mlock", "--no-mmap", "--cont-batching", "--metrics", "--slots"]
-#     model_flags: ["--model", "-m", "-md", "--model-draft", "--mtp-model"]
+#     health_timeout_min: 30
+#     allowed_flags: ["--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model", "--ctx-size", "-c", "--parallel", "-np", "--flash-attn", "-fa", "--n-gpu-layers", "-ngl", "--cache-type-k", "--cache-type-v", "--cache-ram", "--load-mode", "--alias", "--temp", "--top-p", "--top-k", "--min-p", "--batch-size", "-b", "--ubatch-size", "-ub", "--threads", "-t", "--spec-type", "--spec-draft-n-max", "--draft-max", "--draft-min", "--jinja", "--reasoning-format", "--mlock", "--no-mmap", "--cont-batching", "--metrics", "--slots"]
+#     model_flags: ["--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model"]
+#     flag_ranges: {"--parallel": [1, 8], "-np": [1, 8]}   # optional: the integers a job may give a flag
 
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
 db: ""

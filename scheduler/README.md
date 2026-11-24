@@ -507,13 +507,18 @@ engines:
     devices: [/dev/kfd, /dev/dri/renderD128]
     extra_run_args: ["--init"]        # fixed arguments of podman run, set by the operator only
     health_path: /health
-    health_timeout_min: 20            # how long a model may take to load
-    allowed_flags: ["--model", "-m", "-md", "--ctx-size", "--parallel", "--flash-attn", "--alias"]
-    model_flags: ["--model", "-m", "-md"]
+    health_timeout_min: 30            # 1 to 120: model files of 17 to 52 GB load slowly
+    allowed_flags: ["--model", "-m", "-md", "--draft-model", "--ctx-size", "--parallel", "-np", "--flash-attn",
+                    "--alias", "--spec-draft-n-max", "--cache-ram", "--load-mode", "--metrics", "--slots"]
+    model_flags: ["--model", "-m", "-md", "--draft-model"]
+    flag_ranges: {"--parallel": [1, 8], "-np": [1, 8]}   # optional
 ```
 
 Defaults: `unit` `nexus-llama-server`, `container_models` `/models`, `container_port` 8080,
-`health_path` `/health`, `health_timeout_min` 20. The daemon refuses to start if the unit is the
+`health_path` `/health`, `health_timeout_min` 20 (it must be 1 to 120). `flag_ranges` is
+optional: for a flag in it a job's value must be an integer from low to high (inclusive), or the
+job is refused when it is submitted, validated or dry-run; a flag in it must be allowed and not a
+model flag. The daemon refuses to start if the unit is the
 baseline's own service or a companion, or if `allowed_flags` has a forbidden flag.
 `nexus format --tools` lists the engine and its flags.
 
@@ -529,6 +534,9 @@ baseline's own service or a companion, or if `allowed_flags` has a forbidden fla
    longer answers, then restores Gufo as after a stopped job. If the engine does not stop, the
    runner halts (`engine_not_stopped`) rather than start Gufo beside it.
 
+The engine is stopped and Gufo restored whichever way the job ends: when a step fails or exits
+non-zero, when the job is cancelled, or when it times out, as well as when it is done.
+
 Every engine job starts the engine fresh: two jobs in a row do not share a running server.
 A pause with hold keeps the engine running; a pause that yields stops it and starts Gufo, and the
 resume starts the engine again. A restart of the daemon keeps the engine of a running or held
@@ -540,6 +548,13 @@ The queue page's Gufo card says "Gufo stopped · llama-server running for job X"
 tag and a health dot (read at most every few seconds). The job view says Engine, with the flags
 (model paths relative), the image and the command line. The submit page offers the engine
 example when the daemon has it configured.
+
+### The clients
+
+The served model name is the job's `--alias`. The engine answers on the same base URL as Gufo
+(`:8080` in the example) with the OpenAI-compatible API, so existing OpenAI-compatible client
+tools run against it unchanged. `/metrics` is available when the job passes `--metrics`, and
+`/slots` when it passes `--slots` (both must be in `allowed_flags`).
 
 ### Safety rules and limits of this first version
 

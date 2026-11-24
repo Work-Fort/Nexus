@@ -31,6 +31,15 @@ func TestEngineJobValidation(t *testing.T) {
 	}{
 		{"the example", p, engineExample, ""},
 		{"only a tag", p, `{"engine":"llama-server","image_tag":"t1"}`, ""},
+		{"a parallel in range", p, flags(`{"--parallel":"8","-np":1}`), ""},
+		{"the draft model and the new flags", p, flags(`{"--draft-model":"a/d.gguf","--spec-draft-n-max":"4","--cache-ram":"0","--load-mode":"mmap","--slots":true,"--metrics":true}`), ""},
+		{"a parallel above the range", p, flags(`{"--parallel":"9"}`), "--parallel is 9; this daemon allows 1 to 8"},
+		{"a parallel of 0", p, flags(`{"-np":0}`), "-np is 0; this daemon allows 1 to 8"},
+		{"a parallel that is not an integer", p, flags(`{"--parallel":"2.5"}`), "takes an integer from 1 to 8"},
+		{"a parallel that is a word", p, flags(`{"--parallel":"many"}`), "takes an integer from 1 to 8"},
+		{"a bare parallel", p, flags(`{"--parallel":true}`), "takes an integer from 1 to 8"},
+		{"a negative parallel", p, flags(`{"--parallel":-1}`), "takes an integer from 1 to 8"},
+		{"the draft model path is relative", p, flags(`{"--draft-model":"/etc/x"}`), "relative to the models root"},
 		{"a bare flag", p, flags(`{"--jinja":true}`), ""},
 		{"an integer value", p, flags(`{"--ctx-size":4096,"--temp":-1}`), ""},
 		{"not configured", noEngine, engineExample, "engine llama-server is not configured"},
@@ -185,6 +194,9 @@ func TestEngineSettingsValidate(t *testing.T) {
 		{"no publish", func(e *domain.EngineSettings) { e.Publish = nil }, "publish"},
 		{"a forbidden flag allowed", func(e *domain.EngineSettings) { e.AllowedFlags = append(e.AllowedFlags, "--host") }, "may never be allowed"},
 		{"a hugging face flag allowed", func(e *domain.EngineSettings) { e.AllowedFlags = append(e.AllowedFlags, "--hf-repo") }, "may never be allowed"},
+		{"a range for a flag that is not allowed", func(e *domain.EngineSettings) { e.FlagRanges = map[string][2]int{"--vocoder": {1, 2}} }, "flag_ranges"},
+		{"a range for a model flag", func(e *domain.EngineSettings) { e.FlagRanges = map[string][2]int{"--model": {1, 2}} }, "flag_ranges"},
+		{"a range upside down", func(e *domain.EngineSettings) { e.FlagRanges = map[string][2]int{"--parallel": {8, 1}} }, "low above its high"},
 		{"a model flag that is not allowed", func(e *domain.EngineSettings) { e.ModelFlags = append(e.ModelFlags, "--vocoder") }, "not in allowed_flags"},
 	}
 	for _, tc := range tests {

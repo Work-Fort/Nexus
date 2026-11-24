@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,9 @@ func TestEngineValidation(t *testing.T) {
 		"the baseline's service":   {"    image_name", "    unit: gufo.service\n    image_name", "unit of its own"},
 		"a bad image":              {"localhost/llamacpp-image", "localhost/x:tag", "image_name"},
 		"health timeout 0":         {"    image_name", "    health_timeout_min: 0\n    image_name", "health_timeout_min"},
+		"health timeout 121":       {"    image_name", "    health_timeout_min: 121\n    image_name", "1 to 120"},
+		"a range of one number":    {"    image_name", "    flag_ranges: {\"--parallel\": [1]}\n    image_name", "takes [low, high]"},
+		"a range for an unallowed": {"    image_name", "    flag_ranges: {\"--vocoder\": [1, 2]}\n    image_name", "flag_ranges"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := load(t, strings.Replace(engineDoc, tc.from, tc.to, 1))
@@ -100,6 +104,18 @@ func TestEngineExampleInStarterIsValid(t *testing.T) {
 	cfg.Engines = c.Engines
 	if err := cfg.Validate("config.yaml"); err != nil {
 		t.Errorf("the example: %v", err)
+	}
+	e := c.Policy().Engine(domain.EngineLlamaServer)
+	if e.HealthTimeout != 30*time.Minute || e.FlagRanges["--parallel"] != [2]int{1, 8} || e.FlagRanges["-np"] != [2]int{1, 8} {
+		t.Errorf("the example's timeout and ranges: %v %v", e.HealthTimeout, e.FlagRanges)
+	}
+	for _, want := range []string{"--draft-model", "--spec-draft-n-max", "--cache-ram", "--load-mode", "--metrics", "--slots"} {
+		if !slices.Contains(e.AllowedFlags, want) {
+			t.Errorf("the example does not allow %s", want)
+		}
+	}
+	if !slices.Contains(e.ModelFlags, "--draft-model") {
+		t.Error("--draft-model is not a model flag in the example")
 	}
 	for _, f := range c.Engines.LlamaServer.AllowedFlags {
 		if domain.ForbiddenEngineFlag(f) {

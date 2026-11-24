@@ -46,6 +46,17 @@ type EngineSettings struct {
 	// model path relative to ModelsRootHost.
 	AllowedFlags []string
 	ModelFlags   []string
+	// FlagRanges: for a flag of AllowedFlags, the inclusive range [low, high] of its integer
+	// value. A flag with a range takes an integer in it and nothing else.
+	FlagRanges map[string][2]int
+}
+
+func (e *EngineSettings) rangeOf(name string) ([2]int, bool) {
+	if e == nil {
+		return [2]int{}, false
+	}
+	r, ok := e.FlagRanges[name]
+	return r, ok
 }
 
 // UnitName is the unit's name with its ".service" suffix.
@@ -92,6 +103,7 @@ type EngineControl interface {
 var (
 	engineTagRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	engineFlagRE = regexp.MustCompile(`^-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}$`)
+	intRE        = regexp.MustCompile(`^[0-9]{1,9}$`)
 	numberRE     = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 	modelSegRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]*$`)
 	engineUnitRE = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,80}$`)
@@ -176,6 +188,16 @@ func (e *EngineSettings) Validate() error {
 		}
 		if ForbiddenEngineFlag(f) {
 			return fmt.Errorf("allowed_flags: %q may never be allowed (the daemon fixes it, or it names a file or a download)", f)
+		}
+	}
+	for f, r := range e.FlagRanges {
+		switch {
+		case !contains(e.AllowedFlags, f):
+			return fmt.Errorf("flag_ranges: %q is not in allowed_flags", f)
+		case contains(e.ModelFlags, f):
+			return fmt.Errorf("flag_ranges: %q is a model flag", f)
+		case r[0] > r[1]:
+			return fmt.Errorf("flag_ranges: %q has a low above its high", f)
 		}
 	}
 	for _, f := range e.ModelFlags {
@@ -318,6 +340,15 @@ func parseEngineFlag(name string, raw json.RawMessage, set *EngineSettings) (Fla
 		return FlagEdit{}, "server.flags: bad value for " + name + " (a string matching ^[A-Za-z0-9_./:=,+-]+$, an integer, or true; null does not apply to an engine)"
 	case !edit.Bare && strings.HasPrefix(edit.Value, "-") && !numberRE.MatchString(edit.Value):
 		return FlagEdit{}, "server.flags: the value of " + name + " may not look like a flag"
+	}
+	if r, ok := set.rangeOf(name); ok {
+		n, err := strconv.Atoi(edit.Value)
+		switch {
+		case edit.Bare || err != nil || !intRE.MatchString(edit.Value):
+			return FlagEdit{}, fmt.Sprintf("server.flags: %s takes an integer from %d to %d", name, r[0], r[1])
+		case n < r[0] || n > r[1]:
+			return FlagEdit{}, fmt.Sprintf("server.flags: %s is %d; this daemon allows %d to %d", name, n, r[0], r[1])
+		}
 	}
 	if set != nil && contains(set.ModelFlags, name) {
 		if edit.Bare || !ValidModelRel(edit.Value) {

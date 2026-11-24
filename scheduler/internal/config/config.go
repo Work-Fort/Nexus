@@ -76,12 +76,14 @@ type EngineConfig struct {
 	Devices      []string `koanf:"devices"`
 	ExtraRunArgs []string `koanf:"extra_run_args"`
 	HealthPath   string   `koanf:"health_path"`
-	// HealthTimeoutMin: minutes to wait for the engine's health (default 20).
+	// HealthTimeoutMin: minutes to wait for the engine's health (1 to 120, default 20).
 	HealthTimeoutMin float64 `koanf:"health_timeout_min"`
 	// AllowedFlags: the flags a job may set. ModelFlags: those whose value is a model path
 	// relative to ModelsRootHost.
 	AllowedFlags []string `koanf:"allowed_flags"`
 	ModelFlags   []string `koanf:"model_flags"`
+	// FlagRanges: flag -> [low, high], the integers a job may give it (optional).
+	FlagRanges map[string][]int `koanf:"flag_ranges"`
 }
 
 // Settings is the block as the domain takes it.
@@ -90,8 +92,21 @@ func (e *EngineConfig) Settings() *domain.EngineSettings {
 		Unit: e.Unit, ImageName: e.ImageName, ModelsRootHost: Expand(e.ModelsRootHost), ContainerModels: e.ContainerModels,
 		ContainerPort: e.ContainerPort, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
 		HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
-		AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags,
+		AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.ranges(),
 	}
+}
+
+func (e *EngineConfig) ranges() map[string][2]int {
+	if len(e.FlagRanges) == 0 {
+		return nil
+	}
+	out := make(map[string][2]int, len(e.FlagRanges))
+	for f, r := range e.FlagRanges {
+		if len(r) == 2 {
+			out[f] = [2]int{r[0], r[1]}
+		}
+	}
+	return out
 }
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
@@ -527,6 +542,14 @@ func (c *Config) Validate(path string) error {
 	}
 	if e := c.Engines.LlamaServer; e != nil {
 		set := e.Settings()
+		if e.HealthTimeoutMin < 1 || e.HealthTimeoutMin > 120 {
+			return errors.New("config: engines.llama_server.health_timeout_min: a number of minutes from 1 to 120")
+		}
+		for f, r := range e.FlagRanges {
+			if len(r) != 2 {
+				return errors.New("config: engines.llama_server.flag_ranges: " + f + " takes [low, high]")
+			}
+		}
 		if err := set.Validate(); err != nil {
 			return errors.New("config: engines.llama_server." + err.Error())
 		}
