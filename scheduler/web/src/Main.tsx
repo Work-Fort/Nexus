@@ -3,7 +3,7 @@ import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast } from "./store";
 import { about, clock, duration, gpuWords, progressWords, relative, yieldWords } from "./format";
-import { Bar, Config, ConfigDisclosure, Empty, Icons, PageHead, Panel, Rel, StallBadge, State } from "./ui";
+import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
 
@@ -165,7 +165,10 @@ function Now() {
                 </p>
                 <Show when={q()?.halted}>
                   <p class="ls-halt-action" data-card="halt">
-                    <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={() => act("Clear the halt", api.unhalt)}>
+                    <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={async () => {
+                      const res = await act("Clear the halt", api.unhalt);
+                      if (res) toast(res.message ? `Halt cleared: ${res.message}` : "Halt cleared", "success");
+                    }}>
                       Clear the halt
                     </void-button>
                     <span class="ls-muted ls-small">
@@ -410,11 +413,14 @@ function GpuClocks() {
               <dl class="ls-gpu-clocks" aria-label="Clock in use, MHz">
                 <For each={g().domains ?? Object.keys(g().clocks ?? {})}>
                   {(d) => (
-                    <div data-domain={d}>
+                    <div data-domain={d} data-fixed={g().fixed?.includes(d) ? "" : undefined}>
                       <dt>{d}</dt>
                       <dd class="ls-num" data-field={"gpu-" + d}>
                         {g().clocks?.[d] ?? "–"} <small>MHz</small>
                       </dd>
+                      <Show when={g().fixed?.includes(d)}>
+                        <FixedBadge />
+                      </Show>
                     </div>
                   )}
                 </For>

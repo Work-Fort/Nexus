@@ -53,7 +53,7 @@ export class Daemon {
   env: NodeJS.ProcessEnv = {};
 
   // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
-  static async create(options: { stallMinutes?: number; gpu?: boolean } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[] } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -80,6 +80,7 @@ export class Daemon {
         { name: "socclk", mhz: [600, 900, 1200] },
       ];
       const clocks = Object.fromEntries(domains.map((d) => [d.name, d.mhz[0]]));
+      if (options.fixed) writeFileSync(join(g, "fixed"), options.fixed.join("\n") + "\n"); // clocks the machine cannot set (read when the daemon starts)
       writeFileSync(join(g, "device.json"), JSON.stringify({ id: "fake-0", levels: ["auto", "manual", "high", "low"], pin_level: "manual", domains, level: "auto", clocks }));
     }
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
@@ -240,6 +241,16 @@ ${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}tools:
       const job = await this.api("GET", "/v1/jobs/" + encodeURIComponent(id));
       if (states.includes(job?.state)) return job;
       await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`job ${id} did not reach ${states.join(" or ")}`);
+  }
+
+  // waitJobLong is waitJob with its own limit in ms, for a job that must run for a minute or more.
+  async waitJobLong(id: string, ms: number, ...states: string[]) {
+    for (let i = 0; i < ms / 200; i++) {
+      const job = await this.api("GET", "/v1/jobs/" + encodeURIComponent(id));
+      if (states.includes(job?.state)) return job;
+      await new Promise((r) => setTimeout(r, 200));
     }
     throw new Error(`job ${id} did not reach ${states.join(" or ")}`);
   }

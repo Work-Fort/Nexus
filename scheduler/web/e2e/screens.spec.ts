@@ -1,11 +1,11 @@
 // Screenshots for review, not part of the normal suite: the GPU clocks page states at two sizes,
-// light and dark, 16 PNGs in e2e/screenshots/ (or NEXUS_SHOTS). Run it with "mise run screens"
+// light and dark, 16 PNGs for the first sets in e2e/screenshots/ (or NEXUS_SHOTS). Run it with "mise run screens"
 // after a UI change, then open every picture. Sets: a-pinned-running (a pinned step running, the
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open).
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two).
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { Daemon, LONG_VARIANT, jobDoc, stateFixtures } from "./daemon";
@@ -15,7 +15,7 @@ const sizes = [{ n: "1440", w: 1440, h: 900 }, { n: "390", w: 390, h: 844 }];
 const themes = ["light", "dark"] as const;
 
 test("screens", async ({ browser }) => {
-  test.setTimeout(400_000);
+  test.setTimeout(600_000);
   mkdirSync(shots, { recursive: true });
   const s = await Daemon.create({ gpu: true, stallMinutes: 0.05 });
   const take = async (name: string, hash = "", fn?: (p: import("@playwright/test").Page) => Promise<void>, only = sizes) => {
@@ -141,6 +141,28 @@ test("screens", async ({ browser }) => {
     await s.seedFinished(125);
     await take("g-long-history");
 
+    // the note after clearing a halt: the unit is changed by someone else, then put back
+    const unit = readFileSync(s.unitPath(), "utf8");
+    appendFileSync(s.unitPath(), "# changed by someone else\n");
+    await s.submit(jobDoc("after-halt", "baseline", 0, "--spans", "1"));
+    await s.waitQueue("halted", (q) => !!q.halted);
+    writeFileSync(s.unitPath(), unit);
+    await take("n-halt-cleared", "", async (p) => {
+      await p.locator("[data-action='clear-the-halt']").click();
+      await expect(p.locator("void-toast").first()).toContainText("Halt cleared: ");
+      await p.waitForTimeout(300);
+    });
+    await s.waitJob("after-halt", "done");
+    await s.waitQueue("idle", (q) => !q.halted && !q.current_job);
+
+    // a job stopped by its time limit, and its detail
+    await s.submit({ id: "timed-out", owner: "kaz", server: "baseline", guards: { job_timeout_min: 1 }, steps: [{ tool: "fake", args: ["exp1", "--spans", "200", "--sleep", "1"] }] });
+    await s.waitJobLong("timed-out", 120_000, "failed");
+    await take("o-timeout-detail", "#/job/timed-out", async (p) => {
+      await expect(p.locator("[data-field='error-detail']")).toContainText("job time limit");
+      await p.locator("[data-field='error-detail']").scrollIntoViewIfNeeded();
+    });
+
     // eight states, one installed: the table, and the Apply confirmation
     for (const [name, doc] of stateFixtures()) await s.api("PUT", `/v1/states/${name}?by=screens`, doc);
     await s.waitQueue("the queue is empty", (q) => q.counts.pending === 0 && !q.current_job);
@@ -160,6 +182,15 @@ test("screens", async ({ browser }) => {
     };
     await take("m-states", "#/states", reachable);
     await take("m-states", "#/states", reachable, [{ n: "1000", w: 1000, h: 900 }]);
+    {
+      // the four actions of a row sit two and two: Apply and Make default, then Edit and Remove
+      const p1 = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+      await p1.goto(s.url + "/ui/#/states");
+      await expect(p1.locator("tr[data-state-name='flashnext-max']")).toBeVisible();
+      const tops = await p1.locator("tr[data-state-name='flashnext-max'] td:last-child void-button").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+      expect(new Set(tops).size).toBe(2);
+      await p1.close();
+    }
     await take("m-states-detail", "#/states", async (p) => {
       await p.locator("tr[data-state-name='deepseek41-4x'] [data-action='show']").click();
       await expect(p.locator("tr[data-detail='deepseek41-4x'] [data-field='edits']")).toBeVisible();
@@ -174,5 +205,28 @@ test("screens", async ({ browser }) => {
     });
   } finally {
     await s.stop();
+  }
+
+  // two clocks this machine cannot set: a daemon of its own, as its driver says so from the start
+  const f = await Daemon.create({ gpu: true, fixed: ["sclk", "mclk"] });
+  try {
+    await f.submit({ id: "free-pin", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.3"], gpu_clocks: { fclk: 1000, socclk: 900 } }] });
+    await f.waitJob("free-pin", "done");
+    await f.waitQueue("fixed clocks", (q) => (q.gpu_clocks?.fixed ?? []).length === 2);
+    for (const t of themes) for (const z of sizes) for (const [name, hash] of [["p-fixed-clocks", ""], ["p-fixed-clocks-job", "#/job/free-pin"]]) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(f.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await expect(page.locator("[data-field='gpu-fixed']").first()).toBeVisible();
+      if (hash) await page.locator("[data-card='gpu-clocks']").scrollIntoViewIfNeeded();
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  } finally {
+    await f.stop();
   }
 });

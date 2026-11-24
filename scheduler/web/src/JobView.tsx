@@ -3,7 +3,7 @@ import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, size, yieldWords } from "./format";
-import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
+import { Config, Diff, Empty, FixedBadge, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
 // Unit shows a systemd unit with light colouring: comments, [sections], keys.
@@ -220,7 +220,20 @@ export function JobView(props: { id: string }) {
                 </dd>
                 <Show when={j().error}>
                   <dt>Error</dt>
-                  <dd class="ls-mono ls-error">{j().error}</dd>
+                  <dd>
+                    <span class="ls-mono ls-error">{j().error}</span>
+                    <Show when={j().run.error_detail}>
+                      <span class="ls-small ls-muted ls-block" data-field="error-detail">
+                        {j().run.error_detail}
+                      </span>
+                    </Show>
+                  </dd>
+                </Show>
+                <Show when={j().run.ran_seconds}>
+                  <dt>Running time</dt>
+                  <dd class="ls-num" data-field="ran-seconds">
+                    {duration(j().run.ran_seconds)}
+                  </dd>
                 </Show>
               </dl>
               <dl class="ls-facts" data-card="job-server">
@@ -433,7 +446,17 @@ export function JobView(props: { id: string }) {
                       <tr>
                         <th>Step</th>
                         <th>Asked</th>
-                        <For each={gpuColumns()}>{(d) => <th class="ls-right">{d}</th>}</For>
+                        <For each={gpuColumns()}>
+                          {(d) => (
+                            <th class="ls-right">
+                              {d}
+                              <Show when={queue()?.gpu_clocks?.fixed?.includes(d)}>
+                                {" "}
+                                <FixedBadge />
+                              </Show>
+                            </th>
+                          )}
+                        </For>
                         <th class="ls-right">Samples</th>
                       </tr>
                     </thead>

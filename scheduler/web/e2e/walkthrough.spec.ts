@@ -362,6 +362,8 @@ test("11 halt and clearing it", async ({ page }) => {
 
   writeFileSync(d.unitPath(), unit); // the operator has looked and put the unit back
   await button(alert, "Clear the halt").click();
+  // the note says what the runner does first, as the daemon's answer words it
+  await expect(page.locator("void-toast").first()).toContainText("Halt cleared: ", { timeout: 10_000 });
   await expect(queueBadge(page)).not.toHaveText("halted");
   await expect(finishedRow(page, "after-halt")).toContainText("done", { timeout: 40_000 });
   await expect(queueBadge(page)).toHaveText("idle", { timeout: 30_000 });
@@ -1700,6 +1702,64 @@ test("37 a tool that asks to be run again: the yielded job, and what a pause say
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await shot(page, "37f-main-lane-held-narrow");
     await s.api("POST", "/v1/jobs/holder/cancel");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("38 a job stopped by its time limit says why, and the time it ran", async ({ page }) => {
+  test.setTimeout(180_000);
+  const s = await Daemon.create();
+  try {
+    // the smallest limit (a minute) against a step that would run for minutes
+    const sent = await s.submit({ id: "too-long", owner: "walk", server: "baseline", guards: { job_timeout_min: 1 }, steps: [{ tool: "fake", args: ["exp1", "--spans", "200", "--sleep", "1"] }] });
+    expect(sent.id).toBe("too-long");
+    await s.waitJobLong("too-long", 120_000, "failed");
+    await page.goto(s.url + "/ui/#/job/too-long");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const facts = page.locator("[data-card='job']");
+    await expect(facts.locator(".ls-error")).toHaveText("timeout");
+    await expect(facts.locator("[data-field='error-detail']")).toContainText("job time limit 1 min reached");
+    await expect(facts.locator("[data-field='error-detail']")).toContainText("not counting");
+    await expect(facts.locator("[data-field='ran-seconds']")).toHaveText(/^\d+ s$|^\d+ min \d+ s$/);
+    await shot(page, "38a-timeout-detail");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(facts.locator("[data-field='error-detail']")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, "38b-timeout-detail-narrow");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("39 GPU clocks the machine cannot set are badged as fixed", async ({ page }) => {
+  const s = await Daemon.create({ gpu: true, fixed: ["sclk", "mclk"] });
+  try {
+    await s.waitQueue("fixed clocks reported", (q) => (q.gpu_clocks?.fixed ?? []).join() === "sclk,mclk");
+    await page.goto(s.url + "/ui/");
+    const row = page.locator("[data-card='gpu-clocks']");
+    await expect(row).toBeVisible();
+    for (const c of ["sclk", "mclk"]) {
+      const dom = row.locator(`[data-domain='${c}']`);
+      await expect(dom.locator("[data-field='gpu-fixed']")).toHaveText("fixed");
+      await expect(dom.locator("[data-field='gpu-fixed']")).toHaveAttribute("title", "this machine's driver does not allow setting this clock");
+      await expect(dom.locator(`[data-field='gpu-${c}']`)).toContainText("MHz"); // the value is still shown
+    }
+    for (const c of ["fclk", "socclk"]) await expect(row.locator(`[data-domain='${c}'] [data-field='gpu-fixed']`)).toHaveCount(0);
+    // the job's clock table marks them too, and the job pins only the others
+    await s.submit({ id: "pin-free", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.2"], gpu_clocks: { fclk: 1000 } }] });
+    await s.waitJob("pin-free", "done");
+    await page.goto(s.url + "/ui/#/job/pin-free");
+    const panel = page.locator("[data-card='gpu-clocks']");
+    await expect(panel).toBeVisible();
+    await expect(panel.locator("th [data-field='gpu-fixed']")).toHaveCount(2);
+    await expect(panel.locator("th", { hasText: "fclk" }).locator("[data-field='gpu-fixed']")).toHaveCount(0);
+    // a job asking to pin a fixed clock is refused: it is never offered
+    const refused = await s.submit({ id: "pin-fixed", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"], gpu_clocks: { sclk: 1500 } }] });
+    expect(JSON.stringify(refused)).toContain("sclk");
+    await expect(page.locator("[data-job='pin-fixed']")).toHaveCount(0);
   } finally {
     await page.goto("about:blank");
     await s.stop();

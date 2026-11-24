@@ -1448,7 +1448,7 @@ void-toast-container.ls-notes void-toast {
   .ls-states-table td:last-child .ls-inline {
     flex-wrap: wrap;
     justify-content: flex-end;
-    max-width: 12rem;
+    max-width: 14rem;
   }
 
   .ls-states-table td[data-label="Description"] {

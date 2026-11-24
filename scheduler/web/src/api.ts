@@ -33,6 +33,7 @@ export interface GpuQueue {
   domains?: string[]; // the device's clock names, in the order to show them
   level?: string;
   clocks?: Record<string, number>; // MHz per clock in use
+  fixed?: string[]; // clocks this machine's driver does not allow setting: a job cannot pin them
   pinned: boolean; // nexus has a clock setting applied
   sampling?: boolean; // a step is being sampled now
   requested?: GpuClocks; // the running step's setting
@@ -293,6 +294,8 @@ export interface JobDetail {
     results?: string;
     resumes?: number;
     yields?: number;
+    error_detail?: string; // why the job ended with its error, where the code alone does not say it
+    ran_seconds?: number; // the job's running time: its install and steps, not paused or waiting time
     pause?: { mode: string; server: string; at: string; step: string; yield_reason?: string; yield_exit?: number };
   };
   spans: { step: string; name: string; data: unknown }[];
@@ -376,7 +379,7 @@ export const api = {
   resumeJob: (id: string) => call<ResumeResult>("POST", job(id) + "/resume"),
   pause: () => call<QueueState>("POST", "/v1/queue/pause"),
   resume: () => call<QueueState>("POST", "/v1/queue/resume"),
-  unhalt: () => call<QueueState>("POST", "/v1/queue/unhalt"),
+  unhalt: () => call<QueueState & { message?: string }>("POST", "/v1/queue/unhalt"),
   validate: (doc: string) => call<{ valid: boolean; warnings?: string[] }>("POST", "/v1/jobs/validate", doc),
   dryRun: (doc: string) => call<DryRun>("POST", "/v1/jobs?dry_run=true", doc),
   submit: (doc: string) => call<JobDetail>("POST", "/v1/jobs", doc),

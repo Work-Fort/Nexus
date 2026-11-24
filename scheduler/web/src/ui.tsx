@@ -152,6 +152,15 @@ export function ConfigDisclosure(props: { spec: ServerSpec | undefined; what?: s
 }
 
 // Rel is a time as "3 min ago", with the exact time on hover.
+// FixedBadge marks a GPU clock the machine's driver does not allow setting.
+export function FixedBadge() {
+  return (
+    <void-badge color="neutral" variant="outline" data-field="gpu-fixed" title="this machine's driver does not allow setting this clock">
+      fixed
+    </void-badge>
+  );
+}
+
 export function Rel(props: { iso: string | undefined }) {
   return (
     <Show when={props.iso}>
