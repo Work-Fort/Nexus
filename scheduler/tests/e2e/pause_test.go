@@ -30,7 +30,7 @@ func TestPauseAndResumeAJob(t *testing.T) {
 	if q["held_by"] != "pj" || len(q["paused_jobs"].([]any)) != 1 {
 		t.Errorf("queue state: held_by %v, paused_jobs %v", q["held_by"], q["paused_jobs"])
 	}
-	if out, code := d.CLI("pause-job", "pj"); code == 0 || !strings.Contains(out, "not running a step") {
+	if out, code := d.CLI("pause-job", "pj"); code == 0 || !strings.Contains(out, "the job is not running a step or installing its server") {
 		t.Errorf("pause of a paused job: %d %s", code, out)
 	}
 

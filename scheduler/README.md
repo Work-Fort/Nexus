@@ -942,6 +942,14 @@ While a job is paused, the server is either held or yielded, chosen per pause:
 - **`--yield`:** the baseline is restored and other jobs run. The variant is installed again
   on resume.
 
+**During the install.** A job that is installing its server (before its first step) can be paused
+too. The install is finished, not stopped, and the job pauses before its first step: with hold the
+variant stays installed and the main lane is held; with `--yield` the baseline is restored. The
+answer says "paused during install" and has `wait: "install"`. Resume starts the first unfinished step
+normally, reinstalling the server if the job needs it. A pending job (not yet installing) is still
+refused, and so is a job that is neither running a step nor installing: the error says "the job is not
+running a step or installing its server".
+
 **Resuming.** The two cases differ:
 
 - A job paused with the server **held** is the runner's own. `resume-job` makes it run next,

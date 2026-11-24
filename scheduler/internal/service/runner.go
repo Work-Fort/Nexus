@@ -1348,6 +1348,11 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 				title, r.unpaused = "job resumed ", ""
 			}
 			r.notify(work, topic, title+job.ID, body, 3)
+			// A pause asked during the install (see PauseJob) takes effect here, before the
+			// first step: the server is installed, and the job stops with no step run.
+			if r.pauseRequest(work, job) != nil {
+				return r.pauseJob(work, job, -1)
+			}
 		}
 		stopped := ""
 		for i := range job.Run.Steps {

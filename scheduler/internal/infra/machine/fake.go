@@ -23,7 +23,7 @@ import (
 
 // Fake stands in for the test machine with a local directory, for tests and dry runs.
 // Files in the directory: gufo.container (the unit), backup, journal.log, mem_available_gib,
-// images (one reference per line), fail_start (a start fails when the unit holds this text),
+// images (one reference per line), hold.install (while it exists a unit write waits), fail_start (a start fails when the unit holds this text),
 // mock_cmd.json (argv of the mock server, with {port}, {slots}, {n_ctx}), port, mock.pid,
 // state, restarts (one unit sha256 per restart).
 type Fake struct {
@@ -83,7 +83,26 @@ func (m *Fake) copy(from, to string) error {
 func (m *Fake) BackupUnit(context.Context) error    { return m.copy("gufo.container", "backup") }
 func (m *Fake) RestoreBackup(context.Context) error { return m.copy("backup", "gufo.container") }
 
-func (m *Fake) WriteUnit(_ context.Context, text string, mkdirs []string) error {
+// holdInstall waits while the file hold.install exists: a unit write (an install) waits too,
+// so that a test can pause or stop a job while it installs its server. The write goes on when
+// the file is gone; a cancelled context ends the wait.
+func (m *Fake) holdInstall(ctx context.Context) error {
+	for {
+		if _, err := os.Stat(m.path("hold.install")); err != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func (m *Fake) WriteUnit(ctx context.Context, text string, mkdirs []string) error {
+	if err := m.holdInstall(ctx); err != nil {
+		return err
+	}
 	for _, d := range mkdirs {
 		if err := os.MkdirAll(filepath.Join(m.root, "home", d), 0o700); err != nil {
 			return fmt.Errorf("%w: %v", domain.ErrMachine, err)

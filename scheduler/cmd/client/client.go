@@ -286,6 +286,8 @@ func Commands(base func() string) []*cobra.Command {
 				_, _ = fmt.Fprintf(out, "pausing %s now: step %s is stopped; the unit in flight is lost and is done again on resume\n", r.Job, r.Step)
 			case r.Wait == "tasks":
 				_, _ = fmt.Fprintf(out, "pausing %s: the tool of step %s is asked to finish the tasks that are running and to start no new ones; the job pauses when it exits (status shows \"pausing\": \"tasks\" and since when)\n", r.Job, r.Step)
+			case r.Wait == "install":
+				_, _ = fmt.Fprintf(out, "pausing %s during its install: it pauses before its first step, once its server is installed\n", r.Job)
 			case r.Wait == "unit":
 				_, _ = fmt.Fprintf(out, "pausing %s after the current unit of step %s\n", r.Job, r.Step)
 			default:

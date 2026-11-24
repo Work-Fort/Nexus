@@ -213,7 +213,8 @@ type PauseResult struct {
 	// Message says what the pause does to the server and the other jobs, in words. The
 	// command line, the page and the MCP tool give it back as it is.
 	Message string `json:"message"`
-	// Wait: what the pause waits for. "unit": the tool finishes the unit it is on.
+	// Wait: what the pause waits for. "install": the job is installing its server, and it
+	// pauses once that is done, before its first step. "unit": the tool finishes the unit it is on.
 	// "unit-or-step": the tool has reported nothing yet; at the next unit boundary if it
 	// reports progress, otherwise when the step ends. "tasks": the tool is asked by file
 	// and exits by itself. "": nothing.
@@ -249,25 +250,34 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 			cur = i
 		}
 	}
-	if job.State != domain.JobRunning || cur < 0 || cur >= len(job.Spec.Steps) || !s.runner.holdsJob(id) {
+	// A job that is installing its server (before its first step) is paused too: the install
+	// is not stopped, it is finished, and the job pauses before its first step (see runJob).
+	installing := job.State == domain.JobInstalling && s.runner.holdsJob(id)
+	if !installing && (job.State != domain.JobRunning || cur < 0 || cur >= len(job.Spec.Steps) || !s.runner.holdsJob(id)) {
 		return nil, domain.ErrNotRunning
 	}
-	res := &PauseResult{Job: id, Mode: mode, Server: server, Lane: job.Spec.LaneName(), Step: job.Run.Steps[cur].Name}
-	res.Message = domain.PauseMessage(res.Lane, server)
-	resumable := s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable
-	switch {
-	case mode == domain.PauseNow:
-		res.LosesUnit, res.RestartsStep = true, !resumable
-	case !resumable:
-		return nil, domain.ErrPauseNotResumable
-	case s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Pause == domain.PauseByFile:
-		res.Wait = "tasks" // the tool is asked by file and exits by itself
-	case job.Run.Steps[cur].Progress != nil || job.Run.Steps[cur].ProgressSeen:
-		res.Wait = "unit" // it reports progress (now, or in an earlier attempt of this step)
-	default:
-		// nothing reported yet: at the next unit if the tool turns out to report, else
-		// when the step ends
-		res.Wait = "unit-or-step"
+	res := &PauseResult{Job: id, Mode: mode, Server: server, Lane: job.Spec.LaneName()}
+	if installing {
+		res.Wait = "install"
+		res.Message = "paused during install: the job stops before its first step, once its server is installed; " + domain.PauseMessage(res.Lane, server)
+	} else {
+		res.Step = job.Run.Steps[cur].Name
+		res.Message = domain.PauseMessage(res.Lane, server)
+		resumable := s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable
+		switch {
+		case mode == domain.PauseNow:
+			res.LosesUnit, res.RestartsStep = true, !resumable
+		case !resumable:
+			return nil, domain.ErrPauseNotResumable
+		case s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Pause == domain.PauseByFile:
+			res.Wait = "tasks" // the tool is asked by file and exits by itself
+		case job.Run.Steps[cur].Progress != nil || job.Run.Steps[cur].ProgressSeen:
+			res.Wait = "unit" // it reports progress (now, or in an earlier attempt of this step)
+		default:
+			// nothing reported yet: at the next unit if the tool turns out to report, else
+			// when the step ends
+			res.Wait = "unit-or-step"
+		}
 	}
 	b, err := json.Marshal(jobPause{Job: id, PauseRequest: domain.PauseRequest{Mode: mode, Server: server, At: time.Now().UTC()}})
 	if err != nil {

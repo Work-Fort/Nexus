@@ -732,7 +732,11 @@ func TestProgressAndForeignUnitOverTheAPI(t *testing.T) {
 	}
 
 	// the second job says nothing: a step, no fraction
-	q = d.WaitQueue("the silent job", func(q map[string]any) bool { return q["current_job"] == "silent" && q["current_step"] != "" })
+	// the queue names the step before the job record has it running: wait for the record too
+	q = d.WaitQueue("the silent job", func(q map[string]any) bool {
+		p, _ := q["progress"].(map[string]any)
+		return q["current_job"] == "silent" && q["current_step"] != "" && p["step"] == 1.0
+	})
 	if p := q["progress"].(map[string]any); p["fraction"] != nil || p["report"] != nil || p["step"] != 1.0 {
 		t.Errorf("a silent tool: %v", p)
 	}
