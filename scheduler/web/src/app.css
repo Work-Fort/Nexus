@@ -1443,12 +1443,13 @@ void-toast-container.ls-notes void-toast {
   white-space: normal;
 }
 
-/* a middle width: the four actions wrap into two lines instead of pushing past the edge */
+/* a middle width: the four actions sit two and two instead of pushing past the edge */
 @media (min-width: 761px) and (max-width: 1200px) {
   .ls-states-table td:last-child .ls-inline {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    max-width: 14rem;
+    display: inline-grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: end;
+    justify-items: stretch;
   }
 
   .ls-states-table td[data-label="Description"] {
