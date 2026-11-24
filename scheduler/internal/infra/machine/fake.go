@@ -406,6 +406,34 @@ func (m *Fake) StopEngine(_ context.Context, unit string) error {
 }
 
 // EngineActive reports whether the unit is active.
+// CheckDirs looks at the directories under <fake root>/fs/<root>: the fake machine has the
+// directories a test makes there, with real symbolic links.
+func (m *Fake) CheckDirs(_ context.Context, root string, rels []string) ([]domain.DirCheck, error) {
+	if !filepath.IsAbs(root) {
+		return nil, fmt.Errorf("%w: bad directory check", domain.ErrMachine)
+	}
+	base := filepath.Join(m.root, "fs", root)
+	rr, rootErr := filepath.EvalSymlinks(base)
+	res := make([]domain.DirCheck, len(rels))
+	for i, rel := range rels {
+		if !domain.ValidModelRel(rel) {
+			return nil, fmt.Errorf("%w: bad directory check", domain.ErrMachine)
+		}
+		if rootErr != nil {
+			continue
+		}
+		p, err := filepath.EvalSymlinks(filepath.Join(base, rel))
+		if err != nil {
+			continue
+		}
+		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			continue
+		}
+		res[i] = domain.DirCheck{Exists: true, Inside: p == rr || strings.HasPrefix(p+"/", rr+"/")}
+	}
+	return res, nil
+}
+
 func (m *Fake) EngineActive(_ context.Context, unit string) (bool, error) {
 	if !domain.ValidUnitName(unit) {
 		return false, fmt.Errorf("%w: bad engine unit name", domain.ErrMachine)

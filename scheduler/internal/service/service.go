@@ -186,6 +186,9 @@ type RenderResult struct {
 	Engine  string   `json:"engine,omitempty"`
 	Image   string   `json:"image,omitempty"`
 	Command []string `json:"command,omitempty"`
+	// Mounts: the read-only mounts the engine's container gets, the source relative to the
+	// models root ("" is the root itself).
+	Mounts []domain.EngineMount `json:"mounts,omitempty"`
 }
 
 // renderEngine describes what a job on an engine runs.
@@ -194,8 +197,12 @@ func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
 	if set == nil {
 		return nil, &domain.ValidationError{Problems: []string{"engine " + spec.Engine + " is not configured"}}
 	}
-	ref, cmd := domain.EngineImageRef(set, spec), domain.EngineCommand(set, spec)
-	return &RenderResult{SHA256: domain.SHA256Text(ref + "\n" + strings.Join(cmd, " ")), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd}, nil
+	ref, cmd, mounts := domain.EngineImageRef(set, spec), domain.EngineRecord(set, spec), domain.EngineMounts(set, spec)
+	sum := ref + "\n" + strings.Join(cmd, " ")
+	for _, m := range mounts {
+		sum += "\n" + m.Source + ":" + m.Target
+	}
+	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts}, nil
 }
 
 // Warnings says what is not wrong with a job but will make it fail unless something changes
@@ -252,6 +259,9 @@ func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error
 		return nil, err
 	}
 	if err := s.runner.gpuValidate(ctx, spec); err != nil {
+		return nil, err
+	}
+	if err := s.engineDirsValidate(ctx, spec); err != nil {
 		return nil, err
 	}
 	return spec, nil
@@ -551,11 +561,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.StoppedCompanions = ms.StoppedCompanions
 	q.ServerStopped = ms.ServerStopped
-	for _, name := range domain.KnownEngines() {
-		if s.cfg.Policy.Engine(name) != nil {
-			q.Engines = append(q.Engines, name)
-		}
-	}
+	q.Engines = s.cfg.Policy.EngineNames()
 	q.Engine = s.engineStatus(ctx, ms)
 	if len(ms.ImageID) >= 12 && !ms.ServerStopped {
 		q.InstalledImageID = ms.ImageID[:12]
@@ -717,6 +723,8 @@ type JobSummary struct {
 	SubmittedAt time.Time         `json:"submitted_at"`
 	StartedAt   *time.Time        `json:"started_at,omitempty"`
 	FinishedAt  *time.Time        `json:"finished_at,omitempty"`
+	// ServedModels: for a job on an engine, the model ids it served (see RunRecord).
+	ServedModels []string `json:"served_models,omitempty"`
 	// Lane is set for a background job only; a main job's summary is as it was.
 	Lane string `json:"lane,omitempty"`
 }
@@ -725,6 +733,7 @@ type JobSummary struct {
 func Summarize(j *domain.Job) JobSummary {
 	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
+	s.ServedModels = j.Run.ServedModels
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"
 	}

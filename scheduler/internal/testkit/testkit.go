@@ -104,7 +104,7 @@ const EngineUnit = "nexus-llama-server"
 // Engine returns the settings of the engine the tests' policy configures.
 func Engine() *domain.EngineSettings {
 	return &domain.EngineSettings{
-		Unit: "nexus-llama-server", ImageName: "localhost/llamacpp-test", ModelsRootHost: "/path/to/models", ContainerModels: "/models",
+		Name: "llama-server", Unit: "nexus-llama-server", ImageName: "localhost/llamacpp-test", ModelsRootHost: "/path/to/models", ContainerModels: "/models",
 		ContainerPort: 8080, Publish: []string{"127.0.0.1:8080:8080"}, Devices: []string{"/dev/kfd", "/dev/dri/renderD128"},
 		ExtraRunArgs: []string{"--group-add", "keep-groups", "--ulimit", "memlock=-1:-1", "--tmpfs", "/root/.cache", "--tmpfs", "/tmp", "--init"},
 		HealthPath:   "/health", HealthTimeout: 6 * time.Second,
@@ -112,6 +112,30 @@ func Engine() *domain.EngineSettings {
 			"--n-gpu-layers", "-ngl", "--alias", "--temp", "--jinja", "--metrics", "--slots", "--draft-model", "--spec-draft-n-max", "--cache-ram", "--load-mode"},
 		ModelFlags: []string{"--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model"},
 		FlagRanges: map[string][2]int{"--parallel": {1, 8}, "-np": {1, 8}},
+	}
+}
+
+// EnvEngineUnit is the unit name of the env engine in the tests' policy.
+const EnvEngineUnit = "nexus-env-engine"
+
+// EnvEngine returns the settings of an engine configured by environment variables that
+// mounts one directory of the models root and listens on a port other than the one it is
+// published on (container 8731, host 8080).
+func EnvEngine() *domain.EngineSettings {
+	return &domain.EngineSettings{
+		Name: "env-engine", Params: domain.ParamsEnv, Unit: EnvEngineUnit, ImageName: "localhost/example-engine",
+		ModelsRootHost: "/path/to/models", ContainerModels: "/models", ContainerPort: 8731,
+		Publish: []string{"127.0.0.1:8080:8731"}, Devices: []string{"/dev/example"}, ExtraRunArgs: []string{"--init"},
+		HealthPath: "/health", HealthTimeout: 6 * time.Second,
+		AllowedEnv: map[string]domain.EnvRule{
+			"EXAMPLE_CTX":  {Kind: domain.RuleRange, Min: 1024, Max: 1048576},
+			"EXAMPLE_MODE": {Kind: domain.RulePattern, Pattern: "^(fast|slow)$"},
+			"EXAMPLE_TEMP": {Kind: domain.RulePositive},
+		},
+		ForbiddenEnvNames: []string{"EXAMPLE_FETCH_URL", "EXAMPLE_DOWNLOAD*"},
+		EnvPathVars:       []string{"EXAMPLE_MODEL_FILE"},
+		ModelsMount:       domain.MountJobDir,
+		ExtraMounts:       []domain.ExtraMount{{From: "tokenizer", To: "/tokenizer"}},
 	}
 }
 
@@ -142,6 +166,6 @@ func Policy(port int) *domain.Policy {
 		DefaultGuards:      domain.Guards{MinMemAvailableGiB: 6, StepTimeoutMin: 180, JobTimeoutMin: 720},
 		BackgroundTools:    []string{"fetch"},
 		BackgroundSlots:    1,
-		Engines:            map[string]*domain.EngineSettings{domain.EngineLlamaServer: Engine()},
+		Engines:            map[string]*domain.EngineSettings{domain.EngineLlamaServer: Engine(), "env-engine": EnvEngine()},
 	}
 }

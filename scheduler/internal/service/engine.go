@@ -17,18 +17,39 @@ import (
 // every path that starts the baseline server (restoreBaseline, installState, install,
 // halt, the start-up of a daemon) stops the engine first.
 
-// engineUnit is the engine's unit as far as the runner knows it: the one it started, else
-// the one the configuration names ("" when there is none).
-func (r *Runner) engineUnit() (string, *domain.EngineSettings) {
-	for _, name := range domain.KnownEngines() {
-		if set := r.cfg.Policy.Engine(name); set != nil {
-			if r.ms.EngineUnit != "" {
-				return r.ms.EngineUnit, set
-			}
-			return set.UnitName(), set
+// engineRef is an engine unit the runner may have to deal with: its unit and the settings of
+// the engine it belongs to (nil for a unit the configuration no longer names).
+type engineRef struct {
+	unit string
+	set  *domain.EngineSettings
+}
+
+// engineRefs lists the units of the configured engines, the one the runner started first
+// (it may be one the configuration dropped since). Every configured engine has a unit of its
+// own, so any of them may be what runs.
+func (r *Runner) engineRefs() []engineRef {
+	var out []engineRef
+	seen := map[string]bool{}
+	add := func(unit string, set *domain.EngineSettings) {
+		if unit != "" && !seen[unit] {
+			seen[unit] = true
+			out = append(out, engineRef{unit, set})
 		}
 	}
-	return r.ms.EngineUnit, nil
+	byUnit := func(unit string) *domain.EngineSettings {
+		for _, name := range r.cfg.Policy.EngineNames() {
+			if set := r.cfg.Policy.Engine(name); set.UnitName() == unit {
+				return set
+			}
+		}
+		return nil
+	}
+	add(r.ms.EngineUnit, byUnit(r.ms.EngineUnit))
+	for _, name := range r.cfg.Policy.EngineNames() {
+		set := r.cfg.Policy.Engine(name)
+		add(set.UnitName(), set)
+	}
+	return out
 }
 
 // journalUnit is the journal unit of the server a job runs on: the engine's for an engine
@@ -40,6 +61,53 @@ func (r *Runner) journalUnit(job *domain.Job) string {
 		}
 	}
 	return r.cfg.ServerUnit
+}
+
+// engineDirProblems looks at the directories a job's engine mounts (its models_dir and the
+// extra mounts' sources) on the machine and says what is wrong with them, in words for the
+// job document. It names no host path.
+func engineDirProblems(ctx context.Context, mach domain.Machine, set *domain.EngineSettings, spec domain.ServerSpec) ([]string, error) {
+	dirs := domain.EngineDirs(set, spec)
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	checks, err := mach.CheckDirs(ctx, set.ModelsRootHost, dirs)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for i, c := range checks {
+		what := "server.models_dir: " + dirs[i]
+		if i > 0 {
+			what = "server.models_dir: " + strings.TrimPrefix(dirs[i], dirs[0]+"/") + " under " + dirs[0] + " (the source of the engine's mount at " + set.ExtraMounts[i-1].To + ")"
+		}
+		switch {
+		case !c.Exists:
+			out = append(out, what+" is not a directory under the models root on the test machine")
+		case !c.Inside:
+			out = append(out, what+" resolves to a place outside the models root")
+		}
+	}
+	return out, nil
+}
+
+// engineDirsValidate refuses a job whose engine's directories are missing or lead out of the
+// models root. The runner checks again when the job starts.
+func (s *Service) engineDirsValidate(ctx context.Context, spec *domain.JobSpec) error {
+	set := s.cfg.Policy.Engine(spec.Server.Engine)
+	if set == nil || !set.JobDirMount() {
+		return nil
+	}
+	c, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	problems, err := engineDirProblems(c, s.runner.mach, set, spec.Server)
+	if err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return &domain.ValidationError{Problems: problems}
+	}
+	return nil
 }
 
 // installEngine stops the baseline server, starts the job's engine and waits until it
@@ -56,9 +124,16 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if err != nil {
 		return &domain.JobFailure{Code: domain.CodeInvalidJob}
 	}
+	if problems, err := engineDirProblems(work, r.mach, set, spec); err != nil {
+		return err
+	} else if len(problems) > 0 {
+		r.log.Error("the engine's directories are not usable", "job", job.ID, "problems", strings.Join(problems, "; "))
+		return &domain.JobFailure{Code: domain.CodeEngineModelsDir}
+	}
 	run, unit, ref := &job.Run, set.UnitName(), domain.EngineImageRef(set, spec)
 	run.ServerSHA, run.Engine, run.EngineImage = r.cfg.BaselineSHA, spec.Engine, ref
-	run.ServerFlags = strings.Join(domain.EngineCommand(set, spec), " ")
+	run.ServerFlags = strings.Join(domain.EngineRecord(set, spec), " ")
+	run.EngineMounts = domain.EngineMounts(set, spec)
 	imageID, err := r.mach.ImageID(work, ref)
 	if err != nil {
 		return err
@@ -115,6 +190,7 @@ func (r *Runner) engineRecorded(work context.Context, job *domain.Job, imageID s
 	if p, err := r.srv.Props(work); err == nil {
 		run.Props = &p
 	}
+	r.recordServedModels(work, run)
 	if run.Since == "" {
 		since, err := r.mach.Now(work)
 		if err != nil {
@@ -127,6 +203,33 @@ func (r *Runner) engineRecorded(work context.Context, job *domain.Job, imageID s
 	}
 	r.changes.bump()
 	return nil
+}
+
+// recordServedModels asks the engine which models it serves and puts the ids on the record.
+// An engine that does not say (or says nothing) is a note on the record, never a failure.
+func (r *Runner) recordServedModels(work context.Context, run *domain.RunRecord) {
+	var ids []string
+	var err error
+	for try := 0; try < 3; try++ {
+		c, cancel := context.WithTimeout(work, 5*time.Second)
+		ids, err = r.srv.Models(c)
+		cancel()
+		if err == nil && len(ids) > 0 {
+			break
+		}
+		if try < 2 {
+			time.Sleep(min(r.cfg.HealthPoll, 500*time.Millisecond))
+		}
+	}
+	switch {
+	case err != nil:
+		run.ServedModels, run.ServedModelsNote = nil, "the served model name could not be read from /v1/models: "+errText(err)
+		r.log.Warn("the engine's served models could not be read", "error", errText(err))
+	case len(ids) == 0:
+		run.ServedModels, run.ServedModelsNote = nil, "the engine lists no model at /v1/models"
+	default:
+		run.ServedModels, run.ServedModelsNote = ids, ""
+	}
 }
 
 // waitEngine waits until the engine answers its health path. It returns a short reason
@@ -168,31 +271,45 @@ func (r *Runner) waitEngine(ctx, work context.Context, job *domain.Job, set *dom
 // server that goes on answering, is fatal: the runner halts rather than start the baseline
 // server beside it.
 func (r *Runner) stopEngine(work context.Context) error {
-	unit, set := r.engineUnit()
-	if unit == "" {
+	refs := r.engineRefs()
+	if len(refs) == 0 {
 		return nil
 	}
-	active, err := r.mach.EngineActive(work, unit)
-	if err != nil {
-		return err
-	}
-	if active {
-		r.log.Info("stopping the engine", "unit", unit, "job", r.ms.EngineJob)
-		if err := r.mach.StopEngine(work, unit); err != nil {
+	var used *domain.EngineSettings
+	for _, ref := range refs {
+		active, err := r.mach.EngineActive(work, ref.unit)
+		if err != nil {
 			return err
 		}
-		if gone, err := r.engineGone(work, unit); err != nil {
+		if !active {
+			continue
+		}
+		r.log.Info("stopping the engine", "unit", ref.unit, "job", r.ms.EngineJob)
+		if err := r.mach.StopEngine(work, ref.unit); err != nil {
+			return err
+		}
+		if gone, err := r.engineGone(work, ref); err != nil {
 			return err
 		} else if !gone {
-			r.log.Error("the engine did not stop", "unit", unit)
+			r.log.Error("the engine did not stop", "unit", ref.unit)
 			return fatal(domain.CodeEngineStop)
 		}
+		if ref.set != nil {
+			used = ref.set
+		}
 	}
-	if (active || r.ms.EngineJob != "") && set != nil {
-		deadline := time.Now().Add(set.HealthTimeout)
-		for r.srv.HealthyAt(work, set.HealthPath) {
+	if used == nil && r.ms.EngineJob != "" {
+		for _, ref := range refs {
+			if ref.unit == r.ms.EngineUnit && ref.set != nil {
+				used = ref.set
+			}
+		}
+	}
+	if used != nil {
+		deadline := time.Now().Add(used.HealthTimeout)
+		for r.srv.HealthyAt(work, used.HealthPath) {
 			if !time.Now().Before(deadline) {
-				r.log.Error("something still answers where the engine ran", "unit", unit)
+				r.log.Error("something still answers where the engine ran", "unit", used.UnitName())
 				return fatal(domain.CodeEngineStop)
 			}
 			time.Sleep(r.cfg.HealthPoll)
@@ -210,14 +327,14 @@ func (r *Runner) stopEngine(work context.Context) error {
 
 // engineGone polls until the unit is no longer active, for as long as the engine may take
 // to answer its health (a stop of a loaded model is not instant).
-func (r *Runner) engineGone(work context.Context, unit string) (bool, error) {
+func (r *Runner) engineGone(work context.Context, ref engineRef) (bool, error) {
 	wait := 30 * time.Second
-	if _, set := r.engineUnit(); set != nil && set.HealthTimeout > 0 && set.HealthTimeout < wait {
-		wait = set.HealthTimeout
+	if ref.set != nil && ref.set.HealthTimeout > 0 && ref.set.HealthTimeout < wait {
+		wait = ref.set.HealthTimeout
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		active, err := r.mach.EngineActive(work, unit)
+		active, err := r.mach.EngineActive(work, ref.unit)
 		if err != nil || !active {
 			return !active, err
 		}
@@ -242,35 +359,40 @@ func (r *Runner) finishEngine(work context.Context, job *domain.Job) error {
 // is kept: the job is taken over with it. One nobody owns is stopped, with a log line, and
 // the machine is marked so that the usual restore brings the baseline server back.
 func (r *Runner) engineStartup(work context.Context) {
-	unit, _ := r.engineUnit()
-	if unit == "" {
-		return
-	}
-	active, err := r.mach.EngineActive(work, unit)
-	if err != nil {
-		r.log.Warn("the engine unit could not be looked at", "unit", unit, "error", errText(err))
+	refs := r.engineRefs()
+	if len(refs) == 0 {
 		return
 	}
 	owner := r.ms.EngineJob
-	if !active {
-		if owner != "" {
-			r.log.Info("the engine of a job is not running any more; the job starts it again", "unit", unit, "job", owner)
-			r.ms.EngineUnit, r.ms.EngineJob = "", ""
-			_ = r.saveMS(work)
+	kept := false
+	for _, ref := range refs {
+		active, err := r.mach.EngineActive(work, ref.unit)
+		if err != nil {
+			r.log.Warn("the engine unit could not be looked at", "unit", ref.unit, "error", errText(err))
+			return
+		}
+		if !active {
+			continue
+		}
+		if owner != "" && ref.unit == r.ms.EngineUnit && r.engineOwnerLives(work, owner) {
+			r.log.Info("the engine of a running job is kept; the job is taken over", "unit", ref.unit, "job", owner)
+			kept = true
+			continue
+		}
+		r.log.Warn("an engine unit that no job owns is running; stopping it", "unit", ref.unit, "job", owner)
+		r.ms.Dirty, r.ms.DirtyRestart, r.ms.ServerStopped = true, true, true
+		if err := r.saveMS(work); err != nil {
+			r.log.Error("save machine state", "error", err)
+		}
+		if err := r.stopEngine(work); err != nil {
+			r.halt(work, err)
 		}
 		return
 	}
-	if owner != "" && r.engineOwnerLives(work, owner) {
-		r.log.Info("the engine of a running job is kept; the job is taken over", "unit", unit, "job", owner)
-		return
-	}
-	r.log.Warn("an engine unit that no job owns is running; stopping it", "unit", unit, "job", owner)
-	r.ms.Dirty, r.ms.DirtyRestart, r.ms.ServerStopped = true, true, true
-	if err := r.saveMS(work); err != nil {
-		r.log.Error("save machine state", "error", err)
-	}
-	if err := r.stopEngine(work); err != nil {
-		r.halt(work, err)
+	if !kept && owner != "" {
+		r.log.Info("the engine of a job is not running any more; the job starts it again", "unit", r.ms.EngineUnit, "job", owner)
+		r.ms.EngineUnit, r.ms.EngineJob = "", ""
+		_ = r.saveMS(work)
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +55,35 @@ func (c *Client) Healthy(ctx context.Context) bool { return c.HealthyAt(ctx, c.h
 func (c *Client) HealthyAt(ctx context.Context, path string) bool {
 	_, code, err := c.get(ctx, path, 4096)
 	return err == nil && code == http.StatusOK
+}
+
+var modelIDRE = regexp.MustCompile(`^[A-Za-z0-9_./:@+-][A-Za-z0-9_.:/@+ -]{0,199}$`)
+
+// Models reads the ids of the served models from /v1/models. Ids that are not plain text
+// are left out, and at most 16 are returned.
+func (c *Client) Models(ctx context.Context) ([]string, error) {
+	b, code, err := c.get(ctx, "/v1/models", 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, errors.New("models: unexpected status " + strconv.Itoa(code))
+	}
+	var doc struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, errors.New("models: not JSON")
+	}
+	var out []string
+	for _, m := range doc.Data {
+		if modelIDRE.MatchString(m.ID) && len(out) < 16 {
+			out = append(out, m.ID)
+		}
+	}
+	return out, nil
 }
 
 // Props reads the slot count and the context size. Only those fields are decoded; the rest

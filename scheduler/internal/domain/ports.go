@@ -160,6 +160,9 @@ type ModelServer interface {
 	// HealthyAt asks another health path of the same server address (an engine's) and
 	// reports whether it answered 200.
 	HealthyAt(ctx context.Context, path string) bool
+	// Models returns the ids of the models the server says it serves (GET /v1/models), at
+	// most 16, in the order given. An error is a server that does not answer it.
+	Models(ctx context.Context) ([]string, error)
 	Props(ctx context.Context) (Props, error)
 }
 

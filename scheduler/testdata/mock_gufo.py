@@ -1,4 +1,4 @@
-"""The smallest possible stand-in for the model server: /health and /props only.
+"""The smallest possible stand-in for the model server: /health, /props and /v1/models.
 The tests use the fuller mock (mock_server.py --gufo) instead when NEXUS_MOCK_SERVER names it."""
 import argparse
 import json
@@ -9,6 +9,7 @@ ap.add_argument("--port", type=int, required=True)
 ap.add_argument("--slots", type=int, default=4)
 ap.add_argument("--n-ctx", type=int, default=204800)
 ap.add_argument("--gufo", action="store_true")
+ap.add_argument("--model-id", default="example-model")
 A = ap.parse_args()
 
 
@@ -20,7 +21,8 @@ class H(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         obj = {"/health": {"status": "ok"},
                "/props": {"total_slots": A.slots, "build_info": "mock-0",
-                          "default_generation_settings": {"n_ctx": A.n_ctx}}}.get(p)
+                          "default_generation_settings": {"n_ctx": A.n_ctx}},
+               "/v1/models": {"object": "list", "data": [{"id": A.model_id, "object": "model"}]}}.get(p)
         raw = json.dumps(obj or {"error": "not found"}).encode()
         self.send_response(200 if obj else 404)
         self.send_header("Content-Type", "application/json")

@@ -918,6 +918,15 @@ type EngineInfo struct {
 	ImageName    string   `json:"image_name"`
 	AllowedFlags []string `json:"allowed_flags"`
 	ModelFlags   []string `json:"model_flags"`
+	// Params: "flags" or "env". AllowedEnv: variable -> its rule in words; ForbiddenEnv and
+	// EnvPathVars as configured. ModelsMount: "root" or "job_dir"; ExtraMounts: the read-only
+	// mounts of a job_dir engine (Source relative to the job's models_dir).
+	Params       string            `json:"params"`
+	AllowedEnv   map[string]string `json:"allowed_env,omitempty"`
+	ForbiddenEnv []string          `json:"forbidden_env,omitempty"`
+	EnvPathVars  []string          `json:"env_path_vars,omitempty"`
+	ModelsMount  string            `json:"models_mount"`
+	ExtraMounts  []EngineMount     `json:"extra_mounts,omitempty"`
 	// FlagRanges: flag -> [low, high] for the flags that take an integer in a range.
 	FlagRanges map[string][2]int `json:"flag_ranges,omitempty"`
 }
@@ -927,7 +936,24 @@ func (p *Policy) engineInfos() []EngineInfo {
 	var out []EngineInfo
 	for _, name := range sortedKeys(p.Engines) {
 		e := p.Engines[name]
-		out = append(out, EngineInfo{Name: name, ImageName: e.ImageName, AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.FlagRanges})
+		info := EngineInfo{Name: name, ImageName: e.ImageName, AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.FlagRanges,
+			Params: ParamsFlags, ModelsMount: MountRoot, ForbiddenEnv: e.ForbiddenEnvNames, EnvPathVars: e.EnvPathVars}
+		if e.TakesEnv() {
+			info.Params = ParamsEnv
+		}
+		if e.JobDirMount() {
+			info.ModelsMount = MountJobDir
+			for _, m := range e.ExtraMounts {
+				info.ExtraMounts = append(info.ExtraMounts, EngineMount{Source: m.From, Target: m.To, ReadOnly: true})
+			}
+		}
+		if len(e.AllowedEnv) > 0 {
+			info.AllowedEnv = map[string]string{}
+			for n, r := range e.AllowedEnv {
+				info.AllowedEnv[n] = r.Describe()
+			}
+		}
+		out = append(out, info)
 	}
 	return out
 }
@@ -961,7 +987,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"service":     "map of a [Service] setting to its value; only the settings in service_settings, each checked (sizes, percentages, times, infinity)",
 			"environment": "map of variable name (matching environment_names) to a string of ^[A-Za-z0-9_.,:=/+-]{0,256}$, or null to remove the baseline's variable; each becomes an Environment= line of the [Container] section",
 			"companions":  `map of a companion unit (only those in companions) to "stop" or "keep" (the default): a stopped companion is stopped after the variant is installed and started again when the machine leaves it`,
-			"engine":      `an object {"engine": "llama-server", "image_tag": TAG, "flags": {...}, "memory_gib": N}, for main-lane jobs on a daemon that configures the engine (see engines): the baseline server is stopped, the engine runs from the image NAME:TAG on the test machine (never pulled) as a transient unit with the flags (only the engine's allowed_flags; a model flag takes a path relative to the models root, such as "family/model-Q4.gguf"), and the baseline server is started again afterwards; memory_gib (1 to 1024) limits its container; volumes, service, environment and companions do not apply`,
+			"engine":      `an object {"engine": NAME, "image_tag": TAG, "flags": {...} or "env": {...}, "models_dir": "family/variant", "memory_gib": N}, for main-lane jobs on a daemon that configures the engine NAME (see engines, which says for each engine whether it takes flags or env and whether it takes models_dir): the baseline server is stopped, the engine runs from the image NAME:TAG on the test machine (never pulled) as a transient unit, and the baseline server is started again afterwards. flags: only the engine's allowed_flags (a model flag takes a path relative to the models root, such as "family/model-Q4.gguf"); use true for a flag without a value. env: only the engine's allowed_env variables, each value by its rule (a path variable takes a path relative to models_dir); forbidden_env names are refused. models_dir (engines with models_mount job_dir): the one directory under the models root that is mounted read-only in the container; it must exist and stay inside the root. memory_gib (1 to 1024) limits its container. volumes, service, environment and companions do not apply`,
 			"whole":       "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
 		},
 		ProtectedFlags:   p.ProtectedFlags,

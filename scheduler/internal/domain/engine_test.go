@@ -69,7 +69,7 @@ func TestEngineJobValidation(t *testing.T) {
 		{"a model path with an empty segment", p, flags(`{"-m":"a//b.gguf"}`), "relative to the models root"},
 		{"a model path that starts with ./", p, flags(`{"-m":"./a.gguf"}`), "relative to the models root"},
 		{"a model path with a trailing slash", p, flags(`{"-m":"a/b/"}`), "relative to the models root"},
-		{"an empty model path", p, flags(`{"-m":""}`), "bad value"},
+		{"an empty model path", p, flags(`{"-m":""}`), "use true for a flag without a value"},
 		{"a model path that starts with a dash", p, flags(`{"-m":"-x.gguf"}`), "may not look like a flag"},
 		{"a bare model flag", p, flags(`{"-m":true}`), "relative to the models root"},
 		{"a draft model with a bad path", p, flags(`{"-md":"/x"}`), "relative to the models root"},

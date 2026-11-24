@@ -59,8 +59,58 @@ type Tool struct {
 	YieldExits []int `koanf:"yield_exits"`
 }
 
-// EngineConfig is the configuration of one engine (engines.llama_server).
+// EnvRuleConfig is the rule for the value of an allowed environment variable: exactly one
+// of pattern (a regular expression for the whole value, starting with ^ and ending with $),
+// range ([low, high], integers) or positive_number.
+type EnvRuleConfig struct {
+	Pattern        string `koanf:"pattern"`
+	Range          []int  `koanf:"range"`
+	PositiveNumber bool   `koanf:"positive_number"`
+}
+
+func (r EnvRuleConfig) rule() domain.EnvRule {
+	kinds := 0
+	out := domain.EnvRule{}
+	if r.Pattern != "" {
+		kinds++
+		out = domain.EnvRule{Kind: domain.RulePattern, Pattern: r.Pattern}
+	}
+	if r.Range != nil {
+		kinds++
+		out = domain.EnvRule{Kind: domain.RuleRange}
+		if len(r.Range) == 2 {
+			out.Min, out.Max = r.Range[0], r.Range[1]
+		} else {
+			kinds++ // a range of anything but two numbers is not one rule
+		}
+	}
+	if r.PositiveNumber {
+		kinds++
+		out = domain.EnvRule{Kind: domain.RulePositive}
+	}
+	if kinds != 1 {
+		return domain.EnvRule{}
+	}
+	return out
+}
+
+// ExtraMountConfig is one more read-only mount of an engine with models_mount: job_dir.
+type ExtraMountConfig struct {
+	From string `koanf:"from"`
+	To   string `koanf:"to"`
+}
+
+// EngineConfig is the configuration of one engine, an entry of the engines map. The key is
+// the engine's name in a job with its underscores turned into dashes (llama_server is
+// "llama-server"), unless the entry has a name of its own.
 type EngineConfig struct {
+	// Name: the name a job's server.engine gives; default: the key with "_" made "-".
+	Name string `koanf:"name"`
+	// Params: how a job's settings reach the server: "flags" (the default) or "env".
+	Params string `koanf:"params"`
+	// Command: what the container runs after the image, {port} for container_port. Default:
+	// llama-server's command line for params flags, nothing for env.
+	Command []string `koanf:"command"`
 	// Unit: the name of the transient user unit the engine runs as.
 	Unit string `koanf:"unit"`
 	// ImageName: the local repository of the engine's image (a job names the tag).
@@ -84,11 +134,32 @@ type EngineConfig struct {
 	ModelFlags   []string `koanf:"model_flags"`
 	// FlagRanges: flag -> [low, high], the integers a job may give it (optional).
 	FlagRanges map[string][]int `koanf:"flag_ranges"`
+	// AllowedEnv (params env): the variables a job may set and the rule for each value.
+	// ForbiddenEnv: names refused whatever else says (a trailing * is a prefix). EnvPathVars:
+	// variables whose value is a path relative to the job's models dir.
+	AllowedEnv   map[string]EnvRuleConfig `koanf:"allowed_env"`
+	ForbiddenEnv []string                 `koanf:"forbidden_env"`
+	EnvPathVars  []string                 `koanf:"env_path_vars"`
+	// ModelsMount: "root" (default) mounts the models root; "job_dir" mounts the one
+	// directory the job names with models_dir. ExtraMounts (job_dir only): more read-only
+	// mounts, From relative to that directory.
+	ModelsMount string             `koanf:"models_mount"`
+	ExtraMounts []ExtraMountConfig `koanf:"extra_mounts"`
 }
 
 // Settings is the block as the domain takes it.
 func (e *EngineConfig) Settings() *domain.EngineSettings {
+	env := map[string]domain.EnvRule{}
+	for name, r := range e.AllowedEnv {
+		env[name] = r.rule()
+	}
+	var mounts []domain.ExtraMount
+	for _, m := range e.ExtraMounts {
+		mounts = append(mounts, domain.ExtraMount{From: m.From, To: m.To})
+	}
 	return &domain.EngineSettings{
+		Name: e.Name, Params: e.Params, Command: e.Command, AllowedEnv: env, ForbiddenEnvNames: e.ForbiddenEnv, EnvPathVars: e.EnvPathVars,
+		ModelsMount: e.ModelsMount, ExtraMounts: mounts,
 		Unit: e.Unit, ImageName: e.ImageName, ModelsRootHost: Expand(e.ModelsRootHost), ContainerModels: e.ContainerModels,
 		ContainerPort: e.ContainerPort, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
 		HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
@@ -212,12 +283,10 @@ type Config struct {
 		ScanMinutes int `koanf:"scan_minutes"`
 	} `koanf:"disk"`
 	// Engines: model servers other than the baseline's that a job may run instead of it (see
-	// README, "Engines"). A block that is absent turns its engine off: a job that asks for
-	// it is refused.
-	Engines struct {
-		LlamaServer *EngineConfig `koanf:"llama_server"`
-	} `koanf:"engines"`
-	ResultsRoot string `koanf:"results_root"`
+	// README, "Engines"), by key. An engine that is absent is off: a job that asks for it is
+	// refused.
+	Engines     map[string]*EngineConfig `koanf:"engines"`
+	ResultsRoot string                   `koanf:"results_root"`
 	Ntfy        struct {
 		URLFile  string `koanf:"url_file"`
 		URL      string `koanf:"url"`
@@ -415,14 +484,21 @@ func Load(path string) (*Config, error) {
 	if c.Guards.JobTimeoutMin <= 0 {
 		c.Guards.JobTimeoutMin = 720
 	}
-	if e := c.Engines.LlamaServer; e != nil {
-		def(&e.Unit, "nexus-llama-server")
+	for key, e := range c.Engines {
+		if e == nil {
+			e = &EngineConfig{}
+			c.Engines[key] = e
+		}
+		def(&e.Name, strings.ReplaceAll(key, "_", "-"))
+		def(&e.Unit, "nexus-"+e.Name)
+		def(&e.Params, domain.ParamsFlags)
+		def(&e.ModelsMount, domain.MountRoot)
 		def(&e.ContainerModels, "/models")
 		def(&e.HealthPath, "/health")
 		if e.ContainerPort == 0 {
 			e.ContainerPort = 8080
 		}
-		if !k.Exists("engines.llama_server.health_timeout_min") {
+		if !k.Exists("engines." + key + ".health_timeout_min") {
 			e.HealthTimeoutMin = 20
 		}
 	}
@@ -443,6 +519,8 @@ var (
 	sudoCommand = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$|^[A-Za-z0-9_.-]+$`)
 	clockName   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
 )
+
+var engineKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,38}$`)
 
 var baseURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.\[\]:-]+$`)
 
@@ -540,21 +618,44 @@ func (c *Config) Validate(path string) error {
 			seen[code] = true
 		}
 	}
-	if e := c.Engines.LlamaServer; e != nil {
+	engineNames, units := map[string]string{}, map[string]string{}
+	engineKeys := make([]string, 0, len(c.Engines))
+	for key := range c.Engines {
+		engineKeys = append(engineKeys, key)
+	}
+	sort.Strings(engineKeys)
+	for _, key := range engineKeys {
+		e, at := c.Engines[key], "config: engines."+key+"."
 		set := e.Settings()
+		if !engineKeyRE.MatchString(key) {
+			return errors.New("config: engines." + key + ": the key is lower case letters, digits, '_' and '-'")
+		}
 		if e.HealthTimeoutMin < 1 || e.HealthTimeoutMin > 120 {
-			return errors.New("config: engines.llama_server.health_timeout_min: a number of minutes from 1 to 120")
+			return errors.New(at + "health_timeout_min: a number of minutes from 1 to 120")
 		}
 		for f, r := range e.FlagRanges {
 			if len(r) != 2 {
-				return errors.New("config: engines.llama_server.flag_ranges: " + f + " takes [low, high]")
+				return errors.New(at + "flag_ranges: " + f + " takes [low, high]")
+			}
+		}
+		for name := range e.AllowedEnv {
+			if set.AllowedEnv[name].Kind == "" {
+				return errors.New(at + "allowed_env." + name + ": exactly one of pattern, range ([low, high]) or positive_number")
 			}
 		}
 		if err := set.Validate(); err != nil {
-			return errors.New("config: engines.llama_server." + err.Error())
+			return errors.New(at + err.Error())
 		}
+		if other, dup := engineNames[set.Name]; dup {
+			return errors.New(at + "name: " + set.Name + " is also the name of engines." + other)
+		}
+		engineNames[set.Name] = key
+		if other, dup := units[set.UnitName()]; dup {
+			return errors.New(at + "unit: " + set.UnitName() + " is also the unit of engines." + other + " (every engine has a unit of its own)")
+		}
+		units[set.UnitName()] = key
 		if set.UnitName() == c.Machine.Service || slices.Contains(c.Limits.Companions, set.UnitName()) {
-			return errors.New("config: engines.llama_server.unit: must be a unit of its own, not the model server's service or a companion")
+			return errors.New(at + "unit: must be a unit of its own, not the model server's service or a companion")
 		}
 	}
 	if err := c.DiskSettings().Validate(); err != nil {
@@ -701,10 +802,15 @@ func (c *Config) Policy() *domain.Policy {
 }
 
 func (c *Config) engineSettings() map[string]*domain.EngineSettings {
-	if c.Engines.LlamaServer == nil {
+	if len(c.Engines) == 0 {
 		return nil
 	}
-	return map[string]*domain.EngineSettings{domain.EngineLlamaServer: c.Engines.LlamaServer.Settings()}
+	out := map[string]*domain.EngineSettings{}
+	for _, e := range c.Engines {
+		set := e.Settings()
+		out[set.Name] = set
+	}
+	return out
 }
 
 // NtfyURL returns the ntfy base URL from ntfy.url or the file ntfy.url_file names.

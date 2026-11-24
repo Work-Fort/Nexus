@@ -21,7 +21,7 @@ const engineDoc = `engines:
 // engines: absent by default (the engine is off); a block gets its defaults.
 func TestEngineDefaultsToOff(t *testing.T) {
 	c := load(t, "listen: 127.0.0.1:8377\n")
-	if c.Engines.LlamaServer != nil || c.Policy().Engine(domain.EngineLlamaServer) != nil || len(domain.DescribeFormat(c.Policy()).Engines) != 0 {
+	if len(c.Engines) != 0 || c.Policy().Engine(domain.EngineLlamaServer) != nil || len(domain.DescribeFormat(c.Policy()).Engines) != 0 {
 		t.Error("an engine is configured by default")
 	}
 	if err := yieldCfg(nil, 3).Validate("config.yaml"); err != nil {
@@ -117,7 +117,7 @@ func TestEngineExampleInStarterIsValid(t *testing.T) {
 	if !slices.Contains(e.ModelFlags, "--draft-model") {
 		t.Error("--draft-model is not a model flag in the example")
 	}
-	for _, f := range c.Engines.LlamaServer.AllowedFlags {
+	for _, f := range c.Engines["llama_server"].AllowedFlags {
 		if domain.ForbiddenEngineFlag(f) {
 			t.Errorf("the example allows %s", f)
 		}

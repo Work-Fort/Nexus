@@ -17,14 +17,26 @@ import (
 // The engine's name is a value of the job document and of the configuration; the code
 // around it knows no vendor beyond that string.
 
-// EngineLlamaServer is the name of the one engine this version knows.
+// EngineLlamaServer is the name the starter configuration gives its flags-driven engine,
+// and the server whose command line an engine with params "flags" runs unless the
+// configuration names another (see DefaultEngineCommand).
 const EngineLlamaServer = "llama-server"
 
-// KnownEngines lists the engine names a job may ask for (when the daemon configures them).
-func KnownEngines() []string { return []string{EngineLlamaServer} }
+// DefaultEngineCommand is the command an engine with params "flags" runs after the image
+// unless the configuration says otherwise; {port} is the container port.
+var DefaultEngineCommand = []string{"llama-server", "--host", "0.0.0.0", "--port", "{port}", "--no-webui"}
 
 // EngineSettings is the configuration of one engine (the config's engines block).
 type EngineSettings struct {
+	// Name is the name a job's server.engine gives (lower case, digits and dashes).
+	Name string
+	// Params says how a job's settings reach the server: "flags" (the default) puts the
+	// job's flags on the command line, "env" turns the job's env into -e NAME=value.
+	Params string
+	// Command is what the container runs after the image, one word each, {port} for the
+	// container port. Empty: for params "flags" DefaultEngineCommand, for "env" nothing
+	// (the image's own entry point).
+	Command []string
 	// Unit is the name of the transient unit the engine runs as (a ".service" suffix is
 	// added when it has none).
 	Unit string
@@ -50,6 +62,18 @@ type EngineSettings struct {
 	// FlagRanges: for a flag of AllowedFlags, the inclusive range [low, high] of its integer
 	// value. A flag with a range takes an integer in it and nothing else.
 	FlagRanges map[string][2]int
+	// AllowedEnv: for params "env", the variables a job may set and the rule for each
+	// value. ForbiddenEnvNames are refused whatever the rules say (a trailing * makes an
+	// entry a prefix). EnvPathVars are variables whose value is a path relative to the job's
+	// models dir, joined under ContainerModels; they need no rule.
+	AllowedEnv        map[string]EnvRule
+	ForbiddenEnvNames []string
+	EnvPathVars       []string
+	// ModelsMount says what is mounted at ContainerModels: "root" (the default) is the whole
+	// models root, "job_dir" the one directory the job names with models_dir. ExtraMounts
+	// (job_dir only) mount more of that directory elsewhere in the container.
+	ModelsMount string
+	ExtraMounts []ExtraMount
 }
 
 func (e *EngineSettings) rangeOf(name string) ([2]int, bool) {
@@ -91,8 +115,18 @@ type EngineRun struct {
 	Argv []string
 }
 
+// DirCheck is what the machine says of a directory under a root: whether it exists as a
+// directory and whether its real path (symbolic links followed) lies inside the root's.
+type DirCheck struct {
+	Exists bool
+	Inside bool
+}
+
 // EngineControl starts and stops the engine's unit on the test machine.
 type EngineControl interface {
+	// CheckDirs looks at the directories rels (clean paths relative to root) and answers one
+	// DirCheck each, in order. It only reads.
+	CheckDirs(ctx context.Context, root string, rels []string) ([]DirCheck, error)
 	// StartEngine starts the unit with the command line. It does not wait for the server.
 	StartEngine(ctx context.Context, run EngineRun) error
 	// StopEngine stops the unit and waits for it; a unit that is not there is not an error.
@@ -183,6 +217,23 @@ func (e *EngineSettings) Validate() error {
 			}
 		}
 	}
+	if e.Name != "" && !ValidEngineName(e.Name) {
+		return fmt.Errorf("name: lower case letters, digits and single dashes, starting with a letter")
+	}
+	if len(e.Command) > 40 {
+		return fmt.Errorf("command: at most 40 words")
+	}
+	for _, w := range e.Command {
+		if w == "" || strings.ContainsAny(w, "\x00\n") || len(w) > 200 {
+			return fmt.Errorf("command: words without line breaks, none empty")
+		}
+	}
+	if err := e.validateParams(); err != nil {
+		return err
+	}
+	if err := e.validateMounts(); err != nil {
+		return err
+	}
 	for _, f := range e.AllowedFlags {
 		if !ValidEngineFlagName(f) {
 			return fmt.Errorf("allowed_flags: %q is not a flag", f)
@@ -209,12 +260,25 @@ func (e *EngineSettings) Validate() error {
 	return nil
 }
 
+// engineWords are the fixed words of the container's command.
+func engineWords(e *EngineSettings) []string {
+	words := e.Command
+	if len(words) == 0 && !e.TakesEnv() {
+		words = DefaultEngineCommand
+	}
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = strings.ReplaceAll(w, "{port}", strconv.Itoa(e.ContainerPort))
+	}
+	return out
+}
+
 // EngineCommand is the command the container runs: the server and its fixed and chosen flags.
-// The chosen flags come in a fixed order (sorted by name). It is also what a job's record
-// keeps as its server flags. A model flag's value is the job's relative path joined to
-// container_models (/models/family/model.gguf); no path of the host is in it.
+// The chosen flags come in a fixed order (sorted by name). A model flag's value is the job's
+// relative path joined to container_models (/models/family/model.gguf); no path of the host
+// is in it. An engine with params "env" has only its fixed words (maybe none).
 func EngineCommand(e *EngineSettings, s ServerSpec) []string {
-	cmd := []string{EngineLlamaServer, "--host", "0.0.0.0", "--port", strconv.Itoa(e.ContainerPort), "--no-webui"}
+	cmd := engineWords(e)
 	for _, name := range s.SortedFlags() {
 		edit := s.Flags[name]
 		cmd = append(cmd, name)
@@ -230,17 +294,32 @@ func EngineCommand(e *EngineSettings, s ServerSpec) []string {
 	return cmd
 }
 
+// EngineRecord is what the job's record and the page show of the settings the engine ran
+// with, as words: for an engine with params "env" the NAME=value pairs (a path variable as
+// the container sees it) and then the fixed command, else the command line. It holds no
+// path of the host.
+func EngineRecord(e *EngineSettings, s ServerSpec) []string {
+	var out []string
+	for _, name := range s.SortedEnv() {
+		out = append(out, name+"="+EnvValue(e, name, s.Env[name]))
+	}
+	return append(out, EngineCommand(e, s)...)
+}
+
 // BuildEngineArgv builds the command line the machine runs for an engine job, from the
 // configuration and the job's spec alone:
 //
-//	podman run --rm <--device d>... <extra_run_args>... [--memory Ng] -v root:models:ro
-//	  <-p publish>... image:tag <EngineCommand>
+//	podman run --rm <--device d>... <extra_run_args>... [--memory Ng] -v models:cm:ro
+//	  <-v extra:to:ro>... <-e NAME=value>... <-p publish>... image:tag <EngineCommand>
 func BuildEngineArgv(e *EngineSettings, s ServerSpec) ([]string, error) {
-	if e == nil || s.Engine != EngineLlamaServer {
+	if e == nil || s.Engine == "" || s.Engine != e.Name {
 		return nil, fmt.Errorf("not a job of a configured engine")
 	}
 	if s.ImageTag == "" || !engineTagRE.MatchString(s.ImageTag) {
 		return nil, fmt.Errorf("the engine's image tag is missing or malformed")
+	}
+	if e.JobDirMount() && !ValidModelRel(s.ModelsDir) {
+		return nil, fmt.Errorf("the engine's models_dir is missing or malformed")
 	}
 	argv := []string{"podman", "run", "--rm"}
 	for _, d := range e.Devices {
@@ -250,7 +329,8 @@ func BuildEngineArgv(e *EngineSettings, s ServerSpec) ([]string, error) {
 	if s.MemoryGiB > 0 {
 		argv = append(argv, "--memory", strconv.Itoa(s.MemoryGiB)+"g")
 	}
-	argv = append(argv, "-v", e.ModelsRootHost+":"+e.ContainerModels+":ro")
+	argv = append(argv, "-v", e.ModelsSource(s)+":"+e.ContainerModels+":ro")
+	argv = append(argv, engineMountAndEnvArgs(e, s)...)
 	for _, p := range e.Publish {
 		argv = append(argv, "-p", p)
 	}
@@ -266,26 +346,37 @@ func EngineImageRef(e *EngineSettings, s ServerSpec) string { return e.ImageName
 func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, []string) {
 	var errs []string
 	spec := ServerSpec{}
-	if json.Unmarshal(doc["engine"], &spec.Engine) != nil || !contains(KnownEngines(), spec.Engine) {
-		return ServerSpec{}, []string{`server.engine: one of ` + strings.Join(KnownEngines(), ", ") + ` (or left out for the baseline's server)`}
+	if json.Unmarshal(doc["engine"], &spec.Engine) != nil || !ValidEngineName(spec.Engine) {
+		return ServerSpec{}, []string{`server.engine: the name of a configured engine` + engineChoices(p) + ` (or left out for the baseline's server)`}
 	}
 	var set *EngineSettings
 	if p != nil {
 		if set = p.Engine(spec.Engine); set == nil {
-			return ServerSpec{}, []string{"server.engine: engine " + spec.Engine + " is not configured"}
+			return ServerSpec{}, []string{"server.engine: engine " + spec.Engine + " is not configured" + engineChoices(p)}
 		}
 	}
 	for k := range doc {
 		switch k {
-		case "engine", "image_tag", "flags", "memory_gib":
+		case "engine", "image_tag", "memory_gib":
+		case "flags", "env", "models_dir":
+			if set != nil {
+				switch {
+				case k == "flags" && set.TakesEnv():
+					errs = append(errs, "server.flags: engine "+spec.Engine+" takes env, not flags")
+				case k == "env" && !set.TakesEnv():
+					errs = append(errs, "server.env: engine "+spec.Engine+" takes flags, not env")
+				case k == "models_dir" && !set.JobDirMount():
+					errs = append(errs, "server.models_dir: engine "+spec.Engine+" mounts the whole models root, so it takes no models_dir")
+				}
+			}
 		case "image_name":
 			if p != nil {
 				errs = append(errs, "server: image_name is set by the daemon")
 			}
 		case "volumes", "service", "environment", "companions":
-			errs = append(errs, "server."+k+": not for engine "+spec.Engine+" (it takes image_tag, flags and memory_gib only)")
+			errs = append(errs, "server."+k+": not for engine "+spec.Engine+" (it takes "+engineKeys(set)+" only)")
 		default:
-			errs = append(errs, "server: engine "+spec.Engine+" takes engine, image_tag, flags and memory_gib only")
+			errs = append(errs, "server: engine "+spec.Engine+" takes "+engineKeys(set)+" only")
 		}
 	}
 	if len(errs) > 0 {
@@ -310,6 +401,15 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 		}
 		spec.MemoryGiB = n
 	}
+	if set != nil && set.JobDirMount() && doc["models_dir"] == nil {
+		errs = append(errs, "server.models_dir: required for engine "+spec.Engine+" (the directory of the model under the models root, such as family/variant)")
+	}
+	if v, ok := doc["models_dir"]; ok {
+		if json.Unmarshal(v, &spec.ModelsDir) != nil || !ValidModelRel(spec.ModelsDir) {
+			spec.ModelsDir = ""
+			errs = append(errs, "server.models_dir: a directory relative to the models root (letters, digits and '_.+-' in segments joined by single '/'; no absolute path, no '..', no empty segment)")
+		}
+	}
 	if v, ok := doc["flags"]; ok {
 		var flags map[string]json.RawMessage
 		if json.Unmarshal(v, &flags) != nil || flags == nil || len(flags) > 40 {
@@ -325,10 +425,38 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 			spec.Flags[name] = edit
 		}
 	}
+	if v, ok := doc["env"]; ok {
+		env, problems := parseEnvBlock(v, set)
+		errs = append(errs, problems...)
+		spec.Env = env
+	}
 	if len(errs) > 0 {
 		return ServerSpec{}, errs
 	}
 	return spec, nil
+}
+
+// engineChoices lists the configured engines for an error message.
+func engineChoices(p *Policy) string {
+	if names := p.EngineNames(); len(names) > 0 {
+		return " (" + strings.Join(names, ", ") + ")"
+	}
+	return ""
+}
+
+// engineKeys names the keys an engine's server block takes.
+func engineKeys(set *EngineSettings) string {
+	switch {
+	case set == nil:
+		return "engine, image_tag, memory_gib, flags, env and models_dir"
+	case set.TakesEnv() && set.JobDirMount():
+		return "engine, image_tag, env, models_dir and memory_gib"
+	case set.TakesEnv():
+		return "engine, image_tag, env and memory_gib"
+	case set.JobDirMount():
+		return "engine, image_tag, flags, models_dir and memory_gib"
+	}
+	return "engine, image_tag, flags and memory_gib"
 }
 
 // parseEngineFlag checks one flag of an engine block; the problem is "" when it is fine.
@@ -340,6 +468,9 @@ func parseEngineFlag(name string, raw json.RawMessage, set *EngineSettings) (Fla
 		return FlagEdit{}, "server.flags: " + name + " may not be set by a job"
 	case set != nil && !contains(set.AllowedFlags, name):
 		return FlagEdit{}, "server.flags: " + name + " is not an allowed flag of this engine"
+	}
+	if strings.TrimSpace(string(raw)) == `""` {
+		return FlagEdit{}, "server.flags: " + name + `: an empty value is refused; use true for a flag without a value`
 	}
 	edit, ok := parseFlagValue(raw)
 	switch {

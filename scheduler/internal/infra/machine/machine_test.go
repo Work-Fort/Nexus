@@ -399,3 +399,52 @@ func testShellEngine(t *testing.T, m domain.Machine, home string) {
 		t.Error("text from a unit name was run")
 	}
 }
+
+func TestShellCheckDirs(t *testing.T) { each(t, testShellCheckDirs) }
+
+// CheckDirs reads the machine's directories with symbolic links followed: a directory is ok
+// when it resolves inside the root, outside when a link leads out of it, missing when it is
+// not a directory (a file, or not there), and everything is missing when the root is.
+func testShellCheckDirs(t *testing.T, m domain.Machine, home string) {
+	ctx := context.Background()
+	root := filepath.Join(home, "models")
+	outside := filepath.Join(home, "elsewhere")
+	for _, d := range []string{"fam/var/tok", "fam/other", outside} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil && !strings.HasPrefix(d, outside) {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "fam", "var"), filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "afile"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pwned := filepath.Join(home, "pwned")
+	rels := []string{"fam/var", "fam/var/tok", "alias", "alias/tok", "escape", "afile", "fam/nope", "fam/var/$(touch " + pwned + ")"}
+	// the last one is not a valid relative path: the adapter refuses it before any shell
+	if _, err := m.CheckDirs(ctx, root, rels); err == nil {
+		t.Error("a path with a command substitution was looked at")
+	}
+	if _, err := os.Stat(pwned); err == nil {
+		t.Error("text from a path was run")
+	}
+	got, err := m.CheckDirs(ctx, root, rels[:7])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, out := domain.DirCheck{Exists: true, Inside: true}, domain.DirCheck{Exists: true}
+	want := []domain.DirCheck{ok, ok, ok, ok, out, {}, {}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("checks:\n got %+v\nwant %+v", got, want)
+	}
+	if got, err := m.CheckDirs(ctx, filepath.Join(home, "no-root"), []string{"fam/var"}); err != nil || got[0].Exists || got[0].Inside {
+		t.Errorf("a root that is not there: %+v %v", got, err)
+	}
+}

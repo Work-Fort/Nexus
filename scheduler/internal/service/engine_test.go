@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,9 @@ func TestEngineJobFullLifecycle(t *testing.T) {
 		if !strings.Contains(run.ServerFlags, want) {
 			t.Errorf("server flags %q lack %q", run.ServerFlags, want)
 		}
+	}
+	if !reflect.DeepEqual(run.ServedModels, []string{"example-model"}) || run.ServedModelsNote != "" {
+		t.Errorf("served models %v (%q)", run.ServedModels, run.ServedModelsNote)
 	}
 	// the job keeps the path relative to the models root; only the command has the container path
 	if sv := j.Spec.Server; sv.Flags["--model"].Value != "fam/m-Q4.gguf" {
@@ -554,7 +558,7 @@ func TestQueueShowsTheEngine(t *testing.T) {
 		t.Fatalf("no engine in the state while the job ran: %+v", during)
 	}
 	eq(t, "engine", *during.Engine, domain.EngineStatus{Name: "llama-server", Job: "q1", ImageTag: "t1", Healthy: true})
-	eq(t, "engines", strings.Join(during.Engines, ","), "llama-server")
+	eq(t, "engines", strings.Join(during.Engines, ","), "env-engine,llama-server")
 	eq(t, "server stopped", during.ServerStopped, true)
 	after, err := e.svc.Queue(ctx)
 	if err != nil {
@@ -564,7 +568,7 @@ func TestQueueShowsTheEngine(t *testing.T) {
 		t.Errorf("after the job: engine %+v, server stopped %v", after.Engine, after.ServerStopped)
 	}
 	f := e.svc.Describe(ctx)
-	if len(f.Engines) != 1 || f.Engines[0].Name != "llama-server" || f.Engines[0].ImageName != "localhost/llamacpp-test" {
+	if len(f.Engines) != 2 || f.Engines[1].Name != "llama-server" || f.Engines[1].ImageName != "localhost/llamacpp-test" || f.Engines[0].Name != "env-engine" || f.Engines[0].Params != "env" {
 		t.Errorf("job format engines: %+v", f.Engines)
 	}
 	if b, _ := json.Marshal(f); strings.Contains(string(b), "/path/to") {

@@ -273,6 +273,43 @@ func (m *Shell) StartEngine(ctx context.Context, run domain.EngineRun) error {
 	return err
 }
 
+// dirCheckScript prints one word per directory: ok, outside (it resolves, through symbolic
+// links, to a place outside the root) or missing. Every path is a quoted word.
+func dirCheckScript(root string, rels []string) string {
+	var b strings.Builder
+	b.WriteString(`rr=$(realpath -e -- ` + quote(root) + ` 2>/dev/null) || rr=; `)
+	b.WriteString(`chk() { [ -n "$rr" ] || { echo missing; return; }; p=$(realpath -e -- "$rr/$1" 2>/dev/null) || { echo missing; return; }; [ -d "$p" ] || { echo missing; return; }; case "$p/" in "$rr"/*) echo ok;; *) echo outside;; esac; }; `)
+	for _, rel := range rels {
+		b.WriteString("chk " + quote(rel) + "; ")
+	}
+	return b.String()
+}
+
+// CheckDirs asks the machine whether each directory under root exists and stays inside root.
+func (m *Shell) CheckDirs(ctx context.Context, root string, rels []string) ([]domain.DirCheck, error) {
+	if !strings.HasPrefix(root, "/") || strings.ContainsRune(root, 0) || len(rels) > 32 {
+		return nil, fmt.Errorf("%w (bad directory check)", domain.ErrMachine)
+	}
+	for _, r := range rels {
+		if !domain.ValidModelRel(r) {
+			return nil, fmt.Errorf("%w (bad directory check)", domain.ErrMachine)
+		}
+	}
+	out, err := m.run(ctx, dirCheckScript(root, rels), 0)
+	if err != nil {
+		return nil, err
+	}
+	words := strings.Fields(out)
+	if len(words) != len(rels) {
+		return nil, fmt.Errorf("%w (the directory check answered %d words for %d directories)", domain.ErrMachine, len(words), len(rels))
+	}
+	res := make([]domain.DirCheck, len(rels))
+	for i, w := range words {
+		res[i] = domain.DirCheck{Exists: w == "ok" || w == "outside", Inside: w == "ok"}
+	}
+	return res, nil
+}
+
 // StopEngine stops the unit (systemctl waits for it) and clears a failed state. A unit
 // that is not there is not an error.
 func (m *Shell) StopEngine(ctx context.Context, unit string) error {

@@ -100,4 +100,5 @@ const (
 	CodeEngineExited        = "engine_exited"
 	CodeEngineNotConfigured = "engine_not_configured"
 	CodeEngineStop          = "engine_not_stopped"
+	CodeEngineModelsDir     = "engine_models_dir"
 )

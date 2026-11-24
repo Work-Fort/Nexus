@@ -77,6 +77,11 @@ type ServerSpec struct {
 	// its flags; MemoryGiB limits the engine's container (0: no limit).
 	Engine    string
 	MemoryGiB int
+	// Env: for an engine configured by environment variables, the variables the job sets
+	// (instead of Flags). ModelsDir: for an engine that mounts one directory, the directory
+	// of the model under the models root (instead of the whole root).
+	Env       map[string]string
+	ModelsDir string
 }
 
 // FlagEdit is one edit to a flag of the "gufo serve" line.
@@ -121,6 +126,12 @@ func (s ServerSpec) MarshalJSON() ([]byte, error) {
 	}
 	if len(s.Flags) > 0 {
 		out["flags"] = s.Flags
+	}
+	if len(s.Env) > 0 {
+		out["env"] = s.Env
+	}
+	if s.ModelsDir != "" {
+		out["models_dir"] = s.ModelsDir
 	}
 	if len(s.Volumes) > 0 {
 		out["volumes"] = s.Volumes
@@ -252,6 +263,12 @@ type RunRecord struct {
 	// then the id of that image.
 	Engine      string `json:"engine,omitempty"`
 	EngineImage string `json:"engine_image,omitempty"`
+	// ServedModels: the model ids the engine said it serves (GET /v1/models) once it
+	// answered its health; ServedModelsNote says why they could not be read (a warning, not
+	// a failure). EngineMounts: the mounts the engine's container had, without host paths.
+	ServedModels     []string      `json:"served_models,omitempty"`
+	ServedModelsNote string        `json:"served_models_note,omitempty"`
+	EngineMounts     []EngineMount `json:"engine_mounts,omitempty"`
 	// ServerStopped: the job ran with the model server stopped.
 	ServerStopped bool `json:"server_stopped,omitempty"`
 	// RestartSeconds: how long installing the unit and restarting the server took.
