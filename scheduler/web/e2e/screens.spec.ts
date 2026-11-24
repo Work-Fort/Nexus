@@ -274,6 +274,7 @@ test("screens", async ({ browser }) => {
     await r.waitQueue("the grace period runs", (q) => !!q.reservation?.grace_ends_at);
     await shotsOf("q-reservation-2-grace", async (p) => {
       await expect(p.locator("[data-field='reserve-grace-left']")).toBeVisible();
+      await expect(p.locator("[data-card='running']")).toContainText("main lane reserved for alice until");
     });
     await r.api("DELETE", "/v1/queue/reservation");
     await r.waitJob("bob-base", "done");

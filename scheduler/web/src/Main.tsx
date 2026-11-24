@@ -61,6 +61,8 @@ function Now() {
   const serving = () => (q()?.installed === "state" && !q()?.halted ? q()?.installed_state : undefined);
   const headline = () => (state() === "halted" ? "Halted" : state() === "paused" ? "Paused" : held() ? "Main lane held" : serving() ? "Serving" : "Idle");
   const pausingWords = () => pausingNow(q());
+  // pending jobs of other owners wait for the reservation of the main lane
+  const reservedWaits = () => !!q()?.reservation && order().some((j) => reservedFor(j.owner, "main"));
   // the second half of the headline sentence
   // jobs that will run: the pending ones and those that wait for their turn to resume
   const waitingCount = () => (counts().pending ?? 0) - (q()?.background_pending ?? 0) + (q()?.resuming ?? 0);
@@ -162,15 +164,11 @@ function Now() {
                       ? "Pending jobs wait until the queue is resumed."
                       : held()
                         ? "The variant stays installed and pending jobs wait: resume-job continues the paused job, cancel releases the lane. pause-job --yield lets other jobs run."
-                        : serving()
+                        : reservedWaits()
+                          ? `Pending jobs wait: main lane reserved for ${q()!.reservation!.owner} until ${hhmm(q()!.reservation!.ends_at)}. Its jobs start by themselves.`
+                          : serving()
                           ? "It stays until a job is queued. The next pending job starts by itself and takes the machine."
                           : "The next pending job starts by itself."}
-                  <Show when={q()?.reservation && !q()?.halted && !q()?.paused && !held() && order().some((j) => reservedFor(j.owner, "main"))}>
-                    <span data-field="reserved-why">
-                      {" "}
-                      Waiting jobs: main lane reserved for {q()!.reservation!.owner} until {hhmm(q()!.reservation!.ends_at)}.
-                    </span>
-                  </Show>
                 </p>
                 <Show when={q()?.halted}>
                   <p class="ls-halt-action" data-card="halt">

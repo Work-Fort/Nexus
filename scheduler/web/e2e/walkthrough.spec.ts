@@ -1831,6 +1831,9 @@ test("40 a reservation of the main lane: the form, the banner, the waiting note,
     await s.waitJob("alice-run", "done");
     await expect(banner.locator("[data-field='reserve-grace-left']")).toHaveText(/^0?\d:\d\d$|^\d+:\d\d$/);
     await expect(banner.locator("[data-field='reserve-grace-state']")).toContainText("Grace period:");
+    // nothing runs and bob's job waits: the page says why
+    await expect(card(page, "Running now")).toContainText(/main lane reserved for alice until \d\d:\d\d/);
+    await expect(card(page, "Running now")).not.toContainText("The next pending job starts by itself");
     await shot(page, "40d-reservation-grace");
 
     // cancel with a confirmation: "Keep it" changes nothing, the other button ends it and bob's job runs
