@@ -112,6 +112,9 @@ func ParseStateDoc(raw []byte, p *Policy) (string, ServerSpec, error) {
 		if server.Stopped {
 			more = append(more, `server: a state serves; "stopped" is for jobs`)
 		}
+		if server.Engine != "" {
+			more = append(more, "server: states support only gufo for now")
+		}
 		if server.Any {
 			more = append(more, `server: a state serves; "any" is for background jobs`)
 		}

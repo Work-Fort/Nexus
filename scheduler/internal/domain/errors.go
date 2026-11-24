@@ -92,4 +92,12 @@ const (
 	CodeImageAbsent      = "image_absent"
 	CodeServerNotStopped = "server_not_stopped"
 	CodeCompanionRestore = "companion_restore"
+	// An engine job (see engine.go): the engine did not answer its health path in time,
+	// its unit stopped before it did (or while the job needed it), the engine is no longer
+	// configured, or it did not stop (the runner halts: two servers must never compete
+	// for the port).
+	CodeEngineHealthTimeout = "engine_health_timeout"
+	CodeEngineExited        = "engine_exited"
+	CodeEngineNotConfigured = "engine_not_configured"
+	CodeEngineStop          = "engine_not_stopped"
 )

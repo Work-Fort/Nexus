@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
+	"time"
 
 	"nexus/internal/domain"
 )
@@ -97,6 +98,22 @@ func buildTool() domain.Tool {
 	return t
 }
 
+// EngineUnit is the unit name of the engine in the tests' policy.
+const EngineUnit = "nexus-llama-server"
+
+// Engine returns the settings of the engine the tests' policy configures.
+func Engine() *domain.EngineSettings {
+	return &domain.EngineSettings{
+		Unit: "nexus-llama-server", ImageName: "localhost/llamacpp-test", ModelsRootHost: "/path/to/models", ContainerModels: "/models",
+		ContainerPort: 8080, Publish: []string{"127.0.0.1:8080:8080"}, Devices: []string{"/dev/kfd", "/dev/dri/renderD128"},
+		ExtraRunArgs: []string{"--group-add", "keep-groups", "--ulimit", "memlock=-1:-1", "--tmpfs", "/root/.cache", "--tmpfs", "/tmp", "--init"},
+		HealthPath:   "/health", HealthTimeout: 6 * time.Second,
+		AllowedFlags: []string{"--model", "-m", "-md", "--model-draft", "--mtp-model", "--ctx-size", "-c", "--parallel", "-np", "--flash-attn", "-fa",
+			"--n-gpu-layers", "-ngl", "--alias", "--temp", "--jinja", "--metrics"},
+		ModelFlags: []string{"--model", "-m", "-md", "--model-draft", "--mtp-model"},
+	}
+}
+
 // Policy is the policy the tests check jobs against. port is the mock server's port.
 func Policy(port int) *domain.Policy {
 	return &domain.Policy{
@@ -124,5 +141,6 @@ func Policy(port int) *domain.Policy {
 		DefaultGuards:      domain.Guards{MinMemAvailableGiB: 6, StepTimeoutMin: 180, JobTimeoutMin: 720},
 		BackgroundTools:    []string{"fetch"},
 		BackgroundSlots:    1,
+		Engines:            map[string]*domain.EngineSettings{domain.EngineLlamaServer: Engine()},
 	}
 }

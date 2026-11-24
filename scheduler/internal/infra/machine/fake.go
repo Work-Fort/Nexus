@@ -140,6 +140,9 @@ func (m *Fake) stopMock() {
 }
 
 func (m *Fake) RestartService(ctx context.Context) error {
+	if _, err := os.Stat(m.path("engine.active")); err == nil {
+		m.appendLine("conflicts", "model server started while the engine runs")
+	}
 	m.stopMock()
 	text, err := m.read("gufo.container")
 	if err != nil {
@@ -154,6 +157,28 @@ func (m *Fake) RestartService(ctx context.Context) error {
 	if err != nil {
 		return os.WriteFile(m.path("state"), []byte("failed"), 0o600)
 	}
+	slots, nctx := sum.Sessions, sum.Context
+	if slots == 0 {
+		slots = 4
+	}
+	if nctx == 0 {
+		nctx = 204800
+	}
+	if err := m.spawnMock(slots, nctx); err != nil {
+		return err
+	}
+	_ = os.WriteFile(m.path("state"), []byte("active"), 0o600)
+	ram := "0"
+	if mm := regexp.MustCompile(`--cache-ram-bytes (\d+)`).FindStringSubmatch(text); mm != nil {
+		ram = mm[1]
+	}
+	m.LogLine("event=configured capacity_bytes=" + ram + " ram_cache=enabled")
+	return nil
+}
+
+// spawnMock starts the mock model server, as the command in mock_cmd.json says, on the
+// machine's port, and records its pid in mock.pid.
+func (m *Fake) spawnMock(slots, nctx int) error {
 	port, err := m.read("port")
 	if err != nil {
 		return err
@@ -162,13 +187,6 @@ func (m *Fake) RestartService(ctx context.Context) error {
 	raw, err := m.read("mock_cmd.json")
 	if err != nil || json.Unmarshal([]byte(raw), &argv) != nil || len(argv) == 0 {
 		return fmt.Errorf("%w: mock_cmd.json is missing or empty", domain.ErrMachine)
-	}
-	slots, nctx := sum.Sessions, sum.Context
-	if slots == 0 {
-		slots = 4
-	}
-	if nctx == 0 {
-		nctx = 204800
 	}
 	rep := strings.NewReplacer("{port}", strings.TrimSpace(port), "{slots}", strconv.Itoa(slots), "{n_ctx}", strconv.Itoa(nctx))
 	for i := range argv {
@@ -189,12 +207,6 @@ func (m *Fake) RestartService(ctx context.Context) error {
 	m.proc[cmd.Process.Pid] = cmd
 	m.mu.Unlock()
 	_ = os.WriteFile(m.path("mock.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
-	_ = os.WriteFile(m.path("state"), []byte("active"), 0o600)
-	ram := "0"
-	if mm := regexp.MustCompile(`--cache-ram-bytes (\d+)`).FindStringSubmatch(text); mm != nil {
-		ram = mm[1]
-	}
-	m.LogLine("event=configured capacity_bytes=" + ram + " ram_cache=enabled")
 	return nil
 }
 
@@ -327,6 +339,79 @@ func (m *Fake) Journal(_ context.Context, since string) (domain.JournalCounts, e
 		}
 	}
 	return out, nil
+}
+
+// The engine is a unit that is active while the file engine.active holds its name; the mock
+// model server stands in for what runs inside it (and shares mock.pid with the baseline's
+// server, so that two servers on the port would show). Every start and stop is a line in
+// engine.log (with the command line as JSON). A start or stop that finds the other server
+// running is a line in the file conflicts. Switches, as files in the machine's directory:
+// engine_exit (the unit exits at once: it never becomes active), engine_hang (the unit
+// is active and the server never answers), engine_health_delay_ms (the server answers
+// that many milliseconds after the start), fail_engine_stop (a stop does nothing).
+
+// StartEngine starts the engine's unit.
+func (m *Fake) StartEngine(_ context.Context, run domain.EngineRun) error {
+	if !domain.ValidUnitName(run.Unit) || len(run.Argv) == 0 {
+		return fmt.Errorf("%w: bad engine start", domain.ErrMachine)
+	}
+	argv, _ := json.Marshal(run.Argv)
+	m.appendLine("engine.log", "start "+run.Unit+" "+string(argv))
+	if st, _ := os.ReadFile(m.path("state")); strings.TrimSpace(string(st)) == "active" {
+		if _, err := os.Stat(m.path("mock.pid")); err == nil {
+			m.appendLine("conflicts", "engine started while the model server runs")
+		}
+	}
+	if _, err := os.Stat(m.path("engine_exit")); err == nil {
+		return nil
+	}
+	if err := os.WriteFile(m.path("engine.active"), []byte(run.Unit), 0o600); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	if _, err := os.Stat(m.path("engine_hang")); err == nil {
+		return nil
+	}
+	m.LogLine("event=engine_started unit=" + run.Unit)
+	if b, err := os.ReadFile(m.path("engine_health_delay_ms")); err == nil {
+		if ms, _ := strconv.Atoi(strings.TrimSpace(string(b))); ms > 0 {
+			go func() {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+				if _, err := os.Stat(m.path("engine.active")); err != nil {
+					return // stopped meanwhile
+				}
+				if _, err := os.Stat(m.path("mock.pid")); err != nil {
+					_ = m.spawnMock(4, 204800)
+				}
+			}()
+			return nil
+		}
+	}
+	return m.spawnMock(4, 204800)
+}
+
+// StopEngine stops the engine's unit; the baseline's server is not touched.
+func (m *Fake) StopEngine(_ context.Context, unit string) error {
+	if !domain.ValidUnitName(unit) {
+		return fmt.Errorf("%w: bad engine unit name", domain.ErrMachine)
+	}
+	m.appendLine("engine.log", "stop "+unit)
+	if _, err := os.Stat(m.path("fail_engine_stop")); err == nil {
+		return nil
+	}
+	if b, err := os.ReadFile(m.path("engine.active")); err == nil && strings.TrimSpace(string(b)) == unit {
+		m.stopMock()
+		_ = os.Remove(m.path("engine.active"))
+	}
+	return nil
+}
+
+// EngineActive reports whether the unit is active.
+func (m *Fake) EngineActive(_ context.Context, unit string) (bool, error) {
+	if !domain.ValidUnitName(unit) {
+		return false, fmt.Errorf("%w: bad engine unit name", domain.ErrMachine)
+	}
+	b, err := os.ReadFile(m.path("engine.active"))
+	return err == nil && strings.TrimSpace(string(b)) == unit, nil
 }
 
 // Close stops the mock server and reaps every mock this instance started.

@@ -4,6 +4,6 @@ unit="${!#}"
 case " $* " in
 *" is-active "*)
   if [ -e "$HOME/unit-$unit" ]; then cat "$HOME/unit-$unit"; else cat "$HOME/service-state" 2>/dev/null || echo active; fi ;;
-*" stop side-"*) echo inactive > "$HOME/unit-$unit" ;;
+*" stop side-"*|*" stop nexus-"*) echo inactive > "$HOME/unit-$unit" ;;
 *" start side-"*) echo active > "$HOME/unit-$unit" ;;
 esac

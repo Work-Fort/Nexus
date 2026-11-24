@@ -325,3 +325,77 @@ func testShellCompanions(t *testing.T, m domain.Machine, home string) {
 		t.Error("text from a unit name was run")
 	}
 }
+
+func TestShellEngine(t *testing.T) { each(t, testShellEngine) }
+
+func testShellEngine(t *testing.T, m domain.Machine, home string) {
+	ctx := context.Background()
+	const unit = "nexus-llama-server.service"
+	state := filepath.Join(home, "unit-"+unit)
+	_ = os.WriteFile(state, []byte("inactive\n"), 0o600)
+	if active, err := m.EngineActive(ctx, unit); err != nil || active {
+		t.Fatalf("before the start: %v %v", active, err)
+	}
+	pwned := filepath.Join(home, "pwned")
+	argv := []string{"podman", "run", "--rm", "-v", "/path/to/models:/models:ro", "localhost/img:t1",
+		"llama-server", "--alias", "a b", "--chat", "it's", "--x=$(touch " + pwned + ")", "semi;touch " + pwned,
+		"`touch " + pwned + "`", "two\nlines", "back\\slash \"double\"", "*", "--ctx-size", "131072"}
+	if err := m.StartEngine(ctx, domain.EngineRun{Unit: unit, Argv: argv}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "systemd-run.args"))
+	if err != nil {
+		t.Fatal("systemd-run was not called: ", err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+	want := append([]string{"--user", "--quiet", "--unit=nexus-llama-server", "--collect", "--property=TimeoutStopSec=120", "--property=Description=nexus engine", "--"}, argv...)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("systemd-run arguments:\n got %q\nwant %q", got, want)
+	}
+	if _, err := os.Stat(pwned); err == nil {
+		t.Error("text from the command line was run")
+	}
+	if active, err := m.EngineActive(ctx, unit); err != nil || !active {
+		t.Fatalf("after the start: %v %v", active, err)
+	}
+	for state, want := range map[string]bool{"active": true, "activating": true, "deactivating": true, "inactive": false, "failed": false, "": false} {
+		_ = os.WriteFile(filepath.Join(home, "unit-"+unit), []byte(state+"\n"), 0o600)
+		if active, err := m.EngineActive(ctx, unit); err != nil || active != want {
+			t.Errorf("state %q: active=%v %v, want %v", state, active, err, want)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(home, "unit-"+unit), []byte("active\n"), 0o600)
+	if err := m.StopEngine(ctx, unit); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, "systemctl.log")); !strings.Contains(string(b), "--user stop "+unit+"\n") || !strings.Contains(string(b), "--user reset-failed "+unit+"\n") {
+		t.Errorf("systemctl calls:\n%s", b)
+	}
+	if active, err := m.EngineActive(ctx, unit); err != nil || active {
+		t.Errorf("after the stop: %v %v", active, err)
+	}
+	// names and command lines that are refused before any command runs
+	_ = os.Remove(filepath.Join(home, "systemd-run.args"))
+	for _, bad := range []string{unit + "; touch " + pwned, "$(reboot).service", "x.timer", ""} {
+		if err := m.StartEngine(ctx, domain.EngineRun{Unit: bad, Argv: []string{"true"}}); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("start %q: %v", bad, err)
+		}
+		if err := m.StopEngine(ctx, bad); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("stop %q: %v", bad, err)
+		}
+		if _, err := m.EngineActive(ctx, bad); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("active %q: %v", bad, err)
+		}
+	}
+	for _, bad := range [][]string{nil, {}, {"podman", ""}, {"podman", "a\x00b"}} {
+		if err := m.StartEngine(ctx, domain.EngineRun{Unit: unit, Argv: bad}); !errors.Is(err, domain.ErrMachine) {
+			t.Errorf("argv %q: %v", bad, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "systemd-run.args")); err == nil {
+		t.Error("systemd-run was called for a refused start")
+	}
+	if _, err := os.Stat(pwned); err == nil {
+		t.Error("text from a unit name was run")
+	}
+}

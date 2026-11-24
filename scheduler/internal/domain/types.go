@@ -71,6 +71,12 @@ type ServerSpec struct {
 	// Companions says what to do with other units that belong to the model server while
 	// this configuration is installed: "stop" or "keep". Only allowlisted unit names.
 	Companions map[string]string
+	// Engine names another model server for the job (see engine.go): "" is the baseline's
+	// server. The baseline server is stopped while the job runs and the engine runs as a
+	// transient unit. ImageTag, ImageName and Flags then describe the engine's image and
+	// its flags; MemoryGiB limits the engine's container (0: no limit).
+	Engine    string
+	MemoryGiB int
 }
 
 // FlagEdit is one edit to a flag of the "gufo serve" line.
@@ -101,6 +107,12 @@ func (s ServerSpec) MarshalJSON() ([]byte, error) {
 		return []byte(`"baseline"`), nil
 	}
 	out := map[string]any{}
+	if s.Engine != "" {
+		out["engine"] = s.Engine
+	}
+	if s.MemoryGiB > 0 {
+		out["memory_gib"] = s.MemoryGiB
+	}
 	if s.ImageTag != "" {
 		out["image_tag"] = s.ImageTag
 	}
@@ -235,6 +247,11 @@ type RunRecord struct {
 	// than the one the server was started from, so the server was restarted.
 	ImageID      string `json:"image_id,omitempty"`
 	ImageRebuilt bool   `json:"image_rebuilt,omitempty"`
+	// Engine is the model-server engine the job ran on instead of the baseline's server
+	// (empty for the baseline's), EngineImage its image reference (name:tag); ImageID is
+	// then the id of that image.
+	Engine      string `json:"engine,omitempty"`
+	EngineImage string `json:"engine_image,omitempty"`
 	// ServerStopped: the job ran with the model server stopped.
 	ServerStopped bool `json:"server_stopped,omitempty"`
 	// RestartSeconds: how long installing the unit and restarting the server took.
@@ -552,6 +569,11 @@ type MachineState struct {
 	// model server for a job and has to start it again.
 	ImageID       string `json:"image_id,omitempty"`
 	ServerStopped bool   `json:"server_stopped,omitempty"`
+	// EngineUnit is the engine unit this runner started and has to stop, EngineJob the
+	// job that owns it ("" when no engine runs or is known to). Both are written before
+	// the unit is started, so a crash right after still finds the unit.
+	EngineUnit string `json:"engine_unit,omitempty"`
+	EngineJob  string `json:"engine_job,omitempty"`
 	// InstalledSHA is the sha256 of the unit this runner last installed or verified.
 	InstalledSHA string     `json:"installed_sha,omitempty"`
 	StateSince   *time.Time `json:"state_since,omitempty"`

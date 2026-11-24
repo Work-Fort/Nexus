@@ -238,6 +238,68 @@ func (m *Shell) CompanionActive(ctx context.Context, unit string) (bool, error) 
 	return strings.TrimSpace(out) == "active", nil
 }
 
+// engineUnit checks an engine unit's name before it goes into a command.
+func engineUnit(unit string) error {
+	if !domain.ValidUnitName(unit) {
+		return fmt.Errorf("%w (bad engine unit name)", domain.ErrMachine)
+	}
+	return nil
+}
+
+// engineStartScript is the command that starts the engine's transient unit: systemd-run
+// with the command line as separate, quoted words. reset-failed first clears a failed unit
+// of the same name that an earlier run left (--collect removes it from now on).
+func engineStartScript(run domain.EngineRun) string {
+	words := quoteAll(run.Argv)
+	return `systemctl --user reset-failed ` + run.Unit + ` 2>/dev/null; systemd-run --user --quiet --unit=` + quote(strings.TrimSuffix(run.Unit, ".service")) +
+		` --collect --property=` + quote("TimeoutStopSec=120") + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
+}
+
+// StartEngine runs the command line as a transient user unit and returns without waiting
+// for the server inside.
+func (m *Shell) StartEngine(ctx context.Context, run domain.EngineRun) error {
+	if err := engineUnit(run.Unit); err != nil {
+		return err
+	}
+	if len(run.Argv) == 0 || len(run.Argv) > 200 {
+		return fmt.Errorf("%w (bad engine command line)", domain.ErrMachine)
+	}
+	for _, a := range run.Argv {
+		if a == "" || strings.ContainsRune(a, 0) || len(a) > 1000 {
+			return fmt.Errorf("%w (bad engine command line)", domain.ErrMachine)
+		}
+	}
+	_, err := m.run(ctx, engineStartScript(run), max(2*time.Minute, m.cfg.Timeout))
+	return err
+}
+
+// StopEngine stops the unit (systemctl waits for it) and clears a failed state. A unit
+// that is not there is not an error.
+func (m *Shell) StopEngine(ctx context.Context, unit string) error {
+	if err := engineUnit(unit); err != nil {
+		return err
+	}
+	_, err := m.run(ctx, `systemctl --user stop `+unit+` 2>/dev/null; systemctl --user reset-failed `+unit+` 2>/dev/null; true`, max(3*time.Minute, m.cfg.Timeout))
+	return err
+}
+
+// EngineActive reports whether the unit is running, or still going down (so that a stop is
+// not taken as done too early).
+func (m *Shell) EngineActive(ctx context.Context, unit string) (bool, error) {
+	if err := engineUnit(unit); err != nil {
+		return false, err
+	}
+	out, err := m.run(ctx, `systemctl --user is-active `+unit+` || true`, 0)
+	if err != nil {
+		return false, err
+	}
+	switch strings.TrimSpace(out) {
+	case "active", "activating", "deactivating", "reloading":
+		return true, nil
+	}
+	return false, nil
+}
+
 // StopService stops the model server's service; systemctl waits for the stop.
 func (m *Shell) StopService(ctx context.Context) error {
 	_, err := m.run(ctx, `systemctl --user stop "$S"`, max(3*time.Minute, m.cfg.Timeout))

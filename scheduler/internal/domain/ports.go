@@ -149,6 +149,7 @@ type Machine interface {
 	ServiceControl
 	MachineProbe
 	ServerJournaler
+	EngineControl
 	DiskReader
 	io.Closer
 }
@@ -156,6 +157,9 @@ type Machine interface {
 // ModelServer is the model server's HTTP side.
 type ModelServer interface {
 	Healthy(ctx context.Context) bool
+	// HealthyAt asks another health path of the same server address (an engine's) and
+	// reports whether it answered 200.
+	HealthyAt(ctx context.Context, path string) bool
 	Props(ctx context.Context) (Props, error)
 }
 

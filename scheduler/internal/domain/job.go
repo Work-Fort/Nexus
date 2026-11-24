@@ -117,6 +117,9 @@ type Policy struct {
 	// Disk: the volumes and model roots the daemon watches (the config's disk block). A
 	// step's disk field must name one of its volumes.
 	Disk DiskSettings
+	// Engines: the model-server engines a job may ask for, by name (the config's engines
+	// block). A name that is not here is refused.
+	Engines map[string]*EngineSettings
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -351,6 +354,12 @@ func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return ServerSpec{}, []string{`server: "baseline", or an object with image_tag, flags and volumes only`}
+	}
+	if _, ok := doc["engine"]; ok {
+		return parseEngineServer(doc, p)
+	}
+	if _, ok := doc["memory_gib"]; ok {
+		return ServerSpec{}, []string{"server.memory_gib: only for a job with an engine (server.engine)"}
 	}
 	for k := range doc {
 		if k == "image_name" && p == nil {
@@ -898,6 +907,27 @@ type JobFormat struct {
 	// BackgroundTools and BackgroundSlots: the background lane (see limits.background_tools).
 	BackgroundTools []string `json:"background_tools"`
 	BackgroundSlots int      `json:"background_slots"`
+	// Engines: the model-server engines this daemon is configured for (none: absent).
+	Engines []EngineInfo `json:"engines,omitempty"`
+}
+
+// EngineInfo describes a configured engine to the clients that write jobs. It holds no path
+// of the machine.
+type EngineInfo struct {
+	Name         string   `json:"name"`
+	ImageName    string   `json:"image_name"`
+	AllowedFlags []string `json:"allowed_flags"`
+	ModelFlags   []string `json:"model_flags"`
+}
+
+// engineInfos describes the configured engines, by name.
+func (p *Policy) engineInfos() []EngineInfo {
+	var out []EngineInfo
+	for _, name := range sortedKeys(p.Engines) {
+		e := p.Engines[name]
+		out = append(out, EngineInfo{Name: name, ImageName: e.ImageName, AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags})
+	}
+	return out
 }
 
 // DescribeFormat builds the job format description from the policy.
@@ -913,7 +943,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"priority":     fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":        "optional free text for people; never posted or logged",
-			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment`,
+			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead`,
 			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a volume that is not mounted refuses it with error code disk_unavailable; a step without disk is not checked",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
@@ -929,6 +959,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"service":     "map of a [Service] setting to its value; only the settings in service_settings, each checked (sizes, percentages, times, infinity)",
 			"environment": "map of variable name (matching environment_names) to a string of ^[A-Za-z0-9_.,:=/+-]{0,256}$, or null to remove the baseline's variable; each becomes an Environment= line of the [Container] section",
 			"companions":  `map of a companion unit (only those in companions) to "stop" or "keep" (the default): a stopped companion is stopped after the variant is installed and started again when the machine leaves it`,
+			"engine":      `an object {"engine": "llama-server", "image_tag": TAG, "flags": {...}, "memory_gib": N}, for main-lane jobs on a daemon that configures the engine (see engines): the baseline server is stopped, the engine runs from the image NAME:TAG on the test machine (never pulled) as a transient unit with the flags (only the engine's allowed_flags; a model flag takes a path relative to the models root, such as "family/model-Q4.gguf"), and the baseline server is started again afterwards; memory_gib (1 to 1024) limits its container; volumes, service, environment and companions do not apply`,
 			"whole":       "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
 		},
 		ProtectedFlags:   p.ProtectedFlags,
@@ -945,6 +976,7 @@ func DescribeFormat(p *Policy) JobFormat {
 		Results:          "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
 		BackgroundTools:  p.BackgroundTools,
 		BackgroundSlots:  p.BackgroundSlots,
+		Engines:          p.engineInfos(),
 	}
 }
 

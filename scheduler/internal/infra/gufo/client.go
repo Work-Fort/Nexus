@@ -46,8 +46,12 @@ func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, int
 	return b, resp.StatusCode, err
 }
 
-func (c *Client) Healthy(ctx context.Context) bool {
-	_, code, err := c.get(ctx, c.healthPath, 4096)
+func (c *Client) Healthy(ctx context.Context) bool { return c.HealthyAt(ctx, c.healthPath) }
+
+// HealthyAt asks a health path of the same address: 200 is ready, anything else (503 while
+// a model loads) or no answer is not.
+func (c *Client) HealthyAt(ctx context.Context, path string) bool {
+	_, code, err := c.get(ctx, path, 4096)
 	return err == nil && code == http.StatusOK
 }
 
