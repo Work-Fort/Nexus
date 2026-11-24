@@ -11,6 +11,7 @@ package amdgpu
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"strconv"
@@ -70,6 +71,7 @@ type Adapter struct {
 	x     Exec
 	cfg   Config
 	fixed map[string]bool // cfg.FixedDomains
+	skip  string          // the fixed domains the helper's restore is told to skip ("" for none): "sclk,mclk"
 
 	mu      sync.Mutex
 	dev     string
@@ -90,7 +92,14 @@ func New(x Exec, cfg Config) *Adapter {
 	for _, name := range cfg.FixedDomains {
 		fixed[name] = true
 	}
-	return &Adapter{x: x, cfg: cfg, fixed: fixed}
+	// the helper's own clock names only, in the order of domains, each once
+	var skip []string
+	for _, name := range domains {
+		if fixed[name] {
+			skip = append(skip, name)
+		}
+	}
+	return &Adapter{x: x, cfg: cfg, fixed: fixed, skip: strings.Join(skip, ",")}
 }
 
 func unavailable(reason string) error { return &domain.GPUUnavailable{Reason: reason} }
@@ -413,6 +422,18 @@ func (a *Adapter) helperRun(ctx context.Context, verb string, args ...string) er
 		return fmt.Errorf("%w: bad device address", domain.ErrGPUApply)
 	}
 	cmd := a.cfg.Sudo + " -n " + quote(a.cfg.Helper) + " " + verb + " " + args[0]
+	if verb == "restore" && a.skip != "" {
+		// the helper does not write the clocks the driver refuses; an old helper refuses the
+		// flag (exit 2), then the plain restore is run once and the read-back judges it as before
+		_, err := a.run(ctx, cmd+" --skip "+a.skip)
+		if err == nil || !exitedTwo(err) {
+			if err != nil {
+				return fmt.Errorf("%w: the helper refused or failed: %v", domain.ErrGPUApply, err)
+			}
+			return nil
+		}
+		slog.Warn("GPU clocks: the installed helper does not take --skip (it is the old one); restoring without it, reinstall the helper", "skip", a.skip)
+	}
 	if verb == "set" {
 		file, value := args[1], args[2]
 		switch {
@@ -436,4 +457,11 @@ func isClockFile(f string) bool {
 		}
 	}
 	return false
+}
+
+// exitedTwo reports whether a command failed with exit status 2, the helper's "refused": the
+// local shell says "exit status 2" and the machine channel "(exit 2)".
+func exitedTwo(err error) bool {
+	m := err.Error()
+	return strings.HasSuffix(m, "exit status 2") || strings.HasSuffix(m, "(exit 2)")
 }

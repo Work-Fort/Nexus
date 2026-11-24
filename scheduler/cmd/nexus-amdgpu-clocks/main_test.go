@@ -506,3 +506,155 @@ func TestPanicIsNotARefusal(t *testing.T) {
 		t.Errorf("exit %d, want 0", code)
 	}
 }
+
+// snapshotTree reads every file of the device, to see that nothing changed.
+func snapshotTree(t *testing.T, dev string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	entries, err := os.ReadDir(dev)
+	must(t, err)
+	for _, e := range entries {
+		if e.Type().IsRegular() {
+			out[e.Name()] = read(t, filepath.Join(dev, e.Name()))
+		}
+	}
+	return out
+}
+
+func TestRestoreSkipWritesNothingForTheSkippedClocks(t *testing.T) {
+	for _, withAddr := range []bool{false, true} {
+		root, dev := tree(t)
+		write(t, filepath.Join(dev, levelFile), "manual\n")
+		args := []string{"restore"}
+		if withAddr {
+			args = append(args, addr)
+		}
+		r := do(root, append(args, "--skip", "sclk,mclk")...)
+		if r.code != 0 {
+			t.Fatalf("%d %s", r.code, r.errOut)
+		}
+		if got := read(t, filepath.Join(dev, levelFile)); got != "auto\n" {
+			t.Errorf("level %q", got)
+		}
+		for f, want := range map[string]string{"pp_dpm_sclk": gpuTable, "pp_dpm_mclk": "0: 400Mhz\n1: 800Mhz *\n2: 1000Mhz\n", "pp_dpm_fclk": "0 1 2\n", "pp_dpm_socclk": "0 1 2\n"} {
+			if got := read(t, filepath.Join(dev, f)); got != want {
+				t.Errorf("%s: %q, want %q", f, got, want)
+			}
+		}
+		var intents []string
+		skips := 0
+		firstWrite := -1
+		for i, l := range strings.Split(strings.TrimSpace(r.journal), "\n") {
+			switch {
+			case strings.Contains(l, "phase=intent"):
+				intents = append(intents, l)
+				if firstWrite < 0 {
+					firstWrite = i
+				}
+			case strings.Contains(l, "restore: sclk skipped as asked"), strings.Contains(l, "restore: mclk skipped as asked"):
+				skips++
+				if firstWrite >= 0 {
+					t.Errorf("a skip is logged after a write:\n%s", r.journal)
+				}
+			}
+		}
+		if skips != 2 || len(intents) != 4 { // manual, fclk, socclk, auto
+			t.Errorf("journal (%d skips, %d writes):\n%s", skips, len(intents), r.journal)
+		}
+		for _, l := range intents {
+			if strings.Contains(l, "pp_dpm_sclk") || strings.Contains(l, "pp_dpm_mclk") {
+				t.Errorf("a skipped clock was written: %s", l)
+			}
+		}
+	}
+}
+
+func TestRestoreSkipFailedWriteStillExits3(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes read-only files")
+	}
+	root, dev := tree(t)
+	write(t, filepath.Join(dev, levelFile), "manual\n")
+	must(t, os.Chmod(filepath.Join(dev, "pp_dpm_fclk"), 0o444))
+	if r := do(root, "restore", "--skip", "sclk,mclk"); r.code != 3 {
+		t.Errorf("a failed write of an unskipped clock: %d %q", r.code, r.errOut)
+	}
+}
+
+func TestRestoreSkipIsStrictlyValidated(t *testing.T) {
+	cases := map[string][]string{
+		"unknown clock":             {"restore", "--skip", "gfx"},
+		"prefix of a clock":         {"restore", "--skip", "scl"},
+		"clock with a suffix":       {"restore", "--skip", "sclkx"},
+		"upper case":                {"restore", "--skip", "SCLK"},
+		"a path":                    {"restore", "--skip", "../pp_dpm_sclk"},
+		"a file name":               {"restore", "--skip", "pp_dpm_sclk"},
+		"duplicate":                 {"restore", "--skip", "sclk,sclk"},
+		"empty item":                {"restore", "--skip", "sclk,,mclk"},
+		"trailing comma":            {"restore", "--skip", "sclk,"},
+		"leading comma":             {"restore", "--skip", ",sclk"},
+		"empty list":                {"restore", "--skip", ""},
+		"space in the list":         {"restore", "--skip", "sclk, mclk"},
+		"given twice":               {"restore", "--skip", "sclk", "--skip", "mclk"},
+		"no value":                  {"restore", "--skip"},
+		"no value after an address": {"restore", addr, "--skip"},
+		"before the address":        {"restore", "--skip", "sclk", addr},
+		"address as the value":      {"restore", "--skip", addr},
+		"another flag":              {"restore", "--force"},
+		"another flag with skip":    {"restore", "--skip", "sclk", "--force"},
+		"equals form":               {"restore", "--skip=sclk"},
+		"single dash":               {"restore", "-skip", "sclk"},
+		"bad address with skip":     {"restore", "0000:03:00", "--skip", "sclk"},
+		"set takes no skip":         {"set", "--skip", "sclk", levelFile, "auto"},
+		"show takes no skip":        {"show", "--skip", "sclk"},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			root, dev := tree(t)
+			write(t, filepath.Join(dev, levelFile), "manual\n")
+			before := snapshotTree(t, dev)
+			r := do(root, args...)
+			if r.code != 2 {
+				t.Errorf("exit %d, want 2 (%q)", r.code, r.errOut)
+			}
+			if strings.Contains(r.journal, "phase=") || strings.Contains(r.journal, "skipped") {
+				t.Errorf("something was logged:\n%s", r.journal)
+			}
+			after := snapshotTree(t, dev)
+			for f, v := range before {
+				if after[f] != v {
+					t.Errorf("%s changed to %q", f, after[f])
+				}
+			}
+		})
+	}
+}
+
+func TestRestoreSkipAllClocksStillWritesTheLevel(t *testing.T) {
+	root, dev := tree(t)
+	write(t, filepath.Join(dev, levelFile), "manual\n")
+	if r := do(root, "restore", "--skip", "sclk,mclk,fclk,socclk"); r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.errOut)
+	}
+	if got := read(t, filepath.Join(dev, "pp_dpm_fclk")); got != "0: 400Mhz *\n1: 1000Mhz\n2: 1600Mhz\n" {
+		t.Errorf("fclk %q", got)
+	}
+}
+
+func TestRestoreSkipNeedsTheJournal(t *testing.T) {
+	root, dev := tree(t)
+	write(t, filepath.Join(dev, levelFile), "manual\n")
+	before := snapshotTree(t, dev)
+	if r := doJ(root, nil, nil, "restore", "--skip", "sclk"); r.code != 3 {
+		t.Errorf("exit %d, want 3", r.code)
+	}
+	m := &memJournal{failFrom: 1}
+	if r := doJ(root, m, m, "restore", "--skip", "sclk"); r.code != 3 {
+		t.Errorf("exit %d, want 3", r.code)
+	}
+	for f, v := range before {
+		if got := read(t, filepath.Join(dev, f)); got != v {
+			t.Errorf("%s changed", f)
+		}
+	}
+}

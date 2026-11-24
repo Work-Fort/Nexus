@@ -586,8 +586,11 @@ an `auto` step poll the same way. A cancelled job stops the polling at once.
 `fixed_domains` names the clocks this machine's driver will not set (on the AMD APU the helper's writes
 to `pp_dpm_sclk` and `pp_dpm_mclk` fail, even in manual mode). Each name is a short lower-case clock name
 the device lists. With `[sclk, mclk]` a job may pin `fclk` and `socclk`; a pin of `sclk` or `mclk` is
-refused at submit, and applies and read-backs skip those two. The helper's `restore` still writes every
-clock and exits non-zero on the refused ones, so the restore is judged by the read-back (step 4 above).
+refused at submit, and applies and read-backs skip those two. The helper's `restore` is told to skip them
+too (`restore <address> --skip sclk,mclk`), so it makes no write the driver would refuse and exits 0. The
+restore is still judged by the read-back (step 4 above). An older helper (installed before `--skip`
+existed) refuses the flag with exit status 2: the daemon then runs `restore` once without it, logs a
+warning that the helper is old, and the read-back judges as before. Reinstall the helper to get the skip.
 
 `amdgpu` needs `machine.kind` `local` or `ssh`: the adapter runs on the machine's own command channel
 (the local shell, or ssh to the machine the jobs run on), so the GPU it sets is the one the steps use.
@@ -634,6 +637,10 @@ visudo -f /etc/sudoers.d/nexus-amdgpu-clocks
 visudo -c
 ```
 
+To update the helper after upgrading nexus (the `--skip` of `restore` needs the new one), run the `install`
+command again with the new build; the sudoers drop-in needs no change, because its line allows the helper's
+path with any arguments.
+
 The drop-in is created by `visudo -f` and must end up owned by `root:root` with mode `0440`
 (`ls -l /etc/sudoers.d/nexus-amdgpu-clocks`). Its content is this one line, plus an optional second
 one (replace `nexus-user` with the account the daemon runs as):
@@ -650,7 +657,7 @@ The helper is stdlib-only and static:
 
 ```
 nexus-amdgpu-clocks set [<pci-address>] <file> <value>
-nexus-amdgpu-clocks restore [<pci-address>]
+nexus-amdgpu-clocks restore [<pci-address>] [--skip <clock>[,<clock>...]]
 nexus-amdgpu-clocks show [<pci-address>]
 ```
 
@@ -664,6 +671,13 @@ nexus-amdgpu-clocks show [<pci-address>]
 - `restore` returns the device to `auto` with every level allowed: `manual`, then the full mask to each
   `pp_dpm_*` file, then `auto`; it reads the level back and exits 3 if it is not `auto`. The daemon uses
   it whenever the baseline is `auto` (the normal case); a recorded `manual` baseline is put back with `set`.
+  `--skip` leaves the named clocks alone: each is one of `sclk`, `mclk`, `fclk`, `socclk` (exact names,
+  comma-separated, none twice, none empty), its table is neither read nor written, and the journal gets one
+  line per skipped clock (`restore: sclk skipped as asked`) before the first write. The level steps and the
+  read-back are unchanged; the exit status is 0 when every write made succeeded and the level reads `auto`,
+  otherwise 3. `--skip` is the only flag: it may be given once, after the address if there is one, and needs
+  its value; any other flag, or a `--skip` anywhere else, is refused with exit status 2 and writes nothing.
+  The daemon passes it with `gpu_clocks.amdgpu.fixed_domains`.
 - `show` only reads. It prints JSON: `{"device", "level", "clocks": {"sclk": [{"index", "mhz", "active"}]}}`.
   The daemon reads sysfs itself and does not call `show` (a `sudo` call every second for sampling would
   fill the authentication log); it is for the person installing the helper.
@@ -673,7 +687,7 @@ nexus-amdgpu-clocks show [<pci-address>]
   directory (`/sys/bus/pci/devices/<device>/`). A failed write exits 3.
 - It trusts nothing from its environment: the sysfs root is the constant `/sys`, `PATH` and every other
   variable are ignored (`SUDO_USER` is read for the log line only, never for a decision), it starts no
-  other program, takes no flag and reads no configuration.
+  other program, takes no flag but `restore`'s `--skip` and reads no configuration.
 - Every write is logged to the system journal (syslog, `/dev/log`, facility auth, the fixed tag
   `nexus-amdgpu-clocks`, never derived from how the helper was invoked) twice: the intent before the
   write (device, file, old value (the level, or for a table the active levels), new value, user id and

@@ -2,7 +2,7 @@
 // on AMD GPUs: a small root helper that writes five amdgpu sysfs files, and nothing else.
 //
 //	nexus-amdgpu-clocks set [<pci-address>] <file> <value>
-//	nexus-amdgpu-clocks restore [<pci-address>]
+//	nexus-amdgpu-clocks restore [<pci-address>] [--skip <clock>[,<clock>...]]
 //	nexus-amdgpu-clocks show [<pci-address>]
 //
 // The device is always the helper's own choice: it scans /sys/bus/pci/devices for devices
@@ -14,7 +14,11 @@
 // profile_peak) or pp_dpm_sclk, pp_dpm_mclk, pp_dpm_fclk, pp_dpm_socclk (distinct level
 // indices that file lists now, separated by spaces or commas). restore returns the device to
 // the performance level auto with all levels of every clock allowed: manual, then the full mask
-// to each pp_dpm_* file, then auto, read back. show reads, and prints JSON: the device, the
+// to each pp_dpm_* file, then auto, read back. With --skip the named clocks (each one of sclk,
+// mclk, fclk, socclk, exactly, no duplicate, no empty item) are not written at all, for a
+// machine whose driver refuses writes to them; one journal line per skipped clock is written
+// before the first write. --skip is the only flag, it may be given once, only after the
+// address (if any), and needs its value; anything else is refused. show reads, and prints JSON: the device, the
 // level and each clock's levels with the active one marked.
 //
 // It never writes power limits, pp_od_clk_voltage, pp_power_profile_mode, hwmon files or
@@ -147,7 +151,7 @@ func refuse(errOut io.Writer, why string) int {
 }
 
 func usage(errOut io.Writer) int {
-	fmt.Fprintln(errOut, "usage: nexus-amdgpu-clocks set [<pci-address>] <file> <value> | restore [<pci-address>] | show [<pci-address>]")
+	fmt.Fprintln(errOut, "usage: nexus-amdgpu-clocks set [<pci-address>] <file> <value> | restore [<pci-address>] [--skip <clock>[,<clock>...]] | show [<pci-address>]")
 	return exitRefused
 }
 
@@ -162,9 +166,16 @@ func run(root string, args []string, out, errOut io.Writer, jnl journal, user wh
 	if len(rest) > 0 && looksLikeAddress(rest[0]) {
 		addr, rest = rest[0], rest[1:]
 	}
+	var skip map[string]bool
 	switch {
 	case verb == "set" && len(rest) == 2:
-	case (verb == "restore" || verb == "show") && len(rest) == 0:
+	case verb == "show" && len(rest) == 0:
+	case verb == "restore" && len(rest) == 0:
+	case verb == "restore" && len(rest) == 2 && rest[0] == "--skip":
+		var why string
+		if skip, why = parseSkip(rest[1]); why != "" {
+			return refuse(errOut, why)
+		}
 	default:
 		return usage(errOut)
 	}
@@ -179,9 +190,33 @@ func run(root string, args []string, out, errOut io.Writer, jnl journal, user wh
 	case "set":
 		return doSet(dev, rest[0], rest[1], errOut, jnl, user)
 	case "restore":
-		return doRestore(dev, errOut, jnl, user)
+		return doRestore(dev, skip, errOut, jnl, user)
 	}
 	return doShow(dev, out, errOut)
+}
+
+// parseSkip reads the value of --skip: clock names separated by commas, each exactly one of
+// clockNames, none twice, none empty. It compares whole strings only.
+func parseSkip(list string) (map[string]bool, string) {
+	skip := map[string]bool{}
+	for _, item := range strings.Split(list, ",") {
+		known := false
+		for _, n := range clockNames {
+			if item == n {
+				known = true
+			}
+		}
+		switch {
+		case item == "":
+			return nil, "--skip: an empty clock name"
+		case !known:
+			return nil, "--skip: not a clock this helper writes (sclk, mclk, fclk, socclk)"
+		case skip[item]:
+			return nil, "--skip: a clock is given twice"
+		}
+		skip[item] = true
+	}
+	return skip, ""
 }
 
 // looksLikeAddress: the first argument after the verb is an address (and not a file name) when
@@ -340,8 +375,9 @@ func describe(file, path string) string {
 
 // doRestore: manual, the full mask of every clock, then auto; the level is read back. A step
 // that fails does not stop the others: the final auto write and the read-back are always
-// attempted, and any failure makes the status 3.
-func doRestore(d device, errOut io.Writer, jnl journal, user who) int {
+// attempted, and any failure makes the status 3. A clock in skip is neither read nor written;
+// the journal says so, once per clock, before the first write.
+func doRestore(d device, skip map[string]bool, errOut io.Writer, jnl journal, user who) int {
 	lvl, err := d.file(levelFile)
 	if err != nil {
 		return refuse(errOut, err.Error())
@@ -350,6 +386,18 @@ func doRestore(d device, errOut io.Writer, jnl journal, user who) int {
 	failed := false
 	steps := []step{{levelFile, lvl, "manual"}}
 	for _, n := range clockNames {
+		if skip[n] {
+			if jnl == nil {
+				fmt.Fprintln(errOut, "nexus-amdgpu-clocks: the system journal is not available; nothing was written")
+				return exitWrite
+			}
+			if err := jnl.Notice(fmt.Sprintf("nexus-amdgpu-clocks: restore: %s skipped as asked device=%s user_uid=%d sudo_user=%s",
+				n, d.addr, user.uid, user.sudoUser)); err != nil {
+				fmt.Fprintln(errOut, "nexus-amdgpu-clocks: the skip could not be logged; nothing was written")
+				return exitWrite
+			}
+			continue
+		}
 		target, err := d.file(clockFile(n))
 		if err != nil {
 			continue // a device without that clock

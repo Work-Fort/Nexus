@@ -106,3 +106,74 @@ func TestApplyNamesTheRefusedClock(t *testing.T) {
 		t.Errorf("err = %v, want an ErrGPUApply that names mclk", err)
 	}
 }
+
+// With fixed domains the helper's restore is told to skip them, by the helper's own names in a
+// stable order, whatever order the config lists them in; with none, there is no flag.
+func TestRestorePassesFixedDomainsAsSkip(t *testing.T) {
+	cases := []struct {
+		name  string
+		fixed []string
+		want  string
+	}{
+		{"none", nil, "restore"},
+		{"an empty list", []string{}, "restore"},
+		{"sclk and mclk", []string{"sclk", "mclk"}, "restore --skip sclk,mclk"},
+		{"another order, a repeat", []string{"socclk", "mclk", "socclk"}, "restore --skip mclk,socclk"},
+		{"a name that is not a clock is dropped", []string{"gfx", "sclk"}, "restore --skip sclk"},
+		{"only unknown names", []string{"gfx"}, "restore"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRigWith(t, one, amdgpu.Config{FixedDomains: c.fixed})
+			// the automatic baseline, and an apply of auto, both use the helper's restore
+			if err := r.a.Restore(context.Background(), domain.GPUClockState{Level: "auto"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.a.Apply(context.Background(), domain.GPUClockSetting{Level: "auto"}); err != nil {
+				t.Fatal(err)
+			}
+			got := r.helperCalls(t)
+			if len(got) != 2 || got[0] != c.want || got[1] != c.want {
+				t.Errorf("helper calls %v, want two of %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The old helper refuses --skip with exit 2: the restore is run once more without it.
+func TestRestoreFallsBackWhenTheHelperIsOld(t *testing.T) {
+	r := newRigWith(t, one, amdgpu.Config{FixedDomains: []string{"sclk", "mclk"}})
+	script := "#!/usr/bin/env bash\necho \"$*\" >> \"" + r.calls + "\"\n[[ \"$*\" != *--skip* ]] || exit 2\n"
+	must(t, os.WriteFile(filepath.Join(r.dir, "helper"), []byte(script), 0o755))
+	if err := r.a.Restore(context.Background(), domain.GPUClockState{Level: "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "restore --skip sclk,mclk|restore"
+	if got := strings.Join(r.helperCalls(t), "|"); got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+}
+
+// Only exit 2 retries: another failure is reported as it was, with no second call; and a retry
+// that fails is reported too.
+func TestRestoreFallbackOnlyForExitTwo(t *testing.T) {
+	for _, c := range []struct {
+		name, script, want string
+	}{
+		{"exit 3 is not retried", "exit 3", "restore --skip sclk"},
+		{"exit 1 is not retried", "exit 1", "restore --skip sclk"},
+		{"a retry that fails is an error", "exit 2", "restore --skip sclk|restore"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRigWith(t, one, amdgpu.Config{FixedDomains: []string{"sclk"}})
+			must(t, os.WriteFile(filepath.Join(r.dir, "helper"), []byte("#!/usr/bin/env bash\necho \"$*\" >> \""+r.calls+"\"\n"+c.script+"\n"), 0o755))
+			err := r.a.Restore(context.Background(), domain.GPUClockState{Level: "auto"})
+			if !errors.Is(err, domain.ErrGPUApply) {
+				t.Errorf("err = %v", err)
+			}
+			if got := strings.Join(r.helperCalls(t), "|"); got != c.want {
+				t.Errorf("%s\nwant %s", got, c.want)
+			}
+		})
+	}
+}
