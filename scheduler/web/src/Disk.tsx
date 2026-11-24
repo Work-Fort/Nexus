@@ -182,7 +182,7 @@ function Partials(props: { root: DiskRoot }) {
           <table>
             <thead>
               <tr>
-                <th>File, relative to {props.root.path}</th>
+                <th title={`Relative to ${props.root.path}`}>File</th>
                 <th class="ls-right">Size</th>
                 <th class="ls-right">Last written</th>
               </tr>
