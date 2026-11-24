@@ -1249,6 +1249,11 @@ void-button[data-action="priority"] {
     align-items: baseline;
   }
 
+  /* the longest label, "Server configuration", gets a column that holds its longest word */
+  .ls-cards td[data-label="Server configuration"]:not([data-label="Job"]):not(:empty) {
+    grid-template-columns: 8.5rem minmax(0, 1fr);
+  }
+
   /* short facts sit two to a line */
   .ls-cards td[data-label="Order"],
   .ls-cards td[data-label="Priority"],
