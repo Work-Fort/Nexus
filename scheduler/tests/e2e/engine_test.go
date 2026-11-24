@@ -82,12 +82,18 @@ func TestEngineJobEndToEnd(t *testing.T) {
 			t.Fatalf("%s: %v %v %v", name, j["state"], j["error"], run)
 		}
 		flags, _ := run["server_flags"].(string)
-		if !strings.HasPrefix(flags, "llama-server --host 0.0.0.0 --port 8080 --no-webui ") || !strings.Contains(flags, "--model fam/model-Q4.gguf") || strings.Contains(flags, "/path/to") {
+		if !strings.HasPrefix(flags, "llama-server --host 0.0.0.0 --port 8080 --no-webui ") || !strings.Contains(flags, "--model /models/fam/model-Q4.gguf") || strings.Contains(flags, "/path/to") {
 			t.Errorf("%s server flags: %q", name, flags)
 		}
 		if spec, _ := j["spec"].(map[string]any); spec != nil {
 			if srv, _ := spec["server"].(map[string]any); srv["engine"] != "llama-server" || srv["memory_gib"] != float64(100) || srv["image_name"] != "localhost/llamacpp-image" {
 				t.Errorf("%s server in the spec: %v", name, srv)
+			}
+			// the stored job keeps the path relative to the models root
+			if srv, _ := spec["server"].(map[string]any); srv != nil {
+				if fl, _ := srv["flags"].(map[string]any); fl["--model"] != "fam/model-Q4.gguf" {
+					t.Errorf("%s model path in the spec: %v", name, fl["--model"])
+				}
 			}
 		}
 	}

@@ -120,10 +120,14 @@ func TestEngineJobFullLifecycle(t *testing.T) {
 	eq(t, "image id", run.ImageID, domain.SHA256Text(engRef))
 	eq(t, "server stopped", run.ServerStopped, true)
 	eq(t, "restarted", run.Restarted, true)
-	for _, want := range []string{"llama-server --host 0.0.0.0 --port 8080 --no-webui", "--ctx-size 4096", "--model fam/m-Q4.gguf"} {
+	for _, want := range []string{"llama-server --host 0.0.0.0 --port 8080 --no-webui", "--ctx-size 4096", "--model /models/fam/m-Q4.gguf"} {
 		if !strings.Contains(run.ServerFlags, want) {
 			t.Errorf("server flags %q lack %q", run.ServerFlags, want)
 		}
+	}
+	// the job keeps the path relative to the models root; only the command has the container path
+	if sv := j.Spec.Server; sv.Flags["--model"].Value != "fam/m-Q4.gguf" {
+		t.Errorf("the job's model path: %+v", sv.Flags["--model"])
 	}
 	if strings.Contains(run.ServerFlags, "/path/to") || strings.Contains(run.ServerFlags, "podman") {
 		t.Errorf("server flags show more than the flags: %q", run.ServerFlags)
@@ -578,7 +582,7 @@ func TestEngineRenderAndWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r.Engine != "llama-server" || r.Image != engRef || r.Unit != "" || r.Diff != "" || r.SHA256 == "" ||
-		strings.Join(r.Command, " ") != "llama-server --host 0.0.0.0 --port 8080 --no-webui --ctx-size 4096 --model fam/m-Q4.gguf" {
+		strings.Join(r.Command, " ") != "llama-server --host 0.0.0.0 --port 8080 --no-webui --ctx-size 4096 --model /models/fam/m-Q4.gguf" {
 		t.Errorf("render: %+v", r)
 	}
 	e.add("stored", eng1, 0)
