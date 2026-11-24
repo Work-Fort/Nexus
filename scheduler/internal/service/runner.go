@@ -220,6 +220,7 @@ func (r *Runner) Run(ctx context.Context) {
 		r.log.Error("load machine state", "error", err)
 	}
 	r.log.Info("runner started")
+	r.engineStartup(work)
 	go r.disk.run(ctx, r.cfg.IdlePoll)
 	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is
@@ -347,6 +348,10 @@ func (r *Runner) halt(work context.Context, err error) {
 	var fatal *domain.FatalError
 	if errors.As(err, &fatal) {
 		code = fatal.Code
+	}
+	// whatever the code, the engine goes first: nothing may leave two servers for the port
+	if eerr := r.stopEngine(work); eerr != nil {
+		r.log.Error("the engine could not be stopped after the fatal error", "error", errText(eerr))
 	}
 	if code != domain.CodeForeignUnit {
 		if _, rerr := r.restoreBaseline(work, true); rerr == nil {
@@ -485,6 +490,13 @@ func (r *Runner) journal(ctx context.Context, since string) domain.JournalCounts
 // install makes the server run the job's configuration, restarting it only when the
 // configuration differs from what is installed.
 func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
+	if job.Spec.Server.Engine != "" {
+		return r.installEngine(ctx, work, job)
+	}
+	// an engine left by an earlier job is gone before anything starts the baseline server
+	if err := r.stopEngine(work); err != nil {
+		return err
+	}
 	base, err := r.baselineText(work)
 	if err != nil {
 		return err
@@ -641,6 +653,9 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error) {
 	if !force && !r.ms.Dirty && len(r.ms.StoppedCompanions) == 0 {
 		return false, nil
+	}
+	if err := r.stopEngine(work); err != nil {
+		return false, err
 	}
 	kind, _, err := r.remoteKind(work)
 	if err != nil {
@@ -1333,6 +1348,14 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 		case err == nil:
 		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 			return r.store.UpdateJob(work, job) // stays active; the next start resumes it
+		case errors.As(err, &failure) && failure.Code == domain.CodeCancelled:
+			// cancelled while its engine was coming up: no step ran
+			for i := range job.Run.Steps {
+				if rec := &job.Run.Steps[i]; !rec.Final() {
+					rec.Outcome = domain.OutcomeSkipped
+				}
+			}
+			final, code, forceRestore = domain.JobCancelled, domain.CodeCancelled, true
 		case errors.As(err, &failure):
 			final, code, forceRestore = domain.JobFailed, failure.Code, failure.Code != domain.CodeImageMissing && failure.Code != domain.CodeImageAbsent
 		default:
@@ -1357,11 +1380,16 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			}
 			_ = r.store.UpdateJob(work, job)
 			server := "baseline"
-			if job.Run.ServerSHA != r.cfg.BaselineSHA {
+			if job.Run.Engine != "" {
+				server = job.Run.Engine // the tag is in "engine_image"
+			} else if job.Run.ServerSHA != r.cfg.BaselineSHA {
 				server = job.Run.ServerSHA[:12]
 			}
 			body := map[string]any{"job": job.ID, "owner": job.Owner, "priority": job.Priority, "steps": len(job.Spec.Steps),
 				"server": server, "restarted": job.Run.Restarted, "resumed": resumed}
+			if job.Run.EngineImage != "" {
+				body["engine_image"] = job.Run.EngineImage
+			}
 			if p := job.Run.Props; p != nil {
 				body["props"] = map[string]any{"total_slots": p.TotalSlots, "n_ctx": p.NCtx, "build_info": p.BuildInfo}
 			}
@@ -1508,7 +1536,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	r.notify(work, job.Spec.Notify.Topic, "job "+final.String()+" "+job.ID, laneBody(body, job), prio)
 
 	var restoreErr error
-	if forceRestore {
+	if restoreErr = r.finishEngine(work, job); restoreErr == nil && forceRestore {
 		if err := r.fsm.fire(work, job.ID, domain.TriggerRestore); err == nil {
 			r.setCurrent(job.ID, domain.JobRestoring.String(), "")
 		}

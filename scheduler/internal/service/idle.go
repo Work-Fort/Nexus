@@ -181,6 +181,9 @@ func (r *Runner) restoreIdle(work context.Context, force bool) (bool, error) {
 // sha256, then the slots and context the unit itself asks for. A state that cannot be
 // installed is marked as failed and the next choice is taken (in the end the baseline).
 func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) {
+	if err := r.stopEngine(work); err != nil {
+		return false, err
+	}
 	st := c.st
 	sum, err := domain.SummarizeUnit(c.text)
 	if err != nil {

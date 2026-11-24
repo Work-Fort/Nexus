@@ -14,10 +14,6 @@ import (
 // that restarts mid-job still closes it with the original start. It closes when the job's
 // last step is over, before the baseline is restored.
 
-// journalUnit is the journal unit of the model server. A server of another engine would
-// pass its own unit here.
-func (r *Runner) journalUnit(*domain.Job) string { return r.cfg.ServerUnit }
-
 func (r *Runner) journalCapBytes() int64 {
 	mib := r.cfg.ServerJournalMaxMiB
 	if mib <= 0 {

@@ -664,7 +664,7 @@ type JobSummary struct {
 	State       domain.JobState   `json:"state"`
 	Error       string            `json:"error,omitempty"`
 	ErrorDetail string            `json:"error_detail,omitempty"` // why the job ended with its error code, when the code alone does not say
-	Server      string            `json:"server"`                 // "baseline" or "variant"
+	Server      string            `json:"server"`                 // "baseline", "variant", "stopped", "any" or "engine"
 	ServerSpec  domain.ServerSpec `json:"server_spec"`
 	ServerKey   string            `json:"server_key"`
 	Steps       int               `json:"steps"`
@@ -687,6 +687,9 @@ func Summarize(j *domain.Job) JobSummary {
 	}
 	if j.Spec.Server.Stopped {
 		s.Server = "stopped"
+	}
+	if j.Spec.Server.Engine != "" {
+		s.Server = "engine"
 	}
 	if j.Spec.Server.Any {
 		s.Server = "any"
