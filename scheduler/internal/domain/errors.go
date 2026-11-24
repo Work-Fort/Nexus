@@ -19,6 +19,15 @@ var (
 	ErrPauseNotResumable = errors.New("the running step's tool is not marked resumable: it can only be paused at once (--now), and the step then starts from the beginning on resume")
 	ErrBadPause          = errors.New("the server choice of a pause is hold or yield")
 	ErrMachine           = errors.New("test machine command failed")
+
+	// Reservations of the main lane.
+	ErrReservationOwner   = errors.New("reservation: the owner is required: letters, digits, dot, underscore and dash")
+	ErrReservationMinutes = errors.New("reservation: minutes must be a whole number from 1 to 1440")
+	ErrReservationGrace   = errors.New("reservation: grace must be a whole number of minutes from 0 to 120")
+	ErrReservationNote    = errors.New("reservation: the note is at most 200 characters, without control characters")
+	ErrReservationField   = errors.New("reservation: unknown field; the fields are owner, minutes, grace_minutes, hold_background and note")
+	ErrReservationActive  = errors.New("reservation: the main lane is already reserved")
+	ErrNoReservation      = errors.New("no reservation is active")
 )
 
 // ValidationError lists every problem found in a job document. It is ErrInvalidJob.

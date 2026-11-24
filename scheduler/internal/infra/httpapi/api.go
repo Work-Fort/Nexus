@@ -80,6 +80,13 @@ func mapDomainErr(err error) error {
 		return huma.Error409Conflict(refused.Reason)
 	case errors.Is(err, domain.ErrBadPause):
 		return huma.Error422UnprocessableEntity(domain.ErrBadPause.Error())
+	case errors.Is(err, domain.ErrReservationOwner), errors.Is(err, domain.ErrReservationMinutes), errors.Is(err, domain.ErrReservationGrace),
+		errors.Is(err, domain.ErrReservationNote), errors.Is(err, domain.ErrReservationField):
+		return huma.Error422UnprocessableEntity(err.Error())
+	case errors.Is(err, domain.ErrReservationActive):
+		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, domain.ErrNoReservation):
+		return huma.Error404NotFound(err.Error())
 	case errors.Is(err, domain.ErrNoBaseline):
 		return huma.Error409Conflict("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached")
 	case errors.Is(err, context.Canceled):
@@ -391,6 +398,49 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 			Wait  int   `query:"wait" default:"25" minimum:"0" maximum:"60" doc:"Seconds to wait at most"`
 		}) (*struct{ Body service.ChangeResult }, error) {
 			return &struct{ Body service.ChangeResult }{Body: svc.WaitChange(ctx, in.Since, time.Duration(in.Wait)*time.Second)}, nil
+		})
+	type reservationOutput struct {
+		Body struct {
+			Reservation *domain.Reservation `json:"reservation"`
+			Ended       *domain.Reservation `json:"ended,omitempty"`
+		}
+	}
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue/reservation", OperationID: "get-reservation",
+		Summary: "The reservation of the main lane that is in force; reservation is null when there is none"},
+		func(ctx context.Context, _ *struct{}) (*reservationOutput, error) {
+			r, err := svc.Reservation(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &reservationOutput{}
+			out.Body.Reservation = r
+			return out, nil
+		})
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/queue/reservation", OperationID: "reserve-queue", MaxBodyBytes: 1 << 16, SkipValidateBody: true,
+		Summary: "Reserve the main lane for an owner: the main-lane jobs of other owners stay pending until it ends. Body: owner, minutes (1 to 1440), grace_minutes (0 to 120, default 5), hold_background, note. Refused while another reservation is in force"},
+		func(ctx context.Context, in *jobDocInput) (*reservationOutput, error) {
+			req, err := service.ParseReserve(in.RawBody)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			r, err := svc.Reserve(ctx, req)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &reservationOutput{}
+			out.Body.Reservation = r
+			return out, nil
+		})
+	huma.Register(api, huma.Operation{Method: http.MethodDelete, Path: "/v1/queue/reservation", OperationID: "unreserve-queue",
+		Summary: "Cancel the reservation of the main lane; ended is the reservation that was cancelled. 404 when there is none"},
+		func(ctx context.Context, _ *struct{}) (*reservationOutput, error) {
+			r, err := svc.Unreserve(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &reservationOutput{}
+			out.Body.Ended = r
+			return out, nil
 		})
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/queue/unhalt", OperationID: "unhalt-queue",
 		Summary: "Clear the halt flag after a fatal error has been looked at. The answer's message says what the runner does first"},

@@ -259,6 +259,9 @@ type Recorder interface {
 	LogEvents(counts map[string]int)
 	// ServerJournal counts one capture of the server's journal: "ok", "truncated" or "error".
 	ServerJournal(outcome string)
+	// Reservation counts the end of a main-lane reservation: "time", "grace", "cancelled"
+	// or "unused" (the time ran out and no job of the owner had started).
+	Reservation(end string)
 }
 
 // NoRecorder records nothing.
@@ -271,3 +274,4 @@ func (NoRecorder) ServerRestart(string, float64) {}
 func (NoRecorder) GuardTrip(string)              {}
 func (NoRecorder) LogEvents(map[string]int)      {}
 func (NoRecorder) ServerJournal(string)          {}
+func (NoRecorder) Reservation(string)            {}

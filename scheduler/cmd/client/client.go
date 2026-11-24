@@ -442,6 +442,68 @@ the mark "resumes".`,
 				return nil
 			}}
 	}
+	var rsv struct {
+		owner, note         string
+		minutes, grace      int
+		holdBackground, off bool
+	}
+	reserve := &cobra.Command{Use: "reserve", Short: "Reserve the main lane for one owner for a while (no arguments: show the reservation; --cancel: end it)", Args: cobra.NoArgs,
+		Long: `Reserve the main lane for an owner: while the reservation is in force the main-lane jobs of other owners stay pending, and the owner's jobs start in their usual order. A job that is running is not touched.
+It ends at the first of: --minutes after it was made; the grace period (once the owner's first main-lane job has started, when the owner has had no main-lane job running, pending or paused for --grace minutes); --cancel. One reservation exists at a time. A paused or halted queue stays so.
+With no arguments the reservation in force is shown.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := cmd.OutOrStdout()
+			var ans struct {
+				Reservation *domain.Reservation `json:"reservation"`
+				Ended       *domain.Reservation `json:"ended"`
+			}
+			do := func(method string, body []byte) error {
+				b, err := call(cmd.Context(), method, "/v1/queue/reservation", body)
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal(b, &ans); err != nil {
+					return fmt.Errorf("reserve: the answer is not understood: %w", err)
+				}
+				return nil
+			}
+			switch {
+			case rsv.off:
+				if cmd.Flags().NFlag() > 1 {
+					return fmt.Errorf("--cancel takes no other flag")
+				}
+				if err := do(http.MethodDelete, nil); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(out, "reservation for %s cancelled\n", ans.Ended.Owner)
+			case cmd.Flags().NFlag() == 0:
+				if err := do(http.MethodGet, nil); err != nil {
+					return err
+				}
+				if ans.Reservation == nil {
+					_, _ = fmt.Fprintln(out, "no reservation: the main lane is open to every owner")
+					return nil
+				}
+				_, _ = fmt.Fprintln(out, describeReservation(ans.Reservation))
+			default:
+				req := map[string]any{"owner": rsv.owner, "minutes": rsv.minutes, "hold_background": rsv.holdBackground, "note": rsv.note}
+				if cmd.Flags().Changed("grace") {
+					req["grace_minutes"] = rsv.grace
+				}
+				body, _ := json.Marshal(req)
+				if err := do(http.MethodPost, body); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintln(out, "reserved: "+describeReservation(ans.Reservation))
+			}
+			return nil
+		}}
+	reserve.Flags().StringVar(&rsv.owner, "owner", "", "the owner whose jobs may run (required)")
+	reserve.Flags().IntVar(&rsv.minutes, "minutes", 0, "how long the reservation lasts at most, 1 to 1440 (required)")
+	reserve.Flags().IntVar(&rsv.grace, "grace", domain.DefaultReserveGrace, "minutes the owner may have no main-lane job, after its first one has started, before the reservation ends (0 to 120)")
+	reserve.Flags().BoolVar(&rsv.holdBackground, "hold-background", false, "background-lane jobs of other owners do not start either (running ones continue)")
+	reserve.Flags().StringVar(&rsv.note, "note", "", "a short note shown with the reservation")
+	reserve.Flags().BoolVar(&rsv.off, "cancel", false, "end the reservation now")
 	// unhalt prints what the runner does first, as the daemon says it
 	unhalt := &cobra.Command{Use: "unhalt", Short: "Clear the halt flag after a fatal error has been looked at", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -501,12 +563,31 @@ the mark "resumes".`,
 			return nil
 		}})
 
-	return []*cobra.Command{stateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format,
+	return []*cobra.Command{stateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
 		unhalt,
 	}
+}
+
+// describeReservation says in one line who the main lane is reserved for and until when.
+func describeReservation(r *domain.Reservation) string {
+	s := fmt.Sprintf("main lane reserved for %s until %s (grace %d min", r.Owner, r.EndsAt.Local().Format("15:04"), r.GraceMinutes)
+	if r.FirstJobStarted {
+		s += "; its first job has started"
+		if r.GraceEndsAt != nil {
+			s += ", no job now, grace ends " + r.GraceEndsAt.Local().Format("15:04:05")
+		}
+	}
+	s += ")"
+	if r.HoldBackground {
+		s += ", holds the background lane"
+	}
+	if r.Note != "" {
+		s += ": " + r.Note
+	}
+	return s
 }
 
 // printTools prints, for each tool, what a job may and may not pass.

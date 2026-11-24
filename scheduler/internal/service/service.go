@@ -128,6 +128,7 @@ type Service struct {
 	changes *Changes
 	log     *slog.Logger
 	note    domain.Notifier
+	resv    *reserver
 	stop    func()
 
 	imgMu   sync.Mutex
@@ -149,7 +150,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r := newRunner(cfg, d, fsm)
 	r.changes = changes
 	r.bg.changes = changes
-	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier}, r
+	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
+	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv}, r
 }
 
 // JobDetail is a job with its cleaned spans.
@@ -548,6 +550,9 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			q.PausedJobs = append(q.PausedJobs, pj)
 		}
 	}
+	if q.Reservation, err = s.resv.current(ctx); err != nil {
+		return nil, err
+	}
 	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
 	q.UIBuild = s.cfg.UIBuild
 	q.GPUClocks = s.runner.gpuQueue(ctx)
@@ -655,7 +660,8 @@ type JobSummary struct {
 	RetryOf     string            `json:"retry_of,omitempty"`
 	State       domain.JobState   `json:"state"`
 	Error       string            `json:"error,omitempty"`
-	Server      string            `json:"server"` // "baseline" or "variant"
+	ErrorDetail string            `json:"error_detail,omitempty"` // why the job ended with its error code, when the code alone does not say
+	Server      string            `json:"server"`                 // "baseline" or "variant"
 	ServerSpec  domain.ServerSpec `json:"server_spec"`
 	ServerKey   string            `json:"server_key"`
 	Steps       int               `json:"steps"`
@@ -671,7 +677,7 @@ type JobSummary struct {
 
 // Summarize builds the short form of a job.
 func Summarize(j *domain.Job) JobSummary {
-	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, Server: "variant", ServerSpec: j.Spec.Server,
+	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"

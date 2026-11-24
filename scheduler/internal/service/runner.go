@@ -59,6 +59,8 @@ type Runner struct {
 
 	// stopJob: this stop was asked to end the running job too (see Service.StopDaemon).
 	stopJob atomic.Bool
+	// resv is the main-lane reservation (shared with the service).
+	resv *reserver
 }
 
 // attachment is a step that an earlier daemon started and that is still running, or ended
@@ -254,7 +256,7 @@ func (r *Runner) Run(ctx context.Context) {
 		r.log.Info("runner stopped; the running step is left for the next daemon to take over")
 		return
 	}
-	if _, held, _, _ := r.pausedJobs(work, false); held {
+	if _, held, _, _ := r.pausedJobs(work, false, nil); held {
 		r.log.Info("runner stopped; a paused job holds the server, so the variant stays installed")
 		return
 	}
@@ -272,13 +274,19 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// A reservation keeps the main lane for one owner: other owners' jobs stay waiting. It
+	// only changes which job starts next; a paused or halted queue stays so.
+	rv, err := r.resv.current(work)
+	if err != nil {
+		return false, err
+	}
 	// Paused jobs: a cancelled one is finished here; one asked to resume runs next (not
 	// while the queue itself is paused); one that holds the server keeps every other job
 	// waiting and the variant installed.
 	//
 	// A job that yielded the server gave its turn away: asked to resume, it waits in the
 	// order like a pending job (priority, position, submit time) and runs when it is first.
-	resume, held, yielded, err := r.pausedJobs(work, !queuePaused)
+	resume, held, yielded, err := r.pausedJobs(work, !queuePaused, rv)
 	if err != nil {
 		return false, err
 	}
@@ -308,7 +316,7 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	if held {
 		return false, nil
 	}
-	job, err = r.store.NextPending(work, domain.LaneMain, installedKey(r.ms))
+	job, err = r.nextAllowed(work, domain.LaneMain, installedKey(r.ms), rv)
 	if back := firstOf(yielded, installedKey(r.ms)); back != nil && (job == nil || domain.RunsBefore(back, job, installedKey(r.ms))) {
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return false, err
@@ -1268,6 +1276,7 @@ func (r *Runner) readProgress(rec *domain.StepResult) {
 func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool) error {
 	defer r.setCurrent("", "", "")
 	topic := job.Spec.Notify.Topic
+	r.resv.jobStarted(work, job)
 	if !resumed {
 		now := time.Now().UTC()
 		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
@@ -1604,7 +1613,7 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 //
 // A job asked to resume: one that holds the server is returned as resume and runs next;
 // one that yielded it is returned in yielded and takes its place in the order.
-func (r *Runner) pausedJobs(work context.Context, mayResume bool) (resume *domain.Job, held bool, yielded []*domain.Job, err error) {
+func (r *Runner) pausedJobs(work context.Context, mayResume bool, rv *domain.Reservation) (resume *domain.Job, held bool, yielded []*domain.Job, err error) {
 	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: domain.LaneMain, Limit: 50})
 	if err != nil {
 		return nil, false, nil, err
@@ -1627,7 +1636,7 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool) (resume *domai
 			}
 			continue
 		}
-		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want && mayResume {
+		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want && mayResume && allowsOwner(rv, job.Owner) {
 			if !holds {
 				yielded = append(yielded, job)
 				continue

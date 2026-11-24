@@ -257,7 +257,9 @@ A job is one JSON document. See `examples/`.
     takeover after a restart) gets one minute, so it is never stopped at the moment it starts.
   - A job stopped by its limit fails with `timeout`; its `run.error_detail` says the limit and
     the running time used, for example "job time limit 720 min reached (721 min running, not
-    counting 1510 min paused or waiting)".
+    counting 1510 min paused or waiting)". The job list (`GET /v1/jobs`, `nexus list --json`) carries
+    the same text as `error_detail` on each job that has one (absent otherwise); the page shows it
+    in the history row, as the tooltip of the error and as a muted second line.
 - `notify`: `spans: false` posts only the start and the finish of the job.
 
 `nexus format` prints the format with the tools and limits this daemon allows;
@@ -718,6 +720,8 @@ nexus state apply NAME [--when-idle]   switch the model server now (--baseline: 
 nexus state default NAME     where the machine returns when the queue's work ends (--none: no default)
 nexus state import FILE [--replace]    bring a seed file's states into the database
 nexus state log              what was switched, when, from what to what, by whom
+nexus reserve --owner O --minutes N [--grace M] [--hold-background] [--note TEXT]   keep the main lane for one owner
+nexus reserve [--cancel]     show the reservation; --cancel ends it
 nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its results
 nexus resume-job ID          resume a paused job (or take back a pause that has not happened yet)
 nexus version                this program's build
@@ -898,6 +902,57 @@ check is off for that tool is refused at submit.
 
 A step whose tool reports no progress is never checked: nothing says it has stopped. A job's `progress`
 has no `stalled_since` then.
+
+### Reserving the main lane
+
+Agents hand the machine to each other. When one agent yields its job so that another (the *owner*)
+can run a batch, each job submitted after the last result is read, the first agent's other pending
+jobs would start at once and take the lane. `nexus pause` stops them, but stops the owner too.
+A reservation keeps the main lane for one owner instead:
+
+```
+nexus reserve --owner alice --minutes 90 [--grace 5] [--hold-background] [--note "smoke test, then base"]
+nexus reserve                 # show the reservation in force
+nexus reserve --cancel
+```
+
+- **One at a time.** A second reservation is refused while one is in force, and the answer names it.
+- **Who waits.** While it is in force the main-lane jobs of other owners stay pending: they do not
+  start, and a paused job of another owner that was asked to resume waits too. The owner's jobs
+  start normally, in their usual priority order among themselves. A job that is already running is
+  not touched; the reservation only decides which pending job starts next. A paused or halted queue
+  stays paused or halted.
+- **It ends at the first of**
+  1. `--minutes` after it was made (1 to 1440, required);
+  2. the grace period: once a main-lane job of the owner has started under the reservation (a job
+     of the owner that is running when it is made counts), it ends when the owner has had no
+     main-lane job running, pending or paused (resumable) for `--grace` minutes (0 to 120, default
+     5). The grace timer does not run before that first job has started, and a job submitted
+     during the grace period keeps the reservation. Other owners' jobs keep waiting meanwhile;
+  3. a cancel (`nexus reserve --cancel`, `DELETE /v1/queue/reservation`, `queue_unreserve`, or
+     the page).
+- **`--hold-background`** (off by default): the pending background-lane jobs of other owners do not
+  start either; running ones continue. Without it the background lane is unaffected.
+- **Notifications** on the default topic: `reservation for alice created`, and when it ends
+  `reservation for alice ended: time`, `... ended: grace` or `... ended: cancelled`. A reservation
+  whose minutes ran out before any job of the owner started posts `reservation for alice expired
+  unused` (priority 4) instead. Metric: `nexus_reservations_total{end="time|grace|cancelled|unused"}`.
+- **Restarts.** The reservation is kept in the database like the pause flag, so it survives a restart
+  of the daemon. One whose time ran out while the daemon was down ends when the daemon starts,
+  with its post.
+- **Seeing it.** `GET /v1/queue` (and `queue_status`) carries `reservation`: `owner`, `created`,
+  `ends_at`, `grace_minutes`, `first_job_started`, `grace_ends_at` (only while the grace period
+  runs), `hold_background`, `note`. The page shows it as a banner under the lane status, with the
+  time left, the grace countdown, "holds background", the note and a "Cancel reservation" button
+  (with a confirmation); a "Reserve the main lane" form sits beside the Pause switch; a pending job
+  that waits because of it says "waiting: reserved for alice", and when nothing runs the page says
+  "main lane reserved for alice until 14:30".
+- **REST.** `POST /v1/queue/reservation` takes `{"owner","minutes","grace_minutes","hold_background","note"}`.
+  A field it does not know, an empty or invalid owner, minutes or grace out of range, or a note over
+  200 characters is refused with 422 and a clear text; one already in force with 409.
+  `DELETE` answers 404 when there is none.
+- **MCP.** `queue_reserve` (`owner`, `minutes` required; `grace_minutes`, `hold_background`, `note`)
+  and `queue_unreserve`; the errors are the same texts.
 
 ### Pausing a job
 
@@ -1325,6 +1380,7 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_guard_trips_total` | `reason` (`memory`, `unreadable`) |
 | `nexus_notifications_total` | `outcome` (`delivered`, `failed`, `dropped`) |
 | `nexus_server_log_events_total` | `event`, `reason` (Gufo's log counts, added when a job ends) |
+| `nexus_reservations_total` | `end` (`time`, `grace`, `cancelled`, `unused`): the reservations of the main lane that ended (see "Reserving the main lane") |
 | `nexus_server_journal_captures_total` | `outcome` (`ok`, `truncated`, `error`): the saves of the server's journal (see "Server journal") |
 
 Plus the client library's `process_*` metrics. The Go runtime's metrics are not exported.
@@ -1405,6 +1461,9 @@ GET  /v1/queue                 paused, halted, what is installed, current job, s
 GET  /v1/queue/order           pending jobs in run order, with restart_before
 GET  /v1/changes?since=N&wait=S   long poll: answers when seq differs from N, or after S seconds (at most 60)
 POST /v1/queue/pause | resume
+GET  /v1/queue/reservation     {"reservation": {...}} or {"reservation": null}
+POST /v1/queue/reservation     {"owner","minutes","grace_minutes","hold_background","note"}: reserve the main lane (see "Reserving the main lane")
+DELETE /v1/queue/reservation   cancel it; {"ended": {...}}; 404 when there is none
 POST /v1/queue/unhalt          clears the halt; the answer is the queue state with message (what the runner does first)
 GET  /v1/job-format
 GET  /v1/states?limit=&offset= states in name order, with default, installed, and what each renders to
@@ -1464,6 +1523,8 @@ with the same checks as the REST API.
 | `queue_wait` | Waits (at most 50 seconds) until the queue changes |
 | `queue_pause` | The runner finishes the current job, restores the baseline, waits |
 | `queue_resume` | Resumes a paused queue |
+| `queue_reserve` | Reserves the main lane for one owner for a while (`owner`, `minutes`, `grace_minutes`, `hold_background`, `note`) |
+| `queue_unreserve` | Cancels the reservation |
 | `state_list` | Lists the states (paged), the default, what is installed, and the newest state changes |
 | `state_get` | One state: edits, rendered unit, sha256, diff, slots and context |
 | `state_set` | Creates or replaces a state |

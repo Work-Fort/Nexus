@@ -40,8 +40,8 @@ type Source interface {
 type Metrics struct {
 	reg *prometheus.Registry
 
-	jobs, steps, spans, restarts, guards, notes, logEvents, journals *prometheus.CounterVec
-	restartSeconds                                                   prometheus.Histogram
+	jobs, steps, spans, restarts, guards, notes, logEvents, journals, reservations *prometheus.CounterVec
+	restartSeconds                                                                 prometheus.Histogram
 
 	mu      sync.Mutex
 	sampled map[string]bool // job ids that a scrape saw running (the last few)
@@ -68,6 +68,7 @@ func New(version string) *Metrics {
 	m.notes = counter("nexus_notifications_total", "Tries to post a notification: delivered, failed (kept for another try), dropped.", "outcome")
 	m.logEvents = counter("nexus_server_log_events_total", "Events counted in the model server's log during jobs, by event and reason.", "event", "reason")
 	m.journals = counter("nexus_server_journal_captures_total", "Saves of the model server's journal for a job's window: ok, truncated (cut at the size cap), error.", "outcome")
+	m.reservations = counter("nexus_reservations_total", "Reservations of the main lane that ended, by how: time (the deadline), grace (the owner had no job for the grace period), cancelled, unused (the deadline passed and no job of the owner had started).", "end")
 	m.restartSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "nexus_server_restart_seconds",
 		Help: "Time from a restart of the model server until it answered.", Buckets: []float64{5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900}})
 	m.reg.MustRegister(m.restartSeconds)
@@ -115,6 +116,9 @@ func (m *Metrics) ServerJournal(outcome string) {
 	}
 	m.journals.WithLabelValues(outcome).Inc()
 }
+
+// Reservation counts one ended reservation; an unknown end counts as other.
+func (m *Metrics) Reservation(end string)  { m.reservations.WithLabelValues(id(end, "other")).Inc() }
 func (m *Metrics) GuardTrip(reason string) { m.guards.WithLabelValues(id(reason, "other")).Inc() }
 
 // Notification counts one try to deliver a notification.

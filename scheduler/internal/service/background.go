@@ -219,6 +219,13 @@ func (r *Runner) bgLoop(ctx, work context.Context) {
 // halted nothing new starts; otherwise paused jobs asked to go on run again, and pending
 // jobs start while slots are free.
 func (r *Runner) bgStart(ctx, work context.Context) {
+	// This lane runs while a job works in the main lane, so it also sees to the
+	// reservation's deadline.
+	rv, err := r.resv.current(work)
+	if err != nil {
+		r.log.Error("reservation", "error", errText(err))
+		return
+	}
 	_, paused, _ := r.store.GetSetting(work, keyPaused)
 	_, halted, _ := r.store.GetSetting(work, keyHalted)
 	stopped := paused || halted
@@ -227,8 +234,8 @@ func (r *Runner) bgStart(ctx, work context.Context) {
 		r.log.Debug("background lane held; no background job starts", "paused", paused, "halted", halted)
 		return
 	}
-	r.bgPaused(ctx, work)
-	r.bgPending(ctx, work)
+	r.bgPaused(ctx, work, rv)
+	r.bgPending(ctx, work, rv)
 }
 
 // bgUnfinished takes over or recovers the background jobs an earlier daemon left active.
@@ -346,7 +353,7 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 
 // bgPaused finishes the paused background jobs cancelled meanwhile, and starts again those
 // asked to resume while slots are free.
-func (r *Runner) bgPaused(ctx, work context.Context) {
+func (r *Runner) bgPaused(ctx, work context.Context, rv *domain.Reservation) {
 	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: domain.LaneBackground, Limit: 50})
 	if err != nil {
 		r.log.Error("list paused background jobs", "error", errText(err))
@@ -372,7 +379,7 @@ func (r *Runner) bgPaused(ctx, work context.Context) {
 			}
 			continue
 		}
-		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); !want || r.bg.count() >= r.bgSlots() {
+		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); !want || r.bg.count() >= r.bgSlots() || (rv != nil && rv.HoldBackground && rv.Owner != job.Owner) {
 			continue
 		}
 		if err := r.bgUnpause(work, job); err != nil {
@@ -404,9 +411,9 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 
 // bgPending starts pending background jobs while slots are free. A job is moved to its
 // installing state before it is handed to its goroutine, so it is not picked twice.
-func (r *Runner) bgPending(ctx, work context.Context) {
+func (r *Runner) bgPending(ctx, work context.Context, rv *domain.Reservation) {
 	for ctx.Err() == nil {
-		job, err := r.store.NextPending(work, domain.LaneBackground, "")
+		job, err := r.nextAllowed(work, domain.LaneBackground, "", rv)
 		if errors.Is(err, domain.ErrNotFound) {
 			return
 		}

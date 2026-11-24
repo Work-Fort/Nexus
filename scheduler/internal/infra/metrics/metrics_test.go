@@ -275,6 +275,9 @@ func TestCountersAndBoundedSeries(t *testing.T) {
 	m.ServerJournal("ok")
 	m.ServerJournal("ok")
 	m.ServerJournal("truncated")
+	m.Reservation("grace")
+	m.Reservation("unused")
+	m.Reservation("unused")
 	m.ServerJournal("zstd_missing") // anything else is an error: no free text becomes a label
 	// text that is not an id never becomes a label value
 	m.StepFinished("a tool with spaces", "an outcome\nwith a line break")
@@ -294,6 +297,8 @@ func TestCountersAndBoundedSeries(t *testing.T) {
 	has(t, text, `nexus_server_journal_captures_total{outcome="ok"} 2`)
 	has(t, text, `nexus_server_journal_captures_total{outcome="truncated"} 1`)
 	has(t, text, `nexus_server_journal_captures_total{outcome="error"} 1`)
+	has(t, text, `nexus_reservations_total{end="grace"} 1`)
+	has(t, text, `nexus_reservations_total{end="unused"} 2`)
 	has(t, text, `nexus_notifications_total{outcome="delivered"} 1`)
 	has(t, text, `nexus_notifications_total{outcome="failed"} 1`)
 	has(t, text, `nexus_server_log_events_total{event="capture_refused",reason="byte_capacity"} 4`)

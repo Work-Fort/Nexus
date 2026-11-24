@@ -491,7 +491,40 @@ type QueueState struct {
 	Run                  *RunProgress `json:"run,omitempty"`
 	// GPUClocks: the GPU's clocks, when gpu_clocks.driver is set; nil otherwise.
 	GPUClocks *GPUQueue `json:"gpu_clocks,omitempty"`
+	// Reservation: the main lane is reserved for one owner (see Reservation); nil when not.
+	Reservation *Reservation `json:"reservation,omitempty"`
 }
+
+// Reservation keeps the main lane for one owner for a while: the main-lane jobs of other
+// owners stay pending (a job already running is not touched), and the owner's own jobs start
+// in their usual order. It ends at the first of its deadline (EndsAt), the grace period
+// (once the owner's first main-lane job has started, when the owner has had no main-lane job
+// running, pending or paused for GraceMinutes) and a cancel.
+type Reservation struct {
+	Owner   string    `json:"owner"`
+	Created time.Time `json:"created"`
+	// EndsAt is the deadline set by the minutes given when it was made.
+	EndsAt time.Time `json:"ends_at"`
+	// GraceMinutes: how long the owner may have no main-lane job before the reservation ends.
+	GraceMinutes int `json:"grace_minutes"`
+	// FirstJobStarted: a main-lane job of the owner has started (or was running) under this
+	// reservation; the grace period applies from then on.
+	FirstJobStarted bool `json:"first_job_started"`
+	// GraceEndsAt is set while the grace period runs: the owner has no main-lane job now.
+	GraceEndsAt *time.Time `json:"grace_ends_at,omitempty"`
+	// HoldBackground: the background lane's pending jobs of other owners wait too.
+	HoldBackground bool   `json:"hold_background"`
+	Note           string `json:"note,omitempty"`
+}
+
+// Reservation limits and the default grace period.
+const (
+	MinReserveMinutes   = 1
+	MaxReserveMinutes   = 1440
+	MaxReserveGrace     = 120
+	DefaultReserveGrace = 5
+	MaxReserveNote      = 200
+)
 
 // MachineState is what the runner remembers about the unit on the test machine.
 type MachineState struct {

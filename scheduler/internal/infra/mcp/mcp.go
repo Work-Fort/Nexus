@@ -199,9 +199,32 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 			return result(svc.Queue(ctx))
 		}
 	}
-	const queueReturns = " Returns the queue state: {paused, halted (a fatal error code; the runner waits until an operator clears it), installed (baseline, variant, or foreign: someone else changed the unit; then installed_sha is the start of its sha256 and installed_seen when it was first seen), installed_job, installed_server (the variant's edits), current_job, current_state, current_step, elapsed_seconds, mem_available_gib (the memory guard's last reading), seq (the change counter for queue_wait), counts by state, progress (the running job: step, steps, steps_done; fraction and report {done,total,unit} only when the step's tool reports its progress; step_eta_seconds and eta_seconds only when there is a basis), run (the queue's current run: finished, running, pending, total, fraction; eta_seconds only when every job ahead has a basis in history)}."
+	const queueReturns = " Returns the queue state: {paused, halted (a fatal error code; the runner waits until an operator clears it), installed (baseline, variant, or foreign: someone else changed the unit; then installed_sha is the start of its sha256 and installed_seen when it was first seen), installed_job, installed_server (the variant's edits), current_job, current_state, current_step, elapsed_seconds, mem_available_gib (the memory guard's last reading), seq (the change counter for queue_wait), reservation (the main lane's reservation, when one is in force: see queue_reserve), counts by state, progress (the running job: step, steps, steps_done; fraction and report {done,total,unit} only when the step's tool reports its progress; step_eta_seconds and eta_seconds only when there is a basis), run (the queue's current run: finished, running, pending, total, fraction; eta_seconds only when every job ahead has a basis in history)}."
 	s.AddTool(mcp.NewTool("queue_status", mcp.WithDescription("The queue and the runner right now."+queueReturns)), queue(nil))
 	s.AddTool(mcp.NewTool("queue_pause", mcp.WithDescription("Pause the queue: the runner finishes the job it is working on, restores and verifies the baseline server, then waits. Jobs can still be submitted."+queueReturns)), queue(svc.Pause))
+	s.AddTool(mcp.NewTool("queue_reserve", mcp.WithDescription("Reserve the main lane for one owner, for a while. While the reservation is in force the main-lane jobs of other owners stay pending (they do not start, and a paused job of another owner does not resume); the owner's own jobs start normally, in their usual priority order. A job that is already running is not touched. Use it when you hand the machine to another agent that will run a batch of jobs one after the other (each submitted after reading the last result), so that your own pending jobs do not take the lane in between. Unlike queue_pause, it does not stop the owner's jobs. It ends at the first of: the minutes given; the grace period (once the owner's first main-lane job has started, when the owner has had no main-lane job running, pending or paused for grace_minutes; the grace timer does not run before that first job starts); or queue_unreserve. If the minutes run out and no job of the owner ever started, a notification says the reservation expired unused. A halted or paused queue stays halted or paused. Only one reservation exists at a time: this is refused, naming the active one, while another is in force. Returns {reservation:{owner, created, ends_at, grace_minutes, first_job_started, grace_ends_at (only while the grace period runs), hold_background, note}}."),
+		mcp.WithString("owner", mcp.Required(), mcp.Description("The owner whose jobs may run: the owner the jobs are submitted with")),
+		mcp.WithNumber("minutes", mcp.Required(), mcp.Description("How long the reservation lasts at most, 1 to 1440")),
+		mcp.WithNumber("grace_minutes", mcp.Description("How long the owner may have no main-lane job, once its first one has started, before the reservation ends: 0 to 120 (default 5)")),
+		mcp.WithBoolean("hold_background", mcp.Description("Background-lane jobs of other owners do not start either (running ones continue). Default false: the background lane is unaffected")),
+		mcp.WithString("note", mcp.Description("A short note shown with the reservation (at most 200 characters)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args, err := json.Marshal(req.GetArguments())
+		if err != nil {
+			return result(nil, err)
+		}
+		r, err := service.ParseReserve(args)
+		if err != nil {
+			return result(nil, err)
+		}
+		res, err := svc.Reserve(ctx, r)
+		return result(map[string]any{"reservation": res}, err)
+	})
+	s.AddTool(mcp.NewTool("queue_unreserve", mcp.WithDescription("Cancel the reservation of the main lane: the main-lane jobs of other owners may start at once. Refused when no reservation is in force. Returns {ended: the reservation that was cancelled}.")),
+		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			res, err := svc.Unreserve(ctx)
+			return result(map[string]any{"ended": res}, err)
+		})
 	s.AddTool(mcp.NewTool("queue_resume", mcp.WithDescription("Resume a paused queue."+queueReturns)), queue(svc.Resume))
 
 	addStateTools(s, svc)
@@ -255,6 +278,10 @@ func result(v any, err error) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultError(domain.ErrPauseNotResumable.Error()), nil
 		case errors.Is(err, domain.ErrBadPause):
 			return mcp.NewToolResultError(domain.ErrBadPause.Error()), nil
+		case errors.Is(err, domain.ErrReservationOwner), errors.Is(err, domain.ErrReservationMinutes), errors.Is(err, domain.ErrReservationGrace),
+			errors.Is(err, domain.ErrReservationNote), errors.Is(err, domain.ErrReservationField), errors.Is(err, domain.ErrReservationActive),
+			errors.Is(err, domain.ErrNoReservation):
+			return mcp.NewToolResultError(err.Error()), nil
 		case errors.Is(err, domain.ErrNoBaseline):
 			return mcp.NewToolResultError("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached"), nil
 		}
