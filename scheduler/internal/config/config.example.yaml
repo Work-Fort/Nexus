@@ -170,6 +170,38 @@ disk:
 #    - {name: cold-models, path: /mnt/cold/models, volume: cold}
   scan_minutes: 15
 
+# Other model servers a main-lane job may run instead of the baseline's, for the length of
+# the job (README, "Engines"). The block is off while it is absent: a job that asks for the
+# engine is refused. The baseline server is stopped while the engine runs and started again
+# afterwards. The engine runs as a transient user unit (podman run ...) that this daemon
+# starts and stops.
+#   unit              name of that unit
+#   image_name        local repository of the image; a job names the tag (never pulled)
+#   models_root_host  host directory with the models, mounted read-only at container_models;
+#                     a job's model paths are relative to it ("~/" is the daemon user's home)
+#   container_port    the port the server listens on in the container
+#   publish           -p arguments; the server must answer on server.base_url
+#   devices           --device arguments
+#   extra_run_args    further arguments of "podman run", one word each
+#   health_path       answers 200 when the server is ready (503 while it loads)
+#   health_timeout_min  how long to wait for it (default 20)
+#   allowed_flags     the only flags a job may set (never --host, --port, a file or a download)
+#   model_flags       the allowed flags whose value is a model path relative to the root
+# engines:
+#   llama_server:
+#     unit: nexus-llama-server
+#     image_name: localhost/llamacpp-image
+#     models_root_host: ~/models
+#     container_models: /models
+#     container_port: 8080
+#     publish: ["127.0.0.1:8080:8080"]
+#     devices: [/dev/kfd, /dev/dri/renderD128]
+#     extra_run_args: ["--group-add", "keep-groups", "--ulimit", "memlock=-1:-1", "--tmpfs", "/root/.cache", "--tmpfs", "/tmp", "--init"]
+#     health_path: /health
+#     health_timeout_min: 20
+#     allowed_flags: ["--model", "-m", "-md", "--model-draft", "--mtp-model", "--ctx-size", "-c", "--parallel", "-np", "--flash-attn", "-fa", "--n-gpu-layers", "-ngl", "--cache-type-k", "--cache-type-v", "--alias", "--temp", "--top-p", "--top-k", "--min-p", "--batch-size", "-b", "--ubatch-size", "-ub", "--threads", "-t", "--spec-type", "--draft-max", "--draft-min", "--jinja", "--reasoning-format", "--mlock", "--no-mmap", "--cont-batching", "--metrics", "--slots"]
+#     model_flags: ["--model", "-m", "-md", "--model-draft", "--mtp-model"]
+
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
 db: ""
 log_level: info           # debug, info, warn, error

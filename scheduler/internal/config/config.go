@@ -59,6 +59,41 @@ type Tool struct {
 	YieldExits []int `koanf:"yield_exits"`
 }
 
+// EngineConfig is the configuration of one engine (engines.llama_server).
+type EngineConfig struct {
+	// Unit: the name of the transient user unit the engine runs as.
+	Unit string `koanf:"unit"`
+	// ImageName: the local repository of the engine's image (a job names the tag).
+	ImageName string `koanf:"image_name"`
+	// ModelsRootHost: the host directory with the models (mounted read-only in the
+	// container at ContainerModels); "~/" is the home directory of the daemon's user.
+	ModelsRootHost  string `koanf:"models_root_host"`
+	ContainerModels string `koanf:"container_models"`
+	ContainerPort   int    `koanf:"container_port"`
+	// Publish: the -p arguments; Devices: the --device arguments; ExtraRunArgs: further
+	// arguments of "podman run", one word each.
+	Publish      []string `koanf:"publish"`
+	Devices      []string `koanf:"devices"`
+	ExtraRunArgs []string `koanf:"extra_run_args"`
+	HealthPath   string   `koanf:"health_path"`
+	// HealthTimeoutMin: minutes to wait for the engine's health (default 20).
+	HealthTimeoutMin float64 `koanf:"health_timeout_min"`
+	// AllowedFlags: the flags a job may set. ModelFlags: those whose value is a model path
+	// relative to ModelsRootHost.
+	AllowedFlags []string `koanf:"allowed_flags"`
+	ModelFlags   []string `koanf:"model_flags"`
+}
+
+// Settings is the block as the domain takes it.
+func (e *EngineConfig) Settings() *domain.EngineSettings {
+	return &domain.EngineSettings{
+		Unit: e.Unit, ImageName: e.ImageName, ModelsRootHost: Expand(e.ModelsRootHost), ContainerModels: e.ContainerModels,
+		ContainerPort: e.ContainerPort, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
+		HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
+		AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags,
+	}
+}
+
 // Config is everything machine-specific. Nothing about a machine is compiled in.
 type Config struct {
 	Listen     string        `koanf:"listen"`
@@ -161,6 +196,12 @@ type Config struct {
 		} `koanf:"model_roots"`
 		ScanMinutes int `koanf:"scan_minutes"`
 	} `koanf:"disk"`
+	// Engines: model servers other than the baseline's that a job may run instead of it (see
+	// README, "Engines"). A block that is absent turns its engine off: a job that asks for
+	// it is refused.
+	Engines struct {
+		LlamaServer *EngineConfig `koanf:"llama_server"`
+	} `koanf:"engines"`
 	ResultsRoot string `koanf:"results_root"`
 	Ntfy        struct {
 		URLFile  string `koanf:"url_file"`
@@ -359,6 +400,17 @@ func Load(path string) (*Config, error) {
 	if c.Guards.JobTimeoutMin <= 0 {
 		c.Guards.JobTimeoutMin = 720
 	}
+	if e := c.Engines.LlamaServer; e != nil {
+		def(&e.Unit, "nexus-llama-server")
+		def(&e.ContainerModels, "/models")
+		def(&e.HealthPath, "/health")
+		if e.ContainerPort == 0 {
+			e.ContainerPort = 8080
+		}
+		if !k.Exists("engines.llama_server.health_timeout_min") {
+			e.HealthTimeoutMin = 20
+		}
+	}
 	def(&c.DB, filepath.Join(DataDir(), Name+".db"))
 	def(&c.LogLevel, "info")
 	for _, p := range []*string{&c.Machine.SSHWrapper, &c.Machine.FakeRoot, &c.ResultsRoot, &c.Ntfy.URLFile, &c.Ntfy.SinkFile, &c.DB} {
@@ -471,6 +523,15 @@ func (c *Config) Validate(path string) error {
 				return errors.New("config: tools." + name + ".yield_exits: a status is listed twice")
 			}
 			seen[code] = true
+		}
+	}
+	if e := c.Engines.LlamaServer; e != nil {
+		set := e.Settings()
+		if err := set.Validate(); err != nil {
+			return errors.New("config: engines.llama_server." + err.Error())
+		}
+		if set.UnitName() == c.Machine.Service || slices.Contains(c.Limits.Companions, set.UnitName()) {
+			return errors.New("config: engines.llama_server.unit: must be a unit of its own, not the model server's service or a companion")
 		}
 	}
 	if err := c.DiskSettings().Validate(); err != nil {
@@ -610,9 +671,17 @@ func (c *Config) Policy() *domain.Policy {
 		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots, StallMinutes: c.Limits.StallMinutes,
 		GPUClocks:     c.GPUClocks.Driver != "" && c.GPUClocks.Driver != "none",
 		Disk:          c.DiskSettings(),
+		Engines:       c.engineSettings(),
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}
+}
+
+func (c *Config) engineSettings() map[string]*domain.EngineSettings {
+	if c.Engines.LlamaServer == nil {
+		return nil
+	}
+	return map[string]*domain.EngineSettings{domain.EngineLlamaServer: c.Engines.LlamaServer.Settings()}
 }
 
 // NtfyURL returns the ntfy base URL from ntfy.url or the file ntfy.url_file names.
