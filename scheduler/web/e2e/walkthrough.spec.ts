@@ -811,6 +811,18 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await shot(page, "23b-states-list");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); // the details do not widen the page
 
+  // the table fits the viewport at both sizes: no sideways scroll, and Apply is reachable
+  for (const [w, h] of [[1440, 900], [1000, 800], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= window.innerWidth)).toBe(true);
+    for (const name of ["walk-wide", "walk-narrow"]) {
+      const box = (await button(row(name), "apply").boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(w);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // make it the default: the confirmation says what restarts
   await button(row("walk-wide"), "make-default").click();
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("The queue is idle: Gufo restarts now with walk-wide");
@@ -842,6 +854,8 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo restarts now with walk-narrow (2 slots");
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("returns to walk-wide");
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo is serving walk-wide now: every client of the model server is cut off, and requests in flight are lost");
+  await expect(confirmBox.locator("[data-field='state-description']")).toHaveText("serving with two slots");
+  await expect(confirmBox.locator("[data-field='state-sizes']")).toContainText("2 slots");
   await shot(page, "23e0-confirm-apply");
   await button(confirmBox, "confirm").click();
   await d.waitQueue("the applied state is installed", installed("walk-narrow"));
@@ -903,6 +917,7 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   // the default cannot be removed; the log says what was switched
   expectProblems(/409/);
   await button(row("walk-wide"), "remove").click();
+  await expect(confirmBox.locator("[data-field='state-description']")).toHaveText("serving with eight slots");
   await button(confirmBox, "confirm").click();
   await expect(page.locator("void-toast-container")).toContainText("the state is the default");
   await expect(row("walk-wide")).toBeVisible();

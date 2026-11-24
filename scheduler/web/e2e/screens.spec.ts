@@ -4,7 +4,7 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error).
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (8 states with one installed: the States tab, and with the Apply confirmation open).
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -140,6 +140,42 @@ test("screens", async ({ browser }) => {
     await s.api("POST", "/v1/jobs/waits-for-holder/cancel");
     await s.seedFinished(125);
     await take("g-long-history");
+
+    // eight states, one installed: the table, and the Apply confirmation
+    const mk = [
+      ["inkling-1m", "Inkling 2 Mini Q4 · 1 agent x 1M context · Gufo on port 8080, model name inkling-2-mini · flash attention on", 1, 1048576],
+      ["inkling-4x", "Inkling 2 Mini Q4 · 4 agents x 256K context · Gufo on port 8080, model name inkling-2-mini · flash attention on", 4, 262144],
+      ["qwen27b-max", "Qwen 3.5 27B Q8 · 1 agent x 512K context · Gufo on port 8081, model name qwen-27b · flash attention on", 1, 524288],
+      ["qwen27b-4x", "Qwen 3.5 27B Q8 · 4 agents x 128K context · Gufo on port 8081, model name qwen-27b · flash attention on", 4, 131072],
+      ["deepseek41-4x", "DeepSeek 4.1 Flash Q4 · 4 agents x 128K context · Gufo on port 8082, model name deepseek-41 · flash attention on", 4, 131072],
+      ["deepseek41-max", "DeepSeek 4.1 Flash Q4 · 1 agent x 1M context · Gufo on port 8082, model name deepseek-41 · flash attention on", 1, 1048576],
+      ["flashnext-4x", "Flash Next Q4 · 4 agents x 192K context · Gufo on port 8083, model name flash-next · flash attention on", 4, 196608],
+      ["flashnext-max", "Flash Next Q4 · 1 agent x 768K context · Gufo on port 8083, model name flash-next · flash attention on", 1, 786432],
+    ] as const;
+    for (const [name, description, slots, context] of mk)
+      await s.api("PUT", `/v1/states/${name}?by=screens`, { description, server: { flags: { "--sessions": String(slots), "--context": String(context) } } });
+    await s.waitQueue("the queue is empty", (q) => q.counts.pending === 0 && !q.current_job);
+    const applied = await s.api("POST", "/v1/state/apply?name=qwen27b-4x&when_idle=false&by=screens");
+    expect(applied.state).toBe("qwen27b-4x");
+    await s.waitQueue("a state is installed", (q) => q.installed === "state" && q.installed_state === "qwen27b-4x" && !q.current_job);
+    // nothing scrolls sideways and every row's Apply button is inside the viewport
+    const reachable = async (p: import("@playwright/test").Page) => {
+      await expect(p.locator("tr[data-state-name='flashnext-max']")).toBeVisible();
+      expect(await p.evaluate(() => document.scrollingElement!.scrollWidth <= window.innerWidth)).toBe(true);
+      const vw = p.viewportSize()!.width;
+      for (const b of await p.locator("[data-card='states'] [data-action='apply']").all()) {
+        const box = (await b.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(vw);
+      }
+    };
+    await take("m-states", "#/states", reachable);
+    await take("m-states-apply", "#/states", async (p) => {
+      await reachable(p);
+      await p.locator("tr[data-state-name='deepseek41-max'] [data-action='apply']").click();
+      await expect(p.locator("[data-field='state-description']")).toContainText("DeepSeek 4.1 Flash");
+      await p.waitForTimeout(500);
+    });
   } finally {
     await s.stop();
   }

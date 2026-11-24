@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type StateChange, type StateDetail, type StateList, type StateView } from "./api";
 import { act, queue, seq, toast } from "./store";
-import { Config, Diff, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
+import { ConfigDisclosure, Diff, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
 
 const PAGE = 50;
 
@@ -64,7 +64,7 @@ export function States() {
     const s = a.state;
     if (a.kind === "remove") return `${s!.name} is removed from the database. Nothing restarts. A seed does not bring it back.`;
     if (a.kind === "apply") {
-      const what = s ? `${s.name} (${s.slots} slots, context ${s.context})` : "the baseline unit";
+      const what = s ? `${s.name} (${s.slots} ${s.slots === 1 ? "slot" : "slots"}, context ${s.context})` : "the baseline unit";
       if (busy()) return `The queue is working, so nothing changes now. ${s ? s.name : "The baseline unit"} is installed once, when the queue next empties.`;
       if (s ? s.installed : q()?.installed === "baseline") return `${s ? s.name : "The baseline unit"} is installed already. Nothing restarts.`;
       return `Gufo restarts now with ${what}. ${cutOff()} It stays until the next job; after the queue's work the machine returns to ${unitName(list()?.default)}.`;
@@ -200,7 +200,7 @@ export function States() {
             </Empty>
           }
         >
-          <void-table class="ls-table ls-cards">
+          <void-table class="ls-table ls-cards ls-states-table">
             <table>
               <thead>
                 <tr>
@@ -250,7 +250,7 @@ export function States() {
                         <td data-label="Description">{s.description || <span class="ls-muted">–</span>}</td>
                         <td data-label="Edits">
                           <Show when={s.server !== "baseline"} fallback={<span class="ls-muted">none: the baseline unit</span>}>
-                            <Config spec={s.server} />
+                            <ConfigDisclosure spec={s.server} />
                           </Show>
                         </td>
                         <td data-label="Slots" class="ls-right ls-num">
@@ -364,6 +364,19 @@ export function States() {
           on:void-close={() => setAsk(null)}
         >
           <div class="ls-stack" data-card="state-confirm">
+            <Show when={ask()!.state}>
+              {(st) => (
+                <div class="ls-state-about" data-field="state-about">
+                  <span class="ls-mono ls-state-about-name">{st().name}</span>
+                  <p class="ls-state-about-desc" data-field="state-description">
+                    {st().description || <span class="ls-muted">No description.</span>}
+                  </p>
+                  <p class="ls-muted ls-small" data-field="state-sizes">
+                    {st().slots ? `${st().slots} ${st().slots === 1 ? "slot" : "slots"}` : "slots not set"} · {st().context ? `context ${st().context!.toLocaleString("en-CA")}` : "context not set"}
+                  </p>
+                </div>
+              )}
+            </Show>
             <p data-field="consequence">{consequence()}</p>
             <div class="ls-row">
               <span class="ls-grow" />

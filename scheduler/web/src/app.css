@@ -1408,3 +1408,77 @@ void-toast-container.ls-notes void-toast {
 .ls-block {
   display: block;
 }
+
+/* the state a confirmation is about: its name, what it is for, its size */
+.ls-state-about {
+  display: grid;
+  gap: var(--void-space-1);
+  padding: var(--void-space-3);
+  border: 1px solid var(--void-color-border);
+  border-left: 3px solid var(--void-color-border-focus, currentColor);
+  border-radius: var(--void-radius-sm);
+}
+
+.ls-state-about p {
+  margin: 0;
+}
+
+.ls-state-about-name {
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-state-about-desc {
+  font-size: var(--void-text-base);
+  overflow-wrap: anywhere;
+}
+
+/* the States table: the description is the column that wraps, with room to be read */
+.ls-table td[data-label="Description"] {
+  white-space: normal;
+  min-width: 18rem;
+}
+
+.ls-table td[data-label="Edits"] {
+  white-space: normal;
+  min-width: 7rem;
+}
+
+/* a middle width: the four actions wrap into two lines instead of pushing past the edge */
+@media (min-width: 761px) and (max-width: 1200px) {
+  .ls-states-table td:last-child .ls-inline {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 10rem;
+  }
+
+  .ls-states-table td[data-label="Description"] {
+    min-width: 12rem;
+  }
+}
+
+.ls-table tr[data-installed="true"] td:first-child {
+  box-shadow: inset 3px 0 0 var(--ls-running);
+  padding-left: var(--void-space-3);
+}
+
+.ls-table tr[data-installed="true"] {
+  background: color-mix(in srgb, var(--ls-running) 8%, transparent);
+}
+
+@media (max-width: 760px) {
+  /* a state's name is a heading line of its card, not half of a pair */
+  .ls-states-table td[data-label="State"] {
+    grid-column: 1 / -1;
+  }
+
+  .ls-states-table tr[data-installed="true"] td:first-child {
+    box-shadow: none;
+    padding-left: 0;
+  }
+
+  .ls-states-table tbody tr[data-installed="true"] {
+    box-shadow: inset 3px 0 0 var(--ls-running);
+    padding-left: var(--void-space-3);
+  }
+}
