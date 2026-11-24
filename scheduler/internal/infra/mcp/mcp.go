@@ -47,7 +47,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_render",
-		mcp.WithDescription("Show what a job's server variant would install: returns {unit:<the full unit text>, diff:<changed lines against the baseline, as -N:/+N: lines>, sha256, baseline_sha256}. Nothing is changed on the test machine. For server \"baseline\" the diff is empty."+rules),
+		mcp.WithDescription("Show what a job's server variant would install: returns {unit:<the full unit text>, diff:<changed lines against the baseline, as -N:/+N: lines>, sha256, baseline_sha256}. Nothing is changed on the test machine. For server \"baseline\" the diff is empty. For a job on an engine (server {engine: NAME, ...}) there is no unit: the answer has engine, image, command (the settings and command the engine runs with, no host path) and mounts (the read-only mounts, the source relative to the models root)."+rules),
 		jobArg,
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return result(svc.Render(ctx, jobBytes(req)))
@@ -96,7 +96,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_get",
-		mcp.WithDescription("One job's status and results: state, priority, error code, times, the job as stored (spec), and run: server_sha, whether the server was restarted, the server's event=configured values and /props, each step's outcome and exit code, the journal counts (capture_refused and snapshot events by reason, byte_capacity lines), and the results directory on the queue's host. spans lists every finished measurement as numbers, booleans and short ids only. Step outcomes: ok, failed, guard (memory), guard_unreadable, timeout, cancelled, skipped, spawn_failed. While the job is active, progress says how far it is (see queue_status), and a step whose tool reports it has progress {done,total,unit}."),
+		mcp.WithDescription("One job's status and results: state, priority, error code, times, the job as stored (spec), and run: server_sha, whether the server was restarted, the server's event=configured values and /props, each step's outcome and exit code, the journal counts (capture_refused and snapshot events by reason, byte_capacity lines), and the results directory on the queue's host. For a job on an engine, run also has engine, engine_image, server_flags (the engine's settings, no host path), engine_mounts (all read-only) and served_models (the model ids the engine said it serves at /v1/models; served_models_note says why they could not be read). spans lists every finished measurement as numbers, booleans and short ids only. Step outcomes: ok, failed, guard (memory), guard_unreadable, timeout, cancelled, skipped, spawn_failed. While the job is active, progress says how far it is (see queue_status), and a step whose tool reports it has progress {done,total,unit}."),
 		idArg,
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return result(svc.Get(ctx, req.GetString("id", "")))

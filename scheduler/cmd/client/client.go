@@ -149,6 +149,7 @@ func Commands(base func() string) []*cobra.Command {
 				StoppedCompanions  []string `json:"stopped_companions"`
 				Engine, Image      string
 				Command            []string
+				Mounts             []domain.EngineMount
 			}
 			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/render", doc, &r); err != nil {
 				return err
@@ -157,6 +158,13 @@ func Commands(base func() string) []*cobra.Command {
 			if r.Engine != "" {
 				// a job on an engine has no unit file: the baseline server is stopped and this runs
 				_, _ = fmt.Fprintf(out, "engine %s, image %s (sha256 %s)\nthe baseline server is stopped while the job runs; the engine runs:\n%s\n", r.Engine, r.Image, r.SHA256, strings.Join(r.Command, " "))
+				for _, m := range r.Mounts {
+					src := m.Source
+					if src == "" {
+						src = "(the models root)"
+					}
+					_, _ = fmt.Fprintf(out, "mount (read-only): %s -> %s\n", src, m.Target)
+				}
 				return nil
 			}
 			_, _ = fmt.Fprint(out, r.Unit)
@@ -190,13 +198,14 @@ func Commands(base func() string) []*cobra.Command {
 			var page struct {
 				Jobs []struct {
 					jobView
-					Server      string     `json:"server"`
-					Lane        string     `json:"lane"` // "" is the main lane
-					Steps       int        `json:"steps"`
-					StepsDone   int        `json:"steps_done"`
-					SubmittedAt time.Time  `json:"submitted_at"`
-					StartedAt   *time.Time `json:"started_at"`
-					FinishedAt  *time.Time `json:"finished_at"`
+					Server       string     `json:"server"`
+					ServedModels []string   `json:"served_models"`
+					Lane         string     `json:"lane"` // "" is the main lane
+					Steps        int        `json:"steps"`
+					StepsDone    int        `json:"steps_done"`
+					SubmittedAt  time.Time  `json:"submitted_at"`
+					StartedAt    *time.Time `json:"started_at"`
+					FinishedAt   *time.Time `json:"finished_at"`
 				} `json:"jobs"`
 				Total int `json:"total"`
 			}
@@ -217,7 +226,11 @@ func Commands(base func() string) []*cobra.Command {
 				if j.Lane != "" {
 					lane = j.Lane
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, j.Server, lane,
+				server := j.Server
+				if len(j.ServedModels) > 0 {
+					server += " (serves " + strings.Join(j.ServedModels, ", ") + ")"
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, server, lane,
 					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error)
 			}
 			_ = tw.Flush()
@@ -250,6 +263,10 @@ func Commands(base func() string) []*cobra.Command {
 				}
 				if json.Unmarshal(b, &q) == nil && q.GPU != nil {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), GPULine(q.GPU))
+				}
+			} else {
+				for _, l := range EngineLines(b) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
 			}
 			return nil
@@ -717,6 +734,59 @@ func describeReservation(r *domain.Reservation) string {
 }
 
 // printTools prints, for each tool, what a job may and may not pass.
+// EngineLines says in words what a job on an engine ran on: the engine and its image, the
+// directory and the read-only mounts, the settings, and the model ids the engine served. It
+// returns nothing for a job on another server.
+func EngineLines(job []byte) []string {
+	var j struct {
+		Spec struct {
+			Server struct {
+				Engine    string `json:"engine"`
+				ModelsDir string `json:"models_dir"`
+			} `json:"server"`
+		} `json:"spec"`
+		Run struct {
+			Engine      string `json:"engine"`
+			EngineImage string `json:"engine_image"`
+			ServerFlags string `json:"server_flags"`
+			Mounts      []struct {
+				Source string `json:"source"`
+				Target string `json:"target"`
+			} `json:"engine_mounts"`
+			Served []string `json:"served_models"`
+			Note   string   `json:"served_models_note"`
+		} `json:"run"`
+	}
+	if json.Unmarshal(job, &j) != nil || j.Spec.Server.Engine == "" {
+		return nil
+	}
+	out := []string{"engine " + j.Spec.Server.Engine + ", image " + j.Run.EngineImage}
+	if j.Spec.Server.ModelsDir != "" {
+		out = append(out, "models_dir "+j.Spec.Server.ModelsDir)
+	}
+	var mounts []string
+	for _, m := range j.Run.Mounts {
+		src := m.Source
+		if src == "" {
+			src = "(the models root)"
+		}
+		mounts = append(mounts, src+" -> "+m.Target)
+	}
+	if len(mounts) > 0 {
+		out = append(out, "mounts (all read-only): "+strings.Join(mounts, "; "))
+	}
+	if j.Run.ServerFlags != "" {
+		out = append(out, "settings: "+j.Run.ServerFlags)
+	}
+	switch {
+	case len(j.Run.Served) > 0:
+		out = append(out, "serving: "+strings.Join(j.Run.Served, ", "))
+	case j.Run.Note != "":
+		out = append(out, "warning: "+j.Run.Note)
+	}
+	return out
+}
+
 func printTools(w io.Writer, f domain.JobFormat) {
 	names := make([]string, 0, len(f.Tools))
 	for name := range f.Tools {
@@ -732,7 +802,24 @@ func printTools(w io.Writer, f domain.JobFormat) {
 		_, _ = fmt.Fprintf(w, "locally built images: %s:TAG, where TAG matches %s (never pulled)\n", f.LocalImageName, strings.Join(f.LocalImageTags, " or "))
 	}
 	for _, e := range f.Engines {
-		_, _ = fmt.Fprintf(w, "engine %s: image %s:TAG on the machine (never pulled); the baseline server is stopped while the job runs\n", e.Name, e.ImageName)
+		_, _ = fmt.Fprintf(w, "engine %s: image %s:TAG on the machine (never pulled); the baseline server is stopped while the job runs; takes %s", e.Name, e.ImageName, e.Params)
+		if e.ModelsMount == domain.MountJobDir {
+			_, _ = fmt.Fprint(w, " and models_dir (that one directory of the models root is mounted read-only)")
+		}
+		_, _ = fmt.Fprintln(w)
+		var envs []string
+		for name, rule := range e.AllowedEnv {
+			envs = append(envs, name+" ("+rule+")")
+		}
+		sort.Strings(envs)
+		line("allowed env", envs)
+		line("env paths (in models_dir)", e.EnvPathVars)
+		line("forbidden env", e.ForbiddenEnv)
+		var mounts []string
+		for _, m := range e.ExtraMounts {
+			mounts = append(mounts, m.Source+" -> "+m.Target)
+		}
+		line("extra mounts (read-only)", mounts)
 		line("allowed flags", e.AllowedFlags)
 		line("model flags (a path in the models root)", e.ModelFlags)
 		var ranges []string

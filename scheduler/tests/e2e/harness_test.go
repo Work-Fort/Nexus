@@ -172,6 +172,23 @@ engines:
     health_timeout_min: 1
     allowed_flags: ["--model", "-m", "-md", "--ctx-size", "--parallel", "--flash-attn", "--alias", "--jinja"]
     model_flags: ["--model", "-m", "-md"]
+  env_engine:
+    name: env-engine
+    params: env
+    unit: nexus-env-engine
+    image_name: localhost/example-engine
+    models_root_host: /path/to/models
+    models_mount: job_dir
+    container_port: 8731
+    publish: ["127.0.0.1:8080:8731"]
+    health_timeout_min: 1
+    allowed_env:
+      EXAMPLE_CTX: {range: [1024, 1048576]}
+      EXAMPLE_MODE: {pattern: "^(fast|slow)$"}
+    forbidden_env: [EXAMPLE_FETCH_URL]
+    env_path_vars: [EXAMPLE_MODEL_FILE]
+    extra_mounts:
+      - {from: tokenizer, to: /tokenizer}
 `, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool, tool, tool, tool, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
