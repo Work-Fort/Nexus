@@ -473,10 +473,12 @@ export function JobView(props: { id: string }) {
                             <For each={gpuColumns()}>
                               {(d) => (
                                 <td class="ls-right ls-num" data-label={d} data-field={"gpu-" + d}>
-                                  {gpuStat(s.gpu_clocks?.summary?.clocks?.[d])}
-                                  <Show when={queue()?.gpu_clocks?.fixed?.includes(d) && s.gpu_clocks?.summary?.clocks?.[d]}>
-                                    <span class="ls-cards-only"> <FixedBadge /></span>
-                                  </Show>
+                                  <span>
+                                    {gpuStat(s.gpu_clocks?.summary?.clocks?.[d])}
+                                    <Show when={queue()?.gpu_clocks?.fixed?.includes(d) && s.gpu_clocks?.summary?.clocks?.[d]}>
+                                      <span class="ls-cards-only"> <FixedBadge /></span>
+                                    </Show>
+                                  </span>
                                 </td>
                               )}
                             </For>
