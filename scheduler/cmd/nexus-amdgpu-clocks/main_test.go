@@ -607,6 +607,15 @@ func TestRestoreSkipIsStrictlyValidated(t *testing.T) {
 		"bad address with skip":     {"restore", "0000:03:00", "--skip", "sclk"},
 		"set takes no skip":         {"set", "--skip", "sclk", levelFile, "auto"},
 		"show takes no skip":        {"show", "--skip", "sclk"},
+		"cyrillic lookalike":        {"restore", "--skip", "\u0455clk"},
+		"newline in the value":      {"restore", "--skip", "sclk\nmclk"},
+		"trailing newline":          {"restore", "--skip", "sclk\n"},
+		"very long value":           {"restore", "--skip", strings.Repeat("sclk,", 5000) + "sclk"},
+		"very long name":            {"restore", "--skip", strings.Repeat("a", 100000)},
+		"bare double dash":          {"restore", "--"},
+		"double dash then skip":     {"restore", "--", "--skip", "sclk"},
+		"trailing argument":         {"restore", "--skip", "sclk", "extra"},
+		"trailing argument, addr":   {"restore", addr, "--skip", "sclk", "extra"},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -633,11 +642,28 @@ func TestRestoreSkipIsStrictlyValidated(t *testing.T) {
 func TestRestoreSkipAllClocksStillWritesTheLevel(t *testing.T) {
 	root, dev := tree(t)
 	write(t, filepath.Join(dev, levelFile), "manual\n")
-	if r := do(root, "restore", "--skip", "sclk,mclk,fclk,socclk"); r.code != 0 {
+	before := snapshotTree(t, dev)
+	r := do(root, "restore", "--skip", "sclk,mclk,fclk,socclk")
+	if r.code != 0 {
 		t.Fatalf("%d %s", r.code, r.errOut)
 	}
-	if got := read(t, filepath.Join(dev, "pp_dpm_fclk")); got != "0: 400Mhz *\n1: 1000Mhz\n2: 1600Mhz\n" {
-		t.Errorf("fclk %q", got)
+	after := snapshotTree(t, dev)
+	for f, v := range before {
+		if f != levelFile && after[f] != v {
+			t.Errorf("%s changed to %q", f, after[f])
+		}
+	}
+	if after[levelFile] != "auto\n" {
+		t.Errorf("level %q", after[levelFile])
+	}
+	var writes []string
+	for _, l := range strings.Split(strings.TrimSpace(r.journal), "\n") {
+		if strings.Contains(l, "phase=intent") {
+			writes = append(writes, l)
+		}
+	}
+	if len(writes) != 2 || !strings.Contains(writes[0], `new="manual"`) || !strings.Contains(writes[1], `new="auto"`) {
+		t.Errorf("writes:\n%s", strings.Join(writes, "\n"))
 	}
 }
 
@@ -656,5 +682,24 @@ func TestRestoreSkipNeedsTheJournal(t *testing.T) {
 		if got := read(t, filepath.Join(dev, f)); got != v {
 			t.Errorf("%s changed", f)
 		}
+	}
+}
+
+func TestRestoreSkipJournalFailingOnTheSecondSkipWritesNothing(t *testing.T) {
+	root, dev := tree(t)
+	write(t, filepath.Join(dev, levelFile), "manual\n")
+	before := snapshotTree(t, dev)
+	m := &memJournal{failFrom: 2}
+	if r := doJ(root, m, m, "restore", "--skip", "sclk,mclk"); r.code != 3 {
+		t.Errorf("exit %d, want 3 (%q)", r.code, r.errOut)
+	}
+	after := snapshotTree(t, dev)
+	for f, v := range before {
+		if after[f] != v {
+			t.Errorf("%s changed to %q", f, after[f])
+		}
+	}
+	if strings.Contains(m.buf.String(), "phase=") {
+		t.Errorf("a write was logged:\n%s", m.buf.String())
 	}
 }

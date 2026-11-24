@@ -11,7 +11,6 @@ package amdgpu
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"sort"
 	"strconv"
@@ -424,15 +423,9 @@ func (a *Adapter) helperRun(ctx context.Context, verb string, args ...string) er
 	cmd := a.cfg.Sudo + " -n " + quote(a.cfg.Helper) + " " + verb + " " + args[0]
 	if verb == "restore" && a.skip != "" {
 		// the helper does not write the clocks the driver refuses; an old helper refuses the
-		// flag (exit 2), then the plain restore is run once and the read-back judges it as before
-		_, err := a.run(ctx, cmd+" --skip "+a.skip)
-		if err == nil || !exitedTwo(err) {
-			if err != nil {
-				return fmt.Errorf("%w: the helper refused or failed: %v", domain.ErrGPUApply, err)
-			}
-			return nil
-		}
-		slog.Warn("GPU clocks: the installed helper does not take --skip (it is the old one); restoring without it, reinstall the helper", "skip", a.skip)
+		// flag (exit 2) and the restore fails, never retried without it: a refusal for another
+		// reason must not turn into a write of the fixed tables
+		cmd += " --skip " + a.skip
 	}
 	if verb == "set" {
 		file, value := args[1], args[2]
@@ -457,11 +450,4 @@ func isClockFile(f string) bool {
 		}
 	}
 	return false
-}
-
-// exitedTwo reports whether a command failed with exit status 2, the helper's "refused": the
-// local shell says "exit status 2" and the machine channel "(exit 2)".
-func exitedTwo(err error) bool {
-	m := err.Error()
-	return strings.HasSuffix(m, "exit status 2") || strings.HasSuffix(m, "(exit 2)")
 }

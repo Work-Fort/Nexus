@@ -13,13 +13,14 @@
 // set writes one file: power_dpm_force_performance_level (auto, manual, high, low or
 // profile_peak) or pp_dpm_sclk, pp_dpm_mclk, pp_dpm_fclk, pp_dpm_socclk (distinct level
 // indices that file lists now, separated by spaces or commas). restore returns the device to
-// the performance level auto with all levels of every clock allowed: manual, then the full mask
-// to each pp_dpm_* file, then auto, read back. With --skip the named clocks (each one of sclk,
-// mclk, fclk, socclk, exactly, no duplicate, no empty item) are not written at all, for a
-// machine whose driver refuses writes to them; one journal line per skipped clock is written
-// before the first write. --skip is the only flag, it may be given once, only after the
-// address (if any), and needs its value; anything else is refused. show reads, and prints JSON: the device, the
-// level and each clock's levels with the active one marked.
+// the performance level auto with all levels of every clock allowed, except any named by
+// --skip: manual, then the full mask to each pp_dpm_* file, then auto, read back. The clocks
+// named by --skip (each one of sclk, mclk, fclk, socclk, exactly, no duplicate, no empty item)
+// are neither read nor written, for a machine whose driver refuses writes to them; one journal
+// line per skipped clock is written before the first write. --skip is the only flag, it may be
+// given once, only after the address (if any), and needs its value; anything else is refused.
+// show reads, and prints JSON: the device, the level and each clock's levels with the active
+// one marked.
 //
 // It never writes power limits, pp_od_clk_voltage, pp_power_profile_mode, hwmon files or
 // firmware. It trusts nothing from its environment: the sysfs root is the constant below, it

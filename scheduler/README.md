@@ -588,9 +588,11 @@ to `pp_dpm_sclk` and `pp_dpm_mclk` fail, even in manual mode). Each name is a sh
 the device lists. With `[sclk, mclk]` a job may pin `fclk` and `socclk`; a pin of `sclk` or `mclk` is
 refused at submit, and applies and read-backs skip those two. The helper's `restore` is told to skip them
 too (`restore <address> --skip sclk,mclk`), so it makes no write the driver would refuse and exits 0. The
-restore is still judged by the read-back (step 4 above). An older helper (installed before `--skip`
-existed) refuses the flag with exit status 2: the daemon then runs `restore` once without it, logs a
-warning that the helper is old, and the read-back judges as before. Reinstall the helper to get the skip.
+restore is still judged by the read-back (step 4 above). Install the new helper first, then the daemon:
+the old daemon never passes `--skip`, so the new helper works with it. A new daemon with an old helper
+(installed before `--skip` existed) fails every restore with exit status 2, because the old helper refuses
+the flag; the read-back then decides, and if the level is not `auto` the queue halts with
+`gpu_clocks_restore`. That is the safe outcome: the daemon never retries without the flag.
 
 `amdgpu` needs `machine.kind` `local` or `ssh`: the adapter runs on the machine's own command channel
 (the local shell, or ssh to the machine the jobs run on), so the GPU it sets is the one the steps use.

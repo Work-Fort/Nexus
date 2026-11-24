@@ -140,40 +140,32 @@ func TestRestorePassesFixedDomainsAsSkip(t *testing.T) {
 	}
 }
 
-// The old helper refuses --skip with exit 2: the restore is run once more without it.
-func TestRestoreFallsBackWhenTheHelperIsOld(t *testing.T) {
-	r := newRigWith(t, one, amdgpu.Config{FixedDomains: []string{"sclk", "mclk"}})
-	script := "#!/usr/bin/env bash\necho \"$*\" >> \"" + r.calls + "\"\n[[ \"$*\" != *--skip* ]] || exit 2\n"
-	must(t, os.WriteFile(filepath.Join(r.dir, "helper"), []byte(script), 0o755))
-	if err := r.a.Restore(context.Background(), domain.GPUClockState{Level: "auto"}); err != nil {
-		t.Fatal(err)
-	}
-	want := "restore --skip sclk,mclk|restore"
-	if got := strings.Join(r.helperCalls(t), "|"); got != want {
-		t.Errorf("%s\nwant %s", got, want)
-	}
-}
-
-// Only exit 2 retries: another failure is reported as it was, with no second call; and a retry
-// that fails is reported too.
-func TestRestoreFallbackOnlyForExitTwo(t *testing.T) {
-	for _, c := range []struct {
-		name, script, want string
-	}{
-		{"exit 3 is not retried", "exit 3", "restore --skip sclk"},
-		{"exit 1 is not retried", "exit 1", "restore --skip sclk"},
-		{"a retry that fails is an error", "exit 2", "restore --skip sclk|restore"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newRigWith(t, one, amdgpu.Config{FixedDomains: []string{"sclk"}})
-			must(t, os.WriteFile(filepath.Join(r.dir, "helper"), []byte("#!/usr/bin/env bash\necho \"$*\" >> \""+r.calls+"\"\n"+c.script+"\n"), 0o755))
+// The old helper refuses --skip with exit 2: the restore fails, once, with no retry without the flag.
+func TestRestoreIsNotRetriedWithoutSkip(t *testing.T) {
+	for _, code := range []string{"2", "3", "1"} {
+		t.Run("exit "+code, func(t *testing.T) {
+			r := newRigWith(t, one, amdgpu.Config{FixedDomains: []string{"sclk", "mclk"}})
+			must(t, os.WriteFile(filepath.Join(r.dir, "helper"), []byte("#!/usr/bin/env bash\necho \"$*\" >> \""+r.calls+"\"\nexit "+code+"\n"), 0o755))
 			err := r.a.Restore(context.Background(), domain.GPUClockState{Level: "auto"})
 			if !errors.Is(err, domain.ErrGPUApply) {
 				t.Errorf("err = %v", err)
 			}
-			if got := strings.Join(r.helperCalls(t), "|"); got != c.want {
-				t.Errorf("%s\nwant %s", got, c.want)
+			if got := strings.Join(r.helperCalls(t), "|"); got != "restore --skip sclk,mclk" {
+				t.Errorf("helper calls %s", got)
 			}
 		})
+	}
+}
+
+// The exact argument list: the address, then --skip and its value.
+func TestRestoreArgvHasSkipAfterTheAddress(t *testing.T) {
+	r := newRigWith(t, one, amdgpu.Config{FixedDomains: []string{"mclk", "sclk"}})
+	if err := r.a.Restore(context.Background(), domain.GPUClockState{Level: "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(r.calls)
+	must(t, err)
+	if got, want := strings.TrimSpace(string(b)), "restore 0000:03:00.0 --skip sclk,mclk"; got != want {
+		t.Errorf("argv %q, want %q", got, want)
 	}
 }
