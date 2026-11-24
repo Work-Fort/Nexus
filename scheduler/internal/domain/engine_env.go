@@ -289,8 +289,8 @@ func (s ServerSpec) SortedEnv() []string { return sortedKeys(s.Env) }
 // parseEnvBlock reads a job's env block of an engine; set is nil for a stored block.
 func parseEnvBlock(raw json.RawMessage, set *EngineSettings) (map[string]string, []string) {
 	var doc map[string]json.RawMessage
-	if json.Unmarshal(raw, &doc) != nil || doc == nil || len(doc) == 0 || len(doc) > maxEnvVars {
-		return nil, []string{fmt.Sprintf("server.env: a map of variable name to value (1 to %d)", maxEnvVars)}
+	if json.Unmarshal(raw, &doc) != nil || doc == nil || len(doc) > maxEnvVars {
+		return nil, []string{fmt.Sprintf("server.env: a map of variable name to value (0 to %d)", maxEnvVars)}
 	}
 	var errs []string
 	out := map[string]string{}
@@ -301,6 +301,10 @@ func parseEnvBlock(raw json.RawMessage, set *EngineSettings) (map[string]string,
 			continue
 		}
 		out[name] = v
+	}
+	if len(out) == 0 {
+		// an empty map is the same as no env block at all
+		return nil, errs
 	}
 	return out, errs
 }

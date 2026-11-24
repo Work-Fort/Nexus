@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +13,34 @@ import (
 
 const envExample = `{"engine":"env-engine","image_tag":"v1","models_dir":"family/variant",` +
 	`"env":{"EXAMPLE_CTX":"65536","EXAMPLE_MODE":"fast","EXAMPLE_TEMP":0.7,"EXAMPLE_MODEL_FILE":"weights/model.bin"},"memory_gib":64}`
+
+// manyVars is a map of n variables (the names are not allowed ones: the count is checked first).
+func manyVars(n int) string {
+	parts := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		parts = append(parts, fmt.Sprintf(`"EXAMPLE_V%d":"1"`, i))
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// An empty env map means what leaving the key out means: accepted, no variables.
+func TestEnvEmptyMapSameAsOmitted(t *testing.T) {
+	p := testkit.Policy(8080)
+	empty, err := domain.ParseJob(engineJob(`{"engine":"env-engine","image_tag":"v1","models_dir":"family/variant","env":{}}`), p)
+	if err != nil {
+		t.Fatalf("an empty env map is refused: %v", err)
+	}
+	omitted, err := domain.ParseJob(engineJob(`{"engine":"env-engine","image_tag":"v1","models_dir":"family/variant"}`), p)
+	if err != nil {
+		t.Fatalf("leaving env out is refused: %v", err)
+	}
+	if len(empty.Server.Env) != 0 || len(omitted.Server.Env) != 0 {
+		t.Errorf("variables: empty %v, omitted %v", empty.Server.Env, omitted.Server.Env)
+	}
+	if empty.Server.Key() != omitted.Server.Key() {
+		t.Errorf("the server key differs: %q and %q", empty.Server.Key(), omitted.Server.Key())
+	}
+}
 
 // The env engine's job documents: what is accepted and what is refused, with the reason.
 func TestEnvEngineJobValidation(t *testing.T) {
@@ -48,7 +77,9 @@ func TestEnvEngineJobValidation(t *testing.T) {
 		{"an empty value", env(`{"EXAMPLE_MODE":""}`), "is empty"},
 		{"a value over the length", env(`{"EXAMPLE_MODE":"` + strings.Repeat("f", 300) + `"}`), "longer than 256"},
 		{"a boolean value", env(`{"EXAMPLE_MODE":true}`), "a string or an integer"},
-		{"no variables", env(`{}`), "a map of variable name to value"},
+		{"an empty map is no variables", env(`{}`), ""},
+		{"41 variables", env(manyVars(41)), "a map of variable name to value (0 to 40)"},
+		{"null instead of a map", env(`null`), "a map of variable name to value"},
 		{"a path variable", env(`{"EXAMPLE_MODEL_FILE":"weights/m.bin"}`), ""},
 		{"an absolute path variable", env(`{"EXAMPLE_MODEL_FILE":"/etc/passwd"}`), "relative to the job's models dir"},
 		{"a path variable with ..", env(`{"EXAMPLE_MODEL_FILE":"../x"}`), "relative to the job's models dir"},

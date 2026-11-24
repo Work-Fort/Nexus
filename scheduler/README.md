@@ -575,7 +575,7 @@ A job:
 
 - A variable must be in `allowed_env` and pass its rule. A name in `forbidden_env` is refused with
   an error that says so, even when a pattern would match. A value with a newline, NUL or more than
-  256 characters is refused; at most 40 variables.
+  256 characters is refused; at most 40 variables, and `"env": {}` is the same as leaving `env` out.
 - `env_path_vars` are resolved like `model_flags`: relative to the job's models directory, joined
   under `container_models` (`EXAMPLE_MODEL_FILE=/models/weights/model.bin`); an absolute path or
   `..` is refused.
