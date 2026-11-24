@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
+import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast } from "./store";
 import { about, clock, duration, gpuWords, progressWords, relative, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
@@ -121,10 +122,12 @@ function Now() {
               }}
             />
           </label>
+          <ReserveButton />
           <Show when={q()?.paused && !q()?.halted}>
             <p class="ls-muted ls-small ls-wide">The runner finishes the job it is working on, restores the baseline Gufo and waits.</p>
           </Show>
         </div>
+        <ReserveForm />
 
         <div class="ls-status-main" data-card="running">
           <Show
@@ -162,6 +165,12 @@ function Now() {
                         : serving()
                           ? "It stays until a job is queued. The next pending job starts by itself and takes the machine."
                           : "The next pending job starts by itself."}
+                  <Show when={q()?.reservation && !q()?.halted && !q()?.paused && !held() && order().some((j) => reservedFor(j.owner, "main"))}>
+                    <span data-field="reserved-why">
+                      {" "}
+                      Waiting jobs: main lane reserved for {q()!.reservation!.owner} until {hhmm(q()!.reservation!.ends_at)}.
+                    </span>
+                  </Show>
                 </p>
                 <Show when={q()?.halted}>
                   <p class="ls-halt-action" data-card="halt">
@@ -247,6 +256,7 @@ function Now() {
           </div>
         </Show>
       </section>
+      <ReservationBanner />
 
       <section class="ls-figures" aria-label="Key figures">
         <div class="ls-figure" data-card="pending-count">
@@ -673,6 +683,11 @@ function Pending() {
                             {job.owner}
                             <Show when={job.attempt > 1}> · attempt {job.attempt}</Show>
                           </span>
+                          <Show when={reservedFor(job.owner, "main")}>
+                            <span class="ls-sub ls-reserved-wait" data-field="reserved-wait" title={`The main lane is reserved for ${reservedFor(job.owner, "main")} until ${hhmm(queue()!.reservation!.ends_at)}`}>
+                              waiting: reserved for {reservedFor(job.owner, "main")}
+                            </span>
+                          </Show>
                           <Show when={job.resumes}>
                             {" "}
                             <void-badge color="info" variant="outline" data-field="resumes" title="A paused job that gave the server away. It waits for its turn here and continues with the results it has.">
@@ -772,7 +787,12 @@ function Pending() {
                       <a class="ls-job" href={jobHref(job.id)}>
                         {job.id}
                       </a>
-                      <span class="ls-sub">{job.owner}</span>{" "}
+                      <span class="ls-sub">{job.owner}</span>
+                      <Show when={reservedFor(job.owner, "background")}>
+                        <span class="ls-sub ls-reserved-wait" data-field="reserved-wait">
+                          waiting: reserved for {reservedFor(job.owner, "background")}
+                        </span>
+                      </Show>{" "}
                       <void-badge
                         color="info"
                         variant="outline"
@@ -987,8 +1007,13 @@ function Finished() {
                     <td class="ls-right ls-num" data-label="Exit codes" data-field="exits">
                       {(job.exits ?? []).join(", ")}
                     </td>
-                    <td class="ls-mono ls-muted" data-label="Error">
+                    <td class="ls-mono ls-muted" data-label="Error" title={job.error_detail || undefined}>
                       {job.error}
+                      <Show when={job.error_detail}>
+                        <span class="ls-sub ls-error-detail" data-field="history-error-detail">
+                          {job.error_detail}
+                        </span>
+                      </Show>
                     </td>
                     <td class="ls-right ls-col-menu">
                       <Show when={job.state === "failed" || job.state === "cancelled"}>

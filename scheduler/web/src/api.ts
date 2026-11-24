@@ -10,6 +10,7 @@ export interface JobSummary {
   retry_of?: string;
   state: string;
   error?: string;
+  error_detail?: string; // why the job ended with its error code, when the code alone does not say
   server: string;
   server_spec: ServerSpec;
   steps: number;
@@ -188,8 +189,29 @@ export interface BackgroundWait {
   steps: number;
 }
 
+// A reservation of the main lane: other owners' main-lane jobs wait while it is in force.
+export interface Reservation {
+  owner: string;
+  created: string;
+  ends_at: string; // the deadline set by the minutes
+  grace_minutes: number;
+  first_job_started: boolean; // the owner's first main-lane job has started: the grace period applies
+  grace_ends_at?: string; // set while the grace period runs (the owner has no main-lane job now)
+  hold_background: boolean;
+  note?: string;
+}
+
+export interface ReserveRequest {
+  owner: string;
+  minutes: number;
+  grace_minutes: number;
+  hold_background: boolean;
+  note?: string;
+}
+
 export interface QueueState {
   paused: boolean;
+  reservation?: Reservation;
   halted?: string;
   open_listen: boolean;
   machine?: string; // machine.name
@@ -379,6 +401,8 @@ export const api = {
   resumeJob: (id: string) => call<ResumeResult>("POST", job(id) + "/resume"),
   pause: () => call<QueueState>("POST", "/v1/queue/pause"),
   resume: () => call<QueueState>("POST", "/v1/queue/resume"),
+  reserve: (req: ReserveRequest) => call<{ reservation: Reservation }>("POST", "/v1/queue/reservation", JSON.stringify(req)),
+  unreserve: () => call<{ ended: Reservation }>("DELETE", "/v1/queue/reservation"),
   unhalt: () => call<QueueState & { message?: string }>("POST", "/v1/queue/unhalt"),
   validate: (doc: string) => call<{ valid: boolean; warnings?: string[] }>("POST", "/v1/jobs/validate", doc),
   dryRun: (doc: string) => call<DryRun>("POST", "/v1/jobs?dry_run=true", doc),

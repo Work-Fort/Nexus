@@ -1728,6 +1728,14 @@ test("38 a job stopped by its time limit says why, and the time it ran", async (
     await expect(facts.locator("[data-field='error-detail']")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await shot(page, "38b-timeout-detail-narrow");
+    // the history row of the same job: the detail is the tooltip of the error cell and a muted second line
+    await page.goto(s.url + "/ui/");
+    const histRow = page.locator("[data-card='finished'] tr[data-job='too-long']");
+    await expect(histRow.locator("[data-label='Error']")).toHaveAttribute("title", /job time limit 1 min reached/);
+    await expect(histRow.locator("[data-field='history-error-detail']")).toContainText("job time limit 1 min reached");
+    await expect(histRow.locator("[data-label='Error']")).toContainText("timeout");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, "38c-history-error-detail-narrow");
   } finally {
     await page.goto("about:blank");
     await s.stop();
@@ -1765,6 +1773,84 @@ test("39 GPU clocks the machine cannot set are badged as fixed", async ({ page }
     const refused = await s.submit({ id: "pin-fixed", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"], gpu_clocks: { sclk: 1500 } }] });
     expect(JSON.stringify(refused)).toContain("sclk");
     await expect(page.locator("[data-job='pin-fixed']")).toHaveCount(0);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("40 a reservation of the main lane: the form, the banner, the waiting note, the grace countdown and the cancel", async ({ page }) => {
+  const s = await Daemon.create();
+  try {
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    await expect(page.locator("[data-card='reservation']")).toHaveCount(0);
+    // the form sits beside Pause; nothing is sent until Reserve is pressed
+    await button(page, "reserve").click();
+    const form = page.locator("[data-card='reserve-form']");
+    await expect(form).toBeVisible();
+    await form.locator("void-input[data-field='reserve-owner'] input").fill("alice");
+    await form.locator("void-number-input[data-field='reserve-minutes'] input").fill("30");
+    await form.locator("void-number-input[data-field='reserve-minutes'] input").press("Tab");
+    await form.locator("void-number-input[data-field='reserve-grace'] input").fill("1");
+    await form.locator("void-number-input[data-field='reserve-grace'] input").press("Tab");
+    await form.locator("void-input[data-field='reserve-note'] input").fill("smoke test, then the comparisons");
+    await form.locator("void-switch[data-field='reserve-hold']").click();
+    await shot(page, "40a-reserve-form");
+    await expect(page.locator("[data-card='reservation']")).toHaveCount(0);
+    await button(form, "reserve-submit").click();
+    const banner = page.locator("[data-card='reservation']");
+    await expect(banner).toBeVisible();
+    await expect(banner.locator("[data-field='reserve-owner-name']")).toContainText("alice");
+    await expect(banner.locator("[data-field='reserve-left']")).toContainText(/until \d\d:\d\d · (29|30) min left/);
+    await expect(banner.locator("[data-field='reserve-background']")).toHaveText("holds background");
+    await expect(banner.locator("[data-field='reserve-note-text']")).toHaveText("smoke test, then the comparisons");
+    await expect(banner.locator("[data-field='reserve-grace-state']")).toContainText("Waiting for the first job of alice");
+    await expect(page.locator("[data-card='reserve-form']")).toHaveCount(0);
+    await expect(button(page, "reserve")).toHaveCount(0); // one at a time
+    expect((await s.api("GET", "/v1/queue/reservation")).reservation.owner).toBe("alice");
+
+    // alice's job runs; bob's job waits and says why
+    await s.submit({ id: "alice-run", owner: "alice", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.1", "--hold", hold] }] });
+    await s.submit({ id: "bob-wait", owner: "bob", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitQueue("alice's job runs", (q) => q.current_job === "alice-run");
+    await expect(pendingRow(page, "bob-wait").locator("[data-field='reserved-wait']")).toHaveText("waiting: reserved for alice");
+    await expect(banner.locator("[data-field='reserve-grace-state']")).toContainText("A job of alice is in the lane");
+    await shot(page, "40b-reservation-running");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(banner).toBeVisible();
+    await expect(pendingRow(page, "bob-wait").locator("[data-field='reserved-wait']")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, "40c-reservation-narrow");
+    await page.setViewportSize({ width: 1360, height: 900 });
+
+    // the grace countdown: alice's job is done and she has no other
+    unlinkSync(hold);
+    await s.waitJob("alice-run", "done");
+    await expect(banner.locator("[data-field='reserve-grace-left']")).toHaveText(/^0?\d:\d\d$|^\d+:\d\d$/);
+    await expect(banner.locator("[data-field='reserve-grace-state']")).toContainText("Grace period:");
+    await shot(page, "40d-reservation-grace");
+
+    // cancel with a confirmation: "Keep it" changes nothing, the other button ends it and bob's job runs
+    await button(banner, "cancel-reservation").click();
+    const dialog = page.locator("void-dialog[open]");
+    await expect(dialog).toContainText("alice");
+    await button(dialog, "keep-reservation").click();
+    await expect(page.locator("void-dialog[open]")).toHaveCount(0);
+    await expect(banner).toBeVisible();
+    await button(banner, "cancel-reservation").click();
+    await button(page.locator("void-dialog[open]"), "confirm-cancel-reservation").click();
+    await expect(page.locator("[data-card='reservation']")).toHaveCount(0);
+    await expect(button(page, "reserve")).toBeVisible();
+    await s.waitJob("bob-wait", "done");
+    expect((await s.api("GET", "/v1/queue/reservation")).reservation).toBeNull();
+    // a refusal comes back as a note: no owner
+    expectProblems(/response 422: POST \/v1\/queue\/reservation/, /status of 422/);
+    await button(page, "reserve").click();
+    await button(page.locator("[data-card='reserve-form']"), "reserve-submit").click();
+    await expect(page.locator("void-toast").first()).toContainText("owner is required");
   } finally {
     await page.goto("about:blank");
     await s.stop();

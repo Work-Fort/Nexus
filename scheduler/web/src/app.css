@@ -1512,3 +1512,73 @@ void-toast-container.ls-notes void-toast {
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+/* ---------- a reservation of the main lane: the banner, the form, the waiting note ---------- */
+
+.ls-reserve {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--void-space-4);
+  margin: var(--void-space-3) 0;
+  padding: var(--void-space-3) var(--void-space-4);
+  border: 1px solid var(--void-color-border-strong);
+  border-left: 3px solid var(--void-color-info);
+  border-radius: var(--void-radius-md, 6px);
+  background: var(--void-color-bg-accent);
+}
+
+.ls-reserve-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-reserve-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-3);
+  overflow-wrap: anywhere;
+}
+
+.ls-reserve-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  align-items: end;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) 0;
+}
+
+.ls-reserve-form .ls-wide {
+  grid-column: 1 / -1;
+}
+
+.ls-reserve-hold {
+  min-height: 2.25rem;
+}
+
+.ls-reserved-wait,
+.ls-error-detail {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .ls-reserve {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ls-reserve > void-button {
+    align-self: flex-start;
+  }
+}
+
+.ls-reserve-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-width: 0;
+}

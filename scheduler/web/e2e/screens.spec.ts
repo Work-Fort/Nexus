@@ -4,7 +4,7 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two).
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open).
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -237,5 +237,54 @@ test("screens", async ({ browser }) => {
     }
   } finally {
     await f.stop();
+  }
+
+  // a reservation of the main lane: alice's job runs, bob's jobs wait; then alice's grace
+  // countdown; then the form to reserve it
+  const r = await Daemon.create();
+  const shotsOf = async (name: string, fn?: (p: import("@playwright/test").Page) => Promise<void>) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(r.url + "/ui/");
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await fn?.(page);
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  try {
+    const hold = join(r.dir, "hold");
+    writeFileSync(hold, "");
+    await r.api("POST", "/v1/queue/reservation", { owner: "alice", minutes: 45, grace_minutes: 3, hold_background: true, note: "smoke test, then base, then the comparisons" });
+    await r.submit({ id: "smoke-test", owner: "alice", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await r.submit({ id: "bob-base", owner: "bob", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "2"] }] });
+    await r.submit({ id: "bob-fetch", owner: "bob", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "1", "--ignore-server"] }] });
+    await r.waitQueue("alice's job runs", (q) => q.current_job === "smoke-test");
+    await shotsOf("q-reservation-1-active", async (p) => {
+      await expect(p.locator("[data-card='reservation']")).toContainText("alice");
+      await expect(p.locator("tr[data-job='bob-base'] [data-field='reserved-wait']")).toBeVisible();
+      await expect(p.locator("tr[data-job='bob-fetch'] [data-field='reserved-wait']")).toBeVisible();
+    });
+    unlinkSync(hold);
+    await r.waitJob("smoke-test", "done");
+    await r.waitQueue("the grace period runs", (q) => !!q.reservation?.grace_ends_at);
+    await shotsOf("q-reservation-2-grace", async (p) => {
+      await expect(p.locator("[data-field='reserve-grace-left']")).toBeVisible();
+    });
+    await r.api("DELETE", "/v1/queue/reservation");
+    await r.waitJob("bob-base", "done");
+    await r.waitJob("bob-fetch", "done");
+    await shotsOf("q-reservation-3-form", async (p) => {
+      await p.locator("[data-action='reserve']").click();
+      await p.locator("void-input[data-field='reserve-owner'] input").fill("alice");
+      await p.locator("void-input[data-field='reserve-note'] input").fill("smoke test, then the comparisons");
+      await expect(p.locator("[data-card='reserve-form']")).toBeVisible();
+    });
+  } finally {
+    await r.stop();
   }
 });
