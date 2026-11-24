@@ -104,7 +104,7 @@ export function StallBadge(props: { since?: string; nowMs: number }) {
 }
 
 // configItems lists a server variant's edits to the baseline as key and value pairs.
-function configItems(spec: ServerSpec | undefined): { k: string; v: string }[] {
+export function configItems(spec: ServerSpec | undefined): { k: string; v: string }[] {
   if (!spec || spec === "baseline") return [];
   if (spec === "stopped") return [{ k: "Gufo", v: "stopped while the job runs" }];
   const out: { k: string; v: string }[] = [];

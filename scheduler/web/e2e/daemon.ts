@@ -3,7 +3,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -252,4 +252,11 @@ ${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}tools:
     }
     throw new Error("the queue never reached: " + what);
   }
+}
+
+// stateFixtures reads the state documents in e2e/fixtures/states (each {description, server}),
+// as the API takes them; the file name is the state's name.
+export function stateFixtures(): [string, { description: string; server: unknown }][] {
+  const dir = new URL("./fixtures/states/", import.meta.url);
+  return readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => [f.slice(0, -5), JSON.parse(readFileSync(new URL(f, dir), "utf8"))]);
 }

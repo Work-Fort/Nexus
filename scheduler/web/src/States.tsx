@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type StateChange, type StateDetail, type StateList, type StateView } from "./api";
 import { act, queue, seq, toast } from "./store";
-import { ConfigDisclosure, Diff, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
+import { Config, Diff, configItems, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
 
 const PAGE = 50;
 
@@ -249,8 +249,8 @@ export function States() {
                         </td>
                         <td data-label="Description">{s.description || <span class="ls-muted">–</span>}</td>
                         <td data-label="Edits">
-                          <Show when={s.server !== "baseline"} fallback={<span class="ls-muted">none: the baseline unit</span>}>
-                            <ConfigDisclosure spec={s.server} />
+                          <Show when={configItems(s.server).length > 0} fallback={<span class="ls-muted">none: the baseline unit</span>}>
+                            <span data-field="edit-count">{configItems(s.server).length} {configItems(s.server).length === 1 ? "edit" : "edits"}</span>
                           </Show>
                         </td>
                         <td data-label="Slots" class="ls-right ls-num">
@@ -288,6 +288,12 @@ export function States() {
                                   Unit sha256 <span class="ls-mono">{detail()!.sha256}</span> · image <span class="ls-mono">{detail()!.image}</span> · changed{" "}
                                   <Rel iso={detail()!.updated_at} /> · {detail()!.from_seed ? "from a seed, unchanged since" : "made or changed through the API"}
                                 </p>
+                                <Show when={configItems(s.server).length > 0}>
+                                  <div class="ls-state-edits" data-field="edits">
+                                    <span class="ls-label">Edits to the baseline unit</span>
+                                    <Config spec={s.server} />
+                                  </div>
+                                </Show>
                                 <Show when={detail()!.diff} fallback={<p class="ls-muted">No edits: this state is the baseline unit.</p>}>
                                   <Diff text={detail()!.diff!} />
                                 </Show>

@@ -1,0 +1,25 @@
+{
+ "description": "DeepSeek V4.1 Flash IQ2 \u00b7 1 agent x 1M context (untested) \u00b7 Gufo on port 8080, model name deepseek-v4.1-flash",
+ "server": {
+  "image_tag": "0.33.0",
+  "volumes": {
+   "~/.local/share/gufo/extensions-ds41": "/home/gufo/.local/share/gufo/extensions"
+  },
+  "service": {
+   "TimeoutStartSec": "30min",
+   "MemorySwapMax": "0"
+  },
+  "flags": {
+   "--model": "/models/deepseek-v4.1-flash/UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+   "--served-model-name": "deepseek-v4.1-flash",
+   "--sessions": "1",
+   "--context": "1048576",
+   "--stream-experts": true,
+   "--expert-cache-bytes": "68719476736",
+   "--speculative": "dspark",
+   "--dspark-model": "/models/deepseek-v4.1-flash/DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+   "--dflash-model": null,
+   "--cache-ram-bytes": null
+  }
+ }
+}

@@ -1441,7 +1441,6 @@ void-toast-container.ls-notes void-toast {
 
 .ls-table td[data-label="Edits"] {
   white-space: normal;
-  min-width: 7rem;
 }
 
 /* a middle width: the four actions wrap into two lines instead of pushing past the edge */
@@ -1481,4 +1480,25 @@ void-toast-container.ls-notes void-toast {
     box-shadow: inset 3px 0 0 var(--ls-running);
     padding-left: var(--void-space-3);
   }
+}
+
+/* the full edits of a state, in its detail: one per line, long paths and tags wrap */
+.ls-state-edits {
+  display: grid;
+  gap: var(--void-space-2);
+  margin-bottom: var(--void-space-3);
+}
+
+.ls-state-edits .ls-config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  white-space: normal;
+}
+
+.ls-state-edits .ls-kv,
+.ls-state-edits .ls-k,
+.ls-state-edits .ls-v {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }

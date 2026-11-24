@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeF
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { Daemon, LONG_VARIANT, RAM16, RAM4, jobDoc } from "./daemon";
+import { Daemon, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
 
 let d: Daemon;
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
@@ -811,18 +811,6 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await shot(page, "23b-states-list");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); // the details do not widen the page
 
-  // the table fits the viewport at both sizes: no sideways scroll, and Apply is reachable
-  for (const [w, h] of [[1440, 900], [1000, 800], [390, 844]]) {
-    await page.setViewportSize({ width: w, height: h });
-    expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= window.innerWidth)).toBe(true);
-    for (const name of ["walk-wide", "walk-narrow"]) {
-      const box = (await button(row(name), "apply").boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(w);
-    }
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-
   // make it the default: the confirmation says what restarts
   await button(row("walk-wide"), "make-default").click();
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("The queue is idle: Gufo restarts now with walk-wide");
@@ -969,6 +957,32 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
     await expect(row(name)).toHaveCount(0);
   }
   await expect(states).toContainText("No states.");
+});
+
+test("23b states with long edits: the table fits the page, the buttons are reachable", async ({ page }) => {
+  await d.waitQueue("nothing is left", (q) => q.counts.pending === 0 && !q.current_job);
+  for (const [name, doc] of stateFixtures()) await d.api("PUT", `/v1/states/${name}?by=walk`, doc);
+  await open(page, "#/states");
+  const states = page.locator("[data-card='states']");
+  await expect(states.locator("tr[data-state-name]")).toHaveCount(8);
+  for (const [w, h] of [[1440, 900], [1000, 800], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.waitForTimeout(300);
+    const fits = () => page.evaluate(() => document.scrollingElement!.scrollWidth <= window.innerWidth);
+    expect(await fits()).toBe(true);
+    for (const b of await states.locator("[data-action='apply']").all()) {
+      const box = (await b.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(w);
+    }
+    // the widest state, opened: its edits and unit wrap or scroll inside their own box
+    await button(states.locator("tr[data-state-name='deepseek41-max']"), "show").click();
+    await expect(states.locator("tr[data-detail='deepseek41-max'] [data-field='edits']")).toContainText("DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf");
+    expect(await fits()).toBe(true);
+    await button(states.locator("tr[data-state-name='deepseek41-max']"), "show").click();
+  }
+  await page.setViewportSize({ width: 1360, height: 900 });
+  for (const [name] of stateFixtures()) await d.api("DELETE", `/v1/states/${name}`);
 });
 
 test("24 the history shows ten, and more on request", async ({ page }) => {
