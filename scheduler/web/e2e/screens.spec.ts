@@ -168,7 +168,7 @@ test("screens", async ({ browser }) => {
     await take("m-states-apply", "#/states", async (p) => {
       await reachable(p);
       await p.locator("tr[data-state-name='deepseek41-max'] [data-action='apply']").click();
-      await expect(p.locator("[data-field='state-description']")).toContainText("DeepSeek 4.1 Flash");
+      await expect(p.locator("[data-field='state-description']")).toContainText("DeepSeek V4.1 Flash");
       await p.waitForTimeout(500);
     });
   } finally {
