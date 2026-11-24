@@ -520,8 +520,10 @@ memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the seco
    level and the clock in use of each domain. (An AMD GPU does not show a written mask, so a
    `manual` baseline is recorded and restored as the active levels.)
 2. For a step with clocks: after the server is healthy and before the step starts, it marks the pin
-   as applied (persisted), applies the setting, reads it back, and waits the settle time. A mismatch
-   or a failed write means the step does not run: its record has `error: gpu_clocks_mismatch` or
+   as applied (persisted), applies the setting, waits the settle time, then reads it back, polling
+   until the device shows it or `gpu_clocks.verify_seconds` is over. An `auto` step is judged like a
+   restore: when the helper reports a failed write but the device shows the baseline or the automatic
+   level, the step runs, with a warning. A mismatch or a failed write means the step does not run: its record has `error: gpu_clocks_mismatch` or
    `gpu_clocks_apply`, outcome `failed`. A write the driver refuses (the helper exits non-zero) is not
    retried; the log names the clock where the write stopped. The job goes on under the usual rules, and
    the baseline is put back as below. An apply failure never halts the queue.
@@ -554,13 +556,20 @@ clock per domain.
 ```yaml
 gpu_clocks:
   driver: none                  # none (default) | amdgpu
-  settle_seconds: 2             # 0 to 60
+  settle_seconds: 2             # 0 to 60: the wait after the clocks are set, before the first read-back
+  verify_seconds: 10            # 1 to 120: how long the read-back polls (every 0.5 s) for the clocks to show
   amdgpu:
     helper: /usr/local/libexec/nexus-amdgpu-clocks
     device: ""                  # PCI address; empty finds the one amdgpu device
     sudo: sudo                  # the command that runs the helper as root
     fixed_domains: []           # clocks the driver refuses to set, e.g. [sclk, mclk]: read only, never pinned
 ```
+
+`verify_seconds` bounds the read-back. Clocks do not jump: on an AMD APU the fabric clock steps one level
+about every 0.7 s, so a single read right after the settle wait can show a value on the way. After the
+settle wait the daemon reads the device every 0.5 s until it shows what was asked or `verify_seconds`
+have passed; a `gpu_clocks_mismatch` names the last reading. The restore's read-back and the read-back of
+an `auto` step poll the same way. A cancelled job stops the polling at once.
 
 `fixed_domains` names the clocks this machine's driver will not set (on the AMD APU the helper's writes
 to `pp_dpm_sclk` and `pp_dpm_mclk` fail, even in manual mode). Each name is a short lower-case clock name

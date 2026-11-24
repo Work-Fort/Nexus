@@ -22,6 +22,7 @@ func gpuEnvWith(t *testing.T, files map[string]string) *env {
 	e.cfg.GPUSettle = 0
 	e.cfg.GPUSample = 20 * time.Millisecond
 	e.cfg.GPUPoll = 10 * time.Millisecond
+	e.cfg.GPUVerify = 300 * time.Millisecond
 	if err := gpufake.Set(e.gpuDir(), "auto", gpuLevels); err != nil {
 		t.Fatal(err)
 	}

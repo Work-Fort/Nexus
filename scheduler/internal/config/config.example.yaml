@@ -135,6 +135,7 @@ guards:
 gpu_clocks:
   driver: none
   settle_seconds: 2       # 0 to 60: the wait after the clocks are set and verified, before the step
+  verify_seconds: 10      # 1 to 120: how long the read-back polls (every 0.5 s) for the clocks to show, after the settle wait
   amdgpu:
     helper: /usr/local/libexec/nexus-amdgpu-clocks
     device: ""            # the GPU's PCI address (0000:03:00.0); empty finds the one amdgpu device

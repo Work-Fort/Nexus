@@ -11,6 +11,9 @@
 //	unavailable     a file whose text is the reason the device is unavailable
 //	fixed           clock names, one per line (or space separated): described as not settable, as a
 //	                machine's fixed_domains are; a pin of one is refused and no write names it
+//	ramp            a number N: after a write, the next N reads still show the clocks as they were
+//	                before it (the device takes time to reach them, as a clock stepping one level at
+//	                a time does); the level shows at once
 //	refuse          clock names: a write that would name one (a pin of it, or any write to automatic
 //	                levels, which the helper's restore makes for every clock) sets the level and the
 //	                other clocks, leaves the refused clock as it was, and fails (an ErrGPUApply), as
@@ -24,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -127,7 +131,45 @@ func (a *Adapter) Read(context.Context) (domain.GPUClockState, error) {
 	if err != nil {
 		return domain.GPUClockState{}, err
 	}
+	if p, ok := a.pending(); ok && p.Reads > 0 {
+		p.Reads--
+		a.savePending(p)
+		return domain.GPUClockState{Level: f.Level, Clocks: p.Clocks}, nil
+	}
 	return domain.GPUClockState{Level: f.Level, Clocks: f.Clocks}, nil
+}
+
+// ramp is a write that the clocks have not caught up with: Reads more reads show Clocks.
+type ramp struct {
+	Reads  int            `json:"reads"`
+	Clocks map[string]int `json:"clocks"`
+}
+
+func (a *Adapter) pending() (ramp, bool) {
+	b, err := os.ReadFile(filepath.Join(a.dir, "ramp.json"))
+	if err != nil {
+		return ramp{}, false
+	}
+	var p ramp
+	return p, json.Unmarshal(b, &p) == nil
+}
+
+func (a *Adapter) savePending(p ramp) {
+	b, _ := json.Marshal(p)
+	_ = os.WriteFile(filepath.Join(a.dir, "ramp.json"), b, 0o600)
+}
+
+// startRamp notes the clocks as they were, when the "ramp" file asks for a delay.
+func (a *Adapter) startRamp(before map[string]int) {
+	b, err := os.ReadFile(filepath.Join(a.dir, "ramp"))
+	if err != nil {
+		return
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n <= 0 {
+		return
+	}
+	a.savePending(ramp{Reads: n, Clocks: before})
 }
 
 func (a *Adapter) Apply(_ context.Context, set domain.GPUClockSetting) error {
@@ -195,6 +237,10 @@ func (a *Adapter) change(f file, verb, level string, pinned map[string]int) erro
 		}
 	}
 	f.Level = level
+	before := map[string]int{}
+	for k, v := range f.Clocks {
+		before[k] = v
+	}
 	for _, d := range f.Domains {
 		if contains(refused, d.Name) {
 			continue // the driver refused its mask: the clock stays as it was
@@ -207,6 +253,7 @@ func (a *Adapter) change(f file, verb, level string, pinned map[string]int) erro
 	if err := write(a.dir, f); err != nil {
 		return err
 	}
+	a.startRamp(before)
 	if len(refused) > 0 {
 		return fmt.Errorf("%w: the fake refused %s", domain.ErrGPUApply, strings.Join(refused, ", "))
 	}

@@ -15,6 +15,7 @@ func yieldCfg(yields []int, max int) *Config {
 	cfg.Runner.StepLaunch = "auto"
 	cfg.Machine.Kind = "local"
 	cfg.Limits.BackgroundSlots = 1
+	cfg.GPUClocks.VerifySeconds = 10
 	cfg.Limits.StallMinutes = 15
 	cfg.Limits.MaxToolYields = max
 	return cfg

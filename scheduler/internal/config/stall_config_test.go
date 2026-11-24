@@ -29,6 +29,7 @@ func TestStallMinutesDefaultAndBounds(t *testing.T) {
 		cfg.Runner.StepLaunch = "auto"
 		cfg.Machine.Kind = "local"
 		cfg.Limits.BackgroundSlots = 1
+		cfg.GPUClocks.VerifySeconds = 10
 		cfg.Limits.StallMinutes = minutes
 		return cfg
 	}
@@ -77,6 +78,7 @@ func TestToolStallMinutesKey(t *testing.T) {
 		cfg.Runner.StepLaunch = "auto"
 		cfg.Machine.Kind = "local"
 		cfg.Limits.BackgroundSlots = 1
+		cfg.GPUClocks.VerifySeconds = 10
 		cfg.Limits.StallMinutes = 15
 		return cfg
 	}

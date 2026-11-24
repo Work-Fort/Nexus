@@ -17,8 +17,8 @@ import (
 // GPU clocks (gpu_clocks in a job or a step). The runner reaches the device only through the
 // domain's GPUClocker port, and only for a main-lane step that has a setting; it names no
 // vendor, driver or file. The sequence of a step: record the baseline (once, at start, while
-// nothing of ours is applied); mark "applied" (persisted); apply the setting; read back until
-// the device shows what was asked or the settle time is up; wait out the settle time; run the
+// nothing of ours is applied); mark "applied" (persisted); apply the setting; wait out the settle time; poll the read-back (every 500 ms) until the
+// device shows what was asked or the verify time is up; run the
 // step while sampling at 1 Hz; put the baseline back and read it back; clear the mark. A
 // restore that cannot be verified halts the runner (gpu_clocks_restore).
 
@@ -34,9 +34,10 @@ const (
 // Defaults of the GPU timings (Config.GPUSample and Config.GPUPoll).
 const (
 	defaultGPUSample = time.Second
-	defaultGPUPoll   = 250 * time.Millisecond
-	// gpuRestoreWait is how long a restore waits for the device to show the baseline.
-	gpuRestoreWait = 3 * time.Second
+	defaultGPUPoll   = 500 * time.Millisecond
+	// defaultGPUVerify is how long a read-back polls for the device to show what was asked
+	// (gpu_clocks.verify_seconds), for an apply and for a restore alike.
+	defaultGPUVerify = 10 * time.Second
 	// gpuIdleCache is how long a reading made for the status, or its failure, is reused.
 	gpuIdleCache = 2 * time.Second
 )
@@ -80,6 +81,13 @@ func (r *Runner) gpuSampleEvery() time.Duration {
 		return r.cfg.GPUSample
 	}
 	return defaultGPUSample
+}
+
+func (r *Runner) gpuVerifyWait() time.Duration {
+	if r.cfg.GPUVerify > 0 {
+		return r.cfg.GPUVerify
+	}
+	return defaultGPUVerify
 }
 
 func (r *Runner) gpuPollEvery() time.Duration {
@@ -262,33 +270,73 @@ func (r *Runner) gpuDevice() domain.GPUDevice {
 	return r.gpu.dev
 }
 
-// gpuVerify reads the device until verify accepts what it shows, or until wait is over. It
-// returns the last difference found, nil once the device shows what was asked.
-func (r *Runner) gpuVerify(work context.Context, verify func(domain.GPUClockState) error, wait time.Duration) error {
+// gpuVerify reads the device, every poll interval, until verify accepts what it shows or wait
+// is over, and returns the last difference found (nil once the device shows what was asked).
+// The wait between reads goes through sleep, which returns a non-empty outcome when it was cut
+// short (a cancel, a stop): the polling ends at once and that outcome is returned.
+func (r *Runner) gpuVerify(work context.Context, verify func(domain.GPUClockState) error, wait time.Duration, sleep func(time.Duration) string) (error, string) {
 	deadline := time.Now().Add(wait)
 	for {
 		st, err := r.gpuc.Read(work)
 		if err != nil {
-			return err
+			return err, ""
 		}
 		r.gpu.mu.Lock()
 		r.gpu.latest, r.gpu.latestAt, r.gpu.readErr = &st, time.Now(), false
 		r.gpu.mu.Unlock()
 		verr := verify(st)
 		if verr == nil || !time.Now().Before(deadline) {
-			return verr
+			return verr, ""
 		}
-		select {
-		case <-time.After(r.gpuPollEvery()):
-		case <-work.Done():
-			return work.Err()
+		if out := sleep(r.gpuPollEvery()); out != "" {
+			return nil, out
 		}
 	}
 }
 
-// gpuApply sets the clocks a step asks for, verifies them and waits out the settle time.
-// It returns the code of why the step cannot run (gpu_clocks_apply, gpu_clocks_mismatch),
-// or, when the wait was cut short by a cancel or the runner's stop, that outcome.
+// gpuSleeper is the wait of a step that has not started: it ends early when the job is
+// cancelled (domain.OutcomeCancelled) or the runner stops (domain.OutcomeInterrupted).
+func gpuSleeper(ctx context.Context, job *domain.Job, sig laneSig) func(time.Duration) string {
+	return func(d time.Duration) string {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				return ""
+			case id := <-sig.cancel:
+				if id == job.ID {
+					return domain.OutcomeCancelled
+				}
+			case <-ctx.Done():
+				return domain.OutcomeInterrupted
+			}
+		}
+	}
+}
+
+// gpuWorkSleep is the wait of a restore, which must finish: only the work context ends it.
+func gpuWorkSleep(work context.Context) func(time.Duration) string {
+	return func(d time.Duration) string {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			return ""
+		case <-work.Done():
+			return domain.OutcomeInterrupted
+		}
+	}
+}
+
+// gpuApply sets the clocks a step asks for, waits out the settle time, then reads the device
+// back (polling until it shows what was asked or gpu_clocks.verify_seconds is over). It
+// returns the code of why the step cannot run (gpu_clocks_apply, gpu_clocks_mismatch), or,
+// when a wait was cut short by a cancel or the runner's stop, that outcome.
+//
+// "auto" goes through the adapter's restore path, whose write can report a failure for a clock
+// the driver refuses while the device does end up automatic: it is judged as a restore is, by
+// the read-back (the baseline or the automatic level shows), with a warning.
 func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *domain.GPUClockSetting, sig laneSig) (code, outcome string, rec *domain.GPUApplied) {
 	dev, err := r.gpuc.Describe(work)
 	if err != nil {
@@ -301,21 +349,48 @@ func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *
 	}
 	set := domain.GPUClockSetting{Level: g.Effective(dev), Clocks: g.Clocks}
 	// the baseline is known before anything is written
-	r.gpuBaseline(work)
+	base := r.gpuBaseline(work)
 	if err := r.setGPUMark(work, &gpuMark{Job: job.ID, Step: i, At: time.Now().UTC()}); err != nil {
 		r.log.Error("GPU clocks: the applied mark could not be stored", "error", errText(err))
 		return domain.CodeGPUApply, "", nil
 	}
+	auto := !set.Pins() && set.Level == domain.GPULevelAuto
+	var applyErr error
 	if err := r.gpuc.Apply(work, set); err != nil {
-		r.log.Warn("GPU clocks: the clocks could not be set", "job", job.ID, "cause", errText(err))
-		return domain.CodeGPUApply, "", nil
+		if !auto {
+			r.log.Warn("GPU clocks: the clocks could not be set", "job", job.ID, "cause", errText(err))
+			return domain.CodeGPUApply, "", nil
+		}
+		applyErr = err
 	}
+	sleep := gpuSleeper(ctx, job, sig)
 	settle := time.Duration(r.cfg.GPUSettle) * time.Second
 	if job.Spec.GPUSettleS != nil {
 		settle = time.Duration(*job.Spec.GPUSettleS) * time.Second
 	}
-	began := time.Now()
-	if err := r.gpuVerify(work, func(st domain.GPUClockState) error { return set.Verify(dev, st) }, settle); err != nil {
+	if settle > 0 {
+		if out := sleep(settle); out != "" {
+			return "", out, nil
+		}
+	}
+	verify := func(st domain.GPUClockState) error { return set.Verify(dev, st) }
+	if auto {
+		verify = func(st domain.GPUClockState) error {
+			if err := set.Verify(dev, st); err != nil {
+				return domain.VerifyRestore(dev, base, st)
+			}
+			return nil
+		}
+	}
+	err, out := r.gpuVerify(work, verify, r.gpuVerifyWait(), sleep)
+	if out != "" {
+		return "", out, nil
+	}
+	if err != nil {
+		if applyErr != nil {
+			r.log.Warn("GPU clocks: the clocks could not be set and the device does not show the automatic level", "job", job.ID, "cause", errText(applyErr), "difference", errText(err))
+			return domain.CodeGPUApply, "", nil
+		}
 		if !errors.Is(err, domain.ErrGPUClockMismatch) {
 			r.log.Warn("GPU clocks: the read-back failed", "job", job.ID, "cause", errText(err))
 			return domain.CodeGPUApply, "", nil
@@ -323,21 +398,8 @@ func (r *Runner) gpuApply(ctx, work context.Context, job *domain.Job, i int, g *
 		r.log.Warn("GPU clocks: the device does not show what was asked", "job", job.ID, "step", i+1, "difference", errText(err))
 		return domain.CodeGPUMismatch, "", nil
 	}
-	if left := settle - time.Since(began); left > 0 {
-		t := time.NewTimer(left)
-		defer t.Stop()
-		for waiting := true; waiting; {
-			select {
-			case <-t.C:
-				waiting = false
-			case id := <-sig.cancel:
-				if id == job.ID {
-					return "", domain.OutcomeCancelled, nil
-				}
-			case <-ctx.Done():
-				return "", domain.OutcomeInterrupted, nil
-			}
-		}
+	if applyErr != nil {
+		r.log.Warn("GPU clocks: the write reported a failure, but the device shows the automatic level; the apply counts as done", "job", job.ID, "cause", errText(applyErr))
 	}
 	return "", "", &domain.GPUApplied{Level: set.Level, Clocks: set.Clocks}
 }
@@ -350,7 +412,11 @@ func (r *Runner) gpuRestore(work context.Context) error {
 	base := r.gpuBaseline(work)
 	dev := r.gpuDevice()
 	restoreErr := r.gpuc.Restore(work, base)
-	if err := r.gpuVerify(work, func(st domain.GPUClockState) error { return domain.VerifyRestore(dev, base, st) }, gpuRestoreWait); err != nil {
+	err, out := r.gpuVerify(work, func(st domain.GPUClockState) error { return domain.VerifyRestore(dev, base, st) }, r.gpuVerifyWait(), gpuWorkSleep(work))
+	if out != "" {
+		return work.Err()
+	}
+	if err != nil {
 		if restoreErr != nil {
 			r.log.Warn("GPU clocks: the restore failed and the device does not show the baseline", "cause", errText(restoreErr), "difference", errText(err))
 			return restoreErr

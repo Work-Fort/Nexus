@@ -70,10 +70,13 @@ type Config struct {
 	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
 	Now func() time.Time
 	// GPUSettle is gpu_clocks.settle_seconds. GPUSample is the interval of the clock
-	// sampler (1 s when 0); GPUPoll the interval of the read-back (250 ms when 0).
+	// sampler (1 s when 0); GPUPoll the interval of the read-back (500 ms when 0).
 	GPUSettle int
 	GPUSample time.Duration
 	GPUPoll   time.Duration
+	// GPUVerify is gpu_clocks.verify_seconds as a duration (10 s when 0): how long the
+	// read-back polls, every GPUPoll, for the device to show what was asked.
+	GPUVerify time.Duration
 }
 
 // Deps are the ports the service and the runner use.

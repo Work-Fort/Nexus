@@ -30,6 +30,7 @@ func validGPU(c *Config) *Config {
 	c.Runner.StepLaunch = "auto"
 	c.Machine.Kind = "local"
 	c.Limits.BackgroundSlots = 1
+	c.GPUClocks.VerifySeconds = 10
 	return c
 }
 
@@ -53,6 +54,22 @@ func TestGPUClocksDefaults(t *testing.T) {
 	}
 }
 
+// gpu_clocks.verify_seconds: how long the read-back polls; 10 unless set.
+func TestGPUClocksVerifySecondsDefault(t *testing.T) {
+	if c := loadGPU(t, ""); c.GPUClocks.VerifySeconds != 10 {
+		t.Errorf("default %d, want 10", c.GPUClocks.VerifySeconds)
+	}
+	if c := loadGPU(t, "gpu_clocks:\n  verify_seconds: 30\n"); c.GPUClocks.VerifySeconds != 30 {
+		t.Errorf("set 30 became %d", c.GPUClocks.VerifySeconds)
+	}
+	// 0 is set, not missing, and is refused
+	c := validGPU(loadGPU(t, ""))
+	c.GPUClocks.VerifySeconds = 0
+	if err := c.Validate("x"); err == nil || !strings.Contains(err.Error(), "gpu_clocks.verify_seconds") {
+		t.Errorf("verify 0: %v", err)
+	}
+}
+
 func TestGPUClocksRanges(t *testing.T) {
 	for _, n := range []int{0, 2, 60} {
 		c := validGPU(loadGPU(t, ""))
@@ -66,6 +83,20 @@ func TestGPUClocksRanges(t *testing.T) {
 		c.GPUClocks.SettleSeconds = n
 		if err := c.Validate("x"); err == nil || !strings.Contains(err.Error(), "gpu_clocks.settle_seconds") {
 			t.Errorf("settle %d: %v", n, err)
+		}
+	}
+	for _, n := range []int{1, 10, 120} {
+		c := validGPU(loadGPU(t, ""))
+		c.GPUClocks.VerifySeconds = n
+		if err := c.Validate("x"); err != nil {
+			t.Errorf("verify %d: %v", n, err)
+		}
+	}
+	for _, n := range []int{-1, 0, 121} {
+		c := validGPU(loadGPU(t, ""))
+		c.GPUClocks.VerifySeconds = n
+		if err := c.Validate("x"); err == nil || !strings.Contains(err.Error(), "gpu_clocks.verify_seconds") {
+			t.Errorf("verify %d: %v", n, err)
 		}
 	}
 	cases := []struct {

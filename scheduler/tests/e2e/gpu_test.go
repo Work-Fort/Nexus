@@ -271,3 +271,17 @@ func TestGPUFixedDomainsAreNotPinnedAndARefusedRestoreDoesNotHalt(t *testing.T) 
 		t.Errorf("level %s", d.gpuLevel())
 	}
 }
+
+// A clock that takes several reads to reach its target (the fake's ramp file: the next N reads
+// after a write show the clocks as they were) is waited for: the step runs on the target.
+func TestGPUPinnedClocksThatRampAreWaitedFor(t *testing.T) {
+	d := gpuDaemon(t)
+	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "gpu", "ramp"), []byte("4"), 0o600))
+	d.Start()
+	if code, out := d.API("POST", "/v1/jobs", gpuJob("rp", gpuStep(`{"mclk":1000}`, "2", "0.1"))); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	if job := d.WaitJob("rp", "done", "failed"); job["state"] != "done" {
+		t.Fatalf("job: %v %v\n%s", job["state"], job["error"], d.Log())
+	}
+}

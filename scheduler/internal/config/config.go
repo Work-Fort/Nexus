@@ -133,6 +133,9 @@ type Config struct {
 	GPUClocks struct {
 		Driver        string `koanf:"driver"`
 		SettleSeconds int    `koanf:"settle_seconds"`
+		// VerifySeconds (default 10, 1 to 120): how long the read-back polls, after the settle
+		// wait, for the device to show the clocks asked for.
+		VerifySeconds int `koanf:"verify_seconds"`
 		Amdgpu        struct {
 			Helper       string   `koanf:"helper"`
 			Device       string   `koanf:"device"`
@@ -304,6 +307,9 @@ func Load(path string) (*Config, error) {
 	def(&c.GPUClocks.Amdgpu.Sudo, "sudo")
 	if !k.Exists("gpu_clocks.settle_seconds") {
 		c.GPUClocks.SettleSeconds = 2
+	}
+	if !k.Exists("gpu_clocks.verify_seconds") {
+		c.GPUClocks.VerifySeconds = 10
 	}
 	if !k.Exists("limits.max_tool_yields") {
 		c.Limits.MaxToolYields = 3
@@ -479,6 +485,9 @@ func (c *Config) Validate(path string) error {
 	}
 	if c.GPUClocks.SettleSeconds < 0 || c.GPUClocks.SettleSeconds > domain.GPUSettleMax {
 		return fmt.Errorf("config: gpu_clocks.settle_seconds: a number of seconds from 0 to %d", domain.GPUSettleMax)
+	}
+	if c.GPUClocks.VerifySeconds < 1 || c.GPUClocks.VerifySeconds > domain.GPUVerifyMax {
+		return fmt.Errorf("config: gpu_clocks.verify_seconds: a number of seconds from 1 to %d", domain.GPUVerifyMax)
 	}
 	switch c.GPUClocks.Driver {
 	case "", "none", "amdgpu":

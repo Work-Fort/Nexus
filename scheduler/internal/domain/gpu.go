@@ -27,6 +27,8 @@ const (
 	// MaxGPUMHz bounds a requested clock; GPUSettleMax bounds the settle time in seconds.
 	MaxGPUMHz    = 10000
 	GPUSettleMax = 60
+	// GPUVerifyMax bounds gpu_clocks.verify_seconds.
+	GPUVerifyMax = 120
 	// GPUMaxLevels is the most MHz values a request lists for one domain.
 	GPUMaxLevels = 16
 )

@@ -32,6 +32,7 @@ func TestBackgroundLimitsDefaultsAndBounds(t *testing.T) {
 		cfg.Runner.StepLaunch = "auto"
 		cfg.Machine.Kind = "local"
 		cfg.Limits.BackgroundSlots = slots
+		cfg.GPUClocks.VerifySeconds = 10
 		cfg.Limits.BackgroundTools = []string{"model_fetch"}
 		return cfg
 	}
