@@ -181,6 +181,7 @@ export interface ResourceStatus {
   state: "ready" | "not_ready" | "waking" | "unknown";
   last_check?: ResourceRun;
   last_wake?: ResourceRun;
+  has_wake: boolean; // false: no wake command is configured, the queue only polls ready
   last_keepalive?: ResourceRun;
   keepalive: boolean;
   keepalive_active: boolean;

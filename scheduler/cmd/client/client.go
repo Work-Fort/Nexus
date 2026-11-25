@@ -946,7 +946,11 @@ func printResources(w io.Writer, list []domain.ResourceStatus) {
 	}
 	for _, r := range list {
 		_, _ = fmt.Fprintf(w, "%s: %s\n", r.Name, strings.ReplaceAll(r.State, "_", " "))
-		_, _ = fmt.Fprintf(w, "  last check: %s; last wake: %s (%d wakes, %d ready timeouts)\n", runText(r.LastCheck), runText(r.LastWake), r.Wakes, r.ReadyTimeouts)
+		if r.HasWake {
+			_, _ = fmt.Fprintf(w, "  last check: %s; last wake: %s (%d wakes, %d ready timeouts)\n", runText(r.LastCheck), runText(r.LastWake), r.Wakes, r.ReadyTimeouts)
+		} else {
+			_, _ = fmt.Fprintf(w, "  no wake command: it is only polled; last check: %s (%d ready timeouts)\n", runText(r.LastCheck), r.ReadyTimeouts)
+		}
 		if r.Keepalive {
 			active := "idle: no job needs it"
 			if r.KeepaliveActive {

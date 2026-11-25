@@ -27,9 +27,11 @@ function Resource(props: { r: ResourceStatus }) {
         <dd data-field="resource-check">{runWords(r().last_check, now())}</dd>
         <dt>Last wake</dt>
         <dd data-field="resource-wake">
-          {runWords(r().last_wake, now())}
-          <Show when={r().wakes > 0}>
-            <span class="ls-muted"> · {r().wakes} since start</span>
+          <Show when={r().has_wake} fallback={<span class="ls-muted">no wake command: it is only polled</span>}>
+            {runWords(r().last_wake, now())}
+            <Show when={r().wakes > 0}>
+              <span class="ls-muted"> · {r().wakes} since start</span>
+            </Show>
           </Show>
         </dd>
         <Show when={r().keepalive}>
