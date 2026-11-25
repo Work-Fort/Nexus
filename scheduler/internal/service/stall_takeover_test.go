@@ -180,6 +180,7 @@ func TestTakeoverWithAZeroChangeTimeNeverComputesFromZero(t *testing.T) {
 // A taken-over step whose progress file has a modification time ahead of the daemon's clock
 // starts its clock at the takeover, not in the future: Moved is no later than now, and the
 // stall still fires once the limit has passed.
+// (The clock is the takeover itself, so the file's modification time is never read here.)
 func TestTakeoverWithAFutureProgressTimeStillStalls(t *testing.T) {
 	e, clk, _ := stallEnv(t)
 	old := clk.Now().Add(-30 * time.Minute)

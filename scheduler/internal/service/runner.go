@@ -961,7 +961,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		_ = r.spans.ClearPause(work, out) // a request left by the pause this step is resumed from
 		rec.Unit, rec.StatusFile, rec.Attached = "", "", 0
 	} else {
-		r.restartStallClock(work, rec)
+		r.restartStallClock(rec)
 	}
 
 	// gp is the GPU side of the step (nil without GPU clocks): sampled while the step runs,
@@ -1321,25 +1321,20 @@ func stalledMinutes(d time.Duration) int {
 	return m
 }
 
-// restartStallClock starts a taken-over step's stall clock at the takeover. Its progress
-// counts as moved then, or at the progress file's own modification time when that is later,
-// never at an earlier time persisted by the daemon that left the step. A modification time
-// ahead of the daemon's clock is clamped to now: a future Moved would make the quiet time
-// negative and the stall would not fire until the clock caught up. A stall flagged before
-// the restart is dropped without a message: it was announced already, and the clock runs
-// again from here, so a step still stuck is flagged (and announced) once the limit has
-// passed since the takeover. Nothing is posted here, so a stale record cannot post "resumed".
-func (r *Runner) restartStallClock(work context.Context, rec *domain.StepResult) {
+// restartStallClock starts a taken-over step's stall clock at the takeover: the step's progress
+// counts as moved at that moment, whatever time the daemon that left the step persisted and
+// whatever the progress file's modification time says. Neither can move the clock earlier
+// (which would flag a step before the limit has passed since the takeover) or later (a future
+// Moved would make the quiet time negative and the stall would not fire until the clock caught
+// up). A stall flagged before the restart is dropped without a message: it was announced
+// already, and a step still stuck is flagged (and announced) once the limit has passed since
+// the takeover. Nothing is posted here, so a stale record cannot post "resumed".
+func (r *Runner) restartStallClock(rec *domain.StepResult) {
 	rec.StalledSince = nil
 	if rec.Progress == nil {
 		return // the first reading starts the clock
 	}
-	now := r.now().UTC() // also when the record has no change time (a zero time)
-	moved := now
-	if _, mod, ok := r.spans.ReadProgress(work, rec.Out); ok && mod.After(moved) && !mod.After(now) {
-		moved = mod
-	}
-	rec.Progress.Moved = moved
+	rec.Progress.Moved = r.now().UTC() // also when the record has no change time (a zero time)
 }
 
 // readProgress takes in the step's progress file, when its tool writes one. A missing or
