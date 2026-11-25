@@ -334,4 +334,52 @@ func TestUsageKindsZoneAndEnergyOverREST(t *testing.T) {
 	if _, f := d.API("GET", "/v1/job-format", ""); !strings.Contains(strings.Join(toStrings(f["kinds"]), ","), "speed,other,verify") {
 		t.Errorf("job format kinds: %v", f["kinds"])
 	}
+
+	// the report: REST, the command line, MCP and the metrics all say the same
+	auckland, err := time.LoadLocation("Pacific/Auckland")
+	must(t, err)
+	today := time.Now().In(auckland).Format("2006-01-02")
+	code, sum := d.API("GET", "/v1/usage?from="+today+"&to="+today, "")
+	if code != 200 {
+		t.Fatalf("GET /v1/usage: %d %v", code, sum)
+	}
+	if sum["timezone"] != "Pacific/Auckland" {
+		t.Errorf("summary timezone %v", sum["timezone"])
+	}
+	var main map[string]any
+	for _, l := range sum["total"].([]any) {
+		if l.(map[string]any)["lane"] == "main" {
+			main = l.(map[string]any)
+		}
+	}
+	if main == nil || main["busy_s"].(float64) < secs {
+		t.Fatalf("main lane total: %v", main)
+	}
+	if kinds := sum["by_kind"].([]any); len(kinds) == 0 || kinds[0].(map[string]any)["name"] != "speed" {
+		t.Errorf("by_kind: %v", sum["by_kind"])
+	}
+	if out, code := d.CLI("usage", "--from", today, "--to", today); code != 0 || !strings.Contains(out, "Machine hours") || !strings.Contains(out, "TOTAL") || !strings.Contains(out, "Busy hours by job kind") {
+		t.Errorf("usage report: %d %s", code, out)
+	}
+	if out, code := d.CLI("usage", "--csv"); code != 0 || !strings.HasPrefix(out, "table,start,end,machine,lane,slots,name,wall_s,busy_s") || !strings.Contains(out, "\nkind,,,,,,speed,") {
+		t.Errorf("usage csv: %d %s", code, out)
+	}
+	if out, code := d.CLI("usage", "--json"); code != 0 || !strings.Contains(out, `"by_owner"`) {
+		t.Errorf("usage json: %d %s", code, out)
+	}
+	m := d.StartMCP()
+	got, text, bad := m.Tool("usage_summary", map[string]any{})
+	if bad || len(got["days"].([]any)) != 7 {
+		t.Errorf("usage_summary: %v %s", bad, text)
+	}
+	if _, text, bad := m.Tool("usage_summary", map[string]any{"from": "2026-01-01"}); !bad || !strings.Contains(text, "from and to") {
+		t.Errorf("usage_summary with from alone: %v %s", bad, text)
+	}
+	_, scrape := d.scrape(t)
+	if len(metricLines(scrape, `nexus_lane_seconds_total{class="busy",kind="step",lane="main"`)) != 1 {
+		t.Errorf("no busy step seconds in the metrics:\n%s", strings.Join(metricLines(scrape, "nexus_lane_seconds_total"), "\n"))
+	}
+	if len(metricLines(scrape, "nexus_machine_energy_joules_total{")) != 1 {
+		t.Errorf("no energy in the metrics")
+	}
 }

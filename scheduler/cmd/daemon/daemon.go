@@ -220,7 +220,8 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		GPUVerify: time.Duration(cfg.GPUClocks.VerifySeconds) * time.Second,
 		Usage: service.UsageConfig{Kinds: cfg.UsageToolKinds(), Location: usageZone(cfg.Usage.Timezone),
 			EnergySample:  time.Duration(cfg.Usage.EnergySampleMinutes) * time.Minute,
-			EnergyTimeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS+5) * time.Second, Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
+			EnergyTimeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS+5) * time.Second,
+			IdleAlert:     time.Duration(cfg.Usage.IdleAlertMinutes) * time.Minute, Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log)})

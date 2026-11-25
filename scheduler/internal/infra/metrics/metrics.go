@@ -45,6 +45,7 @@ type Metrics struct {
 	jobs, steps, spans, restarts, guards, notes, logEvents, journals, reservations *prometheus.CounterVec
 	resWakes, resKeepalives, resTimeouts                                           *prometheus.CounterVec
 	diskRefusals                                                                   prometheus.Counter
+	laneSeconds, energyJoules                                                      *prometheus.CounterVec
 	restartSeconds                                                                 prometheus.Histogram
 
 	mu      sync.Mutex
@@ -76,6 +77,8 @@ func New(version string) *Metrics {
 	m.resWakes = counter("nexus_resource_wakes_total", "Wake commands run for a resource, by resource and outcome (ok, failed).", "resource", "outcome")
 	m.resKeepalives = counter("nexus_resource_keepalives_total", "Keepalive commands run for a resource, by resource and outcome (ok, failed).", "resource", "outcome")
 	m.resTimeouts = counter("nexus_resource_ready_timeouts_total", "Waits that ended because a resource was not ready within ready_timeout_min.", "resource")
+	m.laneSeconds = counter("nexus_lane_seconds_total", "Seconds the machine's lanes spent, by machine, lane (main, background: all slots together), class (busy, idle, down) and kind (the interval kind: for idle the reason, for down daemon_down). An interval is added when it ends; the time of an interval still open is not in it yet.", "machine", "lane", "class", "kind")
+	m.energyJoules = counter("nexus_machine_energy_joules_total", "Energy the machine's counter counted between the readings the daemon took, in joules (needs usage.energy_probe). The background slots share the one counter.", "machine")
 	m.diskRefusals = prometheus.NewCounter(prometheus.CounterOpts{Name: "nexus_disk_low_refusals_total", Help: "Steps not started because their volume would be left below its minimum free space."})
 	m.reg.MustRegister(m.diskRefusals)
 	m.restartSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "nexus_server_restart_seconds",
@@ -124,6 +127,18 @@ func (m *Metrics) ServerJournal(outcome string) {
 		outcome = "error"
 	}
 	m.journals.WithLabelValues(outcome).Inc()
+}
+
+// LaneTime adds an ended ledger interval; the labels are the ledger's own names.
+func (m *Metrics) LaneTime(machine, lane, class, kind string, seconds float64) {
+	if seconds > 0 {
+		m.laneSeconds.WithLabelValues(id(machine, "unknown"), id(lane, "other"), id(class, "other"), id(kind, "other")).Add(seconds)
+	}
+}
+
+// EnergyCounted adds the counter's change, from microjoules to joules.
+func (m *Metrics) EnergyCounted(machine string, microjoules uint64) {
+	m.energyJoules.WithLabelValues(id(machine, "unknown")).Add(float64(microjoules) / 1e6)
 }
 
 // Reservation counts one ended reservation; an unknown end counts as other.

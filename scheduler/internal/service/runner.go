@@ -114,7 +114,16 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
+	r.led.onClose = func(iv domain.UsageInterval) {
+		if iv.EndMS != nil {
+			lane := iv.Lane
+			r.rec.LaneTime(iv.Machine, lane, string(domain.ClassOf(iv.Kind)), iv.Kind, float64(*iv.EndMS-iv.StartMS)/1000)
+		}
+	}
 	r.led.energy = newEnergySampler(d.Energy, d.Store, cfg.MachineName, cfg.Now, cfg.Usage.EnergySample, cfg.Usage.EnergyTimeout, d.Log)
+	if r.led.energy != nil {
+		r.led.energy.rec = d.Recorder
+	}
 	return r
 }
 
@@ -239,6 +248,7 @@ func (r *Runner) Run(ctx context.Context) {
 	defer r.led.Stop(work)
 	go r.led.Heartbeat(ctx, r.cfg.Usage.heartbeat())
 	go r.led.energy.run(ctx)
+	go r.idleWatch(ctx)
 	r.log.Info("runner started")
 	r.engineStartup(work)
 	go r.disk.run(ctx, r.cfg.IdlePoll)

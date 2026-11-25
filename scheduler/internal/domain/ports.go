@@ -292,20 +292,28 @@ type Recorder interface {
 	ResourceWake(resource, outcome string)
 	ResourceKeepalive(resource, outcome string)
 	ResourceReadyTimeout(resource string)
+	// LaneTime adds the length of an interval of the usage ledger that has just ended:
+	// class is busy, idle or down; kind is the interval's kind (the reason, for idle).
+	LaneTime(machine, lane, class, kind string, seconds float64)
+	// EnergyCounted adds the change of the machine's energy counter between two readings,
+	// in microjoules (a wrap of the counter counted from its range).
+	EnergyCounted(machine string, microjoules uint64)
 }
 
 // NoRecorder records nothing.
 type NoRecorder struct{}
 
-func (NoRecorder) JobFinished(string)               {}
-func (NoRecorder) StepFinished(string, string)      {}
-func (NoRecorder) SpanFinished(string)              {}
-func (NoRecorder) ServerRestart(string, float64)    {}
-func (NoRecorder) GuardTrip(string)                 {}
-func (NoRecorder) LogEvents(map[string]int)         {}
-func (NoRecorder) ServerJournal(string)             {}
-func (NoRecorder) Reservation(string)               {}
-func (NoRecorder) DiskLowRefusal()                  {}
-func (NoRecorder) ResourceWake(string, string)      {}
-func (NoRecorder) ResourceKeepalive(string, string) {}
-func (NoRecorder) ResourceReadyTimeout(string)      {}
+func (NoRecorder) JobFinished(string)                               {}
+func (NoRecorder) StepFinished(string, string)                      {}
+func (NoRecorder) SpanFinished(string)                              {}
+func (NoRecorder) ServerRestart(string, float64)                    {}
+func (NoRecorder) GuardTrip(string)                                 {}
+func (NoRecorder) LogEvents(map[string]int)                         {}
+func (NoRecorder) ServerJournal(string)                             {}
+func (NoRecorder) Reservation(string)                               {}
+func (NoRecorder) DiskLowRefusal()                                  {}
+func (NoRecorder) ResourceWake(string, string)                      {}
+func (NoRecorder) ResourceKeepalive(string, string)                 {}
+func (NoRecorder) ResourceReadyTimeout(string)                      {}
+func (NoRecorder) LaneTime(string, string, string, string, float64) {}
+func (NoRecorder) EnergyCounted(string, uint64)                     {}

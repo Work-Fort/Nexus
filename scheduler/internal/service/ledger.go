@@ -275,6 +275,15 @@ func (l *Ledger) Current(lane domain.UsageLane) (domain.UsageInterval, bool) {
 	return domain.UsageInterval{}, false
 }
 
+// markAlerted records, in the open interval the ledger holds, that its idle alert was posted.
+func (l *Ledger) markAlerted(lane domain.UsageLane, id int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if cur := l.open[lane]; cur != nil && cur.ID == id {
+		cur.Alerted = true
+	}
+}
+
 // TakenOver is called when this daemon takes over a step the earlier daemon left. The
 // earlier daemon's down interval is the time the step ran without the daemon watching. A
 // step still running at the takeover ran through all of it: the interval becomes the

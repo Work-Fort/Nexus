@@ -30,6 +30,9 @@ type energySampler struct {
 	bound time.Duration
 	kick  chan struct{}
 
+	rec  domain.Recorder
+	last *domain.EnergyReading // the reading before, for the counter's change
+
 	mu      sync.Mutex
 	failing bool // the last reading failed (the failure is logged once per run of failures)
 }
@@ -73,6 +76,16 @@ func (s *energySampler) sample(ctx context.Context) {
 	if err == nil {
 		r.Machine, r.AtMS = s.machine, at
 		err = s.store.UsageSaveReading(ctx, r)
+		if err == nil && s.rec != nil {
+			s.mu.Lock()
+			if s.last != nil {
+				if d, ok := domain.EnergyDelta(*s.last, r); ok {
+					s.rec.EnergyCounted(s.machine, d)
+				}
+			}
+			s.last = &r
+			s.mu.Unlock()
+		}
 	}
 	s.mu.Lock()
 	was := s.failing

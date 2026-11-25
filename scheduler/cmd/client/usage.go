@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -76,6 +77,40 @@ func (f *usageFlags) addTo(cmd *cobra.Command) {
 func usageCmd(c func() *api.Client) *cobra.Command {
 	root := &cobra.Command{Use: "usage", Short: "The machine-hours ledger: how the machine's time was used",
 		Long: "The ledger records every interval during which each lane of the machine was busy, idle (with the reason) or not watched by the daemon, in the database as it happens. `usage intervals` prints the raw intervals."}
+
+	var sf usageFlags
+	root.Args = cobra.NoArgs
+	root.RunE = func(cmd *cobra.Command, _ []string) error {
+		if sf.asJSON && sf.asCSV {
+			return errors.New("choose one of --json and --csv")
+		}
+		format := "json"
+		if sf.asCSV {
+			format = "csv"
+		}
+		q := url.Values{"format": {format}}
+		for k, v := range map[string]string{"from": sf.from, "to": sf.to, "machine": sf.machine} {
+			if v != "" {
+				q.Set(k, v)
+			}
+		}
+		b, err := c().Do(cmd.Context(), http.MethodGet, "/v1/usage?"+q.Encode(), nil)
+		if err != nil {
+			return err
+		}
+		out := cmd.OutOrStdout()
+		switch {
+		case sf.asCSV:
+			_, _ = out.Write(b)
+			return nil
+		case sf.asJSON:
+			printJSON(out, b)
+			return nil
+		}
+		return printUsageSummary(out, b)
+	}
+	root.Long += "\n\nWithout a subcommand it prints the report of --from..--to (default: the last seven days): per day and lane the hours busy, idle and down, the hours no interval covers, and the utilization, then busy hours by owner and by job kind and the machine's energy. A ~ marks a figure that rests on approximate intervals or readings. --csv and --json print every number in seconds."
+	sf.addTo(root)
 
 	iv := usageFlags{slot: -1}
 	intervals := &cobra.Command{Use: "intervals", Short: "The recorded intervals, one row each", Args: cobra.NoArgs,
@@ -157,4 +192,142 @@ func dash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+type summaryLane struct {
+	Machine           string   `json:"machine"`
+	Lane              string   `json:"lane"`
+	Slots             int      `json:"slots"`
+	WallS             float64  `json:"wall_s"`
+	BusyS             float64  `json:"busy_s"`
+	IdleS             float64  `json:"idle_s"`
+	DownS             float64  `json:"down_s"`
+	UnrecordedS       float64  `json:"unrecorded_s"`
+	ApproxBusyS       float64  `json:"approx_busy_s"`
+	ApproxIdleS       float64  `json:"approx_idle_s"`
+	ApproxDownS       float64  `json:"approx_down_s"`
+	Utilization       *float64 `json:"utilization"`
+	UtilizationActive *float64 `json:"utilization_active"`
+}
+
+type summaryEnergy struct {
+	Machine string   `json:"machine"`
+	Wh      *float64 `json:"wh"`
+	Partial bool     `json:"partial"`
+}
+
+type summaryGroup struct {
+	Name           string   `json:"name"`
+	BusyS          float64  `json:"busy_s"`
+	MainS          float64  `json:"main_s"`
+	BackgroundS    float64  `json:"background_s"`
+	ApproxS        float64  `json:"approx_s"`
+	EnergyWh       *float64 `json:"energy_wh"`
+	EnergyPartial  bool     `json:"energy_partial"`
+	EnergyUnknownS float64  `json:"energy_unknown_s"`
+}
+
+type summaryPeriod struct {
+	Start  string          `json:"start"`
+	End    string          `json:"end"`
+	Lanes  []summaryLane   `json:"lanes"`
+	Energy []summaryEnergy `json:"energy"`
+}
+
+func hours(s float64, approx float64) string {
+	h := strconv.FormatFloat(s/3600, 'f', 2, 64)
+	if approx > 0 {
+		h += "~"
+	}
+	return h
+}
+
+func percent(p *float64) string {
+	if p == nil {
+		return "-"
+	}
+	return strconv.FormatFloat(*p*100, 'f', 1, 64) + "%"
+}
+
+func energyText(es []summaryEnergy, machine string) string {
+	for _, e := range es {
+		if e.Machine == machine {
+			if e.Wh == nil {
+				return "-"
+			}
+			t := strconv.FormatFloat(*e.Wh/1000, 'f', 3, 64)
+			if e.Partial {
+				t += "~"
+			}
+			return t
+		}
+	}
+	return "-"
+}
+
+func printUsageSummary(out io.Writer, b []byte) error {
+	var sum struct {
+		Timezone string          `json:"timezone"`
+		From     string          `json:"from"`
+		To       string          `json:"to"`
+		Days     []summaryPeriod `json:"days"`
+		Total    []summaryLane   `json:"total"`
+		Energy   []summaryEnergy `json:"energy"`
+		ByOwner  []summaryGroup  `json:"by_owner"`
+		ByKind   []summaryGroup  `json:"by_kind"`
+	}
+	if err := json.Unmarshal(b, &sum); err != nil {
+		return fmt.Errorf("usage: the answer is not understood: %w", err)
+	}
+	_, _ = fmt.Fprintf(out, "Machine hours, %s to %s (%s). Hours; ~ rests on approximate records or readings.\n\n",
+		strings.Replace(sum.From, "T", " ", 1), strings.Replace(sum.To, "T", " ", 1), sum.Timezone)
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "DAY\tMACHINE\tLANE\tBUSY\tIDLE\tDOWN\tUNRECORDED\tUTILIZATION\tOF WATCHED\tKWH")
+	line := func(day string, l summaryLane, kwh string) {
+		lane := l.Lane
+		if l.Slots > 1 {
+			lane += "x" + strconv.Itoa(l.Slots)
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", day, l.Machine, lane, hours(l.BusyS, l.ApproxBusyS), hours(l.IdleS, l.ApproxIdleS),
+			hours(l.DownS, l.ApproxDownS), hours(l.UnrecordedS, 0), percent(l.Utilization), percent(l.UtilizationActive), kwh)
+	}
+	for _, d := range sum.Days {
+		for _, l := range d.Lanes {
+			kwh := "-"
+			if l.Lane == "main" {
+				kwh = energyText(d.Energy, l.Machine)
+			}
+			line(d.Start, l, kwh)
+		}
+	}
+	for _, l := range sum.Total {
+		kwh := "-"
+		if l.Lane == "main" {
+			kwh = energyText(sum.Energy, l.Machine)
+		}
+		line("TOTAL", l, kwh)
+	}
+	_ = tw.Flush()
+	group := func(title string, gs []summaryGroup) {
+		if len(gs) == 0 {
+			return
+		}
+		_, _ = fmt.Fprintf(out, "\nBusy hours by %s\n", title)
+		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "NAME\tBUSY\tMAIN\tBACKGROUND\tAPPROXIMATE\tMAIN KWH")
+		for _, g := range gs {
+			kwh := "-"
+			if g.EnergyWh != nil {
+				kwh = strconv.FormatFloat(*g.EnergyWh/1000, 'f', 3, 64)
+				if g.EnergyPartial || g.EnergyUnknownS > 0 {
+					kwh += "~"
+				}
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", g.Name, hours(g.BusyS, 0), hours(g.MainS, 0), hours(g.BackgroundS, 0), hours(g.ApproxS, 0), kwh)
+		}
+		_ = tw.Flush()
+	}
+	group("owner", sum.ByOwner)
+	group("job kind", sum.ByKind)
+	return nil
 }

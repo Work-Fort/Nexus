@@ -18,6 +18,10 @@ type UsageConfig struct {
 	EnergySample time.Duration
 	// EnergyTimeout is the longest one reading of the energy counter may take (15 s when 0).
 	EnergyTimeout time.Duration
+	// IdleAlert: post when the main lane has been idle this long with nothing to run (0: never).
+	IdleAlert time.Duration
+	// IdlePoll is how often the idle alert looks (30 seconds when 0).
+	IdlePoll time.Duration
 	// Heartbeat is how often the ledger records that the daemon is alive (15 s when 0).
 	Heartbeat time.Duration
 }

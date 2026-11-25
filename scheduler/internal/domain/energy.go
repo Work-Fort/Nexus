@@ -114,6 +114,10 @@ func step(a, b EnergyReading) (delta uint64, ok bool) {
 	return b.EnergyUJ + rng - a.EnergyUJ, true
 }
 
+// EnergyDelta is the counter's change between two successive readings; ok is false when it
+// cannot be said (a drop with no range).
+func EnergyDelta(a, b EnergyReading) (uint64, bool) { return step(a, b) }
+
 // nearest returns the index of the reading nearest to ms within EnergySnapMS, or -1.
 func (s EnergySeries) nearest(ms int64) int {
 	best, bestD := -1, int64(EnergySnapMS)+1
