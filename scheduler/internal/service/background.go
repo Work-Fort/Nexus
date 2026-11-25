@@ -399,6 +399,8 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 		}
 	}
 	job.Run.Pause = nil
+	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
+	job.SyncWaiting()
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}
@@ -493,6 +495,13 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 		todo = todo || !rec.Final()
 	}
 	stopped := ""
+	var waits *jobWaits
+	if todo && att == nil {
+		if waits = r.newJobWaits(ctx, work, job, "start"); waits != nil {
+			waits.begin()
+		}
+	}
+	defer waits.abort()
 	for i := range job.Run.Steps {
 		rec := &job.Run.Steps[i]
 		if rec.Final() {
@@ -505,6 +514,28 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 		var taken domain.StepProcess
 		if att != nil && att.step == i {
 			taken = att.proc
+		}
+		if taken == nil {
+			verdict, name := waits.need(work, i)
+			if verdict != waitGo {
+				rec.Outcome = domain.OutcomeSkipped
+				switch verdict {
+				case waitTimedOut:
+					stopped = domain.CodeResourceUnavailable
+					continue
+				case waitCancelled:
+					stopped = domain.OutcomeCancelled
+					continue
+				case waitPaused:
+					waits.abort()
+					rec.Outcome = ""
+					return r.parkForWait(work, job, name)
+				default:
+					rec.Outcome = ""
+					_ = r.store.UpdateJob(work, job)
+					return nil
+				}
+			}
 		}
 		clock := newJobClock(job, time.Now())
 		outcome := r.runStep(ctx, work, job, i, clock, taken, sig)

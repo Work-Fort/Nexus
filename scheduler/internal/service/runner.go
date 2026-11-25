@@ -67,6 +67,8 @@ type Runner struct {
 	resv *reserver
 	// disk watches the volumes and guards the steps that declare a disk need.
 	disk *diskWatch
+	// res: the resources tools may require (see resources.go); nil when none is configured.
+	res *resourceSet
 }
 
 // attachment is a step that an earlier daemon started and that is still running, or ended
@@ -226,6 +228,9 @@ func (r *Runner) Run(ctx context.Context) {
 	r.log.Info("runner started")
 	r.engineStartup(work)
 	go r.disk.run(ctx, r.cfg.IdlePoll)
+	if r.res != nil {
+		r.res.start(ctx, work)
+	}
 	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is
 	// taken over as it is, and the model server is not touched.
@@ -266,6 +271,9 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 	}
 	<-bgDone
+	if r.res != nil {
+		r.res.wait()
+	}
 	r.bg.wait() // background jobs end (their steps are stopped or left) before the restore
 	if r.left.Load() {
 		r.log.Info("runner stopped; the running step is left for the next daemon to take over")
@@ -1186,13 +1194,19 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			// is also "paused cleanly" above): a temporary failure. The step is parked, not
 			// failed, and runs again with the same --out when the job is resumed. Past
 			// limits.max_tool_yields yields of one job it fails with yield_limit.
-			if tool.YieldsOn(code) && pause == nil && rec.PauseAsked == nil && r.pauseRequest(work, job) == nil {
+			//
+			// A status in the yield_exits of a resource the tool requires says the resource
+			// went away: the job is parked as above and the queue wakes the resource and puts
+			// the job back in line by itself. A status that is in the tool's own yield_exits
+			// only waits for a person. A status in both is the resource's.
+			if r.cfg.Policy.YieldsOn(step.Tool, code) && pause == nil && rec.PauseAsked == nil && r.pauseRequest(work, job) == nil {
 				if job.Run.Yields >= r.maxToolYields() {
 					rec.Error = domain.CodeYieldLimit
 					return finish(domain.OutcomeFailed)
 				}
 				job.Run.Yields++
 				rec.YieldReason, rec.YieldExit = domain.YieldToolExit, code
+				rec.YieldResource = r.cfg.Policy.YieldResource(step.Tool, code)
 				return finish(domain.OutcomeYielded)
 			}
 			return finish(domain.OutcomeFailed)
@@ -1363,6 +1377,15 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 		todo = todo || !rec.Final()
 	}
 	final, code, forceRestore := domain.JobState(-1), "", false
+	// The resources the next step needs are checked, and woken when they are not ready, from
+	// the job's start: the wait runs while the server is installed (see resources.go).
+	var waits *jobWaits
+	if todo && att == nil {
+		if waits = r.newJobWaits(ctx, work, job, "start"); waits != nil {
+			waits.begin()
+		}
+	}
+	defer waits.abort()
 	if todo && att == nil {
 		began := time.Now()
 		err := r.install(ctx, work, job)
@@ -1444,6 +1467,30 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 			var taken domain.StepProcess
 			if att != nil && att.step == i {
 				taken = att.proc
+			}
+			// A step that needs a resource waits for it here. The wait is install time, not
+			// running time: the clock below starts after it.
+			if taken == nil {
+				verdict, name := waits.need(work, i)
+				if verdict != waitGo {
+					rec.Outcome = domain.OutcomeSkipped
+					switch verdict {
+					case waitTimedOut:
+						stopped = domain.CodeResourceUnavailable
+						continue
+					case waitCancelled:
+						stopped = domain.OutcomeCancelled
+						continue
+					case waitPaused:
+						waits.abort()
+						rec.Outcome = ""
+						return r.parkForWait(work, job, name)
+					default:
+						rec.Outcome = ""
+						_ = r.store.UpdateJob(work, job)
+						return nil // the daemon stops: the job stays running and the next start goes on
+					}
+				}
 			}
 			clock := newJobClock(job, time.Now())
 			outcome := r.runStep(ctx, work, job, i, clock, taken, r.mainSig())
@@ -1529,6 +1576,8 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		_ = r.store.DeleteSetting(work, pauseKey(job)) // the job ended before the pause took effect
 	}
 	job.Run.Pause = nil
+	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
+	job.SyncWaiting()
 	job.FinishedAt, job.Error, job.Run.Final = &now, code, final.String()
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
@@ -1660,6 +1709,14 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 	lane := job.Spec.LaneName()
 	info := domain.PauseInfo{Mode: domain.PauseToolExit, Server: domain.ServerYield, At: time.Now().UTC(), Step: rec.Name,
 		YieldReason: rec.YieldReason, YieldExit: rec.YieldExit}
+	// the resource went away: the queue wakes it and puts the job back in line itself
+	if rec.YieldResource != "" && r.res != nil && r.res.entries[rec.YieldResource] != nil {
+		since := info.At
+		info.WaitingFor, info.WaitingSince = rec.YieldResource, &since
+		job.Run.WaitingFor, job.Run.WaitingSince = rec.YieldResource, &since
+		job.SyncWaiting()
+		r.res.gone(rec.YieldResource)
+	}
 	job.Run.Pause = &info
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
@@ -1668,8 +1725,11 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 		return err
 	}
 	_ = r.store.DeleteSetting(work, pauseKey(job))
-	r.log.Info("job yielded", "job", job.ID, "step", rec.Name, "exit", rec.YieldExit, "yields", job.Run.Yields, "lane", lane)
+	r.log.Info("job yielded", "job", job.ID, "step", rec.Name, "exit", rec.YieldExit, "yields", job.Run.Yields, "lane", lane, "resource", info.WaitingFor)
 	body := map[string]any{"job": job.ID, "step": rec.Name, "exit": rec.YieldExit, "yields": job.Run.Yields, "lane": lane}
+	if info.WaitingFor != "" {
+		body["waiting_for"] = info.WaitingFor
+	}
 	r.notify(work, job.Spec.Notify.Topic, "step yielded "+job.ID+"/"+rec.Name, body, 4)
 	if lane == domain.LaneMain {
 		_, err := r.restoreIdle(work, false)
@@ -1743,6 +1803,8 @@ func (r *Runner) unpause(work context.Context, job *domain.Job) error {
 		}
 	}
 	job.Run.Pause = nil
+	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
+	job.SyncWaiting()
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}

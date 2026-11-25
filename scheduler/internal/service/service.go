@@ -77,6 +77,9 @@ type Config struct {
 	// GPUVerify is gpu_clocks.verify_seconds as a duration (10 s when 0): how long the
 	// read-back polls, every GPUPoll, for the device to show what was asked.
 	GPUVerify time.Duration
+	// ResourceTick is how often a wait for a resource looks for a cancel or a pause, and
+	// how often the keepalive and the jobs parked for a resource are looked at (1 s when 0).
+	ResourceTick time.Duration
 }
 
 // Deps are the ports the service and the runner use.
@@ -157,6 +160,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r := newRunner(cfg, d, fsm)
 	r.changes = changes
 	r.bg.changes = changes
+	r.res = newResourceSet(r)
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
 	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk}, r
@@ -357,7 +361,18 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 		return nil, 0, err
 	}
 	f.InstalledKey = key
-	return s.store.ListJobs(ctx, f)
+	jobs, total, err := s.store.ListJobs(ctx, f)
+	s.runner.res.annotate(jobs...)
+	return jobs, total, err
+}
+
+// Resources describes the configured resources: their state, their last runs and the jobs
+// that wait for them. Empty when none is configured.
+func (s *Service) Resources(ctx context.Context) []domain.ResourceStatus {
+	if s.runner.res == nil {
+		return []domain.ResourceStatus{}
+	}
+	return s.runner.res.status(ctx)
 }
 
 // Get returns one job with its spans.
@@ -373,6 +388,7 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 	if spans == nil {
 		spans = []domain.Span{}
 	}
+	s.runner.res.annotate(job)
 	d := &JobDetail{Job: job, Spans: spans}
 	if job.State.Active() {
 		counts, _ := s.store.CountJobs(ctx)
@@ -595,6 +611,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			if p := j.Run.Pause; p != nil {
 				pj.Server, pj.At, pj.Step = p.Server, p.At, p.Step
 				pj.YieldReason, pj.YieldExit, pj.Yields = p.YieldReason, p.YieldExit, j.Run.Yields
+				pj.WaitingFor, pj.WaitingSince, pj.WaitFailed = p.WaitingFor, p.WaitingSince, p.WaitFailed
 			}
 			_, pj.ResumeRequested, _ = s.store.GetSetting(ctx, keyJobResume+j.ID)
 			if pj.Lane == domain.LaneBackground {
@@ -618,6 +635,9 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	q.UIBuild = s.cfg.UIBuild
 	q.GPUClocks = s.runner.gpuQueue(ctx)
 	q.Disk = s.disk.lines()
+	if s.runner.res != nil {
+		q.Resources = s.runner.res.status(ctx)
+	}
 	q.Version, q.StepsDetached = s.cfg.Version, s.runner.steps != nil && s.runner.steps.Detached()
 	if q.Installed == "foreign" {
 		// the image of a unit nobody here rendered is not known
@@ -737,6 +757,9 @@ type JobSummary struct {
 	ServedModels []string `json:"served_models,omitempty"`
 	// Lane is set for a background job only; a main job's summary is as it was.
 	Lane string `json:"lane,omitempty"`
+	// WaitingFor and WaitingSince: the resource the job waits for, and since when.
+	WaitingFor   string     `json:"waiting_for,omitempty"`
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 }
 
 // Summarize builds the short form of a job.
@@ -744,6 +767,7 @@ func Summarize(j *domain.Job) JobSummary {
 	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
+	s.WaitingFor, s.WaitingSince = j.WaitingFor, j.WaitingSince
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"
 	}
