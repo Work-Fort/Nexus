@@ -146,7 +146,7 @@ func TestEngineJobFullLifecycle(t *testing.T) {
 			_ = json.Unmarshal([]byte(strings.TrimPrefix(l, "start "+engUnit+" ")), &argv)
 		}
 	}
-	want, _ := domain.BuildEngineArgv(testkit.Engine(), j.Spec.Server)
+	want, _ := domain.BuildEngineArgv(testkit.Engine(), j.Spec.Server, j.ID)
 	if strings.Join(argv, " ") != strings.Join(want, " ") {
 		t.Errorf("engine command line:\n got %q\nwant %q", argv, want)
 	}

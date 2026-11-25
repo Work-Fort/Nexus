@@ -470,6 +470,10 @@ func (s *Service) Unhalt(ctx context.Context) (*UnhaltResult, error) {
 	if err := s.store.DeleteSetting(ctx, keyHalted); err != nil {
 		return nil, err
 	}
+	_ = s.store.DeleteSetting(ctx, keyHaltedDetail)
+	if halted && (code == domain.CodeEngineStopFailed || code == domain.CodeEngineStop) {
+		s.runner.sweepNext.Store(true) // the containers go first, before any job
+	}
 	s.runner.wake()
 	return res, nil
 }
@@ -485,6 +489,8 @@ func (s *Service) unhaltMessage(ctx context.Context, code string, halted bool) (
 	}
 	var what string
 	switch code {
+	case domain.CodeEngineStopFailed, domain.CodeEngineStop:
+		what = "the engine's containers are stopped and removed first, before any job runs, and the baseline server is not started while one exists; if one still cannot be removed the queue halts again"
 	case domain.CodeGPURestore:
 		what = "the GPU clock restore is retried first; if it fails again the queue halts again"
 	case domain.CodeRestoreSHA, domain.CodeRestoreHealth, domain.CodeRestoreProps:
@@ -532,6 +538,10 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
+	if q.Halted != "" {
+		q.HaltedDetail, _, _ = s.store.GetSetting(ctx, keyHaltedDetail)
+	}
+	q.EngineSweeps = recentSweeps(ctx, s.store)
 	ms, err := loadMachineState(ctx, s.store)
 	if err != nil {
 		return nil, err

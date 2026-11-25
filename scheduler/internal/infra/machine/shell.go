@@ -251,8 +251,19 @@ func engineUnit(unit string) error {
 // of the same name that an earlier run left (--collect removes it from now on).
 func engineStartScript(run domain.EngineRun) string {
 	words := quoteAll(run.Argv)
+	stopSec, post := 120, ""
+	if run.Container != "" {
+		// Stopping a unit ends the container CLI, not necessarily the container: its monitor
+		// process lives in a scope of its own and the container goes on holding the machine's
+		// memory. So the unit removes its container whenever it ends, however it ends
+		// (ExecStopPost runs after a kill too); the queue also stops and removes it by name and
+		// checks that it is gone. The stop time of the unit follows the container's.
+		t := max(run.StopTimeoutS, 1)
+		stopSec = t + 10
+		post = ` --property=` + quote("ExecStopPost=/usr/bin/env podman rm -f --ignore --time "+strconv.Itoa(t)+" "+run.Container)
+	}
 	return `systemctl --user reset-failed ` + run.Unit + ` 2>/dev/null; systemd-run --user --quiet --unit=` + quote(strings.TrimSuffix(run.Unit, ".service")) +
-		` --collect --property=` + quote("TimeoutStopSec=120") + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
+		` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
 }
 
 // StartEngine runs the command line as a transient user unit and returns without waiting
@@ -269,7 +280,49 @@ func (m *Shell) StartEngine(ctx context.Context, run domain.EngineRun) error {
 			return fmt.Errorf("%w (bad engine command line)", domain.ErrMachine)
 		}
 	}
+	if run.Container != "" && !domain.ValidContainerName(run.Container) {
+		return fmt.Errorf("%w (bad container name)", domain.ErrMachine)
+	}
 	_, err := m.run(ctx, engineStartScript(run), max(2*time.Minute, m.cfg.Timeout))
+	return err
+}
+
+// containersScript lists every container, one line each: name, image, state, then the two
+// engine labels, separated by tabs.
+const containersScript = `podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Label "` + domain.LabelEngine + `"}}\t{{.Label "` + domain.LabelJob + `"}}'`
+
+// Containers lists the machine's containers, running or not.
+func (m *Shell) Containers(ctx context.Context) ([]domain.EngineContainer, error) {
+	out, err := m.run(ctx, containersScript, 0)
+	if err != nil {
+		return nil, err
+	}
+	var res []domain.EngineContainer
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(f) != 5 || f[0] == "" {
+			continue
+		}
+		res = append(res, domain.EngineContainer{Name: strings.Split(f[0], ",")[0], Image: f[1], Running: f[2] == "running", Engine: f[3], Job: f[4]})
+	}
+	return res, nil
+}
+
+// StopContainer stops the container by name: SIGTERM, then SIGKILL after timeoutS seconds.
+func (m *Shell) StopContainer(ctx context.Context, name string, timeoutS int) error {
+	if !domain.ValidContainerName(name) || timeoutS < 1 || timeoutS > 600 {
+		return fmt.Errorf("%w (bad container stop)", domain.ErrMachine)
+	}
+	_, err := m.run(ctx, `podman stop --ignore -t `+strconv.Itoa(timeoutS)+` `+quote(name)+` >/dev/null 2>&1; true`, max(time.Duration(timeoutS+60)*time.Second, m.cfg.Timeout))
+	return err
+}
+
+// RemoveContainer removes the container by name, killing it first if it runs.
+func (m *Shell) RemoveContainer(ctx context.Context, name string) error {
+	if !domain.ValidContainerName(name) {
+		return fmt.Errorf("%w (bad container name)", domain.ErrMachine)
+	}
+	_, err := m.run(ctx, `podman rm -f --ignore `+quote(name)+` >/dev/null 2>&1; true`, max(2*time.Minute, m.cfg.Timeout))
 	return err
 }
 

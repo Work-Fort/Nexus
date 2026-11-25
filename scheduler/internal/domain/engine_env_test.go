@@ -135,11 +135,11 @@ func TestBuildEnvEngineArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := p.Engine("env-engine")
-	got, err := domain.BuildEngineArgv(set, job.Server)
+	got, err := domain.BuildEngineArgv(set, job.Server, "job1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"podman", "run", "--rm", "--device", "/dev/example", "--init", "--memory", "64g",
+	want := []string{"podman", "run", "--rm", "--name", "nexus-engine-job1", "--label", "nexus.engine=env-engine", "--label", "nexus.job=job1", "--device", "/dev/example", "--init", "--memory", "64g",
 		"-v", "/path/to/models/family/variant:/models:ro",
 		"-v", "/path/to/models/family/variant/tokenizer:/tokenizer:ro",
 		"-e", "EXAMPLE_CTX=65536", "-e", "EXAMPLE_MODE=fast", "-e", "EXAMPLE_MODEL_FILE=/models/weights/model.bin", "-e", "EXAMPLE_TEMP=0.7",
@@ -181,7 +181,7 @@ func TestEngineCommandAndPort(t *testing.T) {
 	set := *p.Engine("env-engine")
 	set.Command = []string{"serve", "--listen", "0.0.0.0:{port}"}
 	job, _ := domain.ParseJob(engineJob(strings.Replace(envExample, "0.7", `"0.7"`, 1)), p)
-	got, err := domain.BuildEngineArgv(&set, job.Server)
+	got, err := domain.BuildEngineArgv(&set, job.Server, "job1")
 	if err != nil {
 		t.Fatal(err)
 	}

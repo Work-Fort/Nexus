@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -368,6 +369,7 @@ func (m *Fake) StartEngine(_ context.Context, run domain.EngineRun) error {
 	if err := os.WriteFile(m.path("engine.active"), []byte(run.Unit), 0o600); err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
 	}
+	m.putContainer(fakeContainer{EngineContainer: containerOfArgv(run), Unit: run.Unit, Mock: true})
 	if _, err := os.Stat(m.path("engine_hang")); err == nil {
 		return nil
 	}
@@ -399,8 +401,138 @@ func (m *Fake) StopEngine(_ context.Context, unit string) error {
 		return nil
 	}
 	if b, err := os.ReadFile(m.path("engine.active")); err == nil && strings.TrimSpace(string(b)) == unit {
-		m.stopMock()
 		_ = os.Remove(m.path("engine.active"))
+		if _, err := os.Stat(m.path("container_survives_unit")); err == nil {
+			return nil // the unit is gone, the container and the server in it are not
+		}
+		for _, c := range m.listContainers() {
+			if c.Unit == unit {
+				m.dropContainer(c)
+			}
+		}
+		m.stopMock()
+	}
+	return nil
+}
+
+// The engine's container, as files under containers/ (one JSON file each, so that a test
+// can plant a stray one). Switches, as files in the machine's directory:
+// container_survives_unit (stopping the unit leaves the container running, with its server),
+// container_survives_stop (podman stop does not end it) and container_survives_all (nothing
+// does: podman rm -f leaves it too). Every container stop and removal is a line in engine.log.
+type fakeContainer struct {
+	domain.EngineContainer
+	Unit string `json:"unit,omitempty"`
+	Mock bool   `json:"mock,omitempty"` // the mock server stands for the server in it
+}
+
+// containerOfArgv reads the container a command line starts: the name and labels it gives
+// and the image (the first word that is not a flag of "podman run" or its value).
+func containerOfArgv(run domain.EngineRun) domain.EngineContainer {
+	c := domain.EngineContainer{Name: run.Container, Running: true}
+	withValue := map[string]bool{"--device": true, "--memory": true, "-v": true, "-e": true, "-p": true, "--name": true, "--label": true, "--group-add": true, "--ulimit": true, "--tmpfs": true}
+	for i := 2; i < len(run.Argv); i++ {
+		a := run.Argv[i]
+		switch {
+		case a == "--label" && i+1 < len(run.Argv):
+			i++
+			if k, v, ok := strings.Cut(run.Argv[i], "="); ok {
+				switch k {
+				case domain.LabelEngine:
+					c.Engine = v
+				case domain.LabelJob:
+					c.Job = v
+				}
+			}
+		case a == "--name" && i+1 < len(run.Argv):
+			i++
+			c.Name = run.Argv[i]
+		case withValue[a]:
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			c.Image = a
+			return c
+		}
+	}
+	return c
+}
+
+func (m *Fake) containerFile(name string) string {
+	return filepath.Join(m.root, "containers", name+".json")
+}
+
+func (m *Fake) putContainer(c fakeContainer) {
+	if c.Name == "" || !domain.ValidContainerName(c.Name) {
+		return
+	}
+	_ = os.MkdirAll(filepath.Join(m.root, "containers"), 0o700)
+	b, _ := json.Marshal(c)
+	_ = os.WriteFile(m.containerFile(c.Name), b, 0o600)
+}
+
+func (m *Fake) listContainers() []fakeContainer {
+	files, _ := filepath.Glob(filepath.Join(m.root, "containers", "*.json"))
+	var out []fakeContainer
+	for _, f := range files {
+		var c fakeContainer
+		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &c) == nil && c.Name != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// dropContainer removes the container; the server in it goes with it.
+func (m *Fake) dropContainer(c fakeContainer) {
+	_ = os.Remove(m.containerFile(c.Name))
+	if c.Mock {
+		m.stopMock()
+	}
+}
+
+// Containers lists the machine's containers.
+func (m *Fake) Containers(_ context.Context) ([]domain.EngineContainer, error) {
+	var out []domain.EngineContainer
+	for _, c := range m.listContainers() {
+		out = append(out, c.EngineContainer)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// StopContainer stops the container unless a switch says it does not stop.
+func (m *Fake) StopContainer(_ context.Context, name string, timeoutS int) error {
+	if !domain.ValidContainerName(name) || timeoutS < 1 {
+		return fmt.Errorf("%w: bad container stop", domain.ErrMachine)
+	}
+	m.appendLine("engine.log", "container-stop "+name)
+	for _, sw := range []string{"container_survives_stop", "container_survives_all"} {
+		if _, err := os.Stat(m.path(sw)); err == nil {
+			return nil
+		}
+	}
+	for _, c := range m.listContainers() {
+		if c.Name == name {
+			m.dropContainer(c)
+		}
+	}
+	return nil
+}
+
+// RemoveContainer removes the container unless a switch says nothing removes it.
+func (m *Fake) RemoveContainer(_ context.Context, name string) error {
+	if !domain.ValidContainerName(name) {
+		return fmt.Errorf("%w: bad container name", domain.ErrMachine)
+	}
+	m.appendLine("engine.log", "container-rm "+name)
+	if _, err := os.Stat(m.path("container_survives_all")); err == nil {
+		return nil
+	}
+	for _, c := range m.listContainers() {
+		if c.Name == name {
+			m.dropContainer(c)
+		}
 	}
 	return nil
 }

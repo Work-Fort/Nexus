@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -120,7 +121,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if set == nil {
 		return &domain.JobFailure{Code: domain.CodeEngineNotConfigured}
 	}
-	argv, err := domain.BuildEngineArgv(set, spec)
+	argv, err := domain.BuildEngineArgv(set, spec, job.ID)
 	if err != nil {
 		return &domain.JobFailure{Code: domain.CodeInvalidJob}
 	}
@@ -134,6 +135,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	run.ServerSHA, run.Engine, run.EngineImage = r.cfg.BaselineSHA, spec.Engine, ref
 	run.ServerFlags = strings.Join(domain.EngineRecord(set, spec), " ")
 	run.EngineMounts = domain.EngineMounts(set, spec)
+	run.EngineContainer = set.ContainerName(job.ID)
 	imageID, err := r.mach.ImageID(work, ref)
 	if err != nil {
 		return err
@@ -168,7 +170,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if err := r.saveMS(work); err != nil {
 		return err
 	}
-	if err := r.mach.StartEngine(work, domain.EngineRun{Unit: unit, Argv: argv}); err != nil {
+	if err := r.mach.StartEngine(work, domain.EngineRun{Unit: unit, Argv: argv, Container: set.ContainerName(job.ID), StopTimeoutS: set.StopSeconds()}); err != nil {
 		return err
 	}
 	r.log.Info("engine started for the job", "job", job.ID, "unit", unit, "image", ref)
@@ -271,32 +273,46 @@ func (r *Runner) waitEngine(ctx, work context.Context, job *domain.Job, set *dom
 // server that goes on answering, is fatal: the runner halts rather than start the baseline
 // server beside it.
 func (r *Runner) stopEngine(work context.Context) error {
+	_, err := r.stopEngineHow(work)
+	return err
+}
+
+// stopEngineHow is stopEngine that also says how the job's container went: "" when none was
+// left after the unit stopped (domain.StopClean to the caller), StopStopped when "podman
+// stop" ended it, StopForced when "podman rm -f" had to. A container of the queue's that
+// cannot be removed is fatal (engine_stop_failed): the baseline server is not started.
+func (r *Runner) stopEngineHow(work context.Context) (string, error) {
 	refs := r.engineRefs()
 	if len(refs) == 0 {
-		return nil
+		return "", nil
 	}
 	var used *domain.EngineSettings
 	for _, ref := range refs {
 		active, err := r.mach.EngineActive(work, ref.unit)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if !active {
 			continue
 		}
 		r.log.Info("stopping the engine", "unit", ref.unit, "job", r.ms.EngineJob)
 		if err := r.mach.StopEngine(work, ref.unit); err != nil {
-			return err
+			return "", err
 		}
 		if gone, err := r.engineGone(work, ref); err != nil {
-			return err
+			return "", err
 		} else if !gone {
 			r.log.Error("the engine did not stop", "unit", ref.unit)
-			return fatal(domain.CodeEngineStop)
+			return "", fatal(domain.CodeEngineStop)
 		}
 		if ref.set != nil {
 			used = ref.set
 		}
+	}
+	// the unit is gone; its container may not be: stop it by name, remove it, verify
+	how, err := r.removeContainers(work, r.ms.EngineJob, "")
+	if err != nil {
+		return how, err
 	}
 	if used == nil && r.ms.EngineJob != "" {
 		for _, ref := range refs {
@@ -310,7 +326,7 @@ func (r *Runner) stopEngine(work context.Context) error {
 		for r.srv.HealthyAt(work, used.HealthPath) {
 			if !time.Now().Before(deadline) {
 				r.log.Error("something still answers where the engine ran", "unit", used.UnitName())
-				return fatal(domain.CodeEngineStop)
+				return how, fatal(domain.CodeEngineStop)
 			}
 			time.Sleep(r.cfg.HealthPoll)
 		}
@@ -318,11 +334,11 @@ func (r *Runner) stopEngine(work context.Context) error {
 	if r.ms.EngineUnit != "" || r.ms.EngineJob != "" {
 		r.ms.EngineUnit, r.ms.EngineJob = "", ""
 		if err := r.saveMS(work); err != nil {
-			return err
+			return how, err
 		}
 		r.changes.bump()
 	}
-	return nil
+	return how, nil
 }
 
 // engineGone polls until the unit is no longer active, for as long as the engine may take
@@ -351,7 +367,22 @@ func (r *Runner) finishEngine(work context.Context, job *domain.Job) error {
 	if job.Spec.Server.Engine == "" {
 		return nil
 	}
-	return r.stopEngine(work)
+	how, err := r.stopEngineHow(work)
+	switch {
+	case err != nil && haltDetailOf(err) != "":
+		job.Run.EngineStop = domain.StopFailed
+	case err != nil:
+		return err
+	case how == "":
+		job.Run.EngineStop = domain.StopClean
+	default:
+		job.Run.EngineStop = how
+	}
+	// the record says how the engine stopped, whatever came of it
+	if uerr := r.store.UpdateJob(work, job); uerr != nil && err == nil {
+		err = uerr
+	}
+	return err
 }
 
 // engineStartup deals with an engine unit a daemon left behind. One that belongs to a job
@@ -364,7 +395,7 @@ func (r *Runner) engineStartup(work context.Context) {
 		return
 	}
 	owner := r.ms.EngineJob
-	kept := false
+	kept, keep := false, ""
 	for _, ref := range refs {
 		active, err := r.mach.EngineActive(work, ref.unit)
 		if err != nil {
@@ -377,6 +408,9 @@ func (r *Runner) engineStartup(work context.Context) {
 		if owner != "" && ref.unit == r.ms.EngineUnit && r.engineOwnerLives(work, owner) {
 			r.log.Info("the engine of a running job is kept; the job is taken over", "unit", ref.unit, "job", owner)
 			kept = true
+			if ref.set != nil {
+				keep = ref.set.ContainerName(owner) // the container of a job that goes on survives the sweep
+			}
 			continue
 		}
 		r.log.Warn("an engine unit that no job owns is running; stopping it", "unit", ref.unit, "job", owner)
@@ -388,6 +422,16 @@ func (r *Runner) engineStartup(work context.Context) {
 			r.halt(work, err)
 		}
 		return
+	}
+	// containers of the queue's that no job owns (a unit that went and left its container, one
+	// an earlier daemon lost track of) are removed; the kept job's container is spared
+	if err := r.engineSweep(work, keep); err != nil {
+		var f *domain.FatalError
+		if errors.As(err, &f) {
+			r.halt(work, err)
+			return
+		}
+		r.log.Warn("the machine's containers could not be looked at", "error", errText(err))
 	}
 	if !kept && owner != "" {
 		r.log.Info("the engine of a job is not running any more; the job starts it again", "unit", r.ms.EngineUnit, "job", owner)

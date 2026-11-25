@@ -269,6 +269,10 @@ type RunRecord struct {
 	ServedModels     []string      `json:"served_models,omitempty"`
 	ServedModelsNote string        `json:"served_models_note,omitempty"`
 	EngineMounts     []EngineMount `json:"engine_mounts,omitempty"`
+	// EngineContainer is the name of the container the engine ran in; EngineStop says how
+	// it ended (StopClean, StopStopped, StopForced or StopFailed).
+	EngineContainer string `json:"engine_container,omitempty"`
+	EngineStop      string `json:"engine_stop,omitempty"`
 	// ServerStopped: the job ran with the model server stopped.
 	ServerStopped bool `json:"server_stopped,omitempty"`
 	// RestartSeconds: how long installing the unit and restarting the server took.
@@ -448,6 +452,10 @@ type JobFilter struct {
 type QueueState struct {
 	Paused bool   `json:"paused"`
 	Halted string `json:"halted,omitempty"`
+	// HaltedDetail says what the halt's code does not (the container that could not be
+	// removed). EngineSweeps: containers the queue removed lately because no job owned them.
+	HaltedDetail string           `json:"halted_detail,omitempty"`
+	EngineSweeps []ContainerSweep `json:"engine_sweeps,omitempty"`
 	// Machine is machine.name: what the page and the notifications call this machine.
 	Machine    string `json:"machine,omitempty"`
 	OpenListen bool   `json:"open_listen"` // the daemon listens beyond loopback, without authentication

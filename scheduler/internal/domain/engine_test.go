@@ -142,11 +142,12 @@ func TestBuildEngineArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := domain.BuildEngineArgv(p.Engine(domain.EngineLlamaServer), job.Server)
+	got, err := domain.BuildEngineArgv(p.Engine(domain.EngineLlamaServer), job.Server, "job1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"podman", "run", "--rm", "--device", "/dev/kfd", "--device", "/dev/dri/renderD128",
+	want := []string{"podman", "run", "--rm", "--name", "nexus-engine-job1", "--label", "nexus.engine=llama-server", "--label", "nexus.job=job1",
+		"--device", "/dev/kfd", "--device", "/dev/dri/renderD128",
 		"--group-add", "keep-groups", "--ulimit", "memlock=-1:-1", "--tmpfs", "/root/.cache", "--tmpfs", "/tmp", "--init",
 		"--memory", "100g", "-v", "/path/to/models:/models:ro", "-p", "127.0.0.1:8080:8080",
 		"localhost/llamacpp-test:12d47ba-r2",
@@ -162,7 +163,7 @@ func TestBuildEngineArgv(t *testing.T) {
 	}
 	// without memory and flags, with a bare flag
 	min, _ := domain.ParseJob(engineJob(`{"engine":"llama-server","image_tag":"t1","flags":{"--jinja":true}}`), p)
-	got, err = domain.BuildEngineArgv(p.Engine(domain.EngineLlamaServer), min.Server)
+	got, err = domain.BuildEngineArgv(p.Engine(domain.EngineLlamaServer), min.Server, "job1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestBuildEngineArgv(t *testing.T) {
 		t.Errorf("argv: %q", got)
 	}
 	// not an engine spec
-	if _, err := domain.BuildEngineArgv(p.Engine(domain.EngineLlamaServer), domain.ServerSpec{Baseline: true}); err == nil {
+	if _, err := domain.BuildEngineArgv(p.Engine(domain.EngineLlamaServer), domain.ServerSpec{Baseline: true}, "job1"); err == nil {
 		t.Error("a baseline spec built an engine command line")
 	}
 }

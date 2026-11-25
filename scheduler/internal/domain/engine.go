@@ -55,6 +55,11 @@ type EngineSettings struct {
 	// HealthPath is the path that answers 200 when the engine is ready (503 while it loads).
 	HealthPath    string
 	HealthTimeout time.Duration
+	// StopTimeoutS: seconds a container gets to stop on SIGTERM before SIGKILL (default 30,
+	// 1 to 600). ContainerPrefix starts the names of its containers (default
+	// "nexus-engine"); see engine_container.go.
+	StopTimeoutS    int
+	ContainerPrefix string
 	// AllowedFlags: the flags a job may set. ModelFlags: those of them whose value is a
 	// model path relative to ModelsRootHost.
 	AllowedFlags []string
@@ -113,6 +118,11 @@ func (p *Policy) Engine(name string) *EngineSettings {
 type EngineRun struct {
 	Unit string
 	Argv []string
+	// Container is the name the command gives its container, StopTimeoutS how long the
+	// container gets to stop: the adapter has the unit remove the container when the unit
+	// ends, however it ends.
+	Container    string
+	StopTimeoutS int
 }
 
 // DirCheck is what the machine says of a directory under a root: whether it exists as a
@@ -133,6 +143,15 @@ type EngineControl interface {
 	StopEngine(ctx context.Context, unit string) error
 	// EngineActive reports whether the unit is running or still going down.
 	EngineActive(ctx context.Context, unit string) (bool, error)
+	// Containers lists every container on the machine, running or not, with the engine
+	// labels. The caller picks the ones that are the queue's (Policy.SplitContainers).
+	Containers(ctx context.Context) ([]EngineContainer, error)
+	// StopContainer stops the container, giving it timeoutS seconds on SIGTERM before
+	// SIGKILL; a container that is not there is not an error.
+	StopContainer(ctx context.Context, name string, timeoutS int) error
+	// RemoveContainer removes the container, killing it first if it runs (podman rm -f); a
+	// container that is not there is not an error.
+	RemoveContainer(ctx context.Context, name string) error
 }
 
 var (
@@ -219,6 +238,9 @@ func (e *EngineSettings) Validate() error {
 	}
 	if e.Name != "" && !ValidEngineName(e.Name) {
 		return fmt.Errorf("name: lower case letters, digits and single dashes, starting with a letter")
+	}
+	if err := e.validateContainer(); err != nil {
+		return err
 	}
 	if len(e.Command) > 40 {
 		return fmt.Errorf("command: at most 40 words")
@@ -309,9 +331,9 @@ func EngineRecord(e *EngineSettings, s ServerSpec) []string {
 // BuildEngineArgv builds the command line the machine runs for an engine job, from the
 // configuration and the job's spec alone:
 //
-//	podman run --rm <--device d>... <extra_run_args>... [--memory Ng] -v models:cm:ro
+//	podman run --rm --name N --label ... <--device d>... <extra_run_args>... [--memory Ng] -v models:cm:ro
 //	  <-v extra:to:ro>... <-e NAME=value>... <-p publish>... image:tag <EngineCommand>
-func BuildEngineArgv(e *EngineSettings, s ServerSpec) ([]string, error) {
+func BuildEngineArgv(e *EngineSettings, s ServerSpec, jobID string) ([]string, error) {
 	if e == nil || s.Engine == "" || s.Engine != e.Name {
 		return nil, fmt.Errorf("not a job of a configured engine")
 	}
@@ -321,7 +343,7 @@ func BuildEngineArgv(e *EngineSettings, s ServerSpec) ([]string, error) {
 	if e.JobDirMount() && !ValidModelRel(s.ModelsDir) {
 		return nil, fmt.Errorf("the engine's models_dir is missing or malformed")
 	}
-	argv := []string{"podman", "run", "--rm"}
+	argv := []string{"podman", "run", "--rm", "--name", e.ContainerName(jobID), "--label", LabelEngine + "=" + e.Name, "--label", LabelJob + "=" + jobID}
 	for _, d := range e.Devices {
 		argv = append(argv, "--device", d)
 	}

@@ -128,6 +128,11 @@ type EngineConfig struct {
 	HealthPath   string   `koanf:"health_path"`
 	// HealthTimeoutMin: minutes to wait for the engine's health (1 to 120, default 20).
 	HealthTimeoutMin float64 `koanf:"health_timeout_min"`
+	// StopTimeoutS: seconds the engine's container gets to stop on SIGTERM before SIGKILL
+	// (1 to 600, default 30). ContainerPrefix starts the names of its containers (default
+	// nexus-engine).
+	StopTimeoutS    int    `koanf:"stop_timeout_s"`
+	ContainerPrefix string `koanf:"container_prefix"`
 	// AllowedFlags: the flags a job may set. ModelFlags: those whose value is a model path
 	// relative to ModelsRootHost.
 	AllowedFlags []string `koanf:"allowed_flags"`
@@ -163,6 +168,7 @@ func (e *EngineConfig) Settings() *domain.EngineSettings {
 		Unit: e.Unit, ImageName: e.ImageName, ModelsRootHost: Expand(e.ModelsRootHost), ContainerModels: e.ContainerModels,
 		ContainerPort: e.ContainerPort, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
 		HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
+		StopTimeoutS: e.StopTimeoutS, ContainerPrefix: e.ContainerPrefix,
 		AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.ranges(),
 	}
 }
@@ -495,6 +501,10 @@ func Load(path string) (*Config, error) {
 		def(&e.ModelsMount, domain.MountRoot)
 		def(&e.ContainerModels, "/models")
 		def(&e.HealthPath, "/health")
+		def(&e.ContainerPrefix, domain.DefaultContainerPrefix)
+		if !k.Exists("engines." + key + ".stop_timeout_s") {
+			e.StopTimeoutS = domain.DefaultStopTimeoutS
+		}
 		if e.ContainerPort == 0 {
 			e.ContainerPort = 8080
 		}
@@ -632,6 +642,12 @@ func (c *Config) Validate(path string) error {
 		}
 		if e.HealthTimeoutMin < 1 || e.HealthTimeoutMin > 120 {
 			return errors.New(at + "health_timeout_min: a number of minutes from 1 to 120")
+		}
+		if e.StopTimeoutS < 1 || e.StopTimeoutS > 600 {
+			return errors.New(at + "stop_timeout_s: seconds from 1 to 600")
+		}
+		if !domain.ValidContainerPrefix(e.ContainerPrefix) {
+			return errors.New(at + "container_prefix: lower case letters, digits and dashes, starting with a letter")
 		}
 		for f, r := range e.FlagRanges {
 			if len(r) != 2 {

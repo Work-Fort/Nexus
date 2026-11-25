@@ -53,6 +53,10 @@ type Runner struct {
 	// job being installed wants them so
 	keepStopped []string
 	left        atomic.Bool // a main step was left running when the runner stopped
+	// sweepNext: an unhalt asked for the engine's containers to be removed before anything runs
+	sweepNext atomic.Bool
+	// lookalikeSeen: containers that run an engine's image without being the queue's, reported once
+	lookalikeSeen map[string]bool
 
 	// gpu: the GPU clocks (see gpuclocks.go).
 	gpu gpuState
@@ -245,6 +249,13 @@ func (r *Runner) Run(ctx context.Context) {
 			r.idle(ctx) // wait for "unhalt"; the API stays up meanwhile
 			continue
 		}
+		// an unhalt after a container that would not go: the removal is tried again first
+		if r.sweepNext.Swap(false) {
+			if err := r.engineSweep(work, ""); err != nil {
+				r.halt(work, err)
+				continue
+			}
+		}
 		worked, err := r.iterate(ctx, work)
 		if err != nil {
 			r.halt(work, err)
@@ -349,9 +360,15 @@ func (r *Runner) halt(work context.Context, err error) {
 	if errors.As(err, &fatal) {
 		code = fatal.Code
 	}
+	detail := haltDetailOf(err)
 	// whatever the code, the engine goes first: nothing may leave two servers for the port
 	if eerr := r.stopEngine(work); eerr != nil {
 		r.log.Error("the engine could not be stopped after the fatal error", "error", errText(eerr))
+		// a container that cannot be removed is the thing to look at, whatever halted the queue
+		var stuck *domain.FatalError
+		if errors.As(eerr, &stuck) && stuck.Code == domain.CodeEngineStopFailed {
+			code, detail = stuck.Code, stuck.Detail
+		}
 	}
 	if code != domain.CodeForeignUnit {
 		if _, rerr := r.restoreBaseline(work, true); rerr == nil {
@@ -367,9 +384,15 @@ func (r *Runner) halt(work context.Context, err error) {
 	if serr := r.store.SetSetting(work, keyHalted, code); serr != nil {
 		r.log.Error("set halt flag", "error", serr)
 	}
+	if serr := r.store.SetSetting(work, keyHaltedDetail, detail); serr != nil {
+		r.log.Error("set halt detail", "error", serr)
+	}
 	r.setCurrent("", "", "")
-	r.notify(work, r.cfg.Policy.DefaultTopic, "HALTED "+code, map[string]any{
-		"error": code, "installed_job": r.ms.InstalledJob, "dirty": r.ms.Dirty}, 5)
+	body := map[string]any{"error": code, "installed_job": r.ms.InstalledJob, "dirty": r.ms.Dirty}
+	if detail != "" {
+		body["error_detail"] = detail
+	}
+	r.notify(work, r.cfg.Policy.DefaultTopic, "HALTED "+code, body, 5)
 }
 
 // errText keeps machine errors short for the log: they never hold experiment output, but
@@ -705,6 +728,10 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 		if text, err := r.baselineText(work); err == nil {
 			r.ms.ImageID = r.storeImageID(work, text)
 		}
+	}
+	// a baseline is never called verified while an engine's container exists
+	if err := r.engineContainersLeft(work); err != nil {
+		return false, err
 	}
 	p, err := r.srv.Props(work)
 	if err != nil || p.TotalSlots != r.cfg.BaselineSlots || p.NCtx != r.cfg.BaselineNCtx {

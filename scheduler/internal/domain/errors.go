@@ -51,6 +51,8 @@ func (e *ValidationError) Unwrap() error { return ErrInvalidJob }
 // FatalError stops the runner. Code is a short id (foreign_unit, backup_sha_mismatch, ...).
 type FatalError struct {
 	Code string
+	// Detail says what the code alone does not (a container's name); it holds no host path.
+	Detail string
 }
 
 func (e *FatalError) Error() string { return "fatal: " + e.Code }
@@ -101,4 +103,7 @@ const (
 	CodeEngineNotConfigured = "engine_not_configured"
 	CodeEngineStop          = "engine_not_stopped"
 	CodeEngineModelsDir     = "engine_models_dir"
+	// CodeEngineStopFailed: an engine's container could not be removed (the runner halts,
+	// and the baseline server is not started beside it).
+	CodeEngineStopFailed = "engine_stop_failed"
 )

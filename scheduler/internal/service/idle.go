@@ -263,6 +263,10 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 		}
 		r.ms.Dirty, r.ms.InstalledJob, r.ms.InstalledKey = true, "", st.Server.Key()
 	}
+	// a state is never called installed while an engine's container exists
+	if err := r.engineContainersLeft(work); err != nil {
+		return false, err
+	}
 	now := time.Now().UTC()
 	r.ms.State, r.ms.StateSHA, r.ms.StateSince, r.ms.InstalledSHA = st.Name, c.sha, &now, c.sha
 	if err := r.saveMS(work); err != nil {
