@@ -400,6 +400,68 @@ func testShellEngine(t *testing.T, m domain.Machine, home string) {
 	}
 }
 
+func TestShellEngineContainer(t *testing.T) { each(t, testShellEngineContainer) }
+
+// The unit that starts an engine removes the engine's container when it ends, however it
+// ends, and its stop time follows the container's; the containers are listed with their labels
+// and stopped and removed by name, a name that is not one is refused before any shell.
+func testShellEngineContainer(t *testing.T, m domain.Machine, home string) {
+	ctx := context.Background()
+	const unit = "nexus-env-engine.service"
+	_ = os.WriteFile(filepath.Join(home, "unit-"+unit), []byte("inactive\n"), 0o600)
+	argv := []string{"podman", "run", "--rm", "--name", "nexus-engine-j1", "--label", "nexus.engine=env-engine", "localhost/img:t1"}
+	if err := m.StartEngine(ctx, domain.EngineRun{Unit: unit, Argv: argv, Container: "nexus-engine-j1", StopTimeoutS: 30}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "systemd-run.args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+	want := append([]string{"--user", "--quiet", "--unit=nexus-env-engine", "--collect", "--property=TimeoutStopSec=40",
+		"--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 30 nexus-engine-j1", "--property=Description=nexus engine", "--"}, argv...)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("systemd-run arguments:\n got %q\nwant %q", got, want)
+	}
+	if err := m.StartEngine(ctx, domain.EngineRun{Unit: unit, Argv: argv, Container: "bad name; touch x"}); err == nil {
+		t.Error("a container name with a command in it was accepted")
+	}
+
+	list := "nexus-engine-j1\tlocalhost/img:t1\trunning\tenv-engine\tj1\nother\talpine\texited\t\t\n"
+	if err := os.WriteFile(filepath.Join(home, "containers"), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := m.Containers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantC := []domain.EngineContainer{{Name: "nexus-engine-j1", Image: "localhost/img:t1", Running: true, Engine: "env-engine", Job: "j1"}, {Name: "other", Image: "alpine"}}
+	if !reflect.DeepEqual(cs, wantC) {
+		t.Errorf("containers: %+v", cs)
+	}
+	if args, _ := os.ReadFile(filepath.Join(home, "podman.ps.args")); !strings.Contains(string(args), "nexus.engine") || !strings.Contains(string(args), "nexus.job") {
+		t.Errorf("the listing does not ask for the labels: %s", args)
+	}
+	if err := m.StopContainer(ctx, "nexus-engine-j1", 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveContainer(ctx, "nexus-engine-j1"); err != nil {
+		t.Fatal(err)
+	}
+	log, _ := os.ReadFile(filepath.Join(home, "podman.log"))
+	if string(log) != "stop --ignore -t 30 nexus-engine-j1\nrm -f --ignore nexus-engine-j1\n" {
+		t.Errorf("podman calls:\n%s", log)
+	}
+	for _, bad := range []string{"", "a b", "x;y", "$(id)", "-rf"} {
+		if m.StopContainer(ctx, bad, 30) == nil || m.RemoveContainer(ctx, bad) == nil {
+			t.Errorf("the container name %q was accepted", bad)
+		}
+	}
+	if m.StopContainer(ctx, "ok", 0) == nil || m.StopContainer(ctx, "ok", 601) == nil {
+		t.Error("a stop timeout outside 1 to 600 was accepted")
+	}
+}
+
 func TestShellCheckDirs(t *testing.T) { each(t, testShellCheckDirs) }
 
 // CheckDirs reads the machine's directories with symbolic links followed: a directory is ok

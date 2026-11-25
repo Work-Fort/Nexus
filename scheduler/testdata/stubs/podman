@@ -8,4 +8,6 @@ case "$1 $2" in
   [ -n "$line" ] || exit 125
   set -- $line
   if [ -n "${2:-}" ]; then echo "$2"; else printf '%s' "$1" | sha256sum | cut -d" " -f1; fi ;;
+"ps -a") echo "$*" > "$HOME/podman.ps.args"; cat "$HOME/containers" 2>/dev/null ;; # one tab-separated line per container, as the format gives
+"stop "*|"rm "*) echo "$*" >> "$HOME/podman.log" ;;
 esac
