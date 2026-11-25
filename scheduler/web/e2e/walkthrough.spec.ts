@@ -412,7 +412,7 @@ test("12 job detail", async ({ page }) => {
   await expect(page.locator("void-alert")).toContainText("no-such-job");
 });
 
-test("13 the open-address warning", async ({ page }) => {
+test("13 the page shows no notice for an open listen address", async ({ page }) => {
   // The daemon in this walk-through listens on loopback, so the state it reports is changed
   // on the way to the page: what a daemon on another address reports (open_listen).
   await page.route("**/v1/queue", async (route) => {
@@ -421,10 +421,9 @@ test("13 the open-address warning", async ({ page }) => {
   });
   for (const hash of ["", "#/submit", "#/job/first"]) {
     await open(page, hash);
-    await expect(page.locator("void-alert[color='warning']", { hasText: "No authentication" })).toBeVisible();
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    await expect(page.locator("void-alert", { hasText: "No authentication" })).toHaveCount(0);
   }
-  await open(page);
-  await shot(page, "13-open-address-warning");
 });
 
 test("14 light and dark", async ({ page }) => {

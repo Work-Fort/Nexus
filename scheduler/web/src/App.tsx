@@ -99,14 +99,6 @@ export function App() {
             </span>
           </void-alert>
         </Show>
-        <Show when={queue()?.open_listen}>
-          <void-alert color="warning">
-            <span>
-              No authentication: this page and the API are reachable by anything that can reach this address. Anyone who can open
-              this page can submit, cancel and reorder jobs.
-            </span>
-          </void-alert>
-        </Show>
 
         <Switch fallback={<Main />}>
           <Match when={jobID()}>

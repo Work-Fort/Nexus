@@ -1043,8 +1043,8 @@ a quarter of the bytes.
 **The Gufo figure** shows the summary (image, the job it is a variant for) and a disclosure,
 "N changes", that opens the list of flags, volumes and settings.
 
-The page has no login, like the API. It shows a warning when the daemon listens on an
-address that is not loopback. It shows numbers, booleans and short ids only, never free
+The page has no login, like the API. (The daemon's log warns when it listens on an
+address that is not loopback; the page shows no notice for it.) It shows numbers, booleans and short ids only, never free
 text from the tools' output.
 
 It is built with SolidJS and the Voidable components (`@voidable/ui`, `@voidable/theme`,
@@ -1500,8 +1500,8 @@ The same steps by hand, with a daemon running (a fake machine is enough) and a f
    shows the changes), then Submit (the job's page opens).
 10. Stop the daemon. A red notice appears within half a minute; start it and the notice goes.
 11. Switch between light and dark. Every card, table and badge changes with it.
-12. On a daemon that listens on an address other than loopback, the yellow "No
-    authentication" notice is shown on every screen.
+12. On a daemon that listens on an address other than loopback, the page shows no notice
+    for it (the daemon's log warns).
 
 ## States: what the machine runs while the queue is empty
 
