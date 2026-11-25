@@ -453,6 +453,11 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 			}
 			return &struct{ Body *domain.DiskStatus }{Body: d}, nil
 		})
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/resources", OperationID: "get-resources",
+		Summary: "The resources tools may require (the daemon's resources block): for each its state (ready, not_ready, waking: the wake command was run and it is not ready yet, or unknown: not looked at yet), the last readiness check, wake and keepalive (when, result ok, exit or error, and the exit status; never any output), whether the keepalive runs now, the counts since the daemon started, the tools that require it and the jobs that wait for it (job, since, why: starting, yielded or paused). An empty list when none is configured"},
+		func(ctx context.Context, _ *struct{}) (*struct{ Body []domain.ResourceStatus }, error) {
+			return &struct{ Body []domain.ResourceStatus }{Body: svc.Resources(ctx)}, nil
+		})
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/disk/scan", OperationID: "rescan-disk", DefaultStatus: http.StatusAccepted,
 		Summary: "Start a full scan of the model roots now; it runs in the background (scan.scanning in GET /v1/disk is true until it ends). 409 \"already scanning\" while one runs"},
 		func(ctx context.Context, _ *struct{}) (*struct{ Body *domain.DiskStatus }, error) {

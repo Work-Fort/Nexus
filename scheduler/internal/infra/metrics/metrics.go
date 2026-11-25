@@ -43,6 +43,7 @@ type Metrics struct {
 	reg *prometheus.Registry
 
 	jobs, steps, spans, restarts, guards, notes, logEvents, journals, reservations *prometheus.CounterVec
+	resWakes, resKeepalives, resTimeouts                                           *prometheus.CounterVec
 	diskRefusals                                                                   prometheus.Counter
 	restartSeconds                                                                 prometheus.Histogram
 
@@ -72,6 +73,9 @@ func New(version string) *Metrics {
 	m.logEvents = counter("nexus_server_log_events_total", "Events counted in the model server's log during jobs, by event and reason.", "event", "reason")
 	m.journals = counter("nexus_server_journal_captures_total", "Saves of the model server's journal for a job's window: ok, truncated (cut at the size cap), error.", "outcome")
 	m.reservations = counter("nexus_reservations_total", "Reservations of the main lane that ended, by how: time (the deadline), grace (the owner had no job for the grace period), cancelled, unused (the deadline passed and no job of the owner had started).", "end")
+	m.resWakes = counter("nexus_resource_wakes_total", "Wake commands run for a resource, by resource and outcome (ok, failed).", "resource", "outcome")
+	m.resKeepalives = counter("nexus_resource_keepalives_total", "Keepalive commands run for a resource, by resource and outcome (ok, failed).", "resource", "outcome")
+	m.resTimeouts = counter("nexus_resource_ready_timeouts_total", "Waits that ended because a resource was not ready within ready_timeout_min.", "resource")
 	m.diskRefusals = prometheus.NewCounter(prometheus.CounterOpts{Name: "nexus_disk_low_refusals_total", Help: "Steps not started because their volume would be left below its minimum free space."})
 	m.reg.MustRegister(m.diskRefusals)
 	m.restartSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "nexus_server_restart_seconds",
@@ -123,8 +127,30 @@ func (m *Metrics) ServerJournal(outcome string) {
 }
 
 // Reservation counts one ended reservation; an unknown end counts as other.
-func (m *Metrics) Reservation(end string)  { m.reservations.WithLabelValues(id(end, "other")).Inc() }
-func (m *Metrics) DiskLowRefusal()         { m.diskRefusals.Inc() }
+func (m *Metrics) Reservation(end string) { m.reservations.WithLabelValues(id(end, "other")).Inc() }
+func (m *Metrics) DiskLowRefusal()        { m.diskRefusals.Inc() }
+
+// ResourceWake counts a wake command run; an outcome other than ok counts as failed.
+func (m *Metrics) ResourceWake(resource, outcome string) {
+	m.resWakes.WithLabelValues(id(resource, "other"), outcomeOf(outcome)).Inc()
+}
+
+// ResourceKeepalive counts a keepalive run; an outcome other than ok counts as failed.
+func (m *Metrics) ResourceKeepalive(resource, outcome string) {
+	m.resKeepalives.WithLabelValues(id(resource, "other"), outcomeOf(outcome)).Inc()
+}
+
+// ResourceReadyTimeout counts a wait that ended by its timeout.
+func (m *Metrics) ResourceReadyTimeout(resource string) {
+	m.resTimeouts.WithLabelValues(id(resource, "other")).Inc()
+}
+
+func outcomeOf(s string) string {
+	if s == "ok" {
+		return "ok"
+	}
+	return "failed"
+}
 func (m *Metrics) GuardTrip(reason string) { m.guards.WithLabelValues(id(reason, "other")).Inc() }
 
 // Notification counts one try to deliver a notification.
@@ -243,6 +269,18 @@ func (s *scrape) Collect(ch chan<- prometheus.Metric) {
 		if d.Scan.At != nil {
 			gauge(ch, "nexus_disk_scan_seconds", "How long the last full scan of the model roots took.", d.Scan.Seconds)
 		}
+	}
+
+	// the resources, when the configuration has any: ready (0 or 1, absent while not yet
+	// looked at) and the jobs that wait for each
+	for _, r := range q.Resources {
+		if !domain.ValidResourceName(r.Name) {
+			continue
+		}
+		if r.State != domain.ResourceUnknown {
+			gauge(ch, "nexus_resource_ready", "1 when a resource (resources) was ready at its last check, 0 when it was not. Absent before the first check.", flag(r.State == domain.ResourceReady), "resource", r.Name)
+		}
+		gauge(ch, "nexus_resource_waiting_jobs", "Jobs that wait for a resource: starting, or yielded until it is back.", float64(len(r.Waiting)), "resource", r.Name)
 	}
 
 	// the GPU clocks, when gpu_clocks.driver is set and usable

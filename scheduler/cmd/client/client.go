@@ -206,6 +206,7 @@ func Commands(base func() string) []*cobra.Command {
 					SubmittedAt  time.Time  `json:"submitted_at"`
 					StartedAt    *time.Time `json:"started_at"`
 					FinishedAt   *time.Time `json:"finished_at"`
+					WaitingFor   string     `json:"waiting_for"`
 				} `json:"jobs"`
 				Total int `json:"total"`
 			}
@@ -213,7 +214,7 @@ func Commands(base func() string) []*cobra.Command {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tSERVER\tLANE\tSTEPS\tWHEN (UTC)\tERROR")
+			_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tSERVER\tLANE\tSTEPS\tWHEN (UTC)\tERROR\tWAITING FOR")
 			for _, j := range page.Jobs {
 				when := j.SubmittedAt
 				if j.StartedAt != nil {
@@ -230,8 +231,8 @@ func Commands(base func() string) []*cobra.Command {
 				if len(j.ServedModels) > 0 {
 					server += " (serves " + strings.Join(j.ServedModels, ", ") + ")"
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, server, lane,
-					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error)
+				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, server, lane,
+					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error, j.WaitingFor)
 			}
 			_ = tw.Flush()
 			if page.Total > len(page.Jobs) {
@@ -627,7 +628,28 @@ The sizes of the model roots are as of the last scan (every disk.scan_minutes). 
 	diskCmd.Flags().BoolVar(&dsk.rescan, "rescan", false, "measure the model roots again now and wait for the result")
 	diskCmd.Flags().BoolVar(&dsk.asJSON, "json", false, "print the answer as JSON, sizes in bytes")
 
-	return []*cobra.Command{diskCmd, stateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
+	var res struct{ asJSON bool }
+	resourcesCmd := &cobra.Command{Use: "resources", Short: "Show the resources tools require (external hosts that sleep when idle), their state and the jobs that wait for them", Args: cobra.NoArgs,
+		Long: `Show each resource of the daemon's resources block: its state (ready, not_ready, waking or unknown), the last readiness check, wake and keepalive (when, and how it ended: never any output), the counts since the daemon started, the tools that require it and the jobs that wait for it. A job that waits for a resource is checked and the resource woken once before its first step that needs it; a tool that exits with one of the resource's yield_exits is parked and put back in line by itself once the resource is back. --json prints the answer as the API gives it.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, err := call(cmd.Context(), http.MethodGet, "/v1/resources", nil)
+			if err != nil {
+				return err
+			}
+			if res.asJSON {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), strings.TrimSpace(string(b)))
+				return nil
+			}
+			var list []domain.ResourceStatus
+			if err := json.Unmarshal(b, &list); err != nil {
+				return fmt.Errorf("resources: the answer is not understood: %w", err)
+			}
+			printResources(cmd.OutOrStdout(), list)
+			return nil
+		}}
+	resourcesCmd.Flags().BoolVar(&res.asJSON, "json", false, "print the answer as JSON")
+
+	return []*cobra.Command{diskCmd, resourcesCmd, stateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
@@ -902,4 +924,39 @@ func GPULine(g *domain.GPUQueue) string {
 		}
 	}
 	return line
+}
+
+// runText says how a command run ended: "ok", "exit 3" or "error", and when.
+func runText(r *domain.ResourceRun) string {
+	if r == nil {
+		return "never"
+	}
+	what := r.Result
+	if r.Exit != nil && r.Result == domain.RunExit {
+		what = fmt.Sprintf("exit %d", *r.Exit)
+	}
+	return what + " at " + r.At.Local().Format("15:04:05")
+}
+
+// printResources writes the resources as text.
+func printResources(w io.Writer, list []domain.ResourceStatus) {
+	if len(list) == 0 {
+		_, _ = fmt.Fprintln(w, "no resources are configured (the resources block of the configuration)")
+		return
+	}
+	for _, r := range list {
+		_, _ = fmt.Fprintf(w, "%s: %s\n", r.Name, strings.ReplaceAll(r.State, "_", " "))
+		_, _ = fmt.Fprintf(w, "  last check: %s; last wake: %s (%d wakes, %d ready timeouts)\n", runText(r.LastCheck), runText(r.LastWake), r.Wakes, r.ReadyTimeouts)
+		if r.Keepalive {
+			active := "idle: no job needs it"
+			if r.KeepaliveActive {
+				active = "running: a job needs it"
+			}
+			_, _ = fmt.Fprintf(w, "  keepalive: %s; last: %s (%d runs)\n", active, runText(r.LastKeepalive), r.Keepalives)
+		}
+		_, _ = fmt.Fprintf(w, "  waits up to %d min, checks every %d s; tools: %s\n", r.ReadyTimeoutMin, r.PollSeconds, strings.Join(r.Tools, ", "))
+		for _, j := range r.Waiting {
+			_, _ = fmt.Fprintf(w, "  waiting: %s (%s) since %s\n", j.Job, j.Why, j.Since.Local().Format("15:04:05"))
+		}
+	}
 }
