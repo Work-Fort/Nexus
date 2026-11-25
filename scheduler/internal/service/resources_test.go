@@ -53,14 +53,15 @@ func rscEnv(t *testing.T) (*env, *resRec) {
 	cmd := func(op string) []string { return []string{"/opt/example/ctl", op, "harness"} }
 	p.Resources = map[string]*domain.ResourceSettings{"harness": {
 		Name: "harness", Wake: cmd("wake"), Ready: cmd("ready"), Keepalive: cmd("keepalive"),
-		ReadyTimeout: 5 * time.Second, Poll: 30 * time.Millisecond, CommandTimeout: time.Second, KeepaliveEvery: 150 * time.Millisecond,
+		ReadyTimeout: 5 * time.Second, Poll: 30 * time.Millisecond, CommandTimeout: time.Second, WakeTimeout: 5 * time.Second, KeepaliveEvery: 150 * time.Millisecond,
 		YieldExits: []int{69},
 	}}
-	for name, yields := range map[string][]int{"needy": nil, "needy_own": {75}, "needy_both": {69}} {
+	for name, yields := range map[string][]int{"needy": nil, "needy_own": {75}, "needy_both": {69}, "needy_bg": nil} {
 		tool := testkit.FakeTool(true)
 		tool.Requires, tool.YieldExits = []string{"harness"}, yields
 		p.Tools[name] = tool
 	}
+	p.BackgroundTools = append(p.BackgroundTools, "needy_bg")
 	e.cfg.ResourceTick = 10 * time.Millisecond
 	e.build()
 	return e, rec
@@ -550,10 +551,186 @@ func TestResourceKeepaliveOnlyForJobsThatNeedIt(t *testing.T) {
 func TestResourceFormatListsTheRequirement(t *testing.T) {
 	e, _ := rscEnv(t)
 	f := e.svc.Describe(context.Background())
-	if len(f.Resources) != 1 || f.Resources[0].Name != "harness" || strings.Join(f.Resources[0].Tools, ",") != "needy,needy_both,needy_own" {
+	if len(f.Resources) != 1 || f.Resources[0].Name != "harness" || strings.Join(f.Resources[0].Tools, ",") != "needy,needy_bg,needy_both,needy_own" {
 		t.Errorf("resources: %+v", f.Resources)
 	}
 	if got := fmt.Sprint(f.Tools["needy"].Requires); got != "[harness]" {
 		t.Errorf("requires: %s", got)
+	}
+}
+
+// withoutWake makes the resource one that has only a ready command.
+func (e *env) withoutWake(timeout time.Duration) {
+	e.t.Helper()
+	set := e.cfg.Policy.Resources["harness"]
+	set.Wake = nil
+	if timeout > 0 {
+		set.ReadyTimeout = timeout
+	}
+	e.build()
+}
+
+// A wake command that blocks until the host answers does not hold the wait: ready is polled
+// meanwhile and the job runs as soon as it says yes, while the wake command still runs.
+func TestResourceSlowWakeDoesNotHoldTheWait(t *testing.T) {
+	e, rec := rscEnv(t)
+	e.resPut("wake_delay", "4")
+	e.resPut("ready_after", "3")
+	e.submit(e.needy("s1", "needy", 0))
+	start := time.Now()
+	e.run(e.is("s1", domain.JobDone), nil)
+	if d := time.Since(start); d > 3500*time.Millisecond {
+		t.Errorf("the job took %v: it waited for the wake command", d)
+	}
+	s1 := e.job("s1")
+	eq(t, "state", s1.State, domain.JobDone)
+	eq(t, "wake calls", e.resCalls("wake"), 1)
+	if w := s1.Run.ResourceWaits; len(w) != 1 || w[0].Outcome != domain.WaitReady || w[0].Wakes != 1 || w[0].WakeExit != nil {
+		t.Errorf("waits (the wake had not returned): %+v", w)
+	}
+	// the daemon's end killed the wake command: nothing is recorded for it
+	if w, _, _ := rec.counts(); w != 0 {
+		t.Errorf("wakes counted: %d", w)
+	}
+}
+
+// A wake command that fails does not end the wait: ready says yes later and the job runs.
+func TestResourceFailedWakeAndReadyLaterSucceeds(t *testing.T) {
+	e, rec := rscEnv(t)
+	e.resPut("wake_fails", "1")
+	e.submit(e.needy("w1", "needy", 0))
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		e.resPut("ready", "1")
+	}()
+	e.run(e.is("w1", domain.JobDone), nil)
+	w1 := e.job("w1")
+	eq(t, "state", w1.State, domain.JobDone)
+	if w := w1.Run.ResourceWaits; len(w) != 1 || w[0].Outcome != domain.WaitReady || w[0].Wakes != 1 || w[0].WakeExit == nil || *w[0].WakeExit != 1 {
+		t.Errorf("waits: %+v", w)
+	}
+	if w, _, _ := rec.counts(); w != 1 || rec.wakeFails != 1 {
+		t.Errorf("wakes %d, failed %d", w, rec.wakeFails)
+	}
+	st := e.status()
+	if st.LastWake == nil || st.LastWake.Exit == nil || *st.LastWake.Exit != 1 {
+		t.Errorf("last wake: %+v", st.LastWake)
+	}
+}
+
+// One wake command serves every job that waits for the resource: a main job and a background
+// job wait together and the wake command is started once.
+func TestResourceOneWakeForTwoWaitingJobs(t *testing.T) {
+	e, _ := rscEnv(t)
+	e.resPut("wake_delay", "1")
+	e.resPut("ready_after", "1000")
+	e.submit(e.needy("m1", "needy", 0))
+	e.submit(fmt.Sprintf(`{"id":"b1","owner":"tester","lane":"background","steps":[{"tool":"needy_bg","args":["exp1","--marker",%q,"--ignore-server","--needs",%q]}]}`, e.marker, e.resPath("ready")))
+	both := false
+	e.run(func() bool {
+		if !both && len(e.status().Waiting) == 2 {
+			both = true
+			time.Sleep(1200 * time.Millisecond) // the wake command has returned by now: no second one
+			e.resPut("ready", "1")
+		}
+		return e.is("m1", domain.JobDone)() && e.is("b1", domain.JobDone)()
+	}, nil)
+	if !both {
+		t.Fatal("the two jobs were never seen waiting together")
+	}
+	eq(t, "wake calls", e.resCalls("wake"), 1)
+	eq(t, "m1", e.job("m1").State, domain.JobDone)
+	eq(t, "b1", e.job("b1").State, domain.JobDone)
+}
+
+// A resource without a wake command: the wait polls until it is ready by itself, with one post
+// that says nothing will wake it.
+func TestResourceWithoutWakeBecomesReadyByItself(t *testing.T) {
+	e, rec := rscEnv(t)
+	e.withoutWake(0)
+	e.submit(e.needy("n1", "needy", 0))
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		e.resPut("ready", "1")
+	}()
+	e.run(e.is("n1", domain.JobDone), nil)
+	n1 := e.job("n1")
+	eq(t, "state", n1.State, domain.JobDone)
+	eq(t, "wake calls", e.resCalls("wake"), 0)
+	if w := n1.Run.ResourceWaits; len(w) != 1 || w[0].Outcome != domain.WaitReady || w[0].Wakes != 0 || w[0].Checks < 2 {
+		t.Errorf("waits: %+v", w)
+	}
+	if w, _, _ := rec.counts(); w != 0 {
+		t.Errorf("wakes counted: %d", w)
+	}
+	eq(t, "posts", count(e.note.titles(), "nexus waiting for harness; nothing configured to wake it"), 1)
+	if st := e.status(); st.HasWake || st.State != domain.ResourceReady {
+		t.Errorf("status: %+v", st)
+	}
+}
+
+// Without a wake command a host that never comes up ends the wait in resource_unavailable,
+// with exactly one post about the wait and one about the failure; the queue goes on.
+func TestResourceWithoutWakeNeverReady(t *testing.T) {
+	e, rec := rscEnv(t)
+	e.withoutWake(400 * time.Millisecond)
+	e.resPut("never", "1")
+	e.submit(e.needy("u1", "needy", 5))
+	e.add("u2", base, 1)
+	e.runAll()
+	u1 := e.job("u1")
+	eq(t, "state", u1.State, domain.JobFailed)
+	eq(t, "error", u1.Error, domain.CodeResourceUnavailable)
+	if !strings.Contains(u1.Run.ErrorDetail, "no wake command is configured") || !strings.Contains(u1.Run.ErrorDetail, "resource harness") {
+		t.Errorf("detail: %q", u1.Run.ErrorDetail)
+	}
+	eq(t, "wait posts", count(e.note.titles(), "nexus waiting for harness; nothing configured to wake it"), 1)
+	eq(t, "failure posts", count(e.note.titles(), "nexus resource not ready u1"), 1)
+	eq(t, "halted", e.halted(), "")
+	eq(t, "u2", e.job("u2").State, domain.JobDone)
+	eq(t, "wake calls", e.resCalls("wake"), 0)
+	if _, _, to := rec.counts(); to != 1 {
+		t.Errorf("timeouts counted: %d", to)
+	}
+	eq(t, "state", e.status().State, domain.ResourceNotReady)
+}
+
+// A yield of a resource without a wake command: the job is parked, the queue polls ready and
+// puts the job back in line when it is ready by itself.
+func TestResourceWithoutWakeYieldResumes(t *testing.T) {
+	e, _ := rscEnv(t)
+	e.withoutWake(0)
+	e.resPut("ready", "1")
+	e.submit(e.needy("v1", "needy", 0, "--exit-first", "69", "--lose", e.resPath("ready")))
+	paused := false
+	e.run(func() bool {
+		if j := e.job("v1"); j.State == domain.JobPaused && !paused {
+			paused = true
+			eq(t, "waiting_for", j.WaitingFor, "harness")
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				e.resPut("ready", "1")
+			}()
+		}
+		return e.is("v1", domain.JobDone)()
+	}, nil)
+	if !paused {
+		t.Fatal("the job never yielded")
+	}
+	v1 := e.job("v1")
+	eq(t, "yields", v1.Run.Yields, 1)
+	eq(t, "wake calls", e.resCalls("wake"), 0)
+	eq(t, "posts", count(e.note.titles(), "nexus waiting for harness; nothing configured to wake it"), 1)
+}
+
+// A resource that has no wake command is reported as such in the queue's resources.
+func TestResourceStatusSaysNoWakeCommand(t *testing.T) {
+	e, _ := rscEnv(t)
+	if !e.status().HasWake {
+		t.Error("a resource with a wake command says it has none")
+	}
+	e.withoutWake(0)
+	if e.status().HasWake {
+		t.Error("a resource without a wake command says it has one")
 	}
 }

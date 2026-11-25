@@ -26,17 +26,20 @@ import (
 type resourceEntry struct {
 	set *domain.ResourceSettings
 
-	mu       sync.Mutex
-	seen     bool // a readiness check has run
-	ready    bool // its result
-	wakeAt   time.Time
-	check    *domain.ResourceRun
-	wake     *domain.ResourceRun
-	keep     *domain.ResourceRun
-	keepOn   bool
-	wakes    int
-	keeps    int
-	timeouts int
+	mu     sync.Mutex
+	seen   bool // a readiness check has run
+	ready  bool // its result
+	wakeAt time.Time
+	// wakeRunning: the wake command runs now (at most one per resource, shared by every
+	// job that waits for it); it runs in the background and a wait does not depend on it.
+	wakeRunning bool
+	check       *domain.ResourceRun
+	wake        *domain.ResourceRun
+	keep        *domain.ResourceRun
+	keepOn      bool
+	wakes       int
+	keeps       int
+	timeouts    int
 	// waiters: the jobs that wait now, in this process (a job parked for the resource is
 	// found in the store instead).
 	waiters map[string]domain.ResourceWaiter
@@ -49,6 +52,9 @@ type resourceSet struct {
 	names   []string
 	tick    time.Duration
 	wg      sync.WaitGroup
+	// ctx is the daemon's: a wake command runs under it, so that a cancelled job or a paused
+	// queue does not kill it (starting a host is harmless), and the daemon's end does.
+	ctx context.Context
 }
 
 func newResourceSet(r *Runner) *resourceSet {
@@ -69,6 +75,7 @@ func newResourceSet(r *Runner) *resourceSet {
 // start runs the loops that park, wake and keep alive; they end with ctx, and wait does
 // not return before they have.
 func (rs *resourceSet) start(ctx, work context.Context) {
+	rs.ctx = ctx
 	for _, n := range rs.names {
 		e := rs.entries[n]
 		rs.wg.Add(1)
@@ -105,7 +112,11 @@ func oneLine(s string) string {
 // runCommand runs one of the resource's commands and says how it ended. A run that ctx cut
 // short is not a result and returns nil.
 func (rs *resourceSet) runCommand(ctx context.Context, e *resourceEntry, kind string, argv []string) *domain.ResourceRun {
-	exit, err := rs.r.mach.Run(ctx, argv, e.set.CommandTimeout)
+	limit := e.set.CommandTimeout
+	if kind == "wake" {
+		limit = e.set.WakeTimeout
+	}
+	exit, err := rs.r.mach.Run(ctx, argv, limit)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -142,32 +153,67 @@ func (rs *resourceSet) checkReady(ctx context.Context, e *resourceEntry) (ready,
 	return run.Result == domain.RunOK, true
 }
 
-// wakeOnce runs the wake command unless this episode's wake is still current (it was run
-// less than ready_timeout ago and the resource has not been seen up since). It returns the
-// run, or nil when none was made.
-func (rs *resourceSet) wakeOnce(ctx context.Context, e *resourceEntry) *domain.ResourceRun {
+// startWake starts the wake command in the background, unless the resource has none, one runs
+// already, or this episode's wake was started less than ready_timeout ago and the resource has
+// not been seen up since. It reports whether it started one. A wait polls ready meanwhile and
+// is over as soon as ready says so, whether or not the wake command has returned.
+func (rs *resourceSet) startWake(e *resourceEntry) bool {
+	if !e.set.HasWake() {
+		return false
+	}
 	e.mu.Lock()
-	if !e.wakeAt.IsZero() && time.Since(e.wakeAt) < e.set.ReadyTimeout {
+	if e.wakeRunning || (!e.wakeAt.IsZero() && time.Since(e.wakeAt) < e.set.ReadyTimeout) {
 		e.mu.Unlock()
-		return nil
+		return false
 	}
-	e.wakeAt = time.Now()
+	e.wakeAt, e.wakeRunning = time.Now(), true
 	e.mu.Unlock()
-	run := rs.runCommand(ctx, e, "wake", e.set.Wake)
-	if run == nil {
-		return nil
+	ctx := rs.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	e.mu.Lock()
-	e.wake, e.wakes = run, e.wakes+1
-	e.mu.Unlock()
-	outcome := "ok"
-	if run.Result != domain.RunOK {
-		outcome = "failed"
-	}
-	rs.r.rec.ResourceWake(e.set.Name, outcome)
-	rs.r.log.Info("resource wake requested", "resource", e.set.Name, "result", run.Result)
+	rs.wg.Add(1)
+	go func() {
+		defer rs.wg.Done()
+		run := rs.runCommand(ctx, e, "wake", e.set.Wake)
+		e.mu.Lock()
+		e.wakeRunning = false
+		if run != nil {
+			e.wake, e.wakes = run, e.wakes+1
+		}
+		e.mu.Unlock()
+		if run != nil {
+			outcome := "ok"
+			if run.Result != domain.RunOK {
+				outcome = "failed"
+			}
+			rs.r.rec.ResourceWake(e.set.Name, outcome)
+			rs.r.log.Info("resource wake command ended", "resource", e.set.Name, "result", run.Result)
+		}
+		rs.r.changes.bump()
+	}()
+	rs.r.log.Info("resource wake started", "resource", e.set.Name)
 	rs.r.changes.bump()
-	return run
+	return true
+}
+
+// wakeText says in words what the wake command did, for a job's error detail.
+func (e *resourceEntry) wakeText() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case !e.set.HasWake():
+		return "no wake command is configured"
+	case e.wakeRunning:
+		return "the wake command was still running"
+	case e.wake == nil:
+		return "the wake command was not run"
+	case e.wake.Result == domain.RunExit && e.wake.Exit != nil:
+		return fmt.Sprintf("the wake command failed (exit %d)", *e.wake.Exit)
+	case e.wake.Result == domain.RunError:
+		return "the wake command could not be run or ran out of time"
+	}
+	return "the wake command ended ok"
 }
 
 // gone records that a resource went away (a tool said so): its next wait starts a new episode.
@@ -188,7 +234,7 @@ type waitResult struct {
 	Wakes   int
 	// WakeExit: the exit status of the wake command this wait ran, when it had one.
 	WakeExit *int
-	// WakeFailed: the wake command this wait ran did not succeed.
+	// WakeFailed: the wake command this wait started ended and did not succeed.
 	WakeFailed bool
 }
 
@@ -196,7 +242,7 @@ type waitResult struct {
 // is not ready, and checks again every poll interval until ready_timeout. stop is asked every
 // tick and ends the wait at once (and the command running) when it names a reason. who
 // registers the wait in the resource's list of waiting jobs (nil: not listed).
-func (rs *resourceSet) ensure(ctx context.Context, e *resourceEntry, who *domain.ResourceWaiter, stop func() string) waitResult {
+func (rs *resourceSet) ensure(ctx context.Context, e *resourceEntry, who *domain.ResourceWaiter, stop func() string, noWake func()) waitResult {
 	start := time.Now()
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -234,6 +280,12 @@ func (rs *resourceSet) ensure(ctx context.Context, e *resourceEntry, who *domain
 	res := waitResult{}
 	finish := func(outcome string) waitResult {
 		res.Outcome, res.Waited = outcome, time.Since(start)
+		// the wake command this wait started, when it has ended by now
+		e.mu.Lock()
+		if res.Wakes > 0 && !e.wakeRunning && e.wake != nil && !e.wake.At.Before(start) {
+			res.WakeExit, res.WakeFailed = e.wake.Exit, e.wake.Result != domain.RunOK
+		}
+		e.mu.Unlock()
 		return res
 	}
 	interrupted := func() waitResult {
@@ -260,11 +312,10 @@ func (rs *resourceSet) ensure(ctx context.Context, e *resourceEntry, who *domain
 		}
 		if !woken && time.Now().Before(deadline) {
 			woken = true
-			if run := rs.wakeOnce(wctx, e); run != nil {
+			if rs.startWake(e) {
 				res.Wakes++
-				res.WakeExit, res.WakeFailed = run.Exit, run.Result != domain.RunOK
-			} else if wctx.Err() != nil {
-				return interrupted()
+			} else if !e.set.HasWake() && noWake != nil {
+				noWake() // one post per wait: nothing will start the host
 			}
 		}
 		if !time.Now().Before(deadline) {
@@ -313,6 +364,7 @@ type jobWaits struct {
 	r       *Runner
 	job     *domain.Job
 	stop    func() string
+	work    context.Context
 	why     string
 	ready   map[string]bool
 	pending map[string]chan waitResult
@@ -326,7 +378,7 @@ func (r *Runner) newJobWaits(ctx, work context.Context, job *domain.Job, why str
 		return nil
 	}
 	wctx, cancel := context.WithCancel(ctx)
-	return &jobWaits{rs: r.res, r: r, job: job, stop: r.waitStop(work, job), why: why, ready: map[string]bool{}, pending: map[string]chan waitResult{}, cancel: cancel, ctx: wctx}
+	return &jobWaits{rs: r.res, r: r, job: job, stop: r.waitStop(work, job), work: work, why: why, ready: map[string]bool{}, pending: map[string]chan waitResult{}, cancel: cancel, ctx: wctx}
 }
 
 // stepNames returns the resources step i needs.
@@ -363,7 +415,8 @@ func (w *jobWaits) launch(name string) {
 	w.pending[name] = ch
 	e := w.rs.entries[name]
 	who := &domain.ResourceWaiter{Job: w.job.ID, Since: time.Now().UTC(), Why: "starting"}
-	go func() { ch <- w.rs.ensure(w.ctx, e, who, w.stop) }()
+	noWake := func() { w.r.notifyNoWake(w.work, w.job, name) }
+	go func() { ch <- w.rs.ensure(w.ctx, e, who, w.stop, noWake) }()
 }
 
 // abort ends the waits that still run (the job ends or stops before they are needed).
@@ -442,19 +495,17 @@ func waitedText(d time.Duration) string {
 // resourceTimedOut records, on the job and in a post, that a resource was not ready in time.
 // The queue is not halted: the next job may not need the resource.
 func (r *Runner) resourceTimedOut(work context.Context, job *domain.Job, name string, res waitResult) {
-	wake := "the wake command was not run again (an earlier wake was still current)"
-	switch {
-	case res.Wakes > 0 && res.WakeFailed && res.WakeExit != nil:
-		wake = fmt.Sprintf("the wake command failed (exit %d)", *res.WakeExit)
-	case res.Wakes > 0 && res.WakeFailed:
-		wake = "the wake command could not be run"
-	case res.Wakes > 0:
-		wake = "the wake command was run"
-	}
+	wake := r.res.entries[name].wakeText()
 	job.Run.ErrorDetail = fmt.Sprintf("resource %s was not ready after waiting %s (%d checks; %s)", name, waitedText(res.Waited), res.Checks, wake)
 	r.log.Warn("job failed: resource not ready", "job", job.ID, "resource", name, "waited_s", int(res.Waited.Seconds()))
 	r.notify(work, job.Spec.Notify.Topic, "resource not ready "+job.ID, laneBody(map[string]any{"job": job.ID, "resource": name,
 		"waited_s": int(res.Waited.Seconds()), "checks": res.Checks, "error": domain.CodeResourceUnavailable}, job), 4)
+}
+
+// notifyNoWake posts, once per wait, that the job waits for a resource that has no wake command.
+func (r *Runner) notifyNoWake(work context.Context, job *domain.Job, name string) {
+	r.log.Info("waiting for a resource that has no wake command", "job", job.ID, "resource", name)
+	r.notify(work, job.Spec.Notify.Topic, "waiting for "+name+"; nothing configured to wake it", laneBody(map[string]any{"job": job.ID, "resource": name}, job), 3)
 }
 
 // parkForWait parks a job whose wait the paused queue stopped: it is paused with the server
@@ -527,7 +578,12 @@ func (rs *resourceSet) parkLoop(ctx, work context.Context, e *resourceEntry) {
 			}
 			return ""
 		}
-		res := rs.ensure(ctx, e, nil, stop)
+		noWake := func() {
+			if parked := rs.parkedFor(work, name); len(parked) > 0 {
+				rs.r.notifyNoWake(work, parked[0], name)
+			}
+		}
+		res := rs.ensure(ctx, e, nil, stop, noWake)
 		switch res.Outcome {
 		case domain.WaitReady:
 			for _, j := range rs.parkedFor(work, name) {
@@ -714,14 +770,14 @@ func (rs *resourceSet) status(ctx context.Context) []domain.ResourceStatus {
 	for _, n := range rs.names {
 		e := rs.entries[n]
 		e.mu.Lock()
-		st := domain.ResourceStatus{Name: n, State: domain.ResourceUnknown, LastCheck: e.check, LastWake: e.wake, LastKeepalive: e.keep,
+		st := domain.ResourceStatus{Name: n, State: domain.ResourceUnknown, LastCheck: e.check, LastWake: e.wake, LastKeepalive: e.keep, HasWake: e.set.HasWake(),
 			Keepalive: len(e.set.Keepalive) > 0, KeepaliveActive: e.keepOn, Wakes: e.wakes, Keepalives: e.keeps, ReadyTimeouts: e.timeouts,
 			ReadyTimeoutMin: int(e.set.ReadyTimeout / time.Minute), PollSeconds: int(e.set.Poll / time.Second), Tools: tools[n], Waiting: []domain.ResourceWaiter{}}
 		switch {
 		case !e.seen:
 		case e.ready:
 			st.State = domain.ResourceReady
-		case !e.wakeAt.IsZero() && time.Since(e.wakeAt) < e.set.ReadyTimeout:
+		case e.wakeRunning || (e.set.HasWake() && !e.wakeAt.IsZero() && time.Since(e.wakeAt) < e.set.ReadyTimeout):
 			st.State = domain.ResourceWaking
 		default:
 			st.State = domain.ResourceNotReady

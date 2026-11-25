@@ -22,6 +22,8 @@ import (
 //	ready_after      a number N: after a wake, the Nth ready check finds it up (default 1)
 //	never            exists: it never comes up (a wake does not start it)
 //	wake_fails       exists: wake exits 1 and starts nothing
+//	wake_delay       seconds (a number): wake returns only after this long, as a command
+//	                 that blocks until the host answers does
 //	keepalive_fails  exists: keepalive exits 1
 //	ready_error      exists: ready cannot be run at all (an error, no exit status)
 //	calls.log        one line per command run: "wake", "ready 0", "ready 1", "keepalive 0"...
@@ -50,6 +52,34 @@ func (m *Fake) resLog(name, line string) {
 	m.appendLine(filepath.Join("resources", name, "calls.log"), line)
 }
 
+// wake simulates the wake command. It starts the host at once and, with wake_delay, returns
+// only after that many seconds (the real command blocks until the host answers); the machine
+// is not locked meanwhile, so readiness checks go on. A run that ctx ends returns an error.
+func (m *Fake) wake(ctx context.Context, name string) (int, error) {
+	m.mu.Lock()
+	m.resLog(name, "wake")
+	fails := m.resHas(name, "wake_fails")
+	if !fails && !m.resHas(name, "never") && !m.resHas(name, "ready") {
+		m.resPut(name, "waking", "1")
+		m.resPut(name, "polls", "0")
+	}
+	delay, _ := strconv.ParseFloat(m.resRead(name, "wake_delay"), 64)
+	m.mu.Unlock()
+	if delay > 0 {
+		t := time.NewTimer(time.Duration(delay * float64(time.Second)))
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return -1, ctx.Err()
+		}
+	}
+	if fails {
+		return 1, nil
+	}
+	return 0, nil
+}
+
 // Run implements domain.ResourceCommands for the fake machine.
 func (m *Fake) Run(ctx context.Context, argv []string, _ time.Duration) (int, error) {
 	if err := ctx.Err(); err != nil {
@@ -59,19 +89,12 @@ func (m *Fake) Run(ctx context.Context, argv []string, _ time.Duration) (int, er
 		return 127, nil // not a command the fake knows
 	}
 	op, name := argv[1], argv[2]
+	if op == "wake" {
+		return m.wake(ctx, name)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch op {
-	case "wake":
-		m.resLog(name, "wake")
-		if m.resHas(name, "wake_fails") {
-			return 1, nil
-		}
-		if !m.resHas(name, "never") && !m.resHas(name, "ready") {
-			m.resPut(name, "waking", "1")
-			m.resPut(name, "polls", "0")
-		}
-		return 0, nil
 	case "ready":
 		if m.resHas(name, "ready_error") {
 			return -1, errors.New("not started")
