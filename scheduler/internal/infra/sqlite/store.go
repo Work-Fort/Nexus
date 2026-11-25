@@ -105,6 +105,7 @@ func scanJob(row scanner) (*domain.Job, error) {
 	if err := json.Unmarshal([]byte(run), &j.Run); err != nil {
 		return nil, fmt.Errorf("stored run record of %s: %w", j.ID, err)
 	}
+	j.SyncWaiting()
 	return &j, nil
 }
 

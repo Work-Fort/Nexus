@@ -74,6 +74,9 @@ type Tool struct {
 	// YieldExits: exit statuses that mean "temporary failure, run me again": the step
 	// yields (its job is parked, to be resumed) instead of failing. Empty: none.
 	YieldExits []int `json:"yield_exits,omitempty"`
+	// Requires names the resources (the configuration's resources block) that must be ready
+	// before a step of this tool starts. See resource.go.
+	Requires []string `json:"requires,omitempty"`
 }
 
 // YieldsOn reports whether an exit status of the tool is one of its yield_exits.
@@ -120,6 +123,9 @@ type Policy struct {
 	// Engines: the model-server engines a job may ask for, by name (the config's engines
 	// block). A name that is not here is refused.
 	Engines map[string]*EngineSettings
+	// Resources: the external hosts a tool may require, by name (the config's resources
+	// block). Empty: none.
+	Resources map[string]*ResourceSettings
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -909,6 +915,9 @@ type JobFormat struct {
 	BackgroundSlots int      `json:"background_slots"`
 	// Engines: the model-server engines this daemon is configured for (none: absent).
 	Engines []EngineInfo `json:"engines,omitempty"`
+	// Resources: the resources this daemon is configured for and the tools that require
+	// each (none: absent).
+	Resources []ResourceInfo `json:"resources,omitempty"`
 }
 
 // EngineInfo describes a configured engine to the clients that write jobs. It holds no path
@@ -1005,6 +1014,7 @@ func DescribeFormat(p *Policy) JobFormat {
 		BackgroundTools:  p.BackgroundTools,
 		BackgroundSlots:  p.BackgroundSlots,
 		Engines:          p.engineInfos(),
+		Resources:        p.resourceInfos(),
 	}
 }
 

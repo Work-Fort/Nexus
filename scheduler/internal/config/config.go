@@ -57,6 +57,39 @@ type Tool struct {
 	// YieldExits: exit statuses (1 to 255, at most 8, no duplicates) with which the tool
 	// says "temporary failure, run me again": the step yields instead of failing.
 	YieldExits []int `koanf:"yield_exits"`
+	// Requires: the names of resources (see Resources) that must be ready before a step of
+	// this tool starts.
+	Requires []string `koanf:"requires"`
+}
+
+// ResourceConfig is one entry of the resources map: an external host a tool may require
+// (see README, "Resources").
+type ResourceConfig struct {
+	// Wake and Ready: argument lists (an absolute program first, no shell). Wake requests
+	// the start and returns; Ready exits 0 when the resource is ready. Keepalive (optional)
+	// keeps it from sleeping.
+	Wake      []string `koanf:"wake"`
+	Ready     []string `koanf:"ready"`
+	Keepalive []string `koanf:"keepalive"`
+	// ReadyTimeoutMin: how long a wait lasts (1 to 120). PollSeconds: the time between two
+	// readiness checks (5 to 600, default 30). CommandTimeoutS: every command run is killed
+	// after this (1 to 600, default 60). KeepaliveMinutes: the time between two keepalive
+	// runs (1 to 120, default 10).
+	ReadyTimeoutMin  int `koanf:"ready_timeout_min"`
+	PollSeconds      int `koanf:"poll_seconds"`
+	CommandTimeoutS  int `koanf:"command_timeout_s"`
+	KeepaliveMinutes int `koanf:"keepalive_minutes"`
+	// YieldExits: exit statuses of a tool that requires this resource and that mean "the
+	// resource went away" (1 to 255, at most 8, no duplicates).
+	YieldExits []int `koanf:"yield_exits"`
+}
+
+// Settings is the entry as the domain takes it.
+func (r *ResourceConfig) Settings(name string) *domain.ResourceSettings {
+	return &domain.ResourceSettings{Name: name, Wake: r.Wake, Ready: r.Ready, Keepalive: r.Keepalive,
+		ReadyTimeout: time.Duration(r.ReadyTimeoutMin) * time.Minute, Poll: time.Duration(r.PollSeconds) * time.Second,
+		CommandTimeout: time.Duration(r.CommandTimeoutS) * time.Second, KeepaliveEvery: time.Duration(r.KeepaliveMinutes) * time.Minute,
+		YieldExits: r.YieldExits}
 }
 
 // EnvRuleConfig is the rule for the value of an allowed environment variable: exactly one
@@ -291,8 +324,10 @@ type Config struct {
 	// Engines: model servers other than the baseline's that a job may run instead of it (see
 	// README, "Engines"), by key. An engine that is absent is off: a job that asks for it is
 	// refused.
-	Engines     map[string]*EngineConfig `koanf:"engines"`
-	ResultsRoot string                   `koanf:"results_root"`
+	Engines map[string]*EngineConfig `koanf:"engines"`
+	// Resources: external hosts that tools may require (see README, "Resources"), by name.
+	Resources   map[string]*ResourceConfig `koanf:"resources"`
+	ResultsRoot string                     `koanf:"results_root"`
 	Ntfy        struct {
 		URLFile  string `koanf:"url_file"`
 		URL      string `koanf:"url"`
@@ -512,6 +547,27 @@ func Load(path string) (*Config, error) {
 			e.HealthTimeoutMin = 20
 		}
 	}
+	for name, r := range c.Resources {
+		if r == nil {
+			r = &ResourceConfig{}
+			c.Resources[name] = r
+		}
+		// a value written as 0 is not "absent": Validate refuses it (-1 stands for it)
+		defInt := func(field *int, key string, v int) {
+			switch {
+			case !k.Exists("resources." + name + "." + key):
+				*field = v
+			case *field == 0:
+				*field = -1
+			}
+		}
+		defInt(&r.PollSeconds, "poll_seconds", domain.DefaultResourcePollS)
+		defInt(&r.CommandTimeoutS, "command_timeout_s", domain.DefaultResourceCommandS)
+		defInt(&r.KeepaliveMinutes, "keepalive_minutes", domain.DefaultResourceKeepaliveM)
+		if k.Exists("resources."+name+".ready_timeout_min") && r.ReadyTimeoutMin == 0 {
+			r.ReadyTimeoutMin = -1
+		}
+	}
 	def(&c.DB, filepath.Join(DataDir(), Name+".db"))
 	def(&c.LogLevel, "info")
 	for _, p := range []*string{&c.Machine.SSHWrapper, &c.Machine.FakeRoot, &c.ResultsRoot, &c.Ntfy.URLFile, &c.Ntfy.SinkFile, &c.DB} {
@@ -674,6 +730,9 @@ func (c *Config) Validate(path string) error {
 			return errors.New(at + "unit: must be a unit of its own, not the model server's service or a companion")
 		}
 	}
+	if err := c.validateResources(); err != nil {
+		return err
+	}
 	if err := c.DiskSettings().Validate(); err != nil {
 		return errors.New("config: " + err.Error())
 	}
@@ -802,7 +861,8 @@ func (c *Config) Policy() *domain.Policy {
 		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
 			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow,
 			NoServer: t.NeedsServer != nil && !*t.NeedsServer, BuildsImages: t.BuildsImages,
-			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second), StallMinutes: t.StallMinutes, YieldExits: t.YieldExits}
+			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second), StallMinutes: t.StallMinutes, YieldExits: t.YieldExits,
+			Requires: t.Requires}
 	}
 	return &domain.Policy{
 		Tools: tools, ProtectedFlags: c.Limits.ProtectedFlags, VolumeHostPrefixes: c.Limits.VolumeHostPrefixes,
@@ -812,6 +872,7 @@ func (c *Config) Policy() *domain.Policy {
 		GPUClocks:     c.GPUClocks.Driver != "" && c.GPUClocks.Driver != "none",
 		Disk:          c.DiskSettings(),
 		Engines:       c.engineSettings(),
+		Resources:     c.resourceSettings(),
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}
@@ -849,3 +910,50 @@ var machineName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 // ValidMachineName reports whether s is a usable machine.name.
 func ValidMachineName(s string) bool { return machineName.MatchString(s) }
+
+// resourceSettings is the resources block as the domain takes it.
+func (c *Config) resourceSettings() map[string]*domain.ResourceSettings {
+	if len(c.Resources) == 0 {
+		return nil
+	}
+	out := make(map[string]*domain.ResourceSettings, len(c.Resources))
+	for name, r := range c.Resources {
+		out[name] = r.Settings(name)
+	}
+	return out
+}
+
+// validateResources checks the resources block and every tool's requires.
+func (c *Config) validateResources() error {
+	names := make([]string, 0, len(c.Resources))
+	for name := range c.Resources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !domain.ValidResourceName(name) {
+			return errors.New("config: resources." + name + ": the name is lower case letters, digits, '_' and '-', starting with a letter, at most 32 characters")
+		}
+		if err := c.Resources[name].Settings(name).Validate(); err != nil {
+			return errors.New("config: resources." + name + "." + err.Error())
+		}
+	}
+	tools := make([]string, 0, len(c.Tools))
+	for name := range c.Tools {
+		tools = append(tools, name)
+	}
+	sort.Strings(tools)
+	for _, name := range tools {
+		seen := map[string]bool{}
+		for _, r := range c.Tools[name].Requires {
+			if _, ok := c.Resources[r]; !ok {
+				return errors.New("config: tools." + name + ".requires: " + strconv.Quote(r) + " is not defined in resources")
+			}
+			if seen[r] {
+				return errors.New("config: tools." + name + ".requires: " + strconv.Quote(r) + " is listed twice")
+			}
+			seen[r] = true
+		}
+	}
+	return nil
+}

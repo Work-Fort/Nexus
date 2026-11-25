@@ -274,9 +274,47 @@ log_level: info           # debug, info, warn, error
 #                its finished work: resumable: true). Example: yield_exits: [75]. A status 75
 #                that answers a pause request (pause: file) is still a clean pause. Default:
 #                none. See limits.max_tool_yields.
+#   requires     names of resources (the "resources" block below) the tool needs, for example
+#                an external host that stops itself when idle. Before a job's first step that
+#                needs one, the queue checks it is ready and wakes it if not. A tool's own
+#                yield_exits and the resource's yield_exits both count for that tool (see
+#                "resources"). Example: requires: [harness]
 #   builds_images true marks a tool that builds model-server images into the machine's
 #                image store (see local_image_name). It changes nothing by itself.
 tools: {}
+# Resources: external hosts that tools need and that may be asleep (they stop themselves when
+# idle). Every command is an argument list, never a shell line; argv[0] is an absolute path. It
+# is run on the queue's machine as the daemon's user, and its output is dropped (only the exit
+# status, the time and counts are kept). A resource name is lowercase letters, digits, "_" and
+# "-" (at most 32, starting with a letter). A tool names the resources it needs with
+# "requires".
+#
+#   wake               run once per wait; it returns when the start has been requested
+#   ready              exit status 0 means ready
+#   ready_timeout_min  1 to 120: how long a wait lasts before it gives up (required)
+#   poll_seconds       5 to 600 (default 30): how often ready is run during a wait
+#   command_timeout_s  1 to 600 (default 60): a command that runs longer is stopped
+#   keepalive          optional: run every keepalive_minutes while a job needs the resource
+#   keepalive_minutes  1 to 120 (default 10)
+#   yield_exits        optional exit statuses (as a tool's yield_exits) that mean "the resource
+#                      went away": a step of a tool that requires this resource and exits with
+#                      one yields, and the queue wakes the resource and puts the job back in
+#                      line by itself when it is ready
+resources: {}
+#  harness:
+#    wake: [/usr/local/bin/example-ctl, wake, harness]
+#    ready: [/usr/local/bin/example-ctl, ready, harness]
+#    keepalive: [/usr/local/bin/example-ctl, keepalive, harness]
+#    ready_timeout_min: 15
+#    poll_seconds: 30
+#    keepalive_minutes: 10
+#    yield_exits: [69]
+#
+# and a tool that needs it, under tools:
+#  swebench_run:
+#    argv: [python3, -I, /path/to/repo/swebench_run.py]
+#    resumable: true
+#    requires: [harness]
 #  compaction_cost:
 #    argv: [python3, -I, /path/to/repo/docs/inference/compaction/compaction_cost.py]
 #    cwd: /path/to/repo/docs/inference/compaction

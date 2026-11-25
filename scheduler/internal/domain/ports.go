@@ -143,6 +143,16 @@ type ServerJournaler interface {
 	Zone(ctx context.Context) (string, error)
 }
 
+// ResourceCommands runs the commands of a resource (wake, ready, keepalive) on the queue's
+// machine, as the daemon's user.
+type ResourceCommands interface {
+	// Run runs argv (a program and its arguments, never through a shell on this side) and
+	// returns its exit status. Its output is dropped. The command is killed after timeout;
+	// err is then non-nil, as it is when the command could not be run at all, and the exit
+	// status is -1.
+	Run(ctx context.Context, argv []string, timeout time.Duration) (exit int, err error)
+}
+
 // Machine is everything done on the test machine.
 type Machine interface {
 	UnitControl
@@ -151,6 +161,7 @@ type Machine interface {
 	ServerJournaler
 	EngineControl
 	DiskReader
+	ResourceCommands
 	io.Closer
 }
 
@@ -273,17 +284,27 @@ type Recorder interface {
 	// DiskLowRefusal counts a step that was not started because its volume would be left
 	// below its minimum free space.
 	DiskLowRefusal()
+	// ResourceWake counts a wake command run for a resource: "ok", or "failed" (a non-zero
+	// exit, or it could not be run). ResourceKeepalive counts a keepalive run the same
+	// way. ResourceReadyTimeout counts a wait that ended because the resource was not
+	// ready in time.
+	ResourceWake(resource, outcome string)
+	ResourceKeepalive(resource, outcome string)
+	ResourceReadyTimeout(resource string)
 }
 
 // NoRecorder records nothing.
 type NoRecorder struct{}
 
-func (NoRecorder) JobFinished(string)            {}
-func (NoRecorder) StepFinished(string, string)   {}
-func (NoRecorder) SpanFinished(string)           {}
-func (NoRecorder) ServerRestart(string, float64) {}
-func (NoRecorder) GuardTrip(string)              {}
-func (NoRecorder) LogEvents(map[string]int)      {}
-func (NoRecorder) ServerJournal(string)          {}
-func (NoRecorder) Reservation(string)            {}
-func (NoRecorder) DiskLowRefusal()               {}
+func (NoRecorder) JobFinished(string)               {}
+func (NoRecorder) StepFinished(string, string)      {}
+func (NoRecorder) SpanFinished(string)              {}
+func (NoRecorder) ServerRestart(string, float64)    {}
+func (NoRecorder) GuardTrip(string)                 {}
+func (NoRecorder) LogEvents(map[string]int)         {}
+func (NoRecorder) ServerJournal(string)             {}
+func (NoRecorder) Reservation(string)               {}
+func (NoRecorder) DiskLowRefusal()                  {}
+func (NoRecorder) ResourceWake(string, string)      {}
+func (NoRecorder) ResourceKeepalive(string, string) {}
+func (NoRecorder) ResourceReadyTimeout(string)      {}

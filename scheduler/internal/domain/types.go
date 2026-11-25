@@ -245,7 +245,14 @@ type Job struct {
 	FinishedAt      *time.Time `json:"finished_at,omitempty"`
 	Spec            JobSpec    `json:"spec"`
 	Run             RunRecord  `json:"run"`
+	// WaitingFor and WaitingSince: the resource the job waits for now, and since when. They
+	// are read from the run record (see SyncWaiting).
+	WaitingFor   string     `json:"waiting_for,omitempty"`
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 }
+
+// SyncWaiting copies the run record's wait into the job's own fields.
+func (j *Job) SyncWaiting() { j.WaitingFor, j.WaitingSince = j.Run.WaitingFor, j.Run.WaitingSince }
 
 // RunRecord is what the runner learned while running a job.
 type RunRecord struct {
@@ -302,6 +309,12 @@ type RunRecord struct {
 	// ErrorDetail says why the job ended with its error code, where the code alone does
 	// not say it: a time limit names the running time used and the time not counted.
 	ErrorDetail string `json:"error_detail,omitempty"`
+	// WaitingFor and WaitingSince: the resource the job waits for now (before a step, or
+	// after its tool said the resource went away) and since when. ResourceWaits records
+	// the waits that ended. The time waited is not running time.
+	WaitingFor    string         `json:"waiting_for,omitempty"`
+	WaitingSince  *time.Time     `json:"waiting_since,omitempty"`
+	ResourceWaits []ResourceWait `json:"resource_waits,omitempty"`
 }
 
 // Step outcomes.
@@ -345,6 +358,9 @@ type StepResult struct {
 	// did it. They stay on the record after the step has run again.
 	YieldReason string `json:"yield_reason,omitempty"`
 	YieldExit   int    `json:"yield_exit,omitempty"`
+	// YieldResource: the resource whose yield_exits held the exit status. The queue then
+	// wakes it and puts the job back in line by itself.
+	YieldResource string `json:"yield_resource,omitempty"`
 	// Attached counts the times a restarted daemon took this step over while it ran.
 	Attached      int        `json:"attached,omitempty"`
 	Out           string     `json:"out,omitempty"`
@@ -544,6 +560,9 @@ type QueueState struct {
 	Reservation *Reservation `json:"reservation,omitempty"`
 	// Disk: the free space of each watched volume as last read; empty when none is watched.
 	Disk []DiskLine `json:"disk,omitempty"`
+	// Resources: the external hosts tools may require, with their state; empty when none
+	// is configured.
+	Resources []ResourceStatus `json:"resources,omitempty"`
 }
 
 // EngineStatus is an engine that runs for a job. Healthy: it answered its health path at the
@@ -632,8 +651,11 @@ const (
 	// PauseToolExit is the mode of a job parked by a yield: nobody asked for it, the tool's
 	// exit status did (see YieldExit).
 	PauseToolExit = "tool_exit"
-	ServerHold    = "hold"  // the variant stays installed and no other job runs
-	ServerYield   = "yield" // the baseline is restored and other jobs run
+	// PauseResourceWait is the mode of a job parked because the queue was paused while it
+	// waited for a resource: it goes on by itself once the resource is ready.
+	PauseResourceWait = "resource_wait"
+	ServerHold        = "hold"  // the variant stays installed and no other job runs
+	ServerYield       = "yield" // the baseline is restored and other jobs run
 )
 
 // PauseRequest asks the runner to pause the running job.
@@ -666,6 +688,14 @@ type PauseInfo struct {
 	// "tool_exit" and the status. Server is then yield.
 	YieldReason string `json:"yield_reason,omitempty"`
 	YieldExit   int    `json:"yield_exit,omitempty"`
+	// WaitingFor and WaitingSince: the job is parked until this resource is ready; the
+	// queue wakes the resource and puts the job back in line by itself. WaitFailed is
+	// WaitTimeout once the resource did not become ready in time (the job then waits for a
+	// person), at WaitFailedAt.
+	WaitingFor   string     `json:"waiting_for,omitempty"`
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	WaitFailed   string     `json:"wait_failed,omitempty"`
+	WaitFailedAt *time.Time `json:"wait_failed_at,omitempty"`
 }
 
 // BackgroundRun is a background job that is working now: its state and the step it runs.
@@ -705,4 +735,8 @@ type PausedJob struct {
 	YieldReason string `json:"yield_reason,omitempty"`
 	YieldExit   int    `json:"yield_exit,omitempty"`
 	Yields      int    `json:"yields,omitempty"`
+	// WaitingFor, WaitingSince and WaitFailed: see PauseInfo.
+	WaitingFor   string     `json:"waiting_for,omitempty"`
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	WaitFailed   string     `json:"wait_failed,omitempty"`
 }
