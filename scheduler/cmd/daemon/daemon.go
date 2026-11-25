@@ -218,6 +218,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, OpenListen: !cfg.Loopback(), MachineName: cfg.Machine.Name,
 		GPUSettle:     cfg.GPUClocks.SettleSeconds,
 		GPUVerify:     time.Duration(cfg.GPUClocks.VerifySeconds) * time.Second,
+		Usage:         service.UsageConfig{Kinds: cfg.UsageToolKinds(), Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter})

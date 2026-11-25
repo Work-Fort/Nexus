@@ -32,7 +32,10 @@ type JobSpec struct {
 	Owner    string `json:"owner"`
 	Priority int    `json:"priority"`
 	// Lane is "main" (the default, left out) or "background". See LaneName.
-	Lane   string     `json:"lane,omitempty"`
+	Lane string `json:"lane,omitempty"`
+	// Kind is what the job's machine time counts as in the usage reports; it overrides the
+	// kind of every tool in the job. Empty: each step counts as its tool's kind.
+	Kind   string     `json:"kind,omitempty"`
 	Notes  string     `json:"notes,omitempty"`
 	Server ServerSpec `json:"server"`
 	Steps  []Step     `json:"steps"`

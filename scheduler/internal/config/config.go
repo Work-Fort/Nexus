@@ -278,6 +278,25 @@ type Config struct {
 		// in MiB. Default 256, 1 to 4096.
 		ServerJournalMaxMiB int `koanf:"server_journal_max_mib"`
 	} `koanf:"limits"`
+	// Usage: the machine-hours ledger and its reports (see README, "Usage").
+	Usage struct {
+		// Timezone: the zone of the reports' days and weeks (an IANA name; default UTC).
+		Timezone string `koanf:"timezone"`
+		// Kinds: job kind -> the tools whose time counts as it. A tool in no list counts as
+		// "other"; a job's own "kind" overrides its tools'. "other" and "verify" are reserved.
+		Kinds map[string][]string `koanf:"kinds"`
+		// IdleAlertMinutes: post once when the main lane has been idle (empty queue, not
+		// paused, not halted) this long. Default 60; 0 turns it off.
+		IdleAlertMinutes int `koanf:"idle_alert_minutes"`
+		// HeartbeatSeconds: how often the ledger records that the daemon is alive; a crash
+		// loses at most this much of an open interval's end. Default 15, 1 to 3600.
+		HeartbeatSeconds int `koanf:"heartbeat_seconds"`
+		// EnergyProbe: a program that prints the machine's cumulative energy counter as one
+		// JSON line (an absolute program first, no shell); EnergyProbeTimeoutS: it is killed
+		// after this (default 10, 1 to 120). Empty: no energy is recorded.
+		EnergyProbe         []string `koanf:"energy_probe"`
+		EnergyProbeTimeoutS int      `koanf:"energy_probe_timeout_s"`
+	} `koanf:"usage"`
 	// ServerJournal: whether the runner saves the model server's journal for each main-lane
 	// job's window (see README, "Server journal"). Default true.
 	ServerJournal struct {
@@ -517,6 +536,20 @@ func Load(path string) (*Config, error) {
 	if !k.Exists("limits.stall_minutes") {
 		c.Limits.StallMinutes = 15
 	}
+	def(&c.Usage.Timezone, "UTC")
+	if !k.Exists("usage.idle_alert_minutes") {
+		c.Usage.IdleAlertMinutes = 60
+	}
+	if !k.Exists("usage.heartbeat_seconds") {
+		c.Usage.HeartbeatSeconds = 15
+	} else if c.Usage.HeartbeatSeconds == 0 {
+		c.Usage.HeartbeatSeconds = -1 // written as 0: Validate refuses it
+	}
+	if !k.Exists("usage.energy_probe_timeout_s") {
+		c.Usage.EnergyProbeTimeoutS = 10
+	} else if c.Usage.EnergyProbeTimeoutS == 0 {
+		c.Usage.EnergyProbeTimeoutS = -1
+	}
 	if !k.Exists("guards.min_mem_available_gib") {
 		c.Guards.MinMemAvailableGiB = 6
 	}
@@ -732,6 +765,9 @@ func (c *Config) Validate(path string) error {
 			return errors.New(at + "unit: must be a unit of its own, not the model server's service or a companion")
 		}
 	}
+	if err := c.validateUsage(); err != nil {
+		return err
+	}
 	if err := c.validateResources(); err != nil {
 		return err
 	}
@@ -871,6 +907,7 @@ func (c *Config) Policy() *domain.Policy {
 		ServiceSettings: c.Limits.ServiceSettings, Companions: c.Limits.Companions, EnvironmentNames: c.Limits.EnvironmentNames,
 		LocalImageTags: c.Limits.LocalImageTags, LocalImageName: c.Limits.LocalImageName,
 		BackgroundTools: c.Limits.BackgroundTools, BackgroundSlots: c.Limits.BackgroundSlots, StallMinutes: c.Limits.StallMinutes,
+		JobKinds:      c.UsageKindNames(),
 		GPUClocks:     c.GPUClocks.Driver != "" && c.GPUClocks.Driver != "none",
 		Disk:          c.DiskSettings(),
 		Engines:       c.engineSettings(),
@@ -940,6 +977,82 @@ func (c *Config) ResourceWarnings() []string {
 			out = append(out, fmt.Sprintf("resources.%s: ready_timeout_min (%d min) is shorter than wake_timeout_s (%d s): a wait ends before the wake command may", name, r.ReadyTimeoutMin, r.WakeTimeoutS))
 		}
 	}
+	return out
+}
+
+var kindNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// validateUsage checks the usage block: the zone, the kinds and their tools, the numbers
+// and the energy probe.
+func (c *Config) validateUsage() error {
+	u := &c.Usage
+	if _, err := time.LoadLocation(u.Timezone); err != nil || u.Timezone == "Local" { // "" is UTC
+		return errors.New("config: usage.timezone: an IANA zone name such as UTC or Europe/Berlin")
+	}
+	names := make([]string, 0, len(u.Kinds))
+	for name := range u.Kinds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	owner := map[string]string{}
+	for _, name := range names {
+		switch {
+		case name == domain.KindOther || name == domain.KindVerify:
+			return errors.New("config: usage.kinds." + name + ": the name is reserved (a job may still set it as its kind)")
+		case !kindNameRE.MatchString(name):
+			return errors.New("config: usage.kinds." + name + ": the name is lower case letters, digits and '_', starting with a letter, at most 32 characters")
+		}
+		for _, tool := range u.Kinds[name] {
+			if _, ok := c.Tools[tool]; !ok {
+				return errors.New("config: usage.kinds." + name + ": " + strconv.Quote(tool) + " is not a tool of the allowlist")
+			}
+			if prev, dup := owner[tool]; dup {
+				return errors.New("config: usage.kinds: the tool " + strconv.Quote(tool) + " is listed under both " + prev + " and " + name)
+			}
+			owner[tool] = name
+		}
+	}
+	if u.IdleAlertMinutes < 0 || u.IdleAlertMinutes > 10080 {
+		return errors.New("config: usage.idle_alert_minutes: a number of minutes from 1 to 10080, or 0 to turn the alert off")
+	}
+	// a struct that leaves a number 0 means its default; one written as 0 in the file is -1 here
+	if u.HeartbeatSeconds < 0 || u.HeartbeatSeconds > 3600 {
+		return errors.New("config: usage.heartbeat_seconds: a number of seconds from 1 to 3600")
+	}
+	if u.EnergyProbeTimeoutS < 0 || u.EnergyProbeTimeoutS > 120 {
+		return errors.New("config: usage.energy_probe_timeout_s: a number of seconds from 1 to 120")
+	}
+	if len(u.EnergyProbe) > 0 {
+		if !filepath.IsAbs(u.EnergyProbe[0]) {
+			return errors.New("config: usage.energy_probe: the program (the first element) must be an absolute path; there is no shell")
+		}
+		for _, a := range u.EnergyProbe {
+			if a == "" {
+				return errors.New("config: usage.energy_probe: no element may be empty")
+			}
+		}
+	}
+	return nil
+}
+
+// UsageToolKinds is the tool -> kind map the ledger labels job time with.
+func (c *Config) UsageToolKinds() map[string]string {
+	out := map[string]string{}
+	for kind, tools := range c.Usage.Kinds {
+		for _, t := range tools {
+			out[t] = kind
+		}
+	}
+	return out
+}
+
+// UsageKindNames lists the kind names the configuration defines, sorted.
+func (c *Config) UsageKindNames() []string {
+	out := make([]string, 0, len(c.Usage.Kinds))
+	for k := range c.Usage.Kinds {
+		out = append(out, k)
+	}
+	sort.Strings(out)
 	return out
 }
 

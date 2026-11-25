@@ -33,6 +33,20 @@ func readJob(path string) ([]byte, error) {
 	return b, nil
 }
 
+// withKind sets the job's "kind" in a job document (the flag wins over the file's own).
+func withKind(doc []byte, kind string) ([]byte, error) {
+	if kind == "" {
+		return doc, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &m); err != nil || m == nil {
+		return nil, fmt.Errorf("the job file is not one JSON object")
+	}
+	k, _ := json.Marshal(kind)
+	m["kind"] = k
+	return json.Marshal(m)
+}
+
 func printJSON(w io.Writer, b []byte) {
 	var buf bytes.Buffer
 	if json.Indent(&buf, b, "", " ") == nil {
@@ -58,10 +72,14 @@ func Commands(base func() string) []*cobra.Command {
 	}
 
 	var dryRun bool
+	var kind string
 	add := &cobra.Command{Use: "add JOB.json", Short: "Check a job file and put it in the queue (- reads standard input)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			doc, err := readJob(args[0])
 			if err != nil {
+				return err
+			}
+			if doc, err = withKind(doc, kind); err != nil {
 				return err
 			}
 			if dryRun {
@@ -123,6 +141,9 @@ func Commands(base func() string) []*cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			doc, err := readJob(args[0])
 			if err != nil {
+				return err
+			}
+			if doc, err = withKind(doc, kind); err != nil {
 				return err
 			}
 			var v struct {
@@ -202,6 +223,7 @@ func Commands(base func() string) []*cobra.Command {
 					ServedModels []string   `json:"served_models"`
 					EngineStop   string     `json:"engine_stop"`
 					Lane         string     `json:"lane"` // "" is the main lane
+					Kind         string     `json:"kind"` // the job's own usage kind, "" when it set none
 					Steps        int        `json:"steps"`
 					StepsDone    int        `json:"steps_done"`
 					SubmittedAt  time.Time  `json:"submitted_at"`
@@ -215,7 +237,7 @@ func Commands(base func() string) []*cobra.Command {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tSERVER\tLANE\tSTEPS\tWHEN (UTC)\tERROR\tWAITING FOR")
+			_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tSERVER\tLANE\tKIND\tSTEPS\tWHEN (UTC)\tERROR\tWAITING FOR")
 			for _, j := range page.Jobs {
 				when := j.SubmittedAt
 				if j.StartedAt != nil {
@@ -239,7 +261,11 @@ func Commands(base func() string) []*cobra.Command {
 				case "forced":
 					problem = strings.TrimSpace(problem + " engine forced to stop")
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, server, lane,
+				kind := j.Kind
+				if kind == "" {
+					kind = "-"
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, server, lane, kind,
 					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), problem, j.WaitingFor)
 			}
 			_ = tw.Flush()
@@ -577,6 +603,8 @@ With no arguments the reservation in force is shown.`,
 	format.Flags().BoolVar(&formatTools, "tools", false, "print only what each tool accepts, as text: subcommands, the values of restricted flags, forbidden and queue-set flags")
 
 	add.Flags().BoolVar(&dryRun, "dry-run", false, "check and render only, and say where the job would land")
+	add.Flags().StringVar(&kind, "kind", "", "what the job's machine time counts as in the usage reports (sets \"kind\" in the job; one of the daemon's usage kinds, other or verify)")
+	validate.Flags().StringVar(&kind, "kind", "", "set the job's \"kind\" before checking it")
 	notifyCmd := &cobra.Command{Use: "notify", Short: "Notifications"}
 	notifyCmd.AddCommand(&cobra.Command{Use: "test", Short: "Post a test notification to the default topic and say what happened", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

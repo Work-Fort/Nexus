@@ -73,7 +73,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	})
 
 	s.AddTool(mcp.NewTool("job_list",
-		mcp.WithDescription("List jobs, shortest form: {jobs:[{id, owner, priority, state, error, server, steps, steps_done, submitted_at, started_at, finished_at}], total, limit, offset}. Order: the job being worked on, then pending jobs in the order they will run, then finished jobs, newest first. States: pending, installing, running, collecting, restoring, done, failed, cancelled."),
+		mcp.WithDescription("List jobs, shortest form: {jobs:[{id, owner, priority, state, error, kind (only when the job set its own usage kind), server, steps, steps_done, submitted_at, started_at, finished_at}], total, limit, offset}. Order: the job being worked on, then pending jobs in the order they will run, then finished jobs, newest first. States: pending, installing, running, collecting, restoring, done, failed, cancelled."),
 		mcp.WithString("state", mcp.Description("Only these states, comma-separated (for example \"pending,running\")")),
 		mcp.WithString("owner", mcp.Description("Only this owner's jobs")),
 		mcp.WithNumber("limit", mcp.Description("Page size, 1 to 500 (default 100)")),

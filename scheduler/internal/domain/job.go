@@ -108,6 +108,9 @@ type Policy struct {
 	ServerBaseURL      string
 	DefaultTopic       string
 	DefaultGuards      Guards
+	// JobKinds: the job kinds the configuration names (usage.kinds); a job's "kind" must be
+	// one of them, or "other" or "verify".
+	JobKinds []string
 	// BackgroundTools: the tools a background job may run (limits.background_tools).
 	// BackgroundSlots: how many background jobs run at once (limits.background_slots).
 	BackgroundTools []string
@@ -159,6 +162,16 @@ func ValidLocalTagPattern(pat string) bool {
 	return err == nil
 }
 
+// JobKindNames lists the values of a job's "kind": the configured kinds, then "other" and "verify".
+func (p *Policy) JobKindNames() []string {
+	out := append([]string{}, p.JobKinds...)
+	sort.Strings(out)
+	return append(out, KindOther, KindVerify)
+}
+
+// ValidJobKind reports whether kind is a value a job's "kind" may have.
+func (p *Policy) ValidJobKind(kind string) bool { return contains(p.JobKindNames(), kind) }
+
 // ValidID reports whether s can be a job id.
 func ValidID(s string) bool {
 	return idRE.MatchString(s) && !strings.HasSuffix(s, ".status") && !strings.HasSuffix(s, ".cancel")
@@ -181,7 +194,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -217,6 +230,13 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		job.Lane = lane
 	}
 	background := job.LaneName() == LaneBackground
+	if v, ok := doc["kind"]; ok {
+		var kind string
+		if json.Unmarshal(v, &kind) != nil || !p.ValidJobKind(kind) {
+			errs = append(errs, "kind: one of "+strings.Join(p.JobKindNames(), ", ")+" (it overrides the kind of every tool in the job)")
+		}
+		job.Kind = kind
+	}
 	if v, ok := doc["notes"]; ok {
 		if json.Unmarshal(v, &job.Notes) != nil || len(job.Notes) > 2000 {
 			errs = append(errs, "notes: text of at most 2000 characters")
@@ -913,6 +933,8 @@ type JobFormat struct {
 	// BackgroundTools and BackgroundSlots: the background lane (see limits.background_tools).
 	BackgroundTools []string `json:"background_tools"`
 	BackgroundSlots int      `json:"background_slots"`
+	// Kinds: the values of a job's "kind" (the configured usage kinds, "other" and "verify").
+	Kinds []string `json:"kinds"`
 	// Engines: the model-server engines this daemon is configured for (none: absent).
 	Engines []EngineInfo `json:"engines,omitempty"`
 	// Resources: the resources this daemon is configured for and the tools that require
@@ -978,6 +1000,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"id":           "optional; letters, digits, '.', '_', '-', at most 48; names the results directory and the configuration tag of every step; never reused; assigned when left out",
 			"owner":        "required; a short name (letters, digits, '.', '_', '-')",
 			"priority":     fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
+			"kind":         `optional: what the job's machine time counts as in the usage reports ("other" and "verify" are always allowed, the others are the daemon's usage.kinds: see kinds); it overrides the kind of every tool in the job; left out, each step counts as its tool's kind, else "other"`,
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":        "optional free text for people; never posted or logged",
 			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead`,
@@ -1013,6 +1036,7 @@ func DescribeFormat(p *Policy) JobFormat {
 		Results:          "numbers, booleans and short id-like strings only; free text from experiment output is never returned or posted",
 		BackgroundTools:  p.BackgroundTools,
 		BackgroundSlots:  p.BackgroundSlots,
+		Kinds:            p.JobKindNames(),
 		Engines:          p.engineInfos(),
 		Resources:        p.resourceInfos(),
 	}

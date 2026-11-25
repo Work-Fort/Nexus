@@ -30,10 +30,13 @@ func (c UsageConfig) kindOfTool(tool string) (kind, source string) {
 	return domain.KindOther, domain.KindFromDefault
 }
 
-// kindOf is the kind of a job's time: for a step's own interval that step's tool (i >= 0),
+// kindOf is the kind of a job's time: the job's own kind when it set one; else for a step's own interval that step's tool (i >= 0),
 // for the rest of the job (install, collect, restore, a pause) the first step whose tool
 // has a kind of its own.
 func (c UsageConfig) kindOf(job *domain.Job, i int) (kind, source string) {
+	if job.Spec.Kind != "" { // the job's own kind overrides every tool's
+		return job.Spec.Kind, domain.KindFromJob
+	}
 	if i >= 0 && i < len(job.Spec.Steps) {
 		return c.kindOfTool(job.Spec.Steps[i].Tool)
 	}

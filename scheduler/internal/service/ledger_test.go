@@ -273,3 +273,31 @@ func TestLedgerBackgroundSlot(t *testing.T) {
 	}
 	eq(t, "server kind", find(bg, domain.UsageStep, "b1").ServerKind, "any")
 }
+
+// A step's interval carries the kind of its tool from usage.kinds; a job's own kind
+// overrides the tool's for every interval of the job; a tool with no kind counts as other.
+func TestLedgerJobKinds(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Policy.JobKinds = []string{"eval", "speed"}
+	e.cfg.Usage.Kinds = map[string]string{"fake": "speed"}
+	e.ledgerMachine("box")
+	e.add("plain", ram16, 5, "--spans", "1")
+	e.submit(fmt.Sprintf(`{"id":"labelled","owner":"tester","priority":4,"kind":"eval","server":%s,"steps":[{"tool":"fake","args":["exp1","--marker",%q,"--spans","1"]}]}`, ram16, e.marker))
+	e.runAll()
+	main := e.usage()["main"]
+	plain, labelled := find(main, domain.UsageStep, "plain"), find(main, domain.UsageStep, "labelled")
+	if plain == nil || labelled == nil {
+		t.Fatalf("intervals: %v", usageKinds(main))
+	}
+	eq(t, "plain kind", plain.JobKind+"/"+plain.KindSource, "speed/tool")
+	eq(t, "labelled kind", labelled.JobKind+"/"+labelled.KindSource, "eval/job")
+	if inst := find(main, domain.UsageInstall, "labelled"); inst == nil || inst.JobKind != "eval" || inst.KindSource != domain.KindFromJob {
+		t.Errorf("install of the labelled job: %+v", inst)
+	}
+	if inst := find(main, domain.UsageInstall, "plain"); inst == nil || inst.JobKind != "speed" || inst.KindSource != domain.KindFromTool {
+		t.Errorf("install of the plain job takes the kind of its first tool with one: %+v", inst)
+	}
+	if got := e.job("labelled").Spec.Kind; got != "eval" {
+		t.Errorf("stored kind %q", got)
+	}
+}

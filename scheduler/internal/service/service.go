@@ -760,6 +760,8 @@ type JobSummary struct {
 	ServedModels []string `json:"served_models,omitempty"`
 	// Lane is set for a background job only; a main job's summary is as it was.
 	Lane string `json:"lane,omitempty"`
+	// Kind is the job's own "kind", when it set one (see JobSpec.Kind).
+	Kind string `json:"kind,omitempty"`
 	// WaitingFor and WaitingSince: the resource the job waits for, and since when.
 	WaitingFor   string     `json:"waiting_for,omitempty"`
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
@@ -770,6 +772,7 @@ func Summarize(j *domain.Job) JobSummary {
 	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, EngineStop: j.Run.EngineStop, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
+	s.Kind = j.Spec.Kind
 	s.WaitingFor, s.WaitingSince = j.WaitingFor, j.WaitingSince
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"

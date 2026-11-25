@@ -94,6 +94,30 @@ limits:
   # and the job's record says truncated. From 1 to 4096.
   server_journal_max_mib: 256
 
+# Machine-hours ledger: every interval each lane was busy, idle (with the reason) or not watched
+# by the daemon is recorded in the database, and `nexus usage` and the Usage page report it.
+usage:
+  # The zone of the reports' days and weeks (an IANA name). Days are split exactly at its midnight.
+  timezone: UTC
+  # What a tool's time counts as in the reports: kind -> the tools (of the "tools" block below).
+  # A tool in no list counts as "other". A job may set its own "kind", which overrides the kinds
+  # of all its tools. The names "other" and "verify" are reserved.
+  # kinds:
+  #   eval: [tool_a]
+  #   speed: [tool_b, tool_c]
+  kinds: {}
+  # Post once to ntfy when the main lane has been idle (empty queue, not paused, not halted)
+  # this many minutes, and once more when it ends. 0 turns the alert off.
+  idle_alert_minutes: 60
+  # How often the ledger records that the daemon is alive. A crash loses at most this much of
+  # the end of the interval that was open. From 1 to 3600.
+  heartbeat_seconds: 15
+  # Optional: a program that prints the machine's cumulative energy counter as one JSON line,
+  # {"energy_uj": N, "energy_range_uj": M} (microjoules, and the value at which the counter
+  # wraps). An absolute program first, no shell. Empty: no energy is recorded.
+  # energy_probe: ["/usr/local/bin/read-energy"]
+  # energy_probe_timeout_s: 10
+
 # Save the model server's journal for each main-lane job's window to
 # <results_root>/<job id>/server-journal.log.zst on the test machine (needs zstd there). A
 # failure never fails the job. The unit is machine.service.
