@@ -266,3 +266,38 @@ export function journalErrorWords(code: string): string {
       return "the capture failed";
   }
 }
+
+// hours writes seconds as hours with two decimals: the unit the ledger is reported in.
+export function hours(seconds: number | undefined): string {
+  const h = (seconds ?? 0) / 3600;
+  return h > 0 && h < 0.005 ? "<0.01" : h.toFixed(2);
+}
+
+// percent writes a 0 to 1 figure as a percentage, or a dash when there is none.
+export function percent(p: number | null | undefined): string {
+  return p == null ? "–" : (p * 100).toFixed(1) + "%";
+}
+
+// kwh writes watt-hours as kilowatt-hours; a dash when there is no figure.
+export function kwh(wh: number | null | undefined): string {
+  return wh == null ? "–" : (wh / 1000).toFixed(wh < 1000 ? 3 : 2);
+}
+
+// usageKindWords names an interval kind of the ledger in words.
+const usageKindWords: Record<string, string> = {
+  idle_empty: "nothing to run",
+  idle_paused: "queue paused",
+  idle_halted: "queue halted",
+  idle_reserved: "reserved, no job on it",
+  idle_unknown: "not known",
+  daemon_down: "daemon not running",
+  install: "installing the server",
+  step: "a step runs",
+  wait_resource: "waiting for a resource",
+  collect: "collecting results",
+  restore: "restoring the server",
+  paused_hold: "paused, holding the server",
+  setup: "set up",
+  state_change: "changing the server's state",
+};
+export const usageKind = (k: string) => usageKindWords[k] ?? k;

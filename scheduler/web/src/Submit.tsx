@@ -72,7 +72,40 @@ export function Submit() {
         setTool(Object.keys(f.tools ?? {}).sort()[0] ?? "");
       }, () => undefined);
   });
+  // the kinds a job may name for its time in the Usage report (usage.kinds, plus other and verify)
+  const [kinds, setKinds] = createSignal<string[]>([]);
+  createEffect(() => {
+    if (kinds().length === 0)
+      api.format().then((f) => setKinds(f.kinds ?? []), () => undefined);
+  });
   const [doc, setDoc] = createSignal("");
+  // the document's own "kind", read when it parses: the select shows it and edits it
+  const docKind = () => {
+    try {
+      const v = JSON.parse(doc());
+      return typeof v?.kind === "string" ? v.kind : "";
+    } catch {
+      return "";
+    }
+  };
+  const docParses = () => {
+    try {
+      const v = JSON.parse(doc());
+      return v !== null && typeof v === "object" && !Array.isArray(v);
+    } catch {
+      return false;
+    }
+  };
+  const setDocKind = (kind: string) => {
+    try {
+      const v = JSON.parse(doc());
+      if (kind) v.kind = kind;
+      else delete v.kind;
+      setDoc(JSON.stringify(v, null, 1));
+    } catch {
+      /* the select is disabled while the document does not parse */
+    }
+  };
   const [problems, setProblems] = createSignal<string[]>([]);
   const [ok, setOk] = createSignal("");
   const [dry, setDry] = createSignal<DryRun | null>(null);
@@ -188,6 +221,33 @@ export function Submit() {
             aria-label="Job document"
             on:void-input={(e: CustomEvent<{ value: string }>) => setDoc(e.detail.value)}
           />
+          <Show when={kinds().length > 0}>
+            <label class="ls-usage-date ls-kind-field" data-field="kind-field">
+              <span class="ls-label">Kind (optional)</span>
+              <select
+                data-field="kind-select"
+                aria-label="Kind of the job"
+                disabled={!docParses()}
+                on:change={(e) => setDocKind(e.currentTarget.value)}
+              >
+                <option value="" selected={docKind() === ""}>
+                  none: each tool's own kind
+                </option>
+                <For each={kinds()}>
+                  {(k) => (
+                    <option value={k} selected={docKind() === k}>
+                      {k}
+                    </option>
+                  )}
+                </For>
+              </select>
+              <span class="ls-muted ls-small">
+                All of the job's machine time is counted under this kind in the Usage report, instead of its tools' own kinds. The
+                kinds are the ones in the daemon's <span class="ls-mono">usage.kinds</span>, and <span class="ls-mono">other</span>{" "}
+                and <span class="ls-mono">verify</span>.
+              </span>
+            </label>
+          </Show>
           <div class="ls-row">
             <void-button data-action="validate" disabled={busy() || !doc().trim()} on:void-click={validate}>
               Validate

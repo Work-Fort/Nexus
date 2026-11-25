@@ -2464,3 +2464,70 @@ test("47 a tool that requires a resource: the job waits while it is woken, the p
     await s.stop();
   }
 });
+
+test("48 usage: the report from the ledger, and the kind of a job", async ({ page }) => {
+  await d.submit({ id: "u1", owner: "kaz", server: "baseline", kind: "verify", steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.3"] }] });
+  await d.submit({ id: "u2", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+  await d.waitJob("u1", "done");
+  await d.waitJob("u2", "done");
+
+  // the kind is shown with the job in the history and in its own view
+  await open(page);
+  await expect(finishedRow(page, "u1").locator("[data-field='job-kind']")).toHaveText("verify");
+  await expect(finishedRow(page, "u2").locator("[data-field='job-kind']")).toHaveCount(0);
+  await open(page, "#/job/u1");
+  await expect(page.locator("[data-field='job-kind-fact']")).toContainText("verify");
+
+  // the submit page edits the document's kind
+  await open(page, "#/submit");
+  await fillJob(page, { owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1"] }] });
+  await expect(page.locator("[data-field='kind-select'] option")).toContainText(["none: each tool's own kind", "other", "verify"]);
+  await page.locator("[data-field='kind-select']").selectOption("verify");
+  await expect(page.locator("void-textarea textarea")).toHaveValue(/"kind": "verify"/);
+  await page.locator("[data-field='kind-select']").selectOption("");
+  await expect(page.locator("void-textarea textarea")).not.toHaveValue(/"kind"/);
+  await page.locator("void-textarea textarea").fill("not json");
+  await expect(page.locator("[data-field='kind-select']")).toBeDisabled();
+  await shot(page, "48a-submit-kind");
+
+  // the Usage tab: today's row, the tiles, the owner and kind tables
+  await open(page, "#/");
+  await page.locator("[data-action='usage']").click();
+  await expect(page.locator("[data-action='usage']")).toHaveAttribute("aria-current", "page");
+  await expect(page.locator("[data-card='usage-tiles']")).toBeVisible();
+  await expect(page.locator("[data-field='total-utilization']")).toContainText("%");
+  await expect(page.locator("[data-card='usage-main'] tbody tr")).toHaveCount(7);
+  const today = page.locator("[data-card='usage-main'] tbody tr").last();
+  await expect(today.locator("[data-field='day-busy']")).not.toHaveText(/^0\.00/);
+  await expect(page.locator("[data-card='usage-kinds'] tr[data-name='verify']")).toBeVisible();
+  await expect(page.locator("[data-card='usage-owners'] tr[data-name='kaz']")).toBeVisible();
+  await expect(page.locator("[data-field='usage-energy-note']")).toContainText("background slots share");
+  await expect(page.locator("[data-card='usage-main'] th", { hasText: "kWh" })).toHaveCount(0); // no probe configured
+  await shot(page, "48b-usage-week");
+
+  // the range
+  await page.locator("[data-action='usage-30']").click();
+  await expect(page.locator("[data-card='usage-main'] tbody tr")).toHaveCount(30);
+  await page.locator("[data-action='usage-7']").click();
+  await expect(page.locator("[data-card='usage-main'] tbody tr")).toHaveCount(7);
+
+  // the CSV links give the report and the intervals
+  const csv = await page.request.get(d.url + (await page.locator("[data-action='usage-csv']").getAttribute("href")));
+  expect(csv.headers()["content-type"]).toContain("text/csv");
+  expect(await csv.text()).toContain("table,start,end,machine,lane");
+  const ivs = await page.request.get(d.url + (await page.locator("[data-action='usage-intervals-csv']").getAttribute("href")));
+  expect(await ivs.text()).toContain("class,kind,job_id");
+
+  // contrast and names
+  const found: string[] = [];
+  for (const [w, h] of [[1360, 900], [420, 900]]) {
+    await page.setViewportSize({ width: w, height: h });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+      await page.waitForTimeout(400);
+      for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+        for (const n of v.nodes) found.push(`usage ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+    }
+  }
+  expect(found).toEqual([]);
+});

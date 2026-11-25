@@ -8,6 +8,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { scenes } from "./usagefixtures";
 import { Daemon, ENGINE_SERVER, ENV_ENGINE_SERVER, LONG_VARIANT, jobDoc, stateFixtures } from "./daemon";
 
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
@@ -547,6 +548,49 @@ test("screens resources without a wake command", async ({ browser }) => {
       await page.screenshot({ path: `${shots}/s-resource-6-no-wake-${z.n}-${t}.png`, fullPage: true });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
       await ctx.close();
+    }
+  } finally {
+    await s.stop();
+  }
+});
+
+// s-usage: the Usage tab, 1440 and 390, light and dark, over made-up reports (the page is given
+// them instead of a daemon's numbers, see usagefixtures.ts): s-usage-week (seven ordinary days),
+// s-usage-approx (two weeks, the first five rebuilt from job records: hatched bars, the ~ marks
+// and the note), s-usage-empty (nothing recorded), s-usage-down (the daemon was down for hours, a
+// crash left an approximate end), s-usage-energy (the machine's energy: the kWh column and tile,
+// a day with no reading at one end shown as a dash, estimates marked ~).
+test("screens usage", async ({ browser }) => {
+  test.setTimeout(600_000);
+  mkdirSync(shots, { recursive: true });
+  const s = await Daemon.create();
+  try {
+    for (const name of ["week", "approx", "empty", "down", "energy"] as const) {
+      const scene = scenes[name]();
+      for (const t of themes) for (const z of sizes) {
+        const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+        const page = await ctx.newPage();
+        await page.route("**/v1/usage**", async (route) => {
+          const path = new URL(route.request().url()).pathname;
+          await route.fulfill({ contentType: "application/json", body: JSON.stringify(path.endsWith("/intervals") ? scene.idle : scene.sum) });
+        });
+        await page.goto(s.url + "/ui/#/usage");
+        await expect(page.locator("void-nav-bar")).toContainText("nexus");
+        await expect(page.locator("[data-field='usage-range']")).toBeVisible();
+        if (name === "empty") await expect(page.locator(".ls-empty")).toContainText("Nothing is recorded");
+        else {
+          await expect(page.locator("[data-card='usage-tiles']")).toBeVisible();
+          await expect(page.locator("[data-card='usage-main'] tbody tr")).toHaveCount(scene.sum.days.length);
+        }
+        if (name === "approx") await expect(page.locator("[data-field='usage-approx']")).toContainText("approximate");
+        if (name === "energy") await expect(page.locator("[data-field='total-energy']")).toBeVisible();
+        if (name === "week") await expect(page.locator("[data-field='total-energy']")).toHaveCount(0);
+        await page.waitForTimeout(1200);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: `${shots}/s-usage-${name}-${z.n}-${t}.png`, fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        await ctx.close();
+      }
     }
   } finally {
     await s.stop();

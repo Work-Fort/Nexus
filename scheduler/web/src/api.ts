@@ -26,6 +26,7 @@ export interface JobSummary {
   steps_done: number;
   exits?: number[];
   lane?: string; // "background" for a background job; absent for a main job
+  kind?: string; // the job's own kind, when it set one: all its machine time counts under it in the Usage report
   seconds?: number;
   submitted_at: string;
   started_at?: string;
@@ -542,7 +543,94 @@ async function call<T>(method: string, path: string, body?: string, signal?: Abo
   return data as T;
 }
 
+// GET /v1/usage: the machine-hours report. All times are seconds; a lane's wall_s is its
+// capacity (the period's length up to now, times its slots).
+export interface UsageLaneStat {
+  machine: string;
+  lane: string; // "main" or "background"
+  slots: number;
+  wall_s: number;
+  busy_s: number;
+  paused_hold_s: number;
+  wait_resource_s: number;
+  idle_s: number;
+  idle_by_reason: Record<string, number>;
+  down_s: number;
+  unrecorded_s: number;
+  approx_busy_s: number;
+  approx_idle_s: number;
+  approx_down_s: number;
+  utilization: number | null; // busy over wall_s
+  utilization_active: number | null; // busy over busy plus idle
+}
+
+export interface UsageEnergy {
+  machine: string;
+  wh: number | null;
+  partial: boolean;
+}
+
+export interface UsagePeriod {
+  start: string; // local dates, inclusive
+  end: string;
+  lanes: UsageLaneStat[];
+  energy?: UsageEnergy[];
+}
+
+export interface UsageGroup {
+  name: string;
+  busy_s: number;
+  main_s: number;
+  background_s: number;
+  approx_s: number;
+  energy_wh: number | null;
+  energy_partial: boolean;
+  energy_unknown_s: number;
+}
+
+export interface UsageSummary {
+  timezone: string;
+  from: string; // local times
+  to: string;
+  now: string;
+  machines: string[];
+  days: UsagePeriod[];
+  weeks: UsagePeriod[];
+  total: UsageLaneStat[];
+  energy?: UsageEnergy[];
+  by_owner: UsageGroup[];
+  by_kind: UsageGroup[];
+}
+
+// One interval of the ledger, as GET /v1/usage/intervals gives it.
+export interface UsageInterval {
+  id: number;
+  machine: string;
+  lane: string;
+  slot: number;
+  class: string; // "busy", "idle" or "down"
+  kind: string;
+  job_id: string;
+  owner: string;
+  start_local: string;
+  end_local: string;
+  seconds: number | null;
+  open: boolean;
+  source: string;
+  approx: boolean;
+  approx_reason: string;
+}
+
 const job = (id: string) => "/v1/jobs/" + encodeURIComponent(id);
+
+function usageQuery(from: string, to: string, machine: string, extra: Record<string, string> = {}): string {
+  const q = new URLSearchParams(extra);
+  if (from) q.set("from", from);
+  if (to) q.set("to", to);
+  if (machine) q.set("machine", machine);
+  const s = q.toString();
+  return s ? "?" + s : "";
+}
 
 export const api = {
   queue: () => call<QueueState>("GET", "/v1/queue"),
@@ -558,7 +646,7 @@ export const api = {
   stateChanges: (limit: number) => call<{ changes: StateChange[] }>("GET", `/v1/state/changes?limit=${limit}`),
   changes: (since: number, signal: AbortSignal) => call<{ seq: number; changed: boolean }>("GET", `/v1/changes?since=${since}&wait=25`, undefined, signal),
   job: (id: string) => call<JobDetail>("GET", job(id)),
-  format: () => call<{ engines?: EngineInfo[]; tools?: Record<string, unknown> }>("GET", "/v1/job-format"),
+  format: () => call<{ engines?: EngineInfo[]; tools?: Record<string, unknown>; kinds?: string[] }>("GET", "/v1/job-format"),
   renderJob: (id: string) => call<RenderResult>("GET", job(id) + "/render"),
   cancel: (id: string) => call<JobDetail>("POST", job(id) + "/cancel"),
   requeue: (id: string) => call<JobDetail>("POST", job(id) + "/requeue"),
@@ -572,6 +660,11 @@ export const api = {
   reserve: (req: ReserveRequest) => call<{ reservation: Reservation }>("POST", "/v1/queue/reservation", JSON.stringify(req)),
   unreserve: () => call<{ ended: Reservation }>("DELETE", "/v1/queue/reservation"),
   disk: () => call<DiskStatus>("GET", "/v1/disk"),
+  usage: (from: string, to: string, machine: string) => call<UsageSummary>("GET", "/v1/usage" + usageQuery(from, to, machine)),
+  usageIdle: (from: string, to: string, machine: string) =>
+    call<{ intervals: UsageInterval[] }>("GET", "/v1/usage/intervals" + usageQuery(from, to, machine, { lane: "main" })),
+  usageCSV: (from: string, to: string, machine: string) => "/v1/usage" + usageQuery(from, to, machine, { format: "csv" }),
+  usageIntervalsCSV: (from: string, to: string, machine: string) => "/v1/usage/intervals" + usageQuery(from, to, machine, { format: "csv" }),
   rescanDisk: () => call<DiskStatus>("POST", "/v1/disk/scan"),
   unhalt: () => call<QueueState & { message?: string }>("POST", "/v1/queue/unhalt"),
   validate: (doc: string) => call<{ valid: boolean; warnings?: string[] }>("POST", "/v1/jobs/validate", doc),

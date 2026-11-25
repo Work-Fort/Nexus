@@ -3,7 +3,7 @@ import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, resourceYieldWords, size, waitingWords, yieldWords } from "./format";
-import { Config, Diff, Empty, FixedBadge, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
+import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
 // Unit shows a systemd unit with light colouring: comments, [sections], keys.
@@ -212,6 +212,12 @@ export function JobView(props: { id: string }) {
               <dl class="ls-facts" data-card="job">
                 <dt>Owner</dt>
                 <dd>{j().owner}</dd>
+                <Show when={(j().spec as { kind?: string }).kind}>
+                  <dt>Kind</dt>
+                  <dd data-field="job-kind-fact" title="All of this job's machine time counts under this kind in the Usage report">
+                    <KindBadge kind={(j().spec as { kind?: string }).kind} />
+                  </dd>
+                </Show>
                 <dt>Priority</dt>
                 <dd class="ls-num">{j().priority}</dd>
                 <dt>Attempt</dt>

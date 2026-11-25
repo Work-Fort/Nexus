@@ -6,7 +6,7 @@ import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from
 import { Resources } from "./Resources";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast, waitOf } from "./store";
 import { about, clock, duration, engineStopWords, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, yieldWords } from "./format";
-import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
+import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
 
@@ -756,7 +756,8 @@ function Pending() {
                         <td data-label="Job">
                           <a class="ls-job" href={jobHref(job.id)}>
                             {job.id}
-                          </a>
+                          </a>{" "}
+                          <KindBadge kind={job.kind} />
                           <span class="ls-sub">
                             {job.owner}
                             <Show when={job.attempt > 1}> · attempt {job.attempt}</Show>
@@ -1077,7 +1078,8 @@ function Finished() {
                     <td data-label="Job">
                       <a class="ls-job" href={jobHref(job.id)}>
                         {job.id}
-                      </a>
+                      </a>{" "}
+                      <KindBadge kind={job.kind} />
                       <span class="ls-sub">
                         {job.owner}
                         <Show when={job.attempt > 1}> · attempt {job.attempt}</Show>

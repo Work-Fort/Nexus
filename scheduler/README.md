@@ -976,6 +976,9 @@ nexus state import FILE [--replace]    bring a seed file's states into the datab
 nexus state log              what was switched, when, from what to what, by whom
 nexus resources [--json]    the resources tools require: state, last check, wake and keepalive, the jobs that wait (see "Resources")
 nexus disk [--rescan] [--json]   the volumes and the models on disk (see "Disk")
+nexus usage [--from D] [--to D] [--json|--csv]   machine hours per day and lane, by owner and by job kind (see "Usage: machine hours")
+nexus usage intervals [--csv|--json]   the raw ledger, one row per interval
+nexus usage backfill         rebuild the ledger's history from the job records (approximate)
 nexus reserve --owner O --minutes N [--grace M] [--hold-background] [--note TEXT]   keep the main lane for one owner
 nexus reserve [--cancel]     show the reservation; --cancel ends it
 nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its results
@@ -1801,8 +1804,79 @@ partials exceed 1 GiB. "Rescan" starts a scan; the last scan's time and duration
 queue page has a compact line with each volume's free space, in the warning colour when low, that
 links to the tab. The tab has no delete action.
 
+The **Usage** tab, after Disk, shows the machine-hours report (see "Usage: machine hours"): tiles for
+the range (busy, idle by reason, daemon down, not recorded, both utilization figures, energy when a probe
+is set), a bar and a table per day for the main lane and for the background lane (approximate records
+hatched, `~` in the tables), the longest idle stretches, busy time by owner and by job kind, a table per
+week, 7, 14 and 30 day presets and a date range, a machine selector when the ledger holds more than one
+machine, and links to the report and the raw intervals as CSV. A job's own kind is a badge in the queue and
+history and a fact in its view, and the Submit page has a Kind field that edits the document.
+
 Metrics: `nexus_disk_free_bytes{volume}`, `nexus_disk_partials_bytes{root}`,
 `nexus_disk_scan_seconds` and `nexus_disk_low_refusals_total` (see "Metrics").
+
+## Usage: machine hours
+
+The daemon keeps a ledger of how the machine's time was used, as it happens, in its database. Every
+lane (the main lane, and each background slot) is always in exactly one interval, so the
+intervals of a lane follow each other with no gap and no overlap. An interval is **busy**
+(`install`, `step`, `wait_resource`, `collect`, `restore`, `paused_hold`: a paused job that still holds the
+server; `setup`: a background job before its first step; `state_change`: the server is changed with no job),
+**idle** with the reason (`idle_empty`, `idle_paused`, `idle_halted`, `idle_reserved`, `idle_unknown`) or
+**down** (`daemon_down`: the daemon was not running). Each row has the machine, lane, slot, job, owner,
+step, tool, the job kind, the server, its start and end and where it came from. A change closes one
+interval and opens the next at the same instant, in one transaction, and a heartbeat every
+`usage.heartbeat_seconds` bounds what a crash can lose: after a crash the open interval is closed at the
+last heartbeat, marked approximate, and the time up to the restart is `daemon_down`. A clean stop and start
+record the down time exactly. Rows carry a `machine` column (`machine.name`), and lanes are keyed by
+machine, lane and slot, so another machine's ledger can be added to the same database.
+
+**Reports** (`nexus usage`, `GET /v1/usage`, the Usage tab, the `usage_summary` tool) sum the ledger
+per day and per week and lane in the zone `usage.timezone`; a day is cut exactly at local midnight and
+sums are of whole milliseconds. Two utilization figures are given: busy over the whole time (down time
+and unrecorded time in the denominator), and busy over busy plus idle (what the lane did of the time the
+daemon watched). Down time is its own column. Time no interval covers (before the ledger began) is
+`unrecorded`. Figures that rest on approximate rows are shown apart (`approx_*`, a `~` in the page and
+the command line). The background lane's capacity is its slots times the time, so its utilization is per
+lane, not per slot. `paused_hold` and `wait_resource` count as busy and are shown as parts of it.
+Busy time is also given by owner and by job kind; busy time with no job (a state or the baseline
+installed, a restore) is the owner and kind `overhead`. Raw rows: `nexus usage intervals`, `GET
+/v1/usage/intervals` and the `usage_intervals` tool, as JSON or CSV (UTC and local times, seconds,
+class, source, `approx` and why).
+
+**Kinds.** `usage.kinds` maps a kind to the tools whose time counts under it; a tool in no list is
+`other`. A job may set its own `"kind"` (`--kind` on `add` and `validate`, the Kind field on the
+Submit page): all of its machine time counts under it instead of its tools' kinds. A job's kind must be
+one of `usage.kinds`, `other` or `verify`; the daemon never assigns `verify`, it is a label a person may use.
+
+**Idle alert.** When the main lane has been idle with nothing to run for `usage.idle_alert_minutes`
+(default 60, 0 is off) one notification is posted, and one more when work returns. A paused or halted
+queue and a reservation are not idle for this purpose: nothing is posted for them.
+
+**Energy.** Set `usage.energy_probe` to an absolute program (no shell) that prints one JSON line,
+`{"energy_uj": N, "energy_range_uj": M}`: the machine's cumulative energy counter in microjoules and the
+value at which it wraps (other fields are ignored). It is run off the job path with a timeout
+(`energy_probe_timeout_s`, default 10) at every change of the ledger and every `energy_sample_minutes`
+(default 10, at most 30: a counter at 200 W can wrap in about 22 minutes, and a wrap between two readings
+is counted once, from the range). Readings are stored with their time. The machine's energy per day and week is
+computed from the readings alone, with the edges taken at the nearest reading (within 5 seconds) or interpolated
+and then marked approximate. A main-lane interval's energy is the counter's change between its edges, taken
+at the readings nearest to them; with none near an edge it has no energy and is marked partial. **The
+background slots share the machine's one counter, so energy cannot be separated per lane: only main-lane
+intervals carry energy, and by-owner and by-kind energy counts the main lane only.** A probe that fails
+costs readings, never a job. Prometheus counters: `nexus_lane_seconds_total{machine,lane,class,kind}`
+(added when an interval ends) and `nexus_machine_energy_joules_total{machine}`.
+
+**Backfill.** `nexus usage backfill` (and once, by itself, the first time a daemon starts with a
+ledger) rebuilds history from before the ledger from the job records. It can only use what a record says:
+a job's start and end, each step's last start and end, the install time, waits for resources and, for a job paused now,
+when it was paused. Every row it writes is approximate and says why. It never overlaps another record: where
+two claim the same time the shorter one wins and the other is cut around it, and what no record explains
+(pauses of jobs that went on, the time between jobs, whether the daemon was running, state changes: only
+their moment is logged) is `idle_unknown`, never busy. The time after a job's last step is `collect`
+(collecting and restoring are not told apart). A lane is filled only up to its first live row; rows of any
+other source are never changed; the result is checked to tile before it is kept and rolled back if it does
+not; running it again replaces only its own rows.
 
 ## Metrics: joining other telemetry with a job
 
@@ -1963,6 +2037,9 @@ POST /v1/queue/reservation     {"owner","minutes","grace_minutes","hold_backgrou
 DELETE /v1/queue/reservation   cancel it; {"ended": {...}}; 404 when there is none
 POST /v1/queue/unhalt          clears the halt; the answer is the queue state with message (what the runner does first)
 GET  /v1/disk                  the watched volumes, the models and the partials (see "Disk"); sizes in bytes
+GET  /v1/usage                 the machine-hours report (from, to, machine, format=json|csv; see "Usage: machine hours")
+GET  /v1/usage/intervals       the raw ledger rows (from, to, machine, lane, slot, limit, offset, format=json|csv)
+POST /v1/usage/backfill        rebuild the history from the job records
 GET  /v1/resources             the resources tools require and the jobs that wait for them (see "Resources: hosts that sleep")
 POST /v1/disk/scan             start a scan of the model roots now (202); 409 "already scanning" while one runs
 GET  /v1/job-format
@@ -2026,6 +2103,8 @@ with the same checks as the REST API.
 | `queue_reserve` | Reserves the main lane for one owner for a while (`owner`, `minutes`, `grace_minutes`, `hold_background`, `note`) |
 | `queue_unreserve` | Cancels the reservation |
 | `resources_status` | The resources tools require (state, last check, wake and keepalive without any output) and the jobs that wait for them |
+| `usage_summary` | The machine-hours report of a range: busy, idle (by reason) and down seconds per day, week and lane, the time no record covers, the approximate part, both utilization figures, busy time by owner and job kind, and the machine's energy |
+| `usage_intervals` | The raw ledger: one row per interval of a lane, paged |
 | `disk_status` | The watched volumes (free space against the minimum), the models on disk by size, and the unfinished downloads; `rescan: true` starts a scan |
 | `state_list` | Lists the states (paged), the default, what is installed, and the newest state changes |
 | `state_get` | One state: edits, rendered unit, sha256, diff, slots and context |

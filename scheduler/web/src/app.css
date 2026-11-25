@@ -1895,3 +1895,179 @@ void-toast-container.ls-notes void-toast {
   font-weight: var(--void-weight-medium);
   white-space: normal;
 }
+
+/* Usage: the machine-hours report */
+.ls-usage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--void-space-4);
+  padding: var(--void-space-3) 0 var(--void-space-4);
+}
+
+.ls-usage-date {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-usage-date input,
+.ls-usage-date select {
+  font: inherit;
+  color: var(--void-color-text);
+  background: var(--void-color-bg);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-sm, 4px);
+  padding: var(--void-space-1) var(--void-space-2);
+  min-height: 2rem;
+}
+
+.ls-usage-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: var(--void-space-3);
+  padding: var(--void-space-2) 0 var(--void-space-3);
+}
+
+.ls-usage-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-width: 0;
+  padding: var(--void-space-3) var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-usage-tile .ls-value {
+  font-size: var(--void-text-xl, 1.5rem);
+}
+
+.ls-usage-tile .ls-small {
+  overflow-wrap: anywhere;
+}
+
+.ls-usage-chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+}
+
+.ls-daybars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 9.5rem;
+  padding-bottom: 0.25rem;
+}
+
+.ls-daybar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 5rem;
+  height: 100%;
+}
+
+.ls-daybar-col {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  flex: 1;
+  border: 1px dashed var(--void-color-border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.ls-daybar-day {
+  font-size: var(--void-text-xs, 0.7rem);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-seg {
+  display: block;
+  width: 100%;
+}
+
+.ls-seg-busy {
+  background: var(--ls-running);
+}
+
+.ls-seg-idle {
+  background: color-mix(in srgb, var(--void-color-text-secondary) 28%, transparent);
+}
+
+.ls-seg-down {
+  background: var(--void-color-warning);
+}
+
+.ls-seg-none {
+  background: transparent;
+}
+
+/* approximate records: the same colour, hatched */
+.ls-seg-busy-approx,
+.ls-seg-idle-approx,
+.ls-seg-down-approx,
+.ls-seg-hatch {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--void-color-bg) 70%, transparent) 3px 5px);
+}
+
+.ls-seg-busy-approx {
+  background-color: var(--ls-running);
+}
+
+.ls-seg-idle-approx {
+  background-color: color-mix(in srgb, var(--void-color-text-secondary) 28%, transparent);
+}
+
+.ls-seg-down-approx {
+  background-color: var(--void-color-warning);
+}
+
+.ls-usage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-2) var(--void-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-seg-key {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-right: 0.25rem;
+  vertical-align: -1px;
+  border: 1px solid var(--void-color-border);
+  border-radius: 2px;
+}
+
+.ls-usage-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: var(--void-space-4);
+  align-items: start;
+}
+
+.ls-usage-table .ls-sans {
+  font-family: inherit;
+}
+
+@media (max-width: 600px) {
+  .ls-usage-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ls-daybars {
+    height: 7rem;
+  }
+}
+
+.ls-kind-field {
+  max-width: 34rem;
+}

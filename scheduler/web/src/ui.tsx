@@ -53,6 +53,17 @@ export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Elem
   );
 }
 
+// KindBadge shows the kind a job set for itself: its machine time counts under that kind in the Usage report.
+export function KindBadge(props: { kind: string | undefined }) {
+  return (
+    <Show when={props.kind}>
+      <void-badge color="default" variant="outline" data-field="job-kind" title="The kind this job set: all its machine time counts under it in the Usage report">
+        {props.kind}
+      </void-badge>
+    </Show>
+  );
+}
+
 // PageHead is the strip under the top bar: where you are, and the main actions.
 export function PageHead(props: { crumb: string; title: JSX.Element; children?: JSX.Element }) {
   return (

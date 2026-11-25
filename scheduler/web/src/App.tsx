@@ -6,6 +6,7 @@ import { JobView } from "./JobView";
 import { Submit } from "./Submit";
 import { States } from "./States";
 import { Disk } from "./Disk";
+import { Usage } from "./Usage";
 import { Icons } from "./ui";
 
 function setTheme(theme: "dark" | "light") {
@@ -43,6 +44,9 @@ export function App() {
             </a>
             <a href="#/disk" data-action="disk" aria-current={route() === "#/disk" ? "page" : undefined}>
               Disk
+            </a>
+            <a href="#/usage" data-action="usage" aria-current={route() === "#/usage" ? "page" : undefined}>
+              Usage
             </a>
           </nav>
           <span class="ls-grow" />
@@ -116,6 +120,9 @@ export function App() {
           </Match>
           <Match when={route() === "#/disk"}>
             <Disk />
+          </Match>
+          <Match when={route() === "#/usage"}>
+            <Usage />
           </Match>
         </Switch>
 
