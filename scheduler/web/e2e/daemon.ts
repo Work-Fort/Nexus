@@ -98,11 +98,11 @@ export const ENGINE_SERVER = {
 };
 
 // The resources block of the configuration the resource tests use: a host "harness" that the fake
-// machine simulates with files (see resourceFiles), woken and checked every 5 s.
-const RESOURCE_CONFIG = `resources:
+// machine simulates with files (see resourceFiles), woken and checked every 5 s (noWake leaves out
+// the wake command: the queue then only polls).
+const resourceConfig = (wake: boolean) => `resources:
   harness:
-    wake: [/opt/example-ctl, wake, harness]
-    ready: [/opt/example-ctl, ready, harness]
+${wake ? "    wake: [/opt/example-ctl, wake, harness]\n" : ""}    ready: [/opt/example-ctl, ready, harness]
     keepalive: [/opt/example-ctl, keepalive, harness]
     ready_timeout_min: 1
     poll_seconds: 5
@@ -197,7 +197,7 @@ export class Daemon {
   // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store.
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean; noWake?: boolean } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -263,7 +263,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}${options.resources ? RESOURCE_CONFIG : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
 ${options.resources ? `  needy:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]
