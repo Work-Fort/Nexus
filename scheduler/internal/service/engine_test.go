@@ -603,3 +603,39 @@ func TestEngineRenderAndWarnings(t *testing.T) {
 		t.Errorf("an absent image: %v %v", err, w)
 	}
 }
+
+// Taking an engine down is server work of the job it served, recorded as a restore of that
+// job; the next job's install covers only bringing up its own server. Two engine jobs back to
+// back give: step, collect, restore, install, step.
+func TestEngineStopBetweenJobsIsTheEarlierJobsRestore(t *testing.T) {
+	e := engineEnv(t)
+	e.add("a", eng1, 5, "--spans", "2", "--sleep", "0.1")
+	e.add("b", eng1, 4, "--spans", "2", "--sleep", "0.1")
+	e.runAll()
+	eq(t, "a", e.job("a").State, domain.JobDone)
+	eq(t, "b", e.job("b").State, domain.JobDone)
+	type seg struct{ kind, job string }
+	var got []seg
+	for _, iv := range e.usage()["main"] {
+		if (iv.JobID != "a" && iv.JobID != "b") || iv.Kind == domain.UsageDaemonDown {
+			continue
+		}
+		if n := len(got); n > 0 && got[n-1].kind == iv.Kind && got[n-1].job == iv.JobID {
+			continue
+		}
+		got = append(got, seg{iv.Kind, iv.JobID})
+	}
+	// a collect can take under a millisecond, which is not recorded: it is left out of the comparison
+	var seq []seg
+	for _, g := range got {
+		if g.kind != "collect" {
+			seq = append(seq, g)
+		}
+	}
+	got = seq
+	want := []seg{{"install", "a"}, {"step", "a"}, {"restore", "a"}, {"install", "b"}, {"step", "b"}, {"restore", "b"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("main lane: %v\nwant %v", got, want)
+	}
+	assertTiled(t, e.usage())
+}

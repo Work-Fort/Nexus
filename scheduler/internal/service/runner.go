@@ -1670,6 +1670,10 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	r.notify(work, job.Spec.Notify.Topic, "job "+final.String()+" "+job.ID, laneBody(body, job), prio)
 
 	var restoreErr error
+	if job.Spec.Server.Engine != "" {
+		// taking the job's engine down is server work of this job, not the next job's install
+		r.ledJob(job, domain.UsageRestore, -1)
+	}
 	if restoreErr = r.finishEngine(work, job); restoreErr == nil && forceRestore {
 		if err := r.fsm.fire(work, job.ID, domain.TriggerRestore); err == nil {
 			r.setCurrent(job.ID, domain.JobRestoring.String(), "")
