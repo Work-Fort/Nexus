@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -246,4 +247,102 @@ func (d *Daemon) listJobs(t *testing.T) []any {
 	_, body := d.API("GET", "/v1/jobs", "")
 	jobs, _ := body["jobs"].([]any)
 	return jobs
+}
+
+// The engine's container can outlive its unit. The daemon stops it by name and says so in the
+// record; a container nothing removes halts the queue with engine_stop_failed, a detail that
+// names it, and no baseline server; an unhalt removes it first; a stray container is removed
+// before an engine starts and the queue says so.
+func TestEngineContainerLeakEndToEnd(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	const ref = "localhost/example-engine:v1"
+	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "images"), []byte(ref+" "+strings.Repeat("5a", 32)+"\n"), 0o600))
+	must(t, os.MkdirAll(filepath.Join(d.dir, "machine", "fs", "path", "to", "models", "fam", "var", "tokenizer"), 0o755))
+	const server = `{"engine":"env-engine","image_tag":"v1","models_dir":"fam/var","env":{"EXAMPLE_MODE":"fast"}}`
+	job := func(name string) string {
+		return `{"id":"` + name + `","owner":"e2e","server":` + server + `,"steps":[{"tool":"fake","args":["exp1","--spans","2","--sleep","0.2"]}]}`
+	}
+	machine := func(name string) string { return filepath.Join(d.dir, "machine", name) }
+	baselineBack := func(q map[string]any) bool {
+		return q["current_job"] == nil && q["installed"] == "baseline" && q["server_stopped"] == nil && q["engine"] == nil && q["halted"] == nil
+	}
+	listed := func() []string {
+		files, _ := filepath.Glob(machine("containers/*.json"))
+		return files
+	}
+
+	// 1. the container outlives the unit: the stop is by name
+	must(t, os.WriteFile(machine("container_survives_unit"), nil, 0o600))
+	if code, body := d.API("POST", "/v1/jobs", job("leak1")); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j := d.WaitJob("leak1", "done", "failed")
+	run, _ := j["run"].(map[string]any)
+	if j["state"] != "done" || run["engine_stop"] != "stopped" || run["engine_container"] != "nexus-engine-leak1" {
+		t.Fatalf("leak1: %v %v", j["state"], run)
+	}
+	d.WaitQueue("the baseline is back", baselineBack)
+	if got := listed(); len(got) != 0 {
+		t.Errorf("containers left: %v", got)
+	}
+	if log := d.Machine("engine.log"); !strings.Contains(log, "container-stop nexus-engine-leak1") || !strings.Contains(log, `"--name","nexus-engine-leak1","--label","nexus.engine=env-engine","--label","nexus.job=leak1"`) {
+		t.Errorf("engine log:\n%s", log)
+	}
+
+	// 2. nothing removes it: the queue halts and Gufo stays off
+	for _, sw := range []string{"container_survives_stop", "container_survives_all"} {
+		must(t, os.WriteFile(machine(sw), nil, 0o600))
+	}
+	if code, body := d.API("POST", "/v1/jobs", job("leak2")); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	q := d.WaitQueue("the halt", func(q map[string]any) bool { return q["halted"] == "engine_stop_failed" })
+	if detail, _ := q["halted_detail"].(string); !strings.Contains(detail, "nexus-engine-leak2") {
+		t.Errorf("halted_detail: %v", q["halted_detail"])
+	}
+	j = d.WaitJob("leak2", "done", "failed")
+	if run, _ := j["run"].(map[string]any); run["engine_stop"] != "failed" {
+		t.Errorf("leak2 record: %v", run)
+	}
+	if strings.TrimSpace(d.Machine("state")) == "active" || d.Machine("conflicts") != "" {
+		t.Errorf("the baseline server ran beside the container: state %q conflicts %q", d.Machine("state"), d.Machine("conflicts"))
+	}
+
+	// 3. the operator clears the machine and unhalts: the removal is first
+	for _, sw := range []string{"container_survives_unit", "container_survives_stop", "container_survives_all"} {
+		must(t, os.Remove(machine(sw)))
+	}
+	out, code := d.CLI("unhalt")
+	if code != 0 || !strings.Contains(out, "containers are stopped and removed first") {
+		t.Errorf("unhalt: %d %s", code, out)
+	}
+	d.WaitQueue("the baseline is back and nothing is halted", baselineBack)
+	if got := listed(); len(got) != 0 {
+		t.Errorf("containers left after the unhalt: %v", got)
+	}
+
+	// 4. a stray container goes before the next engine starts, and the queue says so
+	stray := `{"name":"nexus-engine-ghost","image":"localhost/example-engine:v1","engine":"env-engine","job":"ghost","running":true}`
+	must(t, os.MkdirAll(machine("containers"), 0o755))
+	must(t, os.WriteFile(machine("containers/nexus-engine-ghost.json"), []byte(stray), 0o600))
+	if code, body := d.API("POST", "/v1/jobs", job("after")); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	d.WaitJob("after", "done", "failed")
+	// the unhalt's removal of leak2's container is on the list too (it is the queue's removal)
+	q = d.WaitQueue("the stray container is reported", func(q map[string]any) bool {
+		s, _ := q["engine_sweeps"].([]any)
+		return len(s) == 2
+	})
+	var names []string
+	for _, e := range q["engine_sweeps"].([]any) {
+		s, _ := e.(map[string]any)
+		names = append(names, s["container"].(string)+"/"+s["job"].(string))
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "nexus-engine-ghost/ghost,nexus-engine-leak2/leak2" {
+		t.Errorf("sweeps: %v", names)
+	}
+	d.WaitQueue("the baseline is back", baselineBack)
 }
