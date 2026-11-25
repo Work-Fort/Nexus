@@ -1374,11 +1374,12 @@ sees it: three commands and some times.
 ```yaml
 resources:
   harness:                    # lowercase letters, digits, _ and -, at most 32, starting with a letter
-    wake: [/usr/local/bin/example-ctl, wake, harness]       # returns once the start is requested
+    wake: [/usr/local/bin/example-ctl, wake, harness]       # optional; may block until the host answers
+    wake_timeout_s: 900       # 1 to 3600, default 60: the wake command is killed after this
     ready: [/usr/local/bin/example-ctl, ready, harness]     # exit 0: ready
     ready_timeout_min: 15     # 1 to 120, required: how long one wait lasts
     poll_seconds: 30          # 5 to 600, default 30
-    command_timeout_s: 60     # 1 to 600, default 60: a longer command is stopped
+    command_timeout_s: 60     # 1 to 600, default 60: ready and keepalive are stopped after this
     keepalive: [/usr/local/bin/example-ctl, keepalive, harness]   # optional
     keepalive_minutes: 10     # 1 to 120, default 10
     yield_exits: [69]         # optional, as a tool's: the host went away
@@ -1390,19 +1391,34 @@ tools:
 ```
 
 `nexus config check` reports a `requires` that names no resource, a command that is empty or
-whose first word is not an absolute path, and a number outside its range.
+whose first word is not an absolute path, and a number outside its range. It only warns when
+`ready_timeout_min` times 60 is less than `wake_timeout_s` (a wait would end before the wake command
+may).
 
 - **Commands.** Each is an argument list run **without a shell**, on the queue's machine, as the
   daemon's user (on a remote machine the words are quoted into one command line for the far side).
   A command's output is dropped: only its exit status, the time and counts are kept, never what it
-  printed, and the page, the API and the logs show no command line. A command that runs longer than
-  `command_timeout_s` is stopped.
+  printed, and the page, the API and the logs show no command line. `ready` and `keepalive` that
+  run longer than `command_timeout_s` are stopped; `wake` has its own limit, `wake_timeout_s`.
 - **Before a step.** A job is checked when it starts, in parallel with the install of its server: if
-  a tool of the job requires a resource, `ready` is run, and if it fails `wake` is run **once** and
-  `ready` every `poll_seconds` until `ready_timeout_min`. The job waits before its first step that
+  a tool of the job requires a resource, `ready` is run, and if it fails `wake` is started **once**
+  and `ready` is run every `poll_seconds` until `ready_timeout_min`. The job waits before its first step that
   needs the resource, so a job whose resource is up loses no time. The wait is install time, not
   running time: it is not counted in `ran_seconds`, and the job record lists it under
   `resource_waits` (resource, how long, checks, wakes, outcome).
+- **The wake command** runs in the background, because it may block until the host answers (up to
+  `wake_timeout_s`). Polling goes on while it runs and the resource is ready as soon as `ready` exits 0,
+  whether or not `wake` has returned. A `wake` that exits non-zero or runs out of time is recorded
+  (its exit status only) and the wait goes on polling until `ready_timeout_min`. At most one `wake`
+  runs per resource at a time, shared by every job that waits for it; a second is never started while
+  one runs. A cancel or a paused queue does not kill a running `wake` (starting a host is harmless):
+  the job only stops waiting. The daemon's end kills it.
+- **No wake command.** `wake` may be left out: a resource with only `ready` (and perhaps `keepalive`).
+  A job still waits for it, polling `ready` up to `ready_timeout_min`, and one post per wait says
+  `waiting for harness; nothing configured to wake it` (priority 3). On a timeout the job fails with
+  `resource_unavailable` as before; a yielded job polls and goes on by itself when `ready` says
+  yes, and stays paused for a person on a timeout. The page, `nexus resources` and the MCP tool
+  say "no wake command" (`has_wake: false`) for such a resource.
 - **Timeout.** A resource that is not ready in time fails the job with the error
   `resource_unavailable`; `error_detail` names the resource and how long it waited, and a
   `resource not ready JOB` post at priority 4 says so. The queue is **not** halted: the next job runs.
