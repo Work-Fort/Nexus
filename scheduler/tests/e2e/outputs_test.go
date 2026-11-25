@@ -111,3 +111,76 @@ func TestOutputsServeLogsAndFiles(t *testing.T) {
 		t.Error("the log holds the secret")
 	}
 }
+
+// The MCP tools read the same output, answer 'disabled by config' while the switch is off,
+// and never return a file that is not text.
+func TestOutputsMCPDisabled(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	step, _ := doneJob(t, d, "o3")
+	m := d.StartMCP()
+	for tool, args := range map[string]map[string]any{
+		"job_log":       {"id": "o3"},
+		"job_files":     {"id": "o3"},
+		"job_file_read": {"id": "o3", "path": step + ".log"},
+	} {
+		if _, text, isErr := m.Tool(tool, args); !isErr || !strings.Contains(text, "disabled by config") {
+			t.Errorf("%s: %v %s", tool, isErr, text)
+		}
+	}
+}
+
+func TestOutputsMCPServe(t *testing.T) {
+	d := NewDaemonDir(t)
+	withOutputs(t, d, "  serve: true\n  max_read_bytes: 40\n")
+	d.Start()
+	step, logFile := doneJob(t, d, "o4")
+	want, err := os.ReadFile(logFile)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(d.dir, "results", "o4", "blob.bin"), []byte("a\x00b"), 0o600))
+	must(t, os.WriteFile(filepath.Join(d.dir, "results", "secret.txt"), []byte("TOPSECRET"), 0o600))
+	m := d.StartMCP()
+
+	out, text, isErr := m.Tool("job_log", map[string]any{"id": "o4", "step": step})
+	if isErr {
+		t.Fatalf("job_log: %s", text)
+	}
+	got, _ := out["text"].(string)
+	if !strings.HasPrefix(string(want), got) || len(got) > 40 || (len(want) > 40) != (out["truncated"] == true) {
+		t.Errorf("job_log text %q of %q (%v)", got, want, out["truncated"])
+	}
+	if len(want) > 40 { // read on from next until the end
+		var all strings.Builder
+		all.WriteString(got)
+		next := out["next"]
+		for i := 0; i < 100 && out["truncated"] == true; i++ {
+			out, _, _ = m.Tool("job_log", map[string]any{"id": "o4", "step": step, "offset": next})
+			all.WriteString(out["text"].(string))
+			next = out["next"]
+		}
+		if all.String() != string(want) {
+			t.Errorf("reading on gave %q, want %q", all.String(), want)
+		}
+	}
+	out, text, isErr = m.Tool("job_files", map[string]any{"id": "o4"})
+	if isErr || !strings.Contains(text, step+".log") {
+		t.Errorf("job_files: %v %s", isErr, text)
+	}
+	if _, text, isErr := m.Tool("job_file_read", map[string]any{"id": "o4", "path": "blob.bin"}); !isErr || !strings.Contains(text, "not text") {
+		t.Errorf("a binary file: %v %s", isErr, text)
+	}
+	for _, p := range []string{"../secret.txt", "/etc/passwd", filepath.Join(d.dir, "results", "secret.txt")} {
+		if _, text, isErr := m.Tool("job_file_read", map[string]any{"id": "o4", "path": p}); !isErr || strings.Contains(text, "TOPSECRET") {
+			t.Errorf("job_file_read %q: %v %s", p, isErr, text)
+		}
+		if _, text, isErr := m.Tool("job_files", map[string]any{"id": "o4", "path": p}); !isErr || strings.Contains(text, "TOPSECRET") {
+			t.Errorf("job_files %q: %v %s", p, isErr, text)
+		}
+	}
+	if _, _, isErr := m.Tool("job_log", map[string]any{"id": "../o4", "step": step}); !isErr {
+		t.Error("a job id with a path was accepted")
+	}
+	if _, text, isErr := m.Tool("job_log", map[string]any{"id": "o4", "step": "nope"}); !isErr || !strings.Contains(text, "no such") {
+		t.Errorf("unknown step: %v %s", isErr, text)
+	}
+}

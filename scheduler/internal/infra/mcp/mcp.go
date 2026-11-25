@@ -17,7 +17,7 @@ import (
 	"nexus/internal/service"
 )
 
-const rules = " Rules: steps may only use the allowlisted tools (see job_format); the server variant is a set of edits to the baseline unit (image_tag, flags, volumes), never a whole unit file; results hold numbers, booleans and short ids only, never free text from experiment output."
+const rules = " Rules: steps may only use the allowlisted tools (see job_format); the server variant is a set of edits to the baseline unit (image_tag, flags, volumes), never a whole unit file; results hold numbers, booleans and short ids only, never free text from experiment output (the output tools job_log, job_files and job_file_read are the one exception, and answer only when the daemon's outputs.serve is on)."
 
 // NewHandler builds the MCP server over the job service. The caller mounts it at /mcp and
 // calls Shutdown during graceful shutdown.
@@ -275,6 +275,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		})
 
 	addStateTools(s, svc)
+	addOutputTools(s, svc)
 
 	return server.NewStreamableHTTPServer(s, server.WithStateLess(true))
 }
