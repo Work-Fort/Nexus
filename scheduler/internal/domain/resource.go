@@ -22,6 +22,8 @@ const (
 	MaxResourceReadyMin   = 120
 	MinResourcePollS      = 5
 	MaxResourcePollS      = 600
+	MinResourceWakeS      = 1
+	MaxResourceWakeS      = 3600
 	MinResourceCommandS   = 1
 	MaxResourceCommandS   = 600
 	MinResourceKeepaliveM = 1
@@ -29,6 +31,7 @@ const (
 
 	DefaultResourcePollS      = 30
 	DefaultResourceCommandS   = 60
+	DefaultResourceWakeS      = 60
 	DefaultResourceKeepaliveM = 10
 )
 
@@ -44,9 +47,10 @@ func ValidResourceName(s string) bool { return resourceNameRE.MatchString(s) }
 // ResourceSettings is one resource of the configuration.
 type ResourceSettings struct {
 	Name string
-	// Wake requests the start of the resource and returns once it is requested; Ready exits
-	// 0 when the resource is ready. Keepalive (optional) keeps it from going to sleep.
-	// All three are argument lists, never run through a shell.
+	// Wake (optional) starts the resource and may block until it answers; Ready exits 0 when
+	// the resource is ready. Keepalive (optional) keeps it from going to sleep. All are
+	// argument lists, never run through a shell. Without a wake command a wait only polls
+	// Ready.
 	Wake      []string
 	Ready     []string
 	Keepalive []string
@@ -56,11 +60,17 @@ type ResourceSettings struct {
 	ReadyTimeout   time.Duration
 	Poll           time.Duration
 	CommandTimeout time.Duration
+	// WakeTimeout: the wake command is killed after this long (it has its own limit because
+	// it may block until the host answers; CommandTimeout applies to ready and keepalive).
+	WakeTimeout    time.Duration
 	KeepaliveEvery time.Duration
 	// YieldExits: exit statuses of a tool that requires the resource and that mean "the
 	// resource went away".
 	YieldExits []int
 }
+
+// HasWake reports whether the resource has a wake command.
+func (r *ResourceSettings) HasWake() bool { return len(r.Wake) > 0 }
 
 func validArgv(what string, argv []string) error {
 	if len(argv) == 0 {
@@ -100,8 +110,10 @@ func (r *ResourceSettings) Validate() error {
 	if !ValidResourceName(r.Name) {
 		return errors.New("the name is lower case letters, digits, '_' and '-', starting with a letter, at most 32 characters")
 	}
-	if err := validArgv("wake", r.Wake); err != nil {
-		return err
+	if r.HasWake() {
+		if err := validArgv("wake", r.Wake); err != nil {
+			return err
+		}
 	}
 	if err := validArgv("ready", r.Ready); err != nil {
 		return err
@@ -119,6 +131,9 @@ func (r *ResourceSettings) Validate() error {
 	}
 	if r.CommandTimeout < MinResourceCommandS*time.Second || r.CommandTimeout > MaxResourceCommandS*time.Second {
 		return fmt.Errorf("command_timeout_s: a number of seconds from %d to %d", MinResourceCommandS, MaxResourceCommandS)
+	}
+	if r.WakeTimeout < MinResourceWakeS*time.Second || r.WakeTimeout > MaxResourceWakeS*time.Second {
+		return fmt.Errorf("wake_timeout_s: a number of seconds from %d to %d", MinResourceWakeS, MaxResourceWakeS)
 	}
 	if r.KeepaliveEvery < MinResourceKeepaliveM*time.Minute || r.KeepaliveEvery > MaxResourceKeepaliveM*time.Minute {
 		return fmt.Errorf("keepalive_minutes: a number of minutes from %d to %d", MinResourceKeepaliveM, MaxResourceKeepaliveM)
@@ -233,8 +248,10 @@ type ResourceStatus struct {
 	State string `json:"state"`
 	// LastCheck, LastWake and LastKeepalive are the latest runs of the readiness check,
 	// the wake command and the keepalive; absent before the first.
-	LastCheck     *ResourceRun `json:"last_check,omitempty"`
-	LastWake      *ResourceRun `json:"last_wake,omitempty"`
+	LastCheck *ResourceRun `json:"last_check,omitempty"`
+	LastWake  *ResourceRun `json:"last_wake,omitempty"`
+	// HasWake: a wake command is configured (false: a wait only polls, and says so in a post).
+	HasWake       bool         `json:"has_wake"`
 	LastKeepalive *ResourceRun `json:"last_keepalive,omitempty"`
 	// Keepalive: a keepalive command is configured. KeepaliveActive: it runs now, because
 	// a job that needs the resource is queued or running (and the queue is not paused).

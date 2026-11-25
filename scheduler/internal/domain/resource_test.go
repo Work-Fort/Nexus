@@ -12,12 +12,17 @@ import (
 func goodResource() *domain.ResourceSettings {
 	return &domain.ResourceSettings{Name: "harness", Wake: []string{"/usr/bin/example-ctl", "start", "example-host"},
 		Ready: []string{"/usr/bin/ssh", "example-host", "true"}, ReadyTimeout: 15 * time.Minute, Poll: 30 * time.Second,
-		CommandTimeout: time.Minute, KeepaliveEvery: 10 * time.Minute}
+		CommandTimeout: time.Minute, WakeTimeout: time.Minute, KeepaliveEvery: 10 * time.Minute}
 }
 
 func TestResourceSettingsValidate(t *testing.T) {
 	if err := goodResource().Validate(); err != nil {
 		t.Fatalf("good settings: %v", err)
+	}
+	noWake := goodResource()
+	noWake.Wake = nil
+	if err := noWake.Validate(); err != nil || noWake.HasWake() {
+		t.Errorf("a resource without a wake command: %v", err)
 	}
 	withKeepalive := goodResource()
 	withKeepalive.Keepalive, withKeepalive.YieldExits = []string{"/usr/bin/ssh", "example-host", "touch", "/srv/example/.keep"}, []int{69}
@@ -31,7 +36,8 @@ func TestResourceSettingsValidate(t *testing.T) {
 		"name upper":        {func(r *domain.ResourceSettings) { r.Name = "Harness" }, "the name"},
 		"name digit first":  {func(r *domain.ResourceSettings) { r.Name = "1h" }, "the name"},
 		"name too long":     {func(r *domain.ResourceSettings) { r.Name = "a" + strings.Repeat("b", 32) }, "the name"},
-		"wake none":         {func(r *domain.ResourceSettings) { r.Wake = nil }, "wake"},
+		"wake timeout low":  {func(r *domain.ResourceSettings) { r.WakeTimeout = 0 }, "wake_timeout_s"},
+		"wake timeout high": {func(r *domain.ResourceSettings) { r.WakeTimeout = 3601 * time.Second }, "wake_timeout_s"},
 		"wake relative":     {func(r *domain.ResourceSettings) { r.Wake = []string{"ctl"} }, "absolute"},
 		"ready empty entry": {func(r *domain.ResourceSettings) { r.Ready = []string{"/bin/true", ""} }, "empty"},
 		"keepalive":         {func(r *domain.ResourceSettings) { r.Keepalive = []string{"touch"} }, "keepalive"},

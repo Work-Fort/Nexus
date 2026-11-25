@@ -289,11 +289,17 @@ tools: {}
 # "-" (at most 32, starting with a letter). A tool names the resources it needs with
 # "requires".
 #
-#   wake               run once per wait; it returns when the start has been requested
+#   wake               optional. Started once per wait, in the background (a wait polls ready
+#                      meanwhile and is over as soon as ready says yes, whether or not wake has
+#                      returned); at most one runs at a time per resource. It may block until
+#                      the host answers. Without it a wait only polls ready, and posts once per
+#                      wait that nothing is configured to wake the resource
+#   wake_timeout_s     1 to 3600 (default 60): the wake command is killed after this. config
+#                      check warns when ready_timeout_min * 60 is less than this
 #   ready              exit status 0 means ready
 #   ready_timeout_min  1 to 120: how long a wait lasts before it gives up (required)
 #   poll_seconds       5 to 600 (default 30): how often ready is run during a wait
-#   command_timeout_s  1 to 600 (default 60): a command that runs longer is stopped
+#   command_timeout_s  1 to 600 (default 60): ready and keepalive that run longer are stopped
 #   keepalive          optional: run every keepalive_minutes while a job needs the resource
 #   keepalive_minutes  1 to 120 (default 10)
 #   yield_exits        optional exit statuses (as a tool's yield_exits) that mean "the resource
@@ -303,6 +309,7 @@ tools: {}
 resources: {}
 #  harness:
 #    wake: [/usr/local/bin/example-ctl, wake, harness]
+#    wake_timeout_s: 900
 #    ready: [/usr/local/bin/example-ctl, ready, harness]
 #    keepalive: [/usr/local/bin/example-ctl, keepalive, harness]
 #    ready_timeout_min: 15

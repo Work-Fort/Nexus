@@ -64,7 +64,8 @@ func TestResourcesValidation(t *testing.T) {
 	cases := map[string]struct{ edit, want string }{
 		"unknown requires":  {"requires: [harness]", "tools.some_tool.requires"},
 		"requires twice":    {"requires: [harness, harness]", "listed twice"},
-		"wake empty":        {`wake: []`, "resources.harness.wake"},
+		"wake timeout zero": {"wake_timeout_s: 0", "wake_timeout_s"},
+		"wake timeout big":  {"wake_timeout_s: 3601", "wake_timeout_s"},
 		"wake relative":     {`wake: ["example-ctl", "start"]`, "resources.harness.wake: the first entry must be an absolute path"},
 		"wake empty entry":  {`wake: ["/usr/bin/example-ctl", ""]`, "no entry may be empty"},
 		"ready relative":    {`ready: ["ssh", "example-host"]`, "resources.harness.ready"},
@@ -97,7 +98,7 @@ func TestResourcesValidation(t *testing.T) {
 				lines[key] = val
 			}
 			doc = "resources:\n  " + resource + ":\n"
-			for _, k := range []string{"wake", "ready", "ready_timeout_min", "keepalive", "poll_seconds", "command_timeout_s", "keepalive_minutes", "yield_exits"} {
+			for _, k := range []string{"wake", "ready", "ready_timeout_min", "keepalive", "poll_seconds", "command_timeout_s", "wake_timeout_s", "keepalive_minutes", "yield_exits"} {
 				if v, ok := lines[k]; ok {
 					doc += "    " + k + ": " + v + "\n"
 				}
@@ -133,5 +134,32 @@ tools:
 	none := "tools:\n  t: {argv: [python3]}\n"
 	if err := validCfg(load(t, none)).Validate("config.yaml"); err != nil {
 		t.Errorf("no resources: %v", err)
+	}
+}
+
+// wake is optional, wake_timeout_s has its own range and default, and a wait shorter than the
+// wake command only warns.
+func TestResourceWithoutWakeAndWakeTimeout(t *testing.T) {
+	c := load(t, "resources:\n  harness:\n    ready: [\"/usr/bin/example-ctl\", \"ready\"]\n    ready_timeout_min: 5\ntools:\n  t: {argv: [python3], requires: [harness]}\n")
+	if err := validCfg(c).Validate("config.yaml"); err != nil {
+		t.Fatalf("a resource with only ready: %v", err)
+	}
+	set := c.Policy().Resources["harness"]
+	if set.HasWake() || set.WakeTimeout != time.Minute {
+		t.Errorf("no wake: %+v", set)
+	}
+	if w := c.ResourceWarnings(); len(w) != 0 {
+		t.Errorf("warnings without a wake: %v", w)
+	}
+	short := load(t, "resources:\n  harness:\n    wake: [\"/usr/bin/example-ctl\", \"wake\"]\n    wake_timeout_s: 900\n    ready: [\"/usr/bin/example-ctl\", \"ready\"]\n    ready_timeout_min: 5\ntools:\n  t: {argv: [python3]}\n")
+	if err := validCfg(short).Validate("config.yaml"); err != nil {
+		t.Errorf("a short ready_timeout_min is only a warning: %v", err)
+	}
+	if w := short.ResourceWarnings(); len(w) != 1 || !strings.Contains(w[0], "ready_timeout_min") || !strings.Contains(w[0], "wake_timeout_s") {
+		t.Errorf("warnings: %v", w)
+	}
+	long := load(t, "resources:\n  harness:\n    wake: [\"/usr/bin/example-ctl\", \"wake\"]\n    wake_timeout_s: 900\n    ready: [\"/usr/bin/example-ctl\", \"ready\"]\n    ready_timeout_min: 15\ntools:\n  t: {argv: [python3]}\n")
+	if w := long.ResourceWarnings(); len(w) != 0 {
+		t.Errorf("warnings: %v", w)
 	}
 }

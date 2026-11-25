@@ -68,7 +68,7 @@ type ResourceConfig struct {
 	// Wake and Ready: argument lists (an absolute program first, no shell). Wake requests
 	// the start and returns; Ready exits 0 when the resource is ready. Keepalive (optional)
 	// keeps it from sleeping.
-	Wake      []string `koanf:"wake"`
+	Wake      []string `koanf:"wake"` // optional; may block until the host answers (wake_timeout_s)
 	Ready     []string `koanf:"ready"`
 	Keepalive []string `koanf:"keepalive"`
 	// ReadyTimeoutMin: how long a wait lasts (1 to 120). PollSeconds: the time between two
@@ -78,6 +78,7 @@ type ResourceConfig struct {
 	ReadyTimeoutMin  int `koanf:"ready_timeout_min"`
 	PollSeconds      int `koanf:"poll_seconds"`
 	CommandTimeoutS  int `koanf:"command_timeout_s"`
+	WakeTimeoutS     int `koanf:"wake_timeout_s"` // 1 to 3600, default 60: the wake command is killed after this
 	KeepaliveMinutes int `koanf:"keepalive_minutes"`
 	// YieldExits: exit statuses of a tool that requires this resource and that mean "the
 	// resource went away" (1 to 255, at most 8, no duplicates).
@@ -88,7 +89,7 @@ type ResourceConfig struct {
 func (r *ResourceConfig) Settings(name string) *domain.ResourceSettings {
 	return &domain.ResourceSettings{Name: name, Wake: r.Wake, Ready: r.Ready, Keepalive: r.Keepalive,
 		ReadyTimeout: time.Duration(r.ReadyTimeoutMin) * time.Minute, Poll: time.Duration(r.PollSeconds) * time.Second,
-		CommandTimeout: time.Duration(r.CommandTimeoutS) * time.Second, KeepaliveEvery: time.Duration(r.KeepaliveMinutes) * time.Minute,
+		CommandTimeout: time.Duration(r.CommandTimeoutS) * time.Second, WakeTimeout: time.Duration(r.WakeTimeoutS) * time.Second, KeepaliveEvery: time.Duration(r.KeepaliveMinutes) * time.Minute,
 		YieldExits: r.YieldExits}
 }
 
@@ -563,6 +564,7 @@ func Load(path string) (*Config, error) {
 		}
 		defInt(&r.PollSeconds, "poll_seconds", domain.DefaultResourcePollS)
 		defInt(&r.CommandTimeoutS, "command_timeout_s", domain.DefaultResourceCommandS)
+		defInt(&r.WakeTimeoutS, "wake_timeout_s", domain.DefaultResourceWakeS)
 		defInt(&r.KeepaliveMinutes, "keepalive_minutes", domain.DefaultResourceKeepaliveM)
 		if k.Exists("resources."+name+".ready_timeout_min") && r.ReadyTimeoutMin == 0 {
 			r.ReadyTimeoutMin = -1
@@ -919,6 +921,24 @@ func (c *Config) resourceSettings() map[string]*domain.ResourceSettings {
 	out := make(map[string]*domain.ResourceSettings, len(c.Resources))
 	for name, r := range c.Resources {
 		out[name] = r.Settings(name)
+	}
+	return out
+}
+
+// ResourceWarnings lists what is allowed but probably not meant in the resources block: a
+// wait that ends before its wake command may.
+func (c *Config) ResourceWarnings() []string {
+	var out []string
+	names := make([]string, 0, len(c.Resources))
+	for name := range c.Resources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		r := c.Resources[name]
+		if len(r.Wake) > 0 && r.ReadyTimeoutMin > 0 && r.ReadyTimeoutMin*60 < r.WakeTimeoutS {
+			out = append(out, fmt.Sprintf("resources.%s: ready_timeout_min (%d min) is shorter than wake_timeout_s (%d s): a wait ends before the wake command may", name, r.ReadyTimeoutMin, r.WakeTimeoutS))
+		}
 	}
 	return out
 }
