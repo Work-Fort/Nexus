@@ -305,6 +305,19 @@ type Config struct {
 	ServerJournal struct {
 		Enabled bool `koanf:"enabled"`
 	} `koanf:"server_journal"`
+	// Outputs: whether the API, the page and MCP serve the text of a job's step logs and
+	// result files, read only (see README, "Reading job outputs"). Off by default: with it
+	// on, anything that can reach the listen address can read tool output. MaxReadBytes caps
+	// one read (default 1 MiB, 1 to 64 MiB), MaxTailLines a tail (default 2000, 1 to 100000),
+	// MaxFollowers the followers of a log at once (default 4, 1 to 32), FollowIdleSeconds how
+	// long a follower waits for a log to grow before it is ended (default 60, 5 to 3600).
+	Outputs struct {
+		Serve             bool `koanf:"serve"`
+		MaxReadBytes      int  `koanf:"max_read_bytes"`
+		MaxTailLines      int  `koanf:"max_tail_lines"`
+		MaxFollowers      int  `koanf:"max_followers"`
+		FollowIdleSeconds int  `koanf:"follow_idle_seconds"`
+	} `koanf:"outputs"`
 	// GPUClocks lets jobs pin the GPU's clocks (see README, "GPU clocks"). Driver chooses the
 	// adapter: "none" (default: jobs that set gpu_clocks are refused), "amdgpu", or "fake" (a
 	// directory under machine.fake_root, for tests; needs machine.kind fake). SettleSeconds
@@ -530,6 +543,12 @@ func Load(path string) (*Config, error) {
 		c.Limits.ServerJournalMaxMiB = 256
 	} else if c.Limits.ServerJournalMaxMiB == 0 {
 		c.Limits.ServerJournalMaxMiB = -1 // written as 0: Validate refuses it
+	}
+	for key, v := range map[string]*int{"outputs.max_read_bytes": &c.Outputs.MaxReadBytes, "outputs.max_tail_lines": &c.Outputs.MaxTailLines,
+		"outputs.max_followers": &c.Outputs.MaxFollowers, "outputs.follow_idle_seconds": &c.Outputs.FollowIdleSeconds} {
+		if k.Exists(key) && *v == 0 {
+			*v = -1 // written as 0: Validate refuses it (a struct that leaves it 0 means the default)
+		}
 	}
 	if !k.Exists("disk.scan_minutes") {
 		c.Disk.ScanMinutes = domain.DefaultScanMin
@@ -787,6 +806,9 @@ func (c *Config) Validate(path string) error {
 	}
 	if c.Limits.ServerJournalMaxMiB < 0 || c.Limits.ServerJournalMaxMiB > 4096 {
 		return errors.New("config: limits.server_journal_max_mib: a number from 1 to 4096")
+	}
+	if err := c.validateOutputs(); err != nil {
+		return err
 	}
 	for _, pat := range c.Limits.EnvironmentNames {
 		if !domain.ValidEnvironmentPattern(pat) {
@@ -1098,6 +1120,35 @@ func (c *Config) validateResources() error {
 			}
 			seen[r] = true
 		}
+	}
+	return nil
+}
+
+// OutputLimits are the outputs block's numbers with the defaults filled in (a Config built
+// in code and not loaded may leave them 0).
+func (c *Config) OutputLimits() (maxBytes int64, tailLines, followers int, idle time.Duration) {
+	pick := func(v, def int) int {
+		if v == 0 {
+			return def
+		}
+		return v
+	}
+	o := c.Outputs
+	return int64(pick(o.MaxReadBytes, 1<<20)), pick(o.MaxTailLines, 2000), pick(o.MaxFollowers, 4), time.Duration(pick(o.FollowIdleSeconds, 60)) * time.Second
+}
+
+// validateOutputs checks the outputs block's numbers (0 is the default, see OutputLimits).
+func (c *Config) validateOutputs() error {
+	o := c.Outputs
+	switch {
+	case o.MaxReadBytes < 0 || o.MaxReadBytes > 64<<20:
+		return errors.New("config: outputs.max_read_bytes: a number from 1 to 67108864")
+	case o.MaxTailLines < 0 || o.MaxTailLines > 100000:
+		return errors.New("config: outputs.max_tail_lines: a number from 1 to 100000")
+	case o.MaxFollowers < 0 || o.MaxFollowers > 32:
+		return errors.New("config: outputs.max_followers: a number from 1 to 32")
+	case o.FollowIdleSeconds < 0 || (o.FollowIdleSeconds != 0 && o.FollowIdleSeconds < 5) || o.FollowIdleSeconds > 3600:
+		return errors.New("config: outputs.follow_idle_seconds: a number from 5 to 3600")
 	}
 	return nil
 }

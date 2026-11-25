@@ -28,6 +28,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	registerQueueRoutes(api, svc)
 	registerStateRoutes(api, svc)
 	registerUsageRoutes(api, svc)
+	registerOutputRoutes(api, svc)
 	return api
 }
 
@@ -92,6 +93,18 @@ func mapDomainErr(err error) error {
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, domain.ErrNoBaseline):
 		return huma.Error409Conflict("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached")
+	case errors.Is(err, domain.ErrOutputsDisabled):
+		return huma.Error403Forbidden(domain.ErrOutputsDisabled.Error())
+	case errors.Is(err, domain.ErrOutputPath):
+		return huma.Error400BadRequest(domain.ErrOutputPath.Error())
+	case errors.Is(err, domain.ErrOutputBinary):
+		return huma.NewError(http.StatusUnsupportedMediaType, domain.ErrOutputBinary.Error())
+	case errors.Is(err, domain.ErrOutputQuery):
+		return huma.Error422UnprocessableEntity(err.Error())
+	case errors.Is(err, domain.ErrEngineNotRunning):
+		return huma.Error409Conflict(domain.ErrEngineNotRunning.Error())
+	case errors.Is(err, domain.ErrTooManyFollowers):
+		return huma.NewError(http.StatusTooManyRequests, domain.ErrTooManyFollowers.Error())
 	case errors.Is(err, context.Canceled):
 		// the client went away, or the daemon is stopping: not a fault of the daemon
 		slog.Debug("request cancelled", "error", err)

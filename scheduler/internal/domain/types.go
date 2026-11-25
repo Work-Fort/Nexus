@@ -478,6 +478,8 @@ type QueueState struct {
 	// Machine is machine.name: what the page and the notifications call this machine.
 	Machine    string `json:"machine,omitempty"`
 	OpenListen bool   `json:"open_listen"` // the daemon listens beyond loopback, without authentication
+	// OutputsEnabled: the daemon serves the text of job logs and result files (outputs.serve).
+	OutputsEnabled bool `json:"outputs_enabled"`
 	// Version is the daemon's build. StepsDetached: steps run outside the daemon, so a
 	// restart of the daemon does not interrupt a job.
 	Version       string `json:"version,omitempty"`

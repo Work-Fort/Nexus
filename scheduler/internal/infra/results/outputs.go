@@ -145,6 +145,34 @@ func (o Outputs) open(jobID, rel string, wantDir bool) (*os.File, fs.FileInfo, f
 	return f, st, closeAll2, nil
 }
 
+// Stat says what rel is. A symbolic link on the path, the last component included, is refused.
+func (o Outputs) Stat(_ context.Context, jobID, rel string) (domain.OutputEntry, error) {
+	rel, err := cleanRel(rel)
+	if err != nil {
+		return domain.OutputEntry{}, err
+	}
+	root, _, err := o.job(jobID)
+	if err != nil {
+		return domain.OutputEntry{}, err
+	}
+	defer func() { _ = root.Close() }()
+	if err := noLinks(root, rel); err != nil {
+		return domain.OutputEntry{}, err
+	}
+	st, err := root.Lstat(rel)
+	if err != nil {
+		return domain.OutputEntry{}, domain.ErrNotFound
+	}
+	e := domain.OutputEntry{Name: path.Base(rel), Kind: domain.OutputOther, Modified: st.ModTime().UTC()}
+	switch {
+	case st.IsDir():
+		e.Kind = domain.OutputDir
+	case st.Mode().IsRegular():
+		e.Kind, e.Size = domain.OutputFile, st.Size()
+	}
+	return e, nil
+}
+
 // List lists a directory of the job's results.
 func (o Outputs) List(_ context.Context, jobID, rel string, limit int) ([]domain.OutputEntry, bool, error) {
 	f, _, done, err := o.open(jobID, rel, true)

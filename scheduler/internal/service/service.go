@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qmuntal/stateless"
@@ -82,6 +83,8 @@ type Config struct {
 	// ResourceTick is how often a wait for a resource looks for a cancel or a pause, and
 	// how often the keepalive and the jobs parked for a resource are looked at (1 s when 0).
 	ResourceTick time.Duration
+	// Outputs: whether and how the text of a job's logs and files is served (see outputs.go).
+	Outputs OutputsConfig
 }
 
 // Deps are the ports the service and the runner use.
@@ -100,6 +103,9 @@ type Deps struct {
 	Recorder domain.Recorder
 	// Energy reads the machine's energy counter; nil records no energy.
 	Energy domain.EnergyMeter
+	// Outputs reads a job's results directory for the output endpoints; nil: they answer
+	// that outputs are disabled.
+	Outputs domain.OutputStore
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -151,6 +157,10 @@ type Service struct {
 	baseMu    sync.Mutex
 	baseTried time.Time
 
+	// outputs and followers: see outputs.go
+	outputs   domain.OutputStore
+	followers atomic.Int32
+
 	histMu sync.Mutex
 	hist   domain.History
 	histN  int
@@ -167,7 +177,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.res = newResourceSet(r)
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
-	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk}, r
+	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, outputs: d.Outputs}, r
 }
 
 // JobDetail is a job with its cleaned spans.
@@ -636,6 +646,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		return nil, err
 	}
 	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
+	q.OutputsEnabled = s.OutputsEnabled()
 	q.UIBuild = s.cfg.UIBuild
 	q.GPUClocks = s.runner.gpuQueue(ctx)
 	q.Disk = s.disk.lines()

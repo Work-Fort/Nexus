@@ -73,24 +73,52 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		var doc struct {
-			Title  string `json:"title"`
-			Detail string `json:"detail"`
-			Errors []struct {
-				Message string `json:"message"`
-			} `json:"errors"`
-		}
-		_ = json.Unmarshal(b, &doc)
-		e := &APIError{Status: resp.StatusCode, Title: doc.Title, Detail: doc.Detail}
-		for _, d := range doc.Errors {
-			e.Problems = append(e.Problems, d.Message)
-		}
-		if e.Title == "" && e.Detail == "" {
-			e.Title = resp.Status
-		}
-		return nil, e
+		return nil, apiError(resp, b)
 	}
 	return b, nil
+}
+
+// apiError reads an error answer.
+func apiError(resp *http.Response, b []byte) *APIError {
+	var doc struct {
+		Title  string `json:"title"`
+		Detail string `json:"detail"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	_ = json.Unmarshal(b, &doc)
+	e := &APIError{Status: resp.StatusCode, Title: doc.Title, Detail: doc.Detail}
+	for _, d := range doc.Errors {
+		e.Problems = append(e.Problems, d.Message)
+	}
+	if e.Title == "" && e.Detail == "" {
+		e.Title = resp.Status
+	}
+	return e
+}
+
+// Stream sends a GET and copies the answer's body to w as it arrives, with no time limit
+// (the caller's context ends it): for a log that is followed. It returns the answer's
+// headers. Answers of 400 and above become an *APIError.
+func (c *Client) Stream(ctx context.Context, path string, w io.Writer) (http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, Explain(c.base, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return nil, apiError(resp, b)
+	}
+	if _, err := io.Copy(w, resp.Body); err != nil && ctx.Err() == nil {
+		return resp.Header, err
+	}
+	return resp.Header, nil
 }
 
 // JSON sends a request and decodes the answer into out.

@@ -68,5 +68,7 @@ type OutputStore interface {
 	// List lists the directory rel ("" is the job's directory), by name, at most max
 	// entries; truncated says there were more.
 	List(ctx context.Context, jobID, rel string, max int) (entries []OutputEntry, truncated bool, err error)
+	// Stat says what rel is (a file, a directory), without opening it; a link is refused.
+	Stat(ctx context.Context, jobID, rel string) (OutputEntry, error)
 	Read(ctx context.Context, jobID, rel string, q OutputQuery) (OutputRead, error)
 }

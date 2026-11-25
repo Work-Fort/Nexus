@@ -222,9 +222,10 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 			EnergySample:  time.Duration(cfg.Usage.EnergySampleMinutes) * time.Minute,
 			EnergyTimeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS+5) * time.Second,
 			IdleAlert:     time.Duration(cfg.Usage.IdleAlertMinutes) * time.Minute, Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
+		Outputs:       outputsConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log)})
+		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log)})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
@@ -247,6 +248,9 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}
 	if !cfg.Loopback() {
 		log.Warn("the listen address is not loopback: there is no authentication, so the API and the page are open to anything that can reach this address", "listen", cfg.Listen)
+	}
+	if cfg.Outputs.Serve {
+		log.Warn("outputs.serve is on: the text of job logs and result files is served to anything that can reach the listen address", "listen", cfg.Listen)
 	}
 	srv := &http.Server{
 		Handler:           httpapi.WithMiddleware(mux, log),
@@ -375,4 +379,10 @@ func energyMeter(cfg *config.Config, mach domain.Machine, log *slog.Logger) doma
 		return nil
 	}
 	return machine.EnergyProbe{Cmd: cmd, Argv: cfg.Usage.EnergyProbe, Timeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS) * time.Second}
+}
+
+// outputsConfig is the outputs block as the service takes it.
+func outputsConfig(cfg *config.Config) service.OutputsConfig {
+	b, tail, followers, idle := cfg.OutputLimits()
+	return service.OutputsConfig{Serve: cfg.Outputs.Serve, MaxReadBytes: b, MaxTailLines: tail, MaxFollowers: followers, FollowIdle: idle}
 }

@@ -257,3 +257,28 @@ func TestOutputsDecompress(t *testing.T) {
 		t.Errorf("compressed without decompress should look binary: %v", err)
 	}
 }
+
+func TestOutputsStat(t *testing.T) {
+	o, root := outFixture(t)
+	ctx := context.Background()
+	if e, err := o.Stat(ctx, "job1", "01-step.log"); err != nil || e.Kind != domain.OutputFile || e.Size != 19 {
+		t.Errorf("file: %+v %v", e, err)
+	}
+	if e, err := o.Stat(ctx, "job1", ""); err != nil || e.Kind != domain.OutputDir {
+		t.Errorf("job dir: %+v %v", e, err)
+	}
+	if e, err := o.Stat(ctx, "job1", "01-step"); err != nil || e.Kind != domain.OutputDir {
+		t.Errorf("dir: %+v %v", e, err)
+	}
+	if err := os.Symlink(filepath.Join(root, "secret.txt"), filepath.Join(root, "job1", "l")); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"l", "../secret.txt", "/etc"} {
+		if _, err := o.Stat(ctx, "job1", rel); !errors.Is(err, domain.ErrOutputPath) {
+			t.Errorf("%q: %v", rel, err)
+		}
+	}
+	if _, err := o.Stat(ctx, "job1", "nope"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+}
