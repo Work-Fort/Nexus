@@ -369,7 +369,10 @@ function Now() {
                         {" · "}
                         {e().healthy ? "answering" : "loading the model"}
                       </span>
-                      . Gufo is started again and checked when the job ends.
+                      .{" "}
+                      {q()?.halted === "engine_stop_failed"
+                        ? "The container is still on the machine: Gufo stays stopped until it is removed."
+                        : "Gufo is started again and checked when the job ends."}
                     </>
                   )}
                 </Show>
