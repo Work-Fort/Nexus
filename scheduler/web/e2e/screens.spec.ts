@@ -1,4 +1,4 @@
-// Screenshots for review, not part of the normal suite: the GPU clocks page states at two sizes,
+// Screenshots for review (the s-resource set is its own test at the end), not part of the normal suite: the GPU clocks page states at two sizes,
 // light and dark, 16 PNGs for the first sets in e2e/screenshots/ (or NEXUS_SHOTS). Run it with "mise run screens"
 // after a UI change, then open every picture. Sets: a-pinned-running (a pinned step running, the
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
@@ -433,5 +433,81 @@ test("screens", async ({ browser }) => {
     });
   } finally {
     await g.stop();
+  }
+});
+
+// s-resource: a tool that requires a resource (a host that sleeps), 1440 and 390, light and dark.
+// s-resource-1-waiting, the queue page while a job waits for the host: "waiting for harness",
+// the Resources panel with the host waking and the keepalive running; s-resource-2-panel, the
+// panel with the host ready and no job waiting; s-resource-3-resumed, the job view of a job that
+// yielded because the host went away and went on by itself (its waits listed); s-resource-4-yielded,
+// the queue page while that job is parked, waiting for the host; s-resource-5-unavailable, the job
+// view of a job that failed with resource_unavailable.
+test("screens resources", async ({ browser }) => {
+  test.setTimeout(600_000);
+  mkdirSync(shots, { recursive: true });
+  const s = await Daemon.create({ resources: true });
+  const take = async (name: string, hash = "", fn?: (p: import("@playwright/test").Page) => Promise<void>) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(s.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await page.waitForTimeout(1200);
+      await fn?.(page);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  const doc = (id: string, ...args: string[]) => ({ id, owner: "kaz", priority: 5, server: "baseline", steps: [{ tool: "needy", args: ["exp1", "--spans", "2", "--sleep", "0.1", ...args] }] });
+  try {
+    // a job waits for the host: it is woken and checked
+    s.setResource("down");
+    await s.submit(doc("bench-a"));
+    await s.waitQueue("waiting for the host", (q) => (q.resources?.[0]?.waiting ?? []).length === 1 && q.resources[0].state === "waking");
+    await take("s-resource-1-waiting", "", async (p) => {
+      await expect(p.locator("[data-field='job-words'] [data-field='waiting-for']")).toContainText("waiting for harness");
+      await expect(p.locator("[data-card='resource'] [data-field='resource-waiting'] li")).toContainText("bench-a");
+    });
+    s.setResource("up");
+    await s.waitJobLong("bench-a", 60_000, "done");
+    await s.waitQueue("idle", (q) => !q.current_job && q.installed === "baseline");
+    await take("s-resource-2-panel", "", async (p) => {
+      await expect(p.locator("[data-card='resource'] [data-field='resource-state']")).toHaveText("ready");
+      await p.locator("[data-card='resources']").scrollIntoViewIfNeeded();
+    });
+
+    // the host goes away during a step: the job yields, waits for it, and goes on by itself
+    const ready = s.resourceFile("ready");
+    await s.submit(doc("bench-b", "--needs", ready, "--lose", ready, "--exit-first", "69"));
+    await s.waitJob("bench-b", "paused");
+    s.setResource("down");
+    await s.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job);
+    await take("s-resource-4-yielded", "", async (p) => {
+      await expect(p.locator("[data-card='paused-jobs'] tr[data-job='bench-b'] [data-field='waiting-for']")).toContainText("waiting for harness");
+      await p.locator("[data-card='paused-jobs']").scrollIntoViewIfNeeded();
+    });
+    s.setResource("up");
+    await s.waitJobLong("bench-b", 60_000, "done");
+    await take("s-resource-3-resumed", "#/job/bench-b", async (p) => {
+      await expect(p.locator("[data-field='resource-waits']")).toContainText("after a yield");
+      await p.locator("[data-field='resource-waits']").scrollIntoViewIfNeeded();
+    });
+
+    // the host does not come up: the job fails with resource_unavailable, the queue goes on
+    s.setResource("never");
+    await s.submit(doc("bench-c"));
+    const c = await s.waitJobLong("bench-c", 120_000, "failed", "done");
+    expect(c.error).toBe("resource_unavailable");
+    s.setResource("up");
+    await take("s-resource-5-unavailable", "#/job/bench-c", async (p) => {
+      await expect(p.locator("[data-field='error-detail']")).toContainText("harness");
+      await p.locator("[data-field='error-detail']").scrollIntoViewIfNeeded();
+    });
+  } finally {
+    await s.stop();
   }
 });

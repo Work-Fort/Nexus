@@ -3,7 +3,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -97,6 +97,19 @@ export const ENGINE_SERVER = {
   memory_gib: 100,
 };
 
+// The resources block of the configuration the resource tests use: a host "harness" that the fake
+// machine simulates with files (see resourceFiles), woken and checked every 5 s.
+const RESOURCE_CONFIG = `resources:
+  harness:
+    wake: [/opt/example-ctl, wake, harness]
+    ready: [/opt/example-ctl, ready, harness]
+    keepalive: [/opt/example-ctl, keepalive, harness]
+    ready_timeout_min: 1
+    poll_seconds: 5
+    keepalive_minutes: 1
+    yield_exits: [69]
+`;
+
 const GiB = 2 ** 30;
 
 // The disk block of the configuration the panel's tests use: two volumes and two model roots.
@@ -184,7 +197,7 @@ export class Daemon {
   // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store.
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -250,8 +263,14 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}tools:
-  multi:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}${options.resources ? RESOURCE_CONFIG : ""}tools:
+${options.resources ? `  needy:
+    argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
+    subcommands: [exp1]
+    inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
+    resumable: true
+    requires: [harness]
+` : ""}  multi:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]
     inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
@@ -320,6 +339,23 @@ ${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${opti
   // setDiskFree changes what the fake machine says is free (GiB on the root and the cold volume).
   setDiskFree(rootGiB: number, coldGiB: number, coldMounted = true) {
     setDiskFree(join(this.dir, "machine"), rootGiB, coldGiB, coldMounted);
+  }
+
+  // The files of the fake machine that stand for the resource "harness": ready (it is up), never
+  // (it does not come up), ready_after (after a wake, the Nth check finds it up) and calls.log.
+  resourceFile(name: string) {
+    return join(this.dir, "machine", "resources", "harness", name);
+  }
+
+  // setResource puts the host up ("up"), takes it down so that a wake brings it up only after
+  // very many checks ("down"), or makes it never come up ("never").
+  setResource(how: "up" | "down" | "never") {
+    const dir = join(this.dir, "machine", "resources", "harness");
+    mkdirSync(dir, { recursive: true });
+    for (const f of ["ready", "never", "waking"]) rmSync(join(dir, f), { force: true });
+    writeFileSync(join(dir, "ready_after"), "1000");
+    if (how === "up") writeFileSync(join(dir, "ready"), "1");
+    if (how === "never") writeFileSync(join(dir, "never"), "1");
   }
 
   imagesPath() {

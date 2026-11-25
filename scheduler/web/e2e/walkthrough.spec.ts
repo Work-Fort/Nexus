@@ -2347,3 +2347,120 @@ test("46 an engine's container that outlives its unit: the job says how it stopp
     await s.stop();
   }
 });
+
+test("47 a tool that requires a resource: the job waits while it is woken, the panel shows it, a yield resumes by itself, and a resource that does not come up fails the job", async ({ page }) => {
+  test.setTimeout(240_000);
+  const s = await Daemon.create({ resources: true });
+  try {
+    const doc = (id: string, ...args: string[]) => ({ id, owner: "walk", priority: 5, server: "baseline", steps: [{ tool: "needy", args: ["exp1", "--spans", "2", "--sleep", "0.1", ...args] }] });
+    const panel = () => page.locator("[data-card='resources']");
+    const harness = () => page.locator("[data-card='resource'][data-resource='harness']");
+
+    // the panel is there as soon as a resource is configured, before any job needs it
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    await expect(harness().locator("[data-field='resource-state']")).toHaveText("unknown");
+    await expect(harness().locator("[data-field='resource-keepalive']")).toContainText("idle: no job needs it");
+    await expect(harness().locator("[data-field='resource-tools']")).toHaveText("needy");
+
+    // the submit page says which tools need which resource
+    await page.goto(s.url + "/ui/#/submit");
+    await expect(page.locator("[data-field='resource-help'] [data-tool='needy']")).toContainText("requires harness");
+
+    // a job whose resource is down waits before its first step: the wake is run once
+    s.setResource("down");
+    await s.submit(doc("w1"));
+    await page.goto(s.url + "/ui/");
+    await expect(harness().locator("[data-field='resource-state']")).toHaveText("waking", { timeout: 20_000 });
+    await expect(page.locator("[data-field='job-words'] [data-field='waiting-for']")).toContainText("waiting for harness");
+    await expect(harness().locator("[data-field='resource-waiting'] li")).toHaveCount(1);
+    await expect(harness().locator("[data-field='resource-waiting'] li")).toContainText("w1");
+    await expect(harness().locator("[data-field='resource-keepalive']")).toContainText("running: a job needs it");
+    await expect(harness().locator("[data-field='resource-wake']")).toContainText("ok");
+    await shot(page, "47a-waiting-queue");
+    await page.goto(s.url + "/ui/#/job/w1");
+    await expect(page.locator("[data-field='waiting-note']")).toContainText("waiting for harness");
+    await expect(page.locator("[data-field='waiting-note']")).toContainText("not running time");
+    await shot(page, "47b-waiting-job");
+
+    // the host comes up: the job runs and its record keeps the wait
+    s.setResource("up");
+    const w1 = await s.waitJobLong("w1", 60_000, "done", "failed");
+    expect(w1.state).toBe("done");
+    await expect(page.locator("[data-field='resource-waits']")).toContainText("harness ready after", { timeout: 20_000 });
+    await expect(page.locator("[data-field='resource-waits']")).toContainText("1 wake");
+    await expect(page.locator("[data-field='waiting-note']")).toHaveCount(0);
+    await shot(page, "47c-waited-job");
+    await page.goto(s.url + "/ui/");
+    await expect(harness().locator("[data-field='resource-state']")).toHaveText("ready");
+    await expect(harness().locator("[data-field='resource-waiting']")).toHaveCount(0);
+    await expect(harness().locator("[data-field='resource-keepalive']")).toContainText("idle: no job needs it");
+    await shot(page, "47d-ready-panel");
+
+    // a yield: the host goes away during the step (status 69); the job is parked as waiting for it,
+    // the baseline is back, and when the host is up again the job goes on by itself
+    const ready = s.resourceFile("ready");
+    await s.submit(doc("y1", "--needs", ready, "--lose", ready, "--exit-first", "69"));
+    await s.waitJob("y1", "paused");
+    s.setResource("down");
+    await page.goto(s.url + "/ui/");
+    const row = page.locator("[data-card='paused-jobs'] tr[data-job='y1']");
+    await expect(row.locator("[data-field='waiting-for']")).toContainText("waiting for harness");
+    await expect(row.locator("[data-field='yielded']")).toContainText("nexus wakes harness and puts the job back in line by itself");
+    await expect(row.locator("[data-action='resume-job']")).toHaveCount(1);
+    await expect(harness().locator("[data-field='resource-waiting'] li[data-why='yielded']")).toContainText("y1");
+    await shot(page, "47e-yielded-waiting");
+    await page.goto(s.url + "/ui/#/job/y1");
+    await expect(page.locator("[data-field='yielded-note']")).toContainText("because harness went away");
+    await shot(page, "47f-yielded-job");
+    s.setResource("up");
+    const y1 = await s.waitJobLong("y1", 60_000, "done", "failed");
+    expect(y1.state).toBe("done");
+    expect(y1.run.yields).toBe(1);
+    expect(y1.run.resource_waits.map((w: any) => w.why)).toContain("yield");
+    await page.goto(s.url + "/ui/#/job/y1");
+    await expect(page.locator("[data-field='resource-waits']")).toContainText("after a yield");
+    await shot(page, "47g-resumed-job");
+
+    // a host that does not come up: after the wait the job fails with resource_unavailable and the queue goes on
+    s.setResource("never");
+    await s.submit(doc("f1"));
+    await s.submit(jobDoc("after-f1", "baseline", 0, "--spans", "1"));
+    const f1 = await s.waitJobLong("f1", 120_000, "failed", "done");
+    expect(f1.state).toBe("failed");
+    expect(f1.error).toBe("resource_unavailable");
+    expect(f1.run.error_detail).toContain("harness");
+    expect(f1.run.error_detail).toContain("was not ready after waiting");
+    s.setResource("up");
+    await s.waitJob("after-f1", "done");
+    expect((await s.api("GET", "/v1/queue")).halted).toBeUndefined();
+    await page.goto(s.url + "/ui/#/job/f1");
+    await expect(page.locator("[data-field='error-detail']")).toContainText("harness");
+    await expect(page.locator("[data-field='resource-waits']")).toContainText("not ready after");
+    await shot(page, "47h-unavailable-job");
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-card='resources']")).toBeVisible();
+    await expect(page.locator("tr[data-job='f1'] [data-field='history-error-detail']")).toContainText("harness");
+    await shot(page, "47i-unavailable-queue");
+
+    // contrast and names, both themes, wide and narrow
+    const found: string[] = [];
+    for (const hash of ["", "#/job/y1", "#/job/f1", "#/submit"]) {
+      await page.goto(s.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      for (const [w, h] of [[1360, 900], [420, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const theme of ["light", "dark"]) {
+          await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+          await page.waitForTimeout(400);
+          for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+            for (const n of v.nodes) found.push(`resources ${hash || "queue"} ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+        }
+      }
+    }
+    expect(found).toEqual([]);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
