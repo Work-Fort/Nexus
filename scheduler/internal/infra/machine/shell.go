@@ -35,6 +35,8 @@ type Shell struct {
 	cfg  ShellConfig
 	pre  string
 	argv func(script string) []string
+	// remote: the commands go through the wrapper (the SSH form).
+	remote bool
 }
 
 var _ domain.Machine = (*Shell)(nil)
@@ -47,7 +49,11 @@ func NewSSH(cfg ShellConfig) (*Shell, error) {
 		return nil, fmt.Errorf("machine.ssh_wrapper %q is not a file", cfg.Wrapper)
 	}
 	wrapper := cfg.Wrapper
-	return newShell(cfg, func(script string) []string { return []string{wrapper, RemoteCommand(script)} })
+	m, err := newShell(cfg, func(script string) []string { return []string{wrapper, RemoteCommand(script)} })
+	if m != nil {
+		m.remote = true
+	}
+	return m, err
 }
 
 // RemoteCommand wraps a bash script so that any login shell on the far side runs it with
@@ -550,3 +556,52 @@ func (m *Shell) Zone(ctx context.Context) (string, error) {
 }
 
 func (m *Shell) Close() error { return nil }
+
+// quoteArgv writes an argument list as one bash command: every word single-quoted.
+func quoteArgv(argv []string) string {
+	words := make([]string, len(argv))
+	for i, a := range argv {
+		words[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return "exec " + strings.Join(words, " ")
+}
+
+// Run runs a resource's command (see domain.ResourceCommands). The local form runs argv
+// itself, with no shell at all. The SSH form hands the wrapper a one-line script that runs
+// the same argv, every word quoted, so that the command runs on the machine the daemon
+// controls, as the user the wrapper logs in as. The arguments come from the configuration,
+// never from a job. The output is dropped, and the command is tried once: its exit status is
+// the answer, an ssh failure (255) included.
+func (m *Shell) Run(ctx context.Context, argv []string, timeout time.Duration) (int, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return -1, errors.New("no command")
+	}
+	if timeout <= 0 {
+		timeout = m.cfg.Timeout
+	}
+	full := argv
+	if m.remote {
+		full = m.argv(quoteArgv(argv))
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, full[0], full[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	err := cmd.Run()
+	deadline := errors.Is(cctx.Err(), context.DeadlineExceeded)
+	if err == nil {
+		return 0, nil
+	}
+	var exit *exec.ExitError
+	switch {
+	case deadline:
+		return -1, errors.New("timeout")
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
+		return exit.ExitCode(), nil
+	case ctx.Err() != nil:
+		return -1, errors.New("cancelled")
+	}
+	return -1, errors.New("not started")
+}

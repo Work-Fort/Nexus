@@ -39,7 +39,13 @@ ap.add_argument("--scale", type=int, default=1)
 ap.add_argument("--ignore-server", action="store_true")
 # a stalled tool: while this file exists, the tool reports nothing new and waits (before each unit)
 ap.add_argument("--hold", default="")
+# a tool that needs an external host (a resource of the fake machine): it exits 70 at once when this file
+# (the resource's "ready" file) is missing, and --lose removes the file as the first run says "gone"
+ap.add_argument("--needs", default="")
+ap.add_argument("--lose", default="")
 a = ap.parse_args()
+if a.needs and not Path(a.needs).exists():
+    sys.exit(70)
 if not a.ignore_server:
     try:
         urllib.request.build_opener(urllib.request.ProxyHandler({})).open(a.base_url + "/health", timeout=5).read()
@@ -93,4 +99,6 @@ if a.image_store and a.image:
     with open(a.image_store, "a") as f:  # "built": the image is in the store from now on
         f.write(a.image + "\n")
 print("PRIVATE tool output stays in the step log")
+if first_run and a.exit_first and a.lose:
+    Path(a.lose).unlink(missing_ok=True)
 sys.exit(a.exit_first if first_run and a.exit_first else a.exit)
