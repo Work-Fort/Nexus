@@ -2504,6 +2504,13 @@ test("48 usage: the report from the ledger, and the kind of a job", async ({ pag
   await expect(page.locator("[data-card='usage-main'] th", { hasText: "kWh" })).toHaveCount(0); // no probe configured
   await shot(page, "48b-usage-week");
 
+  // the idle list hides stretches under a minute by default; the filter changes that
+  await expect(page.locator("[data-field='idle-min']")).toHaveValue("60");
+  await page.locator("[data-field='idle-min']").selectOption("0");
+  await expect(page.locator("[data-field='idle-hidden']")).toHaveCount(0);
+  await page.locator("[data-field='idle-min']").selectOption("3600");
+  await expect(page.locator("[data-card='usage-idle']")).toBeVisible();
+
   // the range
   await page.locator("[data-action='usage-30']").click();
   await expect(page.locator("[data-card='usage-main'] tbody tr")).toHaveCount(30);

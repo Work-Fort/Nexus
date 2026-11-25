@@ -1839,6 +1839,10 @@ daemon watched). Down time is its own column. Time no interval covers (before th
 `unrecorded`. Figures that rest on approximate rows are shown apart (`approx_*`, a `~` in the page and
 the command line). The background lane's capacity is its slots times the time, so its utilization is per
 lane, not per slot. `paused_hold` and `wait_resource` count as busy and are shown as parts of it.
+Taking a job's engine down is a `restore` interval of that job, so the next job's `install` covers only
+bringing up its own server. The ledger keeps every interval, however short (down to a millisecond); the
+Usage tab's list of idle stretches hides those under a minute unless its filter is changed, and the totals
+always count every millisecond.
 Busy time is also given by owner and by job kind; busy time with no job (a state or the baseline
 installed, a restore) is the owner and kind `overhead`. Raw rows: `nexus usage intervals`, `GET
 /v1/usage/intervals` and the `usage_intervals` tool, as JSON or CSV (UTC and local times, seconds,

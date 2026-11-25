@@ -234,16 +234,35 @@ function Groups(props: { title: string; card: string; rows: UsageGroup[]; energy
   );
 }
 
+// Idle stretches shorter than this are not listed: the ledger keeps every one, down to the
+// millisecond, and the totals above count them all.
+const gapOptions: { s: number; label: string }[] = [
+  { s: 0, label: "any length" },
+  { s: 10, label: "10 seconds" },
+  { s: 60, label: "1 minute" },
+  { s: 300, label: "5 minutes" },
+  { s: 900, label: "15 minutes" },
+  { s: 3600, label: "1 hour" },
+];
+const [minGap, setMinGap] = createSignal(60);
+
 // The longest stretches the main lane did nothing, from the ledger's own intervals.
 function IdleStretches() {
-  const rows = () =>
-    idle()
-      .filter((i) => i.class === "idle" && !i.open && i.seconds != null && i.seconds >= 60)
-      .sort((a, b) => (b.seconds ?? 0) - (a.seconds ?? 0))
-      .slice(0, 8);
+  const all = () => idle().filter((i) => i.class === "idle" && !i.open && i.seconds != null);
+  const shown = () => all().filter((i) => (i.seconds ?? 0) >= minGap());
+  const rows = () => shown().sort((a, b) => (b.seconds ?? 0) - (a.seconds ?? 0)).slice(0, 8);
+  const hidden = () => all().length - shown().length;
+  const filter = (
+    <label class="ls-inline ls-small">
+      <span class="ls-label">Only at least</span>
+      <select data-field="idle-min" aria-label="Shortest idle stretch listed" on:change={(e) => setMinGap(Number(e.currentTarget.value))}>
+        <For each={gapOptions}>{(o) => <option value={o.s} selected={o.s === minGap()}>{o.label}</option>}</For>
+      </select>
+    </label>
+  );
   return (
-    <Panel card="usage-idle" title="Longest idle stretches" meta="main lane, whole stretches that overlap the range" count={rows().length} flush>
-      <Show when={rows().length > 0} fallback={<p class="ls-muted ls-pad">No idle stretch of a minute or more.</p>}>
+    <Panel card="usage-idle" title="Longest idle stretches" meta="main lane, whole stretches that overlap the range" actions={filter} count={rows().length} flush>
+      <Show when={rows().length > 0} fallback={<p class="ls-muted ls-pad">No idle stretch of {minGap() === 0 ? "any length" : `at least ${gapOptions.find((o) => o.s === minGap())?.label ?? minGap() + " s"}`}.</p>}>
         <void-table class="ls-table ls-scroll ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
           <table>
             <thead>
@@ -276,6 +295,11 @@ function IdleStretches() {
             </tbody>
           </table>
         </void-table>
+      </Show>
+      <Show when={hidden() > 0}>
+        <p class="ls-muted ls-small ls-pad" data-field="idle-hidden">
+          {hidden()} shorter {hidden() === 1 ? "stretch is" : "stretches are"} not listed; the totals count every one.
+        </p>
       </Show>
     </Panel>
   );

@@ -1912,7 +1912,8 @@ void-toast-container.ls-notes void-toast {
 }
 
 .ls-usage-date input,
-.ls-usage-date select {
+.ls-usage-date select,
+.ls-panel-head select {
   font: inherit;
   color: var(--void-color-text);
   background: var(--void-color-bg);
