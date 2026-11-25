@@ -29,6 +29,8 @@ export interface JobSummary {
   submitted_at: string;
   started_at?: string;
   finished_at?: string;
+  waiting_for?: string; // the resource the job waits for now
+  waiting_since?: string;
 }
 
 // A GPU clock setting: "auto", or a performance level and the clocks to pin (MHz). The clock
@@ -153,6 +155,54 @@ export interface PausedJob {
   yield_reason?: string;
   yield_exit?: number;
   yields?: number;
+  // set while the job is parked until a resource is back (it goes on by itself); wait_failed is "timeout" once it was not back in time
+  waiting_for?: string;
+  waiting_since?: string;
+  wait_failed?: string;
+}
+
+// The last run of a resource's command: when, how it ended (ok, exit or error) and the exit status. Never its output.
+export interface ResourceRun {
+  at: string;
+  result: "ok" | "exit" | "error";
+  exit?: number;
+}
+
+// A job that waits for a resource: "starting" (before a step), "yielded" (its tool said the resource went away) or "paused" (a paused queue stopped the wait).
+export interface ResourceWaiter {
+  job: string;
+  since: string;
+  why: "starting" | "yielded" | "paused";
+}
+
+// A resource tools may require (an external host that sleeps when idle); state is ready, not_ready, waking or unknown.
+export interface ResourceStatus {
+  name: string;
+  state: "ready" | "not_ready" | "waking" | "unknown";
+  last_check?: ResourceRun;
+  last_wake?: ResourceRun;
+  last_keepalive?: ResourceRun;
+  keepalive: boolean;
+  keepalive_active: boolean;
+  wakes: number;
+  keepalives: number;
+  ready_timeouts: number;
+  ready_timeout_min: number;
+  poll_seconds: number;
+  tools?: string[];
+  waiting: ResourceWaiter[];
+}
+
+// One wait of a job for a resource, as the job's record keeps it. A wait is install time, not running time.
+export interface ResourceWait {
+  resource: string;
+  since: string;
+  seconds: number;
+  outcome: "ready" | "timeout" | "cancelled" | "paused" | "stopped";
+  why: "start" | "yield";
+  checks: number;
+  wakes: number;
+  wake_exit?: number;
 }
 
 export interface PauseResult {
@@ -320,6 +370,7 @@ export interface QueueState {
   background_slots?: number;
   background_waiting?: BackgroundWait[];
   gpu_clocks?: GpuQueue;
+  resources?: ResourceStatus[]; // the resources tools may require; absent when none is configured
   counts: Record<string, number>;
 }
 
@@ -337,6 +388,7 @@ export interface StepResult {
   error?: string; // gpu_clocks_apply or gpu_clocks_mismatch: the clocks could not be set, the step did not run
   yield_reason?: string; // "tool_exit": the tool's exit status asked to be run again
   yield_exit?: number;
+  yield_resource?: string; // the resource whose yield_exits held that status: it is woken and the job goes on by itself
   gpu_clocks?: GpuRecord;
 }
 
@@ -362,6 +414,8 @@ export interface JobDetail {
   state: string;
   error?: string;
   cancel_requested?: boolean;
+  waiting_for?: string;
+  waiting_since?: string;
   submitted_at: string;
   started_at?: string;
   finished_at?: string;
@@ -391,7 +445,8 @@ export interface JobDetail {
     yields?: number;
     error_detail?: string; // why the job ended with its error, where the code alone does not say it
     ran_seconds?: number; // the job's running time: its install and steps, not paused or waiting time
-    pause?: { mode: string; server: string; at: string; step: string; yield_reason?: string; yield_exit?: number };
+    pause?: { mode: string; server: string; at: string; step: string; yield_reason?: string; yield_exit?: number; waiting_for?: string; waiting_since?: string; wait_failed?: string; wait_failed_at?: string };
+    resource_waits?: ResourceWait[];
   };
   spans: { step: string; name: string; data: unknown }[];
 }
@@ -508,6 +563,7 @@ export const api = {
   move: (id: string, to: string, ref?: string) => call<JobDetail>("POST", job(id) + "/move", JSON.stringify({ to, ref })),
   priority: (id: string, priority: number) => call<JobDetail>("PUT", job(id) + "/priority", JSON.stringify({ priority })),
   pauseJob: (id: string, now: boolean, server: string) => call<PauseResult>("POST", `${job(id)}/pause?now=${now}&server=${server}`),
+  resources: () => call<ResourceStatus[]>("GET", "/v1/resources"),
   resumeJob: (id: string) => call<ResumeResult>("POST", job(id) + "/resume"),
   pause: () => call<QueueState>("POST", "/v1/queue/pause"),
   resume: () => call<QueueState>("POST", "/v1/queue/resume"),

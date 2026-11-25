@@ -302,6 +302,7 @@ body {
 }
 
 [data-state="running"] > .ls-dot,
+[data-state="waking"] > .ls-dot,
 [data-state="installing"] > .ls-dot,
 [data-state="collecting"] > .ls-dot {
   background: var(--ls-running);
@@ -311,12 +312,14 @@ body {
 
 [data-state="done"] > .ls-dot,
 [data-state="ok"] > .ls-dot,
+[data-state="ready"] > .ls-dot,
 [data-state="baseline"] > .ls-dot,
 .ls-dot[data-state="done"] {
   background: var(--ls-done);
 }
 
 [data-state="failed"] > .ls-dot,
+[data-state="not_ready"] > .ls-dot,
 [data-state="guard"] > .ls-dot,
 [data-state="guard_unreadable"] > .ls-dot,
 [data-state="timeout"] > .ls-dot,
@@ -1806,4 +1809,75 @@ void-toast-container.ls-notes void-toast {
   .ls-disk-table td.ls-right {
     white-space: normal;
   }
+}
+
+/* ---------- resources: external hosts that tools require ---------- */
+
+.ls-resources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+  gap: var(--void-space-4);
+}
+
+.ls-resource {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3);
+  min-width: 0;
+  padding: var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-resource[data-status="not_ready"] {
+  border-color: var(--void-color-warning);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-resource-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-3);
+  min-width: 0;
+}
+
+.ls-resource-head h3 {
+  margin: 0;
+  font-size: var(--void-text-md);
+  overflow-wrap: anywhere;
+}
+
+.ls-resource-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--void-space-1) var(--void-space-4);
+  margin: 0;
+  font-size: var(--void-text-sm);
+}
+
+.ls-resource-facts dt {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-resource-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ls-resource-waiting {
+  list-style: none;
+  margin: 0;
+  padding: var(--void-space-2) 0 0;
+  border-top: var(--ls-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  font-size: var(--void-text-sm);
+}
+
+/* a job that waits for a resource, on its row */
+.ls-waiting-for {
+  font-weight: var(--void-weight-medium);
+  white-space: normal;
 }

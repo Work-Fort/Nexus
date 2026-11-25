@@ -51,6 +51,20 @@ export function Submit() {
   // what each configured engine takes, from the job format (asked once the queue says there are engines)
   const [engines, setEngines] = createSignal<EngineInfo[]>([]);
   const [tool, setTool] = createSignal("");
+  // the resources tools require, from the job format
+  const [needs, setNeeds] = createSignal<{ tool: string; requires: string[] }[]>([]);
+  createEffect(() => {
+    if (queue()?.resources?.length && needs().length === 0)
+      api.format().then((f) => {
+        const t = (f.tools ?? {}) as Record<string, { requires?: string[] }>;
+        setNeeds(
+          Object.keys(t)
+            .sort()
+            .filter((k) => (t[k]?.requires ?? []).length > 0)
+            .map((k) => ({ tool: k, requires: t[k].requires! })),
+        );
+      }, () => undefined);
+  });
   createEffect(() => {
     if (queue()?.engines?.length && engines().length === 0)
       api.format().then((f) => {
@@ -123,6 +137,19 @@ export function Submit() {
             Paste a job document. Steps may only use the approved tools, and the Gufo variant is a set of edits to the
             baseline unit. The format is described at <a href="/v1/job-format">/v1/job-format</a>.
           </p>
+          <Show when={needs().length > 0}>
+            <p class="ls-muted" data-field="resource-help">
+              Some tools need an external host: nexus checks that it is ready before the job's first step that uses it, wakes it if it is not, and the wait is not counted as running time.{" "}
+              <For each={needs()}>
+                {(n, i) => (
+                  <span data-tool={n.tool}>
+                    <span class="ls-mono">{n.tool}</span> requires <span class="ls-mono">{n.requires.join(", ")}</span>
+                    {i() < needs().length - 1 ? "; " : "."}
+                  </span>
+                )}
+              </For>
+            </p>
+          </Show>
           <For each={engines()}>
             {(e) => (
               <p class="ls-muted" data-field="engine-help" data-engine={e.name}>

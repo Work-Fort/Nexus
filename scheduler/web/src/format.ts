@@ -1,4 +1,4 @@
-import type { GpuClocks, ServerSpec } from "./api";
+import type { GpuClocks, ResourceRun, ServerSpec } from "./api";
 
 export function duration(seconds: number | undefined): string {
   if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
@@ -194,6 +194,40 @@ export function unitWord(unit: string | undefined): string {
 export function yieldWords(step: string | undefined, exit: number | undefined): string {
   const no = (step ?? "").split("-")[0] || "the step";
   return `yielded: the tool exited ${exit ?? "with a yield status"} (temporary failure); resume-job reruns step ${no} with its results kept`;
+}
+
+// waitedFor says how long a wait has lasted, in whole minutes ("<1 min" before the first).
+export function waitedFor(sinceIso: string | undefined, nowMs: number): string {
+  const s = Math.max(0, Math.floor((nowMs - Date.parse(sinceIso ?? "")) / 1000));
+  if (!isFinite(s)) return "";
+  if (s < 60) return "<1 min";
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// waitingWords is the words on a job that waits for a resource: "waiting for harness · 3 min".
+export function waitingWords(resource: string | undefined, sinceIso: string | undefined, nowMs: number): string {
+  if (!resource) return "";
+  const t = waitedFor(sinceIso, nowMs);
+  return `waiting for ${resource}${t ? ` · ${t}` : ""}`;
+}
+
+// runWords says how a resource's command last ended, and when: "ok · 2 min ago", "exit 255 · 1 min ago", "never".
+export function runWords(r: ResourceRun | undefined, nowMs: number): string {
+  if (!r) return "never";
+  const what = r.result === "exit" && r.exit !== undefined ? `exit ${r.exit}` : r.result === "error" ? "could not run" : r.result;
+  return `${what} · ${relative(r.at, nowMs)}`;
+}
+
+// resourceStateWords is a resource's state in words.
+export function resourceStateWords(state: string): string {
+  return state === "not_ready" ? "not ready" : state;
+}
+
+// resourceYieldWords says what happens to a job that yielded because a resource went away.
+export function resourceYieldWords(resource: string, step: string | undefined, exit: number | undefined): string {
+  const no = (step ?? "").split("-")[0] || "the step";
+  return `yielded: the tool exited ${exit ?? "with a yield status"} because ${resource} went away; nexus wakes ${resource} and puts the job back in line by itself, and step ${no} then runs again with its results kept`;
 }
 
 // machineTime shows an RFC 3339 time as the machine's own wall clock, "2030-05-04 10:00:00", without

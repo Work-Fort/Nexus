@@ -3,8 +3,9 @@ import { api, type QueueEntry } from "./api";
 import { PauseControls, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
-import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast } from "./store";
-import { about, clock, duration, gpuWords, progressWords, relative, yieldWords } from "./format";
+import { Resources } from "./Resources";
+import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast, waitOf } from "./store";
+import { about, clock, duration, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -215,6 +216,14 @@ function Now() {
                 <Show when={q()!.current_state && q()!.current_state !== "running"}> · {q()!.current_state}</Show>
                 <Show when={pausingWords()}>
                   <span data-field="pausing"> · {pausingWords()}</span>
+                </Show>
+                <Show when={waitOf(q()!.current_job)}>
+                  {(w) => (
+                    <span class="ls-waiting-for" data-field="waiting-for">
+                      {" · "}
+                      {waitingWords(w().resource, w().since, now())}
+                    </span>
+                  )}
                 </Show>
                 <StallBadge since={q()?.progress?.stalled_since} nowMs={now()} />
               </p>
@@ -582,6 +591,13 @@ function BackgroundRuns() {
                           </Show>
                         </span>
                         <StallBadge since={run.progress?.stalled_since} nowMs={now()} />
+                        <Show when={waitOf(run.id)}>
+                          {(w) => (
+                            <span class="ls-small ls-waiting-for" data-field="waiting-for">
+                              {waitingWords(w().resource, w().since, now())}
+                            </span>
+                          )}
+                        </Show>
                         </div>
                       </td>
                     </tr>
@@ -957,9 +973,19 @@ function PausedJobs() {
                       <a class="ls-mono" href={jobHref(job.id)}>
                         {job.id}
                       </a>
+                      <Show when={job.waiting_for}>
+                        <div class="ls-small ls-yield ls-waiting-for" data-field="waiting-for" data-resource={job.waiting_for}>
+                          {waitingWords(job.waiting_for, job.waiting_since, now())}
+                        </div>
+                      </Show>
                       <Show when={job.yield_reason}>
                         <div class="ls-muted ls-small ls-yield" data-field="yielded">
-                          {yieldWords(job.step, job.yield_exit)}
+                          {job.waiting_for ? resourceYieldWords(job.waiting_for, job.step, job.yield_exit) : yieldWords(job.step, job.yield_exit)}
+                        </div>
+                      </Show>
+                      <Show when={job.wait_failed}>
+                        <div class="ls-small ls-yield" data-field="wait-failed">
+                          The resource was not ready in time: resume-job once it is back.
                         </div>
                       </Show>
                     </td>
@@ -1139,6 +1165,7 @@ export function Main() {
       </PageHead>
       <Show when={queue()} fallback={<void-spinner label="Loading the queue" />}>
         <Now />
+        <Resources />
         <PausedJobs />
         <BackgroundRuns />
         <Pending />

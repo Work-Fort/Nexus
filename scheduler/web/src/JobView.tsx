@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, size, yieldWords } from "./format";
+import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, resourceYieldWords, size, waitingWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -188,7 +188,23 @@ export function JobView(props: { id: string }) {
 
             <Show when={j().state === "paused" && j().run.pause?.yield_reason}>
               <void-alert color="info" data-field="yielded-note">
-                <span>{yieldWords(j().run.pause?.step, j().run.pause?.yield_exit)}</span>
+                <span>
+                  {j().run.pause?.waiting_for
+                    ? resourceYieldWords(j().run.pause!.waiting_for!, j().run.pause?.step, j().run.pause?.yield_exit)
+                    : yieldWords(j().run.pause?.step, j().run.pause?.yield_exit)}
+                </span>
+              </void-alert>
+            </Show>
+            <Show when={j().waiting_for}>
+              <void-alert color="info" data-field="waiting-note">
+                <span>{waitingWords(j().waiting_for, j().waiting_since, now())}: the wait is install time, not running time.</span>
+              </void-alert>
+            </Show>
+            <Show when={j().state === "paused" && j().run.pause?.wait_failed}>
+              <void-alert color="warning" data-field="wait-failed-note">
+                <span>
+                  {j().run.pause?.waiting_for} was not ready in time, so the job stays paused: resume-job once it is back.
+                </span>
               </void-alert>
             </Show>
 
@@ -230,6 +246,26 @@ export function JobView(props: { id: string }) {
                         {j().run.error_detail}
                       </span>
                     </Show>
+                  </dd>
+                </Show>
+                <Show when={(j().run.resource_waits ?? []).length > 0}>
+                  <dt>Resource waits</dt>
+                  <dd data-field="resource-waits">
+                    <For each={j().run.resource_waits}>
+                      {(w) => (
+                        <span class="ls-block ls-small" data-resource={w.resource} data-outcome={w.outcome}>
+                          <span class="ls-mono">{w.resource}</span>{" "}
+                          <span class="ls-num">
+                            {w.outcome === "ready" ? "ready after" : w.outcome === "timeout" ? "not ready after" : `${w.outcome} after`} {duration(w.seconds)}
+                          </span>
+                          <span class="ls-muted">
+                            {" "}
+                            · {w.checks} {w.checks === 1 ? "check" : "checks"}, {w.wakes} {w.wakes === 1 ? "wake" : "wakes"}
+                            {w.why === "yield" ? " · after a yield" : ""}
+                          </span>
+                        </span>
+                      )}
+                    </For>
                   </dd>
                 </Show>
                 <Show when={j().run.ran_seconds}>

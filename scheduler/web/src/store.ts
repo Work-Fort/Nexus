@@ -44,6 +44,17 @@ export function toast(message: string, color: "success" | "error" | "info" = "in
   container?.show({ message, color, duration: color === "error" ? 10000 : 5000, dismissable: true });
 }
 
+// waitOf finds the resource a job waits for in the queue state: the resource's name and since
+// when. Undefined when the job waits for none.
+export function waitOf(job: string | undefined): { resource: string; since: string; why: string } | undefined {
+  if (!job) return undefined;
+  for (const r of queue()?.resources ?? []) {
+    const w = r.waiting.find((x) => x.job === job);
+    if (w) return { resource: r.name, since: w.since, why: w.why };
+  }
+  return undefined;
+}
+
 // pausingWords says what a pause of the running job waits for. A tool that runs several
 // things at once is asked to finish them; the words then say how long that has taken.
 export function pausingWords(q: QueueState | null | undefined): string {
