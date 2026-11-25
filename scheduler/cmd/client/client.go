@@ -200,6 +200,7 @@ func Commands(base func() string) []*cobra.Command {
 					jobView
 					Server       string     `json:"server"`
 					ServedModels []string   `json:"served_models"`
+					EngineStop   string     `json:"engine_stop"`
 					Lane         string     `json:"lane"` // "" is the main lane
 					Steps        int        `json:"steps"`
 					StepsDone    int        `json:"steps_done"`
@@ -231,8 +232,15 @@ func Commands(base func() string) []*cobra.Command {
 				if len(j.ServedModels) > 0 {
 					server += " (serves " + strings.Join(j.ServedModels, ", ") + ")"
 				}
+				problem := j.Error
+				switch j.EngineStop {
+				case "failed":
+					problem = strings.TrimSpace(problem + " engine stop failed")
+				case "forced":
+					problem = strings.TrimSpace(problem + " engine forced to stop")
+				}
 				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, server, lane,
-					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error, j.WaitingFor)
+					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), problem, j.WaitingFor)
 			}
 			_ = tw.Flush()
 			if page.Total > len(page.Jobs) {

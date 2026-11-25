@@ -114,7 +114,7 @@ export function ReserveForm() {
             on:void-input={(e: CustomEvent<{ value: string }>) => setNote(e.detail.value)}
           />
         </div>
-        <label class="ls-inline ls-reserve-hold">
+        <label class="ls-inline ls-reserve-hold ls-wide">
           <void-switch
             checked={hold()}
             aria-label="Hold the background lane too"

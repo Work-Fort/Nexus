@@ -5,7 +5,7 @@ import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast, waitOf } from "./store";
-import { about, clock, duration, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, yieldWords } from "./format";
+import { about, clock, duration, engineStopWords, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -1100,6 +1100,16 @@ function Finished() {
                       <Show when={job.error_detail}>
                         <span class="ls-sub ls-error-detail" data-field="history-error-detail">
                           {job.error_detail}
+                        </span>
+                      </Show>
+                      <Show when={job.engine_stop === "failed" || job.engine_stop === "forced"}>
+                        <span
+                          class="ls-sub ls-engine-stop"
+                          data-field="history-engine-stop"
+                          data-how={job.engine_stop}
+                          title={engineStopWords(job.engine_stop)}
+                        >
+                          {job.engine_stop === "failed" ? "engine stop failed" : "engine forced to stop"}
                         </span>
                       </Show>
                     </td>

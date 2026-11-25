@@ -1572,6 +1572,20 @@ void-toast-container.ls-notes void-toast {
   min-height: 2.25rem;
 }
 
+.ls-engine-stop[data-how="failed"] {
+  color: var(--void-color-error);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-engine-stop[data-how="forced"] {
+  color: color-mix(in srgb, var(--void-color-warning) 45%, var(--void-color-text));
+}
+
+.ls-engine-stop {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
 .ls-reserved-wait,
 .ls-error-detail {
   font-style: normal;

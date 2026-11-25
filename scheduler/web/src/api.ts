@@ -19,6 +19,7 @@ export interface JobSummary {
   state: string;
   error?: string;
   error_detail?: string; // why the job ended with its error code, when the code alone does not say
+  engine_stop?: string; // how an engine container ended: "clean", "stopped", "forced" or "failed"
   server: string;
   server_spec: ServerSpec;
   steps: number;

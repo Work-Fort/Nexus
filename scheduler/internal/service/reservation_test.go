@@ -323,6 +323,13 @@ func TestReservationHaltAndPauseStillWin(t *testing.T) {
 	e.run(e.is("a1", domain.JobDone), nil)
 }
 
+func TestSummaryCarriesTheEngineStop(t *testing.T) {
+	for _, how := range []string{"", "clean", "stopped", "forced", "failed"} {
+		j := &domain.Job{ID: "x", Run: domain.RunRecord{EngineStop: how}}
+		eq(t, "engine_stop "+how, service.Summarize(j).EngineStop, how)
+	}
+}
+
 func TestSummaryCarriesTheErrorDetail(t *testing.T) {
 	j := &domain.Job{ID: "x", Error: "step_timeout", Run: domain.RunRecord{ErrorDetail: "step time limit 1 min reached"}}
 	eq(t, "detail", service.Summarize(j).ErrorDetail, "step time limit 1 min reached")

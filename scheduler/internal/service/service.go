@@ -743,6 +743,7 @@ type JobSummary struct {
 	State       domain.JobState   `json:"state"`
 	Error       string            `json:"error,omitempty"`
 	ErrorDetail string            `json:"error_detail,omitempty"` // why the job ended with its error code, when the code alone does not say
+	EngineStop  string            `json:"engine_stop,omitempty"`  // how the engine container ended: "clean", "stopped", "forced" or "failed"
 	Server      string            `json:"server"`                 // "baseline", "variant", "stopped", "any" or "engine"
 	ServerSpec  domain.ServerSpec `json:"server_spec"`
 	ServerKey   string            `json:"server_key"`
@@ -764,7 +765,7 @@ type JobSummary struct {
 
 // Summarize builds the short form of a job.
 func Summarize(j *domain.Job) JobSummary {
-	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, Server: "variant", ServerSpec: j.Spec.Server,
+	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, EngineStop: j.Run.EngineStop, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
 	s.WaitingFor, s.WaitingSince = j.WaitingFor, j.WaitingSince
