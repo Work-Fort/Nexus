@@ -72,6 +72,7 @@ type Store interface {
 	SpanStore
 	SettingStore
 	StateStore
+	UsageStore
 	HealthChecker
 	io.Closer
 }

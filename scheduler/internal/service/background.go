@@ -52,6 +52,7 @@ type backgroundLane struct {
 
 // bgRun is a background job that works now: what it shows and how it is signalled.
 type bgRun struct {
+	slot  int // the ledger's slot (1 to limits.background_slots)
 	id    string
 	owner string
 	state string
@@ -79,7 +80,15 @@ func (b *backgroundLane) wakeLoop() {
 func (b *backgroundLane) add(job *domain.Job) *bgRun {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	run := &bgRun{id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
+	used := map[int]bool{}
+	for _, r := range b.runs {
+		used[r.slot] = true
+	}
+	slot := 1
+	for used[slot] {
+		slot++
+	}
+	run := &bgRun{slot: slot, id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
 		cancel: make(chan string, 1), pause: make(chan struct{}, 1)}
 	b.runs[job.ID] = run
 	b.changes.bump()
@@ -91,6 +100,33 @@ func (b *backgroundLane) remove(id string) {
 	defer b.mu.Unlock()
 	delete(b.runs, id)
 	b.changes.bump()
+}
+
+// slotOf is the slot of a running background job, 0 when it holds none.
+func (b *backgroundLane) slotOf(id string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if run, ok := b.runs[id]; ok {
+		return run.slot
+	}
+	return 0
+}
+
+// freeSlots lists the slots from 1 to n that no job holds.
+func (b *backgroundLane) freeSlots(n int) []int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	used := map[int]bool{}
+	for _, r := range b.runs {
+		used[r.slot] = true
+	}
+	var out []int
+	for s := 1; s <= n; s++ {
+		if !used[s] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (b *backgroundLane) has(id string) bool {
@@ -229,6 +265,9 @@ func (r *Runner) bgStart(ctx, work context.Context) {
 	_, paused, _ := r.store.GetSetting(work, keyPaused)
 	_, halted, _ := r.store.GetSetting(work, keyHalted)
 	stopped := paused || halted
+	for _, slot := range r.bg.freeSlots(r.bgSlots()) {
+		r.ledIdleSlot(slot, paused, halted, rv, false)
+	}
 	r.bgUnfinished(ctx, work, stopped)
 	if stopped {
 		r.log.Debug("background lane held; no background job starts", "paused", paused, "halted", halted)
@@ -298,7 +337,7 @@ func (r *Runner) bgAttach(work context.Context, job *domain.Job) *attachment {
 			r.log.Info("a background step is gone without a result; it will be run again", "job", job.ID, "step", rec.Name)
 			return nil
 		}
-		return &attachment{job: job.ID, step: i, proc: proc}
+		return &attachment{job: job.ID, step: i, proc: proc, finished: state == domain.StepFinished}
 	}
 	return nil
 }
@@ -448,9 +487,16 @@ const (
 func (r *Runner) bgSpawn(ctx, work context.Context, job *domain.Job, att *attachment, mode bgMode) {
 	run := r.bg.add(job)
 	r.bg.wg.Add(1)
+	slot := run.slot
 	go func() {
 		defer func() {
 			r.bg.remove(job.ID)
+			if ctx.Err() == nil { // a stop leaves the slot as it is: the ledger's stop records it
+				_, paused, _ := r.store.GetSetting(work, keyPaused)
+				_, halted, _ := r.store.GetSetting(work, keyHalted)
+				rv, _ := r.resv.current(work)
+				r.ledIdleSlot(slot, paused, halted, rv, true)
+			}
 			r.bg.wakeLoop()
 			r.bg.wg.Done()
 		}()
@@ -489,6 +535,12 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 		r.notify(work, job.Spec.Notify.Topic, title+job.ID, body, 3)
 	}
 	r.log.Info("background job running", "job", job.ID, "owner", job.Owner, "mode", mode)
+	if att != nil {
+		r.ledJob(job, domain.UsageStep, att.step)
+		r.led.TakenOver(work, r.led.slotLane(run.slot), job.ID, !att.finished)
+	} else {
+		r.ledJob(job, domain.UsageSetup, -1)
+	}
 
 	todo := false
 	for _, rec := range job.Run.Steps {
@@ -576,6 +628,7 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 			return err
 		}
 		sig.setCurrent(job.ID, domain.JobCollecting.String(), "")
+		r.ledJob(job, domain.UsageCollect, -1)
 	}
 	allOK := true
 	for _, rec := range job.Run.Steps {

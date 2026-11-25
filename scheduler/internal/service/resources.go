@@ -454,7 +454,13 @@ func (w *jobWaits) need(work context.Context, i int) (waitVerdict, string) {
 			continue
 		}
 		w.launch(name)
-		res := <-w.pending[name]
+		var res waitResult
+		select {
+		case res = <-w.pending[name]:
+		default: // not ready yet: the job waits, and the lane is held for it
+			w.r.ledJob(w.job, domain.UsageWaitResource, i)
+			res = <-w.pending[name]
+		}
 		delete(w.pending, name)
 		w.job.Run.ResourceWaits = appendWait(w.job.Run.ResourceWaits, domain.ResourceWait{Resource: name, Since: time.Now().UTC().Add(-res.Waited),
 			Seconds: res.Waited.Seconds(), Outcome: res.Outcome, Why: w.why, Checks: res.Checks, Wakes: res.Wakes, WakeExit: res.WakeExit})
@@ -527,6 +533,7 @@ func (r *Runner) parkForWait(work context.Context, job *domain.Job, name string)
 	}
 	r.log.Info("job parked: the queue was paused while it waited for a resource", "job", job.ID, "resource", name)
 	if job.Spec.LaneName() == domain.LaneMain {
+		r.ledIdleMain(work, true)
 		_, err := r.restoreIdle(work, false)
 		return err
 	}

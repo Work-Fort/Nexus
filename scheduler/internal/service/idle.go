@@ -191,6 +191,9 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 	}
 	from := r.ms.State
 	restarted := false
+	if c.sha != r.cfg.BaselineSHA {
+		r.ledMachineWork("state", st.Name)
+	}
 	if c.sha == r.cfg.BaselineSHA {
 		// a state without edits is the baseline unit under a name
 		if restarted, err = r.restoreBaseline(work, true); err != nil {

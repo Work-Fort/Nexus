@@ -77,6 +77,8 @@ type Config struct {
 	// GPUVerify is gpu_clocks.verify_seconds as a duration (10 s when 0): how long the
 	// read-back polls, every GPUPoll, for the device to show what was asked.
 	GPUVerify time.Duration
+	// Usage: how the occupancy ledger labels job time (see usage.go).
+	Usage UsageConfig
 	// ResourceTick is how often a wait for a resource looks for a cancel or a pause, and
 	// how often the keepalive and the jobs parked for a resource are looked at (1 s when 0).
 	ResourceTick time.Duration

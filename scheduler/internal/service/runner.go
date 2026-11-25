@@ -70,6 +70,11 @@ type Runner struct {
 	disk *diskWatch
 	// res: the resources tools may require (see resources.go); nil when none is configured.
 	res *resourceSet
+	// led records what each lane does, as it happens (see ledger.go).
+	led *Ledger
+	// heldBy: the paused job that holds the server, as the last look at the paused jobs found
+	// it (owned by the Run goroutine).
+	heldBy *domain.Job
 }
 
 // attachment is a step that an earlier daemon started and that is still running, or ended
@@ -78,6 +83,8 @@ type attachment struct {
 	job  string
 	step int
 	proc domain.StepProcess
+	// finished: the step had ended while no daemon watched (else it was still running)
+	finished bool
 }
 
 // outcomeLeft is what runStep returns when the runner stops and leaves the step running
@@ -106,7 +113,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	}
 	return &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
-		bg: newBackgroundLane()}
+		bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
 }
 
 // wake tells both lanes that the queue changed.
@@ -226,6 +233,9 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.ms, err = loadMachineState(work, r.store); err != nil {
 		r.log.Error("load machine state", "error", err)
 	}
+	r.led.Start(work, r.bgSlots())
+	defer r.led.Stop(work)
+	go r.led.Heartbeat(ctx, r.cfg.Usage.heartbeat())
 	r.log.Info("runner started")
 	r.engineStartup(work)
 	go r.disk.run(ctx, r.cfg.IdlePoll)
@@ -252,6 +262,7 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	for ctx.Err() == nil {
 		if _, halted, _ := r.store.GetSetting(work, keyHalted); halted {
+			r.ledIdleMain(work, false)
 			r.idle(ctx) // wait for "unhalt"; the API stays up meanwhile
 			continue
 		}
@@ -316,9 +327,11 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	}
 	if queuePaused {
 		if held {
+			r.ledHeld(work)
 			return false, nil
 		}
 		_, err := r.restoreIdle(work, false)
+		r.ledIdleMain(work, false)
 		return false, err
 	}
 	if err := r.gpuPending(work); err != nil {
@@ -338,6 +351,7 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 		return true, r.runJob(ctx, work, resume, true)
 	}
 	if held {
+		r.ledHeld(work)
 		return false, nil
 	}
 	job, err = r.nextAllowed(work, domain.LaneMain, installedKey(r.ms), rv)
@@ -353,6 +367,7 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	if errors.Is(err, domain.ErrNotFound) {
 		// The queue is empty: the machine goes to its idle configuration and stays there.
 		_, err := r.restoreIdle(work, false)
+		r.ledIdleMain(work, false)
 		return false, err
 	}
 	if err != nil {
@@ -686,6 +701,7 @@ func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error)
 	if !force && !r.ms.Dirty && len(r.ms.StoppedCompanions) == 0 {
 		return false, nil
 	}
+	r.ledMachineWork("baseline", "")
 	if err := r.stopEngine(work); err != nil {
 		return false, err
 	}
@@ -944,6 +960,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	rec := &job.Run.Steps[i]
 	tool := r.cfg.Policy.Tools[step.Tool]
 	dir := r.jobDir(job.ID)
+	r.ledJob(job, domain.UsageStep, i)
 	out := filepath.Join(dir, rec.Name)
 	argv := domain.BuildArgv(tool, step, map[string]string{
 		domain.InjectOut: out, domain.InjectJobDir: dir, domain.InjectJobID: job.ID,
@@ -1355,6 +1372,14 @@ func (r *Runner) readProgress(rec *domain.StepResult) {
 
 // runJob takes one job from installing to its end state.
 func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool) error {
+	err := r.runJobBody(ctx, work, job, resumed)
+	if ctx.Err() == nil { // a stop leaves the lane as it is: the ledger's stop records it
+		r.ledAfterJob(work, job)
+	}
+	return err
+}
+
+func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed bool) error {
 	defer r.setCurrent("", "", "")
 	topic := job.Spec.Notify.Topic
 	r.resv.jobStarted(work, job)
@@ -1381,7 +1406,11 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 	}
 	if att == nil {
 		r.setCurrent(job.ID, domain.JobInstalling.String(), "")
+		r.ledJob(job, domain.UsageInstall, -1)
 		r.log.Info("job started", "job", job.ID, "owner", job.Owner, "priority", job.Priority, "resumed", resumed)
+	} else {
+		r.ledJob(job, domain.UsageStep, att.step)
+		r.led.TakenOver(work, r.led.mainLane(), job.ID, !att.finished)
 	}
 
 	todo := false
@@ -1557,6 +1586,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 				return err
 			}
 			r.setCurrent(job.ID, domain.JobCollecting.String(), "")
+			r.ledJob(job, domain.UsageCollect, -1)
 			j := r.journal(work, job.Run.Since)
 			job.Run.Journal = &j
 			r.rec.LogEvents(j.Counts)
@@ -1628,11 +1658,13 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		if err := r.fsm.fire(work, job.ID, domain.TriggerRestore); err == nil {
 			r.setCurrent(job.ID, domain.JobRestoring.String(), "")
 		}
+		r.ledJob(job, domain.UsageRestore, -1)
 		_, restoreErr = r.restoreIdle(work, true)
 	}
 	if err := r.fsm.fire(work, job.ID, domain.TriggerFor(final)); err != nil {
 		return err
 	}
+	r.ledAfterJob(work, job)
 	return restoreErr
 }
 
@@ -1694,6 +1726,13 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	}
 	_ = r.store.DeleteSetting(work, pauseKey(job))
 	r.log.Info("job paused", "job", job.ID, "step", info.Step, "mode", info.Mode, "server", info.Server)
+	if job.Spec.LaneName() == domain.LaneMain {
+		if info.Server == domain.ServerYield {
+			r.ledIdleMain(work, true)
+		} else {
+			r.ledJob(job, domain.UsagePausedHold, -1)
+		}
+	}
 	r.notify(work, job.Spec.Notify.Topic, "job paused "+job.ID, laneBody(body, job), 3)
 	// A background job never holds or yields the server: there is nothing to restore.
 	if info.Server == domain.ServerYield && job.Spec.LaneName() == domain.LaneMain {
@@ -1744,6 +1783,7 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 	}
 	r.notify(work, job.Spec.Notify.Topic, "step yielded "+job.ID+"/"+rec.Name, body, 4)
 	if lane == domain.LaneMain {
+		r.ledIdleMain(work, true)
 		_, err := r.restoreIdle(work, false)
 		return err
 	}
@@ -1761,6 +1801,7 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool, rv *domain.Res
 	if err != nil {
 		return nil, false, nil, err
 	}
+	r.heldBy = nil
 	for _, job := range jobs {
 		holds := job.Run.Pause == nil || job.Run.Pause.Server != domain.ServerYield
 		if job.CancelRequested {
@@ -1788,6 +1829,9 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool, rv *domain.Res
 				resume = job
 				continue
 			}
+		}
+		if holds && !held {
+			r.heldBy = job
 		}
 		held = held || holds
 	}
@@ -1860,7 +1904,7 @@ func (r *Runner) reattach(work context.Context) *domain.Job {
 				r.log.Info("a step is gone without a result; it will be run again", "job", job.ID, "step", rec.Name)
 				return nil
 			}
-			r.att = &attachment{job: job.ID, step: i, proc: proc}
+			r.att = &attachment{job: job.ID, step: i, proc: proc, finished: state == domain.StepFinished}
 			return job
 		}
 	}
