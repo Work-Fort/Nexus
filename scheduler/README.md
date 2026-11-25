@@ -974,6 +974,7 @@ nexus state apply NAME [--when-idle]   switch the model server now (--baseline: 
 nexus state default NAME     where the machine returns when the queue's work ends (--none: no default)
 nexus state import FILE [--replace]    bring a seed file's states into the database
 nexus state log              what was switched, when, from what to what, by whom
+nexus resources [--json]    the resources tools require: state, last check, wake and keepalive, the jobs that wait (see "Resources")
 nexus disk [--rescan] [--json]   the volumes and the models on disk (see "Disk")
 nexus reserve --owner O --minutes N [--grace M] [--hold-background] [--note TEXT]   keep the main lane for one owner
 nexus reserve [--cancel]     show the reservation; --cancel ends it
@@ -1350,7 +1351,9 @@ A step that exits with one of them **yields**, unless a pause was asked for (bel
   comes it installs its server again and runs **the same step again with the same `--out`**, so a
   tool that skips finished work (`resumable: true`) carries on; steps before it that finished are
   not run again. The step's `resumes` counts it, the job posts `job resumed`. A job can be cancelled
-  while it waits. It survives a restart of the daemon. Nothing resumes it by itself yet.
+  while it waits. It survives a restart of the daemon. Nothing resumes it by itself, unless the exit
+  belongs to a resource the tool requires: then the queue wakes the resource and resumes the job (see
+  "Resources: hosts that sleep").
 - **The cap.** The fourth yield of one job (more than `limits.max_tool_yields`, default 3) does not
   yield: the step fails with the error `yield_limit`, and the job stops there: the later steps do not
   run (an aggregate over a half-finished run would be wrong), the job fails with the error
@@ -1360,6 +1363,77 @@ A step that exits with one of them **yields**, unless a pause was asked for (bel
   (a clean pause for a tool asked by file; a failure otherwise), whatever `yield_exits` says. Only a
   listed status with **no** pause asked for is a yield.
 - A status that is not listed fails the step as always.
+
+## Resources: hosts that sleep
+
+A tool may need an external host that stops itself when idle (a container host, say). Without
+help the tool exits with a yield status when the host is gone, the job parks as `yielded`, and a
+person has to start the host and run `resume-job`. A **resource** is that host as the queue
+sees it: three commands and some times.
+
+```yaml
+resources:
+  harness:                    # lowercase letters, digits, _ and -, at most 32, starting with a letter
+    wake: [/usr/local/bin/example-ctl, wake, harness]       # returns once the start is requested
+    ready: [/usr/local/bin/example-ctl, ready, harness]     # exit 0: ready
+    ready_timeout_min: 15     # 1 to 120, required: how long one wait lasts
+    poll_seconds: 30          # 5 to 600, default 30
+    command_timeout_s: 60     # 1 to 600, default 60: a longer command is stopped
+    keepalive: [/usr/local/bin/example-ctl, keepalive, harness]   # optional
+    keepalive_minutes: 10     # 1 to 120, default 10
+    yield_exits: [69]         # optional, as a tool's: the host went away
+tools:
+  swebench_run:
+    argv: [python3, -I, /path/to/swebench_run.py]
+    resumable: true
+    requires: [harness]       # every name must be a resource
+```
+
+`nexus config check` reports a `requires` that names no resource, a command that is empty or
+whose first word is not an absolute path, and a number outside its range.
+
+- **Commands.** Each is an argument list run **without a shell**, on the queue's machine, as the
+  daemon's user (on a remote machine the words are quoted into one command line for the far side).
+  A command's output is dropped: only its exit status, the time and counts are kept, never what it
+  printed, and the page, the API and the logs show no command line. A command that runs longer than
+  `command_timeout_s` is stopped.
+- **Before a step.** A job is checked when it starts, in parallel with the install of its server: if
+  a tool of the job requires a resource, `ready` is run, and if it fails `wake` is run **once** and
+  `ready` every `poll_seconds` until `ready_timeout_min`. The job waits before its first step that
+  needs the resource, so a job whose resource is up loses no time. The wait is install time, not
+  running time: it is not counted in `ran_seconds`, and the job record lists it under
+  `resource_waits` (resource, how long, checks, wakes, outcome).
+- **Timeout.** A resource that is not ready in time fails the job with the error
+  `resource_unavailable`; `error_detail` names the resource and how long it waited, and a
+  `resource not ready JOB` post at priority 4 says so. The queue is **not** halted: the next job runs.
+  A pause of the queue or a cancel ends the wait at once (a pause leaves the job to start again).
+- **Yields.** A step of a tool that requires R exits with a status of R's `yield_exits` (and no pause
+  was asked for): the job yields as in "A tool that asks to be run again" (the server given up, the
+  lane going on, the yield cap `limits.max_tool_yields` counted), and is marked **waiting for R**
+  (`waiting_for` and `waiting_since` on the job and in the queue). Nexus wakes R, polls it, and
+  puts the job back in line itself when R is ready. If R is not ready in `ready_timeout_min` the job
+  **stays paused** for a person (the paused job shows the reason, `wait_failed`, and a post says so);
+  `resume-job` then resumes it as any yield. While the queue is paused (or halted) no wake is run for it: the wait
+  starts when the queue goes on.
+- **Which exits yield.** A tool's own `yield_exits` and the `yield_exits` of each resource it requires
+  are combined: a status in either list is a yield. A status in the tool's own list only parks the
+  job for a person (it asks for no wake); a status in a resource's list parks it to resume by itself.
+  A status in both belongs to the resource. A status in neither fails the step.
+- **Keepalive.** While any job whose tools require R is pending, running or waiting for R, and the
+  queue is not paused, R's `keepalive` runs every `keepalive_minutes`: once promptly when the
+  condition first becomes true, then at that rate, and not at all when no such job remains or the
+  queue is paused. A failing keepalive is counted and shown, and does nothing else.
+- **Seeing it.** `GET /v1/resources`, `nexus resources [--json]` and the MCP tool
+  `resources_status` give each resource's state (`ready`, `not_ready`, `waking`, `unknown`), its last
+  check, wake and keepalive (time, `ok`, `exit` or `error`, exit status), the counts since the daemon
+  started, the tools that require it and the jobs that wait for it. The queue page has a
+  Resources panel (only when resources are configured) and says "waiting for harness · 3 min" on a
+  job's row; `nexus list` has a WAITING FOR column; the job format lists each tool's
+  `requires`, and the submit page says so. Metrics: `nexus_resource_ready{resource}` (absent
+  while unknown), `nexus_resource_waiting_jobs{resource}`, and the counters
+  `nexus_resource_wakes_total{resource,outcome}`,
+  `nexus_resource_keepalives_total{resource,outcome}` and
+  `nexus_resource_ready_timeouts_total{resource}`.
 
 ### The installed configuration
 
@@ -1764,6 +1838,10 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_step_stalled` | `job_id`, `step` | 1 while the running step's progress is stalled (see "Stalled steps"), 0 while it moves; absent when the step reports no progress; main and background jobs |
 | `nexus_step_min_mem_available_bytes` | `job_id`, `step` | least available memory seen in the step |
 | `nexus_mem_available_bytes` | | the guard's last reading; absent while no step runs |
+| `nexus_resource_ready` | `resource` | 1 ready, 0 not ready; absent while not looked at |
+| `nexus_resource_waiting_jobs` | `resource` | jobs that wait for it |
+| `nexus_resource_wakes_total`, `nexus_resource_keepalives_total` | `resource`, `outcome` (`ok`, `exit`, `error`) | counters |
+| `nexus_resource_ready_timeouts_total` | `resource` | waits that ended without the resource ready |
 | `nexus_notifications_pending` | | |
 | `nexus_disk_free_bytes` | `volume` | free space of a watched volume (`disk.volumes`) as last read; absent while the volume cannot be read or is not mounted |
 | `nexus_disk_mounted` | `volume` | 1 when a watched volume is a mount point, 0 when it is not mounted; absent while it cannot be read |
@@ -1869,6 +1947,7 @@ POST /v1/queue/reservation     {"owner","minutes","grace_minutes","hold_backgrou
 DELETE /v1/queue/reservation   cancel it; {"ended": {...}}; 404 when there is none
 POST /v1/queue/unhalt          clears the halt; the answer is the queue state with message (what the runner does first)
 GET  /v1/disk                  the watched volumes, the models and the partials (see "Disk"); sizes in bytes
+GET  /v1/resources             the resources tools require and the jobs that wait for them (see "Resources: hosts that sleep")
 POST /v1/disk/scan             start a scan of the model roots now (202); 409 "already scanning" while one runs
 GET  /v1/job-format
 GET  /v1/states?limit=&offset= states in name order, with default, installed, and what each renders to
@@ -1930,6 +2009,7 @@ with the same checks as the REST API.
 | `queue_resume` | Resumes a paused queue |
 | `queue_reserve` | Reserves the main lane for one owner for a while (`owner`, `minutes`, `grace_minutes`, `hold_background`, `note`) |
 | `queue_unreserve` | Cancels the reservation |
+| `resources_status` | The resources tools require (state, last check, wake and keepalive without any output) and the jobs that wait for them |
 | `disk_status` | The watched volumes (free space against the minimum), the models on disk by size, and the unfinished downloads; `rescan: true` starts a scan |
 | `state_list` | Lists the states (paged), the default, what is installed, and the newest state changes |
 | `state_get` | One state: edits, rendered unit, sha256, diff, slots and context |
