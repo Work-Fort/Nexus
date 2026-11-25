@@ -238,3 +238,53 @@ func (s *Store) UsageLastHeartbeat(ctx context.Context) (int64, error) {
 	}
 	return strconv.ParseInt(v, 10, 64)
 }
+
+func (s *Store) UsageSaveReading(ctx context.Context, r domain.EnergyReading) error {
+	if _, err := s.db.ExecContext(ctx, "INSERT INTO usage_energy_readings (machine, at_ms, energy_uj, range_uj) VALUES (?, ?, ?, ?)",
+		r.Machine, r.AtMS, int64(r.EnergyUJ), int64(r.RangeUJ)); err != nil {
+		return fmt.Errorf("usage reading: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UsageReadings(ctx context.Context, machine string, fromMS, toMS int64) ([]domain.EnergyReading, error) {
+	var where []string
+	var args []any
+	if machine != "" {
+		where, args = append(where, "machine = ?"), append(args, machine)
+	}
+	if fromMS > 0 {
+		where, args = append(where, "at_ms >= ?"), append(args, fromMS)
+	}
+	if toMS > 0 {
+		where, args = append(where, "at_ms <= ?"), append(args, toMS)
+	}
+	q := "SELECT machine, at_ms, energy_uj, range_uj FROM usage_energy_readings"
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	rows, err := s.db.QueryContext(ctx, q+" ORDER BY machine, at_ms, id", args...)
+	if err != nil {
+		return nil, fmt.Errorf("usage readings: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.EnergyReading
+	for rows.Next() {
+		var r domain.EnergyReading
+		var e, rng int64
+		if err := rows.Scan(&r.Machine, &r.AtMS, &e, &rng); err != nil {
+			return nil, fmt.Errorf("usage readings: %w", err)
+		}
+		r.EnergyUJ, r.RangeUJ = uint64(e), uint64(rng)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UsageFirstReading(ctx context.Context, machine string) (int64, bool, error) {
+	var at sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, "SELECT MIN(at_ms) FROM usage_energy_readings WHERE machine = ?", machine).Scan(&at); err != nil {
+		return 0, false, fmt.Errorf("usage reading: %w", err)
+	}
+	return at.Int64, at.Valid, nil
+}

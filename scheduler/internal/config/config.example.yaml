@@ -115,8 +115,11 @@ usage:
   # Optional: a program that prints the machine's cumulative energy counter as one JSON line,
   # {"energy_uj": N, "energy_range_uj": M} (microjoules, and the value at which the counter
   # wraps). An absolute program first, no shell. Empty: no energy is recorded.
+  # The counter is read at every change of the ledger and every energy_sample_minutes (1 to 30,
+  # default 10), so that a wrap of the counter between two readings cannot go unseen.
   # energy_probe: ["/usr/local/bin/read-energy"]
   # energy_probe_timeout_s: 10
+  # energy_sample_minutes: 10
 
 # Save the model server's journal for each main-lane job's window to
 # <results_root>/<job id>/server-journal.log.zst on the test machine (needs zstd there). A

@@ -216,12 +216,14 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, OpenListen: !cfg.Loopback(), MachineName: cfg.Machine.Name,
-		GPUSettle:     cfg.GPUClocks.SettleSeconds,
-		GPUVerify:     time.Duration(cfg.GPUClocks.VerifySeconds) * time.Second,
-		Usage:         service.UsageConfig{Kinds: cfg.UsageToolKinds(), Location: usageZone(cfg.Usage.Timezone), Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
+		GPUSettle: cfg.GPUClocks.SettleSeconds,
+		GPUVerify: time.Duration(cfg.GPUClocks.VerifySeconds) * time.Second,
+		Usage: service.UsageConfig{Kinds: cfg.UsageToolKinds(), Location: usageZone(cfg.Usage.Timezone),
+			EnergySample:  time.Duration(cfg.Usage.EnergySampleMinutes) * time.Minute,
+			EnergyTimeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS+5) * time.Second, Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter})
+		Steps: steps, Spans: results.Reader{}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log)})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
@@ -358,4 +360,18 @@ func usageZone(name string) *time.Location {
 		return time.UTC
 	}
 	return loc
+}
+
+// energyMeter builds the energy meter from usage.energy_probe: nil (no energy is recorded)
+// when it is empty or the machine adapter cannot run a program for its output.
+func energyMeter(cfg *config.Config, mach domain.Machine, log *slog.Logger) domain.EnergyMeter {
+	if len(cfg.Usage.EnergyProbe) == 0 {
+		return nil
+	}
+	cmd, ok := mach.(domain.CommandOutput)
+	if !ok {
+		log.Warn("usage.energy_probe is set but the machine adapter cannot run it: no energy is recorded")
+		return nil
+	}
+	return machine.EnergyProbe{Cmd: cmd, Argv: cfg.Usage.EnergyProbe, Timeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS) * time.Second}
 }

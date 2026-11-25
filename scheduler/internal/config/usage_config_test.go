@@ -29,7 +29,7 @@ func TestUsageDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Usage.Timezone != "UTC" || c.Usage.IdleAlertMinutes != 60 || c.Usage.HeartbeatSeconds != 15 || c.Usage.EnergyProbeTimeoutS != 10 || len(c.Usage.EnergyProbe) != 0 {
+	if c.Usage.Timezone != "UTC" || c.Usage.IdleAlertMinutes != 60 || c.Usage.HeartbeatSeconds != 15 || c.Usage.EnergyProbeTimeoutS != 10 || c.Usage.EnergySampleMinutes != 10 || len(c.Usage.EnergyProbe) != 0 {
 		t.Errorf("defaults: %+v", c.Usage)
 	}
 	if len(c.Policy().JobKinds) != 0 {
@@ -67,6 +67,8 @@ func TestUsageRefusals(t *testing.T) {
 		"probe path":    {"usage: {energy_probe: [read-energy]}", "absolute"},
 		"probe empty":   {"usage: {energy_probe: [/bin/probe, \"\"]}", "empty"},
 		"probe timeout": {"usage: {energy_probe_timeout_s: 0}", "energy_probe_timeout_s"},
+		"sample 0":      {"usage: {energy_sample_minutes: 0}", "energy_sample_minutes"},
+		"sample 31":     {"usage: {energy_sample_minutes: 31}", "energy_sample_minutes"},
 	} {
 		if _, err := loadUsage(t, tc.usage); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want an error naming %q", name, err, tc.want)

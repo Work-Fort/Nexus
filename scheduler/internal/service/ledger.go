@@ -54,6 +54,8 @@ type Ledger struct {
 	stopped  bool
 	// onClose is called, with the ledger's lock held, for every interval a change closes.
 	onClose func(domain.UsageInterval)
+	// energy reads the machine's energy counter at every change (nil: no energy is recorded).
+	energy *energySampler
 }
 
 func newLedger(store domain.UsageStore, machine string, now func() time.Time, log *slog.Logger) *Ledger {
@@ -144,6 +146,7 @@ func (l *Ledger) Start(ctx context.Context, slots int) {
 	for _, lane := range l.lanes(slots) {
 		l.born[lane] = now
 	}
+	l.energy.Kick()
 }
 
 // Stop ends the daemon's watch: every open interval is closed now, exactly, and a
@@ -153,6 +156,7 @@ func (l *Ledger) Stop(ctx context.Context) {
 	if l == nil {
 		return
 	}
+	l.energy.sample(ctx) // the last reading before the daemon goes: it closes the energy of the intervals
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.stopped {
@@ -249,6 +253,7 @@ func (l *Ledger) enter(lane domain.UsageLane, o Occupant, soft bool) {
 	if closed != nil && l.onClose != nil {
 		l.onClose(*closed)
 	}
+	l.energy.Kick()
 }
 
 // Enter makes o the lane's occupant, whatever it was.

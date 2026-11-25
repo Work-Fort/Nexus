@@ -17,23 +17,25 @@ import (
 
 // usageRow is one interval of the ledger as the daemon's export gives it.
 type usageRow struct {
-	ID           int64    `json:"id"`
-	Machine      string   `json:"machine"`
-	Lane         string   `json:"lane"`
-	Slot         int      `json:"slot"`
-	Class        string   `json:"class"`
-	Kind         string   `json:"kind"`
-	JobID        string   `json:"job_id"`
-	Owner        string   `json:"owner"`
-	Step         string   `json:"step"`
-	JobKind      string   `json:"job_kind"`
-	StartLocal   string   `json:"start_local"`
-	EndLocal     string   `json:"end_local"`
-	Seconds      *float64 `json:"seconds"`
-	Open         bool     `json:"open"`
-	Source       string   `json:"source"`
-	Approx       bool     `json:"approx"`
-	ApproxReason string   `json:"approx_reason"`
+	ID            int64    `json:"id"`
+	Machine       string   `json:"machine"`
+	Lane          string   `json:"lane"`
+	Slot          int      `json:"slot"`
+	Class         string   `json:"class"`
+	Kind          string   `json:"kind"`
+	JobID         string   `json:"job_id"`
+	Owner         string   `json:"owner"`
+	Step          string   `json:"step"`
+	JobKind       string   `json:"job_kind"`
+	StartLocal    string   `json:"start_local"`
+	EndLocal      string   `json:"end_local"`
+	Seconds       *float64 `json:"seconds"`
+	EnergyWh      *float64 `json:"energy_wh"`
+	EnergyPartial bool     `json:"energy_partial"`
+	Open          bool     `json:"open"`
+	Source        string   `json:"source"`
+	Approx        bool     `json:"approx"`
+	ApproxReason  string   `json:"approx_reason"`
 }
 
 type usageFlags struct {
@@ -108,7 +110,7 @@ func usageCmd(c func() *api.Client) *cobra.Command {
 				return fmt.Errorf("usage: the answer is not understood: %w", err)
 			}
 			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintf(tw, "MACHINE\tLANE\tKIND\tJOB\tOWNER\tSTEP\tJOB KIND\tSTART (%s)\tEND\tSECONDS\tSOURCE\n", ex.Timezone)
+			_, _ = fmt.Fprintf(tw, "MACHINE\tLANE\tKIND\tJOB\tOWNER\tSTEP\tJOB KIND\tSTART (%s)\tEND\tSECONDS\tWH\tSOURCE\n", ex.Timezone)
 			for _, r := range ex.Intervals {
 				lane := r.Lane
 				if r.Lane != "main" {
@@ -121,12 +123,19 @@ func usageCmd(c func() *api.Client) *cobra.Command {
 				if r.Seconds != nil {
 					secs = strconv.FormatFloat(*r.Seconds, 'f', 1, 64)
 				}
+				wh := ""
+				if r.EnergyWh != nil {
+					wh = strconv.FormatFloat(*r.EnergyWh, 'f', 3, 64)
+					if r.EnergyPartial {
+						wh += "~"
+					}
+				}
 				source := r.Source
 				if r.Approx {
 					source += " (approximate)"
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Machine, lane, r.Kind, dash(r.JobID), dash(r.Owner), dash(r.Step), dash(r.JobKind),
-					strings.Replace(r.StartLocal, "T", " ", 1), strings.Replace(end, "T", " ", 1), secs, source)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Machine, lane, r.Kind, dash(r.JobID), dash(r.Owner), dash(r.Step), dash(r.JobKind),
+					strings.Replace(r.StartLocal, "T", " ", 1), strings.Replace(end, "T", " ", 1), secs, wh, source)
 			}
 			_ = tw.Flush()
 			if ex.NextOffset != nil {

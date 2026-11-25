@@ -197,7 +197,7 @@ func TestUsageIntervalsOverRESTCLIAndMCP(t *testing.T) {
 		t.Errorf("csv has %d rows, REST had %d", len(recs)-1, total)
 	}
 	header := strings.Join(recs[0], ",")
-	if !strings.HasPrefix(header, "id,machine,lane,slot,class,kind,job_id,owner,step,tool,job_kind,kind_source,server_kind,server_detail,start_utc,end_utc,start_local,end_local,seconds,source,approx") {
+	if !strings.HasPrefix(header, "id,machine,lane,slot,class,kind,job_id,owner,step,tool,job_kind,kind_source,server_kind,server_detail,start_utc,end_utc,start_local,end_local,seconds,energy_wh,energy_partial,source,approx") {
 		t.Errorf("csv header: %s", header)
 	}
 	if out, code := d.CLI("usage", "intervals", "--csv", "--json"); code == 0 {
@@ -229,5 +229,109 @@ func TestUsageIntervalsOverRESTCLIAndMCP(t *testing.T) {
 	}
 	if _, text, bad := m.Tool("usage_intervals", map[string]any{"limit": 0}); !bad || !strings.Contains(text, "limit") {
 		t.Errorf("a bad limit: %v %s", bad, text)
+	}
+}
+
+// runCounter keeps the fake machine's energy counter running at a constant power, wrapping
+// at rng, until the test ends: a program that reads it prints what the file holds.
+func runCounter(t *testing.T, d *Daemon, watts float64, base, rng uint64) {
+	t.Helper()
+	path := filepath.Join(d.dir, "machine", "energy")
+	start := time.Now()
+	write := func() {
+		uj := (base + uint64(watts*time.Since(start).Seconds()*1e6)) % rng
+		tmp := path + ".tmp"
+		if os.WriteFile(tmp, []byte(`{"energy_uj": `+strconv.FormatUint(uj, 10)+`, "energy_range_uj": `+strconv.FormatUint(rng, 10)+"}\n"), 0o600) == nil {
+			_ = os.Rename(tmp, path)
+		}
+	}
+	write()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				write()
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop); <-done })
+}
+
+// The usage block of the configuration at work: the kind of a tool, the zone of the local
+// times, and the energy the probe's counter counted over a step (with a wrap of the counter).
+func TestUsageKindsZoneAndEnergyOverREST(t *testing.T) {
+	d := NewDaemonDir(t)
+	cfgPath := filepath.Join(d.dir, "config", "nexus", "config.yaml")
+	b, err := os.ReadFile(cfgPath)
+	must(t, err)
+	must(t, os.WriteFile(cfgPath, append(b, []byte(`usage:
+  timezone: Pacific/Auckland
+  kinds:
+    speed: [fake]
+  energy_probe: ["/usr/local/bin/energy-probe"]
+  energy_sample_minutes: 1
+`)...), 0o600))
+	const watts = 40.0
+	runCounter(t, d, watts, 95_000_000, 100_000_000) // wraps 5 J in
+	d.Start()
+	if code, out := d.API("POST", "/v1/jobs", jobDoc("e1", ram16, 0, "--spans", "3", "--sleep", "0.4")); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	if job := d.WaitJob("e1", "done", "failed"); job["state"] != "done" {
+		t.Fatalf("job: %v\n%s", job["state"], d.Log())
+	}
+	lanes := usageByLane(t, d)
+	var step map[string]any
+	for _, r := range lanes["main"] {
+		if r["kind"] == "step" && r["job_id"] == "e1" {
+			step = r
+		}
+	}
+	if step == nil {
+		t.Fatalf("no step row: %v", lanes["main"])
+	}
+	if step["job_kind"] != "speed" || step["kind_source"] != "tool" {
+		t.Errorf("kind of the step: %v / %v", step["job_kind"], step["kind_source"])
+	}
+	// Auckland is ahead of UTC all year (+12:00 or +13:00)
+	if local := step["start_local"].(string); !strings.HasSuffix(local, "+12:00") && !strings.HasSuffix(local, "+13:00") {
+		t.Errorf("local time %s is not in the configured zone", local)
+	}
+	secs, _ := step["seconds"].(float64)
+	wh, ok := step["energy_wh"].(float64)
+	if !ok {
+		t.Fatalf("no energy on the step: %v\n%s", step, d.Log())
+	}
+	want := watts * secs / 3600
+	if wh < 0.8*want-0.001 || wh > 1.2*want+0.001 {
+		t.Errorf("energy %.5f Wh over %.2f s at %.0f W, want about %.5f", wh, secs, watts, want)
+	}
+	// the CSV carries the same figure
+	out, code := d.CLI("usage", "intervals", "--csv")
+	if code != 0 {
+		t.Fatalf("csv: %d %s", code, out)
+	}
+	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	must(t, err)
+	col := map[string]int{}
+	for i, h := range recs[0] {
+		col[h] = i
+	}
+	found := false
+	for _, r := range recs[1:] {
+		if r[col["kind"]] == "step" && r[col["job_id"]] == "e1" {
+			found = r[col["energy_wh"]] != "" && r[col["job_kind"]] == "speed"
+		}
+	}
+	if !found {
+		t.Errorf("the csv row of the step has no energy_wh:\n%s", out)
+	}
+	if _, f := d.API("GET", "/v1/job-format", ""); !strings.Contains(strings.Join(toStrings(f["kinds"]), ","), "speed,other,verify") {
+		t.Errorf("job format kinds: %v", f["kinds"])
 	}
 }

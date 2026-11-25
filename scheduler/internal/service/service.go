@@ -98,6 +98,8 @@ type Deps struct {
 	Log      *slog.Logger
 	// Recorder counts events for metrics; nil records nothing.
 	Recorder domain.Recorder
+	// Energy reads the machine's energy counter; nil records no energy.
+	Energy domain.EnergyMeter
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and

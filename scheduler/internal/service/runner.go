@@ -111,9 +111,11 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	if d.GPU == nil {
 		d.GPU = noClocks{}
 	}
-	return &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
+	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
+	r.led.energy = newEnergySampler(d.Energy, d.Store, cfg.MachineName, cfg.Now, cfg.Usage.EnergySample, cfg.Usage.EnergyTimeout, d.Log)
+	return r
 }
 
 // wake tells both lanes that the queue changed.
@@ -236,6 +238,7 @@ func (r *Runner) Run(ctx context.Context) {
 	r.led.Start(work, r.bgSlots())
 	defer r.led.Stop(work)
 	go r.led.Heartbeat(ctx, r.cfg.Usage.heartbeat())
+	go r.led.energy.run(ctx)
 	r.log.Info("runner started")
 	r.engineStartup(work)
 	go r.disk.run(ctx, r.cfg.IdlePoll)

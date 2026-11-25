@@ -75,7 +75,8 @@ type env struct {
 	runner  *service.Runner
 	logs    *strings.Builder
 	marker  string
-	rec     domain.Recorder // nil: nothing is counted
+	rec     domain.Recorder    // nil: nothing is counted
+	energy  domain.EnergyMeter // nil: no energy is recorded
 }
 
 type lockedWriter struct {
@@ -132,7 +133,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) build() {
 	log := slog.New(slog.NewTextHandler(&lockedWriter{w: e.logs}, nil))
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
-		Notifier: e.note, Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log, Recorder: e.rec})
+		Notifier: e.note, Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy})
 }
 
 func (e *env) write(name, text string) {

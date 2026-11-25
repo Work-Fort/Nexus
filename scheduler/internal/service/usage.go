@@ -13,6 +13,11 @@ type UsageConfig struct {
 	Kinds map[string]string
 	// Location is the zone of the reports' days and the dates a range is given in (UTC when nil).
 	Location *time.Location
+	// EnergySample is how often the energy counter is read besides at every change of the
+	// ledger (10 minutes when 0).
+	EnergySample time.Duration
+	// EnergyTimeout is the longest one reading of the energy counter may take (15 s when 0).
+	EnergyTimeout time.Duration
 	// Heartbeat is how often the ledger records that the daemon is alive (15 s when 0).
 	Heartbeat time.Duration
 }

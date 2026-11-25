@@ -296,6 +296,9 @@ type Config struct {
 		// after this (default 10, 1 to 120). Empty: no energy is recorded.
 		EnergyProbe         []string `koanf:"energy_probe"`
 		EnergyProbeTimeoutS int      `koanf:"energy_probe_timeout_s"`
+		// EnergySampleMinutes: the counter is also read this often (default 10, 1 to 30), so
+		// a wrap of the counter between two readings cannot go unseen.
+		EnergySampleMinutes int `koanf:"energy_sample_minutes"`
 	} `koanf:"usage"`
 	// ServerJournal: whether the runner saves the model server's journal for each main-lane
 	// job's window (see README, "Server journal"). Default true.
@@ -544,6 +547,11 @@ func Load(path string) (*Config, error) {
 		c.Usage.HeartbeatSeconds = 15
 	} else if c.Usage.HeartbeatSeconds == 0 {
 		c.Usage.HeartbeatSeconds = -1 // written as 0: Validate refuses it
+	}
+	if !k.Exists("usage.energy_sample_minutes") {
+		c.Usage.EnergySampleMinutes = 10
+	} else if c.Usage.EnergySampleMinutes == 0 {
+		c.Usage.EnergySampleMinutes = -1
 	}
 	if !k.Exists("usage.energy_probe_timeout_s") {
 		c.Usage.EnergyProbeTimeoutS = 10
@@ -1021,6 +1029,9 @@ func (c *Config) validateUsage() error {
 	}
 	if u.EnergyProbeTimeoutS < 0 || u.EnergyProbeTimeoutS > 120 {
 		return errors.New("config: usage.energy_probe_timeout_s: a number of seconds from 1 to 120")
+	}
+	if u.EnergySampleMinutes < 0 || u.EnergySampleMinutes > 30 {
+		return errors.New("config: usage.energy_sample_minutes: a number of minutes from 1 to 30")
 	}
 	if len(u.EnergyProbe) > 0 {
 		if !filepath.IsAbs(u.EnergyProbe[0]) {

@@ -46,10 +46,18 @@ type UsageRow struct {
 	StartLocal   string   `json:"start_local"`
 	EndLocal     string   `json:"end_local"`
 	Seconds      *float64 `json:"seconds"`
-	Open         bool     `json:"open"`
-	Source       string   `json:"source"`
-	Approx       bool     `json:"approx"`
-	ApproxReason string   `json:"approx_reason"`
+	// EnergyWh: the energy the machine's counter counted over the interval, for the main
+	// lane's closed intervals (the background slots share the machine's one counter, so a
+	// slot's rows have none). Null when it is not known; EnergyPartial then says that
+	// readings exist but none stands for an edge of the interval, and with a figure that it
+	// rests on readings further apart than the counter can be trusted over, or is below what
+	// the readings resolve.
+	EnergyWh      *float64 `json:"energy_wh"`
+	EnergyPartial bool     `json:"energy_partial"`
+	Open          bool     `json:"open"`
+	Source        string   `json:"source"`
+	Approx        bool     `json:"approx"`
+	ApproxReason  string   `json:"approx_reason"`
 }
 
 // UsageExport is the answer to a UsageQuery.
@@ -153,15 +161,68 @@ func (s *Service) UsageIntervals(ctx context.Context, q UsageQuery) (*UsageExpor
 		next := q.Offset + q.Limit
 		out.NextOffset = &next
 	}
+	series, first, err := s.energySeries(ctx, ivs)
+	if err != nil {
+		return nil, err
+	}
 	for _, iv := range ivs {
-		out.Intervals = append(out.Intervals, s.cfg.Usage.row(iv))
+		r := s.cfg.Usage.row(iv)
+		if iv.Lane == domain.UsageMainLane && iv.EndMS != nil && domain.ClassOf(iv.Kind) != domain.UsageDown {
+			res := series[iv.Machine].Interval(iv.StartMS, *iv.EndMS)
+			switch {
+			case res.Known:
+				wh := res.Wh()
+				r.EnergyWh, r.EnergyPartial = &wh, res.Partial
+			default:
+				// readings began before the interval ended, yet none stands for it
+				if at, ok := first[iv.Machine]; ok && at <= *iv.EndMS {
+					r.EnergyPartial = true
+				}
+			}
+		}
+		out.Intervals = append(out.Intervals, r)
 	}
 	return out, nil
 }
 
+// energySeries loads the energy readings around the intervals, by machine, and the time of
+// each machine's first reading.
+func (s *Service) energySeries(ctx context.Context, ivs []domain.UsageInterval) (map[string]domain.EnergySeries, map[string]int64, error) {
+	series, first := map[string]domain.EnergySeries{}, map[string]int64{}
+	if len(ivs) == 0 {
+		return series, first, nil
+	}
+	lo, hi := ivs[0].StartMS, ivs[0].StartMS
+	machines := map[string]bool{}
+	for _, iv := range ivs {
+		lo, hi = min(lo, iv.StartMS), max(hi, iv.StartMS)
+		if iv.EndMS != nil {
+			hi = max(hi, *iv.EndMS)
+		}
+		machines[iv.Machine] = true
+	}
+	rs, err := s.store.UsageReadings(ctx, "", max(lo-domain.EnergySnapMS, 1), hi+domain.EnergySnapMS)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range rs {
+		series[r.Machine] = append(series[r.Machine], r)
+	}
+	for m := range machines {
+		at, ok, err := s.store.UsageFirstReading(ctx, m)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			first[m] = at
+		}
+	}
+	return series, first, nil
+}
+
 // UsageCSVColumns are the columns of the export, in order.
 var UsageCSVColumns = []string{"id", "machine", "lane", "slot", "class", "kind", "job_id", "owner", "step", "tool", "job_kind", "kind_source",
-	"server_kind", "server_detail", "start_utc", "end_utc", "start_local", "end_local", "seconds", "source", "approx", "approx_reason"}
+	"server_kind", "server_detail", "start_utc", "end_utc", "start_local", "end_local", "seconds", "energy_wh", "energy_partial", "source", "approx", "approx_reason"}
 
 // WriteUsageCSV writes the rows as CSV with a header line. An open interval has empty end
 // and seconds fields.
@@ -175,8 +236,12 @@ func WriteUsageCSV(w io.Writer, rows []UsageRow) error {
 		if r.Seconds != nil {
 			seconds = strconv.FormatFloat(*r.Seconds, 'f', 3, 64)
 		}
+		wh := ""
+		if r.EnergyWh != nil {
+			wh = strconv.FormatFloat(*r.EnergyWh, 'f', 6, 64)
+		}
 		if err := cw.Write([]string{strconv.FormatInt(r.ID, 10), r.Machine, r.Lane, strconv.Itoa(r.Slot), r.Class, r.Kind, r.JobID, r.Owner, r.Step, r.Tool,
-			r.JobKind, r.KindSource, r.ServerKind, r.ServerDetail, r.StartUTC, r.EndUTC, r.StartLocal, r.EndLocal, seconds, r.Source,
+			r.JobKind, r.KindSource, r.ServerKind, r.ServerDetail, r.StartUTC, r.EndUTC, r.StartLocal, r.EndLocal, seconds, wh, strconv.FormatBool(r.EnergyPartial), r.Source,
 			strconv.FormatBool(r.Approx), r.ApproxReason}); err != nil {
 			return err
 		}

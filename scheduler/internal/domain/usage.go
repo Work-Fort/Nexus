@@ -164,4 +164,11 @@ type UsageStore interface {
 	// (0 when never).
 	UsageHeartbeat(ctx context.Context, atMS int64) error
 	UsageLastHeartbeat(ctx context.Context) (int64, error)
+	// UsageSaveReading stores a reading of the energy counter.
+	UsageSaveReading(ctx context.Context, r EnergyReading) error
+	// UsageReadings lists the readings of a machine ("": every machine) from fromMS to toMS
+	// (0: no bound), in time order.
+	UsageReadings(ctx context.Context, machine string, fromMS, toMS int64) ([]EnergyReading, error)
+	// UsageFirstReading is the time of the machine's first reading; false when it has none.
+	UsageFirstReading(ctx context.Context, machine string) (int64, bool, error)
 }
