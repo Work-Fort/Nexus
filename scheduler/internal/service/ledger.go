@@ -54,6 +54,9 @@ type Ledger struct {
 	stopped  bool
 	// onClose is called, with the ledger's lock held, for every interval a change closes.
 	onClose func(domain.UsageInterval)
+	// adopt: lanes whose backfilled history ends at an instant (startup, before Start): the
+	// lane's first live interval begins there, so the history and the live record meet.
+	adopt map[domain.UsageLane]int64
 	// energy reads the machine's energy counter at every change (nil: no energy is recorded).
 	energy *energySampler
 }
@@ -145,7 +148,11 @@ func (l *Ledger) Start(ctx context.Context, slots int) {
 	l.open = map[domain.UsageLane]*domain.UsageInterval{}
 	for _, lane := range l.lanes(slots) {
 		l.born[lane] = now
+		if at, ok := l.adopt[lane]; ok && at <= now {
+			l.born[lane] = at
+		}
 	}
+	l.adopt = nil
 	l.energy.Kick()
 }
 

@@ -375,6 +375,18 @@ func TestUsageKindsZoneAndEnergyOverREST(t *testing.T) {
 	if _, text, bad := m.Tool("usage_summary", map[string]any{"from": "2026-01-01"}); !bad || !strings.Contains(text, "from and to") {
 		t.Errorf("usage_summary with from alone: %v %s", bad, text)
 	}
+	// backfill: the job began after the live record did, so there is nothing to rebuild, and
+	// running it changes none of the live rows
+	before, _ := d.CLI("usage", "intervals", "--csv")
+	if out, code := d.CLI("usage", "backfill"); code != 0 || !strings.Contains(out, "Rebuilt 0 approximate rows") {
+		t.Errorf("usage backfill: %d %s", code, out)
+	}
+	if code, rep := d.API("POST", "/v1/usage/backfill", ""); code != 200 || rep["rows"].(float64) != 0 {
+		t.Errorf("POST /v1/usage/backfill: %d %v", code, rep)
+	}
+	if after, _ := d.CLI("usage", "intervals", "--csv"); len(strings.Split(after, "\n")) < len(strings.Split(before, "\n")) {
+		t.Errorf("rows were lost by a backfill")
+	}
 	_, scrape := d.scrape(t)
 	if len(metricLines(scrape, `nexus_lane_seconds_total{class="busy",kind="step",lane="main"`)) != 1 {
 		t.Errorf("no busy step seconds in the metrics:\n%s", strings.Join(metricLines(scrape, "nexus_lane_seconds_total"), "\n"))

@@ -184,6 +184,57 @@ func usageCmd(c func() *api.Client) *cobra.Command {
 	intervals.Flags().IntVar(&iv.limit, "limit", 0, "at most this many rows (0: all)")
 	intervals.Flags().IntVar(&iv.offset, "offset", 0, "rows to skip")
 	root.AddCommand(intervals)
+
+	var backfillJSON bool
+	backfill := &cobra.Command{Use: "backfill", Short: "Rebuild the ledger's history from the job records", Args: cobra.NoArgs,
+		Long: `Rebuild the ledger's history, from before it was kept, out of the job records. Every row it writes is approximate (source backfill) and says why. A job record has the job's start and end, each step's last start and end, the install time, the waits for resources and, for a job paused now, when it was paused: what no record shows (pauses of jobs that went on, the time between jobs, whether the daemon was running) is idle_unknown, never busy. Where two records claim the same time the shorter wins. Rows of any other source are never changed, each lane is filled only up to its first live row, and the result is checked to tile before it is kept. Safe to run again: it replaces its own rows. The daemon runs it once by itself, the first time it starts with a ledger.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/usage/backfill", nil)
+			if err != nil {
+				return err
+			}
+			if backfillJSON {
+				printJSON(cmd.OutOrStdout(), b)
+				return nil
+			}
+			var rep struct {
+				Machine string `json:"machine"`
+				Jobs    int    `json:"jobs"`
+				Rows    int    `json:"rows"`
+				Lanes   []struct {
+					Lane         string  `json:"lane"`
+					Slot         int     `json:"slot"`
+					Rows         int     `json:"rows"`
+					Jobs         int     `json:"jobs"`
+					FromUTC      string  `json:"from_utc"`
+					ToUTC        string  `json:"to_utc"`
+					BusyS        float64 `json:"busy_s"`
+					IdleUnknownS float64 `json:"idle_unknown_s"`
+				} `json:"lanes"`
+				Skipped []string `json:"skipped"`
+			}
+			if err := json.Unmarshal(b, &rep); err != nil {
+				return fmt.Errorf("usage: the answer is not understood: %w", err)
+			}
+			out := cmd.OutOrStdout()
+			_, _ = fmt.Fprintf(out, "Rebuilt %d approximate rows from %d jobs.\n", rep.Rows, rep.Jobs)
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(tw, "LANE\tROWS\tJOBS\tFROM (UTC)\tTO\tBUSY H\tUNKNOWN H")
+			for _, l := range rep.Lanes {
+				lane := l.Lane
+				if l.Lane != "main" {
+					lane += "/" + strconv.Itoa(l.Slot)
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%d\t%d\t%s\t%s\t%.2f\t%.2f\n", lane, l.Rows, l.Jobs, l.FromUTC, l.ToUTC, l.BusyS/3600, l.IdleUnknownS/3600)
+			}
+			_ = tw.Flush()
+			for _, s := range rep.Skipped {
+				_, _ = fmt.Fprintf(out, "skipped %s\n", s)
+			}
+			return nil
+		}}
+	backfill.Flags().BoolVar(&backfillJSON, "json", false, "print JSON")
+	root.AddCommand(backfill)
 	return root
 }
 

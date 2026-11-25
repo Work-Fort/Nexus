@@ -191,6 +191,10 @@ func TestLedgerCrashRecoveryAndATakenOverStep(t *testing.T) {
 	e.ledgerMachine("box")
 	ctx := context.Background()
 	e.persistHeld("held", nil, nil)
+	// the history was rebuilt at an earlier start: this test is about the recovery
+	if err := e.store.UsageSetMeta(ctx, "backfill_done", "1"); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	start := now.Add(-20 * time.Second).UnixMilli()
 	hb := now.Add(-8 * time.Second).UnixMilli()

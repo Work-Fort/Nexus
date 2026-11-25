@@ -36,6 +36,20 @@ type usageSummaryInput struct {
 }
 
 func registerUsageRoutes(api huma.API, svc *service.Service) {
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/usage/backfill", OperationID: "post-usage-backfill",
+		Summary: "Rebuild the ledger's history from the job records: the rows of source backfill are replaced (every one is approximate), rows of any other source are never changed, each lane is filled only up to its first live row, and the result is checked to tile before it is kept (an error leaves the ledger as it was). It is safe to run again. The daemon runs it once by itself the first time it starts with a ledger. Returns what it wrote, by lane"},
+		func(ctx context.Context, _ *struct{}) (*usageRawOutput, error) {
+			rep, err := svc.UsageBackfill(ctx)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			b, err := json.Marshal(rep)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &usageRawOutput{ContentType: "application/json", Body: b}, nil
+		})
+
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/usage", OperationID: "get-usage",
 		Summary: "The machine-hours report of a range: per day and per week and lane the busy, idle (by reason) and down seconds, the time no interval covers (unrecorded), the part of each resting on approximate intervals, and two utilization figures (busy over wall-clock time, down time included; and busy over busy plus idle); the machine's energy per period from its counter readings; busy time by owner and by job kind (job-less install, restore and state-change time is the kind and owner \"overhead\"). Days are cut at midnight in the configured zone. format=csv gives one flat table"},
 		func(ctx context.Context, in *usageSummaryInput) (*usageRawOutput, error) {

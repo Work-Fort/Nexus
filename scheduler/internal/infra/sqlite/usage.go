@@ -288,3 +288,76 @@ func (s *Store) UsageFirstReading(ctx context.Context, machine string) (int64, b
 	}
 	return at.Int64, at.Valid, nil
 }
+
+func (s *Store) UsageMeta(ctx context.Context, key string) (string, bool, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM usage_meta WHERE key = ?", key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("usage meta: %w", err)
+	}
+	return v, true, nil
+}
+
+func (s *Store) UsageSetMeta(ctx context.Context, key, value string) error {
+	if _, err := s.db.ExecContext(ctx, "INSERT INTO usage_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value); err != nil {
+		return fmt.Errorf("usage meta: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UsageBackfill(ctx context.Context, machine string, build func(map[domain.UsageLane]int64) ([]domain.UsageInterval, error), check func([]domain.UsageInterval) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("usage backfill: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM usage_intervals WHERE machine = ? AND source = ?", machine, domain.UsageSourceBackfill); err != nil {
+		return fmt.Errorf("usage backfill: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT lane, slot, MIN(start_ms) FROM usage_intervals WHERE machine = ? GROUP BY lane, slot", machine)
+	if err != nil {
+		return fmt.Errorf("usage backfill: %w", err)
+	}
+	first := map[domain.UsageLane]int64{}
+	for rows.Next() {
+		var l domain.UsageLane
+		var at int64
+		l.Machine = machine
+		if err := rows.Scan(&l.Lane, &l.Slot, &at); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("usage backfill: %w", err)
+		}
+		first[l] = at
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("usage backfill: %w", err)
+	}
+	built, err := build(first)
+	if err != nil {
+		return err
+	}
+	for i := range built {
+		built[i].Machine, built[i].Source = machine, domain.UsageSourceBackfill
+		if err := insertUsage(ctx, tx, &built[i]); err != nil {
+			return fmt.Errorf("usage backfill: %w", err)
+		}
+	}
+	rs, err := tx.QueryContext(ctx, "SELECT "+usageColumns+" FROM usage_intervals WHERE machine = ? ORDER BY lane, slot, start_ms, id", machine)
+	if err != nil {
+		return fmt.Errorf("usage backfill: %w", err)
+	}
+	all, err := collectUsage(rs)
+	if err != nil {
+		return err
+	}
+	if err := check(all); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("usage backfill: %w", err)
+	}
+	return nil
+}

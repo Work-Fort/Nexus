@@ -158,6 +158,16 @@ type UsageStore interface {
 	// (the recovery relabels a daemon_down interval that a taken-over step turned out to cover).
 	UsageUpdate(ctx context.Context, iv *UsageInterval) error
 	UsageList(ctx context.Context, f UsageFilter) ([]UsageInterval, error)
+	// UsageBackfill replaces the machine's backfilled rows (source "backfill") by the rows
+	// build returns, in one transaction. build is given the start of the first row of each
+	// lane that is not a backfilled one (the lane's cutoff). Afterwards check is given every
+	// row of the machine, in lane and time order; an error from build or check rolls
+	// everything back and leaves the ledger as it was. Rows of any other source are never
+	// changed.
+	UsageBackfill(ctx context.Context, machine string, build func(firstLive map[UsageLane]int64) ([]UsageInterval, error), check func([]UsageInterval) error) error
+	// UsageMeta reads a small named value of the ledger; UsageSetMeta writes one.
+	UsageMeta(ctx context.Context, key string) (string, bool, error)
+	UsageSetMeta(ctx context.Context, key, value string) error
 	// UsageSetAlerted marks an open or closed interval as having posted its idle alert.
 	UsageSetAlerted(ctx context.Context, id int64) error
 	// UsageHeartbeat records that the ledger was alive at atMS; UsageLastHeartbeat reads it

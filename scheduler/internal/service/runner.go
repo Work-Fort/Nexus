@@ -115,7 +115,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
 	r.led.onClose = func(iv domain.UsageInterval) {
-		if iv.EndMS != nil {
+		if iv.EndMS != nil && *iv.EndMS > iv.StartMS {
 			lane := iv.Lane
 			r.rec.LaneTime(iv.Machine, lane, string(domain.ClassOf(iv.Kind)), iv.Kind, float64(*iv.EndMS-iv.StartMS)/1000)
 		}
@@ -243,6 +243,9 @@ func (r *Runner) Run(ctx context.Context) {
 	var err error
 	if r.ms, err = loadMachineState(work, r.store); err != nil {
 		r.log.Error("load machine state", "error", err)
+	}
+	if rep := usageBackfillOnce(work, r.store, r.cfg.Usage, r.cfg.MachineName, r.bgSlots(), r.now(), r.log); rep != nil {
+		r.led.adopt = rep.Open
 	}
 	r.led.Start(work, r.bgSlots())
 	defer r.led.Stop(work)
