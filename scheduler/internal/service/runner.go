@@ -1298,7 +1298,7 @@ func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.S
 		since := p.Moved
 		rec.StalledSince = &since
 		r.log.Warn("step stalled", "job", job.ID, "step", rec.Name, "done", p.Done, "total", p.Total)
-		r.notify(work, topic, "step stalled "+job.ID+"/"+rec.Name, body(map[string]any{"minutes_since_change": int(quiet.Minutes())}), 4)
+		r.notify(work, topic, "step stalled "+job.ID+"/"+rec.Name, body(map[string]any{"minutes_since_change": stalledMinutes(quiet)}), 4)
 		r.changes.bump()
 	}
 	if failMin > 0 && now.Sub(*rec.StalledSince) >= time.Duration(failMin*float64(time.Minute)) {
@@ -1308,8 +1308,8 @@ func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.S
 	return ""
 }
 
-// stalledMinutes is a stall's length in whole minutes for the resumed message: the nearest
-// minute, and at least 1 for any positive stall (a stall under half a minute is not 0 minutes).
+// stalledMinutes is a stall's length in whole minutes for the stalled and resumed messages: the
+// nearest minute, and at least 1 for any positive stall (a stall under half a minute is not 0 minutes).
 func stalledMinutes(d time.Duration) int {
 	if d <= 0 {
 		return 0

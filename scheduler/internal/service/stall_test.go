@@ -275,5 +275,10 @@ func TestFractionalStallResumedReportsAtLeastOneMinute(t *testing.T) {
 		t.Fatal("no resumed message")
 	}
 	eq(t, "resumed minutes", fmt.Sprint(re.Body["stalled_minutes"]), "1")
+	st := e.noteTitled("nexus step stalled short/" + name)
+	if st == nil {
+		t.Fatal("no stalled message")
+	}
+	eq(t, "stalled minutes under a minute", fmt.Sprint(st.Body["minutes_since_change"]), "1")
 	e.assertBaseline()
 }
