@@ -2073,14 +2073,19 @@ void-toast-container.ls-notes void-toast {
   max-width: 34rem;
 }
 
-/* the usage tables become one card per row below the same breakpoint as the job lists */
+/* the usage tables become one card per row below the same breakpoint as the job lists:
+   the day, name or week is the title and the figures sit two to a line */
 @media (max-width: 760px) {
   .ls-usage-table.ls-cards tbody tr:not(.ls-restart) {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--void-space-1) var(--void-space-3);
+    padding: var(--void-space-2) 0;
   }
 
   .ls-usage-table.ls-cards td[data-label]:not(:empty) {
-    grid-template-columns: 9rem minmax(0, 1fr);
+    grid-column: auto;
+    grid-template-columns: 6.6rem minmax(0, 1fr);
+    overflow-wrap: anywhere;
   }
 
   .ls-usage-table.ls-cards td:not([data-label]) {
@@ -2088,7 +2093,9 @@ void-toast-container.ls-notes void-toast {
     overflow-wrap: anywhere;
   }
 
-  .ls-usage-table.ls-cards td[data-label] {
-    overflow-wrap: anywhere;
+  /* the idle stretches: a time is wider than half a card, so its label sits above it */
+  .ls-usage-table.ls-cards.ls-usage-stack td[data-label]:not(:empty) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
   }
 }

@@ -263,7 +263,7 @@ function IdleStretches() {
   return (
     <Panel card="usage-idle" title="Longest idle stretches" meta="main lane, whole stretches that overlap the range" actions={filter} count={rows().length} flush>
       <Show when={rows().length > 0} fallback={<p class="ls-muted ls-pad">No idle stretch of {minGap() === 0 ? "any length" : `at least ${gapOptions.find((o) => o.s === minGap())?.label ?? minGap() + " s"}`}.</p>}>
-        <void-table class="ls-table ls-scroll ls-cards ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
+        <void-table class="ls-table ls-scroll ls-cards ls-usage-table ls-usage-stack" tabindex="0" role="region" aria-label="Table; scrolls sideways">
           <table>
             <thead>
               <tr>
