@@ -274,6 +274,8 @@ export interface QueueState {
   paused: boolean;
   reservation?: Reservation;
   halted?: string;
+  halted_detail?: string; // what the code does not say: for engine_stop_failed, the container that could not be removed
+  engine_sweeps?: ContainerSweep[]; // containers of an engine no job owned that the queue removed lately, newest first
   open_listen: boolean;
   machine?: string; // machine.name
   seq: number;
@@ -373,6 +375,8 @@ export interface JobDetail {
     engine_image?: string;
     server_flags?: string;
     engine_mounts?: EngineMount[];
+    engine_container?: string; // the container the engine ran in
+    engine_stop?: string; // how it stopped: "clean", "stopped", "forced" or "failed"
     served_models?: string[];
     served_models_note?: string;
     server_stopped?: boolean;
@@ -397,6 +401,15 @@ export interface EngineMount {
   source: string;
   target: string;
   read_only: boolean;
+}
+
+// A container of an engine that no job owned and the queue removed.
+export interface ContainerSweep {
+  container: string;
+  engine?: string;
+  job?: string;
+  how: string; // "stopped" (podman stop ended it) or "forced" (podman rm -f)
+  at: string;
 }
 
 // An engine the daemon is configured for, as the job format describes it.

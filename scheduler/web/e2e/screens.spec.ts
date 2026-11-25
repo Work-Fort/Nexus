@@ -4,7 +4,7 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden), s-engine (a job on the llama-server engine, 1440 and 390, light and dark: s-engine-1-queue, the queue page while the job runs: "Gufo stopped", "llama-server running for job ..." with the image tag and a green health dot, and a second engine job pending with its flags; s-engine-2-job, that job's view with Engine as the server fact, the flags with the model paths relative to the models root, the engine image and the engine's command line), s-engine-env (a job on an engine configured by environment variables, 1440 and 390, light and dark: s-engine-env-1-queue, the queue page while the job runs: "Gufo stopped", "env-engine running for job ..." with the tag and a health dot, the pending row with models_dir and NAME=value settings, and "1 server change ahead"; s-engine-env-2-job, the job view with Engine as the server fact (models_dir and the NAME=value settings), the read-only mounts, the served model name, the image, and the variables the engine runs with; s-engine-env-3-submit, the submit page with the help and the example button for each configured engine).
+// f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden), s-engine (a job on the llama-server engine, 1440 and 390, light and dark: s-engine-1-queue, the queue page while the job runs: "Gufo stopped", "llama-server running for job ..." with the image tag and a green health dot, and a second engine job pending with its flags; s-engine-2-job, that job's view with Engine as the server fact, the flags with the model paths relative to the models root, the engine image and the engine's command line), s-engine-env (a job on an engine configured by environment variables, 1440 and 390, light and dark: s-engine-env-1-queue, the queue page while the job runs: "Gufo stopped", "env-engine running for job ..." with the tag and a health dot, the pending row with models_dir and NAME=value settings, and "1 server change ahead"; s-engine-env-2-job, the job view with Engine as the server fact (models_dir and the NAME=value settings), the read-only mounts, the served model name, the image, and the variables the engine runs with; s-engine-env-3-submit, the submit page with the help and the example button for each configured engine), s-engine-stop (an engine's container that outlives its unit, 1440 and 390, light and dark: s-engine-stop-1-forced, the job view with Engine stop saying the container survived podman stop and was removed by force, with its name; s-engine-stop-2-halt, the queue page halted with engine_stop_failed, the container named and the note that Gufo was not started; s-engine-stop-3-failed-job, that job's view with Engine stop in the error colour; s-engine-stop-4-removal-listed, the queue page after the halt was cleared, with the Gufo card listing the container the queue removed).
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -396,6 +396,41 @@ test("screens", async ({ browser }) => {
       await expect(p.locator("void-textarea textarea")).toHaveValue(/"engine": "env-engine"/);
     });
     unlinkSync(hold3);
+    await g.waitJob("env-run-64k", "done");
+    await g.waitJob("env-run-4k", "done");
+    await g.waitQueue("the baseline is back", (q) => q.current_job === undefined && q.installed === "baseline" && !q.server_stopped && !q.engine);
+
+    // the container outlives the unit and podman stop: removed by force, and the job says so
+    const machine = join(g.dir, "machine");
+    const switches = ["container_survives_unit", "container_survives_stop", "container_survives_all"];
+    for (const sw of switches.slice(0, 2)) writeFileSync(join(machine, sw), "");
+    await g.submit({ id: "env-forced", owner: "kaz", priority: 5, server: ENV_ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.2"] }] });
+    await g.waitJob("env-forced", "done");
+    await g.waitQueue("the baseline is back", (q) => q.current_job === undefined && q.installed === "baseline" && !q.server_stopped && !q.engine);
+    await shotsEngine("s-engine-stop-1-forced", "#/job/env-forced", async (p) => {
+      await expect(p.locator("[data-field='engine-stop']")).toHaveAttribute("data-how", "forced");
+      await expect(p.locator("[data-field='engine-stop']")).toContainText("nexus-engine-env-forced");
+    });
+
+    // nothing removes it: the queue halts with the container named, and Gufo is not started
+    writeFileSync(join(machine, switches[2]), "");
+    await g.submit({ id: "env-stuck", owner: "kaz", priority: 5, server: ENV_ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.2"] }] });
+    await g.waitQueue("the halt", (q) => q.halted === "engine_stop_failed");
+    await shotsEngine("s-engine-stop-2-halt", "", async (p) => {
+      await expect(p.locator("[data-field='halt-detail']")).toContainText("nexus-engine-env-stuck");
+      await expect(p.locator("[data-field='halt-help']")).toBeVisible();
+    });
+    await shotsEngine("s-engine-stop-3-failed-job", "#/job/env-stuck", async (p) => {
+      await expect(p.locator("[data-field='engine-stop']")).toHaveAttribute("data-how", "failed");
+    });
+
+    // the operator clears the cause and the halt: the container is removed first and listed
+    for (const sw of switches) unlinkSync(join(machine, sw));
+    await g.api("POST", "/v1/queue/unhalt");
+    await g.waitQueue("the baseline is back", (q) => q.current_job === undefined && q.installed === "baseline" && !q.server_stopped && !q.engine && !q.halted);
+    await shotsEngine("s-engine-stop-4-removal-listed", "", async (p) => {
+      await expect(p.locator("[data-field='engine-sweeps']")).toContainText("Removed container nexus-engine-env-stuck");
+    });
   } finally {
     await g.stop();
   }

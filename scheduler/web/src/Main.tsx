@@ -188,6 +188,17 @@ function Now() {
                       error code <span class="ls-mono">{q()?.halted}</span>
                     </span>
                   </p>
+                  <Show when={q()?.halted_detail}>
+                    <p class="ls-small" data-field="halt-detail">
+                      {q()?.halted_detail}
+                    </p>
+                  </Show>
+                  <Show when={q()?.halted === "engine_stop_failed"}>
+                    <p class="ls-muted ls-small" data-field="halt-help">
+                      Gufo was not started: an engine's container is still on the test machine and would share its memory. Clearing the halt stops and removes the container first; if it
+                      cannot be removed the queue halts again.
+                    </p>
+                  </Show>
                 </Show>
               </div>
             }
@@ -367,6 +378,22 @@ function Now() {
           </span>
           <Show when={q()?.installed === "variant" || q()?.installed === "state"}>
             <ConfigDisclosure spec={q()?.installed_server} what={q()?.installed === "state" ? "baseline unit" : "baseline"} />
+          </Show>
+          <Show when={(q()?.engine_sweeps ?? []).length > 0}>
+            <span class="ls-small" data-field="engine-sweeps">
+              <For each={q()!.engine_sweeps}>
+                {(s) => (
+                  <span class="ls-sweep" data-container={s.container}>
+                    Removed container <span class="ls-mono ls-break">{s.container}</span>: no job owned it
+                    <Show when={s.job}>
+                      {" "}
+                      (it was job <span class="ls-mono">{s.job}</span>'s)
+                    </Show>
+                    , {s.how === "forced" ? "removed by force" : "stopped"} <time datetime={s.at}>{relative(s.at, now())}</time>.{" "}
+                  </span>
+                )}
+              </For>
+            </span>
           </Show>
           <span class="ls-muted ls-small" data-field="idle-state" hidden={q()?.installed === "foreign"}>
             When the queue is empty: <a href="#/states">{q()?.state_when_idle ? (q()?.state_when_idle === "-" ? "the baseline unit" : q()?.state_when_idle) + " (once)" : q()?.default_state || "the baseline unit"}</a>

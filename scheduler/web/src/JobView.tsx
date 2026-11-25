@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, size, yieldWords } from "./format";
+import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, size, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -270,6 +270,17 @@ export function JobView(props: { id: string }) {
                   <dt>Engine image</dt>
                   <dd class="ls-mono ls-break ls-small" data-field="engine-image">
                     {j().run.engine_image}
+                  </dd>
+                </Show>
+                <Show when={j().run.engine_stop}>
+                  <dt>Engine stop</dt>
+                  <dd class="ls-small" data-field="engine-stop" data-how={j().run.engine_stop}>
+                    <span classList={{ "ls-error": j().run.engine_stop === "failed" }}>{engineStopWords(j().run.engine_stop)}</span>
+                    <Show when={j().run.engine_container}>
+                      <div>
+                        container <span class="ls-mono ls-break">{j().run.engine_container}</span>
+                      </div>
+                    </Show>
                   </dd>
                 </Show>
                 <Show when={(j().run.engine_mounts ?? []).length > 0}>

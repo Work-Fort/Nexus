@@ -203,6 +203,8 @@ disk:
 #     allowed_flags: ["--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model", "--ctx-size", "-c", "--parallel", "-np", "--flash-attn", "-fa", "--n-gpu-layers", "-ngl", "--cache-type-k", "--cache-type-v", "--cache-ram", "--load-mode", "--alias", "--temp", "--top-p", "--top-k", "--min-p", "--batch-size", "-b", "--ubatch-size", "-ub", "--threads", "-t", "--spec-type", "--spec-draft-n-max", "--draft-max", "--draft-min", "--jinja", "--reasoning-format", "--mlock", "--no-mmap", "--cont-batching", "--metrics", "--slots"]
 #     model_flags: ["--model", "-m", "-md", "--model-draft", "--draft-model", "--mtp-model"]
 #     flag_ranges: {"--parallel": [1, 8], "-np": [1, 8]}   # optional: the integers a job may give a flag
+#     stop_timeout_s: 30            # seconds a container gets on SIGTERM before SIGKILL (1 to 600)
+#     container_prefix: nexus-engine   # container names: <prefix>-<job id>; labelled nexus.engine and nexus.job
 #   # A second engine, configured by environment variables (params: env). The job's name for it
 #   # is "env-engine" (the key with _ as -, or name:). models_mount job_dir mounts only the
 #   # job's models_dir, read-only; extra_mounts are read-only too; container_port may differ

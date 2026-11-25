@@ -2279,3 +2279,71 @@ test("46 the example for an env engine validates as given: no placeholder value,
     await s.stop();
   }
 });
+
+test("46 an engine's container that outlives its unit: the job says how it stopped, the halt names the container, clearing it removes it first, and the queue lists the removal", async ({ page }) => {
+  const s = await Daemon.create({ engine: true });
+  try {
+    const machine = join(s.dir, "machine");
+    const doc = (id: string) => ({ id, owner: "walk", priority: 5, server: ENV_ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.2"] }] });
+    const switches = ["container_survives_unit", "container_survives_stop", "container_survives_all"];
+
+    // the container outlives the unit: the queue stops it by name and the record says so
+    writeFileSync(join(machine, switches[0]), "");
+    await s.submit(doc("leak1"));
+    await s.waitJob("leak1", "done");
+    await s.waitQueue("the baseline is back", (q) => q.current_job === undefined && q.installed === "baseline" && !q.server_stopped && !q.engine);
+    await page.goto(s.url + "/ui/#/job/leak1");
+    const stop = page.locator("[data-card='job-server'] [data-field='engine-stop']");
+    await expect(stop).toHaveAttribute("data-how", "stopped");
+    await expect(stop).toContainText("the container outlived its unit and was stopped by name");
+    await expect(stop).toContainText("nexus-engine-leak1");
+    await shot(page, "46a-stopped-by-name");
+
+    // nothing removes it: the queue halts, names the container, and does not start Gufo
+    for (const sw of switches.slice(1)) writeFileSync(join(machine, sw), "");
+    await s.submit(doc("leak2"));
+    await s.waitQueue("the halt", (q) => q.halted === "engine_stop_failed");
+    await page.goto(s.url + "/ui/");
+    const halt = page.locator("[data-card='halt']");
+    await expect(halt).toContainText("engine_stop_failed");
+    await expect(page.locator("[data-field='halt-detail']")).toContainText("container nexus-engine-leak2 could not be removed");
+    await expect(page.locator("[data-field='halt-help']")).toContainText("Gufo was not started");
+    await shot(page, "46b-halt");
+    await page.goto(s.url + "/ui/#/job/leak2");
+    await expect(page.locator("[data-field='engine-stop']")).toHaveAttribute("data-how", "failed");
+    await expect(page.locator("[data-field='engine-stop']")).toContainText("the queue halted and Gufo was not started");
+    await shot(page, "46c-failed-job");
+
+    // contrast and names on the halt and the job, both themes, wide and narrow
+    const found: string[] = [];
+    for (const hash of ["", "#/job/leak2"]) {
+      await page.goto(s.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      for (const [w, h] of [[1360, 900], [420, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const theme of ["light", "dark"]) {
+          await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+          await page.waitForTimeout(400);
+          for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+            for (const n of v.nodes) found.push(`engine stop ${hash || "queue"} ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+        }
+      }
+    }
+    expect(found).toEqual([]);
+    await page.setViewportSize({ width: 1360, height: 900 });
+
+    // the operator clears the cause and the halt: the container goes first, the queue lists it
+    for (const sw of switches) unlinkSync(join(machine, sw));
+    await page.goto(s.url + "/ui/");
+    await button(page, "Clear the halt").click();
+    await expect(page.locator("void-toast-container")).toContainText("containers are stopped and removed first");
+    await s.waitQueue("the baseline is back", (q) => q.current_job === undefined && q.installed === "baseline" && !q.server_stopped && !q.engine && !q.halted);
+    const sweeps = page.locator("[data-field='engine-sweeps']");
+    await expect(sweeps).toContainText("Removed container nexus-engine-leak2");
+    await expect(sweeps).toContainText("no job owned it");
+    await shot(page, "46d-removal-listed");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});

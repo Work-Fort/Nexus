@@ -614,6 +614,47 @@ read-only, the source relative to the models root).
 The engine is stopped and Gufo restored whichever way the job ends: when a step fails or exits
 non-zero, when the job is cancelled, or when it times out, as well as when it is done.
 
+### The engine's container
+
+Stopping a transient unit ends the `podman run` process, not necessarily the container: podman
+keeps the container's monitor in a systemd scope of its own, so a container that does not
+stop on SIGTERM (a server that ignores it, or one that is still unloading a model) went on
+running, with `--rm` never reached, after the unit was gone. Gufo was then restored beside
+it and every later job shared the machine's memory with it. The queue therefore does not take
+the unit's stop for the engine's stop.
+
+- Every engine container has a name, `<container_prefix>-<job id>` (default
+  `nexus-engine-<job id>`, characters a name does not take replaced by `-`), and the labels
+  `nexus.engine=<engine name>` and `nexus.job=<job id>`.
+- The unit also carries `ExecStopPost=podman rm -f` for that name and a `TimeoutStopSec` of
+  `stop_timeout_s` + 10, so the container goes with the unit however the unit ends (a kill too).
+  `--cgroups=split` was tried and the container still outlived the unit; an explicit removal by
+  name is what ends it. (`--sdnotify` was not used: it changes when the unit counts as started, not
+  what happens at its stop.)
+- Stopping the engine, in order: stop the unit; list the containers; for each of the queue's
+  (the label, or a configured prefix) `podman stop -t stop_timeout_s NAME`; if it is still listed
+  `podman rm -f NAME`; list again and check that none is left. The run record's `engine_stop` says
+  how it went: `clean` (nothing left after the unit stopped), `stopped` (the container outlived
+  the unit and `podman stop` ended it), `forced` (`podman rm -f` was needed) or `failed`, and
+  `engine_container` names the container. The job page shows both.
+- A container that cannot be removed halts the queue with `engine_stop_failed`; `halted_detail`
+  (queue state, MCP, the page) names it. Gufo is not started while a container of the queue's
+  exists: the restore, the baseline check ("baseline verified") and the state install all refuse.
+  `nexus unhalt` stops and removes the container first, before any job runs, and its answer
+  says so; if it still cannot be removed the queue halts again.
+- A sweep removes containers no job owns: when the daemon starts and before each engine starts
+  (a stop of the engine always removes every container of the queue's). The container of the job
+  a restarted daemon takes over is spared, and goes when that job ends. Each removal is a log line,
+  a notification and an entry in the queue state's `engine_sweeps` (kept ten, shown for a day) that
+  the Gufo card lists. A container with no label and no prefix that runs an engine's image is
+  only reported in the log, once, and never touched.
+- A listing that fails when the daemon starts is a log line (the daemon starts), and a
+  listing that fails while an engine stops is an error like any other machine error.
+
+New keys of an `engines` entry: `stop_timeout_s` (1 to 600, default 30: the seconds a container
+gets on SIGTERM before SIGKILL) and `container_prefix` (lower case letters, digits and dashes,
+default `nexus-engine`).
+
 Every engine job starts the engine fresh: two jobs in a row do not share a running server.
 A pause with hold keeps the engine running; a pause that yields stops it and starts Gufo, and the
 resume starts the engine again. A restart of the daemon keeps the engine of a running or held

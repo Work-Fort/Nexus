@@ -37,6 +37,22 @@ export function edits(spec: ServerSpec | undefined): string[] {
   return out;
 }
 
+// engineStopWords says in words how an engine's container ended (the record's engine_stop).
+export function engineStopWords(how: string | undefined): string {
+  switch (how) {
+    case "clean":
+      return "clean: the container went with its unit";
+    case "stopped":
+      return "the container outlived its unit and was stopped by name";
+    case "forced":
+      return "the container survived podman stop and was removed by force (podman rm -f)";
+    case "failed":
+      return "failed: the container could not be removed, the queue halted and Gufo was not started";
+    default:
+      return how ?? "";
+  }
+}
+
 const stateColors: Record<string, string> = {
   pending: "default",
   installing: "info",
