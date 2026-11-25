@@ -38,8 +38,8 @@ test("screens", async ({ browser }) => {
     const hold = join(s.dir, "hold");
     writeFileSync(hold, "");
     await s.submit({ id: "pinned-run", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold], gpu_clocks: { mclk: 1000, fclk: 1600 } }] });
-    await s.submit({ id: "bgrun", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
-    await s.submit({ id: "bgwait", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.submit({ id: "bgrun", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--ignore-server", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await s.submit({ id: "bgwait", owner: "kaz", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--ignore-server", "--spans", "1"] }] });
     await s.submit(jobDoc("next-up", "baseline", 0, "--spans", "2"));
     await s.waitQueue("pinned and stalled", (q) => q.gpu_clocks?.pinned === true && !!q.progress?.stalled_since);
     await take("a-pinned-running");

@@ -1263,7 +1263,7 @@ test("28 an open page picks up a new build of itself after a deploy", async ({ p
 });
 
 test("29 the background lane, and a step whose progress stops", async ({ page }) => {
-  // a daemon of its own: a stall limit of 3 seconds, and the fake tool allowed in the background lane
+  // a daemon of its own: a stall limit of 3 seconds, and the fake tool allowed in the background lane (its steps ignore the model server, which the main job's install may be restarting as they start)
   const s = await Daemon.create({ stallMinutes: 0.05 });
   try {
     const hold = join(s.dir, "hold"); // while this file exists the fake tools report nothing and wait
@@ -1273,8 +1273,8 @@ test("29 the background lane, and a step whose progress stops", async ({ page })
     await expect(page.locator("[data-field='machine-name']")).toHaveText("walk-box");
 
     await s.submit(jobDoc("stuck", "baseline", 5, "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold));
-    await s.submit({ id: "bgrun", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
-    await s.submit({ id: "bgwait", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.submit({ id: "bgrun", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--ignore-server", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await s.submit({ id: "bgwait", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--ignore-server", "--spans", "1"] }] });
 
     // the main job's bar says it is stalled, in words
     const jobBar = page.locator("[data-card='job-progress']");
