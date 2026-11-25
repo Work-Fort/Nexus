@@ -176,3 +176,40 @@ func TestTakeoverWithAZeroChangeTimeNeverComputesFromZero(t *testing.T) {
 	e.await("the main job to finish", func() bool { return e.job("zero").State == domain.JobDone }, stop)
 	stop()
 }
+
+// A taken-over step whose progress file has a modification time ahead of the daemon's clock
+// starts its clock at the takeover, not in the future: Moved is no later than now, and the
+// stall still fires once the limit has passed.
+func TestTakeoverWithAFutureProgressTimeStillStalls(t *testing.T) {
+	e, clk, _ := stallEnv(t)
+	old := clk.Now().Add(-30 * time.Minute)
+	out := e.persistHeld("future", &domain.StepProgress{Done: 11, Total: 16, Base: 11, BaseAt: old, At: old, Moved: old}, &old)
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	progress := filepath.Join(out, domain.ProgressFile)
+	if err := os.WriteFile(progress, []byte(`{"done":11,"total":16}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := clk.Now().Add(time.Hour)
+	if err := os.Chtimes(progress, future, future); err != nil {
+		t.Fatal(err)
+	}
+	proc := heldProc{done: make(chan struct{})}
+	e.buildWithSteps(heldRunner{proc: proc})
+	stop := e.startDaemon()
+	e.await("the step to be taken over", func() bool {
+		s := e.job("future").Run.Steps[0]
+		return s.Attached == 1 && s.Progress != nil
+	}, stop)
+	if m := e.job("future").Run.Steps[0].Progress.Moved; m.After(clk.Now()) {
+		t.Fatalf("moved %v is after now %v", m, clk.Now())
+	}
+	clk.Add(16 * time.Minute)
+	e.await("the step flagged once the limit has passed", func() bool {
+		return e.job("future").Run.Steps[0].StalledSince != nil
+	}, stop)
+	close(proc.done)
+	e.await("the main job to finish", func() bool { return e.job("future").State == domain.JobDone }, stop)
+	stop()
+}

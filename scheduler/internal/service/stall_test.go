@@ -234,3 +234,46 @@ func TestBackgroundStallInTheQueueState(t *testing.T) {
 	eq(t, "background lane in the message", fmt.Sprint(st.Body["lane"]), "background")
 	eq(t, "job done", e.job("bstuck").State, domain.JobDone)
 }
+
+// limits.stall_minutes may be fractional: 0.5 flags a step quiet for 30 seconds. Progress that
+// moves 20 seconds after the flag ends a 50-second stall, which the resumed message reports as
+// 1 minute (the nearest minute, never 0 for a stall that had a length).
+func TestFractionalStallResumedReportsAtLeastOneMinute(t *testing.T) {
+	e, clk, hold := stallEnv(t)
+	e.cfg.Policy.StallMinutes = 0.5
+	e.build()
+	e.add("short", base, 0, "--spans", "2", "--sleep", "0.01", "--progress", "yes", "--hold", hold)
+	phase := 0
+	e.run(func() bool {
+		j := e.job("short")
+		if len(j.Run.Steps) == 0 {
+			return false
+		}
+		s := j.Run.Steps[0]
+		switch phase {
+		case 0: // the tool has said where it is; the clock moves to the limit
+			if s.Progress != nil && s.Progress.Done == 0 {
+				clk.Add(30 * time.Second)
+				phase = 1
+			}
+		case 1: // flagged: 20 seconds later the tool is let go and progress moves
+			if s.StalledSince != nil {
+				clk.Add(20 * time.Second)
+				_ = os.Remove(hold)
+				phase = 2
+			}
+		}
+		return phase == 2 && s.StalledSince == nil && s.Progress != nil && s.Progress.Done >= 1 && e.queueEmpty()
+	}, nil)
+
+	j := e.job("short")
+	eq(t, "state", j.State, domain.JobDone)
+	name := j.Run.Steps[0].Name
+	eq(t, "stalled posts", e.countNotes("nexus step stalled short/"+name), 1)
+	re := e.noteTitled("nexus step resumed progress short/" + name)
+	if re == nil {
+		t.Fatal("no resumed message")
+	}
+	eq(t, "resumed minutes", fmt.Sprint(re.Body["stalled_minutes"]), "1")
+	e.assertBaseline()
+}

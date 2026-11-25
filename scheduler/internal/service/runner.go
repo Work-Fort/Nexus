@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1283,7 +1284,7 @@ func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.S
 		return b
 	}
 	if rec.StalledSince != nil && p.Moved.After(*rec.StalledSince) {
-		stalled := int(p.Moved.Sub(*rec.StalledSince).Minutes())
+		stalled := stalledMinutes(p.Moved.Sub(*rec.StalledSince))
 		rec.StalledSince = nil
 		r.log.Info("step progress moved again", "job", job.ID, "step", rec.Name)
 		r.notify(work, topic, "step resumed progress "+job.ID+"/"+rec.Name, body(map[string]any{"stalled_minutes": stalled}), 3)
@@ -1307,9 +1308,24 @@ func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.S
 	return ""
 }
 
+// stalledMinutes is a stall's length in whole minutes for the resumed message: the nearest
+// minute, and at least 1 for any positive stall (a stall under half a minute is not 0 minutes).
+func stalledMinutes(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	m := int(math.Round(d.Minutes()))
+	if m < 1 {
+		m = 1
+	}
+	return m
+}
+
 // restartStallClock starts a taken-over step's stall clock at the takeover. Its progress
 // counts as moved then, or at the progress file's own modification time when that is later,
-// never at an earlier time persisted by the daemon that left the step. A stall flagged before
+// never at an earlier time persisted by the daemon that left the step. A modification time
+// ahead of the daemon's clock is clamped to now: a future Moved would make the quiet time
+// negative and the stall would not fire until the clock caught up. A stall flagged before
 // the restart is dropped without a message: it was announced already, and the clock runs
 // again from here, so a step still stuck is flagged (and announced) once the limit has
 // passed since the takeover. Nothing is posted here, so a stale record cannot post "resumed".
@@ -1318,8 +1334,9 @@ func (r *Runner) restartStallClock(work context.Context, rec *domain.StepResult)
 	if rec.Progress == nil {
 		return // the first reading starts the clock
 	}
-	moved := r.now().UTC() // also when the record has no change time (a zero time)
-	if _, mod, ok := r.spans.ReadProgress(work, rec.Out); ok && mod.After(moved) {
+	now := r.now().UTC() // also when the record has no change time (a zero time)
+	moved := now
+	if _, mod, ok := r.spans.ReadProgress(work, rec.Out); ok && mod.After(moved) && !mod.After(now) {
 		moved = mod
 	}
 	rec.Progress.Moved = moved
