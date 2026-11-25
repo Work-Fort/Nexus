@@ -1821,7 +1821,7 @@ The daemon keeps a ledger of how the machine's time was used, as it happens, in 
 lane (the main lane, and each background slot) is always in exactly one interval, so the
 intervals of a lane follow each other with no gap and no overlap. An interval is **busy**
 (`install`, `step`, `wait_resource`, `collect`, `restore`, `paused_hold`: a paused job that still holds the
-server; `setup`: a background job before its first step; `state_change`: the server is changed with no job),
+server; `setup`: a background job before its first step; `state_change`: a state is installed with no job; `restore` is also used, with no job, when the baseline is put back while the queue is idle),
 **idle** with the reason (`idle_empty`, `idle_paused`, `idle_halted`, `idle_reserved`, `idle_unknown`) or
 **down** (`daemon_down`: the daemon was not running). Each row has the machine, lane, slot, job, owner,
 step, tool, the job kind, the server, its start and end and where it came from. A change closes one

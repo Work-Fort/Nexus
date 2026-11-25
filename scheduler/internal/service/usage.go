@@ -195,11 +195,15 @@ func (r *Runner) ledAfterJob(work context.Context, job *domain.Job) {
 // main lane (a state or the baseline is installed). While a job holds the lane its own
 // interval says it.
 func (r *Runner) ledMachineWork(kind, detail string) {
+	k := domain.UsageStateChange
+	if kind == "baseline" {
+		k = domain.UsageRestore // the baseline coming back with no job: an idle restore
+	}
 	cur, ok := r.led.Current(r.led.mainLane())
 	if ok && cur.JobID != "" {
 		return
 	}
-	r.led.Enter(r.led.mainLane(), Occupant{Kind: domain.UsageStateChange, ServerKind: kind, ServerDetail: detail})
+	r.led.Enter(r.led.mainLane(), Occupant{Kind: k, ServerKind: kind, ServerDetail: detail})
 }
 
 // ledIdleSlot records that a background slot has no job. Without force a slot a job holds

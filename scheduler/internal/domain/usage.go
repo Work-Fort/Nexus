@@ -14,11 +14,11 @@ const (
 	UsageStep         = "step"          // a step runs (or is prepared: clocks, disk check)
 	UsageWaitResource = "wait_resource" // the job waits for a resource it needs, server installed
 	UsageCollect      = "collect"       // the job's results are collected
-	UsageRestore      = "restore"       // the server is restored after the job
+	UsageRestore      = "restore"       // a server is taken down or the baseline restored: after a job (its own), or with no job
 	UsagePausedHold   = "paused_hold"   // a paused job still holds the server: nothing else may run
 	UsageSetup        = "setup"         // a background job holds its slot between its start and its first step
 	// Busy without a job: the machine's server is being changed.
-	UsageStateChange = "state_change" // a state or the baseline is installed with no job
+	UsageStateChange = "state_change" // a state is installed with no job
 	// Idle, with the reason.
 	UsageIdleEmpty    = "idle_empty"    // nothing to run
 	UsageIdlePaused   = "idle_paused"   // the queue is paused
