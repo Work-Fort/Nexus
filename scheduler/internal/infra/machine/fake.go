@@ -574,6 +574,29 @@ func (m *Fake) EngineActive(_ context.Context, unit string) (bool, error) {
 	return err == nil && strings.TrimSpace(string(b)) == unit, nil
 }
 
+// EngineLog returns the end of the file engine_log of the fake machine (the engine's output).
+func (m *Fake) EngineLog(_ context.Context, unit, container string, tail int, maxBytes int64) ([]byte, error) {
+	if !domain.ValidUnitName(unit) || (container != "" && !domain.ValidContainerName(container)) || tail < 1 || maxBytes < 1 {
+		return nil, fmt.Errorf("%w: bad engine log request", domain.ErrMachine)
+	}
+	b, err := os.ReadFile(m.path("engine_log"))
+	if err != nil {
+		return nil, nil
+	}
+	lines := strings.SplitAfter(string(b), "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > tail {
+		lines = lines[len(lines)-tail:]
+	}
+	out := strings.Join(lines, "")
+	if int64(len(out)) > maxBytes {
+		out = out[int64(len(out))-maxBytes:]
+	}
+	return []byte(out), nil
+}
+
 // Close stops the mock server and reaps every mock this instance started.
 func (m *Fake) Close() error {
 	m.stopMock()

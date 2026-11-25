@@ -369,6 +369,36 @@ func (m *Shell) CheckDirs(ctx context.Context, root string, rels []string) ([]do
 	return res, nil
 }
 
+// engineLogScript prints the end of an engine's output: the journal of the unit's present
+// run (its invocation), else the container's log. The output is cut to the last maxBytes.
+func engineLogScript(unit, container string, tail int, maxBytes int64) string {
+	n, mx := strconv.Itoa(tail), strconv.FormatInt(maxBytes, 10)
+	var b strings.Builder
+	b.WriteString(`u=` + quote(unit) + `; id=$(systemctl --user show -p InvocationID --value "$u" 2>/dev/null); `)
+	b.WriteString(`if [ -n "$id" ]; then out=$(journalctl --user -u "$u" "_SYSTEMD_INVOCATION_ID=$id" -n ` + n + ` --no-pager -o short-iso 2>/dev/null | tail -c ` + mx + `); `)
+	b.WriteString(`else out=$(journalctl --user -u "$u" -n ` + n + ` --no-pager -o short-iso 2>/dev/null | tail -c ` + mx + `); fi; `)
+	if container != "" {
+		b.WriteString(`[ -n "$out" ] || out=$(podman logs --tail ` + n + ` ` + quote(container) + ` 2>&1 | tail -c ` + mx + `); `)
+	}
+	b.WriteString(`printf '%s\n' "$out"`)
+	return b.String()
+}
+
+// EngineLog reads the end of the engine's journal (or container log) on the machine.
+func (m *Shell) EngineLog(ctx context.Context, unit, container string, tail int, maxBytes int64) ([]byte, error) {
+	if err := engineUnit(unit); err != nil {
+		return nil, err
+	}
+	if (container != "" && !domain.ValidContainerName(container)) || tail < 1 || tail > 100000 || maxBytes < 1 || maxBytes > 64<<20 {
+		return nil, fmt.Errorf("%w (bad engine log request)", domain.ErrMachine)
+	}
+	out, err := m.run(ctx, engineLogScript(unit, container, tail, maxBytes), 0)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
+}
+
 // StopEngine stops the unit (systemctl waits for it) and clears a failed state. A unit
 // that is not there is not an error.
 func (m *Shell) StopEngine(ctx context.Context, unit string) error {

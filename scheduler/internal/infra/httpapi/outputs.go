@@ -73,6 +73,19 @@ func textResponse(res domain.OutputRead, raw bool) *huma.StreamResponse {
 }
 
 func registerOutputRoutes(api huma.API, svc *service.Service) {
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/jobs/{id}/engine-log", OperationID: "get-engine-log",
+		Summary: "The last lines of the engine's journal while the job's engine runs (only with outputs.serve on; otherwise 403; 409 when the job's engine is not running). Plain text; tail is cut to outputs.max_tail_lines (default 200)"},
+		func(ctx context.Context, in *struct {
+			ID   string `path:"id" maxLength:"48" doc:"Job id"`
+			Tail int    `query:"tail" minimum:"0" maximum:"1000000" doc:"The last N lines (default 200)"`
+		}) (*huma.StreamResponse, error) {
+			res, err := svc.EngineLog(ctx, in.ID, in.Tail)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return textResponse(domain.OutputRead{Data: []byte(res.Text), Size: int64(len(res.Text)), Next: int64(len(res.Text)), Truncated: res.Truncated}, false), nil
+		})
+
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/jobs/{id}/steps/{step}/log", OperationID: "get-step-log",
 		Summary: "Read a step's log (only with outputs.serve on; otherwise 403). The whole log up to the byte cap, or tail=N lines, or from an offset; the headers X-Output-Size, -Offset, -Next and -Truncated say where the answer lies, so a client can read on from Next. follow=1 keeps the answer open and sends what the log gets"},
 		func(ctx context.Context, in *stepLogInput) (*huma.StreamResponse, error) {

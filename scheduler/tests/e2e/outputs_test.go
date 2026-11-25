@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,5 +184,75 @@ func TestOutputsMCPServe(t *testing.T) {
 	}
 	if _, text, isErr := m.Tool("job_log", map[string]any{"id": "o4", "step": "nope"}); !isErr || !strings.Contains(text, "no such") {
 		t.Errorf("unknown step: %v %s", isErr, text)
+	}
+}
+
+// The engine's journal is read, as a tail, only while the engine runs for that job.
+func TestOutputsEngineLog(t *testing.T) {
+	d := NewDaemonDir(t)
+	withOutputs(t, d, "  serve: true\n  max_tail_lines: 3\n")
+	d.Start()
+	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "images"), []byte("localhost/llamacpp-image:12d47ba-r2 "+strings.Repeat("7c", 32)+"\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "engine_log"), []byte("l1\nl2\nl3\nl4\nl5\n"), 0o600))
+	const server = `{"engine":"llama-server","image_tag":"12d47ba-r2","flags":{"--model":"fam/model-Q4.gguf"},"memory_gib":100}`
+	for _, id := range []string{"g1", "g2"} {
+		if code, out := d.API("POST", "/v1/jobs", `{"id":"`+id+`","owner":"e2e","priority":5,"server":`+server+`,"steps":[{"tool":"fake","args":["exp1","--spans","8","--sleep","0.5"]}]}`); code != 201 {
+			t.Fatalf("submit %s: %d %v", id, code, out)
+		}
+	}
+	d.WaitQueue("the engine runs for g1", func(q map[string]any) bool {
+		e, _ := q["engine"].(map[string]any)
+		return e != nil && e["job"] == "g1" && e["healthy"] == true
+	})
+	get := func(path string) (int, string) {
+		resp, err := http.Get("http://" + d.addr + path)
+		must(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := get("/v1/jobs/g1/engine-log?tail=2"); code != 200 || body != "l4\nl5\n" {
+		t.Errorf("tail 2: %d %q", code, body)
+	}
+	if code, body := get("/v1/jobs/g1/engine-log?tail=50"); code != 200 || body != "l3\nl4\nl5\n" {
+		t.Errorf("the tail is cut to max_tail_lines: %d %q", code, body)
+	}
+	if out, code := d.CLI("engine-logs", "g1", "--tail", "1"); code != 0 || out != "l5\n" {
+		t.Errorf("engine-logs: %d %q", code, out)
+	}
+	if code, body := get("/v1/jobs/g2/engine-log"); code != 409 || !strings.Contains(body, "not running") {
+		t.Errorf("a job whose engine does not run: %d %s", code, body)
+	}
+	if code, _ := get("/v1/jobs/nobody/engine-log"); code != 404 {
+		t.Errorf("unknown job: %d", code)
+	}
+	if code, _ := get("/v1/jobs/..%2Fg1/engine-log"); code == 200 {
+		t.Error("a job id with a path was accepted")
+	}
+	if _, text, isErr := d.StartMCP().Tool("job_engine_log", map[string]any{"id": "g1", "tail": 1}); isErr || !strings.Contains(text, "l5") {
+		t.Errorf("job_engine_log: %v %s", isErr, text)
+	}
+	d.WaitJob("g1", "done", "failed")
+	d.WaitJob("g2", "done", "failed")
+	if code, _ := get("/v1/jobs/g1/engine-log"); code != 409 {
+		t.Errorf("after the job ended: %d", code)
+	}
+	if log := d.Log(); strings.Contains(log, "l5") && strings.Contains(log, "kind=engine") && strings.Contains(log, "l4") {
+		t.Errorf("the log holds the engine's text:\n%s", log)
+	}
+}
+
+// With outputs off the engine log is disabled too.
+func TestOutputsEngineLogDisabled(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	if code, out := d.API("GET", "/v1/jobs/x/engine-log", ""); code != 403 || !strings.Contains(out["detail"].(string), "disabled by config") {
+		t.Errorf("%d %v", code, out)
+	}
+	if out, code := d.CLI("engine-logs", "x"); code == 0 || !strings.Contains(out, "disabled by config") {
+		t.Errorf("%d %s", code, out)
+	}
+	if _, text, isErr := d.StartMCP().Tool("job_engine_log", map[string]any{"id": "x"}); !isErr || !strings.Contains(text, "disabled by config") {
+		t.Errorf("mcp: %v %s", isErr, text)
 	}
 }

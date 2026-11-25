@@ -139,6 +139,10 @@ type EngineControl interface {
 	CheckDirs(ctx context.Context, root string, rels []string) ([]DirCheck, error)
 	// StartEngine starts the unit with the command line. It does not wait for the server.
 	StartEngine(ctx context.Context, run EngineRun) error
+	// EngineLog reads the end of the engine's output: the last tail lines (at most
+	// maxBytes) of the unit's journal for its present run, or of the container's own log
+	// when the journal has none. container may be empty. It only reads.
+	EngineLog(ctx context.Context, unit, container string, tail int, maxBytes int64) ([]byte, error)
 	// StopEngine stops the unit and waits for it; a unit that is not there is not an error.
 	StopEngine(ctx context.Context, unit string) error
 	// EngineActive reports whether the unit is running or still going down.

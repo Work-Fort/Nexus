@@ -61,6 +61,14 @@ func addOutputTools(s *server.MCPServer, svc *service.Service) {
 		return outputResult(outputText{Job: id, Path: step, Text: string(res.Data), Size: res.Size, Offset: res.Offset, Next: res.Next, Truncated: res.Truncated}, nil)
 	})
 
+	s.AddTool(mcp.NewTool("job_engine_log",
+		mcp.WithDescription("The last lines of the engine container's journal for a job whose engine runs now: {job, engine, tail, text, truncated}. Only for the job the engine runs for (otherwise an error says its engine is not running). tail defaults to 200."+outputsWhat),
+		idArg,
+		tailArg,
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return outputResult(svc.EngineLog(ctx, req.GetString("id", ""), req.GetInt("tail", 0)))
+	})
+
 	s.AddTool(mcp.NewTool("job_files",
 		mcp.WithDescription("List a directory of a job's results directory (path empty: the directory itself), or say what one file is: {path, kind (dir or file), entries:[{name, kind (file, dir, link or other), size, modified}], truncated}. Links are listed and never followed. Paths are relative to the job's directory and cannot leave it."+outputsWhat),
 		idArg,

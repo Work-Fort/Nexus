@@ -22,13 +22,17 @@ func outputCommands(base func() string) []*cobra.Command {
 	c := func() *api.Client { return api.New(base()) }
 
 	// stream copies a GET's body to w, and says on stderr when the daemon cut the answer.
-	stream := func(cmd *cobra.Command, path string, w io.Writer) error {
+	stream := func(cmd *cobra.Command, path string, w io.Writer, hint bool) error {
 		h, err := c().Stream(cmd.Context(), path, w)
 		if err != nil {
 			return err
 		}
-		if h.Get("X-Output-Truncated") == "true" && h.Get("X-Output-Next") != "" {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "(cut at the daemon's cap; read on with --offset %s)\n", h.Get("X-Output-Next"))
+		if h.Get("X-Output-Truncated") == "true" {
+			if hint {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "(cut at the daemon's cap; read on with --offset %s)\n", h.Get("X-Output-Next"))
+			} else {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "(cut at the daemon's cap)")
+			}
 		}
 		return nil
 	}
@@ -72,7 +76,7 @@ func outputCommands(base func() string) []*cobra.Command {
 				tail = "50" // a follow starts with the last lines, like tail -f
 			}
 			path := "/v1/jobs/" + url.PathEscape(args[0]) + "/steps/" + url.PathEscape(step) + "/log" + query("tail", tail, "follow", follow, "raw", raw)
-			return stream(cmd, path, cmd.OutOrStdout())
+			return stream(cmd, path, cmd.OutOrStdout(), true)
 		}}
 	logs.Flags().IntVar(&logTail, "tail", 0, "print only the last N lines (the daemon caps it)")
 	logs.Flags().BoolVarP(&logFollow, "follow", "f", false, "keep printing what the log gets, until the step ends (starts with the last 50 lines unless --tail says otherwise)")
@@ -142,7 +146,7 @@ func outputCommands(base func() string) []*cobra.Command {
 				defer func() { _ = f.Close() }()
 				w = f
 			}
-			return stream(cmd, path, w)
+			return stream(cmd, path, w, true)
 		}}
 	files.Flags().IntVar(&fTail, "tail", 0, "print only the last N lines of a file (the daemon caps it)")
 	files.Flags().Int64Var(&fOffset, "offset", 0, "start at this byte")
@@ -152,5 +156,12 @@ func outputCommands(base func() string) []*cobra.Command {
 	files.Flags().StringVarP(&fOut, "output", "o", "", "write the file to this new file instead of standard output")
 	files.Flags().BoolVar(&fJSON, "json", false, "print a directory's listing as JSON")
 
-	return []*cobra.Command{logs, files}
+	var engTail int
+	engineLogs := &cobra.Command{Use: "engine-logs JOB", Short: "Print the last lines of the engine's journal while the job's engine runs. Needs outputs.serve on the daemon", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return stream(cmd, "/v1/jobs/"+url.PathEscape(args[0])+"/engine-log"+query("tail", num(int64(engTail))), cmd.OutOrStdout(), false)
+		}}
+	engineLogs.Flags().IntVar(&engTail, "tail", 0, "the last N lines (default 200; the daemon caps it)")
+
+	return []*cobra.Command{logs, files, engineLogs}
 }

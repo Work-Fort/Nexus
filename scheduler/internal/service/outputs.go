@@ -320,3 +320,59 @@ func (f *Follower) Run(ctx context.Context, send func([]byte) error) error {
 		}
 	}
 }
+
+// EngineLogResult is the end of a running engine's output.
+type EngineLogResult struct {
+	Job       string `json:"job"`
+	Engine    string `json:"engine"`
+	Tail      int    `json:"tail"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated"` // the byte cap cut the text
+}
+
+// EngineLog reads the last lines of the engine's journal for a job whose engine runs now
+// (tail 0 means 200). It reads through the machine; a job that is not the one the engine
+// runs for is ErrEngineNotRunning.
+func (s *Service) EngineLog(ctx context.Context, jobID string, tail int) (*EngineLogResult, error) {
+	if err := s.requireOutputs(); err != nil {
+		return nil, err
+	}
+	if tail < 0 {
+		return nil, domain.ErrOutputQuery
+	}
+	if tail == 0 {
+		tail = 200
+	}
+	tail = min(tail, s.cfg.Outputs.maxTail())
+	if !domain.ValidID(jobID) {
+		return nil, domain.ErrOutputPath
+	}
+	job, err := s.store.GetJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := loadMachineState(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	if ms.EngineJob != jobID || ms.EngineUnit == "" || job.Spec.Server.Engine == "" {
+		return nil, domain.ErrEngineNotRunning
+	}
+	if active, err := s.runner.mach.EngineActive(ctx, ms.EngineUnit); err != nil {
+		return nil, err
+	} else if !active {
+		return nil, domain.ErrEngineNotRunning
+	}
+	container := ""
+	if set := s.cfg.Policy.Engine(job.Spec.Server.Engine); set != nil {
+		container = set.ContainerName(jobID)
+	}
+	maxB := s.cfg.Outputs.maxBytes()
+	raw, err := s.runner.mach.EngineLog(ctx, ms.EngineUnit, container, tail, maxB)
+	if err != nil {
+		return nil, err
+	}
+	text := strings.ToValidUTF8(strings.ReplaceAll(string(raw), "\x00", ""), "\uFFFD")
+	s.audit(jobID, "engine", ms.EngineUnit, len(raw))
+	return &EngineLogResult{Job: jobID, Engine: job.Spec.Server.Engine, Tail: tail, Text: text, Truncated: int64(len(raw)) >= maxB}, nil
+}
