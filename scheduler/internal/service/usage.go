@@ -11,8 +11,17 @@ import (
 type UsageConfig struct {
 	// Kinds maps a tool to the job kind its time counts as.
 	Kinds map[string]string
+	// Location is the zone of the reports' days and the dates a range is given in (UTC when nil).
+	Location *time.Location
 	// Heartbeat is how often the ledger records that the daemon is alive (15 s when 0).
 	Heartbeat time.Duration
+}
+
+func (c UsageConfig) location() *time.Location {
+	if c.Location != nil {
+		return c.Location
+	}
+	return time.UTC
 }
 
 func (c UsageConfig) heartbeat() time.Duration {

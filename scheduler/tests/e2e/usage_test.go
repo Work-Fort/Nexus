@@ -1,10 +1,13 @@
 package e2e
 
 import (
+	"encoding/csv"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A job's own kind is set with the flag or in the document, checked against the daemon's
@@ -62,4 +65,169 @@ func toStrings(v any) []string {
 		}
 	}
 	return out
+}
+
+// usageByLane reads the ledger over REST and groups the rows by lane.
+func usageByLane(t *testing.T, d *Daemon) map[string][]map[string]any {
+	t.Helper()
+	code, body := d.API("GET", "/v1/usage/intervals", "")
+	if code != 200 {
+		t.Fatalf("usage intervals: %d %v", code, body)
+	}
+	out := map[string][]map[string]any{}
+	for _, r := range body["intervals"].([]any) {
+		row := r.(map[string]any)
+		lane := row["lane"].(string)
+		if lane != "main" {
+			lane += "/" + strings.TrimSuffix(strings.TrimSuffix(jsonNum(row["slot"]), ".0"), "")
+		}
+		out[lane] = append(out[lane], row)
+	}
+	return out
+}
+
+func jsonNum(v any) string {
+	f, _ := v.(float64)
+	return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(f, 'f', 3, 64), "0"), ".")
+}
+
+func rowTime(t *testing.T, row map[string]any, key string) time.Time {
+	t.Helper()
+	ts, err := time.Parse(time.RFC3339, row[key].(string))
+	if err != nil {
+		t.Fatalf("%s of %v: %v", key, row, err)
+	}
+	return ts
+}
+
+// every lane's rows follow each other with no gap and no overlap; only the last is open
+func assertRowsTile(t *testing.T, lanes map[string][]map[string]any) {
+	t.Helper()
+	for lane, rows := range lanes {
+		for i, r := range rows {
+			if i > 0 {
+				prev := rows[i-1]
+				if prev["open"] == true || !rowTime(t, prev, "end_utc").Equal(rowTime(t, r, "start_utc")) {
+					t.Errorf("%s: %v starts at %v but %v ended at %v", lane, r["kind"], r["start_utc"], prev["kind"], prev["end_utc"])
+				}
+			}
+			if r["open"] == true && i != len(rows)-1 {
+				t.Errorf("%s: an open interval that is not the last: %v", lane, r)
+			}
+		}
+	}
+}
+
+// The ledger over REST, CLI and MCP: a job's life, a clean stop, a kill and the recovery
+// after it, all as rows that tile each lane; the CSV carries the same rows.
+func TestUsageIntervalsOverRESTCLIAndMCP(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	if code, out := d.API("POST", "/v1/jobs", jobDoc("u1", ram16, 0, "--spans", "2")); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	if job := d.WaitJob("u1", "done", "failed"); job["state"] != "done" {
+		t.Fatalf("job: %v\n%s", job["state"], d.Log())
+	}
+	d.Stop()
+	d.Start() // a clean stop and start: the time between is daemon_down, exactly
+	if code, out := d.API("POST", "/v1/jobs", jobDoc("u2", ram16, 0, "--spans", "40", "--sleep", "0.1")); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	runningStep(t, d, "u3", "--spans", "40", "--sleep", "0.1")
+	d.Kill() // killed: nothing closes the open intervals
+	d.Start()
+	time.Sleep(300 * time.Millisecond)
+
+	lanes := usageByLane(t, d)
+	assertRowsTile(t, lanes)
+	main := lanes["main"]
+	kinds := map[string]int{}
+	var exactDown, recoveredApprox, jobRows int
+	for _, r := range main {
+		kinds[r["kind"].(string)]++
+		if r["machine"] == "" {
+			t.Errorf("no machine on %v", r)
+		}
+		if r["kind"] == "daemon_down" && r["approx"] == false && r["source"] == "live" {
+			exactDown++
+		}
+		if r["source"] == "recovered" && r["approx"] == true {
+			recoveredApprox++
+		}
+		if r["job_id"] == "u1" {
+			jobRows++
+			if r["owner"] != "e2e" {
+				t.Errorf("owner of a job row: %v", r)
+			}
+		}
+	}
+	for _, want := range []string{"install", "step", "daemon_down"} {
+		if kinds[want] == 0 {
+			t.Errorf("no %s interval in the main lane: %v", want, kinds)
+		}
+	}
+	if exactDown == 0 {
+		t.Errorf("no exact daemon_down after the clean stop: %v", kinds)
+	}
+	if recoveredApprox == 0 {
+		t.Errorf("nothing recovered and marked approximate after the kill: %v", kinds)
+	}
+	if jobRows < 2 {
+		t.Errorf("rows of u1: %d", jobRows)
+	}
+	if len(lanes["background/1"]) == 0 {
+		t.Errorf("no background slot rows: %v", lanes)
+	}
+
+	// CLI: the CSV has the header, one line per row and the approximate flag
+	out, code := d.CLI("usage", "intervals", "--csv")
+	if code != 0 {
+		t.Fatalf("usage intervals --csv: %d %s", code, out)
+	}
+	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		t.Fatalf("csv: %v\n%s", err, out)
+	}
+	total := 0
+	for _, rows := range lanes {
+		total += len(rows)
+	}
+	if len(recs) < total+1 { // the daemon went on writing since the REST read
+		t.Errorf("csv has %d rows, REST had %d", len(recs)-1, total)
+	}
+	header := strings.Join(recs[0], ",")
+	if !strings.HasPrefix(header, "id,machine,lane,slot,class,kind,job_id,owner,step,tool,job_kind,kind_source,server_kind,server_detail,start_utc,end_utc,start_local,end_local,seconds,source,approx") {
+		t.Errorf("csv header: %s", header)
+	}
+	if out, code := d.CLI("usage", "intervals", "--csv", "--json"); code == 0 {
+		t.Errorf("--csv with --json was accepted: %s", out)
+	}
+	if out, code := d.CLI("usage", "intervals", "--lane", "main", "--limit", "3"); code != 0 || !strings.Contains(out, "MACHINE") || !strings.Contains(out, "more rows") {
+		t.Errorf("the table: %d %s", code, out)
+	}
+	if out, code := d.CLI("usage", "intervals", "--from", "yesterday"); code == 0 || !strings.Contains(out, "from:") {
+		t.Errorf("a bad date: %d %s", code, out)
+	}
+
+	// REST: the range and the CSV format
+	if code, body := d.API("GET", "/v1/usage/intervals?from=2001-01-01&to=2001-01-02", ""); code != 200 || len(body["intervals"].([]any)) != 0 {
+		t.Errorf("another day: %d %v", code, body)
+	}
+	if code, _ := d.API("GET", "/v1/usage/intervals?from=nonsense", ""); code != 422 {
+		t.Errorf("a bad date over REST: %d", code)
+	}
+
+	// MCP
+	m := d.StartMCP()
+	got, text, bad := m.Tool("usage_intervals", map[string]any{"lane": "main", "limit": 5})
+	if bad {
+		t.Fatalf("usage_intervals: %s", text)
+	}
+	if rows, _ := got["intervals"].([]any); len(rows) != 5 || got["next_offset"] == nil {
+		t.Errorf("usage_intervals: %d rows, next %v", len(rows), got["next_offset"])
+	}
+	if _, text, bad := m.Tool("usage_intervals", map[string]any{"limit": 0}); !bad || !strings.Contains(text, "limit") {
+		t.Errorf("a bad limit: %v %s", bad, text)
+	}
 }

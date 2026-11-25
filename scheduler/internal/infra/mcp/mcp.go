@@ -227,6 +227,28 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		})
 	s.AddTool(mcp.NewTool("queue_resume", mcp.WithDescription("Resume a paused queue."+queueReturns)), queue(svc.Resume))
 
+	s.AddTool(mcp.NewTool("usage_intervals",
+		mcp.WithDescription("The machine-hours ledger as it was recorded: one row per interval of a lane (the main lane, and each background slot), so every hour can be traced to recorded events. Returns {timezone, intervals:[{id, machine, lane (main or background), slot (0 for main), class (busy, idle or down), kind, job_id, owner, step, tool, job_kind, kind_source (job, tool or default), server_kind (baseline, state, variant, stopped, engine or any), server_detail, start_utc, end_utc, start_local, end_local (in the configured zone), seconds, open (still running: no end), source (live: written as it happened; recovered: closed after a crash at the last heartbeat; backfill: rebuilt from the job records), approx, approx_reason}], next_offset (when limit cut the list)}. Kinds: busy: install, step, wait_resource, collect, restore, paused_hold (a paused job still holds the server), setup (a background job before its first step), state_change (the server is changed with no job); idle: idle_empty, idle_paused, idle_halted, idle_reserved (a reservation holds the lane with no job on it), idle_unknown (the record cannot say why); down: daemon_down (the daemon was not running). The intervals of one lane follow each other with no gap and no overlap. Rows that overlap the range are returned whole, not clipped. For a full export use the CSV of GET /v1/usage/intervals?format=csv."),
+		mcp.WithString("from", mcp.Description("Start of the range: a date such as 2026-03-01 (midnight in the configured zone) or an RFC 3339 time. Default: the beginning")),
+		mcp.WithString("to", mcp.Description("End of the range: a date (that whole day is included) or an RFC 3339 time (exclusive). Default: now and later")),
+		mcp.WithString("machine", mcp.Description("Only this machine's rows")),
+		mcp.WithString("lane", mcp.Description("main or background")),
+		mcp.WithNumber("slot", mcp.Description("Only this background slot (the main lane is slot 0)")),
+		mcp.WithNumber("limit", mcp.Description("Page size, 1 to 5000 (default 1000)")),
+		mcp.WithNumber("offset", mcp.Description("Rows to skip (default 0)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		limit := req.GetInt("limit", 1000)
+		if limit < 1 || limit > 5000 {
+			return result(nil, &domain.ValidationError{Problems: []string{"limit: 1 to 5000"}})
+		}
+		q := service.UsageQuery{From: req.GetString("from", ""), To: req.GetString("to", ""), Machine: req.GetString("machine", ""),
+			Lane: req.GetString("lane", ""), Limit: limit, Offset: req.GetInt("offset", 0)}
+		if slot := req.GetInt("slot", -1); slot >= 0 {
+			q.Slot = &slot
+		}
+		return result(svc.UsageIntervals(ctx, q))
+	})
+
 	s.AddTool(mcp.NewTool("disk_status", mcp.WithDescription("The disks of the test machine, as the Disk panel shows them. Returns {enabled (false when the daemon watches nothing: disk.volumes and disk.model_roots are empty), volumes:[{name, path, size_bytes, used_bytes, free_bytes, min_free_bytes, min_free_gib, status (ok, low: free is below the minimum, unknown, or not_mounted: the path is not a mount point, no numbers)}], model_roots:[{name, path, volume, not_mounted (its volume is not mounted: not scanned), total_bytes, models:[{name, bytes, newest, variants:[{name, bytes, newest}]}] (largest first), partials:{count, bytes (of *.incomplete files), cache_bytes (of .cache directories), largest:[{path (relative to the root), bytes, mtime}] (at most 10)}, error}], read_at (when the free space was last read), scan:{at, seconds, scanning, error}, scan_minutes}. All sizes are bytes. Free space is read on every poll; the model roots are measured by a scan every scan_minutes, so their sizes can be that old. A step that declares {disk:{volume, expect_gib}} is refused (error code disk_low) when the volume's free space minus expect_gib would be below its minimum. This only reads: nothing is deleted."),
 		mcp.WithBoolean("rescan", mcp.Description("Start a full scan of the model roots now, in the background, and return the status with scan.scanning true; call again later for the result. Refused with \"already scanning\" while one runs")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
