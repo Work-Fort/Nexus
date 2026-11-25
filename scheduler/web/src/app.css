@@ -2072,3 +2072,23 @@ void-toast-container.ls-notes void-toast {
 .ls-kind-field {
   max-width: 34rem;
 }
+
+/* the usage tables become one card per row below the same breakpoint as the job lists */
+@media (max-width: 760px) {
+  .ls-usage-table.ls-cards tbody tr:not(.ls-restart) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ls-usage-table.ls-cards td[data-label]:not(:empty) {
+    grid-template-columns: 9rem minmax(0, 1fr);
+  }
+
+  .ls-usage-table.ls-cards td:not([data-label]) {
+    font-weight: var(--void-weight-semibold, 600);
+    overflow-wrap: anywhere;
+  }
+
+  .ls-usage-table.ls-cards td[data-label] {
+    overflow-wrap: anywhere;
+  }
+}

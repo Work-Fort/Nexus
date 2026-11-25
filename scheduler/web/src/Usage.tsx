@@ -112,7 +112,7 @@ function LaneDays(props: { lane: string; mach: string; days: UsagePeriod[]; ener
       <div class="ls-daybars" data-lane={props.lane}>
         <For each={props.days}>{(d) => <DayBar p={d} lane={props.lane} mach={props.mach} />}</For>
       </div>
-      <void-table class="ls-table ls-scroll ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
+      <void-table class="ls-table ls-scroll ls-cards ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
         <table>
           <thead>
             <tr>
@@ -143,26 +143,26 @@ function LaneDays(props: { lane: string; mach: string; days: UsagePeriod[]; ener
                 return (
                   <tr data-day={d.start}>
                     <td class="ls-mono ls-small">{d.start}</td>
-                    <td class="ls-right" data-field="day-busy">
+                    <td class="ls-right" data-field="day-busy" data-label="Busy h">
                       <Hours s={s()?.busy_s ?? 0} approx={s()?.approx_busy_s} />
                     </td>
-                    <td class="ls-right" data-field="day-idle">
+                    <td class="ls-right" data-field="day-idle" data-label="Idle h">
                       <Hours s={s()?.idle_s ?? 0} approx={s()?.approx_idle_s} />
                     </td>
-                    <td class="ls-right" data-field="day-down">
+                    <td class="ls-right" data-field="day-down" data-label="Down h">
                       <Hours s={s()?.down_s ?? 0} approx={s()?.approx_down_s} />
                     </td>
-                    <td class="ls-right ls-muted" data-field="day-unrecorded">
+                    <td class="ls-right ls-muted" data-field="day-unrecorded" data-label="Not recorded h">
                       <Hours s={s()?.unrecorded_s ?? 0} />
                     </td>
-                    <td class="ls-right ls-num" data-field="day-utilization">
+                    <td class="ls-right ls-num" data-field="day-utilization" data-label="Utilization">
                       {percent(s()?.utilization)}
                     </td>
-                    <td class="ls-right ls-num" data-field="day-watched">
+                    <td class="ls-right ls-num" data-field="day-watched" data-label="Of watched">
                       {percent(s()?.utilization_active)}
                     </td>
                     <Show when={props.energy && !bg()}>
-                      <td class="ls-right" data-field="day-energy">
+                      <td class="ls-right" data-field="day-energy" data-label="kWh">
                         <Energy e={energyOf(d.energy, props.mach)} />
                       </td>
                     </Show>
@@ -181,7 +181,7 @@ function Groups(props: { title: string; card: string; rows: UsageGroup[]; energy
   return (
     <Panel card={props.card} title={props.title} count={props.rows.length} flush>
       <Show when={props.rows.length > 0} fallback={<p class="ls-muted ls-pad">No busy time in this range.</p>}>
-        <void-table class="ls-table ls-scroll ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
+        <void-table class="ls-table ls-scroll ls-cards ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
           <table>
             <thead>
               <tr>
@@ -209,14 +209,14 @@ function Groups(props: { title: string; card: string; rows: UsageGroup[]; energy
                         <span class="ls-muted ls-small ls-sans"> · server changes with no job</span>
                       </Show>
                     </td>
-                    <td class="ls-right" data-field="group-busy">
+                    <td class="ls-right" data-field="group-busy" data-label="Busy h">
                       <Hours s={g.busy_s} approx={g.approx_s} />
                     </td>
-                    <td class="ls-right ls-num">{hours(g.main_s)}</td>
-                    <td class="ls-right ls-num">{hours(g.background_s)}</td>
-                    <td class="ls-right ls-num ls-muted">{hours(g.approx_s)}</td>
+                    <td class="ls-right ls-num" data-label="Main h">{hours(g.main_s)}</td>
+                    <td class="ls-right ls-num" data-label="Background h">{hours(g.background_s)}</td>
+                    <td class="ls-right ls-num ls-muted" data-label="Approximate h">{hours(g.approx_s)}</td>
                     <Show when={props.energy}>
-                      <td class="ls-right" data-field="group-energy">
+                      <td class="ls-right" data-field="group-energy" data-label="Main kWh">
                         <span class="ls-num" title={g.energy_unknown_s > 0 ? `${hours(g.energy_unknown_s)} h of the main lane's time has no energy reading` : undefined}>
                           {kwh(g.energy_wh)}
                           {g.energy_wh != null && (g.energy_partial || g.energy_unknown_s > 0) ? "~" : ""}
@@ -263,7 +263,7 @@ function IdleStretches() {
   return (
     <Panel card="usage-idle" title="Longest idle stretches" meta="main lane, whole stretches that overlap the range" actions={filter} count={rows().length} flush>
       <Show when={rows().length > 0} fallback={<p class="ls-muted ls-pad">No idle stretch of {minGap() === 0 ? "any length" : `at least ${gapOptions.find((o) => o.s === minGap())?.label ?? minGap() + " s"}`}.</p>}>
-        <void-table class="ls-table ls-scroll ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
+        <void-table class="ls-table ls-scroll ls-cards ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
           <table>
             <thead>
               <tr>
@@ -277,13 +277,13 @@ function IdleStretches() {
               <For each={rows()}>
                 {(i) => (
                   <tr data-kind={i.kind} data-approx={i.approx}>
-                    <td class="ls-mono ls-small">{localTime(i.start_local)}</td>
-                    <td class="ls-mono ls-small">{localTime(i.end_local)}</td>
-                    <td class="ls-right ls-num" data-field="idle-length">
+                    <td class="ls-mono ls-small" data-label="From">{localTime(i.start_local)}</td>
+                    <td class="ls-mono ls-small" data-label="To">{localTime(i.end_local)}</td>
+                    <td class="ls-right ls-num" data-field="idle-length" data-label="Length">
                       {duration(i.seconds ?? 0)}
                       {i.approx ? "~" : ""}
                     </td>
-                    <td data-field="idle-reason" title={i.approx ? i.approx_reason : undefined}>
+                    <td data-field="idle-reason" title={i.approx ? i.approx_reason : undefined} data-label="Why">
                       {usageKind(i.kind)}
                       <Show when={i.approx}>
                         <span class="ls-muted ls-small"> · approximate</span>
@@ -379,7 +379,7 @@ function Report(props: { s: UsageSummary; mach: string }) {
 
         <Show when={s().weeks.length > 0}>
           <Panel card="usage-weeks" title="By week" meta="Monday to Sunday, cut at the range's ends" count={s().weeks.length} flush>
-            <void-table class="ls-table ls-scroll ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
+            <void-table class="ls-table ls-scroll ls-cards ls-usage-table" tabindex="0" role="region" aria-label="Table; scrolls sideways">
               <table>
                 <thead>
                   <tr>
@@ -403,18 +403,18 @@ function Report(props: { s: UsageSummary; mach: string }) {
                             {w.start}
                             {w.end !== w.start ? ` to ${w.end}` : ""}
                           </td>
-                          <td class="ls-right">
+                          <td class="ls-right" data-label="Busy h">
                             <Hours s={l()?.busy_s ?? 0} approx={l()?.approx_busy_s} />
                           </td>
-                          <td class="ls-right">
+                          <td class="ls-right" data-label="Idle h">
                             <Hours s={l()?.idle_s ?? 0} approx={l()?.approx_idle_s} />
                           </td>
-                          <td class="ls-right">
+                          <td class="ls-right" data-label="Down h">
                             <Hours s={l()?.down_s ?? 0} approx={l()?.approx_down_s} />
                           </td>
-                          <td class="ls-right ls-num">{percent(l()?.utilization)}</td>
+                          <td class="ls-right ls-num" data-label="Utilization">{percent(l()?.utilization)}</td>
                           <Show when={hasEnergy()}>
-                            <td class="ls-right">
+                            <td class="ls-right" data-label="kWh">
                               <Energy e={energyOf(w.energy, props.mach)} />
                             </td>
                           </Show>
