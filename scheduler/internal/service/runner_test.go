@@ -436,6 +436,10 @@ func TestStepFailureIsRecordedAndLaterStepsStillRun(t *testing.T) {
 	eq(t, "error", j.Error, domain.CodeStepFailed)
 	eq(t, "outcomes", outcomes(j), "failed ok")
 	eq(t, "exit", *j.Run.Steps[0].Exit, 3)
+	// the log line says the status, not the address of the pointer that holds it
+	if log := e.logs.String(); !strings.Contains(log, "exit=3") || strings.Contains(log, "exit=0x") {
+		t.Errorf("the step's exit in the log:\n%s", log)
+	}
 	all := e.note.all()
 	eq(t, "priority of a failed post", all[len(all)-1].Priority, 4)
 	e.assertBaseline()

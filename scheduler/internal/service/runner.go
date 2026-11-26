@@ -1042,7 +1042,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		end := time.Now().UTC()
 		rec.PID, rec.FinishedAt, rec.Outcome = 0, &end, outcome
 		r.gpuEnd(work, job, i, rec, gp)
-		r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", outcome, "exit", rec.Exit)
+		r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", outcome, "exit", exitValue(rec.Exit))
 		if outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused {
 			r.rec.StepFinished(rec.Tool, outcome) // a yield counts as outcome "yielded"
 		}
@@ -2103,4 +2103,13 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 		}
 	}
 	return nil, nil
+}
+
+// exitValue is a step's exit status for a log line: the number, or "none" for a step that did not
+// exit (a pointer would print as an address).
+func exitValue(exit *int) any {
+	if exit == nil {
+		return "none"
+	}
+	return *exit
 }
