@@ -25,7 +25,7 @@ var Version = "dev"
 
 // NewRootCmd builds the command tree.
 func NewRootCmd() *cobra.Command {
-	var cfgPath, urlFlag, listenFlag, machineFlag string
+	var cfgPath, urlFlag, listenFlag, machineFlag, selectorFlag string
 	var cfg *config.Config
 	var machines *apiclient.Machines
 	var timeoutFlag time.Duration
@@ -36,7 +36,7 @@ func NewRootCmd() *cobra.Command {
 		Use:     "nexus",
 		Short:   "Experiment queue for an inference test machine",
 		Version: Version,
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Name() == "init" || cmd.Name() == "path" {
 				return nil
 			}
@@ -45,7 +45,7 @@ func NewRootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := selectMachines(cmd, cfg, cfgPath, urlFlag, machineFlag, &machines, &target, &fleet); err != nil {
+			if err := selectMachines(cmd, args, cfg, cfgPath, urlFlag, machineFlag, selectorFlag, &machines, &target, &fleet); err != nil {
 				return err
 			}
 			wt := timeoutFlag
@@ -64,6 +64,8 @@ func NewRootCmd() *cobra.Command {
 
 	root.PersistentFlags().DurationVar(&timeoutFlag, "timeout", 0, "how long a write waits for the daemon's answer (default 60s, or write_timeout in machines.yaml); reads keep their own limits")
 	root.PersistentFlags().StringVar(&machineFlag, "machine", "", "the machine to talk to: a name from machines.yaml next to the configuration file, or \"all\" for list, status, usage and resources (default: the file's default, NEXUS_URL, or the configuration's url)")
+
+	root.PersistentFlags().StringVarP(&selectorFlag, "selector", "l", "", "the machines to talk to, by their labels (Kubernetes label selector syntax: role=head, role!=head, role in (a,b), role notin (a,b), role, !role; comma for AND), instead of --machine; list, status, usage and resources take every machine that matches, the other verbs need exactly one")
 
 	base := func() string {
 		if target.URL != "" {
@@ -177,7 +179,7 @@ var fleetVerbs = map[string]bool{"list": true, "status": true, "resources": true
 
 // selectMachines resolves --machine, --url, NEXUS_URL and machines.yaml into the one
 // daemon the verb talks to, or the whole list for --machine all.
-func selectMachines(cmd *cobra.Command, cfg *config.Config, cfgPath, urlFlag, machineFlag string,
+func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPath, urlFlag, machineFlag, selectorFlag string,
 	machines **apiclient.Machines, target *apiclient.Machine, fleet *[]apiclient.Machine) error {
 	cp := cfgPath
 	if cp == "" {
@@ -190,6 +192,9 @@ func selectMachines(cmd *cobra.Command, cfg *config.Config, cfgPath, urlFlag, ma
 	*machines = m
 	for _, w := range m.ShortWarnings() {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+w)
+	}
+	if selectorFlag != "" {
+		return selectByLabels(cmd, args, m, urlFlag, machineFlag, selectorFlag, target, fleet)
 	}
 	sel := apiclient.Selection{URLFlag: urlFlag, MachineArg: machineFlag, EnvURL: os.Getenv("NEXUS_URL"), ConfigURL: cfg.URL}
 	if machineFlag == apiclient.All {
@@ -205,5 +210,31 @@ func selectMachines(cmd *cobra.Command, cfg *config.Config, cfgPath, urlFlag, ma
 	}
 	*fleet = nil
 	*target, err = m.Resolve(sel)
+	return err
+}
+
+// selectByLabels resolves --selector into the machines it matches: for a verb that takes
+// every machine (fleetVerbs) all of them, otherwise exactly one. nexus machines lists the
+// machines that match instead (it reads the flag itself).
+func selectByLabels(cmd *cobra.Command, args []string, m *apiclient.Machines, urlFlag, machineFlag, text string, target *apiclient.Machine, fleet *[]apiclient.Machine) error {
+	switch {
+	case urlFlag != "" || machineFlag != "":
+		return errors.New("use --selector or --machine/--url, not both")
+	case cmd.Name() == "mcp":
+		return errors.New("--selector does not apply to the mcp bridge: its tools take a selector argument")
+	case cmd.Name() == "machines":
+		return nil
+	}
+	ms, err := apiclient.SelectMachines(cmd.Context(), m.Machines, text)
+	if err != nil {
+		return err
+	}
+	// status ID is one job on one machine, so it needs exactly one
+	if p := cmd.Parent(); p != nil && p.Parent() == nil && fleetVerbs[cmd.Name()] && !(cmd.Name() == "status" && len(args) == 1) {
+		*fleet = ms
+		return nil
+	}
+	*fleet = nil
+	*target, err = apiclient.OneMachine(ms, text)
 	return err
 }

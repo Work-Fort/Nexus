@@ -245,6 +245,19 @@ func machinesCmd(listed func() *api.Machines, base func() string) *cobra.Command
 			}
 			def, _ := m.DefaultMachine()
 			rows := api.Health(cmd.Context(), ms, def.Name)
+			if f := cmd.Flag("selector"); f != nil && f.Value.String() != "" {
+				sel, err := labels.Parse(f.Value.String())
+				if err != nil {
+					return err
+				}
+				kept := make([]api.HealthRow, 0, len(rows))
+				for _, r := range rows {
+					if sel.Matches(labels.Set(r.Labels)) {
+						kept = append(kept, r)
+					}
+				}
+				rows = kept
+			}
 			if asJSON {
 				b, _ := json.MarshalIndent(map[string]any{"machines": rows}, "", "  ")
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(b))

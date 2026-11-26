@@ -21,12 +21,13 @@ type fakeMCP struct {
 	seen   []string // methods received
 	inited int
 	args   []string // the arguments of the calls received
+	labels string   // the labels member of its queue, as JSON ("" for none)
 }
 
 func (f *fakeMCP) server(t *testing.T) *httptest.Server {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/queue" {
-			_, _ = io.WriteString(w, `{"machine":"`+f.name+`","installed":"baseline","version":"v9","counts":{}}`)
+			_, _ = io.WriteString(w, `{"machine":"`+f.name+`","installed":"baseline","version":"v9","counts":{}`+f.labels+`}`)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)

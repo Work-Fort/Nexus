@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	api "nexus/internal/client"
+	"nexus/internal/labels"
 )
 
 // NewCmd returns the mcp subcommand. base yields the daemon's base URL; listed the machines
@@ -231,25 +232,66 @@ func RelayMachines(ctx context.Context, in io.Reader, out io.Writer, machines []
 				}
 				if call.Name == "machines" {
 					rows := api.Health(ctx, b.machines, b.def)
+					var margs struct {
+						Selector string `json:"selector"`
+					}
+					_ = json.Unmarshal(call.Arguments, &margs)
+					if margs.Selector != "" {
+						sel, err := labels.Parse(margs.Selector)
+						if err != nil {
+							toolError(err.Error())
+							continue
+						}
+						kept := make([]api.HealthRow, 0, len(rows))
+						for _, r := range rows {
+							if sel.Matches(labels.Set(r.Labels)) {
+								kept = append(kept, r)
+							}
+						}
+						rows = kept
+					}
 					text, _ := json.MarshalIndent(map[string]any{"machines": rows}, "", "  ")
 					reply(map[string]any{"content": []map[string]any{{"type": "text", "text": string(text)}}})
 					continue
 				}
 				var args map[string]json.RawMessage
 				_ = json.Unmarshal(call.Arguments, &args)
-				if raw, ok := args["machine"]; ok {
-					var name string
-					if json.Unmarshal(raw, &name) != nil {
-						toolError("machine must be a string: one of " + b.names())
-						continue
+				rawMachine, hasMachine := args["machine"]
+				rawSelector, hasSelector := args["selector"]
+				if hasMachine && hasSelector {
+					toolError("use machine or selector, not both")
+					continue
+				}
+				if hasMachine || hasSelector {
+					if hasSelector {
+						var text string
+						if json.Unmarshal(rawSelector, &text) != nil || text == "" {
+							toolError("selector must be a non-empty string in Kubernetes label selector syntax, for example role=head")
+							continue
+						}
+						found, err := api.SelectMachines(ctx, b.machines, text)
+						if err == nil {
+							target, err = api.OneMachine(found, text)
+						}
+						if err != nil {
+							toolError(err.Error())
+							continue
+						}
+						delete(args, "selector")
+					} else {
+						var name string
+						if json.Unmarshal(rawMachine, &name) != nil {
+							toolError("machine must be a string: one of " + b.names())
+							continue
+						}
+						m, ok := b.find(name)
+						if !ok {
+							toolError(fmt.Sprintf("no machine %q (known: %s); the machines tool lists them with their health", name, b.names()))
+							continue
+						}
+						target = m
+						delete(args, "machine")
 					}
-					m, ok := b.find(name)
-					if !ok {
-						toolError(fmt.Sprintf("no machine %q (known: %s); the machines tool lists them with their health", name, b.names()))
-						continue
-					}
-					target = m
-					delete(args, "machine")
 					var doc map[string]json.RawMessage
 					_ = json.Unmarshal(line, &doc)
 					var params map[string]json.RawMessage
@@ -301,6 +343,7 @@ func (b *bridge) addMachineTool(msg []byte) []byte {
 		return msg
 	}
 	prop := map[string]any{"type": "string", "description": fmt.Sprintf("the machine to run this on, one of: %s (default %s)", b.names(), b.def)}
+	selProp := map[string]any{"type": "string", "description": "instead of machine: pick the machine by its labels (Kubernetes label selector syntax, for example role=head or role in (head,spare), comma for AND); it must match exactly one machine. The machines tool shows each machine's labels."}
 	for _, t := range tools {
 		schema, _ := t["inputSchema"].(map[string]any)
 		if schema == nil {
@@ -311,13 +354,14 @@ func (b *bridge) addMachineTool(msg []byte) []byte {
 			props = map[string]any{}
 		}
 		props["machine"] = prop
+		props["selector"] = selProp
 		schema["properties"] = props
 		t["inputSchema"] = schema
 	}
 	tools = append(tools, map[string]any{
 		"name":        "machines",
-		"description": "List the machines this bridge serves with their health (up or down), the queue state and the daemon version. Every other tool takes an optional machine argument.",
-		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		"description": "List the machines this bridge serves with their labels, health (up or down), the queue state and the daemon version. Every other tool takes an optional machine argument, or a selector that matches one machine by its labels. The optional selector here lists only the machines that match.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"selector": map[string]any{"type": "string", "description": "only the machines whose labels match (Kubernetes label selector syntax)"}}},
 		"annotations": map[string]any{"readOnlyHint": true},
 	})
 	result["tools"], _ = json.Marshal(tools)

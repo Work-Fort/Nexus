@@ -296,7 +296,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if ms, all := fleet(); all {
 				if len(args) == 1 {
-					return errors.New("--machine all shows the queues; a job id belongs to one machine, so name it with --machine NAME")
+					return errors.New("--machine all shows the queues; a job id belongs to one machine, so name it with --machine NAME, or select one with --selector")
 				}
 				return fleetStatus(cmd, ms)
 			}
