@@ -113,11 +113,15 @@ func (a *Adapter) run(ctx context.Context, script string) (string, error) {
 }
 
 // device finds the amdgpu device once: the configured one, or the only one with a clock table.
+// The lock is held only to read and set the answer, never across the command: a slow
+// machine must not make every reader of the clocks wait for it. Two first calls at once may
+// both look; they find the same device.
 func (a *Adapter) device(ctx context.Context) (string, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.dev != "" {
-		return a.dev, nil
+	dev := a.dev
+	a.mu.Unlock()
+	if dev != "" {
+		return dev, nil
 	}
 	if !pathRE.MatchString(a.cfg.SysRoot) {
 		return "", unavailable("no_device")
@@ -143,7 +147,7 @@ func (a *Adapter) device(ctx context.Context) (string, error) {
 		}
 		for _, f := range found {
 			if f == want {
-				a.dev = want
+				a.setDevice(want)
 				return want, nil
 			}
 		}
@@ -153,8 +157,14 @@ func (a *Adapter) device(ctx context.Context) (string, error) {
 	case len(found) > 1:
 		return "", unavailable("several_devices")
 	}
-	a.dev = found[0]
-	return a.dev, nil
+	a.setDevice(found[0])
+	return found[0], nil
+}
+
+func (a *Adapter) setDevice(dev string) {
+	a.mu.Lock()
+	a.dev = dev
+	a.mu.Unlock()
 }
 
 // helper checks, once, that the root helper is installed and that sudo lets this user run

@@ -51,6 +51,10 @@ type gpuMark struct {
 
 // gpuState is the runner's view of the GPU clocks. Its mutex covers every field.
 type gpuState struct {
+	// check lets one device description run at a time. It is held while the helper is asked
+	// (up to 30 seconds), so it is never taken by anything that must not wait for the helper;
+	// mu is never held across a call to the device.
+	check    sync.Mutex
 	mu       sync.Mutex
 	checked  bool
 	avail    bool
@@ -110,6 +114,8 @@ func gpuReasonText(reason string) string {
 		return "the configured GPU device is not a supported GPU of this machine"
 	case "helper_missing":
 		return "the root helper is not installed (see the driver's helper setting)"
+	case "checking":
+		return "the device is being looked at; try again in a moment"
 	case "sudo_denied":
 		return "sudo does not let this user run the root helper without a password"
 	}
@@ -117,15 +123,37 @@ func gpuReasonText(reason string) string {
 }
 
 // gpuCheck finds the device and checks the helper, once: the answer holds until the daemon
-// restarts. It reports whether gpu_clocks jobs can run, and if not, why.
+// restarts. It reports whether gpu_clocks jobs can run, and if not, why. A caller that finds
+// a description under way waits for it; mu is not held meanwhile, so the status and every
+// other reader of the GPU state go on.
 func (r *Runner) gpuCheck(ctx context.Context) (bool, string) {
+	ok, reason, _ := r.gpuCheckDev(ctx, true)
+	return ok, reason
+}
+
+// gpuCheckDev is gpuCheck that also returns the device when this call has just described it
+// (nil when the answer was already known). With wait false a description that is under way
+// is not waited for: the answer is "checking", which is not kept.
+func (r *Runner) gpuCheckDev(ctx context.Context, wait bool) (bool, string, *domain.GPUDevice) {
 	if !r.gpuOn() {
-		return false, "disabled"
+		return false, "disabled", nil
 	}
-	r.gpu.mu.Lock()
-	defer r.gpu.mu.Unlock()
-	if r.gpu.checked {
-		return r.gpu.avail, r.gpu.reason
+	known := func() (bool, string, bool) {
+		r.gpu.mu.Lock()
+		defer r.gpu.mu.Unlock()
+		return r.gpu.avail, r.gpu.reason, r.gpu.checked
+	}
+	if ok, reason, done := known(); done {
+		return ok, reason, nil
+	}
+	if wait {
+		r.gpu.check.Lock()
+	} else if !r.gpu.check.TryLock() {
+		return false, "checking", nil
+	}
+	defer r.gpu.check.Unlock()
+	if ok, reason, done := known(); done {
+		return ok, reason, nil
 	}
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -134,14 +162,16 @@ func (r *Runner) gpuCheck(ctx context.Context) (bool, string) {
 	if err != nil {
 		reason = gpuReason(err)
 	}
+	r.gpu.mu.Lock()
 	r.gpu.dev = dev
 	r.gpu.checked, r.gpu.avail, r.gpu.reason = true, reason == "", reason
+	r.gpu.mu.Unlock()
 	if reason != "" {
 		r.log.Warn("gpu_clocks is enabled but cannot be used; jobs that set gpu_clocks are refused", "reason", reason)
 	} else {
 		r.log.Info("gpu_clocks is available")
 	}
-	return r.gpu.avail, r.gpu.reason
+	return reason == "", reason, &dev
 }
 
 func gpuReason(err error) string {
@@ -157,16 +187,20 @@ func (r *Runner) gpuValidate(ctx context.Context, spec *domain.JobSpec) error {
 	if !spec.GPUWants() {
 		return nil
 	}
-	if ok, reason := r.gpuCheck(ctx); !ok {
+	ok, reason, dev := r.gpuCheckDev(ctx, true)
+	if !ok {
 		return &domain.ValidationError{Problems: []string{"gpu_clocks: GPU clocks cannot be set now: " + gpuReasonText(reason)}}
 	}
-	c, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	dev, err := r.gpuc.Describe(c)
-	if err != nil {
-		return &domain.ValidationError{Problems: []string{"gpu_clocks: GPU clocks cannot be set now: " + gpuReasonText(gpuReason(err))}}
+	if dev == nil { // the description was made earlier: the tables are read again, once
+		c, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		d, err := r.gpuc.Describe(c)
+		if err != nil {
+			return &domain.ValidationError{Problems: []string{"gpu_clocks: GPU clocks cannot be set now: " + gpuReasonText(gpuReason(err))}}
+		}
+		dev = &d
 	}
-	if problems := spec.GPUCheck(dev); len(problems) > 0 {
+	if problems := spec.GPUCheck(*dev); len(problems) > 0 {
 		return &domain.ValidationError{Problems: problems}
 	}
 	return nil
@@ -656,7 +690,7 @@ func (r *Runner) gpuQueue(ctx context.Context) *domain.GPUQueue {
 	if !r.gpuOn() {
 		return nil
 	}
-	ok, reason := r.gpuCheck(ctx)
+	ok, reason, _ := r.gpuCheckDev(ctx, false) // the status never waits for the helper
 	q := &domain.GPUQueue{Available: ok, Reason: reason}
 	if !ok {
 		return q

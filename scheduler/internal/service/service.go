@@ -175,6 +175,7 @@ type Service struct {
 	engAt      time.Time
 	engJob     string
 	engHealthy bool
+	engProbing bool // a probe is under way (see engineStatus)
 
 	baseMu    sync.Mutex
 	baseTried time.Time

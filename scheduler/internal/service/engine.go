@@ -488,17 +488,34 @@ func (s *Service) engineStatus(ctx context.Context, ms domain.MachineState) *dom
 	if set == nil {
 		return st
 	}
+	// The probe runs outside the lock: one status asks, the others that come meanwhile
+	// show the last answer (not healthy for a job not seen yet).
 	s.engMu.Lock()
-	defer s.engMu.Unlock()
 	ttl := engineProbeLoading
 	if s.engHealthy {
 		ttl = engineProbeHealthy
 	}
-	if time.Since(s.engAt) > ttl || s.engJob != job.ID {
-		c, cancel := context.WithTimeout(ctx, 2*time.Second)
-		s.engHealthy, s.engAt, s.engJob = s.runner.engineUp(c, set), time.Now(), job.ID
-		cancel()
+	if s.engJob != job.ID {
+		s.engHealthy, s.engAt, s.engJob = false, time.Time{}, job.ID
 	}
-	st.Healthy = s.engHealthy
+	probe := time.Since(s.engAt) > ttl && !s.engProbing
+	if probe {
+		s.engProbing = true
+	}
+	s.engMu.Unlock()
+	if probe {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		up := s.runner.engineUp(c, set)
+		cancel()
+		s.engMu.Lock()
+		if s.engJob == job.ID {
+			s.engHealthy, s.engAt = up, time.Now()
+		}
+		s.engProbing = false
+		s.engMu.Unlock()
+	}
+	s.engMu.Lock()
+	st.Healthy = s.engHealthy && s.engJob == job.ID
+	s.engMu.Unlock()
 	return st
 }
