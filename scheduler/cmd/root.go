@@ -106,7 +106,7 @@ func NewRootCmd() *cobra.Command {
 	stepExec.Flags().StringVar(&seEnv, "env-file", "", "JSON file holding the environment")
 	stepExec.Flags().IntVar(&seMax, "max-seconds", 0, "end the command after this long (0: no limit)")
 	root.AddCommand(stepExec)
-	root.AddCommand(mcpbridge.NewCmd(base))
+	root.AddCommand(mcpbridge.NewCmd(base, func() *apiclient.Machines { return machines }, func() string { return target.Name }))
 	root.AddCommand(client.Commands(base, fleetOf, func() *apiclient.Machines { return machines })...)
 
 	conf := &cobra.Command{Use: "config", Short: "Write or check the configuration file"}
