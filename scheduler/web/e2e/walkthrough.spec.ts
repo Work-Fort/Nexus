@@ -1,6 +1,6 @@
 // A walk through the whole page in a real browser, one step after another, against a real
 // daemon over the fake machine. Every step leaves a screenshot in e2e/screenshots/.
-import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -2536,4 +2536,126 @@ test("48 usage: the report from the ledger, and the kind of a job", async ({ pag
     }
   }
   expect(found).toEqual([]);
+});
+
+// The Output panel of the job view reads a job's logs and files, and exists only while the
+// daemon serves outputs: the shared daemon does not, a second one does.
+test("49 job output: step log, follow, files, engine log", async ({ page }) => {
+  test.setTimeout(240_000);
+  // off: no word about it on the page
+  await d.submit(jobDoc("off1", "baseline", 0, "--spans", "2"));
+  await d.waitJob("off1", "done");
+  await open(page, "#/job/off1");
+  await expect(card(page, "Steps")).toContainText("01-fake-exp1");
+  await expect(page.locator("[data-card='outputs']")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Step log");
+
+  const o = await Daemon.create({ outputs: true, engine: true });
+  try {
+    const go = async (hash: string) => {
+      await page.goto(o.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    };
+    const outputs = page.locator("[data-card='outputs']");
+    const tab = (name: string) => outputs.locator(`button[role='tab'][aria-controls='${name}']`);
+
+    await o.submit(jobDoc("out1", "baseline", 0, "--spans", "2"));
+    await o.waitJob("out1", "done");
+    writeFileSync(join(o.dir, "results", "out1", "blob.bin"), Buffer.from([97, 0, 98]));
+    writeFileSync(join(o.dir, "results", "secret.txt"), "TOPSECRET");
+    symlinkSync(join(o.dir, "results", "secret.txt"), join(o.dir, "results", "out1", "escape.txt"));
+
+    // the step log of a finished job, from the end
+    await go("#/job/out1");
+    await expect(outputs).toBeVisible();
+    await expect(outputs.locator("[data-field='step-log']")).toContainText("PRIVATE tool output stays in the step log");
+    await expect(outputs.locator("[data-field='log-step']")).toHaveValue("01-fake-exp1");
+    await expect(outputs.locator("[data-field='log-note']")).toContainText("log");
+    // the results table still holds numbers only, and the log is in its own panel
+    await expect(card(page, "Results")).not.toContainText("PRIVATE");
+    await shot(page, "49a-job-output-log");
+
+    // files: the directory, a step directory, a text file, a file that is not text, a link
+    await tab("files").click();
+    const list = outputs.locator("[data-field='files-list']");
+    await expect(list.locator("tr[data-entry='01-fake-exp1.log']")).toBeVisible();
+    await expect(list.locator("tr[data-entry='01-fake-exp1'] button")).toBeVisible();
+    await expect(list.locator("tr[data-entry='escape.txt']")).toHaveAttribute("data-kind", "link");
+    await expect(list.locator("tr[data-entry='escape.txt'] button")).toHaveCount(0);
+    await list.locator("tr[data-entry='01-fake-exp1'] button").click();
+    await expect(outputs.locator("[data-field='files-path']")).toContainText("01-fake-exp1");
+    await list.locator("tr[data-entry='invocations'] button").click();
+    await expect(outputs.locator("[data-field='file-view']")).not.toBeEmpty();
+    await expect(outputs.locator("[data-field='file-view-path']")).toHaveText("01-fake-exp1/invocations");
+    await shot(page, "49b-job-output-file");
+    await outputs.locator("[data-action='files-root']").click();
+    expectProblems(/415/);
+    await list.locator("tr[data-entry='blob.bin'] button").click();
+    await expect(outputs.locator("[data-field='file-binary']")).toContainText("not text");
+    await expect(outputs.locator("[data-action='file-raw']")).toHaveAttribute("href", /raw=1/);
+    const raw = await page.request.get(o.url + (await outputs.locator("[data-action='file-raw']").getAttribute("href"))!);
+    expect((await raw.body()).length).toBe(3);
+    await shot(page, "49c-job-output-binary");
+    await outputs.locator("[data-action='file-close']").click();
+    await expect(outputs.locator("[data-field='file-view-card']")).toHaveCount(0);
+
+    // follow: a running step's log grows, and the follow ends with the step
+    const hold = join(o.dir, "hold-out");
+    writeFileSync(hold, "");
+    await o.submit(jobDoc("out2", "baseline", 0, "--spans", "3", "--sleep", "0.2", "--hold", hold));
+    await o.waitJob("out2", "running");
+    const logFile = join(o.dir, "results", "out2", "01-fake-exp1.log");
+    for (let i = 0; i < 50 && !existsSync(logFile); i++) await page.waitForTimeout(100);
+    await go("#/job/out2");
+    await expect(outputs.locator("[data-field='step-log']")).toBeVisible();
+    await outputs.locator("[data-action='log-follow']").click();
+    await expect(outputs.locator("[data-field='step-log']")).toHaveAttribute("data-following", "true");
+    appendFileSync(logFile, "grown line one\n");
+    await expect(outputs.locator("[data-field='step-log']")).toContainText("grown line one");
+    appendFileSync(logFile, "grown line two\n");
+    await expect(outputs.locator("[data-field='step-log']")).toContainText("grown line two");
+    await shot(page, "49d-job-output-following");
+    unlinkSync(hold);
+    await o.waitJob("out2", "done");
+    await expect(outputs.locator("[data-action='log-follow']")).toBeVisible(); // the stream ended with the step
+    await expect(outputs.locator("[data-field='log-note']")).toContainText("follow ended");
+    await expect(outputs.locator("[data-field='step-log']")).toHaveAttribute("data-following", "false");
+
+    // the engine's journal, while the engine runs for a job
+    writeFileSync(join(o.dir, "machine", "engine_log"), "engine: loading\nengine: ready\n");
+    const hold2 = join(o.dir, "hold-eng");
+    writeFileSync(hold2, "");
+    await o.submit({ id: "out3", owner: "walk", priority: 5, server: ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold2] }] });
+    await o.waitQueue("the engine runs for out3", (q) => q.engine?.job === "out3" && q.engine?.healthy === true);
+    await go("#/job/out3");
+    await tab("engine").click();
+    await expect(outputs.locator("[data-field='engine-log']")).toContainText("engine: ready");
+    await shot(page, "49e-job-output-engine");
+    unlinkSync(hold2);
+    await o.waitJob("out3", "done");
+    const gone = await o.waitQueue("the engine is gone", (q) => !q.engine);
+    expect(gone.engine).toBeUndefined();
+    await go("#/job/out3");
+    await expect(tab("engine")).toHaveCount(0); // its engine no longer runs
+
+    // names and contrast
+    await go("#/job/out1");
+    await tab("files").click();
+    await expect(outputs.locator("[data-field='files-list']")).toBeVisible();
+    const found: string[] = [];
+    for (const [w, h] of [[1360, 900], [420, 900]]) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        await page.waitForTimeout(400);
+        for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+          for (const n of v.nodes) found.push(`output ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+      }
+    }
+    expect(found).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+  } finally {
+    await page.goto("about:blank"); // the page must not poll a daemon that is going away
+    await o.stop();
+  }
 });

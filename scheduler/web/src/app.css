@@ -1913,6 +1913,7 @@ void-toast-container.ls-notes void-toast {
 
 .ls-usage-date input,
 .ls-usage-date select,
+.ls-tab select,
 .ls-panel-head select {
   font: inherit;
   color: var(--void-color-text);
@@ -2098,4 +2099,26 @@ void-toast-container.ls-notes void-toast {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
   }
+}
+
+/* the job's output: a log or a file in a scrolling frame, and the path above the files */
+.ls-outlog {
+  max-height: 24rem;
+  min-height: 6rem;
+  overflow: auto;
+}
+
+.ls-crumbs {
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-2);
+}
+
+.ls-tab input[type="checkbox"] {
+  accent-color: var(--void-color-primary, currentColor);
+}
+
+/* a name that opens a file or a folder keeps to the left, also where a table is shown as cards */
+.ls-cards td button.ls-linkbutton {
+  text-align: left;
+  justify-self: start;
 }

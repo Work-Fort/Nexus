@@ -5,7 +5,7 @@
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
 // f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden), s-engine (a job on the llama-server engine, 1440 and 390, light and dark: s-engine-1-queue, the queue page while the job runs: "Gufo stopped", "llama-server running for job ..." with the image tag and a green health dot, and a second engine job pending with its flags; s-engine-2-job, that job's view with Engine as the server fact, the flags with the model paths relative to the models root, the engine image and the engine's command line), s-engine-env (a job on an engine configured by environment variables, 1440 and 390, light and dark: s-engine-env-1-queue, the queue page while the job runs: "Gufo stopped", "env-engine running for job ..." with the tag and a health dot, the pending row with models_dir and NAME=value settings, and "1 server change ahead"; s-engine-env-2-job, the job view with Engine as the server fact (models_dir and the NAME=value settings), the read-only mounts, the served model name, the image, and the variables the engine runs with; s-engine-env-3-submit, the submit page with the help and the example button for each configured engine), s-engine-stop (an engine's container that outlives its unit, 1440 and 390, light and dark: s-engine-stop-1-forced, the job view with Engine stop saying the container survived podman stop and was removed by force, with its name; s-engine-stop-2-halt, the queue page halted with engine_stop_failed, the container named and the note that Gufo was not started; s-engine-stop-3-failed-job, that job's view with Engine stop in the error colour; s-engine-stop-4-removal-listed, the queue page after the halt was cleared, with the Gufo card listing the container the queue removed), s-history-engine-stop (the History list with one job each for a failed, a forced and a clean engine stop and a plain done job: engine stop failed in the error colour, engine forced to stop in the warning colour, nothing for the others).
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { scenes } from "./usagefixtures";
@@ -593,6 +593,102 @@ test("screens usage", async ({ browser }) => {
       }
     }
   } finally {
+    await s.stop();
+  }
+});
+
+// s-outputs: the job view's Output panel (outputs.serve on), 1440 and 390, light and dark:
+// s-outputs-1-log (a finished step's log, from its end), s-outputs-2-files (the results
+// directory: folders, files, a link that is shown and cannot be opened), s-outputs-3-file (a
+// result file open), s-outputs-4-follow (a running step's log being followed, with the stop
+// button), s-outputs-5-engine (the engine's journal while its engine runs), s-outputs-6-off
+// (the same job view on a daemon with outputs off: no panel, no word about it).
+test("screens outputs", async ({ browser }) => {
+  test.setTimeout(600_000);
+  mkdirSync(shots, { recursive: true });
+  const s = await Daemon.create({ outputs: true, engine: true });
+  const off = await Daemon.create();
+  const take = async (d: Daemon, name: string, hash: string, fn?: (p: import("@playwright/test").Page) => Promise<void>) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(d.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await page.waitForTimeout(1200);
+      await fn?.(page);
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  const outputs = (p: import("@playwright/test").Page) => p.locator("[data-card='outputs']");
+  const tab = (p: import("@playwright/test").Page, name: string) => outputs(p).locator(`button[role='tab'][aria-controls='${name}']`);
+  try {
+    // a finished job whose step wrote a longer log, a progress file, an aggregate log and a link
+    await s.submit(jobDoc("bench-a", "baseline", 0, "--spans", "3"));
+    await s.waitJob("bench-a", "done");
+    const dir = join(s.dir, "results", "bench-a");
+    const lines = ["loading the model", "model loaded in 41.2 s", ...Array.from({ length: 40 }, (_, i) => `case ${i + 1} of 40: prompt 4096 tokens, 128 generated, ttft 0.${String(300 + i * 7).padStart(3, "0")} s`), "all cases done"];
+    writeFileSync(join(dir, "01-fake-exp1.log"), lines.join("\n") + "\n");
+    writeFileSync(join(dir, "01-fake-exp1", "progress.json"), JSON.stringify({ done: 40, total: 40, unit: "cases" }, null, 1) + "\n");
+    writeFileSync(join(dir, "aggregate.log"), "case,ttft_s,tokens\n" + Array.from({ length: 12 }, (_, i) => `${i + 1},0.${300 + i * 7},128`).join("\n") + "\n");
+    symlinkSync(join(dir, "01-fake-exp1"), join(dir, "latest"));
+    await take(s, "s-outputs-1-log", "#/job/bench-a", async (p) => {
+      await expect(outputs(p).locator("[data-field='step-log']")).toContainText("all cases done");
+      await outputs(p).scrollIntoViewIfNeeded();
+    });
+    await take(s, "s-outputs-2-files", "#/job/bench-a", async (p) => {
+      await tab(p, "files").click();
+      await expect(outputs(p).locator("[data-field='files-list'] tr[data-entry='latest']")).toHaveAttribute("data-kind", "link");
+      await outputs(p).scrollIntoViewIfNeeded();
+    });
+    await take(s, "s-outputs-3-file", "#/job/bench-a", async (p) => {
+      await tab(p, "files").click();
+      await outputs(p).locator("tr[data-entry='aggregate.log'] button").click();
+      await expect(outputs(p).locator("[data-field='file-view']")).toContainText("ttft_s");
+      await outputs(p).scrollIntoViewIfNeeded();
+    });
+
+    // a running step is followed; then an engine job whose journal is read
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await s.submit(jobDoc("bench-b", "baseline", 0, "--spans", "3", "--sleep", "0.2", "--hold", hold));
+    await s.waitJob("bench-b", "running");
+    const logB = join(s.dir, "results", "bench-b", "01-fake-exp1.log");
+    for (let i = 0; i < 50 && !existsSync(logB); i++) await new Promise((r) => setTimeout(r, 100));
+    appendFileSync(logB, lines.slice(0, 20).join("\n") + "\n");
+    await take(s, "s-outputs-4-follow", "#/job/bench-b", async (p) => {
+      await outputs(p).locator("[data-action='log-follow']").click();
+      await expect(outputs(p).locator("[data-action='log-stop']")).toBeVisible();
+      appendFileSync(logB, `case ${21 + Math.floor(Math.random() * 1000)} of 40: following\n`);
+      await expect(outputs(p).locator("[data-field='step-log']")).toContainText("following");
+      await outputs(p).scrollIntoViewIfNeeded();
+    });
+    unlinkSync(hold);
+    await s.waitJob("bench-b", "done");
+
+    writeFileSync(join(s.dir, "machine", "engine_log"), ["2030-05-04T10:00:01+0200 engine[1]: loading weights", "2030-05-04T10:00:19+0200 engine[1]: weights loaded, 9.4 GiB", "2030-05-04T10:00:20+0200 engine[1]: listening on 0.0.0.0:8080", "2030-05-04T10:00:41+0200 engine[1]: request 1 done in 1.9 s"].join("\n") + "\n");
+    const hold2 = join(s.dir, "hold2");
+    writeFileSync(hold2, "");
+    await s.submit({ id: "bench-eng", owner: "walk", priority: 5, server: ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold2] }] });
+    await s.waitQueue("the engine runs", (q) => q.engine?.job === "bench-eng" && q.engine?.healthy === true);
+    await take(s, "s-outputs-5-engine", "#/job/bench-eng", async (p) => {
+      await tab(p, "engine").click();
+      await expect(outputs(p).locator("[data-field='engine-log']")).toContainText("weights loaded");
+      await outputs(p).scrollIntoViewIfNeeded();
+    });
+    unlinkSync(hold2);
+    await s.waitJob("bench-eng", "done");
+
+    await off.submit(jobDoc("bench-a", "baseline", 0, "--spans", "3"));
+    await off.waitJob("bench-a", "done");
+    await take(off, "s-outputs-6-off", "#/job/bench-a", async (p) => {
+      await expect(p.locator("[data-card='steps']")).toBeVisible();
+      await expect(p.locator("[data-card='outputs']")).toHaveCount(0);
+    });
+  } finally {
+    await off.stop();
     await s.stop();
   }
 });

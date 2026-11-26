@@ -119,8 +119,14 @@ export function App() {
         </Switch>
 
         <p class="ls-foot">
-          This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on
-          the test machine.
+          <Show
+            when={queue()?.outputs_enabled}
+            fallback={<>This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on the test machine.</>}
+          >
+            <span data-field="outputs-note">
+              This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address. The results tables show numbers, booleans and short ids only.
+            </span>
+          </Show>
           <Show when={queue()?.version}>
             {" "}
             <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">

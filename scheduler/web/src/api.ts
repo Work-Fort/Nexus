@@ -330,6 +330,7 @@ export interface QueueState {
   halted_detail?: string; // what the code does not say: for engine_stop_failed, the container that could not be removed
   engine_sweeps?: ContainerSweep[]; // containers of an engine no job owned that the queue removed lately, newest first
   open_listen: boolean;
+  outputs_enabled?: boolean; // the daemon serves job logs and result files (outputs.serve)
   machine?: string; // machine.name
   seq: number;
   installed: string; // "baseline", "variant", "state" or "foreign"
@@ -516,9 +517,11 @@ export interface DryRun {
 
 export class ApiError extends Error {
   problems: string[];
-  constructor(message: string, problems: string[] = []) {
+  status: number;
+  constructor(message: string, problems: string[] = [], status = 0) {
     super(message);
     this.problems = problems;
+    this.status = status;
   }
 }
 
@@ -538,9 +541,55 @@ async function call<T>(method: string, path: string, body?: string, signal?: Abo
   }
   if (!resp.ok) {
     const problems = Array.isArray(data?.errors) ? data.errors.map((e: any) => String(e.message ?? "")).filter(Boolean) : [];
-    throw new ApiError(String(data?.detail ?? data?.title ?? `The daemon answered ${resp.status}.`), problems);
+    throw new ApiError(String(data?.detail ?? data?.title ?? `The daemon answered ${resp.status}.`), problems, resp.status);
   }
   return data as T;
+}
+
+// The output endpoints (outputs.serve): text, with where it lies in the headers.
+export interface OutputEntry {
+  name: string;
+  kind: "file" | "dir" | "link" | "other";
+  size?: number;
+  modified: string;
+}
+
+export interface OutputListing {
+  path: string;
+  kind: "dir" | "file";
+  entry?: OutputEntry;
+  entries: OutputEntry[];
+  truncated: boolean;
+}
+
+export interface TextRead {
+  text: string;
+  size: number;
+  offset: number;
+  next: number;
+  truncated: boolean;
+}
+
+async function failure(resp: Response): Promise<ApiError> {
+  let data: any = null;
+  try {
+    data = JSON.parse(await resp.text());
+  } catch {
+    /* not JSON */
+  }
+  return new ApiError(String(data?.detail ?? data?.title ?? `The daemon answered ${resp.status}.`), [], resp.status);
+}
+
+async function textCall(path: string): Promise<TextRead> {
+  let resp: Response;
+  try {
+    resp = await fetch(path);
+  } catch {
+    throw new ApiError("The daemon cannot be reached.");
+  }
+  if (!resp.ok) throw await failure(resp);
+  const num = (h: string) => Number(resp.headers.get(h) ?? 0);
+  return { text: await resp.text(), size: num("X-Output-Size"), offset: num("X-Output-Offset"), next: num("X-Output-Next"), truncated: resp.headers.get("X-Output-Truncated") === "true" };
 }
 
 // GET /v1/usage: the machine-hours report. All times are seconds; a lane's wall_s is its
@@ -632,7 +681,38 @@ function usageQuery(from: string, to: string, machine: string, extra: Record<str
   return s ? "?" + s : "";
 }
 
+// followLog streams a step's log: onText gets each piece as it arrives. It resolves when the
+// daemon ends the stream (the step is over and the log read, or the log was idle) or the signal aborts.
+async function followLog(id: string, step: string, tail: number, onText: (t: string) => void, signal: AbortSignal): Promise<void> {
+  let resp: Response;
+  try {
+    resp = await fetch(`${job(id)}/steps/${encodeURIComponent(step)}/log?follow=1&tail=${tail}`, { signal });
+  } catch (e) {
+    if (signal.aborted) return;
+    throw new ApiError("The daemon cannot be reached.");
+  }
+  if (!resp.ok) throw await failure(resp);
+  const reader = resp.body!.getReader();
+  const dec = new TextDecoder();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      onText(dec.decode(value, { stream: true }));
+    }
+  } catch (e) {
+    if (!signal.aborted) throw new ApiError("The stream was cut.");
+  }
+}
+
 export const api = {
+  stepLog: (id: string, step: string, tail: number) => textCall(`${job(id)}/steps/${encodeURIComponent(step)}/log?tail=${tail}`),
+  followLog,
+  files: (id: string, path: string) => call<OutputListing>("GET", `${job(id)}/files?path=${encodeURIComponent(path)}`),
+  fileRead: (id: string, path: string, o: { tail?: number; decompress?: boolean } = {}) =>
+    textCall(`${job(id)}/files/content?path=${encodeURIComponent(path)}${o.tail ? "&tail=" + o.tail : ""}${o.decompress ? "&decompress=1" : ""}`),
+  fileRawUrl: (id: string, path: string) => `${job(id)}/files/content?raw=1&path=${encodeURIComponent(path)}`,
+  engineLog: (id: string, tail: number) => textCall(`${job(id)}/engine-log?tail=${tail}`),
   queue: () => call<QueueState>("GET", "/v1/queue"),
   order: () => call<{ jobs: QueueEntry[] }>("GET", "/v1/queue/order"),
   finished: (limit: number) => call<{ jobs: JobSummary[]; total: number }>("GET", `/v1/jobs?state=done,failed,cancelled&limit=${limit}`),

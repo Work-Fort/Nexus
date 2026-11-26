@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { api, ApiError, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
+import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, resourceYieldWords, size, waitingWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
@@ -554,6 +555,8 @@ export function JobView(props: { id: string }) {
                 </void-table>
               </Show>
             </Panel>
+
+            <JobOutputs job={j()} />
 
             <Show when={gpuSteps().length > 0}>
               <Panel card="gpu-clocks" count={gpuSteps().length} title="GPU clocks" flush meta="MHz read at 1 Hz">
