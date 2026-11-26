@@ -17,6 +17,11 @@ type HealthRow struct {
 	Machine string `json:"machine,omitempty"` // machine.name as the daemon reports it
 	Queue   string `json:"queue,omitempty"`   // idle, running, paused or halted
 	Version string `json:"version,omitempty"`
+	// Job is the job running now, with its step; Pending counts the jobs waiting in the
+	// main lane; ReservedFor is the owner a reservation holds the main lane for.
+	Job         string `json:"job,omitempty"`
+	Pending     int    `json:"pending"`
+	ReservedFor string `json:"reserved_for,omitempty"`
 }
 
 // QueueSummary says what a queue is doing: a state word and, when a job runs, its id and step.
@@ -50,14 +55,21 @@ func Health(ctx context.Context, ms []Machine, def string) []HealthRow {
 		if r.Err != nil {
 			row.Health = "down: " + Down(r.Err)
 		} else {
-			var q domain.QueueState
+			var q struct {
+				domain.QueueState
+				Reservation *domain.Reservation `json:"reservation"`
+			}
 			if err := json.Unmarshal(r.Body, &q); err != nil {
 				row.Health = "down: the answer is not understood"
 			} else {
 				row.Health = "up"
 				row.Machine = q.Machine
-				row.Queue, _ = QueueSummary(q)
+				row.Queue, row.Job = QueueSummary(q.QueueState)
 				row.Version = q.Version
+				row.Pending = q.Counts["pending"]
+				if q.Reservation != nil {
+					row.ReservedFor = q.Reservation.Owner
+				}
 			}
 		}
 		rows[i] = row

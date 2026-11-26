@@ -2805,3 +2805,99 @@ test("50 engine states: made, verified, picked on the submit page with overrides
     await s.stop();
   }
 });
+
+test("51 two machines: the selector and the Machines screen, a peer's queue read through this daemon, read-only, and a peer that is down", async ({ page }) => {
+  expectProblems(/403/, /502/); // a write refused by the read-only proxy and a peer that is down are the point
+  const periph = await Daemon.create({ name: "periph-box" });
+  const head = await Daemon.create({ name: "head-box", peers: [{ name: "periph", url: periph.url }] });
+  const alone = await Daemon.create({ name: "alone-box" });
+  const goto = async (url: string) => {
+    await page.goto(url);
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+  };
+  try {
+    // a daemon with no peers shows no selector and no Machines link
+    await goto(alone.url + "/ui/");
+    await expect(page.locator("[data-field='machine-select']")).toHaveCount(0);
+    await expect(page.locator("[data-action='machines']")).toHaveCount(0);
+    await expect(page.locator("[data-field='machine-name']")).toHaveText("alone-box");
+
+    // the head's page offers both machines
+    const hold = join(periph.dir, "hold");
+    writeFileSync(hold, "");
+    await periph.submit({ id: "far-run", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold] }] });
+    await periph.submit(jobDoc("far-next", "baseline", 0, "--spans", "1"));
+    await periph.waitQueue("far-run running", (q) => q.current_job === "far-run");
+    await goto(head.url + "/ui/#/machines");
+    const select = page.locator("[data-field='machine-select']");
+    await expect(select.locator("option")).toHaveText(["head-box", "periph"]);
+    await expect(select).toHaveValue("");
+    const cardOf = (name: string) => page.locator(`[data-card='machine'][data-machine='${name}']`);
+    await expect(cardOf("head-box")).toContainText("shown now");
+    await expect(cardOf("periph").locator("[data-field='machine-state']")).toContainText("running");
+    await expect(cardOf("periph").locator("[data-field='machine-job']")).toContainText("far-run");
+    await expect(cardOf("periph").locator("[data-field='machine-pending']")).toHaveText("1");
+    await shot(page, "51a-machines");
+
+    // the peer's queue, read through the head: its job, its machine name, a read-only note
+    await select.selectOption("periph");
+    await expect(page).toHaveURL(/\?machine=periph/);
+    await expect(page.locator("[data-card='viewing-peer']")).toContainText("read-only");
+    await expect(page.locator("[data-card='running']")).toContainText("far-run");
+    await expect(page.locator("[data-card='pending']")).toContainText("far-next");
+    await expect(page.locator(".ls-pagehead h1").first()).toHaveText("periph-box"); // the peer's own name, not this daemon's address
+    await shot(page, "51b-peer-queue");
+    await page.goto(head.url + "/ui/?machine=periph#/job/far-run");
+    await expect(page.locator(".ls-pagehead h1")).toContainText("far-run");
+    await expect(page.locator("[data-card='job']")).toContainText("walk");
+
+    // a write is refused by the proxy, with its reason, and the peer's job is untouched
+    const refused = await page.evaluate(async () => {
+      const r = await fetch("/v1/peers/periph/v1/jobs/far-next/cancel", { method: "POST" });
+      return { status: r.status, body: await r.text() };
+    });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toContain("read-only");
+    expect((await periph.api("GET", "/v1/jobs/far-next")).state).toBe("pending");
+
+    // back to the head's own queue
+    await goto(head.url + "/ui/#/machines");
+    await page.locator("[data-field='machine-select']").selectOption("periph");
+    await page.locator("[data-field='machine-select']").selectOption("");
+    await expect(page).not.toHaveURL(/machine=/);
+    await expect(page.locator("[data-card='viewing-peer']")).toHaveCount(0);
+
+    // the peer goes down: its card says so, and the selector still offers it
+    unlinkSync(hold);
+    await periph.waitJob("far-next", "done");
+    await periph.stop();
+    await goto(head.url + "/ui/#/machines");
+    await expect(cardOf("periph").locator("[data-field='machine-state']")).toContainText("down");
+    await expect(cardOf("periph").locator("[data-field='machine-down']")).toContainText("not reachable");
+    await expect(cardOf("periph").locator("[data-action='show-machine']")).toBeDisabled();
+    await shot(page, "51c-peer-down");
+
+    // the pages pass the accessibility rules at two sizes in both themes
+    const found: string[] = [];
+    for (const hash of ["#/machines", "#/"]) {
+      await goto(head.url + "/ui/" + hash);
+      for (const [w, h] of [[1360, 900], [420, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const theme of ["light", "dark"]) {
+          await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+          await page.waitForTimeout(400);
+          for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+            for (const n of v.nodes) found.push(`${hash} ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+        }
+        const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+        if (!fits) found.push(`${hash} ${w}: the page scrolls sideways`);
+      }
+    }
+    expect(found).toEqual([]);
+  } finally {
+    await page.goto("about:blank");
+    await alone.stop();
+    await head.stop();
+    await periph.stop().catch(() => undefined);
+  }
+});

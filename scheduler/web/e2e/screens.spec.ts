@@ -738,3 +738,48 @@ test("screens outputs", async ({ browser }) => {
     await s.stop();
   }
 });
+
+// u-machines (two machines, 1440 and 390, light and dark): u-machines-1-overview, the Machines
+// screen: this machine with a job running and a reservation, a peer with a job running and one
+// pending, and a peer that is down; u-machines-2-peer-queue, the queue page of the peer read
+// through this daemon, with the read-only note and the selector on it; u-machines-3-peer-job,
+// a job of the peer.
+test("screens machines", async ({ browser }) => {
+  test.setTimeout(600_000);
+  mkdirSync(shots, { recursive: true });
+  const periph = await Daemon.create({ name: "periph-box" });
+  const head = await Daemon.create({ name: "head-box", peers: [{ name: "periph", url: periph.url }, { name: "spare", url: "http://127.0.0.1:9" }] });
+  const take = async (name: string, hash: string) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(head.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await page.waitForTimeout(1800);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  try {
+    const hold = join(periph.dir, "hold");
+    const holdHead = join(head.dir, "hold");
+    writeFileSync(hold, "");
+    writeFileSync(holdHead, "");
+    await periph.submit({ id: "split-run", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold] }] });
+    await periph.submit(jobDoc("split-next", "baseline", 0, "--spans", "2"));
+    await head.submit({ id: "serve-run", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", holdHead] }] });
+    await head.api("POST", "/v1/queue/reservation", { owner: "kaz", minutes: 90, note: "two-machine run" });
+    await periph.waitQueue("split-run running", (q) => q.current_job === "split-run");
+    await head.waitQueue("serve-run running", (q) => q.current_job === "serve-run");
+    await take("u-machines-1-overview", "#/machines");
+    await take("u-machines-2-peer-queue", "?machine=periph#/");
+    await take("u-machines-3-peer-job", "?machine=periph#/job/split-run");
+    unlinkSync(hold);
+    unlinkSync(holdHead);
+  } finally {
+    await head.stop();
+    await periph.stop();
+  }
+});

@@ -1,7 +1,8 @@
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { duration, unitWord } from "./format";
-import { api, ApiError, type JobSummary, type QueueEntry, type QueueState } from "./api";
+import { api, ApiError, type JobSummary, type PeerList, type QueueEntry, type QueueState } from "./api";
+import { viewing } from "./machine";
 
 export const [queue, setQueue] = createSignal<QueueState | null>(null);
 // The job lists are reconciled by id, so a row on the page stays the same element when the
@@ -34,6 +35,16 @@ export function setHistoryShown(n: number) {
   void refresh().catch(() => undefined);
 }
 export const [online, setOnline] = createSignal(true);
+// The peers of the daemon that serves this page (empty when it has none), read from that
+// daemon whichever machine is shown. The selector and the Machines screen show them.
+export const [peers, setPeers] = createSignal<PeerList | null>(null);
+export async function loadPeers() {
+  try {
+    setPeers(await api.peers());
+  } catch {
+    /* an older daemon has no peers route: the page then has one machine */
+  }
+}
 // seq changes whenever the queue does; views that show one job reload on it.
 export const [seq, setSeq] = createSignal(0);
 export const [now, setNow] = createSignal(Date.now());
@@ -155,7 +166,8 @@ export async function refresh() {
   const current = q.seq >= newest;
   if (current) {
     newest = q.seq;
-    checkBuild(q.ui_build);
+    // a peer serves its own build of the page, not the one this page runs: nothing to compare
+    if (!viewing) checkBuild(q.ui_build);
     setQueue(q);
     setSeq(q.seq);
     setOnline(true);

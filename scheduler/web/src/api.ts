@@ -1,4 +1,5 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
+import { at } from "./machine";
 
 export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; env?: Record<string, string | number>; models_dir?: string; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
 
@@ -564,10 +565,10 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: string, signal?: AbortSignal): Promise<T> {
+async function call<T>(method: string, path: string, body?: string, signal?: AbortSignal, own = false): Promise<T> {
   let resp: Response;
   try {
-    resp = await fetch(path, { method, body, signal, headers: body === undefined ? {} : { "Content-Type": "application/json" } });
+    resp = await fetch(own ? path : at(path), { method, body, signal, headers: body === undefined ? {} : { "Content-Type": "application/json" } });
   } catch {
     throw new ApiError("The daemon cannot be reached.");
   }
@@ -622,7 +623,7 @@ async function failure(resp: Response): Promise<ApiError> {
 async function textCall(path: string): Promise<TextRead> {
   let resp: Response;
   try {
-    resp = await fetch(path);
+    resp = await fetch(at(path));
   } catch {
     throw new ApiError("The daemon cannot be reached.");
   }
@@ -725,7 +726,7 @@ function usageQuery(from: string, to: string, machine: string, extra: Record<str
 async function followLog(id: string, step: string, tail: number, onText: (t: string) => void, signal: AbortSignal): Promise<void> {
   let resp: Response;
   try {
-    resp = await fetch(`${job(id)}/steps/${encodeURIComponent(step)}/log?follow=1&tail=${tail}`, { signal });
+    resp = await fetch(at(`${job(id)}/steps/${encodeURIComponent(step)}/log?follow=1&tail=${tail}`), { signal });
   } catch (e) {
     if (signal.aborted) return;
     throw new ApiError("The daemon cannot be reached.");
@@ -744,13 +745,32 @@ async function followLog(id: string, step: string, tail: number, onText: (t: str
   }
 }
 
+// GET /v1/peers: this daemon's peers with their health. self is this machine's name.
+export interface PeerRow {
+  name: string;
+  health: string; // "up" or "down: reason"
+  machine?: string; // machine.name as the peer reports it
+  queue?: string; // idle, running, paused or halted
+  version?: string;
+  job?: string;
+  pending: number;
+  reserved_for?: string;
+}
+export interface PeerList {
+  self: string;
+  allow_write: boolean;
+  peers: PeerRow[];
+}
+
 export const api = {
+  peers: () => call<PeerList>("GET", "/v1/peers", undefined, undefined, true),
+  ownQueue: () => call<QueueState>("GET", "/v1/queue", undefined, undefined, true),
   stepLog: (id: string, step: string, tail: number) => textCall(`${job(id)}/steps/${encodeURIComponent(step)}/log?tail=${tail}`),
   followLog,
   files: (id: string, path: string) => call<OutputListing>("GET", `${job(id)}/files?path=${encodeURIComponent(path)}`),
   fileRead: (id: string, path: string, o: { tail?: number; decompress?: boolean } = {}) =>
     textCall(`${job(id)}/files/content?path=${encodeURIComponent(path)}${o.tail ? "&tail=" + o.tail : ""}${o.decompress ? "&decompress=1" : ""}`),
-  fileRawUrl: (id: string, path: string) => `${job(id)}/files/content?raw=1&path=${encodeURIComponent(path)}`,
+  fileRawUrl: (id: string, path: string) => at(`${job(id)}/files/content?raw=1&path=${encodeURIComponent(path)}`),
   engineLog: (id: string, tail: number) => textCall(`${job(id)}/engine-log?tail=${tail}`),
   queue: () => call<QueueState>("GET", "/v1/queue"),
   order: () => call<{ jobs: QueueEntry[] }>("GET", "/v1/queue/order"),
@@ -788,8 +808,8 @@ export const api = {
   usage: (from: string, to: string, machine: string) => call<UsageSummary>("GET", "/v1/usage" + usageQuery(from, to, machine)),
   usageIdle: (from: string, to: string, machine: string) =>
     call<{ intervals: UsageInterval[] }>("GET", "/v1/usage/intervals" + usageQuery(from, to, machine, { lane: "main" })),
-  usageCSV: (from: string, to: string, machine: string) => "/v1/usage" + usageQuery(from, to, machine, { format: "csv" }),
-  usageIntervalsCSV: (from: string, to: string, machine: string) => "/v1/usage/intervals" + usageQuery(from, to, machine, { format: "csv" }),
+  usageCSV: (from: string, to: string, machine: string) => at("/v1/usage" + usageQuery(from, to, machine, { format: "csv" })),
+  usageIntervalsCSV: (from: string, to: string, machine: string) => at("/v1/usage/intervals" + usageQuery(from, to, machine, { format: "csv" })),
   rescanDisk: () => call<DiskStatus>("POST", "/v1/disk/scan"),
   unhalt: () => call<QueueState & { message?: string }>("POST", "/v1/queue/unhalt"),
   validate: (doc: string) => call<{ valid: boolean; warnings?: string[] }>("POST", "/v1/jobs/validate", doc),

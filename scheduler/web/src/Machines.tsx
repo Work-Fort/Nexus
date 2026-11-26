@@ -1,0 +1,134 @@
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { api, type PeerRow, type QueueState } from "./api";
+import { viewing, switchMachine } from "./machine";
+import { loadPeers, peers } from "./store";
+import { Empty, Icons, PageHead } from "./ui";
+
+// One machine as the overview shows it: this daemon's own queue, or a peer's as that peer
+// answered this daemon a moment ago.
+interface Card {
+  key: string; // "" for this machine, otherwise the peer's name
+  name: string;
+  up: boolean;
+  why: string;
+  queue: string; // idle, running, paused, halted
+  job: string;
+  pending: number;
+  reservedFor: string;
+  version: string;
+}
+
+const own = (name: string, q: QueueState): Card => ({
+  key: "",
+  name,
+  up: true,
+  why: "",
+  queue: q.halted ? "halted" : q.paused ? "paused" : q.current_job ? "running" : "idle",
+  job: q.current_job ? q.current_job + (q.current_step ? " / " + q.current_step : "") : "",
+  pending: q.counts?.pending ?? 0,
+  reservedFor: q.reservation?.owner ?? "",
+  version: q.version ?? "",
+});
+
+const peer = (p: PeerRow): Card => ({
+  key: p.name,
+  name: p.name,
+  up: p.health === "up",
+  why: p.health.replace(/^down: /, ""),
+  queue: p.queue ?? "",
+  job: p.job ?? "",
+  pending: p.pending,
+  reservedFor: p.reserved_for ?? "",
+  version: p.version ?? "",
+});
+
+// Machines: every machine this daemon knows, in one place. A card says what the machine is
+// doing; "Show this machine" loads the page for it (the selector in the menu does the same).
+export function Machines() {
+  const [self, setSelf] = createSignal<Card | null>(null);
+  const load = async () => {
+    await loadPeers();
+    try {
+      const q = await api.ownQueue();
+      setSelf(own(peers()?.self || q.machine || "this machine", q));
+    } catch {
+      /* the page's own banner says the daemon cannot be reached */
+    }
+  };
+  onMount(() => {
+    void load();
+    const t = setInterval(() => void load(), 5000);
+    onCleanup(() => clearInterval(t));
+  });
+  const cards = () => [...(self() ? [self()!] : []), ...(peers()?.peers ?? []).map(peer)];
+  return (
+    <>
+      <PageHead crumb="Machines" title="Machines">
+        <span class="ls-muted ls-small" data-field="machines-note">
+          Read through this daemon: <span class="ls-mono">{location.host}</span>
+        </span>
+      </PageHead>
+      <Show
+        when={(peers()?.peers.length ?? 0) > 0}
+        fallback={
+          <Show when={self()}>
+            <Empty icon={<Icons.idle />} title="This daemon has no peers.">
+              List the other machines in <span class="ls-mono">peers.list</span> of the daemon's configuration to see them here.
+            </Empty>
+          </Show>
+        }
+      >
+        <div class="ls-resources" data-field="machines">
+          <For each={cards()}>
+            {(c) => (
+              <section class="ls-resource ls-machine-card" data-card="machine" data-machine={c.name} data-status={c.up ? "up" : "down"} data-current={c.key === viewing ? "true" : undefined} aria-label={`Machine ${c.name}`}>
+                <header class="ls-resource-head">
+                  <h3 class="ls-mono">{c.name}</h3>
+                  <span class="ls-grow" />
+                  <span class="ls-state" data-state={!c.up ? "failed" : c.queue === "halted" ? "failed" : c.queue === "paused" ? "paused" : c.queue === "running" ? "running" : "ready"} data-field="machine-state">
+                    <i class="ls-dot" />
+                    {c.up ? c.queue : "down"}
+                  </span>
+                </header>
+                <Show when={c.up} fallback={<p class="ls-muted ls-small" data-field="machine-down">{c.why}</p>}>
+                  <dl class="ls-resource-facts">
+                    <dt>Running</dt>
+                    <dd class="ls-mono ls-small" data-field="machine-job">
+                      {c.job || <span class="ls-muted">nothing</span>}
+                    </dd>
+                    <dt>Pending</dt>
+                    <dd class="ls-num" data-field="machine-pending">
+                      {c.pending}
+                    </dd>
+                    <Show when={c.reservedFor}>
+                      <dt>Reserved</dt>
+                      <dd data-field="machine-reserved">main lane for {c.reservedFor}</dd>
+                    </Show>
+                    <Show when={c.version}>
+                      <dt>Version</dt>
+                      <dd class="ls-mono ls-small">{c.version}</dd>
+                    </Show>
+                  </dl>
+                </Show>
+                <div class="ls-row">
+                  <Show
+                    when={c.key !== viewing}
+                    fallback={
+                      <span class="ls-muted ls-small" data-field="machine-shown">
+                        shown now
+                      </span>
+                    }
+                  >
+                    <void-button data-action="show-machine" size="sm" disabled={!c.up} on:void-click={() => switchMachine(c.key)}>
+                      Show this machine
+                    </void-button>
+                  </Show>
+                </div>
+              </section>
+            )}
+          </For>
+        </div>
+      </Show>
+    </>
+  );
+}

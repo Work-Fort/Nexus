@@ -1,6 +1,8 @@
-import { Match, Show, Switch, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, onCleanup, onMount } from "solid-js";
 import { useTheme } from "@voidable/ui-solid";
-import { follow, newBuild, online, ownBuild, queue, reloadNow, route } from "./store";
+import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, reloadNow, route } from "./store";
+import { switchMachine, viewing } from "./machine";
+import { Machines } from "./Machines";
 import { Main } from "./Main";
 import { JobView } from "./JobView";
 import { Submit } from "./Submit";
@@ -20,7 +22,15 @@ function setTheme(theme: "dark" | "light") {
 
 export function App() {
   const theme = useTheme();
-  onMount(() => onCleanup(follow()));
+  onMount(() => {
+    onCleanup(follow());
+    void loadPeers();
+    const t = setInterval(() => void loadPeers(), 15000);
+    onCleanup(() => clearInterval(t));
+  });
+  // The machines this daemon shows: itself and its peers. Nothing is offered when it has none.
+  const machines = () => (peers()?.peers.length ? [{ key: "", name: peers()!.self || "this machine" }, ...peers()!.peers.map((p) => ({ key: p.name, name: p.name }))] : []);
+  const peerDown = () => viewing !== "" && (peers()?.peers.find((p) => p.name === viewing)?.health ?? "up") !== "up";
   const jobID = () => (route().startsWith("#/job/") ? decodeURIComponent(route().slice(6)) : "");
   const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
 
@@ -32,7 +42,7 @@ export function App() {
             <Icons.logo />
             <span>nexus</span>
           </a>
-          <nav class="ls-navlinks" aria-label="Screens">
+          <nav class="ls-navlinks" aria-label="Screens" data-many={machines().length > 0 ? "true" : undefined}>
             <a href="#/" data-action="queue" aria-current={onQueue() ? "page" : undefined}>
               Queue
             </a>
@@ -45,6 +55,11 @@ export function App() {
             <a href="#/disk" data-action="disk" aria-current={route() === "#/disk" ? "page" : undefined}>
               Disk
             </a>
+            <Show when={machines().length > 0}>
+              <a href="#/machines" data-action="machines" aria-current={route() === "#/machines" ? "page" : undefined}>
+                Machines
+              </a>
+            </Show>
             <a href="#/usage" data-action="usage" aria-current={route() === "#/usage" ? "page" : undefined}>
               Usage
             </a>
@@ -52,7 +67,21 @@ export function App() {
           <span class="ls-grow" />
           <span class="ls-host">
             <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
-            <Show when={queue()?.machine}>
+            <Show when={machines().length > 0}>
+              <label class="ls-machine-pick" title="The machine this page shows; a peer is read through this daemon">
+                <span class="ls-sr">Machine</span>
+                <select data-field="machine-select" aria-label="Machine" on:change={(e) => switchMachine(e.currentTarget.value)}>
+                  <For each={machines()}>
+                    {(m) => (
+                      <option value={m.key} selected={m.key === viewing}>
+                        {m.name}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </label>
+            </Show>
+            <Show when={queue()?.machine && machines().length === 0}>
               <strong class="ls-machine" data-field="machine-name" title="The machine this daemon runs on (machine.name)">
                 {queue()?.machine}
               </strong>
@@ -79,6 +108,15 @@ export function App() {
       <main class="ls-main">
         {/* Notes appear in a strip of their own above the page's head, so they cover nothing that is read. */}
         <void-toast-container position="top-right" class="ls-notes" />
+        <Show when={viewing !== ""}>
+          <void-alert color={peers()?.allow_write ? "info" : "warning"} data-card="viewing-peer">
+            <span>
+              Showing <strong class="ls-mono">{viewing}</strong>, read through <span class="ls-mono">{peers()?.self || location.host}</span>.{" "}
+              {peers()?.allow_write ? "Changes made here go to that machine." : "This view is read-only: open the page of that machine to cancel, submit or reserve."}
+              <Show when={peerDown()}> It does not answer now.</Show>
+            </span>
+          </void-alert>
+        </Show>
         <Show when={!online()}>
           <void-alert color="error">
             <span>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</span>
@@ -112,6 +150,9 @@ export function App() {
           </Match>
           <Match when={route() === "#/disk"}>
             <Disk />
+          </Match>
+          <Match when={route() === "#/machines"}>
+            <Machines />
           </Match>
           <Match when={route() === "#/usage"}>
             <Usage />

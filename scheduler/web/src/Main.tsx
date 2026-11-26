@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
+import { viewing } from "./machine";
 import { PauseControls, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
@@ -1162,7 +1163,7 @@ function Finished() {
 export function Main() {
   return (
     <>
-      <PageHead crumb="Queue" title={location.hostname}>
+      <PageHead crumb="Queue" title={viewing ? (queue()?.machine || viewing) : location.hostname}>
         <Show when={(queue()?.notifications_waiting ?? 0) > 0}>
           <span class="ls-state ls-small ls-muted" data-state="cancelled" data-card="notifications" title="Posts to ntfy that are kept and tried again">
             <i class="ls-dot" />
