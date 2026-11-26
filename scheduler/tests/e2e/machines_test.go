@@ -1,0 +1,210 @@
+package e2e
+
+import (
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// twoMachines starts two daemons that call themselves head and periph, and returns them with
+// the environment of a client that lists both (head is its default).
+func twoMachines(t *testing.T) (head, periph *Daemon, client []string) {
+	t.Helper()
+	head, periph = NewDaemonDir(t), NewDaemonDir(t)
+	head.SetEnv("NEXUS_MACHINE__NAME=head-box")
+	periph.SetEnv("NEXUS_MACHINE__NAME=periph-box")
+	head.AppendConfig("peers:\n  list:\n    - {name: periph, url: \"http://" + periph.addr + "\"}\n    - {name: spare, url: \"http://127.0.0.1:9\"}\n")
+	periph.Start()
+	head.Start()
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "nexus"), 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, "nexus", "machines.yaml"), []byte("default: head\nmachines:\n  - {name: head, url: \"http://"+head.addr+"\"}\n  - {name: periph, url: \"http://"+periph.addr+"\"}\n"), 0o600))
+	client = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_URL=")
+	return head, periph, client
+}
+
+func runClient(t *testing.T, env []string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); ok {
+		return string(out), exit.ExitCode()
+	}
+	must(t, err)
+	return string(out), 0
+}
+
+// One client reaches two daemons: --machine picks one, --machine all lists both with a MACHINE
+// column, and a machine that is down is a row, not a failure.
+func TestClientOverTwoMachines(t *testing.T) {
+	head, periph, env := twoMachines(t)
+	if code, out := periph.API("POST", "/v1/jobs", jobDoc("far1", ram16, 0)); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	periph.WaitJob("far1", "done")
+
+	out, code := runClient(t, env, "list", "--machine", "all")
+	if code != 0 || !strings.Contains(out, "MACHINE") || !strings.Contains(out, "far1") || !strings.Contains(out, "head ") && !strings.Contains(out, "head\t") {
+		t.Fatalf("list --machine all: %d\n%s", code, out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "far1") && !strings.HasPrefix(line, "periph") {
+			t.Errorf("far1 is the periph's job, but the row says: %q", line)
+		}
+	}
+	if out, code := runClient(t, env, "list"); code != 0 || strings.Contains(out, "far1") {
+		t.Errorf("the default machine (head) has no far1: %d\n%s", code, out)
+	}
+	if out, code := runClient(t, env, "--machine", "periph", "list"); code != 0 || !strings.Contains(out, "far1") {
+		t.Errorf("--machine periph: %d\n%s", code, out)
+	}
+	if out, code := runClient(t, env, "status", "--machine", "periph"); code != 0 || !strings.Contains(out, `"machine": "periph-box"`) {
+		t.Errorf("status --machine periph: %d\n%s", code, out)
+	}
+	out, code = runClient(t, env, "machines")
+	if code != 0 || strings.Count(out, "up") < 2 || !strings.Contains(out, "head") {
+		t.Errorf("machines: %d\n%s", code, out)
+	}
+	for _, args := range [][]string{{"status", "--machine", "all"}, {"resources", "--machine", "all"}, {"usage", "--machine", "all"}} {
+		if out, code := runClient(t, env, args...); code != 0 || !strings.Contains(out, "periph") {
+			t.Errorf("%v: %d\n%s", args, code, out)
+		}
+	}
+	if out, code := runClient(t, env, "cancel", "x", "--machine", "all"); code == 0 || !strings.Contains(out, "list, status, usage and resources only") {
+		t.Errorf("a write with all: %d %s", code, out)
+	}
+
+	periph.Stop()
+	out, code = runClient(t, env, "list", "--machine", "all")
+	if code != 0 || !strings.Contains(out, "DOWN") || !strings.Contains(out, "periph") {
+		t.Errorf("list with periph down: %d\n%s", code, out)
+	}
+	if out, code := runClient(t, env, "--machine", "periph", "list"); code == 0 || !strings.Contains(out, "not reachable") {
+		t.Errorf("--machine periph while down: %d %s", code, out)
+	}
+	_ = head
+}
+
+// One MCP bridge serves both daemons: the machines tool lists them with their health, a tool
+// takes a machine argument, and a machine that is down is a tool error.
+func TestMCPOverTwoMachines(t *testing.T) {
+	head, periph, env := twoMachines(t)
+	if code, out := periph.API("POST", "/v1/jobs", jobDoc("far2", ram16, 0)); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	periph.WaitJob("far2", "done")
+	m := head.StartMCPEnv(env)
+
+	list := m.Request("tools/list", nil)
+	tools, _ := list["result"].(map[string]any)["tools"].([]any)
+	names := map[string]bool{}
+	for _, x := range tools {
+		tool := x.(map[string]any)
+		names[tool["name"].(string)] = true
+		props, _ := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
+		if props["machine"] == nil && tool["name"] != "machines" {
+			t.Errorf("tool %v has no machine argument", tool["name"])
+		}
+	}
+	if !names["machines"] || !names["queue_status"] || !names["job_list"] {
+		t.Fatalf("tools: %v", names)
+	}
+
+	res, text, isErr := m.Tool("machines", nil)
+	if isErr || !strings.Contains(text, "periph") {
+		t.Fatalf("machines: %v %s", isErr, text)
+	}
+	rows, _ := res["machines"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("machines: %s", text)
+	}
+	for _, r := range rows {
+		if r.(map[string]any)["health"] != "up" {
+			t.Errorf("health: %v", r)
+		}
+	}
+	if got, _, _ := m.Tool("queue_status", nil); got["machine"] != "head-box" {
+		t.Errorf("default machine: %v", got["machine"])
+	}
+	if got, _, _ := m.Tool("queue_status", map[string]any{"machine": "periph"}); got["machine"] != "periph-box" {
+		t.Errorf("machine periph: %v", got["machine"])
+	}
+	if got, _, _ := m.Tool("job_list", map[string]any{"machine": "periph"}); !strings.Contains(toJSON(got), "far2") {
+		t.Errorf("job_list on periph: %v", got)
+	}
+	if got, _, _ := m.Tool("job_list", nil); strings.Contains(toJSON(got), "far2") {
+		t.Errorf("job_list on head must not have far2: %v", got)
+	}
+	if _, text, isErr := m.Tool("queue_status", map[string]any{"machine": "nope"}); !isErr || !strings.Contains(text, "known: head, periph") {
+		t.Errorf("unknown machine: %v %s", isErr, text)
+	}
+	periph.Stop()
+	res, _, _ = m.Tool("machines", nil)
+	down := 0
+	for _, r := range res["machines"].([]any) {
+		if strings.HasPrefix(r.(map[string]any)["health"].(string), "down: ") {
+			down++
+		}
+	}
+	if down != 1 {
+		t.Errorf("machines with periph down: %v", res)
+	}
+	if got, _, _ := m.Tool("queue_status", nil); got["machine"] != "head-box" {
+		t.Errorf("the default machine still answers: %v", got)
+	}
+}
+
+// The page's route to a peer: GET /v1/peers lists the peers with their health, the peer's own
+// API is forwarded, a write is refused, and a daemon never forwards twice.
+func TestPeerProxyOverTwoDaemons(t *testing.T) {
+	head, periph, _ := twoMachines(t)
+	if code, out := periph.API("POST", "/v1/jobs", jobDoc("far3", ram16, 0)); code != 201 {
+		t.Fatalf("submit: %d %v", code, out)
+	}
+	periph.WaitJob("far3", "done")
+
+	code, got := head.API("GET", "/v1/peers", "")
+	rows, _ := got["peers"].([]any)
+	if code != 200 || got["self"] != "head-box" || got["allow_write"] != false || len(rows) != 2 {
+		t.Fatalf("GET /v1/peers: %d %v", code, got)
+	}
+	byName := map[string]map[string]any{}
+	for _, r := range rows {
+		byName[r.(map[string]any)["name"].(string)] = r.(map[string]any)
+	}
+	if byName["periph"]["health"] != "up" || byName["periph"]["machine"] != "periph-box" || !strings.HasPrefix(byName["spare"]["health"].(string), "down: ") {
+		t.Errorf("peers: %v", byName)
+	}
+	if code, q := head.API("GET", "/v1/peers/periph/v1/queue", ""); code != 200 || q["machine"] != "periph-box" {
+		t.Errorf("forwarded queue: %d %v", code, q)
+	}
+	if code, jobs := head.API("GET", "/v1/peers/periph/v1/jobs", ""); code != 200 || !strings.Contains(toJSON(jobs), "far3") {
+		t.Errorf("forwarded jobs: %d %v", code, jobs)
+	}
+	if code, out := head.API("POST", "/v1/peers/periph/v1/jobs/far3/cancel", ""); code != 403 || !strings.Contains(toJSON(out), "read-only") {
+		t.Errorf("a write through the proxy: %d %v", code, out)
+	}
+	if code, _ := head.API("GET", "/v1/peers/periph/v1/daemon/stop", ""); code != 403 {
+		t.Errorf("daemon route: %d", code)
+	}
+	if code, _ := head.API("GET", "/v1/peers/spare/v1/queue", ""); code != 502 {
+		t.Errorf("a peer that is down: %d", code)
+	}
+	if code, _ := head.API("GET", "/v1/peers/nobody/v1/queue", ""); code != 404 {
+		t.Errorf("an unknown peer: %d", code)
+	}
+	// forwarded once: the peer, which has no peers, answers its own /v1/peers with an empty
+	// list, but a request that carries the via header is refused by either daemon
+	req, _ := http.NewRequest("GET", "http://"+head.addr+"/v1/peers/periph/v1/queue", nil)
+	req.Header.Set("X-Nexus-Via", "elsewhere")
+	resp, err := http.DefaultClient.Do(req)
+	must(t, err)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("a request that was forwarded already: %d", resp.StatusCode)
+	}
+}

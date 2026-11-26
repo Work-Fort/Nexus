@@ -199,6 +199,20 @@ engines:
 	return d
 }
 
+// AppendConfig adds text to the daemon's configuration file (for a block the file does not
+// have yet); SetEnv sets an environment variable for the daemon and the client verbs run with
+// d.env. Both are for before Start.
+func (d *Daemon) AppendConfig(text string) {
+	d.t.Helper()
+	f, err := os.OpenFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), os.O_APPEND|os.O_WRONLY, 0o600)
+	must(d.t, err)
+	_, err = f.WriteString("\n" + text)
+	must(d.t, err)
+	must(d.t, f.Close())
+}
+
+func (d *Daemon) SetEnv(kv string) { d.env = append(d.env, kv) }
+
 // Start runs the daemon and waits until it accepts connections. The four parts of the
 // orphan-process hardening are all here: its own process group, a file (not a pipe) for
 // its output, a group kill in Stop, and WaitDelay.
@@ -369,10 +383,13 @@ type MCP struct {
 }
 
 // StartMCP starts the bridge and performs the MCP handshake.
-func (d *Daemon) StartMCP() *MCP {
+func (d *Daemon) StartMCP() *MCP { return d.StartMCPEnv(d.env) }
+
+// StartMCPEnv is StartMCP with the bridge's environment chosen: a client of several machines.
+func (d *Daemon) StartMCPEnv(env []string) *MCP {
 	d.t.Helper()
 	m := &MCP{t: d.t, cmd: exec.Command(bin, "mcp")}
-	m.cmd.Env = d.env
+	m.cmd.Env = env
 	m.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	m.cmd.WaitDelay = 5 * time.Second
 	var err error

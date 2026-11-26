@@ -91,6 +91,11 @@ func fleetList(cmd *cobra.Command, ms []api.Machine, path string, asJSON bool) e
 			downRow(t, r.Machine.Name, 11, errors.New("the answer is not understood"))
 			continue
 		}
+		if len(page.Jobs) == 0 {
+			row := make([]string, 11)
+			row[0], row[1] = r.Machine.Name, "(no jobs)"
+			_, _ = fmt.Fprintln(t, strings.Join(row, "\t"))
+		}
 		for _, j := range page.Jobs {
 			when := j.SubmittedAt
 			if j.StartedAt != nil {
