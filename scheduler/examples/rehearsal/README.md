@@ -2,8 +2,9 @@
 
 Before the second machine exists, two nexus daemons on one machine can play both parts: a
 **head** (its job and its model server) and a **peripheral** (the lease and the worker). The
-worker is published on 127.0.0.1, so nothing leaves the machine. The README's section "A job on
-two machines" explains the lease; this is how to try it on one host.
+worker is published on 127.0.0.1, so nothing leaves the machine. The worker's binary is
+`ggml-rpc-server` in current llama.cpp (`rpc-server` in older versions; `peripheral.yaml` says
+which). The README's section "A job on two machines" explains the lease; this is how to try it on one host.
 
 What each daemon has of its own (the two files differ in exactly these):
 
@@ -22,6 +23,20 @@ the GPU. Containers carry the name of the daemon that started them (the label
 `nexus.instance`, its `machine.name`), so one daemon never takes the other's container for a
 stray and sweeps it: give the two daemons different machine names, always. The metrics are
 served on each daemon's own listen address, so there is no second port to clash.
+
+## Why the head's engine runs on the host's network
+
+The worker is published on 127.0.0.1, and the head's engine is told to reach it at the lease's link
+address, which is 127.0.0.1 too. Inside a container on podman's own network, 127.0.0.1 is the
+container itself: the first rehearsals pointed `--rpc 127.0.0.1:50052` at the head's own container,
+llama-server logged `Failed to connect` and went on alone, and the job passed without the worker.
+So `head.yaml` gives the head's engine `extra_run_args: ["--network", "host"]`: its loopback is the
+machine's. (With a real second machine the link is an address of the private network, which a
+container reaches without this; on one host with a worker published on an address of the host
+other than loopback, the same holds.) The engine also has `worker.attached_when`, which fails the
+start with `worker_not_attached` when its log says it did not take the worker, and the GPU needs
+the `devices` and `extra_run_args` lines that both files carry as commented examples (for one kind
+of GPU: replace them with what yours needs).
 
 ## Steps
 
@@ -51,7 +66,8 @@ served on each daemon's own listen address, so there is no second port to clash.
    same label (`peer_selector: "role=peripheral"`).
 5. Submit a job on the head whose server block names the engine and the worker, for example
    `{"engine": "llama-rpc", "image_tag": "TAG", "flags": {"--model": "FAMILY/MODEL.gguf"},
-   "worker": {"image_tag": "TAG"}}`.
+   "worker": {"image_tag": "TAG"}}`. Give the job no `kind`: a kind must be one of `usage.kinds`
+   of the configuration, `other` or `verify`, and the rehearsal configs list none.
 6. Watch: the head's job waits for the peripheral's lane, the peripheral's queue shows the lease
    (`nexus --machine rehearsal-periph status`), the worker starts, then the head's engine.
    `nexus status JOB` prints the Worker line.

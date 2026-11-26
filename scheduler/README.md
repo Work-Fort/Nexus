@@ -855,7 +855,8 @@ engines:
     image_name: localhost/llamacpp-image
     container_port: 50052
     publish: ["10.0.0.2:50052:50052"]  # the worker has no authentication: publish it only on the link address, never on 0.0.0.0
-    command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]  # 0.0.0.0 inside the container only
+    command: [ggml-rpc-server, --host, 0.0.0.0, --port, "{port}"]  # 0.0.0.0 inside the container only; rpc-server in older llama.cpp
+    stop_timeout_s: 10
     allowed_flags: ["--threads"]
 ```
 
@@ -870,8 +871,29 @@ engines:
     unit: nexus-llama-rpc
     image_name: localhost/llamacpp-image
     publish: ["127.0.0.1:8080:8080"]
-    worker: {peer: periph, engine: rpc-worker, port: 50052}
+    stop_timeout_s: 10              # llama-server with --rpc ignores SIGTERM: do not hold the lease for 30 s of waiting
+    worker:
+      peer: periph
+      engine: rpc-worker
+      port: 50052
+      attached_when: {log_not_matches: "Failed to connect", log_matches: "RPC[0-9]+", within_s: 60}
 ```
+
+A key under `engines` uses underscores (`llama_rpc`, `rpc_worker`); a job and a `worker.engine` name
+the same engine with dashes (`llama-rpc`, `rpc-worker`).
+
+**Did the engine take the worker?** llama.cpp connects to its RPC workers only when it starts, and
+when it cannot it logs `Failed to connect to <address>` and serves alone: the job would pass
+without the second machine. `worker.attached_when` checks the engine's log of this start after it
+answers its health and before the steps begin: a line that matches `log_not_matches` fails the
+start at once, and `log_matches` must be found within `within_s` (default 30). The job fails with
+`worker_not_attached` and the line (or what was missing) in `error_detail`. The `RPC[0-9]+` above
+is the name llama.cpp gives an RPC device (`RPC0`); check it against the log of a real start, since
+the text of a log line may differ between versions. The same rule keeps an engine from being reused
+with the wrong worker: the engine is started with the lease it is given, and a resume that takes
+another lease (after a pause that yielded the server) or a takeover that finds an engine started
+with none starts it again, because the engine could not be told of the new worker. A restart of the
+daemon with the same lease keeps the engine.
 
 Instead of a name, `worker` may give `peer_selector: "role=peripheral"`, a label selector (see
 "Several machines") that exactly one peer must match when the lease is asked for. It is
@@ -898,7 +920,8 @@ engine gets the peer's `link` address. An engine state may hold the worker block
 
 ### Rehearsing on one machine
 
-Two daemons on one host can play head and peripheral: `examples/rehearsal/` has both
+Two daemons on one host can play head and peripheral (the worker's binary is `ggml-rpc-server` in
+current llama.cpp, `rpc-server` in older versions): `examples/rehearsal/` has both
 configurations (own ports, state directories, `machine.name`, engine units, the worker published
 on 127.0.0.1, GPU clocks off) and the steps. Nothing assumes one daemon per host: the units, the
 state directories with their lock files and the results directories are per daemon, the

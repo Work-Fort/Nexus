@@ -316,7 +316,19 @@ disk:
 #     publish: ["127.0.0.1:8080:8080"]
 #     allowed_flags: ["--model", "-m", "--ctx-size", "-c", "--n-gpu-layers", "-ngl"]
 #     model_flags: ["--model", "-m"]
-#     worker: {peer: periph, engine: rpc-worker, port: 50052}
+#     # Engine names: a key of this block uses underscores (llama_rpc, rpc_worker); a job and a
+#     # worker's engine: use the same name with dashes (llama-rpc, rpc-worker).
+#     # An engine that ignores SIGTERM (llama-server with --rpc hangs on exit) holds the machine
+#     # for the whole stop timeout; stop_timeout_s (default 30) shortens it.
+#     stop_timeout_s: 10
+#     # attached_when: after the engine answers its health and before the steps start, its log of
+#     # this start is checked. llama.cpp logs "Failed to connect to <address>" and serves alone when
+#     # it cannot reach an RPC worker, so a job would pass without the second machine; here that
+#     # fails the start with worker_not_attached and the line in error_detail. log_matches is
+#     # waited for up to within_s (default 30) and must be a line the engine prints when it adds
+#     # the RPC device; check it against the log of a real start (RPC0 is its device name).
+#     worker: {peer: periph, engine: rpc-worker, port: 50052,
+#              attached_when: {log_not_matches: "Failed to connect", log_matches: "RPC[0-9]+", within_s: 60}}
 #     # or name the machine by its labels: exactly one peer of peers.list that has a link must
 #     # match when the lease is asked for (none: the job fails with worker_no_peer; several:
 #     # worker_ambiguous_peer). Give peer or peer_selector, not both.
@@ -334,9 +346,10 @@ disk:
 #     models_root_host: ~/models
 #     container_port: 50052
 #     publish: ["10.0.0.2:50052:50052"]  # link address only: the worker has no authentication
-#     command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]
+#     command: [ggml-rpc-server, --host, 0.0.0.0, --port, "{port}"]   # rpc-server in older llama.cpp
 #     devices: [/dev/kfd, /dev/dri/renderD128]
 #     health_timeout_min: 5
+#     stop_timeout_s: 10
 #     allowed_flags: ["--threads", "-t", "--cache"]
 
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.

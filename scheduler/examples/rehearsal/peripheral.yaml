@@ -38,7 +38,12 @@ engines:
     models_root_host: /path/to/models                         # CHANGE
     container_port: 50052
     publish: ["127.0.0.1:50052:50052"]                        # loopback only: the worker has no authentication
-    command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]
+    command: [ggml-rpc-server, --host, 0.0.0.0, --port, "{port}"]   # rpc-server in older llama.cpp
+    # CHANGE: the GPU the worker computes on (example for one kind of GPU: devices of an AMD one)
+    # devices: [/dev/kfd, /dev/dri/renderD128]
+    # CHANGE: more arguments of "podman run" for it (example for the same GPU)
+    # extra_run_args: ["--group-add", "keep-groups", "--init"]
+    stop_timeout_s: 10
     health_timeout_min: 5
     allowed_flags: ["--threads", "-t"]
 
