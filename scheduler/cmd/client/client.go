@@ -315,6 +315,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				for _, l := range EngineLines(b) {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
+				if l := WorkerLine(b); l != "" {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
 			}
 			return nil
 		}}

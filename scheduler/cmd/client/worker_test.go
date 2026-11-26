@@ -1,6 +1,9 @@
 package client
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestWaitingColumn(t *testing.T) {
 	for _, c := range []struct {
@@ -18,5 +21,26 @@ func TestWaitingColumn(t *testing.T) {
 		if got := waitingColumn(c.resource, c.lease, c.w); got != c.want {
 			t.Errorf("%+v: %q, want %q", c, got, c.want)
 		}
+	}
+}
+
+func TestWorkerLine(t *testing.T) {
+	for _, c := range []struct{ name, job, want string }{
+		{"granted", `{"run":{"worker":{"peer":"periph","lease":"periph-j1","state":"granted","address":"10.0.0.2:50052"}}}`,
+			"worker on periph: granted · lease periph-j1 · reached at 10.0.0.2:50052"},
+		{"waiting", `{"run":{"worker":{"peer":"periph","state":"waiting","position":"after its current job"}}}`,
+			"worker on periph: waiting · after its current job"},
+		{"failed", `{"run":{"worker":{"peer":"periph","lease":"l1","state":"failed","error":"worker_unreachable"}}}`,
+			"worker on periph: failed · lease l1 · error worker_unreachable"},
+		{"single machine", `{"id":"j1","run":{"engine":"e"}}`, ""},
+		{"no run", `{"id":"j1"}`, ""},
+		{"not json", `x`, ""},
+	} {
+		if got := WorkerLine([]byte(c.job)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if strings.Contains(WorkerLine([]byte(`{"run":{}}`)), "worker") {
+		t.Error("a line for a job without a worker")
 	}
 }
