@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"nexus/internal/domain"
@@ -65,7 +66,7 @@ type jobView struct {
 }
 
 // Commands returns the client verbs. base yields the daemon's base URL.
-func Commands(base func() string) []*cobra.Command {
+func Commands(base func() string, fleet func() ([]api.Machine, bool), listed func() *api.Machines) []*cobra.Command {
 	c := func() *api.Client { return api.New(base()) }
 	call := func(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 		return c().Do(ctx, method, path, body)
@@ -208,6 +209,9 @@ func Commands(base func() string) []*cobra.Command {
 			if owner != "" {
 				q.Set("owner", owner)
 			}
+			if ms, all := fleet(); all {
+				return fleetList(cmd, ms, "/v1/jobs?"+q.Encode(), asJSON)
+			}
 			b, err := call(cmd.Context(), http.MethodGet, "/v1/jobs?"+q.Encode(), nil)
 			if err != nil {
 				return err
@@ -282,6 +286,12 @@ func Commands(base func() string) []*cobra.Command {
 
 	status := &cobra.Command{Use: "status [ID]", Short: "The queue's state, or one job with its step results and spans", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if ms, all := fleet(); all {
+				if len(args) == 1 {
+					return errors.New("--machine all shows the queues; a job id belongs to one machine, so name it with --machine NAME")
+				}
+				return fleetStatus(cmd, ms)
+			}
 			path := "/v1/queue"
 			if len(args) == 1 {
 				path = "/v1/jobs/" + url.PathEscape(args[0])
@@ -668,6 +678,9 @@ The sizes of the model roots are as of the last scan (every disk.scan_minutes). 
 	resourcesCmd := &cobra.Command{Use: "resources", Short: "Show the resources tools require (external hosts that sleep when idle), their state and the jobs that wait for them", Args: cobra.NoArgs,
 		Long: `Show each resource of the daemon's resources block: its state (ready, not_ready, waking or unknown), the last readiness check, wake and keepalive (when, and how it ended: never any output), the counts since the daemon started, the tools that require it and the jobs that wait for it. A job that waits for a resource is checked and the resource woken once before its first step that needs it; a tool that exits with one of the resource's yield_exits is parked and put back in line by itself once the resource is back. --json prints the answer as the API gives it.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if ms, all := fleet(); all {
+				return fleetResources(cmd, ms, res.asJSON)
+			}
 			b, err := call(cmd.Context(), http.MethodGet, "/v1/resources", nil)
 			if err != nil {
 				return err
@@ -685,7 +698,7 @@ The sizes of the model roots are as of the last scan (every disk.scan_minutes). 
 		}}
 	resourcesCmd.Flags().BoolVar(&res.asJSON, "json", false, "print the answer as JSON")
 
-	return append(outputCommands(base), []*cobra.Command{diskCmd, resourcesCmd, usageCmd(c), stateCmd(c), engineStateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
+	return append(outputCommands(base), []*cobra.Command{machinesCmd(listed, base), diskCmd, resourcesCmd, usageCmd(c, fleet), stateCmd(c), engineStateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),

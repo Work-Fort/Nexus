@@ -69,12 +69,12 @@ func (f *usageFlags) addTo(cmd *cobra.Command) {
 	fl := cmd.Flags()
 	fl.StringVar(&f.from, "from", "", "start: a date (midnight in the daemon's usage timezone) or an RFC 3339 time (default: the beginning)")
 	fl.StringVar(&f.to, "to", "", "end: a date (that whole day is included) or an RFC 3339 time (default: now and later)")
-	fl.StringVar(&f.machine, "machine", "", "only this machine")
+	fl.StringVar(&f.machine, "ledger-machine", "", "only rows recorded under this machine name (pick the daemon with --machine)")
 	fl.BoolVar(&f.asJSON, "json", false, "print JSON")
 	fl.BoolVar(&f.asCSV, "csv", false, "print CSV, with a header line")
 }
 
-func usageCmd(c func() *api.Client) *cobra.Command {
+func usageCmd(c func() *api.Client, fleet func() ([]api.Machine, bool)) *cobra.Command {
 	root := &cobra.Command{Use: "usage", Short: "The machine-hours ledger: how the machine's time was used",
 		Long: "The ledger records every interval during which each lane of the machine was busy, idle (with the reason) or not watched by the daemon, in the database as it happens. `usage intervals` prints the raw intervals."}
 
@@ -93,6 +93,9 @@ func usageCmd(c func() *api.Client) *cobra.Command {
 			if v != "" {
 				q.Set(k, v)
 			}
+		}
+		if ms, all := fleet(); all {
+			return fleetUsage(cmd, ms, q.Encode(), sf.asJSON, sf.asCSV)
 		}
 		b, err := c().Do(cmd.Context(), http.MethodGet, "/v1/usage?"+q.Encode(), nil)
 		if err != nil {

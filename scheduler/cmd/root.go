@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -25,8 +24,11 @@ var Version = "dev"
 
 // NewRootCmd builds the command tree.
 func NewRootCmd() *cobra.Command {
-	var cfgPath, urlFlag, listenFlag string
+	var cfgPath, urlFlag, listenFlag, machineFlag string
 	var cfg *config.Config
+	var machines *apiclient.Machines
+	var target apiclient.Machine
+	var fleet []apiclient.Machine
 
 	root := &cobra.Command{
 		Use:     "nexus",
@@ -38,21 +40,27 @@ func NewRootCmd() *cobra.Command {
 			}
 			var err error
 			cfg, err = config.Load(cfgPath)
-			return err
+			if err != nil {
+				return err
+			}
+			return selectMachines(cmd, cfg, cfgPath, urlFlag, machineFlag, &machines, &target, &fleet)
 		},
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 		SilenceErrors:     true,
 	}
 	root.PersistentFlags().StringVar(&cfgPath, "config", "", "configuration file (default "+config.Path()+")")
-	root.PersistentFlags().StringVar(&urlFlag, "url", "", "the daemon's base URL, for the client verbs and mcp (default: url from the configuration, or NEXUS_URL)")
+	root.PersistentFlags().StringVar(&urlFlag, "url", "", "the daemon's base URL, for the client verbs and mcp (default: see --machine)")
+
+	root.PersistentFlags().StringVar(&machineFlag, "machine", "", "the machine to talk to: a name from machines.yaml next to the configuration file, or \"all\" for list, status, usage and resources (default: the file's default, NEXUS_URL, or the configuration's url)")
 
 	base := func() string {
-		if urlFlag != "" {
-			return strings.TrimRight(urlFlag, "/")
+		if target.URL != "" {
+			return target.URL
 		}
 		return cfg.URL
 	}
+	fleetOf := func() ([]apiclient.Machine, bool) { return fleet, fleet != nil }
 	path := func() string {
 		if cfgPath != "" {
 			return cfgPath
@@ -99,7 +107,7 @@ func NewRootCmd() *cobra.Command {
 	stepExec.Flags().IntVar(&seMax, "max-seconds", 0, "end the command after this long (0: no limit)")
 	root.AddCommand(stepExec)
 	root.AddCommand(mcpbridge.NewCmd(base))
-	root.AddCommand(client.Commands(base)...)
+	root.AddCommand(client.Commands(base, fleetOf, func() *apiclient.Machines { return machines })...)
 
 	conf := &cobra.Command{Use: "config", Short: "Write or check the configuration file"}
 	var force bool
@@ -151,4 +159,37 @@ func Execute() {
 		fmt.Fprintln(os.Stderr, "nexus: "+err.Error())
 		os.Exit(1)
 	}
+}
+
+// fleetVerbs are the verbs that take --machine all, by their path from the root.
+var fleetVerbs = map[string]bool{"list": true, "status": true, "resources": true, "usage": true}
+
+// selectMachines resolves --machine, --url, NEXUS_URL and machines.yaml into the one
+// daemon the verb talks to, or the whole list for --machine all.
+func selectMachines(cmd *cobra.Command, cfg *config.Config, cfgPath, urlFlag, machineFlag string,
+	machines **apiclient.Machines, target *apiclient.Machine, fleet *[]apiclient.Machine) error {
+	cp := cfgPath
+	if cp == "" {
+		cp = config.Path()
+	}
+	m, err := apiclient.LoadMachines(apiclient.MachinesPath(cp))
+	if err != nil {
+		return err
+	}
+	*machines = m
+	sel := apiclient.Selection{URLFlag: urlFlag, MachineArg: machineFlag, EnvURL: os.Getenv("NEXUS_URL"), ConfigURL: cfg.URL}
+	if machineFlag == apiclient.All {
+		if p := cmd.Parent(); p == nil || p.Parent() != nil || !fleetVerbs[cmd.Name()] {
+			return errors.New("--machine all is for list, status, usage and resources only; name one machine for this verb")
+		}
+		ms, err := m.Fleet(sel)
+		if err != nil {
+			return err
+		}
+		*fleet = ms
+		return nil
+	}
+	*fleet = nil
+	*target, err = m.Resolve(sel)
+	return err
 }
