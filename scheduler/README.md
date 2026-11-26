@@ -485,7 +485,8 @@ lowercase letters, digits and `-`. Each entry has its own unit, image, port, mod
 - `volumes`, `service`, `environment`, `companions` are refused: a job cannot add a mount or an
   environment variable to the engine.
 - `"server": {"engine": ...}` is for the main lane. A background job and a state (see "States")
-  cannot use it: "states support only gufo for now".
+  cannot use it: "states support only gufo for now". See "Engine states" for named settings of an
+  engine that a job can refer to.
 
 The run record has `engine`, `engine_image` (the image reference), `image_id` and `server_flags`:
 the llama-server command line the job ran with (`llama-server --host 0.0.0.0 --port 8080
@@ -686,7 +687,7 @@ tools run against it unchanged. `/metrics` is available when the job passes `--m
   network: they are the configuration's. The models are mounted read-only.
 - A job's flag values are never passed through a shell, and a value that starts with `-` is
   refused unless it is a number.
-- States (the idle machine) are Gufo only.
+- States (the idle machine) are Gufo only. Engine states are named settings for jobs, never run while idle.
 - No reuse: the engine is started for each job and stopped after it, so a model loads each time.
 - "The port is free" is judged by the engine's health path no longer answering, not by a bind.
 - `models_root_host` is expanded with the daemon user's home; with an ssh machine kind that is the
@@ -978,6 +979,7 @@ nexus state apply NAME [--when-idle]   switch the model server now (--baseline: 
 nexus state default NAME     where the machine returns when the queue's work ends (--none: no default)
 nexus state import FILE [--replace]    bring a seed file's states into the database
 nexus state log              what was switched, when, from what to what, by whom
+nexus engine-state list|show|set|verify|resolve|remove   named engine settings for jobs (see "Engine states")
 nexus resources [--json]    the resources tools require: state, last check, wake and keepalive, the jobs that wait (see "Resources")
 nexus disk [--rescan] [--json]   the volumes and the models on disk (see "Disk")
 nexus usage [--from D] [--to D] [--json|--csv]   machine hours per day and lane, by owner and by job kind (see "Usage: machine hours")
@@ -1660,6 +1662,106 @@ while the job's engine runs, the engine's log.
 - **Where.** The daemon reads the results directory itself (it runs on the machine that holds
   `results_root`). Only the engine's journal goes through the machine port, local or SSH.
 
+## Engine states: named settings of an engine for jobs
+
+Every job on an engine repeats the same image tag, models directory and variables, and a typo in
+one of them wastes a run. An **engine state** keeps them under a name:
+
+- A row in the daemon's database: a name, a one-line description, and a server block that names
+  one configured engine with its `image_tag` and, as that engine takes them, `flags` or `env`,
+  `models_dir` and `memory_gib`. **None ships with the program**; you make them, there may be
+  none or hundreds. They are separate from the states of the model server (above) and have
+  their own commands, routes and tools.
+- **They are for jobs and never run while the queue is idle.** A state of the model server is a
+  Gufo unit the machine returns to; an engine is started fresh for each job and stopped after
+  it, and nothing owns an engine between jobs. When the queue's work ends the machine returns to
+  the Gufo default (or the baseline unit), never to an engine.
+- The server block is checked by exactly the rules of a job's engine block: the engine's
+  `allowed_flags` and `flag_ranges`, or its `allowed_env` rules and `forbidden_env`, model paths
+  relative to the models root, `models_dir` as the engine's `models_mount` wants it.
+
+An example, as commands you run (the names are yours to choose):
+
+```
+cat > flash-4x.yaml <<'EOF'
+description: Fast mode, 64k context
+server:
+  engine: env-engine
+  image_tag: v1
+  models_dir: family/variant
+  env:
+    EXAMPLE_CTX: "65536"
+    EXAMPLE_MODE: fast
+  memory_gib: 64
+EOF
+nexus engine-state set flash-4x flash-4x.yaml
+nexus engine-state verify flash-4x
+nexus engine-state list
+nexus engine-state resolve flash-4x --overrides over.yaml   # what a job would get
+```
+
+### Verifying
+
+`verify` (the page's Verify button, `POST /v1/engine-states/NAME/verify`, the MCP tool
+`engine_state_verify`) checks the state now:
+
+- the engine's rules in the configuration as they are now (the configuration may have changed
+  since the state was stored, and an engine that is no longer configured is a problem);
+- the models directory and the extra mounts: they exist and, with symbolic links followed, lie
+  inside the models root;
+- the image: it is in the test machine's store.
+
+The result, ok or the problems in words, is kept with the state and shown as **verified**,
+**problem** or **not verified** (not checked since it last changed). Saving a state starts a check
+in the background; nothing else checks, so the machine is asked only when someone asks or a job is
+submitted. A missing image is a problem for the state's mark but only a warning for a job (the
+image may arrive before the job runs), as it always was.
+
+### A job names a state
+
+```json
+{"owner": "kaz",
+ "server": {"engine_state": "flash-4x",
+            "env": {"EXAMPLE_CTX": "131072", "EXAMPLE_MODE": null},
+            "memory_gib": 96},
+ "steps": [{"tool": "multi", "args": ["exp1"]}]}
+```
+
+- Next to `engine_state` a job may give overrides: `image_tag`, `flags`, `env`, `models_dir` and
+  `memory_gib`. A value replaces the state's; in `flags` and `env` each key is merged alone and
+  `null` removes one. `engine` is refused: the state fixes it. A background job cannot use one.
+- The daemon fills the block in, then checks the result as it checks any engine block, so the
+  overrides are validated the same way (allowed names, ranges, forbidden names, paths, the
+  directory on the machine). A name that does not exist, or whose engine is no longer configured,
+  is refused when the job is submitted, validated or dry-run. The command line, REST, MCP and the
+  page all take this form; `nexus engine-state resolve` and the submit page's preview show the
+  result without queueing.
+- The job keeps **the resolved settings** (its `server` block, as for any engine job), and in
+  `spec.engine_state` the state's name, its **version** (the sha256 of the state's server block)
+  and the overrides the job gave. History therefore shows exactly what ran, whatever happens to
+  the state later: changing or removing it touches no job, queued, running or finished. A job
+  that has not run yet says so when its state changed or was removed after it was queued. The job
+  list carries `engine_state` (the name) on each job made from one.
+- A job with no `engine_state` is as it was: the format is unchanged for old documents and old
+  stored jobs.
+
+### The page, the command line and MCP
+
+- The States page lists engine states below the states of the model server: name, description,
+  engine and tag, the check's mark, how many queued jobs were made from it, and Verify, Edit and
+  Remove. The removal asks first and says what happens to queued jobs. The panel says that engine
+  states are for jobs and never run while the queue is idle.
+- The submit page has an **Engine state** select. Picking one writes `server.engine_state` into
+  the document and shows the resolved settings, the image and the engine's command line (container
+  paths, never a host path), with any problem or warning, refreshed as the overrides are edited.
+  The job view says Engine state, its version, the overrides, and the note above.
+- `nexus engine-state list|show|set|verify|resolve|remove`; `nexus format --tools` lists the
+  states by name. REST: `GET /v1/engine-states`, `GET|PUT|DELETE /v1/engine-states/{name}`,
+  `POST /v1/engine-states/{name}/verify` and `/resolve`. MCP: `engine_state_list`,
+  `engine_state_get`, `engine_state_set`, `engine_state_remove`, `engine_state_verify`,
+  `engine_state_resolve`; `job_format` lists them as `engine_states`.
+- There are no seed files for engine states (`states.d` is for the states of the model server).
+
 ## Server journal
 
 For every main-lane job that has a model server, the runner saves the server unit's journal for
@@ -2127,6 +2229,10 @@ POST /v1/state/apply?name=N&when_idle=false   without name: the baseline unit
 POST /v1/state/default?name=N  without name: no default
 POST /v1/state/import?replace=false   {"states": [...], "default": "N"}
 GET  /v1/state/changes?limit=  the log of state changes, newest first
+GET  /v1/engine-states?limit=&offset=   engine states, each with its last check and the queued jobs made from it
+GET  /v1/engine-states/{name}  PUT {"description", "server"} creates or replaces; DELETE removes (jobs keep their settings)
+POST /v1/engine-states/{name}/verify   check the engine's rules, the directories and the image now
+POST /v1/engine-states/{name}/resolve  {overrides}: what a job gets from the state, the command line, problems and warnings
 GET  /v1/health
 GET  /metrics                  Prometheus metrics (text format); see "Metrics"
 GET  /ui/                      the web page; /ui/health says whether the page was built in
@@ -2192,6 +2298,12 @@ with the same checks as the REST API.
 | `state_remove` | Removes a state (refused while it is the default, installed or about to be applied) |
 | `state_apply` | Switches the model server to a state now, or when the queue next empties |
 | `state_set_default` | Designates the state the machine returns to when the queue's work ends, or none |
+| `engine_state_list` | Lists the engine states (paged) with their last check |
+| `engine_state_get` | One engine state: settings, version, last check, queued jobs made from it |
+| `engine_state_set` | Creates or replaces an engine state |
+| `engine_state_remove` | Removes an engine state (jobs made from it keep their settings) |
+| `engine_state_verify` | Checks an engine state now: rules, directories, image |
+| `engine_state_resolve` | What a job gets from a state with overrides, without queueing |
 
 An example exchange (tool call, then the result's text):
 
