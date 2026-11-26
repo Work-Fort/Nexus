@@ -44,6 +44,7 @@ func TestMain(m *testing.M) {
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
+		_ = os.RemoveAll(tmp) // log.Fatal does not return to the RemoveAll below
 		log.Fatalf("build failed: %s\n%s", err, out)
 	}
 	code := m.Run()

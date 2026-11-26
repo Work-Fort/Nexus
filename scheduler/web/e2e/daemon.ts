@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -236,6 +236,29 @@ peers:
 // when it is gone, which covers a SIGKILL that no hook here can catch.
 const running = new Set<ChildProcess>();
 
+// The scratch directories (nexus-walk-*) of every daemon this process made. They are removed
+// when the run ends (stopAll, the exit and signal hooks, a daemon that failed to start), not in
+// stop(): a test may stop a daemon and start it again on the same directory. Set NEXUS_KEEP_TMP=1
+// to keep them for debugging. Screenshots (NEXUS_SHOTS) are never removed: a directory that
+// holds them is kept.
+const scratch = new Set<string>();
+
+function removeDir(dir: string) {
+  scratch.delete(dir);
+  if (process.env.NEXUS_KEEP_TMP === "1") return;
+  const shots = resolve(process.env.NEXUS_SHOTS ?? "e2e/screenshots");
+  if (shots === dir || shots.startsWith(dir + sep)) return; // screenshots live inside: keep them
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    /* busy or gone: nothing more to do here */
+  }
+}
+
+function removeScratch() {
+  for (const dir of [...scratch]) removeDir(dir);
+}
+
 function killGroups(signal: NodeJS.Signals) {
   for (const p of running) {
     try {
@@ -246,21 +269,27 @@ function killGroups(signal: NodeJS.Signals) {
   }
 }
 
-process.on("exit", () => killGroups("SIGKILL"));
+process.on("exit", () => {
+  killGroups("SIGKILL");
+  removeScratch();
+});
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.once(sig, () => {
     killGroups("SIGKILL");
+    removeScratch();
     process.kill(process.pid, sig);
   });
 }
 
 export class Daemon {
-  // stopAll stops every daemon still running (for afterAll, which runs after a failure too).
+  // stopAll stops every daemon still running (for afterAll, which runs after a failure too), then
+  // removes their scratch directories.
   static async stopAll() {
     const all = [...running];
     killGroups("SIGTERM");
     await Promise.all(all.map((p) => (p.exitCode === null && p.signalCode === null ? Promise.race([new Promise((r) => p.once("exit", r)), new Promise((r) => setTimeout(r, 10_000))]) : null)));
     killGroups("SIGKILL");
+    removeScratch();
   }
 
   dir = "";
@@ -276,7 +305,8 @@ export class Daemon {
   static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
-    d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
+    d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
+    scratch.add(d.dir);
     const [port, mock] = [await freePort(), await freePort()];
     d.url = `http://127.0.0.1:${port}`;
     d.mock = mock;
@@ -380,7 +410,12 @@ ${options.resources ? `  needy:
 `,
     );
     d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data"), NEXUS_EXIT_WITH_PARENT: String(process.pid) };
-    await d.start();
+    try {
+      await d.start();
+    } catch (err) {
+      removeDir(d.dir); // the daemon never came up: nothing in its directory is needed
+      throw err;
+    }
     return d;
   }
 
