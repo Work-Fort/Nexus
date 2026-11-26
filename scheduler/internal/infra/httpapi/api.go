@@ -27,6 +27,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	registerJobRoutes(api, svc)
 	registerQueueRoutes(api, svc)
 	registerStateRoutes(api, svc)
+	registerEngineStateRoutes(api, svc)
 	registerUsageRoutes(api, svc)
 	registerOutputRoutes(api, svc)
 	return api
