@@ -337,7 +337,7 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 		gen = old.Transitions + 1
 	}
 	id, holder := leaseID(j.ID, gen), w.holder(j.ID)
-	doc, err := domain.LeaseDoc(link, j.Spec.Server.Worker, id, "lease-"+w.machinePart(), holder, ttlS, "")
+	doc, err := domain.LeaseDoc(link, j.Spec.Server.Worker, id, "lease-"+w.machinePart(), holder, ttlS, gen, "")
 	if err != nil {
 		w.failPending(ctx, j, domain.CodeInvalidJob, err.Error())
 		return
@@ -446,10 +446,10 @@ func (w *workers) follow(ctx context.Context, j *domain.Job) {
 	default:
 		granted := st.State == domain.JobRunning.String() && st.WorkerUp
 		w.mod(ctx, j.ID, func(rec *domain.WorkerRun) bool {
-			rec.Unreachable, rec.LastBeat = nil, &now
+			rec.Unreachable, rec.RenewedAt, rec.DurationS = nil, &now, st.DurationS
 			switch {
 			case granted && rec.State == domain.WorkerWaiting:
-				rec.State, rec.GrantedAt, rec.Position = domain.WorkerGranted, &now, ""
+				rec.State, rec.AcquiredAt, rec.Position = domain.WorkerGranted, &now, ""
 				w.r.log.Info("the lease is granted: the worker answers", "job", j.ID, "peer", rec.Peer)
 			case rec.State == domain.WorkerWaiting:
 				rec.Position = waitingWords(st)
@@ -514,7 +514,7 @@ func (w *workers) lost(ctx context.Context, j *domain.Job, pending bool, code, d
 		}
 		applied = true
 		rec.State, rec.Error, rec.Detail = domain.WorkerFailed, code, detail
-		rec.Unreachable, rec.LastBeat = nil, &now
+		rec.Unreachable, rec.RenewedAt = nil, &now
 		return true
 	})
 	if !applied {

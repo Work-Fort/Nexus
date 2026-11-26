@@ -186,8 +186,14 @@ func TestHeadJobWithAWorkerFullLifecycle(t *testing.T) {
 	j := p.head.job("hj")
 	eq(t, "outcomes", outcomes(j), domain.OutcomeOK)
 	w := p.worker("hj")
-	if w.State != domain.WorkerReleased || w.Peer != "periph" || w.Lease != "hj.w" || w.Holder != "head/hj" || w.GrantedAt == nil || w.ReleasedAt == nil {
+	if w.State != domain.WorkerReleased || w.Peer != "periph" || w.Lease != "hj.w" || w.Holder != "head/hj" || w.AcquiredAt == nil || w.ReleasedAt == nil {
 		t.Fatalf("worker record %+v", w)
+	}
+	if w.RenewedAt == nil || w.DurationS <= 0 || w.Transitions != 0 {
+		t.Errorf("the lease's renewal fields: renewed %v, duration %d, transitions %d", w.RenewedAt, w.DurationS, w.Transitions)
+	}
+	if st, err := p.periph.svc.Lease(context.Background(), "hj.w"); err != nil || st.Holder != "head/hj" || st.AcquiredAt == nil || st.DurationS <= 0 || st.Transitions != 0 {
+		t.Errorf("the peripheral's lease status: %+v (%v)", st, err)
 	}
 	if w.Final.State != "done" || w.Final.EngineStop != domain.StopClean || w.Address != fmt.Sprintf("127.0.0.1:%d", p.periph.port) {
 		t.Errorf("final %+v address %q", w.Final, w.Address)

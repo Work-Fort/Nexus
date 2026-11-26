@@ -30,8 +30,11 @@ export interface WorkerRun extends WorkerBrief {
   holder: string;
   address?: string; // where the engine reached the worker, on the link
   requested_at?: string;
-  granted_at?: string;
+  acquired_at?: string; // when the lease was granted
   released_at?: string;
+  renewed_at?: string; // the last heartbeat the peer answered
+  duration_s?: number; // the seconds without a heartbeat after which the peer ends the lease
+  transitions?: number; // leases the job held before this one (a pause that yielded released one)
   unreachable?: string; // since when the peer's daemon has not answered
   detail?: string;
   final?: WorkerFinal;

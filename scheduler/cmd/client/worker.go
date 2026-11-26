@@ -2,7 +2,9 @@ package client
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+	"time"
 )
 
 // workerBrief is the part of a job summary that says where its lease on a peer's lane stands.
@@ -31,18 +33,27 @@ func waitingColumn(resource, lease string, w *workerBrief) string {
 }
 
 // WorkerLine is the Worker line of a job on an engine with a worker on another machine, as the job's
-// page gives it: the peer, where the lease stands, the lease job on the peer, where it waits, and the
-// address the engine reached the worker at. It returns "" for a job without a worker.
-func WorkerLine(job []byte) string {
+// page gives it: the peer, where the lease stands, the lease job on the peer, who holds it (this machine
+// and the job), when it was acquired and last renewed, how long a silence it tolerates, how many leases
+// the job held before this one, where it waits, and the address the engine reached the worker at. It
+// returns "" for a job without a worker.
+func WorkerLine(job []byte) string { return workerLineAt(job, time.Now()) }
+
+func workerLineAt(job []byte, now time.Time) string {
 	var j struct {
 		Run struct {
 			Worker *struct {
-				Peer     string `json:"peer"`
-				Lease    string `json:"lease"`
-				State    string `json:"state"`
-				Address  string `json:"address"`
-				Position string `json:"position"`
-				Error    string `json:"error"`
+				Peer        string     `json:"peer"`
+				Lease       string     `json:"lease"`
+				Holder      string     `json:"holder"`
+				State       string     `json:"state"`
+				Address     string     `json:"address"`
+				Position    string     `json:"position"`
+				Error       string     `json:"error"`
+				AcquiredAt  *time.Time `json:"acquired_at"`
+				RenewedAt   *time.Time `json:"renewed_at"`
+				DurationS   int        `json:"duration_s"`
+				Transitions int        `json:"transitions"`
 			} `json:"worker"`
 		} `json:"run"`
 	}
@@ -53,6 +64,21 @@ func WorkerLine(job []byte) string {
 	parts := []string{"worker on " + w.Peer + ": " + w.State}
 	if w.Lease != "" {
 		parts = append(parts, "lease "+w.Lease)
+	}
+	if w.Holder != "" {
+		parts = append(parts, "holder "+w.Holder)
+	}
+	if w.AcquiredAt != nil {
+		parts = append(parts, "acquired "+w.AcquiredAt.UTC().Format("2006-01-02 15:04:05")+" UTC")
+	}
+	if w.RenewedAt != nil && w.State == "granted" {
+		parts = append(parts, "renewed "+spanWords(now.Sub(*w.RenewedAt))+" ago")
+	}
+	if w.DurationS > 0 {
+		parts = append(parts, fmt.Sprintf("ttl %d s", w.DurationS))
+	}
+	if w.Transitions > 0 {
+		parts = append(parts, fmt.Sprintf("transitions %d", w.Transitions))
 	}
 	if w.State == "waiting" && w.Position != "" {
 		parts = append(parts, w.Position)

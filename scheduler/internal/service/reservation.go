@@ -329,7 +329,7 @@ func (r *Runner) grantedWorkerJob(ctx context.Context, key string, rv *domain.Re
 		if j.Spec.Server.Worker == nil || needsWorker(j) || (rv != nil && j.Owner != rv.Owner) {
 			continue
 		}
-		if first == nil || j.Run.Worker.GrantedAt != nil && first.Run.Worker.GrantedAt != nil && j.Run.Worker.GrantedAt.Before(*first.Run.Worker.GrantedAt) {
+		if first == nil || j.Run.Worker.AcquiredAt != nil && first.Run.Worker.AcquiredAt != nil && j.Run.Worker.AcquiredAt.Before(*first.Run.Worker.AcquiredAt) {
 			first = j
 		}
 	}

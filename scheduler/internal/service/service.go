@@ -686,7 +686,12 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	if q.CurrentJob != "" {
 		if j, err := s.store.GetJob(ctx, q.CurrentJob); err == nil {
 			if l := j.Spec.Lease; l != nil {
-				q.Lease = &domain.LeaseNow{Job: j.ID, Holder: l.Holder, Up: j.State == domain.JobRunning && s.runner.beats.isUp(j.ID), State: j.State.String(), Since: j.StartedAt}
+				q.Lease = &domain.LeaseNow{Job: j.ID, Holder: l.Holder, Up: j.State == domain.JobRunning && s.runner.beats.isUp(j.ID), State: j.State.String(), Since: j.StartedAt,
+					DurationS: int(s.runner.leaseTTL(j) / time.Second), Transitions: l.Transitions}
+				if t := s.runner.beats.last(j.ID); !t.IsZero() {
+					t = t.UTC()
+					q.Lease.RenewedAt = &t
+				}
 			}
 			q.CurrentWorker = j.Run.Worker.Brief()
 			q.PausePending = s.pausePending(ctx, j)

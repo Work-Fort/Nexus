@@ -63,6 +63,8 @@ type LeaseSpec struct {
 	Holder string `json:"holder"`
 	// TTLS: seconds without a heartbeat after which the lease ends (0: the daemon's default).
 	TTLS int `json:"ttl_s,omitempty"`
+	// Transitions: how many leases the head's job held before this one (see WorkerRun).
+	Transitions int `json:"transitions,omitempty"`
 }
 
 var holderRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}/[A-Za-z0-9._-]{1,48}$`)
@@ -146,11 +148,12 @@ type WorkerRun struct {
 	// Address is where the engine reached the worker.
 	Address     string     `json:"address,omitempty"`
 	RequestedAt *time.Time `json:"requested_at,omitempty"`
-	GrantedAt   *time.Time `json:"granted_at,omitempty"`
-	ReleasedAt  *time.Time `json:"released_at,omitempty"`
-	// LastBeat is the last heartbeat the peripheral answered; Beat the last one sent.
-	Beat     *time.Time `json:"beat,omitempty"`
-	LastBeat *time.Time `json:"last_beat,omitempty"`
+	// AcquiredAt: when the lease was granted (the worker answers). RenewedAt: the last heartbeat
+	// the peripheral answered. DurationS: the seconds of silence it tolerates (the time-to-live).
+	AcquiredAt *time.Time `json:"acquired_at,omitempty"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+	RenewedAt  *time.Time `json:"renewed_at,omitempty"`
+	DurationS  int        `json:"duration_s,omitempty"`
 	// Unreachable: since when the peripheral's daemon has not answered (nil while it does).
 	Unreachable *time.Time `json:"unreachable,omitempty"`
 	// Position says where the lease waits on the peripheral, in words, while it does.
@@ -190,6 +193,10 @@ type LeaseNow struct {
 	State string     `json:"state"`
 	Up    bool       `json:"up"`
 	Since *time.Time `json:"since,omitempty"`
+	// RenewedAt, DurationS and Transitions are the lease's, as LeaseStatus has them.
+	RenewedAt   *time.Time `json:"renewed_at,omitempty"`
+	DurationS   int        `json:"duration_s"`
+	Transitions int        `json:"transitions"`
 }
 
 // WorkerFinal is the peripheral's account of a lease that ended.
@@ -209,10 +216,20 @@ type WorkerFinal struct {
 
 // LeaseStatus is what the peripheral's daemon says of a lease (GET /v1/worker/leases/ID).
 type LeaseStatus struct {
-	ID     string `json:"id"`
-	State  string `json:"state"`
-	Holder string `json:"holder"`
-	Error  string `json:"error,omitempty"`
+	ID    string `json:"id"`
+	State string `json:"state"`
+	// Holder is the head's machine and job, "machine/job". AcquiredAt: when the lease took the
+	// peripheral's lane (nil while it waits); RenewedAt: its last heartbeat (or the request);
+	// DurationS: the seconds without a heartbeat after which it ends (the time-to-live);
+	// Transitions: how many leases the holder's job held before this one. They are the fields of a
+	// Kubernetes Lease (holderIdentity, acquireTime, renewTime, leaseDurationSeconds,
+	// leaseTransitions) under plain names.
+	Holder      string     `json:"holder"`
+	AcquiredAt  *time.Time `json:"acquired_at,omitempty"`
+	RenewedAt   *time.Time `json:"renewed_at,omitempty"`
+	DurationS   int        `json:"duration_s"`
+	Transitions int        `json:"transitions"`
+	Error       string     `json:"error,omitempty"`
 	// Detail says more about an error.
 	Detail string `json:"detail,omitempty"`
 	// Waiting says where a pending lease stands: "after the current job", or the reason it waits.
@@ -284,6 +301,12 @@ func parseLease(raw json.RawMessage) (*LeaseSpec, []string) {
 			if json.Unmarshal(v, &l.Holder) != nil || !ValidHolder(l.Holder) {
 				errs = append(errs, "lease.holder: machine/job (letters, digits, '.', '_', '-')")
 			}
+		case "transitions":
+			n, ok := strictInt(v)
+			if !ok || n < 0 || n > 1000 {
+				errs = append(errs, "lease.transitions: a number from 0 to 1000")
+			}
+			l.Transitions = n
 		case "ttl_s":
 			n, ok := strictInt(v)
 			if !ok || n < int(MinLeaseTTL/time.Second) || n > int(MaxLeaseTTL/time.Second) {
@@ -291,7 +314,7 @@ func parseLease(raw json.RawMessage) (*LeaseSpec, []string) {
 			}
 			l.TTLS = n
 		default:
-			errs = append(errs, "lease: unknown key (allowed: holder, ttl_s)")
+			errs = append(errs, "lease: unknown key (allowed: holder, ttl_s, transitions)")
 		}
 	}
 	if doc["holder"] == nil {
@@ -343,7 +366,7 @@ func parseWorkerBlock(raw json.RawMessage, set *EngineSettings) (*WorkerSpec, []
 
 // LeaseDoc builds the document of the lease job a head asks its peer for: the worker engine of
 // the link with the job's worker block, no steps.
-func LeaseDoc(link *WorkerLink, w *WorkerSpec, leaseID, owner, holder string, ttlS int, topic string) ([]byte, error) {
+func LeaseDoc(link *WorkerLink, w *WorkerSpec, leaseID, owner, holder string, ttlS, transitions int, topic string) ([]byte, error) {
 	server := map[string]any{"engine": link.Engine, "image_tag": w.ImageTag}
 	if len(w.Flags) > 0 {
 		server["flags"] = w.Flags
@@ -351,6 +374,9 @@ func LeaseDoc(link *WorkerLink, w *WorkerSpec, leaseID, owner, holder string, tt
 	lease := map[string]any{"holder": holder}
 	if ttlS > 0 {
 		lease["ttl_s"] = ttlS
+	}
+	if transitions > 0 {
+		lease["transitions"] = transitions
 	}
 	doc := map[string]any{"id": leaseID, "owner": owner, "server": server, "steps": []any{}, "lease": lease}
 	if topic != "" {

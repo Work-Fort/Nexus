@@ -3075,6 +3075,9 @@ test("52 a job on two machines: it waits for the peripheral's lane, the worker i
     await goto(head.url + "/ui/#/job/split-job");
     await expect(page.locator("[data-field='worker-state']")).toHaveText("granted");
     await expect(page.locator("[data-field='worker-address']")).toHaveText(`127.0.0.1:${periph.mock}`);
+    await expect(page.locator("[data-field='worker-holder']")).toContainText("head-box/split-job");
+    await expect(page.locator("[data-field='worker-acquired']")).toContainText("acquired");
+    await expect(page.locator("[data-field='worker-duration']")).toContainText("ttl");
     await expect(page.locator("[data-field='server-config']")).toContainText("worker");
     await expect(page.locator("[data-field='engine-command']")).toContainText("--rpc");
     await shot(page, "52e-worker-running-job");

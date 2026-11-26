@@ -401,9 +401,34 @@ export function JobView(props: { id: string }) {
                             the peer's daemon has not answered since <Rel iso={w().unreachable} />
                           </div>
                         </Show>
+                        <Show when={w().holder}>
+                          <div class="ls-small ls-muted" data-field="worker-holder" title="The head's machine and job that hold the lease">
+                            holder <span class="ls-mono">{w().holder}</span>
+                          </div>
+                        </Show>
                         <div class="ls-small ls-muted">
-                          <Show when={w().granted_at}>
-                            granted <Rel iso={w().granted_at} />
+                          <Show when={w().acquired_at}>
+                            <span data-field="worker-acquired">
+                              acquired <Rel iso={w().acquired_at} />
+                            </span>
+                          </Show>
+                          <Show when={w().renewed_at && w().state === "granted"}>
+                            {" · "}
+                            <span data-field="worker-renewed">
+                              renewed <Rel iso={w().renewed_at} />
+                            </span>
+                          </Show>
+                          <Show when={w().duration_s}>
+                            {" · "}
+                            <span data-field="worker-duration" title="The peer ends the lease after this long without a heartbeat">
+                              ttl {w().duration_s} s
+                            </span>
+                          </Show>
+                          <Show when={w().transitions}>
+                            {" · "}
+                            <span data-field="worker-transitions" title="Leases this job held before this one">
+                              transitions {w().transitions}
+                            </span>
                           </Show>
                           <Show when={w().address}>
                             {" · reached at "}

@@ -123,7 +123,15 @@ func (s *Service) LeaseJournal(ctx context.Context, id string) (string, error) {
 
 // leaseStatus describes a lease job.
 func (s *Service) leaseStatus(ctx context.Context, job *domain.Job) *domain.LeaseStatus {
-	st := &domain.LeaseStatus{ID: job.ID, State: job.State.String(), Holder: job.Spec.Lease.Holder, Error: job.Error, Detail: job.Run.ErrorDetail}
+	st := &domain.LeaseStatus{ID: job.ID, State: job.State.String(), Holder: job.Spec.Lease.Holder, Error: job.Error, Detail: job.Run.ErrorDetail,
+		DurationS: int(s.runner.leaseTTL(job) / time.Second), Transitions: job.Spec.Lease.Transitions}
+	if job.State != domain.JobPending {
+		st.AcquiredAt = job.StartedAt
+	}
+	if t := s.runner.beats.last(job.ID); !t.IsZero() {
+		t = t.UTC()
+		st.RenewedAt = &t
+	}
 	switch {
 	case job.State.Terminal():
 		st.Final = s.leaseFinal(ctx, job)

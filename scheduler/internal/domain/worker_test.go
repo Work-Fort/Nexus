@@ -139,7 +139,7 @@ func TestWorkerSettingsValidate(t *testing.T) {
 
 func TestLeaseDocIsAValidLease(t *testing.T) {
 	p := workerPolicy()
-	doc, err := domain.LeaseDoc(p.Engine("llama-rpc").Worker, &domain.WorkerSpec{ImageTag: "w1", Flags: map[string]domain.FlagEdit{"--threads": {Value: "3"}}}, "j1-w", "lease-head", "head/j1", 90, "")
+	doc, err := domain.LeaseDoc(p.Engine("llama-rpc").Worker, &domain.WorkerSpec{ImageTag: "w1", Flags: map[string]domain.FlagEdit{"--threads": {Value: "3"}}}, "j1-w", "lease-head", "head/j1", 90, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}

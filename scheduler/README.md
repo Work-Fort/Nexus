@@ -793,6 +793,32 @@ meanwhile.
 The journal of the worker, `worker-journal.log`, holds the journals of all the job's leases, one
 after the other.
 
+### The lease record
+
+The lease is a small record with the fields of a Kubernetes `Lease` (`coordination.k8s.io`), under
+plain names. Nothing of Kubernetes is used: the peripheral's daemon is the one holder of the
+lane's state, so there is no election and no compare-and-swap, only a holder that renews or
+does not.
+
+| Kubernetes | Here | Meaning |
+|---|---|---|
+| `holderIdentity` | `holder` | The head's machine and job, `machine/job` (given in the request; it names the lease on the peripheral's page). |
+| `acquireTime` | `acquired_at` | When the lease took the peripheral's lane and the worker answered (absent while it waits). |
+| `renewTime` | `renewed_at` | The last heartbeat the peripheral answered (on the peripheral: the last it received, or the request's time). |
+| `leaseDurationSeconds` | `duration_s` | The seconds without a heartbeat after which the peripheral ends the lease (`peers.lease.ttl_s`). |
+| `leaseTransitions` | `transitions` | How many leases the head's job held before this one: 0 for the first, one more for each lease taken after a pause that yielded the server (the lease id ends in `.w`, `.w2`, `.w3`). |
+
+They are in the lease status the peripheral answers (`GET /v1/worker/leases/{id}`, with `state`,
+`worker_up` and the rest), in the head job's `run.worker` (the same names), in the peripheral's
+`GET /v1/queue` `lease` object (the lease that holds its lane), in the Worker line of
+`nexus status JOB`, and in the Worker line of the job page.
+
+What is not taken over: a Kubernetes lease is renewed by compare-and-swap against the object's
+version and another holder may take it over after it expires. Here a lease that expires is
+ended and its worker stopped (`lease_expired`); a head that comes back asks for a new lease,
+which is a job of its own in the peripheral's queue. `leaseTransitions` also does not count
+holders: a lease never changes hands, so `transitions` counts the head job's leases.
+
 ### Configuration
 
 On the **peripheral** (`config.example.yaml` has all of it):

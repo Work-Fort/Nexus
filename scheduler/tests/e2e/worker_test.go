@@ -126,6 +126,15 @@ func TestTwoMachineJobEndToEnd(t *testing.T) {
 		l, _ := q["lease"].(map[string]any)
 		return l != nil && l["holder"] == "head-box/tm1" && l["up"] == true
 	})
+	if l, _ := q["lease"].(map[string]any); l["duration_s"] != float64(10) || l["transitions"] != float64(0) || l["renewed_at"] == nil {
+		t.Errorf("the lease on the peripheral's queue: %v", l)
+	}
+	if code, st := p.periph.API("GET", "/v1/worker/leases/tm1.w", ""); code != 200 || st["holder"] != "head-box/tm1" || st["acquired_at"] == nil || st["renewed_at"] == nil || st["duration_s"] != float64(10) || st["transitions"] != float64(0) {
+		t.Errorf("the lease status: %d %v", code, st)
+	}
+	if hw := workerOf(p.head.WaitJob("tm1", "running", "done")); hw["holder"] != "head-box/tm1" || hw["acquired_at"] == nil || hw["duration_s"] != float64(10) {
+		t.Errorf("the head's record: %v", hw)
+	}
 	if q["server_stopped"] != true {
 		t.Errorf("the peripheral's baseline server runs while a worker holds the lane: %v", q["server_stopped"])
 	}
