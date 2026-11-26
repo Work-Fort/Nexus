@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,10 +52,14 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	// a few seconds to connect (see Transport); the whole call gets 30 s, a long poll 90 s
+	// a few seconds to connect (see Transport); the whole call gets 30 s, a long poll 90 s, a
+	// write (WriteTimeout, 60 s unless set): a busy machine may be slow to answer one
 	limit := 30 * time.Second
+	write := method != http.MethodGet && method != http.MethodHead
 	if strings.HasPrefix(path, "/v1/changes") {
 		limit = 90 * time.Second
+	} else if write {
+		limit = WriteTimeout()
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -63,8 +70,13 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { sent.Store(true) }}))
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if write && sent.Load() && (errors.Is(err, context.DeadlineExceeded) || isTimeout(err)) {
+			return nil, &UncertainWriteError{Base: c.base, Method: method, Path: path, After: limit}
+		}
 		return nil, Explain(c.base, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -76,6 +88,33 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 		return nil, apiError(resp, b)
 	}
 	return b, nil
+}
+
+// UncertainWriteError: a write was sent and no answer came in time. The daemon may have applied
+// it; a write is never sent again by itself.
+type UncertainWriteError struct {
+	Base, Method, Path string
+	After              time.Duration
+}
+
+func (e *UncertainWriteError) Error() string {
+	return fmt.Sprintf("the nexus daemon at %s did not answer the %s %s within %s. The request was sent, so it may still have been applied: check with `nexus status ID` (a job) or `nexus list` before sending it again (--timeout or write_timeout in machines.yaml allows more time)", e.Base, e.Method, e.Path, e.After)
+}
+
+var writeTimeout atomic.Int64
+
+// DefaultWriteTimeout is how long a write may take until the daemon answers.
+const DefaultWriteTimeout = 60 * time.Second
+
+// SetWriteTimeout sets the time a write may take; zero or less restores the default.
+func SetWriteTimeout(d time.Duration) { writeTimeout.Store(int64(d)) }
+
+// WriteTimeout is the time a write may take.
+func WriteTimeout() time.Duration {
+	if d := time.Duration(writeTimeout.Load()); d > 0 {
+		return d
+	}
+	return DefaultWriteTimeout
 }
 
 // apiError reads an error answer.

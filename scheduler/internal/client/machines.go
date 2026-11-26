@@ -35,6 +35,9 @@ type Machine struct {
 type Machines struct {
 	Default  string    `yaml:"default" json:"default"`
 	Machines []Machine `yaml:"machines" json:"machines"`
+	// WriteTimeout: how long a write (submit, cancel, a setting) waits for the daemon's answer;
+	// empty means 60 s. --timeout overrides it.
+	WriteTimeout time.Duration `yaml:"write_timeout" json:"write_timeout,omitempty"`
 }
 
 // LoadMachines reads the file. A missing file is an empty list, not an error.
@@ -79,6 +82,9 @@ func (m *Machines) Validate() error {
 		if !strings.HasPrefix(mc.URL, "http://") && !strings.HasPrefix(mc.URL, "https://") {
 			return fmt.Errorf("machine %q: url must start with http:// or https://", mc.Name)
 		}
+	}
+	if m.WriteTimeout < 0 {
+		return fmt.Errorf("write_timeout: a duration such as 90s")
 	}
 	if m.Default != "" && !seen[m.Default] {
 		return fmt.Errorf("default %q is not a listed machine", m.Default)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -27,6 +28,7 @@ func NewRootCmd() *cobra.Command {
 	var cfgPath, urlFlag, listenFlag, machineFlag string
 	var cfg *config.Config
 	var machines *apiclient.Machines
+	var timeoutFlag time.Duration
 	var target apiclient.Machine
 	var fleet []apiclient.Machine
 
@@ -43,7 +45,15 @@ func NewRootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return selectMachines(cmd, cfg, cfgPath, urlFlag, machineFlag, &machines, &target, &fleet)
+			if err := selectMachines(cmd, cfg, cfgPath, urlFlag, machineFlag, &machines, &target, &fleet); err != nil {
+				return err
+			}
+			wt := timeoutFlag
+			if wt <= 0 && machines != nil {
+				wt = machines.WriteTimeout
+			}
+			apiclient.SetWriteTimeout(wt)
+			return nil
 		},
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
@@ -52,6 +62,7 @@ func NewRootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&cfgPath, "config", "", "configuration file (default "+config.Path()+")")
 	root.PersistentFlags().StringVar(&urlFlag, "url", "", "the daemon's base URL, for the client verbs and mcp (default: see --machine)")
 
+	root.PersistentFlags().DurationVar(&timeoutFlag, "timeout", 0, "how long a write waits for the daemon's answer (default 60s, or write_timeout in machines.yaml); reads keep their own limits")
 	root.PersistentFlags().StringVar(&machineFlag, "machine", "", "the machine to talk to: a name from machines.yaml next to the configuration file, or \"all\" for list, status, usage and resources (default: the file's default, NEXUS_URL, or the configuration's url)")
 
 	base := func() string {

@@ -188,6 +188,12 @@ machines:
   NAME, "jobs": ...}]}`. Every other verb refuses `all`: a job id, a cancel or a reservation
   belongs to one machine. `status ID` needs `--machine NAME` for the same reason.
 - `nexus machines` lists the machines with their health, queue state and version.
+- **Time limits.** A read waits 30 s for the daemon's answer (a long poll 90 s). A write (add,
+  cancel, a setting) waits 60 s, or `--timeout 2m`, or `write_timeout: 2m` in `machines.yaml`:
+  a busy machine can be slow to answer one, because a write may stat directories or ask the
+  device on the machine. A write is never sent again by itself. When none came back in time the
+  command says the request was sent and may still have been applied, and to look with `nexus
+  status ID` or `nexus list` before sending it again.
 - `usage --ledger-machine NAME` keeps its old job: it keeps only the rows the ledger recorded
   under that machine name. (`--machine` picks the daemon.)
 - Name each machine the way its daemon's `machine.name` says: the MACHINE column comes from the
