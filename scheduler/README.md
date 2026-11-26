@@ -876,7 +876,7 @@ engines:
       peer: periph
       engine: rpc-worker
       port: 50052
-      attached_when: {log_not_matches: "Failed to connect", log_matches: "RPC[0-9]+", within_s: 60}
+      attached_when: {head_log_not_matches: "Failed to connect to", worker_log_matches: "Accepted client connection", within_s: 60}
 ```
 
 A key under `engines` uses underscores (`llama_rpc`, `rpc_worker`); a job and a `worker.engine` name
@@ -884,12 +884,17 @@ the same engine with dashes (`llama-rpc`, `rpc-worker`).
 
 **Did the engine take the worker?** llama.cpp connects to its RPC workers only when it starts, and
 when it cannot it logs `Failed to connect to <address>` and serves alone: the job would pass
-without the second machine. `worker.attached_when` checks the engine's log of this start after it
-answers its health and before the steps begin: a line that matches `log_not_matches` fails the
-start at once, and `log_matches` must be found within `within_s` (default 30). The job fails with
-`worker_not_attached` and the line (or what was missing) in `error_detail`. The `RPC[0-9]+` above
-is the name llama.cpp gives an RPC device (`RPC0`); check it against the log of a real start, since
-the text of a log line may differ between versions. The same rule keeps an engine from being reused
+without the second machine. `worker.attached_when` checks both ends after the engine answers its
+health and before the steps begin. `head_log_not_matches`: a line of the head engine's log of this
+start that matches fails the start at once. `worker_log_matches`: a line of the worker's log that
+was not there before the engine started must appear within `within_s` (default 30); the head
+reads the worker's live log from the peripheral (`GET /v1/worker/leases/{id}/journal` answers for a
+lease that runs with the end of its worker's log, for a lease that ended with the journal saved;
+it is the lease's own worker only, and only for the addresses of `accept_workers_from`). Either
+key alone is enough. The values above are llama.cpp's: on success its server prints nothing about
+RPC, so the head's log can only show the failure, and `ggml-rpc-server` prints `Accepted client
+connection` for each connection of a head. The job fails with `worker_not_attached` and the line
+(or what was missing) in `error_detail`. The same rule keeps an engine from being reused
 with the wrong worker: the engine is started with the lease it is given, and a resume that takes
 another lease (after a pause that yielded the server) or a takeover that finds an engine started
 with none starts it again, because the engine could not be told of the new worker. A restart of the

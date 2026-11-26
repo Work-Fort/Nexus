@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"context"
 	"errors"
 	"time"
@@ -101,14 +102,18 @@ func (s *Service) LeaseRelease(ctx context.Context, id string) (*domain.LeaseSta
 	return s.leaseStatus(ctx, fresh), nil
 }
 
-// LeaseJournal is the worker's journal the machine saved for a lease that ended: its end (up to
-// a megabyte), as text. ErrNotFound when none was saved. It is read from the job's results
+// LeaseJournal is the worker's journal: of a lease that runs, the end of the worker's log as it is
+// now (the head's attach check reads it); of a lease that ended, the journal the machine saved
+// for it (up to a megabyte). Text; ErrNotFound when there is none. It is read from the job's results
 // directory whether or not outputs.serve is on: the peer's daemon is the only reader, and the
 // address check is the API's.
 func (s *Service) LeaseJournal(ctx context.Context, id string) (string, error) {
 	job, err := s.leaseJob(ctx, id)
 	if err != nil {
 		return "", err
+	}
+	if !job.State.Terminal() {
+		return s.liveWorkerLog(ctx, job)
 	}
 	j := job.Run.ServerJournal
 	if j == nil || j.Path == "" || j.Error != "" || s.outputs == nil {
@@ -200,4 +205,22 @@ func (s *Service) leaseFinal(ctx context.Context, job *domain.Job) *domain.Worke
 		f.EnergyNote = "no energy readings"
 	}
 	return f
+}
+
+// liveWorkerLog reads the end of the log of the worker a running lease has up. It is the lease's own
+// worker: the engine the machine's state names for that lease job, nothing else.
+func (s *Service) liveWorkerLog(ctx context.Context, job *domain.Job) (string, error) {
+	ms, err := loadMachineState(ctx, s.store)
+	if err != nil {
+		return "", err
+	}
+	set := s.cfg.Policy.Engine(job.Spec.Server.Engine)
+	if ms.EngineJob != job.ID || ms.EngineUnit == "" || set == nil {
+		return "", domain.ErrNotFound
+	}
+	raw, err := s.runner.mach.EngineLog(ctx, ms.EngineUnit, set.ContainerName(job.ID), 5000, 1<<20)
+	if err != nil {
+		return "", err
+	}
+	return strings.ToValidUTF8(strings.ReplaceAll(string(raw), "\x00", ""), "\uFFFD"), nil
 }

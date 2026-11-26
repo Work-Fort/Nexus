@@ -188,6 +188,10 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if err := r.saveMS(work); err != nil {
 		return err
 	}
+	attachBase := 0
+	if set.Worker != nil && set.Worker.Attached != nil && set.Worker.Attached.WorkerLogMatches != "" {
+		attachBase, _ = r.workerLogCount(work, job, set.Worker.Attached) // the connections it has seen so far are not this start's
+	}
 	if err := r.mach.StartEngine(work, domain.EngineRun{Unit: unit, Argv: argv, Container: set.ContainerName(job.ID), StopTimeoutS: set.StopSeconds()}); err != nil {
 		return err
 	}
@@ -200,7 +204,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 		r.log.Error("the engine did not come up", "job", job.ID, "unit", unit, "reason", why)
 		return &domain.JobFailure{Code: why}
 	}
-	if err := r.checkAttached(ctx, work, job, set); err != nil {
+	if err := r.checkAttached(ctx, work, job, set, attachBase); err != nil {
 		return err
 	}
 	return r.engineRecorded(work, job, imageID, true)
@@ -212,11 +216,28 @@ const (
 	attachLogBytes = 4 << 20
 )
 
+// workerLogCount counts the lines of the worker's log (read from the peripheral) that match the
+// attach check's worker_log_matches; ok is false when the log could not be read.
+func (r *Runner) workerLogCount(work context.Context, job *domain.Job, chk *domain.AttachCheck) (n int, ok bool) {
+	wr := r.wk.load(work, job.ID)
+	if wr == nil || wr.Lease == "" {
+		return 0, false
+	}
+	c, cancel := context.WithTimeout(work, 10*time.Second)
+	defer cancel()
+	text, err := r.wk.peers.Journal(c, wr.Peer, wr.Lease)
+	if err != nil {
+		return 0, false
+	}
+	return chk.WorkerMatches(text), true
+}
+
 // checkAttached is the worker attach check (the engine's worker.attached_when) after the engine
-// is healthy and before the job's steps start. An engine that cannot reach its worker may log
-// it and serve alone; the job then fails with worker_not_attached and the log line that says
-// so in its error detail. A positive match is waited for up to within_s.
-func (r *Runner) checkAttached(ctx, work context.Context, job *domain.Job, set *domain.EngineSettings) error {
+// is healthy and before the job's steps start. The head engine's log must not hold a line that
+// says it did not take the worker, and the worker's log must show a line (a connection of the
+// head) that was not there before the engine started: base is the count of those lines then. The
+// job fails with worker_not_attached and the line, or what was missing, in its error detail.
+func (r *Runner) checkAttached(ctx, work context.Context, job *domain.Job, set *domain.EngineSettings, base int) error {
 	if set.Worker == nil || set.Worker.Attached == nil {
 		return nil
 	}
@@ -227,19 +248,21 @@ func (r *Runner) checkAttached(ctx, work context.Context, job *domain.Job, set *
 		if err != nil {
 			r.log.Warn("the engine's log could not be read for the worker attach check", "job", job.ID, "error", errText(err))
 		}
-		text := strings.ToValidUTF8(string(raw), "\uFFFD")
-		verdict, line := chk.Eval(text)
-		switch {
-		case verdict == domain.AttachOK:
-			r.log.Info("the engine took its worker", "job", job.ID)
-			return nil
-		case verdict == domain.AttachFailed:
+		if line, bad := chk.HeadFailure(strings.ToValidUTF8(string(raw), "\uFFFD")); bad {
 			job.Run.ErrorDetail = "the engine's log says it did not take the worker: " + clip(line, 300)
 			r.log.Error("the engine did not take its worker", "job", job.ID, "line", clip(line, 300))
 			return &domain.JobFailure{Code: domain.CodeWorkerNotAttached}
-		case !time.Now().Before(deadline):
-			job.Run.ErrorDetail = "no line of the engine's log matched " + chk.LogMatches + " within " + chk.Within().String() + ": the engine did not say it took the worker"
-			r.log.Error("the engine did not say it took its worker", "job", job.ID)
+		}
+		if chk.WorkerLogMatches == "" {
+			return nil
+		}
+		if n, ok := r.workerLogCount(work, job, chk); ok && n > base {
+			r.log.Info("the worker saw the engine connect", "job", job.ID)
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			job.Run.ErrorDetail = "no new line of the worker's log matched " + chk.WorkerLogMatches + " within " + chk.Within().String() + " of the engine's start: the engine did not connect to the worker"
+			r.log.Error("the worker saw no connection from the engine", "job", job.ID)
 			return &domain.JobFailure{Code: domain.CodeWorkerNotAttached}
 		}
 		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {

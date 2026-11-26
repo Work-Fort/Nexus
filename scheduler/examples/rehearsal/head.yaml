@@ -62,12 +62,12 @@ engines:
     # for (peer: rehearsal-periph names it directly instead; give one of the two)
     # engine names: the key above uses underscores (llama_rpc), a job and "engine:" use dashes
     # (llama-rpc, rpc-worker). attached_when: the start fails with worker_not_attached when the
-    # engine's log says it did not take the worker (check log_matches against a real start's log).
+    # head's log says it did not take the worker, or the worker's log shows no new connection.
     worker:
       peer_selector: "role=peripheral"
       engine: rpc-worker
       port: 50052
-      attached_when: {log_not_matches: "Failed to connect", log_matches: "RPC[0-9]+", within_s: 60}
+      attached_when: {head_log_not_matches: "Failed to connect to", worker_log_matches: "Accepted client connection", within_s: 60}
 
 tools:
   example:

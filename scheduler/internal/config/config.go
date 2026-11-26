@@ -213,9 +213,9 @@ type WorkerConfig struct {
 
 // AttachedWhenConfig is a worker's attach check (domain.AttachCheck).
 type AttachedWhenConfig struct {
-	LogMatches    string `koanf:"log_matches"`
-	LogNotMatches string `koanf:"log_not_matches"`
-	WithinS       int    `koanf:"within_s"`
+	HeadLogNotMatches string `koanf:"head_log_not_matches"`
+	WorkerLogMatches  string `koanf:"worker_log_matches"`
+	WithinS           int    `koanf:"within_s"`
 }
 
 // Settings is the block as the domain takes it.
@@ -245,7 +245,7 @@ func (w *WorkerConfig) link() *domain.WorkerLink {
 	}
 	l := &domain.WorkerLink{Peer: w.Peer, PeerSelector: w.PeerSelector, Engine: w.Engine, Port: w.Port, Flag: w.Flag}
 	if a := w.AttachedWhen; a != nil {
-		l.Attached = &domain.AttachCheck{LogMatches: a.LogMatches, LogNotMatches: a.LogNotMatches, WithinS: a.WithinS}
+		l.Attached = &domain.AttachCheck{HeadLogNotMatches: a.HeadLogNotMatches, WorkerLogMatches: a.WorkerLogMatches, WithinS: a.WithinS}
 	}
 	return l
 }

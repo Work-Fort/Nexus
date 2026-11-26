@@ -152,21 +152,18 @@ func TestLeaseDocIsAValidLease(t *testing.T) {
 	}
 }
 
-func TestAttachCheckEval(t *testing.T) {
-	chk := &domain.AttachCheck{LogMatches: "RPC[0-9]+", LogNotMatches: "Failed to connect"}
-	for _, tc := range []struct{ name, log, verdict, line string }{
-		{"attached", "a\nusing device RPC0 (x)\nb", domain.AttachOK, ""},
-		{"pending", "a\nb\n", domain.AttachPending, ""},
-		{"failed", "a\n  Failed to connect to 127.0.0.1:1\nRPC0\n", domain.AttachFailed, "Failed to connect to 127.0.0.1:1"},
-	} {
-		if v, l := chk.Eval(tc.log); v != tc.verdict || l != tc.line {
-			t.Errorf("%s: %q %q", tc.name, v, l)
-		}
+func TestAttachCheck(t *testing.T) {
+	chk := &domain.AttachCheck{HeadLogNotMatches: "Failed to connect", WorkerLogMatches: "Accepted client connection"}
+	if l, bad := chk.HeadFailure("a\n  Failed to connect to 127.0.0.1:1\nb"); !bad || l != "Failed to connect to 127.0.0.1:1" {
+		t.Errorf("head failure: %q %v", l, bad)
 	}
-	if v, _ := (&domain.AttachCheck{LogNotMatches: "bad"}).Eval("fine"); v != domain.AttachOK {
-		t.Errorf("only a negative check: %q", v)
+	if _, bad := chk.HeadFailure("all fine"); bad {
+		t.Error("a clean log failed")
 	}
-	for _, bad := range []*domain.AttachCheck{{}, {LogMatches: "("}, {LogNotMatches: "x", WithinS: 601}} {
+	if n := chk.WorkerMatches("x\nAccepted client connection\ny\nAccepted client connection\n"); n != 2 {
+		t.Errorf("worker matches %d", n)
+	}
+	for _, bad := range []*domain.AttachCheck{{}, {WorkerLogMatches: "("}, {HeadLogNotMatches: "x", WithinS: 601}} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v should not validate", bad)
 		}

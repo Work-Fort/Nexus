@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // starts counts the starts and stops of the head's engine unit in the fake machine's log.
@@ -71,16 +72,19 @@ func TestTwoMachineHeadRestartKeepsTheEngine(t *testing.T) {
 	}
 }
 
+const attachDoc = `{head_log_not_matches: "Failed to connect", worker_log_matches: "Accepted client connection", within_s: 3}`
+
+func attachPair(t *testing.T) *workerPair {
+	return newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box",
+		headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker", attached: attachDoc})
+}
+
 // A head engine that cannot reach its worker logs it and serves alone. With attached_when on its
 // worker block the job fails with worker_not_attached and the line, instead of passing without the
 // second machine; the lease is released and no step ran.
 func TestTwoMachineWorkerNotAttached(t *testing.T) {
-	p := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box",
-		headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
-		attached: `{log_matches: "RPC[0-9]+", log_not_matches: "Failed to connect", within_s: 2}`})
-	if err := os.WriteFile(filepath.Join(p.head.dir, "machine", "engine_log"), []byte("Failed to connect to 127.0.0.1:50052\nlistening\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	p := attachPair(t)
+	must(t, os.WriteFile(filepath.Join(p.head.dir, "machine", "engine_log"), []byte("Failed to connect to 127.0.0.1:50052\nlistening\n"), 0o600))
 	p.submit("tm22", "4", "0.2")
 	j := p.head.WaitJob("tm22", "done", "failed", "cancelled")
 	if j["state"] != "failed" || j["error"] != "worker_not_attached" {
@@ -93,14 +97,37 @@ func TestTwoMachineWorkerNotAttached(t *testing.T) {
 	p.assertPeripheralBack(t)
 }
 
-// The same engine log with the line of a worker that was added: the job passes.
-func TestTwoMachineWorkerAttached(t *testing.T) {
-	p := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box",
-		headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
-		attached: `{log_matches: "RPC[0-9]+", log_not_matches: "Failed to connect", within_s: 2}`})
-	if err := os.WriteFile(filepath.Join(p.head.dir, "machine", "engine_log"), []byte("using device RPC0\nlistening\n"), 0o600); err != nil {
-		t.Fatal(err)
+// The worker never logs a connection after the head's engine started: the start fails when
+// within_s is over, naming what was missing.
+func TestTwoMachineWorkerSeesNoConnection(t *testing.T) {
+	p := attachPair(t)
+	p.submit("tm24", "4", "0.2")
+	j := p.head.WaitJob("tm24", "done", "failed", "cancelled")
+	if j["state"] != "failed" || j["error"] != "worker_not_attached" {
+		t.Fatalf("head job: %v %v\n%s", j["state"], j["error"], p.head.Log())
 	}
+	if d, _ := runOf(j)["error_detail"].(string); !strings.Contains(d, "Accepted client connection") {
+		t.Errorf("error_detail: %q", d)
+	}
+}
+
+// The worker logs a connection once the head's engine started: the job passes. The check reads the
+// worker's live log through the peripheral's lease journal route.
+func TestTwoMachineWorkerAttached(t *testing.T) {
+	p := attachPair(t)
+	go func() {
+		for i := 0; i < 600; i++ {
+			if strings.Contains(p.head.Machine("engine.log"), "start nexus-llama-rpc") {
+				f, err := os.OpenFile(filepath.Join(p.periph.dir, "machine", "engine_log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+				if err == nil {
+					_, _ = f.WriteString("Accepted client connection\n")
+					_ = f.Close()
+				}
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
 	p.submit("tm23", "4", "0.2")
 	if j := p.head.WaitJob("tm23", "done", "failed", "cancelled"); j["state"] != "done" {
 		t.Fatalf("head job: %v %v\n%s", j["state"], j["error"], p.head.Log())

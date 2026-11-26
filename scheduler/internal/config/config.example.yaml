@@ -321,14 +321,16 @@ disk:
 #     # An engine that ignores SIGTERM (llama-server with --rpc hangs on exit) holds the machine
 #     # for the whole stop timeout; stop_timeout_s (default 30) shortens it.
 #     stop_timeout_s: 10
-#     # attached_when: after the engine answers its health and before the steps start, its log of
-#     # this start is checked. llama.cpp logs "Failed to connect to <address>" and serves alone when
-#     # it cannot reach an RPC worker, so a job would pass without the second machine; here that
-#     # fails the start with worker_not_attached and the line in error_detail. log_matches is
-#     # waited for up to within_s (default 30) and must be a line the engine prints when it adds
-#     # the RPC device; check it against the log of a real start (RPC0 is its device name).
+#     # attached_when: after the engine answers its health and before the steps start, check that it
+#     # took the worker. head_log_not_matches: a line of the head engine's log of this start that
+#     # matches fails the start (llama.cpp logs "Failed to connect to <address>" and serves alone
+#     # when it cannot reach an RPC worker; on success it prints nothing about RPC).
+#     # worker_log_matches: a line of the worker's log, read from the peripheral, that was not
+#     # there before the engine started, within within_s (default 30) (ggml-rpc-server logs
+#     # "Accepted client connection" for each connection of a head). Either alone is enough. The
+#     # start then fails with worker_not_attached and the line, or what was missing, in error_detail.
 #     worker: {peer: periph, engine: rpc-worker, port: 50052,
-#              attached_when: {log_not_matches: "Failed to connect", log_matches: "RPC[0-9]+", within_s: 60}}
+#              attached_when: {head_log_not_matches: "Failed to connect to", worker_log_matches: "Accepted client connection", within_s: 60}}
 #     # or name the machine by its labels: exactly one peer of peers.list that has a link must
 #     # match when the lease is asked for (none: the job fails with worker_no_peer; several:
 #     # worker_ambiguous_peer). Give peer or peer_selector, not both.

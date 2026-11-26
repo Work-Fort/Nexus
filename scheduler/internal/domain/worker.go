@@ -107,17 +107,21 @@ type WorkerLink struct {
 const DefaultAttachWithin = 30 * time.Second
 
 // AttachCheck is the check that runs after the head's engine is healthy and before the job's
-// steps start: it is evaluated against the engine's own log of this start. An engine such as
-// llama.cpp that cannot reach its worker logs it and goes on alone, so the job would pass
-// without the second machine. NotMatches fails the check at the first line that matches it;
-// Matches must be found on some line within Within (when it is set).
+// steps start. An engine such as llama.cpp that cannot reach its worker logs it and goes on alone,
+// so the job would pass without the second machine. It looks at both ends:
+//
+//   - HeadLogNotMatches: a line of the head engine's log of this start that matches fails the
+//     check at once (llama.cpp: "Failed to connect to <address>").
+//   - WorkerLogMatches: a line of the worker's log (read from the peripheral) that matches must
+//     appear after the head engine started, within Within (llama.cpp's worker prints "Accepted
+//     client connection" for each connection of a head).
 type AttachCheck struct {
-	LogMatches    string
-	LogNotMatches string
-	WithinS       int
+	HeadLogNotMatches string
+	WorkerLogMatches  string
+	WithinS           int
 }
 
-// Within is the time a positive match is waited for.
+// Within is the time the worker's line is waited for.
 func (a *AttachCheck) Within() time.Duration {
 	if a.WithinS > 0 {
 		return time.Duration(a.WithinS) * time.Second
@@ -127,10 +131,10 @@ func (a *AttachCheck) Within() time.Duration {
 
 // Validate checks the expressions and the time.
 func (a *AttachCheck) Validate() error {
-	if a.LogMatches == "" && a.LogNotMatches == "" {
-		return fmt.Errorf("worker.attached_when: give log_matches, log_not_matches or both")
+	if a.HeadLogNotMatches == "" && a.WorkerLogMatches == "" {
+		return fmt.Errorf("worker.attached_when: give head_log_not_matches, worker_log_matches or both")
 	}
-	for name, expr := range map[string]string{"log_matches": a.LogMatches, "log_not_matches": a.LogNotMatches} {
+	for name, expr := range map[string]string{"head_log_not_matches": a.HeadLogNotMatches, "worker_log_matches": a.WorkerLogMatches} {
 		if len(expr) > 500 {
 			return fmt.Errorf("worker.attached_when.%s: at most 500 characters", name)
 		}
@@ -144,31 +148,36 @@ func (a *AttachCheck) Validate() error {
 	return nil
 }
 
-// Verdicts of an AttachCheck against a log.
-const (
-	AttachPending = "pending" // the positive line is not there yet
-	AttachOK      = "attached"
-	AttachFailed  = "failed" // a line matched log_not_matches
-)
-
-// Eval looks at the engine's log. It returns the verdict and, for a failure, the line that
-// matched log_not_matches.
-func (a *AttachCheck) Eval(log string) (verdict, line string) {
-	not, _ := regexp.Compile(a.LogNotMatches)
-	pos, _ := regexp.Compile(a.LogMatches)
-	found := a.LogMatches == ""
+// HeadFailure returns the first line of the head engine's log that matches HeadLogNotMatches.
+func (a *AttachCheck) HeadFailure(log string) (string, bool) {
+	if a.HeadLogNotMatches == "" {
+		return "", false
+	}
+	re, err := regexp.Compile(a.HeadLogNotMatches)
+	if err != nil {
+		return "", false
+	}
 	for _, l := range strings.Split(log, "\n") {
-		if a.LogNotMatches != "" && not.MatchString(l) {
-			return AttachFailed, strings.TrimSpace(l)
-		}
-		if a.LogMatches != "" && pos.MatchString(l) {
-			found = true
+		if re.MatchString(l) {
+			return strings.TrimSpace(l), true
 		}
 	}
-	if found {
-		return AttachOK, ""
+	return "", false
+}
+
+// WorkerMatches counts the lines of the worker's log that match WorkerLogMatches.
+func (a *AttachCheck) WorkerMatches(log string) int {
+	re, err := regexp.Compile(a.WorkerLogMatches)
+	if a.WorkerLogMatches == "" || err != nil {
+		return 0
 	}
-	return AttachPending, ""
+	n := 0
+	for _, l := range strings.Split(log, "\n") {
+		if re.MatchString(l) {
+			n++
+		}
+	}
+	return n
 }
 
 // FlagName is the flag, with its default.
