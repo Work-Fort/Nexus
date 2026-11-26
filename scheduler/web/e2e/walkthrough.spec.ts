@@ -2708,7 +2708,19 @@ test("50 engine states: made, verified, picked on the submit page with overrides
     // a state whose image is not on the machine shows a problem, with the reason, after Verify
     await s.api("PUT", "/v1/engine-states/llama-missing", { description: "an image that is not there", server: { ...ENGINE_SERVER, image_tag: "nope-1" } });
     await expect(row("llama-missing")).toBeVisible();
+    // while the check is asked for, the mark reads "not verified"; the result clears it
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/v1/engine-states/llama-missing/verify", async (route) => {
+      await held;
+      await route.continue();
+    });
     await button(row("llama-missing"), "verify-engine-state").click();
+    await expect(row("llama-missing").locator("[data-field='check-mark']")).toHaveText("not verified");
+    await expect(row("env-fast").locator("[data-field='check-mark']")).toHaveText("verified");
+    release();
+    await expect(row("llama-missing").locator("[data-field='check-mark']")).toHaveText("problem");
+    await page.unroute("**/v1/engine-states/llama-missing/verify");
     await expect(row("llama-missing").locator("[data-field='check-mark']")).toHaveText("problem");
     await button(row("llama-missing"), "show-engine-state").click();
     await expect(panel.locator("[data-field='engine-state-problems']")).toContainText("is not on the test machine");

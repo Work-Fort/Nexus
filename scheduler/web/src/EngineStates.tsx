@@ -6,7 +6,9 @@ import { Config, Empty, Icons, Panel, Rel } from "./ui";
 const PAGE = 50;
 
 // markOf is the check's result as a mark: verified, problem, or not checked since the state changed.
-export function markOf(s: EngineStateView): { state: string; text: string } {
+// While the state's check is being asked for (checking), the last result is not shown: it is not verified until the new one comes.
+export function markOf(s: EngineStateView, checking = false): { state: string; text: string } {
+  if (checking) return { state: "unknown", text: "not verified" };
   if (!s.engine_configured) return { state: "failed", text: "problem" };
   if (!s.verify) return { state: "unknown", text: "not verified" };
   return s.verify.ok ? { state: "ok", text: "verified" } : { state: "failed", text: "problem" };
@@ -64,9 +66,9 @@ export function EngineStates() {
   const verify = async (s: EngineStateView) => {
     setChecking(s.name);
     const r = await act("Verify", () => api.verifyEngineState(s.name));
-    setChecking(null);
     if (r) toast(r.verify?.ok ? `${s.name} is verified.` : `${s.name} has ${r.verify?.problems?.length ?? 1} problem(s).`, r.verify?.ok ? "success" : "error");
     await load();
+    setChecking(null);
   };
 
   const save = async () => {
@@ -155,7 +157,7 @@ export function EngineStates() {
               <For each={list()?.states ?? []}>
                 {(s) => (
                   <>
-                    <tr data-engine-state={s.name} data-check={markOf(s).state}>
+                    <tr data-engine-state={s.name} data-check={markOf(s, checking() === s.name).state}>
                       <td data-label="Name">
                         <button class="ls-linkbutton ls-mono" data-action="show-engine-state" aria-expanded={open() === s.name} on:click={() => setOpen(open() === s.name ? null : s.name)}>
                           {s.name}
@@ -168,11 +170,11 @@ export function EngineStates() {
                         </span>
                       </td>
                       <td data-label="Check">
-                        <span class="ls-state" data-state={markOf(s).state} data-field="check-mark" title={problemsOf(s).join("; ") || undefined}>
+                        <span class="ls-state" data-state={markOf(s, checking() === s.name).state} data-field="check-mark" title={problemsOf(s).join("; ") || undefined}>
                           <i class="ls-dot" />
-                          {markOf(s).text}
+                          {markOf(s, checking() === s.name).text}
                         </span>
-                        <Show when={s.verify}>
+                        <Show when={s.verify && checking() !== s.name}>
                           <span class="ls-sub ls-muted">
                             <Rel iso={s.verify!.at} />
                           </span>
