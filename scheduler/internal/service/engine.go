@@ -473,8 +473,8 @@ const (
 	engineProbeLoading = 700 * time.Millisecond
 )
 
-// engineStatus describes the engine that runs for a job, or nil. The health is asked of the
-// server at most every few seconds, whatever the number of pages that ask for the status.
+// engineStatus describes the engine that runs for a job, or nil. The health is the refresher's
+// last answer (see probeEngine): the status never asks the server.
 func (s *Service) engineStatus(ctx context.Context, ms domain.MachineState) *domain.EngineStatus {
 	if ms.EngineJob == "" {
 		return nil
@@ -484,12 +484,34 @@ func (s *Service) engineStatus(ctx context.Context, ms domain.MachineState) *dom
 		return nil
 	}
 	st := &domain.EngineStatus{Name: job.Spec.Server.Engine, Job: job.ID, ImageTag: job.Spec.Server.ImageTag}
-	set := s.cfg.Policy.Engine(st.Name)
-	if set == nil {
+	if s.cfg.Policy.Engine(st.Name) == nil {
 		return st
 	}
-	// The probe runs outside the lock: one status asks, the others that come meanwhile
-	// show the last answer (not healthy for a job not seen yet).
+	s.engMu.Lock()
+	st.Healthy = s.engHealthy && s.engJob == job.ID
+	s.engMu.Unlock()
+	return st
+}
+
+// probeEngine asks the engine's server whether it is healthy, when the last answer is older
+// than its time to live, and keeps the answer for engineStatus. It runs in the refresher and
+// may take as long as the machine does; one probe runs at a time.
+func (s *Service) probeEngine(ctx context.Context) {
+	ms, err := loadMachineState(ctx, s.store)
+	if err != nil || ms.EngineJob == "" {
+		s.engMu.Lock()
+		s.engJob, s.engHealthy, s.engAt = "", false, time.Now() // no engine: nothing to be old
+		s.engMu.Unlock()
+		return
+	}
+	job, err := s.store.GetJob(ctx, ms.EngineJob)
+	if err != nil || job.Spec.Server.Engine == "" {
+		return
+	}
+	set := s.cfg.Policy.Engine(job.Spec.Server.Engine)
+	if set == nil {
+		return
+	}
 	s.engMu.Lock()
 	ttl := engineProbeLoading
 	if s.engHealthy {
@@ -503,19 +525,20 @@ func (s *Service) engineStatus(ctx context.Context, ms domain.MachineState) *dom
 		s.engProbing = true
 	}
 	s.engMu.Unlock()
-	if probe {
-		c, cancel := context.WithTimeout(ctx, 2*time.Second)
-		up := s.runner.engineUp(c, set)
-		cancel()
-		s.engMu.Lock()
-		if s.engJob == job.ID {
-			s.engHealthy, s.engAt = up, time.Now()
-		}
-		s.engProbing = false
-		s.engMu.Unlock()
+	if !probe {
+		return
 	}
+	c, cancel := context.WithTimeout(ctx, 2*time.Second)
+	up := s.runner.engineUp(c, set)
+	cancel()
 	s.engMu.Lock()
-	st.Healthy = s.engHealthy && s.engJob == job.ID
+	changed := s.engJob == job.ID && s.engHealthy != up
+	if s.engJob == job.ID {
+		s.engHealthy, s.engAt = up, time.Now()
+	}
+	s.engProbing = false
 	s.engMu.Unlock()
-	return st
+	if changed {
+		s.changes.bump()
+	}
 }

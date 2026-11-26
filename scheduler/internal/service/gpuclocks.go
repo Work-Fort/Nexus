@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -681,16 +682,20 @@ func gpuTag(g *domain.GPUClockSetting) string {
 }
 
 // gpuQueue is the GPU clocks' part of the queue state: nil unless the feature is on (gpu_clocks.driver).
-// While a step is sampled it shows the latest sample; otherwise a reading made now through the
-// port's Read (an unprivileged read, never a write), reused for gpuIdleCache so frequent polls
-// do not hit the device. That holds while a job runs too: a job without clocks is not touched,
-// but its status still shows what the device does. When the reading fails, Reason says
-// "clocks_unreadable" and the level and clocks stay empty.
+// It reads nothing from the machine: it shows the check of the device (not yet made: "checking")
+// and the latest reading, which is the sampler's while a step is sampled and otherwise the
+// refresher's (see gpuRefresh). When the reading failed, Reason says "clocks_unreadable" and the
+// level and clocks stay empty.
 func (r *Runner) gpuQueue(ctx context.Context) *domain.GPUQueue {
 	if !r.gpuOn() {
 		return nil
 	}
-	ok, reason, _ := r.gpuCheckDev(ctx, false) // the status never waits for the helper
+	r.gpu.mu.Lock()
+	checked, ok, reason := r.gpu.checked, r.gpu.avail, r.gpu.reason
+	r.gpu.mu.Unlock()
+	if !checked {
+		return &domain.GPUQueue{Reason: "checking"}
+	}
 	q := &domain.GPUQueue{Available: ok, Reason: reason}
 	if !ok {
 		return q
@@ -699,22 +704,8 @@ func (r *Runner) gpuQueue(ctx context.Context) *domain.GPUQueue {
 	q.Domains, q.Fixed = dev.DomainNames(), dev.FixedNames()
 	r.gpu.mu.Lock()
 	q.Pinned, q.Sampling, q.Requested = r.gpu.mark != nil, r.gpu.sampling, r.gpu.requested
-	latest, at, failed := r.gpu.latest, r.gpu.latestAt, r.gpu.readErr
+	latest, failed := r.gpu.latest, r.gpu.readErr
 	r.gpu.mu.Unlock()
-	if !q.Sampling && time.Since(at) > gpuIdleCache {
-		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		reading, err := r.gpuc.Read(c)
-		cancel()
-		r.gpu.mu.Lock()
-		if err == nil {
-			latest, failed = &reading, false
-			r.gpu.latest = latest
-		} else {
-			latest, failed = nil, true
-		}
-		r.gpu.readErr, r.gpu.latestAt = failed, time.Now()
-		r.gpu.mu.Unlock()
-	}
 	if failed && !q.Sampling {
 		q.Reason = "clocks_unreadable"
 		return q
@@ -723,6 +714,54 @@ func (r *Runner) gpuQueue(ctx context.Context) *domain.GPUQueue {
 		q.Level, q.Clocks = latest.Level, latest.Clocks
 	}
 	return q
+}
+
+// gpuRefresh is the refresher's look at the device: the check of the helper (once) and, while no
+// step is sampled, a reading through the port's Read (an unprivileged read, never a write),
+// made again when the last one is older than gpuIdleCache. A job without clocks is not
+// touched, but the status still shows what the device does. It may take as long as the
+// machine does; the status shows the last reading meanwhile.
+func (r *Runner) gpuRefresh(ctx context.Context) {
+	if !r.gpuOn() {
+		return
+	}
+	if ok, _, _ := r.gpuCheckDev(ctx, true); !ok {
+		return
+	}
+	r.gpu.mu.Lock()
+	sampling, at := r.gpu.sampling, r.gpu.latestAt
+	r.gpu.mu.Unlock()
+	if sampling || time.Since(at) <= gpuIdleCache {
+		return
+	}
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	reading, err := r.gpuc.Read(c)
+	cancel()
+	r.gpu.mu.Lock()
+	changed := false
+	if err == nil {
+		changed = r.gpu.readErr || r.gpu.latest == nil || r.gpu.latest.Level != reading.Level || !maps.Equal(r.gpu.latest.Clocks, reading.Clocks)
+		r.gpu.latest, r.gpu.readErr = &reading, false
+	} else {
+		changed = !r.gpu.readErr
+		r.gpu.latest, r.gpu.readErr = nil, true
+	}
+	r.gpu.latestAt = time.Now()
+	r.gpu.mu.Unlock()
+	if changed {
+		r.changes.bump()
+	}
+}
+
+// gpuReadAt is when the status reading of the device was last made, and whether the status
+// shows one that the refresher keeps up (a device in use and not sampled).
+func (r *Runner) gpuReadAt() (time.Time, bool) {
+	if !r.gpuOn() {
+		return time.Time{}, false
+	}
+	r.gpu.mu.Lock()
+	defer r.gpu.mu.Unlock()
+	return r.gpu.latestAt, r.gpu.checked && r.gpu.avail && !r.gpu.sampling && !r.gpu.latestAt.IsZero()
 }
 
 // noClocks is the GPU port of a daemon that was given none: there is no device.

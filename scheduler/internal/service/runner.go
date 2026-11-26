@@ -44,6 +44,7 @@ type Runner struct {
 	seenFirst   time.Time
 	seenChecked time.Time
 	seenBusy    bool
+	seenReadAt  time.Time // when a reading last completed (or, while a job runs, was not needed)
 
 	// owned by the Run goroutine
 	ms       domain.MachineState
@@ -186,7 +187,8 @@ func (r *Runner) setCurrent(job, state, step string) {
 }
 
 // observeUnit reads the unit's sha256 when no job runs and the last reading is older than
-// the check interval. It is a read only: it informs the status and nothing else. The
+// the check interval. The background refresher calls it (see readings.go), never a status
+// request. It is a read only: it informs the status and nothing else. The
 // rules about a unit someone else changed are applied where they always were, when a job
 // is about to run.
 func (r *Runner) observeUnit(ctx context.Context) {
@@ -194,6 +196,9 @@ func (r *Runner) observeUnit(ctx context.Context) {
 		return
 	}
 	r.mu.Lock()
+	if r.cur.CurrentJob != "" {
+		r.seenReadAt = time.Now() // nothing to read while a job runs: the last reading is not old
+	}
 	skip := r.cur.CurrentJob != "" || r.seenBusy || time.Since(r.seenChecked) < r.cfg.UnitCheck
 	if !skip {
 		r.seenBusy, r.seenChecked = true, time.Now()
@@ -208,6 +213,9 @@ func (r *Runner) observeUnit(ctx context.Context) {
 	r.mu.Lock()
 	r.seenBusy = false
 	changed := err == nil && sha != r.seenSHA
+	if err == nil {
+		r.seenReadAt = time.Now()
+	}
 	if changed {
 		r.seenSHA, r.seenFirst = sha, time.Now().UTC()
 	}

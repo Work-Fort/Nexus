@@ -614,7 +614,7 @@ func TestGPUDisabledAndUnavailableRefuseTheJobsButNotTheRest(t *testing.T) {
 func TestGPUQueueState(t *testing.T) {
 	e := gpuEnv(t)
 	ctx := context.Background()
-	q, err := e.svc.Queue(ctx)
+	q, err := queueRead(ctx, e.svc)
 	if err != nil || q.GPUClocks == nil || !q.GPUClocks.Available || q.GPUClocks.Level != "auto" || q.GPUClocks.Clocks["mclk"] != 400 || q.GPUClocks.Pinned {
 		t.Fatalf("idle: %+v %v", q.GPUClocks, err)
 	}
@@ -623,7 +623,7 @@ func TestGPUQueueState(t *testing.T) {
 	var seen *domain.GPUQueue
 	e.run(e.queueEmpty, func() {
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			q, err := e.svc.Queue(ctx)
+			q, err := queueRead(ctx, e.svc)
 			if err == nil && q.GPUClocks != nil && q.GPUClocks.Sampling && q.GPUClocks.Clocks["mclk"] == 1000 {
 				mu.Lock()
 				seen = q.GPUClocks
@@ -635,7 +635,7 @@ func TestGPUQueueState(t *testing.T) {
 	if seen == nil || !seen.Pinned || seen.Level != "manual" || seen.Requested == nil || seen.Requested.Short() != "fclk 1600 mclk 1000" || seen.Clocks["fclk"] != 1600 {
 		t.Errorf("while pinned: %+v", seen)
 	}
-	q, _ = e.svc.Queue(ctx)
+	q, _ = queueRead(ctx, e.svc)
 	if q.GPUClocks.Pinned || q.GPUClocks.Sampling || q.GPUClocks.Requested != nil {
 		t.Errorf("after the step: %+v", q.GPUClocks)
 	}
@@ -696,16 +696,16 @@ func TestGPUQueueIdleRead(t *testing.T) {
 	e.gpu = stub
 	e.build()
 	ctx := context.Background()
-	q, err := e.svc.Queue(ctx)
+	q, err := queueRead(ctx, e.svc)
 	if err != nil || q.GPUClocks == nil || q.GPUClocks.Level != "auto" || q.GPUClocks.Clocks["sclk"] != 600 || q.GPUClocks.Reason != "" || q.GPUClocks.Pinned || q.GPUClocks.Sampling {
 		t.Fatalf("idle read: %+v %v", q.GPUClocks, err)
 	}
 	for i := 0; i < 5; i++ {
-		_, _ = e.svc.Queue(ctx)
+		_, _ = queueRead(ctx, e.svc)
 	}
 	eq(t, "reads within the cache time", stub.count(), 1)
 	time.Sleep(2100 * time.Millisecond)
-	_, _ = e.svc.Queue(ctx)
+	_, _ = queueRead(ctx, e.svc)
 	eq(t, "reads after it", stub.count(), 2)
 
 	// a failing read: the reason, no dashes' worth of data
@@ -713,12 +713,12 @@ func TestGPUQueueIdleRead(t *testing.T) {
 	stub.fail = true
 	stub.mu.Unlock()
 	time.Sleep(2100 * time.Millisecond)
-	q, _ = e.svc.Queue(ctx)
+	q, _ = queueRead(ctx, e.svc)
 	if g := q.GPUClocks; g == nil || !g.Available || g.Reason != "clocks_unreadable" || g.Level != "" || len(g.Clocks) != 0 || len(g.Domains) == 0 {
 		t.Fatalf("unreadable: %+v", g)
 	}
 	n := stub.count()
-	_, _ = e.svc.Queue(ctx)
+	_, _ = queueRead(ctx, e.svc)
 	eq(t, "a failure is cached too", stub.count(), n)
 }
 
@@ -730,7 +730,7 @@ func TestGPUQueueReadWhileJobRuns(t *testing.T) {
 	var seen *domain.GPUQueue
 	e.run(e.queueEmpty, func() {
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			q, err := e.svc.Queue(context.Background())
+			q, err := queueRead(context.Background(), e.svc)
 			if err == nil && q.CurrentJob == "plain-run" {
 				mu.Lock()
 				seen = q.GPUClocks

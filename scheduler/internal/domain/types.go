@@ -481,6 +481,12 @@ type JobFilter struct {
 	Offset       int
 }
 
+// StaleRead says how old a reading of the machine is: Name is "unit", "engine" or "gpu".
+type StaleRead struct {
+	Name       string `json:"name"`
+	AgeSeconds int    `json:"age_seconds"`
+}
+
 // QueueState is a snapshot of the runner for status displays.
 type QueueState struct {
 	Paused bool   `json:"paused"`
@@ -492,6 +498,10 @@ type QueueState struct {
 	// Machine is machine.name: what the page and the notifications call this machine.
 	Machine    string `json:"machine,omitempty"`
 	OpenListen bool   `json:"open_listen"` // the daemon listens beyond loopback, without authentication
+	// StaleReads: readings of the machine that the status shows from an earlier look because
+	// the machine is slow to answer (omitted while every reading is fresh). The status never
+	// waits for the machine; a background refresher reads it.
+	StaleReads []StaleRead `json:"stale_reads,omitempty"`
 	// OutputsEnabled: the daemon serves the text of job logs and result files (outputs.serve).
 	OutputsEnabled bool `json:"outputs_enabled"`
 	// Version is the daemon's build. StepsDetached: steps run outside the daemon, so a

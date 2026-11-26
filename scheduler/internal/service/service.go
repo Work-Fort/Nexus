@@ -177,6 +177,8 @@ type Service struct {
 	engHealthy bool
 	engProbing bool // a probe is under way (see engineStatus)
 
+	readingsOn atomic.Bool // StartReadings has run
+
 	baseMu    sync.Mutex
 	baseTried time.Time
 
@@ -683,9 +685,9 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	if f := readFailure(ctx, s.store); f != nil {
 		q.StateFailed, q.StateFailedCode = f.Name, f.Code
 	}
-	// What is really in the unit file, read while no job runs. This only informs: nothing
-	// is halted, posted or changed because of it. The runner's own check before a job stays.
-	s.runner.observeUnit(ctx)
+	// What is really in the unit file, as the refresher last read it while no job ran. This
+	// only informs: nothing is halted, posted or changed because of it. The runner's own
+	// check before a job stays.
 	if sha, first := s.runner.seenUnit(); sha != "" && q.CurrentJob == "" && sha != s.cfg.BaselineSHA && !slices.Contains(ms.Ours, sha) {
 		q.Installed, q.InstalledJob, q.InstalledKey, q.InstalledSpec = "foreign", "", "", nil
 		q.InstalledState, q.InstalledStateSince, q.UnitSHA = "", nil, q.InstalledSHA
@@ -719,6 +721,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
 	q.OutputsEnabled = s.OutputsEnabled()
+	q.StaleReads = s.staleReads(q.CurrentJob != "")
 	q.UIBuild = s.cfg.UIBuild
 	q.GPUClocks = s.runner.gpuQueue(ctx)
 	q.Disk = s.disk.lines()
@@ -730,7 +733,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		// the image of a unit nobody here rendered is not known
 	} else if q.InstalledSpec != nil && q.InstalledSpec.ImageTag != "" {
 		q.InstalledImage = q.InstalledSpec.ImageTag
-	} else if text := s.knownBaseline(ctx); text != "" {
+	} else if text, _, _ := s.store.GetSetting(ctx, keyBaseline); text != "" {
 		if sum, err := domain.SummarizeUnit(text); err == nil {
 			q.InstalledImage = sum.Image[strings.LastIndex(sum.Image, ":")+1:]
 		}

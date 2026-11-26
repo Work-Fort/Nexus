@@ -20,6 +20,9 @@ function setTheme(theme: "dark" | "light") {
   }
 }
 
+const staleWhat: Record<string, string> = { unit: "the unit file check", engine: "the engine's health", gpu: "the GPU clocks" };
+const ageWords = (s: number) => (s < 120 ? `${s} s` : `${Math.round(s / 60)} min`);
+
 export function App() {
   const theme = useTheme();
   onMount(() => {
@@ -122,6 +125,17 @@ export function App() {
         <Show when={!online()}>
           <void-alert color="error">
             <span>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</span>
+          </void-alert>
+        </Show>
+        <Show when={queue()?.stale_reads?.length}>
+          <void-alert color="warning" data-card="stale-reads">
+            <span data-field="stale-reads">
+              The machine is slow to answer, so these are from an earlier look:{" "}
+              {queue()!
+                .stale_reads!.map((r) => `${staleWhat[r.name] ?? r.name} (${ageWords(r.age_seconds)} old)`)
+                .join(", ")}
+              .
+            </span>
           </void-alert>
         </Show>
         <Show when={newBuild()}>

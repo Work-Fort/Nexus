@@ -345,7 +345,7 @@ func TestInstalledStates(t *testing.T) {
 	queue := func() *domain.QueueState {
 		t.Helper()
 		time.Sleep(20 * time.Millisecond) // longer than the check interval
-		q, err := e.svc.Queue(ctx)
+		q, err := queueRead(ctx, e.svc)
 		if err != nil {
 			t.Fatal(err)
 		}

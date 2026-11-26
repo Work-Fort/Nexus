@@ -289,6 +289,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	defer runnerCancel()
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); close(runnerDone) }()
+	svc.StartReadings(runnerCtx) // the machine reads the status shows, made in the background
 
 	// Start-up (migrations, API schemas) leaves garbage behind; hand it back to the system
 	// once, so the idle daemon stays small.

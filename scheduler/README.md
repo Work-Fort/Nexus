@@ -1665,8 +1665,11 @@ may).
 ### The installed configuration
 
 While no job runs, the daemon reads the unit's sha256 again when its last reading is older
-than `runner.unit_check` (default 30 s; 0 turns this off): on the runner's idle timer and
-whenever the queue state is asked for. `installed` in the queue state is `baseline`,
+than `runner.unit_check` (default 30 s; 0 turns this off), in the background: a request for
+the queue state never waits for the machine. The same holds for the engine's health and the
+GPU clocks the state shows: a background refresher reads them and the state carries the last
+reading. When a reading is old because the machine is slow to answer, `stale_reads` lists it
+(`name`: `unit`, `engine` or `gpu`; `age_seconds`) and the page says so. `installed` in the queue state is `baseline`,
 `variant` (installed by this daemon) or `foreign`: someone else changed the unit. For a
 foreign unit, `installed_sha` is the start of its sha256 and `installed_seen` when the
 daemon first saw it. This reading only informs. While idle or paused the daemon does not

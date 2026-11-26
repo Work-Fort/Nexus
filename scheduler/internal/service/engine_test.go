@@ -550,7 +550,7 @@ func TestQueueShowsTheEngine(t *testing.T) {
 	var during *domain.QueueState
 	e.run(e.queueEmpty, func() {
 		var err error
-		if during, err = e.svc.Queue(ctx); err != nil {
+		if during, err = queueRead(ctx, e.svc); err != nil {
 			t.Error(err)
 		}
 	})

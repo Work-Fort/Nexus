@@ -849,3 +849,51 @@ test("screens worker", async ({ browser }) => {
     await periph.stop();
   }
 });
+
+// u-stale: the status shows readings of the machine from an earlier look because the machine is
+// slow to answer (the status never waits for it), 1440 and 390, light and dark: u-stale-1-gpu
+// (the GPU clocks only), u-stale-2-several (the GPU clocks, the engine's health and the unit file
+// check, one of them minutes old). The daemon's answer is edited on its way to the page.
+test("screens stale", async ({ browser }) => {
+  test.setTimeout(300_000);
+  mkdirSync(shots, { recursive: true });
+  const s = await Daemon.create({ gpu: true });
+  try {
+    const scenes = {
+      "1-gpu": [{ name: "gpu", age_seconds: 42 }],
+      "2-several": [{ name: "gpu", age_seconds: 95 }, { name: "engine", age_seconds: 31 }, { name: "unit", age_seconds: 400 }],
+    };
+    for (const [name, stale] of Object.entries(scenes)) {
+      for (const t of themes) for (const z of sizes) {
+        const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+        const page = await ctx.newPage();
+        await page.route("**/v1/queue**", async (route) => {
+          const resp = await route.fetch();
+          const q = await resp.json();
+          q.stale_reads = stale;
+          await route.fulfill({ response: resp, json: q });
+        });
+        await page.goto(s.url + "/ui/");
+        await expect(page.locator("void-nav-bar")).toContainText("nexus");
+        const note = page.locator("[data-card='stale-reads']");
+        await expect(note).toBeVisible();
+        await expect(note).toContainText("the GPU clocks");
+        await expect(note).toContainText(stale[0].age_seconds < 120 ? `${stale[0].age_seconds} s old` : "min old");
+        await page.waitForTimeout(1200);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: `${shots}/u-stale-${name}-${z.n}-${t}.png`, fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        await ctx.close();
+      }
+    }
+    // without the field nothing is shown
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    await expect(page.locator("[data-card='stale-reads']")).toHaveCount(0);
+    await ctx.close();
+  } finally {
+    await s.stop();
+  }
+});

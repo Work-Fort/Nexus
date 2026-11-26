@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +39,8 @@ type gate struct {
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
+	lazy    bool
+	arm     sync.Once
 }
 
 func newGate() *gate {
@@ -47,7 +51,15 @@ func newGate() *gate {
 
 func (g *gate) open() { g.once.Do(func() { close(g.release) }) }
 
+// newLazyGate is a gate whose slowCall starts when the first call reaches it.
+func newLazyGate() *gate {
+	return &gate{entered: make(chan struct{}, 8), release: make(chan struct{}), lazy: true}
+}
+
 func (g *gate) wait() {
+	if g.lazy {
+		g.arm.Do(func() { time.AfterFunc(slowCall, g.open) })
+	}
 	select {
 	case g.entered <- struct{}{}:
 	default:
@@ -70,6 +82,15 @@ func (m slowMachine) CheckDirs(ctx context.Context, root string, rels []string) 
 type slowGPU struct {
 	domain.GPUClocker
 	describe *gate
+	read     *gate
+	slowRead *atomic.Bool
+}
+
+func (g slowGPU) Read(ctx context.Context) (domain.GPUClockState, error) {
+	if g.slowRead.Load() {
+		g.read.wait()
+	}
+	return g.GPUClocker.Read(ctx)
 }
 
 func (g slowGPU) Describe(ctx context.Context) (domain.GPUDevice, error) {
@@ -97,6 +118,10 @@ type slowRig struct {
 	dirs  *gate
 	gpu   *gate
 	hlth  *gate
+	read  *gate
+	slow  atomic.Bool // the GPU's status reading is held at read
+	svc   *service.Service
+	gdir  string
 }
 
 func newSlowRig(t *testing.T) *slowRig {
@@ -121,13 +146,14 @@ func newSlowRig(t *testing.T) *slowRig {
 	if err := gpufake.Set(gpuDir, "auto", []domain.GPUDomain{{Name: "fclk", MHz: []int{400, 1000, 1600}}}); err != nil {
 		t.Fatal(err)
 	}
-	r := &slowRig{store: store, dir: dir, dirs: newGate(), gpu: newGate(), hlth: newGate()}
+	r := &slowRig{store: store, dir: dir, gdir: gpuDir, dirs: newGate(), gpu: newGate(), hlth: newGate(), read: newLazyGate()}
 	pol := testkit.Policy(1)
 	pol.GPUClocks = true
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc, _ := service.New(service.Config{Policy: pol, BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800,
 		ResultsRoot: dir, IdlePoll: time.Second}, service.Deps{Store: store, Machine: slowMachine{Machine: fake, dirs: r.dirs},
-		GPU: slowGPU{GPUClocker: gpufake.New(gpuDir), describe: r.gpu}, Server: slowServer{health: r.hlth}, Log: log})
+		GPU: slowGPU{GPUClocker: gpufake.New(gpuDir), describe: r.gpu, read: r.read, slowRead: &r.slow}, Server: slowServer{health: r.hlth}, Log: log})
+	r.svc = svc
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, "test")
 	r.srv = httptest.NewServer(httpapi.WithMiddleware(mux, log))
@@ -135,6 +161,7 @@ func newSlowRig(t *testing.T) *slowRig {
 		r.dirs.open()
 		r.gpu.open()
 		r.hlth.open()
+		r.read.open()
 		r.srv.Close()
 		_ = store.Close()
 	})
@@ -221,8 +248,73 @@ func TestSlowMachineCallDoesNotDelayOtherRequests(t *testing.T) {
 	}
 }
 
-// The engine's health is asked of the server at most every few seconds, and a question that
-// is slow does not make the next status wait for it.
+// A slow read of the machine does not slow the status: the refresher makes it in the
+// background and the status answers at once with the previous snapshot.
+func TestSlowMachineReadDoesNotDelayStatus(t *testing.T) {
+	r := newSlowRig(t)
+	for _, g := range []*gate{r.dirs, r.gpu, r.hlth} {
+		g.open()
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	r.svc.StartReadings(ctx)
+	level := func() string {
+		resp, err := http.Get(r.srv.URL + "/v1/queue")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var q struct {
+			GPU *struct {
+				Level string `json:"level"`
+			} `json:"gpu_clocks"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&q); err != nil || q.GPU == nil {
+			return ""
+		}
+		return q.GPU.Level
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for level() != "auto" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if level() != "auto" {
+		t.Fatal("the first reading never showed")
+	}
+	// The next reading takes 5 s; the device has changed meanwhile.
+	r.slow.Store(true)
+	select {
+	case <-r.read.entered:
+	case <-time.After(6 * time.Second):
+		t.Fatal("the refresher did not read the device again")
+	}
+	if err := gpufake.Set(r.gdir, "manual", []domain.GPUDomain{{Name: "fclk", MHz: []int{400, 1000, 1600}}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		start := time.Now()
+		got := level()
+		d := time.Since(start)
+		t.Logf("while the device read is held: GET /v1/queue %v, level %q", d, got)
+		if d > 50*time.Millisecond {
+			t.Errorf("GET /v1/queue took %v while a machine read took 5 s", d)
+		}
+		if got != "auto" {
+			t.Errorf("level = %q, want the previous snapshot (auto)", got)
+		}
+	}
+	r.read.open()
+	deadline = time.Now().Add(3 * time.Second)
+	for level() == "auto" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if strings.TrimSpace(level()) == "auto" {
+		t.Error("the new reading never showed after the read ended")
+	}
+}
+
+// The engine's health is probed in the background too: a status that comes while the
+// probe is held does not wait for it.
 func TestSlowEngineHealthDoesNotDelayStatus(t *testing.T) {
 	r := newSlowRig(t)
 	r.dirs.open()
@@ -232,19 +324,19 @@ func TestSlowEngineHealthDoesNotDelayStatus(t *testing.T) {
 	if err := r.store.SetSetting(context.Background(), "machine", string(ms)); err != nil {
 		t.Fatal(err)
 	}
-	first := make(chan time.Duration, 1)
-	go func() { first <- r.mustDo(t, "GET", "/v1/queue", "", 200) }()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	r.svc.StartReadings(ctx)
 	select {
 	case <-r.hlth.entered:
 	case <-time.After(3 * time.Second):
-		t.Fatal("the status did not ask the engine's health")
+		t.Fatal("the refresher did not ask the engine's health")
 	}
 	queue := r.mustDo(t, "GET", "/v1/queue", "", 200)
 	add := r.mustDo(t, "POST", "/v1/jobs", plainJob("plain-hlth"), 201)
 	t.Logf("while the engine's health answer is held: GET /v1/queue %v, a plain add %v", queue, add)
-	if queue > slowBound || add > slowBound {
+	if queue > 50*time.Millisecond || add > slowBound {
 		t.Errorf("GET /v1/queue %v and an add %v while the engine's health was slow", queue, add)
 	}
 	r.hlth.open()
-	<-first
 }
