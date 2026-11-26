@@ -32,7 +32,7 @@ func proxyFixture(t *testing.T, allowWrite bool) (*httptest.Server, *[]string) {
 	deadURL := dead.URL
 	dead.Close()
 	mux := http.NewServeMux()
-	RegisterPeers(mux, []Peer{{"periph", peer.URL}, {"gone", deadURL}}, allowWrite, nil, "head")
+	RegisterPeers(mux, []Peer{{Name: "periph", URL: peer.URL}, {Name: "gone", URL: deadURL, Labels: map[string]string{"role": "spare"}}}, allowWrite, nil, "head")
 	front := httptest.NewServer(mux)
 	t.Cleanup(front.Close)
 	return front, seen
@@ -57,7 +57,8 @@ func TestPeerListHasHealthAndNoAddresses(t *testing.T) {
 	front, _ := proxyFixture(t, false)
 	code, body := get(t, "GET", front.URL+"/v1/peers", nil)
 	if code != 200 || !strings.Contains(body, `"self":"head"`) || !strings.Contains(body, `"allow_write":false`) ||
-		!strings.Contains(body, `"health":"up"`) || !strings.Contains(body, `"health":"down: `) || strings.Contains(body, `"url"`) {
+		!strings.Contains(body, `"health":"up"`) || !strings.Contains(body, `"health":"down: `) || strings.Contains(body, `"url"`) ||
+		!strings.Contains(body, `"labels":{"role":"spare"}`) { // a peer that is down shows the labels of peers.list
 		t.Fatalf("%d %s", code, body)
 	}
 }

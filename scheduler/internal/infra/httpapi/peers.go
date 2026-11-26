@@ -16,6 +16,9 @@ import (
 type Peer struct {
 	Name string
 	URL  string
+	// Labels: the peer's labels in peers.list; the peer's own machine.labels win key by key
+	// when it answers.
+	Labels map[string]string
 }
 
 // viaHeader marks a request that a daemon forwarded for a peer. A daemon never forwards a
@@ -87,7 +90,7 @@ func (p *peerProxy) health(r *http.Request) []api.HealthRow {
 	}
 	ms := make([]api.Machine, len(p.order))
 	for i, peer := range p.order {
-		ms[i] = api.Machine{Name: peer.Name, URL: peer.URL}
+		ms[i] = api.Machine{Name: peer.Name, URL: peer.URL, Labels: peer.Labels}
 	}
 	rows := api.Health(r.Context(), ms, "")
 	for i := range rows {

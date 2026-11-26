@@ -779,7 +779,7 @@ test("screens machines", async ({ browser }) => {
   test.setTimeout(600_000);
   mkdirSync(shots, { recursive: true });
   const periph = await Daemon.create({ name: "periph-box", labels: { role: "peripheral", link: "usb4", gen: "2" } });
-  const head = await Daemon.create({ name: "head-box", labels: { role: "head", link: "usb4", "rack": "a1" }, peers: [{ name: "periph", url: periph.url }, { name: "spare", url: "http://127.0.0.1:9" }] });
+  const head = await Daemon.create({ name: "head-box", labels: { role: "head", link: "usb4", "rack": "a1" }, peers: [{ name: "periph", url: periph.url }, { name: "spare", url: "http://127.0.0.1:9", labels: { role: "peripheral", rack: "b2" } }] });
   const alone = await Daemon.create({ name: "alone-box", labels: { role: "head", link: "usb4" } });
   const take = async (name: string, hash: string, base = head.url) => {
     for (const t of themes) for (const z of sizes) {

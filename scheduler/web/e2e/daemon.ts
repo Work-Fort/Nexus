@@ -273,7 +273,7 @@ export class Daemon {
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store. outputs
   // turns on outputs.serve (the job view's Output panel).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -345,7 +345,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
 ${options.resources ? `  needy:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

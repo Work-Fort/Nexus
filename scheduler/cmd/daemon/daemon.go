@@ -238,7 +238,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	mcpHandler := mcpapi.NewHandler(svc, version)
 	peers := make([]httpapi.Peer, len(cfg.Peers.List))
 	for i, p := range cfg.Peers.List {
-		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL}
+		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
 	}
 	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(api.SystemResolver()), cfg.Machine.Name)
 	var accept []netip.Addr
