@@ -310,14 +310,15 @@ disk:
 #   # On the PERIPHERAL, the worker's engine. role: worker means only a peer's lease starts it
 #   # (a job of the queue cannot name it). Its health is a TCP connection to health_port
 #   # (default container_port); give health_path to ask an HTTP path instead. The worker's
-#   # port is published on the link (an address of this machine, or 0.0.0.0).
+#   # port is published on the link (an address of this machine). The worker has no
+#   # authentication: publish it only on the link address, never on 0.0.0.0.
 #   rpc_worker:
 #     role: worker
 #     unit: nexus-rpc-worker
 #     image_name: localhost/llamacpp-image
 #     models_root_host: ~/models
 #     container_port: 50052
-#     publish: ["0.0.0.0:50052:50052"]
+#     publish: ["10.0.0.2:50052:50052"]  # link address only: the worker has no authentication
 #     command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]
 #     devices: [/dev/kfd, /dev/dri/renderD128]
 #     health_timeout_min: 5

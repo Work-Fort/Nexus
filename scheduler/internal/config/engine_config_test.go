@@ -126,3 +126,29 @@ func TestEngineExampleInStarterIsValid(t *testing.T) {
 		t.Error("a name of a person in the starter")
 	}
 }
+
+// A worker engine published on every interface (an empty host, 0.0.0.0 or [::]) is a warning,
+// not an error; a link address is none.
+func TestWorkerPublishWarnsOnEveryInterface(t *testing.T) {
+	doc := func(publish string) string {
+		return "peers:\n  accept_workers_from: [10.0.0.1]\nengines:\n  rpc_worker:\n    role: worker\n    unit: nexus-rpc-worker\n    image_name: localhost/llamacpp-image\n    models_root_host: /path/to/models\n    container_port: 50052\n    publish: [\"" + publish + "\"]\ntools:\n  t: {argv: [python3]}\n"
+	}
+	for _, p := range []string{"0.0.0.0:50052:50052", "50052:50052", "[::]:50052:50052", ":50052:50052"} {
+		c := load(t, doc(p))
+		if w := c.EngineWarnings(); len(w) != 1 || !strings.Contains(w[0], "rpc_worker") {
+			t.Errorf("publish %q: warnings %v", p, w)
+		}
+		if err := validCfg(c).Validate("config.yaml"); err != nil {
+			t.Errorf("publish %q is only a warning, not an error: %v", p, err)
+		}
+	}
+	for _, p := range []string{"10.0.0.2:50052:50052", "[fd00::2]:50052:50052"} {
+		if w := load(t, doc(p)).EngineWarnings(); len(w) != 0 {
+			t.Errorf("link address %q: warnings %v", p, w)
+		}
+	}
+	local := load(t, "engines:\n  llama_server:\n    publish: [\"0.0.0.0:8080:8080\"]\n")
+	if w := local.EngineWarnings(); len(w) != 0 {
+		t.Errorf("a head engine is not a worker: warnings %v", w)
+	}
+}

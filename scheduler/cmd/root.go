@@ -154,7 +154,7 @@ func NewRootCmd() *cobra.Command {
 						return errors.New("config: machine.ssh_wrapper does not name a file")
 					}
 				}
-				for _, w := range cfg.ResourceWarnings() {
+				for _, w := range append(cfg.ResourceWarnings(), cfg.EngineWarnings()...) {
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)

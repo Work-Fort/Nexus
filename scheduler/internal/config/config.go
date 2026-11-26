@@ -1184,6 +1184,37 @@ func (c *Config) ResourceWarnings() []string {
 	return out
 }
 
+// EngineWarnings lists what is allowed but unsafe in an engines block: a worker engine (its
+// worker has no authentication) published on every interface, by an empty or 0.0.0.0 host.
+func (c *Config) EngineWarnings() []string {
+	var out []string
+	names := make([]string, 0, len(c.Engines))
+	for name := range c.Engines {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		e := c.Engines[name]
+		if e.Role != domain.EngineRoleWorker {
+			continue
+		}
+		for _, p := range e.Publish {
+			i := strings.LastIndex(p, ":")
+			if i < 0 {
+				continue
+			}
+			host := ""
+			if j := strings.LastIndex(p[:i], ":"); j >= 0 {
+				host = strings.Trim(p[:j], "[]")
+			}
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				out = append(out, fmt.Sprintf("engines.%s: publish %q is on every interface, and a worker has no authentication: publish it only on the link address", name, p))
+			}
+		}
+	}
+	return out
+}
+
 var kindNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // validateUsage checks the usage block: the zone, the kinds and their tools, the numbers

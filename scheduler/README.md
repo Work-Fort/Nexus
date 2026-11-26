@@ -791,8 +791,8 @@ engines:
     unit: nexus-rpc-worker
     image_name: localhost/llamacpp-image
     container_port: 50052
-    publish: ["0.0.0.0:50052:50052"]
-    command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]
+    publish: ["10.0.0.2:50052:50052"]  # the worker has no authentication: publish it only on the link address, never on 0.0.0.0
+    command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]  # 0.0.0.0 inside the container only
     allowed_flags: ["--threads"]
 ```
 
