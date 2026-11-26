@@ -349,7 +349,9 @@ func (m *Fake) Journal(_ context.Context, since string) (domain.JournalCounts, e
 // running is a line in the file conflicts. Switches, as files in the machine's directory:
 // engine_exit (the unit exits at once: it never becomes active), engine_hang (the unit
 // is active and the server never answers), engine_health_delay_ms (the server answers
-// that many milliseconds after the start), fail_engine_stop (a stop does nothing).
+// that many milliseconds after the start), fail_engine_stop (a stop does nothing),
+// engine_stop_delay_ms (a stop takes that many milliseconds, the unit active meanwhile: an engine
+// that ignores SIGTERM).
 
 // StartEngine starts the engine's unit.
 func (m *Fake) StartEngine(_ context.Context, run domain.EngineRun) error {
@@ -397,6 +399,11 @@ func (m *Fake) StopEngine(_ context.Context, unit string) error {
 		return fmt.Errorf("%w: bad engine unit name", domain.ErrMachine)
 	}
 	m.appendLine("engine.log", "stop "+unit)
+	if b, err := os.ReadFile(m.path("engine_stop_delay_ms")); err == nil {
+		if ms, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && ms > 0 {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
+	}
 	if _, err := os.Stat(m.path("fail_engine_stop")); err == nil {
 		return nil
 	}
