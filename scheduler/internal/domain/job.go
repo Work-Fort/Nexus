@@ -194,7 +194,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -258,8 +258,22 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	case !background && job.Server.Any:
 		errs = append(errs, `server: "any" is for background jobs only (lane "background"); a main job names the server configuration it needs`)
 	}
-	steps, problems := parseSteps(doc["steps"], p)
-	errs = append(errs, problems...)
+	if v, ok := doc["lease"]; ok {
+		l, problems := parseLease(v)
+		errs = append(errs, problems...)
+		job.Lease = l
+	}
+	errs = append(errs, leaseRules(job, background, hasServer, p)...)
+	var steps []Step
+	if job.Lease != nil {
+		if string(bytes.TrimSpace(doc["steps"])) != "[]" {
+			errs = append(errs, "steps: a lease has none (give an empty list)")
+		}
+	} else {
+		var problems []string
+		steps, problems = parseSteps(doc["steps"], p)
+		errs = append(errs, problems...)
+	}
 	job.Steps = steps
 	if v, ok := doc["gpu_clocks"]; ok {
 		g, problems := parseGPUSetting(v, "gpu_clocks")

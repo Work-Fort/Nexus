@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -184,6 +185,22 @@ type EngineConfig struct {
 	// mounts, From relative to that directory.
 	ModelsMount string             `koanf:"models_mount"`
 	ExtraMounts []ExtraMountConfig `koanf:"extra_mounts"`
+	// Role: "worker" for the worker part of a job that runs on two machines (it is started
+	// only by a peer's lease; health: a TCP connection to HealthPort, default container_port,
+	// unless health_path is set). Worker: on the head's engine, where its worker runs.
+	Role       string        `koanf:"role"`
+	HealthPort int           `koanf:"health_port"`
+	Worker     *WorkerConfig `koanf:"worker"`
+}
+
+// WorkerConfig says where an engine's worker runs: the peer (a name of peers.list), the
+// worker engine's name there, its port on the peer's link address, and the flag the engine
+// takes the address with (default --rpc).
+type WorkerConfig struct {
+	Peer   string `koanf:"peer"`
+	Engine string `koanf:"engine"`
+	Port   int    `koanf:"port"`
+	Flag   string `koanf:"flag"`
 }
 
 // Settings is the block as the domain takes it.
@@ -198,13 +215,20 @@ func (e *EngineConfig) Settings() *domain.EngineSettings {
 	}
 	return &domain.EngineSettings{
 		Name: e.Name, Params: e.Params, Command: e.Command, AllowedEnv: env, ForbiddenEnvNames: e.ForbiddenEnv, EnvPathVars: e.EnvPathVars,
-		ModelsMount: e.ModelsMount, ExtraMounts: mounts,
+		ModelsMount: e.ModelsMount, ExtraMounts: mounts, Role: e.Role, HealthPort: e.HealthPort, Worker: e.Worker.link(),
 		Unit: e.Unit, ImageName: e.ImageName, ModelsRootHost: Expand(e.ModelsRootHost), ContainerModels: e.ContainerModels,
 		ContainerPort: e.ContainerPort, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
 		HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
 		StopTimeoutS: e.StopTimeoutS, ContainerPrefix: e.ContainerPrefix,
 		AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.ranges(),
 	}
+}
+
+func (w *WorkerConfig) link() *domain.WorkerLink {
+	if w == nil {
+		return nil
+	}
+	return &domain.WorkerLink{Peer: w.Peer, Engine: w.Engine, Port: w.Port, Flag: w.Flag}
 }
 
 func (e *EngineConfig) ranges() map[string][2]int {
@@ -323,9 +347,21 @@ type Config struct {
 	// the browser needs no CORS and talks to one address. List names each peer (the name is
 	// the one machines.yaml uses) and its daemon's URL. The proxy is read-only unless
 	// AllowWrite is true.
+	//
+	// A job can also run on two machines (README, "A job on two machines"): the head runs
+	// the engine and a worker runs on the peripheral. On the peripheral, AcceptWorkersFrom
+	// lists the addresses (never a network, never "whatever arrives on an interface") a lease
+	// may come from: the head's address on the control network, its address on the link, and
+	// loopback for a test. Empty: this machine takes no worker. Lease holds the head's side:
+	// how long the peripheral waits for a heartbeat (TTLS, 120), how often the head sends one
+	// (HeartbeatS, 30), how long a lease may wait for the peripheral's main lane (GrantWaitMin,
+	// 360), how long an unreachable peripheral is retried before the job fails (RetryWindowMin,
+	// 10) and how long the head waits for the worker's address on the link (LinkTimeoutS, 20).
 	Peers struct {
-		AllowWrite bool         `koanf:"allow_write"`
-		List       []PeerConfig `koanf:"list"`
+		AllowWrite        bool         `koanf:"allow_write"`
+		AcceptWorkersFrom []string     `koanf:"accept_workers_from"`
+		Lease             LeaseConfig  `koanf:"lease"`
+		List              []PeerConfig `koanf:"list"`
 	} `koanf:"peers"`
 	// GPUClocks lets jobs pin the GPU's clocks (see README, "GPU clocks"). Driver chooses the
 	// adapter: "none" (default: jobs that set gpu_clocks are refused), "amdgpu", or "fake" (a
@@ -605,7 +641,9 @@ func Load(path string) (*Config, error) {
 		def(&e.Params, domain.ParamsFlags)
 		def(&e.ModelsMount, domain.MountRoot)
 		def(&e.ContainerModels, "/models")
-		def(&e.HealthPath, "/health")
+		if e.Role != domain.EngineRoleWorker {
+			def(&e.HealthPath, "/health") // a worker's health is a TCP connection unless a path is given
+		}
 		def(&e.ContainerPrefix, domain.DefaultContainerPrefix)
 		if !k.Exists("engines." + key + ".stop_timeout_s") {
 			e.StopTimeoutS = domain.DefaultStopTimeoutS
@@ -657,11 +695,54 @@ var (
 	clockName   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
 )
 
-// PeerConfig is one peer daemon.
+// LeaseConfig is the timing of a lease on a peer's main lane (peers.lease); 0 is the default.
+type LeaseConfig struct {
+	TTLS           int     `koanf:"ttl_s"`
+	HeartbeatS     int     `koanf:"heartbeat_s"`
+	GrantWaitMin   float64 `koanf:"grant_wait_min"`
+	RetryWindowMin float64 `koanf:"retry_window_min"`
+	LinkTimeoutS   int     `koanf:"link_timeout_s"`
+}
+
+// TTL and the other durations, with their defaults.
+func (l LeaseConfig) TTL() time.Duration { return secs(l.TTLS, domain.DefaultLeaseTTL) }
+func (l LeaseConfig) Heartbeat() time.Duration {
+	return secs(l.HeartbeatS, domain.DefaultLeaseBeat)
+}
+func (l LeaseConfig) GrantWait() time.Duration {
+	return mins(l.GrantWaitMin, domain.DefaultGrantWait)
+}
+func (l LeaseConfig) RetryWindow() time.Duration {
+	return mins(l.RetryWindowMin, domain.DefaultRetryWindow)
+}
+func (l LeaseConfig) LinkTimeout() time.Duration {
+	return secs(l.LinkTimeoutS, domain.DefaultLinkTimeout)
+}
+
+func secs(n int, def time.Duration) time.Duration {
+	if n <= 0 {
+		return def
+	}
+	return time.Duration(n) * time.Second
+}
+
+func mins(n float64, def time.Duration) time.Duration {
+	if n <= 0 {
+		return def
+	}
+	return time.Duration(n * float64(time.Minute))
+}
+
+// PeerConfig is one peer daemon. URL is where this daemon reaches the peer's daemon (the
+// control path: the proxy, a lease, its heartbeat); Link is the peer's address on the private
+// link, a host or an address without port, where a worker engine is reached (the data path).
 type PeerConfig struct {
 	Name string `koanf:"name"`
 	URL  string `koanf:"url"`
+	Link string `koanf:"link"`
 }
+
+var linkHostRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$|^[0-9a-fA-F:]+$`)
 
 var peerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
@@ -678,8 +759,62 @@ func (c *Config) validatePeers() error {
 			return fmt.Errorf("config: peers.list: %q is listed twice", p.Name)
 		case !baseURLRE.MatchString(p.URL):
 			return fmt.Errorf("config: peers.list[%d].url must look like http://host:port", i)
+		case p.Link != "" && !linkHostRE.MatchString(p.Link):
+			return fmt.Errorf("config: peers.list[%d].link must be a host or an address, without a port", i)
 		}
 		seen[p.Name] = true
+	}
+	for _, a := range c.Peers.AcceptWorkersFrom {
+		if _, err := netip.ParseAddr(a); err != nil {
+			return fmt.Errorf("config: peers.accept_workers_from: %q is not an address (list addresses, one each; a network or a name is not accepted)", a)
+		}
+	}
+	l := c.Peers.Lease
+	switch {
+	case l.TTLS < 0 || (l.TTLS > 0 && (l.TTL() < domain.MinLeaseTTL || l.TTL() > domain.MaxLeaseTTL)):
+		return fmt.Errorf("config: peers.lease.ttl_s: seconds from %d to %d", int(domain.MinLeaseTTL/time.Second), int(domain.MaxLeaseTTL/time.Second))
+	case l.HeartbeatS < 0 || l.Heartbeat() < time.Second || l.Heartbeat()*2 > l.TTL():
+		return errors.New("config: peers.lease.heartbeat_s: at least 1 second and at most half of ttl_s, so that one missed heartbeat does not end a lease")
+	case l.GrantWaitMin < 0 || l.GrantWaitMin > 10080:
+		return errors.New("config: peers.lease.grant_wait_min: minutes from 1 to 10080")
+	case l.RetryWindowMin < 0 || l.RetryWindowMin > 1440:
+		return errors.New("config: peers.lease.retry_window_min: minutes from 1 to 1440")
+	case l.LinkTimeoutS < 0 || l.LinkTimeoutS > 600:
+		return errors.New("config: peers.lease.link_timeout_s: seconds from 1 to 600")
+	}
+	return c.validateWorkers()
+}
+
+// validateWorkers checks the engines that have a worker: the peer is one of peers.list and has
+// a link address. An engine with role worker needs the addresses it takes leases from.
+func (c *Config) validateWorkers() error {
+	byName := map[string]PeerConfig{}
+	for _, p := range c.Peers.List {
+		byName[p.Name] = p
+	}
+	keys := make([]string, 0, len(c.Engines))
+	for key := range c.Engines {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		e := c.Engines[key]
+		if e == nil {
+			continue
+		}
+		at := "config: engines." + key + "."
+		if e.Worker != nil {
+			p, ok := byName[e.Worker.Peer]
+			switch {
+			case !ok:
+				return errors.New(at + "worker.peer: " + e.Worker.Peer + " is not a machine of peers.list")
+			case p.Link == "":
+				return errors.New(at + "worker.peer: peers.list " + p.Name + " has no link (its address on the private link, where the worker is reached)")
+			}
+		}
+		if e.Role == domain.EngineRoleWorker && len(c.Peers.AcceptWorkersFrom) == 0 {
+			return errors.New(at + "role: a worker engine takes leases only from the addresses of peers.accept_workers_from, and it is empty")
+		}
 	}
 	return nil
 }

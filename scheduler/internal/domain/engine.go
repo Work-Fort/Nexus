@@ -79,6 +79,13 @@ type EngineSettings struct {
 	// (job_dir only) mount more of that directory elsewhere in the container.
 	ModelsMount string
 	ExtraMounts []ExtraMount
+	// Role is "" for an engine of the queue's jobs and EngineRoleWorker for the worker part
+	// of a job that runs on two machines: only a peer's lease starts it, and its health is a
+	// TCP connection to HealthPort (default ContainerPort) unless HealthPath is set.
+	Role       string
+	HealthPort int
+	// Worker, on an engine of the queue's jobs, says where its worker runs (see worker.go).
+	Worker *WorkerLink
 }
 
 func (e *EngineSettings) rangeOf(name string) ([2]int, bool) {
@@ -226,6 +233,8 @@ func (e *EngineSettings) Validate() error {
 		return fmt.Errorf("container_models: an absolute path in the container")
 	case e.ContainerPort < 1 || e.ContainerPort > 65535:
 		return fmt.Errorf("container_port: a port from 1 to 65535")
+	case e.HealthPath == "" && e.IsWorker():
+		// a worker answers a TCP connection
 	case !strings.HasPrefix(e.HealthPath, "/") || strings.ContainsAny(e.HealthPath, " \x00\n?#"):
 		return fmt.Errorf("health_path: a path that starts with /")
 	case e.HealthTimeout <= 0:
@@ -238,6 +247,21 @@ func (e *EngineSettings) Validate() error {
 			if w == "" || strings.ContainsAny(w, "\x00\n") {
 				return fmt.Errorf("publish, devices and extra_run_args: words without line breaks, none empty")
 			}
+		}
+	}
+	switch {
+	case e.Role != "" && e.Role != EngineRoleWorker:
+		return fmt.Errorf("role: left out, or worker")
+	case e.HealthPort < 0 || e.HealthPort > 65535:
+		return fmt.Errorf("health_port: a port from 1 to 65535")
+	case e.HealthPort > 0 && !e.IsWorker():
+		return fmt.Errorf("health_port: only for an engine with role worker")
+	case e.Worker != nil && e.IsWorker():
+		return fmt.Errorf("worker: an engine with role worker has no worker of its own")
+	}
+	if e.Worker != nil {
+		if err := e.Worker.Validate(); err != nil {
+			return err
 		}
 	}
 	if e.Name != "" && !ValidEngineName(e.Name) {
@@ -399,6 +423,10 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 			if p != nil {
 				errs = append(errs, "server: image_name is set by the daemon")
 			}
+		case "worker":
+			if set != nil && set.Worker == nil {
+				errs = append(errs, "server.worker: engine "+spec.Engine+" has no worker part")
+			}
 		case "volumes", "service", "environment", "companions":
 			errs = append(errs, "server."+k+": not for engine "+spec.Engine+" (it takes "+engineKeys(set)+" only)")
 		default:
@@ -456,6 +484,14 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 		errs = append(errs, problems...)
 		spec.Env = env
 	}
+	switch w, has := doc["worker"]; {
+	case has:
+		wk, problems := parseWorkerBlock(w, set)
+		errs = append(errs, problems...)
+		spec.Worker = wk
+	case set != nil && set.Worker != nil:
+		errs = append(errs, "server.worker: required for engine "+spec.Engine+" (the image_tag and flags of its worker on "+set.Worker.Peer+")")
+	}
 	if len(errs) > 0 {
 		return ServerSpec{}, errs
 	}
@@ -472,6 +508,13 @@ func engineChoices(p *Policy) string {
 
 // engineKeys names the keys an engine's server block takes.
 func engineKeys(set *EngineSettings) string {
+	if set != nil && set.Worker != nil {
+		return strings.TrimSuffix(engineKeysPlain(set), " only") + " and worker"
+	}
+	return engineKeysPlain(set)
+}
+
+func engineKeysPlain(set *EngineSettings) string {
 	switch {
 	case set == nil:
 		return "engine, image_tag, memory_gib, flags, env and models_dir"

@@ -133,7 +133,7 @@ func CheckEngineServer(s ServerSpec, p *Policy) []string {
 }
 
 // engineOverrideKeys are the keys a job's server block may give next to engine_state.
-var engineOverrideKeys = []string{"engine_state", "image_tag", "flags", "env", "models_dir", "memory_gib"}
+var engineOverrideKeys = []string{"engine_state", "image_tag", "flags", "env", "models_dir", "memory_gib", "worker"}
 
 // ServerEngineState reads the engine_state name out of a job's server block. ok is false when
 // the block is not an object or does not have the key; a name that is not a string is an error.
@@ -176,7 +176,7 @@ func ResolveEngineServer(st *EngineState, server json.RawMessage) (json.RawMessa
 	var merged map[string]json.RawMessage
 	_ = json.Unmarshal(base, &merged)
 	delete(merged, "image_name")
-	for _, k := range []string{"image_tag", "memory_gib", "models_dir"} {
+	for _, k := range []string{"image_tag", "memory_gib", "models_dir", "worker"} {
 		if v, ok := over[k]; ok {
 			merged[k] = v
 		}

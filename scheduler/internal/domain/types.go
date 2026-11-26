@@ -48,6 +48,9 @@ type JobSpec struct {
 	// replaces it); GPUSettleS overrides gpu_clocks.settle_seconds. Main lane only.
 	GPUClocks  *GPUClockSetting `json:"gpu_clocks,omitempty"`
 	GPUSettleS *int             `json:"gpu_settle_s,omitempty"`
+	// Lease marks the job as a peer's lease on this machine's main lane (see worker.go): the
+	// worker engine runs until the lease is released or stops being renewed. It has no steps.
+	Lease *LeaseSpec `json:"lease,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
@@ -88,6 +91,9 @@ type ServerSpec struct {
 	// of the model under the models root (instead of the whole root).
 	Env       map[string]string
 	ModelsDir string
+	// Worker: for an engine that has a worker part on another machine (see worker.go), the
+	// worker's image tag and flags.
+	Worker *WorkerSpec
 }
 
 // FlagEdit is one edit to a flag of the "gufo serve" line.
@@ -138,6 +144,9 @@ func (s ServerSpec) MarshalJSON() ([]byte, error) {
 	}
 	if s.ModelsDir != "" {
 		out["models_dir"] = s.ModelsDir
+	}
+	if s.Worker != nil {
+		out["worker"] = s.Worker
 	}
 	if len(s.Volumes) > 0 {
 		out["volumes"] = s.Volumes
@@ -321,6 +330,8 @@ type RunRecord struct {
 	WaitingFor    string         `json:"waiting_for,omitempty"`
 	WaitingSince  *time.Time     `json:"waiting_since,omitempty"`
 	ResourceWaits []ResourceWait `json:"resource_waits,omitempty"`
+	// Worker: the lease this job holds on a peer's main lane for its worker (see worker.go).
+	Worker *WorkerRun `json:"worker,omitempty"`
 }
 
 // Step outcomes.

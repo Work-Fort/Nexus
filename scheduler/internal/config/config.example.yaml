@@ -147,7 +147,23 @@ outputs:
 peers:
   allow_write: false
   list: []
-  #  - {name: periph, url: "http://periph:8377"}
+  #  - name: periph
+  #    url: "http://periph:8377"      # the control path: the page's proxy, a lease, its heartbeat
+  #    link: 10.0.0.2                 # the peer's address on the private link: where a worker is reached
+  # A job can run on two machines (README, "A job on two machines"). On the machine that takes
+  # the worker (the peripheral) list the ADDRESSES a lease may come from, one each: the head's
+  # address on the control network, its address on the link, and loopback only for a test. A
+  # network or a name is not accepted. Empty: this machine takes no worker.
+  accept_workers_from: []
+  #  - 100.64.0.1
+  #  - 10.0.0.1
+  # The head's side of the lease; every value is optional (the defaults are shown).
+  lease:
+    ttl_s: 0               # 120: the peripheral ends a lease that has no heartbeat for this long
+    heartbeat_s: 0         # 30: how often the head renews it (at most half of ttl_s)
+    grant_wait_min: 0      # 360: how long a lease may wait for the peripheral's main lane
+    retry_window_min: 0    # 10: how long an unreachable peripheral is retried before the job fails
+    link_timeout_s: 0      # 20: how long the head waits to reach the worker on the link
 
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results
@@ -275,6 +291,37 @@ disk:
 #     env_path_vars: [EXAMPLE_MODEL_FILE]
 #     extra_mounts:
 #       - {from: tokenizer, to: /tokenizer}
+#
+#   # An engine with a worker on another machine (README, "A job on two machines"). On the HEAD,
+#   # the engine says where its worker runs: peer is a machine of peers.list (which needs a
+#   # link address), engine the worker engine's name on that machine, port the worker's port at
+#   # the link address, flag how the engine takes the address (default --rpc). The job's server
+#   # block then has a "worker" with the worker's image_tag and flags.
+#   llama_rpc:
+#     unit: nexus-llama-rpc
+#     image_name: localhost/llamacpp-image
+#     models_root_host: ~/models
+#     container_port: 8080
+#     publish: ["127.0.0.1:8080:8080"]
+#     allowed_flags: ["--model", "-m", "--ctx-size", "-c", "--n-gpu-layers", "-ngl"]
+#     model_flags: ["--model", "-m"]
+#     worker: {peer: periph, engine: rpc-worker, port: 50052}
+#
+#   # On the PERIPHERAL, the worker's engine. role: worker means only a peer's lease starts it
+#   # (a job of the queue cannot name it). Its health is a TCP connection to health_port
+#   # (default container_port); give health_path to ask an HTTP path instead. The worker's
+#   # port is published on the link (an address of this machine, or 0.0.0.0).
+#   rpc_worker:
+#     role: worker
+#     unit: nexus-rpc-worker
+#     image_name: localhost/llamacpp-image
+#     models_root_host: ~/models
+#     container_port: 50052
+#     publish: ["0.0.0.0:50052:50052"]
+#     command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]
+#     devices: [/dev/kfd, /dev/dri/renderD128]
+#     health_timeout_min: 5
+#     allowed_flags: ["--threads", "-t", "--cache"]
 
 # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
 db: ""
