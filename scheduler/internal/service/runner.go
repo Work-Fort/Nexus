@@ -733,6 +733,9 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 // context from /props). It reports whether the server was restarted. Any failure to verify
 // is fatal.
 func (r *Runner) restoreBaseline(work context.Context, force bool) (bool, error) {
+	if r.cfg.BaselineUnmanaged {
+		return false, nil // baseline.manage is false: the baseline is not this daemon's to put back
+	}
 	if !force && !r.ms.Dirty && len(r.ms.StoppedCompanions) == 0 {
 		return false, nil
 	}
@@ -846,6 +849,22 @@ func short(id string) string {
 // machine is marked as not as it should be, so the usual restore starts and verifies the
 // server afterwards, also after a crash.
 func (r *Runner) stopForJob(work context.Context, job *domain.Job) error {
+	if r.cfg.BaselineUnmanaged {
+		// baseline.manage is false: the baseline server is left as it is (the operator stops it,
+		// or the engine does not need it stopped)
+		r.ms.InstalledJob, r.ms.InstalledKey = job.ID, job.ServerKey
+		if err := r.saveMS(work); err != nil {
+			return err
+		}
+		if job.Run.Since == "" {
+			since, err := r.mach.Now(work)
+			if err != nil {
+				return err
+			}
+			job.Run.Since = since
+		}
+		return nil
+	}
 	kind, _, err := r.remoteKind(work)
 	if err != nil {
 		return err

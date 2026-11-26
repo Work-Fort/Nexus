@@ -257,8 +257,13 @@ type Config struct {
 	} `koanf:"server"`
 	Baseline struct {
 		UnitSHA256 string `koanf:"unit_sha256"`
-		TotalSlots int    `koanf:"total_slots"`
-		NCtx       int    `koanf:"n_ctx"`
+		// Manage: false leaves the baseline server and its unit alone: the daemon never stops,
+		// restarts or rewrites them, and runs only jobs that name an engine (or no server
+		// change). For a second daemon on a host whose baseline another one manages (the
+		// rehearsal of a job on two machines). Default true.
+		Manage     *bool `koanf:"manage"`
+		TotalSlots int   `koanf:"total_slots"`
+		NCtx       int   `koanf:"n_ctx"`
 	} `koanf:"baseline"`
 	Machine struct {
 		// Name: how this machine is called on the page and in notifications. Default: the
@@ -872,6 +877,8 @@ func (c *Config) Validate(path string) error {
 		return missing("baseline.unit_sha256", path)
 	case !domain.ValidSHA256(c.Baseline.UnitSHA256):
 		return errors.New("config: baseline.unit_sha256 must be 64 hexadecimal digits")
+	case !c.ManagesBaseline() && len(c.Engines) == 0:
+		return errors.New("config: baseline.manage is false, so the daemon can only run engine jobs: configure an engine")
 	case c.ResultsRoot == "":
 		return missing("results_root", path)
 	case !filepath.IsAbs(c.ResultsRoot):
@@ -1152,6 +1159,9 @@ func (c *Config) NtfyURL() string {
 }
 
 // MetricsEnabled reports whether /metrics is served: yes unless the configuration says no.
+// ManagesBaseline reports whether the daemon owns the baseline server and its unit.
+func (c *Config) ManagesBaseline() bool { return c.Baseline.Manage == nil || *c.Baseline.Manage }
+
 // AdoptsUnlabeled reports whether containers without an instance label may be this daemon's.
 func (c *Config) AdoptsUnlabeled() bool {
 	return c.Machine.AdoptUnlabeled == nil || *c.Machine.AdoptUnlabeled

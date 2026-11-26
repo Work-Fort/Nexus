@@ -155,6 +155,9 @@ func (r *Runner) idleChoice(work context.Context) (idleChoice, error) {
 // on a stop). It reports whether the server was restarted. Once the state is installed
 // and verified, further calls do nothing: a state has no end and is never re-applied.
 func (r *Runner) restoreIdle(work context.Context, force bool) (bool, error) {
+	if r.cfg.BaselineUnmanaged {
+		return false, nil // the baseline and its states are not this daemon's
+	}
 	// A state that was asked for "when the queue next empties" becomes the one to install
 	// as soon as nothing is pending (also right after the last job, so that the default
 	// is not installed first only to be replaced).

@@ -75,6 +75,8 @@ type Config struct {
 	// NoAdoptUnlabeled: containers without the instance label are not this daemon's (see
 	// machine.adopt_unlabeled).
 	NoAdoptUnlabeled bool
+	// BaselineUnmanaged: baseline.manage is false: the daemon never touches the baseline server or unit.
+	BaselineUnmanaged bool
 	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
 	Now func() time.Time
 	// GPUSettle is gpu_clocks.settle_seconds. GPUSample is the interval of the clock
@@ -374,6 +376,9 @@ func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error
 		return nil, err
 	}
 	spec.EngineState = ref
+	if err := s.unmanagedValidate(spec); err != nil {
+		return nil, err
+	}
 	if err := s.workerValidate(spec); err != nil {
 		return nil, err
 	}

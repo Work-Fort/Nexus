@@ -16,8 +16,8 @@ What each daemon has of its own (the two files differ in exactly these):
 | baseline backup file | `rehearsal-head.baseline` | `rehearsal-periph.baseline` |
 | GPU clocks | off | off |
 
-What they share, because it is one machine: the baseline model server and its unit (both
-stop it for a job and both put it back), the image store, the container store, the models and
+What they share, because it is one machine: the baseline model server and its unit (neither
+touches it: `baseline.manage: false`), the image store, the container store, the models and
 the GPU. Containers carry the name of the daemon that started them (the label
 `nexus.instance`, its `machine.name`), so one daemon never takes the other's container for a
 stray and sweeps it: give the two daemons different machine names, always. The metrics are
@@ -25,12 +25,18 @@ served on each daemon's own listen address, so there is no second port to clash.
 
 ## Steps
 
-0. If the machine already runs a production nexus daemon, **upgrade it first and let it
-   restart its engine**, so that its containers carry the `nexus.instance` label, or stop
-   it during the rehearsal. A container with no such label was started by an older version;
-   the rehearsal configs set `machine.adopt_unlabeled: false`, so neither rehearsal daemon
-   touches one (the default, true, lets a daemon sweep an unlabeled container only when its
-   `nexus.engine` label names an engine of its own configuration).
+0. **Never rehearse next to a production daemon that runs a job.** If the machine runs a
+   production nexus daemon, pause its queue (`nexus pause`) and let its running job
+   finish, or stop its engine (pause-job --yield) or the daemon itself, for the whole
+   rehearsal. Upgrade it first and let it restart its engine, so that its containers carry the
+   `nexus.instance` label (a container with no such label was started by an older
+   version; the rehearsal configs set `machine.adopt_unlabeled: false`, so neither rehearsal
+   daemon touches one).
+   Both rehearsal configs also set `baseline.manage: false`: the rehearsal daemons never
+   stop, restart or rewrite the baseline server or its unit, and refuse a job that would. Two
+   daemons and a production one therefore cannot fight over it. The cost: stop the baseline
+   server yourself before a rehearsal job (`systemctl --user stop gufo.service`; the head's
+   engine uses its port and the GPU) and start it again afterwards.
 1. Copy the files and fill in the CHANGE lines (the baseline's sha256 is the same in both, the
    server's URL, the image, the models directory, a tool):
    `cp -r examples/rehearsal ~/rehearsal && $EDITOR ~/rehearsal/*.yaml`
@@ -52,5 +58,5 @@ served on each daemon's own listen address, so there is no second port to clash.
    within the lease's `ttl_s` (the job goes on).
 
 Not rehearsed by one machine: the link and the control path being different networks, and the
-baseline server's lane being free on the peripheral while the head's engine runs: here both
-daemons stop and restart the one baseline server.
+baseline server's lane being free on the peripheral while the head's engine runs: here you stop
+the one baseline server by hand.

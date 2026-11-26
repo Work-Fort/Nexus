@@ -875,7 +875,11 @@ daemon leaves the other's alone. A container with no such label (an older versio
 swept only by a daemon whose configuration has the engine its `nexus.engine` label names,
 and never when `machine.adopt_unlabeled` is false (the default is true, so a single daemon
 behaves as before; set false for a daemon that shares its host). Give the two daemons different machine names. What the two share on one host is
-the host's: the baseline model server and its unit, the images, the models and the GPU.
+the host's: the baseline model server and its unit, the images, the models and the GPU. Set
+`baseline.manage: false` on a daemon that must not touch the baseline (the rehearsal configs do):
+it never stops, restarts or rewrites the baseline server or its unit, it refuses a job that
+would (a variant, or `"server": "stopped"`), it needs an engine in its configuration, and the
+operator stops the baseline server by hand when an engine needs its port or the GPU.
 
 ### Trust and the two paths
 

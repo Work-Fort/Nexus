@@ -296,3 +296,17 @@ func (s *Service) workerValidate(spec *domain.JobSpec) error {
 	}
 	return nil
 }
+
+// unmanagedValidate refuses a job that would change the baseline server on a daemon that does
+// not manage it (baseline.manage false): only a job with an engine, or one that leaves the
+// baseline as it is, can run.
+func (s *Service) unmanagedValidate(spec *domain.JobSpec) error {
+	if !s.cfg.BaselineUnmanaged {
+		return nil
+	}
+	sv := spec.Server
+	if sv.Engine == "" && !sv.Baseline && !sv.Any {
+		return &domain.ValidationError{Problems: []string{"server: this daemon does not manage the baseline server (baseline.manage is false): a job names an engine, or leaves the server as it is"}}
+	}
+	return nil
+}

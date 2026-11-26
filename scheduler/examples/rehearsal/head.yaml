@@ -18,6 +18,7 @@ baseline:
   unit_sha256: "0000000000000000000000000000000000000000000000000000000000000000"   # CHANGE: sha256 of the baseline unit file
   total_slots: 4
   n_ctx: 204800
+  manage: false                                               # never stop, restart or rewrite the baseline server or its unit
 
 machine:
   name: rehearsal-head                                        # unique: the daemon's containers carry it
