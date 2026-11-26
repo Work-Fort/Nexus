@@ -272,10 +272,15 @@ func (s *Service) Validate(ctx context.Context, raw []byte) (*domain.JobSpec, er
 // parse is the one check of a job document: its syntax and the policy (domain.ParseJob),
 // then, for a job that sets GPU clocks, the device (clocks it offers, feature usable).
 func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
+	raw, ref, err := s.resolveJobDoc(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
 	spec, err := domain.ParseJob(raw, s.cfg.Policy)
 	if err != nil {
 		return nil, err
 	}
+	spec.EngineState = ref
 	if err := s.runner.gpuValidate(ctx, spec); err != nil {
 		return nil, err
 	}

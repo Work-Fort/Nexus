@@ -363,6 +363,9 @@ func strictInt(raw json.RawMessage) (int, bool) {
 }
 
 // parseServer reads the "server" field. With a nil policy only the syntax rules apply.
+// ParseServerBlock checks one server block of a job by the policy.
+func ParseServerBlock(raw json.RawMessage, p *Policy) (ServerSpec, []string) { return parseServer(raw, p) }
+
 func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {

@@ -38,9 +38,12 @@ type JobSpec struct {
 	Kind   string     `json:"kind,omitempty"`
 	Notes  string     `json:"notes,omitempty"`
 	Server ServerSpec `json:"server"`
-	Steps  []Step     `json:"steps"`
-	Guards Guards     `json:"guards"`
-	Notify Notify     `json:"notify"`
+	// EngineState records the engine state the job's server block was filled from, with the
+	// overrides the job put on top. Server holds the resolved settings.
+	EngineState *EngineStateRef `json:"engine_state,omitempty"`
+	Steps       []Step          `json:"steps"`
+	Guards      Guards          `json:"guards"`
+	Notify      Notify          `json:"notify"`
 	// GPUClocks pins the GPU's clocks for every step of the job (a step's own setting
 	// replaces it); GPUSettleS overrides gpu_clocks.settle_seconds. Main lane only.
 	GPUClocks  *GPUClockSetting `json:"gpu_clocks,omitempty"`
