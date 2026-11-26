@@ -1721,6 +1721,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		// taking the job's engine down is server work of this job, not the next job's install
 		r.ledJob(job, domain.UsageRestore, -1)
 	}
+	r.releaseLeaseEarly(work, job) // before the engine's slow stop: the peripheral need not wait for it
 	restoreErr = r.finishEngine(work, job)
 	if r.wk != nil && job.Spec.Server.Worker != nil {
 		// the main engine is down: the lease is released and the peripheral takes the worker down
@@ -1809,9 +1810,7 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	r.notify(work, job.Spec.Notify.Topic, "job paused "+job.ID, laneBody(body, job), 3)
 	// A background job never holds or yields the server: there is nothing to restore.
 	if info.Server == domain.ServerYield && job.Spec.LaneName() == domain.LaneMain {
-		_, err := r.restoreIdle(work, false)
-		r.yielded(work, job)
-		return err
+		return r.landYield(work, job)
 	}
 	return nil
 }
@@ -1858,11 +1857,24 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 	r.notify(work, job.Spec.Notify.Topic, "step yielded "+job.ID+"/"+rec.Name, body, 4)
 	if lane == domain.LaneMain {
 		r.ledIdleMain(work, true)
-		_, err := r.restoreIdle(work, false)
-		r.yielded(work, job)
-		return err
+		return r.landYield(work, job)
 	}
 	return nil
+}
+
+// landYield is what follows when a main job has given its server up: its engine is stopped (the
+// lease goes first), the baseline or the idle state is restored and the lease is settled.
+func (r *Runner) landYield(work context.Context, job *domain.Job) error {
+	stopErr := r.releaseServer(work, job)
+	var err error
+	if stopErr == nil {
+		_, err = r.restoreIdle(work, false)
+	}
+	r.yielded(work, job)
+	if stopErr != nil {
+		return stopErr
+	}
+	return err
 }
 
 // releaseHeld gives up the server of a paused main-lane job that holds it and was asked to
@@ -1898,10 +1910,9 @@ func (r *Runner) releaseHeld(work context.Context) error {
 		r.notify(work, job.Spec.Notify.Topic, "job released its server "+job.ID, map[string]any{"job": job.ID, "step": job.Run.Pause.Step, "server": domain.ServerYield}, 3)
 		r.heldBy = nil
 		r.ledIdleMain(work, true)
-		if _, err := r.restoreIdle(work, false); err != nil {
+		if err := r.landYield(work, job); err != nil {
 			return err
 		}
-		r.yielded(work, job)
 		r.changes.bump()
 	}
 	return nil

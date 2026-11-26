@@ -668,6 +668,10 @@ type MachineState struct {
 	// the unit is started, so a crash right after still finds the unit.
 	EngineUnit string `json:"engine_unit,omitempty"`
 	EngineJob  string `json:"engine_job,omitempty"`
+	// EngineLease is the id of the worker lease the engine was started with ("" for an engine
+	// without a worker). An engine connects to its worker only when it starts, so it is
+	// started again whenever the job's lease is another one.
+	EngineLease string `json:"engine_lease,omitempty"`
 	// InstalledSHA is the sha256 of the unit this runner last installed or verified.
 	InstalledSHA string     `json:"installed_sha,omitempty"`
 	StateSince   *time.Time `json:"state_since,omitempty"`

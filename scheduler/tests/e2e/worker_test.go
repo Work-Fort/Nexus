@@ -43,6 +43,7 @@ type pairShape struct {
 	// periphLabels: machine.labels of the peripheral (LABEL=value); listLabels: the labels
 	// peers.list gives it, as a flow mapping; extraPeers: more peers.list entries.
 	selector     string
+	headEnv      []string // more environment for the head's daemon (KEY=value)
 	periphLabels []string
 	listLabels   string
 	extraPeers   string
@@ -53,6 +54,9 @@ func newWorkerPairShape(t *testing.T, accept string, link string, ttl int, shape
 	head, periph := NewDaemonDir(t), NewDaemonDir(t)
 	head.SetEnv("NEXUS_MACHINE__NAME=" + shape.headName)
 	periph.SetEnv("NEXUS_MACHINE__NAME=" + shape.periphName)
+	for _, kv := range shape.headEnv {
+		head.SetEnv(kv)
+	}
 	for _, l := range shape.periphLabels {
 		periph.SetEnv("NEXUS_MACHINE__LABELS__" + l)
 	}

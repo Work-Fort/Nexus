@@ -610,6 +610,34 @@ func (w *workers) release(ctx context.Context, j *domain.Job) {
 	w.settle(ctx, j, wr, 20*time.Second)
 }
 
+// releaseLeaseEarly gives the lease back as soon as the job's work is over: the peripheral starts
+// taking the worker down while the head's engine is still stopping (an engine may take long to go
+// down). The record is settled later by release, once the engine is down. A peripheral that does
+// not answer is retried then.
+func (r *Runner) releaseLeaseEarly(work context.Context, job *domain.Job) {
+	if r.wk == nil || job.Spec.Server.Worker == nil {
+		return
+	}
+	w := r.wk
+	wr := w.load(work, job.ID)
+	if wr == nil || wr.Lease == "" || workerOver(wr) || wr.State == domain.WorkerReleased {
+		return
+	}
+	w.mod(work, job.ID, func(rec *domain.WorkerRun) bool {
+		if rec.ReleasedAt != nil {
+			return false
+		}
+		now := time.Now().UTC()
+		rec.ReleasedAt = &now
+		return true
+	})
+	c, cancel := context.WithTimeout(work, 10*time.Second)
+	defer cancel()
+	if err := w.peers.Release(c, wr.Peer, wr.Lease); err != nil {
+		r.log.Warn("the lease could not be released yet; it is tried again", "job", job.ID, "error", errText(err))
+	}
+}
+
 // yielded releases the lease of a job that has just given its server up (a pause that yields,
 // a tool's yield exit): the head's engine is down, so the peripheral takes the worker down and
 // its lane is free for others. Resuming the job takes a new lease.

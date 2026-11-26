@@ -150,8 +150,13 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 			return err
 		}
 		if active && r.engineUp(work, set) {
-			r.log.Info("the job's engine is running; keeping it", "job", job.ID, "unit", unit)
-			return r.engineRecorded(work, job, imageID, false)
+			// an engine with a worker is wired to the lease it started with (it connects to its
+			// workers only at start-up): another lease, or none, needs a new start
+			if lease := r.leaseOf(work, job); set.Worker == nil || lease != "" && lease == r.ms.EngineLease {
+				r.log.Info("the job's engine is running; keeping it", "job", job.ID, "unit", unit)
+				return r.engineRecorded(work, job, imageID, false)
+			}
+			r.log.Info("the job's engine was started for another worker lease; starting it again", "job", job.ID, "unit", unit, "started_with", r.ms.EngineLease)
 		}
 	}
 	// the worker comes first: it runs and answers at the link address before the engine starts
@@ -176,7 +181,10 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 		return err
 	}
 	r.openJournalWindow(work, job, since, true)
-	r.ms.EngineUnit, r.ms.EngineJob = unit, job.ID
+	r.ms.EngineUnit, r.ms.EngineJob, r.ms.EngineLease = unit, job.ID, ""
+	if set.Worker != nil {
+		r.ms.EngineLease = r.leaseOf(work, job)
+	}
 	if err := r.saveMS(work); err != nil {
 		return err
 	}
@@ -193,6 +201,25 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 		return &domain.JobFailure{Code: why}
 	}
 	return r.engineRecorded(work, job, imageID, true)
+}
+
+// leaseOf is the id of the job's current worker lease ("" when it has none).
+func (r *Runner) leaseOf(work context.Context, job *domain.Job) string {
+	if wr := r.wk.workerOf(work, job); wr != nil {
+		return wr.Lease
+	}
+	return ""
+}
+
+// releaseServer stops the engine of a job that gives its server up (a pause that yields, a tool's
+// yield exit, a release of a paused job). The lease is released first, so that the peripheral
+// does not wait for the engine to go down.
+func (r *Runner) releaseServer(work context.Context, job *domain.Job) error {
+	if job.Spec.Server.Engine == "" {
+		return nil
+	}
+	r.releaseLeaseEarly(work, job)
+	return r.finishEngine(work, job)
 }
 
 // engineRecorded puts what is known about the running engine on the job's record.
@@ -344,7 +371,7 @@ func (r *Runner) stopEngineHow(work context.Context) (string, error) {
 		}
 	}
 	if r.ms.EngineUnit != "" || r.ms.EngineJob != "" {
-		r.ms.EngineUnit, r.ms.EngineJob = "", ""
+		r.ms.EngineUnit, r.ms.EngineJob, r.ms.EngineLease = "", "", ""
 		if err := r.saveMS(work); err != nil {
 			return how, err
 		}
@@ -447,7 +474,7 @@ func (r *Runner) engineStartup(work context.Context) {
 	}
 	if !kept && owner != "" {
 		r.log.Info("the engine of a job is not running any more; the job starts it again", "unit", r.ms.EngineUnit, "job", owner)
-		r.ms.EngineUnit, r.ms.EngineJob = "", ""
+		r.ms.EngineUnit, r.ms.EngineJob, r.ms.EngineLease = "", "", ""
 		_ = r.saveMS(work)
 	}
 }
