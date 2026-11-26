@@ -327,6 +327,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				if l := WorkerLine(b); l != "" {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
+				if l := LeaseLine(b); l != "" {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
 				if l := PauseLine(b, time.Now()); l != "" {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}

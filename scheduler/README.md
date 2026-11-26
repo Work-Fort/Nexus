@@ -899,6 +899,17 @@ the host's: the baseline model server and its unit, the images, the models and t
   peripheral's account), a pending job says it waits for the peer's lane, and the peripheral's
   queue shows a banner while a lease holds its lane (`GET /v1/queue` has `lease`, and
   `current_worker` for the head's job); a lease is also a row in the peripheral's job list.
+- **The client and the MCP bridge**: name the machines in `machines.yaml` as their daemons'
+  `machine.name` says (the head's `peers.list` name for the peripheral too), and one client sees
+  both. `nexus list --machine all` shows the head's job with `worker on PEER` and the
+  peripheral's lease job with `lease for HEAD/JOB`; `nexus status JOB` on the head prints the
+  Worker line (peer, state, lease id, holder, acquired, renewed, ttl, transitions); on the
+  peripheral, `nexus --machine PERIPH status JOB.w` prints which head job the lease is for and
+  the command to look at it. In the MCP bridge, `job_get` of the head's job has `run.worker`
+  with the lease id (call `job_get` again with `machine` set to the peer); `job_get` of a lease
+  has `lease_for` `{machine, job}`; `queue_status` of the peripheral has `lease`. A lease has no
+  step, so `logs` says so and where the worker's journal is (`worker-journal.log` in the head
+  job's results).
 - **The ledger**: the peripheral's lane is busy with kind `worker` and the head's job id as the
   step, so the Usage report counts the time and the energy of the helper on the machine that
   spent it.

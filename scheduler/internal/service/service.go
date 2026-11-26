@@ -230,6 +230,27 @@ type JobDetail struct {
 	// PausePending: a graceful pause was asked for and has not happened yet: since when, and
 	// what it waits for. Gone once the job is paused or the pause is taken back.
 	PausePending *domain.PausePending `json:"pause_pending,omitempty"`
+	// LeaseFor: for a lease a peer holds on this machine's lane, the machine and the job it is
+	// for (the holder, split), so that the head's job can be found on the head.
+	LeaseFor *LeaseFor `json:"lease_for,omitempty"`
+}
+
+// LeaseFor names the head's job that a lease is held for.
+type LeaseFor struct {
+	Machine string `json:"machine"`
+	Job     string `json:"job"`
+}
+
+// leaseFor splits a lease's holder, "machine/job".
+func leaseFor(j *domain.Job) *LeaseFor {
+	if j.Spec.Lease == nil {
+		return nil
+	}
+	m, job, ok := strings.Cut(j.Spec.Lease.Holder, "/")
+	if !ok {
+		return nil
+	}
+	return &LeaseFor{Machine: m, Job: job}
 }
 
 // RenderResult is the unit a job would install and how it differs from the baseline.
@@ -483,7 +504,7 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 		spans = []domain.Span{}
 	}
 	s.runner.res.annotate(job)
-	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job)}
+	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job), LeaseFor: leaseFor(job)}
 	if job.State.Active() {
 		counts, _ := s.store.CountJobs(ctx)
 		d.Progress = domain.ProgressOf(job, s.history(ctx, counts[domain.JobDone]+counts[domain.JobFailed]+counts[domain.JobCancelled]), time.Now())
@@ -883,6 +904,8 @@ type JobSummary struct {
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 	// Lease: for a lease a peer holds on this machine's main lane, its holder (machine/job).
 	Lease string `json:"lease,omitempty"`
+	// LeaseFor: the same holder, split into the head's machine and job.
+	LeaseFor *LeaseFor `json:"lease_for,omitempty"`
 	// Worker: for a job whose engine has a worker on a peer, where its lease stands.
 	Worker *domain.WorkerBrief `json:"worker,omitempty"`
 	// PausePending: set by the job list only, for a running or installing job with a graceful
@@ -898,6 +921,7 @@ func Summarize(j *domain.Job) JobSummary {
 	s.Kind = j.Spec.Kind
 	if j.Spec.Lease != nil {
 		s.Lease = j.Spec.Lease.Holder
+		s.LeaseFor = leaseFor(j)
 	}
 	s.Worker = j.Run.Worker.Brief()
 	if j.Spec.EngineState != nil {

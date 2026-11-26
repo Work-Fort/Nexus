@@ -23,6 +23,8 @@ func waitingColumn(resource, lease string, w *workerBrief) string {
 		return resource
 	case lease != "":
 		return "lease for " + lease
+	case w != nil && w.State == "granted":
+		return "worker on " + w.Peer
 	case w != nil && w.State == "waiting":
 		if w.Position != "" {
 			return w.Peer + "'s lane (" + w.Position + ")"
@@ -88,6 +90,42 @@ func workerLineAt(job []byte, now time.Time) string {
 	}
 	if w.Error != "" {
 		parts = append(parts, "error "+w.Error)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// LeaseLine is the line of a lease job (a peer's hold on this machine's lane for its worker): whose
+// job it is for and where to look at that job. It returns "" for any other job.
+func LeaseLine(job []byte) string {
+	var j struct {
+		Spec struct {
+			Lease *struct {
+				Holder      string `json:"holder"`
+				TTLS        int    `json:"ttl_s"`
+				Transitions int    `json:"transitions"`
+			} `json:"lease"`
+		} `json:"spec"`
+		LeaseFor *struct {
+			Machine string `json:"machine"`
+			Job     string `json:"job"`
+		} `json:"lease_for"`
+	}
+	if json.Unmarshal(job, &j) != nil || j.Spec.Lease == nil {
+		return ""
+	}
+	parts := []string{"lease for " + j.Spec.Lease.Holder}
+	if f := j.LeaseFor; f != nil {
+		parts = []string{"lease for job " + f.Job + " on " + f.Machine}
+	}
+	parts = append(parts, "holder "+j.Spec.Lease.Holder)
+	if j.Spec.Lease.TTLS > 0 {
+		parts = append(parts, fmt.Sprintf("ttl %d s", j.Spec.Lease.TTLS))
+	}
+	if j.Spec.Lease.Transitions > 0 {
+		parts = append(parts, fmt.Sprintf("transitions %d", j.Spec.Lease.Transitions))
+	}
+	if f := j.LeaseFor; f != nil {
+		parts = append(parts, "look at it: nexus --machine "+f.Machine+" status "+f.Job)
 	}
 	return strings.Join(parts, " · ")
 }

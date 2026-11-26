@@ -76,7 +76,16 @@ func outputCommands(base func() string) []*cobra.Command {
 				tail = "50" // a follow starts with the last lines, like tail -f
 			}
 			path := "/v1/jobs/" + url.PathEscape(args[0]) + "/steps/" + url.PathEscape(step) + "/log" + query("tail", tail, "follow", follow, "raw", raw)
-			return stream(cmd, path, cmd.OutOrStdout(), true)
+			err := stream(cmd, path, cmd.OutOrStdout(), true)
+			if err != nil {
+				// a lease runs no step: say whose it is and where the worker's journal is kept
+				if b, gerr := c().Do(cmd.Context(), http.MethodGet, "/v1/jobs/"+url.PathEscape(args[0]), nil); gerr == nil {
+					if l := LeaseLine(b); l != "" {
+						return fmt.Errorf("%w\n%s\nA lease has no step log: the worker's journal is saved in the head job's results as worker-journal.log (nexus files JOB worker-journal.log, on the head)", err, l)
+					}
+				}
+			}
+			return err
 		}}
 	logs.Flags().IntVar(&logTail, "tail", 0, "print only the last N lines (the daemon caps it)")
 	logs.Flags().BoolVarP(&logFollow, "follow", "f", false, "keep printing what the log gets, until the step ends (starts with the last 50 lines unless --tail says otherwise)")

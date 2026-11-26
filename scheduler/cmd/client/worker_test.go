@@ -16,7 +16,8 @@ func TestWaitingColumn(t *testing.T) {
 		{"", "head/j1", nil, "lease for head/j1"},
 		{"", "", &workerBrief{Peer: "periph", State: "waiting", Position: "after its current job"}, "periph's lane (after its current job)"},
 		{"", "", &workerBrief{Peer: "periph", State: "waiting"}, "periph's lane"},
-		{"", "", &workerBrief{Peer: "periph", State: "granted"}, ""},
+		{"", "", &workerBrief{Peer: "periph", State: "granted"}, "worker on periph"},
+		{"", "", &workerBrief{Peer: "periph", State: "released"}, ""},
 		{"", "", nil, ""},
 	} {
 		if got := waitingColumn(c.resource, c.lease, c.w); got != c.want {
@@ -49,5 +50,16 @@ func TestWorkerLine(t *testing.T) {
 	}
 	if strings.Contains(WorkerLine([]byte(`{"run":{}}`)), "worker") {
 		t.Error("a line for a job without a worker")
+	}
+}
+
+func TestLeaseLine(t *testing.T) {
+	job := `{"spec":{"lease":{"holder":"head-box/j1","ttl_s":120,"transitions":1}},"lease_for":{"machine":"head-box","job":"j1"}}`
+	want := "lease for job j1 on head-box · holder head-box/j1 · ttl 120 s · transitions 1 · look at it: nexus --machine head-box status j1"
+	if got := LeaseLine([]byte(job)); got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := LeaseLine([]byte(`{"spec":{}}`)); got != "" {
+		t.Errorf("a line for a job that is no lease: %q", got)
 	}
 }
