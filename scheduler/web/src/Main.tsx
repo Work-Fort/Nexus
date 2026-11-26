@@ -6,7 +6,7 @@ import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast, waitOf } from "./store";
-import { about, clock, duration, engineStopWords, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, yieldWords } from "./format";
+import { about, clock, duration, engineStopWords, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -210,6 +210,31 @@ function Now() {
                 <span class="ls-headline-sub">Running </span>
                 <a href={jobHref(q()!.current_job!)}>{q()!.current_job}</a>
               </p>
+              <Show when={q()?.lease}>
+                {(l) => (
+                  <p class="ls-lease" data-card="lease" data-up={l().up ? "true" : "false"}>
+                    <void-badge color={l().up ? "success" : "info"} variant="outline" data-field="lease-state">
+                      {l().up ? "worker up" : "starting the worker"}
+                    </void-badge>{" "}
+                    <span data-field="lease-words">
+                      Holding this machine's lane for the worker of <span class="ls-mono">{l().holder}</span>. It ends when that job releases it, or when its heartbeat stops.
+                    </span>
+                  </p>
+                )}
+              </Show>
+              <Show when={q()?.current_worker}>
+                {(w) => (
+                  <p class="ls-lease" data-card="worker" data-state={w().state}>
+                    <span data-field="worker-words">{workerWords(w())}</span>
+                    <Show when={w().lease}>
+                      {" · "}
+                      <a href={`?machine=${encodeURIComponent(w().peer)}#/job/${encodeURIComponent(w().lease!)}`} data-field="worker-link">
+                        its lease on {w().peer}
+                      </a>
+                    </Show>
+                  </p>
+                )}
+              </Show>
               <p class="ls-muted" data-field="job-words">
                 <Show when={jobWords()} fallback={stepNo() || "starting Gufo"}>
                   <span class="ls-num">{jobWords()}</span>
@@ -767,6 +792,17 @@ function Pending() {
                             <span class="ls-sub ls-reserved-wait" data-field="reserved-wait" title={`The main lane is reserved for ${reservedFor(job.owner, "main")} until ${hhmm(queue()!.reservation!.ends_at)}`}>
                               waiting: reserved for {reservedFor(job.owner, "main")}
                             </span>
+                          </Show>
+                          <Show when={job.worker}>
+                            <span class="ls-sub ls-worker-wait" data-field="worker-wait" data-state={job.worker!.state} title="The job starts once the worker is up on the other machine; this machine's lane stays free for other jobs meanwhile">
+                              {workerWords(job.worker)}
+                            </span>
+                          </Show>
+                          <Show when={job.lease}>
+                            {" "}
+                            <void-badge color="info" variant="outline" data-field="lease" title="A worker for another machine's job: it takes this machine's lane at the next job boundary, ahead of the queue">
+                              lease for {job.lease}
+                            </void-badge>
                           </Show>
                           <Show when={job.resumes}>
                             {" "}

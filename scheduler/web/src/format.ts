@@ -212,6 +212,23 @@ export function waitingWords(resource: string | undefined, sinceIso: string | un
   return `waiting for ${resource}${t ? ` · ${t}` : ""}`;
 }
 
+// workerWords says where a job's lease on a peer's lane stands, as the job shows it:
+// "waiting for periph's lane (after its current job)", "worker up on periph", and so on.
+export function workerWords(w: { peer: string; state: string; position?: string; error?: string } | undefined): string {
+  if (!w) return "";
+  switch (w.state) {
+    case "waiting":
+      return `waiting for ${w.peer}'s lane${w.position ? ` (${w.position})` : ""}`;
+    case "granted":
+      return `worker up on ${w.peer}`;
+    case "released":
+      return `worker on ${w.peer} released`;
+    case "failed":
+      return `worker on ${w.peer} failed${w.error ? `: ${w.error}` : ""}`;
+  }
+  return `worker on ${w.peer}: ${w.state}`;
+}
+
 // runWords says how a resource's command last ended, and when: "ok · 2 min ago", "exit 255 · 1 min ago", "never".
 export function runWords(r: ResourceRun | undefined, nowMs: number): string {
   if (!r) return "never";
@@ -299,5 +316,6 @@ const usageKindWords: Record<string, string> = {
   paused_hold: "paused, holding the server",
   setup: "set up",
   state_change: "changing the server's state",
+  worker: "holding a peer's worker",
 };
 export const usageKind = (k: string) => usageKindWords[k] ?? k;

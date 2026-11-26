@@ -412,3 +412,32 @@ func TestWorkerJobCannotBePausedOrSubmittedWithoutAPeer(t *testing.T) {
 		t.Errorf("submit: %v", err)
 	}
 }
+
+// An engine state holds the worker part; a job names the state and may change the worker.
+// The render shows the worker's address placeholder and what the peer is asked to run.
+func TestEngineStateWithAWorkerAndRender(t *testing.T) {
+	p := newPair(t)
+	e := p.head
+	e.setEngineState("rpc-a", `{"description":"two machines","server":`+headOK+`}`)
+	res, err := e.svc.Render(context.Background(), []byte(e.doc("r1", `{"engine_state":"rpc-a","worker":{"image_tag":"w2","flags":{"--threads":"8"}}}`, 0, "fake", "--spans", "1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Worker == nil || res.Worker.ImageTag != "w2" || res.Worker.Flags["--threads"] != "8" || res.Worker.Peer != "periph" {
+		t.Fatalf("worker %+v", res.Worker)
+	}
+	if got := strings.Join(res.Command, " "); !strings.HasSuffix(got, fmt.Sprintf("--rpc <periph>:%d", p.periph.port)) {
+		t.Errorf("command %q", got)
+	}
+	j, err := e.svc.Submit(context.Background(), []byte(e.doc("r2", `{"engine_state":"rpc-a"}`, 0, "fake", "--spans", "1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Spec.Server.Worker == nil || j.Spec.Server.Worker.ImageTag != "w1" || j.Spec.EngineState == nil {
+		t.Fatalf("spec %+v", j.Spec.Server)
+	}
+	// a state whose engine has no worker part refuses a worker, and one with the part needs it
+	if _, err := e.svc.SetEngineState(context.Background(), "bad", []byte(`{"server":{"engine":"llama-rpc","image_tag":"t1"}}`)); err == nil || !strings.Contains(err.Error(), "server.worker: required") {
+		t.Errorf("a state without its worker: %v", err)
+	}
+}

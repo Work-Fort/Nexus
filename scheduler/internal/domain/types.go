@@ -507,16 +507,20 @@ type QueueState struct {
 	// Installed is "baseline", "variant" (installed by this daemon) or "foreign": the unit
 	// is neither, so someone else changed it. InstalledSHA and InstalledSeen describe a
 	// foreign unit: the start of its sha256 and when this daemon first saw it.
-	Installed      string     `json:"installed"`
-	InstalledSHA   string     `json:"installed_sha,omitempty"`
-	InstalledSeen  *time.Time `json:"installed_seen,omitempty"`
-	InstalledJob   string     `json:"installed_job,omitempty"`
-	InstalledKey   string     `json:"installed_key,omitempty"`
-	CurrentJob     string     `json:"current_job,omitempty"`
-	CurrentState   string     `json:"current_state,omitempty"`
-	CurrentStep    string     `json:"current_step,omitempty"`
-	CurrentSince   *time.Time `json:"current_since,omitempty"`
-	ElapsedSeconds float64    `json:"elapsed_seconds,omitempty"`
+	Installed     string     `json:"installed"`
+	InstalledSHA  string     `json:"installed_sha,omitempty"`
+	InstalledSeen *time.Time `json:"installed_seen,omitempty"`
+	InstalledJob  string     `json:"installed_job,omitempty"`
+	InstalledKey  string     `json:"installed_key,omitempty"`
+	CurrentJob    string     `json:"current_job,omitempty"`
+	// Lease: the current job is a peer's lease on this machine's main lane (a worker runs here
+	// for a job of the peer's). CurrentWorker: the current job has its worker on a peer.
+	Lease          *LeaseNow    `json:"lease,omitempty"`
+	CurrentWorker  *WorkerBrief `json:"current_worker,omitempty"`
+	CurrentState   string       `json:"current_state,omitempty"`
+	CurrentStep    string       `json:"current_step,omitempty"`
+	CurrentSince   *time.Time   `json:"current_since,omitempty"`
+	ElapsedSeconds float64      `json:"elapsed_seconds,omitempty"`
 	// Background: the background jobs working now (beside the current job). BackgroundPending
 	// counts the background jobs waiting for a slot; BackgroundSlots is limits.background_slots.
 	Background        []BackgroundRun `json:"background,omitempty"`

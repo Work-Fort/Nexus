@@ -990,6 +990,20 @@ type EngineInfo struct {
 	ExtraMounts  []EngineMount     `json:"extra_mounts,omitempty"`
 	// FlagRanges: flag -> [low, high] for the flags that take an integer in a range.
 	FlagRanges map[string][2]int `json:"flag_ranges,omitempty"`
+	// Role is "worker" for an engine only a peer's lease starts (a job cannot name it; its
+	// flags are what a head's server.worker.flags may set). Worker: for an engine whose job
+	// needs a worker on another machine, where it runs.
+	Role   string      `json:"role,omitempty"`
+	Worker *WorkerInfo `json:"worker,omitempty"`
+}
+
+// WorkerInfo says where an engine's worker runs: the peer machine, the worker engine's name
+// there, its port and the flag the engine takes its address with.
+type WorkerInfo struct {
+	Peer   string `json:"peer"`
+	Engine string `json:"engine"`
+	Port   int    `json:"port"`
+	Flag   string `json:"flag"`
 }
 
 // engineInfos describes the configured engines, by name.
@@ -1001,6 +1015,10 @@ func (p *Policy) engineInfos() []EngineInfo {
 			Params: ParamsFlags, ModelsMount: MountRoot, ForbiddenEnv: e.ForbiddenEnvNames, EnvPathVars: e.EnvPathVars}
 		if e.TakesEnv() {
 			info.Params = ParamsEnv
+		}
+		info.Role = e.Role
+		if w := e.Worker; w != nil {
+			info.Worker = &WorkerInfo{Peer: w.Peer, Engine: w.Engine, Port: w.Port, Flag: w.FlagName()}
 		}
 		if e.JobDirMount() {
 			info.ModelsMount = MountJobDir

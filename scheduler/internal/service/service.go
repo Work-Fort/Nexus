@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -231,6 +232,17 @@ type RenderResult struct {
 	// Mounts: the read-only mounts the engine's container gets, the source relative to the
 	// models root ("" is the root itself).
 	Mounts []domain.EngineMount `json:"mounts,omitempty"`
+	// Worker: for an engine with a worker part, what runs on the peer machine; the command
+	// above has the worker's address as the engine gets it ("<peer>" stands for the link address).
+	Worker *RenderWorker `json:"worker,omitempty"`
+}
+
+// RenderWorker is the worker part of an engine job as the peer is asked to run it.
+type RenderWorker struct {
+	Peer     string            `json:"peer"`
+	Engine   string            `json:"engine"`
+	ImageTag string            `json:"image_tag"`
+	Flags    map[string]string `json:"flags,omitempty"`
 }
 
 // renderEngine describes what a job on an engine runs.
@@ -240,11 +252,27 @@ func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
 		return nil, &domain.ValidationError{Problems: []string{"engine " + spec.Engine + " is not configured"}}
 	}
 	ref, cmd, mounts := domain.EngineImageRef(set, spec), domain.EngineRecord(set, spec), domain.EngineMounts(set, spec)
+	var worker *RenderWorker
+	if w := set.Worker; w != nil && spec.Worker != nil {
+		cmd = append(cmd, w.FlagName(), "<"+w.Peer+">:"+strconv.Itoa(w.Port))
+		worker = &RenderWorker{Peer: w.Peer, Engine: w.Engine, ImageTag: spec.Worker.ImageTag, Flags: map[string]string{}}
+		for _, name := range sortedFlagNames(spec.Worker.Flags) {
+			e := spec.Worker.Flags[name]
+			worker.Flags[name] = e.Value
+			if e.Bare {
+				worker.Flags[name] = "true"
+			}
+		}
+	}
 	sum := ref + "\n" + strings.Join(cmd, " ")
 	for _, m := range mounts {
 		sum += "\n" + m.Source + ":" + m.Target
 	}
-	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts}, nil
+	if worker != nil {
+		b, _ := json.Marshal(worker)
+		sum += "\n" + string(b)
+	}
+	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts, Worker: worker}, nil
 }
 
 // Warnings says what is not wrong with a job but will make it fail unless something changes
@@ -638,6 +666,14 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	q.ServerStopped = ms.ServerStopped
 	q.Engines = s.cfg.Policy.EngineNames()
 	q.Engine = s.engineStatus(ctx, ms)
+	if q.CurrentJob != "" {
+		if j, err := s.store.GetJob(ctx, q.CurrentJob); err == nil {
+			if l := j.Spec.Lease; l != nil {
+				q.Lease = &domain.LeaseNow{Job: j.ID, Holder: l.Holder, Up: j.State == domain.JobRunning && s.runner.beats.isUp(j.ID), State: j.State.String(), Since: j.StartedAt}
+			}
+			q.CurrentWorker = j.Run.Worker.Brief()
+		}
+	}
 	if len(ms.ImageID) >= 12 && !ms.ServerStopped {
 		q.InstalledImageID = ms.ImageID[:12]
 	}
@@ -821,6 +857,10 @@ type JobSummary struct {
 	// WaitingFor and WaitingSince: the resource the job waits for, and since when.
 	WaitingFor   string     `json:"waiting_for,omitempty"`
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	// Lease: for a lease a peer holds on this machine's main lane, its holder (machine/job).
+	Lease string `json:"lease,omitempty"`
+	// Worker: for a job whose engine has a worker on a peer, where its lease stands.
+	Worker *domain.WorkerBrief `json:"worker,omitempty"`
 }
 
 // Summarize builds the short form of a job.
@@ -829,6 +869,10 @@ func Summarize(j *domain.Job) JobSummary {
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
 	s.Kind = j.Spec.Kind
+	if j.Spec.Lease != nil {
+		s.Lease = j.Spec.Lease.Holder
+	}
+	s.Worker = j.Run.Worker.Brief()
 	if j.Spec.EngineState != nil {
 		s.EngineState = j.Spec.EngineState.Name
 	}

@@ -128,6 +128,11 @@ export function configItems(spec: ServerSpec | undefined): { k: string; v: strin
   // the variables of an engine configured by environment, as NAME=value
   for (const [name, v] of Object.entries(spec.env ?? {})) out.push({ k: `${name}=${v}`, v: "" });
   for (const [flag, v] of Object.entries(spec.flags ?? {})) out.push(v === null ? { k: "remove", v: flag } : { k: flag, v: v === true ? "" : String(v) });
+  // the worker part of an engine that runs on two machines: its image tag and flags
+  if (spec.worker) {
+    out.push({ k: "worker", v: spec.worker.image_tag ?? "" });
+    for (const [flag, v] of Object.entries(spec.worker.flags ?? {})) out.push({ k: `worker ${flag}`, v: v === true ? "" : String(v ?? "") });
+  }
   for (const [host, path] of Object.entries(spec.volumes ?? {})) out.push({ k: "volume", v: `${host} at ${path}` });
   for (const [key, v] of Object.entries(spec.service ?? {})) out.push({ k: key, v });
   for (const [unit, what] of Object.entries(spec.companions ?? {})) if (what === "stop") out.push({ k: "stop", v: unit });

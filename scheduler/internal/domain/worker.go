@@ -160,6 +160,35 @@ type WorkerRun struct {
 	Final *WorkerFinal `json:"final,omitempty"`
 }
 
+// WorkerBrief is the short form of a lease for listings: who, where it stands, and how it
+// ended when it did.
+type WorkerBrief struct {
+	Peer     string `json:"peer"`
+	Lease    string `json:"lease,omitempty"`
+	State    string `json:"state"`
+	Position string `json:"position,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// Brief is the short form of the record, nil for none.
+func (w *WorkerRun) Brief() *WorkerBrief {
+	if w == nil {
+		return nil
+	}
+	return &WorkerBrief{Peer: w.Peer, Lease: w.Lease, State: w.State, Position: w.Position, Error: w.Error}
+}
+
+// LeaseNow is the lease that holds this machine's main lane now (the queue's current job).
+type LeaseNow struct {
+	Job    string `json:"job"`
+	Holder string `json:"holder"`
+	// State is the lease job's state ("installing" while the worker starts, "running" after);
+	// Up: the worker answered at the last look.
+	State string     `json:"state"`
+	Up    bool       `json:"up"`
+	Since *time.Time `json:"since,omitempty"`
+}
+
 // WorkerFinal is the peripheral's account of a lease that ended.
 type WorkerFinal struct {
 	State      string `json:"state"`

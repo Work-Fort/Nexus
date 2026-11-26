@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -705,4 +706,13 @@ func (r *Runner) workerReady(ctx, work context.Context, job *domain.Job, set *do
 // withWorker adds the worker's address to the engine's command line.
 func withWorker(argv []string, set *domain.EngineSettings, addr string) []string {
 	return append(argv, set.Worker.FlagName(), addr)
+}
+
+func sortedFlagNames(m map[string]domain.FlagEdit) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

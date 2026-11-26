@@ -1897,6 +1897,18 @@ void-toast-container.ls-notes void-toast {
   font-size: var(--void-text-sm);
 }
 
+/* a lease on this machine's lane, and a job that waits for its worker */
+.ls-lease {
+  margin: var(--void-space-2) 0 0;
+  font-size: var(--void-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ls-worker-wait {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
 /* a job that waits for a resource, on its row */
 .ls-waiting-for {
   font-weight: var(--void-weight-medium);

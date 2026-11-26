@@ -3,7 +3,7 @@ import { api, ApiError, type EngineStateRef, type EngineStateView, type JobDetai
 import { PauseControls } from "./Pause";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, resourceYieldWords, size, waitingWords, yieldWords } from "./format";
+import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, resourceYieldWords, size, waitingWords, workerWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -216,6 +216,23 @@ export function JobView(props: { id: string }) {
                 </span>
               </void-alert>
             </Show>
+            <Show when={j().state === "pending" && j().run.worker && j().run.worker!.state === "waiting"}>
+              <void-alert color="info" data-field="worker-waiting-note">
+                <span>
+                  {workerWords(j().run.worker)}. This machine's lane stays free for other jobs; the job starts once the worker is up.
+                </span>
+              </void-alert>
+            </Show>
+            <Show when={(j().spec as { lease?: { holder: string } }).lease}>
+              {(l) => (
+                <void-alert color="info" data-field="lease-note">
+                  <span>
+                    A lease: this job holds the machine's main lane for the worker of <span class="ls-mono">{l().holder}</span>. It ends when that job releases it, when its heartbeat stops
+                    for the lease's time-to-live, or when the worker dies.
+                  </span>
+                </void-alert>
+              )}
+            </Show>
             <Show when={j().waiting_for}>
               <void-alert color="info" data-field="waiting-note">
                 <span>{waitingWords(j().waiting_for, j().waiting_since, now())}: the wait is install time, not running time.</span>
@@ -348,6 +365,84 @@ export function JobView(props: { id: string }) {
                     <span class="ls-muted">not yet</span>
                   )}
                 </dd>
+                <Show when={j().run.worker}>
+                  {(w) => (
+                    <>
+                      <dt>Worker</dt>
+                      <dd data-field="worker" data-state={w().state}>
+                        <div>
+                          on <span class="ls-mono">{w().peer}</span>{" "}
+                          <void-badge color={w().state === "failed" ? "error" : w().state === "granted" ? "success" : "info"} variant="outline" data-field="worker-state">
+                            {w().state}
+                          </void-badge>
+                          <Show when={w().lease}>
+                            {" "}
+                            <a href={`?machine=${encodeURIComponent(w().peer)}#/job/${encodeURIComponent(w().lease!)}`} data-field="worker-lease-link" title="The lease job on the other machine">
+                              <span class="ls-mono ls-small">{w().lease}</span>
+                            </a>
+                          </Show>
+                        </div>
+                        <Show when={w().state === "waiting"}>
+                          <div class="ls-small" data-field="worker-position">
+                            {workerWords(w())}
+                          </div>
+                        </Show>
+                        <Show when={w().unreachable}>
+                          <div class="ls-small ls-error" data-field="worker-unreachable">
+                            the peer's daemon has not answered since <Rel iso={w().unreachable} />
+                          </div>
+                        </Show>
+                        <div class="ls-small ls-muted">
+                          <Show when={w().granted_at}>
+                            granted <Rel iso={w().granted_at} />
+                          </Show>
+                          <Show when={w().address}>
+                            {" · reached at "}
+                            <span class="ls-mono" data-field="worker-address">
+                              {w().address}
+                            </span>
+                          </Show>
+                        </div>
+                        <Show when={w().error}>
+                          <div class="ls-small" data-field="worker-error">
+                            <span class="ls-mono ls-error">{w().error}</span>
+                            <Show when={w().detail}>
+                              <span class="ls-muted ls-block">{w().detail}</span>
+                            </Show>
+                          </div>
+                        </Show>
+                        <Show when={w().final}>
+                          {(f) => (
+                            <div class="ls-small" data-field="worker-final">
+                              <span data-field="worker-stop" data-how={f().engine_stop}>
+                                {f().engine_stop ? engineStopWords(f().engine_stop) : "ended"}
+                              </span>
+                              <Show when={f().held_seconds}>
+                                {" · held the peer's lane for "}
+                                <span class="ls-num" data-field="worker-held">
+                                  {duration(f().held_seconds)}
+                                </span>
+                              </Show>
+                              <Show when={f().energy_wh !== undefined}>
+                                {" · "}
+                                <span class="ls-num" data-field="worker-energy">
+                                  {f().energy_wh!.toFixed(2)} Wh
+                                </span>
+                                {" on the peer"}
+                                <Show when={f().energy_note}> ({f().energy_note})</Show>
+                              </Show>
+                              <Show when={f().journal_saved}>
+                                <div data-field="worker-journal">
+                                  worker journal saved · <span class="ls-num">{f().journal_lines ?? 0} lines</span> · <span class="ls-mono">{j().id}/worker-journal.log</span>
+                                </div>
+                              </Show>
+                            </div>
+                          )}
+                        </Show>
+                      </dd>
+                    </>
+                  )}
+                </Show>
                 <Show when={j().run.engine_image}>
                   <dt>Engine image</dt>
                   <dd class="ls-mono ls-break ls-small" data-field="engine-image">

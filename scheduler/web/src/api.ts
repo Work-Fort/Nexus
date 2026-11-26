@@ -1,7 +1,50 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
 import { at } from "./machine";
 
-export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; env?: Record<string, string | number>; models_dir?: string; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
+export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; env?: Record<string, string | number>; models_dir?: string; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; worker?: { image_tag?: string; flags?: Record<string, string | true | null> }; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
+
+// The lease a job holds on a peer's main lane for its worker, in short: where it stands and how it ended.
+export interface WorkerBrief {
+  peer: string;
+  lease?: string; // the id of the lease job on the peer
+  state: string; // "waiting", "granted", "released" or "failed"
+  position?: string; // while it waits: "after its current job", "starting its worker"
+  error?: string;
+}
+
+// The peer's account of a lease that ended.
+export interface WorkerFinal {
+  state: string;
+  error?: string;
+  engine_stop?: string; // how the worker's container ended: "clean", "stopped", "forced" or "failed"
+  container?: string;
+  journal_lines?: number;
+  journal_saved?: boolean;
+  held_seconds?: number;
+  energy_wh?: number;
+  energy_note?: string;
+}
+
+// The record of a job's lease on the peer's lane (the run record's worker).
+export interface WorkerRun extends WorkerBrief {
+  holder: string;
+  address?: string; // where the engine reached the worker, on the link
+  requested_at?: string;
+  granted_at?: string;
+  released_at?: string;
+  unreachable?: string; // since when the peer's daemon has not answered
+  detail?: string;
+  final?: WorkerFinal;
+}
+
+// The lease that holds this machine's main lane now: a peer's worker runs here.
+export interface LeaseNow {
+  job: string;
+  holder: string; // machine/job of the head
+  state: string;
+  up: boolean; // the worker answered at the last look
+  since?: string;
+}
 
 // An engine (a server other than Gufo) that runs for a job; healthy: it answered its health path at the last look.
 export interface EngineStatus {
@@ -35,6 +78,8 @@ export interface JobSummary {
   finished_at?: string;
   waiting_for?: string; // the resource the job waits for now
   waiting_since?: string;
+  lease?: string; // a peer's lease on this machine's lane: its holder (machine/job)
+  worker?: WorkerBrief; // the job's lease on a peer's lane, for its worker
 }
 
 // A GPU clock setting: "auto", or a performance level and the clocks to pin (MHz). The clock
@@ -366,6 +411,8 @@ export interface QueueState {
   installed_server?: ServerSpec;
   installed_image?: string;
   current_job?: string;
+  lease?: LeaseNow; // the current job is a peer's lease: its worker runs on this machine
+  current_worker?: WorkerBrief; // the current job has its worker on a peer
   current_state?: string;
   current_step?: string;
   current_since?: string;
@@ -453,6 +500,7 @@ export interface JobDetail {
     ran_seconds?: number; // the job's running time: its install and steps, not paused or waiting time
     pause?: { mode: string; server: string; at: string; step: string; yield_reason?: string; yield_exit?: number; waiting_for?: string; waiting_since?: string; wait_failed?: string; wait_failed_at?: string };
     resource_waits?: ResourceWait[];
+    worker?: WorkerRun;
   };
   spans: { step: string; name: string; data: unknown }[];
 }
