@@ -43,6 +43,7 @@ type pairShape struct {
 	// periphLabels: machine.labels of the peripheral (LABEL=value); listLabels: the labels
 	// peers.list gives it, as a flow mapping; extraPeers: more peers.list entries.
 	selector     string
+	attached     string   // the worker block's attached_when, as a flow mapping
 	headEnv      []string // more environment for the head's daemon (KEY=value)
 	periphLabels []string
 	listLabels   string
@@ -93,6 +94,10 @@ peers:
 	if shape.listLabels != "" {
 		labels = ", labels: " + shape.listLabels
 	}
+	attach := ""
+	if shape.attached != "" {
+		attach = ", attached_when: " + shape.attached
+	}
 	head.AppendConfig(`  llama_rpc:
     unit: ` + shape.headUnit + `
     image_name: ` + rpcImage + `
@@ -101,7 +106,7 @@ peers:
     health_timeout_min: 1
     allowed_flags: ["--model", "--ctx-size"]
     model_flags: ["--model"]
-    worker: {` + workerRef + `, engine: rpc-worker, port: ` + port + `}
+    worker: {` + workerRef + `, engine: rpc-worker, port: ` + port + attach + `}
 peers:
   list:
     - {name: periph, url: "http://` + periph.addr + `", link: ` + link + labels + `}

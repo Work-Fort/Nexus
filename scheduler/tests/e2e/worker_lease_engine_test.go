@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -66,5 +68,41 @@ func TestTwoMachineHeadRestartKeepsTheEngine(t *testing.T) {
 	}
 	if starts, _, lines := engineLines(p.head, "nexus-llama-rpc"); starts != 1 {
 		t.Errorf("a restart with the same lease started the engine %d times\n%s", starts, strings.Join(lines, "\n"))
+	}
+}
+
+// A head engine that cannot reach its worker logs it and serves alone. With attached_when on its
+// worker block the job fails with worker_not_attached and the line, instead of passing without the
+// second machine; the lease is released and no step ran.
+func TestTwoMachineWorkerNotAttached(t *testing.T) {
+	p := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box",
+		headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		attached: `{log_matches: "RPC[0-9]+", log_not_matches: "Failed to connect", within_s: 2}`})
+	if err := os.WriteFile(filepath.Join(p.head.dir, "machine", "engine_log"), []byte("Failed to connect to 127.0.0.1:50052\nlistening\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.submit("tm22", "4", "0.2")
+	j := p.head.WaitJob("tm22", "done", "failed", "cancelled")
+	if j["state"] != "failed" || j["error"] != "worker_not_attached" {
+		t.Fatalf("head job: %v %v\n%s", j["state"], j["error"], p.head.Log())
+	}
+	if d, _ := runOf(j)["error_detail"].(string); !strings.Contains(d, "Failed to connect to 127.0.0.1:50052") {
+		t.Errorf("error_detail: %q", d)
+	}
+	p.periph.WaitJob("tm22.w", "done", "failed", "cancelled")
+	p.assertPeripheralBack(t)
+}
+
+// The same engine log with the line of a worker that was added: the job passes.
+func TestTwoMachineWorkerAttached(t *testing.T) {
+	p := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box",
+		headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		attached: `{log_matches: "RPC[0-9]+", log_not_matches: "Failed to connect", within_s: 2}`})
+	if err := os.WriteFile(filepath.Join(p.head.dir, "machine", "engine_log"), []byte("using device RPC0\nlistening\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.submit("tm23", "4", "0.2")
+	if j := p.head.WaitJob("tm23", "done", "failed", "cancelled"); j["state"] != "done" {
+		t.Fatalf("head job: %v %v\n%s", j["state"], j["error"], p.head.Log())
 	}
 }

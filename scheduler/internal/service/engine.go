@@ -200,7 +200,64 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 		r.log.Error("the engine did not come up", "job", job.ID, "unit", unit, "reason", why)
 		return &domain.JobFailure{Code: why}
 	}
+	if err := r.checkAttached(ctx, work, job, set); err != nil {
+		return err
+	}
 	return r.engineRecorded(work, job, imageID, true)
+}
+
+// attachLogLines and attachLogBytes bound what the attach check reads of the engine's log.
+const (
+	attachLogLines = 5000
+	attachLogBytes = 4 << 20
+)
+
+// checkAttached is the worker attach check (the engine's worker.attached_when) after the engine
+// is healthy and before the job's steps start. An engine that cannot reach its worker may log
+// it and serve alone; the job then fails with worker_not_attached and the log line that says
+// so in its error detail. A positive match is waited for up to within_s.
+func (r *Runner) checkAttached(ctx, work context.Context, job *domain.Job, set *domain.EngineSettings) error {
+	if set.Worker == nil || set.Worker.Attached == nil {
+		return nil
+	}
+	chk := set.Worker.Attached
+	deadline := time.Now().Add(chk.Within())
+	for {
+		raw, err := r.mach.EngineLog(work, set.UnitName(), set.ContainerName(job.ID), attachLogLines, attachLogBytes)
+		if err != nil {
+			r.log.Warn("the engine's log could not be read for the worker attach check", "job", job.ID, "error", errText(err))
+		}
+		text := strings.ToValidUTF8(string(raw), "\uFFFD")
+		verdict, line := chk.Eval(text)
+		switch {
+		case verdict == domain.AttachOK:
+			r.log.Info("the engine took its worker", "job", job.ID)
+			return nil
+		case verdict == domain.AttachFailed:
+			job.Run.ErrorDetail = "the engine's log says it did not take the worker: " + clip(line, 300)
+			r.log.Error("the engine did not take its worker", "job", job.ID, "line", clip(line, 300))
+			return &domain.JobFailure{Code: domain.CodeWorkerNotAttached}
+		case !time.Now().Before(deadline):
+			job.Run.ErrorDetail = "no line of the engine's log matched " + chk.LogMatches + " within " + chk.Within().String() + ": the engine did not say it took the worker"
+			r.log.Error("the engine did not say it took its worker", "job", job.ID)
+			return &domain.JobFailure{Code: domain.CodeWorkerNotAttached}
+		}
+		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
+			return &domain.JobFailure{Code: domain.CodeCancelled}
+		}
+		select {
+		case <-time.After(min(r.cfg.HealthPoll, time.Second)):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "..."
+	}
+	return s
 }
 
 // leaseOf is the id of the job's current worker lease ("" when it has none).

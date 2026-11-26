@@ -58,6 +58,9 @@ const (
 	CodeWorkerNoPeer = "worker_no_peer"
 	// CodeWorkerAmbiguousPeer: the selector matches several peers, and a worker needs exactly one.
 	CodeWorkerAmbiguousPeer = "worker_ambiguous_peer"
+	// CodeWorkerNotAttached: the head's engine started and answers, but its log says it did not
+	// take the worker (the engine's worker.attached_when check failed).
+	CodeWorkerNotAttached = "worker_not_attached"
 	// CodeLeaseExpired: on the peripheral, the lease was not renewed in time (its head is gone).
 	CodeLeaseExpired = "lease_expired"
 )
@@ -96,6 +99,76 @@ type WorkerLink struct {
 	Engine       string
 	Port         int
 	Flag         string
+	// Attached: how the head knows its engine took the worker (nil: not checked).
+	Attached *AttachCheck
+}
+
+// DefaultAttachWithin is how long a positive match of attached_when is waited for.
+const DefaultAttachWithin = 30 * time.Second
+
+// AttachCheck is the check that runs after the head's engine is healthy and before the job's
+// steps start: it is evaluated against the engine's own log of this start. An engine such as
+// llama.cpp that cannot reach its worker logs it and goes on alone, so the job would pass
+// without the second machine. NotMatches fails the check at the first line that matches it;
+// Matches must be found on some line within Within (when it is set).
+type AttachCheck struct {
+	LogMatches    string
+	LogNotMatches string
+	WithinS       int
+}
+
+// Within is the time a positive match is waited for.
+func (a *AttachCheck) Within() time.Duration {
+	if a.WithinS > 0 {
+		return time.Duration(a.WithinS) * time.Second
+	}
+	return DefaultAttachWithin
+}
+
+// Validate checks the expressions and the time.
+func (a *AttachCheck) Validate() error {
+	if a.LogMatches == "" && a.LogNotMatches == "" {
+		return fmt.Errorf("worker.attached_when: give log_matches, log_not_matches or both")
+	}
+	for name, expr := range map[string]string{"log_matches": a.LogMatches, "log_not_matches": a.LogNotMatches} {
+		if len(expr) > 500 {
+			return fmt.Errorf("worker.attached_when.%s: at most 500 characters", name)
+		}
+		if _, err := regexp.Compile(expr); err != nil {
+			return fmt.Errorf("worker.attached_when.%s: not a regular expression: %v", name, err)
+		}
+	}
+	if a.WithinS < 0 || a.WithinS > 600 {
+		return fmt.Errorf("worker.attached_when.within_s: seconds from 1 to 600")
+	}
+	return nil
+}
+
+// Verdicts of an AttachCheck against a log.
+const (
+	AttachPending = "pending" // the positive line is not there yet
+	AttachOK      = "attached"
+	AttachFailed  = "failed" // a line matched log_not_matches
+)
+
+// Eval looks at the engine's log. It returns the verdict and, for a failure, the line that
+// matched log_not_matches.
+func (a *AttachCheck) Eval(log string) (verdict, line string) {
+	not, _ := regexp.Compile(a.LogNotMatches)
+	pos, _ := regexp.Compile(a.LogMatches)
+	found := a.LogMatches == ""
+	for _, l := range strings.Split(log, "\n") {
+		if a.LogNotMatches != "" && not.MatchString(l) {
+			return AttachFailed, strings.TrimSpace(l)
+		}
+		if a.LogMatches != "" && pos.MatchString(l) {
+			found = true
+		}
+	}
+	if found {
+		return AttachOK, ""
+	}
+	return AttachPending, ""
 }
 
 // FlagName is the flag, with its default.
@@ -123,6 +196,9 @@ func (w *WorkerLink) Validate() error {
 		return fmt.Errorf("worker.port: a port from 1 to 65535")
 	case !ValidEngineFlagName(w.FlagName()):
 		return fmt.Errorf("worker.flag: a flag such as --rpc")
+	}
+	if w.Attached != nil {
+		return w.Attached.Validate()
 	}
 	return nil
 }

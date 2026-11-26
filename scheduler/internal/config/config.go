@@ -207,6 +207,15 @@ type WorkerConfig struct {
 	Engine       string `koanf:"engine"`
 	Port         int    `koanf:"port"`
 	Flag         string `koanf:"flag"`
+	// AttachedWhen: the check that the engine took the worker, made on its log after it is healthy.
+	AttachedWhen *AttachedWhenConfig `koanf:"attached_when"`
+}
+
+// AttachedWhenConfig is a worker's attach check (domain.AttachCheck).
+type AttachedWhenConfig struct {
+	LogMatches    string `koanf:"log_matches"`
+	LogNotMatches string `koanf:"log_not_matches"`
+	WithinS       int    `koanf:"within_s"`
 }
 
 // Settings is the block as the domain takes it.
@@ -234,7 +243,11 @@ func (w *WorkerConfig) link() *domain.WorkerLink {
 	if w == nil {
 		return nil
 	}
-	return &domain.WorkerLink{Peer: w.Peer, PeerSelector: w.PeerSelector, Engine: w.Engine, Port: w.Port, Flag: w.Flag}
+	l := &domain.WorkerLink{Peer: w.Peer, PeerSelector: w.PeerSelector, Engine: w.Engine, Port: w.Port, Flag: w.Flag}
+	if a := w.AttachedWhen; a != nil {
+		l.Attached = &domain.AttachCheck{LogMatches: a.LogMatches, LogNotMatches: a.LogNotMatches, WithinS: a.WithinS}
+	}
+	return l
 }
 
 func (e *EngineConfig) ranges() map[string][2]int {
