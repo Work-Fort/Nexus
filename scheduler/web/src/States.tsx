@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type StateChange, type StateDetail, type StateList, type StateView } from "./api";
 import { act, queue, seq, toast } from "./store";
+import { EngineStates } from "./EngineStates";
 import { Config, Diff, configItems, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
 
 const PAGE = 50;
@@ -139,7 +140,7 @@ export function States() {
         </p>
         <p class="ls-muted">
           A state is a managed Gufo configuration for the time the queue runs no experiment. It has no end: it stays until a job takes the machine or another
-          state is applied. Jobs do not use states; a job's edits always apply to the baseline unit.
+          state is applied. Jobs do not use these states; a job's edits always apply to the baseline unit. Engine states, below, are the other kind: they are for jobs.
         </p>
         <dl class="ls-facts ls-states-facts">
           <div>
@@ -317,6 +318,8 @@ export function States() {
           </Show>
         </Show>
       </Panel>
+
+      <EngineStates />
 
       <Panel card="state-changes" title="State changes" flush meta="newest first; states have no history of their own">
         <Show when={changes().length > 0} fallback={<p class="ls-muted ls-pad">Nothing has been switched yet.</p>}>

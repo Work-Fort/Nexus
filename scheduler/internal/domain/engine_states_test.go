@@ -147,3 +147,20 @@ func TestServerEngineState(t *testing.T) {
 		t.Error("a bad name is accepted")
 	}
 }
+
+// A stored state lists image_name (the daemon sets it); the document that comes back from a
+// listing, edited, is accepted and gives the same state.
+func TestEngineStateDocFromListingRoundTrips(t *testing.T) {
+	st := mustState(t, envStateDoc)
+	listed, err := json.Marshal(map[string]any{"description": st.Description, "server": st.Server})
+	if err != nil || !strings.Contains(string(listed), "image_name") {
+		t.Fatalf("listing: %s %v", listed, err)
+	}
+	_, server, err := domain.ParseEngineStateDoc(listed, testkit.Policy(8080))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if domain.EngineStateHash(server) != st.Hash {
+		t.Error("the round trip changed the state")
+	}
+}

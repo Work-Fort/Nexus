@@ -2659,3 +2659,149 @@ test("49 job output: step log, follow, files, engine log", async ({ page }) => {
     await o.stop();
   }
 });
+
+test("50 engine states: made, verified, picked on the submit page with overrides, kept in the job, and removed", async ({ page }) => {
+  expectProblems(/422/); // a refused state and a refused override are the point
+  const s = await Daemon.create({ engine: true });
+  const goto = async (hash: string) => {
+    await page.goto(s.url + "/ui/" + hash);
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+  };
+  try {
+    // the States page says what an engine state is, and that none runs while the queue is idle
+    await goto("#/states");
+    const panel = page.locator("[data-card='engine-states']");
+    await expect(panel.locator("[data-field='engine-states-note']")).toContainText("Engine states are for jobs");
+    await expect(panel.locator("[data-field='engine-states-note']")).toContainText("never runs an engine state while the queue is idle");
+    await expect(panel).toContainText("No engine states.");
+    await shot(page, "50a-engine-states-none");
+
+    // made in the page: a bad document is refused with the rule, a good one is stored and checked
+    const form = page.locator("[data-card='engine-state-form']");
+    await button(panel, "new-engine-state").click();
+    await expect(form.locator("void-textarea[data-field='server'] textarea")).toHaveValue(/"engine": "env-engine"/);
+    await form.locator("void-input[data-field='name'] input").fill("env-fast");
+    await form.locator("void-input[data-field='description'] input").fill("fast mode, 64k");
+    await form.locator("void-textarea[data-field='server'] textarea").fill(JSON.stringify({ ...ENV_ENGINE_SERVER, env: { ...ENV_ENGINE_SERVER.env, EXAMPLE_CTX: "1" } }));
+    await button(form, "save-engine-state").click();
+    await expect(page.locator("void-toast-container")).toContainText("EXAMPLE_CTX");
+    await form.locator("void-textarea[data-field='server'] textarea").fill(JSON.stringify(ENV_ENGINE_SERVER));
+    await button(form, "save-engine-state").click();
+    await expect(form).toHaveCount(0);
+    const row = (name: string) => panel.locator(`tr[data-engine-state="${name}"]`);
+    await expect(row("env-fast")).toBeVisible();
+    await expect(row("env-fast").locator("[data-field='check-mark']")).toHaveText("verified"); // the check ran in the background
+    await expect(row("env-fast").locator("[data-field='engine-line']")).toContainText("env-engine v1");
+
+    // the editor shows the settings without the daemon's own image_name, and saving them again is accepted
+    await button(row("env-fast"), "edit-engine-state").click();
+    await expect(form.locator("void-textarea[data-field='server'] textarea")).toHaveValue(/"engine": "env-engine"/);
+    await expect(form.locator("void-textarea[data-field='server'] textarea")).not.toHaveValue(/image_name/);
+    await button(form, "save-engine-state").click();
+    await expect(form).toHaveCount(0);
+    await expect(row("env-fast").locator("[data-field='check-mark']")).toHaveText("verified");
+
+    // a state whose image is not on the machine shows a problem, with the reason, after Verify
+    await s.api("PUT", "/v1/engine-states/llama-missing", { description: "an image that is not there", server: { ...ENGINE_SERVER, image_tag: "nope-1" } });
+    await expect(row("llama-missing")).toBeVisible();
+    await button(row("llama-missing"), "verify-engine-state").click();
+    await expect(row("llama-missing").locator("[data-field='check-mark']")).toHaveText("problem");
+    await button(row("llama-missing"), "show-engine-state").click();
+    await expect(panel.locator("[data-field='engine-state-problems']")).toContainText("is not on the test machine");
+    await expect(panel.locator("[data-field='engine-state-hash']")).toHaveText(/^[0-9a-f]{12}$/);
+    await s.api("PUT", "/v1/engine-states/llama-ok", { description: "flags engine", server: ENGINE_SERVER });
+    await expect(row("llama-ok").locator("[data-field='check-mark']")).toHaveText("verified");
+    await shot(page, "50b-engine-states-list");
+
+    // the submit page: pick the state, see what the job gets, override one variable
+    await goto("#/submit");
+    const pick = page.locator("[data-field='engine-state-select']");
+    await expect(pick).toBeVisible();
+    await pick.selectOption("env-fast");
+    const resolved = page.locator("[data-card='engine-state-resolved']");
+    await expect(page.locator("void-textarea textarea")).toHaveValue(/"engine_state": "env-fast"/);
+    await expect(resolved.locator("[data-field='resolved-settings']")).toContainText("EXAMPLE_CTX=65536");
+    await expect(resolved.locator("[data-field='resolved-command']")).toContainText("localhost/example-engine:v1");
+    await expect(resolved).not.toContainText("/path/to");
+    await fillJob(page, { id: "es-job", owner: "walk", priority: 5, server: { engine_state: "env-fast", env: { EXAMPLE_CTX: "4096" }, memory_gib: 32 }, steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.2"] }] });
+    await expect(resolved.locator("[data-field='resolved-settings']")).toContainText("EXAMPLE_CTX=4096");
+    await expect(resolved.locator("[data-field='resolved-settings']")).toContainText("EXAMPLE_MODE=fast");
+    await expect(resolved.locator("[data-field='overridden']")).toHaveText("env, memory_gib");
+    await shot(page, "50c-submit-engine-state");
+    await fillJob(page, { id: "es-bad", owner: "walk", server: { engine_state: "env-fast", env: { EXAMPLE_FETCH_URL: "x" } }, steps: [{ tool: "fake", args: ["exp1"] }] });
+    await expect(resolved.locator("[data-field='resolve-problems']")).toContainText("EXAMPLE_FETCH_URL is forbidden");
+    await button(page, "Validate").click();
+    await expect(page.locator("void-alert").last()).toContainText("EXAMPLE_FETCH_URL");
+    await fillJob(page, { id: "es-job", owner: "walk", priority: 5, server: { engine_state: "env-fast", env: { EXAMPLE_CTX: "4096" }, memory_gib: 32 }, steps: [{ tool: "fake", args: ["exp1", "--spans", "2", "--sleep", "0.2"] }] });
+    await expect(resolved.locator("[data-field='resolve-problems']")).toHaveCount(0);
+    await button(page, "Submit").click();
+    await expect(page).toHaveURL(/#\/job\/es-job/);
+
+    // the job keeps the resolved settings, the state's name and version, and the overrides
+    const done = await s.waitJob("es-job", "done");
+    const ref = done.spec.engine_state;
+    expect(ref.name).toBe("env-fast");
+    expect(done.spec.server.env.EXAMPLE_CTX).toBe("4096");
+    expect(done.spec.server.env.EXAMPLE_MODE).toBe("fast");
+    const jobServer = page.locator("[data-card='job-server']");
+    await expect(jobServer.locator("[data-field='engine-state']")).toContainText("env-fast");
+    await expect(jobServer.locator("[data-field='engine-state-version']")).toHaveText(ref.hash.slice(0, 12));
+    await expect(jobServer.locator("[data-field='engine-state-overrides']")).toContainText("EXAMPLE_CTX=4096");
+    await expect(jobServer.locator("[data-field='server-config']")).toContainText("EXAMPLE_CTX=4096");
+    await shot(page, "50d-job-engine-state");
+
+    // a queued job: the state changes after it was queued, and the job says so and keeps its settings
+    const hold = join(s.dir, "hold-es");
+    writeFileSync(hold, "");
+    await s.submit({ id: "es-run", owner: "walk", priority: 9, server: ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold] }] });
+    await s.waitQueue("the engine runs", (q) => q.current_job === "es-run");
+    await s.submit({ id: "es-wait", owner: "walk", priority: 1, server: { engine_state: "env-fast" }, steps: [{ tool: "fake", args: ["exp1"] }] });
+    await s.api("PUT", "/v1/engine-states/env-fast", { description: "fast mode, 4k", server: { ...ENV_ENGINE_SERVER, env: { ...ENV_ENGINE_SERVER.env, EXAMPLE_CTX: "4096" } } });
+    await goto("#/job/es-wait");
+    await expect(page.locator("[data-field='engine-state-stale']")).toContainText("changed after this job was queued");
+    expect((await s.api("GET", "/v1/jobs/es-wait")).spec.server.env.EXAMPLE_CTX).toBe("65536");
+    await goto("#/states");
+    await expect(row("env-fast").locator("td[data-label='Queued jobs']")).toHaveText("1");
+    await expect(row("env-fast").locator("[data-field='check-mark']")).toHaveText(/verified|not verified/);
+
+    // removal says what happens to the queued job
+    const confirm = page.locator("[data-card='engine-state-confirm']");
+    await button(row("env-fast"), "remove-engine-state").click();
+    await expect(confirm.locator("[data-field='consequence']")).toContainText("1 queued job was made from it and keeps the settings it was given");
+    await expect(confirm.locator("[data-field='consequence']")).toContainText("Nothing restarts");
+    await shot(page, "50e-engine-state-remove");
+    await button(confirm, "keep-it").click();
+    await expect(row("env-fast")).toBeVisible();
+    await button(row("env-fast"), "remove-engine-state").click();
+    await button(confirm, "confirm").click();
+    await expect(row("env-fast")).toHaveCount(0);
+    await goto("#/job/es-wait");
+    await expect(page.locator("[data-field='engine-state-stale']")).toContainText("was removed after this job was queued");
+    unlinkSync(hold);
+    await s.waitJob("es-wait", "done");
+    await goto("");
+    await expect(finishedRow(page, "es-job").locator("[data-field='history-engine-state']")).toHaveText("engine state env-fast");
+
+    // a name that is gone is refused by the submit page's daemon, and both pages pass the accessibility rules
+    expect((await s.api("POST", "/v1/jobs", { owner: "walk", server: { engine_state: "env-fast" }, steps: [{ tool: "fake", args: ["exp1"] }] })).detail).toBe("invalid job");
+    const found: string[] = [];
+    for (const hash of ["#/states", "#/submit"]) {
+      await goto(hash);
+      if (hash === "#/submit") await page.locator("[data-field='engine-state-select']").selectOption("llama-ok");
+      for (const [w, h] of [[1360, 900], [420, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const theme of ["light", "dark"]) {
+          await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+          await page.waitForTimeout(400);
+          for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+            for (const n of v.nodes) found.push(`${hash} ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      }
+    }
+    expect(found).toEqual([]);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});

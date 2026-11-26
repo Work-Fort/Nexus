@@ -99,7 +99,11 @@ func ParseEngineStateDoc(raw []byte, p *Policy) (string, ServerSpec, error) {
 		case obj["engine_state"] != nil:
 			more = []string{"server.engine_state: an engine state cannot refer to another"}
 		default:
-			server, more = parseServer(rawServer, p)
+			// image_name is set by the daemon from the engine's configuration and is part of what a
+			// stored state shows: a document that was copied from a listing may carry it
+			delete(obj, "image_name")
+			plain, _ := json.Marshal(obj)
+			server, more = parseServer(plain, p)
 		}
 		problems = append(problems, more...)
 	} else {

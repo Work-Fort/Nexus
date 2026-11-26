@@ -786,6 +786,8 @@ type JobSummary struct {
 	Lane string `json:"lane,omitempty"`
 	// Kind is the job's own "kind", when it set one (see JobSpec.Kind).
 	Kind string `json:"kind,omitempty"`
+	// EngineState is the name of the engine state the job's server block was made from.
+	EngineState string `json:"engine_state,omitempty"`
 	// WaitingFor and WaitingSince: the resource the job waits for, and since when.
 	WaitingFor   string     `json:"waiting_for,omitempty"`
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
@@ -797,6 +799,9 @@ func Summarize(j *domain.Job) JobSummary {
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
 	s.Kind = j.Spec.Kind
+	if j.Spec.EngineState != nil {
+		s.EngineState = j.Spec.EngineState.Name
+	}
 	s.WaitingFor, s.WaitingSince = j.WaitingFor, j.WaitingSince
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"

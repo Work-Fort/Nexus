@@ -1,7 +1,7 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
-import { api, ApiError, type DryRun, type EngineInfo } from "./api";
-import { queue, refresh, toast } from "./store";
-import { PageHead, Panel } from "./ui";
+import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { api, ApiError, type DryRun, type EngineInfo, type EngineStateResolved, type EngineStateView } from "./api";
+import { queue, refresh, seq, toast } from "./store";
+import { Config, PageHead, Panel } from "./ui";
 
 const example = `{
  "owner": "your-name",
@@ -106,6 +106,67 @@ export function Submit() {
       /* the select is disabled while the document does not parse */
     }
   };
+  // the engine states a job may name, and the one the document names now with what it would get
+  const [engineStates, setEngineStates] = createSignal<EngineStateView[]>([]);
+  createEffect(
+    on(seq, () => {
+      api.engineStates(500, 0).then((r) => setEngineStates(r.states), () => undefined);
+    }),
+  );
+  const docServer = (): Record<string, unknown> | null => {
+    try {
+      const v = JSON.parse(doc())?.server;
+      return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  const docEngineState = () => {
+    const n = docServer()?.engine_state;
+    return typeof n === "string" ? n : "";
+  };
+  // the keys of the server block that override the state's settings
+  const docOverrides = () => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(docServer() ?? {})) if (k !== "engine_state") out[k] = v;
+    return out;
+  };
+  const setDocEngineState = (name: string) => {
+    let v: Record<string, unknown> | null = null;
+    try {
+      v = JSON.parse(doc());
+    } catch {
+      /* a document that does not parse is replaced */
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) v = { owner: "your-name", steps: [{ tool: tool() || "TOOL", args: ["exp1"] }] };
+    if (name) v.server = { engine_state: name, ...(docEngineState() ? docOverrides() : {}) };
+    else v.server = "baseline";
+    setDoc(JSON.stringify(v, null, 1));
+  };
+  const [resolved, setResolved] = createSignal<EngineStateResolved | null>(null);
+  const [resolveNote, setResolveNote] = createSignal("");
+  createEffect(() => {
+    const name = docEngineState();
+    const overrides = JSON.stringify(docOverrides());
+    if (!name) {
+      setResolved(null);
+      setResolveNote("");
+      return;
+    }
+    const timer = setTimeout(() => {
+      api.resolveEngineState(name, JSON.parse(overrides)).then(
+        (r) => {
+          setResolved(r);
+          setResolveNote("");
+        },
+        (e) => {
+          setResolved(null);
+          setResolveNote((e as ApiError).problems?.[0] ?? (e as ApiError).message);
+        },
+      );
+    }, 250);
+    onCleanup(() => clearTimeout(timer));
+  });
   const [problems, setProblems] = createSignal<string[]>([]);
   const [ok, setOk] = createSignal("");
   const [dry, setDry] = createSignal<DryRun | null>(null);
@@ -248,6 +309,29 @@ export function Submit() {
               </span>
             </label>
           </Show>
+          <Show when={engineStates().length > 0}>
+            <label class="ls-usage-date ls-kind-field" data-field="engine-state-field">
+              <span class="ls-label">Engine state (optional)</span>
+              <select data-field="engine-state-select" aria-label="Engine state of the job" disabled={!docParses() && doc().trim() !== ""} on:change={(e) => setDocEngineState(e.currentTarget.value)}>
+                <option value="" selected={docEngineState() === ""}>
+                  none: the server block as written
+                </option>
+                <For each={engineStates()}>
+                  {(st) => (
+                    <option value={st.name} selected={docEngineState() === st.name}>
+                      {st.name}
+                      {st.description ? `: ${st.description}` : ""}
+                    </option>
+                  )}
+                </For>
+              </select>
+              <span class="ls-muted ls-small">
+                The job's server block becomes <span class="ls-mono">{'{"engine_state": NAME}'}</span>: the daemon fills in the engine, image tag and settings of the state.
+                Add <span class="ls-mono">image_tag</span>, <span class="ls-mono">flags</span>, <span class="ls-mono">env</span>, <span class="ls-mono">models_dir</span> or{" "}
+                <span class="ls-mono">memory_gib</span> next to it to override them for this job only.
+              </span>
+            </label>
+          </Show>
           <div class="ls-row">
             <void-button data-action="validate" disabled={busy() || !doc().trim()} on:void-click={validate}>
               Validate
@@ -279,6 +363,55 @@ export function Submit() {
           </Show>
         </div>
       </Panel>
+
+      <Show when={docEngineState() !== ""}>
+        <Panel card="engine-state-resolved" title="Resolved settings" meta={resolved() ? `from ${docEngineState()}, version ${resolved()!.hash.slice(0, 12)}` : docEngineState()}>
+          <div class="ls-stack">
+            <Show when={resolveNote()}>
+              <void-alert color="error" data-field="resolve-note">
+                <span>{resolveNote()}</span>
+              </void-alert>
+            </Show>
+            <Show when={(resolved()?.problems ?? []).length > 0}>
+              <void-alert color="error" data-field="resolve-problems">
+                <div>
+                  <p class="ls-strong">The job would not be accepted:</p>
+                  <ul class="ls-list">
+                    <For each={resolved()!.problems}>{(p) => <li>{p}</li>}</For>
+                  </ul>
+                </div>
+              </void-alert>
+            </Show>
+            <Show when={resolved()?.server}>
+              <p class="ls-muted ls-small">
+                What the job runs with, as stored in it. It keeps these settings, the state's name and its version, even if the state changes later.
+                <Show when={Object.keys(docOverrides()).length > 0}>
+                  {" "}Overridden here: <span class="ls-mono" data-field="overridden">{Object.keys(docOverrides()).join(", ")}</span>.
+                </Show>
+              </p>
+              <div data-field="resolved-settings">
+                <Config spec={resolved()!.server} />
+              </div>
+              <div class="ls-stack" data-field="resolved-command">
+                <span class="ls-label">Image and command line</span>
+                <p class="ls-small" data-field="resolved-image">
+                  image <span class="ls-mono ls-break">{resolved()!.render?.image}</span>
+                </p>
+                <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label="The engine's command line">
+                  {(resolved()!.render?.command ?? []).join(" ")}
+                </pre>
+              </div>
+            </Show>
+            <Show when={(resolved()?.warnings ?? []).length > 0}>
+              <void-alert color="warning" data-field="resolve-warnings">
+                <span>
+                  <For each={resolved()!.warnings}>{(w) => <span class="ls-block">{w}</span>}</For>
+                </span>
+              </void-alert>
+            </Show>
+          </div>
+        </Panel>
+      </Show>
 
       <Show when={warnings().length > 0}>
         <void-alert color="warning" data-card="warnings">

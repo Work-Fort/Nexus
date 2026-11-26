@@ -1083,6 +1083,10 @@ function Finished() {
                       <span class="ls-sub">
                         {job.owner}
                         <Show when={job.attempt > 1}> · attempt {job.attempt}</Show>
+                        <Show when={job.engine_state}>
+                          {" "}
+                          · <span data-field="history-engine-state">engine state {job.engine_state}</span>
+                        </Show>
                       </span>
                     </td>
                     <td data-label="Finished">

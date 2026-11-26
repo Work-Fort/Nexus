@@ -11,6 +11,7 @@ export interface EngineStatus {
 }
 
 export interface JobSummary {
+  engine_state?: string; // the engine state the job's server block was made from
   id: string;
   owner: string;
   priority: number;
@@ -486,6 +487,44 @@ export interface EngineInfo {
   extra_mounts?: EngineMount[]; // the source is relative to the job's models_dir
 }
 
+// The last check of an engine state, and an engine state as the daemon lists it.
+export interface EngineVerify {
+  at: string;
+  ok: boolean;
+  problems?: string[];
+}
+
+export interface EngineStateView {
+  name: string;
+  description: string;
+  server: ServerSpec;
+  hash: string;
+  created_at: string;
+  updated_at: string;
+  verify?: EngineVerify; // absent: not checked since it changed
+  engine_configured: boolean;
+  image?: string;
+  pending_jobs: number;
+}
+
+// What a job gets from an engine state with some overrides, and what is wrong with it.
+export interface EngineStateResolved {
+  name: string;
+  hash: string;
+  overrides?: Record<string, unknown>;
+  server?: ServerSpec;
+  render?: { image: string; command?: string[] };
+  problems?: string[];
+  warnings?: string[];
+}
+
+// What a job records of the engine state it was made from.
+export interface EngineStateRef {
+  name: string;
+  hash: string;
+  overrides?: Record<string, unknown>;
+}
+
 export interface RenderResult {
   unit: string;
   diff: string;
@@ -727,6 +766,12 @@ export const api = {
   changes: (since: number, signal: AbortSignal) => call<{ seq: number; changed: boolean }>("GET", `/v1/changes?since=${since}&wait=25`, undefined, signal),
   job: (id: string) => call<JobDetail>("GET", job(id)),
   format: () => call<{ engines?: EngineInfo[]; tools?: Record<string, unknown>; kinds?: string[] }>("GET", "/v1/job-format"),
+  engineStates: (limit: number, offset: number) => call<{ states: EngineStateView[]; total: number }>("GET", `/v1/engine-states?limit=${limit}&offset=${offset}`),
+  setEngineState: (name: string, doc: string) => call<{ state: EngineStateView; created: boolean }>("PUT", `/v1/engine-states/${encodeURIComponent(name)}`, doc),
+  removeEngineState: (name: string) => call<{ removed: string }>("DELETE", `/v1/engine-states/${encodeURIComponent(name)}`),
+  verifyEngineState: (name: string) => call<EngineStateView>("POST", `/v1/engine-states/${encodeURIComponent(name)}/verify`),
+  resolveEngineState: (name: string, overrides: Record<string, unknown>) =>
+    call<EngineStateResolved>("POST", `/v1/engine-states/${encodeURIComponent(name)}/resolve`, JSON.stringify(overrides)),
   renderJob: (id: string) => call<RenderResult>("GET", job(id) + "/render"),
   cancel: (id: string) => call<JobDetail>("POST", job(id) + "/cancel"),
   requeue: (id: string) => call<JobDetail>("POST", job(id) + "/requeue"),

@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
-import { api, ApiError, type JobDetail, type RenderResult } from "./api";
+import { api, ApiError, type EngineStateRef, type EngineStateView, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
@@ -90,6 +90,26 @@ export function JobView(props: { id: string }) {
 
   // a job that runs on an engine (a server other than Gufo): its name, from the record once it ran
   const engine = () => job()?.run.engine || ((job()?.spec.server as { engine?: string } | undefined)?.engine ?? "");
+  // the engine state the job's server block was made from, with what the job overrode, and (for a job
+  // that has not run) whether the state is as it was when the job was queued
+  const engineState = () => job()?.spec.engine_state as EngineStateRef | undefined;
+  const [currentStates, setCurrentStates] = createSignal<EngineStateView[] | null>(null);
+  createEffect(
+    on([() => engineState()?.name, seq], ([name]) => {
+      if (!name) return setCurrentStates(null);
+      api.engineStates(500, 0).then((r) => setCurrentStates(r.states), () => undefined);
+    }),
+  );
+  const stateNote = () => {
+    const ref = engineState();
+    const list = currentStates();
+    if (!ref || !list || !["pending", "paused"].includes(job()?.state ?? "")) return "";
+    const now = list.find((s) => s.name === ref.name);
+    if (!now) return `The engine state ${ref.name} was removed after this job was queued. The job keeps the settings it was given.`;
+    if (now.hash !== ref.hash)
+      return `The engine state ${ref.name} changed after this job was queued (it is version ${now.hash.slice(0, 12)} now). The job keeps the settings it was given, from version ${ref.hash.slice(0, 12)}.`;
+    return "";
+  };
   const envEngine = () => !!(job()?.spec.server as { env?: unknown } | undefined)?.env;
   const took = () => {
     const j = job();
@@ -287,6 +307,25 @@ export function JobView(props: { id: string }) {
                 <dd data-field="server-config">
                   <Config spec={j().spec.server as any} />
                 </dd>
+                <Show when={engineState()}>
+                  <dt>Engine state</dt>
+                  <dd data-field="engine-state" data-state-name={engineState()!.name}>
+                    <span class="ls-mono">{engineState()!.name}</span> · version <span class="ls-mono" data-field="engine-state-version">{engineState()!.hash.slice(0, 12)}</span>
+                    <Show
+                      when={engineState()!.overrides && Object.keys(engineState()!.overrides!).length > 0}
+                      fallback={<span class="ls-sub ls-muted" data-field="engine-state-overrides">no overrides: the state's settings as they were</span>}
+                    >
+                      <span class="ls-sub" data-field="engine-state-overrides">
+                        overrides: <Config spec={engineState()!.overrides as never} />
+                      </span>
+                    </Show>
+                    <Show when={stateNote()}>
+                      <span class="ls-sub ls-muted" data-field="engine-state-stale">
+                        {stateNote()}
+                      </span>
+                    </Show>
+                  </dd>
+                </Show>
                 <dt>Restarted for it</dt>
                 <dd data-field="restarted">
                   {j().started_at ? (
