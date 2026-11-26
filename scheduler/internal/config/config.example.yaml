@@ -127,6 +127,18 @@ usage:
 server_journal:
   enabled: true
 
+# Read a job's step logs, result files and the engine's journal through the API, the command
+# line (nexus logs, files, engine-logs), MCP and the page. Read only, and OFF by default:
+# with serve true, anything that can reach the listen address can read tool output (there is
+# no login). Only files inside a job's own results directory can be read; each read is logged
+# by job, path and byte count, never content.
+outputs:
+  serve: false
+  max_read_bytes: 1048576      # the most one read returns (1 to 67108864)
+  max_tail_lines: 2000         # the most lines a tail returns (1 to 100000)
+  max_followers: 4             # logs followed at once (1 to 32)
+  follow_idle_seconds: 60      # a follower of a log that does not grow is ended after this (5 to 3600)
+
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results
 

@@ -21,6 +21,10 @@ to listen on every interface; give it one address (the test machine's VPN addres
 let the VPN decide who can reach it. It writes a warning to its log when the address is
 not loopback, and the queue state says so (`open_listen`).
 
+With the optional `outputs.serve` switch on, that open API also serves the text of job logs and
+result files (see "Reading job outputs"). It is off by default, and everything that can reach the
+listen address can read what it serves.
+
 ## Build
 
 Go is pinned in `mise.toml`. Use mise so the pinned version is the one that builds:
@@ -986,6 +990,9 @@ nexus resume-job ID          resume a paused job (or take back a pause that has 
 nexus version                this program's build
 nexus daemon stop [--with-job]   stop the daemon; a running step is left for the next one unless --with-job
 nexus status [ID]            the queue's state, or one job with step results and spans
+nexus logs JOB [STEP] [--tail N] [--follow] [--raw]   print a step's log (needs outputs.serve)
+nexus files JOB [PATH] [--tail N] [--offset N] [--bytes N] [--raw] [--decompress] [-o FILE]   list a results directory, or print a file (needs outputs.serve)
+nexus engine-logs JOB [--tail N]   the engine's journal while its engine runs for the job (needs outputs.serve)
 nexus cancel ID              pending: removed. running: step stopped, baseline restored
 nexus reprioritize ID N      change a pending job's priority
 nexus move ID top|bottom     move a pending job within its priority level
@@ -1045,7 +1052,9 @@ a quarter of the bytes.
 
 The page has no login, like the API. (The daemon's log warns when it listens on an
 address that is not loopback; the page shows no notice for it.) It shows numbers, booleans and short ids only, never free
-text from the tools' output.
+text from the tools' output, unless the daemon has `outputs.serve` on: then the job view has an Output panel (a step's
+log with follow, the results directory as a file browser, and the engine's log while it runs), and the footer says that
+output can be read by anything that can reach the address (see "Reading job outputs").
 
 It is built with SolidJS and the Voidable components (`@voidable/ui`, `@voidable/theme`,
 `@voidable/ui-solid`); colours, sizes and light or dark come from Voidable's tokens. The
@@ -1592,6 +1601,65 @@ predictable:
 - `state show` says whether a state came from a seed and is unchanged since. A seed file
   that is not valid is reported in the log and skipped; the daemon starts all the same.
 
+## Reading job outputs
+
+An operator can read what a job wrote without logging in to the machine. This is read only and
+it is **off by default**, because it relaxes the rule that API, MCP and ntfy results hold no
+output text. **With `outputs.serve: true`, anyone who can reach the listen address can read the
+text of step logs, every file under a job's results directory and the engine's journal.** There
+is no login; keep the daemon on loopback or a network you trust.
+
+```yaml
+outputs:
+  serve: false             # the master switch (default false)
+  max_read_bytes: 1048576  # the most one read returns, 1 to 67108864 (default 1 MiB)
+  max_tail_lines: 2000     # the most lines a tail returns, 1 to 100000 (default 2000)
+  max_followers: 4         # logs followed at once, 1 to 32 (default 4); more get 429
+  follow_idle_seconds: 60  # a follower of a log that does not grow is ended, 5 to 3600 (default 60)
+```
+
+While the switch is off, every endpoint, verb and tool below answers `403`, or an error saying
+"job outputs are disabled by config (outputs.serve)", the queue state says
+`outputs_enabled: false`, and the page shows nothing about outputs. With it on, the daemon logs a
+warning at start, the page's footer says so, and the job view gets an Output panel: a step's log
+with Refresh, Follow and Copy; the results directory as a browser of folders and files; and,
+while the job's engine runs, the engine's log.
+
+- **Step log.** `nexus logs JOB [STEP] [--tail N] [--follow]`, `GET /v1/jobs/ID/steps/STEP/log`
+  and the MCP tool `job_log`. STEP is a step's name, its number from 1, or `last` (the default: the
+  running step, else the latest that started). `--follow` (`follow=1`) keeps the answer open as chunked
+  text and sends what the log gets; it ends when the step is over and the log is read to its end,
+  when the log has not grown for `follow_idle_seconds`, or when the client leaves.
+- **Files.** `nexus files JOB [PATH]` lists a directory (no PATH: the job's results
+  directory) or prints a file; `GET /v1/jobs/ID/files?path=` and `/files/content?path=`;
+  MCP `job_files` and `job_file_read`. PATH is relative to the job's results directory.
+- **Engine journal.** `nexus engine-logs JOB [--tail N]`, `GET /v1/jobs/ID/engine-log` and
+  `job_engine_log`: the last lines of the unit's journal for its present run (the container's own
+  log when the journal has nothing), read through the machine, only while the engine runs for that
+  job (otherwise `409`).
+- **Caps.** One read returns at most `max_read_bytes`, a tail at most `max_tail_lines` lines. A larger
+  request is cut to the cap and the answer says so: the headers `X-Output-Truncated`, `-Size`, `-Offset`
+  and `-Next` (read on with `offset` set to `next`), the field `truncated` of the MCP tools, a line on
+  the command line's standard error.
+- **Text only.** A file that is not text (a NUL byte, or not UTF-8) is refused with `415`, unless
+  `raw=1` (`--raw`) asks for the bytes of REST and the command line, which write them to standard output
+  or to a new file (`-o FILE`), still capped. MCP never returns binary. A `.zst` file, such as the saved
+  server journal, is read decompressed with `decompress=1` (`--decompress`; the cap counts the
+  decompressed bytes, and a tail looks at no more than 256 MiB of them). Answers are `text/plain` (or
+  `application/octet-stream` for raw bytes) with `nosniff`, so a file is never run as a page.
+- **Confinement.** Only a path inside that one job's results directory can be read. The job id must be
+  a job id; the path must be relative, without `..`, a NUL byte or a backslash. The job directory is
+  opened as a root, so no path component can lead out of it; a symbolic link anywhere on the path is
+  refused (a link in a listing is shown as a link and never followed); the file is opened without
+  following links and without blocking, and must then be a regular file (not a device, socket or pipe);
+  and the open file's real place is checked to be inside the directory. A link swapped in between the
+  check and the open is refused too. A step's log is the path the runner recorded for it, checked the same way.
+- **Audit.** Each read writes one line to the daemon's log: `output read`, the job, the kind
+  (`log`, `file`, `list`, `follow`, `engine`), the path and the byte count; never the content. A refused
+  path is logged as `output read refused` with the job and the path.
+- **Where.** The daemon reads the results directory itself (it runs on the machine that holds
+  `results_root`). Only the engine's journal goes through the machine port, local or SSH.
+
 ## Server journal
 
 For every main-lane job that has a model server, the runner saves the server unit's journal for
@@ -2028,6 +2096,10 @@ POST /v1/jobs/render           the variant unit and its diff
 GET  /v1/jobs?state=&owner=&limit=&offset=
 GET  /v1/jobs/{id}             state, step results, log counts, results path, spans
 GET  /v1/jobs/{id}/render      the unit this job installs and its diff
+GET  /v1/jobs/{id}/steps/{step}/log?tail=&offset=&bytes=&raw=&follow=   a step's log (outputs.serve; see "Reading job outputs")
+GET  /v1/jobs/{id}/files?path=             a directory of the job's results, or what one file is (outputs.serve)
+GET  /v1/jobs/{id}/files/content?path=&tail=&offset=&bytes=&raw=&decompress=   one file (outputs.serve)
+GET  /v1/jobs/{id}/engine-log?tail=        the engine's journal while its engine runs (outputs.serve)
 POST /v1/jobs/{id}/cancel
 PUT  /v1/jobs/{id}/priority    {"priority": N}
 POST /v1/jobs/{id}/move        {"to": "top|bottom|before|after", "ref": "OTHER"}
@@ -2093,6 +2165,10 @@ with the same checks as the REST API.
 | `job_submit` | Checks a job and queues it; `dry_run: true` only says where it would land |
 | `job_list` | Lists jobs; filter by state and owner |
 | `job_get` | One job: state, step results, exit codes, log counts, results path, spans |
+| `job_log` | A step's log, capped (answers only with outputs.serve on; see "Reading job outputs") |
+| `job_files` | Lists a directory of a job's results, or says what a file is (outputs.serve) |
+| `job_file_read` | Reads a text file of a job's results, capped (outputs.serve) |
+| `job_engine_log` | The last lines of the engine's journal while its engine runs for the job (outputs.serve) |
 | `job_cancel` | Cancels a pending or running job |
 | `job_pause` | Pauses the running job: at the end of its current unit, or at once; holding the server or yielding it |
 | `job_resume` | Resumes a paused job, or takes back a pause that has not taken effect |
@@ -2195,10 +2271,14 @@ otherwise the job is marked failed. A step process that outlived the daemon is k
   must match the rule for that setting (no spaces, no line breaks).
   The unit travels as base64. Tools are started with an argument list, never through a
   shell. The checks are in one place, so REST, MCP and command-line input get the same ones.
-- **Private data stays local.** ntfy posts, API results and MCP results hold numbers,
-  booleans and short ids only; every other string from experiment output is dropped. The
-  daemon's log holds ids, states and numbers. The tools' own output stays in the step log
-  under the results directory.
+- **Private data stays local, unless you opt in.** ntfy posts, API results and MCP results hold
+  numbers, booleans and short ids only; every other string from experiment output is dropped.
+  The daemon's log holds ids, states and numbers (and, for a read of output, the job, the path
+  and the byte count, never the content). The tools' own output stays in the step log under the
+  results directory. The one exception is the switch `outputs.serve` (off by default): turning
+  it on exposes the text of step logs, result files and the engine's journal to anyone who can
+  reach the listen address, because the API has no login. Read "Reading job outputs" before you
+  turn it on. ntfy never carries output text, with the switch on or off.
 
 Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
 `health_timeout`, `props_mismatch`, `step_failed`, `guard` (memory), `guard_unreadable`
@@ -2234,7 +2314,7 @@ internal/infra/gpu/      GPU clocks adapters: amdgpu, fake, none
 internal/infra/gufo/     the model server's /health and /props
 internal/infra/notify/   ntfy, a file sink, and the outbox
 internal/infra/steprun/  experiment tools as subprocesses
-internal/infra/results/  span files
+internal/infra/results/  span files, and the confined reader of a job's results (outputs)
 web/                     the web page (SolidJS and Voidable; Vite builds web/dist, embedded with -tags ui)
 tests/e2e/               end-to-end tests (their own module)
 ```
