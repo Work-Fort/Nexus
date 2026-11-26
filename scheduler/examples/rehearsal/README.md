@@ -46,7 +46,9 @@ served on each daemon's own listen address, so there is no second port to clash.
    units): `nexus --config ~/rehearsal/peripheral.yaml daemon`, then
    `nexus --config ~/rehearsal/head.yaml daemon`.
 4. Copy `machines.yaml` to `~/.config/nexus/machines.yaml` so that `nexus --machine all
-   status` shows both.
+   status` shows both. Each machine has a label (`role: head`, `role: peripheral`): `nexus -l
+   role=peripheral status` talks to the peripheral, and the head's engine finds its worker by the
+   same label (`peer_selector: "role=peripheral"`).
 5. Submit a job on the head whose server block names the engine and the worker, for example
    `{"engine": "llama-rpc", "image_tag": "TAG", "flags": {"--model": "FAMILY/MODEL.gguf"},
    "worker": {"image_tag": "TAG"}}`.

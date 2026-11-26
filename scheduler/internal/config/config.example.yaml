@@ -37,6 +37,12 @@ machine:
   # ntfy message body). Optional; default: the OS hostname. A short name: letters, digits,
   # dots, dashes and underscores, at most 63 characters.
   # name: ""
+  # Labels say what this machine is; clients pick machines by them (nexus -l role=head, a
+  # selector in the MCP tools), and a head finds its worker's machine by them (peers.list
+  # labels, worker.peer_selector). Kubernetes label syntax: a key of letters, digits, - _ and .
+  # (up to 63 characters; an optional DNS prefix and a slash), a value of the same, or empty.
+  # Shown in GET /v1/queue, on the page and by `nexus machines`.
+  # labels: {role: head, link: usb4}
   # local: the daemon runs on the test machine, as the user that owns the model server's
   #        unit, and runs systemctl --user, journalctl --user and podman itself (the normal way)
   # ssh:   the daemon runs elsewhere and reaches the test machine through ssh_wrapper
@@ -151,6 +157,9 @@ peers:
   #    url: "http://periph.example.internal:8377"  # the control path: the page's proxy, a lease, its heartbeat
   #                                   # a fully qualified name or an IP address, never a short name (search list)
   #    link: 10.0.0.2                 # the peer's address on the private link: where a worker is reached
+  #                                   # an IP address, never a short host name (search list)
+  #    labels: {role: peripheral}     # what the peer is, for a worker's peer_selector; the peer's own
+  #                                   # machine.labels, read from its queue, win key by key
   # A job can run on two machines (README, "A job on two machines"). On the machine that takes
   # the worker (the peripheral) list the ADDRESSES a lease may come from, one each: the head's
   # address on the control network, its address on the link, and loopback only for a test. A
@@ -308,6 +317,10 @@ disk:
 #     allowed_flags: ["--model", "-m", "--ctx-size", "-c", "--n-gpu-layers", "-ngl"]
 #     model_flags: ["--model", "-m"]
 #     worker: {peer: periph, engine: rpc-worker, port: 50052}
+#     # or name the machine by its labels: exactly one peer of peers.list that has a link must
+#     # match when the lease is asked for (none: the job fails with worker_no_peer; several:
+#     # worker_ambiguous_peer). Give peer or peer_selector, not both.
+#     # worker: {peer_selector: "role=peripheral", engine: rpc-worker, port: 50052}
 #
 #   # On the PERIPHERAL, the worker's engine. role: worker means only a peer's lease starts it
 #   # (a job of the queue cannot name it). Its health is a TCP connection to health_port

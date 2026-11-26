@@ -22,6 +22,7 @@ baseline:
 
 machine:
   name: rehearsal-head                                        # unique: the daemon's containers carry it
+  labels: {role: head}                                        # what clients select this machine by (nexus -l role=head)
   kind: local
   backup: .local/share/nexus/rehearsal-head.baseline      # its own backup file of the baseline unit
   adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it
@@ -32,7 +33,9 @@ gpu_clocks:
 
 peers:
   list:
-    - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1}   # addresses, not names: no search list applies
+    # addresses, not names: no search list applies. labels: what the engine's peer_selector matches
+    # (the peer's own machine.labels, read from its queue, win over these).
+    - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1, labels: {role: peripheral}}
   lease: {ttl_s: 30, heartbeat_s: 5}
 
 engines:
@@ -45,7 +48,9 @@ engines:
     health_timeout_min: 10
     allowed_flags: ["--model", "-m", "--ctx-size", "-c"]
     model_flags: ["--model", "-m"]
-    worker: {peer: rehearsal-periph, engine: rpc-worker, port: 50052}
+    # the worker's machine is the one peer that has role=peripheral, found when the lease is asked
+    # for (peer: rehearsal-periph names it directly instead; give one of the two)
+    worker: {peer_selector: "role=peripheral", engine: rpc-worker, port: 50052}
 
 tools:
   example:

@@ -193,7 +193,22 @@ client warn about a short name, once per host, and do not refuse it.
   answered). `--json` prints `{"machines": [{"machine": NAME, "error": ...} or {"machine":
   NAME, "jobs": ...}]}`. Every other verb refuses `all`: a job id, a cancel or a reservation
   belongs to one machine. `status ID` needs `--machine NAME` for the same reason.
-- `nexus machines` lists the machines with their health, queue state and version.
+- `nexus machines` lists the machines with their labels, health, queue state and version.
+- **Labels and selectors.** A machine can say what it is: `machine.labels: {role: head, link:
+  usb4}` in its daemon's configuration (shown in `GET /v1/queue`, on the page and in the LABELS
+  column of `nexus machines`), and `labels: {role: head}` on its entry in `machines.yaml`,
+  which is only a fallback while the daemon does not answer: the daemon's own labels win, key by
+  key. `nexus --selector 'role=peripheral' status` (or `-l`, as in kubectl) picks machines
+  by their labels instead of by name. It is exclusive with `--machine` and `--url`. The syntax
+  is Kubernetes label selectors: `key=v`, `key==v`, `key!=v`, `key in (a,b)`, `key notin
+  (a,b)`, `key` (the label exists), `!key` (it does not), joined by commas (AND); keys and values
+  follow the same rules (up to 63 characters of letters, digits, `-`, `_` and `.`; a key may have
+  a DNS prefix and a slash). As in Kubernetes, `!=` and `notin` match a machine that has no such
+  label. A syntax error says where it is. Nothing matching is an error that lists the machines
+  with their labels. `list`, `status`, `usage` and `resources` take every machine that matches
+  (as `--machine all` does, with the MACHINE column), `nexus machines` lists the matches, and
+  every other verb, `status ID` included, needs exactly one match and names the several when
+  there are more. A machine that is down is judged by the labels in `machines.yaml`.
 - **Time limits.** A read waits 30 s for the daemon's answer (a long poll 90 s). A write (add,
   cancel, a setting) waits 60 s, or `--timeout 2m`, or `write_timeout: 2m` in `machines.yaml`:
   a busy machine can be slow to answer one, because a write may stat directories or ask the
@@ -775,7 +790,8 @@ meanwhile.
   worker on the link.
 - **Error codes of the head's job:** `worker_unavailable`, `worker_lane_timeout`,
   `worker_refused` (the peripheral said no: the reason is in `error_detail`), `worker_failed`,
-  `worker_exited`, `worker_link_down` (the control path answers but the worker is not reached on
+  `worker_no_peer` and `worker_ambiguous_peer` (a `peer_selector` that matches no peer, or
+  several), `worker_exited`, `worker_link_down` (the control path answers but the worker is not reached on
   the link: the job fails with no step run and the lease is released), `lease_expired`.
 - The job's record has `run.worker`: the peer, the lease job's id, `waiting`, `granted`,
   `released` or `failed`, where the engine reached the worker, and, once the lease is over, the
@@ -857,6 +873,17 @@ engines:
     worker: {peer: periph, engine: rpc-worker, port: 50052}
 ```
 
+Instead of a name, `worker` may give `peer_selector: "role=peripheral"`, a label selector (see
+"Several machines") that exactly one peer must match when the lease is asked for. It is
+matched against the peers of `peers.list` that have a `link`, by their labels: those of the
+`peers.list` entry (`labels: {role: peripheral}`), under the peer's own `machine.labels`, which
+the head reads from its queue and which win key by key (a peer that does not answer has the
+labels of the file). No match fails the job with `worker_no_peer`, several with
+`worker_ambiguous_peer`; the detail lists the peers and their labels. The chosen peer is the one
+in the job's `run.worker.peer`, and a retry of an unreachable one goes to the same peer. Give
+`peer` or `peer_selector`, not both. `config check` validates the selector and the labels, and
+warns when no peer of `peers.list` with a link matches by the labels of the file.
+
 The job names the engine and may set the worker's image tag and flags (the worker's flags are
 checked against the worker engine's `allowed_flags`, like an engine's):
 
@@ -899,7 +926,9 @@ operator stops the baseline server by hand when an engine needs its port or the 
   daemon `url`. **The data path** (the engine's `--rpc`, the health check of the worker) uses the
   peer's `link`. They can differ: a private link carries the model's traffic, the ordinary
   network carries the control. A lease carries no command line, only the worker engine's name,
-  image tag and flags.
+  image tag and flags. Give `link` as an IP address: a host name without a dot goes through the
+  resolver's search list and can reach another address than the private link, so `config check`
+  warns about one (as it does for a `url`).
 - The proxy is read-only unless `peers.allow_write` (see "Machines"); the lease API is separate
   and takes its own address list.
 - The worker's health is a TCP connection to its port; give the engine `health_path` to ask an
@@ -1243,12 +1272,13 @@ nexus format                 the job format, allowlisted tools and limits
 nexus format --tools         what each tool accepts: subcommands, values of restricted flags
 nexus config init | check | path
 nexus daemon [--listen ADDR] run the queue
-nexus machines [--json]      the machines of machines.yaml with their health
+nexus machines [--json] [-l SELECTOR]   the machines of machines.yaml with their labels and health
 nexus mcp                    the MCP bridge (stdio)
 ```
 
 `--url URL` names the daemon; `--machine NAME` names one of the machines of `machines.yaml`, and
-`--machine all` is for list, status, usage and resources (see "Several machines"); with neither,
+`--machine all` is for list, status, usage and resources (see "Several machines"); `--selector
+SELECTOR` (`-l`) picks machines by their labels instead (see "Several machines"); with none of them,
 the default is `NEXUS_URL`, then the file's default machine, then `url` from the
 configuration. `--config FILE` names another configuration file.
 
@@ -1322,8 +1352,9 @@ Use a fully qualified name or an IP address in `url`, never a short name: a shor
 through the resolver's search list and can reach another address than the daemon listens on
 (config check warns about it).
 
-- **Machines** shows a card for this machine and each peer: what is running, how many jobs wait,
-  a reservation, the version, and a red card for a peer that does not answer. "Show this machine"
+- **Machines** shows a card for this machine and each peer: its labels (a peer's own, over the
+  ones its `peers.list` entry gives, so a peer that is down still shows what it is), what is
+  running, how many jobs wait, a reservation, the version, and a red card for a peer that does not answer. "Show this machine"
   switches the page to it.
 - **The selector** switches the whole page to a peer: its queue, its job pages, its disk, usage and
   states, with the peer's own machine name as the title and a note that says whose queue it is.
@@ -1342,7 +1373,8 @@ through the resolver's search list and can reach another address than the daemon
   (`GET /v1/peers` says which), it offers nothing that changes the peer: no Pause, Cancel,
   Reserve, Submit, priority, move, state or engine-state edit, and the submit screen says why.
   Nothing is shown that could only answer 403. With `allow_write` on, the controls are there.
-- A daemon with no peers shows no selector and no Machines link.
+- A daemon with no peers shows no selector and no Machines link; its `machine.labels` are shown
+  beside its name in the top bar.
 
 To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API
 calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it.
@@ -2581,7 +2613,9 @@ with the same checks as the REST API.
 With a `machines.yaml` (see "Several machines") one bridge serves every machine, and the entry
 needs no `NEXUS_URL`: every tool takes an optional `machine` argument (a name from the file;
 the default machine when left out), and one more tool, `machines`, lists them with their health
-(up or down and why), the queue state and the daemon's version. A machine that is down is an error
+(up or down and why), the queue state, the labels and the daemon's version. Instead of `machine`,
+a tool takes `selector` (the same syntax; it must match exactly one machine, and the error names
+the several), and `machines` takes it to list only the matches. A machine that is down is an error
 of that call, not of the bridge, and the other machines keep answering. The first call for a
 machine opens its MCP session. With `--url`, or without the file, the bridge serves one daemon
 and the tools are unchanged.
@@ -2737,6 +2771,7 @@ The code follows the service patterns in [docs/go-service-patterns.md](docs/go-s
 ```
 main.go                  entry point
 cmd/                     command wiring: root, daemon, mcpbridge (one machine or all), client verbs
+internal/labels/         machine labels and label selectors (Kubernetes syntax, standard library only)
 internal/client/         the REST client, the name resolver, machines.yaml and the fan-out over machines
 cmd/nexus-amdgpu-clocks/ the root helper of the amdgpu adapter (its own binary, stdlib only)
 internal/config/         configuration (koanf) and XDG paths

@@ -18,6 +18,7 @@ baseline:
 
 machine:
   name: rehearsal-periph
+  labels: {role: peripheral}                                  # the head's peer_selector finds this machine by it
   kind: local
   backup: .local/share/nexus/rehearsal-periph.baseline
   adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it

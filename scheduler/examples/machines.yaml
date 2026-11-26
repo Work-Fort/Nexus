@@ -6,6 +6,12 @@
 # One `nexus mcp` bridge serves all of them: every tool takes an optional `machine`
 # argument, and the `machines` tool lists them with their health.
 #
+# Labels say what a machine is, and `--selector` (or -l, as in kubectl) picks machines by them
+# instead of by name: `nexus -l role=peripheral status`. The syntax is Kubernetes label
+# selectors: role=head, role!=head, role in (a,b), role notin (a,b), role (the label exists),
+# !role (it does not), comma for AND. A daemon's own machine.labels win, key by key, over the
+# labels here, which are only a fallback while the daemon does not answer.
+#
 # Name each machine the way its daemon's machine.name says, so a notification's "machine"
 # field, the MACHINE column and this file agree. A name is lowercase letters, digits and -.
 # NEXUS_URL or --url still name one daemon without this file.
@@ -15,5 +21,5 @@
 # overlay address the daemon listens on. A short name warns, once per host, and still works.
 default: head
 machines:
-  - {name: head, url: "http://head.example.internal:8377"}
-  - {name: periph, url: "http://periph.example.internal:8377"}
+  - {name: head, url: "http://head.example.internal:8377", labels: {role: head}}
+  - {name: periph, url: "http://periph.example.internal:8377", labels: {role: peripheral, link: usb4}}
