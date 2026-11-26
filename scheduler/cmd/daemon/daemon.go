@@ -232,6 +232,11 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, version)
 	mcpHandler := mcpapi.NewHandler(svc, version)
+	peers := make([]httpapi.Peer, len(cfg.Peers.List))
+	for i, p := range cfg.Peers.List {
+		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL}
+	}
+	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(api.SystemResolver()), cfg.Machine.Name)
 	mux.Handle("/mcp", mcpHandler)
 	if cfg.MetricsEnabled() {
 		mux.Handle("GET /metrics", meter.Handler(svc))

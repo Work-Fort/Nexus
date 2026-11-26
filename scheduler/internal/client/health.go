@@ -11,7 +11,7 @@ import (
 // HealthRow is one machine's line in "nexus machines" and the MCP machines tool.
 type HealthRow struct {
 	Name    string `json:"name"`
-	URL     string `json:"url"`
+	URL     string `json:"url,omitempty"`
 	Default bool   `json:"default"`
 	Health  string `json:"health"`            // "up" or "down: reason"
 	Machine string `json:"machine,omitempty"` // machine.name as the daemon reports it

@@ -318,6 +318,15 @@ type Config struct {
 		MaxFollowers      int  `koanf:"max_followers"`
 		FollowIdleSeconds int  `koanf:"follow_idle_seconds"`
 	} `koanf:"outputs"`
+	// Peers: the other nexus daemons this one may show on its page. The page's machine
+	// selector reaches a peer through this daemon (/v1/peers/NAME/...), never directly, so
+	// the browser needs no CORS and talks to one address. List names each peer (the name is
+	// the one machines.yaml uses) and its daemon's URL. The proxy is read-only unless
+	// AllowWrite is true.
+	Peers struct {
+		AllowWrite bool         `koanf:"allow_write"`
+		List       []PeerConfig `koanf:"list"`
+	} `koanf:"peers"`
 	// GPUClocks lets jobs pin the GPU's clocks (see README, "GPU clocks"). Driver chooses the
 	// adapter: "none" (default: jobs that set gpu_clocks are refused), "amdgpu", or "fake" (a
 	// directory under machine.fake_root, for tests; needs machine.kind fake). SettleSeconds
@@ -648,6 +657,33 @@ var (
 	clockName   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
 )
 
+// PeerConfig is one peer daemon.
+type PeerConfig struct {
+	Name string `koanf:"name"`
+	URL  string `koanf:"url"`
+}
+
+var peerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+// validatePeers checks the peers block: names, URLs, no duplicates.
+func (c *Config) validatePeers() error {
+	seen := map[string]bool{}
+	for i := range c.Peers.List {
+		p := &c.Peers.List[i]
+		p.URL = strings.TrimRight(p.URL, "/")
+		switch {
+		case !peerNameRE.MatchString(p.Name) || p.Name == "all":
+			return fmt.Errorf("config: peers.list[%d].name %q: lowercase letters, digits and -, up to 40 characters, and not \"all\"", i, p.Name)
+		case seen[p.Name]:
+			return fmt.Errorf("config: peers.list: %q is listed twice", p.Name)
+		case !baseURLRE.MatchString(p.URL):
+			return fmt.Errorf("config: peers.list[%d].url must look like http://host:port", i)
+		}
+		seen[p.Name] = true
+	}
+	return nil
+}
+
 var engineKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,38}$`)
 
 var baseURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.\[\]:-]+$`)
@@ -808,6 +844,9 @@ func (c *Config) Validate(path string) error {
 		return errors.New("config: limits.server_journal_max_mib: a number from 1 to 4096")
 	}
 	if err := c.validateOutputs(); err != nil {
+		return err
+	}
+	if err := c.validatePeers(); err != nil {
 		return err
 	}
 	for _, pat := range c.Limits.EnvironmentNames {

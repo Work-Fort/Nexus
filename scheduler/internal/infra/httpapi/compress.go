@@ -88,10 +88,10 @@ func serveGzipped(w http.ResponseWriter, r *http.Request, name string, z []byte)
 }
 
 // gzipJSON compresses the JSON answers of the API's GET routes. The long poll
-// (/v1/changes), a followed log (a follow query) and everything outside /v1/ is left alone.
+// (/v1/changes), a forwarded peer answer (the peer compresses its own), a followed log (a follow query) and everything outside /v1/ is left alone.
 func gzipJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1/changes" || r.URL.Query().Has("follow") || !acceptsGzip(r) {
+		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1/changes" || strings.HasPrefix(r.URL.Path, "/v1/peers/") || r.URL.Query().Has("follow") || !acceptsGzip(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

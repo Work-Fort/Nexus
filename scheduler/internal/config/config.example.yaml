@@ -139,6 +139,16 @@ outputs:
   max_followers: 4             # logs followed at once (1 to 32)
   follow_idle_seconds: 60      # a follower of a log that does not grow is ended after this (5 to 3600)
 
+# Other nexus daemons that this machine's page can show beside its own: the page has one
+# machine selector and reaches a peer through this daemon, so the browser talks to one
+# address only. A peer's name is the one in the client's machines.yaml. The proxy is READ
+# ONLY unless allow_write is true (then cancel, submit and the other writes of the page work
+# on a peer too). It forwards only /v1/ paths, never /v1/daemon/, and never twice.
+peers:
+  allow_write: false
+  list: []
+  #  - {name: periph, url: "http://periph:8377"}
+
 # REQUIRED. Each job's results go to <results_root>/<job id>/.
 results_root: ""          # for example ~/.local/share/nexus/results
 
