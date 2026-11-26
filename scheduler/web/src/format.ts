@@ -1,4 +1,4 @@
-import type { GpuClocks, ResourceRun, ServerSpec } from "./api";
+import type { GpuClocks, PausePending, ResourceRun, ServerSpec } from "./api";
 
 export function duration(seconds: number | undefined): string {
   if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
@@ -203,6 +203,27 @@ export function waitedFor(sinceIso: string | undefined, nowMs: number): string {
   if (s < 60) return "<1 min";
   const m = Math.floor(s / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// pausePendingWords is the line of a pause that waits: "Pausing (yield) since 10:42, 1 h 12 min ·
+// waiting for task t7 started 09:58 · use pause-job --now to stop it now". The unit's time is
+// only an estimate, and says so.
+export function pausePendingWords(p: PausePending | undefined, nowMs: number): string {
+  if (!p) return "";
+  const clock = (iso: string) => new Date(iso).toTimeString().slice(0, 5);
+  const started = p.current_task_started_at ? ` started ${clock(p.current_task_started_at)}` : "";
+  const unit = (p.unit ?? "").replace(/s$/, "");
+  const unitName = !unit || ["item", "byte", "MiB"].includes(unit) ? "unit" : unit;
+  let wait: string;
+  if (p.wait === "install") wait = "waiting for the install to finish";
+  else if (p.wait === "tasks")
+    wait = `waiting for the running tasks of step ${p.step ?? ""} to finish${p.current_task_started_at ? `, asked ${clock(p.current_task_started_at)}` : ""}${p.force_after_seconds ? `, stopped by signal after ${duration(p.force_after_seconds).replace(/ 0 s$/, "")}` : ""}`;
+  else if (p.wait === "step") wait = `waiting for step ${p.current_task ?? p.step ?? ""} to end${started} (its tool reports no progress)`;
+  else {
+    wait = p.current_task ? `waiting for ${unitName} ${p.current_task}${started}${p.total ? ` (${p.done ?? 0} of ${p.total} done)` : ""}` : p.total ? `waiting for ${unitName} ${(p.done ?? 0) + 1} of ${p.total}${started}` : `waiting for the unit in flight${started}`;
+    if (p.task_seconds_estimate !== undefined) wait += ` · estimate: units took about ${duration(p.task_seconds_estimate)} each so far`;
+  }
+  return `Pausing (${p.server}) since ${clock(p.pause_requested_at)}, ${waitedFor(p.pause_requested_at, nowMs)} · ${wait} · use pause-job --now to stop it now`;
 }
 
 // waitingWords is the words on a job that waits for a resource: "waiting for harness · 3 min".

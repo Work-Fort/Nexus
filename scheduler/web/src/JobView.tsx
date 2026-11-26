@@ -3,7 +3,7 @@ import { api, ApiError, type EngineStateRef, type EngineStateView, type JobDetai
 import { PauseControls } from "./Pause";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, progressWords, resourceYieldWords, size, waitingWords, workerWords, yieldWords } from "./format";
+import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, pausePendingWords, progressWords, resourceYieldWords, size, waitingWords, workerWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -209,6 +209,13 @@ export function JobView(props: { id: string }) {
               </Show>
             </PageHead>
 
+            <Show when={j().pause_pending}>
+              {(p) => (
+                <void-alert color="info" data-field="pause-wait">
+                  <span>{pausePendingWords(p(), now())}</span>
+                </void-alert>
+              )}
+            </Show>
             <Show when={j().state === "paused" && j().run.pause?.yield_reason}>
               <void-alert color="info" data-field="yielded-note">
                 <span>

@@ -229,3 +229,36 @@ func TestReorderAJobThatWaitsToResume(t *testing.T) {
 		t.Errorf("resuming after the run: %v", q["resuming"])
 	}
 }
+
+// While a graceful pause waits for the unit in flight, status says since when, which unit and how
+// to stop it now, as JSON for a program and as a line for a person; both are gone once it is paused.
+func TestPendingPauseIsShown(t *testing.T) {
+	d := NewDaemonDir(t)
+	d.Start()
+	runningStep(t, d, "pw", "--spans", "30", "--sleep", "1.5", "--progress", "yes")
+	if out, code := d.CLI("pause-job", "pw", "--yield"); code != 0 {
+		t.Fatalf("pause-job: %d %s", code, out)
+	}
+	out, code := d.CLI("status", "pw")
+	if code != 0 || !strings.Contains(out, "Pausing (yield) since ") || !strings.Contains(out, " · waiting for span ") || !strings.Contains(out, "use pause-job --now to stop it now") {
+		t.Errorf("status of the job: %d %s", code, out)
+	}
+	if out, _ := d.CLI("status"); !strings.Contains(out, "Pausing (yield) since ") {
+		t.Errorf("status of the queue: %s", out)
+	}
+	_, job := d.API("GET", "/v1/jobs/pw", "")
+	p, _ := job["pause_pending"].(map[string]any)
+	if p == nil || p["mode"] != "graceful" || p["server"] != "yield" || p["wait"] != "unit" || p["pause_requested_at"] == nil || p["current_task_started_at"] == nil || p["total"] != 30.0 {
+		t.Errorf("job pause_pending: %v", job["pause_pending"])
+	}
+	if _, q := d.API("GET", "/v1/queue", ""); q["pause_pending"] == nil {
+		t.Error("queue state has no pause_pending")
+	}
+	d.WaitJob("pw", "paused")
+	if _, job := d.API("GET", "/v1/jobs/pw", ""); job["pause_pending"] != nil {
+		t.Errorf("pause_pending after the pause landed: %v", job["pause_pending"])
+	}
+	if out, _ := d.CLI("status", "pw"); strings.Contains(out, "Pausing (") {
+		t.Errorf("status still says pausing: %s", out)
+	}
+}

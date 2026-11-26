@@ -134,6 +134,17 @@ test("screens", async ({ browser }) => {
     await s.api("POST", "/v1/jobs/swe-run/resume");
     await s.waitJob("swe-run", "done");
 
+    // a job paused with --yield while its tool still works on a unit: since when the pause waits,
+    // for which unit, and the way to stop it now (u-pause-wait-1-queue, u-pause-wait-2-job)
+    await s.submit({ id: "slow-yield", owner: "kaz", server: LONG_VARIANT, steps: [{ tool: "fake", args: ["exp1", "--spans", "6", "--sleep", "40", "--progress", "yes"] }] });
+    await s.waitQueue("slow-yield reports progress", (q) => q.current_job === "slow-yield" && !!q.progress?.report);
+    await s.api("POST", "/v1/jobs/slow-yield/pause?server=yield");
+    await s.waitQueue("the pause waits", (q) => !!q.pause_pending);
+    await take("u-pause-wait-1-queue", "", async (p) => { await expect(p.locator("[data-field='pause-wait']")).toContainText("Pausing (yield)"); });
+    await take("u-pause-wait-2-job", "#/job/slow-yield", async (p) => { await expect(p.locator("[data-field='pause-wait']")).toContainText("use pause-job --now"); });
+    await s.api("POST", "/v1/jobs/slow-yield/cancel");
+    await s.waitJob("slow-yield", "cancelled");
+
     // a main job paused with the server held: the main lane is held
     await s.submit({ id: "holder", owner: "kaz", server: LONG_VARIANT, steps: [{ tool: "fake", args: ["exp1", "--spans", "30", "--sleep", "0.3", "--progress", "yes"] }] });
     await s.waitQueue("holder reports progress", (q) => q.current_job === "holder" && q.progress?.report?.done > 0);

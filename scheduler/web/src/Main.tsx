@@ -6,7 +6,7 @@ import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, readOnly, seq, setHistoryShown, toast, waitOf } from "./store";
-import { about, clock, duration, engineStopWords, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, workerWords, yieldWords } from "./format";
+import { about, clock, duration, engineStopWords, gpuWords, pausePendingWords, progressWords, relative, resourceYieldWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -242,6 +242,11 @@ function Now() {
                 <Show when={q()!.current_state && q()!.current_state !== "running"}> · {q()!.current_state}</Show>
                 <Show when={pausingWords()}>
                   <span data-field="pausing"> · {pausingWords()}</span>
+                </Show>
+                <Show when={q()!.pause_pending}>
+                  <span class="ls-small" data-field="pause-wait" style={{ display: "block" }}>
+                    {pausePendingWords(q()!.pause_pending, now())}
+                  </span>
                 </Show>
                 <Show when={waitOf(q()!.current_job)}>
                   {(w) => (

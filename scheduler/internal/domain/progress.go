@@ -120,6 +120,17 @@ func (p StepProgress) Remaining(now time.Time) (float64, bool) {
 	return max(left, 0), true
 }
 
+// UnitSeconds is the mean time of the units that finished while the runner watched the
+// step: an estimate of how long one unit takes, never a promise. It needs at least two.
+func (p StepProgress) UnitSeconds() *float64 {
+	n := p.Done - p.Base
+	if n < 2 || !p.At.After(p.BaseAt) {
+		return nil
+	}
+	v := p.At.Sub(p.BaseAt).Seconds() / float64(n)
+	return &v
+}
+
 // JobProgress is how far a running job is. Fraction is set only when the current step's
 // tool reports its progress; a percentage is never made up.
 type JobProgress struct {

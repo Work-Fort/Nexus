@@ -1435,6 +1435,20 @@ ID` pauses the **job that is running**, part-way, and keeps its results:
   yet, it says "at the next unit boundary if the tool reports progress, otherwise when the
   step ends"; when the step reported progress before (now, or before an earlier pause of
   the same step), it says "after the current unit".
+- **What a pending pause waits for.** A long unit can keep a graceful pause waiting for hours, so
+  until the job is paused `GET /v1/jobs/ID` (and so the `job_get` MCP tool) and `GET /v1/queue`
+  carry `pause_pending`: `mode` (graceful), `server` (hold or yield), `pause_requested_at`, `wait`
+  (`unit`, `step`, `tasks` or `install`), `step`, `current_task` (the unit id the tool wrote in
+  `progress.json` as `current`, or the step's name when the tool reports no progress),
+  `current_task_started_at` (when the runner saw the last unit finish or the unit id change, so as
+  exact as its polling; for `tasks`, when the tool was asked), `done`, `total`, `unit` and
+  `force_after_seconds` (`tasks`). `task_seconds_estimate` is an estimate and only that: the mean time
+  of the units that finished while the runner watched the step, set once there are two. The
+  runner does not know how long the unit in flight will take, so there is no remaining time; a tool
+  that runs several tasks at once names none. The field is gone once the job is paused or the pause
+  is taken back. `nexus status [ID]` prints on stderr, for example `Pausing (yield) since 10:42,
+  1 h 12 min · waiting for span 5 of 36 started 09:58 · use pause-job --now to stop it now`, and
+  the page shows the same line on the job's header and the running card.
 - **`--now`.** The step is stopped at once. The unit in flight is lost and is done again on
   resume; the confirmation says so.
 - Only tools marked `resumable` can be paused mid-step. For any other tool a graceful

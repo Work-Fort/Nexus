@@ -216,6 +216,9 @@ type JobDetail struct {
 	Spans    []domain.Span `json:"spans"`
 	// Progress: how far the job is, while it is active.
 	Progress *domain.JobProgress `json:"progress,omitempty"`
+	// PausePending: a graceful pause was asked for and has not happened yet: since when, and
+	// what it waits for. Gone once the job is paused or the pause is taken back.
+	PausePending *domain.PausePending `json:"pause_pending,omitempty"`
 }
 
 // RenderResult is the unit a job would install and how it differs from the baseline.
@@ -469,7 +472,7 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 		spans = []domain.Span{}
 	}
 	s.runner.res.annotate(job)
-	d := &JobDetail{Job: job, Spans: spans}
+	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job)}
 	if job.State.Active() {
 		counts, _ := s.store.CountJobs(ctx)
 		d.Progress = domain.ProgressOf(job, s.history(ctx, counts[domain.JobDone]+counts[domain.JobFailed]+counts[domain.JobCancelled]), time.Now())
@@ -675,6 +678,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 				q.Lease = &domain.LeaseNow{Job: j.ID, Holder: l.Holder, Up: j.State == domain.JobRunning && s.runner.beats.isUp(j.ID), State: j.State.String(), Since: j.StartedAt}
 			}
 			q.CurrentWorker = j.Run.Worker.Brief()
+			q.PausePending = s.pausePending(ctx, j)
 		}
 	}
 	if len(ms.ImageID) >= 12 && !ms.ServerStopped {

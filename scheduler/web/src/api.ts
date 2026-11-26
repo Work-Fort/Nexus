@@ -369,6 +369,22 @@ export interface DiskStatus {
   scan_minutes: number;
 }
 
+// A graceful pause that was asked for and has not happened yet: since when, and what it waits for.
+export interface PausePending {
+  mode: string; // "graceful"
+  server: string; // "hold" or "yield": what the pause does to the server once it lands
+  pause_requested_at: string;
+  wait: "unit" | "step" | "tasks" | "install";
+  step?: string;
+  current_task?: string; // the unit id the tool reported, or the step's name when it reports no progress
+  current_task_started_at?: string; // when the runner saw the last unit finish or the unit id change
+  done?: number;
+  total?: number;
+  unit?: string;
+  task_seconds_estimate?: number; // an estimate: the mean time of the units finished so far
+  force_after_seconds?: number; // wait "tasks": the step is stopped by signal after this long
+}
+
 export interface QueueState {
   disk?: DiskLine[]; // the watched volumes' free space; absent when none is watched
   paused: boolean;
@@ -403,6 +419,7 @@ export interface QueueState {
   resuming?: number; // paused jobs that wait in the order for their turn to resume
   pausing_since?: string;
   pausing_limit_seconds?: number;
+  pause_pending?: PausePending; // what that pause waits for, since when
   pausing?: string; // a pause of the running job waits for "unit", "step" or "tasks"
   paused_jobs?: PausedJob[];
   held_by?: string;
@@ -460,6 +477,7 @@ export interface ServerJournal {
 
 export interface JobDetail {
   warnings?: string[];
+  pause_pending?: PausePending;
   id: string;
   owner: string;
   priority: number;

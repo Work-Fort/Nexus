@@ -311,11 +311,17 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				if json.Unmarshal(b, &q) == nil && q.GPU != nil {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), GPULine(q.GPU))
 				}
+				if l := PauseLine(b, time.Now()); l != "" {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
 			} else {
 				for _, l := range EngineLines(b) {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
 				if l := WorkerLine(b); l != "" {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
+				if l := PauseLine(b, time.Now()); l != "" {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
 			}

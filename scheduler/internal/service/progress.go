@@ -295,6 +295,34 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	return res, nil
 }
 
+// pausePending says what a graceful pause of a running job waits for; nil when none is
+// asked for, or when the job is not running or installing (a paused job has no pending pause).
+func (s *Service) pausePending(ctx context.Context, job *domain.Job) *domain.PausePending {
+	if job.State != domain.JobRunning && job.State != domain.JobInstalling {
+		return nil
+	}
+	req := s.runner.pauseRequest(ctx, job)
+	if req == nil {
+		return nil
+	}
+	if job.State == domain.JobInstalling {
+		return domain.PendingPause(*req, nil, false, 0)
+	}
+	for i := len(job.Run.Steps) - 1; i >= 0; i-- {
+		rec := &job.Run.Steps[i]
+		if rec.Outcome != domain.OutcomeRunning || i >= len(job.Spec.Steps) {
+			continue
+		}
+		tool := s.cfg.Policy.Tools[job.Spec.Steps[i].Tool]
+		wait := time.Duration(tool.PauseWaitSeconds) * time.Second
+		if wait <= 0 {
+			wait = 30 * time.Minute // as the runner waits
+		}
+		return domain.PendingPause(*req, rec, tool.Pause == domain.PauseByFile, wait)
+	}
+	return nil
+}
+
 // ResumeResult says what a resume request did.
 type ResumeResult struct {
 	Job string `json:"job"`

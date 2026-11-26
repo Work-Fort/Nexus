@@ -1025,6 +1025,14 @@ test("25 pause and resume from the job's own page; notes cover nothing and expir
   await expect(button(head, "keep-running")).toBeVisible();
   await expect(button(head, "pause-job")).toHaveCount(0);
   await expect(page.locator("void-toast")).toContainText("Pausing after the current unit");
+  // the pause says since when it waits and for which unit, and how to stop it now
+  const waitLine = /^Pausing \(hold\) since \d\d:\d\d, .* · waiting for span \d+ of 6 started \d\d:\d\d · use pause-job --now to stop it now$/;
+  await expect(page.locator("[data-field='pause-wait']")).toHaveText(waitLine);
+  const pend = (await d.api("GET", "/v1/jobs/slowpz")).pause_pending;
+  expect(pend).toMatchObject({ mode: "graceful", server: "hold", wait: "unit", total: 6, unit: "spans" });
+  expect(Date.parse(pend.pause_requested_at)).toBeGreaterThan(Date.now() - 60_000);
+  expect(Date.parse(pend.current_task_started_at)).toBeLessThanOrEqual(Date.now());
+  expect((await d.api("GET", "/v1/queue")).pause_pending.wait).toBe("unit");
   await noteCoversNothing(page);
   await shot(page, "25a-job-page-pausing");
   const found: string[] = [];
@@ -1041,9 +1049,12 @@ test("25 pause and resume from the job's own page; notes cover nothing and expir
   const running = card(page, "Running now");
   await expect(running.locator("[data-field='pausing']")).toContainText("pausing after the current span");
   await expect(button(running, "keep-running")).toBeVisible();
+  await expect(running.locator("[data-field='pause-wait']")).toHaveText(waitLine);
   await shot(page, "25b-queue-pausing");
   await button(running, "keep-running").click(); // the pause is taken back
   await expect(running.locator("[data-field='pausing']")).toHaveCount(0);
+  await expect(running.locator("[data-field='pause-wait']")).toHaveCount(0);
+  expect((await d.api("GET", "/v1/jobs/slowpz")).pause_pending).toBeUndefined();
   await expect(button(running, "pause-job")).toBeVisible();
   expect((await d.api("GET", "/v1/jobs/slowpz")).state).toBe("running");
 
