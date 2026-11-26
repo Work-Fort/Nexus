@@ -524,7 +524,7 @@ func (r *Runner) parkForWait(work context.Context, job *domain.Job, name string)
 	now := time.Now().UTC()
 	job.Run.Pause = &domain.PauseInfo{Mode: domain.PauseResourceWait, Server: domain.ServerYield, At: now, WaitingFor: name, WaitingSince: &now}
 	job.Run.WaitingFor, job.Run.WaitingSince = name, &now
-	job.SyncWaiting()
+	domain.SyncWaiting(job)
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}
@@ -613,7 +613,7 @@ func (rs *resourceSet) parkedWaitEnds(j *domain.Job, res waitResult, name string
 	j.Run.ResourceWaits = appendWait(j.Run.ResourceWaits, domain.ResourceWait{Resource: name, Since: since, Seconds: time.Since(since).Seconds(),
 		Outcome: res.Outcome, Why: "yield", Checks: res.Checks, Wakes: res.Wakes, WakeExit: res.WakeExit})
 	j.Run.WaitingFor, j.Run.WaitingSince = "", nil
-	j.SyncWaiting()
+	domain.SyncWaiting(j)
 	if j.Run.Pause != nil {
 		j.Run.Pause.WaitingFor, j.Run.Pause.WaitingSince = "", nil
 	}

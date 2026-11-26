@@ -266,8 +266,8 @@ type Job struct {
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 }
 
-// SyncWaiting copies the run record's wait into the job's own fields.
-func (j *Job) SyncWaiting() { j.WaitingFor, j.WaitingSince = j.Run.WaitingFor, j.Run.WaitingSince }
+// SyncWaiting (a function, not a method: JobDetail embeds a Job, and the API schema cannot be made for an embedded type with methods) copies the run record's wait into the job's own fields.
+func SyncWaiting(j *Job) { j.WaitingFor, j.WaitingSince = j.Run.WaitingFor, j.Run.WaitingSince }
 
 // RunRecord is what the runner learned while running a job.
 type RunRecord struct {

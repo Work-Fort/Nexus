@@ -1649,7 +1649,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	}
 	job.Run.Pause = nil
 	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
-	job.SyncWaiting()
+	domain.SyncWaiting(job)
 	job.FinishedAt, job.Error, job.Run.Final = &now, code, final.String()
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
@@ -1805,7 +1805,7 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 		since := info.At
 		info.WaitingFor, info.WaitingSince = rec.YieldResource, &since
 		job.Run.WaitingFor, job.Run.WaitingSince = rec.YieldResource, &since
-		job.SyncWaiting()
+		domain.SyncWaiting(job)
 		r.res.gone(rec.YieldResource)
 	}
 	job.Run.Pause = &info
@@ -1900,7 +1900,7 @@ func (r *Runner) unpause(work context.Context, job *domain.Job) error {
 	}
 	job.Run.Pause = nil
 	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
-	job.SyncWaiting()
+	domain.SyncWaiting(job)
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}

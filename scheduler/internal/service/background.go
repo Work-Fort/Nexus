@@ -439,7 +439,7 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 	}
 	job.Run.Pause = nil
 	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
-	job.SyncWaiting()
+	domain.SyncWaiting(job)
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}
