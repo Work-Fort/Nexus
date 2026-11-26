@@ -20,6 +20,8 @@ import (
 type inProc struct {
 	svc  *service.Service
 	down atomic.Bool
+	// labels: the machine.labels each peer answers with; a peer not in it does not answer.
+	labels map[string]map[string]string
 }
 
 func (p *inProc) err(err error) error {
@@ -84,6 +86,12 @@ func (p *inProc) Journal(ctx context.Context, _, id string) (string, error) {
 }
 
 func (p *inProc) Known(peer string) bool { return peer == "periph" }
+func (p *inProc) Labels(ctx context.Context, peer string) (map[string]string, error) {
+	if l, ok := p.labels[peer]; ok {
+		return l, nil
+	}
+	return nil, domain.ErrPeerUnreachable
+}
 
 // pair is two fake machines: the head, whose engine has a worker part, and the peripheral,
 // whose daemon takes a lease for the worker.
@@ -441,5 +449,54 @@ func TestEngineStateWithAWorkerAndRender(t *testing.T) {
 	// a state whose engine has no worker part refuses a worker, and one with the part needs it
 	if _, err := e.svc.SetEngineState(context.Background(), "bad", []byte(`{"server":{"engine":"llama-rpc","image_tag":"t1"}}`)); err == nil || !strings.Contains(err.Error(), "server.worker: required") {
 		t.Errorf("a state without its worker: %v", err)
+	}
+}
+
+// peer_selector: the head's engine names its worker by labels. The peer's own labels, read from
+// it, win over those of peers.list; the lease goes to the peer that matches, and its name is in
+// the record.
+func TestWorkerPeerSelector(t *testing.T) {
+	p := newPair(t)
+	p.head.cfg.Policy.Engines[headEngine].Worker.Peer = ""
+	p.head.cfg.Policy.Engines[headEngine].Worker.PeerSelector = "role=peripheral,zone=lab"
+	p.head.cfg.Workers.PeerNames = []string{"periph"}
+	p.head.cfg.Workers.PeerLabels = map[string]map[string]string{"periph": {"role": "spare", "zone": "lab"}}
+	p.line.labels = map[string]map[string]string{"periph": {"role": "peripheral"}}
+	p.head.build()
+	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
+	defer stopP()
+	defer stopH()
+	p.headJob("hs", headOK, "--spans", "2", "--sleep", "0.2")
+	p.head.waitState("hs", domain.JobDone)
+	if w := p.worker("hs"); w == nil || w.Peer != "periph" || w.Lease != "hs.w" {
+		t.Errorf("worker record %+v", w)
+	}
+}
+
+// A peer that does not answer has the labels of peers.list; none matching, or several, fails the
+// job with a code of its own and says which peers there are.
+func TestWorkerPeerSelectorNoneAndSeveral(t *testing.T) {
+	p := newPair(t)
+	p.head.cfg.Policy.Engines[headEngine].Worker.Peer = ""
+	p.head.cfg.Workers.PeerNames = []string{"periph", "spare"}
+	p.head.cfg.Workers.Links["spare"] = "127.0.0.2"
+	p.head.cfg.Workers.PeerLabels = map[string]map[string]string{"periph": {"role": "peripheral"}, "spare": {"role": "peripheral", "rack": "b"}}
+	for _, c := range []struct{ sel, code, detail string }{
+		{"role=none", domain.CodeWorkerNoPeer, "periph [role=peripheral]"},
+		{"role=peripheral", domain.CodeWorkerAmbiguousPeer, "periph, spare"},
+	} {
+		p.head.cfg.Policy.Engines[headEngine].Worker.PeerSelector = c.sel
+		p.head.build()
+		stopP, stopH := p.periph.startRunner(), p.head.startRunner()
+		id := "f-" + strings.ReplaceAll(c.code, "_", "-")
+		p.headJob(id, headOK, "--spans", "1")
+		p.head.waitState(id, domain.JobFailed)
+		j := p.head.job(id)
+		eq(t, "error", j.Error, c.code)
+		if !strings.Contains(j.Run.ErrorDetail, c.detail) {
+			t.Errorf("%s: detail %q", c.sel, j.Run.ErrorDetail)
+		}
+		stopH()
+		stopP()
 	}
 }

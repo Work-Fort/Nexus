@@ -245,7 +245,7 @@ export function workerWords(w: { peer: string; state: string; position?: string;
     case "released":
       return `worker on ${w.peer} released`;
     case "failed":
-      return `worker on ${w.peer} failed${w.error ? `: ${w.error}` : ""}`;
+      return `worker${w.peer ? ` on ${w.peer}` : ""} failed${w.error ? `: ${w.error}` : ""}`;
   }
   return `worker on ${w.peer}: ${w.state}`;
 }

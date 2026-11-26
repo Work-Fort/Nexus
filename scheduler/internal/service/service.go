@@ -113,6 +113,10 @@ type WorkerConfig struct {
 	Poll time.Duration
 	// Links: peer name -> its address on the link, where a worker is reached.
 	Links map[string]string
+	// PeerNames: the peers of peers.list in order. PeerLabels: their labels in peers.list (a
+	// peer's own labels, which win, are read from it when a worker is placed by a selector).
+	PeerNames  []string
+	PeerLabels map[string]map[string]string
 }
 
 // Deps are the ports the service and the runner use.
@@ -284,10 +288,11 @@ type RenderResult struct {
 
 // RenderWorker is the worker part of an engine job as the peer is asked to run it.
 type RenderWorker struct {
-	Peer     string            `json:"peer"`
-	Engine   string            `json:"engine"`
-	ImageTag string            `json:"image_tag"`
-	Flags    map[string]string `json:"flags,omitempty"`
+	Peer         string            `json:"peer,omitempty"`
+	PeerSelector string            `json:"peer_selector,omitempty"`
+	Engine       string            `json:"engine"`
+	ImageTag     string            `json:"image_tag"`
+	Flags        map[string]string `json:"flags,omitempty"`
 }
 
 // renderEngine describes what a job on an engine runs.
@@ -299,8 +304,12 @@ func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
 	ref, cmd, mounts := domain.EngineImageRef(set, spec), domain.EngineRecord(set, spec), domain.EngineMounts(set, spec)
 	var worker *RenderWorker
 	if w := set.Worker; w != nil && spec.Worker != nil {
-		cmd = append(cmd, w.FlagName(), "<"+w.Peer+">:"+strconv.Itoa(w.Port))
-		worker = &RenderWorker{Peer: w.Peer, Engine: w.Engine, ImageTag: spec.Worker.ImageTag, Flags: map[string]string{}}
+		target := w.Peer
+		if w.PeerSelector != "" {
+			target = "peer " + w.PeerSelector
+		}
+		cmd = append(cmd, w.FlagName(), "<"+target+">:"+strconv.Itoa(w.Port))
+		worker = &RenderWorker{Peer: w.Peer, PeerSelector: w.PeerSelector, Engine: w.Engine, ImageTag: spec.Worker.ImageTag, Flags: map[string]string{}}
 		for _, name := range sortedFlagNames(spec.Worker.Flags) {
 			e := spec.Worker.Flags[name]
 			worker.Flags[name] = e.Value

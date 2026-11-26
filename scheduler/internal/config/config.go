@@ -199,10 +199,14 @@ type EngineConfig struct {
 // worker engine's name there, its port on the peer's link address, and the flag the engine
 // takes the address with (default --rpc).
 type WorkerConfig struct {
-	Peer   string `koanf:"peer"`
-	Engine string `koanf:"engine"`
-	Port   int    `koanf:"port"`
-	Flag   string `koanf:"flag"`
+	Peer string `koanf:"peer"`
+	// PeerSelector: instead of peer, a label selector (role=peripheral) that exactly one peer of
+	// peers.list with a link must match when a job's lease is asked for. The labels are those of
+	// peers.list entries under the peer's own machine.labels, read from its queue.
+	PeerSelector string `koanf:"peer_selector"`
+	Engine       string `koanf:"engine"`
+	Port         int    `koanf:"port"`
+	Flag         string `koanf:"flag"`
 }
 
 // Settings is the block as the domain takes it.
@@ -230,7 +234,7 @@ func (w *WorkerConfig) link() *domain.WorkerLink {
 	if w == nil {
 		return nil
 	}
-	return &domain.WorkerLink{Peer: w.Peer, Engine: w.Engine, Port: w.Port, Flag: w.Flag}
+	return &domain.WorkerLink{Peer: w.Peer, PeerSelector: w.PeerSelector, Engine: w.Engine, Port: w.Port, Flag: w.Flag}
 }
 
 func (e *EngineConfig) ranges() map[string][2]int {
@@ -757,6 +761,9 @@ type PeerConfig struct {
 	Name string `koanf:"name"`
 	URL  string `koanf:"url"`
 	Link string `koanf:"link"`
+	// Labels: what this peer is, for a worker's peer_selector; the peer's own machine.labels,
+	// read from its queue, win key by key. Same syntax as machine.labels.
+	Labels map[string]string `koanf:"labels"`
 }
 
 var linkHostRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$|^[0-9a-fA-F:]+$`)
@@ -778,6 +785,9 @@ func (c *Config) validatePeers() error {
 			return fmt.Errorf("config: peers.list[%d].url must look like http://host:port", i)
 		case p.Link != "" && !linkHostRE.MatchString(p.Link):
 			return fmt.Errorf("config: peers.list[%d].link must be a host or an address, without a port", i)
+		}
+		if err := labels.Set(p.Labels).Validate(); err != nil {
+			return fmt.Errorf("config: peers.list[%d].labels: %w", i, err)
 		}
 		seen[p.Name] = true
 	}
@@ -820,7 +830,14 @@ func (c *Config) validateWorkers() error {
 			continue
 		}
 		at := "config: engines." + key + "."
-		if e.Worker != nil {
+		if e.Worker != nil && e.Worker.PeerSelector != "" {
+			if e.Worker.Peer != "" {
+				return errors.New(at + "worker: peer and peer_selector are two ways to name the machine; give one")
+			}
+			if _, err := labels.Parse(e.Worker.PeerSelector); err != nil {
+				return errors.New(at + "worker.peer_selector: " + err.Error())
+			}
+		} else if e.Worker != nil {
 			p, ok := byName[e.Worker.Peer]
 			switch {
 			case !ok:
@@ -1250,9 +1267,42 @@ func (c *Config) EngineWarnings() []string {
 // name to another machine's address, often on the LAN rather than the VPN or overlay.
 func (c *Config) PeerWarnings() []string {
 	var out []string
+	out = append(out, c.selectorWarnings()...)
 	for _, p := range c.Peers.List {
 		if host, short := ShortHost(p.URL); short {
 			out = append(out, fmt.Sprintf("peers.list %s: url host %q has no domain: the resolver's search list may send it to another address; use a fully qualified name or an IP address", p.Name, host))
+		}
+	}
+	return out
+}
+
+// selectorWarnings: an engine whose worker.peer_selector matches no peer of peers.list that has
+// a link, going by the labels of peers.list alone (a peer's own labels are read from its queue
+// when the lease is asked for, so this is a warning and not an error).
+func (c *Config) selectorWarnings() []string {
+	keys := make([]string, 0, len(c.Engines))
+	for key := range c.Engines {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var out []string
+	for _, key := range keys {
+		e := c.Engines[key]
+		if e == nil || e.Worker == nil || e.Worker.PeerSelector == "" {
+			continue
+		}
+		sel, err := labels.Parse(e.Worker.PeerSelector)
+		if err != nil {
+			continue // Validate reports it
+		}
+		n := 0
+		for _, p := range c.Peers.List {
+			if p.Link != "" && sel.Matches(labels.Set(p.Labels)) {
+				n++
+			}
+		}
+		if n == 0 {
+			out = append(out, fmt.Sprintf("engines.%s: worker.peer_selector %q matches no peer of peers.list that has a link, going by the labels in peers.list; a lease fails with worker_no_peer unless a peer reports labels that match", key, e.Worker.PeerSelector))
 		}
 	}
 	return out

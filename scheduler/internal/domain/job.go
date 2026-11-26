@@ -1000,10 +1000,11 @@ type EngineInfo struct {
 // WorkerInfo says where an engine's worker runs: the peer machine, the worker engine's name
 // there, its port and the flag the engine takes its address with.
 type WorkerInfo struct {
-	Peer   string `json:"peer"`
-	Engine string `json:"engine"`
-	Port   int    `json:"port"`
-	Flag   string `json:"flag"`
+	Peer         string `json:"peer,omitempty"`
+	PeerSelector string `json:"peer_selector,omitempty"`
+	Engine       string `json:"engine"`
+	Port         int    `json:"port"`
+	Flag         string `json:"flag"`
 }
 
 // engineInfos describes the configured engines, by name.
@@ -1018,7 +1019,7 @@ func (p *Policy) engineInfos() []EngineInfo {
 		}
 		info.Role = e.Role
 		if w := e.Worker; w != nil {
-			info.Worker = &WorkerInfo{Peer: w.Peer, Engine: w.Engine, Port: w.Port, Flag: w.FlagName()}
+			info.Worker = &WorkerInfo{Peer: w.Peer, PeerSelector: w.PeerSelector, Engine: w.Engine, Port: w.Port, Flag: w.FlagName()}
 		}
 		if e.JobDirMount() {
 			info.ModelsMount = MountJobDir

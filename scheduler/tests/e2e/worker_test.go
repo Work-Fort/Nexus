@@ -39,6 +39,13 @@ type pairShape struct {
 	headName, periphName string
 	headUnit, workerUnit string
 	shareContainers      bool
+	// selector: the head's engine names its worker by peer_selector instead of peer: periph.
+	// periphLabels: machine.labels of the peripheral (LABEL=value); listLabels: the labels
+	// peers.list gives it, as a flow mapping; extraPeers: more peers.list entries.
+	selector     string
+	periphLabels []string
+	listLabels   string
+	extraPeers   string
 }
 
 func newWorkerPairShape(t *testing.T, accept string, link string, ttl int, shape pairShape) *workerPair {
@@ -46,6 +53,9 @@ func newWorkerPairShape(t *testing.T, accept string, link string, ttl int, shape
 	head, periph := NewDaemonDir(t), NewDaemonDir(t)
 	head.SetEnv("NEXUS_MACHINE__NAME=" + shape.headName)
 	periph.SetEnv("NEXUS_MACHINE__NAME=" + shape.periphName)
+	for _, l := range shape.periphLabels {
+		periph.SetEnv("NEXUS_MACHINE__LABELS__" + l)
+	}
 	if shape.shareContainers {
 		must(t, os.MkdirAll(filepath.Join(head.dir, "machine", "containers"), 0o700))
 		must(t, os.Symlink(filepath.Join(head.dir, "machine", "containers"), filepath.Join(periph.dir, "machine", "containers")))
@@ -72,6 +82,13 @@ peers:
   accept_workers_from: [` + accept + `]
   lease: {ttl_s: ` + strconv.Itoa(ttl) + `, heartbeat_s: 2}
 `)
+	workerRef, labels := "peer: periph", ""
+	if shape.selector != "" {
+		workerRef = `peer_selector: "` + shape.selector + `"`
+	}
+	if shape.listLabels != "" {
+		labels = ", labels: " + shape.listLabels
+	}
 	head.AppendConfig(`  llama_rpc:
     unit: ` + shape.headUnit + `
     image_name: ` + rpcImage + `
@@ -80,11 +97,11 @@ peers:
     health_timeout_min: 1
     allowed_flags: ["--model", "--ctx-size"]
     model_flags: ["--model"]
-    worker: {peer: periph, engine: rpc-worker, port: ` + port + `}
+    worker: {` + workerRef + `, engine: rpc-worker, port: ` + port + `}
 peers:
   list:
-    - {name: periph, url: "http://` + periph.addr + `", link: ` + link + `}
-  lease: {ttl_s: 10, heartbeat_s: 2, link_timeout_s: 3, retry_window_min: 1}
+    - {name: periph, url: "http://` + periph.addr + `", link: ` + link + labels + `}
+` + shape.extraPeers + `  lease: {ttl_s: 10, heartbeat_s: 2, link_timeout_s: 3, retry_window_min: 1}
 `)
 	periph.Start()
 	head.Start()
@@ -332,4 +349,56 @@ func TestWorkerAddressesAreExplicit(t *testing.T) {
 	if code, body := p.periph.API("POST", "/v1/jobs", lease); code < 400 || code >= 500 {
 		t.Errorf("a lease through the queue's own door: %d %v", code, body)
 	}
+}
+
+// The head's engine names its worker by a selector: the peripheral's own machine.labels (read
+// from its queue) say which peer it is, peers.list says nothing, the job runs as with a name,
+// and the record keeps the peer that was chosen.
+func TestTwoMachineJobWithPeerSelector(t *testing.T) {
+	p := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box", headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		selector: "role=peripheral,link in (usb4,eth)", periphLabels: []string{"ROLE=peripheral", "LINK=usb4"}})
+	p.submit("sel1", "3", "0.3")
+	j := p.head.WaitJob("sel1", "done", "failed", "cancelled")
+	if j["state"] != "done" {
+		t.Fatalf("head job: %v %v\nhead:\n%s\nperiph:\n%s", j["state"], j["error"], p.head.Log(), p.periph.Log())
+	}
+	w := workerOf(j)
+	if w["peer"] != "periph" || w["lease"] != "sel1.w" {
+		t.Errorf("worker record: %v", w)
+	}
+	p.assertPeripheralBack(t)
+}
+
+// The labels peers.list gives a peer count when it does not answer, and the peer's own win
+// when it does: peers.list says role=spare, the peer says role=peripheral, and a selector
+// for the peer's own label finds it.
+func TestTwoMachineJobPeerSelectorOwnLabelsWin(t *testing.T) {
+	p := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box", headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		selector: "role=peripheral,zone=lab", periphLabels: []string{"ROLE=peripheral"}, listLabels: "{role: spare, zone: lab}"})
+	p.submit("sel2", "2", "0.2")
+	if j := p.head.WaitJob("sel2", "done", "failed", "cancelled"); j["state"] != "done" {
+		t.Fatalf("head job: %v %v\nhead:\n%s\nperiph:\n%s", j["state"], j["error"], p.head.Log(), p.periph.Log())
+	}
+}
+
+// A selector that matches no peer fails the job at once with worker_no_peer, and one that
+// matches two with worker_ambiguous_peer; each says which peers there are. The head's lane and
+// the peripheral are left alone.
+func TestTwoMachineJobPeerSelectorNoneAndSeveral(t *testing.T) {
+	spare := "    - {name: spare, url: \"http://127.0.0.1:9\", link: 127.0.0.1, labels: {role: peripheral}}\n"
+	none := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box", headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		selector: "role=nothing", periphLabels: []string{"ROLE=peripheral"}})
+	none.submit("sel3", "2", "0.2")
+	j := none.head.WaitJob("sel3", "failed", "done", "cancelled")
+	if j["state"] != "failed" || j["error"] != "worker_no_peer" || !strings.Contains(toJSON(runOf(j)), "periph [role=peripheral]") {
+		t.Errorf("no peer: %v %v %v", j["state"], j["error"], runOf(j)["error_detail"])
+	}
+	several := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box", headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		selector: "role=peripheral", periphLabels: []string{"ROLE=peripheral"}, extraPeers: spare})
+	several.submit("sel4", "2", "0.2")
+	j = several.head.WaitJob("sel4", "failed", "done", "cancelled")
+	if j["state"] != "failed" || j["error"] != "worker_ambiguous_peer" || !strings.Contains(toJSON(runOf(j)), "periph, spare") {
+		t.Errorf("several peers: %v %v %v", j["state"], j["error"], runOf(j)["error_detail"])
+	}
+	several.assertPeripheralBack(t)
 }

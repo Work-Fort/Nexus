@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"nexus/internal/labels"
 )
 
 // Worker engines: a job's engine may have a second part that runs on another machine, a
@@ -52,6 +54,10 @@ const (
 	CodeWorkerExited = "worker_exited"
 	// CodeWorkerLink: the worker runs but the head cannot reach it at the link address.
 	CodeWorkerLink = "worker_link_down"
+	// CodeWorkerNoPeer: the engine names its worker's machine by a selector and no peer matches it.
+	CodeWorkerNoPeer = "worker_no_peer"
+	// CodeWorkerAmbiguousPeer: the selector matches several peers, and a worker needs exactly one.
+	CodeWorkerAmbiguousPeer = "worker_ambiguous_peer"
 	// CodeLeaseExpired: on the peripheral, the lease was not renewed in time (its head is gone).
 	CodeLeaseExpired = "lease_expired"
 )
@@ -83,10 +89,13 @@ type WorkerSpec struct {
 // the config's peers.list), the worker engine's name on that machine, the worker's port at the
 // peer's link address and the flag the head's engine takes the address with.
 type WorkerLink struct {
-	Peer   string
-	Engine string
-	Port   int
-	Flag   string
+	Peer string
+	// PeerSelector: instead of Peer, a label selector (package labels) that exactly one peer
+	// with a link address must match when the lease is asked for.
+	PeerSelector string
+	Engine       string
+	Port         int
+	Flag         string
 }
 
 // FlagName is the flag, with its default.
@@ -100,7 +109,13 @@ func (w *WorkerLink) FlagName() string {
 // Validate checks a worker link as the configuration gives it.
 func (w *WorkerLink) Validate() error {
 	switch {
-	case !ValidID(w.Peer):
+	case w.Peer != "" && w.PeerSelector != "":
+		return fmt.Errorf("worker: peer and peer_selector are two ways to name the machine; give one")
+	case w.Peer == "" && w.PeerSelector == "":
+		return fmt.Errorf("worker.peer: the name of a machine of peers.list (or peer_selector: a label selector such as role=peripheral)")
+	case w.PeerSelector != "" && labelsParse(w.PeerSelector) != nil:
+		return fmt.Errorf("worker.peer_selector: %w", labelsParse(w.PeerSelector))
+	case w.Peer != "" && !ValidID(w.Peer):
 		return fmt.Errorf("worker.peer: the name of a machine of peers.list")
 	case !ValidEngineName(w.Engine):
 		return fmt.Errorf("worker.engine: the name of the worker engine on that machine")
@@ -110,6 +125,55 @@ func (w *WorkerLink) Validate() error {
 		return fmt.Errorf("worker.flag: a flag such as --rpc")
 	}
 	return nil
+}
+
+func labelsParse(text string) error {
+	_, err := labels.Parse(text)
+	return err
+}
+
+// PeerTarget names the machine for a message: the peer, or the selector that picks it.
+func (w *WorkerLink) PeerTarget() string {
+	if w.PeerSelector != "" {
+		return "the peer that matches " + w.PeerSelector
+	}
+	return w.Peer
+}
+
+// PeerLabels is a peer of the configuration with the labels it has: those of peers.list laid
+// under the peer's own machine.labels when it answered.
+type PeerLabels struct {
+	Name   string
+	Labels map[string]string
+}
+
+// ResolvePeer picks the one peer whose labels match the selector. Otherwise it gives the job
+// error code, CodeWorkerNoPeer for none and CodeWorkerAmbiguousPeer for several, and a detail
+// that says which peers there are.
+func ResolvePeer(selector string, peers []PeerLabels) (peer, code, detail string) {
+	sel, err := labels.Parse(selector)
+	if err != nil {
+		return "", CodeWorkerNoPeer, err.Error()
+	}
+	var hit []string
+	var have []string
+	for _, p := range peers {
+		have = append(have, p.Name+" ["+labels.Set(p.Labels).String()+"]")
+		if sel.Matches(labels.Set(p.Labels)) {
+			hit = append(hit, p.Name)
+		}
+	}
+	switch len(hit) {
+	case 1:
+		return hit[0], "", ""
+	case 0:
+		list := strings.Join(have, ", ")
+		if list == "" {
+			list = "no peer has a link address"
+		}
+		return "", CodeWorkerNoPeer, fmt.Sprintf("no peer matches %q (peers: %s); a peer that does not answer has only the labels of peers.list", selector, list)
+	}
+	return "", CodeWorkerAmbiguousPeer, fmt.Sprintf("%q matches %d peers (%s); a worker needs exactly one: narrow the selector", selector, len(hit), strings.Join(hit, ", "))
 }
 
 // Address is the worker's address for the head's engine, host:port.
@@ -278,6 +342,8 @@ type WorkerPeers interface {
 	Journal(ctx context.Context, peer, id string) (string, error)
 	// Known reports whether the name is a peer of the configuration.
 	Known(peer string) bool
+	// Labels reads the peer's own machine.labels from its queue; an error when it does not answer.
+	Labels(ctx context.Context, peer string) (map[string]string, error)
 }
 
 // NetProbe looks at a network address from this machine: whether a TCP connection opens, or

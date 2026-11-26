@@ -490,7 +490,7 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 		errs = append(errs, problems...)
 		spec.Worker = wk
 	case set != nil && set.Worker != nil:
-		errs = append(errs, "server.worker: required for engine "+spec.Engine+" (the image_tag and flags of its worker on "+set.Worker.Peer+")")
+		errs = append(errs, "server.worker: required for engine "+spec.Engine+" (the image_tag and flags of its worker on "+set.Worker.PeerTarget()+")")
 	}
 	if len(errs) > 0 {
 		return ServerSpec{}, errs

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"nexus/internal/domain"
+	"nexus/internal/labels"
 )
 
 // The head's side of a job that runs on two machines (README, "A job on two machines").
@@ -323,8 +324,15 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 		return
 	}
 	link := set.Worker
-	if !w.peers.Known(link.Peer) {
-		w.failPending(ctx, j, domain.CodeWorkerRefused, "the worker's machine, "+link.Peer+", is not a peer of this daemon's configuration")
+	peer := link.Peer
+	if link.PeerSelector != "" {
+		var ok bool
+		if peer, ok = w.pickPeer(ctx, j, link.PeerSelector); !ok {
+			return
+		}
+	}
+	if !w.peers.Known(peer) {
+		w.failPending(ctx, j, domain.CodeWorkerRefused, "the worker's machine, "+peer+", is not a peer of this daemon's configuration")
 		return
 	}
 	ttlS := int(w.r.cfg.Workers.ttl() / time.Second)
@@ -343,7 +351,7 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 		return
 	}
 	now := time.Now().UTC()
-	st, err := w.peers.RequestLease(ctx, link.Peer, doc)
+	st, err := w.peers.RequestLease(ctx, peer, doc)
 	switch {
 	case err == nil:
 		w.mod(ctx, j.ID, func(wr *domain.WorkerRun) bool {
@@ -353,12 +361,12 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 			if wr.RequestedAt == nil {
 				wr.RequestedAt = &now
 			}
-			wr.Peer, wr.Lease, wr.Holder, wr.State, wr.Unreachable = link.Peer, id, holder, domain.WorkerWaiting, nil
+			wr.Peer, wr.Lease, wr.Holder, wr.State, wr.Unreachable = peer, id, holder, domain.WorkerWaiting, nil
 			wr.Position = waitingWords(st)
 			return true
 		})
 		w.markBeat(j.ID)
-		w.r.log.Info("a lease was asked for", "job", j.ID, "peer", link.Peer, "lease", id)
+		w.r.log.Info("a lease was asked for", "job", j.ID, "peer", peer, "lease", id)
 	case errors.Is(err, domain.ErrPeerRefused):
 		w.failPending(ctx, j, domain.CodeWorkerRefused, err.Error())
 	default: // unreachable: retry within the window
@@ -373,7 +381,7 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 			if wr.Unreachable == nil {
 				wr.Unreachable = &now
 			}
-			wr.Peer, wr.Holder, wr.State = link.Peer, holder, domain.WorkerWaiting
+			wr.Peer, wr.Holder, wr.State = peer, holder, domain.WorkerWaiting
 			wr.Position = "the peer's daemon does not answer; trying again"
 			since = *wr.Unreachable
 			return true
@@ -382,6 +390,35 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 			w.failPending(ctx, j, domain.CodeWorkerUnavailable, "the peer's daemon did not answer for "+w.r.cfg.Workers.retryWindow().String()+": "+errText(err))
 		}
 	}
+}
+
+// pickPeer resolves a worker's peer_selector against the peers that have a link address: their
+// labels in peers.list, under the labels each peer reports itself. A peer that does not answer
+// has the labels of the file only. The choice of an attempt that waits for an unreachable peer is
+// kept, so that the retries go to the same machine. When it fails the job is failed with
+// worker_no_peer or worker_ambiguous_peer.
+func (w *workers) pickPeer(ctx context.Context, j *domain.Job, selector string) (string, bool) {
+	if wr := w.load(ctx, j.ID); wr != nil && wr.Peer != "" && wr.Lease == "" && wr.State == domain.WorkerWaiting {
+		return wr.Peer, true
+	}
+	cfg := w.r.cfg.Workers
+	var peers []domain.PeerLabels
+	for _, name := range cfg.PeerNames {
+		if cfg.Links[name] == "" {
+			continue
+		}
+		own, err := w.peers.Labels(ctx, name)
+		if err != nil {
+			own = nil
+		}
+		peers = append(peers, domain.PeerLabels{Name: name, Labels: labels.Merge(cfg.PeerLabels[name], own)})
+	}
+	peer, code, detail := domain.ResolvePeer(selector, peers)
+	if code != "" {
+		w.failPending(ctx, j, code, detail)
+		return "", false
+	}
+	return peer, true
 }
 
 func (w *workers) markBeat(id string) {
@@ -743,7 +780,11 @@ func (r *Runner) workerReady(ctx, work context.Context, job *domain.Job, set *do
 		}
 		return "", &domain.JobFailure{Code: code}
 	}
-	link := r.cfg.Workers.Links[set.Worker.Peer]
+	peerName := wr.Peer
+	if peerName == "" {
+		peerName = set.Worker.Peer
+	}
+	link := r.cfg.Workers.Links[peerName]
 	if link == "" || r.probe == nil {
 		return "", &domain.JobFailure{Code: domain.CodeWorkerLink}
 	}

@@ -145,3 +145,21 @@ func (c *Client) Journal(ctx context.Context, peer, id string) (string, error) {
 	}
 	return string(b), nil
 }
+
+// Labels reads the peer's own machine.labels from its queue.
+func (c *Client) Labels(ctx context.Context, peer string) (map[string]string, error) {
+	b, code, err := c.do(ctx, peer, http.MethodGet, "/v1/queue", nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := verdict(b, code); err != nil {
+		return nil, err
+	}
+	var q struct {
+		Labels map[string]string `json:"labels"`
+	}
+	if err := json.Unmarshal(b, &q); err != nil {
+		return nil, fmt.Errorf("%w: the answer is not a queue", domain.ErrPeerUnreachable)
+	}
+	return q.Labels, nil
+}

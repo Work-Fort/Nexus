@@ -63,7 +63,12 @@ func workerLineAt(job []byte, now time.Time) string {
 		return ""
 	}
 	w := j.Run.Worker
-	parts := []string{"worker on " + w.Peer + ": " + w.State}
+	// a job that failed before a peer was chosen (peer_selector matched none or several) has no peer
+	on := "worker"
+	if w.Peer != "" {
+		on += " on " + w.Peer
+	}
+	parts := []string{on + ": " + w.State}
 	if w.Lease != "" {
 		parts = append(parts, "lease "+w.Lease)
 	}

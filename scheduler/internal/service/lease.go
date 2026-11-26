@@ -288,6 +288,12 @@ func (s *Service) workerValidate(spec *domain.JobSpec) error {
 	if set == nil || set.Worker == nil {
 		return nil // the engine's own check has said it
 	}
+	if set.Worker.PeerSelector != "" {
+		if s.runner.wk == nil {
+			return &domain.ValidationError{Problems: []string{"server.worker: this daemon has no peers (peers.list)"}}
+		}
+		return nil // the peer is picked when the lease is asked for
+	}
 	if s.runner.wk == nil || !s.runner.wk.peers.Known(set.Worker.Peer) {
 		return &domain.ValidationError{Problems: []string{"server.worker: this daemon has no peer called " + set.Worker.Peer + " (peers.list)"}}
 	}
