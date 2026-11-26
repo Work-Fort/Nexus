@@ -164,6 +164,35 @@ that systemd-resolved gets from a VPN or a per-link search domain. A connection 
 gives up after 5 seconds, a call after 30 (a wait for change after 90). The error says whether
 the name did not resolve, the connection was refused, or no answer came in time.
 
+### Several machines
+
+With more than one test machine, each machine runs its own daemon, with its own database,
+ledger and configuration. A client lists them in `~/.config/nexus/machines.yaml`
+(`examples/machines.yaml`):
+
+```yaml
+default: head
+machines:
+  - {name: head, url: "http://head:8377"}
+  - {name: periph, url: "http://periph:8377"}
+```
+
+- `nexus --machine periph list` (or any verb) talks to that machine. Without `--machine`,
+  the daemon that answers is, in this order: `--url`; `NEXUS_URL`; the file's `default`
+  (the first machine when none is named); the configuration's `url`. A client with no file
+  works as before.
+- `--machine all` is for the read verbs `list`, `status`, `usage` and `resources`. Every machine
+  is asked at once, the rows carry a MACHINE column, and a machine that does not answer is a row
+  that says `DOWN` and why, never a failure (the exit status is non-zero only when no machine
+  answered). `--json` prints `{"machines": [{"machine": NAME, "error": ...} or {"machine":
+  NAME, "jobs": ...}]}`. Every other verb refuses `all`: a job id, a cancel or a reservation
+  belongs to one machine. `status ID` needs `--machine NAME` for the same reason.
+- `nexus machines` lists the machines with their health, queue state and version.
+- `usage --ledger-machine NAME` keeps its old job: it keeps only the rows the ledger recorded
+  under that machine name. (`--machine` picks the daemon.)
+- Name each machine the way its daemon's `machine.name` says: the MACHINE column comes from the
+  file, the `machine` field of every ntfy post comes from `machine.name`.
+
 ### Other arrangements
 
 `machine.kind: ssh` runs the daemon on another machine and reaches the test machine through
@@ -982,7 +1011,7 @@ nexus state log              what was switched, when, from what to what, by whom
 nexus engine-state list|show|set|verify|resolve|remove   named engine settings for jobs (see "Engine states")
 nexus resources [--json]    the resources tools require: state, last check, wake and keepalive, the jobs that wait (see "Resources")
 nexus disk [--rescan] [--json]   the volumes and the models on disk (see "Disk")
-nexus usage [--from D] [--to D] [--json|--csv]   machine hours per day and lane, by owner and by job kind (see "Usage: machine hours")
+nexus usage [--from D] [--to D] [--ledger-machine M] [--json|--csv]   machine hours per day and lane, by owner and by job kind (see "Usage: machine hours")
 nexus usage intervals [--csv|--json]   the raw ledger, one row per interval
 nexus usage backfill         rebuild the ledger's history from the job records (approximate)
 nexus reserve --owner O --minutes N [--grace M] [--hold-background] [--note TEXT]   keep the main lane for one owner
@@ -1007,11 +1036,14 @@ nexus format                 the job format, allowlisted tools and limits
 nexus format --tools         what each tool accepts: subcommands, values of restricted flags
 nexus config init | check | path
 nexus daemon [--listen ADDR] run the queue
+nexus machines [--json]      the machines of machines.yaml with their health
 nexus mcp                    the MCP bridge (stdio)
 ```
 
-`--url URL` names the daemon (default: `url` from the configuration or `NEXUS_URL`);
-`--config FILE` names another configuration file.
+`--url URL` names the daemon; `--machine NAME` names one of the machines of `machines.yaml`, and
+`--machine all` is for list, status, usage and resources (see "Several machines"); with neither,
+the default is `NEXUS_URL`, then the file's default machine, then `url` from the
+configuration. `--config FILE` names another configuration file.
 
 A move stays within a priority level and is stored, so it survives a restart of the daemon.
 A requeue never changes the old job: the new job has the same document and priority, and
@@ -1066,6 +1098,36 @@ from those tokens: one colour per state (running, done, failed, cancelled, varia
 same way everywhere. The Inter and JetBrains Mono fonts Voidable names are served by the
 daemon itself (`@fontsource-variable`, OFL-1.1), so the page needs nothing from the internet.
 Below 760 px the job tables turn into one card per job.
+
+### Machines
+
+A daemon that lists peers (the `peers` block of its configuration) shows them on its page: one
+page with a machine selector in the top bar and a Machines screen, never a page for each host.
+
+```yaml
+peers:
+  allow_write: false          # the page's proxy is read-only unless this is true
+  list:
+    - {name: periph, url: "http://periph:8377"}
+```
+
+- **Machines** shows a card for this machine and each peer: what is running, how many jobs wait,
+  a reservation, the version, and a red card for a peer that does not answer. "Show this machine"
+  switches the page to it.
+- **The selector** switches the whole page to a peer: its queue, its job pages, its disk, usage and
+  states, with the peer's own machine name as the title and a note that says whose queue it is.
+  The choice is the address's `?machine=NAME`, so it can be bookmarked and sent; switching loads the
+  page again, so nothing of one machine stays on screen for another.
+- **How the page reaches a peer.** Through this daemon, not directly: the daemon forwards
+  `/v1/peers/NAME/v1/...` to the peer's own `/v1/...`. The browser talks to one address, so the
+  peer needs no CORS headers (which would let any web page drive a daemon that has no login), and
+  a peer's address stays in the configuration. The proxy only forwards to a configured peer's
+  address, never to one taken from a request; only `/v1/` paths, never `/v1/daemon/` or
+  `/v1/peers`; never a request that was forwarded already (a header marks it, so two daemons that
+  list each other cannot loop); and, unless `peers.allow_write` is true, only GET and HEAD, so a
+  page that reads a peer cannot cancel, submit or reserve there (the refusal says so).
+  `GET /v1/peers` lists the peers with their health and `allow_write`.
+- A daemon with no peers shows no selector and no Machines link.
 
 To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API
 calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it.
@@ -2233,6 +2295,8 @@ GET  /v1/engine-states?limit=&offset=   engine states, each with its last check 
 GET  /v1/engine-states/{name}  PUT {"description", "server"} creates or replaces; DELETE removes (jobs keep their settings)
 POST /v1/engine-states/{name}/verify   check the engine's rules, the directories and the image now
 POST /v1/engine-states/{name}/resolve  {overrides}: what a job gets from the state, the command line, problems and warnings
+GET  /v1/peers                the peers in the configuration with their health, and whether writes pass (see "Machines")
+     /v1/peers/{name}/v1/...   the peer's own /v1/ API, forwarded: GET and HEAD, other methods only with peers.allow_write
 GET  /v1/health
 GET  /metrics                  Prometheus metrics (text format); see "Metrics"
 GET  /ui/                      the web page; /ui/health says whether the page was built in
@@ -2262,6 +2326,14 @@ Add this to a Claude Code session's `.mcp.json`:
 
 `nexus mcp` relays MCP between the agent and the daemon. The tools run in the daemon,
 with the same checks as the REST API.
+
+With a `machines.yaml` (see "Several machines") one bridge serves every machine, and the entry
+needs no `NEXUS_URL`: every tool takes an optional `machine` argument (a name from the file;
+the default machine when left out), and one more tool, `machines`, lists them with their health
+(up or down and why), the queue state and the daemon's version. A machine that is down is an error
+of that call, not of the bridge, and the other machines keep answering. The first call for a
+machine opens its MCP session. With `--url`, or without the file, the bridge serves one daemon
+and the tools are unchanged.
 
 | Tool | What it does |
 |------|--------------|
@@ -2413,13 +2485,14 @@ The code follows the service patterns in [docs/go-service-patterns.md](docs/go-s
 
 ```
 main.go                  entry point
-cmd/                     command wiring: root, daemon, mcpbridge, client verbs
+cmd/                     command wiring: root, daemon, mcpbridge (one machine or all), client verbs
+internal/client/         the REST client, the name resolver, machines.yaml and the fan-out over machines
 cmd/nexus-amdgpu-clocks/ the root helper of the amdgpu adapter (its own binary, stdlib only)
 internal/config/         configuration (koanf) and XDG paths
 internal/domain/         types, job rules, unit rendering, result cleaning, ports
 internal/service/        the job service and the runner
 internal/infra/sqlite/   the store and its migrations
-internal/infra/httpapi/  REST handlers
+internal/infra/httpapi/  REST handlers, and the peer proxy
 internal/infra/mcp/      MCP tools
 internal/infra/machine/  the test machine: local and SSH forms of one adapter, and a fake
 internal/infra/gpu/      GPU clocks adapters: amdgpu, fake, none
