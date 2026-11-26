@@ -401,6 +401,7 @@ export interface QueueState {
   stale_reads?: { name: string; age_seconds: number }[]; // readings of the machine shown from an earlier look because it is slow to answer
   outputs_enabled?: boolean; // the daemon serves job logs and result files (outputs.serve)
   machine?: string; // machine.name
+  labels?: Record<string, string>; // machine.labels
   seq: number;
   installed: string; // "baseline", "variant", "state" or "foreign"
   installed_sha?: string;
@@ -822,6 +823,7 @@ export interface PeerRow {
   name: string;
   health: string; // "up" or "down: reason"
   machine?: string; // machine.name as the peer reports it
+  labels?: Record<string, string>; // the peer's machine.labels laid over the ones the peer entry gives
   queue?: string; // idle, running, paused or halted
   version?: string;
   job?: string;

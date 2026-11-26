@@ -268,6 +268,7 @@ func TestQueueStateForThePage(t *testing.T) {
 		t.Fatalf("a loopback daemon must not be flagged as open: %+v %v", q, err)
 	}
 	e.cfg.MachineName = "strix-1"
+	e.cfg.MachineLabels = map[string]string{"role": "head"}
 	e.cfg.OpenListen = true // as the daemon sets it when listen is not loopback
 	e.build()
 	e.add("v1", `{"image_tag":"0.35.0","flags":{"--cache-ram-bytes":"8589934592"}}`, 5, "--spans", "200", "--sleep", "1")
@@ -280,6 +281,7 @@ func TestQueueStateForThePage(t *testing.T) {
 		}
 		eq(t, "open listen", q.OpenListen, true)
 		eq(t, "machine name", q.Machine, "strix-1")
+		eq(t, "machine labels", q.Labels["role"], "head")
 		eq(t, "installed", q.Installed, "variant")
 		eq(t, "installed job", q.InstalledJob, "v1")
 		eq(t, "installed image", q.InstalledImage, "0.35.0")

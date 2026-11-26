@@ -496,8 +496,10 @@ type QueueState struct {
 	HaltedDetail string           `json:"halted_detail,omitempty"`
 	EngineSweeps []ContainerSweep `json:"engine_sweeps,omitempty"`
 	// Machine is machine.name: what the page and the notifications call this machine.
-	Machine    string `json:"machine,omitempty"`
-	OpenListen bool   `json:"open_listen"` // the daemon listens beyond loopback, without authentication
+	Machine string `json:"machine,omitempty"`
+	// Labels is machine.labels: what clients select this machine by (key=value pairs).
+	Labels     map[string]string `json:"labels,omitempty"`
+	OpenListen bool              `json:"open_listen"` // the daemon listens beyond loopback, without authentication
 	// StaleReads: readings of the machine that the status shows from an earlier look because
 	// the machine is slow to answer (omitted while every reading is fresh). The status never
 	// waits for the machine; a background refresher reads it.

@@ -14,6 +14,7 @@ import (
 
 	api "nexus/internal/client"
 	"nexus/internal/domain"
+	"nexus/internal/labels"
 )
 
 // fleetWait is how long each machine gets to answer a call fanned out over all of them. A
@@ -250,13 +251,13 @@ func machinesCmd(listed func() *api.Machines, base func() string) *cobra.Command
 				return nil
 			}
 			t := tw(cmd.OutOrStdout())
-			_, _ = fmt.Fprintln(t, "NAME\tURL\tDEFAULT\tHEALTH\tQUEUE\tVERSION")
+			_, _ = fmt.Fprintln(t, "NAME\tURL\tDEFAULT\tHEALTH\tQUEUE\tVERSION\tLABELS")
 			for _, r := range rows {
 				def := ""
 				if r.Default {
 					def = "yes"
 				}
-				_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.URL, def, r.Health, r.Queue, r.Version)
+				_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.URL, def, r.Health, r.Queue, r.Version, labels.Set(r.Labels))
 			}
 			return t.Flush()
 		}}

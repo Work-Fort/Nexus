@@ -90,6 +90,11 @@ export function App() {
               <strong class="ls-machine" data-field="machine-name" title="The machine this daemon runs on (machine.name)">
                 {queue()?.machine}
               </strong>
+              <Show when={Object.keys(queue()?.labels ?? {}).length > 0}>
+                <span class="ls-mlabels-inline ls-mono" data-field="machine-labels" title="machine.labels of this daemon">
+                  {Object.entries(queue()!.labels!).map(([k, v]) => `${k}=${v}`).join(" ")}
+                </span>
+              </Show>
             </Show>
             <span class="ls-hostaddr" title="The daemon this page talks to">
               {location.host}

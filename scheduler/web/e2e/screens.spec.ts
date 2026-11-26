@@ -778,13 +778,14 @@ test("screens outputs", async ({ browser }) => {
 test("screens machines", async ({ browser }) => {
   test.setTimeout(600_000);
   mkdirSync(shots, { recursive: true });
-  const periph = await Daemon.create({ name: "periph-box" });
-  const head = await Daemon.create({ name: "head-box", peers: [{ name: "periph", url: periph.url }, { name: "spare", url: "http://127.0.0.1:9" }] });
-  const take = async (name: string, hash: string) => {
+  const periph = await Daemon.create({ name: "periph-box", labels: { role: "peripheral", link: "usb4", gen: "2" } });
+  const head = await Daemon.create({ name: "head-box", labels: { role: "head", link: "usb4", "rack": "a1" }, peers: [{ name: "periph", url: periph.url }, { name: "spare", url: "http://127.0.0.1:9" }] });
+  const alone = await Daemon.create({ name: "alone-box", labels: { role: "head", link: "usb4" } });
+  const take = async (name: string, hash: string, base = head.url) => {
     for (const t of themes) for (const z of sizes) {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
-      await page.goto(head.url + "/ui/" + hash);
+      await page.goto(base + "/ui/" + hash);
       await expect(page.locator("void-nav-bar")).toContainText("nexus");
       await page.waitForTimeout(1800);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -805,6 +806,7 @@ test("screens machines", async ({ browser }) => {
     await periph.waitQueue("split-run running", (q) => q.current_job === "split-run");
     await head.waitQueue("serve-run running", (q) => q.current_job === "serve-run");
     await take("u-machines-1-overview", "#/machines");
+    await take("u-machines-4-labels-header", "#/", alone.url);
     await take("u-machines-2-peer-queue", "?machine=periph#/");
     await take("u-machines-3-peer-job", "?machine=periph#/job/split-run");
     unlinkSync(hold);
@@ -812,6 +814,7 @@ test("screens machines", async ({ browser }) => {
   } finally {
     await head.stop();
     await periph.stop();
+    await alone.stop();
   }
 });
 

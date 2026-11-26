@@ -102,3 +102,12 @@ func TestMachinesVerbListsHealth(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+func TestMachinesVerbShowsLabels(t *testing.T) {
+	a := fakeDaemon(t, "head")
+	ms := []api.Machine{{Name: "head", URL: a.URL, Labels: map[string]string{"role": "head", "link": "usb4"}}, {Name: "gone", URL: deadURL(), Labels: map[string]string{"role": "periph"}}}
+	out, err := runFleet(t, ms, "machines")
+	if err != nil || !strings.Contains(out, "LABELS") || !strings.Contains(out, "link=usb4,role=head") || !strings.Contains(out, "role=periph") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"nexus/internal/labels"
 )
 
 // All is the machine name that stands for every configured machine (read verbs only).
@@ -26,6 +28,9 @@ var machineNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 type Machine struct {
 	Name string `yaml:"name" json:"name"`
 	URL  string `yaml:"url" json:"url"`
+	// Labels: what this machine is, for --selector; a fallback for a daemon that does not
+	// answer. The daemon's own machine.labels win, key by key, when it does.
+	Labels map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
 }
 
 // Machines is the client's list of daemons: the file machines.yaml next to the configuration.
@@ -101,6 +106,9 @@ func (m *Machines) Validate() error {
 			return fmt.Errorf("machine %q is listed twice", mc.Name)
 		}
 		seen[mc.Name] = true
+		if err := labels.Set(mc.Labels).Validate(); err != nil {
+			return fmt.Errorf("machine %q: %w", mc.Name, err)
+		}
 		mc.URL = strings.TrimRight(strings.TrimSpace(mc.URL), "/")
 		if !strings.HasPrefix(mc.URL, "http://") && !strings.HasPrefix(mc.URL, "https://") {
 			return fmt.Errorf("machine %q: url must start with http:// or https://", mc.Name)

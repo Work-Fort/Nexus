@@ -2888,9 +2888,9 @@ test("50 engine states: made, verified, picked on the submit page with overrides
 
 test("51 two machines: the selector and the Machines screen, a peer's queue read through this daemon, read-only, and a peer that is down", async ({ page }) => {
   expectProblems(/403/, /502/); // a write refused by the read-only proxy and a peer that is down are the point
-  const periph = await Daemon.create({ name: "periph-box" });
-  const head = await Daemon.create({ name: "head-box", peers: [{ name: "periph", url: periph.url }] });
-  const alone = await Daemon.create({ name: "alone-box" });
+  const periph = await Daemon.create({ name: "periph-box", labels: { role: "peripheral", link: "usb4" } });
+  const head = await Daemon.create({ name: "head-box", labels: { role: "head" }, peers: [{ name: "periph", url: periph.url }] });
+  const alone = await Daemon.create({ name: "alone-box", labels: { role: "solo", rack: "a1" } });
   const writer = await Daemon.create({ name: "writer-box", peers: [{ name: "periph", url: periph.url }], peerWrite: true });
   const goto = async (url: string) => {
     await page.goto(url);
@@ -2902,6 +2902,7 @@ test("51 two machines: the selector and the Machines screen, a peer's queue read
     await expect(page.locator("[data-field='machine-select']")).toHaveCount(0);
     await expect(page.locator("[data-action='machines']")).toHaveCount(0);
     await expect(page.locator("[data-field='machine-name']")).toHaveText("alone-box");
+    await expect(page.locator("[data-field='machine-labels']")).toHaveText("rack=a1 role=solo");
 
     // the head's page offers both machines
     const hold = join(periph.dir, "hold");
@@ -2918,6 +2919,8 @@ test("51 two machines: the selector and the Machines screen, a peer's queue read
     await expect(cardOf("periph").locator("[data-field='machine-state']")).toContainText("running");
     await expect(cardOf("periph").locator("[data-field='machine-job']")).toContainText("far-run");
     await expect(cardOf("periph").locator("[data-field='machine-pending']")).toHaveText("1");
+    await expect(cardOf("head-box").locator("[data-label]")).toHaveText(["role=head"]);
+    await expect(cardOf("periph").locator("[data-label]")).toHaveText(["link=usb4", "role=peripheral"]);
     await shot(page, "51a-machines");
 
     // the peer's queue, read through the head: its job, its machine name, a read-only note

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"nexus/internal/domain"
+	"nexus/internal/labels"
 )
 
 // HealthRow is one machine's line in "nexus machines" and the MCP machines tool.
@@ -13,10 +14,12 @@ type HealthRow struct {
 	Name    string `json:"name"`
 	URL     string `json:"url,omitempty"`
 	Default bool   `json:"default"`
-	Health  string `json:"health"`            // "up" or "down: reason"
-	Machine string `json:"machine,omitempty"` // machine.name as the daemon reports it
-	Queue   string `json:"queue,omitempty"`   // idle, running, paused or halted
-	Version string `json:"version,omitempty"`
+	// Labels: the daemon's own machine.labels laid over the ones machines.yaml gives.
+	Labels  map[string]string `json:"labels,omitempty"`
+	Health  string            `json:"health"`            // "up" or "down: reason"
+	Machine string            `json:"machine,omitempty"` // machine.name as the daemon reports it
+	Queue   string            `json:"queue,omitempty"`   // idle, running, paused or halted
+	Version string            `json:"version,omitempty"`
 	// Job is the job running now, with its step; Pending counts the jobs waiting in the
 	// main lane; ReservedFor is the owner a reservation holds the main lane for.
 	Job         string `json:"job,omitempty"`
@@ -51,7 +54,7 @@ func Health(ctx context.Context, ms []Machine, def string) []HealthRow {
 	res := FanOut(ctx, ms, "/v1/queue", 5*time.Second)
 	rows := make([]HealthRow, len(res))
 	for i, r := range res {
-		row := HealthRow{Name: r.Machine.Name, URL: r.Machine.URL, Default: r.Machine.Name == def}
+		row := HealthRow{Name: r.Machine.Name, URL: r.Machine.URL, Default: r.Machine.Name == def, Labels: r.Machine.Labels}
 		if r.Err != nil {
 			row.Health = "down: " + Down(r.Err)
 		} else {
@@ -64,6 +67,7 @@ func Health(ctx context.Context, ms []Machine, def string) []HealthRow {
 			} else {
 				row.Health = "up"
 				row.Machine = q.Machine
+				row.Labels = labels.Merge(r.Machine.Labels, q.Labels)
 				row.Queue, row.Job = QueueSummary(q.QueueState)
 				row.Version = q.Version
 				row.Pending = q.Counts["pending"]

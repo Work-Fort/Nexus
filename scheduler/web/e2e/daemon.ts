@@ -273,7 +273,7 @@ export class Daemon {
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store. outputs
   // turns on outputs.serve (the job view's Output panel).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "nexus-walk-"));
@@ -327,7 +327,7 @@ baseline:
   unit_sha256: ${sha}
 machine:
   name: ${options.name ?? "walk-box"}
-  kind: fake
+${options.labels ? "  labels:\n" + Object.entries(options.labels).map(([k, v]) => `    ${k}: "${v}"\n`).join("") : ""}  kind: fake
   fake_root: ${machine}
 results_root: ${join(d.dir, "results")}
 ntfy:

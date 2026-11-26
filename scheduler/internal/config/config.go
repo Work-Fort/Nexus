@@ -24,6 +24,7 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"nexus/internal/domain"
+	"nexus/internal/labels"
 )
 
 // Name is the service name: directories, the environment prefix and the MCP server name.
@@ -274,14 +275,19 @@ type Config struct {
 		// version started) is this daemon's when its nexus.engine label names an engine of
 		// this daemon's configuration. Default true: one daemon on a host behaves as before.
 		// false: a daemon that shares its host with another (a rehearsal) never takes one.
-		AdoptUnlabeled *bool         `koanf:"adopt_unlabeled"`
-		Kind           string        `koanf:"kind"`
-		SSHWrapper     string        `koanf:"ssh_wrapper"`
-		FakeRoot       string        `koanf:"fake_root"`
-		Unit           string        `koanf:"unit"`
-		Backup         string        `koanf:"backup"`
-		Service        string        `koanf:"service"`
-		CommandTimeout time.Duration `koanf:"command_timeout"`
+		AdoptUnlabeled *bool `koanf:"adopt_unlabeled"`
+		// Labels: what clients select this machine by (nexus --selector role=head), in
+		// Kubernetes label syntax: keys and values of letters, digits, - _ and . (a key may
+		// have a DNS prefix and a slash). Shown
+		// in the queue, on the page and by "nexus machines".
+		Labels         map[string]string `koanf:"labels"`
+		Kind           string            `koanf:"kind"`
+		SSHWrapper     string            `koanf:"ssh_wrapper"`
+		FakeRoot       string            `koanf:"fake_root"`
+		Unit           string            `koanf:"unit"`
+		Backup         string            `koanf:"backup"`
+		Service        string            `koanf:"service"`
+		CommandTimeout time.Duration     `koanf:"command_timeout"`
 	} `koanf:"machine"`
 	Limits struct {
 		ProtectedFlags     []string `koanf:"protected_flags"`
@@ -862,6 +868,9 @@ func (c *Config) Loopback() bool {
 func (c *Config) Validate(path string) error {
 	if c.Machine.Name != "" && !ValidMachineName(c.Machine.Name) {
 		return errors.New("config: machine.name: a short name, letters, digits, dots, dashes and underscores, at most 63 characters, starting with a letter or digit")
+	}
+	if err := labels.Set(c.Machine.Labels).Validate(); err != nil {
+		return errors.New("config: machine.labels: " + err.Error())
 	}
 	if path == "" {
 		path = Path()

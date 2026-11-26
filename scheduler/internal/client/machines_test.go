@@ -49,7 +49,7 @@ func TestLoadMachines(t *testing.T) {
 }
 
 func TestResolveOrder(t *testing.T) {
-	m := &Machines{Default: "b", Machines: []Machine{{"a", "http://a"}, {"b", "http://b"}}}
+	m := &Machines{Default: "b", Machines: []Machine{{Name: "a", URL: "http://a"}, {Name: "b", URL: "http://b"}}}
 	cases := []struct {
 		s    Selection
 		want string
@@ -87,7 +87,7 @@ func TestFanOutKeepsDownMachineAsResult(t *testing.T) {
 	dead := httptest.NewServer(nil)
 	deadURL := dead.URL
 	dead.Close()
-	res := FanOut(context.Background(), []Machine{{"up", up.URL}, {"dead", deadURL}}, "/v1/queue", 3*time.Second)
+	res := FanOut(context.Background(), []Machine{{Name: "up", URL: up.URL}, {Name: "dead", URL: deadURL}}, "/v1/queue", 3*time.Second)
 	if len(res) != 2 || res[0].Err != nil || string(res[0].Body) != `{"ok":1}` || res[1].Err == nil || res[1].Machine.Name != "dead" {
 		t.Fatalf("got %+v", res)
 	}

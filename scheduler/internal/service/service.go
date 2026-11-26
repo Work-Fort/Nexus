@@ -72,6 +72,8 @@ type Config struct {
 	OpenListen bool
 	// MachineName is machine.name, shown on the page.
 	MachineName string
+	// MachineLabels is machine.labels, shown in the queue.
+	MachineLabels map[string]string
 	// NoAdoptUnlabeled: containers without the instance label are not this daemon's (see
 	// machine.adopt_unlabeled).
 	NoAdoptUnlabeled bool
@@ -769,6 +771,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		return nil, err
 	}
 	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
+	q.Labels = s.cfg.MachineLabels
 	q.OutputsEnabled = s.OutputsEnabled()
 	q.StaleReads = s.staleReads(q.CurrentJob != "")
 	q.UIBuild = s.cfg.UIBuild

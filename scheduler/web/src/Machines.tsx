@@ -16,7 +16,10 @@ interface Card {
   pending: number;
   reservedFor: string;
   version: string;
+  labels: [string, string][];
 }
+
+const pairs = (l?: Record<string, string>): [string, string][] => Object.entries(l ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
 
 const own = (name: string, q: QueueState): Card => ({
   key: "",
@@ -28,6 +31,7 @@ const own = (name: string, q: QueueState): Card => ({
   pending: q.counts?.pending ?? 0,
   reservedFor: q.reservation?.owner ?? "",
   version: q.version ?? "",
+  labels: pairs(q.labels),
 });
 
 const peer = (p: PeerRow): Card => ({
@@ -40,6 +44,7 @@ const peer = (p: PeerRow): Card => ({
   pending: p.pending,
   reservedFor: p.reserved_for ?? "",
   version: p.version ?? "",
+  labels: pairs(p.labels),
 });
 
 // Machines: every machine this daemon knows, in one place. A card says what the machine is
@@ -90,6 +95,17 @@ export function Machines() {
                     {c.up ? c.queue : "down"}
                   </span>
                 </header>
+                <Show when={c.labels.length > 0}>
+                  <ul class="ls-mlabels" data-field="machine-labels" aria-label="Labels">
+                    <For each={c.labels}>
+                      {([k, v]) => (
+                        <li class="ls-mlabel ls-mono" data-label={k}>
+                          {k}={v}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
                 <Show when={c.up} fallback={<p class="ls-muted ls-small" data-field="machine-down">{c.why}</p>}>
                   <dl class="ls-resource-facts">
                     <dt>Running</dt>
