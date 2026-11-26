@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlin
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { Daemon, ENGINE_IMAGE, ENGINE_SERVER, ENV_ENGINE_IMAGE, ENV_ENGINE_SERVER, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
+import { Daemon, RPC_SERVER, ENGINE_IMAGE, ENGINE_SERVER, ENV_ENGINE_IMAGE, ENV_ENGINE_SERVER, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
 
 let d: Daemon;
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
@@ -2899,5 +2899,102 @@ test("51 two machines: the selector and the Machines screen, a peer's queue read
     await alone.stop();
     await head.stop();
     await periph.stop().catch(() => undefined);
+  }
+});
+
+test("52 a job on two machines: it waits for the peripheral's lane, the worker is up while it runs, the peripheral's queue shows the lease, and the job keeps the peripheral's account", async ({ page }) => {
+  const periph = await Daemon.create({ name: "periph-box", rpcPeriph: true });
+  const head = await Daemon.create({ name: "head-box", rpcHead: periph });
+  const goto = async (url: string) => {
+    await page.goto(url);
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+  };
+  const found: string[] = [];
+  const axe = async (label: string, url: string) => {
+    await goto(url);
+    for (const [w, h] of [[1360, 900], [420, 900]]) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        await page.waitForTimeout(400);
+        for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
+          for (const n of v.nodes) found.push(`${label} ${w}, ${theme}: ${v.id} ${n.target.join(" ")}`);
+      }
+      if (!(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))) found.push(`${label} ${w}: the page scrolls sideways`);
+    }
+    await page.setViewportSize({ width: 1360, height: 900 });
+  };
+  try {
+    const hold = join(periph.dir, "hold");
+    const holdHead = join(head.dir, "hold");
+    writeFileSync(hold, "");
+    writeFileSync(holdHead, "");
+    // the peripheral is busy with a job of its own
+    await periph.submit({ id: "far-busy", owner: "walk", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold] }] });
+    await periph.waitQueue("far-busy running", (q) => q.current_job === "far-busy");
+    const doc = { id: "split-job", owner: "walk", priority: 5, server: RPC_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", holdHead] }] };
+    const dry = await head.api("POST", "/v1/jobs/render", doc);
+    expect(JSON.stringify(dry)).toContain("<periph>");
+    await head.submit(doc);
+
+    // waiting: the job is pending, the head's lane is free, the page says whose lane it waits for
+    await head.waitQueue("the lease is queued", (q) => (q.pending ?? q.counts?.pending ?? 0) >= 0 && q.current_job === undefined);
+    for (let i = 0; i < 100; i++) {
+      const j = await head.api("GET", "/v1/jobs/split-job");
+      if (j.run?.worker?.state === "waiting" && j.run.worker.lease) break;
+      await page.waitForTimeout(100);
+    }
+    await goto(head.url + "/ui/#/job/split-job");
+    await expect(page.locator("[data-field='worker-waiting-note']")).toContainText("waiting for periph's lane");
+    await expect(page.locator("[data-field='worker']")).toContainText("periph");
+    await expect(page.locator("[data-field='worker-state']")).toHaveText("waiting");
+    await shot(page, "52a-worker-waiting-job");
+    await goto(head.url + "/ui/#/");
+    await expect(pendingRow(page, "split-job").locator("[data-field='worker-wait']")).toContainText("waiting for periph's lane");
+    await shot(page, "52b-worker-waiting-queue");
+    // the peripheral's queue lists the lease as a pending row of its own
+    await goto(periph.url + "/ui/#/");
+    await expect(pendingRow(page, "split-job.w").locator("[data-field='lease']")).toContainText("lease for head-box/split-job");
+
+    // the peripheral's job ends: the lease is taken at the boundary, the worker comes up, the job runs
+    unlinkSync(hold);
+    await periph.waitQueue("the lease holds the lane", (q) => q.lease?.up === true);
+    await goto(periph.url + "/ui/#/");
+    await expect(page.locator("[data-card='lease']")).toContainText("head-box/split-job");
+    await expect(page.locator("[data-card='lease'] [data-field='lease-state']")).toContainText("worker up");
+    await shot(page, "52c-lease-banner");
+    await axe("peripheral queue with a lease", periph.url + "/ui/#/");
+    await head.waitQueue("the job runs", (q) => q.current_job === "split-job");
+    await goto(head.url + "/ui/#/");
+    await expect(page.locator("[data-card='worker']")).toContainText("worker up on periph");
+    await expect(page.locator("[data-card='worker'] [data-field='worker-link']")).toBeVisible();
+    await shot(page, "52d-worker-running-queue");
+    await goto(head.url + "/ui/#/job/split-job");
+    await expect(page.locator("[data-field='worker-state']")).toHaveText("granted");
+    await expect(page.locator("[data-field='worker-address']")).toHaveText(`127.0.0.1:${periph.mock}`);
+    await expect(page.locator("[data-field='server-config']")).toContainText("worker");
+    await expect(page.locator("[data-field='engine-command']")).toContainText("--rpc");
+    await shot(page, "52e-worker-running-job");
+
+    // the lease's own job page on the peripheral
+    await goto(periph.url + "/ui/#/job/split-job.w");
+    await expect(page.locator("[data-field='lease-note']")).toContainText("head-box/split-job");
+    await shot(page, "52f-lease-job");
+
+    // the job ends: the lease is released, and the job keeps the peripheral's account
+    unlinkSync(holdHead);
+    await head.waitJob("split-job", "done");
+    await goto(head.url + "/ui/#/job/split-job");
+    await expect(page.locator("[data-field='worker-state']")).toHaveText("released");
+    await expect(page.locator("[data-field='worker-final']")).toContainText("held the peer's lane");
+    await shot(page, "52g-worker-final");
+    expect((await periph.waitJob("split-job.w", "done")).state).toBe("done");
+    await axe("head job with its worker's account", head.url + "/ui/#/job/split-job");
+    await axe("lease job", periph.url + "/ui/#/job/split-job.w");
+    expect(found).toEqual([]);
+  } finally {
+    await page.goto("about:blank");
+    await head.stop();
+    await periph.stop();
   }
 });

@@ -72,19 +72,21 @@ func fleetList(cmd *cobra.Command, ms []api.Machine, path string, asJSON bool) e
 		}
 		var page struct {
 			Jobs []struct {
-				ID          string     `json:"id"`
-				Owner       string     `json:"owner"`
-				Priority    int        `json:"priority"`
-				State       string     `json:"state"`
-				Error       string     `json:"error"`
-				Server      string     `json:"server"`
-				Lane        string     `json:"lane"`
-				Steps       int        `json:"steps"`
-				StepsDone   int        `json:"steps_done"`
-				SubmittedAt time.Time  `json:"submitted_at"`
-				StartedAt   *time.Time `json:"started_at"`
-				FinishedAt  *time.Time `json:"finished_at"`
-				WaitingFor  string     `json:"waiting_for"`
+				ID          string       `json:"id"`
+				Owner       string       `json:"owner"`
+				Priority    int          `json:"priority"`
+				State       string       `json:"state"`
+				Error       string       `json:"error"`
+				Server      string       `json:"server"`
+				Lane        string       `json:"lane"`
+				Steps       int          `json:"steps"`
+				StepsDone   int          `json:"steps_done"`
+				SubmittedAt time.Time    `json:"submitted_at"`
+				StartedAt   *time.Time   `json:"started_at"`
+				FinishedAt  *time.Time   `json:"finished_at"`
+				WaitingFor  string       `json:"waiting_for"`
+				Lease       string       `json:"lease"`
+				Worker      *workerBrief `json:"worker"`
 			} `json:"jobs"`
 		}
 		if err := json.Unmarshal(r.Body, &page); err != nil {
@@ -109,7 +111,7 @@ func fleetList(cmd *cobra.Command, ms []api.Machine, path string, asJSON bool) e
 				lane = j.Lane
 			}
 			_, _ = fmt.Fprintf(t, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", r.Machine.Name, j.State, j.Priority, j.ID, j.Owner, j.Server, lane,
-				j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error, j.WaitingFor)
+				j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), j.Error, waitingColumn(j.WaitingFor, j.Lease, j.Worker))
 		}
 	}
 	_ = t.Flush()

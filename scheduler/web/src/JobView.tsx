@@ -183,7 +183,9 @@ export function JobView(props: { id: string }) {
               <void-button data-action="back-to-the-queue" size="sm" on:void-click={() => (location.hash = "#/")}>
                 Back to the queue
               </void-button>
-              <PauseControls job={j().id} />
+              <Show when={!j().run.worker && !(j().spec as { lease?: unknown }).lease}>
+                <PauseControls job={j().id} />
+              </Show>
               <Show when={active()}>
                 <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(j().id))}>
                   Cancel

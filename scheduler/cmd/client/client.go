@@ -223,17 +223,19 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 			var page struct {
 				Jobs []struct {
 					jobView
-					Server       string     `json:"server"`
-					ServedModels []string   `json:"served_models"`
-					EngineStop   string     `json:"engine_stop"`
-					Lane         string     `json:"lane"` // "" is the main lane
-					Kind         string     `json:"kind"` // the job's own usage kind, "" when it set none
-					Steps        int        `json:"steps"`
-					StepsDone    int        `json:"steps_done"`
-					SubmittedAt  time.Time  `json:"submitted_at"`
-					StartedAt    *time.Time `json:"started_at"`
-					FinishedAt   *time.Time `json:"finished_at"`
-					WaitingFor   string     `json:"waiting_for"`
+					Server       string       `json:"server"`
+					ServedModels []string     `json:"served_models"`
+					EngineStop   string       `json:"engine_stop"`
+					Lane         string       `json:"lane"` // "" is the main lane
+					Kind         string       `json:"kind"` // the job's own usage kind, "" when it set none
+					Steps        int          `json:"steps"`
+					StepsDone    int          `json:"steps_done"`
+					SubmittedAt  time.Time    `json:"submitted_at"`
+					StartedAt    *time.Time   `json:"started_at"`
+					FinishedAt   *time.Time   `json:"finished_at"`
+					WaitingFor   string       `json:"waiting_for"`
+					Lease        string       `json:"lease"`
+					Worker       *workerBrief `json:"worker"`
 				} `json:"jobs"`
 				Total int `json:"total"`
 			}
@@ -270,7 +272,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 					kind = "-"
 				}
 				_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", j.State, j.Priority, j.ID, j.Owner, server, lane, kind,
-					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), problem, j.WaitingFor)
+					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), problem, waitingColumn(j.WaitingFor, j.Lease, j.Worker))
 			}
 			_ = tw.Flush()
 			if page.Total > len(page.Jobs) {

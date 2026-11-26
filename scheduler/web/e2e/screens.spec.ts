@@ -9,7 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { scenes } from "./usagefixtures";
-import { Daemon, ENGINE_SERVER, ENV_ENGINE_SERVER, LONG_VARIANT, jobDoc, stateFixtures } from "./daemon";
+import { Daemon, RPC_SERVER, ENGINE_SERVER, ENV_ENGINE_SERVER, LONG_VARIANT, jobDoc, stateFixtures } from "./daemon";
 
 const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
 const sizes = [{ n: "1440", w: 1440, h: 900 }, { n: "390", w: 390, h: 844 }];
@@ -778,6 +778,59 @@ test("screens machines", async ({ browser }) => {
     await take("u-machines-3-peer-job", "?machine=periph#/job/split-run");
     unlinkSync(hold);
     unlinkSync(holdHead);
+  } finally {
+    await head.stop();
+    await periph.stop();
+  }
+});
+
+// t-worker (a job on two machines, 1440 and 390, light and dark): t-worker-1-waiting, the head's
+// job page while it waits for the peripheral's lane (the note, the Worker line, the command with
+// the worker's address); t-worker-2-queue, the head's queue with that job pending; t-worker-3-running,
+// the head's queue while the job runs (the worker line under the headline); t-worker-4-job, the
+// running job's page with the worker up; t-worker-5-lease, the peripheral's queue while the lease
+// holds its lane; t-worker-6-final, the finished job with the peripheral's account.
+test("screens worker", async ({ browser }) => {
+  test.setTimeout(600_000);
+  mkdirSync(shots, { recursive: true });
+  const periph = await Daemon.create({ name: "periph-box", rpcPeriph: true });
+  const head = await Daemon.create({ name: "head-box", rpcHead: periph });
+  const take = async (name: string, base: string, hash: string) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(base + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await page.waitForTimeout(1800);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  try {
+    const hold = join(periph.dir, "hold");
+    const holdHead = join(head.dir, "hold");
+    writeFileSync(hold, "");
+    writeFileSync(holdHead, "");
+    await periph.submit({ id: "far-busy", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold] }] });
+    await periph.waitQueue("far-busy running", (q) => q.current_job === "far-busy");
+    await head.submit({ id: "split-job", owner: "kaz", priority: 5, server: RPC_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", holdHead] }] });
+    for (let i = 0; i < 100; i++) {
+      const j = await head.api("GET", "/v1/jobs/split-job");
+      if (j.run?.worker?.state === "waiting" && j.run.worker.lease) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await take("t-worker-1-waiting", head.url, "#/job/split-job");
+    await take("t-worker-2-queue", head.url, "#/");
+    unlinkSync(hold);
+    await head.waitQueue("the job runs", (q) => q.current_job === "split-job");
+    await take("t-worker-3-running", head.url, "#/");
+    await take("t-worker-4-job", head.url, "#/job/split-job");
+    await take("t-worker-5-lease", periph.url, "#/");
+    unlinkSync(holdHead);
+    await head.waitJob("split-job", "done");
+    await take("t-worker-6-final", head.url, "#/job/split-job");
   } finally {
     await head.stop();
     await periph.stop();

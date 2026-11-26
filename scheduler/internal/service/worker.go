@@ -307,7 +307,7 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 				wr.RequestedAt = &now
 			}
 			wr.Peer, wr.Lease, wr.Holder, wr.State, wr.Unreachable = link.Peer, id, holder, domain.WorkerWaiting, nil
-			wr.Position = st.Waiting
+			wr.Position = waitingWords(st)
 			return true
 		})
 		w.markBeat(j.ID)

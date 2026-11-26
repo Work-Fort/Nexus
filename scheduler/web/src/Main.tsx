@@ -235,7 +235,7 @@ function Now() {
                   </p>
                 )}
               </Show>
-              <p class="ls-muted" data-field="job-words">
+              <p class="ls-muted" data-field="job-words" hidden={!!q()?.lease}>
                 <Show when={jobWords()} fallback={stepNo() || "starting Gufo"}>
                   <span class="ls-num">{jobWords()}</span>
                 </Show>
@@ -261,12 +261,14 @@ function Now() {
               </span>
             </div>
             <div class="ls-status-actions">
-              <PauseControls job={q()!.current_job!} />
+              <Show when={!q()?.lease && !q()?.current_worker}>
+                <PauseControls job={q()!.current_job!} />
+              </Show>
               <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
                 Cancel
               </void-button>
             </div>
-            <Show when={steps().length > 0}>
+            <Show when={steps().length > 0 && !q()?.lease}>
               {/* The job's bar is the strip of its steps: a determinate bar when the current
                   step's tool reports how far it is, a moving one when it does not. */}
               <div
