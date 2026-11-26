@@ -121,6 +121,9 @@ func (r *Runner) occJob(job *domain.Job, kind string, i int) Occupant {
 		}
 	}
 	o.JobKind, o.KindSource = r.cfg.Usage.kindOf(job, i)
+	if l := job.Spec.Lease; l != nil {
+		o.Tool, o.Step = "worker", l.Holder // the head's job, as machine/job
+	}
 	return o
 }
 

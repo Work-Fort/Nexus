@@ -1,0 +1,298 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/url"
+	"strconv"
+	"sync"
+	"time"
+
+	"nexus/internal/domain"
+)
+
+// The peripheral's side of a job that runs on two machines (README, "A job on two machines").
+//
+// A lease is a job of this machine's own queue: its server is a worker engine (role worker),
+// it has no steps, and it ends when the head releases it, when the head stops renewing it
+// (a heartbeat every few seconds; none for the lease's ttl ends it) or when the worker dies.
+// Because it is a job, everything a job gets is the lease's: the main lane (a job that
+// runs is never joined by another), the ledger interval (kind "worker"), the engine's
+// verified stop and sweep, the journal capture, the energy readings, the takeover after a
+// restart. What is special: a pending lease is taken at the next job boundary ahead of the
+// queue's jobs (a reservation of another owner still goes first), a pending lease nobody
+// renews is dropped, and a worker engine is never started for anything else.
+
+// leaseBeats holds the time of the last heartbeat of each lease and whether its worker
+// answered at the last look. It is shared between the API's calls and the runner.
+type leaseBeats struct {
+	mu   sync.Mutex
+	beat map[string]time.Time
+	up   map[string]bool
+}
+
+func (b *leaseBeats) set(id string, at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.beat == nil {
+		b.beat = map[string]time.Time{}
+	}
+	b.beat[id] = at
+}
+
+func (b *leaseBeats) last(id string) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.beat[id]
+}
+
+func (b *leaseBeats) setUp(id string, up bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.up == nil {
+		b.up = map[string]bool{}
+	}
+	b.up[id] = up
+}
+
+func (b *leaseBeats) isUp(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.up[id]
+}
+
+func (b *leaseBeats) forget(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.beat, id)
+	delete(b.up, id)
+}
+
+// leaseTTL is how long a silence the lease tolerates.
+func (r *Runner) leaseTTL(job *domain.Job) time.Duration {
+	if l := job.Spec.Lease; l != nil && l.TTLS > 0 {
+		return time.Duration(l.TTLS) * time.Second
+	}
+	if r.cfg.Workers.LeaseTTL > 0 {
+		return r.cfg.Workers.LeaseTTL
+	}
+	return domain.DefaultLeaseTTL
+}
+
+// leaseSeen is when the lease last had a sign of its head: the last heartbeat, else since.
+func (r *Runner) leaseSeen(job *domain.Job, since time.Time) time.Time {
+	if t := r.beats.last(job.ID); t.After(since) {
+		return t
+	}
+	return since
+}
+
+// engineUp reports whether an engine answers: an engine of the queue's jobs at its health
+// path, a worker engine at its port (a TCP connection, or the HTTP path when it has one).
+func (r *Runner) engineUp(ctx context.Context, set *domain.EngineSettings) bool {
+	if !set.IsWorker() {
+		return r.srv.HealthyAt(ctx, set.HealthPath)
+	}
+	if r.probe == nil {
+		return false
+	}
+	host := r.probeHost()
+	addr := net.JoinHostPort(host, strconv.Itoa(set.WorkerPort()))
+	c, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if set.HealthPath != "" {
+		return r.probe.HTTPOK(c, "http://"+addr+set.HealthPath)
+	}
+	return r.probe.TCPOpen(c, addr)
+}
+
+// probeHost is the host of this machine's engines: the one of the model server's address.
+func (r *Runner) probeHost() string {
+	if u, err := url.Parse(r.cfg.Policy.ServerBaseURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return "127.0.0.1"
+}
+
+// pendingLease returns the pending lease to take next, or nil: the oldest one that the
+// reservation (if any) lets by. A lease whose head has not been heard of for its ttl is
+// dropped on the way: nobody waits for it.
+func (r *Runner) pendingLease(ctx context.Context, key string, rv *domain.Reservation) *domain.Job {
+	jobs, err := r.store.PendingInOrder(ctx, domain.LaneMain, key)
+	if err != nil {
+		return nil
+	}
+	var first *domain.Job
+	for _, j := range jobs {
+		if j.Spec.Lease == nil {
+			continue
+		}
+		if r.leaseSeen(j, j.SubmittedAt).Add(r.leaseTTL(j)).Before(time.Now()) {
+			r.dropLease(ctx, j, domain.CodeLeaseExpired)
+			continue
+		}
+		if rv != nil && j.Owner != rv.Owner {
+			continue
+		}
+		if first == nil || j.SubmittedAt.Before(first.SubmittedAt) {
+			first = j
+		}
+	}
+	return first
+}
+
+// dropLease ends a pending lease whose head is gone.
+func (r *Runner) dropLease(ctx context.Context, job *domain.Job, code string) {
+	if err := r.fsm.fire(ctx, job.ID, domain.TriggerCancel); err != nil {
+		return // the runner took it, or the head cancelled it
+	}
+	now := time.Now().UTC()
+	if fresh, err := r.store.GetJob(ctx, job.ID); err == nil {
+		fresh.FinishedAt, fresh.Error = &now, code
+		_ = r.store.UpdateJob(ctx, fresh)
+	}
+	r.beats.forget(job.ID)
+	r.log.Info("a lease was dropped before it started: its head stopped renewing it", "job", job.ID, "holder", job.Spec.Lease.Holder)
+	r.changes.bump()
+}
+
+// leaseRelease is the key that marks a lease as released by its head (as opposed to
+// cancelled by a person on this machine).
+const keyLeaseReleased = "lease_released:"
+
+// runLease runs a lease: the worker is installed and health-checked, and the lane is held
+// until the lease ends. It follows runJobBody's rules for the parts they share.
+func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bool) error {
+	defer r.setCurrent("", "", "")
+	defer r.beats.forget(job.ID)
+	r.resv.jobStarted(work, job)
+	if !resumed {
+		now := time.Now().UTC()
+		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
+		job.Run = domain.RunRecord{Results: r.jobDir(job.ID)}
+		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
+			return nil // cancelled between the query and the start
+		}
+		_ = r.store.DeleteSetting(work, keyStateWanted)
+		if err := r.store.UpdateJob(work, job); err != nil {
+			return err
+		}
+	}
+	r.setCurrent(job.ID, domain.JobInstalling.String(), "")
+	r.ledJob(job, domain.UsageWorker, -1)
+	r.log.Info("lease started", "job", job.ID, "holder", job.Spec.Lease.Holder, "resumed", resumed)
+	began := time.Now()
+	set := r.cfg.Policy.Engine(job.Spec.Server.Engine)
+
+	final, code, detail := domain.JobState(-1), "", ""
+	err := r.installEngine(ctx, work, job)
+	job.Run.RanSeconds += time.Since(began).Seconds()
+	var failure *domain.JobFailure
+	switch {
+	case err == nil:
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return r.store.UpdateJob(work, job) // stays active; the next start resumes it
+	case errors.As(err, &failure) && failure.Code == domain.CodeCancelled:
+		final, code = r.leaseEnd(work, job)
+	case errors.As(err, &failure):
+		final, code = domain.JobFailed, failure.Code
+	default:
+		var f *domain.FatalError
+		if errors.As(err, &f) {
+			return err
+		}
+		r.log.Error("test machine error", "job", job.ID, "cause", errText(err))
+		return fatal(domain.CodeRemoteError)
+	}
+	if final < 0 {
+		if err := r.fsm.fire(work, job.ID, domain.TriggerInstalled); err != nil {
+			return err
+		}
+		_ = r.store.UpdateJob(work, job)
+		r.setCurrent(job.ID, domain.JobRunning.String(), "worker")
+		r.beats.setUp(job.ID, true)
+		r.changes.bump()
+		final, code, detail = r.holdLease(ctx, work, job, set)
+		if final < 0 {
+			return r.store.UpdateJob(work, job) // the daemon stops: the lease goes on with the next one
+		}
+	}
+	if detail != "" {
+		job.Run.ErrorDetail = detail
+	}
+	if err := r.fsm.fire(work, job.ID, domain.TriggerCollect); err == nil {
+		r.setCurrent(job.ID, domain.JobCollecting.String(), "")
+	}
+	r.captureServerJournal(work, job)
+	return r.finish(work, job, final, code, true)
+}
+
+// leaseEnd says how a lease that stops on a cancel ends: a release by its head is a normal end
+// (done), anything else is a cancel.
+func (r *Runner) leaseEnd(work context.Context, job *domain.Job) (domain.JobState, string) {
+	if _, released, _ := r.store.GetSetting(work, keyLeaseReleased+job.ID); released {
+		_ = r.store.DeleteSetting(work, keyLeaseReleased+job.ID)
+		return domain.JobDone, ""
+	}
+	return domain.JobCancelled, domain.CodeCancelled
+}
+
+// holdLease holds the lane while the lease lasts and says how it ended; the state is -1 when
+// the daemon stopped first. The worker is looked at every health poll; a worker that is gone
+// ends the lease, as does a head that has not been heard of for the ttl.
+func (r *Runner) holdLease(ctx, work context.Context, job *domain.Job, set *domain.EngineSettings) (domain.JobState, string, string) {
+	ttl := r.leaseTTL(job)
+	since := time.Now() // a lease that is taken over after a restart gets a full ttl to hear from its head again
+	misses := 0
+	for {
+		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
+			final, code := r.leaseEnd(work, job)
+			return final, code, ""
+		}
+		if seen := r.leaseSeen(job, since); time.Since(seen) > ttl {
+			r.log.Warn("a lease was not renewed in time; ending it", "job", job.ID, "holder", job.Spec.Lease.Holder, "silence", time.Since(seen).Round(time.Second).String())
+			return domain.JobFailed, domain.CodeLeaseExpired, "no heartbeat from " + job.Spec.Lease.Holder + " for " + ttl.String()
+		}
+		if active, err := r.mach.EngineActive(work, set.UnitName()); err == nil && !active {
+			return domain.JobFailed, domain.CodeWorkerExited, "the worker's unit stopped"
+		}
+		if r.engineUp(work, set) {
+			misses = 0
+			r.beats.setUp(job.ID, true)
+		} else {
+			misses++
+			r.beats.setUp(job.ID, false)
+			if misses >= 3 {
+				return domain.JobFailed, domain.CodeWorkerExited, "the worker stopped answering"
+			}
+		}
+		t := time.NewTimer(r.cfg.HealthPoll)
+		select {
+		case <-t.C:
+		case <-r.cancelCh:
+			t.Stop() // the persisted flag is read at the next turn
+		case <-ctx.Done():
+			t.Stop()
+			return -1, "", ""
+		}
+	}
+}
+
+// workerValidate refuses a job with a worker on a daemon that has no line to its peer.
+func (s *Service) workerValidate(spec *domain.JobSpec) error {
+	if spec.Server.Worker == nil {
+		return nil
+	}
+	set := s.cfg.Policy.Engine(spec.Server.Engine)
+	if set == nil || set.Worker == nil {
+		return nil // the engine's own check has said it
+	}
+	if s.runner.wk == nil || !s.runner.wk.peers.Known(set.Worker.Peer) {
+		return &domain.ValidationError{Problems: []string{"server.worker: this daemon has no peer called " + set.Worker.Peer + " (peers.list)"}}
+	}
+	if s.cfg.Workers.Links[set.Worker.Peer] == "" {
+		return &domain.ValidationError{Problems: []string{"server.worker: peers.list " + set.Worker.Peer + " has no link address"}}
+	}
+	return nil
+}

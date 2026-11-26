@@ -244,6 +244,9 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	if job.State.Terminal() {
 		return nil, domain.ErrAlreadyFinished
 	}
+	if job.Spec.Lease != nil || job.Spec.Server.Worker != nil {
+		return nil, &domain.ValidationError{Problems: []string{"a job with a worker cannot be paused: its worker holds the other machine's main lane while it lives (cancel it instead)"}}
+	}
 	cur := -1
 	for i, rec := range job.Run.Steps {
 		if rec.Outcome == domain.OutcomeRunning {

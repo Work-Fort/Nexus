@@ -85,6 +85,23 @@ type Config struct {
 	ResourceTick time.Duration
 	// Outputs: whether and how the text of a job's logs and files is served (see outputs.go).
 	Outputs OutputsConfig
+	// Workers: the lease on a peer's lane and the worker of a job (see lease.go, worker.go).
+	Workers WorkerConfig
+}
+
+// WorkerConfig is the timing and the addresses of a job that runs on two machines. A zero
+// duration is the default (domain.DefaultLeaseTTL and the others).
+type WorkerConfig struct {
+	// LeaseTTL: how long a lease on this machine tolerates silence from its head.
+	LeaseTTL time.Duration
+	// Heartbeat: how often the head renews a lease; GrantWait: how long a lease may wait for
+	// the peer's main lane; RetryWindow: how long an unreachable peer is retried; LinkTimeout:
+	// how long the head waits to reach the worker at the link address.
+	Heartbeat, GrantWait, RetryWindow, LinkTimeout time.Duration
+	// Poll is how often the head looks at its leases (2 s when 0).
+	Poll time.Duration
+	// Links: peer name -> its address on the link, where a worker is reached.
+	Links map[string]string
 }
 
 // Deps are the ports the service and the runner use.
@@ -106,6 +123,10 @@ type Deps struct {
 	// Outputs reads a job's results directory for the output endpoints; nil: they answer
 	// that outputs are disabled.
 	Outputs domain.OutputStore
+	// Probe looks at a worker's port (TCP, or an HTTP path); nil: no worker can be health-checked.
+	Probe domain.NetProbe
+	// Peers is the head's line to the peripherals' daemons; nil: no job has a worker.
+	Peers domain.WorkerPeers
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -169,10 +190,13 @@ type Service struct {
 // New builds the service and its runner over the same ports.
 func New(cfg Config, d Deps) (*Service, *Runner) {
 	changes := newChanges()
-	d.Store = watchedStore{Store: d.Store, changes: changes}
+	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
 	r := newRunner(cfg, d, fsm)
 	r.changes = changes
+	if d.Peers != nil {
+		r.wk = newWorkers(r, d.Peers)
+	}
 	r.bg.changes = changes
 	r.res = newResourceSet(r)
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
@@ -281,6 +305,9 @@ func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error
 		return nil, err
 	}
 	spec.EngineState = ref
+	if err := s.workerValidate(spec); err != nil {
+		return nil, err
+	}
 	if err := s.runner.gpuValidate(ctx, spec); err != nil {
 		return nil, err
 	}
@@ -295,6 +322,9 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	spec, err := s.parse(ctx, raw)
 	if err != nil {
 		return nil, err
+	}
+	if spec.Lease != nil {
+		return nil, &domain.ValidationError{Problems: []string{"lease: only a peer's daemon asks for one (POST /v1/worker/leases, from an address of peers.accept_workers_from)"}}
 	}
 	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}

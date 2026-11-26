@@ -18,6 +18,7 @@ import (
 	"nexus/internal/domain"
 	"nexus/internal/infra/gufo"
 	"nexus/internal/infra/machine"
+	"nexus/internal/infra/netprobe"
 	"nexus/internal/infra/results"
 	"nexus/internal/infra/sqlite"
 	"nexus/internal/infra/steprun"
@@ -77,6 +78,7 @@ type env struct {
 	marker  string
 	rec     domain.Recorder    // nil: nothing is counted
 	energy  domain.EnergyMeter // nil: no energy is recorded
+	peers   domain.WorkerPeers // nil: no worker
 }
 
 type lockedWriter struct {
@@ -133,7 +135,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) build() {
 	log := slog.New(slog.NewTextHandler(&lockedWriter{w: e.logs}, nil))
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
-		Notifier: e.note, Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy})
+		Notifier: e.note, Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers})
 }
 
 func (e *env) write(name, text string) {

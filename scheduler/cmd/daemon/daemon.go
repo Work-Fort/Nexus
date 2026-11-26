@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -32,7 +33,9 @@ import (
 	"nexus/internal/infra/machine"
 	mcpapi "nexus/internal/infra/mcp"
 	"nexus/internal/infra/metrics"
+	"nexus/internal/infra/netprobe"
 	"nexus/internal/infra/notify"
+	"nexus/internal/infra/peerclient"
 	"nexus/internal/infra/results"
 	"nexus/internal/infra/sqlite"
 	"nexus/internal/infra/steprun"
@@ -223,9 +226,10 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 			EnergyTimeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS+5) * time.Second,
 			IdleAlert:     time.Duration(cfg.Usage.IdleAlertMinutes) * time.Minute, Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
 		Outputs:       outputsConfig(cfg),
+		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log)})
+		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg)})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
@@ -237,6 +241,13 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL}
 	}
 	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(api.SystemResolver()), cfg.Machine.Name)
+	var accept []netip.Addr
+	for _, a := range cfg.Peers.AcceptWorkersFrom {
+		if addr, err := netip.ParseAddr(a); err == nil { // Validate has checked them
+			accept = append(accept, addr)
+		}
+	}
+	httpapi.RegisterWorker(mux, svc, accept)
 	mux.Handle("/mcp", mcpHandler)
 	if cfg.MetricsEnabled() {
 		mux.Handle("GET /metrics", meter.Handler(svc))
@@ -390,4 +401,28 @@ func energyMeter(cfg *config.Config, mach domain.Machine, log *slog.Logger) doma
 func outputsConfig(cfg *config.Config) service.OutputsConfig {
 	b, tail, followers, idle := cfg.OutputLimits()
 	return service.OutputsConfig{Serve: cfg.Outputs.Serve, MaxReadBytes: b, MaxTailLines: tail, MaxFollowers: followers, FollowIdle: idle}
+}
+
+// workerConfig is the timing of a lease and the peers' link addresses.
+func workerConfig(cfg *config.Config) service.WorkerConfig {
+	l := cfg.Peers.Lease
+	links := map[string]string{}
+	for _, p := range cfg.Peers.List {
+		if p.Link != "" {
+			links[p.Name] = p.Link
+		}
+	}
+	return service.WorkerConfig{LeaseTTL: l.TTL(), Heartbeat: l.Heartbeat(), GrantWait: l.GrantWait(), RetryWindow: l.RetryWindow(), LinkTimeout: l.LinkTimeout(), Links: links}
+}
+
+// peerLine is the head's line to the peripherals' daemons, nil when none is configured.
+func peerLine(cfg *config.Config) domain.WorkerPeers {
+	if len(cfg.Peers.List) == 0 {
+		return nil
+	}
+	urls := map[string]string{}
+	for _, p := range cfg.Peers.List {
+		urls[p.Name] = p.URL
+	}
+	return peerclient.New(urls, api.Transport(api.SystemResolver()))
 }

@@ -148,10 +148,19 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 		if err != nil {
 			return err
 		}
-		if active && r.srv.HealthyAt(work, set.HealthPath) {
+		if active && r.engineUp(work, set) {
 			r.log.Info("the job's engine is running; keeping it", "job", job.ID, "unit", unit)
 			return r.engineRecorded(work, job, imageID, false)
 		}
+	}
+	// the worker comes first: it runs and answers at the link address before the engine starts
+	if set.Worker != nil {
+		addr, err := r.workerReady(ctx, work, job, set)
+		if err != nil {
+			return err
+		}
+		argv = withWorker(argv, set, addr)
+		run.ServerFlags += " " + set.Worker.FlagName() + " " + addr
 	}
 	// whatever engine runs now is not this job's to use: it goes before the baseline server
 	// is touched, and the job starts its own
@@ -189,10 +198,12 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 func (r *Runner) engineRecorded(work context.Context, job *domain.Job, imageID string, started bool) error {
 	run := &job.Run
 	run.ImageID, run.Restarted, run.ServerStopped = imageID, started, true
-	if p, err := r.srv.Props(work); err == nil {
-		run.Props = &p
+	if !r.cfg.Policy.Engine(job.Spec.Server.Engine).IsWorker() { // a worker serves no models
+		if p, err := r.srv.Props(work); err == nil {
+			run.Props = &p
+		}
+		r.recordServedModels(work, run)
 	}
-	r.recordServedModels(work, run)
 	if run.Since == "" {
 		since, err := r.mach.Now(work)
 		if err != nil {
@@ -242,7 +253,7 @@ func (r *Runner) waitEngine(ctx, work context.Context, job *domain.Job, set *dom
 	unit := set.UnitName()
 	deadline := time.Now().Add(set.HealthTimeout)
 	for {
-		if r.srv.HealthyAt(work, set.HealthPath) {
+		if r.engineUp(work, set) {
 			return "", nil
 		}
 		// a unit that is gone while nothing answers is an engine that died on its own
@@ -323,7 +334,7 @@ func (r *Runner) stopEngineHow(work context.Context) (string, error) {
 	}
 	if used != nil {
 		deadline := time.Now().Add(used.HealthTimeout)
-		for r.srv.HealthyAt(work, used.HealthPath) {
+		for r.engineUp(work, used) {
 			if !time.Now().Before(deadline) {
 				r.log.Error("something still answers where the engine ran", "unit", used.UnitName())
 				return how, fatal(domain.CodeEngineStop)
@@ -485,7 +496,7 @@ func (s *Service) engineStatus(ctx context.Context, ms domain.MachineState) *dom
 	}
 	if time.Since(s.engAt) > ttl || s.engJob != job.ID {
 		c, cancel := context.WithTimeout(ctx, 2*time.Second)
-		s.engHealthy, s.engAt, s.engJob = s.runner.srv.HealthyAt(c, set.HealthPath), time.Now(), job.ID
+		s.engHealthy, s.engAt, s.engJob = s.runner.engineUp(c, set), time.Now(), job.ID
 		cancel()
 	}
 	st.Healthy = s.engHealthy

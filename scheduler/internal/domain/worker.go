@@ -224,6 +224,9 @@ type WorkerPeers interface {
 	Heartbeat(ctx context.Context, peer, id string) (LeaseStatus, error)
 	// Release ends the lease: the peripheral takes the worker down. A lease that is over is not an error.
 	Release(ctx context.Context, peer, id string) error
+	// Journal reads the worker's journal the peripheral saved for the lease (at most about a
+	// megabyte, the end of it); ErrNotFound when it saved none.
+	Journal(ctx context.Context, peer, id string) (string, error)
 	// Known reports whether the name is a peer of the configuration.
 	Known(peer string) bool
 }

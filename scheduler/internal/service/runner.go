@@ -75,6 +75,11 @@ type Runner struct {
 	// heldBy: the paused job that holds the server, as the last look at the paused jobs found
 	// it (owned by the Run goroutine).
 	heldBy *domain.Job
+	// beats: the heartbeats of the leases this machine holds for peers (see lease.go);
+	// probe looks at a worker's port; wk is the head's side of a job with a worker.
+	beats leaseBeats
+	probe domain.NetProbe
+	wk    *workers
 }
 
 // attachment is a step that an earlier daemon started and that is still running, or ended
@@ -111,7 +116,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	if d.GPU == nil {
 		d.GPU = noClocks{}
 	}
-	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps,
+	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps, probe: d.Probe,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
 	r.led.onClose = func(iv domain.UsageInterval) {
@@ -257,6 +262,9 @@ func (r *Runner) Run(ctx context.Context) {
 	go r.disk.run(ctx, r.cfg.IdlePoll)
 	if r.res != nil {
 		r.res.start(ctx, work)
+	}
+	if r.wk != nil {
+		go r.wk.run(ctx, work)
 	}
 	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is
@@ -1388,7 +1396,12 @@ func (r *Runner) readProgress(rec *domain.StepResult) {
 
 // runJob takes one job from installing to its end state.
 func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool) error {
-	err := r.runJobBody(ctx, work, job, resumed)
+	var err error
+	if job.Spec.Lease != nil {
+		err = r.runLease(ctx, work, job, resumed)
+	} else {
+		err = r.runJobBody(ctx, work, job, resumed)
+	}
 	if ctx.Err() == nil { // a stop leaves the lane as it is: the ledger's stop records it
 		r.ledAfterJob(work, job)
 	}
@@ -1629,6 +1642,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 
 // finish records a job's end: notification, the restore when one is due, then the end state.
 func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobState, code string, forceRestore bool) error {
+	final, code = r.workerVerdict(work, job, final, code)
 	now := time.Now().UTC()
 	if r.pauseRequest(work, job) != nil {
 		_ = r.store.DeleteSetting(work, pauseKey(job)) // the job ended before the pause took effect
@@ -1674,7 +1688,13 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		// taking the job's engine down is server work of this job, not the next job's install
 		r.ledJob(job, domain.UsageRestore, -1)
 	}
-	if restoreErr = r.finishEngine(work, job); restoreErr == nil && forceRestore {
+	restoreErr = r.finishEngine(work, job)
+	if r.wk != nil && job.Spec.Server.Worker != nil {
+		// the main engine is down: the lease is released and the peripheral takes the worker down
+		r.wk.release(work, job)
+		_ = r.store.UpdateJob(work, job)
+	}
+	if restoreErr == nil && forceRestore {
 		if err := r.fsm.fire(work, job.ID, domain.TriggerRestore); err == nil {
 			r.setCurrent(job.ID, domain.JobRestoring.String(), "")
 		}

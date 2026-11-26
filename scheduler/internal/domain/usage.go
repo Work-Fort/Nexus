@@ -17,6 +17,7 @@ const (
 	UsageRestore      = "restore"       // a server is taken down or the baseline restored: after a job (its own), or with no job
 	UsagePausedHold   = "paused_hold"   // a paused job still holds the server: nothing else may run
 	UsageSetup        = "setup"         // a background job holds its slot between its start and its first step
+	UsageWorker       = "worker"        // the lane holds a peer's worker (a lease: the worker is installed, runs, and is taken down)
 	// Busy without a job: the machine's server is being changed.
 	UsageStateChange = "state_change" // a state is installed with no job
 	// Idle, with the reason.
@@ -46,7 +47,7 @@ const (
 
 // UsageKinds lists every interval kind.
 func UsageKinds() []string {
-	return []string{UsageInstall, UsageStep, UsageWaitResource, UsageCollect, UsageRestore, UsagePausedHold, UsageSetup,
+	return []string{UsageInstall, UsageStep, UsageWaitResource, UsageCollect, UsageRestore, UsagePausedHold, UsageSetup, UsageWorker,
 		UsageStateChange, UsageIdleEmpty, UsageIdlePaused, UsageIdleHalted, UsageIdleReserved, UsageIdleUnknown, UsageDaemonDown}
 }
 
@@ -54,7 +55,7 @@ func UsageKinds() []string {
 // unknown kind counts as idle_unknown would.
 func ClassOf(kind string) UsageClass {
 	switch kind {
-	case UsageInstall, UsageStep, UsageWaitResource, UsageCollect, UsageRestore, UsagePausedHold, UsageSetup, UsageStateChange:
+	case UsageInstall, UsageStep, UsageWaitResource, UsageCollect, UsageRestore, UsagePausedHold, UsageSetup, UsageWorker, UsageStateChange:
 		return UsageBusy
 	case UsageDaemonDown:
 		return UsageDown

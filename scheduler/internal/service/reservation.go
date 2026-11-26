@@ -297,6 +297,61 @@ func (s *Service) Reservation(ctx context.Context) (*domain.Reservation, error) 
 // nextAllowed returns the first pending job of the lane, in run order, that the reservation
 // lets start: with none in force it is the store's next job.
 func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.Reservation) (*domain.Job, error) {
+	if lane != domain.LaneMain {
+		return r.nextAllowedPlain(ctx, lane, key, rv)
+	}
+	// a peer's lease takes the lane at this boundary, ahead of the queue's jobs, and so does a
+	// job whose worker is up on the peer (the peer's lane is held for it)
+	if j := r.pendingLease(ctx, key, rv); j != nil {
+		return j, nil
+	}
+	if r.wk != nil {
+		if j := r.grantedWorkerJob(ctx, key, rv); j != nil {
+			return j, nil
+		}
+	}
+	j, err := r.nextAllowedPlain(ctx, lane, key, rv)
+	if err == nil && j.Spec.Server.Worker != nil && needsWorker(j) {
+		return r.firstReady(ctx, lane, key, rv) // a job waiting for its lease is passed over
+	}
+	return j, err
+}
+
+// grantedWorkerJob returns the pending job whose lease was granted first, if the reservation
+// lets it by.
+func (r *Runner) grantedWorkerJob(ctx context.Context, key string, rv *domain.Reservation) *domain.Job {
+	jobs, err := r.store.PendingInOrder(ctx, domain.LaneMain, key)
+	if err != nil {
+		return nil
+	}
+	var first *domain.Job
+	for _, j := range jobs {
+		if j.Spec.Server.Worker == nil || needsWorker(j) || (rv != nil && j.Owner != rv.Owner) {
+			continue
+		}
+		if first == nil || j.Run.Worker.GrantedAt != nil && first.Run.Worker.GrantedAt != nil && j.Run.Worker.GrantedAt.Before(*first.Run.Worker.GrantedAt) {
+			first = j
+		}
+	}
+	return first
+}
+
+// firstReady is the first pending job in the order that does not wait for a lease.
+func (r *Runner) firstReady(ctx context.Context, lane, key string, rv *domain.Reservation) (*domain.Job, error) {
+	jobs, err := r.store.PendingInOrder(ctx, lane, key)
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		if needsWorker(j) || (rv != nil && j.Owner != rv.Owner) {
+			continue
+		}
+		return j, nil
+	}
+	return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
+}
+
+func (r *Runner) nextAllowedPlain(ctx context.Context, lane, key string, rv *domain.Reservation) (*domain.Job, error) {
 	if rv == nil || (lane == domain.LaneBackground && !rv.HoldBackground) {
 		return r.store.NextPending(ctx, lane, key)
 	}
