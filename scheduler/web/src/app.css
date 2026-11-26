@@ -2166,3 +2166,34 @@ void-toast-container.ls-notes void-toast {
 [data-field="machine-down"] {
   overflow-wrap: anywhere;
 }
+
+/* ---------- read-only: a peer shown through a proxy that refuses writes ----------
+   Nothing that changes the machine is offered, since it could only answer 403 (the page sets
+   data-readonly on the document, see App.tsx). The list is every control that sends a write. */
+html[data-readonly] .ls-write,
+html[data-readonly] .ls-col-menu,
+html[data-readonly] .ls-col-grip,
+html[data-readonly] [data-action="submit-a-job"],
+html[data-readonly] [data-action="new-job"],
+html[data-readonly] [data-action="cancel"],
+html[data-readonly] [data-action="cancel-background"],
+html[data-readonly] [data-action="requeue"],
+html[data-readonly] [data-action="clear-the-halt"],
+html[data-readonly] [data-action="priority"],
+html[data-readonly] [data-action="resume-job"],
+html[data-readonly] [data-action="reserve"],
+html[data-readonly] [data-action="cancel-reservation"],
+html[data-readonly] [data-action="new-state"],
+html[data-readonly] [data-action="apply-baseline"],
+html[data-readonly] [data-action="no-default"],
+html[data-readonly] [data-action="apply"],
+html[data-readonly] [data-action="make-default"],
+html[data-readonly] [data-action="edit"],
+html[data-readonly] [data-action="remove"],
+html[data-readonly] [data-action="new-engine-state"],
+html[data-readonly] [data-action="edit-engine-state"],
+html[data-readonly] [data-action="remove-engine-state"],
+html[data-readonly] [data-action="verify-engine-state"],
+html[data-readonly] [data-action="rescan"] {
+  display: none !important;
+}

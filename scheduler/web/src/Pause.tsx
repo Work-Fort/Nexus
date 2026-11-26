@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import { api } from "./api";
-import { act, queue, toast } from "./store";
+import { act, queue, readOnly, toast } from "./store";
 
 // resumePaused resumes a paused job and says back, in words, where it continues.
 export async function resumePaused(id: string) {
@@ -44,7 +44,7 @@ export function PauseControls(props: { job: string }) {
     void fn();
   };
   return (
-    <>
+    <Show when={!readOnly()}>
       <Show when={current() && q()?.pausing}>
         <void-button data-action="keep-running" size="sm" title="Take the pause back" on:void-click={() => act("Keep running", () => api.resumeJob(props.job))}>
           Keep running
@@ -93,6 +93,6 @@ export function PauseControls(props: { job: string }) {
           </Show>
         )}
       </Show>
-    </>
+    </Show>
   );
 }

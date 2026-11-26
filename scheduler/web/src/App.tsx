@@ -1,6 +1,6 @@
-import { For, Match, Show, Switch, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
 import { useTheme } from "@voidable/ui-solid";
-import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, reloadNow, route } from "./store";
+import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, readOnly, reloadNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
 import { Machines } from "./Machines";
 import { Main } from "./Main";
@@ -28,6 +28,8 @@ export function App() {
     const t = setInterval(() => void loadPeers(), 15000);
     onCleanup(() => clearInterval(t));
   });
+  // A peer shown through a read-only proxy: the page offers nothing that changes it (see app.css, "read-only").
+  createEffect(() => document.documentElement.toggleAttribute("data-readonly", readOnly()));
   // The machines this daemon shows: itself and its peers. Nothing is offered when it has none.
   const machines = () => (peers()?.peers.length ? [{ key: "", name: peers()!.self || "this machine" }, ...peers()!.peers.map((p) => ({ key: p.name, name: p.name }))] : []);
   const peerDown = () => viewing !== "" && (peers()?.peers.find((p) => p.name === viewing)?.health ?? "up") !== "up";
@@ -143,7 +145,16 @@ export function App() {
             <JobView id={jobID()} />
           </Match>
           <Match when={route() === "#/submit"}>
-            <Submit />
+            <Show
+              when={!readOnly()}
+              fallback={
+                <void-alert color="warning" data-field="submit-read-only">
+                  <span>This view of {viewing} is read-only, so nothing can be submitted to it from here. Open that machine's own page to submit a job.</span>
+                </void-alert>
+              }
+            >
+              <Submit />
+            </Show>
           </Match>
           <Match when={route() === "#/states"}>
             <States />

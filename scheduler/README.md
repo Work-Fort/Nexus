@@ -1258,6 +1258,10 @@ peers:
   list each other cannot loop); and, unless `peers.allow_write` is true, only GET and HEAD, so a
   page that reads a peer cannot cancel, submit or reserve there (the refusal says so).
   `GET /v1/peers` lists the peers with their health and `allow_write`.
+- **Read-only means no controls.** While the page shows a peer and `peers.allow_write` is off
+  (`GET /v1/peers` says which), it offers nothing that changes the peer: no Pause, Cancel,
+  Reserve, Submit, priority, move, state or engine-state edit, and the submit screen says why.
+  Nothing is shown that could only answer 403. With `allow_write` on, the controls are there.
 - A daemon with no peers shows no selector and no Machines link.
 
 To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API

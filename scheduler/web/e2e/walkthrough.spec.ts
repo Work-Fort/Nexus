@@ -2811,6 +2811,7 @@ test("51 two machines: the selector and the Machines screen, a peer's queue read
   const periph = await Daemon.create({ name: "periph-box" });
   const head = await Daemon.create({ name: "head-box", peers: [{ name: "periph", url: periph.url }] });
   const alone = await Daemon.create({ name: "alone-box" });
+  const writer = await Daemon.create({ name: "writer-box", peers: [{ name: "periph", url: periph.url }], peerWrite: true });
   const goto = async (url: string) => {
     await page.goto(url);
     await expect(page.locator("void-nav-bar")).toContainText("nexus");
@@ -2847,9 +2848,30 @@ test("51 two machines: the selector and the Machines screen, a peer's queue read
     await expect(page.locator("[data-card='pending']")).toContainText("far-next");
     await expect(page.locator(".ls-pagehead h1").first()).toHaveText("periph-box"); // the peer's own name, not this daemon's address
     await shot(page, "51b-peer-queue");
+    // read-only: no control that changes the peer is on the page (each could only answer 403)
+    const writes = () =>
+      page.evaluate(() => {
+        const sel = ["cancel", "cancel-background", "requeue", "clear-the-halt", "priority", "resume-job", "reserve", "new-job", "submit-a-job", "pause-job", "menu"].map((a) => `[data-action="${a}"]`);
+        sel.push("void-switch", ".ls-grip", "tr[draggable='true']");
+        return [...document.querySelectorAll(sel.join(","))].filter((e) => (e as HTMLElement).getClientRects().length > 0).map((e) => e.getAttribute("data-action") ?? e.tagName);
+      });
+    expect(await writes()).toEqual([]);
     await page.goto(head.url + "/ui/?machine=periph#/job/far-run");
     await expect(page.locator(".ls-pagehead h1")).toContainText("far-run");
     await expect(page.locator("[data-card='job']")).toContainText("walk");
+    expect(await writes()).toEqual([]);
+    await expect(page.locator("[data-action='back-to-the-queue']")).toBeVisible();
+    await page.goto(head.url + "/ui/?machine=periph#/submit");
+    await expect(page.locator("[data-field='submit-read-only']")).toContainText("read-only");
+    await expect(page.locator("[data-action='submit']")).toHaveCount(0);
+    await page.goto(head.url + "/ui/?machine=periph#/job/far-run");
+
+    // a daemon that lets writes through shows the controls on the peer's page
+    await page.goto(writer.url + "/ui/?machine=periph#/");
+    await expect(page.locator("[data-card='viewing-peer']")).toContainText("Changes made here go to that machine");
+    await expect(page.locator("[data-card='running'] [data-action='cancel']")).toBeVisible();
+    await expect(page.locator("[data-action='submit-a-job']")).toBeVisible();
+    await goto(head.url + "/ui/?machine=periph#/job/far-run");
 
     // a write is refused by the proxy, with its reason, and the peer's job is untouched
     const refused = await page.evaluate(async () => {
@@ -2897,6 +2919,7 @@ test("51 two machines: the selector and the Machines screen, a peer's queue read
   } finally {
     await page.goto("about:blank");
     await alone.stop();
+    await writer.stop();
     await head.stop();
     await periph.stop().catch(() => undefined);
   }

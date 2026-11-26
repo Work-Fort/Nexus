@@ -5,7 +5,7 @@ import { PauseControls, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
-import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, seq, setHistoryShown, toast, waitOf } from "./store";
+import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, readOnly, seq, setHistoryShown, toast, waitOf } from "./store";
 import { about, clock, duration, engineStopWords, gpuWords, progressWords, relative, resourceYieldWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
@@ -119,7 +119,7 @@ function Now() {
             <span data-field="state">{state() === "idle" && held() ? "job paused" : state() === "idle" && serving() ? "serving" : state()}</span>
           </span>
           <span class="ls-grow" />
-          <label class="ls-inline">
+          <label class="ls-inline ls-write">
             <span class="ls-label">Paused</span>
             <void-switch
               checked={!!q()?.paused}
@@ -744,7 +744,7 @@ function Pending() {
                         ref={row}
                         data-job={job.id}
                         data-restart-before={job.restart_before ? "" : undefined}
-                        draggable={!!(neighbour(i(), -1) || neighbour(i(), 1))}
+                        draggable={!readOnly() && !!(neighbour(i(), -1) || neighbour(i(), 1))}
                         classList={{ "ls-drop": over() === job.id }}
                         onDragStart={(e) => {
                           setDragged(job);
@@ -814,6 +814,11 @@ function Pending() {
                           </Show>
                         </td>
                         <td class="ls-right" data-label="Priority">
+                          <Show when={readOnly()}>
+                            <span class="ls-num" data-field="priority-value">
+                              {job.priority}
+                            </span>
+                          </Show>
                           <void-button
                             data-action="priority"
                             size="sm"

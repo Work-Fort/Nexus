@@ -38,6 +38,11 @@ export const [online, setOnline] = createSignal(true);
 // The peers of the daemon that serves this page (empty when it has none), read from that
 // daemon whichever machine is shown. The selector and the Machines screen show them.
 export const [peers, setPeers] = createSignal<PeerList | null>(null);
+
+// readOnly: the page shows a peer through a proxy that refuses writes (peers.allow_write is
+// off, or not known yet). No control that changes something is offered then: it could only
+// answer 403. The page's own machine is never read-only.
+export const readOnly = () => viewing !== "" && peers()?.allow_write !== true;
 export async function loadPeers() {
   try {
     setPeers(await api.peers());
