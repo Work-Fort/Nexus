@@ -685,7 +685,7 @@ The sizes of the model roots are as of the last scan (every disk.scan_minutes). 
 		}}
 	resourcesCmd.Flags().BoolVar(&res.asJSON, "json", false, "print the answer as JSON")
 
-	return append(outputCommands(base), []*cobra.Command{diskCmd, resourcesCmd, usageCmd(c), stateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
+	return append(outputCommands(base), []*cobra.Command{diskCmd, resourcesCmd, usageCmd(c), stateCmd(c), engineStateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
@@ -886,6 +886,9 @@ func printTools(w io.Writer, f domain.JobFormat) {
 		}
 		sort.Strings(ranges)
 		line("integer ranges", ranges)
+	}
+	for _, st := range f.EngineStates {
+		_, _ = fmt.Fprintf(w, "engine state %s: engine %s, image tag %s; a job writes \"server\": {\"engine_state\": \"%s\"} and may override settings\n", st.Name, st.Engine, st.ImageTag, st.Name)
 	}
 	for _, name := range names {
 		t := f.Tools[name]

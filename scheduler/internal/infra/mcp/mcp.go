@@ -25,7 +25,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	s := server.NewMCPServer("nexus", version, server.WithToolCapabilities(false),
 		server.WithInstructions("nexus queues inference experiments for a test machine. Call job_format first to learn the job document, job_validate or job_render to check a job, job_submit to queue it (dry_run true to see where it would land), then queue_wait and job_get to follow it. One job runs at a time, highest priority first."))
 
-	jobArg := mcp.WithObject("job", mcp.Required(), mcp.Description("The job document (a JSON object). job_format describes its fields."))
+	jobArg := mcp.WithObject("job", mcp.Required(), mcp.Description("The job document (a JSON object). job_format describes its fields. A job on an engine may name a stored engine state in its server block, {\"engine_state\": NAME, ...overrides}; job_format lists them (engine_states)."))
 	idArg := mcp.WithString("id", mcp.Required(), mcp.Description("The job id"))
 
 	s.AddTool(mcp.NewTool("job_format",
@@ -275,6 +275,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		})
 
 	addStateTools(s, svc)
+	addEngineStateTools(s, svc)
 	addOutputTools(s, svc)
 
 	return server.NewStreamableHTTPServer(s, server.WithStateLess(true))

@@ -364,7 +364,9 @@ func strictInt(raw json.RawMessage) (int, bool) {
 
 // parseServer reads the "server" field. With a nil policy only the syntax rules apply.
 // ParseServerBlock checks one server block of a job by the policy.
-func ParseServerBlock(raw json.RawMessage, p *Policy) (ServerSpec, []string) { return parseServer(raw, p) }
+func ParseServerBlock(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
+	return parseServer(raw, p)
+}
 
 func parseServer(raw json.RawMessage, p *Policy) (ServerSpec, []string) {
 	var s string
@@ -940,9 +942,20 @@ type JobFormat struct {
 	Kinds []string `json:"kinds"`
 	// Engines: the model-server engines this daemon is configured for (none: absent).
 	Engines []EngineInfo `json:"engines,omitempty"`
+	// EngineStates: the named engine settings a job's server block may refer to with
+	// "engine_state" (none: absent).
+	EngineStates []EngineStateInfo `json:"engine_states,omitempty"`
 	// Resources: the resources this daemon is configured for and the tools that require
 	// each (none: absent).
 	Resources []ResourceInfo `json:"resources,omitempty"`
+}
+
+// EngineStateInfo names an engine state for the clients that write jobs.
+type EngineStateInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Engine      string `json:"engine"`
+	ImageTag    string `json:"image_tag"`
 }
 
 // EngineInfo describes a configured engine to the clients that write jobs. It holds no path
@@ -1006,7 +1019,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"kind":         `optional: what the job's machine time counts as in the usage reports ("other" and "verify" are always allowed, the others are the daemon's usage.kinds: see kinds); it overrides the kind of every tool in the job; left out, each step counts as its tool's kind, else "other"`,
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":        "optional free text for people; never posted or logged",
-			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead`,
+			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead; or an object with "engine_state": the name of a stored engine state (see engine_states of this description), plus optional overrides image_tag, flags, env, models_dir, memory_gib (in flags and env each key is merged alone, null removes one): the job keeps the resolved settings`,
 			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a volume that is not mounted refuses it with error code disk_unavailable; a step without disk is not checked",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",

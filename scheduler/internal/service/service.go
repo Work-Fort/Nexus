@@ -719,8 +719,14 @@ func (s *Service) knownBaseline(ctx context.Context) string {
 }
 
 // Describe returns the job format: fields, allowlisted tools, server rules, guard defaults.
-func (s *Service) Describe(_ context.Context) domain.JobFormat {
-	return domain.DescribeFormat(s.cfg.Policy)
+func (s *Service) Describe(ctx context.Context) domain.JobFormat {
+	f := domain.DescribeFormat(s.cfg.Policy)
+	if states, _, err := s.store.ListEngineStates(ctx, 500, 0); err == nil {
+		for _, st := range states {
+			f.EngineStates = append(f.EngineStates, domain.EngineStateInfo{Name: st.Name, Description: st.Description, Engine: st.Server.Engine, ImageTag: st.Server.ImageTag})
+		}
+	}
+	return f
 }
 
 func loadMachineState(ctx context.Context, st domain.SettingStore) (domain.MachineState, error) {
