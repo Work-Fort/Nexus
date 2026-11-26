@@ -72,6 +72,9 @@ type Config struct {
 	OpenListen bool
 	// MachineName is machine.name, shown on the page.
 	MachineName string
+	// NoAdoptUnlabeled: containers without the instance label are not this daemon's (see
+	// machine.adopt_unlabeled).
+	NoAdoptUnlabeled bool
 	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
 	Now func() time.Time
 	// GPUSettle is gpu_clocks.settle_seconds. GPUSample is the interval of the clock

@@ -23,6 +23,7 @@ machine:
   name: rehearsal-head                                        # unique: the daemon's containers carry it
   kind: local
   backup: .local/share/nexus/rehearsal-head.baseline      # its own backup file of the baseline unit
+  adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it
 
 # the GPU clocks helper is not used in the rehearsal (the default)
 gpu_clocks:

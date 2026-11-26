@@ -39,7 +39,7 @@ func (r *Runner) ownedContainers(work context.Context) ([]domain.EngineContainer
 	// containers they started: one that names another daemon is neither owned nor reported
 	mine := all[:0:0]
 	for _, c := range all {
-		if c.Instance == "" || c.Instance == r.instance() {
+		if r.ownsLabels(c) {
 			mine = append(mine, c)
 		}
 	}
@@ -209,3 +209,23 @@ func haltDetailOf(err error) string {
 
 // instance is the name this daemon labels its containers with: its machine name.
 func (r *Runner) instance() string { return machinePartRE.ReplaceAllString(r.cfg.MachineName, "-") }
+
+// ownsLabels says whether the labels of a container leave it to this daemon: one that names
+// another instance never is; one with no instance label (an older version started it) is when
+// the engine label names an engine of this configuration and machine.adopt_unlabeled allows it;
+// one with no engine label either is judged by its name, as before.
+func (r *Runner) ownsLabels(c domain.EngineContainer) bool {
+	return ownsLabels(c, r.instance(), r.cfg.NoAdoptUnlabeled, r.cfg.Policy)
+}
+
+func ownsLabels(c domain.EngineContainer, instance string, noAdopt bool, p *domain.Policy) bool {
+	switch {
+	case c.Instance != "":
+		return c.Instance == instance
+	case noAdopt:
+		return false
+	case c.Engine != "":
+		return p.Engine(c.Engine) != nil
+	}
+	return true
+}

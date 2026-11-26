@@ -25,6 +25,12 @@ served on each daemon's own listen address, so there is no second port to clash.
 
 ## Steps
 
+0. If the machine already runs a production nexus daemon, **upgrade it first and let it
+   restart its engine**, so that its containers carry the `nexus.instance` label, or stop
+   it during the rehearsal. A container with no such label was started by an older version;
+   the rehearsal configs set `machine.adopt_unlabeled: false`, so neither rehearsal daemon
+   touches one (the default, true, lets a daemon sweep an unlabeled container only when its
+   `nexus.engine` label names an engine of its own configuration).
 1. Copy the files and fill in the CHANGE lines (the baseline's sha256 is the same in both, the
    server's URL, the image, the models directory, a tool):
    `cp -r examples/rehearsal ~/rehearsal && $EDITOR ~/rehearsal/*.yaml`

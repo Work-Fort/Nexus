@@ -263,7 +263,12 @@ type Config struct {
 	Machine struct {
 		// Name: how this machine is called on the page and in notifications. Default: the
 		// OS hostname.
-		Name           string        `koanf:"name"`
+		Name string `koanf:"name"`
+		// AdoptUnlabeled: a container that carries no nexus.instance label (one an older
+		// version started) is this daemon's when its nexus.engine label names an engine of
+		// this daemon's configuration. Default true: one daemon on a host behaves as before.
+		// false: a daemon that shares its host with another (a rehearsal) never takes one.
+		AdoptUnlabeled *bool         `koanf:"adopt_unlabeled"`
 		Kind           string        `koanf:"kind"`
 		SSHWrapper     string        `koanf:"ssh_wrapper"`
 		FakeRoot       string        `koanf:"fake_root"`
@@ -1147,6 +1152,11 @@ func (c *Config) NtfyURL() string {
 }
 
 // MetricsEnabled reports whether /metrics is served: yes unless the configuration says no.
+// AdoptsUnlabeled reports whether containers without an instance label may be this daemon's.
+func (c *Config) AdoptsUnlabeled() bool {
+	return c.Machine.AdoptUnlabeled == nil || *c.Machine.AdoptUnlabeled
+}
+
 func (c *Config) MetricsEnabled() bool { return c.Metrics.Enabled == nil || *c.Metrics.Enabled }
 
 var machineName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)

@@ -871,8 +871,10 @@ on 127.0.0.1, GPU clocks off) and the steps. Nothing assumes one daemon per host
 state directories with their lock files and the results directories are per daemon, the
 metrics are on each daemon's own listener, and every engine container carries the label
 `nexus.instance` with its daemon's `machine.name`, so the sweep of leftover containers of one
-daemon leaves the other's alone (a container without the label is owned by whichever daemon
-looks, as before). Give the two daemons different machine names. What the two share on one host is
+daemon leaves the other's alone. A container with no such label (an older version started it) is
+swept only by a daemon whose configuration has the engine its `nexus.engine` label names,
+and never when `machine.adopt_unlabeled` is false (the default is true, so a single daemon
+behaves as before; set false for a daemon that shares its host). Give the two daemons different machine names. What the two share on one host is
 the host's: the baseline model server and its unit, the images, the models and the GPU.
 
 ### Trust and the two paths

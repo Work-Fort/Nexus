@@ -19,6 +19,7 @@ machine:
   name: rehearsal-periph
   kind: local
   backup: .local/share/nexus/rehearsal-periph.baseline
+  adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it
 
 # the peripheral has no GPU clocks helper in the rehearsal: the head's jobs do not need it here
 gpu_clocks:
