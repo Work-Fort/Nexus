@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -140,31 +141,57 @@ func NewRootCmd() *cobra.Command {
 			return nil
 		}}
 	initCmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file")
+	var checkJSON bool
+	checkCmd := &cobra.Command{Use: "check", Short: "Check that the configuration has everything the daemon needs", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := cfg.Validate(path()); err != nil {
+				return err
+			}
+			if cfg.Machine.Kind == "ssh" {
+				if st, err := os.Stat(cfg.Machine.SSHWrapper); err != nil || st.IsDir() {
+					return errors.New("config: machine.ssh_wrapper does not name a file")
+				}
+			}
+			warnings := append(append(cfg.ResourceWarnings(), cfg.EngineWarnings()...), cfg.PeerWarnings()...)
+			paths := cfg.ResolvedPaths()
+			if checkJSON {
+				if warnings == nil {
+					warnings = []string{}
+				}
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				return enc.Encode(checkReport{OK: true, Warnings: warnings, Paths: paths, Listen: cfg.Listen})
+			}
+			for _, w := range warnings {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)
+			for _, k := range checkPathOrder {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "path %s: %s\n", k, paths[k])
+			}
+			return nil
+		}}
+	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "print the result as one JSON object (ok, warnings, paths, listen)")
 	conf.AddCommand(initCmd,
 		&cobra.Command{Use: "path", Short: "Print the configuration file's path", Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), path())
 				return nil
 			}},
-		&cobra.Command{Use: "check", Short: "Check that the configuration has everything the daemon needs", Args: cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				if err := cfg.Validate(path()); err != nil {
-					return err
-				}
-				if cfg.Machine.Kind == "ssh" {
-					if st, err := os.Stat(cfg.Machine.SSHWrapper); err != nil || st.IsDir() {
-						return errors.New("config: machine.ssh_wrapper does not name a file")
-					}
-				}
-				for _, w := range append(append(cfg.ResourceWarnings(), cfg.EngineWarnings()...), cfg.PeerWarnings()...) {
-					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)
-				return nil
-			}})
+		checkCmd)
 	root.AddCommand(conf)
 	return root
 }
+
+// checkReport is what "config check --json" prints.
+type checkReport struct {
+	OK       bool              `json:"ok"`
+	Warnings []string          `json:"warnings"`
+	Paths    map[string]string `json:"paths"`
+	Listen   string            `json:"listen"`
+}
+
+// checkPathOrder is the order the human "config check" output lists the resolved paths in.
+var checkPathOrder = []string{"db", "db_wal", "db_shm", "results_root", "baseline_backup", "states_seed_dir"}
 
 // Execute runs the command line.
 func Execute() {

@@ -1199,6 +1199,21 @@ func (c *Config) NtfyURL() string {
 }
 
 // MetricsEnabled reports whether /metrics is served: yes unless the configuration says no.
+// ResolvedPaths are the filesystem paths the daemon uses, as Load resolves them: defaults
+// filled in, ~/ expanded. The database's -wal and -shm files are SQLite's siblings of the
+// database (WAL mode). The baseline backup is relative to the home directory of the machine
+// the model server runs on, so it is shown as ~/...
+func (c *Config) ResolvedPaths() map[string]string {
+	return map[string]string{
+		"db":              c.DB,
+		"db_wal":          c.DB + "-wal",
+		"db_shm":          c.DB + "-shm",
+		"results_root":    c.ResultsRoot,
+		"baseline_backup": "~/" + c.Machine.Backup,
+		"states_seed_dir": c.States.SeedDir,
+	}
+}
+
 // ManagesBaseline reports whether the daemon owns the baseline server and its unit.
 func (c *Config) ManagesBaseline() bool { return c.Baseline.Manage == nil || *c.Baseline.Manage }
 

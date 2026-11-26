@@ -240,6 +240,12 @@ Nothing about a machine is compiled in. Every key can also come from the environ
 Files: configuration in `~/.config/nexus/`, the SQLite database in
 `~/.local/share/nexus/`, results under `results_root` from the configuration.
 
+Scripts that back up the machine should not read the configuration file for paths: an empty
+`db` means the default, and the file says `""`. `nexus config check` prints the resolved
+paths (the database and its `-wal` and `-shm` siblings, `results_root`, the baseline backup,
+the seed directory), and `nexus config check --json` prints them in one object. To find
+the database, run `nexus config check --json | jq -r .paths.db`.
+
 ## Write a job
 
 A job is one JSON document. See `examples/`.
