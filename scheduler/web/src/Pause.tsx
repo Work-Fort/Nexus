@@ -1,5 +1,5 @@
-import { Show } from "solid-js";
-import { api } from "./api";
+import { createSignal, Show } from "solid-js";
+import { api, type PausedJob } from "./api";
 import { act, queue, readOnly, toast } from "./store";
 
 // resumePaused resumes a paused job and says back, in words, where it continues.
@@ -9,6 +9,59 @@ export async function resumePaused(id: string) {
   const what = r.restarts_step ? `step ${r.step} starts from the beginning` : r.step ? `step ${r.step} continues from its finished units` : "its next step starts";
   const turn = r.in_turn ? (r.ahead ? `, in its turn: ${r.ahead} ${r.ahead === 1 ? "job runs" : "jobs run"} before it` : ", next") : "";
   toast(`${r.job}: ${what}${turn}${r.queue_paused ? ", when the queue is resumed" : ""}.`);
+}
+
+// releaseServer lets a paused job give up the server it holds: the baseline is restored and other
+// jobs run; the job stays paused, and a resume installs its server again.
+async function releaseServer(id: string) {
+  const r = await act("Release the server", () => api.pauseJob(id, false, "yield"));
+  if (!r) return;
+  toast(r.already ? `${id}: already paused without a held server.` : `${id}: releasing the server. It stays paused; resume installs it again.`, r.already ? "info" : "success");
+}
+
+const [releasing, setReleasing] = createSignal("");
+
+// ReleaseServer is the "Release the server" button of a paused job that holds its server (a
+// main-lane job paused with hold, not yet asked to resume), with a confirmation. Nothing else.
+export function ReleaseServer(props: { job: PausedJob }) {
+  const offered = () => !readOnly() && props.job.server === "hold" && props.job.lane !== "background" && !props.job.resume_requested;
+  return (
+    <Show when={offered()}>
+      <void-button data-action="release-server" size="sm" title="Give the server back: the baseline is restored and other jobs run" on:void-click={() => setReleasing(props.job.id)}>
+        Release the server
+      </void-button>
+      {/* A new dialog for every opening: void-dialog keeps its content only until it is first closed. */}
+      <Show when={releasing() === props.job.id}>
+        <void-dialog open heading="Release the server" size="sm" on:void-close={() => setReleasing("")}>
+          <div class="ls-stack" data-card="release-confirm" style={{ "white-space": "normal", "text-align": "left" }}>
+            <p>
+              <span class="ls-mono">{props.job.id}</span> is paused and holds the server, so no other job runs. Releasing it stops the engine or server and restores the baseline, and
+              other jobs run. The job stays paused. Resume starts its server again (the variant is installed once more) and the job waits for its turn by priority.
+            </p>
+            <div class="ls-row">
+              <span class="ls-grow" />
+              <void-button data-action="keep-server" size="sm" on:void-click={() => setReleasing("")}>
+                Keep it
+              </void-button>
+              <void-button
+                data-action="confirm-release-server"
+                size="sm"
+                variant="filled"
+                color="info"
+                on:void-click={() => {
+                  const id = props.job.id;
+                  setReleasing("");
+                  void releaseServer(id);
+                }}
+              >
+                Release the server
+              </void-button>
+            </div>
+          </div>
+        </void-dialog>
+      </Show>
+    </Show>
+  );
 }
 
 // pauseJob asks for a pause and says back what was asked for.
@@ -87,6 +140,7 @@ export function PauseControls(props: { job: string }) {
               </span>
             }
           >
+            <ReleaseServer job={j()} />
             <void-button data-action="resume-job" size="sm" variant="filled" color="info" on:void-click={() => resumePaused(props.job)}>
               Resume
             </void-button>

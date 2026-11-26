@@ -774,6 +774,58 @@ test("22 pause and resume a job", async ({ page }) => {
   expect(pz.spans.length).toBeGreaterThan(0); // its results were kept
 });
 
+test("22g release the server of a paused job", async ({ page }) => {
+  await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
+  await d.submit(jobDoc("rs", RAM16, 5, "--spans", "40", "--sleep", "0.4", "--progress", "yes"));
+  await d.submit(jobDoc("rs-behind", "baseline", 0, "--spans", "2"));
+  await open(page);
+  const running = card(page, "Running now");
+  const paused = page.locator("[data-card='paused-jobs']");
+  const row = paused.locator("tr[data-job='rs']");
+  await expect(running.locator("a")).toHaveText("rs");
+  await d.api("POST", "/v1/jobs/rs/pause");
+  await expect(row).toHaveAttribute("data-server", "hold", { timeout: 15_000 });
+  await expect(pendingRow(page, "rs-behind")).toBeVisible(); // it waits for the held server
+
+  // the button is on the row; the confirmation says what happens, and "Keep it" changes nothing
+  await expect(button(row, "release-server")).toHaveText("Release the server");
+  await button(row, "release-server").click();
+  const confirmBox = page.locator("[data-card='release-confirm']");
+  await expect(confirmBox).toContainText("Resume starts its server again");
+  await shot(page, "22g-release-confirm");
+  await button(confirmBox, "keep-server").click();
+  await expect(confirmBox).toHaveCount(0);
+  await expect(row).toHaveAttribute("data-server", "hold");
+  expect((await d.api("GET", "/v1/jobs/rs")).run.pause.server).toBe("hold");
+
+  // release: the baseline comes back, the other job runs, the job stays paused and says so
+  await button(row, "release-server").click();
+  await button(confirmBox, "confirm-release-server").click();
+  await expect(page.locator("void-toast-container")).toContainText("releasing the server");
+  await expect(row).toHaveAttribute("data-server", "yield", { timeout: 15_000 });
+  await d.waitJob("rs-behind", "done");
+  await expect(row.locator("[data-field='server']")).toHaveText("baseline restored · other jobs run");
+  await expect(button(row, "release-server")).toHaveCount(0); // nothing is held now
+  await expect(button(row, "resume-job")).toBeVisible();
+  expect((await d.api("GET", "/v1/jobs/rs")).state).toBe("paused");
+  await d.waitQueue("the baseline is back", (q) => q.installed === "baseline" && !q.current_job);
+  await shot(page, "22h-server-released");
+
+  // the job's own page has the button too, for a job that holds its server
+  await button(row, "resume-job").click();
+  await expect(running.locator("a")).toHaveText("rs", { timeout: 30_000 });
+  await d.api("POST", "/v1/jobs/rs/pause?now=true");
+  await expect(row).toHaveAttribute("data-server", "hold", { timeout: 15_000 });
+  await open(page, "#/job/rs");
+  await expect(button(page, "release-server")).toBeVisible();
+  await button(page, "release-server").click();
+  await button(page.locator("[data-card='release-confirm']"), "confirm-release-server").click();
+  await expect(button(page, "release-server")).toHaveCount(0, { timeout: 15_000 });
+  expect((await d.api("GET", "/v1/jobs/rs")).run.pause.server).toBe("yield");
+  await d.api("POST", "/v1/jobs/rs/cancel");
+  await d.waitJob("rs", "cancelled");
+});
+
 test("23 states: what the machine serves while the queue is empty", async ({ page }) => {
   const installed = (name: string) => (q: any) => q.installed === "state" && q.installed_state === name && !q.current_job;
   await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job && q.installed === "baseline");

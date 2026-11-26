@@ -39,3 +39,16 @@ func TestPauseLine(t *testing.T) {
 }
 
 func ptr(t time.Time) *time.Time { return &t }
+
+func TestPauseNote(t *testing.T) {
+	at := time.Date(2026, 1, 5, 10, 42, 0, 0, time.Local)
+	est := 3900.0
+	p := &domain.PausePending{Server: "yield", PauseRequestedAt: at, Wait: "unit", CurrentTask: "t7", Done: 6, Total: 36, Unit: "tasks", TaskSecondsEstimate: &est}
+	want := "Pausing (yield) since 10:42, 1 h 12 min · waiting for task t7 (6 of 36 done)"
+	if got := PauseNote(p, at.Add(72*time.Minute)); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if PauseNote(nil, at) != "" {
+		t.Error("a note for no pause")
+	}
+}

@@ -238,7 +238,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			out := &listOutput{}
 			out.Body.Jobs = make([]service.JobSummary, 0, len(jobs))
 			for _, j := range jobs {
-				out.Body.Jobs = append(out.Body.Jobs, service.Summarize(j))
+				out.Body.Jobs = append(out.Body.Jobs, svc.SummarizeJob(ctx, j))
 			}
 			out.Body.Total, out.Body.Limit, out.Body.Offset = total, in.Limit, in.Offset
 			return out, nil
@@ -268,11 +268,11 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/pause", OperationID: "pause-job",
-		Summary: "Pause the running job. It keeps its results and stays the runner's job until it is resumed or cancelled"},
+		Summary: "Pause the running job. It keeps its results and stays the runner's job until it is resumed or cancelled. With server=yield, a job that is already paused holding its server gives the server up and stays paused"},
 		func(ctx context.Context, in *struct {
 			ID     string `path:"id" maxLength:"48"`
 			Now    bool   `query:"now" doc:"Stop at once; the unit in flight is lost. Default: wait until the tool finishes its current unit"`
-			Server string `query:"server" enum:"hold,yield" default:"hold" doc:"hold: the variant stays installed and no other job runs (the main lane is held; use yield to let other jobs run). yield: restore the baseline and let other jobs run. No effect on a background job: its slot is freed and the main lane continues"`
+			Server string `query:"server" enum:"hold,yield" default:"hold" doc:"hold: the variant stays installed and no other job runs (the main lane is held; use yield to let other jobs run). yield: restore the baseline and let other jobs run; on a job that is already paused and holds its server, it releases the server at once (the job stays paused, and a resume brings the server back); on a job already paused with yield it changes nothing. No effect on a background job: its slot is freed and the main lane continues"`
 		}) (*struct{ Body *service.PauseResult }, error) {
 			mode := domain.PauseGraceful
 			if in.Now {

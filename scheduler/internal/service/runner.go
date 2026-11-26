@@ -353,6 +353,9 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 	//
 	// A job that yielded the server gave its turn away: asked to resume, it waits in the
 	// order like a pending job (priority, position, submit time) and runs when it is first.
+	if err := r.releaseHeld(work); err != nil {
+		return false, err
+	}
 	resume, held, yielded, err := r.pausedJobs(work, !queuePaused, rv)
 	if err != nil {
 		return false, err
@@ -387,7 +390,7 @@ func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
 		return false, nil
 	}
 	job, err = r.nextAllowed(work, domain.LaneMain, installedKey(r.ms), rv)
-	if back := firstOf(yielded, installedKey(r.ms)); back != nil && (job == nil || domain.RunsBefore(back, job, installedKey(r.ms))) {
+	if back := firstOf(yielded, installedKey(r.ms)); back != nil && (job == nil || back.Spec.Server.Worker != nil || domain.RunsBefore(back, job, installedKey(r.ms))) {
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return false, err
 		}
@@ -1788,6 +1791,7 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	// A background job never holds or yields the server: there is nothing to restore.
 	if info.Server == domain.ServerYield && job.Spec.LaneName() == domain.LaneMain {
 		_, err := r.restoreIdle(work, false)
+		r.yielded(work, job)
 		return err
 	}
 	return nil
@@ -1836,7 +1840,50 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 	if lane == domain.LaneMain {
 		r.ledIdleMain(work, true)
 		_, err := r.restoreIdle(work, false)
+		r.yielded(work, job)
 		return err
+	}
+	return nil
+}
+
+// releaseHeld gives up the server of a paused main-lane job that holds it and was asked to
+// release it (pause-job --yield on the paused job). The job stays paused and becomes a job
+// that yielded: the same as when a pause that yields lands (see pauseJob), so the baseline (or
+// the idle state) is restored, the engine is stopped, the ledger records the lane idle and
+// the job waits for resume-job and its turn.
+func (r *Runner) releaseHeld(work context.Context) error {
+	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: domain.LaneMain, Limit: 50})
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		key := keyJobRelease + job.ID
+		if _, ok, _ := r.store.GetSetting(work, key); !ok {
+			continue
+		}
+		_ = r.store.DeleteSetting(work, key)
+		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want || job.CancelRequested {
+			continue // it runs next, or goes away with the cancel
+		}
+		if job.Run.Pause != nil && job.Run.Pause.Server == domain.ServerYield {
+			continue
+		}
+		if job.Run.Pause == nil {
+			job.Run.Pause = &domain.PauseInfo{Mode: domain.PauseGraceful, At: time.Now().UTC()}
+		}
+		job.Run.Pause.Server = domain.ServerYield
+		if err := r.store.UpdateJob(work, job); err != nil {
+			return err
+		}
+		r.log.Info("job released its server", "job", job.ID)
+		r.notify(work, job.Spec.Notify.Topic, "job released its server "+job.ID, map[string]any{"job": job.ID, "step": job.Run.Pause.Step, "server": domain.ServerYield}, 3)
+		r.heldBy = nil
+		r.ledIdleMain(work, true)
+		if _, err := r.restoreIdle(work, false); err != nil {
+			return err
+		}
+		r.yielded(work, job)
+		r.changes.bump()
 	}
 	return nil
 }
@@ -1873,6 +1920,10 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool, rv *domain.Res
 		}
 		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want && mayResume && allowsOwner(rv, job.Owner) {
 			if !holds {
+				// a job with a worker waits for its new lease: the broker asks for it (worker.go)
+				if job.Spec.Server.Worker != nil && !(r.wk != nil && r.wk.granted(work, job)) {
+					continue
+				}
 				yielded = append(yielded, job)
 				continue
 			}

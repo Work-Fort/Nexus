@@ -28,8 +28,11 @@ const (
 	// takes effect. keyJobResume plus a job id marks a paused job that is to resume.
 	keyJobPause  = "job_pause"
 	keyJobResume = "job_resume:"
-	keyMachine   = "machine"
-	keyBaseline  = "baseline_unit"
+	// keyJobRelease plus a job id marks a paused job that holds the server and is to give it
+	// up (pause-job --yield on a paused job); the runner does it on its own goroutine.
+	keyJobRelease = "job_release:"
+	keyMachine    = "machine"
+	keyBaseline   = "baseline_unit"
 )
 
 // Config is the part of the configuration the service and the runner need.
@@ -206,6 +209,14 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
 	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, outputs: d.Outputs}, r
+}
+
+// SummarizeJob is Summarize with what only the daemon knows about a job that is active: the
+// pause it was asked for and has not taken yet.
+func (s *Service) SummarizeJob(ctx context.Context, j *domain.Job) JobSummary {
+	sum := Summarize(j)
+	sum.PausePending = s.pausePending(ctx, j)
+	return sum
 }
 
 // JobDetail is a job with its cleaned spans.
@@ -869,6 +880,9 @@ type JobSummary struct {
 	Lease string `json:"lease,omitempty"`
 	// Worker: for a job whose engine has a worker on a peer, where its lease stands.
 	Worker *domain.WorkerBrief `json:"worker,omitempty"`
+	// PausePending: set by the job list only, for a running or installing job with a graceful
+	// pause that has not happened yet (see JobDetail).
+	PausePending *domain.PausePending `json:"pause_pending,omitempty"`
 }
 
 // Summarize builds the short form of a job.

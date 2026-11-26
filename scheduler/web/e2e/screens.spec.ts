@@ -152,6 +152,13 @@ test("screens", async ({ browser }) => {
     await s.waitJob("holder", "paused");
     await s.submit(jobDoc("waits-for-holder", "baseline", 0, "--spans", "2"));
     await take("i-main-lane-held");
+    // the same paused job, with the "Release the server" button: on the paused row and on the job page
+    await take("i2-release-the-server", "", async (p) => { await p.locator("[data-card='paused-jobs']").scrollIntoViewIfNeeded(); await expect(p.locator("[data-action='release-server']")).toBeVisible(); });
+    await take("i3-release-the-server-job", "#/job/holder", async (p) => { await expect(p.locator("[data-action='release-server']")).toBeVisible(); });
+    await take("i4-release-the-server-confirm", "", async (p) => {
+      await p.locator("[data-action='release-server']").click();
+      await expect(p.locator("[data-card='release-confirm']")).toBeVisible();
+    });
     await s.api("POST", "/v1/jobs/holder/cancel");
     await s.api("POST", "/v1/jobs/waits-for-holder/cancel");
     await s.seedFinished(125);

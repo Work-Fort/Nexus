@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { api, type QueueEntry } from "./api";
 import { viewing } from "./machine";
-import { PauseControls, resumePaused } from "./Pause";
+import { PauseControls, ReleaseServer, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
@@ -1062,6 +1062,7 @@ function PausedJobs() {
                             </span>
                           }
                         >
+                          <ReleaseServer job={job} />
                           <void-button data-action="resume-job" size="sm" variant="filled" color="info" on:void-click={() => resume(job.id)}>
                             Resume
                           </void-button>

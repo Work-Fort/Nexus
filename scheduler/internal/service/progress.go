@@ -223,6 +223,12 @@ type PauseResult struct {
 	// RestartsStep: the tool cannot resume, so the whole step starts again on resume.
 	LosesUnit    bool `json:"loses_unit"`
 	RestartsStep bool `json:"restarts_step"`
+	// Release: the job was already paused holding its server and is asked to give it up (the
+	// runner stops the engine or server and restores what the queue restores when it yields;
+	// the job stays paused with server yield). Already: it was paused with server yield (or
+	// is a background job, which holds none), so nothing was done.
+	Release bool `json:"release,omitempty"`
+	Already bool `json:"already,omitempty"`
 }
 
 // PauseJob asks the runner to pause the job it is running. mode is graceful (the
@@ -244,8 +250,11 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	if job.State.Terminal() {
 		return nil, domain.ErrAlreadyFinished
 	}
-	if job.Spec.Lease != nil || job.Spec.Server.Worker != nil {
-		return nil, &domain.ValidationError{Problems: []string{"a job with a worker cannot be paused: its worker holds the other machine's main lane while it lives (cancel it instead)"}}
+	if job.Spec.Lease != nil {
+		return nil, &domain.ValidationError{Problems: []string{"a lease cannot be paused: its head releases it (cancel it instead)"}}
+	}
+	if job.State == domain.JobPaused && server == domain.ServerYield {
+		return s.releasePaused(ctx, job, mode)
 	}
 	cur := -1
 	for i, rec := range job.Run.Steps {
@@ -291,6 +300,42 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	}
 	s.log.Info("job pause requested", "job", id, "mode", mode, "server", server)
 	s.runner.pauseWakeJob(job)
+	s.changes.bump()
+	return res, nil
+}
+
+// releasePaused lets a job that is paused and holds its server give it up: pause-job --yield on
+// a paused job. The runner does it (see releaseHeld), through the same steps as a pause that
+// yields when it lands; the job stays paused, now with server yield, so a resume brings its
+// server back as the resume of a yield-paused job does.
+func (s *Service) releasePaused(ctx context.Context, job *domain.Job, mode string) (*PauseResult, error) {
+	lane := job.Spec.LaneName()
+	res := &PauseResult{Job: job.ID, Mode: mode, Server: domain.ServerYield, Lane: lane}
+	if p := job.Run.Pause; p != nil {
+		res.Step = p.Step
+	}
+	switch {
+	case lane == domain.LaneBackground:
+		res.Already = true
+		res.Message = "the job is already paused and a background job holds no server: nothing to release; " + domain.PauseMessage(lane, domain.ServerYield)
+		return res, nil
+	case job.Run.Pause != nil && job.Run.Pause.Server == domain.ServerYield:
+		res.Already = true
+		res.Message = "the job is already paused with server yield: the server is not held, nothing to release; " + domain.PauseMessage(lane, domain.ServerYield)
+		return res, nil
+	case job.CancelRequested:
+		return nil, &domain.ValidationError{Problems: []string{"the job is being cancelled: its server is released with it"}}
+	}
+	if _, want, _ := s.store.GetSetting(ctx, keyJobResume+job.ID); want {
+		return nil, &domain.ValidationError{Problems: []string{"the job is asked to resume and runs next: take the server away from it by pausing it again once it runs"}}
+	}
+	if err := s.store.SetSetting(ctx, keyJobRelease+job.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return nil, err
+	}
+	res.Release = true
+	res.Message = "the server is released: " + domain.PauseMessage(lane, domain.ServerYield) + "; the job stays paused until resume-job"
+	s.log.Info("job server release requested", "job", job.ID)
+	s.runner.wake()
 	s.changes.bump()
 	return res, nil
 }

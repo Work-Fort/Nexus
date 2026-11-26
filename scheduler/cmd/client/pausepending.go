@@ -34,7 +34,18 @@ func PauseLine(job []byte, now time.Time) string {
 	if json.Unmarshal(job, &j) != nil || j.P == nil {
 		return ""
 	}
-	p := j.P
+	return pauseWords(j.P, now, false)
+}
+
+// PauseNote is the same note, compact, for a line of "nexus list": no estimate and no hint.
+func PauseNote(p *domain.PausePending, now time.Time) string {
+	if p == nil {
+		return ""
+	}
+	return pauseWords(p, now, true)
+}
+
+func pauseWords(p *domain.PausePending, now time.Time, compact bool) string {
 	clock := func(t time.Time) string { return t.Local().Format("15:04") }
 	line := fmt.Sprintf("Pausing (%s) since %s, %s", p.Server, clock(p.PauseRequestedAt), spanWords(now.Sub(p.PauseRequestedAt)))
 	started := ""
@@ -71,9 +82,12 @@ func PauseLine(job []byte, now time.Time) string {
 		if p.CurrentTask != "" && p.Total > 0 {
 			wait += fmt.Sprintf(" (%d of %d done)", p.Done, p.Total)
 		}
-		if p.TaskSecondsEstimate != nil {
+		if p.TaskSecondsEstimate != nil && !compact {
 			wait += fmt.Sprintf(" · estimate: units took about %s each so far", spanWords(time.Duration(*p.TaskSecondsEstimate*float64(time.Second))))
 		}
+	}
+	if compact {
+		return line + " · " + wait
 	}
 	return line + " · " + wait + " · use pause-job --now to stop it now"
 }

@@ -246,6 +246,9 @@ func TestPendingPauseIsShown(t *testing.T) {
 	if out, _ := d.CLI("status"); !strings.Contains(out, "Pausing (yield) since ") {
 		t.Errorf("status of the queue: %s", out)
 	}
+	if out, _ := d.CLI("list"); !strings.Contains(out, "pw: Pausing (yield) since ") || !strings.Contains(out, " · waiting for span ") || strings.Contains(out, "use pause-job --now") {
+		t.Errorf("list of the jobs: %s", out)
+	}
 	_, job := d.API("GET", "/v1/jobs/pw", "")
 	p, _ := job["pause_pending"].(map[string]any)
 	if p == nil || p["mode"] != "graceful" || p["server"] != "yield" || p["wait"] != "unit" || p["pause_requested_at"] == nil || p["current_task_started_at"] == nil || p["total"] != 30.0 {

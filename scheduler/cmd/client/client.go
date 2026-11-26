@@ -223,19 +223,20 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 			var page struct {
 				Jobs []struct {
 					jobView
-					Server       string       `json:"server"`
-					ServedModels []string     `json:"served_models"`
-					EngineStop   string       `json:"engine_stop"`
-					Lane         string       `json:"lane"` // "" is the main lane
-					Kind         string       `json:"kind"` // the job's own usage kind, "" when it set none
-					Steps        int          `json:"steps"`
-					StepsDone    int          `json:"steps_done"`
-					SubmittedAt  time.Time    `json:"submitted_at"`
-					StartedAt    *time.Time   `json:"started_at"`
-					FinishedAt   *time.Time   `json:"finished_at"`
-					WaitingFor   string       `json:"waiting_for"`
-					Lease        string       `json:"lease"`
-					Worker       *workerBrief `json:"worker"`
+					Server       string               `json:"server"`
+					ServedModels []string             `json:"served_models"`
+					EngineStop   string               `json:"engine_stop"`
+					Lane         string               `json:"lane"` // "" is the main lane
+					Kind         string               `json:"kind"` // the job's own usage kind, "" when it set none
+					Steps        int                  `json:"steps"`
+					StepsDone    int                  `json:"steps_done"`
+					SubmittedAt  time.Time            `json:"submitted_at"`
+					StartedAt    *time.Time           `json:"started_at"`
+					FinishedAt   *time.Time           `json:"finished_at"`
+					WaitingFor   string               `json:"waiting_for"`
+					Lease        string               `json:"lease"`
+					Worker       *workerBrief         `json:"worker"`
+					PausePending *domain.PausePending `json:"pause_pending"`
 				} `json:"jobs"`
 				Total int `json:"total"`
 			}
@@ -275,6 +276,11 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 					j.StepsDone, j.Steps, when.UTC().Format("2006-01-02 15:04:05"), problem, waitingColumn(j.WaitingFor, j.Lease, j.Worker))
 			}
 			_ = tw.Flush()
+			for _, j := range page.Jobs {
+				if note := PauseNote(j.PausePending, time.Now()); note != "" {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", j.ID, note)
+				}
+			}
 			if page.Total > len(page.Jobs) {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "(%d of %d jobs; use --limit and --offset)\n", len(page.Jobs), page.Total)
 			}
@@ -343,7 +349,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 		}}
 
 	var pauseNow, pauseYield bool
-	pauseJob := &cobra.Command{Use: "pause-job ID", Short: "Pause the running job; it keeps its results until resume-job or cancel", Args: cobra.ExactArgs(1),
+	pauseJob := &cobra.Command{Use: "pause-job ID", Short: "Pause the running job; it keeps its results until resume-job or cancel (--yield on a paused job releases its server)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			server := "hold"
 			if pauseYield {
@@ -353,6 +359,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				Job, Step, Wait, Server, Message string
 				LosesUnit                        bool `json:"loses_unit"`
 				RestartsStep                     bool `json:"restarts_step"`
+				Release, Already                 bool
 			}
 			path := fmt.Sprintf("/v1/jobs/%s/pause?now=%t&server=%s", url.PathEscape(args[0]), pauseNow, server)
 			if err := c().JSON(cmd.Context(), http.MethodPost, path, nil, &r); err != nil {
@@ -360,6 +367,10 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 			}
 			out := cmd.OutOrStdout()
 			switch {
+			case r.Already:
+				_, _ = fmt.Fprintf(out, "%s is already paused and holds no server: nothing to release\n", r.Job)
+			case r.Release:
+				_, _ = fmt.Fprintf(out, "releasing the server of paused job %s: the engine or server is stopped and the baseline restored; the job stays paused (resume-job brings the server back)\n", r.Job)
 			case r.RestartsStep:
 				_, _ = fmt.Fprintf(out, "pausing %s now: step %s is stopped; its tool cannot resume, so the step starts from the beginning on resume\n", r.Job, r.Step)
 			case r.LosesUnit:
@@ -377,7 +388,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 			return nil
 		}}
 	pauseJob.Flags().BoolVar(&pauseNow, "now", false, "stop at once; the unit in flight is lost")
-	pauseJob.Flags().BoolVar(&pauseYield, "yield", false, "restore the baseline and let other jobs run while this one is paused (default: hold the server)")
+	pauseJob.Flags().BoolVar(&pauseYield, "yield", false, "restore the baseline and let other jobs run while this one is paused (default: hold the server); on a job already paused with its server held, release the server")
 
 	resumeJob := &cobra.Command{Use: "resume-job ID", Short: "Resume a paused job (or take back a pause that has not happened yet)", Args: cobra.ExactArgs(1),
 		Long: `Resume a paused job, or take back a pause that has not happened yet.

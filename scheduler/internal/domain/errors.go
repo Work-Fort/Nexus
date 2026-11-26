@@ -14,7 +14,7 @@ var (
 	ErrAlreadyFinished   = errors.New("job is already finished")
 	ErrNotRequeueable    = errors.New("only a failed or cancelled job can be requeued")
 	ErrNoBaseline        = errors.New("baseline unit text is not known yet")
-	ErrNotRunning        = errors.New("the job is not running a step or installing its server; only a job with a running step or an install can be paused")
+	ErrNotRunning        = errors.New("the job is not running a step or installing its server; only a job with a running step or an install can be paused, and a job paused with its server held can be released (pause-job --yield)")
 	ErrNotPaused         = errors.New("the job is not paused")
 	ErrPauseNotResumable = errors.New("the running step's tool is not marked resumable: it can only be paused at once (--now), and the step then starts from the beginning on resume")
 	ErrBadPause          = errors.New("the server choice of a pause is hold or yield")

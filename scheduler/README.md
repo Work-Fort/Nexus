@@ -775,8 +775,23 @@ meanwhile.
   `released` or `failed`, where the engine reached the worker, and, once the lease is over, the
   peripheral's account (how the worker stopped, the seconds it held the lane, its energy, its
   journal). The worker's journal is saved in the job's results directory as `worker-journal.log`.
-- A job with a worker cannot be paused. Two machines that take each other's workers are not
-  supported (each could wait for the other's lane).
+- Two machines that take each other's workers are not supported (each could wait for the
+  other's lane).
+
+### When something fails, pauses or restarts
+
+| What happens | What the lease and the job do |
+|---|---|
+| The **peripheral's daemon restarts** and is back within the time-to-live | The lease job is taken over like any job that a restart interrupts (the worker is kept when it still answers, else started again). The head's heartbeats find it again, `unreachable` clears, and the head's job goes on. Nothing is failed. |
+| The **head's daemon restarts** and is back within the time-to-live | The head takes over its own job, finds the lease it holds in its record (one lease per job, no second one) and heartbeats it again. |
+| The **peripheral is gone for longer than the time-to-live** (reboot, power) | The head's job fails with `worker_unavailable` (the detail says the peer's daemon did not answer), its engine stopped. When the peripheral comes back, the lease job it finds is not renewed: it ends as `lease_expired`, or as released when the head can reach it first. There is **no automatic retry**: `requeue-job` makes a new job (`ID.r2`) with a new lease (`ID.r2.w`). |
+| **Cancel** of the head's job | The head stops its engine and then releases the lease at once: the peripheral stops the worker and restores its baseline in seconds (the lease job ends `done`), not after the time-to-live. |
+| **Pause, holding the server** (the default; graceful or `--now`) | The engine stays up, so the lease and the worker stay. The head keeps heartbeating through the pause, as long as it lasts: the peripheral's lane stays held. |
+| **Pause with `--yield`** (graceful or `--now`), a tool's `yield_exits`, or `--yield` on a job already paused | The head's engine goes down, so the lease is released: the peripheral stops the worker and its lane is free for others. The job's worker line says `released`. |
+| **Resume** of a job that yielded | The job is back in line; the head asks for a **new lease** (id `ID.w2`, then `.w3`; `transitions` counts them) and the job runs again when the worker answers. While it waits it stays paused and says it waits for the peer's lane. If the lane is not free in `grant_wait_min`, or the peer does not answer in `retry_window_min`, the job fails with `worker_lane_timeout` or `worker_unavailable`. A cancel while it waits withdraws the lease. |
+
+The journal of the worker, `worker-journal.log`, holds the journals of all the job's leases, one
+after the other.
 
 ### Configuration
 
@@ -1147,7 +1162,7 @@ nexus usage intervals [--csv|--json]   the raw ledger, one row per interval
 nexus usage backfill         rebuild the ledger's history from the job records (approximate)
 nexus reserve --owner O --minutes N [--grace M] [--hold-background] [--note TEXT]   keep the main lane for one owner
 nexus reserve [--cancel]     show the reservation; --cancel ends it
-nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its results
+nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its results (--yield on a paused job releases its held server)
 nexus resume-job ID          resume a paused job (or take back a pause that has not happened yet)
 nexus version                this program's build
 nexus daemon stop [--with-job]   stop the daemon; a running step is left for the next one unless --with-job
@@ -1448,7 +1463,10 @@ ID` pauses the **job that is running**, part-way, and keeps its results:
   that runs several tasks at once names none. The field is gone once the job is paused or the pause
   is taken back. `nexus status [ID]` prints on stderr, for example `Pausing (yield) since 10:42,
   1 h 12 min · waiting for span 5 of 36 started 09:58 · use pause-job --now to stop it now`, and
-  the page shows the same line on the job's header and the running card.
+  the page shows the same line on the job's header and the running card. `nexus list` shows
+  the same note, compact (no estimate and no hint), on a line of its own under the table, as
+  `ID: Pausing (yield) since 10:42, 1 h 12 min · waiting for span 5 of 36`; the job list's JSON
+  (`GET /v1/jobs`) carries `pause_pending` for such a job.
 - **`--now`.** The step is stopped at once. The unit in flight is lost and is done again on
   resume; the confirmation says so.
 - Only tools marked `resumable` can be paused mid-step. For any other tool a graceful
@@ -1494,13 +1512,27 @@ While a job is paused, the server is either held or yielded, chosen per pause:
 - **`--yield`:** the baseline is restored and other jobs run. The variant is installed again
   on resume.
 
+**Releasing a held server.** A job that is already paused holding its server can give it up later:
+`pause-job ID --yield` on it (REST `POST /v1/jobs/ID/pause?server=yield`, MCP `job_pause` with
+`server` yield; the page's **Release the server** button, with a confirmation, on the paused job's
+row and on its page). The runner then does what a pause that yields does when it lands: the engine
+or server is stopped, the baseline (or the idle state) is restored, the ledger records the lane
+free, and other jobs run. The job stays `paused`, now with server `yield`, so `resume-job` brings
+it back in its turn and installs its server again, as for any job paused with `--yield`. The answer
+has `release: true`. On a job already paused with `--yield` (or a background job, which holds
+nothing) it changes nothing and succeeds with `already: true`. It is refused for a job that is asked
+to resume (it runs next) and for any state other than a running step, an install, or a paused job
+with its server held; the error says what is allowed. This is the way to free the GPU, or to
+prepare a planned reboot, without cancelling a paused job.
+
 **During the install.** A job that is installing its server (before its first step) can be paused
 too. The install is finished, not stopped, and the job pauses before its first step: with hold the
 variant stays installed and the main lane is held; with `--yield` the baseline is restored. The
 answer says "paused during install" and has `wait: "install"`. Resume starts the first unfinished step
 normally, reinstalling the server if the job needs it. A pending job (not yet installing) is still
 refused, and so is a job that is neither running a step nor installing: the error says "the job is not
-running a step or installing its server".
+running a step or installing its server; only a job with a running step or an install can be paused,
+and a job paused with its server held can be released (pause-job --yield)".
 
 **Resuming.** The two cases differ:
 

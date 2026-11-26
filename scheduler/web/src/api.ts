@@ -264,6 +264,8 @@ export interface PauseResult {
   wait?: string;
   loses_unit: boolean;
   restarts_step: boolean;
+  release?: boolean; // the job was paused holding its server and is asked to release it
+  already?: boolean; // the job was paused without a held server: nothing was done
 }
 
 export interface ResumeResult {
