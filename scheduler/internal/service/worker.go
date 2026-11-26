@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -154,12 +155,18 @@ func (w *workers) machinePart() string {
 
 func (w *workers) holder(job string) string { return w.machinePart() + "/" + job }
 
-// leaseID is the id of the lease job on the peripheral: the head's job id with a suffix.
-func leaseID(job string) string {
-	if len(job) > 46 {
-		job = job[:46]
+// leaseID is the id of the lease job on the peripheral: the head's job id with a suffix. The
+// first lease of a job ends in ".w"; the one taken after a pause that yielded the server is
+// ".w2", then ".w3" (the peripheral keeps each lease as a job of its own, so an id is never reused).
+func leaseID(job string, transitions int) string {
+	suffix := ".w"
+	if transitions > 0 {
+		suffix += strconv.Itoa(transitions + 1)
 	}
-	return job + ".w"
+	if len(job) > 48-len(suffix) {
+		job = job[:48-len(suffix)]
+	}
+	return job + suffix
 }
 
 func (w *workers) load(ctx context.Context, id string) *domain.WorkerRun {
@@ -231,6 +238,25 @@ func (w *workers) tickN(ctx context.Context, n int) {
 	if err != nil {
 		return
 	}
+	// A job paused with its server yielded, and asked to resume, waits for a new lease like a
+	// pending job; a job paused holding its server keeps its lease and its heartbeat.
+	paused, _, err := r.store.ListJobs(ctx, domain.JobFilter{Lane: domain.LaneMain, Limit: 50, States: []domain.JobState{domain.JobPaused}})
+	if err != nil {
+		return
+	}
+	var held []*domain.Job
+	for _, j := range paused {
+		if j.Spec.Server.Worker == nil || j.CancelRequested {
+			continue
+		}
+		if yieldedPause(j) {
+			if _, want, _ := r.store.GetSetting(ctx, keyJobResume+j.ID); want {
+				pending = append(pending, j)
+			}
+		} else {
+			held = append(held, j)
+		}
+	}
 	outstanding := false
 	var next *domain.Job
 	for _, j := range pending {
@@ -239,14 +265,22 @@ func (w *workers) tickN(ctx context.Context, n int) {
 		}
 		wr := j.Run.Worker
 		switch {
-		case wr == nil:
-			if next == nil {
+		case wr == nil || wr.Lease != "" && workerOver(wr) && j.State == domain.JobPaused:
+			if next == nil || domain.RunsBefore(j, next, "") {
 				next = j
 			}
+		case wr.ReleasedAt != nil && j.State == domain.JobPaused:
+			outstanding = true // the last lease is still being released
 		case wr.Lease == "":
 			outstanding = true
 			w.request(ctx, j)
 		default:
+			outstanding = true
+			w.follow(ctx, j)
+		}
+	}
+	for _, j := range held {
+		if wr := j.Run.Worker; wr != nil && wr.Lease != "" && !workerOver(wr) {
 			outstanding = true
 			w.follow(ctx, j)
 		}
@@ -271,6 +305,11 @@ func (w *workers) tickN(ctx context.Context, n int) {
 	}
 }
 
+// yieldedPause reports whether a paused job gave its server up.
+func yieldedPause(j *domain.Job) bool {
+	return j.State == domain.JobPaused && j.Run.Pause != nil && j.Run.Pause.Server == domain.ServerYield
+}
+
 // workerOver reports whether a lease needs nothing more from the head.
 func workerOver(wr *domain.WorkerRun) bool {
 	return wr.State == domain.WorkerReleased || wr.State == domain.WorkerFailed && wr.Final != nil
@@ -292,7 +331,12 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 	if ttlS < int(domain.MinLeaseTTL/time.Second) {
 		ttlS = 0 // the peripheral's own default
 	}
-	id, holder := leaseID(j.ID), w.holder(j.ID)
+	// the lease after a pause that yielded the server is a new one, with an id of its own
+	gen := 0
+	if old := j.Run.Worker; old != nil && old.Lease != "" && workerOver(old) {
+		gen = old.Transitions + 1
+	}
+	id, holder := leaseID(j.ID, gen), w.holder(j.ID)
 	doc, err := domain.LeaseDoc(link, j.Spec.Server.Worker, id, "lease-"+w.machinePart(), holder, ttlS, "")
 	if err != nil {
 		w.failPending(ctx, j, domain.CodeInvalidJob, err.Error())
@@ -303,6 +347,9 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 	switch {
 	case err == nil:
 		w.mod(ctx, j.ID, func(wr *domain.WorkerRun) bool {
+			if wr.Lease != "" && workerOver(wr) {
+				*wr = domain.WorkerRun{Transitions: gen}
+			}
 			if wr.RequestedAt == nil {
 				wr.RequestedAt = &now
 			}
@@ -317,6 +364,9 @@ func (w *workers) request(ctx context.Context, j *domain.Job) {
 	default: // unreachable: retry within the window
 		var since time.Time
 		w.mod(ctx, j.ID, func(wr *domain.WorkerRun) bool {
+			if wr.Lease != "" && workerOver(wr) {
+				*wr = domain.WorkerRun{Transitions: gen}
+			}
 			if wr.RequestedAt == nil {
 				wr.RequestedAt = &now
 			}
@@ -367,7 +417,7 @@ func (w *workers) follow(ctx context.Context, j *domain.Job) {
 		return // released (the head's own doing) or over: its end is not news
 	}
 	st, err := w.look(ctx, wr.Peer, wr.Lease, j.ID)
-	pending := j.State == domain.JobPending
+	pending := j.State == domain.JobPending || yieldedPause(j) // it waits for a lease, it does not hold one
 	now := time.Now().UTC()
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
@@ -483,7 +533,7 @@ func (w *workers) failPending(ctx context.Context, j *domain.Job, code, detail s
 	now := time.Now().UTC()
 	// the error goes on the job before its state changes, so that whoever sees it failed sees why
 	fresh, err := r.store.GetJob(ctx, j.ID)
-	if err != nil || fresh.State != domain.JobPending {
+	if err != nil || (fresh.State != domain.JobPending && !yieldedPause(fresh)) {
 		return
 	}
 	fresh.FinishedAt, fresh.Error, fresh.Run.ErrorDetail = &now, code, detail
@@ -498,6 +548,7 @@ func (w *workers) failPending(ctx context.Context, j *domain.Job, code, detail s
 		rec.State, rec.Error, rec.Detail = domain.WorkerFailed, code, detail
 		return true
 	})
+	_ = r.store.DeleteSetting(ctx, keyJobResume+j.ID)
 	r.log.Info("job finished", "job", j.ID, "state", "failed", "error", code)
 	r.rec.JobFinished(domain.JobFailed.String())
 	r.notify(ctx, fresh.Spec.Notify.Topic, "job failed "+j.ID, map[string]any{"job": j.ID, "state": "failed", "error": code, "error_detail": detail}, 4)
@@ -522,15 +573,27 @@ func (w *workers) release(ctx context.Context, j *domain.Job) {
 	w.settle(ctx, j, wr, 20*time.Second)
 }
 
+// yielded releases the lease of a job that has just given its server up (a pause that yields,
+// a tool's yield exit): the head's engine is down, so the peripheral takes the worker down and
+// its lane is free for others. Resuming the job takes a new lease.
+func (r *Runner) yielded(work context.Context, job *domain.Job) {
+	if r.wk != nil && job.Spec.Server.Worker != nil {
+		r.wk.release(work, job)
+	}
+}
+
 // settleEnded looks at the jobs that ended with a lease that is not settled (the peer was
 // away when the job ended, or the daemon stopped meanwhile) and settles them.
 func (w *workers) settleEnded(ctx context.Context) {
 	jobs, _, err := w.r.store.ListJobs(ctx, domain.JobFilter{Lane: domain.LaneMain, Limit: 50,
-		States: []domain.JobState{domain.JobDone, domain.JobFailed, domain.JobCancelled}})
+		States: []domain.JobState{domain.JobDone, domain.JobFailed, domain.JobCancelled, domain.JobPaused}})
 	if err != nil {
 		return
 	}
 	for _, j := range jobs {
+		if j.State == domain.JobPaused && (!yieldedPause(j) || j.Run.Worker == nil || j.Run.Worker.ReleasedAt == nil) {
+			continue // only a lease a yield released and that is not settled yet
+		}
 		if wr := j.Run.Worker; wr != nil && wr.Lease != "" && !workerOver(wr) && wr.State != domain.WorkerReleased {
 			w.release(ctx, j)
 		}
@@ -593,7 +656,7 @@ func (w *workers) recordFinal(ctx context.Context, j *domain.Job, wr *domain.Wor
 		cancel()
 		if err == nil {
 			final.JournalLines = strings.Count(text, "\n")
-			if werr := w.r.writeWorkerJournal(j, text); werr != nil {
+			if werr := w.r.writeWorkerJournal(j, text, wr.Transitions > 0); werr != nil {
 				w.r.log.Warn("the worker's journal could not be saved", "job", j.ID, "error", errText(werr))
 				final.JournalSaved = false
 			}
@@ -618,12 +681,27 @@ func (w *workers) recordFinal(ctx context.Context, j *domain.Job, wr *domain.Wor
 // workerJournalFile is where a job keeps the journal of its worker.
 const workerJournalFile = "worker-journal.log"
 
-func (r *Runner) writeWorkerJournal(j *domain.Job, text string) error {
+// writeWorkerJournal saves the journal of a lease. The journal of a job that took a second lease
+// (after a pause that yielded the server) goes after the first one's.
+func (r *Runner) writeWorkerJournal(j *domain.Job, text string, appendTo bool) error {
 	dir := r.jobDir(j.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, workerJournalFile), []byte(text), 0o644)
+	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	if appendTo {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_APPEND
+		text = "\n--- the worker of the next lease: the journal of the one before ends above ---\n" + text
+	}
+	f, err := os.OpenFile(filepath.Join(dir, workerJournalFile), flags, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(text); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // ---- the runner's part ---------------------------------------------------------------------------

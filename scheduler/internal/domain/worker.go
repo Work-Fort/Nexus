@@ -140,6 +140,9 @@ type WorkerRun struct {
 	Lease  string `json:"lease"`
 	Holder string `json:"holder"`
 	State  string `json:"state"`
+	// Transitions counts how many times the job took a new lease after the first (a pause that
+	// yielded the server released the lease; the resume took another).
+	Transitions int `json:"transitions,omitempty"`
 	// Address is where the engine reached the worker.
 	Address     string     `json:"address,omitempty"`
 	RequestedAt *time.Time `json:"requested_at,omitempty"`

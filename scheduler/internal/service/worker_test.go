@@ -399,13 +399,9 @@ func TestCancelReleasesTheLease(t *testing.T) {
 	waitFor(t, "the record", func() bool { w := p.worker("hj"); return w != nil && w.Final != nil })
 }
 
-// A job with a worker cannot be paused, and a daemon with no such peer refuses the document.
-func TestWorkerJobCannotBePausedOrSubmittedWithoutAPeer(t *testing.T) {
+// A daemon with no such peer refuses a document with a worker.
+func TestWorkerJobCannotBeSubmittedWithoutAPeer(t *testing.T) {
 	p := newPair(t)
-	p.headJob("hj", headOK, "--spans", "2")
-	if _, err := p.head.svc.PauseJob(context.Background(), "hj", "", ""); err == nil || !strings.Contains(err.Error(), "worker") {
-		t.Errorf("pause: %v", err)
-	}
 	p.head.peers = nil
 	p.head.build()
 	if _, err := p.head.svc.Submit(context.Background(), []byte(p.head.doc("nopeer", headOK, 0, "fake", "--spans", "1"))); err == nil || !strings.Contains(err.Error(), "no peer") {
