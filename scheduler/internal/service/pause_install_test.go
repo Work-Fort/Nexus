@@ -58,6 +58,7 @@ func TestPauseDuringInstallWithYield(t *testing.T) {
 	e.add("pi", ram16, 5, "--spans", "2")
 	stop := e.startRunner()
 	defer stop()
+	defer e.holdInstall(false) // a failed test must not leave the install held: stop waits for the runner
 	e.waitState("pi", domain.JobInstalling)
 
 	res, err := e.svc.PauseJob(ctx, "pi", "", domain.ServerYield)
@@ -104,6 +105,7 @@ func TestPauseDuringInstallWithHold(t *testing.T) {
 	e.add("pi", ram16, 5, "--spans", "2")
 	stop := e.startRunner()
 	defer stop()
+	defer e.holdInstall(false) // a failed test must not leave the install held: stop waits for the runner
 	e.waitState("pi", domain.JobInstalling)
 
 	res, err := e.svc.PauseJob(ctx, "pi", "", "")
@@ -141,4 +143,28 @@ func TestPauseOfAPendingJobIsStillRefused(t *testing.T) {
 	if _, err := e.svc.PauseJob(context.Background(), "pp", "", ""); !errors.Is(err, domain.ErrNotRunning) {
 		t.Errorf("pause of a pending job: %v, want ErrNotRunning", err)
 	}
+}
+
+// A job the store shows as installing can be paused at once: the runner knows the job is its
+// current one before the state is written, so a pause asked in the instant the state appears is
+// not refused as not running.
+func TestPauseAsSoonAsTheJobShowsInstalling(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.holdInstall(true)
+	e.add("pi", ram16, 5, "--spans", "2")
+	stop := e.startRunner()
+	defer stop()
+	defer e.holdInstall(false) // a failed test must not leave the install held: stop waits for the runner
+	deadline := time.Now().Add(30 * time.Second)
+	for e.job("pi").State != domain.JobInstalling { // no sleep: the pause comes in the same instant
+		if time.Now().After(deadline) {
+			t.Fatalf("pi never installs; runner log:\n%s", e.logs.String())
+		}
+	}
+	if _, err := e.svc.PauseJob(ctx, "pi", "", ""); err != nil {
+		t.Fatalf("pause of a job that shows installing: %v", err)
+	}
+	e.holdInstall(false)
+	e.waitState("pi", domain.JobPaused)
 }

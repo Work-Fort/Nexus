@@ -1419,6 +1419,9 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 		for i, s := range job.Spec.Steps {
 			job.Run.Steps = append(job.Run.Steps, domain.StepResult{Name: domain.StepName(i, s), Tool: s.Tool})
 		}
+		// The runner holds the job before its state says installing: a pause or another call
+		// that sees the state must find the job held (PauseJob asks holdsJob).
+		r.setCurrent(job.ID, domain.JobInstalling.String(), "")
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
 			return nil // cancelled between the query and the start: nothing to do
 		}

@@ -40,6 +40,10 @@ function StepLog(props: { job: JobDetail }) {
   const [following, setFollowing] = createSignal(false);
   let box: HTMLPreElement | undefined;
   let abort: AbortController | undefined;
+  // the follow of this step just ended: its note says so, and the outcome change that comes
+  // with the end of the step (before or after the stream ends, whichever the network is first
+  // with) does not load the log again over it
+  let followedStep = "";
   const steps = () => props.job.run.steps ?? [];
   const outcome = () => steps().find((s) => s.name === step())?.outcome ?? "";
 
@@ -52,6 +56,7 @@ function StepLog(props: { job: JobDetail }) {
   const load = async () => {
     if (!step()) return;
     stopFollow();
+    followedStep = "";
     setError("");
     try {
       const r = await api.stepLog(props.job.id, step(), TAIL);
@@ -78,7 +83,10 @@ function StepLog(props: { job: JobDetail }) {
         setText((old) => (old + t).slice(-KEEP));
         if (near) toEnd();
       }, ac.signal);
-      if (abort === ac) setNote("The follow ended: the step is over, or the log did not grow for a while.");
+      if (abort === ac) {
+        setNote("The follow ended: the step is over, or the log did not grow for a while.");
+        followedStep = step();
+      }
     } catch (e) {
       if (abort === ac) setError((e as ApiError).message);
     }
@@ -89,7 +97,16 @@ function StepLog(props: { job: JobDetail }) {
   };
   onCleanup(stopFollow);
   // load when the step is chosen, and again when its outcome changes (not while following)
-  createEffect(on([step, outcome], () => void (following() ? undefined : load())));
+  createEffect(
+    on([step, outcome], () => {
+      if (following()) return;
+      if (followedStep && followedStep === step()) {
+        followedStep = ""; // the follow's own end is on the page: the step's outcome changing is not news
+        return;
+      }
+      void load();
+    }),
+  );
 
   return (
     <div class="ls-tab" data-field="step-log-tab">

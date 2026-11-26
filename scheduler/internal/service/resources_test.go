@@ -154,9 +154,16 @@ func TestResourceWakeThenReady(t *testing.T) {
 	if w[0].Seconds < 0.9 {
 		t.Errorf("waited %.2f s, want about 1 s", w[0].Seconds)
 	}
-	// the wait is install time, not running time
-	if j.Run.RanSeconds > w[0].Seconds-0.3 {
-		t.Errorf("ran %.2f s with a wait of %.2f s: the wait counted as running time", j.Run.RanSeconds, w[0].Seconds)
+	// The wait is install time, not running time. The wait runs beside the install, and running
+	// time (the install and the steps) runs one after the other inside the job, so it cannot be
+	// longer than the job's wall time; a wait counted as running time would add its whole length
+	// on top. Comparing with the wall time, not with a fixed number of seconds, holds however slow
+	// the machine is.
+	if j.StartedAt == nil || j.FinishedAt == nil {
+		t.Fatalf("job times: %v %v", j.StartedAt, j.FinishedAt)
+	}
+	if wall := j.FinishedAt.Sub(*j.StartedAt).Seconds(); j.Run.RanSeconds > wall+0.05 {
+		t.Errorf("ran %.2f s with a wait of %.2f s in %.2f s of wall time: the wait counted as running time", j.Run.RanSeconds, w[0].Seconds, wall)
 	}
 	if wakes, _, _ := rec.counts(); wakes != 1 {
 		t.Errorf("wakes counted: %d", wakes)

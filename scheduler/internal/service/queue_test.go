@@ -216,18 +216,23 @@ func TestWaitForChange(t *testing.T) {
 	if idle.Changed || idle.Seq != first.Seq || time.Since(start) < 140*time.Millisecond {
 		t.Errorf("nothing changed, yet: %+v after %v", idle, time.Since(start))
 	}
+	submitted := make(chan struct{})
 	go func() {
-		time.Sleep(100 * time.Millisecond)
+		defer close(submitted)
+		time.Sleep(100 * time.Millisecond) // lets the wait below begin; the test holds either way
 		_, _ = e.svc.Submit(ctx, []byte(e.doc("w1", base, 0, "fake")))
 	}()
-	start = time.Now()
 	got := e.svc.WaitChange(ctx, first.Seq, 20*time.Second)
-	if !got.Changed || got.Seq == first.Seq || time.Since(start) > 5*time.Second {
-		t.Errorf("a submit must end the wait: %+v after %v", got, time.Since(start))
+	if !got.Changed || got.Seq == first.Seq {
+		t.Errorf("a submit must end the wait: %+v", got)
 	}
+	// A submit writes more than once and the wait ends at the first write: what follows needs
+	// the submit finished, and the queue's counter is the counter once it is.
+	<-submitted
+	want := e.svc.WaitChange(ctx, 0, 0).Seq
 	q, err := e.svc.Queue(ctx)
-	if err != nil || q.Seq != got.Seq {
-		t.Errorf("queue seq %d, want %d (%v)", q.Seq, got.Seq, err)
+	if err != nil || q.Seq != want {
+		t.Errorf("queue seq %d, want %d (%v)", q.Seq, want, err)
 	}
 	for _, c := range []struct {
 		name string

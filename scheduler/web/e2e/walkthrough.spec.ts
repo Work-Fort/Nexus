@@ -2631,6 +2631,10 @@ test("49 job output: step log, follow, files, engine log", async ({ page }) => {
     await tab("engine").click();
     await expect(outputs.locator("[data-field='engine-log']")).toContainText("engine: ready");
     await shot(page, "49e-job-output-engine");
+    // leave the job before its engine is stopped: a page that shows the job while the engine goes
+    // asks for the journal of an engine that is just ending, and is rightly told it is not running
+    await go("#/job/out1");
+    await expect(tab("files")).toBeVisible();
     unlinkSync(hold2);
     await o.waitJob("out3", "done");
     const gone = await o.waitQueue("the engine is gone", (q) => !q.engine);
