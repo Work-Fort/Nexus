@@ -36,3 +36,16 @@ func TestPeerShortHostWarnings(t *testing.T) {
 		t.Error("accept_workers_from takes an address, not a short name")
 	}
 }
+
+// A link that is a host name without a dot is a warning too: the data path would go through the
+// resolver's search list. An address, a name with a domain and no link are not warned about.
+func TestPeerShortLinkWarning(t *testing.T) {
+	c := load(t, "listen: 127.0.0.1:8377\npeers:\n  list:\n    - {name: a, url: \"http://a.example.internal:8377\", link: periph}\n    - {name: b, url: \"http://b.example.internal:8377\", link: 10.0.0.2}\n    - {name: c, url: \"http://c.example.internal:8377\", link: periph.example.internal}\n    - {name: d, url: \"http://d.example.internal:8377\", link: \"fd00::2\"}\n    - {name: e, url: \"http://e.example.internal:8377\"}\n")
+	w := c.PeerWarnings()
+	if len(w) != 1 || !strings.Contains(w[0], "peers.list a: link \"periph\"") || !strings.Contains(w[0], "IP address") {
+		t.Fatalf("warnings %v", w)
+	}
+	if err := validCfg(c).validatePeers(); err != nil {
+		t.Errorf("a short link name is only a warning: %v", err)
+	}
+}

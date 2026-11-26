@@ -1272,6 +1272,9 @@ func (c *Config) PeerWarnings() []string {
 		if host, short := ShortHost(p.URL); short {
 			out = append(out, fmt.Sprintf("peers.list %s: url host %q has no domain: the resolver's search list may send it to another address; use a fully qualified name or an IP address", p.Name, host))
 		}
+		if shortName(p.Link) {
+			out = append(out, fmt.Sprintf("peers.list %s: link %q is a host name without a domain: the resolver's search list may send the data path to another address than the private link; use the link's IP address", p.Name, p.Link))
+		}
 	}
 	return out
 }
@@ -1316,10 +1319,13 @@ func ShortHost(raw string) (string, bool) {
 		return "", false
 	}
 	h := u.Hostname()
-	if h == "" || h == "localhost" || strings.Contains(h, ".") || net.ParseIP(h) != nil {
-		return h, false
-	}
-	return h, true
+	return h, shortName(h)
+}
+
+// shortName reports whether a host is a name with no dot: not empty, not an IP address and not
+// localhost.
+func shortName(h string) bool {
+	return h != "" && h != "localhost" && !strings.Contains(h, ".") && net.ParseIP(h) == nil
 }
 
 var kindNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
