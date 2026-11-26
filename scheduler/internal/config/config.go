@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1233,6 +1234,33 @@ func (c *Config) EngineWarnings() []string {
 		}
 	}
 	return out
+}
+
+// PeerWarnings lists what is allowed but fragile in peers.list: a peer whose url names a host
+// with no dot (not an address, not localhost). The resolver's search list can expand such a
+// name to another machine's address, often on the LAN rather than the VPN or overlay.
+func (c *Config) PeerWarnings() []string {
+	var out []string
+	for _, p := range c.Peers.List {
+		if host, short := ShortHost(p.URL); short {
+			out = append(out, fmt.Sprintf("peers.list %s: url host %q has no domain: the resolver's search list may send it to another address; use a fully qualified name or an IP address", p.Name, host))
+		}
+	}
+	return out
+}
+
+// ShortHost reports the host of an http(s) URL and whether it is a short name: no dot, and
+// neither an IP address nor localhost.
+func ShortHost(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	h := u.Hostname()
+	if h == "" || h == "localhost" || strings.Contains(h, ".") || net.ParseIP(h) != nil {
+		return h, false
+	}
+	return h, true
 }
 
 var kindNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)

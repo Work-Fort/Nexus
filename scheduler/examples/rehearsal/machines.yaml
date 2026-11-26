@@ -1,5 +1,6 @@
 # For the client (~/.config/nexus/machines.yaml): both daemons, named as their machine.name.
 default: rehearsal-head
 machines:
+  # addresses, not names: a short name would go through the resolver's search list
   - {name: rehearsal-head, url: "http://127.0.0.1:8377"}
   - {name: rehearsal-periph, url: "http://127.0.0.1:8378"}

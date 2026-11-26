@@ -173,9 +173,15 @@ ledger and configuration. A client lists them in `~/.config/nexus/machines.yaml`
 ```yaml
 default: head
 machines:
-  - {name: head, url: "http://head:8377"}
-  - {name: periph, url: "http://periph:8377"}
+  - {name: head, url: "http://head.example.internal:8377"}
+  - {name: periph, url: "http://periph.example.internal:8377"}
 ```
+
+Give every `url` a fully qualified name (with its domain) or an IP address, never a short name
+such as `head`: the resolver expands a short name with the machine's search list, and on a
+machine whose list starts with a LAN domain it can resolve to the LAN address (often IPv6)
+instead of the VPN or overlay address the daemon listens on. `nexus config check` and the
+client warn about a short name, once per host, and do not refuse it.
 
 - `nexus --machine periph list` (or any verb) talks to that machine. Without `--machine`,
   the daemon that answers is, in this order: `--url`; `NEXUS_URL`; the file's `default`
@@ -825,7 +831,7 @@ On the **peripheral** (`config.example.yaml` has all of it):
 
 ```yaml
 peers:
-  accept_workers_from: [100.64.0.1, 10.0.0.1]   # the head's addresses, one each
+  accept_workers_from: [100.64.0.1, 10.0.0.1]   # the head's addresses, one each (IP addresses only: a name is refused)
 engines:
   rpc_worker:
     role: worker                    # only a lease starts it; a job cannot name it
@@ -842,7 +848,7 @@ On the **head**:
 ```yaml
 peers:
   list:
-    - {name: periph, url: "http://periph:8377", link: 10.0.0.2}
+    - {name: periph, url: "http://periph.example.internal:8377", link: 10.0.0.2}
 engines:
   llama_rpc:
     unit: nexus-llama-rpc
@@ -1309,8 +1315,12 @@ page with a machine selector in the top bar and a Machines screen, never a page 
 peers:
   allow_write: false          # the page's proxy is read-only unless this is true
   list:
-    - {name: periph, url: "http://periph:8377"}
+    - {name: periph, url: "http://periph.example.internal:8377"}
 ```
+
+Use a fully qualified name or an IP address in `url`, never a short name: a short name goes
+through the resolver's search list and can reach another address than the daemon listens on
+(config check warns about it).
 
 - **Machines** shows a card for this machine and each peer: what is running, how many jobs wait,
   a reservation, the version, and a red card for a peer that does not answer. "Show this machine"

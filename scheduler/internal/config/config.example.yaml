@@ -148,12 +148,14 @@ peers:
   allow_write: false
   list: []
   #  - name: periph
-  #    url: "http://periph:8377"      # the control path: the page's proxy, a lease, its heartbeat
+  #    url: "http://periph.example.internal:8377"  # the control path: the page's proxy, a lease, its heartbeat
+  #                                   # a fully qualified name or an IP address, never a short name (search list)
   #    link: 10.0.0.2                 # the peer's address on the private link: where a worker is reached
   # A job can run on two machines (README, "A job on two machines"). On the machine that takes
   # the worker (the peripheral) list the ADDRESSES a lease may come from, one each: the head's
   # address on the control network, its address on the link, and loopback only for a test. A
-  # network or a name is not accepted. Empty: this machine takes no worker.
+  # network or a name is not accepted. Empty: this machine takes no worker. An address, never a
+  # short name: a name would go through the resolver's search list.
   accept_workers_from: []
   #  - 100.64.0.1
   #  - 10.0.0.1

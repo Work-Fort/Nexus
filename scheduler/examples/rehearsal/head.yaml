@@ -32,7 +32,7 @@ gpu_clocks:
 
 peers:
   list:
-    - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1}
+    - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1}   # addresses, not names: no search list applies
   lease: {ttl_s: 30, heartbeat_s: 5}
 
 engines:

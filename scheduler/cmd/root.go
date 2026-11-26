@@ -154,7 +154,7 @@ func NewRootCmd() *cobra.Command {
 						return errors.New("config: machine.ssh_wrapper does not name a file")
 					}
 				}
-				for _, w := range append(cfg.ResourceWarnings(), cfg.EngineWarnings()...) {
+				for _, w := range append(append(cfg.ResourceWarnings(), cfg.EngineWarnings()...), cfg.PeerWarnings()...) {
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)
@@ -188,6 +188,9 @@ func selectMachines(cmd *cobra.Command, cfg *config.Config, cfgPath, urlFlag, ma
 		return err
 	}
 	*machines = m
+	for _, w := range m.ShortWarnings() {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+w)
+	}
 	sel := apiclient.Selection{URLFlag: urlFlag, MachineArg: machineFlag, EnvURL: os.Getenv("NEXUS_URL"), ConfigURL: cfg.URL}
 	if machineFlag == apiclient.All {
 		if p := cmd.Parent(); p == nil || p.Parent() != nil || !fleetVerbs[cmd.Name()] {

@@ -9,7 +9,11 @@
 # Name each machine the way its daemon's machine.name says, so a notification's "machine"
 # field, the MACHINE column and this file agree. A name is lowercase letters, digits and -.
 # NEXUS_URL or --url still name one daemon without this file.
+#
+# Give each url a fully qualified name (with its domain) or an IP address, never a short name:
+# the resolver's search list can expand a short name to a LAN address instead of the VPN or
+# overlay address the daemon listens on. A short name warns, once per host, and still works.
 default: head
 machines:
-  - {name: head, url: "http://head:8377"}
-  - {name: periph, url: "http://periph:8377"}
+  - {name: head, url: "http://head.example.internal:8377"}
+  - {name: periph, url: "http://periph.example.internal:8377"}
