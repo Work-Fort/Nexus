@@ -209,3 +209,19 @@ func TestOutboxKeepsWhatItCannotDeliver(t *testing.T) {
 		t.Errorf("not configured: %q", c)
 	}
 }
+
+// A post with no body still gets the machine, and a body that already has a "machine" key
+// cannot name another machine than the daemon's.
+func TestStampOverridesAndFillsNilBody(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sink.jsonl")
+	n := notify.Stamp(notify.NewSink(path), "head")
+	for _, body := range []map[string]any{nil, {"machine": "someone-else"}} {
+		if err := n.Notify(context.Background(), domain.Notification{Topic: "tests", Title: "t", Priority: 3, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Count(string(raw), `machine\":\"head\"`) != 2 || strings.Contains(string(raw), "someone-else") {
+		t.Errorf("sink: %s", raw)
+	}
+}
