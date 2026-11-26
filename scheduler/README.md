@@ -723,6 +723,131 @@ tools run against it unchanged. `/metrics` is available when the job passes `--m
   daemon's home, not the machine's: write an absolute path there.
 - The engine's output is in the journal of its unit; the results directory has only the counts.
 
+## A job on two machines
+
+A job's engine can run on one machine with a worker on another: the model server on the
+**head**, a helper (for example a llama.cpp RPC server) on the **peripheral**. The job lives on
+the head's daemon, in the head's queue. Each daemon only touches its own machine: the head asks
+the peripheral's daemon, over its API, to start and stop the worker.
+
+```
+head daemon                                   peripheral daemon
+  job (pending)  -- POST /v1/worker/leases -->  lease job (pending in its queue)
+                 <-- granted: worker is up ---  lease job runs: the worker's unit is started
+  engine starts with --rpc <link>:<port>        the main lane is held by the lease
+  steps run      -- heartbeat every 30 s -->
+  end of job     -- DELETE the lease -------->  worker stopped and swept, baseline back
+```
+
+### The lease
+
+A lease is a job of the peripheral's own queue: its server is a worker engine, it has
+`"steps": []`, and it holds the peripheral's main lane while it lasts. So it gets everything a
+job gets: the ledger (kind `worker`, the head's job id as its step), the verified stop and sweep
+of the container, the journal capture, the energy readings, and the takeover after a daemon
+restart. The head's job holds no lane of the head while it waits: other jobs of the head run
+meanwhile.
+
+- **Order.** A pending lease is taken at the next job boundary, ahead of the queue's jobs (a
+  running job is never interrupted). A reservation of another owner on the peripheral goes first.
+  The head's job shows `waiting for NAME's lane (after its current job)` and stays pending.
+- **Ends.** The head releases it (a normal end: the lease job is `done`); a person cancels it on
+  the peripheral (`cancelled`); the heartbeat stops for the time-to-live (`failed`,
+  `lease_expired`: the head's daemon died or the control path is gone); the worker stops
+  answering (`failed`, `worker_exited`). A pending lease that nobody renews is dropped.
+- **Times.** `peers.lease.ttl_s` (120) and `heartbeat_s` (30, at most half the ttl) are the
+  head's and are sent with the request (a value under 10 s is not sent: the peripheral's own
+  applies); `grant_wait_min` (360): how long the job waits for the lane, then it fails with
+  `worker_lane_timeout`; `retry_window_min` (10): how long an unreachable peripheral is retried
+  at the start, then `worker_unavailable`; `link_timeout_s` (20): how long the head waits for the
+  worker on the link.
+- **Error codes of the head's job:** `worker_unavailable`, `worker_lane_timeout`,
+  `worker_refused` (the peripheral said no: the reason is in `error_detail`), `worker_failed`,
+  `worker_exited`, `worker_link_down` (the control path answers but the worker is not reached on
+  the link: the job fails with no step run and the lease is released), `lease_expired`.
+- The job's record has `run.worker`: the peer, the lease job's id, `waiting`, `granted`,
+  `released` or `failed`, where the engine reached the worker, and, once the lease is over, the
+  peripheral's account (how the worker stopped, the seconds it held the lane, its energy, its
+  journal). The worker's journal is saved in the job's results directory as `worker-journal.log`.
+- A job with a worker cannot be paused. Two machines that take each other's workers are not
+  supported (each could wait for the other's lane).
+
+### Configuration
+
+On the **peripheral** (`config.example.yaml` has all of it):
+
+```yaml
+peers:
+  accept_workers_from: [100.64.0.1, 10.0.0.1]   # the head's addresses, one each
+engines:
+  rpc_worker:
+    role: worker                    # only a lease starts it; a job cannot name it
+    unit: nexus-rpc-worker
+    image_name: localhost/llamacpp-image
+    container_port: 50052
+    publish: ["0.0.0.0:50052:50052"]
+    command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]
+    allowed_flags: ["--threads"]
+```
+
+On the **head**:
+
+```yaml
+peers:
+  list:
+    - {name: periph, url: "http://periph:8377", link: 10.0.0.2}
+engines:
+  llama_rpc:
+    unit: nexus-llama-rpc
+    image_name: localhost/llamacpp-image
+    publish: ["127.0.0.1:8080:8080"]
+    worker: {peer: periph, engine: rpc-worker, port: 50052}
+```
+
+The job names the engine and may set the worker's image tag and flags (the worker's flags are
+checked against the worker engine's `allowed_flags`, like an engine's):
+
+```json
+{"server": {"engine": "llama-rpc", "image_tag": "t1",
+            "flags": {"--model": "fam/m.gguf"},
+            "worker": {"image_tag": "w1", "flags": {"--threads": "2"}}}}
+```
+
+The rendered command (`render`, the job page) ends with `--rpc <periph>:50052`; at run time the
+engine gets the peer's `link` address. An engine state may hold the worker block too.
+
+### Trust and the two paths
+
+- **Who may take the lane.** `peers.accept_workers_from` is an explicit list of addresses, never
+  a network and never "whatever arrives on an interface". A lease request is accepted only when
+  the connection's own remote address is in the list (headers are not read, so none can open the
+  door); anything else gets 403 and nothing is stored. Empty (the default): the daemon takes no
+  worker, and the configuration refuses a worker engine. List the head's address on the control
+  network and on the link; loopback only for a test.
+- **The control path** (the lease, its heartbeat, the release, the page's proxy) uses the peer's
+  daemon `url`. **The data path** (the engine's `--rpc`, the health check of the worker) uses the
+  peer's `link`. They can differ: a private link carries the model's traffic, the ordinary
+  network carries the control. A lease carries no command line, only the worker engine's name,
+  image tag and flags.
+- The proxy is read-only unless `peers.allow_write` (see "Machines"); the lease API is separate
+  and takes its own address list.
+- The worker's health is a TCP connection to its port; give the engine `health_path` to ask an
+  HTTP path instead.
+
+### Where it shows
+
+- **The page**: the job page has a Worker line (peer, state, lease link, address, the
+  peripheral's account), a pending job says it waits for the peer's lane, and the peripheral's
+  queue shows a banner while a lease holds its lane (`GET /v1/queue` has `lease`, and
+  `current_worker` for the head's job); a lease is also a row in the peripheral's job list.
+- **The ledger**: the peripheral's lane is busy with kind `worker` and the head's job id as the
+  step, so the Usage report counts the time and the energy of the helper on the machine that
+  spent it.
+- **REST** on the peripheral (guarded by the address list): `POST /v1/worker/leases`,
+  `GET /v1/worker/leases/{id}`, `POST .../{id}/heartbeat`, `DELETE .../{id}` and
+  `GET .../{id}/journal`. They are the daemons' own protocol, not for clients: a job document
+  with `lease` is refused by `POST /v1/jobs`.
+
 ## The background lane
 
 Downloads and model moves take hours, use the network and the disk, and need neither the GPU
@@ -2052,7 +2177,7 @@ Metrics: `nexus_disk_free_bytes{volume}`, `nexus_disk_partials_bytes{root}`,
 The daemon keeps a ledger of how the machine's time was used, as it happens, in its database. Every
 lane (the main lane, and each background slot) is always in exactly one interval, so the
 intervals of a lane follow each other with no gap and no overlap. An interval is **busy**
-(`install`, `step`, `wait_resource`, `collect`, `restore`, `paused_hold`: a paused job that still holds the
+(`install`, `step`, `wait_resource`, `collect`, `restore`, `worker` (a peer's lease holds the lane), `paused_hold`: a paused job that still holds the
 server; `setup`: a background job before its first step; `state_change`: a state is installed with no job; `restore` is also used, with no job, when the baseline is put back while the queue is idle),
 **idle** with the reason (`idle_empty`, `idle_paused`, `idle_halted`, `idle_reserved`, `idle_unknown`) or
 **down** (`daemon_down`: the daemon was not running). Each row has the machine, lane, slot, job, owner,
@@ -2295,6 +2420,8 @@ GET  /v1/engine-states?limit=&offset=   engine states, each with its last check 
 GET  /v1/engine-states/{name}  PUT {"description", "server"} creates or replaces; DELETE removes (jobs keep their settings)
 POST /v1/engine-states/{name}/verify   check the engine's rules, the directories and the image now
 POST /v1/engine-states/{name}/resolve  {overrides}: what a job gets from the state, the command line, problems and warnings
+POST /v1/worker/leases        a peer's lease on this machine's main lane (from accept_workers_from addresses only; see "A job on two machines")
+GET  /v1/worker/leases/{id}   its state; POST .../heartbeat renews it, DELETE releases it, GET .../journal is the worker's journal
 GET  /v1/peers                the peers in the configuration with their health, and whether writes pass (see "Machines")
      /v1/peers/{name}/v1/...   the peer's own /v1/ API, forwarded: GET and HEAD, other methods only with peers.allow_write
 GET  /v1/health
