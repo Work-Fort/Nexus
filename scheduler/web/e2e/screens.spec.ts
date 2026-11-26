@@ -15,6 +15,10 @@ const shots = process.env.NEXUS_SHOTS ?? "e2e/screenshots";
 const sizes = [{ n: "1440", w: 1440, h: 900 }, { n: "390", w: 390, h: 844 }];
 const themes = ["light", "dark"] as const;
 
+test.afterAll(async () => {
+  await Daemon.stopAll(); // a daemon a failed scene left behind
+});
+
 test("screens", async ({ browser }) => {
   test.setTimeout(900_000);
   mkdirSync(shots, { recursive: true });

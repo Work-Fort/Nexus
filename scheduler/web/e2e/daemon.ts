@@ -231,7 +231,38 @@ peers:
   lease: {ttl_s: 30, heartbeat_s: 5}
 `;
 
+// Every daemon that is running, so that a failed test, a crash of the runner or a signal cannot
+// leave one behind. The daemon also watches this process (NEXUS_EXIT_WITH_PARENT) and stops
+// when it is gone, which covers a SIGKILL that no hook here can catch.
+const running = new Set<ChildProcess>();
+
+function killGroups(signal: NodeJS.Signals) {
+  for (const p of running) {
+    try {
+      process.kill(-p.pid!, signal);
+    } catch {
+      /* the group is gone */
+    }
+  }
+}
+
+process.on("exit", () => killGroups("SIGKILL"));
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.once(sig, () => {
+    killGroups("SIGKILL");
+    process.kill(process.pid, sig);
+  });
+}
+
 export class Daemon {
+  // stopAll stops every daemon still running (for afterAll, which runs after a failure too).
+  static async stopAll() {
+    const all = [...running];
+    killGroups("SIGTERM");
+    await Promise.all(all.map((p) => (p.exitCode === null && p.signalCode === null ? Promise.race([new Promise((r) => p.once("exit", r)), new Promise((r) => setTimeout(r, 10_000))]) : null)));
+    killGroups("SIGKILL");
+  }
+
   dir = "";
   mock = 0;
   url = "";
@@ -348,7 +379,7 @@ ${options.resources ? `  needy:
     yield_exits: [75]
 `,
     );
-    d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data") };
+    d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data"), NEXUS_EXIT_WITH_PARENT: String(process.pid) };
     await d.start();
     return d;
   }
@@ -418,7 +449,10 @@ ${options.resources ? `  needy:
   }
 
   async start() {
-    this.proc = spawn(binary, ["daemon"], { env: this.env, stdio: "ignore", detached: true });
+    const proc = spawn(binary, ["daemon"], { env: this.env, stdio: "ignore", detached: true });
+    this.proc = proc;
+    running.add(proc);
+    proc.once("exit", () => running.delete(proc));
     for (let i = 0; i < 100; i++) {
       try {
         if ((await fetch(this.url + "/v1/health")).ok) return;
@@ -427,6 +461,7 @@ ${options.resources ? `  needy:
       }
       await new Promise((r) => setTimeout(r, 100));
     }
+    await this.stop();
     throw new Error("the daemon did not start");
   }
 
@@ -434,15 +469,18 @@ ${options.resources ? `  needy:
   async stop() {
     const proc = this.proc;
     this.proc = null;
-    if (proc && proc.exitCode === null) {
-      const gone = new Promise((r) => proc.once("exit", r));
-      proc.kill("SIGTERM");
-      await Promise.race([gone, new Promise((r) => setTimeout(r, 40_000))]);
+    if (proc) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        const gone = new Promise((r) => proc.once("exit", r));
+        proc.kill("SIGTERM");
+        await Promise.race([gone, new Promise((r) => setTimeout(r, 40_000))]);
+      }
       try {
-        process.kill(-proc.pid!, "SIGKILL");
+        process.kill(-proc.pid!, "SIGKILL"); // whatever the daemon left in its group
       } catch {
         /* the group is gone */
       }
+      running.delete(proc);
     }
     try {
       process.kill(Number(readFileSync(join(this.dir, "machine", "mock.pid"), "utf8")), "SIGKILL");

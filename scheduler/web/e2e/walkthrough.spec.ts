@@ -16,6 +16,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => {
   await d?.stop();
+  await Daemon.stopAll(); // a daemon a failed test left behind
 });
 
 // shot takes the picture from the top of the page, after colour transitions have ended.

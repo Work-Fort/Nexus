@@ -59,7 +59,7 @@ func NewCmd(version string, load func() (*config.Config, string, error)) *cobra.
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return Run(ctx, cfg, version)
+			return Run(watchParentFromEnv(ctx), cfg, version)
 		},
 	}
 }

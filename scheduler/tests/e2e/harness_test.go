@@ -192,7 +192,8 @@ engines:
 `, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool, tool, tool, tool, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
-	d.env = append(os.Environ(), "XDG_CONFIG_HOME="+filepath.Join(d.dir, "config"), "XDG_DATA_HOME="+filepath.Join(d.dir, "data"))
+	d.env = append(os.Environ(), "XDG_CONFIG_HOME="+filepath.Join(d.dir, "config"), "XDG_DATA_HOME="+filepath.Join(d.dir, "data"),
+		"NEXUS_EXIT_WITH_PARENT="+strconv.Itoa(os.Getpid())) // the daemon stops when this test run is gone, even if killed
 	t.Cleanup(d.killMock) // always stop the mock model server
 	// steps outlive the daemon now: end whatever a test left running
 	t.Cleanup(func() { _ = exec.Command("pkill", "-KILL", "-f", filepath.Join(d.dir, "results")).Run() })
