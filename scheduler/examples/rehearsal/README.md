@@ -1,0 +1,50 @@
+# Rehearsing a job on two machines on one machine
+
+Before the second machine exists, two nexus daemons on one machine can play both parts: a
+**head** (its job and its model server) and a **peripheral** (the lease and the worker). The
+worker is published on 127.0.0.1, so nothing leaves the machine. The README's section "A job on
+two machines" explains the lease; this is how to try it on one host.
+
+What each daemon has of its own (the two files differ in exactly these):
+
+| | head | peripheral |
+|---|---|---|
+| listen | 127.0.0.1:8377 | 127.0.0.1:8378 |
+| state directory, database and lock file | `/var/tmp/nexus-rehearsal/head` | `/var/tmp/nexus-rehearsal/periph` |
+| `machine.name` | `rehearsal-head` | `rehearsal-periph` |
+| engine unit | `nexus-rehearsal-head-engine` | `nexus-rehearsal-periph-worker` |
+| baseline backup file | `rehearsal-head.baseline` | `rehearsal-periph.baseline` |
+| GPU clocks | off | off |
+
+What they share, because it is one machine: the baseline model server and its unit (both
+stop it for a job and both put it back), the image store, the container store, the models and
+the GPU. Containers carry the name of the daemon that started them (the label
+`nexus.instance`, its `machine.name`), so one daemon never takes the other's container for a
+stray and sweeps it: give the two daemons different machine names, always. The metrics are
+served on each daemon's own listen address, so there is no second port to clash.
+
+## Steps
+
+1. Copy the files and fill in the CHANGE lines (the baseline's sha256 is the same in both, the
+   server's URL, the image, the models directory, a tool):
+   `cp -r examples/rehearsal ~/rehearsal && $EDITOR ~/rehearsal/*.yaml`
+2. Check both: `nexus --config ~/rehearsal/head.yaml config check` and the same for
+   `peripheral.yaml`. Neither warns about the worker's `127.0.0.1` publish.
+3. Start the peripheral first, then the head, each in a terminal of its own (or as two user
+   units): `nexus --config ~/rehearsal/peripheral.yaml daemon`, then
+   `nexus --config ~/rehearsal/head.yaml daemon`.
+4. Copy `machines.yaml` to `~/.config/nexus/machines.yaml` so that `nexus --machine all
+   status` shows both.
+5. Submit a job on the head whose server block names the engine and the worker, for example
+   `{"engine": "llama-rpc", "image_tag": "TAG", "flags": {"--model": "FAMILY/MODEL.gguf"},
+   "worker": {"image_tag": "TAG"}}`.
+6. Watch: the head's job waits for the peripheral's lane, the peripheral's queue shows the lease
+   (`nexus --machine rehearsal-periph status`), the worker starts, then the head's engine.
+   `nexus status JOB` prints the Worker line.
+7. Try the failures: `nexus cancel JOB` (the lease is released at once), `pause-job --yield
+   JOB` (the lease is released; `resume-job` takes a new one), kill and restart either daemon
+   within the lease's `ttl_s` (the job goes on).
+
+Not rehearsed by one machine: the link and the control path being different networks, and the
+baseline server's lane being free on the peripheral while the head's engine runs: here both
+daemons stop and restart the one baseline server.

@@ -125,6 +125,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if err != nil {
 		return &domain.JobFailure{Code: domain.CodeInvalidJob}
 	}
+	argv = domain.WithInstanceLabel(argv, r.instance())
 	if problems, err := engineDirProblems(work, r.mach, set, spec); err != nil {
 		return err
 	} else if len(problems) > 0 {

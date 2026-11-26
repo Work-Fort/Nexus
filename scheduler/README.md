@@ -863,6 +863,18 @@ checked against the worker engine's `allowed_flags`, like an engine's):
 The rendered command (`render`, the job page) ends with `--rpc <periph>:50052`; at run time the
 engine gets the peer's `link` address. An engine state may hold the worker block too.
 
+### Rehearsing on one machine
+
+Two daemons on one host can play head and peripheral: `examples/rehearsal/` has both
+configurations (own ports, state directories, `machine.name`, engine units, the worker published
+on 127.0.0.1, GPU clocks off) and the steps. Nothing assumes one daemon per host: the units, the
+state directories with their lock files and the results directories are per daemon, the
+metrics are on each daemon's own listener, and every engine container carries the label
+`nexus.instance` with its daemon's `machine.name`, so the sweep of leftover containers of one
+daemon leaves the other's alone (a container without the label is owned by whichever daemon
+looks, as before). Give the two daemons different machine names. What the two share on one host is
+the host's: the baseline model server and its unit, the images, the models and the GPU.
+
 ### Trust and the two paths
 
 - **Who may take the lane.** `peers.accept_workers_from` is an explicit list of addresses, never

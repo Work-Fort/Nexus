@@ -88,3 +88,16 @@ func TestContainerSettingsValidate(t *testing.T) {
 		}
 	}
 }
+
+// The daemon's name goes into the container's labels right after the job's, and an empty name
+// changes nothing.
+func TestWithInstanceLabel(t *testing.T) {
+	argv := []string{"podman", "run", "--rm", "--name", "n", "--label", "nexus.engine=e", "--label", "nexus.job=j", "img"}
+	got := strings.Join(domain.WithInstanceLabel(argv, "box-1"), " ")
+	if want := "podman run --rm --name n --label nexus.engine=e --label nexus.job=j --label nexus.instance=box-1 img"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := strings.Join(domain.WithInstanceLabel(argv, ""), " "); got != strings.Join(argv, " ") {
+		t.Errorf("an empty instance changed the line: %q", got)
+	}
+}

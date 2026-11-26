@@ -35,7 +35,15 @@ func (r *Runner) ownedContainers(work context.Context) ([]domain.EngineContainer
 	if err != nil {
 		return nil, err
 	}
-	owned, look := r.cfg.Policy.SplitContainers(all)
+	// two daemons on one host (the rehearsal of a job on two machines) each own only the
+	// containers they started: one that names another daemon is neither owned nor reported
+	mine := all[:0:0]
+	for _, c := range all {
+		if c.Instance == "" || c.Instance == r.instance() {
+			mine = append(mine, c)
+		}
+	}
+	owned, look := r.cfg.Policy.SplitContainers(mine)
 	for _, c := range look {
 		if !r.lookalikeSeen[c.Name] {
 			if r.lookalikeSeen == nil {
@@ -198,3 +206,6 @@ func haltDetailOf(err error) string {
 	}
 	return ""
 }
+
+// instance is the name this daemon labels its containers with: its machine name.
+func (r *Runner) instance() string { return machinePartRE.ReplaceAllString(r.cfg.MachineName, "-") }

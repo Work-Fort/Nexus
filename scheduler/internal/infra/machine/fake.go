@@ -442,6 +442,8 @@ func containerOfArgv(run domain.EngineRun) domain.EngineContainer {
 					c.Engine = v
 				case domain.LabelJob:
 					c.Job = v
+				case domain.LabelInstance:
+					c.Instance = v
 				}
 			}
 		case a == "--name" && i+1 < len(run.Argv):

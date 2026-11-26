@@ -294,8 +294,8 @@ func (m *Shell) StartEngine(ctx context.Context, run domain.EngineRun) error {
 }
 
 // containersScript lists every container, one line each: name, image, state, then the two
-// engine labels, separated by tabs.
-const containersScript = `podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Label "` + domain.LabelEngine + `"}}\t{{.Label "` + domain.LabelJob + `"}}'`
+// engine labels and the instance label, separated by tabs.
+const containersScript = `podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Label "` + domain.LabelEngine + `"}}\t{{.Label "` + domain.LabelJob + `"}}\t{{.Label "` + domain.LabelInstance + `"}}'`
 
 // Containers lists the machine's containers, running or not.
 func (m *Shell) Containers(ctx context.Context) ([]domain.EngineContainer, error) {
@@ -306,10 +306,14 @@ func (m *Shell) Containers(ctx context.Context) ([]domain.EngineContainer, error
 	var res []domain.EngineContainer
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Split(strings.TrimRight(line, "\r"), "\t")
-		if len(f) != 5 || f[0] == "" {
+		if (len(f) != 5 && len(f) != 6) || f[0] == "" {
 			continue
 		}
-		res = append(res, domain.EngineContainer{Name: strings.Split(f[0], ",")[0], Image: f[1], Running: f[2] == "running", Engine: f[3], Job: f[4]})
+		c := domain.EngineContainer{Name: strings.Split(f[0], ",")[0], Image: f[1], Running: f[2] == "running", Engine: f[3], Job: f[4]}
+		if len(f) == 6 {
+			c.Instance = f[5]
+		}
+		res = append(res, c)
 	}
 	return res, nil
 }

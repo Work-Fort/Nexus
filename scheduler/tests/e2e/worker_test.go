@@ -29,9 +29,27 @@ type workerPair struct {
 // a link of "" is the default 127.0.0.1; ttl is the peripheral's lease time-to-live in seconds.
 func newWorkerPair(t *testing.T, accept string, link string, ttl int) *workerPair {
 	t.Helper()
+	return newWorkerPairShape(t, accept, link, ttl, pairShape{headName: "head-box", periphName: "periph-box", headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker"})
+}
+
+// pairShape is what differs between the usual pair (two machines) and the rehearsal (two
+// daemons on one machine): the machine names, the units, and whether the two share one
+// container store, as two daemons on one host share podman's.
+type pairShape struct {
+	headName, periphName string
+	headUnit, workerUnit string
+	shareContainers      bool
+}
+
+func newWorkerPairShape(t *testing.T, accept string, link string, ttl int, shape pairShape) *workerPair {
+	t.Helper()
 	head, periph := NewDaemonDir(t), NewDaemonDir(t)
-	head.SetEnv("NEXUS_MACHINE__NAME=head-box")
-	periph.SetEnv("NEXUS_MACHINE__NAME=periph-box")
+	head.SetEnv("NEXUS_MACHINE__NAME=" + shape.headName)
+	periph.SetEnv("NEXUS_MACHINE__NAME=" + shape.periphName)
+	if shape.shareContainers {
+		must(t, os.MkdirAll(filepath.Join(head.dir, "machine", "containers"), 0o700))
+		must(t, os.Symlink(filepath.Join(head.dir, "machine", "containers"), filepath.Join(periph.dir, "machine", "containers")))
+	}
 	port := strings.TrimSpace(periph.Machine("port"))
 	if link == "" {
 		link = "127.0.0.1"
@@ -42,7 +60,7 @@ func newWorkerPair(t *testing.T, accept string, link string, ttl int) *workerPai
 	}
 	periph.AppendConfig(`  rpc_worker:
     role: worker
-    unit: nexus-rpc-worker
+    unit: ` + shape.workerUnit + `
     image_name: ` + rpcImage + `
     models_root_host: /path/to/models
     container_port: ` + port + `
@@ -55,7 +73,7 @@ peers:
   lease: {ttl_s: ` + strconv.Itoa(ttl) + `, heartbeat_s: 2}
 `)
 	head.AppendConfig(`  llama_rpc:
-    unit: nexus-llama-rpc
+    unit: ` + shape.headUnit + `
     image_name: ` + rpcImage + `
     models_root_host: /path/to/models
     publish: ["127.0.0.1:8080:8080"]

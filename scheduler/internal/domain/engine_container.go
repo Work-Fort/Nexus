@@ -20,6 +20,10 @@ const (
 	// LabelEngine and LabelJob are the labels every engine container carries.
 	LabelEngine = "nexus.engine"
 	LabelJob    = "nexus.job"
+	// LabelInstance names the daemon that started the container (its machine name), so that
+	// two daemons on one host (a rehearsal of a job on two machines) never take each other's
+	// containers for strays. A container without it is owned by whichever daemon looks.
+	LabelInstance = "nexus.instance"
 )
 
 // How an engine stopped, on the run record.
@@ -78,11 +82,13 @@ func (e *EngineSettings) ContainerName(jobID string) string {
 
 // EngineContainer is a container on the machine, as "podman ps -a" shows it.
 type EngineContainer struct {
-	Name    string `json:"name"`
-	Image   string `json:"image,omitempty"`
-	Engine  string `json:"engine,omitempty"` // the label nexus.engine
-	Job     string `json:"job,omitempty"`    // the label nexus.job
-	Running bool   `json:"running"`
+	Name   string `json:"name"`
+	Image  string `json:"image,omitempty"`
+	Engine string `json:"engine,omitempty"` // the label nexus.engine
+	Job    string `json:"job,omitempty"`    // the label nexus.job
+	// Instance is the label nexus.instance: the daemon that started it.
+	Instance string `json:"instance,omitempty"`
+	Running  bool   `json:"running"`
 }
 
 // ContainerSweep is a container the queue removed because no job owned it.
@@ -149,4 +155,20 @@ func (e *EngineSettings) validateContainer() error {
 		return fmt.Errorf("stop_timeout_s: seconds from 1 to 600")
 	}
 	return nil
+}
+
+// WithInstanceLabel adds the label that names the daemon after the job label of an engine's
+// "podman run" command line (see BuildEngineArgv). An empty instance leaves the line as it is.
+func WithInstanceLabel(argv []string, instance string) []string {
+	if instance == "" {
+		return argv
+	}
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "--label" && strings.HasPrefix(argv[i+1], LabelJob+"=") {
+			out := append([]string{}, argv[:i+2]...)
+			out = append(out, "--label", LabelInstance+"="+instance)
+			return append(out, argv[i+2:]...)
+		}
+	}
+	return argv
 }

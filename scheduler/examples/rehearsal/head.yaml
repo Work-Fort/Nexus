@@ -1,0 +1,51 @@
+# Rehearsal of a job on two machines on ONE machine: this is the "head" daemon. The other file,
+# peripheral.yaml, is the "peripheral". Start each with
+#   nexus --config examples/rehearsal/head.yaml daemon
+# (see README.md in this directory). Everything marked CHANGE is yours to fill in.
+# Nothing here is shared between the two daemons except the machine itself: each has its own
+# port, state directory, machine name, engine unit, container names and results directory.
+
+listen: 127.0.0.1:8377
+url: http://127.0.0.1:8377
+db: /var/tmp/nexus-rehearsal/head/nexus.db            # its own state directory (and lock file)
+results_root: /var/tmp/nexus-rehearsal/head/results
+log_level: info
+
+server:
+  base_url: http://127.0.0.1:8080                             # CHANGE: where the baseline model server answers
+
+baseline:
+  unit_sha256: "0000000000000000000000000000000000000000000000000000000000000000"   # CHANGE: sha256 of the baseline unit file
+  total_slots: 4
+  n_ctx: 204800
+
+machine:
+  name: rehearsal-head                                        # unique: the daemon's containers carry it
+  kind: local
+  backup: .local/share/nexus/rehearsal-head.baseline      # its own backup file of the baseline unit
+
+# the GPU clocks helper is not used in the rehearsal (the default)
+gpu_clocks:
+  driver: none
+
+peers:
+  list:
+    - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1}
+  lease: {ttl_s: 30, heartbeat_s: 5}
+
+engines:
+  llama_rpc:
+    unit: nexus-rehearsal-head-engine                     # its own unit, never the peripheral's
+    image_name: localhost/llamacpp-image                      # CHANGE
+    models_root_host: /path/to/models                         # CHANGE
+    container_port: 8080
+    publish: ["127.0.0.1:8080:8080"]
+    health_timeout_min: 10
+    allowed_flags: ["--model", "-m", "--ctx-size", "-c"]
+    model_flags: ["--model", "-m"]
+    worker: {peer: rehearsal-periph, engine: rpc-worker, port: 50052}
+
+tools:
+  example:
+    argv: [/path/to/your/tool]                                # CHANGE
+    subcommands: [run]
