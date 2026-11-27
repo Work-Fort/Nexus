@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -80,16 +81,16 @@ func TestTwoMachineHeadRestarts(t *testing.T) {
 		return j["state"] == "done" || j["state"] == "failed" || j["state"] == "cancelled"
 	})
 	if j["state"] != "done" {
-		t.Fatalf("head job: %v %v\nhead:\n%s\nperiph:\n%s", j["state"], j["error"], p.head.Log(), p.periph.Log())
+		t.Fatalf("the head job did not end done: %v %v\n%s", j["state"], j["error"], p.observed("tm7"))
 	}
 	p.waitWorker("tm7", "released", func(w map[string]any) bool { return w["state"] == "released" && w["final"] != nil })
 	// the lease is read after its release is recorded: only the one lease may be there
 	if ids := p.leaseJobs(t); len(ids) != 1 || ids[0] != "tm7.w" {
-		t.Errorf("leases on the peripheral: %v (only tm7.w expected)", ids)
+		t.Errorf("leases on the peripheral: %v (only tm7.w expected)\n%s", ids, p.observed("tm7"))
 	}
 	lease := p.waitPeriphJob(t, "tm7.w", 60*time.Second)
 	if lease["state"] != "done" {
-		t.Errorf("the lease should end by the head's release: %v %v\nperiph:\n%s", lease["state"], lease["error"], p.periph.Log())
+		t.Errorf("the lease should end by the head's release: %v %v\n%s", lease["state"], lease["error"], p.observed("tm7"))
 	}
 	p.assertPeripheralBack(t)
 }
@@ -104,7 +105,7 @@ func (p *workerPair) waitHeadJob(t *testing.T, id, what string, limit time.Durat
 			return j
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("job %s: waited %s for %s; last seen state=%v error=%v run=%v\nhead:\n%s\nperiph:\n%s", id, limit, what, j["state"], j["error"], runOf(j), p.head.Log(), p.periph.Log())
+			t.Fatalf("job %s: waited %s for %s\n%s", id, limit, what, p.observed(id))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -121,10 +122,28 @@ func (p *workerPair) waitPeriphJob(t *testing.T, id string, limit time.Duration)
 			return j
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("lease job %s: waited %s for it to end; last seen state=%v error=%v\nperiph:\n%s", id, limit, j["state"], j["error"], p.periph.Log())
+			t.Fatalf("lease job %s: waited %s for it to end\n%s", id, limit, p.observed(strings.TrimSuffix(id, ".w")))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// observed describes both machines for a failure message: the head job's state and worker
+// record, the peripheral's lease job, and the tail of both daemons' logs.
+func (p *workerPair) observed(id string) string {
+	_, hj := p.head.API("GET", "/v1/jobs/"+id, "")
+	w := workerOf(hj)
+	_, lj := p.periph.API("GET", "/v1/jobs/"+id+".w", "")
+	return fmt.Sprintf("head job %s: state=%v error=%v\nworker: lease=%v state=%v renewed_at=%v final=%v\nperipheral lease job: state=%v error=%v\nhead log (last 30 lines):\n%s\nperipheral log (last 30 lines):\n%s",
+		id, hj["state"], hj["error"], w["lease"], w["state"], w["renewed_at"], w["final"], lj["state"], lj["error"], lastLines(p.head.Log(), 30), lastLines(p.periph.Log(), 30))
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // The peripheral reboots: its daemon and its worker are gone for longer than the time-to-live.

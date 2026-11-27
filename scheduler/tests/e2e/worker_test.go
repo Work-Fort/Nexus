@@ -139,7 +139,7 @@ func (p *workerPair) waitWorker(id, what string, ok func(w map[string]any) bool)
 			return j
 		}
 		if time.Now().After(deadline) {
-			p.head.t.Fatalf("the worker record of %s never reached: %s (last %v)\nhead:\n%s\nperiph:\n%s", id, what, workerOf(j), p.head.Log(), p.periph.Log())
+			p.head.t.Fatalf("the worker record of %s never reached: %s (last %v)\n%s", id, what, workerOf(j), p.observed(id))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
