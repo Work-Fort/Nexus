@@ -4,8 +4,8 @@
 # Tested on the PX13 on 2026-11-13: CachyOS, kernel 7.3.4-1-cachyos, Podman 6.2.0, crun 1.31,
 # image gufo-runtime 0.34.0. Every line below was in the unit that ran there.
 #
-# BEFORE INSTALLING: replace <laptop-vpn-address> (three places) with the output of
-# your VPN's address command. To serve on this machine only, delete the second PublishPort= line and
+# BEFORE INSTALLING: replace <private-address> (three places) with this machine's address on
+# the private network you trust. To serve on this machine only, delete the second PublishPort= line and
 # the ExecStartPre= line instead (see "Going back to this machine only" in the guide).
 #
 # Install as the normal user (not root):
@@ -19,7 +19,7 @@
 # gufo-inference-server. Quadlet reads these keys: see podman-container.unit(5).
 
 [Unit]
-Description=Gufo inference server (Qwen3.8 27B) on 127.0.0.1 and the VPN address
+Description=Gufo inference server (Qwen3.8 27B) on 127.0.0.1 and a private address
 Documentation=https://github.com/gufo-org/toolboxes/blob/main/docs/quickstart.md
 # If the server keeps failing, stop retrying instead of loading the model over and over.
 StartLimitIntervalSec=10min
@@ -39,12 +39,12 @@ ContainerName=gufo-inference-server
 Image=ghcr.io/gufo-org/toolboxes/gufo-runtime:0.34.0
 
 # Ports. The server listens on 8080 inside the container. On the host it is published on the
-# loopback address and on the laptop's VPN address, and nowhere else: not on the home
-# network address, not on 0.0.0.0. Gufo has no authentication since 0.29.0, so every device
-# on the VPN can use it (see the guide). UFW is not involved: the VPN's own input
-# rule accepts everything that arrives on its interface.
+# loopback address and on one private address, and nowhere else: not on every interface, not
+# on 0.0.0.0. Gufo has no authentication since 0.29.0, so every device that can reach that
+# address can use it (see the guide). Use an address on a network that only trusted
+# devices can reach.
 PublishPort=127.0.0.1:8080:8080
-PublishPort=<laptop-vpn-address>:8080:8080
+PublishPort=<private-address>:8080:8080
 
 # Internal network: the container has no route to the outside. Gufo needs none (it does not
 # download models), and it blocks the server fetching URLs a client puts in a request.
@@ -121,11 +121,10 @@ HealthStartPeriod=45m
 HealthOnFailure=kill
 
 [Service]
-# Wait up to 2 minutes for the VPN address. A user unit cannot be ordered after the
-# system's VPN service (they belong to different service managers), and without the
-# address the container fails with "rootlessport listen tcp ...: bind: cannot assign
+# Wait up to 2 minutes for the private address. A user unit cannot be ordered after the
+# service that brings that address up, and without the address the container fails with "rootlessport listen tcp ...: bind: cannot assign
 # requested address". If it does not appear, the start fails with the message below.
-ExecStartPre=/usr/bin/bash -c 'for attempt in {1..60}; do /usr/bin/ip -4 -o address show dev vpn0 2>/dev/null | /usr/bin/grep -q " inet <laptop-vpn-address>/" && exit 0; sleep 2; done; echo "VPN address <laptop-vpn-address> is not up after 120 s: start the VPN, or remove the VPN PublishPort= and this ExecStartPre= line" >&2; exit 1'
+ExecStartPre=/usr/bin/bash -c 'for attempt in {1..60}; do /usr/bin/ip -4 -o address show 2>/dev/null | /usr/bin/grep -q " inet <private-address>/" && exit 0; sleep 2; done; echo "Private address <private-address> is not up after 120 s: bring the address up, or remove the private PublishPort= and this ExecStartPre= line" >&2; exit 1'
 # Allow the container's unlimited locked memory (the user manager's hard limit is unlimited
 # through /etc/security/limits.d/99-gpu-locked-memory.conf).
 LimitMEMLOCK=infinity

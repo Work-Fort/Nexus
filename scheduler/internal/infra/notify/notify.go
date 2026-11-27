@@ -47,10 +47,8 @@ type Ntfy struct {
 
 var _ domain.Notifier = (*Ntfy)(nil)
 
-// NewNtfy returns a notifier for the ntfy server at base. The transport decides how host
-// names are resolved: the daemon passes one that asks the system's resolver, because the
-// ntfy host is often a short name that only the system's search domains complete. nil
-// means Go's own.
+// NewNtfy returns a notifier for the ntfy server at base. The transport is the one the
+// requests use; nil means the default.
 func NewNtfy(base string, transport http.RoundTripper) *Ntfy {
 	if transport == nil {
 		transport = &http.Transport{MaxIdleConns: 1, IdleConnTimeout: 30 * time.Second}

@@ -71,9 +71,8 @@ func logger(level string) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
 }
 
-// listen binds the listen address. On a machine that serves on its VPN address, the
-// address may not exist yet when the service starts (a user unit cannot be ordered after the
-// system's VPN service), so "cannot assign requested address" is retried with a growing
+// listen binds the listen address. The address may not exist yet when the
+// service starts (a VPN or a late interface), so "cannot assign requested address" is retried with a growing
 // pause for up to wait. Any other error, such as a port in use, fails at once.
 func listen(ctx context.Context, addr string, wait time.Duration, log *slog.Logger) (net.Listener, error) {
 	return listenWith(ctx, func() (net.Listener, error) { return net.Listen("tcp", addr) }, addr, wait, time.Second, log)

@@ -17,8 +17,8 @@ The bridge and the verbs run on any machine and reach the daemon at its URL
 
 **There is no authentication.** Anything that can reach the daemon's listen address can
 submit, cancel and reorder jobs. The default listen address is loopback. The daemon refuses
-to listen on every interface; give it one address (the test machine's VPN address) and
-let the VPN decide who can reach it. It writes a warning to its log when the address is
+to listen on every interface; give it one address of a private network you trust and
+let that network decide who can reach it. It writes a warning to its log when the address is
 not loopback, and the queue state says so (`open_listen`).
 
 With the optional `outputs.serve` switch on, that open API also serves the text of job logs and
@@ -59,7 +59,7 @@ the page are built in. Do not commit binaries or `web/dist`.
    cases too: the steps run there, as subprocesses of the daemon.
 2. Run `nexus config init`. It writes `~/.config/nexus/config.yaml` with every key
    explained. Fill in:
-   - `listen`: this machine's VPN address and port 8377 (from your VPN's address command).
+   - `listen`: one address of this machine on a private network you trust, and port 8377.
    - `server.base_url`: the model server on loopback.
    - `baseline.unit_sha256`: `sha256sum` of the model server's unit as it should normally be.
    - `machine.kind: local` (the default).
@@ -97,9 +97,8 @@ the page are built in. Do not commit binaries or `web/dist`.
    loginctl enable-linger "$USER"    # once: the service then starts at boot, without a login
    ```
 
-   The unit needs no wait for the VPN. A user service cannot be ordered after the
-   system's VPN service, so right after boot the VPN address may not exist yet. The
-   daemon handles that itself: if the address cannot be bound yet, it tries again (after 1,
+   The unit needs no wait for the listen address. If that address comes up after the daemon
+   starts (a VPN or a late interface), the daemon handles it itself: if the address cannot be bound yet, it tries again (after 1,
    2, 4, 8, then every 15 seconds) for `listen_wait` (default 3 minutes) and only then gives
    up; `Restart=on-failure` then starts it again. A port that is in use fails at once.
 
@@ -2734,9 +2733,7 @@ job_submit {"job": {"owner": "research", "steps": [{"tool": "bash", "args": ["-c
    intervals up to 15 min, for 72 hours; then it is dropped with an error in the log. The
    log names the cause of every failure as a class (`name_not_resolved`, `http_status_403`,
    `connection_refused`, `timeout`, ...), never the URL or the host. The queue state has
-   `notifications_waiting` and `notifications_cause`, and the page shows them. The daemon
-   resolves the ntfy host through the system's resolver, as the clients do, so a short
-   host name that a search domain completes works. `nexus notify test` posts a test
+   `notifications_waiting` and `notifications_cause`, and the page shows them. `nexus notify test` posts a test
    message to the default topic now and prints what happened.
 6. When the queue is empty, on `pause`, on a stop signal and after a guard trip, it restores
    the baseline unit and checks its sha256 and `/props` (slots and context).

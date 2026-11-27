@@ -76,7 +76,7 @@ stack, `mise.toml`).
       `render`
 - [x] The prototype's 35 cases ported; end-to-end daemon tests
 - [x] The daemon waits for a listen address that does not exist yet (`listen_wait`, retry with a growing
-      pause), so the user unit needs no wait for the VPN
+      pause), so the user unit needs no wait for the listen address
 - [x] A tool in the approved list can set environment variables (for example where its cases are)
 
 **Exit test:** `go test ./...` passes offline, and an example job runs through the daemon against the fake
@@ -128,7 +128,7 @@ Installing the daemon on the test machine, and the parts that cannot be checked 
 
 - [ ] Binary, benchmark scripts and cases copied to the test machine; config written with the baseline unit's
       sha256, the listen address and the local machine adapter
-- [ ] systemd user unit installed; it waits for the VPN address before listening
+- [ ] systemd user unit installed; it waits for the listen address before listening
 - [ ] API answers at `http://<test-machine>:8377` from the development laptop; CLI and MCP work against it
 - [ ] `nexus render` of a real variant matches the hand-made unit used on 2026-11-19
 - [ ] Baseline job (no server change) runs; ntfy posts arrive

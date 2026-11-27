@@ -5,12 +5,11 @@
 # Keys marked REQUIRED have no default; the daemon names the missing one and stops.
 
 # Where the daemon serves its REST API, its MCP endpoint and its web page. One address, never
-# every interface. The default is loopback. On the test machine, set this machine's VPN
-# address (the output of your VPN's address command, then :8377) so other machines can reach it. There is no
+# every interface. The default is loopback. So that other machines can reach it, set one
+# address of this machine on a private network you trust, then :8377. There is no
 # authentication: anything that can reach the address can use the queue.
 listen: 127.0.0.1:8377
-# If the address does not exist yet when the daemon starts (a VPN address right after
-# boot), the daemon retries for this long before giving up.
+# If the address does not exist yet when the daemon starts (a VPN or a late interface), the daemon retries for this long before giving up.
 listen_wait: 3m
 
 # Where the client verbs and "nexus mcp" reach the daemon. Set this (or NEXUS_URL) on

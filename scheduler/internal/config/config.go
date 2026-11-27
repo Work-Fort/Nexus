@@ -880,7 +880,7 @@ func (c *Config) ValidateListen() error {
 		return fmt.Errorf("config: listen must be host:port: %w", err)
 	}
 	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
-		return errors.New("config: listen must name one address (loopback, or this machine's VPN address), not every interface")
+		return errors.New("config: listen must name one address (loopback, or one address of this machine), not every interface")
 	}
 	return nil
 }
