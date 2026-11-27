@@ -152,3 +152,22 @@ func TestWorkerPublishWarnsOnEveryInterface(t *testing.T) {
 		t.Errorf("a head engine is not a worker: warnings %v", w)
 	}
 }
+
+// A daemon with both roles gets an info line naming the rule; one with a single role does not.
+func TestBothRolesInfo(t *testing.T) {
+	head := "  llama_rpc:\n    unit: u\n    image_name: localhost/x\n    models_root_host: /m\n    worker: {peer: other, engine: rpc-worker, port: 50052}\n"
+	worker := "  rpc_worker:\n    role: worker\n    unit: w\n    image_name: localhost/x\n    models_root_host: /m\n    container_port: 50052\n    publish: [\"10.0.0.1:50052:50052\"]\n"
+	peers := "peers:\n  accept_workers_from: [10.0.0.2]\n  list:\n    - {name: other, url: \"http://10.0.0.2:8377\", link: 10.0.0.2}\n"
+	both := load(t, "engines:\n"+head+worker+peers+"tools:\n  t: {argv: [python3]}\n")
+	if w := both.BothRolesInfo(); len(w) != 1 || !strings.Contains(w[0], "machine.name") {
+		t.Errorf("both roles: %v", w)
+	}
+	for name, doc := range map[string]string{
+		"head only":       "engines:\n" + head + peers + "tools:\n  t: {argv: [python3]}\n",
+		"peripheral only": "engines:\n" + worker + "peers:\n  accept_workers_from: [10.0.0.2]\ntools:\n  t: {argv: [python3]}\n",
+	} {
+		if w := load(t, doc).BothRolesInfo(); len(w) != 0 {
+			t.Errorf("%s: %v", name, w)
+		}
+	}
+}

@@ -871,6 +871,50 @@ test("screens worker", async ({ browser }) => {
   }
 });
 
+// t-worker-own-lane (1440 and 390, light and dark): the head's job whose worker is already up on
+// the peripheral while the head's own lane is busy with another job: the Worker line says it
+// waits for its own lane (the page of the job, and the head's queue).
+test("screens worker own lane", async ({ browser }) => {
+  test.setTimeout(600_000);
+  mkdirSync(shots, { recursive: true });
+  const periph = await Daemon.create({ name: "periph-box", rpcPeriph: true });
+  const head = await Daemon.create({ name: "head-box", rpcHead: periph });
+  const take = async (name: string, base: string, hash: string) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(base + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await page.waitForTimeout(1800);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  try {
+    const holdHead = join(head.dir, "hold-own");
+    writeFileSync(holdHead, "");
+    await head.submit({ id: "own-busy", owner: "kaz", priority: 9, server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", holdHead] }] });
+    await head.waitQueue("own-busy running", (q) => q.current_job === "own-busy");
+    await head.submit({ id: "split-job", owner: "kaz", priority: 5, server: RPC_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2"] }] });
+    for (let i = 0; i < 300; i++) {
+      const j = await head.api("GET", "/v1/jobs/split-job");
+      if (j.run?.worker?.state === "granted" && j.run.worker.position) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const j = await head.api("GET", "/v1/jobs/split-job");
+    expect(j.run.worker.position).toContain("waiting for own lane");
+    await take("t-worker-own-lane-1-job", head.url, "#/job/split-job");
+    await take("t-worker-own-lane-2-queue", head.url, "#/");
+    unlinkSync(holdHead);
+    await head.waitJob("split-job", "done");
+  } finally {
+    await head.stop();
+    await periph.stop();
+  }
+});
+
 // u-stale: the status shows readings of the machine from an earlier look because the machine is
 // slow to answer (the status never waits for it), 1440 and 390, light and dark: u-stale-1-gpu
 // (the GPU clocks only), u-stale-2-several (the GPU clocks, the engine's health and the unit file

@@ -786,7 +786,7 @@ restart. The head's job holds no lane of the head while it waits: other jobs of 
 meanwhile.
 
 - **Order.** A pending lease is taken at the next job boundary, ahead of the queue's jobs (a
-  running job is never interrupted). A reservation of another owner on the peripheral goes first.
+  running job is never interrupted; a job of this machine whose own worker is up goes first). A reservation of another owner on the peripheral goes first.
   The head's job shows `waiting for NAME's lane (after its current job)` and stays pending.
 - **Ends.** The head releases it (a normal end: the lease job is `done`); a person cancels it on
   the peripheral (`cancelled`); the heartbeat stops for the time-to-live (`failed`,
@@ -807,8 +807,8 @@ meanwhile.
   `released` or `failed`, where the engine reached the worker, and, once the lease is over, the
   peripheral's account (how the worker stopped, the seconds it held the lane, its energy, its
   journal). The worker's journal is saved in the job's results directory as `worker-journal.log`.
-- Two machines that take each other's workers are not supported (each could wait for the
-  other's lane).
+- Two machines can take each other's workers: see "Both roles on both machines". A daemon never
+  takes a worker from itself: a lease whose holder is this machine is refused (`worker_refused`).
 
 ### When something fails, pauses or restarts
 
@@ -932,6 +932,59 @@ checked against the worker engine's `allowed_flags`, like an engine's):
 
 The rendered command (`render`, the job page) ends with `--rpc <periph>:50052`; at run time the
 engine gets the peer's `link` address. An engine state may hold the worker block too.
+
+### Both roles on both machines
+
+Each of two machines can be a head (its engine has a `worker` on the other) and a peripheral (it
+takes the other's leases) at once. Give each daemon the worker engine, `accept_workers_from`, the
+other machine in `peers.list`, and a head engine whose `worker.peer` names the other. Give the two
+daemons different `machine.name`s.
+
+```yaml
+# on head.example.internal (10.0.0.1); the other machine has the same with the addresses swapped
+machine: {name: box-a}
+peers:
+  accept_workers_from: [10.0.0.2]
+  list:
+    - {name: box-b, url: "http://box-b.example.internal:8377", link: 10.0.0.2}
+engines:
+  llama_rpc:
+    unit: nexus-llama-rpc
+    image_name: localhost/llamacpp-image
+    worker: {peer: box-b, engine: rpc-worker, port: 50052}
+  rpc_worker:
+    role: worker
+    unit: nexus-rpc-worker
+    image_name: localhost/llamacpp-image
+    container_port: 50052
+    publish: ["10.0.0.1:50052:50052"]   # on its own link address (10.0.0.2 on the other machine)
+    command: [ggml-rpc-server, --host, 0.0.0.0, --port, "{port}"]
+```
+
+On the other machine (10.0.0.2) `machine.name` is `box-b`, `accept_workers_from` is `[10.0.0.1]`,
+the peer is `box-a` with link `10.0.0.1`, and the worker is published on `10.0.0.2`.
+
+**The risk.** A has a job with a worker on B and B has one with a worker on A, queued at the same
+time. Each machine's lane is free, so each grants the other's lease, and each lane is then held by
+the other's lease while its own job waits for it. Neither job could start.
+
+**The rule.** A machine with a two-machine job of its own in line does not take the lease of a
+machine whose `machine.name` sorts after its own. The other machine takes this machine's lease
+at once, this machine's job gets its worker and runs, and the deferred lease is taken when no job
+of this machine is in line any more. Both machines apply the same order, so exactly one of them
+defers. Two more parts keep it safe in every order of the submits: a job whose worker is already up
+goes first at its machine's next boundary, ahead of any lease; and a machine does not take any lease
+while its own job's lease is already taken on the peer (it asks the peer). The jobs run one after
+the other, none fails, and a restart of either daemon while they wait changes nothing: the rule
+reads the queue, which survives. A running job is never interrupted, and a job of one machine
+alone (no two-machine job in line) takes leases as before. A machine that always has a two-machine
+job in line keeps the lease of the machine named after it waiting until its queue of them is empty.
+
+**What an operator sees.** On the machine that goes second, the job says
+`waiting for box-a's lane (after its own two-machine job)`: box-a has one of its own going first.
+A job whose worker is up and that waits for its own machine says `worker up on box-b · waiting for
+own lane (after its current job)`, or `(held by box-b's lease)` while a peer's lease holds it.
+`nexus config check` prints an `info:` line naming the rule on a daemon with both roles.
 
 ### Rehearsing on one machine
 

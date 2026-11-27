@@ -300,19 +300,22 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 	if lane != domain.LaneMain {
 		return r.nextAllowedPlain(ctx, lane, key, rv)
 	}
-	// a peer's lease takes the lane at this boundary, ahead of the queue's jobs, and so does a
-	// job whose worker is up on the peer (the peer's lane is held for it)
-	if j := r.pendingLease(ctx, key, rv); j != nil {
-		return j, nil
-	}
+	// a job whose worker is up on the peer (the peer's lane is held for it) takes the lane at
+	// this boundary, then a peer's lease, both ahead of the queue's jobs. The job goes before
+	// the lease: with both roles on both machines, a lease taken first would hold the lane the
+	// job needs while the job holds the other machine's lane for its own worker (README, "Both
+	// roles on both machines").
 	if r.wk != nil {
 		if j := r.grantedWorkerJob(ctx, key, rv); j != nil {
 			return j, nil
 		}
 	}
+	if j := r.pendingLease(ctx, key, rv); j != nil {
+		return j, nil
+	}
 	j, err := r.nextAllowedPlain(ctx, lane, key, rv)
-	if err == nil && j.Spec.Server.Worker != nil && needsWorker(j) {
-		return r.firstReady(ctx, lane, key, rv) // a job waiting for its lease is passed over
+	if err == nil && (j.Spec.Server.Worker != nil && needsWorker(j) || r.leaseDeferred(ctx, j)) {
+		return r.firstReady(ctx, lane, key, rv) // a job waiting for its lease, or a lease that waits for this machine's own job, is passed over
 	}
 	return j, err
 }
@@ -343,7 +346,7 @@ func (r *Runner) firstReady(ctx context.Context, lane, key string, rv *domain.Re
 		return nil, err
 	}
 	for _, j := range jobs {
-		if needsWorker(j) || (rv != nil && j.Owner != rv.Owner) {
+		if needsWorker(j) || r.leaseDeferred(ctx, j) || (rv != nil && j.Owner != rv.Owner) {
 			continue
 		}
 		return j, nil

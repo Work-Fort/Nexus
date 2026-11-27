@@ -1290,6 +1290,25 @@ func (c *Config) EngineWarnings() []string {
 	return out
 }
 
+// BothRolesInfo says, for a daemon that is both a head (an engine with a worker part, a peer in
+// peers.list) and a peripheral (a worker engine, accept_workers_from), which rule keeps the two
+// machines from holding each other's lanes. It is information, not a warning: the setup is
+// supported. Empty for a daemon with one role.
+func (c *Config) BothRolesInfo() []string {
+	if len(c.Peers.AcceptWorkersFrom) == 0 || len(c.Peers.List) == 0 {
+		return nil
+	}
+	var worker, head bool
+	for _, e := range c.Engines {
+		worker = worker || e.Role == domain.EngineRoleWorker
+		head = head || e.Role != domain.EngineRoleWorker && e.Worker != nil
+	}
+	if !worker || !head {
+		return nil
+	}
+	return []string{"this daemon is both a head and a peripheral: while a job of its own waits for a worker, it takes a peer's lease only if the peer's machine.name sorts before its own, and never while its own job's worker is already up (README, \"Both roles on both machines\"); machine.name must differ between the two machines"}
+}
+
 // PeerWarnings lists what is allowed but fragile in peers.list: a peer whose url names a host
 // with no dot (not an address, not localhost). The resolver's search list can expand such a
 // name to another machine's address, often on the LAN rather than the VPN or overlay.

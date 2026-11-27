@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,11 +136,131 @@ func (r *Runner) pendingLease(ctx context.Context, key string, rv *domain.Reserv
 		if rv != nil && j.Owner != rv.Owner {
 			continue
 		}
+		if r.leaseDeferred(ctx, j) {
+			continue
+		}
 		if first == nil || j.SubmittedAt.Before(first.SubmittedAt) {
 			first = j
 		}
 	}
 	return first
+}
+
+// holderMachine is the machine part of a lease's holder ("machine/job").
+func holderMachine(holder string) string {
+	m, _, _ := strings.Cut(holder, "/")
+	return m
+}
+
+// deferralMemo keeps the verdict of leaseDeferred for a second, so that the several looks of one
+// pass of the runner (and the status the peer asks for) cost one look at the peer, not many.
+type deferralMemo struct {
+	mu sync.Mutex
+	m  map[string]deferral
+}
+
+type deferral struct {
+	at time.Time
+	v  bool
+}
+
+func (d *deferralMemo) get(id string) (v, fresh bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	e, ok := d.m[id]
+	return e.v, ok && time.Since(e.at) < time.Second
+}
+
+func (d *deferralMemo) set(id string, v bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.m == nil {
+		d.m = map[string]deferral{}
+	}
+	d.m[id] = deferral{time.Now(), v}
+}
+
+// leaseDeferred says whether a pending lease waits for this machine's own two-machine jobs. With
+// both roles on both machines, two leases that take the two lanes at the same time would each
+// hold the lane that the other machine's job needs, and neither job could start. Two rules, both
+// for a machine that has a two-machine job of its own in line:
+//
+//   - it does not take the lease of a machine whose name sorts after its own. The other machine
+//     takes this machine's lease at once, so this machine's job gets its worker and runs, and the
+//     deferred lease is taken when no job of this machine is in line any more. The order of the
+//     names is the same on both machines, so exactly one of them defers;
+//   - it does not take any lease while its own job's lease is already taken on the peer: that
+//     job is about to run, and its lane must be free for it.
+func (r *Runner) leaseDeferred(ctx context.Context, lease *domain.Job) bool {
+	if r.wk == nil || lease.Spec.Lease == nil {
+		return false
+	}
+	if v, fresh := r.deferrals.get(lease.ID); fresh {
+		return v
+	}
+	v := r.wk.deferLease(ctx, lease)
+	r.deferrals.set(lease.ID, v)
+	return v
+}
+
+// leaseWasDeferred is the last verdict, for the status the peer reads: no look at the peer.
+func (r *Runner) leaseWasDeferred(lease *domain.Job) bool {
+	v, _ := r.deferrals.get(lease.ID)
+	return v
+}
+
+func (w *workers) deferLease(ctx context.Context, lease *domain.Job) bool {
+	heads := w.r.headJobsInLine(ctx)
+	if len(heads) == 0 {
+		return false
+	}
+	if w.machinePart() < holderMachine(lease.Spec.Lease.Holder) {
+		return true
+	}
+	for _, j := range heads {
+		wr := w.load(ctx, j.ID)
+		switch {
+		case wr == nil || wr.Lease == "" || workerOver(wr):
+		case wr.State == domain.WorkerGranted:
+			return true
+		default:
+			// asked for, and the record may not know yet that the peer has the worker up
+			c, cancel := context.WithTimeout(ctx, 3*time.Second)
+			st, err := w.peers.Lease(c, wr.Peer, wr.Lease)
+			cancel()
+			if err == nil && st.State != domain.JobPending.String() && !st.Ended() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// headJobsInLine returns the jobs of this machine that wait for a worker on a peer: pending, or
+// paused with the server yielded and asked to resume. The queue being paused or halted means none
+// is in line.
+func (r *Runner) headJobsInLine(ctx context.Context) []*domain.Job {
+	if r.queueHeld(ctx) {
+		return nil
+	}
+	pending, err := r.store.PendingInOrder(ctx, domain.LaneMain, "")
+	if err != nil {
+		return nil
+	}
+	if paused, _, err := r.store.ListJobs(ctx, domain.JobFilter{Lane: domain.LaneMain, Limit: 50, States: []domain.JobState{domain.JobPaused}}); err == nil {
+		for _, j := range paused {
+			if _, want, _ := r.store.GetSetting(ctx, keyJobResume+j.ID); want && yieldedPause(j) && !j.CancelRequested {
+				pending = append(pending, j)
+			}
+		}
+	}
+	var heads []*domain.Job
+	for _, j := range pending {
+		if j.Spec.Server.Worker != nil && j.Spec.Lease == nil {
+			heads = append(heads, j)
+		}
+	}
+	return heads
 }
 
 // dropLease ends a pending lease whose head is gone.

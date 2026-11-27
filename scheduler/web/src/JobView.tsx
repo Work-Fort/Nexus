@@ -396,6 +396,11 @@ export function JobView(props: { id: string }) {
                             {workerWords(w())}
                           </div>
                         </Show>
+                        <Show when={w().state === "granted" && w().position}>
+                          <div class="ls-small" data-field="worker-own-lane">
+                            {w().position}
+                          </div>
+                        </Show>
                         <Show when={w().unreachable}>
                           <div class="ls-small ls-error" data-field="worker-unreachable">
                             the peer's daemon has not answered since <Rel iso={w().unreachable} />

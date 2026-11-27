@@ -306,6 +306,19 @@ func (w *workers) tickN(ctx context.Context, n int) {
 	}
 }
 
+// ownLaneWords says what the job whose worker is up waits for on this machine: its own lane, held
+// by the job that runs now or by the lease of a peer.
+func (w *workers) ownLaneWords(ctx context.Context) string {
+	cur := w.r.snapshot().CurrentJob
+	if cur == "" {
+		return "waiting for own lane"
+	}
+	if j, err := w.r.store.GetJob(ctx, cur); err == nil && j.Spec.Lease != nil {
+		return "waiting for own lane (held by " + holderMachine(j.Spec.Lease.Holder) + "'s lease)"
+	}
+	return "waiting for own lane (after its current job)"
+}
+
 // yieldedPause reports whether a paused job gave its server up.
 func yieldedPause(j *domain.Job) bool {
 	return j.State == domain.JobPaused && j.Run.Pause != nil && j.Run.Pause.Server == domain.ServerYield
@@ -490,6 +503,10 @@ func (w *workers) follow(ctx context.Context, j *domain.Job) {
 				w.r.log.Info("the lease is granted: the worker answers", "job", j.ID, "peer", rec.Peer)
 			case rec.State == domain.WorkerWaiting:
 				rec.Position = waitingWords(st)
+			case rec.State == domain.WorkerGranted && pending:
+				rec.Position = w.ownLaneWords(ctx) // the worker is up; this machine's own lane is not free yet
+			case rec.State == domain.WorkerGranted:
+				rec.Position = ""
 			}
 			return true
 		})

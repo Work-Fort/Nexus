@@ -26,6 +26,10 @@ func (s *Service) SubmitLease(ctx context.Context, raw []byte) (*domain.LeaseSta
 	case spec.ID == "":
 		return nil, &domain.ValidationError{Problems: []string{"id: a lease names its id (the head's job id and a suffix)"}}
 	}
+	if w := s.runner.wk; w != nil && holderMachine(spec.Lease.Holder) == w.machinePart() {
+		// the lease would hold this machine's lane for a job of this machine: it could never start
+		return nil, &domain.ValidationError{Problems: []string{"lease: the holder " + spec.Lease.Holder + " is this machine: a daemon does not take a worker from itself (check peers.list)"}}
+	}
 	if old, err := s.store.GetJob(ctx, spec.ID); err == nil {
 		if old.Spec.Lease != nil && old.Spec.Lease.Holder == spec.Lease.Holder && !old.State.Terminal() {
 			return s.leaseStatus(ctx, old), nil
@@ -141,7 +145,7 @@ func (s *Service) leaseStatus(ctx context.Context, job *domain.Job) *domain.Leas
 	case job.State.Terminal():
 		st.Final = s.leaseFinal(ctx, job)
 	case job.State == domain.JobPending:
-		st.Waiting = s.leaseWaiting(ctx)
+		st.Waiting = s.leaseWaiting(ctx, job)
 	default:
 		st.WorkerUp = job.State == domain.JobRunning && s.runner.beats.isUp(job.ID)
 	}
@@ -149,7 +153,7 @@ func (s *Service) leaseStatus(ctx context.Context, job *domain.Job) *domain.Leas
 }
 
 // leaseWaiting says what a pending lease waits for.
-func (s *Service) leaseWaiting(ctx context.Context) string {
+func (s *Service) leaseWaiting(ctx context.Context, job *domain.Job) string {
 	if rv, err := s.resv.current(ctx); err == nil && rv != nil {
 		return "a reservation of this machine's main lane"
 	}
@@ -158,6 +162,9 @@ func (s *Service) leaseWaiting(ctx context.Context) string {
 	}
 	if _, halted, _ := s.store.GetSetting(ctx, keyHalted); halted {
 		return "the queue is halted"
+	}
+	if s.runner.leaseWasDeferred(job) {
+		return "its own two-machine job"
 	}
 	if q := s.runner.snapshot(); q.CurrentJob != "" {
 		return "its current job"

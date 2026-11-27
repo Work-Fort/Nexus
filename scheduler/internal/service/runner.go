@@ -81,6 +81,8 @@ type Runner struct {
 	beats leaseBeats
 	probe domain.NetProbe
 	wk    *workers
+	// deferrals: the last verdict of leaseDeferred for each pending lease (see lease.go).
+	deferrals deferralMemo
 }
 
 // attachment is a step that an earlier daemon started and that is still running, or ended

@@ -234,14 +234,15 @@ export function waitingWords(resource: string | undefined, sinceIso: string | un
 }
 
 // workerWords says where a job's lease on a peer's lane stands, as the job shows it:
-// "waiting for periph's lane (after its current job)", "worker up on periph", and so on.
+// "waiting for periph's lane (after its current job)", "worker up on periph", "worker up on periph ·
+// waiting for own lane" (the job's own machine is busy), and so on.
 export function workerWords(w: { peer: string; state: string; position?: string; error?: string } | undefined): string {
   if (!w) return "";
   switch (w.state) {
     case "waiting":
       return `waiting for ${w.peer}'s lane${w.position ? ` (${w.position})` : ""}`;
     case "granted":
-      return `worker up on ${w.peer}`;
+      return `worker up on ${w.peer}${w.position ? ` · ${w.position}` : ""}`;
     case "released":
       return `worker on ${w.peer} released`;
     case "failed":

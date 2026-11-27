@@ -159,10 +159,17 @@ func NewRootCmd() *cobra.Command {
 					warnings = []string{}
 				}
 				enc := json.NewEncoder(cmd.OutOrStdout())
-				return enc.Encode(checkReport{OK: true, Warnings: warnings, Paths: paths, Listen: cfg.Listen})
+				info := cfg.BothRolesInfo()
+				if info == nil {
+					info = []string{}
+				}
+				return enc.Encode(checkReport{OK: true, Warnings: warnings, Info: info, Paths: paths, Listen: cfg.Listen})
 			}
 			for _, w := range warnings {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
+			}
+			for _, i := range cfg.BothRolesInfo() {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "info: "+i)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)
 			for _, k := range checkPathOrder {
@@ -170,7 +177,7 @@ func NewRootCmd() *cobra.Command {
 			}
 			return nil
 		}}
-	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "print the result as one JSON object (ok, warnings, paths, listen)")
+	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "print the result as one JSON object (ok, warnings, info, paths, listen)")
 	conf.AddCommand(initCmd,
 		&cobra.Command{Use: "path", Short: "Print the configuration file's path", Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
@@ -186,6 +193,7 @@ func NewRootCmd() *cobra.Command {
 type checkReport struct {
 	OK       bool              `json:"ok"`
 	Warnings []string          `json:"warnings"`
+	Info     []string          `json:"info"`
 	Paths    map[string]string `json:"paths"`
 	Listen   string            `json:"listen"`
 }
