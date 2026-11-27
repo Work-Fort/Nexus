@@ -783,7 +783,11 @@ test("22g release the server of a paused job", async ({ page }) => {
   const paused = page.locator("[data-card='paused-jobs']");
   const row = paused.locator("tr[data-job='rs']");
   await expect(running.locator("a")).toHaveText("rs");
-  await d.api("POST", "/v1/jobs/rs/pause");
+  // A pause is refused while the job is only installing its server or has no step running yet, and
+  // d.api does not look at the status: the request would be lost and the job would run on. Wait
+  // until its tool reports progress, as the other pause tests do.
+  await d.waitQueue("rs reports progress", (q) => q.current_job === "rs" && q.progress?.report?.done > 0);
+  expect((await d.api("POST", "/v1/jobs/rs/pause")).job).toBe("rs");
   await expect(row).toHaveAttribute("data-server", "hold", { timeout: 15_000 });
   await expect(pendingRow(page, "rs-behind")).toBeVisible(); // it waits for the held server
 
@@ -814,7 +818,8 @@ test("22g release the server of a paused job", async ({ page }) => {
   // the job's own page has the button too, for a job that holds its server
   await button(row, "resume-job").click();
   await expect(running.locator("a")).toHaveText("rs", { timeout: 30_000 });
-  await d.api("POST", "/v1/jobs/rs/pause?now=true");
+  await d.waitQueue("rs reports progress again", (q) => q.current_job === "rs" && q.progress?.report?.done > 0);
+  expect((await d.api("POST", "/v1/jobs/rs/pause?now=true")).job).toBe("rs");
   await expect(row).toHaveAttribute("data-server", "hold", { timeout: 15_000 });
   await open(page, "#/job/rs");
   await expect(button(page, "release-server")).toBeVisible();
