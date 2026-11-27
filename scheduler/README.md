@@ -973,7 +973,9 @@ arrived after its own two-machine job asked for its worker; the other machine, w
 arrived first, takes this machine's lease at once, so its job runs first, and the deferred lease
 is taken when that job is over. When the two requests are within 3 s of each other, the machine
 whose `machine.name` sorts first defers. Each machine compares on its own clock, and the order of
-the names is the same on both, so exactly one of them defers. A steady stream of two-machine jobs
+the names is the same on both, so exactly one of them defers. A lease that has waited longer than a minute is ordered by the names alone (the first name
+defers), so that two machines that measured a gap near the 3 s the same way never wait for each
+other. A steady stream of two-machine jobs
 on one machine does not starve the other: its lease waits for the job that asked first, not for
 the jobs that were queued behind it. Two more parts keep it safe in every order of the submits: a
 job whose worker is already up goes first at its machine's next boundary, ahead of any lease; and

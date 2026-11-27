@@ -215,6 +215,22 @@ func (r *Runner) leaseWasDeferred(lease *domain.Job) bool {
 // that the names of the machines break the tie.
 const leaseTieMargin = 3 * time.Second
 
+// leaseTieBound is how long a lease may be deferred by the order of the requests. Each machine
+// measures the gap between the two requests with its own latency, so at a gap near the margin both
+// could defer; past this age only the names decide, and they are asymmetric: exactly one of the
+// two machines defers, so no deadlock lasts longer than the bound.
+const leaseTieBound = time.Minute
+
+// deferByRule is the rule on one machine's side: d is the arrival of the lease minus the time its
+// own job asked for its worker (positive: the job asked first), age is how long the lease waits,
+// byName is whether this machine's name sorts before the holder's.
+func deferByRule(byName bool, d, age time.Duration) bool {
+	if age > leaseTieBound {
+		return byName
+	}
+	return d > leaseTieMargin || byName && d >= -leaseTieMargin
+}
+
 func (w *workers) deferLease(ctx context.Context, lease *domain.Job) bool {
 	heads := w.r.headJobsInLine(ctx)
 	if len(heads) == 0 {
@@ -241,8 +257,7 @@ func (w *workers) deferLease(ctx context.Context, lease *domain.Job) bool {
 			asked = *wr.RequestedAt
 		}
 		// the request that was made first goes first; at the same moment the name decides
-		d := lease.SubmittedAt.Sub(asked)
-		if d > leaseTieMargin || byName && d >= -leaseTieMargin {
+		if deferByRule(byName, lease.SubmittedAt.Sub(asked), now.Sub(lease.SubmittedAt)) {
 			return true
 		}
 	}
