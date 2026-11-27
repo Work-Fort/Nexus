@@ -33,7 +33,7 @@ gpu_clocks:
 
 peers:
   list:
-    # addresses, not names: no search list applies. labels: what the engine's peer_selector matches
+    # labels: what the engine's peer_selector matches
     # (the peer's own machine.labels, read from its queue, win over these).
     - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1, labels: {role: peripheral}}
   lease: {ttl_s: 30, heartbeat_s: 5}

@@ -240,7 +240,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
 	}
 	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(api.SystemResolver()), cfg.Machine.Name)
-	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, allowResolver(), nil, func(name string, err error) {
+	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, stdResolver{}, nil, func(name string, err error) {
 		log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
 	})
 	if err != nil { // Validate has checked them
@@ -431,29 +431,17 @@ func peerLine(cfg *config.Config) domain.WorkerPeers {
 	return peerclient.New(urls, api.Transport(api.SystemResolver()))
 }
 
-// allowResolver finds the addresses of the names in peers.accept_workers_from. The environment
-// variable NEXUS_TEST_HOSTS ("name=address,name=address") replaces the system's resolver, for
-// tests that must not depend on DNS or on /etc/hosts.
-func allowResolver() domain.HostResolver {
-	if v := os.Getenv("NEXUS_TEST_HOSTS"); v != "" {
-		h := staticHosts{}
-		for _, kv := range strings.Split(v, ",") {
-			if k, a, ok := strings.Cut(kv, "="); ok {
-				h[strings.TrimSpace(k)] = append(h[strings.TrimSpace(k)], strings.TrimSpace(a))
-			}
-		}
-		return h
-	}
-	r := api.SystemResolver()
-	r.NoCache = true
-	return r
-}
+// stdResolver looks host names up with Go's standard resolver.
+type stdResolver struct{}
 
-type staticHosts map[string][]string
-
-func (s staticHosts) Lookup(_ context.Context, host string) ([]string, error) {
-	if a := s[host]; len(a) > 0 {
-		return a, nil
+func (stdResolver) Lookup(ctx context.Context, host string) ([]string, error) {
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.New("no such host")
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.IP.String())
+	}
+	return out, nil
 }

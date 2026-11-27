@@ -32,9 +32,6 @@ type Resolver struct {
 	// Fallback is the last step. nil means Go's resolver.
 	Fallback func(ctx context.Context, host string) ([]string, error)
 
-	// NoCache asks for a fresh answer every time (the daemon's allowlist keeps its own, short, cache).
-	NoCache bool
-
 	mu    sync.Mutex
 	cache map[string][]string
 }
@@ -52,7 +49,7 @@ func (r *Resolver) Lookup(ctx context.Context, host string) ([]string, error) {
 	r.mu.Lock()
 	hit := r.cache[host]
 	r.mu.Unlock()
-	if len(hit) > 0 && !r.NoCache {
+	if len(hit) > 0 {
 		return hit, nil
 	}
 	steps := []func(context.Context, string) ([]string, error){}
@@ -78,9 +75,6 @@ func (r *Resolver) Lookup(ctx context.Context, host string) ([]string, error) {
 		cancel()
 		if err == nil && len(addrs) > 0 {
 			addrs = v4First(addrs)
-			if r.NoCache {
-				return addrs, nil
-			}
 			r.mu.Lock()
 			if r.cache == nil {
 				r.cache = map[string][]string{}

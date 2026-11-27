@@ -24,11 +24,10 @@ const (
 	AllowlistLookupTimeout = 4 * time.Second
 )
 
-var fqdnRE = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$`)
+var hostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$`)
 
-// ParseAllowEntry reports whether an allowlist entry is an IP address (addr is set) or a fully
-// qualified DNS name (name is set, without a trailing dot). A name without a dot is refused:
-// the resolver's search list would expand it to some other machine.
+// ParseAllowEntry reports whether an allowlist entry is an IP address (addr is set) or a host
+// name (name is set, lower case, without a trailing dot).
 func ParseAllowEntry(s string) (addr netip.Addr, name string, err error) {
 	s = strings.TrimSpace(s)
 	if a, perr := netip.ParseAddr(s); perr == nil {
@@ -37,16 +36,14 @@ func ParseAllowEntry(s string) (addr netip.Addr, name string, err error) {
 	switch {
 	case s == "":
 		return netip.Addr{}, "", errors.New("is empty")
-	case !strings.Contains(strings.TrimSuffix(s, "."), "."):
-		return netip.Addr{}, "", fmt.Errorf("%q is a name without a domain: the resolver's search list may expand it to another machine; use a fully qualified name (such as head.example.internal) or an IP address", s)
-	case len(s) > 253 || !fqdnRE.MatchString(s):
-		return netip.Addr{}, "", fmt.Errorf("%q is not an IP address or a fully qualified DNS name (a network is not accepted)", s)
+	case len(s) > 253 || !hostRE.MatchString(s):
+		return netip.Addr{}, "", fmt.Errorf("%q is not an IP address or a host name (a network is not accepted)", s)
 	}
 	return netip.Addr{}, strings.TrimSuffix(strings.ToLower(s), "."), nil
 }
 
 // Allowlist decides whether a source address may act: it equals a listed IP address, or it is
-// among the current addresses of a listed DNS name. A name's addresses are cached for a short
+// among the current addresses of a listed host name. A name's addresses are cached for a short
 // time; a source that is not in the cached set makes one fresh lookup before it is refused, so
 // an address change takes effect on the next request. Nothing here runs on a timer: a lookup
 // happens only when a request is checked.
@@ -66,7 +63,7 @@ type allowCached struct {
 	at    time.Time
 }
 
-// NewAllowlist builds the list from its entries (IP addresses and fully qualified names). now
+// NewAllowlist builds the list from its entries (IP addresses and host names). now
 // may be nil (the clock), and onError, called for each failed lookup, may be nil.
 func NewAllowlist(entries []string, res HostResolver, now func() time.Time, onError func(name string, err error)) (*Allowlist, error) {
 	if now == nil {

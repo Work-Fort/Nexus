@@ -24,7 +24,7 @@ import (
 //	GET    /v1/worker/leases/ID/journal   the worker's journal, saved when it ended (text)
 //
 // Every call is answered only to an address of accept (the configuration's
-// peers.accept_workers_from: addresses and fully qualified names, nothing else): the address of the connection, never a
+// peers.accept_workers_from: addresses and host names, nothing else): the address of the connection, never a
 // header. With an empty list the machine takes no worker. The lease job document passes the
 // checks of any job (the worker engine's own flag allowlist); the address check is what
 // separates it from a job a client submits.

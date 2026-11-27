@@ -50,8 +50,8 @@ func TestAllowlistListedAddress(t *testing.T) {
 }
 
 func TestAllowlistNameResolvesToTheSource(t *testing.T) {
-	dns := &fakeDNS{table: map[string][]string{"head.example.internal": {"100.64.0.1", "fd00::1"}}}
-	l, _ := NewAllowlist([]string{"Head.Example.Internal."}, dns, nil, nil)
+	dns := &fakeDNS{table: map[string][]string{"head": {"100.64.0.1", "fd00::1"}}}
+	l, _ := NewAllowlist([]string{"Head."}, dns, nil, nil)
 	for _, a := range []string{"100.64.0.1", "fd00::1", "::ffff:100.64.0.1"} {
 		if ok, err := allowed(t, l, a); !ok || err != nil {
 			t.Errorf("%s: %v %v", a, ok, err)
@@ -65,16 +65,16 @@ func TestAllowlistNameResolvesToTheSource(t *testing.T) {
 // An address change is picked up on the next request: the source is not in the cached set, so
 // the name is looked up once more before the request is refused.
 func TestAllowlistAddressChangeAfterMiss(t *testing.T) {
-	dns := &fakeDNS{table: map[string][]string{"head.example.internal": {"100.64.0.1"}}}
+	dns := &fakeDNS{table: map[string][]string{"head": {"100.64.0.1"}}}
 	clk := &fakeClock{t: time.Unix(1000, 0)}
-	l, _ := NewAllowlist([]string{"head.example.internal"}, dns, clk.now, nil)
+	l, _ := NewAllowlist([]string{"head"}, dns, clk.now, nil)
 	if ok, _ := allowed(t, l, "100.64.0.1"); !ok {
 		t.Fatal("first address refused")
 	}
 	if ok, _ := allowed(t, l, "100.64.0.1"); !ok || dns.calls != 1 {
 		t.Fatalf("a cached answer was looked up again (%d lookups)", dns.calls)
 	}
-	dns.table["head.example.internal"] = []string{"100.64.0.7"} // the VPN address changed, no time passed
+	dns.table["head"] = []string{"100.64.0.7"} // the address changed, no time passed
 	if ok, err := allowed(t, l, "100.64.0.7"); !ok || err != nil {
 		t.Errorf("the new address after a miss: %v %v", ok, err)
 	}
@@ -89,9 +89,9 @@ func TestAllowlistAddressChangeAfterMiss(t *testing.T) {
 func TestAllowlistResolutionErrorRefuses(t *testing.T) {
 	dns := &fakeDNS{}
 	var logged []string
-	l, _ := NewAllowlist([]string{"100.64.0.1", "head.example.internal"}, dns, nil, func(name string, err error) { logged = append(logged, name) })
+	l, _ := NewAllowlist([]string{"100.64.0.1", "head"}, dns, nil, func(name string, err error) { logged = append(logged, name) })
 	ok, err := allowed(t, l, "100.64.0.9")
-	if ok || err == nil || !strings.Contains(err.Error(), "head.example.internal") {
+	if ok || err == nil || !strings.Contains(err.Error(), "head") {
 		t.Fatalf("%v %v", ok, err)
 	}
 	if len(logged) != 1 {
@@ -103,9 +103,9 @@ func TestAllowlistResolutionErrorRefuses(t *testing.T) {
 }
 
 func TestAllowlistCacheExpiry(t *testing.T) {
-	dns := &fakeDNS{table: map[string][]string{"head.example.internal": {"100.64.0.1"}}}
+	dns := &fakeDNS{table: map[string][]string{"head": {"100.64.0.1"}}}
 	clk := &fakeClock{t: time.Unix(1000, 0)}
-	l, _ := NewAllowlist([]string{"head.example.internal"}, dns, clk.now, nil)
+	l, _ := NewAllowlist([]string{"head"}, dns, clk.now, nil)
 	allowed(t, l, "100.64.0.1")
 	clk.t = clk.t.Add(AllowlistCacheTTL - time.Second)
 	allowed(t, l, "100.64.0.1")
@@ -113,19 +113,19 @@ func TestAllowlistCacheExpiry(t *testing.T) {
 		t.Fatalf("looked up inside the cache time (%d)", dns.calls)
 	}
 	clk.t = clk.t.Add(2 * time.Second)
-	dns.table["head.example.internal"] = []string{"100.64.0.5"}
+	dns.table["head"] = []string{"100.64.0.5"}
 	if ok, _ := allowed(t, l, "100.64.0.5"); !ok || dns.calls != 2 {
 		t.Errorf("after expiry: %v, %d lookups", ok, dns.calls)
 	}
 }
 
 func TestParseAllowEntry(t *testing.T) {
-	for _, s := range []string{"10.0.0.1", "fd00::2", "head.example.internal", "head.example.internal."} {
+	for _, s := range []string{"10.0.0.1", "fd00::2", "head", "head."} {
 		if _, _, err := ParseAllowEntry(s); err != nil {
 			t.Errorf("%q: %v", s, err)
 		}
 	}
-	for s, want := range map[string]string{"head": "without a domain", "": "empty", "10.0.0.0/8": "not an IP", "bad name.example": "not an IP", "-a.example": "not an IP"} {
+	for s, want := range map[string]string{"": "empty", "10.0.0.0/8": "not an IP", "bad name.example": "not an IP", "-a.example": "not an IP"} {
 		if _, _, err := ParseAllowEntry(s); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", s, err, want)
 		}

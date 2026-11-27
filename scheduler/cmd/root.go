@@ -3,14 +3,12 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -156,14 +154,12 @@ func NewRootCmd() *cobra.Command {
 			}
 			warnings := append(append(cfg.ResourceWarnings(), cfg.EngineWarnings()...), cfg.PeerWarnings()...)
 			paths := cfg.ResolvedPaths()
-			names, nameWarn := resolveNames(cmd.Context(), cfg.NamedHosts())
-			warnings = append(warnings, nameWarn...)
 			if checkJSON {
 				if warnings == nil {
 					warnings = []string{}
 				}
 				enc := json.NewEncoder(cmd.OutOrStdout())
-				info := append(cfg.BothRolesInfo(), names...)
+				info := cfg.BothRolesInfo()
 				if info == nil {
 					info = []string{}
 				}
@@ -172,7 +168,7 @@ func NewRootCmd() *cobra.Command {
 			for _, w := range warnings {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
 			}
-			for _, i := range append(cfg.BothRolesInfo(), names...) {
+			for _, i := range cfg.BothRolesInfo() {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "info: "+i)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)
@@ -229,9 +225,6 @@ func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPa
 		return err
 	}
 	*machines = m
-	for _, w := range m.ShortWarnings() {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+w)
-	}
 	if selectorFlag != "" {
 		return selectByLabels(cmd, args, m, urlFlag, machineFlag, selectorFlag, target, fleet)
 	}
@@ -276,24 +269,4 @@ func selectByLabels(cmd *cobra.Command, args []string, m *apiclient.Machines, ur
 	*fleet = nil
 	*target, err = apiclient.OneMachine(ms, text)
 	return err
-}
-
-// resolveNames looks up each DNS name the configuration uses and returns an info line for
-// each that resolves and a warning for each that does not (DNS can be down when the check runs,
-// so a failure is not an error).
-func resolveNames(ctx context.Context, hosts []config.NamedHost) (info, warns []string) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	res := apiclient.SystemResolver()
-	res.NoCache = true
-	for _, h := range hosts {
-		addrs, err := res.Lookup(ctx, h.Host)
-		if err != nil {
-			warns = append(warns, fmt.Sprintf("%s: %q did not resolve now (%v): a name that cannot be resolved is refused or unreachable until DNS answers", h.Where, h.Host, err))
-			continue
-		}
-		info = append(info, fmt.Sprintf("%s: %s resolves to %s", h.Where, h.Host, strings.Join(addrs, ", ")))
-	}
-	return info, warns
 }

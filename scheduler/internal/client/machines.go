@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -66,27 +64,6 @@ func LoadMachines(path string) (*Machines, error) {
 		return nil, fmt.Errorf("machines: %s: %w", path, err)
 	}
 	return &m, nil
-}
-
-// ShortWarnings lists one warning per short-name host in the list's urls: a host with no dot
-// (not an address, not localhost), which the resolver's search list may send to another address.
-// A host named by several machines is warned about once.
-func (m *Machines) ShortWarnings() []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, mc := range m.Machines {
-		u, err := url.Parse(mc.URL)
-		if err != nil {
-			continue
-		}
-		h := u.Hostname()
-		if h == "" || h == "localhost" || strings.Contains(h, ".") || net.ParseIP(h) != nil || seen[h] {
-			continue
-		}
-		seen[h] = true
-		out = append(out, fmt.Sprintf("machines.yaml: url host %q (machine %s) has no domain: the resolver's search list may send it to another address; use a fully qualified name or an IP address", h, mc.Name))
-	}
-	return out
 }
 
 // MachinesPath is where the list lives, beside the configuration file.

@@ -11,8 +11,8 @@ const selectorConfig = `listen: 127.0.0.1:8377
 peers:
   accept_workers_from: [127.0.0.1]
   list:
-    - {name: periph, url: "http://periph.example.internal:8377", link: 10.0.0.2, labels: {role: peripheral}}
-    - {name: spare, url: "http://spare.example.internal:8377", labels: {role: peripheral}}
+    - {name: periph, url: "http://periph:8377", link: 10.0.0.2, labels: {role: peripheral}}
+    - {name: spare, url: "http://spare:8377", labels: {role: peripheral}}
 engines:
   llama_rpc:
     unit: u1

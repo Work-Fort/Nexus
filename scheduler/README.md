@@ -173,15 +173,11 @@ ledger and configuration. A client lists them in `~/.config/nexus/machines.yaml`
 ```yaml
 default: head
 machines:
-  - {name: head, url: "http://head.example.internal:8377"}
-  - {name: periph, url: "http://periph.example.internal:8377"}
+  - {name: head, url: "http://head:8377"}
+  - {name: periph, url: "http://periph:8377"}
 ```
 
-Give every `url` a fully qualified name (with its domain) or an IP address, never a short name
-such as `head`: the resolver expands a short name with the machine's search list, and on a
-machine whose list starts with a LAN domain it can resolve to the LAN address (often IPv6)
-instead of the VPN or overlay address the daemon listens on. `nexus config check` and the
-client warn about a short name, once per host, and do not refuse it.
+`url` takes a host name or an address.
 
 - `nexus --machine periph list` (or any verb) talks to that machine. Without `--machine`,
   the daemon that answers is, in this order: `--url`; `NEXUS_URL`; the file's `default`
@@ -857,7 +853,7 @@ On the **peripheral** (`config.example.yaml` has all of it):
 
 ```yaml
 peers:
-  accept_workers_from: [head.example.internal, 10.0.0.1]   # the head: a fully qualified DNS name (its VPN address may change) and/or IP addresses, one each
+  accept_workers_from: [head, 10.0.0.1]   # the head: host names or addresses, one each
 engines:
   rpc_worker:
     role: worker                    # only a lease starts it; a job cannot name it
@@ -875,7 +871,7 @@ On the **head**:
 ```yaml
 peers:
   list:
-    - {name: periph, url: "http://periph.example.internal:8377", link: 10.0.0.2}
+    - {name: periph, url: "http://periph:8377", link: 10.0.0.2}
 engines:
   llama_rpc:
     unit: nexus-llama-rpc
@@ -941,12 +937,12 @@ other machine in `peers.list`, and a head engine whose `worker.peer` names the o
 daemons different `machine.name`s.
 
 ```yaml
-# on head.example.internal (10.0.0.1); the other machine has the same with the addresses swapped
+# on box-a (10.0.0.1); the other machine has the same with the addresses swapped
 machine: {name: box-a}
 peers:
   accept_workers_from: [10.0.0.2]
   list:
-    - {name: box-b, url: "http://box-b.example.internal:8377", link: 10.0.0.2}
+    - {name: box-b, url: "http://box-b:8377", link: 10.0.0.2}
 engines:
   llama_rpc:
     unit: nexus-llama-rpc
@@ -1013,29 +1009,21 @@ operator stops the baseline server by hand when an engine needs its port or the 
 ### Trust and the two paths
 
 - **Who may take the lane.** `peers.accept_workers_from` is an explicit list of IP addresses and
-  fully qualified DNS names, never a network and never "whatever arrives on an interface".
-  Name machines by DNS name (`head.example.internal`), not by address, wherever the address can
-  change, as a VPN address can: a name needs a dot (a short name is refused at load, because the
-  resolver's search list would expand it), and its current addresses are looked up when a
-  request is checked and kept for 60 s; a request from an address that is not in the kept set
-  makes one fresh lookup before it is refused, so an address change takes effect on the next
-  request. A name that does not resolve refuses the request with an error that names the entry
-  (and the daemon logs it); no lookup runs on a timer or in the scheduler or heartbeat loops.
-  `peers.list[].url` should be a fully qualified name too; `peers.list[].link`, the static
-  private link, may stay an IP address (or be a fully qualified name). `nexus config check`
-  prints what each name resolves to (info), and a name that does not resolve is a warning only,
-  as DNS can be down at check time. A lease request is accepted only when
-  the connection's own remote address is allowed (headers are not read, so none can open the
-  door); anything else gets 403 and nothing is stored. Empty (the default): the daemon takes no
-  worker, and the configuration refuses a worker engine. List the head by name (or its address) on the control
+  host names, never a network and never "whatever arrives on an interface". A name is looked up
+  with the system's standard resolver when a request is checked, and its addresses are kept for
+  60 s; a request from an address that is not in the kept set makes one fresh lookup before it
+  is refused, so an address change takes effect on the next request. A name that does not
+  resolve refuses the request with an error that names the entry (and the daemon logs it); no
+  lookup runs on a timer or in the scheduler or heartbeat loops. A lease request is accepted
+  only when the connection's own remote address is allowed (headers are not read, so none can
+  open the door); anything else gets 403 and nothing is stored. Empty (the default): the daemon
+  takes no worker, and the configuration refuses a worker engine. List the head on the control
   network and its address on the link; loopback only for a test.
 - **The control path** (the lease, its heartbeat, the release, the page's proxy) uses the peer's
   daemon `url`. **The data path** (the engine's `--rpc`, the health check of the worker) uses the
   peer's `link`. They can differ: a private link carries the model's traffic, the ordinary
   network carries the control. A lease carries no command line, only the worker engine's name,
-  image tag and flags. Give `link` as an IP address: a host name without a dot goes through the
-  resolver's search list and can reach another address than the private link, so `config check`
-  warns about one (as it does for a `url`).
+  image tag and flags.
 - The proxy is read-only unless `peers.allow_write` (see "Machines"); the lease API is separate
   and takes its own address list.
 - The worker's health is a TCP connection to its port; give the engine `health_path` to ask an
@@ -1452,12 +1440,10 @@ page with a machine selector in the top bar and a Machines screen, never a page 
 peers:
   allow_write: false          # the page's proxy is read-only unless this is true
   list:
-    - {name: periph, url: "http://periph.example.internal:8377"}
+    - {name: periph, url: "http://periph:8377"}
 ```
 
-Use a fully qualified name or an IP address in `url`, never a short name: a short name goes
-through the resolver's search list and can reach another address than the daemon listens on
-(config check warns about it).
+`url` takes a host name or an address.
 
 - **Machines** shows a card for this machine and each peer: its labels (a peer's own, over the
   ones its `peers.list` entry gives, so a peer that is down still shows what it is), what is
@@ -2683,7 +2669,7 @@ GET  /v1/engine-states?limit=&offset=   engine states, each with its last check 
 GET  /v1/engine-states/{name}  PUT {"description", "server"} creates or replaces; DELETE removes (jobs keep their settings)
 POST /v1/engine-states/{name}/verify   check the engine's rules, the directories and the image now
 POST /v1/engine-states/{name}/resolve  {overrides}: what a job gets from the state, the command line, problems and warnings
-POST /v1/worker/leases        a peer's lease on this machine's main lane (from accept_workers_from addresses only; see "A job on two machines")
+POST /v1/worker/leases        a peer's lease on this machine's main lane (from accept_workers_from only; see "A job on two machines")
 GET  /v1/worker/leases/{id}   its state; POST .../heartbeat renews it, DELETE releases it, GET .../journal is the worker's journal
 GET  /v1/peers                the peers in the configuration with their health, and whether writes pass (see "Machines")
      /v1/peers/{name}/v1/...   the peer's own /v1/ API, forwarded: GET and HEAD, other methods only with peers.allow_write

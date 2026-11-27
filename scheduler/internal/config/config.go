@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1308,21 +1307,9 @@ func (c *Config) BothRolesInfo() []string {
 	return []string{"this daemon is both a head and a peripheral: a peer's lease that arrives after a two-machine job of its own asked for its worker waits for that job, and requests within 3 s of each other are ordered by machine.name (the first name waits), so the two machines never hold each other's lanes (README, \"Both roles on both machines\"); machine.name must differ between the two machines"}
 }
 
-// PeerWarnings lists what is allowed but fragile in peers.list: a peer whose url names a host
-// with no dot (not an address, not localhost). The resolver's search list can expand such a
-// name to another machine's address, often on the LAN rather than the VPN or overlay.
+// PeerWarnings lists what is allowed but probably not meant in peers.list.
 func (c *Config) PeerWarnings() []string {
-	var out []string
-	out = append(out, c.selectorWarnings()...)
-	for _, p := range c.Peers.List {
-		if host, short := ShortHost(p.URL); short {
-			out = append(out, fmt.Sprintf("peers.list %s: url host %q has no domain: the resolver's search list may send it to another address; use a fully qualified name or an IP address", p.Name, host))
-		}
-		if shortName(p.Link) {
-			out = append(out, fmt.Sprintf("peers.list %s: link %q is a host name without a domain: the resolver's search list may send the data path to another address than the private link; use the link's IP address or a fully qualified name", p.Name, p.Link))
-		}
-	}
-	return out
+	return c.selectorWarnings()
 }
 
 // selectorWarnings: an engine whose worker.peer_selector matches no peer of peers.list that has
@@ -1355,50 +1342,6 @@ func (c *Config) selectorWarnings() []string {
 		}
 	}
 	return out
-}
-
-// NamedHost is a DNS name the configuration uses, and where.
-type NamedHost struct{ Where, Host string }
-
-// NamedHosts lists the DNS names in peers.accept_workers_from, peers.list[].url and
-// peers.list[].link (IP addresses and localhost are not names), for the check that shows what
-// each resolves to.
-func (c *Config) NamedHosts() []NamedHost {
-	var out []NamedHost
-	add := func(where, h string) {
-		if h != "" && h != "localhost" && net.ParseIP(h) == nil {
-			out = append(out, NamedHost{where, h})
-		}
-	}
-	for _, a := range c.Peers.AcceptWorkersFrom {
-		if _, name, err := domain.ParseAllowEntry(a); err == nil && name != "" {
-			add("peers.accept_workers_from", name)
-		}
-	}
-	for _, p := range c.Peers.List {
-		if u, err := url.Parse(p.URL); err == nil {
-			add("peers.list "+p.Name+" url", u.Hostname())
-		}
-		add("peers.list "+p.Name+" link", p.Link)
-	}
-	return out
-}
-
-// ShortHost reports the host of an http(s) URL and whether it is a short name: no dot, and
-// neither an IP address nor localhost.
-func ShortHost(raw string) (string, bool) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", false
-	}
-	h := u.Hostname()
-	return h, shortName(h)
-}
-
-// shortName reports whether a host is a name with no dot: not empty, not an IP address and not
-// localhost.
-func shortName(h string) bool {
-	return h != "" && h != "localhost" && !strings.Contains(h, ".") && net.ParseIP(h) == nil
 }
 
 var kindNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)

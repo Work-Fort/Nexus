@@ -103,11 +103,20 @@ engines:
 		}
 	}
 	bad(func() { c.Peers.AcceptWorkersFrom = []string{"10.0.0.0/24"} }, "not an IP address")
-	bad(func() { c.Peers.AcceptWorkersFrom = []string{"host"} }, "without a domain")
+	bad(func() { c.Peers.AcceptWorkersFrom = []string{"not a host"} }, "not an IP address or a host name")
 	bad(func() { c.Peers.AcceptWorkersFrom = nil }, "accept_workers_from")
 	bad(func() { c.Peers.Lease.TTLS = 5 }, "ttl_s")
 	bad(func() { c.Peers.Lease.HeartbeatS = 80 }, "heartbeat_s")
 	bad(func() { c.Peers.List[0].Link = "" }, "no link")
 	bad(func() { c.Peers.List[0].Link = "10.0.0.2:50052" }, "without a port")
 	bad(func() { c.Engines["llama_rpc"].Worker.Peer = "gone" }, "not a machine of peers.list")
+}
+
+// accept_workers_from takes addresses and host names, short or full.
+func TestAcceptWorkersFromNames(t *testing.T) {
+	c := validCfg(load(t, "listen: 127.0.0.1:8377\n"))
+	c.Peers.AcceptWorkersFrom = []string{"10.0.0.1", "head", "head.example.internal"}
+	if err := c.validatePeers(); err != nil {
+		t.Errorf("addresses and host names: %v", err)
+	}
 }
