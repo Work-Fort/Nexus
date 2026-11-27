@@ -403,7 +403,7 @@ func testShellEngine(t *testing.T, m domain.Machine, home string) {
 func TestShellEngineContainer(t *testing.T) { each(t, testShellEngineContainer) }
 
 // The unit that starts an engine removes the engine's container when it ends, however it
-// ends, and its stop time follows the container's; the containers are listed with their labels
+// ends, and its stop time is stop_timeout_s, not more; the containers are listed with their labels
 // and stopped and removed by name, a name that is not one is refused before any shell.
 func testShellEngineContainer(t *testing.T, m domain.Machine, home string) {
 	ctx := context.Background()
@@ -418,8 +418,8 @@ func testShellEngineContainer(t *testing.T, m domain.Machine, home string) {
 		t.Fatal(err)
 	}
 	got := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	want := append([]string{"--user", "--quiet", "--unit=nexus-env-engine", "--collect", "--property=TimeoutStopSec=40",
-		"--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 30 nexus-engine-j1", "--property=Description=nexus engine", "--"}, argv...)
+	want := append([]string{"--user", "--quiet", "--unit=nexus-env-engine", "--collect", "--property=TimeoutStopSec=30",
+		"--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 nexus-engine-j1", "--property=Description=nexus engine", "--"}, argv...)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("systemd-run arguments:\n got %q\nwant %q", got, want)
 	}

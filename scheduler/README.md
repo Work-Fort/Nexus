@@ -693,8 +693,12 @@ the unit's stop for the engine's stop.
 - Every engine container has a name, `<container_prefix>-<job id>` (default
   `nexus-engine-<job id>`, characters a name does not take replaced by `-`), and the labels
   `nexus.engine=<engine name>` and `nexus.job=<job id>`.
-- The unit also carries `ExecStopPost=podman rm -f` for that name and a `TimeoutStopSec` of
-  `stop_timeout_s` + 10, so the container goes with the unit however the unit ends (a kill too).
+- The unit also carries `ExecStopPost=podman rm -f --time 0` for that name and a `TimeoutStopSec`
+  of `stop_timeout_s`, so the container goes with the unit however the unit ends (a kill too).
+  `stop_timeout_s` bounds the whole stop: systemd sends SIGTERM when the stop starts, kills the
+  container's CLI when the seconds are up, and the removal that follows kills the container at once,
+  so an engine that ignores SIGTERM (llama-server with `--rpc`) is hard-killed about
+  `stop_timeout_s` seconds after the stop starts, not after twice that.
   `--cgroups=split` was tried and the container still outlived the unit; an explicit removal by
   name is what ends it. (`--sdnotify` was not used: it changes when the unit counts as started, not
   what happens at its stop.)
@@ -719,7 +723,7 @@ the unit's stop for the engine's stop.
   listing that fails while an engine stops is an error like any other machine error.
 
 New keys of an `engines` entry: `stop_timeout_s` (1 to 600, default 30: the seconds a container
-gets on SIGTERM before SIGKILL) and `container_prefix` (lower case letters, digits and dashes,
+gets on SIGTERM before SIGKILL, counted from the start of the stop and not added to any other wait) and `container_prefix` (lower case letters, digits and dashes,
 default `nexus-engine`).
 
 Every engine job starts the engine fresh: two jobs in a row do not share a running server.

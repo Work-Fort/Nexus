@@ -1721,11 +1721,10 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		// taking the job's engine down is server work of this job, not the next job's install
 		r.ledJob(job, domain.UsageRestore, -1)
 	}
-	r.releaseLeaseEarly(work, job) // before the engine's slow stop: the peripheral need not wait for it
+	settled := r.releaseLeaseEarly(work, job) // before the engine's slow stop: the lease ends and is recorded meanwhile
 	restoreErr = r.finishEngine(work, job)
+	settled() // the lease's end was recorded while the engine stopped; a peripheral that did not answer is retried by the poll
 	if r.wk != nil && job.Spec.Server.Worker != nil {
-		// the main engine is down: the lease is released and the peripheral takes the worker down
-		r.wk.release(work, job)
 		_ = r.store.UpdateJob(work, job)
 	}
 	if restoreErr == nil && forceRestore {
@@ -1870,7 +1869,6 @@ func (r *Runner) landYield(work context.Context, job *domain.Job) error {
 	if stopErr == nil {
 		_, err = r.restoreIdle(work, false)
 	}
-	r.yielded(work, job)
 	if stopErr != nil {
 		return stopErr
 	}

@@ -298,8 +298,10 @@ func (r *Runner) releaseServer(work context.Context, job *domain.Job) error {
 	if job.Spec.Server.Engine == "" {
 		return nil
 	}
-	r.releaseLeaseEarly(work, job)
-	return r.finishEngine(work, job)
+	settled := r.releaseLeaseEarly(work, job)
+	err := r.finishEngine(work, job)
+	settled()
+	return err
 }
 
 // engineRecorded puts what is known about the running engine on the job's record.

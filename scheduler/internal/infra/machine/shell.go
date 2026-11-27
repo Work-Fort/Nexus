@@ -263,10 +263,13 @@ func engineStartScript(run domain.EngineRun) string {
 		// process lives in a scope of its own and the container goes on holding the machine's
 		// memory. So the unit removes its container whenever it ends, however it ends
 		// (ExecStopPost runs after a kill too); the queue also stops and removes it by name and
-		// checks that it is gone. The stop time of the unit follows the container's.
+		// checks that it is gone. The unit's stop time is the container's: systemd sends SIGTERM
+		// when the stop starts and SIGKILL to the container CLI after TimeoutStopSec, and the
+		// ExecStopPost then removes the container with no further wait (--time 0), so the time to
+		// a hard kill is stop_timeout_s in all, not that and a second wait for the container.
 		t := max(run.StopTimeoutS, 1)
-		stopSec = t + 10
-		post = ` --property=` + quote("ExecStopPost=/usr/bin/env podman rm -f --ignore --time "+strconv.Itoa(t)+" "+run.Container)
+		stopSec = t
+		post = ` --property=` + quote("ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 "+run.Container)
 	}
 	return `systemctl --user reset-failed ` + run.Unit + ` 2>/dev/null; systemd-run --user --quiet --unit=` + quote(strings.TrimSuffix(run.Unit, ".service")) +
 		` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
