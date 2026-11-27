@@ -438,6 +438,87 @@ compaction_cost
   forbidden              --models
 ```
 
+## Expressions: gates and rules in CEL
+
+A job, a step and the configuration may state a condition as one
+[CEL](https://cel.dev) expression, the small expression language Kubernetes uses for its
+validation rules. An expression is a pure function of the variables it is given: it cannot
+read a file, start a process or reach the network, and it has no loops that can run away. Four
+places take one:
+
+| Where | When it is evaluated | Effect |
+|---|---|---|
+| `start_when` (a job) | each time the queue chooses the next job, while the job is pending | the job is passed over until it gives `true` |
+| `steps[].skip_when` | before the step starts (and before it waits for a resource) | `true` skips the step; a skipped step counts as passed |
+| `steps[].pass_when` | after the step's tool exited 0 | `false` fails the step with the error code `pass_when_false` and the expression in the job's `error_detail` |
+| `validation.rules[]` (the configuration) | when a job is submitted | a rule that gives `false` refuses the job with its `message` |
+
+Every expression must give a boolean. It is type-checked when it is compiled: at submit for a
+job, and by `nexus config check` and at daemon start for a rule. A mistake is refused with
+its line and column (`1:14: undeclared reference to 'peerz'`). The compiled form is cached.
+
+### Variables
+
+Each variable is a map. A field that does not exist is an evaluation error; test for one with
+`has(x.f)` or `'f' in x`. Only numbers, booleans and short id-like strings reach an expression,
+as everywhere else in nexus. `job_format` (MCP) and `GET /v1/job-format` list them under
+`expressions`.
+
+| Expression | Variables |
+|---|---|
+| `start_when` | `machine` (name, labels, memory_available_gib, queue: running, idle, paused or halted); `peers` (by peer name: `up`, `labels`); `job` (id, owner, priority, kind) |
+| `skip_when` | `step` (name, tool, index); `steps` (the steps before this one, by name: outcome, exit_code, duration_s); `engine` (name, health, image_tag); `machine` (name, labels); `job` (id, owner, priority, kind, attempt) |
+| `pass_when` | `result` (below); `step` (name, tool, exit_code, duration_s); `engine`; `machine`; `job` |
+| a validation rule | `job`: the parsed job (id, owner, priority, lane, kind, notes, steps, server, guards, notify, gpu_clocks) |
+
+`engine.health` is `healthy`, `unhealthy` or `stopped`; `engine.name` is `baseline` or the
+engine's name. `result` holds the step's final progress report (`done`, `total`, `unit`,
+`current`, `has_progress`) and the aggregates of its result spans: `spans` (how many), `sum`,
+`min`, `max` and `mean` (each a map from a numeric span field to a number) and `last` (the last
+span's numbers, booleans and short ids).
+
+`start_when` sees only readings that are made in the background and kept: the machine's
+available memory and the peers' state (a peer is `up` when it answers its queue; its labels are
+those of `peers.list` under the peer's own). The queue never waits for a machine to answer. A
+reading that has not been made yet is simply missing, so an expression that uses it waits.
+
+### start_when
+
+A job whose `start_when` is not true waits, and it does not block the jobs behind it: the queue
+takes the first pending job, in the usual order, whose `start_when` is true or absent. The job
+page, `nexus status ID`, `job_get` and the pending list say why it waits: the expression is
+false, or it could not be evaluated (the error is the waiting reason; the queue goes on). The
+expression is evaluated again each time the queue looks, so a changed reading starts the job.
+
+### The cost limit
+
+Expressions are bounded by cost, not by time, so the bound is the same on every machine. Each
+operation costs about one unit. An expression is refused when its worst case, counting every
+list, map or string whose size it does not state as 100 items, costs more than the limit, and an
+evaluation that goes over the limit is stopped with an error. The limit is `expressions.cost`
+(default 100000) and the longest text `expressions.max_length` (default 1000 characters).
+Only the standard language and the strings extension are enabled.
+
+### Examples
+
+```yaml
+# config.yaml
+validation:
+  rules:
+    - expr: "job.priority <= 5 || job.owner == 'admin'"
+      message: "only admin may submit above priority 5"
+    - expr: "job.steps.all(s, size(s.args) <= 40)"
+      message: "a step takes at most 40 arguments"
+```
+
+```json
+{"owner": "me", "start_when": "machine.memory_available_gib > 24.0 && peers['periph'].up",
+ "steps": [
+  {"tool": "bench", "args": ["run"], "pass_when": "result.spans >= 3 && result.max.ttft_s < 2.0"},
+  {"tool": "bench", "args": ["probe"], "skip_when": "steps['01-bench-run'].outcome != 'ok'"}
+ ]}
+```
+
 ## A second server: an engine for a job
 
 Gufo is the baseline server. A job may instead ask for one of the configured **engines**:

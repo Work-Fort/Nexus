@@ -341,3 +341,16 @@ const usageKindWords: Record<string, string> = {
   worker: "holding a peer's worker",
 };
 export const usageKind = (k: string) => usageKindWords[k] ?? k;
+
+// startWaitWords says why a pending job with a start_when has not started yet.
+export function startWaitWords(w: { since: string; error?: string } | undefined, nowMs: number): string {
+  if (!w) return "";
+  const t = waitedFor(w.since, nowMs);
+  const why = w.error ? `its start_when cannot be evaluated: ${w.error}` : "its start_when is false";
+  return `waiting: ${why}${t ? ` · ${t}` : ""}`;
+}
+
+// gateWords shows the result a gate recorded: true, false, or the evaluation error.
+export function gateWords(result: string | undefined): string {
+  return result ? result : "not evaluated";
+}

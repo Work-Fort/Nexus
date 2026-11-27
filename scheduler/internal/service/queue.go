@@ -121,6 +121,9 @@ func (s *Service) Order(ctx context.Context) ([]QueueEntry, error) {
 	out := append([]QueueEntry{}, f.entries...)
 	for i := range out {
 		out[i].ImageAbsent = s.localImageAbsent(ctx, out[i].ServerSpec)
+		if out[i].StartWhen != "" && !out[i].Resumes {
+			out[i].StartWait = s.runner.startWaitOf(out[i].ID)
+		}
 	}
 	return out, nil
 }

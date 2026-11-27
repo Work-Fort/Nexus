@@ -96,6 +96,31 @@ export function Submit() {
       return false;
     }
   };
+  // the document's own "start_when", read when it parses: the field shows it and edits it
+  const docStartWhen = () => {
+    try {
+      const v = JSON.parse(doc());
+      return typeof v?.start_when === "string" ? v.start_when : "";
+    } catch {
+      return "";
+    }
+  };
+  const setDocStartWhen = (expr: string) => {
+    try {
+      const v = JSON.parse(doc());
+      if (expr.trim()) v.start_when = expr;
+      else delete v.start_when;
+      setDoc(JSON.stringify(v, null, 1));
+    } catch {
+      /* the field is disabled while the document does not parse */
+    }
+  };
+  // the variables of each kind of expression, from the job format
+  const [exprVars, setExprVars] = createSignal<Record<string, { name: string; doc: string }[]>>({});
+  createEffect(() => {
+    if (Object.keys(exprVars()).length === 0)
+      api.format().then((f) => setExprVars(f.expressions ?? {}), () => undefined);
+  });
   const setDocKind = (kind: string) => {
     try {
       const v = JSON.parse(doc());
@@ -309,6 +334,31 @@ export function Submit() {
               </span>
             </label>
           </Show>
+          <label class="ls-usage-date ls-kind-field" data-field="start-when-field">
+            <span class="ls-label">Start when (optional)</span>
+            <input
+              type="text"
+              class="ls-mono"
+              data-field="start-when-input"
+              aria-label="Start when: a CEL expression"
+              placeholder="machine.memory_available_gib > 20.0 && peers['name'].up"
+              disabled={!docParses()}
+              value={docStartWhen()}
+              on:change={(e) => setDocStartWhen(e.currentTarget.value)}
+            />
+            <span class="ls-muted ls-small">
+              A CEL expression the queue checks each time it chooses the next job: the job is passed over until it is true. Its variables:{" "}
+              <For each={exprVars().start_when ?? []}>
+                {(v, i) => (
+                  <span title={v.doc}>
+                    <span class="ls-mono">{v.name}</span>
+                    {i() < (exprVars().start_when ?? []).length - 1 ? ", " : "."}
+                  </span>
+                )}
+              </For>{" "}
+              A step may also have <span class="ls-mono">skip_when</span> (true skips it) and <span class="ls-mono">pass_when</span> (false fails it after exit 0): write them in the step's object.
+            </span>
+          </label>
           <Show when={engineStates().length > 0}>
             <label class="ls-usage-date ls-kind-field" data-field="engine-state-field">
               <span class="ls-label">Engine state (optional)</span>

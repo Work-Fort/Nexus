@@ -81,6 +81,8 @@ export interface JobSummary {
   finished_at?: string;
   waiting_for?: string; // the resource the job waits for now
   waiting_since?: string;
+  start_when?: string; // the job's CEL start_when
+  start_wait?: StartWait; // set while the pending job waits for it
   lease?: string; // a peer's lease on this machine's lane: its holder (machine/job)
   worker?: WorkerBrief; // the job's lease on a peer's lane, for its worker
 }
@@ -466,6 +468,8 @@ export interface StepResult {
   yield_exit?: number;
   yield_resource?: string; // the resource whose yield_exits held that status: it is woken and the job goes on by itself
   gpu_clocks?: GpuRecord;
+  skip_result?: string; // what the step's skip_when gave: "true", "false" or "error: ..."
+  pass_result?: string; // what the step's pass_when gave
 }
 
 // The model server's journal saved for a job's window. The file is on the test machine; the record
@@ -480,8 +484,15 @@ export interface ServerJournal {
   error?: string;
 }
 
+// Why a pending job with a start_when has not started: its expression was false (no error), or it could not be evaluated.
+export interface StartWait {
+  since: string;
+  error?: string;
+}
+
 export interface JobDetail {
   warnings?: string[];
+  start_wait?: StartWait;
   pause_pending?: PausePending;
   id: string;
   owner: string;
@@ -858,7 +869,7 @@ export const api = {
   stateChanges: (limit: number) => call<{ changes: StateChange[] }>("GET", `/v1/state/changes?limit=${limit}`),
   changes: (since: number, signal: AbortSignal) => call<{ seq: number; changed: boolean }>("GET", `/v1/changes?since=${since}&wait=25`, undefined, signal),
   job: (id: string) => call<JobDetail>("GET", job(id)),
-  format: () => call<{ engines?: EngineInfo[]; tools?: Record<string, unknown>; kinds?: string[] }>("GET", "/v1/job-format"),
+  format: () => call<{ engines?: EngineInfo[]; tools?: Record<string, unknown>; kinds?: string[]; expressions?: Record<string, { name: string; doc: string }[]> }>("GET", "/v1/job-format"),
   engineStates: (limit: number, offset: number) => call<{ states: EngineStateView[]; total: number }>("GET", `/v1/engine-states?limit=${limit}&offset=${offset}`),
   setEngineState: (name: string, doc: string) => call<{ state: EngineStateView; created: boolean }>("PUT", `/v1/engine-states/${encodeURIComponent(name)}`, doc),
   removeEngineState: (name: string) => call<{ removed: string }>("DELETE", `/v1/engine-states/${encodeURIComponent(name)}`),

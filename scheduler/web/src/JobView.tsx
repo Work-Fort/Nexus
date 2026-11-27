@@ -3,7 +3,7 @@ import { api, ApiError, type EngineStateRef, type EngineStateView, type JobDetai
 import { PauseControls } from "./Pause";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, pausePendingWords, progressWords, resourceYieldWords, size, waitingWords, workerWords, yieldWords } from "./format";
+import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -130,6 +130,18 @@ export function JobView(props: { id: string }) {
     return [...seen];
   });
   // the steps that have GPU clock data: the setting they ran with, and what was read back
+  // the job's CEL gates: its start_when and each step's skip_when and pass_when, with what each gave
+  const gates = () => {
+    const spec = (job()?.spec ?? {}) as { start_when?: string; steps?: { tool?: string; args?: string[]; skip_when?: string; pass_when?: string }[] };
+    const steps: { step: string; kind: "skip_when" | "pass_when"; expr: string; result?: string }[] = [];
+    (spec.steps ?? []).forEach((st, i) => {
+      const rec = job()?.run.steps?.[i];
+      const name = rec?.name ?? `step ${i + 1} (${st.tool ?? ""})`;
+      if (st.skip_when) steps.push({ step: name, kind: "skip_when", expr: st.skip_when, result: rec?.skip_result });
+      if (st.pass_when) steps.push({ step: name, kind: "pass_when", expr: st.pass_when, result: rec?.pass_result });
+    });
+    return { start: spec.start_when ?? "", steps, hasAny: !!spec.start_when || steps.length > 0 };
+  };
   const gpuSteps = () => (job()?.run.steps ?? []).filter((s) => s.gpu_clocks);
   // the clock columns: the device's own names and order, and any others the summaries have
   const gpuColumns = () => gpuDomains(queue()?.gpu_clocks?.domains, gpuSteps().flatMap((s) => Object.keys(s.gpu_clocks?.summary?.clocks ?? {})));
@@ -245,6 +257,13 @@ export function JobView(props: { id: string }) {
             <Show when={j().waiting_for}>
               <void-alert color="info" data-field="waiting-note">
                 <span>{waitingWords(j().waiting_for, j().waiting_since, now())}: the wait is install time, not running time.</span>
+              </void-alert>
+            </Show>
+            <Show when={j().state === "pending" && j().start_wait}>
+              <void-alert color={j().start_wait!.error ? "warning" : "info"} data-field="start-wait-note">
+                <span>
+                  {startWaitWords(j().start_wait, now())}. The queue looks at it each time it chooses the next job, and passes this job over until it is true.
+                </span>
               </void-alert>
             </Show>
             <Show when={j().state === "paused" && j().run.pause?.wait_failed}>
@@ -699,7 +718,7 @@ export function JobView(props: { id: string }) {
                                 </void-badge>
                               </Show>
                               <Show when={s.error}>
-                                <span class="ls-mono ls-small ls-error" data-field="step-error" title="The GPU clocks could not be set as asked, so the step did not run.">
+                                <span class="ls-mono ls-small ls-error" data-field="step-error" title="Why the step did not run or end as asked: the GPU clocks could not be set, a gate (pass_when, skip_when) failed, or the disk guard refused it.">
                                   {s.error}
                                 </span>
                               </Show>
@@ -728,6 +747,61 @@ export function JobView(props: { id: string }) {
                 </void-table>
               </Show>
             </Panel>
+
+            <Show when={gates().hasAny}>
+              <Panel card="gates" title="Gates" flush meta="CEL expressions">
+                <void-table class="ls-table ls-cards">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Gate</th>
+                        <th>Expression</th>
+                        <th>Result</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <Show when={gates().start}>
+                        <tr data-gate="start_when">
+                          <td class="ls-mono" data-label="Gate">
+                            start_when
+                          </td>
+                          <td class="ls-mono ls-break" data-label="Expression" data-field="gate-expr">
+                            {gates().start}
+                          </td>
+                          <td data-label="Result" data-field="gate-result">
+                            <Show when={j().state === "pending"} fallback={<span class="ls-muted">true when the job started</span>}>
+                              <Show when={j().start_wait} fallback={<span class="ls-muted">not looked at yet</span>}>
+                                <span class={j().start_wait!.error ? "ls-error" : ""}>{j().start_wait!.error ? "error: " + j().start_wait!.error : "false: waiting"}</span>
+                              </Show>
+                            </Show>
+                          </td>
+                        </tr>
+                      </Show>
+                      <For each={gates().steps}>
+                        {(g) => (
+                          <tr data-gate={g.kind} data-step={g.step}>
+                            <td class="ls-mono" data-label="Gate">
+                              {g.step} {g.kind}
+                            </td>
+                            <td class="ls-mono ls-break" data-label="Expression" data-field="gate-expr">
+                              {g.expr}
+                            </td>
+                            <td data-label="Result" data-field="gate-result">
+                              <Show when={g.result} fallback={<span class="ls-muted">not evaluated</span>}>
+                                <span class={g.result!.startsWith("error:") ? "ls-error" : ""}>{g.result}</span>
+                              </Show>
+                              <Show when={g.kind === "pass_when" && g.result === "false"}>
+                                <span class="ls-mono ls-small ls-error"> pass_when_false</span>
+                              </Show>
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </void-table>
+              </Panel>
+            </Show>
 
             <JobOutputs job={j()} />
 

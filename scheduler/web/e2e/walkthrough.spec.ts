@@ -3098,3 +3098,61 @@ test("52 a job on two machines: it waits for the peripheral's lane, the worker i
     await periph.stop();
   }
 });
+
+test("53 CEL gates: a job waits for its start_when without blocking the jobs behind it, and a step's gates show their results", async ({ page }) => {
+  test.setTimeout(180_000);
+  const s = await Daemon.create();
+  try {
+    const mem = join(s.dir, "machine", "mem_available_gib");
+    writeFileSync(mem, "8");
+    // the daemon reads the memory in the background: a probe job that starts only on the low reading says it has
+    await s.submit({ id: "probe", owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib < 10.0", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJobLong("probe", 30_000, "done");
+    const waits = { owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib > 20.0" };
+    await s.submit({ id: "needs-memory", ...waits, steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    // a later job without a gate is not held up by it
+    await s.submit({
+      id: "gated-steps", owner: "kaz", server: "baseline",
+      steps: [
+        { tool: "fake", args: ["exp1", "--spans", "2"], skip_when: "machine.name == 'nowhere'", pass_when: "result.spans == 2 && result.max.tokens >= 43.0" },
+        { tool: "fake", args: ["exp3", "--spans", "1"], pass_when: "result.max.tokens > 1000.0" },
+        { tool: "fake", args: ["exp1", "--spans", "1"], skip_when: "steps['01-fake-exp1'].exit_code == 0" },
+      ],
+    });
+    const failed = await s.waitJob("gated-steps", "failed");
+    expect(failed.error).toBe("step_failed");
+    expect(failed.run.steps[1].error).toBe("pass_when_false");
+    expect(failed.run.error_detail).toContain("result.max.tokens > 1000.0");
+    expect(failed.run.steps.map((x: any) => x.outcome)).toEqual(["ok", "failed", "skipped"]);
+    await expect.poll(async () => (await s.api("GET", "/v1/jobs/needs-memory")).start_wait?.since, { timeout: 30_000 }).toBeTruthy();
+    expect((await s.api("GET", "/v1/jobs/needs-memory")).state).toBe("pending");
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(s.url + "/ui/#/job/needs-memory");
+    await expect(page.locator("[data-field='start-wait-note']")).toContainText("its start_when is false");
+    await expect(page.locator("[data-card='gates'] [data-gate='start_when']")).toContainText("machine.memory_available_gib > 20.0");
+    await shot(page, "53a-start-when-waiting");
+
+    await page.goto(s.url + "/ui/#/job/gated-steps");
+    await expect(page.locator("[data-card='gates'] [data-gate='pass_when'][data-step='02-fake-exp3'] [data-field='gate-result']")).toContainText("false");
+    await expect(page.locator("[data-card='gates'] [data-gate='skip_when'][data-step='03-fake-exp1'] [data-field='gate-result']")).toContainText("true");
+    await expect(page.locator("[data-field='error-detail']")).toContainText("result.max.tokens > 1000.0");
+    await shot(page, "53b-step-gates");
+
+    // the submit form: the start_when field writes the job document
+    await page.goto(s.url + "/ui/#/submit");
+    await fillJob(page, { owner: "kaz", steps: [{ tool: "fake", args: ["exp1"] }] });
+    await page.locator("[data-field='start-when-input']").fill("machine.queue == 'idle'");
+    await page.locator("[data-field='start-when-input']").dispatchEvent("change");
+    await expect(page.locator("void-textarea textarea")).toHaveValue(/start_when/);
+    await page.locator("[data-action='validate']").click();
+    await shot(page, "53c-submit-start-when");
+
+    // the reading changes: the waiting job starts by itself
+    writeFileSync(mem, "64");
+    expect((await s.waitJobLong("needs-memory", 30_000, "done")).state).toBe("done");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});

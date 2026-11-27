@@ -333,6 +333,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				if l := PauseLine(b, time.Now()); l != "" {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
+				for _, l := range GateLines(b) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
 			}
 			return nil
 		}}

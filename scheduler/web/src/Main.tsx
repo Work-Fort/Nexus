@@ -6,7 +6,7 @@ import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, readOnly, seq, setHistoryShown, toast, waitOf } from "./store";
-import { about, clock, duration, engineStopWords, gpuWords, pausePendingWords, progressWords, relative, resourceYieldWords, waitingWords, workerWords, yieldWords } from "./format";
+import { about, clock, duration, engineStopWords, gpuWords, pausePendingWords, progressWords, relative, resourceYieldWords, startWaitWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -798,6 +798,11 @@ function Pending() {
                           <Show when={reservedFor(job.owner, "main")}>
                             <span class="ls-sub ls-reserved-wait" data-field="reserved-wait" title={`The main lane is reserved for ${reservedFor(job.owner, "main")} until ${hhmm(queue()!.reservation!.ends_at)}`}>
                               waiting: reserved for {reservedFor(job.owner, "main")}
+                            </span>
+                          </Show>
+                          <Show when={job.start_wait}>
+                            <span class="ls-sub ls-worker-wait" data-field="start-wait" title={job.start_when}>
+                              {startWaitWords(job.start_wait, now())}
                             </span>
                           </Show>
                           <Show when={job.worker}>

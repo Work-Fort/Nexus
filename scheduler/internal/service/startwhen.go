@@ -153,3 +153,14 @@ func (r *Runner) annotateStart(jobs ...*domain.Job) {
 		}
 	}
 }
+
+// startWaitOf returns why the pending job waits for its start_when, or nil.
+func (r *Runner) startWaitOf(id string) *domain.StartWait {
+	r.start.mu.Lock()
+	defer r.start.mu.Unlock()
+	if w := r.start.wait[id]; w != nil {
+		c := *w
+		return &c
+	}
+	return nil
+}

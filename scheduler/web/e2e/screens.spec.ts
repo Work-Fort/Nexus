@@ -962,3 +962,55 @@ test("screens stale", async ({ browser }) => {
     await s.stop();
   }
 });
+
+// v-gates: CEL gates, 1440 and 390, light and dark. v-gates-1-waiting: a pending job whose start_when is false, the
+// note and the Gates panel, and the queue page's pending row; v-gates-2-steps: a failed job with each step's
+// gate and its result (pass_when_false, a skipped step); v-gates-3-submit: the submit page's start_when field.
+test("screens gates", async ({ browser }) => {
+  test.setTimeout(300_000);
+  mkdirSync(shots, { recursive: true });
+  const s = await Daemon.create();
+  try {
+    const mem = join(s.dir, "machine", "mem_available_gib");
+    writeFileSync(mem, "8");
+    await s.submit({ id: "probe", owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib < 10.0", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJobLong("probe", 30_000, "done");
+    await s.submit({ id: "needs-memory", owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib > 20.0 && peers['periph'].up", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.submit({
+      id: "gated-steps", owner: "kaz", server: "baseline",
+      steps: [
+        { tool: "fake", args: ["exp1", "--spans", "2"], skip_when: "machine.name == 'nowhere'", pass_when: "result.spans == 2 && result.max.tokens >= 43.0" },
+        { tool: "fake", args: ["exp3", "--spans", "1"], pass_when: "result.max.tokens > 1000.0" },
+        { tool: "fake", args: ["exp1", "--spans", "1"], skip_when: "steps['01-fake-exp1'].exit_code == 0" },
+      ],
+    });
+    await s.waitJob("gated-steps", "failed");
+    await expect.poll(async () => (await s.api("GET", "/v1/jobs/needs-memory")).start_wait?.since, { timeout: 30_000 }).toBeTruthy();
+    const scenes: [string, string, (p: import("@playwright/test").Page) => Promise<void>][] = [
+      ["v-gates-1-waiting", "#/job/needs-memory", async (p) => { await expect(p.locator("[data-field='start-wait-note']")).toBeVisible(); }],
+      ["v-gates-1b-queue", "", async (p) => { await expect(p.locator("[data-field='start-wait']")).toBeVisible(); }],
+      ["v-gates-2-steps", "#/job/gated-steps", async (p) => { await expect(p.locator("[data-card='gates']")).toBeVisible(); }],
+      ["v-gates-3-submit", "#/submit", async (p) => {
+        await p.locator("void-textarea textarea").fill('{"owner":"kaz","steps":[{"tool":"fake","args":["exp1"],"pass_when":"result.spans > 0"}]}');
+        await p.locator("[data-field='start-when-input']").fill("machine.queue == 'idle'");
+        await p.locator("[data-field='start-when-input']").dispatchEvent("change");
+      }],
+    ];
+    for (const [name, hash, fn] of scenes) {
+      for (const t of themes) for (const z of sizes) {
+        const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+        const page = await ctx.newPage();
+        await page.goto(s.url + "/ui/" + hash);
+        await expect(page.locator("void-nav-bar")).toContainText("nexus");
+        await fn(page);
+        await page.waitForTimeout(800);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        await ctx.close();
+      }
+    }
+  } finally {
+    await s.stop();
+  }
+});
