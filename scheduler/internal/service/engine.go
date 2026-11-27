@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -121,7 +123,15 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if set == nil {
 		return &domain.JobFailure{Code: domain.CodeEngineNotConfigured}
 	}
-	argv, err := domain.BuildEngineArgv(set, spec, job.ID)
+	configHost := ""
+	if set.TakesConfigFile() {
+		var err error
+		if configHost, err = r.writeEngineConfig(job, set, spec); err != nil {
+			r.log.Error("the engine's config file could not be written", "job", job.ID, "error", errText(err))
+			return err
+		}
+	}
+	argv, err := domain.BuildEngineArgvFile(set, spec, job.ID, configHost)
 	if err != nil {
 		return &domain.JobFailure{Code: domain.CodeInvalidJob}
 	}
@@ -136,6 +146,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	run.ServerSHA, run.Engine, run.EngineImage = r.cfg.BaselineSHA, spec.Engine, ref
 	run.ServerFlags = strings.Join(domain.EngineRecord(set, spec), " ")
 	run.EngineMounts = domain.EngineMounts(set, spec)
+	run.EngineConfig = domain.EngineConfigRecordOf(set, spec)
 	run.EngineContainer = set.ContainerName(job.ID)
 	imageID, err := r.mach.ImageID(work, ref)
 	if err != nil {
@@ -208,6 +219,28 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 		return err
 	}
 	return r.engineRecorded(work, job, imageID, true)
+}
+
+// writeEngineConfig renders the job's config file of an engine into the job's directory and
+// returns its path on the host. The file is written whole and renamed into place, so that a
+// container never reads half of it; it is world-readable (the container's user is not ours).
+func (r *Runner) writeEngineConfig(job *domain.Job, set *domain.EngineSettings, spec domain.ServerSpec) (string, error) {
+	dir := r.jobDir(job.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	dest := filepath.Join(dir, domain.EngineConfigFile)
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, []byte(domain.EngineConfigText(set, spec)), 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
 // attachLogLines and attachLogBytes bound what the attach check reads of the engine's log.

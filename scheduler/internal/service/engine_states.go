@@ -236,7 +236,7 @@ func (s *Service) ResolveEngineState(ctx context.Context, name string, overrides
 	block := map[string]json.RawMessage{}
 	if len(strings.TrimSpace(string(overrides))) > 0 {
 		if json.Unmarshal(overrides, &block) != nil || block == nil {
-			return nil, &domain.ValidationError{Problems: []string{"overrides: an object with image_tag, flags, env, models_dir, memory_gib"}}
+			return nil, &domain.ValidationError{Problems: []string{"overrides: an object with image_tag, flags, env, config, models_dir, memory_gib"}}
 		}
 	}
 	block["engine_state"], _ = json.Marshal(name)

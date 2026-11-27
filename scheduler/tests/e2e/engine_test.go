@@ -30,13 +30,13 @@ func TestEngineJobEndToEnd(t *testing.T) {
 
 	// refused: by validate (CLI) and by the API, with what is wrong
 	for want, bad := range map[string]string{
-		"server.flags: --host may not be set":                                      `{"engine":"llama-server","image_tag":"t1","flags":{"--host":"0.0.0.0"}}`,
-		"server.flags: --rope-scale is not an allowed flag":                        `{"engine":"llama-server","image_tag":"t1","flags":{"--rope-scale":"2"}}`,
-		"relative to the models root":                                              `{"engine":"llama-server","image_tag":"t1","flags":{"--model":"/etc/passwd"}}`,
-		"server.volumes: not for engine llama-server":                              `{"engine":"llama-server","image_tag":"t1","volumes":{"~/.local/share/gufo/x":"/x"}}`,
-		"server.image_tag: required for engine llama-server":                       `{"engine":"llama-server"}`,
-		"server.memory_gib: a whole number of GiB from 1 to 1024":                  `{"engine":"llama-server","image_tag":"t1","memory_gib":2000}`,
-		"server.engine: engine other is not configured (env-engine, llama-server)": `{"engine":"other","image_tag":"t1"}`,
+		"server.flags: --host may not be set":                                                     `{"engine":"llama-server","image_tag":"t1","flags":{"--host":"0.0.0.0"}}`,
+		"server.flags: --rope-scale is not an allowed flag":                                       `{"engine":"llama-server","image_tag":"t1","flags":{"--rope-scale":"2"}}`,
+		"relative to the models root":                                                             `{"engine":"llama-server","image_tag":"t1","flags":{"--model":"/etc/passwd"}}`,
+		"server.volumes: not for engine llama-server":                                             `{"engine":"llama-server","image_tag":"t1","volumes":{"~/.local/share/gufo/x":"/x"}}`,
+		"server.image_tag: required for engine llama-server":                                      `{"engine":"llama-server"}`,
+		"server.memory_gib: a whole number of GiB from 1 to 1024":                                 `{"engine":"llama-server","image_tag":"t1","memory_gib":2000}`,
+		"server.engine: engine other is not configured (config-engine, env-engine, llama-server)": `{"engine":"other","image_tag":"t1"}`,
 	} {
 		bad = `{"owner":"e2e","server":` + bad + `,"steps":[{"tool":"fake","args":["exp1"]}]}`
 		if out, code := d.CLI("validate", write("bad.json", bad)); code == 0 || !strings.Contains(out, want) {
@@ -67,7 +67,7 @@ func TestEngineJobEndToEnd(t *testing.T) {
 	if q["server_stopped"] != true || q["installed"] != "baseline" {
 		t.Errorf("the baseline server during the job: stopped %v, installed %v", q["server_stopped"], q["installed"])
 	}
-	if engines, _ := q["engines"].([]any); len(engines) != 2 || engines[0] != "env-engine" || engines[1] != "llama-server" {
+	if engines, _ := q["engines"].([]any); len(engines) != 3 || engines[0] != "config-engine" || engines[1] != "env-engine" || engines[2] != "llama-server" {
 		t.Errorf("engines: %v", q["engines"])
 	}
 	if got := strings.TrimSpace(d.Machine("engine.active")); got != "nexus-llama-server.service" {

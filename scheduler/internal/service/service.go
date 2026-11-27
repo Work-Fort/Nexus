@@ -282,6 +282,9 @@ type RenderResult struct {
 	// Mounts: the read-only mounts the engine's container gets, the source relative to the
 	// models root ("" is the root itself).
 	Mounts []domain.EngineMount `json:"mounts,omitempty"`
+	// ConfigFile: for an engine that reads a config file, the rendered file (its sha256 is
+	// part of SHA256, so two jobs with the same settings share a variant).
+	ConfigFile *domain.EngineConfigRecord `json:"config_file,omitempty"`
 	// Worker: for an engine with a worker part, what runs on the peer machine; the command
 	// above has the worker's address as the engine gets it ("<peer>" stands for the link address).
 	Worker *RenderWorker `json:"worker,omitempty"`
@@ -303,6 +306,7 @@ func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
 		return nil, &domain.ValidationError{Problems: []string{"engine " + spec.Engine + " is not configured"}}
 	}
 	ref, cmd, mounts := domain.EngineImageRef(set, spec), domain.EngineRecord(set, spec), domain.EngineMounts(set, spec)
+	cfgFile := domain.EngineConfigRecordOf(set, spec)
 	var worker *RenderWorker
 	if w := set.Worker; w != nil && spec.Worker != nil {
 		target := w.Peer
@@ -327,7 +331,10 @@ func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
 		b, _ := json.Marshal(worker)
 		sum += "\n" + string(b)
 	}
-	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts, Worker: worker}, nil
+	if cfgFile != nil {
+		sum += "\nconfig:" + cfgFile.Path + ":" + cfgFile.SHA256
+	}
+	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts, ConfigFile: cfgFile, Worker: worker}, nil
 }
 
 // Warnings says what is not wrong with a job but will make it fail unless something changes

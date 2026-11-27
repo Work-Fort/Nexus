@@ -854,6 +854,10 @@ func EngineLines(job []byte) []string {
 			} `json:"engine_mounts"`
 			Served []string `json:"served_models"`
 			Note   string   `json:"served_models_note"`
+			Config *struct {
+				Path string `json:"path"`
+				Text string `json:"text"`
+			} `json:"engine_config"`
 		} `json:"run"`
 	}
 	if json.Unmarshal(job, &j) != nil || j.Spec.Server.Engine == "" {
@@ -876,6 +880,12 @@ func EngineLines(job []byte) []string {
 	}
 	if j.Run.ServerFlags != "" {
 		out = append(out, "settings: "+j.Run.ServerFlags)
+	}
+	if c := j.Run.Config; c != nil {
+		out = append(out, "config file "+c.Path+" (read-only):")
+		for _, l := range strings.Split(strings.TrimRight(c.Text, "\n"), "\n") {
+			out = append(out, "  "+l)
+		}
 	}
 	switch {
 	case len(j.Run.Served) > 0:
@@ -914,6 +924,16 @@ func printTools(w io.Writer, f domain.JobFormat) {
 		line("allowed env", envs)
 		line("env paths (in models_dir)", e.EnvPathVars)
 		line("forbidden env", e.ForbiddenEnv)
+		if cf := e.ConfigFile; cf != nil {
+			_, _ = fmt.Fprintf(w, "  %-22s %s (%s), written from the job's config merged over the operator's defaults, mounted read-only\n", "config file", cf.ContainerPath, cf.Format)
+			var rules []string
+			for pat, rule := range cf.AllowedConfig {
+				rules = append(rules, pat+" ("+rule+")")
+			}
+			sort.Strings(rules)
+			line("allowed config (* is one name)", rules)
+			line("config paths (a path in models root)", cf.ConfigPathKeys)
+		}
 		var mounts []string
 		for _, m := range e.ExtraMounts {
 			mounts = append(mounts, m.Source+" -> "+m.Target)

@@ -372,6 +372,7 @@ func (m *Fake) StartEngine(_ context.Context, run domain.EngineRun) error {
 		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
 	}
 	m.putContainer(fakeContainer{EngineContainer: containerOfArgv(run), Unit: run.Unit, Mock: true})
+	m.fakeEngineCat(run.Argv)
 	if _, err := os.Stat(m.path("engine_hang")); err == nil {
 		return nil
 	}
@@ -662,3 +663,37 @@ func (m *Fake) ServerJournal(_ context.Context, unit, since, until, dest string,
 
 // Zone returns the daemon's own offset: the fake machine is this computer.
 func (m *Fake) Zone(context.Context) (string, error) { return time.Now().Format("-07:00"), nil }
+
+// fakeEngineCat stands for an engine whose command is "cat FILE...": each FILE that is the
+// target of a -v mount of the command line is read from its source on this machine and added
+// to the engine's output (engine_log). Any other command does nothing.
+func (m *Fake) fakeEngineCat(argv []string) {
+	withValue := map[string]bool{"--device": true, "--memory": true, "-v": true, "-e": true, "-p": true, "--name": true, "--label": true, "--group-add": true, "--ulimit": true, "--tmpfs": true}
+	mounts := map[string]string{}
+	for i := 2; i < len(argv); i++ {
+		a := argv[i]
+		switch {
+		case a == "-v" && i+1 < len(argv):
+			i++
+			if f := strings.Split(argv[i], ":"); len(f) >= 2 {
+				mounts[f[1]] = f[0]
+			}
+		case withValue[a]:
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			cmd := argv[i+1:] // a is the image
+			if len(cmd) == 0 || cmd[0] != "cat" {
+				return
+			}
+			for _, target := range cmd[1:] {
+				if src, ok := mounts[target]; ok {
+					if b, err := os.ReadFile(src); err == nil {
+						m.appendLine("engine_log", strings.TrimSuffix(string(b), "\n"))
+					}
+				}
+			}
+			return
+		}
+	}
+}

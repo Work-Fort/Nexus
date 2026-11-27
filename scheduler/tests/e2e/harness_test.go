@@ -190,6 +190,23 @@ engines:
     env_path_vars: [EXAMPLE_MODEL_FILE]
     extra_mounts:
       - {from: tokenizer, to: /tokenizer}
+  config_engine:
+    name: config-engine
+    params: config_file
+    unit: nexus-config-engine
+    image_name: localhost/example-config-engine
+    models_root_host: /path/to/models
+    container_port: 8731
+    publish: ["127.0.0.1:8080:8731"]
+    health_timeout_min: 1
+    command: [cat, "{config}"]
+    config_file: {container_path: /etc/engine/config.yaml, format: yaml}
+    config_base:
+      server: {log-level: info}
+    allowed_config:
+      models.*.max-num-seqs: {range: [1, 16]}
+      server.log-level: {pattern: "^(info|debug)$"}
+    config_path_keys: [models.*.path]
 `, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool, tool, tool, tool, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
