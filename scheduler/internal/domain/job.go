@@ -2,6 +2,7 @@ package domain
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -132,6 +133,8 @@ type Policy struct {
 	// Exprs checks the CEL expressions of a job (steps' skip_when and pass_when, start_when).
 	// nil: they are not type-checked.
 	Exprs Expressions
+	// Rules: the configuration's validation rules, evaluated over every submitted job.
+	Rules []ValidationRule
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -197,7 +200,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -260,6 +263,13 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		errs = append(errs, `server: a background job never touches the model server, so it may only be left out or "any"`)
 	case !background && job.Server.Any:
 		errs = append(errs, `server: "any" is for background jobs only (lane "background"); a main job names the server configuration it needs`)
+	}
+	if v, ok := doc["start_when"]; ok {
+		if msg := checkGate(p, ExprStartWhen, v); msg != "" {
+			errs = append(errs, "start_when: "+msg)
+		} else {
+			json.Unmarshal(v, &job.StartWhen)
+		}
 	}
 	if v, ok := doc["lease"]; ok {
 		l, problems := parseLease(v)
@@ -366,7 +376,41 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	if len(errs) > 0 {
 		return nil, &ValidationError{Problems: errs}
 	}
+	if problems := applyRules(job, p); len(problems) > 0 {
+		return nil, &ValidationError{Problems: problems}
+	}
 	return job, nil
+}
+
+// applyRules evaluates the configuration's validation rules over a parsed job and returns the
+// message of each rule that is false. A rule that cannot be evaluated refuses the job too
+// (the message says so). A peer's lease, which is the daemon's own work, is not checked.
+func applyRules(job *JobSpec, p *Policy) []string {
+	if len(p.Rules) == 0 || job.Lease != nil {
+		return nil
+	}
+	if p.Exprs == nil {
+		return []string{"validation rules are configured but no expression evaluator is available"}
+	}
+	b, err := json.Marshal(job)
+	var doc map[string]any
+	if err == nil {
+		err = json.Unmarshal(b, &doc)
+	}
+	if err != nil {
+		return []string{"validation rules could not be applied: " + err.Error()}
+	}
+	var out []string
+	for i, r := range p.Rules {
+		ok, err := p.Exprs.Eval(context.Background(), ExprRule, r.Expr, map[string]any{"job": doc})
+		switch {
+		case err != nil:
+			out = append(out, fmt.Sprintf("validation rule %d could not be evaluated: %s", i+1, err))
+		case !ok:
+			out = append(out, r.Message)
+		}
+	}
+	return out
 }
 
 // strictInt accepts a JSON integer only (no strings, booleans or fractions).
@@ -975,11 +1019,14 @@ type JobFormat struct {
 	LocalImageTags   []string          `json:"local_image_tags,omitempty"`
 	LocalImageName   string            `json:"local_image_name,omitempty"`
 	Companions       []string          `json:"companions"`
-	GuardDefaults    Guards            `json:"guard_defaults"`
-	DefaultTopic     string            `json:"default_topic"`
-	PriorityRange    [2]int            `json:"priority_range"`
-	States           []string          `json:"states"`
-	Results          string            `json:"results"`
+	// Expressions: the variables of each kind of CEL expression (skip_when, pass_when,
+	// start_when, and the configuration's validation rules).
+	Expressions   map[string][]ExprVar `json:"expressions"`
+	GuardDefaults Guards               `json:"guard_defaults"`
+	DefaultTopic  string               `json:"default_topic"`
+	PriorityRange [2]int               `json:"priority_range"`
+	States        []string             `json:"states"`
+	Results       string               `json:"results"`
 	// BackgroundTools and BackgroundSlots: the background lane (see limits.background_tools).
 	BackgroundTools []string `json:"background_tools"`
 	BackgroundSlots int      `json:"background_slots"`
@@ -1088,6 +1135,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
 			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.driver set on the daemon: pins the GPU's clocks for the steps. \"auto\", or an object {performance_level?, <clock>: MHz or a list of MHz, ...}; the clock names (for example sclk, mclk, fclk, socclk on an AMD GPU) and the MHz levels are those the device lists, and a request for another is refused with the levels it offers; any clock implies the device's pinning level (manual on an AMD GPU), and a different performance_level with clocks is refused; a clock that is not named stays free. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, clocks{domain: MHz}) and a gpu_clocks summary (clocks{domain: min, mean, max MHz})",
+			"start_when":   "optional CEL expression (see expressions.start_when for its variables): while the job is pending the queue evaluates it each time it chooses the next job, and passes the job over until it gives true; the job shows why it waits (false, or the evaluation error). It is type-checked when the job is submitted; an expression whose worst case is over the cost limit is refused",
 			"gpu_settle_s": "optional, 0 to 60: seconds to wait after the clocks are set and verified, before the step starts; default gpu_clocks.settle_seconds (2)",
 		},
 		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),
@@ -1119,7 +1167,17 @@ func DescribeFormat(p *Policy) JobFormat {
 		Kinds:            p.JobKindNames(),
 		Engines:          p.engineInfos(),
 		Resources:        p.resourceInfos(),
+		Expressions:      expressionDocs(),
 	}
+}
+
+// expressionDocs lists the variables of each kind of CEL expression, by the field that holds it.
+func expressionDocs() map[string][]ExprVar {
+	out := map[string][]ExprVar{}
+	for _, env := range ExprEnvs() {
+		out[string(env)] = ExprVariables(env)
+	}
+	return out
 }
 
 // RunsBefore is the queue's order: a runs before b when it has the higher priority; then

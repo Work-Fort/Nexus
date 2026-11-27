@@ -81,6 +81,10 @@ type Runner struct {
 	beats leaseBeats
 	probe domain.NetProbe
 	wk    *workers
+	// start holds the readings start_when expressions are given, and what they said last;
+	// peerLine reads the peers for it.
+	start    startState
+	peerLine domain.WorkerPeers
 	// deferrals: the last verdict of leaseDeferred for each pending lease (see lease.go).
 	deferrals deferralMemo
 }
@@ -121,7 +125,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	}
 	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps, probe: d.Probe,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
-		bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
+		peerLine: d.Peers, bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
 	r.led.onClose = func(iv domain.UsageInterval) {
 		if iv.EndMS != nil && *iv.EndMS > iv.StartMS {
 			lane := iv.Lane

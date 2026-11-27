@@ -106,3 +106,26 @@ func TestSubmitRefusesAGateThatDoesNotCompile(t *testing.T) {
 		t.Fatalf("a variable of another environment: %v", err)
 	}
 }
+
+func TestValidationRulesRefuseAtSubmit(t *testing.T) {
+	e := gateEnv(t)
+	e.cfg.Policy.Rules = []domain.ValidationRule{
+		{Expr: "job.priority <= 5 || job.owner == 'admin'", Message: "only admin may use priority above 5"},
+		{Expr: "job.steps.all(s, size(s.args) <= 40)", Message: "too many arguments"},
+	}
+	e.build()
+	_, err := e.svc.Submit(context.Background(), []byte(strings.Replace(gateDoc(e, "r1", ``), `"priority":0`, `"priority":9`, 1)))
+	if err == nil || !strings.Contains(err.Error(), "only admin may use priority above 5") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := e.svc.Submit(context.Background(), []byte(strings.Replace(gateDoc(e, "r2", ``), `"owner":"tester"`, `"owner":"admin"`, 1))); err != nil {
+		t.Errorf("a job that passes: %v", err)
+	}
+	// a rule that cannot be evaluated refuses the job; it does not pass it
+	e.cfg.Policy.Rules = []domain.ValidationRule{{Expr: "job.missing_field > 1", Message: "never shown"}}
+	e.build()
+	_, err = e.svc.Submit(context.Background(), []byte(gateDoc(e, "r3", ``)))
+	if err == nil || !strings.Contains(err.Error(), "could not be evaluated") {
+		t.Fatalf("got %v", err)
+	}
+}

@@ -44,6 +44,8 @@ func (s *Service) StartReadings(ctx context.Context) {
 	loop(func() time.Duration { return unitTick }, s.runner.observeUnit)
 	loop(func() time.Duration { return engineProbeLoading / 2 }, s.probeEngine)
 	loop(func() time.Duration { return gpuIdleCache / 2 }, s.runner.gpuRefresh)
+	loop(func() time.Duration { return memTick }, s.runner.readMemory)
+	loop(func() time.Duration { return peerTick }, s.runner.readPeers)
 	loop(func() time.Duration { return baselineTick }, func(ctx context.Context) { _ = s.knownBaseline(ctx) })
 	s.readingsWG.Go(func() { s.staleWatch(ctx) })
 }
@@ -58,6 +60,8 @@ func (s *Service) RefreshReadings(ctx context.Context) {
 	s.runner.observeUnit(ctx)
 	s.probeEngine(ctx)
 	s.runner.gpuRefresh(ctx)
+	s.runner.readMemory(ctx)
+	s.runner.readPeers(ctx)
 	_ = s.knownBaseline(ctx)
 }
 

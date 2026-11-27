@@ -76,3 +76,19 @@ func TestConfigCheckJSON(t *testing.T) {
 		t.Errorf("human lines mixed into JSON:\n%s", out)
 	}
 }
+
+func TestConfigCheckCompilesValidationRules(t *testing.T) {
+	good := checkConfig + "validation:\n  rules:\n    - {expr: \"job.priority <= 5\", message: \"too high\"}\n"
+	if out, err := runCheck(t, good); err != nil {
+		t.Fatalf("a good rule: %v\n%s", err, out)
+	}
+	bad := checkConfig + "validation:\n  rules:\n    - {expr: \"job.priority <= \", message: \"too high\"}\n"
+	_, err := runCheck(t, bad)
+	if err == nil || !strings.Contains(err.Error(), "validation.rules[0].expr: 1:") {
+		t.Fatalf("a rule that does not compile must name the rule and the position: %v", err)
+	}
+	noMessage := checkConfig + "validation:\n  rules:\n    - {expr: \"true\"}\n"
+	if _, err := runCheck(t, noMessage); err == nil || !strings.Contains(err.Error(), "message") {
+		t.Fatalf("a rule without a message: %v", err)
+	}
+}

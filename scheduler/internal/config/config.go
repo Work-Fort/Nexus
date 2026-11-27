@@ -374,6 +374,19 @@ type Config struct {
 		MaxFollowers      int  `koanf:"max_followers"`
 		FollowIdleSeconds int  `koanf:"follow_idle_seconds"`
 	} `koanf:"outputs"`
+	// Validation: rules every submitted job must pass, each one CEL expression over the
+	// parsed job ("job"); a job is refused with the rule's message when it gives false.
+	Validation struct {
+		Rules []ValidationRule `koanf:"rules"`
+	} `koanf:"validation"`
+	// Expressions: the limits of the CEL expressions (validation rules, start_when, step
+	// gates): MaxLength the characters of one (default 1000, 20 to 10000), Cost the cost
+	// units one evaluation may use, also the bound of the worst case estimated when the
+	// expression is compiled (default 100000, 100 to 10000000).
+	Expressions struct {
+		MaxLength int    `koanf:"max_length"`
+		Cost      uint64 `koanf:"cost"`
+	} `koanf:"expressions"`
 	// Peers: the other nexus daemons this one may show on its page. The page's machine
 	// selector reaches a peer through this daemon (/v1/peers/NAME/...), never directly, so
 	// the browser needs no CORS and talks to one address. List names each peer (the name is
@@ -1020,6 +1033,9 @@ func (c *Config) Validate(path string) error {
 	if err := c.validateOutputs(); err != nil {
 		return err
 	}
+	if err := c.validateExpressions(); err != nil {
+		return err
+	}
 	if err := c.validatePeers(); err != nil {
 		return err
 	}
@@ -1155,6 +1171,7 @@ func (c *Config) Policy() *domain.Policy {
 		Disk:          c.DiskSettings(),
 		Engines:       c.engineSettings(),
 		Resources:     c.resourceSettings(),
+		Rules:         c.Rules(),
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}
@@ -1430,6 +1447,58 @@ func (c *Config) OutputLimits() (maxBytes int64, tailLines, followers int, idle 
 }
 
 // validateOutputs checks the outputs block's numbers (0 is the default, see OutputLimits).
+// ValidationRule is one entry of validation.rules.
+type ValidationRule struct {
+	Expr    string `koanf:"expr"`
+	Message string `koanf:"message"`
+}
+
+// ExprLimits are the limits of expressions, with the defaults filled in.
+func (c *Config) ExprLimits() domain.ExprLimits {
+	return domain.ExprLimits{MaxLength: c.Expressions.MaxLength, Cost: c.Expressions.Cost}.WithDefaults()
+}
+
+// Rules returns validation.rules as the domain's rules.
+func (c *Config) Rules() []domain.ValidationRule {
+	out := make([]domain.ValidationRule, len(c.Validation.Rules))
+	for i, r := range c.Validation.Rules {
+		out[i] = domain.ValidationRule{Expr: r.Expr, Message: r.Message}
+	}
+	return out
+}
+
+func (c *Config) validateExpressions() error {
+	if c.Expressions.MaxLength != 0 && (c.Expressions.MaxLength < 20 || c.Expressions.MaxLength > 10000) {
+		return errors.New("config: expressions.max_length: a number from 20 to 10000")
+	}
+	if c.Expressions.Cost != 0 && (c.Expressions.Cost < 100 || c.Expressions.Cost > 10_000_000) {
+		return errors.New("config: expressions.cost: a number from 100 to 10000000")
+	}
+	if len(c.Validation.Rules) > 50 {
+		return errors.New("config: validation.rules: at most 50 rules")
+	}
+	for i, r := range c.Validation.Rules {
+		switch {
+		case strings.TrimSpace(r.Expr) == "":
+			return fmt.Errorf("config: validation.rules[%d].expr: a CEL expression over job", i)
+		case strings.TrimSpace(r.Message) == "" || len(r.Message) > 200:
+			return fmt.Errorf("config: validation.rules[%d].message: the text a refused job is given, 1 to 200 characters", i)
+		}
+	}
+	return nil
+}
+
+// CheckExpressions compiles every validation rule with x, which type-checks it; the error
+// names the rule and the position in its text.
+func (c *Config) CheckExpressions(x domain.Expressions) error {
+	for i, r := range c.Validation.Rules {
+		if err := x.Check(domain.ExprRule, r.Expr); err != nil {
+			return fmt.Errorf("config: validation.rules[%d].expr: %w", i, err)
+		}
+	}
+	return nil
+}
+
 func (c *Config) validateOutputs() error {
 	o := c.Outputs
 	switch {

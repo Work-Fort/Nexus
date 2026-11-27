@@ -1,6 +1,9 @@
 package domain
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Step gates: a step may state when it is skipped (skip_when, evaluated before it starts) and
 // when its result counts as a pass (pass_when, evaluated after its tool exited 0). Both are
@@ -94,4 +97,12 @@ func ShortID(s string) bool {
 		}
 	}
 	return true
+}
+
+// StartWait says why a pending job's start_when keeps it waiting: the expression was false
+// (Error empty), or could not be evaluated (Error is the problem; it is a waiting reason, the
+// queue goes on). Since is when the job began to wait for it.
+type StartWait struct {
+	Since time.Time `json:"since"`
+	Error string    `json:"error,omitempty"`
 }

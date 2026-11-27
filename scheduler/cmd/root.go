@@ -18,6 +18,7 @@ import (
 	"nexus/cmd/mcpbridge"
 	apiclient "nexus/internal/client"
 	"nexus/internal/config"
+	"nexus/internal/infra/celexpr"
 	"nexus/internal/infra/steprun"
 )
 
@@ -145,6 +146,13 @@ func NewRootCmd() *cobra.Command {
 	checkCmd := &cobra.Command{Use: "check", Short: "Check that the configuration has everything the daemon needs", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := cfg.Validate(path()); err != nil {
+				return err
+			}
+			exprs, err := celexpr.New(cfg.ExprLimits())
+			if err != nil {
+				return err
+			}
+			if err := cfg.CheckExpressions(exprs); err != nil {
 				return err
 			}
 			if cfg.Machine.Kind == "ssh" {

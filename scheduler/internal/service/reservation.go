@@ -298,7 +298,7 @@ func (s *Service) Reservation(ctx context.Context) (*domain.Reservation, error) 
 // lets start: with none in force it is the store's next job.
 func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.Reservation) (*domain.Job, error) {
 	if lane != domain.LaneMain {
-		return r.nextAllowedPlain(ctx, lane, key, rv)
+		return r.nextStartable(ctx, lane, key, rv)
 	}
 	// a job whose worker is up on the peer (the peer's lane is held for it) takes the lane at
 	// this boundary, then a peer's lease, both ahead of the queue's jobs. The job goes before
@@ -313,7 +313,7 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 	if j := r.pendingLease(ctx, key, rv); j != nil {
 		return j, nil
 	}
-	j, err := r.nextAllowedPlain(ctx, lane, key, rv)
+	j, err := r.nextStartable(ctx, lane, key, rv)
 	if err == nil && (j.Spec.Server.Worker != nil && needsWorker(j) || r.leaseDeferred(ctx, j)) {
 		return r.firstReady(ctx, lane, key, rv) // a job waiting for its lease, or a lease that waits for this machine's own job, is passed over
 	}
@@ -329,7 +329,7 @@ func (r *Runner) grantedWorkerJob(ctx context.Context, key string, rv *domain.Re
 	}
 	var first *domain.Job
 	for _, j := range jobs {
-		if j.Spec.Server.Worker == nil || needsWorker(j) || (rv != nil && j.Owner != rv.Owner) {
+		if j.Spec.Server.Worker == nil || needsWorker(j) || (rv != nil && j.Owner != rv.Owner) || r.startBlocked(ctx, j) {
 			continue
 		}
 		if first == nil || j.Run.Worker.AcquiredAt != nil && first.Run.Worker.AcquiredAt != nil && j.Run.Worker.AcquiredAt.Before(*first.Run.Worker.AcquiredAt) {
@@ -346,10 +346,30 @@ func (r *Runner) firstReady(ctx context.Context, lane, key string, rv *domain.Re
 		return nil, err
 	}
 	for _, j := range jobs {
-		if needsWorker(j) || r.leaseDeferred(ctx, j) || (rv != nil && j.Owner != rv.Owner) {
+		if needsWorker(j) || r.leaseDeferred(ctx, j) || (rv != nil && j.Owner != rv.Owner) || r.startBlocked(ctx, j) {
 			continue
 		}
 		return j, nil
+	}
+	return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
+}
+
+// nextStartable is nextAllowedPlain, passing over the pending jobs whose start_when is not
+// true: the first job of the order that may start now.
+func (r *Runner) nextStartable(ctx context.Context, lane, key string, rv *domain.Reservation) (*domain.Job, error) {
+	j, err := r.nextAllowedPlain(ctx, lane, key, rv)
+	if err != nil || !r.startBlocked(ctx, j) {
+		return j, err
+	}
+	jobs, err := r.store.PendingInOrder(ctx, lane, key)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range jobs {
+		if (rv != nil && (c.Owner != rv.Owner || lane == domain.LaneBackground && !rv.HoldBackground)) || r.startBlocked(ctx, c) {
+			continue
+		}
+		return c, nil
 	}
 	return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
 }

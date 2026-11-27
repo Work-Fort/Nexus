@@ -53,7 +53,7 @@ var exprVars = map[ExprEnv][]ExprVar{
 		{"job", "id, owner, priority, kind, attempt"},
 	},
 	ExprStartWhen: {
-		{"machine", "name, labels, memory_available_gib, gpu_clocks (the GPU clocks level in force, or empty), queue (running, idle, paused or halted)"},
+		{"machine", "name, labels, memory_available_gib (from the background reading), queue (running, idle, paused or halted)"},
 		{"peers", "by peer name: up, labels (from the background-refreshed peer reads, never a live read)"},
 		{"job", "id, owner, priority, kind"},
 	},

@@ -212,8 +212,11 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 			log.Warn("NEXUS_UI_BUILD is set but not used (no page is built in, or the value is not an id)")
 		}
 	}
-	exprs, err := celexpr.New(domain.ExprLimits{})
+	exprs, err := celexpr.New(cfg.ExprLimits())
 	if err != nil {
+		return err
+	}
+	if err := cfg.CheckExpressions(exprs); err != nil {
 		return err
 	}
 	policy := cfg.Policy()

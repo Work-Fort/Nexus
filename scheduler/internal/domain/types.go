@@ -51,6 +51,9 @@ type JobSpec struct {
 	// Lease marks the job as a peer's lease on this machine's main lane (see worker.go): the
 	// worker engine runs until the lease is released or stops being renewed. It has no steps.
 	Lease *LeaseSpec `json:"lease,omitempty"`
+	// StartWhen: a CEL expression the queue evaluates for the job while it is pending; the
+	// job is passed over (it waits) until it gives true. See gates.go.
+	StartWhen string `json:"start_when,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
@@ -269,6 +272,9 @@ type Job struct {
 	// are read from the run record (see SyncWaiting).
 	WaitingFor   string     `json:"waiting_for,omitempty"`
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	// StartWait: why a pending job with a start_when has not started, as the queue last
+	// looked. Not stored: the daemon sets it on what it returns, and the queue looks again.
+	StartWait *StartWait `json:"start_wait,omitempty"`
 }
 
 // SyncWaiting (a function, not a method: JobDetail embeds a Job, and the API schema cannot be made for an embedded type with methods) copies the run record's wait into the job's own fields.

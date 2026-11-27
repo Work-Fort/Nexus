@@ -498,6 +498,7 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 	f.InstalledKey = key
 	jobs, total, err := s.store.ListJobs(ctx, f)
 	s.runner.res.annotate(jobs...)
+	s.runner.annotateStart(jobs...)
 	return jobs, total, err
 }
 
@@ -524,6 +525,7 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 		spans = []domain.Span{}
 	}
 	s.runner.res.annotate(job)
+	s.runner.annotateStart(job)
 	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job), LeaseFor: leaseFor(job)}
 	if job.State.Active() {
 		counts, _ := s.store.CountJobs(ctx)
@@ -921,8 +923,10 @@ type JobSummary struct {
 	// EngineState is the name of the engine state the job's server block was made from.
 	EngineState string `json:"engine_state,omitempty"`
 	// WaitingFor and WaitingSince: the resource the job waits for, and since when.
-	WaitingFor   string     `json:"waiting_for,omitempty"`
-	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	StartWhen    string            `json:"start_when,omitempty"`
+	StartWait    *domain.StartWait `json:"start_wait,omitempty"`
+	WaitingFor   string            `json:"waiting_for,omitempty"`
+	WaitingSince *time.Time        `json:"waiting_since,omitempty"`
 	// Lease: for a lease a peer holds on this machine's main lane, its holder (machine/job).
 	Lease string `json:"lease,omitempty"`
 	// LeaseFor: the same holder, split into the head's machine and job.
@@ -949,6 +953,7 @@ func Summarize(j *domain.Job) JobSummary {
 		s.EngineState = j.Spec.EngineState.Name
 	}
 	s.WaitingFor, s.WaitingSince = j.WaitingFor, j.WaitingSince
+	s.StartWhen, s.StartWait = j.Spec.StartWhen, j.StartWait
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"
 	}

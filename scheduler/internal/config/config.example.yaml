@@ -143,6 +143,25 @@ outputs:
   max_followers: 4             # logs followed at once (1 to 32)
   follow_idle_seconds: 60      # a follower of a log that does not grow is ended after this (5 to 3600)
 
+# Rules every submitted job must pass. Each is one CEL expression over the parsed job (the
+# variable "job": id, owner, priority, lane, kind, notes, steps, server, guards, notify); a job
+# is refused with the message when the expression gives false. "nexus config check"
+# compiles them and shows the position of a mistake. See the README, "Expressions".
+validation:
+  rules: []
+  #  - expr: "job.priority <= 5 || job.owner == 'admin'"
+  #    message: "only admin may submit above priority 5"
+  #  - expr: "job.steps.all(s, size(s.args) <= 40)"
+  #    message: "a step takes at most 40 arguments"
+
+# Limits of the expressions (validation rules, start_when, the steps' skip_when and
+# pass_when). An expression is refused when its worst case, counting every list, map and
+# string of unknown size as 100 items, costs more than cost, and an evaluation that goes
+# over it is stopped.
+expressions:
+  max_length: 1000             # characters of one expression (20 to 10000)
+  cost: 100000                 # cost units, about one per operation (100 to 10000000)
+
 # Other nexus daemons that this machine's page can show beside its own: the page has one
 # machine selector and reaches a peer through this daemon, so the browser talks to one
 # address only. A peer's name is the one in the client's machines.yaml. The proxy is READ
