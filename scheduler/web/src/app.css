@@ -1287,6 +1287,11 @@ void-button[data-action="priority"] {
     color: var(--void-color-text-secondary);
   }
 
+  /* the error's detail and engine note run the card's full width under the label row, not in the label column */
+  .ls-cards td[data-label="Error"] > .ls-sub {
+    grid-column: 1 / -1;
+  }
+
   .ls-cards td:empty,
   .ls-cards td.ls-col-grip {
     display: none;
