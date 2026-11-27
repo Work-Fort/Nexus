@@ -337,7 +337,7 @@ disk:
 #       server: {log-level: info}
 #     allowed_config:                   # dotted path -> one rule, as allowed_env
 #       models.*.max-num-seqs: {range: [1, 16]}
-#       models.*.dtype: {pattern: "^(auto|fp8)$"}
+#       models.*.dtype: {enum: [auto, fp8]}   # one of the listed values (typed: 4 is not "4")
 #       server.log-level: {pattern: "^(info|debug)$"}
 #     config_path_keys: [models.*.path] # values are paths relative to the models root
 #

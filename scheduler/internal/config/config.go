@@ -101,6 +101,8 @@ type EnvRuleConfig struct {
 	Pattern        string `koanf:"pattern"`
 	Range          []int  `koanf:"range"`
 	PositiveNumber bool   `koanf:"positive_number"`
+	// Enum: the values a setting may have (strings, numbers, true/false).
+	Enum []any `koanf:"enum"`
 }
 
 func (r EnvRuleConfig) rule() domain.EnvRule {
@@ -117,6 +119,22 @@ func (r EnvRuleConfig) rule() domain.EnvRule {
 			out.Min, out.Max = r.Range[0], r.Range[1]
 		} else {
 			kinds++ // a range of anything but two numbers is not one rule
+		}
+	}
+	if r.Enum != nil {
+		kinds++
+		out = domain.EnvRule{Kind: domain.RuleEnum}
+		for _, v := range r.Enum {
+			n, ok := domain.NormalizeConfigValue(v)
+			if _, isList := n.([]any); !ok || n == nil || isList {
+				kinds++ // a value that is no scalar is not a rule
+				break
+			}
+			if _, isMap := n.(map[string]any); isMap {
+				kinds++
+				break
+			}
+			out.Enum = append(out.Enum, n)
 		}
 	}
 	if r.PositiveNumber {
@@ -1021,12 +1039,12 @@ func (c *Config) Validate(path string) error {
 		}
 		for name := range e.AllowedEnv {
 			if set.AllowedEnv[name].Kind == "" {
-				return errors.New(at + "allowed_env." + name + ": exactly one of pattern, range ([low, high]) or positive_number")
+				return errors.New(at + "allowed_env." + name + ": exactly one of pattern, range ([low, high]), positive_number or enum ([values])")
 			}
 		}
 		for pat := range e.AllowedConfig {
 			if set.AllowedConfig[pat].Kind == "" {
-				return errors.New(at + "allowed_config." + pat + ": exactly one of pattern, range ([low, high]) or positive_number")
+				return errors.New(at + "allowed_config." + pat + ": exactly one of pattern, range ([low, high]), positive_number or enum ([values])")
 			}
 		}
 		if _, ok := domain.NormalizeConfigMap(e.ConfigBase); !ok {

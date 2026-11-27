@@ -421,6 +421,11 @@ func checkConfigRule(r EnvRule, v any, text string) string {
 	switch {
 	case r.Kind == RuleRange && !isInt:
 		return fmt.Sprintf("takes an integer from %d to %d (a number, not a string)", r.Min, r.Max)
+	case r.Kind == RuleEnum:
+		if !r.enumHas(v) {
+			return "is not one of " + r.enumWords() + " (the same kind: a string matches a string, a number a number)"
+		}
+		return ""
 	case r.Kind == RulePositive && !isInt && !isFloat:
 		return "takes a positive number (a number, not a string)"
 	}

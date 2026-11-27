@@ -373,3 +373,46 @@ func TestConfigNumbersAreTyped(t *testing.T) {
 		t.Errorf("a string in the base: %v", err)
 	}
 }
+
+// The enum rule: a config setting is compared typed (4 is not "4", true is not "true"), an
+// environment variable as text; the rule's own list is checked.
+func TestEnumRule(t *testing.T) {
+	e := testkit.ConfigEngine()
+	e.AllowedConfig["models.*.mode"] = domain.EnvRule{Kind: domain.RuleEnum, Enum: []any{"fast", "slow", int64(4), true}}
+	p := testkit.PolicyWithConfigEngine(8080)
+	p.Engines["config-engine"] = e
+	job := func(v string) error {
+		_, err := domain.ParseJob([]byte(`{"owner":"o","server":{"engine":"config-engine","image_tag":"v1","config":{"models":{"main":{"mode":`+v+`}}}},"steps":[{"tool":"fake","args":["exp1"]}]}`), p)
+		return err
+	}
+	for _, ok := range []string{`"fast"`, `4`, `true`, `4.0`} {
+		if err := job(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{`"4"`, `"true"`, `5`, `"medium"`, `false`, `4.5`} {
+		if err := job(bad); err == nil || !strings.Contains(err.Error(), `server.config.models.main.mode: the value is not one of "fast", "slow", 4, true`) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	// the settings' own check
+	for want, r := range map[string]domain.EnvRule{
+		"an enum of 1 to 100 values":   {Kind: domain.RuleEnum},
+		"an enum of strings, numbers":  {Kind: domain.RuleEnum, Enum: []any{[]any{"a"}}},
+		"an enum of strings, numbers ": {Kind: domain.RuleEnum, Enum: []any{nil}},
+	} {
+		if err := r.Validate(); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) {
+			t.Errorf("%v: %v", r, err)
+		}
+	}
+	// an environment variable is compared as text
+	env := domain.EnvRule{Kind: domain.RuleEnum, Enum: []any{"fast", int64(4)}}
+	if env.Check("4") != "" || env.Check("fast") != "" || env.Check("5") == "" || env.Describe() != `one of "fast", 4` {
+		t.Errorf("env: %q %q %q", env.Check("4"), env.Check("5"), env.Describe())
+	}
+	// the base is held to it too
+	e.ConfigBase = map[string]any{"models": map[string]any{"main": map[string]any{"mode": "4"}}}
+	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "config_base.models.main.mode") {
+		t.Errorf("base: %v", err)
+	}
+}

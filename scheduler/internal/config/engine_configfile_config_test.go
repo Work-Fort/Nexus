@@ -81,3 +81,32 @@ func TestConfigFileEngineValidation(t *testing.T) {
 		})
 	}
 }
+
+// The enum rule loads for allowed_config and allowed_env, with typed values, and config check
+// refuses an empty list and a list of lists.
+func TestEnumRuleConfig(t *testing.T) {
+	doc := strings.Replace(configFileEngine, "      server.log-level:", "      models.*.mode: {enum: [fast, 4, true, 0.5]}\n      server.log-level:", 1)
+	c := load(t, doc)
+	r := c.Policy().Engine("config-engine").AllowedConfig["models.*.mode"]
+	if r.Kind != domain.RuleEnum || len(r.Enum) != 4 || r.Enum[0] != "fast" || r.Enum[1] != int64(4) || r.Enum[2] != true || r.Enum[3] != 0.5 {
+		t.Errorf("rule: %+v", r)
+	}
+	cfg := yieldCfg(nil, 3)
+	cfg.Engines = c.Engines
+	if err := cfg.Validate("config.yaml"); err != nil {
+		t.Errorf("validate: %v", err)
+	}
+	for name, bad := range map[string]string{"empty": "{enum: []}", "nested": "{enum: [[a]]}", "two kinds": "{enum: [a], range: [1, 2]}", "a group": "{enum: [{a: 1}]}"} {
+		c := load(t, strings.Replace(doc, "{enum: [fast, 4, true, 0.5]}", bad, 1))
+		cfg := yieldCfg(nil, 3)
+		cfg.Engines = c.Engines
+		if err := cfg.Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "allowed_config.models.*.mode") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	env := strings.Replace(twoEngines, "EXAMPLE_MODE: {pattern", "EXAMPLE_MODE: {enum: [fast, slow]}\n      EXAMPLE_X: {pattern", 1)
+	c = load(t, env)
+	if r := c.Policy().Engine("example").AllowedEnv["EXAMPLE_MODE"]; r.Kind != domain.RuleEnum || r.Check("fast") != "" || r.Check("x") == "" {
+		t.Errorf("env rule: %+v", r)
+	}
+}

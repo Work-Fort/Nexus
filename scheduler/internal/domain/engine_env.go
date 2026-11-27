@@ -64,6 +64,10 @@ type EnvRule struct {
 	Pattern string // Kind pattern: starts with ^ and ends with $
 	Min     int    // Kind range: inclusive
 	Max     int
+	// Enum (Kind enum): the values a setting may have, each a string, a number or a boolean
+	// (string, int64, float64 or bool). An environment variable is compared as text; a config
+	// setting is typed: a string matches a string and a number a number, so 4 is not "4".
+	Enum []any
 }
 
 // The kinds of an EnvRule.
@@ -71,6 +75,7 @@ const (
 	RulePattern  = "pattern"
 	RuleRange    = "range"
 	RulePositive = "positive"
+	RuleEnum     = "enum"
 )
 
 // Validate checks the rule as the configuration gives it.
@@ -88,8 +93,18 @@ func (r EnvRule) Validate() error {
 			return fmt.Errorf("a range [low, high] of integers from 0, low not above high")
 		}
 	case RulePositive:
+	case RuleEnum:
+		if len(r.Enum) == 0 || len(r.Enum) > 100 {
+			return fmt.Errorf("an enum of 1 to 100 values")
+		}
+		for _, v := range r.Enum {
+			text, ok := configScalarText(v)
+			if !ok || len(text) > maxConfigValueLen || strings.ContainsAny(text, "\n\r\x00") {
+				return fmt.Errorf("an enum of strings, numbers and true/false (a string of at most %d characters without a line break)", maxConfigValueLen)
+			}
+		}
 	default:
-		return fmt.Errorf("exactly one of pattern, range or positive_number")
+		return fmt.Errorf("exactly one of pattern, range, positive_number or enum")
 	}
 	return nil
 }
@@ -109,6 +124,13 @@ func (r EnvRule) Check(v string) string {
 		if n < r.Min || n > r.Max {
 			return fmt.Sprintf("is %d; this daemon allows %d to %d", n, r.Min, r.Max)
 		}
+	case RuleEnum:
+		for _, e := range r.Enum {
+			if text, _ := configScalarText(e); text == v {
+				return ""
+			}
+		}
+		return "is not one of " + r.enumWords()
 	case RulePositive:
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || !positiveRE.MatchString(v) || f <= 0 {
@@ -125,8 +147,33 @@ func (r EnvRule) Describe() string {
 		return "matches " + r.Pattern
 	case RuleRange:
 		return fmt.Sprintf("an integer from %d to %d", r.Min, r.Max)
+	case RuleEnum:
+		return "one of " + r.enumWords()
 	}
 	return "a positive number"
+}
+
+// enumWords lists the values of an enum rule: strings in quotes, numbers and booleans bare.
+func (r EnvRule) enumWords() string {
+	out := make([]string, len(r.Enum))
+	for i, v := range r.Enum {
+		text, _ := configScalarText(v)
+		if _, isStr := v.(string); isStr {
+			text = strconv.Quote(text)
+		}
+		out[i] = text
+	}
+	return strings.Join(out, ", ")
+}
+
+// enumHas reports whether a typed value is one of the enum's: the same kind and the same value.
+func (r EnvRule) enumHas(v any) bool {
+	for _, e := range r.Enum {
+		if e == v {
+			return true
+		}
+	}
+	return false
 }
 
 // EngineMount is one mount of an engine's container as the job sees it: the directory under

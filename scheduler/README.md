@@ -647,6 +647,7 @@ engines:
       EXAMPLE_CTX: {range: [1024, 1048576]}     # an integer in the range
       EXAMPLE_MODE: {pattern: "^(fast|slow)$"}  # a regular expression, the whole value
       EXAMPLE_TEMP: {positive_number: true}
+      EXAMPLE_LEVEL: {enum: [low, high]}        # one of the listed values
     forbidden_env: [EXAMPLE_FETCH_URL, "EXAMPLE_DOWNLOAD*"]  # always refused; a trailing * is a prefix
     env_path_vars: [EXAMPLE_MODEL_FILE]   # values are paths relative to the job's models_dir
     extra_mounts:
@@ -667,6 +668,12 @@ A job:
 - A variable must be in `allowed_env` and pass its rule. A name in `forbidden_env` is refused with
   an error that says so, even when a pattern would match. A value with a newline, NUL or more than
   256 characters is refused; at most 40 variables, and `"env": {}` is the same as leaving `env` out.
+- A rule is exactly one of `pattern` (a regular expression for the whole value), `range`
+  (`[low, high]`, integers), `positive_number` or `enum` (`[value, ...]`: one to 100 strings,
+  numbers or `true`/`false`). The same rules serve `allowed_env` and `allowed_config`. An `enum`
+  is compared as text for an environment variable (`4` and `"4"` are the same) and typed for a
+  config setting: a string matches a string and a number matches a number, so `4` is not `"4"`.
+  `nexus config check` refuses an empty list or a value that is not a scalar.
 - `env_path_vars` are resolved like `model_flags`: relative to the job's models directory, joined
   under `container_models` (`EXAMPLE_MODEL_FILE=/models/weights/model.bin`); an absolute path or
   `..` is refused.
