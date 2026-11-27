@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -126,7 +125,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	configHost := ""
 	if set.TakesConfigFile() {
 		var err error
-		if configHost, err = r.writeEngineConfig(job, set, spec); err != nil {
+		if configHost, err = r.writeEngineConfig(work, job, set, spec); err != nil {
 			r.log.Error("the engine's config file could not be written", "job", job.ID, "error", errText(err))
 			return err
 		}
@@ -221,26 +220,12 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	return r.engineRecorded(work, job, imageID, true)
 }
 
-// writeEngineConfig renders the job's config file of an engine into the job's directory and
-// returns its path on the host. The file is written whole and renamed into place, so that a
-// container never reads half of it; it is world-readable (the container's user is not ours).
-func (r *Runner) writeEngineConfig(job *domain.Job, set *domain.EngineSettings, spec domain.ServerSpec) (string, error) {
-	dir := r.jobDir(job.ID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	dest := filepath.Join(dir, domain.EngineConfigFile)
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, []byte(domain.EngineConfigText(set, spec)), 0o644); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(tmp, 0o644); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, dest); err != nil {
-		return "", err
-	}
-	return dest, nil
+// writeEngineConfig renders the job's config file of an engine into the job's directory on the
+// test machine (through the machine port, so it works wherever the machine is) and returns its
+// path there.
+func (r *Runner) writeEngineConfig(ctx context.Context, job *domain.Job, set *domain.EngineSettings, spec domain.ServerSpec) (string, error) {
+	dest := filepath.Join(r.jobDir(job.ID), domain.EngineConfigFile)
+	return dest, r.mach.WriteFile(ctx, dest, []byte(domain.EngineConfigText(set, spec)))
 }
 
 // attachLogLines and attachLogBytes bound what the attach check reads of the engine's log.

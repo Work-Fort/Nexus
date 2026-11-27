@@ -160,6 +160,10 @@ type EngineControl interface {
 	// maxBytes) of the unit's journal for its present run, or of the container's own log
 	// when the journal has none. container may be empty. It only reads.
 	EngineLog(ctx context.Context, unit, container string, tail int, maxBytes int64) ([]byte, error)
+	// WriteFile writes a regular file on the machine at an absolute path: the directory is made,
+	// the file is written whole and renamed into place (a reader never sees half of it) and is
+	// readable by everyone. It is how an engine's rendered config file gets to the machine.
+	WriteFile(ctx context.Context, path string, data []byte) error
 	// StopEngine stops the unit and waits for it; a unit that is not there is not an error.
 	StopEngine(ctx context.Context, unit string) error
 	// EngineActive reports whether the unit is running or still going down.

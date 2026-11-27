@@ -664,6 +664,26 @@ func (m *Fake) ServerJournal(_ context.Context, unit, since, until, dest string,
 // Zone returns the daemon's own offset: the fake machine is this computer.
 func (m *Fake) Zone(context.Context) (string, error) { return time.Now().Format("-07:00"), nil }
 
+// WriteFile writes the file where the path says (the fake machine shares this host's file
+// system for the job directories) and notes it in engine.log.
+func (m *Fake) WriteFile(_ context.Context, path string, data []byte) error {
+	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\x00\n") || len(data) > 256<<10 {
+		return fmt.Errorf("%w: bad file write", domain.ErrMachine)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	tmp := path + ".nexus-new"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	m.appendLine("engine.log", "write-file "+path+" "+strconv.Itoa(len(data)))
+	return nil
+}
+
 // fakeEngineCat stands for an engine whose command is "cat FILE...": each FILE that is the
 // target of a -v mount of the command line is read from its source on this machine and added
 // to the engine's output (engine_log). Any other command does nothing.

@@ -296,6 +296,22 @@ func (m *Shell) StartEngine(ctx context.Context, run domain.EngineRun) error {
 	return err
 }
 
+// maxWriteFile is the most a WriteFile takes.
+const maxWriteFile = 256 << 10
+
+// WriteFile writes a file on the machine: the directory, a temporary name, a rename.
+func (m *Shell) WriteFile(ctx context.Context, path string, data []byte) error {
+	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\x00\n") || len(path) > 500 || len(data) > maxWriteFile {
+		return fmt.Errorf("%w (bad file write)", domain.ErrMachine)
+	}
+	dir := path[:strings.LastIndex(path, "/")+1]
+	tmp := path + ".nexus-new"
+	script := `mkdir -p ` + quote(dir) + ` && printf %s ` + base64.StdEncoding.EncodeToString(data) + ` | base64 -d > ` + quote(tmp) +
+		` && chmod 644 ` + quote(tmp) + ` && mv -f ` + quote(tmp) + ` ` + quote(path)
+	_, err := m.run(ctx, script, 0)
+	return err
+}
+
 // containersScript lists every container, one line each: name, image, state, then the two
 // engine labels and the instance label, separated by tabs.
 const containersScript = `podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Label "` + domain.LabelEngine + `"}}\t{{.Label "` + domain.LabelJob + `"}}\t{{.Label "` + domain.LabelInstance + `"}}'`
