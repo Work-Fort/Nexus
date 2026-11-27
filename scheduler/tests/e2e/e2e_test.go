@@ -383,10 +383,8 @@ func TestStartRefusals(t *testing.T) {
 			t.Errorf("want %q, got: %v %s", s.want, err, out)
 		}
 	}
-	for _, addr := range []string{"0.0.0.0:8377", ":8377", "[::]:8377"} {
-		if out, err := run([]string{"NEXUS_LISTEN=" + addr}, "config", "check"); err == nil || !strings.Contains(out, "every interface") {
-			t.Errorf("listening on every interface (%s) was accepted: %s", addr, out)
-		}
+	if out, err := run([]string{"NEXUS_LISTEN=8377"}, "config", "check"); err == nil || !strings.Contains(out, "host:port") {
+		t.Errorf("a listen address without a host was accepted: %s", out)
 	}
 	// a client with nothing but NEXUS_URL reaches the daemon
 	bare := t.TempDir()

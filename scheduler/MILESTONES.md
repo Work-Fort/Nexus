@@ -71,7 +71,7 @@ stack, `mise.toml`).
 - [x] Same-configuration jobs run back to back without a restart
 - [x] Crash recovery; halt on fatal errors, with `unhalt`
 - [x] Numbers-only ntfy posts, split into valid parts
-- [x] REST API on a configured listen address (loopback by default; never all interfaces by default);
+- [x] REST API on a configured listen address (loopback by default);
       `nexus daemon`; client verbs `add`, `list`, `status`, `cancel`, `validate`,
       `render`
 - [x] The prototype's 35 cases ported; end-to-end daemon tests

@@ -872,15 +872,11 @@ func missing(key, path string) error {
 	return fmt.Errorf("config: %s is not set (set it in %s or as %s)", key, path, EnvKey(key))
 }
 
-// ValidateListen checks the listen address. It must name one address: the daemon never
-// listens on every interface, because it has no authentication.
+// ValidateListen checks that the listen address is host:port.
 func (c *Config) ValidateListen() error {
-	host, _, err := net.SplitHostPort(c.Listen)
+	_, _, err := net.SplitHostPort(c.Listen)
 	if err != nil {
 		return fmt.Errorf("config: listen must be host:port: %w", err)
-	}
-	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
-		return errors.New("config: listen must name one address (loopback, or one address of this machine), not every interface")
 	}
 	return nil
 }
@@ -1252,37 +1248,6 @@ func (c *Config) ResourceWarnings() []string {
 		r := c.Resources[name]
 		if len(r.Wake) > 0 && r.ReadyTimeoutMin > 0 && r.ReadyTimeoutMin*60 < r.WakeTimeoutS {
 			out = append(out, fmt.Sprintf("resources.%s: ready_timeout_min (%d min) is shorter than wake_timeout_s (%d s): a wait ends before the wake command may", name, r.ReadyTimeoutMin, r.WakeTimeoutS))
-		}
-	}
-	return out
-}
-
-// EngineWarnings lists what is allowed but unsafe in an engines block: a worker engine (its
-// worker has no authentication) published on every interface, by an empty or 0.0.0.0 host.
-func (c *Config) EngineWarnings() []string {
-	var out []string
-	names := make([]string, 0, len(c.Engines))
-	for name := range c.Engines {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		e := c.Engines[name]
-		if e.Role != domain.EngineRoleWorker {
-			continue
-		}
-		for _, p := range e.Publish {
-			i := strings.LastIndex(p, ":")
-			if i < 0 {
-				continue
-			}
-			host := ""
-			if j := strings.LastIndex(p[:i], ":"); j >= 0 {
-				host = strings.Trim(p[:j], "[]")
-			}
-			if host == "" || host == "0.0.0.0" || host == "::" {
-				out = append(out, fmt.Sprintf("engines.%s: publish %q is on every interface, and a worker has no authentication: publish it only on the link address", name, p))
-			}
 		}
 	}
 	return out

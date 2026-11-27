@@ -152,7 +152,7 @@ func NewRootCmd() *cobra.Command {
 					return errors.New("config: machine.ssh_wrapper does not name a file")
 				}
 			}
-			warnings := append(append(cfg.ResourceWarnings(), cfg.EngineWarnings()...), cfg.PeerWarnings()...)
+			warnings := append(cfg.ResourceWarnings(), cfg.PeerWarnings()...)
 			paths := cfg.ResolvedPaths()
 			if checkJSON {
 				if warnings == nil {

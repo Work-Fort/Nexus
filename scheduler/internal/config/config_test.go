@@ -7,10 +7,10 @@ func TestListenAddress(t *testing.T) {
 		"127.0.0.1:8377":  {true, true},
 		"localhost:8377":  {true, true},
 		"[::1]:8377":      {true, true},
-		"192.0.2.10:8377": {true, false}, // one routable address: allowed, and flagged as open
-		"0.0.0.0:8377":    {false, false},
-		"[::]:8377":       {false, false},
-		":8377":           {false, false},
+		"192.0.2.10:8377": {true, false}, // a routable address: flagged as open
+		"0.0.0.0:8377":    {true, false},
+		"[::]:8377":       {true, false},
+		":8377":           {true, false},
 		"8377":            {false, false},
 	} {
 		c := &Config{Listen: addr}

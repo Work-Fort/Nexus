@@ -4,10 +4,9 @@
 # between levels (server.base_url is NEXUS_SERVER__BASE_URL).
 # Keys marked REQUIRED have no default; the daemon names the missing one and stops.
 
-# Where the daemon serves its REST API, its MCP endpoint and its web page. One address, never
-# every interface. The default is loopback. So that other machines can reach it, set one
-# address of this machine on a private network you trust, then :8377. There is no
-# authentication: anything that can reach the address can use the queue.
+# Where the daemon serves its REST API, its MCP endpoint and its web page, as host:port. The
+# default is loopback. To let other machines reach it, set an address of this machine, then
+# :8377. There is no authentication: anything that can reach the address can use the queue.
 listen: 127.0.0.1:8377
 # If the address does not exist yet when the daemon starts (a VPN or a late interface), the daemon retries for this long before giving up.
 listen_wait: 3m
@@ -336,8 +335,8 @@ disk:
 #   # On the PERIPHERAL, the worker's engine. role: worker means only a peer's lease starts it
 #   # (a job of the queue cannot name it). Its health is a TCP connection to health_port
 #   # (default container_port); give health_path to ask an HTTP path instead. The worker's
-#   # port is published on the link (an address of this machine). The worker has no
-#   # authentication: publish it only on the link address, never on 0.0.0.0.
+#   # port is published on the host part of publish (an address of this machine). The worker
+#   # has no authentication.
 #   rpc_worker:
 #     role: worker
 #     unit: nexus-rpc-worker

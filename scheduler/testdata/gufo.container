@@ -39,8 +39,8 @@ ContainerName=gufo-inference-server
 Image=ghcr.io/gufo-org/toolboxes/gufo-runtime:0.34.0
 
 # Ports. The server listens on 8080 inside the container. On the host it is published on the
-# loopback address and on one private address, and nowhere else: not on every interface, not
-# on 0.0.0.0. Gufo has no authentication since 0.29.0, so every device that can reach that
+# loopback address and on one private address, and nowhere else.
+# Gufo has no authentication since 0.29.0, so every device that can reach that
 # address can use it (see the guide). Use an address on a network that only trusted
 # devices can reach.
 PublishPort=127.0.0.1:8080:8080

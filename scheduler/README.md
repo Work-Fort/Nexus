@@ -16,10 +16,9 @@ The bridge and the verbs run on any machine and reach the daemon at its URL
 (`http://<test-machine>:8377`). It is the same binary on both sides.
 
 **There is no authentication.** Anything that can reach the daemon's listen address can
-submit, cancel and reorder jobs. The default listen address is loopback. The daemon refuses
-to listen on every interface; give it one address of a private network you trust and
-let that network decide who can reach it. It writes a warning to its log when the address is
-not loopback, and the queue state says so (`open_listen`).
+submit, cancel and reorder jobs. The default listen address is loopback; `listen` takes any
+`host:port`, and who can reach it is up to you. The daemon writes a warning to its log when the
+address is not loopback, and the queue state says so (`open_listen`).
 
 With the optional `outputs.serve` switch on, that open API also serves the text of job logs and
 result files (see "Reading job outputs"). It is off by default, and everything that can reach the
@@ -59,7 +58,7 @@ the page are built in. Do not commit binaries or `web/dist`.
    cases too: the steps run there, as subprocesses of the daemon.
 2. Run `nexus config init`. It writes `~/.config/nexus/config.yaml` with every key
    explained. Fill in:
-   - `listen`: one address of this machine on a private network you trust, and port 8377.
+   - `listen`: the address and port the daemon serves on (default `127.0.0.1:8377`).
    - `server.base_url`: the model server on loopback.
    - `baseline.unit_sha256`: `sha256sum` of the model server's unit as it should normally be.
    - `machine.kind: local` (the default).
@@ -802,7 +801,7 @@ engines:
     unit: nexus-rpc-worker
     image_name: localhost/llamacpp-image
     container_port: 50052
-    publish: ["10.0.0.2:50052:50052"]  # the worker has no authentication: publish it only on the link address, never on 0.0.0.0
+    publish: ["10.0.0.2:50052:50052"]  # the worker has no authentication; the host part of publish is the address it is reachable on
     command: [ggml-rpc-server, --host, 0.0.0.0, --port, "{port}"]  # 0.0.0.0 inside the container only; rpc-server in older llama.cpp
     stop_timeout_s: 10
     allowed_flags: ["--threads"]
