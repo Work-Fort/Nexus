@@ -1156,7 +1156,7 @@ function Finished() {
                     <td class="ls-right ls-num" data-label="Exit codes" data-field="exits">
                       {(job.exits ?? []).join(", ")}
                     </td>
-                    <td class="ls-mono ls-muted" data-label="Error" title={job.error_detail || undefined}>
+                    <td class="ls-mono ls-expr ls-muted" data-label="Error" title={job.error_detail || undefined}>
                       {job.error}
                       <Show when={job.error_detail}>
                         <span class="ls-sub ls-error-detail" data-field="history-error-detail">

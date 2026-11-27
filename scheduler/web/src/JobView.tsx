@@ -765,7 +765,7 @@ export function JobView(props: { id: string }) {
                           <td class="ls-mono" data-label="Gate">
                             start_when
                           </td>
-                          <td class="ls-mono ls-break" data-label="Expression" data-field="gate-expr">
+                          <td class="ls-mono ls-expr ls-break" data-label="Expression" data-field="gate-expr">
                             {gates().start}
                           </td>
                           <td data-label="Result" data-field="gate-result">
@@ -783,7 +783,7 @@ export function JobView(props: { id: string }) {
                             <td class="ls-mono" data-label="Gate">
                               {g.step} {g.kind}
                             </td>
-                            <td class="ls-mono ls-break" data-label="Expression" data-field="gate-expr">
+                            <td class="ls-mono ls-expr ls-break" data-label="Expression" data-field="gate-expr">
                               {g.expr}
                             </td>
                             <td data-label="Result" data-field="gate-result">

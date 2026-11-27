@@ -471,6 +471,13 @@ as everywhere else in nexus. `job_format` (MCP) and `GET /v1/job-format` list th
 | `pass_when` | `result` (below); `step` (name, tool, exit_code, duration_s); `engine`; `machine`; `job` |
 | a validation rule | `job`: the parsed job (id, owner, priority, lane, kind, notes, steps, server, guards, notify, gpu_clocks) |
 
+`steps`, in `skip_when`, holds the steps that come before this one, by step name (the name the
+job page shows, such as `01-bench-run`): `steps['01-bench-run'].outcome` (`ok`, `failed`,
+`skipped` and so on), `.exit_code` (absent for a step that never ran) and `.duration_s`. A step
+that fails does not stop the steps after it, so their gates are still evaluated, and a later
+`skip_when` can read the failure (`steps['01-bench-run'].outcome == 'failed'`). A step that was
+not run because the job was stopped (a time limit, a cancel) has no gate result.
+
 `engine.health` is `healthy`, `unhealthy` or `stopped`; `engine.name` is `baseline` or the
 engine's name. `result` holds the step's final progress report (`done`, `total`, `unit`,
 `current`, `has_progress`) and the aggregates of its result spans: `spans` (how many), `sum`,

@@ -338,7 +338,7 @@ export function Submit() {
             <span class="ls-label">Start when (optional)</span>
             <input
               type="text"
-              class="ls-mono"
+              class="ls-mono ls-expr"
               data-field="start-when-input"
               aria-label="Start when: a CEL expression"
               placeholder="machine.memory_available_gib > 20.0 && peers['name'].up"

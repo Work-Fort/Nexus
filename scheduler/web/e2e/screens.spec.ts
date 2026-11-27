@@ -980,8 +980,8 @@ test("screens gates", async ({ browser }) => {
       id: "gated-steps", owner: "kaz", server: "baseline",
       steps: [
         { tool: "fake", args: ["exp1", "--spans", "2"], skip_when: "machine.name == 'nowhere'", pass_when: "result.spans == 2 && result.max.tokens >= 43.0" },
-        { tool: "fake", args: ["exp3", "--spans", "1"], pass_when: "result.max.tokens > 1000.0" },
         { tool: "fake", args: ["exp1", "--spans", "1"], skip_when: "steps['01-fake-exp1'].exit_code == 0" },
+        { tool: "fake", args: ["exp3", "--spans", "1"], pass_when: "result.max.tokens > 1000.0" },
       ],
     });
     await s.waitJob("gated-steps", "failed");

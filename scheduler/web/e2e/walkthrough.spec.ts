@@ -3115,15 +3115,15 @@ test("53 CEL gates: a job waits for its start_when without blocking the jobs beh
       id: "gated-steps", owner: "kaz", server: "baseline",
       steps: [
         { tool: "fake", args: ["exp1", "--spans", "2"], skip_when: "machine.name == 'nowhere'", pass_when: "result.spans == 2 && result.max.tokens >= 43.0" },
-        { tool: "fake", args: ["exp3", "--spans", "1"], pass_when: "result.max.tokens > 1000.0" },
         { tool: "fake", args: ["exp1", "--spans", "1"], skip_when: "steps['01-fake-exp1'].exit_code == 0" },
+        { tool: "fake", args: ["exp3", "--spans", "1"], pass_when: "result.max.tokens > 1000.0" },
       ],
     });
     const failed = await s.waitJob("gated-steps", "failed");
     expect(failed.error).toBe("step_failed");
-    expect(failed.run.steps[1].error).toBe("pass_when_false");
+    expect(failed.run.steps[2].error).toBe("pass_when_false");
     expect(failed.run.error_detail).toContain("result.max.tokens > 1000.0");
-    expect(failed.run.steps.map((x: any) => x.outcome)).toEqual(["ok", "failed", "skipped"]);
+    expect(failed.run.steps.map((x: any) => x.outcome)).toEqual(["ok", "skipped", "failed"]);
     await expect.poll(async () => (await s.api("GET", "/v1/jobs/needs-memory")).start_wait?.since, { timeout: 30_000 }).toBeTruthy();
     expect((await s.api("GET", "/v1/jobs/needs-memory")).state).toBe("pending");
 
@@ -3134,8 +3134,8 @@ test("53 CEL gates: a job waits for its start_when without blocking the jobs beh
     await shot(page, "53a-start-when-waiting");
 
     await page.goto(s.url + "/ui/#/job/gated-steps");
-    await expect(page.locator("[data-card='gates'] [data-gate='pass_when'][data-step='02-fake-exp3'] [data-field='gate-result']")).toContainText("false");
-    await expect(page.locator("[data-card='gates'] [data-gate='skip_when'][data-step='03-fake-exp1'] [data-field='gate-result']")).toContainText("true");
+    await expect(page.locator("[data-card='gates'] [data-gate='pass_when'][data-step='03-fake-exp3'] [data-field='gate-result']")).toContainText("false");
+    await expect(page.locator("[data-card='gates'] [data-gate='skip_when'][data-step='02-fake-exp1'] [data-field='gate-result']")).toContainText("true");
     await expect(page.locator("[data-field='error-detail']")).toContainText("result.max.tokens > 1000.0");
     await shot(page, "53b-step-gates");
 

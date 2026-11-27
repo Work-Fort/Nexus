@@ -2226,3 +2226,13 @@ html[data-readonly] [data-action="rescan"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* An expression is shown exactly as typed: no ligatures (== must not become a bar, >= must not become a single sign). */
+.ls-expr,
+.ls-expr input,
+void-textarea,
+[data-field="error-detail"],
+[data-field="start-when-input"] {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
