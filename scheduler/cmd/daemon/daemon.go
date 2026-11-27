@@ -184,7 +184,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	case cfg.Ntfy.SinkFile != "":
 		deliver = notify.NewSink(cfg.Ntfy.SinkFile)
 	case cfg.NtfyURL() != "":
-		deliver = notify.NewNtfy(cfg.NtfyURL(), api.Transport(api.SystemResolver()))
+		deliver = notify.NewNtfy(cfg.NtfyURL(), api.Transport())
 	default:
 		log.Warn("no ntfy URL configured (ntfy.url_file or ntfy.url): nothing will be posted")
 	}
@@ -227,7 +227,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		Outputs:       outputsConfig(cfg),
 		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
-	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport(api.SystemResolver())), Notifier: outbox,
+	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg)})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
@@ -239,7 +239,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	for i, p := range cfg.Peers.List {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
 	}
-	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(api.SystemResolver()), cfg.Machine.Name)
+	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(), cfg.Machine.Name)
 	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, stdResolver{}, nil, func(name string, err error) {
 		log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
 	})
@@ -428,7 +428,7 @@ func peerLine(cfg *config.Config) domain.WorkerPeers {
 	for _, p := range cfg.Peers.List {
 		urls[p.Name] = p.URL
 	}
-	return peerclient.New(urls, api.Transport(api.SystemResolver()))
+	return peerclient.New(urls, api.Transport())
 }
 
 // stdResolver looks host names up with Go's standard resolver.

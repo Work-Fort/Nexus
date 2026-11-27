@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/client"
 	"nexus/internal/domain"
 	"nexus/internal/infra/notify"
 	"nexus/internal/infra/sqlite"
@@ -59,38 +58,6 @@ func ntfyServer(t *testing.T, status func() int) (addr string, got func() int) {
 	}))
 	t.Cleanup(srv.Close)
 	return srv.Listener.Addr().String(), func() int { mu.Lock(); defer mu.Unlock(); return n }
-}
-
-// The ntfy host is often a short name that only the system's resolver completes (a search
-// domain). Go's own resolver does not know it; the transport the daemon uses does.
-func TestShortHostNameNeedsTheSystemResolver(t *testing.T) {
-	addr, got := ntfyServer(t, func() int { return http.StatusOK })
-	_, port, _ := net.SplitHostPort(addr)
-	const short = "ntfy-short-name-for-test"
-	base := "http://" + short + ":" + port
-
-	err := notify.NewNtfy(base, nil).Notify(context.Background(), post)
-	if err == nil {
-		t.Fatal("a name nobody knows resolved with Go's resolver")
-	}
-	if c := notify.Cause(err); c != "name_not_resolved" {
-		t.Errorf("cause = %q", c)
-	}
-
-	// a stand-in for the system resolver that knows the short name
-	getent := filepath.Join(t.TempDir(), "getent")
-	script := fmt.Sprintf("#!/bin/sh\n[ \"$2\" = %s ] && echo '127.0.0.1 STREAM %s' && exit 0\nexit 2\n", short, short)
-	if err := os.WriteFile(getent, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	r := &client.Resolver{Socket: filepath.Join(t.TempDir(), "no.sock"), Getent: getent, Timeout: 2 * time.Second,
-		Fallback: func(context.Context, string) ([]string, error) { return nil, client.ErrNoSuchHost }}
-	if err := notify.NewNtfy(base, client.Transport(r)).Notify(context.Background(), post); err != nil {
-		t.Fatalf("with the system resolver: %v", err)
-	}
-	if got() != 1 {
-		t.Errorf("posts received = %d", got())
-	}
 }
 
 func TestCauseIsSafeToLog(t *testing.T) {

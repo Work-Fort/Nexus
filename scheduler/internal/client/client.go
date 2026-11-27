@@ -23,7 +23,7 @@ type Client struct {
 
 // New returns a client for the daemon at base (for example http://<test-machine>:8377).
 func New(base string) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Transport: Transport(SystemResolver())}}
+	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Transport: Transport()}}
 }
 
 // APIError is an error answer from the daemon.

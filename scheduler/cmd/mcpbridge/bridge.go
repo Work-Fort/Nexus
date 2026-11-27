@@ -171,7 +171,7 @@ func (b *bridge) ensure(m api.Machine) error {
 func RelayMachines(ctx context.Context, in io.Reader, out io.Writer, machines []api.Machine, def string) error {
 	b := &bridge{
 		// a few seconds to connect; a tool call may wait (queue_wait: up to 50 s)
-		hc:       &http.Client{Timeout: 2 * time.Minute, Transport: api.Transport(api.SystemResolver())},
+		hc:       &http.Client{Timeout: 2 * time.Minute, Transport: api.Transport()},
 		machines: machines, def: def, sessions: map[string]*session{}, ctx: ctx,
 	}
 	w := bufio.NewWriter(out)

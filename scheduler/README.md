@@ -156,65 +156,8 @@ the previous one.
    no other configuration.
 3. For agents, add the MCP entry (see "MCP" below).
 
-The clients find the daemon's host name the way the rest of the system does: they ask
-systemd-resolved first (over its socket), then `getent`, then Go's own resolver, each for at
-most 3 seconds, and remember the answer for the life of the process. This matters because the
-binary is static: Go's own resolver reads only `/etc/resolv.conf` and does not know names
-that systemd-resolved gets from a VPN or a per-link search domain. A connection attempt
-gives up after 5 seconds, a call after 30 (a wait for change after 90). The error says whether
+A connection attempt gives up after 5 seconds, a call after 30 (a wait for change after 90). The error says whether
 the name did not resolve, the connection was refused, or no answer came in time.
-
-### Several machines
-
-With more than one test machine, each machine runs its own daemon, with its own database,
-ledger and configuration. A client lists them in `~/.config/nexus/machines.yaml`
-(`examples/machines.yaml`):
-
-```yaml
-default: head
-machines:
-  - {name: head, url: "http://head:8377"}
-  - {name: periph, url: "http://periph:8377"}
-```
-
-`url` takes a host name or an address.
-
-- `nexus --machine periph list` (or any verb) talks to that machine. Without `--machine`,
-  the daemon that answers is, in this order: `--url`; `NEXUS_URL`; the file's `default`
-  (the first machine when none is named); the configuration's `url`. A client with no file
-  works as before.
-- `--machine all` is for the read verbs `list`, `status`, `usage` and `resources`. Every machine
-  is asked at once, the rows carry a MACHINE column, and a machine that does not answer is a row
-  that says `DOWN` and why, never a failure (the exit status is non-zero only when no machine
-  answered). `--json` prints `{"machines": [{"machine": NAME, "error": ...} or {"machine":
-  NAME, "jobs": ...}]}`. Every other verb refuses `all`: a job id, a cancel or a reservation
-  belongs to one machine. `status ID` needs `--machine NAME` for the same reason.
-- `nexus machines` lists the machines with their labels, health, queue state and version.
-- **Labels and selectors.** A machine can say what it is: `machine.labels: {role: head, link:
-  usb4}` in its daemon's configuration (shown in `GET /v1/queue`, on the page and in the LABELS
-  column of `nexus machines`), and `labels: {role: head}` on its entry in `machines.yaml`,
-  which is only a fallback while the daemon does not answer: the daemon's own labels win, key by
-  key. `nexus --selector 'role=peripheral' status` (or `-l`, as in kubectl) picks machines
-  by their labels instead of by name. It is exclusive with `--machine` and `--url`. The syntax
-  is Kubernetes label selectors: `key=v`, `key==v`, `key!=v`, `key in (a,b)`, `key notin
-  (a,b)`, `key` (the label exists), `!key` (it does not), joined by commas (AND); keys and values
-  follow the same rules (up to 63 characters of letters, digits, `-`, `_` and `.`; a key may have
-  a DNS prefix and a slash). As in Kubernetes, `!=` and `notin` match a machine that has no such
-  label. A syntax error says where it is. Nothing matching is an error that lists the machines
-  with their labels. `list`, `status`, `usage` and `resources` take every machine that matches
-  (as `--machine all` does, with the MACHINE column), `nexus machines` lists the matches, and
-  every other verb, `status ID` included, needs exactly one match and names the several when
-  there are more. A machine that is down is judged by the labels in `machines.yaml`.
-- **Time limits.** A read waits 30 s for the daemon's answer (a long poll 90 s). A write (add,
-  cancel, a setting) waits 60 s, or `--timeout 2m`, or `write_timeout: 2m` in `machines.yaml`:
-  a busy machine can be slow to answer one, because a write may stat directories or ask the
-  device on the machine. A write is never sent again by itself. When none came back in time the
-  command says the request was sent and may still have been applied, and to look with `nexus
-  status ID` or `nexus list` before sending it again.
-- `usage --ledger-machine NAME` keeps its old job: it keeps only the rows the ledger recorded
-  under that machine name. (`--machine` picks the daemon.)
-- Name each machine the way its daemon's `machine.name` says: the MACHINE column comes from the
-  file, the `machine` field of every ntfy post comes from `machine.name`.
 
 ### Other arrangements
 
