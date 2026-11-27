@@ -351,3 +351,25 @@ func TestConfigBaseListsAndJobs(t *testing.T) {
 		}
 	}
 }
+
+// A range or a positive number takes a number in a config, not a string that looks like one;
+// the same for the operator's base.
+func TestConfigNumbersAreTyped(t *testing.T) {
+	for want, config := range map[string]string{
+		"server.config.models.main.max-num-seqs: the value takes an integer from 1 to 16 (a number, not a string)": `{"models":{"main":{"max-num-seqs":"4"}}}`,
+		"server.config.models.main.max-num-seqs: the value takes an integer from 1 to 16":                          `{"models":{"main":{"max-num-seqs":4.5}}}`,
+		"server.config.models.main.temperature: the value takes a positive number (a number, not a string)":        `{"models":{"main":{"temperature":"0.5"}}}`,
+	} {
+		if _, err := parseConfigJob(t, config); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("config %s: %v, want %q", config, err, want)
+		}
+	}
+	if _, err := parseConfigJob(t, `{"models":{"main":{"max-num-seqs":4,"temperature":0.5}}}`); err != nil {
+		t.Errorf("numbers: %v", err)
+	}
+	e := testkit.ConfigEngine()
+	e.ConfigBase = map[string]any{"models": map[string]any{"main": map[string]any{"max-num-seqs": "4"}}}
+	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "config_base.models.main.max-num-seqs: the value takes an integer") {
+		t.Errorf("a string in the base: %v", err)
+	}
+}

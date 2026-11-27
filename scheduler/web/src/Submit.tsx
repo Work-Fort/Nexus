@@ -31,10 +31,12 @@ export function engineExampleFor(e: EngineInfo, tool = "TOOL"): string {
     // one setting per allowed pattern (a * becomes "name"), nested by its dotted path
     const config: Record<string, unknown> = {};
     const put = (path: string, value: string) => {
+      // the file is typed: a number the rule takes is written as a number
+      const typed: unknown = /^\d+(\.\d+)?$/.test(value) ? Number(value) : value;
       const keys = path.split(".").map((k) => (k === "*" ? "name" : k));
       let at = config;
       for (const k of keys.slice(0, -1)) at = (at[k] ??= {}) as Record<string, unknown>;
-      at[keys[keys.length - 1]] = value;
+      at[keys[keys.length - 1]] = typed;
     };
     let n = 0;
     for (const [pattern, rule] of Object.entries(e.config_file?.allowed_config ?? {})) {

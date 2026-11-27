@@ -724,6 +724,9 @@ A job (or an engine state) gives a `config` object, which is deep-merged over `c
   `models.main.max-num-seqs`) must match an `allowed_config` pattern and pass its rule, or the job
   is refused when it is submitted, validated or dry-run, with the path in the message. A key that
   no pattern names (a download directory, an API key) is refused: nothing is allowed by default.
+- The file is typed: a `range` or `positive_number` rule takes a JSON number (`4`), not a string
+  that looks like one (`"4"`), which would be written as a quoted YAML string; a `pattern` rule
+  is checked on the text of a string, number or boolean.
 - A setting is a string, a number or `true`/`false`; a list or `null` is refused, and so is a
   setting that would replace a list or a group of `config_base`. A key is a non-empty name of
   printable characters, at most 128 bytes, without `/`; it may contain dots (a served model named

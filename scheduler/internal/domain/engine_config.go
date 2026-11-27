@@ -406,10 +406,25 @@ func checkConfigLeaf(p []string, raw any, set *EngineSettings) (any, string) {
 	if !ok {
 		return nil, "is not an allowed setting of this engine"
 	}
-	if why := rule.Check(text); why != "" {
+	if why := checkConfigRule(rule, v, text); why != "" {
 		return nil, "the value " + why
 	}
 	return v, ""
+}
+
+// checkConfigRule holds a setting to a rule. The file is typed, so a range or a positive
+// number takes a number and not a string that looks like one ("4" would render as a quoted
+// string a server that expects an integer rejects); a pattern is checked on the text.
+func checkConfigRule(r EnvRule, v any, text string) string {
+	_, isInt := v.(int64)
+	_, isFloat := v.(float64)
+	switch {
+	case r.Kind == RuleRange && !isInt:
+		return fmt.Sprintf("takes an integer from %d to %d (a number, not a string)", r.Min, r.Max)
+	case r.Kind == RulePositive && !isInt && !isFloat:
+		return "takes a positive number (a number, not a string)"
+	}
+	return r.Check(text)
 }
 
 // EngineConfigObject is the object written to the engine's config file: the operator's
@@ -627,7 +642,7 @@ func (e *EngineSettings) validateConfigBase() error {
 			}
 			text, scalar := configScalarText(m[k])
 			if rule, pat, ok := e.configRule(p); ok && scalar {
-				if why := rule.Check(text); why != "" {
+				if why := checkConfigRule(rule, m[k], text); why != "" {
 					return fmt.Errorf("config_base.%s: the value %s (allowed_config.%s)", FormatConfigPath(p), why, pat)
 				}
 			} else if ok && !scalar {
