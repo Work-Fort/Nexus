@@ -102,8 +102,8 @@ engines:
 			t.Errorf("want %q, got %v", want, err)
 		}
 	}
-	bad(func() { c.Peers.AcceptWorkersFrom = []string{"10.0.0.0/24"} }, "not an address")
-	bad(func() { c.Peers.AcceptWorkersFrom = []string{"host.example"} }, "not an address")
+	bad(func() { c.Peers.AcceptWorkersFrom = []string{"10.0.0.0/24"} }, "not an IP address")
+	bad(func() { c.Peers.AcceptWorkersFrom = []string{"host"} }, "without a domain")
 	bad(func() { c.Peers.AcceptWorkersFrom = nil }, "accept_workers_from")
 	bad(func() { c.Peers.Lease.TTLS = 5 }, "ttl_s")
 	bad(func() { c.Peers.Lease.HeartbeatS = 80 }, "heartbeat_s")

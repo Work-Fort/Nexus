@@ -3,8 +3,9 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"testing"
+
+	"nexus/internal/domain"
 )
 
 // A lease call is answered only to an address of the list: the connection's address counts,
@@ -13,11 +14,11 @@ import (
 func TestWorkerCallsAreGuardedByAddress(t *testing.T) {
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	call := func(accept []string, remote string, hdr map[string]string) int {
-		var addrs []netip.Addr
-		for _, a := range accept {
-			addrs = append(addrs, netip.MustParseAddr(a))
+		al, err := domain.NewAllowlist(accept, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		w := &workerAPI{accept: addrs}
+		w := &workerAPI{accept: al}
 		r := httptest.NewRequest("GET", "/v1/worker/leases/x", nil)
 		r.RemoteAddr = remote
 		for k, v := range hdr {

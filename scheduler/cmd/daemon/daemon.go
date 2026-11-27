@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -241,11 +240,11 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
 	}
 	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(api.SystemResolver()), cfg.Machine.Name)
-	var accept []netip.Addr
-	for _, a := range cfg.Peers.AcceptWorkersFrom {
-		if addr, err := netip.ParseAddr(a); err == nil { // Validate has checked them
-			accept = append(accept, addr)
-		}
+	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, allowResolver(), nil, func(name string, err error) {
+		log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
+	})
+	if err != nil { // Validate has checked them
+		return err
 	}
 	httpapi.RegisterWorker(mux, svc, accept)
 	mux.Handle("/mcp", mcpHandler)
@@ -430,4 +429,31 @@ func peerLine(cfg *config.Config) domain.WorkerPeers {
 		urls[p.Name] = p.URL
 	}
 	return peerclient.New(urls, api.Transport(api.SystemResolver()))
+}
+
+// allowResolver finds the addresses of the names in peers.accept_workers_from. The environment
+// variable NEXUS_TEST_HOSTS ("name=address,name=address") replaces the system's resolver, for
+// tests that must not depend on DNS or on /etc/hosts.
+func allowResolver() domain.HostResolver {
+	if v := os.Getenv("NEXUS_TEST_HOSTS"); v != "" {
+		h := staticHosts{}
+		for _, kv := range strings.Split(v, ",") {
+			if k, a, ok := strings.Cut(kv, "="); ok {
+				h[strings.TrimSpace(k)] = append(h[strings.TrimSpace(k)], strings.TrimSpace(a))
+			}
+		}
+		return h
+	}
+	r := api.SystemResolver()
+	r.NoCache = true
+	return r
+}
+
+type staticHosts map[string][]string
+
+func (s staticHosts) Lookup(_ context.Context, host string) ([]string, error) {
+	if a := s[host]; len(a) > 0 {
+		return a, nil
+	}
+	return nil, errors.New("no such host")
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -805,8 +804,8 @@ func (c *Config) validatePeers() error {
 		seen[p.Name] = true
 	}
 	for _, a := range c.Peers.AcceptWorkersFrom {
-		if _, err := netip.ParseAddr(a); err != nil {
-			return fmt.Errorf("config: peers.accept_workers_from: %q is not an address (list addresses, one each; a network or a name is not accepted)", a)
+		if _, _, err := domain.ParseAllowEntry(a); err != nil {
+			return fmt.Errorf("config: peers.accept_workers_from: %w", err)
 		}
 	}
 	l := c.Peers.Lease
@@ -1320,7 +1319,7 @@ func (c *Config) PeerWarnings() []string {
 			out = append(out, fmt.Sprintf("peers.list %s: url host %q has no domain: the resolver's search list may send it to another address; use a fully qualified name or an IP address", p.Name, host))
 		}
 		if shortName(p.Link) {
-			out = append(out, fmt.Sprintf("peers.list %s: link %q is a host name without a domain: the resolver's search list may send the data path to another address than the private link; use the link's IP address", p.Name, p.Link))
+			out = append(out, fmt.Sprintf("peers.list %s: link %q is a host name without a domain: the resolver's search list may send the data path to another address than the private link; use the link's IP address or a fully qualified name", p.Name, p.Link))
 		}
 	}
 	return out
@@ -1354,6 +1353,33 @@ func (c *Config) selectorWarnings() []string {
 		if n == 0 {
 			out = append(out, fmt.Sprintf("engines.%s: worker.peer_selector %q matches no peer of peers.list that has a link, going by the labels in peers.list; a lease fails with worker_no_peer unless a peer reports labels that match", key, e.Worker.PeerSelector))
 		}
+	}
+	return out
+}
+
+// NamedHost is a DNS name the configuration uses, and where.
+type NamedHost struct{ Where, Host string }
+
+// NamedHosts lists the DNS names in peers.accept_workers_from, peers.list[].url and
+// peers.list[].link (IP addresses and localhost are not names), for the check that shows what
+// each resolves to.
+func (c *Config) NamedHosts() []NamedHost {
+	var out []NamedHost
+	add := func(where, h string) {
+		if h != "" && h != "localhost" && net.ParseIP(h) == nil {
+			out = append(out, NamedHost{where, h})
+		}
+	}
+	for _, a := range c.Peers.AcceptWorkersFrom {
+		if _, name, err := domain.ParseAllowEntry(a); err == nil && name != "" {
+			add("peers.accept_workers_from", name)
+		}
+	}
+	for _, p := range c.Peers.List {
+		if u, err := url.Parse(p.URL); err == nil {
+			add("peers.list "+p.Name+" url", u.Hostname())
+		}
+		add("peers.list "+p.Name+" link", p.Link)
 	}
 	return out
 }

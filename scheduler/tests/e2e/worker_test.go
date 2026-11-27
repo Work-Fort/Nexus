@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -45,6 +46,7 @@ type pairShape struct {
 	selector     string
 	attached     string   // the worker block's attached_when, as a flow mapping
 	headEnv      []string // more environment for the head's daemon (KEY=value)
+	periphEnv    []string // more environment for the peripheral's daemon
 	periphLabels []string
 	listLabels   string
 	extraPeers   string
@@ -57,6 +59,9 @@ func newWorkerPairShape(t *testing.T, accept string, link string, ttl int, shape
 	periph.SetEnv("NEXUS_MACHINE__NAME=" + shape.periphName)
 	for _, kv := range shape.headEnv {
 		head.SetEnv(kv)
+	}
+	for _, kv := range shape.periphEnv {
+		periph.SetEnv(kv)
 	}
 	for _, l := range shape.periphLabels {
 		periph.SetEnv("NEXUS_MACHINE__LABELS__" + l)
@@ -410,4 +415,31 @@ func TestTwoMachineJobPeerSelectorNoneAndSeveral(t *testing.T) {
 		t.Errorf("several peers: %v %v %v", j["state"], j["error"], runOf(j)["error_detail"])
 	}
 	several.assertPeripheralBack(t)
+}
+
+// accept_workers_from may name the head by a fully qualified DNS name: the peripheral resolves
+// it (here through the test's own host table, not DNS) and takes the lease from the address the
+// name has. The job runs on both machines as with an address.
+func TestTwoMachineJobWithAcceptedName(t *testing.T) {
+	p := newWorkerPairShape(t, "head.example.internal", "", 10, pairShape{headName: "head-box", periphName: "periph-box", headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		periphEnv: []string{"NEXUS_TEST_HOSTS=head.example.internal=127.0.0.1"}})
+	p.submit("dns1", "3", "0.3")
+	j := p.head.WaitJob("dns1", "done", "failed", "cancelled")
+	if j["state"] != "done" {
+		t.Fatalf("head job: %v %v\nhead:\n%s\nperiph:\n%s", j["state"], j["error"], p.head.Log(), p.periph.Log())
+	}
+	if w := workerOf(j); w["peer"] != "periph" {
+		t.Errorf("worker record %v", w)
+	}
+}
+
+// A listed name that does not resolve refuses the lease, and the daemon says which entry.
+func TestAcceptedNameThatDoesNotResolveIsRefused(t *testing.T) {
+	lease := `{"id":"x.w","owner":"lease-head","priority":0,"lease":{"holder":"head/x"},"server":{"engine":"rpc-worker","image_tag":"w1"},"steps":[]}`
+	p := newWorkerPairShape(t, "head.example.internal", "", 10, pairShape{headName: "head-box", periphName: "periph-box", headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker",
+		periphEnv: []string{"NEXUS_TEST_HOSTS=other.example.internal=127.0.0.1"}})
+	code, body := p.periph.API("POST", "/v1/worker/leases", lease)
+	if code != 403 || !strings.Contains(fmt.Sprint(body), "head.example.internal") {
+		t.Errorf("an unresolvable name: %d %v", code, body)
+	}
 }

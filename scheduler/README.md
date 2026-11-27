@@ -857,7 +857,7 @@ On the **peripheral** (`config.example.yaml` has all of it):
 
 ```yaml
 peers:
-  accept_workers_from: [100.64.0.1, 10.0.0.1]   # the head's addresses, one each (IP addresses only: a name is refused)
+  accept_workers_from: [head.example.internal, 10.0.0.1]   # the head: a fully qualified DNS name (its VPN address may change) and/or IP addresses, one each
 engines:
   rpc_worker:
     role: worker                    # only a lease starts it; a job cannot name it
@@ -1012,12 +1012,23 @@ operator stops the baseline server by hand when an engine needs its port or the 
 
 ### Trust and the two paths
 
-- **Who may take the lane.** `peers.accept_workers_from` is an explicit list of addresses, never
-  a network and never "whatever arrives on an interface". A lease request is accepted only when
-  the connection's own remote address is in the list (headers are not read, so none can open the
+- **Who may take the lane.** `peers.accept_workers_from` is an explicit list of IP addresses and
+  fully qualified DNS names, never a network and never "whatever arrives on an interface".
+  Name machines by DNS name (`head.example.internal`), not by address, wherever the address can
+  change, as a VPN address can: a name needs a dot (a short name is refused at load, because the
+  resolver's search list would expand it), and its current addresses are looked up when a
+  request is checked and kept for 60 s; a request from an address that is not in the kept set
+  makes one fresh lookup before it is refused, so an address change takes effect on the next
+  request. A name that does not resolve refuses the request with an error that names the entry
+  (and the daemon logs it); no lookup runs on a timer or in the scheduler or heartbeat loops.
+  `peers.list[].url` should be a fully qualified name too; `peers.list[].link`, the static
+  private link, may stay an IP address (or be a fully qualified name). `nexus config check`
+  prints what each name resolves to (info), and a name that does not resolve is a warning only,
+  as DNS can be down at check time. A lease request is accepted only when
+  the connection's own remote address is allowed (headers are not read, so none can open the
   door); anything else gets 403 and nothing is stored. Empty (the default): the daemon takes no
-  worker, and the configuration refuses a worker engine. List the head's address on the control
-  network and on the link; loopback only for a test.
+  worker, and the configuration refuses a worker engine. List the head by name (or its address) on the control
+  network and its address on the link; loopback only for a test.
 - **The control path** (the lease, its heartbeat, the release, the page's proxy) uses the peer's
   daemon `url`. **The data path** (the engine's `--rpc`, the health check of the worker) uses the
   peer's `link`. They can differ: a private link carries the model's traffic, the ordinary

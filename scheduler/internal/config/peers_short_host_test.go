@@ -29,7 +29,7 @@ func TestPeerShortHostWarnings(t *testing.T) {
 	if w := load(t, "listen: 127.0.0.1:8377\npeers:\n  list:\n    - {name: head, url: \"http://head.example.internal:8377\"}\n").PeerWarnings(); len(w) != 0 {
 		t.Errorf("a fully qualified name: warnings %v", w)
 	}
-	// accept_workers_from takes addresses only, so a short name is refused, not warned about.
+	// accept_workers_from takes addresses and fully qualified names, so a short name is refused.
 	bad := validCfg(load(t, "listen: 127.0.0.1:8377\n"))
 	bad.Peers.AcceptWorkersFrom = []string{"box-1"}
 	if err := bad.validatePeers(); err == nil {
@@ -47,5 +47,27 @@ func TestPeerShortLinkWarning(t *testing.T) {
 	}
 	if err := validCfg(c).validatePeers(); err != nil {
 		t.Errorf("a short link name is only a warning: %v", err)
+	}
+}
+
+// accept_workers_from takes a fully qualified name, and a short name is refused at load with
+// a message that says what to use.
+func TestAcceptWorkersFromNames(t *testing.T) {
+	c := validCfg(load(t, "listen: 127.0.0.1:8377\n"))
+	c.Peers.AcceptWorkersFrom = []string{"10.0.0.1", "head.example.internal"}
+	if err := c.validatePeers(); err != nil {
+		t.Errorf("an address and a fully qualified name: %v", err)
+	}
+	c.Peers.AcceptWorkersFrom = []string{"head"}
+	if err := c.validatePeers(); err == nil || !strings.Contains(err.Error(), "fully qualified") {
+		t.Errorf("a short name: %v", err)
+	}
+	c.Peers.AcceptWorkersFrom = []string{"head.example.internal"}
+	c.Peers.List = []PeerConfig{{Name: "p", URL: "http://p.example.internal:8377", Link: "link.example.internal"}}
+	if err := c.validatePeers(); err != nil {
+		t.Errorf("a fully qualified link: %v", err)
+	}
+	if n := c.NamedHosts(); len(n) != 3 {
+		t.Errorf("names to show in config check: %v", n)
 	}
 }

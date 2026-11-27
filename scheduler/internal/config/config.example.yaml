@@ -157,16 +157,17 @@ peers:
   #    url: "http://periph.example.internal:8377"  # the control path: the page's proxy, a lease, its heartbeat
   #                                   # a fully qualified name or an IP address, never a short name (search list)
   #    link: 10.0.0.2                 # the peer's address on the private link: where a worker is reached
-  #                                   # an IP address, never a short host name (search list)
+  #                                   # an IP address or a fully qualified name, never a short host name
   #    labels: {role: peripheral}     # what the peer is, for a worker's peer_selector; the peer's own
   #                                   # machine.labels, read from its queue, win key by key
   # A job can run on two machines (README, "A job on two machines"). On the machine that takes
-  # the worker (the peripheral) list the ADDRESSES a lease may come from, one each: the head's
-  # address on the control network, its address on the link, and loopback only for a test. A
-  # network or a name is not accepted. Empty: this machine takes no worker. An address, never a
-  # short name: a name would go through the resolver's search list.
+  # the worker (the peripheral) list what a lease may come from, one each: the head's fully
+  # qualified DNS name (a VPN address can change; a name is looked up when a request is
+  # checked), its address on the link, and loopback only for a test. A network is not accepted,
+  # and neither is a short name (the resolver's search list would expand it). Empty: this
+  # machine takes no worker.
   accept_workers_from: []
-  #  - 100.64.0.1
+  #  - head.example.internal
   #  - 10.0.0.1
   # The head's side of the lease; every value is optional (the defaults are shown).
   lease:

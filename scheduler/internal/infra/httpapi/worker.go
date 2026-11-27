@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,11 +24,11 @@ import (
 //	GET    /v1/worker/leases/ID/journal   the worker's journal, saved when it ended (text)
 //
 // Every call is answered only to an address of accept (the configuration's
-// peers.accept_workers_from, addresses and nothing else): the address of the connection, never a
+// peers.accept_workers_from: addresses and fully qualified names, nothing else): the address of the connection, never a
 // header. With an empty list the machine takes no worker. The lease job document passes the
 // checks of any job (the worker engine's own flag allowlist); the address check is what
 // separates it from a job a client submits.
-func RegisterWorker(mux *http.ServeMux, svc *service.Service, accept []netip.Addr) {
+func RegisterWorker(mux *http.ServeMux, svc *service.Service, accept Allower) {
 	w := &workerAPI{svc: svc, accept: accept}
 	mux.HandleFunc("POST /v1/worker/leases", w.guard(w.request))
 	mux.HandleFunc("GET /v1/worker/leases/{id}", w.guard(w.status))
@@ -36,9 +37,15 @@ func RegisterWorker(mux *http.ServeMux, svc *service.Service, accept []netip.Add
 	mux.HandleFunc("GET /v1/worker/leases/{id}/journal", w.guard(w.journal))
 }
 
+// Allower decides which source addresses may ask for a worker (domain.Allowlist).
+type Allower interface {
+	Empty() bool
+	Allowed(ctx context.Context, a netip.Addr) (bool, error)
+}
+
 type workerAPI struct {
 	svc    *service.Service
-	accept []netip.Addr
+	accept Allower
 }
 
 // from is the address a request came from, without a zone or an IPv4-in-IPv6 form.
@@ -56,26 +63,25 @@ func from(r *http.Request) (netip.Addr, bool) {
 
 func (w *workerAPI) guard(h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		a, ok := from(r)
-		switch {
-		case len(w.accept) == 0:
+		if w.accept == nil || w.accept.Empty() {
 			problem(rw, http.StatusForbidden, "this machine takes no worker", "peers.accept_workers_from is empty")
 			return
-		case !ok || !w.listed(a):
+		}
+		a, ok := from(r)
+		if !ok {
 			problem(rw, http.StatusForbidden, "this address may not ask for a worker", "it is not in peers.accept_workers_from")
 			return
 		}
-		h(rw, r)
-	}
-}
-
-func (w *workerAPI) listed(a netip.Addr) bool {
-	for _, l := range w.accept {
-		if l.Unmap() == a {
-			return true
+		allowed, err := w.accept.Allowed(r.Context(), a)
+		switch {
+		case allowed:
+			h(rw, r)
+		case err != nil:
+			problem(rw, http.StatusForbidden, "this address could not be checked against peers.accept_workers_from", err.Error())
+		default:
+			problem(rw, http.StatusForbidden, "this address may not ask for a worker", "it is not in peers.accept_workers_from")
 		}
 	}
-	return false
 }
 
 func (w *workerAPI) request(rw http.ResponseWriter, r *http.Request) {
