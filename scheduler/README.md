@@ -724,9 +724,15 @@ A job (or an engine state) gives a `config` object, which is deep-merged over `c
   `models.main.max-num-seqs`) must match an `allowed_config` pattern and pass its rule, or the job
   is refused when it is submitted, validated or dry-run, with the path in the message. A key that
   no pattern names (a download directory, an API key) is refused: nothing is allowed by default.
-- A setting is a string, a number or `true`/`false`; a list or `null` is refused. A key is letters,
-  digits, `_` and `-` (no `.`), the object at most 8 levels deep with at most 100 settings; a
-  value has at most 256 characters and no line break. `"config": {}` is the same as leaving it out.
+- A setting is a string, a number or `true`/`false`; a list or `null` is refused, and so is a
+  setting that would replace a list or a group of `config_base`. A key is a non-empty name of
+  printable characters, at most 128 bytes, without `/`; it may contain dots (a served model named
+  `qwen3.8-flash-next` is one key). Paths are matched as lists of keys, never joined and split
+  again, so a `*` matches any one key and the key `a.b` does not match the pattern `a.b`; a
+  message quotes such a key: `models."qwen3.8-flash-next".max-num-seqs`. The object is at most 8
+  levels deep with at most 100 settings; a value has at most 256 characters and no line break.
+  `"config": {}` is the same as leaving it out. The patterns of `allowed_config` and
+  `config_path_keys` are dotted names of letters, digits, `_` and `-`, or `*`.
 - `config_path_keys` are resolved like `env_path_vars`: relative to the models root (or the job's
   `models_dir`), joined under `container_models` (`/models/family/model.bin`); an absolute path or
   `..` is refused. They need no rule.

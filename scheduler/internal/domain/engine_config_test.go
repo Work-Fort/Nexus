@@ -39,7 +39,7 @@ func TestConfigPathMatch(t *testing.T) {
 		{"*", "a", true},
 		{"*", "a.b", false},
 	} {
-		if got := domain.ConfigPathMatch(tc.pattern, tc.path); got != tc.want {
+		if got := domain.ConfigPathMatch(tc.pattern, strings.Split(tc.path, ".")); got != tc.want {
 			t.Errorf("ConfigPathMatch(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
 		}
 	}
@@ -246,7 +246,7 @@ func TestConfigEngineSettingsValidation(t *testing.T) {
 		"allowed_config: an engine with params: config_file needs at least one": func(e *domain.EngineSettings) {
 			e.AllowedConfig, e.ConfigPathKeys = nil, nil
 		},
-		"config_base.a.a.b: a key without '.'":   func(e *domain.EngineSettings) { e.ConfigBase = map[string]any{"a": map[string]any{"a.b": int64(1)}} },
+		"config_base.a.\"\": a key":              func(e *domain.EngineSettings) { e.ConfigBase = map[string]any{"a": map[string]any{"": int64(1)}} },
 		"for an engine with params: config_file": func(e *domain.EngineSettings) { e.Params = domain.ParamsFlags },
 	} {
 		e := testkit.ConfigEngine()
@@ -287,5 +287,67 @@ func TestBuildConfigEngineArgv(t *testing.T) {
 		"-p", "127.0.0.1:8080:8731", "localhost/example-config-engine:v1", "server", "--config", "/etc/engine/config.yaml"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("argv:\n got %q\nwant %q", got, want)
+	}
+}
+
+// Keys of the object may have dots: a path is the list of keys, never joined and split again.
+func TestConfigKeysWithDots(t *testing.T) {
+	// a "*" is one key whatever it holds; the key "a.b" is one segment, not two
+	if !domain.ConfigPathMatch("models.*.max-num-seqs", []string{"models", "qwen3.8-flash-next", "max-num-seqs"}) {
+		t.Error("a dotted key does not match a *")
+	}
+	if domain.ConfigPathMatch("a.b", []string{"a.b"}) || domain.ConfigPathMatch("a.b.c", []string{"a.b", "c"}) {
+		t.Error("a key with a dot matched a pattern of two segments")
+	}
+	if got := domain.FormatConfigPath([]string{"models", "qwen3.8-flash-next", "max-num-seqs"}); got != `models."qwen3.8-flash-next".max-num-seqs` {
+		t.Errorf("path in words: %s", got)
+	}
+	spec, err := parseConfigJob(t, `{"models":{"qwen3.8-flash-next":{"max-num-seqs":2,"path":"fam/q.bin"}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := domain.EngineConfigText(testkit.ConfigEngine(), spec)
+	if !strings.Contains(text, "  \"qwen3.8-flash-next\":\n    max-num-seqs: 2\n    path: \"/models/fam/q.bin\"\n") {
+		t.Errorf("rendered:\n%s", text)
+	}
+	// the error names the dotted key in quotes
+	_, err = parseConfigJob(t, `{"models":{"qwen3.8-flash-next":{"max-num-seqs":99}}}`)
+	if err == nil || !strings.Contains(err.Error(), `server.config.models."qwen3.8-flash-next".max-num-seqs: the value is 99`) {
+		t.Errorf("error: %v", err)
+	}
+	_, err = parseConfigJob(t, `{"models":{"a.b":{"secret":1}}}`)
+	if err == nil || !strings.Contains(err.Error(), `server.config.models."a.b".secret: is not an allowed setting`) {
+		t.Errorf("error: %v", err)
+	}
+	// a slash, an empty key and a control character are refused
+	for _, key := range []string{"a/b", "", "a\\u0001b", "a\\u0000"} {
+		_, err := parseConfigJob(t, `{"models":{"`+key+`":{"max-num-seqs":2}}}`)
+		if err == nil || !strings.Contains(err.Error(), "is not one a job may use") {
+			t.Errorf("key %q: %v", key, err)
+		}
+	}
+}
+
+// The base may hold lists and groups at any depth and renders them; a job's setting may not
+// replace a list or a group of the base.
+func TestConfigBaseListsAndJobs(t *testing.T) {
+	e := testkit.ConfigEngine()
+	e.ConfigBase["aliases"] = []any{"a", map[string]any{"name": "b", "tags": []any{int64(1), true}}}
+	e.AllowedConfig["aliases"] = domain.EnvRule{Kind: domain.RulePattern, Pattern: "^x$"}
+	e.AllowedConfig["models.*"] = domain.EnvRule{Kind: domain.RulePattern, Pattern: "^x$"}
+	text := domain.EngineConfigText(e, domain.ServerSpec{Engine: "config-engine"})
+	if !strings.Contains(text, "aliases:\n  - \"a\"\n  -\n    name: \"b\"\n    tags:\n      - 1\n      - true\n") {
+		t.Errorf("rendered:\n%s", text)
+	}
+	p := testkit.PolicyWithConfigEngine(8080)
+	p.Engines["config-engine"] = e
+	for want, config := range map[string]string{
+		"server.config.aliases: would replace a list of the operator's defaults": `{"aliases":"x"}`,
+		"server.config.models.main: would replace a group":                       `{"models":{"main":"x"}}`,
+	} {
+		_, err := domain.ParseJob([]byte(`{"owner":"o","server":{"engine":"config-engine","image_tag":"v1","config":`+config+`},"steps":[{"tool":"fake","args":["exp1"]}]}`), p)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("config %s: %v", config, err)
+		}
 	}
 }

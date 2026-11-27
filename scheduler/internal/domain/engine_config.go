@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Engines that take every serving setting in one file: "server --config <file>" and nothing
@@ -46,15 +48,45 @@ func (e *EngineSettings) TakesConfigFile() bool { return e.Params == ParamsConfi
 // TakesFlags reports whether the engine is configured by command line flags.
 func (e *EngineSettings) TakesFlags() bool { return e.Params == "" || e.Params == ParamsFlags }
 
-// ConfigPathMatch reports whether the dotted path matches the pattern: the same number of
-// segments, each equal to the pattern's, where a "*" matches exactly one segment.
-func ConfigPathMatch(pattern, p string) bool {
-	ps, xs := strings.Split(pattern, "."), strings.Split(p, ".")
-	if len(ps) != len(xs) {
+// ConfigPathMatch reports whether a path, as the list of keys taken from the object tree, matches
+// the dotted pattern: the same number of segments, each equal to the pattern's, where a "*"
+// matches any one key (a key with a '.' in it too). A path is never joined and split again, so
+// the key "a.b" is one segment and does not match the pattern a.b.
+func ConfigPathMatch(pattern string, segs []string) bool {
+	ps := strings.Split(pattern, ".") // a pattern's segments have no '.' (ValidConfigPattern)
+	if len(ps) != len(segs) {
 		return false
 	}
 	for i := range ps {
-		if ps[i] != "*" && ps[i] != xs[i] {
+		if ps[i] != "*" && ps[i] != segs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// FormatConfigPath writes a path for a message: the keys joined by '.', a key that has a '.'
+// (or anything else a bare key does not) in quotes, as in models."qwen3.8-flash-next".max-num-seqs.
+func FormatConfigPath(segs []string) string {
+	out := make([]string, len(segs))
+	for i, k := range segs {
+		if configSegRE.MatchString(k) {
+			out[i] = k
+		} else {
+			out[i] = strconv.Quote(k)
+		}
+	}
+	return strings.Join(out, ".")
+}
+
+// validConfigKey reports whether k can be a key of a job's config: not empty, at most 128
+// bytes, printable characters, no '/' and no NUL.
+func validConfigKey(k string) bool {
+	if k == "" || len(k) > 128 || !utf8.ValidString(k) {
+		return false
+	}
+	for _, r := range k {
+		if r == '/' || r == 0 || !unicode.IsPrint(r) {
 			return false
 		}
 	}
@@ -78,7 +110,7 @@ func ValidConfigPattern(s string) bool {
 
 // configRule returns the rule of the first allowed_config pattern that matches p, taking
 // the patterns in sorted order so that the answer does not depend on the map.
-func (e *EngineSettings) configRule(p string) (EnvRule, string, bool) {
+func (e *EngineSettings) configRule(p []string) (EnvRule, string, bool) {
 	for _, pat := range sortedKeys(e.AllowedConfig) {
 		if ConfigPathMatch(pat, p) {
 			return e.AllowedConfig[pat], pat, true
@@ -88,7 +120,7 @@ func (e *EngineSettings) configRule(p string) (EnvRule, string, bool) {
 }
 
 // IsConfigPathKey reports whether the value at path p is a model path.
-func (e *EngineSettings) IsConfigPathKey(p string) bool {
+func (e *EngineSettings) IsConfigPathKey(p []string) bool {
 	for _, pat := range e.ConfigPathKeys {
 		if ConfigPathMatch(pat, p) {
 			return true
@@ -99,7 +131,7 @@ func (e *EngineSettings) IsConfigPathKey(p string) bool {
 
 // ConfigLeaf is one scalar of a config object with its dotted path.
 type ConfigLeaf struct {
-	Path  string
+	Path  []string
 	Value any
 }
 
@@ -107,13 +139,10 @@ type ConfigLeaf struct {
 // their paths.
 func ConfigLeaves(m map[string]any) []ConfigLeaf {
 	var out []ConfigLeaf
-	var walk func(prefix string, m map[string]any)
-	walk = func(prefix string, m map[string]any) {
+	var walk func(prefix []string, m map[string]any)
+	walk = func(prefix []string, m map[string]any) {
 		for _, k := range sortedKeys(m) {
-			p := k
-			if prefix != "" {
-				p = prefix + "." + k
-			}
+			p := append(append([]string{}, prefix...), k)
 			if sub, ok := m[k].(map[string]any); ok {
 				walk(p, sub)
 				continue
@@ -121,7 +150,7 @@ func ConfigLeaves(m map[string]any) []ConfigLeaf {
 			out = append(out, ConfigLeaf{Path: p, Value: m[k]})
 		}
 	}
-	walk("", m)
+	walk(nil, m)
 	return out
 }
 
@@ -282,22 +311,23 @@ func parseConfigBlock(raw json.RawMessage, set *EngineSettings) (map[string]any,
 	}
 	var errs []string
 	leaves := 0
-	var walk func(prefix string, m map[string]any, depth int) map[string]any
-	walk = func(prefix string, m map[string]any, depth int) map[string]any {
+	var walk func(prefix []string, m map[string]any, depth int) map[string]any
+	walk = func(prefix []string, m map[string]any, depth int) map[string]any {
 		out := map[string]any{}
 		for _, k := range sortedKeys(m) {
-			p := k
-			if prefix != "" {
-				p = prefix + "." + k
-			}
-			if !configSegRE.MatchString(k) {
-				errs = append(errs, "server.config."+safeKey(p)+": a key is letters, digits, '_' and '-' (no '.')")
+			p := append(append([]string{}, prefix...), k)
+			if !validConfigKey(k) {
+				where := "server.config"
+				if len(prefix) > 0 {
+					where += "." + FormatConfigPath(prefix)
+				}
+				errs = append(errs, where+": the key "+strconv.Quote(k)+" is not one a job may use (a non-empty name of printable characters, at most 128 bytes, without '/')")
 				continue
 			}
 			switch x := m[k].(type) {
 			case map[string]any:
 				if depth+1 >= maxConfigDepth {
-					errs = append(errs, fmt.Sprintf("server.config.%s: nested deeper than %d levels", p, maxConfigDepth))
+					errs = append(errs, fmt.Sprintf("server.config.%s: nested deeper than %d levels", FormatConfigPath(p), maxConfigDepth))
 					continue
 				}
 				if len(x) == 0 {
@@ -310,7 +340,7 @@ func parseConfigBlock(raw json.RawMessage, set *EngineSettings) (map[string]any,
 				leaves++
 				v, problem := checkConfigLeaf(p, x, set)
 				if problem != "" {
-					errs = append(errs, "server.config."+p+": "+problem)
+					errs = append(errs, "server.config."+FormatConfigPath(p)+": "+problem)
 					continue
 				}
 				out[k] = v
@@ -318,7 +348,7 @@ func parseConfigBlock(raw json.RawMessage, set *EngineSettings) (map[string]any,
 		}
 		return out
 	}
-	out := walk("", doc, 0)
+	out := walk(nil, doc, 0)
 	if leaves > maxConfigLeaves {
 		errs = append(errs, fmt.Sprintf("server.config: at most %d settings", maxConfigLeaves))
 	}
@@ -332,7 +362,7 @@ func parseConfigBlock(raw json.RawMessage, set *EngineSettings) (map[string]any,
 }
 
 // checkConfigLeaf checks one scalar of a job's config and returns it normalized.
-func checkConfigLeaf(p string, raw any, set *EngineSettings) (any, string) {
+func checkConfigLeaf(p []string, raw any, set *EngineSettings) (any, string) {
 	var v any
 	switch x := raw.(type) {
 	case string, bool:
@@ -356,6 +386,14 @@ func checkConfigLeaf(p string, raw any, set *EngineSettings) (any, string) {
 	}
 	if set == nil {
 		return v, ""
+	}
+	if _, isBase := configLookup(set.ConfigBase, p); isBase {
+		switch configLookupKind(set.ConfigBase, p) {
+		case "list":
+			return nil, "would replace a list of the operator's defaults, which a job may not change"
+		case "map":
+			return nil, "would replace a group of the operator's defaults with a single value"
+		}
 	}
 	if set.IsConfigPathKey(p) {
 		s, ok := v.(string)
@@ -387,12 +425,37 @@ func EngineConfigObject(e *EngineSettings, s ServerSpec) map[string]any {
 	return MergeConfig(e.ConfigBase, over)
 }
 
-func setConfigPath(m map[string]any, p string, v any) {
-	segs := strings.Split(p, ".")
+func setConfigPath(m map[string]any, segs []string, v any) {
 	for _, k := range segs[:len(segs)-1] {
 		m = m[k].(map[string]any)
 	}
 	m[segs[len(segs)-1]] = v
+}
+
+// configLookup finds the value of the base at a path of keys.
+func configLookup(m map[string]any, segs []string) (any, bool) {
+	var cur any = m
+	for _, k := range segs {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = mm[k]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// configLookupKind says what the base holds at the path: "list", "map" or "" (a scalar or nothing).
+func configLookupKind(m map[string]any, segs []string) string {
+	switch v, _ := configLookup(m, segs); v.(type) {
+	case []any:
+		return "list"
+	case map[string]any:
+		return "map"
+	}
+	return ""
 }
 
 // EngineConfigText is the rendered config file of a job: deterministic YAML (sorted keys, a
@@ -549,15 +612,12 @@ func (e *EngineSettings) validateConfigFile() error {
 // matches an allowed_config pattern its value takes that pattern's rule. A key may not have
 // a '.' (it could not be addressed by a path).
 func (e *EngineSettings) validateConfigBase() error {
-	var bad func(prefix string, m map[string]any) error
-	bad = func(prefix string, m map[string]any) error {
+	var bad func(prefix []string, m map[string]any) error
+	bad = func(prefix []string, m map[string]any) error {
 		for _, k := range sortedKeys(m) {
-			p := k
-			if prefix != "" {
-				p = prefix + "." + k
-			}
-			if k == "" || strings.Contains(k, ".") {
-				return fmt.Errorf("config_base.%s: a key without '.' (a path is dotted) and not empty", p)
+			p := append(append([]string{}, prefix...), k)
+			if !validConfigKey(k) {
+				return fmt.Errorf("config_base.%s: a key is a non-empty name of printable characters, at most 128 bytes, without '/'", FormatConfigPath(p))
 			}
 			if sub, ok := m[k].(map[string]any); ok {
 				if err := bad(p, sub); err != nil {
@@ -568,13 +628,13 @@ func (e *EngineSettings) validateConfigBase() error {
 			text, scalar := configScalarText(m[k])
 			if rule, pat, ok := e.configRule(p); ok && scalar {
 				if why := rule.Check(text); why != "" {
-					return fmt.Errorf("config_base.%s: the value %s (allowed_config.%s)", p, why, pat)
+					return fmt.Errorf("config_base.%s: the value %s (allowed_config.%s)", FormatConfigPath(p), why, pat)
 				}
 			} else if ok && !scalar {
-				return fmt.Errorf("config_base.%s: allowed_config.%s takes a string, a number or true/false", p, pat)
+				return fmt.Errorf("config_base.%s: allowed_config.%s takes a string, a number or true/false", FormatConfigPath(p), pat)
 			}
 		}
 		return nil
 	}
-	return bad("", e.ConfigBase)
+	return bad(nil, e.ConfigBase)
 }
