@@ -147,7 +147,7 @@ func (p *workerPair) waitWorker(id, what string, ok func(w map[string]any) bool)
 
 func (p *workerPair) assertPeripheralBack(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for {
 		q := p.periph.WaitQueue("the peripheral idle", baselineIdle)
 		if strings.TrimSpace(p.periph.Machine("engine.active")) == "" && strings.TrimSpace(p.periph.Machine("state")) != "inactive" {

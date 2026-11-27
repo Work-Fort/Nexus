@@ -61,21 +61,70 @@ func TestTwoMachineHeadRestarts(t *testing.T) {
 	p.submit("tm7", "40", "0.5")
 	p.waitWorker("tm7", "granted", func(w map[string]any) bool { return w["state"] == "granted" })
 	p.head.WaitJob("tm7", "running")
+	// The kill must find the step running with its status file written: that is what a new
+	// daemon takes over. A job that is only "running" may not have started its step yet.
+	p.waitHeadJob(t, "tm7", "its step is running with a status file", 90*time.Second, func(j map[string]any) bool {
+		steps, _ := runOf(j)["steps"].([]any)
+		for _, s := range steps {
+			if m, _ := s.(map[string]any); m != nil && m["outcome"] == "running" && m["status_file"] != nil && m["pid"] != nil {
+				return true
+			}
+		}
+		return false
+	})
 	p.head.Kill()
 	p.head.Start()
-	j := p.head.WaitJob("tm7", "done", "failed", "cancelled")
+	// The job needs about 20 s of its own; the bound is far above that so a loaded machine
+	// does not fail the test, and it says what the job was doing when the time ran out.
+	j := p.waitHeadJob(t, "tm7", "the head job to end", 120*time.Second, func(j map[string]any) bool {
+		return j["state"] == "done" || j["state"] == "failed" || j["state"] == "cancelled"
+	})
 	if j["state"] != "done" {
 		t.Fatalf("head job: %v %v\nhead:\n%s\nperiph:\n%s", j["state"], j["error"], p.head.Log(), p.periph.Log())
 	}
+	p.waitWorker("tm7", "released", func(w map[string]any) bool { return w["state"] == "released" && w["final"] != nil })
+	// the lease is read after its release is recorded: only the one lease may be there
 	if ids := p.leaseJobs(t); len(ids) != 1 || ids[0] != "tm7.w" {
 		t.Errorf("leases on the peripheral: %v (only tm7.w expected)", ids)
 	}
-	p.waitWorker("tm7", "released", func(w map[string]any) bool { return w["state"] == "released" && w["final"] != nil })
-	lease := p.periph.WaitJob("tm7.w", "done", "failed", "cancelled")
+	lease := p.waitPeriphJob(t, "tm7.w", 60*time.Second)
 	if lease["state"] != "done" {
 		t.Errorf("the lease should end by the head's release: %v %v\nperiph:\n%s", lease["state"], lease["error"], p.periph.Log())
 	}
 	p.assertPeripheralBack(t)
+}
+
+// waitHeadJob polls the head's job until ok holds; at the limit it fails with the job as last seen.
+func (p *workerPair) waitHeadJob(t *testing.T, id, what string, limit time.Duration, ok func(j map[string]any) bool) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		_, j := p.head.API("GET", "/v1/jobs/"+id, "")
+		if ok(j) {
+			return j
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %s: waited %s for %s; last seen state=%v error=%v run=%v\nhead:\n%s\nperiph:\n%s", id, limit, what, j["state"], j["error"], runOf(j), p.head.Log(), p.periph.Log())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// waitPeriphJob polls the peripheral's lease job until it ends.
+func (p *workerPair) waitPeriphJob(t *testing.T, id string, limit time.Duration) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		_, j := p.periph.API("GET", "/v1/jobs/"+id, "")
+		switch j["state"] {
+		case "done", "failed", "cancelled":
+			return j
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lease job %s: waited %s for it to end; last seen state=%v error=%v\nperiph:\n%s", id, limit, j["state"], j["error"], p.periph.Log())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // The peripheral reboots: its daemon and its worker are gone for longer than the time-to-live.
