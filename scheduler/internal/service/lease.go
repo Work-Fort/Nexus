@@ -185,10 +185,12 @@ func (d *deferralMemo) set(id string, v bool) {
 // hold the lane that the other machine's job needs, and neither job could start. Two rules, both
 // for a machine that has a two-machine job of its own in line:
 //
-//   - it does not take the lease of a machine whose name sorts after its own. The other machine
-//     takes this machine's lease at once, so this machine's job gets its worker and runs, and the
-//     deferred lease is taken when no job of this machine is in line any more. The order of the
-//     names is the same on both machines, so exactly one of them defers;
+//   - it does not take a lease that arrived after its own job asked for its worker; the request
+//     made first goes first, so a stream of jobs of one machine does not keep the other's lease
+//     waiting past the job that asked first. When the two requests are within a few seconds of each
+//     other, the machine whose name sorts first defers and the other takes the lease at once. The
+//     comparison is made on each machine's own clock, and the order of the names is the same on
+//     both, so exactly one of them defers;
 //   - it does not take any lease while its own job's lease is already taken on the peer: that
 //     job is about to run, and its lane must be free for it.
 func (r *Runner) leaseDeferred(ctx context.Context, lease *domain.Job) bool {
@@ -209,21 +211,24 @@ func (r *Runner) leaseWasDeferred(lease *domain.Job) bool {
 	return v
 }
 
+// leaseTieMargin is the time within which two requests count as made at the same moment, so
+// that the names of the machines break the tie.
+const leaseTieMargin = 3 * time.Second
+
 func (w *workers) deferLease(ctx context.Context, lease *domain.Job) bool {
 	heads := w.r.headJobsInLine(ctx)
 	if len(heads) == 0 {
 		return false
 	}
-	if w.machinePart() < holderMachine(lease.Spec.Lease.Holder) {
-		return true
-	}
+	byName := w.machinePart() < holderMachine(lease.Spec.Lease.Holder)
+	now := time.Now()
 	for _, j := range heads {
 		wr := w.load(ctx, j.ID)
-		switch {
-		case wr == nil || wr.Lease == "" || workerOver(wr):
-		case wr.State == domain.WorkerGranted:
-			return true
-		default:
+		asked := now // a job that has not asked yet asks at once
+		if wr != nil && wr.Lease != "" && !workerOver(wr) {
+			if wr.State == domain.WorkerGranted {
+				return true
+			}
 			// asked for, and the record may not know yet that the peer has the worker up
 			c, cancel := context.WithTimeout(ctx, 3*time.Second)
 			st, err := w.peers.Lease(c, wr.Peer, wr.Lease)
@@ -231,6 +236,14 @@ func (w *workers) deferLease(ctx context.Context, lease *domain.Job) bool {
 			if err == nil && st.State != domain.JobPending.String() && !st.Ended() {
 				return true
 			}
+		}
+		if wr != nil && wr.RequestedAt != nil && !(wr.Lease != "" && workerOver(wr)) {
+			asked = *wr.RequestedAt
+		}
+		// the request that was made first goes first; at the same moment the name decides
+		d := lease.SubmittedAt.Sub(asked)
+		if d > leaseTieMargin || byName && d >= -leaseTieMargin {
+			return true
 		}
 	}
 	return false

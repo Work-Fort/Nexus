@@ -1306,7 +1306,7 @@ func (c *Config) BothRolesInfo() []string {
 	if !worker || !head {
 		return nil
 	}
-	return []string{"this daemon is both a head and a peripheral: while a job of its own waits for a worker, it takes a peer's lease only if the peer's machine.name sorts before its own, and never while its own job's worker is already up (README, \"Both roles on both machines\"); machine.name must differ between the two machines"}
+	return []string{"this daemon is both a head and a peripheral: a peer's lease that arrives after a two-machine job of its own asked for its worker waits for that job, and requests within 3 s of each other are ordered by machine.name (the first name waits), so the two machines never hold each other's lanes (README, \"Both roles on both machines\"); machine.name must differ between the two machines"}
 }
 
 // PeerWarnings lists what is allowed but fragile in peers.list: a peer whose url names a host

@@ -968,17 +968,19 @@ the peer is `box-a` with link `10.0.0.1`, and the worker is published on `10.0.0
 time. Each machine's lane is free, so each grants the other's lease, and each lane is then held by
 the other's lease while its own job waits for it. Neither job could start.
 
-**The rule.** A machine with a two-machine job of its own in line does not take the lease of a
-machine whose `machine.name` sorts after its own. The other machine takes this machine's lease
-at once, this machine's job gets its worker and runs, and the deferred lease is taken when no job
-of this machine is in line any more. Both machines apply the same order, so exactly one of them
-defers. Two more parts keep it safe in every order of the submits: a job whose worker is already up
-goes first at its machine's next boundary, ahead of any lease; and a machine does not take any lease
-while its own job's lease is already taken on the peer (it asks the peer). The jobs run one after
-the other, none fails, and a restart of either daemon while they wait changes nothing: the rule
-reads the queue, which survives. A running job is never interrupted, and a job of one machine
-alone (no two-machine job in line) takes leases as before. A machine that always has a two-machine
-job in line keeps the lease of the machine named after it waiting until its queue of them is empty.
+**The rule.** The request that was made first goes first. A machine does not take a lease that
+arrived after its own two-machine job asked for its worker; the other machine, whose lease
+arrived first, takes this machine's lease at once, so its job runs first, and the deferred lease
+is taken when that job is over. When the two requests are within 3 s of each other, the machine
+whose `machine.name` sorts first defers. Each machine compares on its own clock, and the order of
+the names is the same on both, so exactly one of them defers. A steady stream of two-machine jobs
+on one machine does not starve the other: its lease waits for the job that asked first, not for
+the jobs that were queued behind it. Two more parts keep it safe in every order of the submits: a
+job whose worker is already up goes first at its machine's next boundary, ahead of any lease; and
+a machine does not take any lease while its own job's lease is already taken on the peer (it asks
+the peer). The jobs run one after the other, none fails, and a restart of either daemon while they
+wait changes nothing: the rule reads the queue, which survives. A running job is never
+interrupted, and a machine with no two-machine job in line takes leases as before.
 
 **What an operator sees.** On the machine that goes second, the job says
 `waiting for box-a's lane (after its own two-machine job)`: box-a has one of its own going first.

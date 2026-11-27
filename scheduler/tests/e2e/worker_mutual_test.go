@@ -226,3 +226,25 @@ func TestMutualWorkersHeadRestartWhileWaiting(t *testing.T) {
 	m.a.Start()
 	m.waitBoth(t, "ma1", "mb1")
 }
+
+// box-a, whose name sorts first, has a stream of two-machine jobs. A job that box-b submits while
+// the first of them runs is taken before the stream is over: its lease arrived after the first
+// job asked for its worker and before the second one did, so it waits for the current job only.
+func TestMutualWorkersStreamDoesNotStarveTheOther(t *testing.T) {
+	m := newMutualPair(t)
+	for _, id := range []string{"ma1", "ma2", "ma3", "ma4"} {
+		m.submit(t, m.a, id)
+	}
+	m.a.WaitJob("ma1", "running")
+	m.submit(t, m.b, "mb1")
+	m.waitBoth(t, "ma4", "mb1")
+	jb := m.b.WaitJob("mb1", "done")
+	for _, id := range []string{"ma2", "ma3", "ma4"} {
+		ja := m.a.WaitJob(id, "done")
+		t.Logf("%s ran %v to %v; mb1 ran %v to %v", id, ja["started_at"], ja["finished_at"], jb["started_at"], jb["finished_at"])
+	}
+	a3 := m.a.WaitJob("ma3", "done")
+	if jb["finished_at"].(string) > a3["started_at"].(string) {
+		t.Errorf("mb1 waited for the whole stream: it finished %v, ma3 started %v", jb["finished_at"], a3["started_at"])
+	}
+}
