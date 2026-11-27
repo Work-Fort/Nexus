@@ -92,11 +92,33 @@ type ServerSpec struct {
 	// Env: for an engine configured by environment variables, the variables the job sets
 	// (instead of Flags). ModelsDir: for an engine that mounts one directory, the directory
 	// of the model under the models root (instead of the whole root).
-	Env       map[string]string
+	Env map[string]string
+	// Config: for an engine that reads a config file, the job's settings as a nested object
+	// (string, bool, int64 and float64 leaves), merged over the engine's config_base.
+	Config    map[string]any
 	ModelsDir string
 	// Worker: for an engine that has a worker part on another machine (see worker.go), the
 	// worker's image tag and flags.
 	Worker *WorkerSpec
+}
+
+// EngineConfigRecord is the config file an engine ran with: where it is in the container, its
+// format, the sha256 of the text and the text.
+type EngineConfigRecord struct {
+	Path   string `json:"path"`
+	Format string `json:"format"`
+	SHA256 string `json:"sha256"`
+	Text   string `json:"text"`
+}
+
+// EngineConfigRecordOf renders the engine's config file for a spec; nil for an engine that
+// reads none.
+func EngineConfigRecordOf(e *EngineSettings, s ServerSpec) *EngineConfigRecord {
+	if e == nil || !e.TakesConfigFile() {
+		return nil
+	}
+	text := EngineConfigText(e, s)
+	return &EngineConfigRecord{Path: e.ConfigFile.ContainerPath, Format: e.ConfigFile.Format, SHA256: EngineConfigSHA(text), Text: text}
 }
 
 // FlagEdit is one edit to a flag of the "gufo serve" line.
@@ -144,6 +166,9 @@ func (s ServerSpec) MarshalJSON() ([]byte, error) {
 	}
 	if len(s.Env) > 0 {
 		out["env"] = s.Env
+	}
+	if len(s.Config) > 0 {
+		out["config"] = s.Config
 	}
 	if s.ModelsDir != "" {
 		out["models_dir"] = s.ModelsDir
@@ -302,6 +327,9 @@ type RunRecord struct {
 	ServedModels     []string      `json:"served_models,omitempty"`
 	ServedModelsNote string        `json:"served_models_note,omitempty"`
 	EngineMounts     []EngineMount `json:"engine_mounts,omitempty"`
+	// EngineConfig: for an engine that reads a config file, the file the job's engine was
+	// given (the rendered text, as the container saw it).
+	EngineConfig *EngineConfigRecord `json:"engine_config,omitempty"`
 	// EngineContainer is the name of the container the engine ran in; EngineStop says how
 	// it ended (StopClean, StopStopped, StopForced or StopFailed).
 	EngineContainer string `json:"engine_container,omitempty"`

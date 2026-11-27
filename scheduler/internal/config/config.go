@@ -180,6 +180,14 @@ type EngineConfig struct {
 	AllowedEnv   map[string]EnvRuleConfig `koanf:"allowed_env"`
 	ForbiddenEnv []string                 `koanf:"forbidden_env"`
 	EnvPathVars  []string                 `koanf:"env_path_vars"`
+	// ConfigFile (params config_file): where the engine reads its settings in the container.
+	// ConfigBase: the operator's defaults, any keys. AllowedConfig: dotted path pattern ("*" is
+	// one segment) -> the rule of the value, as for allowed_env. ConfigPathKeys: path patterns
+	// whose value is a path relative to the job's models dir.
+	ConfigFile     *ConfigFileConfig        `koanf:"config_file"`
+	ConfigBase     map[string]any           `koanf:"config_base"`
+	AllowedConfig  map[string]EnvRuleConfig `koanf:"allowed_config"`
+	ConfigPathKeys []string                 `koanf:"config_path_keys"`
 	// ModelsMount: "root" (default) mounts the models root; "job_dir" mounts the one
 	// directory the job names with models_dir. ExtraMounts (job_dir only): more read-only
 	// mounts, From relative to that directory.
@@ -191,6 +199,12 @@ type EngineConfig struct {
 	Role       string        `koanf:"role"`
 	HealthPort int           `koanf:"health_port"`
 	Worker     *WorkerConfig `koanf:"worker"`
+}
+
+// ConfigFileConfig is the config file of an engine with params config_file.
+type ConfigFileConfig struct {
+	ContainerPath string `koanf:"container_path"`
+	Format        string `koanf:"format"`
 }
 
 // WorkerConfig says where an engine's worker runs: the peer (a name of peers.list), the
@@ -222,12 +236,22 @@ func (e *EngineConfig) Settings() *domain.EngineSettings {
 	for name, r := range e.AllowedEnv {
 		env[name] = r.rule()
 	}
+	cfgRules := map[string]domain.EnvRule{}
+	for pat, r := range e.AllowedConfig {
+		cfgRules[pat] = r.rule()
+	}
+	var cfgFile *domain.ConfigFile
+	if e.ConfigFile != nil {
+		cfgFile = &domain.ConfigFile{ContainerPath: e.ConfigFile.ContainerPath, Format: e.ConfigFile.Format}
+	}
+	base, _ := domain.NormalizeConfigMap(e.ConfigBase)
 	var mounts []domain.ExtraMount
 	for _, m := range e.ExtraMounts {
 		mounts = append(mounts, domain.ExtraMount{From: m.From, To: m.To})
 	}
 	return &domain.EngineSettings{
 		Name: e.Name, Params: e.Params, Command: e.Command, AllowedEnv: env, ForbiddenEnvNames: e.ForbiddenEnv, EnvPathVars: e.EnvPathVars,
+		ConfigFile: cfgFile, ConfigBase: base, AllowedConfig: cfgRules, ConfigPathKeys: e.ConfigPathKeys,
 		ModelsMount: e.ModelsMount, ExtraMounts: mounts, Role: e.Role, HealthPort: e.HealthPort, Worker: e.Worker.link(),
 		Unit: e.Unit, ImageName: e.ImageName, ModelsRootHost: Expand(e.ModelsRootHost), ContainerModels: e.ContainerModels,
 		ContainerPort: e.ContainerPort, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
@@ -999,6 +1023,14 @@ func (c *Config) Validate(path string) error {
 			if set.AllowedEnv[name].Kind == "" {
 				return errors.New(at + "allowed_env." + name + ": exactly one of pattern, range ([low, high]) or positive_number")
 			}
+		}
+		for pat := range e.AllowedConfig {
+			if set.AllowedConfig[pat].Kind == "" {
+				return errors.New(at + "allowed_config." + pat + ": exactly one of pattern, range ([low, high]) or positive_number")
+			}
+		}
+		if _, ok := domain.NormalizeConfigMap(e.ConfigBase); !ok {
+			return errors.New(at + "config_base: keys are strings and values are strings, numbers, true/false, lists or nested objects")
 		}
 		if err := set.Validate(); err != nil {
 			return errors.New(at + err.Error())

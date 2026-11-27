@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -133,7 +134,7 @@ func CheckEngineServer(s ServerSpec, p *Policy) []string {
 }
 
 // engineOverrideKeys are the keys a job's server block may give next to engine_state.
-var engineOverrideKeys = []string{"engine_state", "image_tag", "flags", "env", "models_dir", "memory_gib", "worker"}
+var engineOverrideKeys = []string{"engine_state", "image_tag", "flags", "env", "config", "models_dir", "memory_gib", "worker"}
 
 // ServerEngineState reads the engine_state name out of a job's server block. ok is false when
 // the block is not an object or does not have the key; a name that is not a string is an error.
@@ -208,6 +209,26 @@ func ResolveEngineServer(st *EngineState, server json.RawMessage) (json.RawMessa
 			merged[k], _ = json.Marshal(cur)
 		}
 	}
+	if v, ok := over["config"]; ok {
+		var add map[string]any
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.UseNumber()
+		if dec.Decode(&add) != nil || add == nil {
+			problems = append(problems, "server.config: an object of settings")
+		} else {
+			cur := map[string]any{}
+			if old, ok := merged["config"]; ok {
+				d := json.NewDecoder(bytes.NewReader(old))
+				d.UseNumber()
+				_ = d.Decode(&cur)
+			}
+			if res := mergeConfigNull(cur, add); len(res) == 0 {
+				delete(merged, "config")
+			} else {
+				merged["config"], _ = json.Marshal(res)
+			}
+		}
+	}
 	if len(problems) > 0 {
 		return nil, nil, &ValidationError{Problems: problems}
 	}
@@ -217,4 +238,26 @@ func ResolveEngineServer(st *EngineState, server json.RawMessage) (json.RawMessa
 		ov, _ = json.Marshal(over)
 	}
 	return out, ov, nil
+}
+
+// mergeConfigNull deep-merges add over cur for an engine state's override: objects merge key
+// by key, a null removes the key, any other value replaces. Neither argument is changed.
+func mergeConfigNull(cur, add map[string]any) map[string]any {
+	out := MergeConfig(cur, nil)
+	for k, v := range add {
+		switch x := v.(type) {
+		case nil:
+			delete(out, k)
+		case map[string]any:
+			base, _ := out[k].(map[string]any)
+			if sub := mergeConfigNull(base, x); len(sub) > 0 {
+				out[k] = sub
+			} else {
+				delete(out, k)
+			}
+		default:
+			out[k] = v
+		}
+	}
+	return out
 }

@@ -139,6 +139,39 @@ func EnvEngine() *domain.EngineSettings {
 	}
 }
 
+// ConfigEngineUnit is the unit name of the config-file engine in the tests' policy.
+const ConfigEngineUnit = "nexus-config-engine"
+
+// ConfigEngine returns the settings of an engine that reads every serving setting from one
+// YAML file: "server --config /etc/engine/config.yaml", nothing else.
+func ConfigEngine() *domain.EngineSettings {
+	return &domain.EngineSettings{
+		Name: "config-engine", Params: domain.ParamsConfigFile, Unit: ConfigEngineUnit, ImageName: "localhost/example-config-engine",
+		ModelsRootHost: "/path/to/models", ContainerModels: "/models", ContainerPort: 8731,
+		Publish: []string{"127.0.0.1:8080:8731"}, HealthPath: "/health", HealthTimeout: 6 * time.Second,
+		Command:    []string{"server", "--config", "{config}"},
+		ConfigFile: &domain.ConfigFile{ContainerPath: "/etc/engine/config.yaml", Format: domain.ConfigFormatYAML},
+		ConfigBase: map[string]any{
+			"server": map[string]any{"log-level": "info", "port": int64(8731)},
+			"models": map[string]any{"main": map[string]any{"max-num-seqs": int64(4), "path": "/models/base.bin"}},
+		},
+		AllowedConfig: map[string]domain.EnvRule{
+			"models.*.max-num-seqs": {Kind: domain.RuleRange, Min: 1, Max: 16},
+			"models.*.dtype":        {Kind: domain.RulePattern, Pattern: "^(auto|fp8)$"},
+			"models.*.temperature":  {Kind: domain.RulePositive},
+			"server.log-level":      {Kind: domain.RulePattern, Pattern: "^(info|debug)$"},
+		},
+		ConfigPathKeys: []string{"models.*.path"},
+	}
+}
+
+// PolicyWithConfigEngine is Policy with the config-file engine added.
+func PolicyWithConfigEngine(port int) *domain.Policy {
+	p := Policy(port)
+	p.Engines["config-engine"] = ConfigEngine()
+	return p
+}
+
 // Policy is the policy the tests check jobs against. port is the mock server's port.
 func Policy(port int) *domain.Policy {
 	return &domain.Policy{

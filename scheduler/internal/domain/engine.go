@@ -31,7 +31,8 @@ type EngineSettings struct {
 	// Name is the name a job's server.engine gives (lower case, digits and dashes).
 	Name string
 	// Params says how a job's settings reach the server: "flags" (the default) puts the
-	// job's flags on the command line, "env" turns the job's env into -e NAME=value.
+	// job's flags on the command line, "env" turns the job's env into -e NAME=value,
+	// "config_file" renders the job's config into a file the server reads.
 	Params string
 	// Command is what the container runs after the image, one word each, {port} for the
 	// container port. Empty: for params "flags" DefaultEngineCommand, for "env" nothing
@@ -74,6 +75,15 @@ type EngineSettings struct {
 	AllowedEnv        map[string]EnvRule
 	ForbiddenEnvNames []string
 	EnvPathVars       []string
+	// ConfigFile, for params "config_file": where the engine reads its settings in the
+	// container. ConfigBase is the operator's defaults, which a job's config is merged over.
+	// AllowedConfig maps dotted path patterns ("models.*.max-num-seqs"; a "*" is one segment)
+	// to the rule of the value at each path a job may set. ConfigPathKeys are path patterns
+	// whose value is a path relative to the job's models dir, joined under ContainerModels.
+	ConfigFile     *ConfigFile
+	ConfigBase     map[string]any
+	AllowedConfig  map[string]EnvRule
+	ConfigPathKeys []string
 	// ModelsMount says what is mounted at ContainerModels: "root" (the default) is the whole
 	// models root, "job_dir" the one directory the job names with models_dir. ExtraMounts
 	// (job_dir only) mount more of that directory elsewhere in the container.
@@ -284,6 +294,9 @@ func (e *EngineSettings) Validate() error {
 	if err := e.validateMounts(); err != nil {
 		return err
 	}
+	if err := e.validateConfigFile(); err != nil {
+		return err
+	}
 	for _, f := range e.AllowedFlags {
 		if !ValidEngineFlagName(f) {
 			return fmt.Errorf("allowed_flags: %q is not a flag", f)
@@ -313,12 +326,15 @@ func (e *EngineSettings) Validate() error {
 // engineWords are the fixed words of the container's command.
 func engineWords(e *EngineSettings) []string {
 	words := e.Command
-	if len(words) == 0 && !e.TakesEnv() {
+	if len(words) == 0 && e.TakesFlags() {
 		words = DefaultEngineCommand
 	}
 	out := make([]string, len(words))
 	for i, w := range words {
 		out[i] = strings.ReplaceAll(w, "{port}", strconv.Itoa(e.ContainerPort))
+		if e.ConfigFile != nil {
+			out[i] = strings.ReplaceAll(out[i], "{config}", e.ConfigFile.ContainerPath)
+		}
 	}
 	return out
 }
@@ -362,6 +378,15 @@ func EngineRecord(e *EngineSettings, s ServerSpec) []string {
 //	podman run --rm --name N --label ... <--device d>... <extra_run_args>... [--memory Ng] -v models:cm:ro
 //	  <-v extra:to:ro>... <-e NAME=value>... <-p publish>... image:tag <EngineCommand>
 func BuildEngineArgv(e *EngineSettings, s ServerSpec, jobID string) ([]string, error) {
+	if e != nil && e.TakesConfigFile() {
+		return nil, fmt.Errorf("an engine with a config file needs the file's place on the host (BuildEngineArgvFile)")
+	}
+	return BuildEngineArgvFile(e, s, jobID, "")
+}
+
+// BuildEngineArgvFile is BuildEngineArgv for an engine with params "config_file": configHost
+// is the rendered file on the host, mounted read-only at config_file.container_path.
+func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost string) ([]string, error) {
 	if e == nil || s.Engine == "" || s.Engine != e.Name {
 		return nil, fmt.Errorf("not a job of a configured engine")
 	}
@@ -381,6 +406,12 @@ func BuildEngineArgv(e *EngineSettings, s ServerSpec, jobID string) ([]string, e
 	}
 	argv = append(argv, "-v", e.ModelsSource(s)+":"+e.ContainerModels+":ro")
 	argv = append(argv, engineMountAndEnvArgs(e, s)...)
+	if e.TakesConfigFile() {
+		if configHost == "" || strings.ContainsAny(configHost, ":\x00\n") {
+			return nil, fmt.Errorf("the engine's config file has no place on the host")
+		}
+		argv = append(argv, "-v", configHost+":"+e.ConfigFile.ContainerPath+":ro")
+	}
 	for _, p := range e.Publish {
 		argv = append(argv, "-p", p)
 	}
@@ -408,13 +439,15 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 	for k := range doc {
 		switch k {
 		case "engine", "image_tag", "memory_gib":
-		case "flags", "env", "models_dir":
+		case "flags", "env", "config", "models_dir":
 			if set != nil {
 				switch {
-				case k == "flags" && set.TakesEnv():
-					errs = append(errs, "server.flags: engine "+spec.Engine+" takes env, not flags")
+				case k == "flags" && !set.TakesFlags():
+					errs = append(errs, "server.flags: engine "+spec.Engine+" takes "+paramsWord(set)+", not flags")
 				case k == "env" && !set.TakesEnv():
-					errs = append(errs, "server.env: engine "+spec.Engine+" takes flags, not env")
+					errs = append(errs, "server.env: engine "+spec.Engine+" takes "+paramsWord(set)+", not env")
+				case k == "config" && !set.TakesConfigFile():
+					errs = append(errs, "server.config: engine "+spec.Engine+" takes "+paramsWord(set)+", not config")
 				case k == "models_dir" && !set.JobDirMount():
 					errs = append(errs, "server.models_dir: engine "+spec.Engine+" mounts the whole models root, so it takes no models_dir")
 				}
@@ -484,6 +517,11 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 		errs = append(errs, problems...)
 		spec.Env = env
 	}
+	if v, ok := doc["config"]; ok {
+		cfg, problems := parseConfigBlock(v, set)
+		errs = append(errs, problems...)
+		spec.Config = cfg
+	}
 	switch w, has := doc["worker"]; {
 	case has:
 		wk, problems := parseWorkerBlock(w, set)
@@ -496,6 +534,17 @@ func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, [
 		return ServerSpec{}, errs
 	}
 	return spec, nil
+}
+
+// paramsWord names how an engine takes its settings, for a message.
+func paramsWord(set *EngineSettings) string {
+	switch {
+	case set.TakesEnv():
+		return "env"
+	case set.TakesConfigFile():
+		return "config"
+	}
+	return "flags"
 }
 
 // engineChoices lists the configured engines for an error message.
@@ -517,7 +566,11 @@ func engineKeys(set *EngineSettings) string {
 func engineKeysPlain(set *EngineSettings) string {
 	switch {
 	case set == nil:
-		return "engine, image_tag, memory_gib, flags, env and models_dir"
+		return "engine, image_tag, memory_gib, flags, env, config and models_dir"
+	case set.TakesConfigFile() && set.JobDirMount():
+		return "engine, image_tag, config, models_dir and memory_gib"
+	case set.TakesConfigFile():
+		return "engine, image_tag, config and memory_gib"
 	case set.TakesEnv() && set.JobDirMount():
 		return "engine, image_tag, env, models_dir and memory_gib"
 	case set.TakesEnv():

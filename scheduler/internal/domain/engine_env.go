@@ -19,6 +19,9 @@ import (
 const (
 	ParamsFlags = "flags" // the job's "flags" go on the server's command line (the default)
 	ParamsEnv   = "env"   // the job's "env" become -e NAME=value of the container
+	// ParamsConfigFile: the job's "config" is merged over the engine's config_base and rendered
+	// as a file the server reads (see engine_config.go)
+	ParamsConfigFile = "config_file"
 )
 
 // Where the models mount comes from.
@@ -165,6 +168,8 @@ func (e *EngineSettings) JobDirMount() bool { return e.ModelsMount == MountJobDi
 // ones that must not be there for the other.
 func (e *EngineSettings) validateParams() error {
 	switch e.Params {
+	case ParamsConfigFile:
+		// checked by validateConfigFile
 	case "", ParamsFlags:
 		if len(e.AllowedEnv) > 0 || len(e.ForbiddenEnvNames) > 0 || len(e.EnvPathVars) > 0 {
 			return fmt.Errorf("allowed_env, forbidden_env and env_path_vars are for an engine with params: env")
@@ -177,7 +182,7 @@ func (e *EngineSettings) validateParams() error {
 			return fmt.Errorf("allowed_env: an engine with params: env needs at least one variable a job may set")
 		}
 	default:
-		return fmt.Errorf("params: flags or env")
+		return fmt.Errorf("params: flags, env or config_file")
 	}
 	for _, f := range e.ForbiddenEnvNames {
 		if !engineEnvNameRE.MatchString(strings.TrimSuffix(f, "*")) {

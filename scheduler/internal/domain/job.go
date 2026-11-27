@@ -1057,7 +1057,7 @@ type EngineInfo struct {
 	ImageName    string   `json:"image_name"`
 	AllowedFlags []string `json:"allowed_flags"`
 	ModelFlags   []string `json:"model_flags"`
-	// Params: "flags" or "env". AllowedEnv: variable -> its rule in words; ForbiddenEnv and
+	// Params: "flags", "env" or "config_file". AllowedEnv: variable -> its rule in words; ForbiddenEnv and
 	// EnvPathVars as configured. ModelsMount: "root" or "job_dir"; ExtraMounts: the read-only
 	// mounts of a job_dir engine (Source relative to the job's models_dir).
 	Params       string            `json:"params"`
@@ -1066,6 +1066,10 @@ type EngineInfo struct {
 	EnvPathVars  []string          `json:"env_path_vars,omitempty"`
 	ModelsMount  string            `json:"models_mount"`
 	ExtraMounts  []EngineMount     `json:"extra_mounts,omitempty"`
+	// ConfigFile: for params "config_file", where the rendered file is in the container and
+	// which settings a job may give: AllowedConfig maps a dotted path pattern to its rule in
+	// words, ConfigPathKeys are the paths whose value is a path in the job's models dir.
+	ConfigFile *ConfigFileInfo `json:"config_file,omitempty"`
 	// FlagRanges: flag -> [low, high] for the flags that take an integer in a range.
 	FlagRanges map[string][2]int `json:"flag_ranges,omitempty"`
 	// Role is "worker" for an engine only a peer's lease starts (a job cannot name it; its
@@ -1073,6 +1077,15 @@ type EngineInfo struct {
 	// needs a worker on another machine, where it runs.
 	Role   string      `json:"role,omitempty"`
 	Worker *WorkerInfo `json:"worker,omitempty"`
+}
+
+// ConfigFileInfo describes the config file of an engine with params "config_file" to the
+// clients that write jobs. It holds no path of the machine and not the operator's defaults.
+type ConfigFileInfo struct {
+	ContainerPath  string            `json:"container_path"`
+	Format         string            `json:"format"`
+	AllowedConfig  map[string]string `json:"allowed_config,omitempty"`
+	ConfigPathKeys []string          `json:"config_path_keys,omitempty"`
 }
 
 // WorkerInfo says where an engine's worker runs: the peer machine, the worker engine's name
@@ -1094,6 +1107,16 @@ func (p *Policy) engineInfos() []EngineInfo {
 			Params: ParamsFlags, ModelsMount: MountRoot, ForbiddenEnv: e.ForbiddenEnvNames, EnvPathVars: e.EnvPathVars}
 		if e.TakesEnv() {
 			info.Params = ParamsEnv
+		}
+		if e.TakesConfigFile() {
+			info.Params = ParamsConfigFile
+			info.ConfigFile = &ConfigFileInfo{ContainerPath: e.ConfigFile.ContainerPath, Format: e.ConfigFile.Format, ConfigPathKeys: e.ConfigPathKeys}
+			if len(e.AllowedConfig) > 0 {
+				info.ConfigFile.AllowedConfig = map[string]string{}
+				for pat, r := range e.AllowedConfig {
+					info.ConfigFile.AllowedConfig[pat] = r.Describe()
+				}
+			}
 		}
 		info.Role = e.Role
 		if w := e.Worker; w != nil {
@@ -1130,7 +1153,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"kind":         `optional: what the job's machine time counts as in the usage reports ("other" and "verify" are always allowed, the others are the daemon's usage.kinds: see kinds); it overrides the kind of every tool in the job; left out, each step counts as its tool's kind, else "other"`,
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":        "optional free text for people; never posted or logged",
-			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead; or an object with "engine_state": the name of a stored engine state (see engine_states of this description), plus optional overrides image_tag, flags, env, models_dir, memory_gib (in flags and env each key is merged alone, null removes one): the job keeps the resolved settings`,
+			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead; or an object with "engine_state": the name of a stored engine state (see engine_states of this description), plus optional overrides image_tag, flags, env, config, models_dir, memory_gib (in flags, env and config each key is merged alone, config down to its settings, null removes one): the job keeps the resolved settings`,
 			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?, skip_when?, pass_when?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a volume that is not mounted refuses it with error code disk_unavailable; a step without disk is not checked; skip_when and pass_when are CEL expressions: skip_when is evaluated before the step and true skips it (the step counts as passed), pass_when is evaluated when the tool exited 0 and false fails the step with error code pass_when_false (the expression is in the job's error detail); a gate that cannot be evaluated fails the step with pass_when_error or skip_when_error",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
@@ -1147,7 +1170,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"service":     "map of a [Service] setting to its value; only the settings in service_settings, each checked (sizes, percentages, times, infinity)",
 			"environment": "map of variable name (matching environment_names) to a string of ^[A-Za-z0-9_.,:=/+-]{0,256}$, or null to remove the baseline's variable; each becomes an Environment= line of the [Container] section",
 			"companions":  `map of a companion unit (only those in companions) to "stop" or "keep" (the default): a stopped companion is stopped after the variant is installed and started again when the machine leaves it`,
-			"engine":      `an object {"engine": NAME, "image_tag": TAG, "flags": {...} or "env": {...}, "models_dir": "family/variant", "memory_gib": N}, for main-lane jobs on a daemon that configures the engine NAME (see engines, which says for each engine whether it takes flags or env and whether it takes models_dir): the baseline server is stopped, the engine runs from the image NAME:TAG on the test machine (never pulled) as a transient unit, and the baseline server is started again afterwards. flags: only the engine's allowed_flags (a model flag takes a path relative to the models root, such as "family/model-Q4.gguf"); use true for a flag without a value. env: only the engine's allowed_env variables (0 to 40; an empty map is the same as none), each value by its rule (a path variable takes a path relative to models_dir); forbidden_env names are refused. models_dir (engines with models_mount job_dir): the one directory under the models root that is mounted read-only in the container; it must exist and stay inside the root. memory_gib (1 to 1024) limits its container. volumes, service, environment and companions do not apply`,
+			"engine":      `an object {"engine": NAME, "image_tag": TAG, "flags": {...} or "env": {...} or "config": {...}, "models_dir": "family/variant", "memory_gib": N}, for main-lane jobs on a daemon that configures the engine NAME (see engines, which says for each engine whether it takes flags, env or config and whether it takes models_dir): the baseline server is stopped, the engine runs from the image NAME:TAG on the test machine (never pulled) as a transient unit, and the baseline server is started again afterwards. flags: only the engine's allowed_flags (a model flag takes a path relative to the models root, such as "family/model-Q4.gguf"); use true for a flag without a value. env: only the engine's allowed_env variables (0 to 40; an empty map is the same as none), each value by its rule (a path variable takes a path relative to models_dir); forbidden_env names are refused. config (engines with params config_file, whose server reads every setting from one YAML file): a nested object of settings, merged over the operator's defaults and written to a file the container reads read-only; every setting (a path such as models.NAME.max-num-seqs) must match an allowed_config pattern of the engine's config_file and its rule (a "*" in a pattern is one name), a setting is a string, a number or true/false (no list, no null), and a config_path_keys setting takes a path relative to models_dir; anything not allowed is refused with its path named. models_dir (engines with models_mount job_dir): the one directory under the models root that is mounted read-only in the container; it must exist and stay inside the root. memory_gib (1 to 1024) limits its container. volumes, service, environment and companions do not apply`,
 			"whole":       "a job never supplies a whole unit file; use job_render to see the unit that would be installed",
 		},
 		ProtectedFlags:   p.ProtectedFlags,
