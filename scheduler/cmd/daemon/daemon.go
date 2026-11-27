@@ -27,6 +27,7 @@ import (
 	"nexus/internal/config"
 	"nexus/internal/docfile"
 	"nexus/internal/domain"
+	"nexus/internal/infra/celexpr"
 	"nexus/internal/infra/gufo"
 	"nexus/internal/infra/httpapi"
 	"nexus/internal/infra/machine"
@@ -211,9 +212,15 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 			log.Warn("NEXUS_UI_BUILD is set but not used (no page is built in, or the value is not an id)")
 		}
 	}
+	exprs, err := celexpr.New(domain.ExprLimits{})
+	if err != nil {
+		return err
+	}
+	policy := cfg.Policy()
+	policy.Exprs = exprs
 	svc, runner := service.New(service.Config{
-		UIBuild: uiBuild,
-		Policy:  cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
+		UIBuild: uiBuild, Exprs: exprs,
+		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, MachineName: cfg.Machine.Name, MachineLabels: cfg.Machine.Labels, NoAdoptUnlabeled: !cfg.AdoptsUnlabeled(), BaselineUnmanaged: !cfg.ManagesBaseline(),

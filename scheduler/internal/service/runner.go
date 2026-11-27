@@ -1262,6 +1262,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			code := proc.ExitCode()
 			rec.Exit = &code
 			if code == 0 {
+				if !r.passGate(work, job, i) {
+					return finish(domain.OutcomeFailed)
+				}
 				return finish(domain.OutcomeOK)
 			}
 			// a tool that was asked to pause by file says "paused cleanly" with this status
@@ -1577,6 +1580,17 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 			if att != nil && att.step == i {
 				taken = att.proc
 			}
+			// skip_when is evaluated before anything is waited for or started.
+			if taken == nil {
+				if skip, failed := r.skipGate(work, job, i); skip {
+					_ = r.store.UpdateJob(work, job)
+					continue
+				} else if failed {
+					stopped = rec.Error
+					_ = r.store.UpdateJob(work, job)
+					continue
+				}
+			}
 			// A step that needs a resource waits for it here. The wait is install time, not
 			// running time: the clock below starts after it.
 			if taken == nil {
@@ -1661,7 +1675,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 		}
 		allOK := true
 		for _, rec := range job.Run.Steps {
-			allOK = allOK && rec.Outcome == domain.OutcomeOK
+			allOK = allOK && (rec.Outcome == domain.OutcomeOK || (rec.Outcome == domain.OutcomeSkipped && rec.SkipResult == domain.GateTrue))
 		}
 		switch {
 		case stopped == domain.OutcomeCancelled:

@@ -228,6 +228,11 @@ type Step struct {
 	// Disk declares how much the step will write to a volume; the step does not start
 	// when that would leave the volume below its minimum free space.
 	Disk *StepDisk `json:"disk,omitempty"`
+	// SkipWhen: a CEL expression evaluated before the step starts; true skips the step (it
+	// counts as passed). PassWhen: evaluated when the tool exited 0; false fails the step
+	// with the code pass_when_false. See gates.go.
+	SkipWhen string `json:"skip_when,omitempty"`
+	PassWhen string `json:"pass_when,omitempty"`
 }
 
 // Guards stop a step when the test machine runs low on memory or time runs out.
@@ -405,6 +410,10 @@ type StepResult struct {
 	// GPU records the GPU clocks of the step: what was asked, what was written, and the
 	// least, mean and greatest clock seen (see <step dir>/gpu_clocks.jsonl).
 	GPU *GPURecord `json:"gpu_clocks,omitempty"`
+	// SkipResult and PassResult record what the step's skip_when and pass_when gave:
+	// "true", "false", or "error: " and the evaluation error.
+	SkipResult string `json:"skip_result,omitempty"`
+	PassResult string `json:"pass_result,omitempty"`
 }
 
 // Final reports whether the step needs no more work.
@@ -498,7 +507,7 @@ type QueueState struct {
 	// Machine is machine.name: what the page and the notifications call this machine.
 	Machine string `json:"machine,omitempty"`
 	// Labels is machine.labels: what clients select this machine by (key=value pairs).
-	Labels     map[string]string `json:"labels,omitempty"`
+	Labels map[string]string `json:"labels,omitempty"`
 	// StaleReads: readings of the machine that the status shows from an earlier look because
 	// the machine is slow to answer (omitted while every reading is fresh). The status never
 	// waits for the machine; a background refresher reads it.

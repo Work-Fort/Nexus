@@ -95,6 +95,9 @@ type Config struct {
 	Outputs OutputsConfig
 	// Workers: the lease on a peer's lane and the worker of a job (see lease.go, worker.go).
 	Workers WorkerConfig
+	// Exprs evaluates the CEL expressions of the step gates and start_when. nil: a gate
+	// fails with an error saying so.
+	Exprs domain.Expressions
 }
 
 // WorkerConfig is the timing and the addresses of a job that runs on two machines. A zero
@@ -188,7 +191,7 @@ type Service struct {
 	engHealthy bool
 	engProbing bool // a probe is under way (see engineStatus)
 
-	readingsOn atomic.Bool // StartReadings has run
+	readingsOn atomic.Bool    // StartReadings has run
 	readingsWG sync.WaitGroup // the refreshers
 
 	baseMu    sync.Mutex

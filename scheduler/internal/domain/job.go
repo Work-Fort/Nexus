@@ -129,6 +129,9 @@ type Policy struct {
 	// Resources: the external hosts a tool may require, by name (the config's resources
 	// block). Empty: none.
 	Resources map[string]*ResourceSettings
+	// Exprs checks the CEL expressions of a job (steps' skip_when and pass_when, start_when).
+	// nil: they are not type-checked.
+	Exprs Expressions
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -757,12 +760,12 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 		w := fmt.Sprintf("step %d", i+1)
 		bad := d == nil
 		for k := range d {
-			if k != "tool" && k != "args" && k != "timeout_min" && k != "stall_fail_min" && k != "gpu_clocks" && k != "disk" {
+			if k != "tool" && k != "args" && k != "timeout_min" && k != "stall_fail_min" && k != "gpu_clocks" && k != "disk" && k != "skip_when" && k != "pass_when" {
 				bad = true
 			}
 		}
 		if bad {
-			errs = append(errs, w+": an object with tool, args and optionally timeout_min, stall_fail_min, gpu_clocks and disk")
+			errs = append(errs, w+": an object with tool, args and optionally timeout_min, stall_fail_min, gpu_clocks, disk, skip_when and pass_when")
 			continue
 		}
 		var name string
@@ -895,9 +898,37 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 			errs = append(errs, problems...)
 			st.Disk = dk
 		}
+		for _, g := range []struct {
+			key string
+			env ExprEnv
+			dst *string
+		}{{"skip_when", ExprSkipWhen, &st.SkipWhen}, {"pass_when", ExprPassWhen, &st.PassWhen}} {
+			if v, has := d[g.key]; has {
+				if msg := checkGate(p, g.env, v); msg != "" {
+					errs = append(errs, w+" "+g.key+": "+msg)
+				} else {
+					json.Unmarshal(v, g.dst)
+				}
+			}
+		}
 		out = append(out, st)
 	}
 	return out, errs
+}
+
+// checkGate reads a gate's expression from its JSON value and type-checks it in the
+// environment of its kind. It returns the problem, or "".
+func checkGate(p *Policy, env ExprEnv, raw json.RawMessage) string {
+	var src string
+	if json.Unmarshal(raw, &src) != nil || strings.TrimSpace(src) == "" {
+		return "a CEL expression (a string)"
+	}
+	if p.Exprs != nil {
+		if err := p.Exprs.Check(env, src); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
 }
 
 func toolNames(p *Policy) []string { return sortedKeys(p.Tools) }
@@ -1053,7 +1084,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
 			"notes":        "optional free text for people; never posted or logged",
 			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead; or an object with "engine_state": the name of a stored engine state (see engine_states of this description), plus optional overrides image_tag, flags, env, models_dir, memory_gib (in flags and env each key is merged alone, null removes one): the job keeps the resolved settings`,
-			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a volume that is not mounted refuses it with error code disk_unavailable; a step without disk is not checked",
+			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?, skip_when?, pass_when?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a volume that is not mounted refuses it with error code disk_unavailable; a step without disk is not checked; skip_when and pass_when are CEL expressions: skip_when is evaluated before the step and true skips it (the step counts as passed), pass_when is evaluated when the tool exited 0 and false fails the step with error code pass_when_false (the expression is in the job's error detail); a gate that cannot be evaluated fails the step with pass_when_error or skip_when_error",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
 			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.driver set on the daemon: pins the GPU's clocks for the steps. \"auto\", or an object {performance_level?, <clock>: MHz or a list of MHz, ...}; the clock names (for example sclk, mclk, fclk, socclk on an AMD GPU) and the MHz levels are those the device lists, and a request for another is refused with the levels it offers; any clock implies the device's pinning level (manual on an AMD GPU), and a different performance_level with clocks is refused; a clock that is not named stays free. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, clocks{domain: MHz}) and a gpu_clocks summary (clocks{domain: min, mean, max MHz})",

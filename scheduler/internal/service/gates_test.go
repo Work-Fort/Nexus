@@ -1,0 +1,108 @@
+package service_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"nexus/internal/domain"
+	"nexus/internal/infra/celexpr"
+)
+
+// gateEnv is a scratch queue whose policy and runner evaluate CEL gates.
+func gateEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t)
+	x, err := celexpr.New(domain.ExprLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Exprs, e.cfg.Policy.Exprs = x, x
+	e.cfg.MachineName = "bench"
+	e.build()
+	return e
+}
+
+// gateDoc is a job of the given steps: each is the extra fields of a step of the fake tool
+// (two spans: tokens 42 and 43, ttft_s 1.23456, case w1).
+func gateDoc(e *env, id string, steps ...string) string {
+	args, _ := json.Marshal([]string{"exp1", "--marker", e.marker})
+	var list []string
+	for _, extra := range steps {
+		list = append(list, fmt.Sprintf(`{"tool":"fake","args":%s%s}`, args, extra))
+	}
+	return fmt.Sprintf(`{"id":%q,"owner":"tester","priority":0,"server":%s,"steps":[%s]}`, id, ram16, strings.Join(list, ","))
+}
+
+func TestPassWhenTrueKeepsTheStepOK(t *testing.T) {
+	e := gateEnv(t)
+	e.submit(gateDoc(e, "g1", `,"pass_when":"result.spans == 2 && result.max.tokens == 43.0 && result.sum.tokens == 85.0 && result.last.case == 'w1' && step.exit_code == 0"`))
+	e.runAll()
+	j := e.job("g1")
+	eq(t, "state", j.State, domain.JobDone)
+	eq(t, "outcomes", outcomes(j), "ok")
+	eq(t, "pass result", j.Run.Steps[0].PassResult, domain.GateTrue)
+}
+
+func TestPassWhenFalseFailsTheStepWithTheExpression(t *testing.T) {
+	e := gateEnv(t)
+	e.submit(gateDoc(e, "g2", `,"pass_when":"result.max.tokens > 100.0"`, ``))
+	e.runAll()
+	j := e.job("g2")
+	eq(t, "state", j.State, domain.JobFailed)
+	eq(t, "job error", j.Error, domain.CodeStepFailed)
+	eq(t, "outcomes", outcomes(j), "failed ok")
+	eq(t, "step error", j.Run.Steps[0].Error, domain.CodePassWhenFalse)
+	eq(t, "step exit", *j.Run.Steps[0].Exit, 0)
+	eq(t, "pass result", j.Run.Steps[0].PassResult, domain.GateFalse)
+	if !strings.Contains(j.Run.ErrorDetail, "result.max.tokens > 100.0") {
+		t.Errorf("error detail %q", j.Run.ErrorDetail)
+	}
+}
+
+func TestPassWhenEvaluationErrorFailsTheStep(t *testing.T) {
+	e := gateEnv(t)
+	e.submit(gateDoc(e, "g3", `,"pass_when":"result.max.missing > 1.0"`))
+	e.runAll()
+	j := e.job("g3")
+	eq(t, "outcomes", outcomes(j), "failed")
+	eq(t, "step error", j.Run.Steps[0].Error, domain.CodePassWhenError)
+	if !strings.HasPrefix(j.Run.Steps[0].PassResult, domain.GateErrorPrefix) {
+		t.Errorf("pass result %q", j.Run.Steps[0].PassResult)
+	}
+}
+
+func TestSkipWhenSkipsAStepThatCountsAsPassed(t *testing.T) {
+	e := gateEnv(t)
+	e.submit(gateDoc(e, "g4", `,"skip_when":"machine.name == 'bench'"`, `,"skip_when":"steps['01-fake-exp1'].outcome != 'skipped'"`))
+	e.runAll()
+	j := e.job("g4")
+	eq(t, "state", j.State, domain.JobDone)
+	eq(t, "outcomes", outcomes(j), "skipped ok")
+	eq(t, "skip result", j.Run.Steps[0].SkipResult, domain.GateTrue)
+	eq(t, "skip result of the second", j.Run.Steps[1].SkipResult, domain.GateFalse)
+}
+
+func TestSkipWhenEvaluationErrorFailsTheJob(t *testing.T) {
+	e := gateEnv(t)
+	e.submit(gateDoc(e, "g5", `,"skip_when":"job.missing > 1"`, ``))
+	e.runAll()
+	j := e.job("g5")
+	eq(t, "state", j.State, domain.JobFailed)
+	eq(t, "job error", j.Error, domain.CodeSkipWhenError)
+	eq(t, "outcomes", outcomes(j), "failed skipped")
+}
+
+func TestSubmitRefusesAGateThatDoesNotCompile(t *testing.T) {
+	e := gateEnv(t)
+	_, err := e.svc.Submit(context.Background(), []byte(gateDoc(e, "g6", `,"pass_when":"result.spans =="`)))
+	if err == nil || !strings.Contains(err.Error(), "pass_when") {
+		t.Fatalf("got %v", err)
+	}
+	_, err = e.svc.Submit(context.Background(), []byte(gateDoc(e, "g6", `,"skip_when":"peers.x.up"`)))
+	if err == nil || !strings.Contains(err.Error(), "skip_when") {
+		t.Fatalf("a variable of another environment: %v", err)
+	}
+}
