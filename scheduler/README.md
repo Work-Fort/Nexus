@@ -745,7 +745,9 @@ A job (or an engine state) gives a `config` object, which is deep-merged over `c
   `config_path_keys` are dotted names of letters, digits, `_` and `-`, or `*`.
 - `config_path_keys` are resolved like `env_path_vars`: relative to the models root (or the job's
   `models_dir`), joined under `container_models` (`/models/family/model.bin`); an absolute path or
-  `..` is refused. They need no rule.
+  `..` is refused. They need no rule. The paths are resolved after the merge, on the whole
+  object, so a value that comes from `config_base` is resolved the same way as the job's, and
+  `config check` refuses a base value that is absolute, has `..` or is not a string.
 - `nexus config check` holds `config_base` to the same rules: a value under a path an
   `allowed_config` pattern names must pass that rule. The base may hold any other key, but the
   rendered file is shown in the job's record, so keep secrets out of it.

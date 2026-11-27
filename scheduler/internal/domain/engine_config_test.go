@@ -416,3 +416,53 @@ func TestEnumRule(t *testing.T) {
 		t.Errorf("base: %v", err)
 	}
 }
+
+// A path key is resolved on the merged object, whether its value came from the operator's base or
+// from the job, as an env_path_vars value is: joined under container_models, for the models root
+// and for a job_dir mount alike. A bad value is refused wherever it comes from.
+func TestConfigPathKeysResolveOnTheMergedObject(t *testing.T) {
+	for _, mount := range []string{domain.MountRoot, domain.MountJobDir} {
+		e := testkit.ConfigEngine()
+		e.ModelsMount = mount
+		e.ConfigBase = map[string]any{"models": map[string]any{
+			"qwen3.8-flash-next": map[string]any{"path": "some-model.rad", "max-num-seqs": int64(4)},
+			"other":              map[string]any{"path": "fam/o.bin"},
+		}}
+		if err := e.Validate(); err != nil {
+			t.Fatalf("%s: %v", mount, err)
+		}
+		// base only
+		got := domain.EngineConfigText(e, domain.ServerSpec{Engine: "config-engine"})
+		for _, want := range []string{"    path: \"/models/some-model.rad\"\n", "    path: \"/models/fam/o.bin\"\n"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s base only: lacks %q:\n%s", mount, want, got)
+			}
+		}
+		// the job overrides one of them; the other stays the base's, resolved
+		p := testkit.PolicyWithConfigEngine(8080)
+		p.Engines["config-engine"] = e
+		dir := ""
+		if mount == domain.MountJobDir {
+			dir = `"models_dir":"fam/var",`
+		}
+		job, err := domain.ParseJob([]byte(`{"owner":"o","server":{"engine":"config-engine","image_tag":"v1",`+dir+`"config":{"models":{"qwen3.8-flash-next":{"path":"new/m.rad"}}}},"steps":[{"tool":"fake","args":["exp1"]}]}`), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = domain.EngineConfigText(e, job.Server)
+		if !strings.Contains(got, "\"/models/new/m.rad\"") || strings.Contains(got, "some-model.rad") || !strings.Contains(got, "\"/models/fam/o.bin\"") || strings.Contains(got, "\"/models//") || strings.Contains(got, "/models/models") {
+			t.Errorf("%s job override:\n%s", mount, got)
+		}
+	}
+	// a bad value in the base is refused by the engine's own check; a bad one of a job at submit
+	for _, bad := range []any{"/etc/passwd", "../x", "a/../../x", "a//b", "", int64(5), true} {
+		e := testkit.ConfigEngine()
+		e.ConfigBase = map[string]any{"models": map[string]any{"main": map[string]any{"path": bad}}}
+		if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "config_base.models.main.path: a config_path_keys value is a model path") {
+			t.Errorf("base %v: %v", bad, err)
+		}
+	}
+	if _, err := parseConfigJob(t, `{"models":{"main":{"path":"/etc/passwd"}}}`); err == nil {
+		t.Error("a job's absolute path was accepted")
+	}
+}

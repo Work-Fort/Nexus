@@ -153,7 +153,7 @@ func ConfigEngine() *domain.EngineSettings {
 		ConfigFile: &domain.ConfigFile{ContainerPath: "/etc/engine/config.yaml", Format: domain.ConfigFormatYAML},
 		ConfigBase: map[string]any{
 			"server": map[string]any{"log-level": "info", "port": int64(8731)},
-			"models": map[string]any{"main": map[string]any{"max-num-seqs": int64(4), "path": "/models/base.bin"}},
+			"models": map[string]any{"main": map[string]any{"max-num-seqs": int64(4), "path": "base.bin"}},
 		},
 		AllowedConfig: map[string]domain.EnvRule{
 			"models.*.max-num-seqs": {Kind: domain.RuleRange, Min: 1, Max: 16},

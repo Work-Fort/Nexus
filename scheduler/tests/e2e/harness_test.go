@@ -203,6 +203,8 @@ engines:
     config_file: {container_path: /etc/engine/config.yaml, format: yaml}
     config_base:
       server: {log-level: info}
+      models:
+        main: {path: base/w.bin}
     allowed_config:
       models.*.max-num-seqs: {range: [1, 16]}
       server.log-level: {pattern: "^(info|debug)$"}

@@ -433,16 +433,18 @@ func checkConfigRule(r EnvRule, v any, text string) string {
 }
 
 // EngineConfigObject is the object written to the engine's config file: the operator's
-// config_base with the job's config merged over it, a path key's value joined under
-// container_models.
+// config_base with the job's config merged over it, and then, on the merged object, every
+// config_path_keys value (from the base or from the job) joined under container_models, as an
+// env_path_vars value is. Both the job's and the base's values are checked to be relative model
+// paths (a job at submit, the base by config check); one that is not is left as it is here.
 func EngineConfigObject(e *EngineSettings, s ServerSpec) map[string]any {
-	over := MergeConfig(nil, s.Config)
-	for _, l := range ConfigLeaves(over) {
-		if str, ok := l.Value.(string); ok && e.IsConfigPathKey(l.Path) {
-			setConfigPath(over, l.Path, path.Join(e.ContainerModels, str))
+	out := MergeConfig(e.ConfigBase, s.Config)
+	for _, l := range ConfigLeaves(out) {
+		if str, ok := l.Value.(string); ok && e.IsConfigPathKey(l.Path) && ValidModelRel(str) {
+			setConfigPath(out, l.Path, path.Join(e.ContainerModels, str))
 		}
 	}
-	return MergeConfig(e.ConfigBase, over)
+	return out
 }
 
 func setConfigPath(m map[string]any, segs []string, v any) {
@@ -642,6 +644,12 @@ func (e *EngineSettings) validateConfigBase() error {
 			if sub, ok := m[k].(map[string]any); ok {
 				if err := bad(p, sub); err != nil {
 					return err
+				}
+				continue
+			}
+			if e.IsConfigPathKey(p) {
+				if str, ok := m[k].(string); !ok || !ValidModelRel(str) {
+					return fmt.Errorf("config_base.%s: a config_path_keys value is a model path relative to the models root (letters, digits and '_.+-' in segments joined by single '/'; no absolute path, no '..', no empty segment)", FormatConfigPath(p))
 				}
 				continue
 			}

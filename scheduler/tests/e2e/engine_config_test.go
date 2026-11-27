@@ -88,6 +88,17 @@ func TestConfigFileEngineJobEndToEnd(t *testing.T) {
 	if err != nil || string(disk) != rendered {
 		t.Errorf("the file in the job's directory: %v %q", err, disk)
 	}
+	// a path key that only the operator's base sets is under the models mount too, and a job that
+	// leaves it alone gets the base's; the engine's log shows the file as the container read it
+	if code, b := d.API("POST", "/v1/jobs", doc("c2", `{"engine":"config-engine","image_tag":"v1","config":{"models":{"main":{"max-num-seqs":2}}}}`)); code != 201 {
+		t.Fatalf("POST c2: %d %v", code, b)
+	}
+	if j := d.WaitJob("c2", "done", "failed"); j["state"] != "done" {
+		t.Fatalf("c2: %v %v", j["state"], j["error"])
+	}
+	if log := d.Machine("engine_log"); !strings.Contains(log, "    max-num-seqs: 2\n    path: \"/models/base/w.bin\"\n") {
+		t.Errorf("the base's path key is not under the models mount:\n%s", log)
+	}
 	// the record of the finished job, over the job's own render and the command line
 	code, r := d.API("GET", "/v1/jobs/c1/render", "")
 	if cf, _ := r["config_file"].(map[string]any); code != 200 || cf == nil || cf["sha256"] != file["sha256"] || r["sha256"] != body["sha256"] {
