@@ -761,6 +761,13 @@ A job (or an engine state) gives a `config` object, which is deep-merged over `c
   the MCP `job_get` and `job_render`. The job document takes `config` in the submit form like any
   other field.
 
+`nexus render JOB.json` (and `add --dry-run`, the REST render and the MCP `job_render`) shows
+everything a job on an engine runs, for every kind of engine: the whole `podman run` command
+(`run_command`: image, devices, ports, extra arguments, mounts, variables and the command after
+the image, with `{config}` replaced), one option to a line, and for an engine with a config file
+the rendered file with its path and sha256. The host's paths are written `<models root>` and
+`<job dir>`; the job's id shows as `JOB-ID` until it has one.
+
 ### The served model
 
 After the health path answers, the queue reads `/v1/models` of the engine and records the model id(s)

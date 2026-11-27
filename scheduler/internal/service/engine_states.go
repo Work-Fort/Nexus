@@ -258,7 +258,7 @@ func (s *Service) ResolveEngineState(ctx context.Context, name string, overrides
 		return out, nil
 	}
 	out.Server = &spec
-	if out.Render, err = s.renderEngine(spec); err != nil {
+	if out.Render, err = s.renderEngine(spec, ""); err != nil {
 		return nil, err
 	}
 	jobSpec := &domain.JobSpec{Server: spec}

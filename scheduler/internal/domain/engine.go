@@ -423,6 +423,23 @@ func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost stri
 	return append(argv, EngineCommand(e, s)...), nil
 }
 
+// EngineRunCommand is the whole "podman run" command an engine job runs, as the render shows it:
+// the container's name and labels, devices, extra arguments, memory, mounts, variables, port
+// mappings, the image and the command after it ({config} replaced). The host's paths are not in
+// it: the models root is "<models root>" and the rendered config file "<job dir>/engine-config.yaml".
+func EngineRunCommand(e *EngineSettings, s ServerSpec, jobID string) ([]string, error) {
+	argv, err := BuildEngineArgvFile(e, s, jobID, "<job dir>/"+EngineConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-v" && strings.HasPrefix(argv[i+1], e.ModelsRootHost) {
+			argv[i+1] = "<models root>" + strings.TrimPrefix(argv[i+1], e.ModelsRootHost)
+		}
+	}
+	return argv, nil
+}
+
 // EngineImageRef is the image a spec names, "name:tag".
 func EngineImageRef(e *EngineSettings, s ServerSpec) string { return e.ImageName + ":" + s.ImageTag }
 

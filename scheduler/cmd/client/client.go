@@ -95,8 +95,8 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 					ImageAbsent   bool     `json:"image_absent"`
 					RenderError   string   `json:"render_error"`
 					Render        *struct {
-						Diff   string `json:"diff"`
-						SHA256 string `json:"sha256"`
+						Diff string `json:"diff"`
+						engineRender
 					} `json:"render"`
 				}
 				if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs?dry_run=true", doc, &d); err != nil {
@@ -120,7 +120,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				for _, w := range d.Warnings {
 					_, _ = fmt.Fprintln(out, "warning: "+w)
 				}
-				if d.Render != nil {
+				if d.Render != nil && d.Render.Engine != "" {
+					printEngineRender(out, d.Render.engineRender)
+				} else if d.Render != nil {
 					_, _ = fmt.Fprintf(out, "variant sha256 %s\n%s", d.Render.SHA256, d.Render.Diff)
 				} else {
 					_, _ = fmt.Fprintf(out, "not rendered: %s\n", d.RenderError)
@@ -167,26 +169,16 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				return err
 			}
 			var r struct {
-				Unit, Diff, SHA256 string
-				StoppedCompanions  []string `json:"stopped_companions"`
-				Engine, Image      string
-				Command            []string
-				Mounts             []domain.EngineMount
+				Unit, Diff        string
+				StoppedCompanions []string `json:"stopped_companions"`
+				engineRender
 			}
 			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs/render", doc, &r); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
 			if r.Engine != "" {
-				// a job on an engine has no unit file: the baseline server is stopped and this runs
-				_, _ = fmt.Fprintf(out, "engine %s, image %s (sha256 %s)\nthe baseline server is stopped while the job runs; the engine runs:\n%s\n", r.Engine, r.Image, r.SHA256, strings.Join(r.Command, " "))
-				for _, m := range r.Mounts {
-					src := m.Source
-					if src == "" {
-						src = "(the models root)"
-					}
-					_, _ = fmt.Fprintf(out, "mount (read-only): %s -> %s\n", src, m.Target)
-				}
+				printEngineRender(out, r.engineRender)
 				return nil
 			}
 			_, _ = fmt.Fprint(out, r.Unit)
@@ -1063,4 +1055,74 @@ func printResources(w io.Writer, list []domain.ResourceStatus) {
 			_, _ = fmt.Fprintf(w, "  waiting: %s (%s) since %s\n", j.Job, j.Why, j.Since.Local().Format("15:04:05"))
 		}
 	}
+}
+
+// engineRender is what the daemon says a job on an engine runs (service.RenderResult).
+type engineRender struct {
+	SHA256     string               `json:"sha256"`
+	Engine     string               `json:"engine"`
+	Image      string               `json:"image"`
+	Command    []string             `json:"command"`
+	RunCommand []string             `json:"run_command"`
+	Mounts     []domain.EngineMount `json:"mounts"`
+	ConfigFile *struct {
+		Path, Format, SHA256, Text string
+	} `json:"config_file"`
+}
+
+// printEngineRender prints everything a job on an engine runs, whatever the engine takes: the
+// whole container run command (image, devices, ports, extra arguments, mounts, variables and the
+// command after the image) one option to a line, the rendered config file where the engine reads
+// one, and the mounts. The host's paths are <models root> and <job dir>; JOB-ID is the job's id.
+func printEngineRender(out io.Writer, r engineRender) {
+	_, _ = fmt.Fprintf(out, "engine %s, image %s (variant sha256 %s)\nthe baseline server is stopped while the job runs; the engine runs (<models root>, <job dir> and JOB-ID stand for the host's paths and the job's id):\n", r.Engine, r.Image, r.SHA256)
+	words := r.RunCommand
+	if len(words) == 0 {
+		words = r.Command
+	}
+	var lines []string
+	start := 0
+	if len(words) > 2 && words[0] == "podman" {
+		lines, start = []string{"podman run"}, 2
+	}
+	for i := start; i < len(words); i++ {
+		line := shellWord(words[i])
+		// an option with its value goes on one line
+		if strings.HasPrefix(words[i], "-") && i+1 < len(words) && !strings.HasPrefix(words[i+1], "-") {
+			i++
+			line += " " + shellWord(words[i])
+		}
+		lines = append(lines, line)
+	}
+	for i, l := range lines {
+		cont, indent := " \\", "    "
+		if i == 0 {
+			indent = "  "
+		}
+		if i == len(lines)-1 {
+			cont = ""
+		}
+		_, _ = fmt.Fprintf(out, "%s%s%s\n", indent, l, cont)
+	}
+	if f := r.ConfigFile; f != nil {
+		_, _ = fmt.Fprintf(out, "config file %s (%s, sha256 %s), mounted read-only:\n", f.Path, f.Format, f.SHA256)
+		for _, l := range strings.Split(strings.TrimRight(f.Text, "\n"), "\n") {
+			_, _ = fmt.Fprintf(out, "  %s\n", l)
+		}
+	}
+	for _, m := range r.Mounts {
+		src := m.Source
+		if src == "" {
+			src = "(the models root)"
+		}
+		_, _ = fmt.Fprintf(out, "mount (read-only): %s -> %s\n", src, m.Target)
+	}
+}
+
+// shellWord quotes a word for display when it has a character a shell would not take as it is.
+func shellWord(w string) string {
+	if w != "" && strings.Trim(w, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+=:,./@%") == "" {
+		return w
+	}
+	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
 }

@@ -282,6 +282,10 @@ type RenderResult struct {
 	// Mounts: the read-only mounts the engine's container gets, the source relative to the
 	// models root ("" is the root itself).
 	Mounts []domain.EngineMount `json:"mounts,omitempty"`
+	// RunCommand: for an engine, the whole "podman run" command (image, devices, publish, extra
+	// arguments, mounts, variables and the command after the image, {config} replaced), with the
+	// host's paths written as <models root> and <job dir>.
+	RunCommand []string `json:"run_command,omitempty"`
 	// ConfigFile: for an engine that reads a config file, the rendered file (its sha256 is
 	// part of SHA256, so two jobs with the same settings share a variant).
 	ConfigFile *domain.EngineConfigRecord `json:"config_file,omitempty"`
@@ -300,13 +304,20 @@ type RenderWorker struct {
 }
 
 // renderEngine describes what a job on an engine runs.
-func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
+func (s *Service) renderEngine(spec domain.ServerSpec, jobID string) (*RenderResult, error) {
 	set := s.cfg.Policy.Engine(spec.Engine)
 	if set == nil {
 		return nil, &domain.ValidationError{Problems: []string{"engine " + spec.Engine + " is not configured"}}
 	}
 	ref, cmd, mounts := domain.EngineImageRef(set, spec), domain.EngineRecord(set, spec), domain.EngineMounts(set, spec)
 	cfgFile := domain.EngineConfigRecordOf(set, spec)
+	if jobID == "" {
+		jobID = "JOB-ID"
+	}
+	runCmd, err := domain.EngineRunCommand(set, spec, jobID)
+	if err != nil {
+		return nil, err
+	}
 	var worker *RenderWorker
 	if w := set.Worker; w != nil && spec.Worker != nil {
 		target := w.Peer
@@ -334,7 +345,7 @@ func (s *Service) renderEngine(spec domain.ServerSpec) (*RenderResult, error) {
 	if cfgFile != nil {
 		sum += "\nconfig:" + cfgFile.Path + ":" + cfgFile.SHA256
 	}
-	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts, ConfigFile: cfgFile, Worker: worker}, nil
+	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts, RunCommand: runCmd, ConfigFile: cfgFile, Worker: worker}, nil
 }
 
 // Warnings says what is not wrong with a job but will make it fail unless something changes
@@ -437,7 +448,7 @@ func (s *Service) Render(ctx context.Context, raw []byte) (*RenderResult, error)
 		return nil, err
 	}
 	if spec.Server.Engine != "" {
-		return s.renderEngine(spec.Server)
+		return s.renderEngine(spec.Server, "")
 	}
 	base, err := s.baseline(ctx)
 	if err != nil {
@@ -458,7 +469,7 @@ func (s *Service) RenderJob(ctx context.Context, id string) (*RenderResult, erro
 		return nil, err
 	}
 	if job.Spec.Server.Engine != "" {
-		return s.renderEngine(job.Spec.Server)
+		return s.renderEngine(job.Spec.Server, job.ID)
 	}
 	base, err := s.baseline(ctx)
 	if err != nil {
