@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -226,27 +227,56 @@ func (e *env) stepRunning() bool {
 
 // run starts the runner, calls hook once as soon as a step is running, waits until `until`
 // holds, then stops the runner (which stops the step and restores the baseline) and waits.
+//
+// Nothing here may wait without a limit: a hook that does not return, or a runner that does not
+// stop after its context ends, fails the test with every goroutine's stack and the runner log
+// instead of holding the whole package until the test binary's own timeout.
 func (e *env) run(until func() bool, hook func()) {
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.runner.Run(ctx); close(done) }()
+	fail := func(why string) {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(runStopLimit):
+			why += "; the runner did not stop within " + runStopLimit.String() + " of its context ending either"
+		}
+		buf := make([]byte, 1<<20)
+		buf = buf[:runtime.Stack(buf, true)]
+		e.t.Fatalf("%s\nrunner log:\n%s\ngoroutines:\n%s", why, e.logs.String(), buf)
+	}
 	deadline := time.Now().Add(40 * time.Second)
 	for !until() {
 		if hook != nil && e.stepRunning() {
-			hook()
+			hookDone := make(chan struct{})
+			go func(h func()) { defer close(hookDone); h() }(hook)
 			hook = nil
+			select {
+			case <-hookDone:
+			case <-time.After(runHookLimit):
+				fail("the hook of run did not return within " + runHookLimit.String())
+			}
 		}
 		if time.Now().After(deadline) {
-			cancel()
-			<-done
-			e.t.Fatalf("timed out waiting; runner log:\n%s", e.logs.String())
+			fail("timed out waiting")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
-	<-done
+	select {
+	case <-done:
+	case <-time.After(runStopLimit):
+		fail("the runner did not stop within " + runStopLimit.String() + " of its context ending")
+	}
 }
+
+// The limits that keep a stuck run from hanging the package: far above what a healthy one takes.
+const (
+	runHookLimit = 30 * time.Second
+	runStopLimit = 60 * time.Second
+)
 
 func (e *env) runAll() { e.t.Helper(); e.run(e.queueEmpty, nil) }
 
