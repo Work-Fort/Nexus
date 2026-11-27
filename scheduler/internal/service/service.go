@@ -67,9 +67,6 @@ type Config struct {
 	// is older than this, so a change made by someone else shows in the status. 0 turns
 	// the reading off.
 	UnitCheck time.Duration
-	// OpenListen: the daemon listens on an address that is not loopback. There is no
-	// authentication, so status displays say so.
-	OpenListen bool
 	// MachineName is machine.name, shown on the page.
 	MachineName string
 	// MachineLabels is machine.labels, shown in the queue.
@@ -779,7 +776,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	if q.Reservation, err = s.resv.current(ctx); err != nil {
 		return nil, err
 	}
-	q.OpenListen, q.Seq, q.Machine = s.cfg.OpenListen, seq, s.cfg.MachineName
+	q.Seq, q.Machine = seq, s.cfg.MachineName
 	q.Labels = s.cfg.MachineLabels
 	q.OutputsEnabled = s.OutputsEnabled()
 	q.StaleReads = s.staleReads(q.CurrentJob != "")

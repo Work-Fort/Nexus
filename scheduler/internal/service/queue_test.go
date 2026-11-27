@@ -263,13 +263,8 @@ func TestWaitForChange(t *testing.T) {
 func TestQueueStateForThePage(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	q, err := e.svc.Queue(ctx)
-	if err != nil || q.OpenListen {
-		t.Fatalf("a loopback daemon must not be flagged as open: %+v %v", q, err)
-	}
 	e.cfg.MachineName = "strix-1"
 	e.cfg.MachineLabels = map[string]string{"role": "head"}
-	e.cfg.OpenListen = true // as the daemon sets it when listen is not loopback
 	e.build()
 	e.add("v1", `{"image_tag":"0.35.0","flags":{"--cache-ram-bytes":"8589934592"}}`, 5, "--spans", "200", "--sleep", "1")
 	e.add("next", base, 1)
@@ -279,7 +274,6 @@ func TestQueueStateForThePage(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		eq(t, "open listen", q.OpenListen, true)
 		eq(t, "machine name", q.Machine, "strix-1")
 		eq(t, "machine labels", q.Labels["role"], "head")
 		eq(t, "installed", q.Installed, "variant")
@@ -301,7 +295,7 @@ func TestQueueStateForThePage(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	q, _ = e.svc.Queue(ctx)
+	q, _ := e.svc.Queue(ctx)
 	eq(t, "installed afterwards", q.Installed, "baseline")
 	eq(t, "baseline image", q.InstalledImage, "0.34.0")
 	if _, err := e.svc.RenderJob(ctx, "nobody"); !errors.Is(err, domain.ErrNotFound) {

@@ -287,7 +287,7 @@ func TestMCPBridge(t *testing.T) {
 		t.Errorf("cancel twice: %s", text)
 	}
 	d.WaitQueue("baseline restored after the cancel", baselineIdle)
-	if q, _, _ := m.Tool("queue_status", nil); q["installed"] != "baseline" || q["counts"].(map[string]any)["cancelled"] != 4.0 || q["open_listen"] != false {
+	if q, _, _ := m.Tool("queue_status", nil); q["installed"] != "baseline" || q["counts"].(map[string]any)["cancelled"] != 4.0 {
 		t.Errorf("queue_status: %v", q)
 	}
 }
@@ -531,7 +531,7 @@ func TestQueueControlsSurviveARestart(t *testing.T) {
 		t.Errorf("finished list: %v", first)
 	}
 	q := d.WaitQueue("baseline restored and idle", baselineIdle)
-	if q["seq"] == nil || q["open_listen"] != false {
+	if q["seq"] == nil {
 		t.Errorf("queue: %v", q)
 	}
 	if out, code := d.CLI("wait", "--seconds", "0"); code != 0 || !strings.Contains(out, `"seq"`) {

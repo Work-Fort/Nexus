@@ -881,13 +881,6 @@ func (c *Config) ValidateListen() error {
 	return nil
 }
 
-// Loopback reports whether the listen address is a loopback address.
-func (c *Config) Loopback() bool {
-	host, _, _ := net.SplitHostPort(c.Listen)
-	ip := net.ParseIP(host)
-	return host == "localhost" || (ip != nil && ip.IsLoopback())
-}
-
 // Validate checks everything the daemon needs and names the first missing or bad key.
 func (c *Config) Validate(path string) error {
 	if c.Machine.Name != "" && !ValidMachineName(c.Machine.Name) {

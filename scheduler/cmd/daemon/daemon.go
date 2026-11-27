@@ -216,7 +216,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		Policy:  cfg.Policy(), BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
-		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, OpenListen: !cfg.Loopback(), MachineName: cfg.Machine.Name, MachineLabels: cfg.Machine.Labels, NoAdoptUnlabeled: !cfg.AdoptsUnlabeled(), BaselineUnmanaged: !cfg.ManagesBaseline(),
+		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, MachineName: cfg.Machine.Name, MachineLabels: cfg.Machine.Labels, NoAdoptUnlabeled: !cfg.AdoptsUnlabeled(), BaselineUnmanaged: !cfg.ManagesBaseline(),
 		GPUSettle: cfg.GPUClocks.SettleSeconds,
 		GPUVerify: time.Duration(cfg.GPUClocks.VerifySeconds) * time.Second,
 		Usage: service.UsageConfig{Kinds: cfg.UsageToolKinds(), Location: usageZone(cfg.Usage.Timezone),
@@ -259,9 +259,6 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	ln, err := listen(ctx, cfg.Listen, cfg.ListenWait, log)
 	if err != nil {
 		return err
-	}
-	if !cfg.Loopback() {
-		log.Warn("the listen address is not loopback: there is no authentication, so the API and the page are open to anything that can reach this address", "listen", cfg.Listen)
 	}
 	if cfg.Outputs.Serve {
 		log.Warn("outputs.serve is on: the text of job logs and result files is served to anything that can reach the listen address", "listen", cfg.Listen)

@@ -397,7 +397,6 @@ export interface QueueState {
   halted?: string;
   halted_detail?: string; // what the code does not say: for engine_stop_failed, the container that could not be removed
   engine_sweeps?: ContainerSweep[]; // containers of an engine no job owned that the queue removed lately, newest first
-  open_listen: boolean;
   stale_reads?: { name: string; age_seconds: number }[]; // readings of the machine shown from an earlier look because it is slow to answer
   outputs_enabled?: boolean; // the daemon serves job logs and result files (outputs.serve)
   machine?: string; // machine.name

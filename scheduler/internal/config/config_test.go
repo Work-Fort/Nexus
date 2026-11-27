@@ -3,22 +3,19 @@ package config
 import "testing"
 
 func TestListenAddress(t *testing.T) {
-	for addr, want := range map[string]struct{ ok, loopback bool }{
-		"127.0.0.1:8377":  {true, true},
-		"localhost:8377":  {true, true},
-		"[::1]:8377":      {true, true},
-		"192.0.2.10:8377": {true, false}, // a routable address: flagged as open
-		"0.0.0.0:8377":    {true, false},
-		"[::]:8377":       {true, false},
-		":8377":           {true, false},
-		"8377":            {false, false},
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:8377":  true,
+		"localhost:8377":  true,
+		"[::1]:8377":      true,
+		"192.0.2.10:8377": true,
+		"0.0.0.0:8377":    true,
+		"[::]:8377":       true,
+		":8377":           true,
+		"8377":            false,
 	} {
 		c := &Config{Listen: addr}
-		if err := c.ValidateListen(); (err == nil) != want.ok {
+		if err := c.ValidateListen(); (err == nil) != ok {
 			t.Errorf("%s: %v", addr, err)
-		}
-		if want.ok && c.Loopback() != want.loopback {
-			t.Errorf("%s: loopback = %t", addr, c.Loopback())
 		}
 	}
 }

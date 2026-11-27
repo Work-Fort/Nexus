@@ -17,8 +17,7 @@ The bridge and the verbs run on any machine and reach the daemon at its URL
 
 **There is no authentication.** Anything that can reach the daemon's listen address can
 submit, cancel and reorder jobs. The default listen address is loopback; `listen` takes any
-`host:port`, and who can reach it is up to you. The daemon writes a warning to its log when the
-address is not loopback, and the queue state says so (`open_listen`).
+`host:port`, and who can reach it is up to you.
 
 With the optional `outputs.serve` switch on, that open API also serves the text of job logs and
 result files (see "Reading job outputs"). It is off by default, and everything that can reach the
