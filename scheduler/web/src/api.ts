@@ -1,7 +1,7 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
 import { at } from "./machine";
 
-export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; env?: Record<string, string | number>; models_dir?: string; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; worker?: { image_tag?: string; flags?: Record<string, string | true | null> }; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
+export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; env?: Record<string, string | number>; config?: Record<string, unknown>; models_dir?: string; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; worker?: { image_tag?: string; flags?: Record<string, string | true | null> }; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
 
 // The lease a job holds on a peer's main lane for its worker, in short: where it stands and how it ended.
 export interface WorkerBrief {
@@ -517,6 +517,7 @@ export interface JobDetail {
     engine_image?: string;
     server_flags?: string;
     engine_mounts?: EngineMount[];
+    engine_config?: EngineConfigFile; // for an engine that reads a config file: the file it was given
     engine_container?: string; // the container the engine ran in
     engine_stop?: string; // how it stopped: "clean", "stopped", "forced" or "failed"
     served_models?: string[];
@@ -560,7 +561,8 @@ export interface ContainerSweep {
 export interface EngineInfo {
   name: string;
   image_name: string;
-  params: "flags" | "env";
+  params: "flags" | "env" | "config_file";
+  config_file?: { container_path: string; format: string; allowed_config?: Record<string, string>; config_path_keys?: string[] };
   allowed_flags?: string[];
   model_flags?: string[];
   flag_ranges?: Record<string, [number, number]>;
@@ -609,6 +611,15 @@ export interface EngineStateRef {
   overrides?: Record<string, unknown>;
 }
 
+// The rendered config file of a job on an engine that reads one: where it is in the container, its
+// format, the sha256 of the text, and the text.
+export interface EngineConfigFile {
+  path: string;
+  format: string;
+  sha256: string;
+  text: string;
+}
+
 export interface RenderResult {
   unit: string;
   diff: string;
@@ -620,6 +631,7 @@ export interface RenderResult {
   image?: string;
   command?: string[];
   mounts?: EngineMount[];
+  config_file?: EngineConfigFile;
 }
 
 export const imageRef = (spec: ServerSpec | undefined) => (spec && typeof spec === "object" && spec.image_tag ? (spec.image_name ? `${spec.image_name}:${spec.image_tag}` : spec.image_tag) : "");

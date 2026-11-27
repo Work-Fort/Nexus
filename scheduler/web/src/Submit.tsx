@@ -27,7 +27,27 @@ function sample(rule: string): string | undefined {
 export function engineExampleFor(e: EngineInfo, tool = "TOOL"): string {
   const server: Record<string, unknown> = { engine: e.name, image_tag: "TAG" };
   if (e.models_mount === "job_dir") server.models_dir = "family/variant";
-  if (e.params === "env") {
+  if (e.params === "config_file") {
+    // one setting per allowed pattern (a * becomes "name"), nested by its dotted path
+    const config: Record<string, unknown> = {};
+    const put = (path: string, value: string) => {
+      const keys = path.split(".").map((k) => (k === "*" ? "name" : k));
+      let at = config;
+      for (const k of keys.slice(0, -1)) at = (at[k] ??= {}) as Record<string, unknown>;
+      at[keys[keys.length - 1]] = value;
+    };
+    let n = 0;
+    for (const [pattern, rule] of Object.entries(e.config_file?.allowed_config ?? {})) {
+      if (n >= 3) break;
+      const value = sample(rule);
+      if (value !== undefined) {
+        put(pattern, value);
+        n++;
+      }
+    }
+    for (const pattern of (e.config_file?.config_path_keys ?? []).slice(0, 1)) put(pattern, "path/in/models_dir");
+    server.config = config;
+  } else if (e.params === "env") {
     const env: Record<string, string> = {};
     for (const [name, rule] of Object.entries(e.allowed_env ?? {})) {
       if (Object.keys(env).length >= 3) break;
@@ -275,6 +295,16 @@ export function Submit() {
                 This daemon can also run a job on <span class="ls-mono">{e.name}</span>: write the server as an object with <span class="ls-mono">"engine": "{e.name}"</span>,{" "}
                 <span class="ls-mono">"image_tag"</span> (the tag of an image on the test machine),{" "}
                 <Show
+                  when={e.params !== "config_file"}
+                  fallback={
+                    <>
+                      <span class="ls-mono">"config"</span> (a nested object of settings, merged over the operator's defaults and written to the file the server reads; only the paths{" "}
+                      {Object.keys(e.config_file?.allowed_config ?? {}).concat(e.config_file?.config_path_keys ?? []).join(", ")}, a <span class="ls-mono">*</span> being one name; a setting is a string,
+                      a number or true/false)
+                    </>
+                  }
+                >
+                <Show
                   when={e.params === "env"}
                   fallback={
                     <>
@@ -285,6 +315,7 @@ export function Submit() {
                 >
                   <span class="ls-mono">"env"</span> (only its variables: {Object.keys(e.allowed_env ?? {}).concat(e.env_path_vars ?? []).join(", ")}
                   {(e.forbidden_env?.length ?? 0) > 0 ? `; never ${e.forbidden_env!.join(", ")}` : ""})
+                </Show>
                 </Show>
                 <Show when={e.models_mount === "job_dir"}>
                   {" "}
@@ -377,7 +408,7 @@ export function Submit() {
               </select>
               <span class="ls-muted ls-small">
                 The job's server block becomes <span class="ls-mono">{'{"engine_state": NAME}'}</span>: the daemon fills in the engine, image tag and settings of the state.
-                Add <span class="ls-mono">image_tag</span>, <span class="ls-mono">flags</span>, <span class="ls-mono">env</span>, <span class="ls-mono">models_dir</span> or{" "}
+                Add <span class="ls-mono">image_tag</span>, <span class="ls-mono">flags</span>, <span class="ls-mono">env</span>, <span class="ls-mono">config</span>, <span class="ls-mono">models_dir</span> or{" "}
                 <span class="ls-mono">memory_gib</span> next to it to override them for this job only.
               </span>
             </label>

@@ -318,6 +318,29 @@ disk:
 #     extra_mounts:
 #       - {from: tokenizer, to: /tokenizer}
 #
+#   # A third engine, for a server that reads its settings from a YAML file ("server --config
+#   # FILE") and takes no flags or environment. The job's "config" object is merged over
+#   # config_base, rendered as YAML into the job's directory and mounted read-only at
+#   # container_path; {config} in command is that path. A job may set only the settings
+#   # allowed_config names (a * is exactly one name); config_path_keys hold model paths.
+#   config_engine:
+#     params: config_file
+#     unit: nexus-config-engine
+#     image_name: localhost/example-config-engine
+#     models_root_host: /path/to/models
+#     container_port: 8731
+#     publish: ["127.0.0.1:8080:8731"]
+#     health_timeout_min: 60
+#     command: [server, --config, "{config}"]
+#     config_file: {container_path: /etc/engine/config.yaml, format: yaml}
+#     config_base:                      # the operator's defaults; any keys
+#       server: {log-level: info}
+#     allowed_config:                   # dotted path -> one rule, as allowed_env
+#       models.*.max-num-seqs: {range: [1, 16]}
+#       models.*.dtype: {pattern: "^(auto|fp8)$"}
+#       server.log-level: {pattern: "^(info|debug)$"}
+#     config_path_keys: [models.*.path] # values are paths relative to the models root
+#
 #   # An engine with a worker on another machine (README, "A job on two machines"). On the HEAD,
 #   # the engine says where its worker runs: peer is a machine of peers.list (which needs a
 #   # link address), engine the worker engine's name on that machine, port the worker's port at

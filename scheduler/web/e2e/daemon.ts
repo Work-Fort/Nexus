@@ -75,6 +75,42 @@ const ENGINE_CONFIG = `engines:
       - {from: tokenizer, to: /tokenizer}
 `;
 
+// The engines block of the configuration the config-file scene uses: one engine that reads its
+// settings from a YAML file the daemon renders (its command prints the file, as the container
+// would see it).
+const CONFIG_ENGINE_CONFIG = `engines:
+  config_engine:
+    name: config-engine
+    params: config_file
+    unit: nexus-config-engine
+    image_name: localhost/example-config-engine
+    models_root_host: /path/to/models
+    container_port: 8731
+    publish: ["127.0.0.1:8080:8731"]
+    health_timeout_min: 1
+    command: [cat, "{config}"]
+    config_file: {container_path: /etc/engine/config.yaml, format: yaml}
+    config_base:
+      server: {log-level: info, port: 8731}
+      models:
+        main: {dtype: auto, max-num-seqs: 4}
+    allowed_config:
+      models.*.max-num-seqs: {range: [1, 16]}
+      models.*.dtype: {pattern: "^(auto|fp8)$"}
+      models.*.temperature: {positive_number: true}
+      server.log-level: {pattern: "^(info|debug)$"}
+    config_path_keys: [models.*.path]
+`;
+
+// The config engine's image, and a job's server block for it: the settings merged over the base.
+export const CONFIG_ENGINE_IMAGE = "localhost/example-config-engine:v1";
+export const CONFIG_ENGINE_SERVER = {
+  engine: "config-engine",
+  image_tag: "v1",
+  config: { models: { main: { "max-num-seqs": 8, path: "family/model-Q4.gguf", temperature: 0.7 } }, server: { "log-level": "debug" } },
+  memory_gib: 64,
+};
+
 // The engine's image, as the fake machine's store lists it.
 export const ENGINE_IMAGE = "localhost/llamacpp-image:12d47ba-r2";
 
@@ -302,7 +338,7 @@ export class Daemon {
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store. outputs
   // turns on outputs.serve (the job view's Output panel).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
@@ -340,6 +376,7 @@ export class Daemon {
       // the directories of the env engine's model, as the fake machine has them under its fs/
       mkdirSync(join(machine, "fs", "path", "to", "models", "family", "variant", "tokenizer"), { recursive: true });
     }
+    if (options.configEngine) appendFileSync(join(machine, "images"), CONFIG_ENGINE_IMAGE + "\n");
     if (options.rpcPeriph || options.rpcHead) {
       // both machines have the engine's image and the worker's
       appendFileSync(join(machine, "images"), `${RPC_IMAGE}:t1\n${RPC_IMAGE}:w1\n`);
@@ -375,7 +412,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
 ${options.resources ? `  needy:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

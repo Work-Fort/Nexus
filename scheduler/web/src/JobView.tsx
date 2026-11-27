@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
-import { api, ApiError, type EngineStateRef, type EngineStateView, type JobDetail, type RenderResult } from "./api";
+import { api, ApiError, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
@@ -51,6 +51,34 @@ function Copy(props: { text: () => string; what: string }) {
       <Icons.copy />
       Copy
     </void-button>
+  );
+}
+
+// Yaml shows a rendered config file with its keys in colour.
+function Yaml(props: { text: string }) {
+  const lines = () => props.text.replace(/\n$/, "").split("\n");
+  return (
+    <pre class="ls-code" tabindex="0" role="region" aria-label="Rendered config file" data-field="config-file-text">
+      <For each={lines()}>
+        {(l) => {
+          const m = /^(\s*(?:- )?)([^:\s"][^:]*|"[^"]*"):(.*)$/.exec(l);
+          return (
+            <span class="ls-line">
+              {m ? (
+                <>
+                  {m[1]}
+                  <span class="ls-key">{m[2]}</span>
+                  <span class="ls-comment">:</span>
+                  {m[3]}
+                </>
+              ) : (
+                l
+              )}
+            </span>
+          );
+        }}
+      </For>
+    </pre>
   );
 }
 
@@ -110,6 +138,9 @@ export function JobView(props: { id: string }) {
       return `The engine state ${ref.name} changed after this job was queued (it is version ${now.hash.slice(0, 12)} now). The job keeps the settings it was given, from version ${ref.hash.slice(0, 12)}.`;
     return "";
   };
+  // the config file of a job on an engine that reads one: what the engine ran with once it ran,
+  // else what the job would be given
+  const configFile = (): EngineConfigFile | undefined => job()?.run.engine_config ?? rendered()?.config_file;
   const envEngine = () => !!(job()?.spec.server as { env?: unknown } | undefined)?.env;
   const took = () => {
     const j = job();
@@ -674,6 +705,21 @@ export function JobView(props: { id: string }) {
                     </Show>
                   </div>
                 </void-tab-panel>
+                </Show>
+                <Show when={configFile()}>
+                  <void-tab-panel tab="config" label="Config file">
+                    <div class="ls-tab" data-field="engine-config">
+                      <div class="ls-row">
+                        <span class="ls-muted ls-small">
+                          Mounted read-only at <span class="ls-mono ls-break">{configFile()!.path}</span> ({configFile()!.format}). The settings of the job merged over the operator's defaults;
+                          sha256 <span class="ls-mono ls-break" data-field="config-file-sha">{configFile()!.sha256}</span>, part of the variant.
+                        </span>
+                        <span class="ls-grow" />
+                        <Copy what="the config file" text={() => configFile()!.text} />
+                      </div>
+                      <Yaml text={configFile()!.text} />
+                    </div>
+                  </void-tab-panel>
                 </Show>
                 <void-tab-panel tab="document" label="Document">
                   <div class="ls-tab">

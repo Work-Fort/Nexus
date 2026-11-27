@@ -682,6 +682,69 @@ A job:
 - A flag given as an empty string (`"--jinja": ""`) is refused: use `true` for a flag without a
   value.
 
+### An engine configured by a file
+
+Some servers take no tuning flags or environment at all, only `server --config FILE`, with every
+serving setting inside that file. An entry with `params: config_file` renders that file from the
+job: the job's settings are part of its record and of its variant, not a file somebody switched on
+the machine by hand. The block below uses generic names ("a server that reads its settings from a
+YAML file"):
+
+```yaml
+engines:
+  config_engine:                    # the engine "config-engine"
+    params: config_file
+    unit: nexus-config-engine
+    image_name: localhost/example-config-engine
+    models_root_host: /path/to/models
+    container_port: 8731
+    publish: ["127.0.0.1:8080:8731"]
+    health_timeout_min: 60
+    command: [server, --config, "{config}"]    # {config} is container_path
+    config_file: {container_path: /etc/engine/config.yaml, format: yaml}   # yaml is the only format
+    config_base:                    # optional: the operator's defaults, any keys, any value kinds
+      server: {log-level: info}
+    allowed_config:                 # dotted path pattern -> one rule (the rules of allowed_env)
+      models.*.max-num-seqs: {range: [1, 16]}   # a * is exactly one segment, never two
+      models.*.dtype: {pattern: "^(auto|fp8)$"}
+      server.log-level: {pattern: "^(info|debug)$"}
+    config_path_keys: [models.*.path]           # values are paths relative to the models root
+```
+
+A job (or an engine state) gives a `config` object, which is deep-merged over `config_base`:
+
+```json
+{"owner": "kaz",
+ "server": {"engine": "config-engine", "image_tag": "v1",
+            "config": {"models": {"main": {"max-num-seqs": 8, "path": "family/model.bin"}}}},
+ "steps": [{"tool": "multi", "args": ["exp1"]}]}
+```
+
+- Every setting the job gives (a leaf of the object, addressed by its dotted path such as
+  `models.main.max-num-seqs`) must match an `allowed_config` pattern and pass its rule, or the job
+  is refused when it is submitted, validated or dry-run, with the path in the message. A key that
+  no pattern names (a download directory, an API key) is refused: nothing is allowed by default.
+- A setting is a string, a number or `true`/`false`; a list or `null` is refused. A key is letters,
+  digits, `_` and `-` (no `.`), the object at most 8 levels deep with at most 100 settings; a
+  value has at most 256 characters and no line break. `"config": {}` is the same as leaving it out.
+- `config_path_keys` are resolved like `env_path_vars`: relative to the models root (or the job's
+  `models_dir`), joined under `container_models` (`/models/family/model.bin`); an absolute path or
+  `..` is refused. They need no rule.
+- `nexus config check` holds `config_base` to the same rules: a value under a path an
+  `allowed_config` pattern names must pass that rule. The base may hold any other key, but the
+  rendered file is shown in the job's record, so keep secrets out of it.
+- The merged object is written as YAML with sorted keys, every string in double quotes and a fixed
+  number format, so the same settings are the same bytes. It is written to the job's results
+  directory (`engine-config.yaml`) and mounted read-only at `container_path`; `{config}` in
+  `command` is replaced by that path.
+- The file's sha256 is part of the variant's identity: two jobs with the same settings share a
+  variant, different settings are another one. An engine state with a `config` has it in its hash
+  (a job's `config` override is merged key by key; `null` removes a setting).
+- The record shows the file: `run.engine_config` (`path`, `format`, `sha256`, `text`) in the job,
+  `config_file` in the render, the "Config file" tab of the job page, `nexus status ID`, and
+  the MCP `job_get` and `job_render`. The job document takes `config` in the submit form like any
+  other field.
+
 ### The served model
 
 After the health path answers, the queue reads `/v1/models` of the engine and records the model id(s)
