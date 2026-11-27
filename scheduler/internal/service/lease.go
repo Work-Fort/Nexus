@@ -215,17 +215,20 @@ func (r *Runner) leaseWasDeferred(lease *domain.Job) bool {
 // that the names of the machines break the tie.
 const leaseTieMargin = 3 * time.Second
 
-// leaseTieBound is how long a lease may be deferred by the order of the requests. Each machine
-// measures the gap between the two requests with its own latency, so at a gap near the margin both
-// could defer; past this age only the names decide, and they are asymmetric: exactly one of the
-// two machines defers, so no deadlock lasts longer than the bound.
+// leaseTieBound is how long a stall is waited out. Each machine measures the gap between the two
+// requests with its own latency, so at a gap near the margin both could defer, and each would
+// wait for the other. When the lease and this machine's own request have both waited longer than
+// this, both sides are stuck, and only the names decide: they are asymmetric, so exactly one of the
+// two machines defers and the stall ends. A job of this machine that asked recently (a stream of
+// new jobs) never counts as stuck, so a stream cannot keep an older lease of the peer waiting.
 const leaseTieBound = time.Minute
 
 // deferByRule is the rule on one machine's side: d is the arrival of the lease minus the time its
-// own job asked for its worker (positive: the job asked first), age is how long the lease waits,
-// byName is whether this machine's name sorts before the holder's.
-func deferByRule(byName bool, d, age time.Duration) bool {
-	if age > leaseTieBound {
+// own job asked for its worker (positive: the job asked first), leaseAge is how long the lease
+// waits, jobAge how long the job's request waits, byName whether this machine's name sorts before
+// the holder's.
+func deferByRule(byName bool, d, leaseAge, jobAge time.Duration) bool {
+	if leaseAge > leaseTieBound && jobAge > leaseTieBound {
 		return byName
 	}
 	return d > leaseTieMargin || byName && d >= -leaseTieMargin
@@ -257,7 +260,7 @@ func (w *workers) deferLease(ctx context.Context, lease *domain.Job) bool {
 			asked = *wr.RequestedAt
 		}
 		// the request that was made first goes first; at the same moment the name decides
-		if deferByRule(byName, lease.SubmittedAt.Sub(asked), now.Sub(lease.SubmittedAt)) {
+		if deferByRule(byName, lease.SubmittedAt.Sub(asked), now.Sub(lease.SubmittedAt), now.Sub(asked)) {
 			return true
 		}
 	}
