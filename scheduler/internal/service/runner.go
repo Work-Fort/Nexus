@@ -264,17 +264,21 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	r.led.Start(work, r.bgSlots())
 	defer r.led.Stop(work)
-	go r.led.Heartbeat(ctx, r.cfg.Usage.heartbeat())
-	go r.led.energy.run(ctx)
-	go r.idleWatch(ctx)
+	// The helper goroutines use the store; Run returns only after they have, so the caller
+	// can close the store as soon as Run returns. (Deferred after led.Stop: runs before it.)
+	var helpers sync.WaitGroup
+	defer helpers.Wait()
+	helpers.Go(func() { r.led.Heartbeat(ctx, r.cfg.Usage.heartbeat()) })
+	helpers.Go(func() { r.led.energy.run(ctx) })
+	helpers.Go(func() { r.idleWatch(ctx) })
 	r.log.Info("runner started")
 	r.engineStartup(work)
-	go r.disk.run(ctx, r.cfg.IdlePoll)
+	helpers.Go(func() { r.disk.run(ctx, r.cfg.IdlePoll) })
 	if r.res != nil {
 		r.res.start(ctx, work)
 	}
 	if r.wk != nil {
-		go r.wk.run(ctx, work)
+		helpers.Go(func() { r.wk.run(ctx, work) })
 	}
 	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is

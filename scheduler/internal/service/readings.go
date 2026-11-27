@@ -30,7 +30,7 @@ func (s *Service) StartReadings(ctx context.Context) {
 		return
 	}
 	loop := func(every func() time.Duration, read func(context.Context)) {
-		go func() {
+		s.readingsWG.Go(func() {
 			for {
 				read(ctx)
 				select {
@@ -39,14 +39,18 @@ func (s *Service) StartReadings(ctx context.Context) {
 				case <-time.After(every()):
 				}
 			}
-		}()
+		})
 	}
 	loop(func() time.Duration { return unitTick }, s.runner.observeUnit)
 	loop(func() time.Duration { return engineProbeLoading / 2 }, s.probeEngine)
 	loop(func() time.Duration { return gpuIdleCache / 2 }, s.runner.gpuRefresh)
 	loop(func() time.Duration { return baselineTick }, func(ctx context.Context) { _ = s.knownBaseline(ctx) })
-	go s.staleWatch(ctx)
+	s.readingsWG.Go(func() { s.staleWatch(ctx) })
 }
+
+// WaitReadings blocks until the refreshers started by StartReadings have returned. Cancel
+// their context first; the store may be closed once this returns.
+func (s *Service) WaitReadings() { s.readingsWG.Wait() }
 
 // RefreshReadings makes every reading once, now. The refreshers do it in the background;
 // this is for a caller that has to see the machine as it is (a test).

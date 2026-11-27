@@ -316,6 +316,15 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	case <-t.C:
 		log.Warn("shutdown timeout waiting for the runner")
 	}
+	// The readings use the store too: wait for them (the runner's context ended them) before
+	// the store closes. They are bounded by the same timer.
+	readingsDone := make(chan struct{})
+	go func() { svc.WaitReadings(); close(readingsDone) }()
+	select {
+	case <-readingsDone:
+	case <-t.C:
+		log.Warn("shutdown timeout waiting for the readings")
+	}
 	flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	outbox.Flush(flushCtx)
 	flushCancel()

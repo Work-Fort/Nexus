@@ -189,6 +189,7 @@ type Service struct {
 	engProbing bool // a probe is under way (see engineStatus)
 
 	readingsOn atomic.Bool // StartReadings has run
+	readingsWG sync.WaitGroup // the refreshers
 
 	baseMu    sync.Mutex
 	baseTried time.Time
