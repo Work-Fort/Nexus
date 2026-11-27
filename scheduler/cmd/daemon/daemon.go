@@ -260,9 +260,6 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Outputs.Serve {
-		log.Warn("outputs.serve is on: the text of job logs and result files is served to anything that can reach the listen address", "listen", cfg.Listen)
-	}
 	srv := &http.Server{
 		Handler:           httpapi.WithMiddleware(mux, log),
 		ReadTimeout:       15 * time.Second,
