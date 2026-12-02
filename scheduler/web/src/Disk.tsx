@@ -213,6 +213,13 @@ function Partials(props: { root: DiskRoot }) {
   );
 }
 
+// ordinal writes 1 as "1st", 2 as "2nd", 11 as "11th".
+function ordinal(n: number): string {
+  const r = n % 100;
+  const suffix = r >= 11 && r <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${suffix}`;
+}
+
 // Tiering says what the daemon does by itself with the models and lists its last moves.
 function Tiering(props: { t: DiskTiering }) {
   const t = () => props.t;
@@ -243,10 +250,10 @@ function Tiering(props: { t: DiskTiering }) {
                       <td class="ls-wrap ls-mono ls-break">{u.rel}</td>
                       <td class="ls-right">{size(u.bytes)}</td>
                       <td class="ls-right ls-muted">
-                        <Rel iso={u.last_use} /> <span class="ls-small">({u.last_use_from === "job" ? "job" : "newest file"})</span>
+                        <Rel iso={u.last_use} /> <span class="ls-small">({u.last_use_from === "job" ? "job" : "file"})</span>
                       </td>
-                      <td class="ls-wrap">
-                        {u.retire_order > 0 ? `#${u.retire_order}${u.on_cold ? " (already in cold storage)" : ""}` : <span class="ls-muted">kept: {u.pin}</span>}
+                      <td class="ls-wrap" style={{ "overflow-wrap": "anywhere" }}>
+                        {u.retire_order > 0 ? `retire ${ordinal(u.retire_order)}${u.on_cold ? " (already in cold storage)" : ""}` : <span class="ls-muted">kept: {u.pin}</span>}
                       </td>
                     </tr>
                   )}
