@@ -41,12 +41,12 @@ func TestTieringIsRead(t *testing.T) {
 // An absolute keep entry under the fast root is the same as that path relative to it, and
 // container_models is read: the plan has both.
 func TestTieringKeepAbsolute(t *testing.T) {
-	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, keep: [/models/qwen3.8-27b, base/q4], container_models: /models}\n")
+	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, keep: [/models/qwen3.8-27b, base/q4]}\n")
 	if err := c.Policy().Disk.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	p, ok := c.Policy().Disk.Tier()
-	if !ok || strings.Join(p.Keep, ",") != "qwen3.8-27b,base/q4" || p.ContainerModels != "/models" {
+	if !ok || strings.Join(p.Keep, ",") != "qwen3.8-27b,base/q4" {
 		t.Errorf("plan: %+v", p)
 	}
 }
@@ -61,7 +61,6 @@ func TestTieringValidation(t *testing.T) {
 		"keep outside the fast root": {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [/modelsx/a]}", "disk.tiering.keep"},
 		"keep absolute dotdot":       {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [/models/a/../../etc]}", "disk.tiering.keep"},
 		"keep off, still checked":    {"{enabled: false, fast_root: models, cold_root: cold-models, keep: [/etc]}", "disk.tiering.keep"},
-		"container_models relative":  {"{enabled: true, fast_root: models, cold_root: cold-models, container_models: models}", "container_models"},
 		"keep dotdot":                {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [a/../../b]}", "disk.tiering.keep"},
 		"mount sudo":                 {"{enabled: true, fast_root: models, cold_root: cold-models, mount_command: [sudo, mount, /x]}", "sudo"},
 	} {
@@ -150,5 +149,31 @@ func TestTieringSourceValidation(t *testing.T) {
 	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, serve: [warm]}\n"+tierPeers)
 	if err := c.Policy().Disk.Validate(); err == nil || !strings.Contains(err.Error(), "serve") {
 		t.Errorf("serve: %v", err)
+	}
+}
+
+// The baseline server's models mount is read, with /models as the container path, and checked.
+func TestBaselineModelsMount(t *testing.T) {
+	base := func(extra string) string {
+		return "listen: 127.0.0.1:8377\nserver: {base_url: \"http://127.0.0.1:8080\"}\nbaseline: {unit_sha256: \"" + strings.Repeat("0", 64) + "\"" + extra + "}\nresults_root: /var/tmp/r\n"
+	}
+	c := load(t, base(", models_root_host: /home/u/gufo/models"))
+	if m := c.DiskSettings().BaselineModels; m.Host != "/home/u/gufo/models" || m.Container != "/models" || !m.Known() {
+		t.Errorf("mount: %+v", m)
+	}
+	if err := c.Validate(""); err != nil && strings.Contains(err.Error(), "baseline.") { // other settings are missing here
+		t.Errorf("validate: %v", err)
+	}
+	if m := load(t, base("")).DiskSettings().BaselineModels; m.Known() {
+		t.Errorf("unset: %+v", m)
+	}
+	for name, extra := range map[string]string{
+		"relative host":      ", models_root_host: models",
+		"relative container": ", models_root_host: /m, container_models: models",
+		"container root":     ", models_root_host: /m, container_models: /",
+	} {
+		if err := load(t, base(extra)).Validate(""); err == nil || !strings.Contains(err.Error(), "baseline.") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

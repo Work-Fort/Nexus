@@ -324,6 +324,12 @@ type Config struct {
 		Manage     *bool `koanf:"manage"`
 		TotalSlots int   `koanf:"total_slots"`
 		NCtx       int   `koanf:"n_ctx"`
+		// ModelsRootHost and ContainerModels: where the baseline server sees its models, the host
+		// directory mounted into its container and the path it has there (default /models; "~/" is
+		// the home directory). Optional: with them, the model paths an inline server block names
+		// are mapped to the units tiering moves; without them only host paths are.
+		ModelsRootHost  string `koanf:"models_root_host"`
+		ContainerModels string `koanf:"container_models"`
 	} `koanf:"baseline"`
 	Machine struct {
 		// Name: how this machine is called on the page and in notifications. Default: the
@@ -502,9 +508,6 @@ type Config struct {
 			// Keep: paths under the fast root that are never retired (the baseline's models);
 			// relative to it, or absolute inside it.
 			Keep []string `koanf:"keep"`
-			// ContainerModels: where the baseline server and inline server blocks see the fast
-			// root (/models, say), so that the model paths a job names map to its units.
-			ContainerModels string `koanf:"container_models"`
 			// Serve: roots ("cold", "fast") that peers of peers.accept_workers_from may read.
 			Serve []string `koanf:"serve"`
 			// Sources: peers a model may be staged from, after this machine's cold storage.
@@ -650,6 +653,7 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	def(&c.Machine.Unit, ".config/containers/systemd/gufo.container")
+	def(&c.Baseline.ContainerModels, "/models")
 	def(&c.Machine.Backup, ".local/share/nexus/gufo.container.baseline")
 	def(&c.Machine.Service, "gufo.service")
 	dur(&c.Machine.CommandTimeout, time.Minute)
@@ -987,6 +991,10 @@ func (c *Config) Validate(path string) error {
 		return missing("baseline.unit_sha256", path)
 	case !domain.ValidSHA256(c.Baseline.UnitSHA256):
 		return errors.New("config: baseline.unit_sha256 must be 64 hexadecimal digits")
+	case c.Baseline.ModelsRootHost != "" && !strings.HasPrefix(Expand(c.Baseline.ModelsRootHost), "/"):
+		return errors.New("config: baseline.models_root_host must be an absolute path (or start with ~/)")
+	case c.Baseline.ModelsRootHost != "" && (!strings.HasPrefix(c.Baseline.ContainerModels, "/") || filepath.Clean(c.Baseline.ContainerModels) != c.Baseline.ContainerModels || c.Baseline.ContainerModels == "/"):
+		return errors.New("config: baseline.container_models must be a clean absolute container path such as /models")
 	case !c.ManagesBaseline() && len(c.Engines) == 0:
 		return errors.New("config: baseline.manage is false, so the daemon can only run engine jobs: configure an engine")
 	case c.ResultsRoot == "":
@@ -1242,7 +1250,7 @@ func (c *Config) peerDataHost(name string) string {
 // DiskSettings is the disk block as the domain takes it.
 func (c *Config) DiskSettings() domain.DiskSettings {
 	t := c.Disk.Tiering
-	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep, ContainerModels: t.ContainerModels, Serve: t.Serve}}
+	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep, Serve: t.Serve}, BaselineModels: domain.ModelsMount{Host: Expand(c.Baseline.ModelsRootHost), Container: c.Baseline.ContainerModels}}
 	for _, src := range t.Sources {
 		d.Tiering.Sources = append(d.Tiering.Sources, domain.TierSourceCfg{Peer: src.Peer, Root: src.Root, Host: c.peerDataHost(src.Peer), Copy: src.Copy, TimeoutMin: src.TimeoutMin, StallMin: src.StallMin})
 	}

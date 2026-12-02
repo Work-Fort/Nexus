@@ -274,7 +274,7 @@ func TestEngineModelPathsAbsolute(t *testing.T) {
 }
 
 func TestTierServerPaths(t *testing.T) {
-	plan := domain.TierPlan{Fast: domain.DiskRoot{Name: "models", Path: "/home/u/gufo/models"}, ContainerModels: "/models"}
+	plan := domain.TierPlan{Fast: domain.DiskRoot{Name: "models", Path: "/home/u/gufo/models"}, Baseline: domain.ModelsMount{Host: "/home/u/gufo/models", Container: "/models"}}
 	flag := func(v string) domain.FlagEdit { return domain.FlagEdit{Value: v} }
 	cases := []struct {
 		name string
@@ -298,10 +298,43 @@ func TestTierServerPaths(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
-	// no container root configured: only host paths map
-	plan.ContainerModels = ""
+	// the server's models root is a directory inside the fast root: its paths keep that prefix
+	plan.Baseline = domain.ModelsMount{Host: "/home/u/gufo/models/sub", Container: "/models"}
+	if got := domain.TierServerPaths(plan, domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/models/a/b.gguf")}}); !reflect.DeepEqual(got, []string{"sub/a/b.gguf"}) {
+		t.Errorf("a root inside the fast root: %v", got)
+	}
+	// its models root is on another disk: its models are not tiered
+	plan.Baseline = domain.ModelsMount{Host: "/data/models", Container: "/models"}
+	if got := domain.TierServerPaths(plan, domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/models/a/b.gguf")}}); len(got) != 0 {
+		t.Errorf("another disk: %v", got)
+	}
+	// no mount known: only host paths map
+	plan.Baseline = domain.ModelsMount{}
 	if got := domain.TierServerPaths(plan, domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/models/a/b.gguf")}}); len(got) != 0 {
 		t.Errorf("without container_models: %v", got)
+	}
+}
+
+func TestMapModelPath(t *testing.T) {
+	mounts := []domain.ModelsMount{{Host: "/home/u/models", Container: "/models"}, {Host: "/home/u/models/extra", Container: "/more/"}}
+	for in, want := range map[string]string{
+		"/models/a/b.gguf":        "a/b.gguf",
+		"/home/u/models/a/b.gguf": "a/b.gguf",
+		"/more/c.gguf":            "extra/c.gguf",
+		"/models//a/./b.gguf":     "a/b.gguf",
+		"/models":                 "",
+		"/models/":                "",
+		"/models/../etc/x":        "",
+		"/modelsx/a":              "",
+		"/home/u/modelsx/a":       "",
+		"/elsewhere/a":            "",
+		"a/b.gguf":                "",
+		"":                        "",
+	} {
+		rel, ok := domain.MapModelPath("/home/u/models", mounts, in)
+		if rel != want || ok != (want != "") {
+			t.Errorf("%q: %q %v, want %q", in, rel, ok, want)
+		}
 	}
 }
 

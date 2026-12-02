@@ -284,7 +284,7 @@ func TestTieringPreviewWhileOff(t *testing.T) {
 		!strings.Contains(by["fresh"]["pin"].(string), "changed in the last") || by["oldest"]["bytes"] != 40.0 {
 		t.Errorf("units: %v", units)
 	}
-	if w, _ := tier["warnings"].([]any); len(w) != 1 || w[0] != "keep entry not-there matches no unit on models" {
+	if w, _ := tier["warnings"].([]any); len(w) != 2 || !strings.Contains(w[0].(string), "baseline.models_root_host is not set") || w[1] != "keep entry not-there matches no unit on models" {
 		t.Errorf("warnings: %v", tier["warnings"])
 	}
 	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "tiering warning: keep entry not-there matches no unit on models") || !strings.Contains(out, "tiering is off; preview") || !strings.Contains(out, "retire #1") || !strings.Contains(out, "kept: changed in the last") {

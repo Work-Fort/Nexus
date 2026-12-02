@@ -29,6 +29,13 @@ baseline:
   # What /props must report after the baseline is restored.
   total_slots: 4
   n_ctx: 204800
+  # Where the baseline server sees its models (optional, needed for disk.tiering): the host
+  # directory mounted into its container ("~/" is the home directory) and the path it has there
+  # (default /models). A job's inline server block names a model by that container path; with
+  # these the daemon maps it to the model's unit (for the pin, staging and last use). Without
+  # them only host paths under the fast root are mapped, and the Disk tab says so.
+  # models_root_host: ~/.local/share/gufo/models
+  # container_models: /models
 
 machine:
   # How the page header and the notifications name this machine (the "machine" field of every
@@ -271,8 +278,6 @@ disk:
 #  # mounted by hand: while it is not mounted a step fails disk_unavailable and nothing is
 #  # removed from the fast disk; mount_command (an argv, no shell, never sudo, 60 seconds,
 #  # run once, then the volume is looked at again) may mount it.
-#  # container_models: where the baseline server and inline server blocks see the fast root (/models, say):
-#  # a flag or variable value under it names a model, for the pin, staging and last use.
 #  # keep lists paths under the fast root that are never retired, such as the models of the
 #  # baseline server, which the daemon cannot know.
 #  tiering: {enabled: true, fast_root: models, cold_root: cold-models, settle_min: 15, keep: [base-model/q4]}

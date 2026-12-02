@@ -158,9 +158,6 @@ func (t *tierer) loadUse(ctx context.Context) map[string]time.Time {
 // no unit on <root>"), logging a changed list once. The fast root is listed at most once a
 // minute; units, when given, is the listing the caller already has.
 func (t *tierer) keepWarnings(ctx context.Context, units []domain.TierUnit, have bool) []string {
-	if len(t.plan.Keep) == 0 {
-		return []string{}
-	}
 	t.kmu.Lock()
 	defer t.kmu.Unlock()
 	if !have && t.kw != nil && t.now().Sub(t.kwAt) < time.Minute {
@@ -172,8 +169,14 @@ func (t *tierer) keepWarnings(ctx context.Context, units []domain.TierUnit, have
 			return []string{}
 		}
 	}
-	_, missing := domain.TierNeeded(units, t.plan.Keep)
 	out := []string{}
+	if !t.plan.Baseline.Known() {
+		out = append(out, "baseline.models_root_host is not set, so a model path an inline server block names inside its container is not mapped to a unit (host paths are)")
+	}
+	var missing []string
+	if len(t.plan.Keep) > 0 {
+		_, missing = domain.TierNeeded(units, t.plan.Keep)
+	}
 	for _, k := range missing {
 		out = append(out, fmt.Sprintf("keep entry %s matches no unit on %s", k, t.plan.Fast.Name))
 	}

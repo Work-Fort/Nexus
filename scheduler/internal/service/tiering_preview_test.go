@@ -72,7 +72,7 @@ func (f *tierFix) inlineJob(state domain.JobState, model string, started, finish
 
 func (f *tierFix) offTierer() *tierer {
 	f.pol.Disk.Tiering.Enabled = false
-	f.pol.Disk.Tiering.ContainerModels = "/models"
+	f.pol.Disk.BaselineModels = domain.ModelsMount{Host: f.fast, Container: "/models"}
 	return newTierer(Config{Policy: f.pol, Now: func() time.Time { return f.now }},
 		Deps{Store: f.store, Machine: f.mach, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, f.tier.disk, newChanges())
 }
@@ -139,7 +139,7 @@ func TestTierInlineServerBlockIsStagedAndPinned(t *testing.T) {
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.fast, "have/w.bin", 10)
 	f.put(f.cold, "gone/w.bin", 30)
-	f.pol.Disk.Tiering.ContainerModels = "/models"
+	f.pol.Disk.BaselineModels = domain.ModelsMount{Host: f.fast, Container: "/models"}
 	tr := newTierer(Config{Policy: f.pol, Now: func() time.Time { return f.now }},
 		Deps{Store: f.store, Machine: f.mach, Notifier: f.note, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, f.tier.disk, newChanges())
 	tr.poll = time.Hour
@@ -160,5 +160,22 @@ func TestTierInlineServerBlockIsStagedAndPinned(t *testing.T) {
 	missing := f.inlineJob(domain.JobPending, "nowhere", nil, nil)
 	if err := tr.stage(f.ctx, missing); err == nil {
 		t.Error("a model that is nowhere did not fail")
+	}
+}
+
+// Without baseline.models_root_host the daemon cannot map an inline block's container paths: it
+// says so, once, and guesses nothing.
+func TestTierWarnsWithoutTheBaselineMount(t *testing.T) {
+	f := newTierFix(t, 100*domain.GiB)
+	f.put(f.fast, "a/w.bin", 10)
+	f.pol.Disk.Tiering.Enabled = false
+	tr := newTierer(Config{Policy: f.pol, Now: func() time.Time { return f.now }},
+		Deps{Store: f.store, Machine: f.mach, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, f.tier.disk, newChanges())
+	st := tr.status(f.ctx)
+	if len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "baseline.models_root_host is not set") {
+		t.Errorf("warnings: %v", st.Warnings)
+	}
+	if got := tr.needs(f.inlineJob(domain.JobPending, "a", nil, nil).Spec.Server); got != nil {
+		t.Errorf("a container path was guessed: %v", got)
 	}
 }

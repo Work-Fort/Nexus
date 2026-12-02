@@ -78,6 +78,9 @@ type DiskSettings struct {
 	ScanMinutes int
 	// Tiering moves models between a fast root and a cold root by itself (see tier.go).
 	Tiering DiskTiering
+	// BaselineModels is where the baseline server (and the inline server blocks, which are variants
+	// of it) sees its models: baseline.models_root_host and baseline.container_models.
+	BaselineModels ModelsMount
 }
 
 // Enabled reports whether anything is watched.

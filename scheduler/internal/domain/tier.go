@@ -68,9 +68,6 @@ type DiskTiering struct {
 	// know) that are never retired; each maps to its unit by the unit rule. An absolute path under
 	// the fast root is the same as that path relative to it.
 	Keep []string
-	// ContainerModels is where the baseline server and an inline server block see the fast root
-	// (a container path such as /models): a flag or variable value under it names a model.
-	ContainerModels string
 }
 
 // TierSourceCfg is one entry of disk.tiering.sources: a peer's cold or fast root and the copy
@@ -167,7 +164,7 @@ type TierPlan struct {
 	Settle           time.Duration
 	MountCommand     []string
 	Keep             []string
-	ContainerModels  string
+	Baseline         ModelsMount
 	Serve            []string
 	Sources          []TierSourceCfg
 }
@@ -203,7 +200,7 @@ func (d DiskSettings) TierPlan() (TierPlan, bool) {
 	p.Settle = d.Tiering.Settle()
 	p.MountCommand = d.Tiering.MountCommand
 	p.Keep = NormalizeKeep(p.Fast.Path, d.Tiering.Keep)
-	p.ContainerModels = d.Tiering.ContainerModels
+	p.Baseline = d.BaselineModels
 	p.Serve = d.Tiering.Serve
 	p.Sources = d.Tiering.Sources
 	return p, ok1 && ok2
@@ -293,9 +290,6 @@ func (d DiskSettings) validateTiering() error {
 	}
 	if err := validateKeep(f.Path, t.Keep); err != nil {
 		return err
-	}
-	if t.ContainerModels != "" && (!strings.HasPrefix(t.ContainerModels, "/") || path.Clean(t.ContainerModels) != strings.TrimSuffix(t.ContainerModels, "/") || t.ContainerModels == "/") {
-		return fmt.Errorf("disk.tiering.container_models: %q must be a clean absolute container path such as /models", t.ContainerModels)
 	}
 	for _, r := range t.Serve {
 		if r != "cold" && r != "fast" {
@@ -729,25 +723,53 @@ type TierPreviewUnit struct {
 	OnCold bool `json:"on_cold"`
 }
 
+// ModelsMount says where a server sees the models: the host directory mounted into its
+// container, and the container path it is mounted at. The zero value says nothing is known.
+type ModelsMount struct {
+	Host, Container string
+}
+
+// Known reports whether both are set.
+func (m ModelsMount) Known() bool { return m.Host != "" && m.Container != "" }
+
+// MapModelPath maps a path a job names to a path relative to fastRoot: a container path under
+// the mount's Container is taken to Host plus the rest, and a host path (so mapped, or as given)
+// that is under fastRoot is made relative to it. Anything else, a relative path, one with "..",
+// or one outside the fast root (a model on another disk), is not a unit's: ok is false.
+func MapModelPath(fastRoot string, mounts []ModelsMount, v string) (rel string, ok bool) {
+	if !strings.HasPrefix(v, "/") || strings.Contains(v, "/../") || strings.HasSuffix(v, "/..") {
+		return "", false
+	}
+	c := path.Clean(v)
+	host := c
+	for _, m := range mounts {
+		if !m.Known() {
+			continue
+		}
+		cont := strings.TrimSuffix(m.Container, "/")
+		if strings.HasPrefix(c, cont+"/") {
+			host = path.Join(m.Host, strings.TrimPrefix(c, cont+"/"))
+			break
+		}
+	}
+	root := strings.TrimSuffix(fastRoot, "/")
+	if root == "" || !strings.HasPrefix(host, root+"/") {
+		return "", false
+	}
+	rel = strings.TrimPrefix(host, root+"/")
+	return rel, ValidTierRel(rel)
+}
+
 // TierServerPaths lists the paths, relative to the fast root, that a job's inline server block
 // (the baseline server, no engine) names: every flag and environment value that is an absolute
-// path under the container's models root (plan.ContainerModels) or under the fast root itself.
-// Sorted, without repeats. Values that are not such paths (numbers, names) are left out.
+// path MapModelPath maps through the baseline's models mount to a place under the fast root.
+// Sorted, without repeats. Values that are not such paths (numbers, names, models on other
+// disks) are left out.
 func TierServerPaths(p TierPlan, s ServerSpec) []string {
 	set := map[string]bool{}
 	add := func(v string) {
-		if !strings.HasPrefix(v, "/") {
-			return
-		}
-		c := path.Clean(v)
-		for _, root := range []string{p.ContainerModels, p.Fast.Path} {
-			root = strings.TrimSuffix(root, "/")
-			if root != "" && strings.HasPrefix(c, root+"/") {
-				if rel := strings.TrimPrefix(c, root+"/"); ValidTierRel(rel) {
-					set[rel] = true
-				}
-				return
-			}
+		if rel, ok := MapModelPath(p.Fast.Path, []ModelsMount{p.Baseline}, v); ok {
+			set[rel] = true
 		}
 	}
 	for _, f := range s.Flags {

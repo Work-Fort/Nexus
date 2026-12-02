@@ -1117,7 +1117,7 @@ test("screens tiering preview", async ({ browser }) => {
       await expect(page.locator("void-nav-bar")).toContainText("nexus");
       const card = page.locator("[data-card='disk-tiering']");
       await expect(card).toContainText("Tiering is off");
-      await expect(card.locator("[data-field='tiering-warning']")).toContainText("keep entry");
+      await expect(card.locator("[data-field='tiering-warning']").filter({ hasText: "keep entry" })).toBeVisible();
       await expect(card.locator("tr[data-unit='example-model-mini'][data-order='1']")).toBeVisible();
       await expect(card.locator("tr[data-unit='bge-m3']")).toContainText("named in disk.tiering.keep");
       await expect(card.locator("tr[data-unit='fresh-download']")).toContainText("changed in the last");
