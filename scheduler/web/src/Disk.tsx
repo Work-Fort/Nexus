@@ -220,7 +220,7 @@ function Tiering(props: { t: DiskTiering }) {
     <Panel card="disk-tiering" title="Tiering" meta={<span class="ls-mono">{t().fast_root} → {t().cold_root}</span>} flush>
       <p class="ls-muted ls-small ls-pad" data-field="tiering-words">
         When a step's disk check would fail, the least recently used models that no job needs move from <span class="ls-mono">{t().fast_root}</span> to{" "}
-        <span class="ls-mono">{t().cold_root}</span>; before a job starts, the models its engine needs are copied back. A model is {t().unit_depth === 1 ? "the entry" : `${t().unit_depth} path segments`} under a root. Every copy is checked by the sha256 of its files before the original is removed.
+        <span class="ls-mono">{t().cold_root}</span>; before a job starts, the models its engine needs are copied back. What moves is a file under a root, a variant directory in a model directory, a model directory of files only, or a split GGUF set; a unit with a file changed in the last {t().settle_min} minutes stays. Every copy is checked by the sha256 of its files, against the manifest beside the model in cold storage, before the original is removed.{t().mount_command ? " Cold storage is mounted by a command when it is not mounted." : " When cold storage is not mounted nothing is moved and the step fails with disk_unavailable."}
       </p>
       <Show when={t().recent_moves.length > 0} fallback={<p class="ls-muted ls-pad" data-field="tiering-none">Nothing has been moved yet.</p>}>
         <void-table class="ls-table ls-disk-table" data-field="tiering-moves">

@@ -392,7 +392,8 @@ export interface Staging {
 export interface DiskTiering {
   fast_root: string;
   cold_root: string;
-  unit_depth: number;
+  settle_min: number; // minutes a unit must be unchanged before it is retired
+  mount_command: boolean; // a command mounts cold storage when it is not mounted
   recent_moves: ModelMove[]; // the last 20, oldest first
 }
 export interface DiskStatus {
