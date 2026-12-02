@@ -571,8 +571,8 @@ lowercase letters, digits and `-`. Each entry has its own unit, image, port, mod
 - `volumes`, `service`, `environment`, `companions` are refused: a job cannot add a mount or an
   environment variable to the engine.
 - `"server": {"engine": ...}` is for the main lane. A background job and a state (see "States")
-  cannot use it: "states support only gufo for now". See "Engine states" for named settings of an
-  engine that a job can refer to.
+  cannot use it: `nexus state set` points to the `engine-state` command instead. See "Engine states" for
+  named settings of an engine that a job can refer to.
 
 The run record has `engine`, `engine_image` (the image reference), `image_id` and `server_flags`:
 the llama-server command line the job ran with (`llama-server --host 0.0.0.0 --port 8080

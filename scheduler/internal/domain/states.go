@@ -113,7 +113,7 @@ func ParseStateDoc(raw []byte, p *Policy) (string, ServerSpec, error) {
 			more = append(more, `server: a state serves; "stopped" is for jobs`)
 		}
 		if server.Engine != "" {
-			more = append(more, "server: states support only gufo for now")
+			more = append(more, "server: a state keeps the settings of the gufo server; an engine's settings are kept by an engine state: use the engine-state command (nexus engine-state set NAME FILE)")
 		}
 		if server.Any {
 			more = append(more, `server: a state serves; "any" is for background jobs`)

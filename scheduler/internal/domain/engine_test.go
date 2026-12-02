@@ -226,7 +226,7 @@ func TestModelRelPaths(t *testing.T) {
 
 func TestStatesTakeNoEngine(t *testing.T) {
 	_, _, err := domain.ParseStateDoc([]byte(`{"description":"d","server":`+engineExample+`}`), testkit.Policy(8080))
-	if err == nil || !strings.Contains(err.Error(), "states support only gufo for now") {
+	if err == nil || !strings.Contains(err.Error(), "use the engine-state command (nexus engine-state set NAME FILE)") {
 		t.Errorf("a state with an engine: %v", err)
 	}
 }
