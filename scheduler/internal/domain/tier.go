@@ -651,7 +651,7 @@ type TierPreviewUnit struct {
 	Bytes    int64     `json:"bytes"`
 	LastUse  time.Time `json:"last_use"`
 	LastFrom string    `json:"last_use_from"` // "job" when a job used it, else "files" (its newest file)
-	// Pin is why it is not retired ("needed by a job", "kept by disk.tiering.keep", "held by a
+	// Pin is why it is not retired ("needed by a job", "named in disk.tiering.keep", "held by a
 	// peer", "changed in the last N minutes"), empty when it may be.
 	Pin string `json:"pin"`
 	// RetireOrder is 1 for the unit retired first, 0 when it is not a candidate.

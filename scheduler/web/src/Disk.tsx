@@ -233,7 +233,7 @@ function Tiering(props: { t: DiskTiering }) {
                   <th>Unit</th>
                   <th class="ls-right">Size</th>
                   <th class="ls-right">Last use</th>
-                  <th>Retire order / kept because</th>
+                  <th>Status</th>
                 </tr>
               </thead>
               <tbody>

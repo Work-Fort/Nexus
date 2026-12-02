@@ -248,3 +248,48 @@ func TestTieringStageFromAPeer(t *testing.T) {
 		t.Errorf("a hold is left: %v", h)
 	}
 }
+
+// With tiering off but both roots set, the disk status, the command line and the page preview
+// what it would do: the units, why they are kept and the order the rest would be retired in. No
+// copy, rename or removal runs and the files stay where they are.
+func TestTieringPreviewWhileOff(t *testing.T) {
+	d, fast, cold := tierDaemonWith(t, NewDaemonDir(t), "{enabled: false, fast_root: models, cold_root: cold-models}", "")
+	tierPut(t, fast, "oldest/w.bin", 40, true)
+	tierPut(t, fast, "newer/w.bin", 40, true)
+	must(t, os.Chtimes(filepath.Join(fast, "newer/w.bin"), time.Now().Add(-24*time.Hour), time.Now().Add(-24*time.Hour)))
+	tierPut(t, fast, "fresh/w.bin", 40, false)
+	tierPut(t, cold, "elsewhere/w.bin", 30, false)
+	d.Start()
+
+	_, disk := d.API("GET", "/v1/disk", "")
+	tier, _ := disk["tiering"].(map[string]any)
+	if tier == nil || tier["preview"] != true {
+		t.Fatalf("no preview in /v1/disk: %v", disk["tiering"])
+	}
+	units, _ := tier["units"].([]any)
+	by := map[string]map[string]any{}
+	var order []string
+	for _, u := range units {
+		m := u.(map[string]any)
+		by[m["rel"].(string)] = m
+		order = append(order, m["rel"].(string))
+	}
+	if len(units) != 3 || order[0] != "oldest" || order[1] != "newer" || order[2] != "fresh" {
+		t.Fatalf("units in order: %v", order)
+	}
+	if by["oldest"]["retire_order"] != 1.0 || by["newer"]["retire_order"] != 2.0 || by["fresh"]["retire_order"] != 0.0 ||
+		!strings.Contains(by["fresh"]["pin"].(string), "changed in the last") || by["oldest"]["bytes"] != 40.0 {
+		t.Errorf("units: %v", units)
+	}
+	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "tiering is off; preview") || !strings.Contains(out, "retire #1") || !strings.Contains(out, "kept: changed in the last") {
+		t.Errorf("disk: %d %s", code, out)
+	}
+	for _, p := range []string{"oldest/w.bin", "newer/w.bin", "fresh/w.bin"} {
+		if !exists(filepath.Join(fast, p)) || exists(filepath.Join(cold, p)) {
+			t.Errorf("%s moved", p)
+		}
+	}
+	if log := d.Machine("tier"); strings.TrimSpace(log) != "" {
+		t.Errorf("the preview ran something:\n%s", log)
+	}
+}

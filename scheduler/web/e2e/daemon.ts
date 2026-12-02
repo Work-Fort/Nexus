@@ -150,7 +150,7 @@ const GiB = 2 ** 30;
 
 // The disk block of the tiering scene: a fast models root (the llama-server engine's) and a cold
 // one, each on a volume, and the daemon moving models between them by itself.
-const tierDiskConfig = (dir: string) => `disk:
+const tierDiskConfig = (dir: string, off = false) => `disk:
   volumes:
     - {name: fast, path: ${dir}/vol-fast, min_free_gib: 100}
     - {name: cold, path: ${dir}/vol-cold, min_free_gib: 100}
@@ -158,7 +158,7 @@ const tierDiskConfig = (dir: string) => `disk:
     - {name: models, path: ${dir}/fast-models, volume: fast}
     - {name: cold-models, path: ${dir}/cold-models, volume: cold}
   scan_minutes: 15
-  tiering: {enabled: true, fast_root: models, cold_root: cold-models, serve: [cold, fast]}
+  tiering: {enabled: ${!off}, fast_root: models, cold_root: cold-models, serve: [cold, fast]${off ? ", keep: [bge-m3/model.safetensors]" : ""}}
 peers:
   accept_workers_from: [127.0.0.1]
 `;
@@ -383,7 +383,7 @@ export class Daemon {
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store. outputs
   // turns on outputs.serve (the job view's Output panel).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
@@ -458,7 +458,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : options.tier ? tierDiskConfig(d.dir) : ""}${options.tier ? ENGINE_CONFIG.replace("models_root_host: /path/to/models", `models_root_host: ${d.dir}/fast-models`) : options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : options.tier ? tierDiskConfig(d.dir, options.tierOff) : ""}${options.tier ? ENGINE_CONFIG.replace("models_root_host: /path/to/models", `models_root_host: ${d.dir}/fast-models`) : options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
 ${options.resources ? `  needy:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

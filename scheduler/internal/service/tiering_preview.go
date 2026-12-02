@@ -29,7 +29,7 @@ func (t *tierer) preview(ctx context.Context) *domain.TierStatus {
 	}
 	held, _ := domain.TierNeeded(units, t.plan.Keep)
 	for _, u := range held {
-		pins[u.Rel] = "kept by disk.tiering.keep"
+		pins[u.Rel] = "named in disk.tiering.keep"
 	}
 	onCold := map[string]bool{}
 	if coldFiles, err := t.mover.Files(ctx, t.plan.Cold.Path); err == nil {
