@@ -28,6 +28,16 @@ type tierMach struct {
 	unmounted map[string]bool
 }
 
+// Mount is the fake's, and it also mounts the cold volume of this wrapper when the fake's
+// mount.ok switch is on.
+func (m *tierMach) Mount(ctx context.Context, argv []string) error {
+	err := m.Machine.Mount(ctx, argv)
+	if err == nil {
+		delete(m.unmounted, volCold)
+	}
+	return err
+}
+
 func (m *tierMach) Free(_ context.Context, paths []string) ([]domain.VolumeFree, error) {
 	out := make([]domain.VolumeFree, len(paths))
 	for i, p := range paths {
@@ -156,7 +166,7 @@ func (f *tierFix) job(state domain.JobState, models ...string) *domain.Job {
 		if i == 1 {
 			name = "--draft-model"
 		}
-		flags[name] = domain.FlagEdit{Value: m + "/file.gguf"}
+		flags[name] = domain.FlagEdit{Value: m + "/w.bin"}
 	}
 	return f.jobWith(state, flags)
 }
@@ -193,12 +203,45 @@ func (f *tierFix) flag(name string) {
 	}
 }
 
+// setAge makes every file under root/rel, and the directories, that old (the files' times
+// decide what a unit's last use is when no job has used it).
 func (f *tierFix) setAge(root, rel string, age time.Duration) {
 	f.t.Helper()
 	at := f.now.Add(-age)
+	_ = filepath.WalkDir(filepath.Join(root, rel), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if e := os.Chtimes(p, at, at); e != nil {
+				f.t.Fatal(e)
+			}
+		}
+		return nil
+	})
 	if err := os.Chtimes(filepath.Join(root, rel), at, at); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// tierLines is the log of the fake machine's operations, whole lines.
+func (f *tierFix) tierLines() []string {
+	b, _ := os.ReadFile(filepath.Join(f.fakeDir, "tier"))
+	var out []string
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// logHas counts the lines of the operations log that start with prefix.
+func (f *tierFix) logHas(prefix string) int {
+	n := 0
+	for _, l := range f.tierLines() {
+		if strings.HasPrefix(l, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 // threeModels puts a, b and c on the fast disk, 40 bytes each, on a volume where one
@@ -214,14 +257,6 @@ func threeModels(t *testing.T) *tierFix {
 
 var stepDisk = &domain.StepDisk{Volume: "fast", ExpectGiB: 0.1}
 
-func names(es []domain.TierEntry) string {
-	var out []string
-	for _, e := range es {
-		out = append(out, e.Rel)
-	}
-	return strings.Join(out, ",")
-}
-
 // A step whose disk check fails retires the least recently used model that no job needs,
 // copies it first and removes it last, and the step then passes.
 func TestTierGuardRetiresLeastRecentlyUsed(t *testing.T) {
@@ -235,8 +270,8 @@ func TestTierGuardRetiresLeastRecentlyUsed(t *testing.T) {
 	if f.exists(f.fast, "a") || !f.exists(f.fast, "b") || !f.exists(f.fast, "c") || !f.exists(f.cold, "a/w.bin") {
 		t.Errorf("fast has a:%v b:%v c:%v, cold has a:%v", f.exists(f.fast, "a"), f.exists(f.fast, "b"), f.exists(f.fast, "c"), f.exists(f.cold, "a/w.bin"))
 	}
-	if got := strings.Join(f.tierLog(), " "); got != "copy rename rename remove" {
-		t.Errorf("operations: %s (the copy goes first, the removal last)", got)
+	if got := strings.Join(f.tierLog(), " "); got != "copy sums rename rename remove" {
+		t.Errorf("operations: %s (the copy goes first, then its check, the removal last)", got)
 	}
 	if f.exists(f.cold, "a"+domain.TierSuffixTmp) || f.exists(f.fast, "a"+domain.TierSuffixDel) {
 		t.Error("a temporary name was left")
@@ -249,7 +284,7 @@ func TestTierGuardRetiresLeastRecentlyUsed(t *testing.T) {
 	if got.Run.Staging != nil {
 		t.Errorf("staging was left on the job: %+v", got.Run.Staging)
 	}
-	if st := f.tier.status(f.ctx); st == nil || len(st.Recent) != 1 || st.Recent[0].Unit != "a" || st.FastRoot != "models" || st.UnitDepth != 1 {
+	if st := f.tier.status(f.ctx); st == nil || len(st.Recent) != 1 || st.Recent[0].Unit != "a" || st.FastRoot != "models" || st.SettleMin != 15 || st.Mounts {
 		t.Errorf("status: %+v", st)
 	}
 	if n := f.note.got(); len(n) != 1 || !strings.Contains(n[0], "retired to cold storage: a") {
@@ -262,7 +297,7 @@ func TestTierStampDecidesOverFileAge(t *testing.T) {
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour) // the oldest files, but a job used it a minute ago
 	f.setAge(f.fast, "b", 4*time.Hour)
-	f.tier.stamp(f.ctx, &domain.Job{Spec: domain.JobSpec{Server: domain.ServerSpec{Engine: domain.EngineLlamaServer, Flags: map[string]domain.FlagEdit{"--model": {Value: "a/file.gguf"}}}}})
+	f.tier.stamp(f.ctx, &domain.Job{Spec: domain.JobSpec{Server: domain.ServerSpec{Engine: domain.EngineLlamaServer, Flags: map[string]domain.FlagEdit{"--model": {Value: "a/w.bin"}}}}})
 	job := f.job(domain.JobRunning, "c")
 	if code, detail := f.tier.guard(f.ctx, job, stepDisk); code != "" {
 		t.Fatalf("guard: %s %s", code, detail)
@@ -301,14 +336,14 @@ func TestTierNeverRetiresWhatAJobNeeds(t *testing.T) {
 	}
 }
 
-// What changed in the last ten minutes is not touched: a download may still be adding files.
+// A unit with a file changed within settle_min is not touched: a download may still be adding files.
 func TestTierLeavesRecentlyChangedAlone(t *testing.T) {
 	f := threeModels(t)
 	for _, m := range []string{"a", "b", "c"} {
 		f.setAge(f.fast, m, time.Minute)
 	}
 	code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "z"), stepDisk)
-	if code != domain.CodeDiskLow || !strings.Contains(detail, "3 changed in the last 10 minutes") {
+	if code != domain.CodeDiskLow || !strings.Contains(detail, "3 with a file changed in the last 15 minutes") {
 		t.Errorf("guard: %s %q", code, detail)
 	}
 	if len(f.tierLog()) != 0 {
@@ -417,7 +452,7 @@ func TestTierColdVolume(t *testing.T) {
 	g := threeModels(t)
 	g.mach.unmounted[volCold] = true
 	code, detail = g.tier.guard(g.ctx, g.job(domain.JobRunning, "z"), stepDisk)
-	if code != domain.CodeDiskUnavailable || detail != "cold: not mounted at /vol-cold" || len(g.tierLog()) != 0 {
+	if code != domain.CodeDiskUnavailable || !strings.HasPrefix(detail, "cold: not mounted at /vol-cold") || !strings.Contains(detail, "no mount command") || len(g.tierLog()) != 0 {
 		t.Errorf("unmounted: %s %q %v", code, detail, g.tierLog())
 	}
 }
@@ -435,7 +470,7 @@ func TestTierStageFromCold(t *testing.T) {
 	if !f.exists(f.fast, "gone/w.bin") || !f.exists(f.cold, "gone/w.bin") || f.exists(f.fast, "gone"+domain.TierSuffixTmp) {
 		t.Error("the model was not staged cleanly")
 	}
-	if got := strings.Join(f.tierLog(), " "); got != "copy rename" {
+	if got := strings.Join(f.tierLog(), " "); got != "copy sums rename" {
 		t.Errorf("operations: %s", got)
 	}
 	if len(job.Run.Moves) != 1 || job.Run.Moves[0].Direction != domain.MoveStage || job.Run.Moves[0].Unit != "gone" || job.Run.Moves[0].Bytes != 30 {
@@ -448,7 +483,7 @@ func TestTierStageFromCold(t *testing.T) {
 		t.Errorf("notices: %v", n)
 	}
 	// everything is there now: a second stage runs nothing
-	if err := f.tier.stage(f.ctx, job); err != nil || len(f.tierLog()) != 2 {
+	if err := f.tier.stage(f.ctx, job); err != nil || len(f.tierLog()) != 3 {
 		t.Errorf("second stage: %v %v", err, f.tierLog())
 	}
 }
@@ -530,7 +565,7 @@ func TestTierStageVerifyFailure(t *testing.T) {
 func TestTierNeeds(t *testing.T) {
 	f := newTierFix(t, 100*domain.GiB)
 	spec := f.job(domain.JobPending, "x", "y").Spec.Server
-	if got := strings.Join(f.tier.needs(spec), ","); got != "x,y" {
+	if got := strings.Join(f.tier.needs(spec), ","); got != "x/w.bin,y/w.bin" {
 		t.Errorf("needs: %s", got)
 	}
 	if got := f.tier.needs(domain.ServerSpec{}); got != nil {
@@ -548,39 +583,42 @@ func TestTierNeeds(t *testing.T) {
 // What a stop in the middle of a move left is resolved before the queue starts.
 func TestTierRecover(t *testing.T) {
 	f := newTierFix(t, 100*domain.GiB)
+	tmp, del := domain.TierSuffixTmp, domain.TierSuffixDel
 	// an unfinished copy on either side
-	f.put(f.fast, "half"+domain.TierSuffixTmp+"/w.bin", 5)
-	f.put(f.cold, "half2"+domain.TierSuffixTmp+"/w.bin", 5)
-	// a removal begun, cold storage has the model: finished
-	f.put(f.fast, "done"+domain.TierSuffixDel+"/w.bin", 5)
+	f.put(f.fast, "half/w.bin"+tmp, 5)
+	f.put(f.cold, "half2/w.bin"+tmp, 5)
+	// a removal begun, cold storage has the file: finished
+	f.put(f.fast, "done/w.bin"+del, 5)
 	f.put(f.cold, "done/w.bin", 5)
-	// a removal begun, the model nowhere else: put back
-	f.put(f.fast, "back"+domain.TierSuffixDel+"/w.bin", 5)
-	// a removal begun while the model is on the fast disk too and not in cold storage: left alone
+	// a removal begun, the file nowhere else: put back
+	f.put(f.fast, "back/w.bin"+del, 5)
+	// a removal begun while the file is on the fast disk too and not in cold storage: left alone
 	f.put(f.fast, "odd/w.bin", 5)
-	f.put(f.fast, "odd"+domain.TierSuffixDel+"/w.bin", 5)
+	f.put(f.fast, "odd/w.bin"+del, 5)
 	// ordinary models stay
 	f.put(f.fast, "keep/w.bin", 5)
 	f.tier.recover(f.ctx)
 	for rel, want := range map[string]bool{
-		"half" + domain.TierSuffixTmp: false, "done" + domain.TierSuffixDel: false, "back" + domain.TierSuffixDel: false, "back/w.bin": true,
-		"odd/w.bin": true, "odd" + domain.TierSuffixDel + "/w.bin": true, "keep/w.bin": true,
+		"half": false, "done": false, "back/w.bin" + del: false, "back/w.bin": true,
+		"odd/w.bin": true, "odd/w.bin" + del: true, "keep/w.bin": true,
 	} {
 		if got := f.exists(f.fast, rel); got != want {
 			t.Errorf("fast %s: %v, want %v", rel, got, want)
 		}
 	}
-	if f.exists(f.cold, "half2"+domain.TierSuffixTmp) || !f.exists(f.cold, "done/w.bin") {
+	if f.exists(f.cold, "half2") || !f.exists(f.cold, "done/w.bin") {
 		t.Error("the cold side is wrong")
 	}
 	// with cold storage not mounted a removal that was begun is left alone, an unfinished copy
-	// on the fast disk still goes
+	// on the fast disk still goes, and the mount command is never run by recovery
 	g := newTierFix(t, 100*domain.GiB)
-	g.put(g.fast, "half"+domain.TierSuffixTmp+"/w.bin", 5)
-	g.put(g.fast, "d"+domain.TierSuffixDel+"/w.bin", 5)
+	g.pol.Disk.Tiering.MountCommand = []string{"mount", "/x"}
+	g.tier = newTierer(Config{Policy: g.pol, Now: func() time.Time { return g.now }}, Deps{Store: g.store, Machine: g.mach, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, g.tier.disk, newChanges())
+	g.put(g.fast, "half/w.bin"+tmp, 5)
+	g.put(g.fast, "d/w.bin"+del, 5)
 	g.mach.unmounted[volCold] = true
 	g.tier.recover(g.ctx)
-	if g.exists(g.fast, "half"+domain.TierSuffixTmp) || !g.exists(g.fast, "d"+domain.TierSuffixDel+"/w.bin") {
+	if g.exists(g.fast, "half") || !g.exists(g.fast, "d/w.bin"+del) || g.logHas("mount") != 0 {
 		t.Error("recovery with cold storage away")
 	}
 }
@@ -600,12 +638,10 @@ func TestTierRecentMovesAreBounded(t *testing.T) {
 	}
 }
 
-// Units are the entries at the depth the configuration gives.
-func TestTierUnitDepthTwo(t *testing.T) {
+// Inside a model directory each variant directory is a unit: one of them is retired, the
+// others and the model directory stay.
+func TestTierVariantUnits(t *testing.T) {
 	f := newTierFix(t, stepWant+90)
-	f.pol.Disk.Tiering.UnitDepth = 2
-	f.tier = newTierer(Config{Policy: f.pol, Now: func() time.Time { return f.now }}, Deps{Store: f.store, Machine: f.mach, Notifier: f.note, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, f.tier.disk, newChanges())
-	f.tier.poll = time.Hour
 	for _, m := range []string{"fam/a", "fam/b", "fam/c"} {
 		f.put(f.fast, m+"/w.bin", 40)
 		f.setAge(f.fast, m, 3*time.Hour)
@@ -618,4 +654,23 @@ func TestTierUnitDepthTwo(t *testing.T) {
 	if f.exists(f.fast, "fam/a") || !f.exists(f.fast, "fam/b") || !f.exists(f.fast, "fam/c") || !f.exists(f.cold, "fam/a/w.bin") {
 		t.Error("the unit is fam/a, not fam")
 	}
+	// the manifest sits beside the model folder, named after it, and holds the path in the folder
+	m := f.readManifest(f.cold, "fam")
+	if _, ok := m.File("a/w.bin"); !ok || m.Model != "fam" || m.Tool != "nexus" {
+		t.Errorf("manifest: %+v", m)
+	}
+}
+
+// readManifest reads <root>/<model>.sha256.json.
+func (f *tierFix) readManifest(root, model string) *domain.ModelManifest {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, domain.ManifestName(model)))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	m, err := domain.ParseManifest(b)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return m
 }

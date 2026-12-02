@@ -2,35 +2,106 @@ package domain_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"nexus/internal/domain"
 )
 
-func TestTierUnitOf(t *testing.T) {
-	for _, c := range []struct {
-		rel   string
-		depth int
-		want  string
-		ok    bool
-	}{
-		{"family/model/file.gguf", 1, "family", true},
-		{"family/model/file.gguf", 2, "family/model", true},
-		{"some-model.rad", 1, "some-model.rad", true},
-		{"some-model.rad", 2, "some-model.rad", true}, // a file above the depth is a unit
-		{"a/b", 0, "a", true},                         // 0 is the default depth
-		{"a//b/../c", 2, "a/c", true},
-		{"", 1, "", false},
-		{"/abs/x", 1, "", false},
-		{"../x", 1, "", false},
-		{"a/../..", 1, "", false},
-		{".", 1, "", false},
-	} {
-		got, ok := domain.TierUnitOf(c.rel, c.depth)
-		if got != c.want || ok != c.ok {
-			t.Errorf("TierUnitOf(%q, %d) = %q, %v; want %q, %v", c.rel, c.depth, got, ok, c.want, c.ok)
+// files builds a listing of files of 10 bytes each, all modified at the same time.
+func files(at time.Time, rels ...string) []domain.TierFile {
+	var out []domain.TierFile
+	for _, r := range rels {
+		out = append(out, domain.TierFile{Rel: r, Size: 10, Mtime: at})
+	}
+	return out
+}
+
+func unitMap(us []domain.TierUnit) map[string][]string {
+	m := map[string][]string{}
+	for _, u := range us {
+		m[u.Rel] = u.Files
+	}
+	return m
+}
+
+func TestTierUnitsRule(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	got := domain.TierUnits(files(at,
+		"solo.gguf",                  // a file under the root is a unit
+		"flat/a.gguf", "flat/b.json", // a directory of files only is one unit
+		"fam/q4/m.gguf", "fam/q4/tok.json", // a variant directory is a unit
+		"fam/q8/m.gguf",
+		"fam/readme.md",                                          // a loose file beside variants is a unit
+		"split-00001-of-00002.gguf", "split-00002-of-00002.gguf", // a split set at the root
+		"fam/big-00001-of-00003.gguf", "fam/big-00002-of-00003.gguf", "fam/big-00003-of-00003.gguf", // loose in a model with variants
+		"fam/q4/in-00001-of-00002.gguf", "fam/q4/in-00002-of-00002.gguf", // inside a variant: with it
+		".cache/x", "fam/.cache/y", "fam/q4/.hidden", // hidden: never
+		"half.gguf"+domain.TierSuffixTmp, "fam/q4/m.gguf"+domain.TierSuffixDel, // leftovers: never
+	))
+	want := map[string][]string{
+		"solo.gguf":                   {"solo.gguf"},
+		"flat":                        {"flat/a.gguf", "flat/b.json"},
+		"fam/q4":                      {"fam/q4/in-00001-of-00002.gguf", "fam/q4/in-00002-of-00002.gguf", "fam/q4/m.gguf", "fam/q4/tok.json"},
+		"fam/q8":                      {"fam/q8/m.gguf"},
+		"fam/readme.md":               {"fam/readme.md"},
+		"split-00001-of-00002.gguf":   {"split-00001-of-00002.gguf", "split-00002-of-00002.gguf"},
+		"fam/big-00001-of-00003.gguf": {"fam/big-00001-of-00003.gguf", "fam/big-00002-of-00003.gguf", "fam/big-00003-of-00003.gguf"},
+	}
+	if !reflect.DeepEqual(unitMap(got), want) {
+		t.Errorf("units:\n got %v\nwant %v", unitMap(got), want)
+	}
+	for _, u := range got {
+		if u.Bytes != int64(10*len(u.Files)) || !u.Newest.Equal(at) {
+			t.Errorf("%s: bytes %d newest %v", u.Rel, u.Bytes, u.Newest)
 		}
+	}
+}
+
+func TestTierUnitsNewestAndModel(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fs := files(at, "fam/q4/a", "fam/q4/b", "fam/q8/c")
+	fs[1].Mtime = at.Add(time.Hour)
+	us := domain.TierUnits(fs)
+	if len(us) != 2 || us[0].Rel != "fam/q4" || !us[0].Newest.Equal(at.Add(time.Hour)) || us[0].Model() != "fam" || !us[0].Dir {
+		t.Errorf("%+v", us)
+	}
+	if u := domain.TierUnits(files(at, "x.gguf")); u[0].Model() != "x.gguf" || u[0].Dir {
+		t.Errorf("%+v", u)
+	}
+}
+
+func TestTierNeeded(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	us := domain.TierUnits(files(at,
+		"fam/q4/in-00001-of-00002.gguf", "fam/q4/in-00002-of-00002.gguf", "fam/q8/m.gguf", "solo.gguf",
+		"loose-00001-of-00002.gguf", "loose-00002-of-00002.gguf"))
+	rels := func(us []domain.TierUnit) []string {
+		var out []string
+		for _, u := range us {
+			out = append(out, u.Rel)
+		}
+		return out
+	}
+	// one shard of a set inside a variant: the variant unit
+	got, missing := domain.TierNeeded(us, []string{"fam/q4/in-00002-of-00002.gguf", "solo.gguf", "nowhere/x"})
+	if !reflect.DeepEqual(rels(got), []string{"fam/q4", "solo.gguf"}) || !reflect.DeepEqual(missing, []string{"nowhere/x"}) {
+		t.Errorf("got %v missing %v", rels(got), missing)
+	}
+	// one shard of a loose split set: the whole set
+	got, _ = domain.TierNeeded(us, []string{"loose-00002-of-00002.gguf"})
+	if len(got) != 1 || len(got[0].Files) != 2 {
+		t.Errorf("set: %+v", got)
+	}
+	// a directory: every unit under it
+	got, _ = domain.TierNeeded(us, []string{"fam"})
+	if !reflect.DeepEqual(rels(got), []string{"fam/q4", "fam/q8"}) {
+		t.Errorf("dir: %v", rels(got))
+	}
+	// a name that is only the start of another name is not it
+	if _, missing := domain.TierNeeded(us, []string{"fam/q"}); len(missing) != 1 {
+		t.Error("prefix of a name matched")
 	}
 }
 
@@ -60,7 +131,7 @@ func engineFixture() *domain.EngineSettings {
 	}
 }
 
-func TestEngineModelUnits(t *testing.T) {
+func TestEngineModelPaths(t *testing.T) {
 	e := engineFixture()
 	spec := domain.ServerSpec{
 		Flags: map[string]domain.FlagEdit{
@@ -71,73 +142,99 @@ func TestEngineModelUnits(t *testing.T) {
 		Env:    map[string]string{"MODEL_FILE": "fam3/w.bin", "OTHER": "x"},
 		Config: map[string]any{"models": map[string]any{"mine": map[string]any{"path": "fam4/m.bin", "n": int64(3)}}},
 	}
-	got := domain.EngineModelUnits(e, spec, 1)
-	want := []string{"basefam", "fam1", "fam2", "fam3", "fam4"}
+	got := domain.EngineModelPaths(e, spec)
+	want := []string{"basefam/base.bin", "fam1/q4/model.gguf", "fam2/draft.gguf", "fam3/w.bin", "fam4/m.bin"}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("depth 1: %v, want %v", got, want)
-	}
-	got = domain.EngineModelUnits(e, spec, 2)
-	want = []string{"basefam/base.bin", "fam1/q4", "fam2/draft.gguf", "fam3/w.bin", "fam4/m.bin"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("depth 2: %v, want %v", got, want)
+		t.Errorf("paths: %v, want %v", got, want)
 	}
 	// a job's config replaces the base's value at the same path
 	spec.Config = map[string]any{"models": map[string]any{"base": map[string]any{"path": "other/x.bin"}}}
-	got = domain.EngineModelUnits(e, spec, 1)
-	if !reflect.DeepEqual(got, []string{"fam1", "fam2", "fam3", "other"}) {
+	got = domain.EngineModelPaths(e, spec)
+	if !reflect.DeepEqual(got, []string{"fam1/q4/model.gguf", "fam2/draft.gguf", "fam3/w.bin", "other/x.bin"}) {
 		t.Errorf("merged: %v", got)
 	}
-	// bare and removed flags need nothing; no settings need nothing
+	// bare and removed flags need nothing; paths that leave the root are not needs
 	spec.Flags = map[string]domain.FlagEdit{"--model": {Bare: true}, "--draft-model": {Remove: true}}
-	spec.Env, spec.Config = nil, nil
-	if got := domain.EngineModelUnits(e, spec, 1); !reflect.DeepEqual(got, []string{"basefam"}) {
+	spec.Env, spec.Config = map[string]string{"MODEL_FILE": "../x"}, nil
+	if got := domain.EngineModelPaths(e, spec); !reflect.DeepEqual(got, []string{"basefam/base.bin"}) {
 		t.Errorf("bare: %v", got)
 	}
-	if domain.EngineModelUnits(nil, spec, 1) != nil {
+	if domain.EngineModelPaths(nil, spec) != nil {
 		t.Error("nil settings")
 	}
 }
 
-func TestEngineModelUnitsJobDir(t *testing.T) {
+func TestEngineModelPathsJobDir(t *testing.T) {
 	e := engineFixture()
 	e.ModelsMount = domain.MountJobDir
 	e.ExtraMounts = []domain.ExtraMount{{From: "extra", To: "/extra"}}
 	spec := domain.ServerSpec{ModelsDir: "famx/variant", Env: map[string]string{"MODEL_FILE": "w.bin"}}
-	got := domain.EngineModelUnits(e, spec, 2)
-	want := []string{"famx/variant"}
+	got := domain.EngineModelPaths(e, spec)
 	// the whole models dir is mounted, so it is needed whatever the paths under it say
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("job dir: %v, want %v", got, want)
+	if len(got) == 0 || got[0] != "famx/variant" {
+		t.Errorf("job dir: %v", got)
 	}
-	if got := domain.EngineModelUnits(e, spec, 1); !reflect.DeepEqual(got, []string{"famx"}) {
-		t.Errorf("job dir depth 1: %v", got)
+	for _, g := range got {
+		if g != "famx/variant" && !strings.HasPrefix(g, "famx/variant/") {
+			t.Errorf("%q is outside the models dir", g)
+		}
 	}
 }
 
 func TestTierCandidates(t *testing.T) {
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	at := func(h int) time.Time { return time.Date(2026, 1, 1, h, 0, 0, 0, time.UTC) }
-	entries := []domain.TierEntry{
-		{Rel: "old", Mtime: at(1)},
-		{Rel: "mid", Mtime: at(5)},
-		{Rel: "new", Mtime: at(9)},
-		{Rel: "pinned", Mtime: at(0)},
-		{Rel: ".cache", Mtime: at(0)},
-		{Rel: "half" + domain.TierSuffixTmp, Mtime: at(0)},
-		{Rel: "gone" + domain.TierSuffixDel, Mtime: at(0)},
-		{Rel: "fam/.hidden", Mtime: at(0)},
-		{Rel: "tie-b", Mtime: at(7)},
-		{Rel: "tie-a", Mtime: at(7)},
+	units := []domain.TierUnit{
+		{Rel: "old", Newest: at(1)},
+		{Rel: "mid", Newest: at(5)},
+		{Rel: "new", Newest: at(9)},
+		{Rel: "pinned", Newest: at(0)},
+		{Rel: "tie-b", Newest: at(7)},
+		{Rel: "tie-a", Newest: at(7)},
+		{Rel: "writing", Newest: now.Add(-5 * time.Minute)}, // a file changed 5 minutes ago
+		{Rel: "settled", Newest: now.Add(-16 * time.Minute)},
 	}
-	// "new" was used long after its files changed: the stamp wins over the mtime
-	use := map[string]time.Time{"new": at(11), "old": at(8)}
-	got := domain.TierCandidates(entries, map[string]bool{"pinned": true}, use)
+	// "new" was used long after its files changed: the stamp wins; "writing" is never a
+	// candidate whatever its stamp says; "settled" (no stamp) is as old as its newest file
+	use := map[string]time.Time{"new": at(11), "old": at(8), "writing": at(0)}
+	got, recent := domain.TierCandidates(units, map[string]bool{"pinned": true}, use, now, 15*time.Minute)
 	var names []string
-	for _, e := range got {
-		names = append(names, e.Rel)
+	for _, u := range got {
+		names = append(names, u.Rel)
 	}
-	want := []string{"mid", "tie-a", "tie-b", "old", "new"}
-	if !reflect.DeepEqual(names, want) {
-		t.Errorf("order: %v, want %v", names, want)
+	want := []string{"mid", "tie-a", "tie-b", "old", "new", "settled"}
+	if !reflect.DeepEqual(names, want) || recent != 1 {
+		t.Errorf("order: %v (recent %d), want %v", names, recent, want)
+	}
+	// a fresh download with no stamp is as new as its newest file, so it goes last
+	got, _ = domain.TierCandidates([]domain.TierUnit{{Rel: "download", Newest: now.Add(-time.Hour)}, {Rel: "shelf", Newest: now.Add(-30 * 24 * time.Hour)}}, nil, nil, now, 15*time.Minute)
+	if len(got) != 2 || got[0].Rel != "shelf" {
+		t.Errorf("fresh download: %v", got)
+	}
+}
+
+func TestTierMountCommandRules(t *testing.T) {
+	d := domain.DiskSettings{
+		Volumes: []domain.DiskVolume{{Name: "f", Path: "/", MinFreeGiB: 5}, {Name: "c", Path: "/mnt/c"}},
+		Roots:   []domain.DiskRoot{{Name: "a", Path: "/a", Volume: "f"}, {Name: "b", Path: "/mnt/c/b", Volume: "c"}},
+	}
+	for name, argv := range map[string][]string{"sudo": {"sudo", "mount", "/mnt/c"}, "path to sudo": {"/usr/bin/sudo", "x"}, "empty word": {"mount", ""}} {
+		d.Tiering = domain.DiskTiering{Enabled: true, FastRoot: "a", ColdRoot: "b", MountCommand: argv}
+		if d.Validate() == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	d.Tiering = domain.DiskTiering{Enabled: true, FastRoot: "a", ColdRoot: "b", MountCommand: []string{"mount", "/mnt/c"}, SettleMin: 30}
+	if err := d.Validate(); err != nil {
+		t.Errorf("valid command: %v", err)
+	}
+	p, _ := d.Tier()
+	if p.Settle != 30*time.Minute || len(p.MountCommand) != 2 {
+		t.Errorf("plan %+v", p)
+	}
+	d.Tiering.SettleMin = -1
+	if d.Validate() == nil {
+		t.Error("negative settle accepted")
 	}
 }
 
@@ -151,7 +248,7 @@ func TestDiskSettingsTier(t *testing.T) {
 	}
 	d.Tiering = domain.DiskTiering{Enabled: true, FastRoot: "a", ColdRoot: "b"}
 	p, ok := d.Tier()
-	if !ok || p.Depth != 1 || p.FastVol.Name != "f" || p.Cold.Path != "/mnt/c/b" {
+	if !ok || p.Settle != 15*time.Minute || p.FastVol.Name != "f" || p.Cold.Path != "/mnt/c/b" {
 		t.Errorf("plan %+v %v", p, ok)
 	}
 	if err := d.Validate(); err != nil {

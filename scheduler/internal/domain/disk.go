@@ -331,9 +331,12 @@ type DiskStatus struct {
 
 // TierStatus is the tiering part of the disk status.
 type TierStatus struct {
-	FastRoot  string `json:"fast_root"`
-	ColdRoot  string `json:"cold_root"`
-	UnitDepth int    `json:"unit_depth"`
+	FastRoot string `json:"fast_root"`
+	ColdRoot string `json:"cold_root"`
+	// SettleMin is how many minutes a unit must be unchanged before it is retired.
+	SettleMin int `json:"settle_min"`
+	// Mounts is set when a mount command is configured for cold storage.
+	Mounts bool `json:"mount_command"`
 	// Recent: the last moves, oldest first, at most 20.
 	Recent []ModelMove `json:"recent_moves"`
 }

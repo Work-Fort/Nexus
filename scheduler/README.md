@@ -2557,51 +2557,90 @@ disk:
   model_roots:
     - {name: models, path: /models, volume: fast}
     - {name: cold-models, path: /mnt/cold/models, volume: cold}
-  tiering: {enabled: true, fast_root: models, cold_root: cold-models, unit_depth: 1}
+  tiering: {enabled: true, fast_root: models, cold_root: cold-models, settle_min: 15}
 ```
 
 `fast_root` and `cold_root` are names from `model_roots`; each must name a `volume`, and the two
 must be on different volumes (the fast volume's `min_free_gib` is the floor, the cold volume's the
 room that must be left there). It applies to the engines whose `models_root_host` is the fast
-root, and to the steps whose `disk` names the fast root's volume.
+root, and to the steps whose `disk` names the fast root's volume. Two more keys:
 
-- **A unit** is what moves: the entry `unit_depth` levels under a root (default 1, up to 3), a
-  directory or a file. `1` suits `<root>/<model>/...` and a lone `some-model.rad`; `2` suits
-  `<root>/<model>/<variant>/...` (a file above that depth is a unit too). A job's needs are
-  reduced to the same depth: the values of the engine's `model_flags`, `env_path_vars` and
-  `config_path_keys` (the config base merged with the job's), and the job's `models_dir` and
-  extra mounts. Names that start with a `.` are never moved.
+- `settle_min` (default 15): a unit with any file changed in the last this many minutes is never
+  retired (a download that still writes is not copied half done).
+- `keep` (default none): paths under the fast root that are never retired, mapped to units by the
+  same rule. The baseline server's models are not known to the daemon, so name them here. A path
+  that is absolute or has `..` is refused by `config check`.
+- `mount_command` (default none): an argv, run once with no shell and a 60 second limit when the
+  cold volume is not mounted, after which the volume is looked at again. It runs as the daemon's own
+  user: `sudo` is refused. Without it nothing is ever mounted.
+
+- **A unit** is what moves. A file directly under a root is a unit. Inside a top-level directory
+  each sub-directory is a unit (a variant) and each loose file is a unit; a top-level directory
+  that holds only files is one unit. The shards of a split GGUF set (`name-00001-of-00006.gguf` and
+  the rest) are one unit wherever they sit, so a set is never split between the disks. Hidden entries
+  (names that start with `.`, such as `.cache`) are never units and never moved. A job's needs are
+  paths: the values of the engine's `model_flags`, `env_path_vars` and `config_path_keys` (the config
+  base merged with the job's), and the job's `models_dir` and extra mounts. A path maps to the unit
+  that holds it: a path to one shard inside a variant directory is that variant; one shard of a
+  loose set is the whole set.
 - **Retire.** When a step's disk check would fail on the fast volume, units move to cold storage,
   least recently used first, until it passes. "Used" is the time a job that needed the unit last
-  started or ended (kept in the store), else the unit's newest change on disk. A unit is never
-  retired when a job that has not ended needs it (pending, installing, running, paused,
-  collecting or restoring, in either lane; the job holds its engine state's settings), or when it
-  changed in the last 10 minutes (a download may still be writing). If cold storage already has
-  the unit and it is the same, nothing is copied; if it differs it is never replaced and the unit
-  stays. If not enough can be freed the step fails with `disk_low` as before, and the detail
-  says what was retired, how many units jobs need, and what was not moved and why. A cold volume
-  that is not mounted fails it with `disk_unavailable`.
+  started or ended (kept in the store); a unit no job has used has its newest file's change time
+  as its last use, so a fresh download is not retired first. A unit is never retired when a job that
+  has not ended needs it (pending, installing, running, paused, collecting or restoring, in either
+  lane; the job holds its engine state's settings), or when a file in it changed within
+  `settle_min`. What cold storage already has of the unit is compared with the fast copy and never
+  replaced: if the same, it is not copied again; if different, the unit stays. If not enough can be
+  freed the step fails with `disk_low` as before, and the detail says what was retired, how many
+  units jobs need, and what was not moved and why.
+- **Cold storage that is absent.** A removable disk that is mounted by hand may be away. When the
+  cold volume is not mounted (and `mount_command` is unset, or ran once and did not help), a step
+  that needs room and a job that needs a model from cold storage fail with `disk_unavailable` and a
+  reason; nothing is removed from the fast disk and nothing is mounted. A model that is on the fast
+  disk needs no look at cold storage.
 - **Stage.** Before a job's server is touched, the units its engine needs are looked for on the
   fast disk. One that is only in cold storage is copied back (cold storage keeps its copy), retiring
   others first when the fast disk lacks the room (needed units are kept). One that is on neither
-  disk fails the job with `model_missing` and the detail names the units; a copy that fails its
+  disk fails the job with `model_missing` and the detail names the paths; a copy that fails its
   check fails it with `tier_failed`. In every case nothing was restarted. The time spent is not
   the job's running time.
-- **Order and safety.** A copy goes to `<name>.nexus-tmp`; its manifest (the relative path,
-  size and sha256 of every file, links by target) is compared with the original's, and only then
-  is it renamed to the final name, which is never replaced. sha256 over size alone, because a
-  retire deletes the only fast copy and a corrupted copy would go unseen. The original is renamed
-  to `<name>.nexus-del` and then removed, so a stop between the steps leaves a model on both
-  disks, never on neither. At start-up, before any job starts, the daemon resolves what a stop
-  left: a temporary copy is removed, a `-del` is removed when cold storage has the model and put
-  back when nothing else has it (and logged). Moves run one at a time, through the machine's command
-  channel with `nice` and `ionice`, and a job's cancel is read between units, not in the middle of a copy.
+- **The manifest.** Beside each model folder in cold storage, `<cold root>/<model>.sha256.json`
+  (a root-level file has one named after the file; the shards of a set at the root share the one
+  named after the first shard) keeps the checks:
+  `{"files": {"<path in the model folder>": {"sha256": "<hex>", "size": <bytes>}}, "links":
+  {"<path>": "<target>"}, "model": "<name>", "nocow": ["<directory>"], "schema": 1, "tool": "nexus"}`.
+  The shape is that of the operator's own model store (`"tool": "model_store"`), which nexus reads
+  and extends: a move changes only the entries under its unit, keeps every other entry, the links,
+  the hidden `.cache` entries (never used) and fields it does not know, and sets `tool` to `nexus`.
+  It is written atomically (a temporary name, then a rename). A manifest that cannot be read is never
+  overwritten: the unit stays where it is. `nocow` lists the directories (relative to the model
+  folder, `.` for the folder itself) that have the no-copy-on-write attribute.
+- **Checking.** On a retire the source is read once: the copy and the sha256 are made from the
+  same read, then the copy is read back and compared with those sums. On a stage the sums are the
+  manifest's when it has every file of the unit at the size cold storage has (the source is then
+  read once, by the copy); otherwise they are made while the source is read. The destination is
+  always checked against those sums, never against what the copy tool says. A retire deletes the
+  only fast copy, and a corrupted copy would go unseen with size alone, hence sha256.
+- **No copy on write.** A directory with the attribute (`chattr +C`, which must be set before data
+  is written) is recorded in the manifest on a retire (`lsattr`). On a stage the directories are
+  made and marked first, then the files copied. A file system without the attribute is skipped
+  quietly.
+- **Order and safety.** Each file is copied to `<name>.nexus-tmp`, checked, and only then
+  renamed to its final name, which is never replaced (a file already there with the same sums is
+  accepted). On a retire the manifest is written, then each original is renamed to
+  `<name>.nexus-del` and removed, so a stop between the steps leaves a model on both disks,
+  never on neither. At start-up, before any job starts, the daemon resolves what a stop left: a
+  temporary copy is removed, a `-del` is removed when cold storage has the file and put back when
+  nothing else has it (and logged); a cold volume that is not mounted is only looked at, never
+  mounted, then. Moves run one at a time, through the machine's command channel with `nice` and
+  `ionice`, and a job's cancel is read between units, not in the middle of a copy.
 - **What is shown.** While a job prepares its models it stays `installing` with `run.staging`
   (`phase: preparing`, a `text`, the unit, `done_bytes` and `total_bytes` of the copy under way); the
   job's `run.moves` lists each move (`unit`, `direction` `retire` or `stage`, `bytes`, `seconds`,
   `why`, and `skipped` for a retire that did not go through). Each move posts a notice at priority
   3 (`nexus model retired to cold storage: <unit> (N GiB)`). `GET /v1/disk`, `nexus disk`
-  and `disk_status` carry `tiering` (the roots, the unit depth and the last 20 moves).
+  and `disk_status` carry `tiering` (the roots, `settle_min`, whether a mount command is set, and
+  the last 20 moves).
 
 ### The page
 

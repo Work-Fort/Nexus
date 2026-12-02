@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -21,8 +22,12 @@ const (
 
 // Limits of the tiering settings.
 const (
-	DefaultTierUnitDepth = 1
-	MaxTierUnitDepth     = 3
+	// DefaultTierSettleMin is how many minutes a unit must be unchanged before it may be retired.
+	DefaultTierSettleMin = 15
+	// MaxTierSettleMin is the longest settle time that is accepted (a week).
+	MaxTierSettleMin = 7 * 24 * 60
+	// TierMountLimit is how long the mount command may run.
+	TierMountLimit = 60 * time.Second
 )
 
 // Error codes of tiering.
@@ -45,24 +50,32 @@ type DiskTiering struct {
 	Enabled bool
 	// FastRoot and ColdRoot are names of disk.model_roots; each names a volume.
 	FastRoot, ColdRoot string
-	// UnitDepth is how many path segments make a unit: 1 (the default) for <model>, 2 for
-	// <model>/<variant>.
-	UnitDepth int
+	// SettleMin is how many minutes a unit must have no file changed before it may be retired
+	// (a download that still writes is never copied half done); 0 is DefaultTierSettleMin.
+	SettleMin int
+	// MountCommand, when set, is run once (no shell, no sudo, 60 seconds) when cold storage is
+	// not mounted; the volume is then looked at again. Empty: nothing is ever mounted.
+	MountCommand []string
+	// Keep lists paths under the fast root (the baseline server's models, which the daemon cannot
+	// know) that are never retired; each maps to its unit by the unit rule.
+	Keep []string
 }
 
-// Depth is UnitDepth with its default.
-func (t DiskTiering) Depth() int {
-	if t.UnitDepth <= 0 {
-		return DefaultTierUnitDepth
+// Settle is SettleMin with its default, as a duration.
+func (t DiskTiering) Settle() time.Duration {
+	if t.SettleMin <= 0 {
+		return DefaultTierSettleMin * time.Minute
 	}
-	return t.UnitDepth
+	return time.Duration(t.SettleMin) * time.Minute
 }
 
 // TierPlan is the resolved roots and volumes of an enabled tiering.
 type TierPlan struct {
 	Fast, Cold       DiskRoot
 	FastVol, ColdVol DiskVolume
-	Depth            int
+	Settle           time.Duration
+	MountCommand     []string
+	Keep             []string
 }
 
 // Tier returns the roots and volumes tiering works on; ok is false when it is off or the
@@ -84,7 +97,9 @@ func (d DiskSettings) Tier() (TierPlan, bool) {
 	var ok1, ok2 bool
 	p.Fast, p.FastVol, ok1 = find(d.Tiering.FastRoot)
 	p.Cold, p.ColdVol, ok2 = find(d.Tiering.ColdRoot)
-	p.Depth = d.Tiering.Depth()
+	p.Settle = d.Tiering.Settle()
+	p.MountCommand = d.Tiering.MountCommand
+	p.Keep = d.Tiering.Keep
 	return p, ok1 && ok2
 }
 
@@ -117,28 +132,219 @@ func (d DiskSettings) validateTiering() error {
 		return fmt.Errorf("disk.tiering: fast_root and cold_root are the same root")
 	case f.Volume == c.Volume:
 		return fmt.Errorf("disk.tiering: the two roots are on the same volume %q, so moving a model frees nothing", f.Volume)
-	case t.UnitDepth < 0 || t.UnitDepth > MaxTierUnitDepth:
-		return fmt.Errorf("disk.tiering.unit_depth: a number from 1 to %d", MaxTierUnitDepth)
+	case t.SettleMin < 0 || t.SettleMin > MaxTierSettleMin:
+		return fmt.Errorf("disk.tiering.settle_min: a number of minutes from 1 to %d (default %d)", MaxTierSettleMin, DefaultTierSettleMin)
+	}
+	for _, k := range t.Keep {
+		if !ValidTierRel(k) {
+			return fmt.Errorf("disk.tiering.keep: %q must be a clean path relative to the fast root (no .., not absolute)", k)
+		}
+	}
+	return validTierMount(t.MountCommand)
+}
+
+// validTierMount checks disk.tiering.mount_command: an argv with no empty word and no sudo.
+func validTierMount(argv []string) error {
+	if len(argv) == 0 {
+		return nil
+	}
+	for _, w := range argv {
+		if w == "" || strings.ContainsAny(w, "\x00\n") {
+			return fmt.Errorf("disk.tiering.mount_command: every word must be non-empty text without a newline")
+		}
+	}
+	switch path.Base(argv[0]) {
+	case "sudo", "doas", "su", "pkexec":
+		return fmt.Errorf("disk.tiering.mount_command: %s is never used; the command must work as the daemon's own user", path.Base(argv[0]))
 	}
 	return nil
 }
 
-// TierUnitOf reduces a path relative to a model root to its unit: its first depth segments
-// (all of them when it has fewer). ok is false for a path that is empty, absolute or leaves
-// the root.
-func TierUnitOf(rel string, depth int) (string, bool) {
-	if depth <= 0 {
-		depth = DefaultTierUnitDepth
+// TierFile is one file (or symbolic link) under a model root, as the machine lists it; Rel is
+// relative to the root.
+type TierFile struct {
+	Rel   string    `json:"rel"`
+	Size  int64     `json:"size"`
+	Mtime time.Time `json:"mtime"`
+	Link  string    `json:"link,omitempty"` // the target of a symbolic link
+}
+
+// TierSum is the check of one file: its size and sha256, or the target of a symbolic link.
+// Rel is as the caller named it.
+type TierSum struct {
+	Rel    string `json:"rel"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256,omitempty"`
+	Link   string `json:"link,omitempty"`
+}
+
+// Same reports whether two checks of a file agree (the Rel is not compared).
+func (a TierSum) Same(b TierSum) bool {
+	return a.Size == b.Size && a.SHA256 == b.SHA256 && a.Link == b.Link
+}
+
+// TierUnit is what moves as one: its files, all under Rel when Dir is set, else the file or
+// the shards of a split set (Rel is the first shard).
+type TierUnit struct {
+	Rel    string    `json:"rel"`
+	Dir    bool      `json:"dir"`
+	Files  []string  `json:"files"` // relative to the root, sorted
+	Bytes  int64     `json:"bytes"`
+	Newest time.Time `json:"newest"` // the newest modification time of any file in it
+}
+
+// Model is the top-level name a unit belongs to: the folder (or file) its manifest is named after.
+func (u TierUnit) Model() string {
+	m, _, _ := strings.Cut(u.Rel, "/")
+	return m
+}
+
+// TierHidden reports whether a path has a hidden part (a name that starts with a dot): such
+// entries (.cache and the like) are never units and never moved.
+func TierHidden(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
 	}
-	c := path.Clean(rel)
-	if rel == "" || strings.HasPrefix(rel, "/") || c == "." || c == ".." || strings.HasPrefix(c, "../") {
-		return "", false
+	return false
+}
+
+// shardRe names a shard of a split GGUF set: <name>-00001-of-00006.gguf.
+var shardRe = regexp.MustCompile(`^(.+)-(\d{5})-of-(\d{5})\.gguf$`)
+
+// shardKey is the set a file belongs to ("" when it is not a shard): directory, name and count.
+func shardKey(rel string) string {
+	m := shardRe.FindStringSubmatch(path.Base(rel))
+	if m == nil {
+		return ""
 	}
-	segs := strings.Split(c, "/")
-	if len(segs) > depth {
-		segs = segs[:depth]
+	return path.Dir(rel) + "\x00" + m[1] + "\x00" + m[3]
+}
+
+// TierUnits applies the unit rule to the files of a root:
+//
+//   - a file directly under the root is a unit;
+//   - inside a top-level directory each sub-directory is a unit (a variant) and each loose
+//     file is a unit; a top-level directory that holds only files is one unit;
+//   - the shards of a split GGUF set are one unit, wherever they sit;
+//   - hidden entries, the leftovers of a copy (TierLeftover) and the manifests beside the models
+//     (ManifestSuffix) are never part of a unit.
+//
+// The units are sorted by Rel.
+func TierUnits(files []TierFile) []TierUnit {
+	byRel := map[string]*TierUnit{}
+	set := map[string]*TierUnit{} // split sets by key
+	add := func(rel string, dir bool, f TierFile) {
+		u := byRel[rel]
+		if u == nil {
+			u = &TierUnit{Rel: rel, Dir: dir}
+			byRel[rel] = u
+		}
+		u.Files = append(u.Files, f.Rel)
+		u.Bytes += f.Size
+		if f.Mtime.After(u.Newest) {
+			u.Newest = f.Mtime
+		}
 	}
-	return strings.Join(segs, "/"), true
+	addSet := func(f TierFile, k string) {
+		u := set[k]
+		if u == nil {
+			u = &TierUnit{}
+			set[k] = u
+		}
+		u.Files = append(u.Files, f.Rel)
+		u.Bytes += f.Size
+		if f.Mtime.After(u.Newest) {
+			u.Newest = f.Mtime
+		}
+	}
+	// the top-level directories that have a sub-directory
+	deep := map[string]bool{}
+	visible := make([]TierFile, 0, len(files))
+	for _, f := range files {
+		if _, _, left := TierLeftover(f.Rel); left || TierHidden(f.Rel) || !ValidTierRel(f.Rel) ||
+			(!strings.Contains(f.Rel, "/") && strings.Contains(f.Rel, ManifestSuffix)) {
+			continue // a manifest beside a model is not a model
+		}
+		visible = append(visible, f)
+		if segs := strings.Split(f.Rel, "/"); len(segs) > 2 {
+			deep[segs[0]] = true
+		}
+	}
+	for _, f := range visible {
+		segs := strings.Split(f.Rel, "/")
+		switch {
+		case len(segs) == 1:
+			if k := shardKey(f.Rel); k != "" {
+				addSet(f, k)
+			} else {
+				add(f.Rel, false, f)
+			}
+		case !deep[segs[0]]:
+			add(segs[0], true, f)
+		case len(segs) == 2:
+			if k := shardKey(f.Rel); k != "" {
+				addSet(f, k)
+			} else {
+				add(f.Rel, false, f)
+			}
+		default:
+			add(segs[0]+"/"+segs[1], true, f)
+		}
+	}
+	out := make([]TierUnit, 0, len(byRel)+len(set))
+	for _, u := range byRel {
+		out = append(out, *u)
+	}
+	for _, u := range set {
+		out = append(out, *u)
+	}
+	for i := range out {
+		sort.Strings(out[i].Files)
+		if out[i].Rel == "" {
+			out[i].Rel = out[i].Files[0] // a split set is named by its first shard
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Rel < out[j].Rel })
+	return out
+}
+
+// TierLeftovers lists the files that an unfinished copy or removal left.
+func TierLeftovers(files []TierFile) []TierFile {
+	var out []TierFile
+	for _, f := range files {
+		if _, _, left := TierLeftover(f.Rel); left {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// TierNeeded returns the units that hold the paths a job needs. A need is a path relative to
+// the root: a file (of a unit, a shard of a split set: the whole set), or a directory (every
+// unit under it). The units that no file of matches are left out; missing lists those needs.
+func TierNeeded(units []TierUnit, needs []string) (found []TierUnit, missing []string) {
+	seen := map[string]bool{}
+	for _, need := range needs {
+		hit := false
+		for _, u := range units {
+			for _, f := range u.Files {
+				if f == need || strings.HasPrefix(f, need+"/") {
+					hit = true
+					if !seen[u.Rel] {
+						seen[u.Rel] = true
+						found = append(found, u)
+					}
+					break
+				}
+			}
+		}
+		if !hit {
+			missing = append(missing, need)
+		}
+	}
+	return found, missing
 }
 
 // TierLeftover splits the name of an unfinished copy (kind TierSuffixTmp) or an unfinished
@@ -152,36 +358,44 @@ func TierLeftover(rel string) (unit, kind string, ok bool) {
 	return "", "", false
 }
 
-// TierEntry is one unit (or leftover) as the machine lists it.
-type TierEntry struct {
-	Rel   string    `json:"rel"` // relative to the root
-	Bytes int64     `json:"bytes"`
-	Dir   bool      `json:"dir"`
-	Mtime time.Time `json:"mtime"`
-}
-
 // ModelMover copies, checks and removes models on the machine, behind a vendor-neutral
 // port. Paths are absolute and clean; rel is relative to its root and has no "..". Nothing
-// here chooses what to move.
+// here chooses what to move: TierUnits does, from Files.
 type ModelMover interface {
-	// Units lists the units under root: the entries exactly depth levels down and the files
-	// above that, leftovers included, unreadable entries left out.
-	Units(ctx context.Context, root string, depth int) ([]TierEntry, error)
-	// Copy copies srcRoot/rel to dstRoot/rel+TierSuffixTmp (a leftover of an earlier try is
-	// removed first, the parent directories are made) and keeps times and modes. It never
-	// touches dstRoot/rel.
-	Copy(ctx context.Context, srcRoot, dstRoot, rel string) error
-	// Manifest is the check of a unit: one NUL-ended record "<relative path>\t<size>\t<sha256>"
-	// for each file ("<relative path>\tL\t<target>" for a symbolic link), in byte order of the
-	// path (a file unit has the single path "."). The two sides of a copy agree when their
-	// manifests are equal. An unreadable entry is an error.
-	Manifest(ctx context.Context, path string) (string, error)
+	// Files lists the regular files and symbolic links under root, hidden entries left out
+	// (leftovers of a copy included), unreadable ones too, sorted by path.
+	Files(ctx context.Context, root string) ([]TierFile, error)
+	// Copy copies each file srcRoot/rel to dstRoot/rel+TierSuffixTmp (a leftover of an earlier
+	// try is replaced, the parent directories are made), keeping times and modes. It never
+	// touches dstRoot/rel. The directories in req.NoCow are made first and given the
+	// no-copy-on-write attribute where the file system has one (quietly nothing where it has
+	// not). With req.Hash the sum of every file is returned, made from the one read of the source.
+	Copy(ctx context.Context, req CopyRequest) ([]TierSum, error)
+	// Sums reads root/rel for each rel and returns its size and sha256 (a link: its target).
+	// A file that cannot be read is an error.
+	Sums(ctx context.Context, root string, rels []string) ([]TierSum, error)
+	// TmpBytes is the number of bytes of the temporary copies (rel+TierSuffixTmp) under root now.
+	TmpBytes(ctx context.Context, root string, rels []string) (int64, error)
 	// Rename renames a path; it fails when the target exists.
 	Rename(ctx context.Context, from, to string) error
 	// Remove deletes root/rel and then the parent directories that are left empty, below root.
 	Remove(ctx context.Context, root, rel string) error
-	// Size is the number of bytes under a path (0 when it is not there yet).
-	Size(ctx context.Context, path string) (int64, error)
+	// ReadFile reads a small file; ok is false when it is not there.
+	ReadFile(ctx context.Context, path string) (data []byte, ok bool, err error)
+	// (Writing a small file atomically is Machine.WriteFile.)
+	// NoCowDirs says which of the directories dirs (relative to root) have the
+	// no-copy-on-write attribute; none where the file system does not know it.
+	NoCowDirs(ctx context.Context, root string, dirs []string) ([]string, error)
+	// Mount runs argv once, as it stands (no shell), for at most TierMountLimit.
+	Mount(ctx context.Context, argv []string) error
+}
+
+// CopyRequest is what ModelMover.Copy copies.
+type CopyRequest struct {
+	SrcRoot, DstRoot string
+	Rels             []string
+	NoCow            []string // directories relative to DstRoot
+	Hash             bool
 }
 
 // ModelMove is one move, as a job records it.
@@ -208,21 +422,22 @@ type Staging struct {
 	Total int64     `json:"total_bytes,omitempty"`
 }
 
-// EngineModelUnits lists the units on the models root that a job's engine settings need:
-// the values of the model flags, the path variables and the path keys of the config (the
-// base merged with the job's), and the job's models directory. Sorted, without repeats.
-func EngineModelUnits(e *EngineSettings, s ServerSpec, depth int) []string {
+// EngineModelPaths lists the paths, relative to the models root, that a job's engine settings
+// need: the values of the model flags, the path variables and the path keys of the config (the
+// base merged with the job's), and the job's models directory. Sorted, without repeats. A path
+// is a file, often one shard of a split set inside a variant directory; TierNeeded maps it to
+// the unit that holds it.
+func EngineModelPaths(e *EngineSettings, s ServerSpec) []string {
 	if e == nil {
 		return nil
 	}
 	set := map[string]bool{}
 	add := func(rel string) {
-		if rel == "" {
+		c := path.Clean(rel)
+		if rel == "" || strings.HasPrefix(rel, "/") || c == "." || c == ".." || strings.HasPrefix(c, "../") {
 			return
 		}
-		if u, ok := TierUnitOf(rel, depth); ok {
-			set[u] = true
-		}
+		set[c] = true
 	}
 	under := func(rel string) string { // a value is relative to the job's models dir when that is mounted
 		if e.JobDirMount() && s.ModelsDir != "" {
@@ -260,23 +475,25 @@ func EngineModelUnits(e *EngineSettings, s ServerSpec, depth int) []string {
 	return out
 }
 
-// TierCandidates lists the units that may be retired, least recently used first: not hidden,
-// not a leftover, not pinned. lastUse holds the stamps the daemon kept; a unit without one is
-// as old as its newest change on disk.
-func TierCandidates(entries []TierEntry, pinned map[string]bool, lastUse map[string]time.Time) []TierEntry {
-	var out []TierEntry
-	for _, e := range entries {
-		base := path.Base(e.Rel)
-		if _, _, left := TierLeftover(e.Rel); left || strings.HasPrefix(base, ".") || pinned[e.Rel] {
-			continue
+// TierCandidates lists the units that may be retired, least recently used first: not pinned
+// and with no file changed within settle of now. recent counts the units kept for that. A unit
+// no job has used has the newest change inside it as its last use, so a fresh download is not
+// retired first; lastUse holds the stamps the daemon kept.
+func TierCandidates(units []TierUnit, pinned map[string]bool, lastUse map[string]time.Time, now time.Time, settle time.Duration) (out []TierUnit, recent int) {
+	for _, u := range units {
+		switch {
+		case pinned[u.Rel]:
+		case now.Sub(u.Newest) < settle:
+			recent++
+		default:
+			out = append(out, u)
 		}
-		out = append(out, e)
 	}
-	used := func(e TierEntry) time.Time {
-		if t, ok := lastUse[e.Rel]; ok {
+	used := func(u TierUnit) time.Time {
+		if t, ok := lastUse[u.Rel]; ok {
 			return t
 		}
-		return e.Mtime
+		return u.Newest
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := used(out[i]), used(out[j])
@@ -285,7 +502,7 @@ func TierCandidates(entries []TierEntry, pinned map[string]bool, lastUse map[str
 		}
 		return out[i].Rel < out[j].Rel
 	})
-	return out
+	return out, recent
 }
 
 // ValidTierRel reports whether rel can be moved: a clean relative path without control

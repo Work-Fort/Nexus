@@ -491,10 +491,15 @@ type Config struct {
 		// Tiering: moves models between FastRoot and ColdRoot (names of ModelRoots) by
 		// itself; off unless Enabled (see README, "Tiering").
 		Tiering struct {
-			Enabled   bool   `koanf:"enabled"`
-			FastRoot  string `koanf:"fast_root"`
-			ColdRoot  string `koanf:"cold_root"`
-			UnitDepth int    `koanf:"unit_depth"`
+			Enabled  bool   `koanf:"enabled"`
+			FastRoot string `koanf:"fast_root"`
+			ColdRoot string `koanf:"cold_root"`
+			// SettleMin: minutes a unit must have no file changed before it is retired (default 15).
+			SettleMin int `koanf:"settle_min"`
+			// MountCommand: argv run once (no shell, 60 s) when cold storage is not mounted.
+			MountCommand []string `koanf:"mount_command"`
+			// Keep: paths under the fast root that are never retired (the baseline's models).
+			Keep []string `koanf:"keep"`
 		} `koanf:"tiering"`
 	} `koanf:"disk"`
 	// Engines: model servers other than the baseline's that a job may run instead of it (see
@@ -1200,7 +1205,7 @@ func (c *Config) Validate(path string) error {
 // DiskSettings is the disk block as the domain takes it.
 func (c *Config) DiskSettings() domain.DiskSettings {
 	t := c.Disk.Tiering
-	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, UnitDepth: t.UnitDepth}}
+	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep}}
 	for _, v := range c.Disk.Volumes {
 		d.Volumes = append(d.Volumes, domain.DiskVolume{Name: v.Name, Path: v.Path, MinFreeGiB: v.MinFreeGiB})
 	}

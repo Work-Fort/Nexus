@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const tierDisk = `disk:
@@ -19,12 +20,17 @@ func TestTieringIsOffByDefault(t *testing.T) {
 	if _, ok := c.Policy().Disk.Tier(); ok || c.DiskSettings().Tiering.Enabled {
 		t.Error("tiering is on without being asked")
 	}
+	// when it is on, nothing is mounted unless a command says so, and a unit settles for 15 minutes
+	c = load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models}\n")
+	if p, ok := c.Policy().Disk.Tier(); !ok || len(p.MountCommand) != 0 || p.Settle != 15*time.Minute {
+		t.Errorf("defaults: %+v", p)
+	}
 }
 
 func TestTieringIsRead(t *testing.T) {
-	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, unit_depth: 2}\n")
+	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, settle_min: 30, mount_command: [mount, /mnt/cold]}\n")
 	p, ok := c.Policy().Disk.Tier()
-	if !ok || p.Fast.Path != "/models" || p.FastVol.MinFreeGiB != 100 || p.Cold.Path != "/mnt/cold/models" || p.ColdVol.Name != "cold" || p.Depth != 2 {
+	if !ok || p.Fast.Path != "/models" || p.FastVol.MinFreeGiB != 100 || p.Cold.Path != "/mnt/cold/models" || p.ColdVol.Name != "cold" || p.Settle != 30*time.Minute || len(p.MountCommand) != 2 || p.MountCommand[0] != "mount" {
 		t.Errorf("plan: %+v %v", p, ok)
 	}
 	if err := c.Policy().Disk.Validate(); err != nil {
@@ -34,11 +40,13 @@ func TestTieringIsRead(t *testing.T) {
 
 func TestTieringValidation(t *testing.T) {
 	for name, tc := range map[string]struct{ tier, want string }{
-		"unknown fast":   {"{enabled: true, fast_root: nope, cold_root: cold-models}", "disk.tiering.fast_root"},
-		"unknown cold":   {"{enabled: true, fast_root: models, cold_root: nope}", "disk.tiering.cold_root"},
-		"same root":      {"{enabled: true, fast_root: models, cold_root: models}", "same root"},
-		"depth too big":  {"{enabled: true, fast_root: models, cold_root: cold-models, unit_depth: 4}", "unit_depth"},
-		"depth negative": {"{enabled: true, fast_root: models, cold_root: cold-models, unit_depth: -1}", "unit_depth"},
+		"unknown fast":    {"{enabled: true, fast_root: nope, cold_root: cold-models}", "disk.tiering.fast_root"},
+		"unknown cold":    {"{enabled: true, fast_root: models, cold_root: nope}", "disk.tiering.cold_root"},
+		"same root":       {"{enabled: true, fast_root: models, cold_root: models}", "same root"},
+		"settle negative": {"{enabled: true, fast_root: models, cold_root: cold-models, settle_min: -1}", "settle_min"},
+		"keep absolute":   {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [/etc]}", "disk.tiering.keep"},
+		"keep dotdot":     {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [a/../../b]}", "disk.tiering.keep"},
+		"mount sudo":      {"{enabled: true, fast_root: models, cold_root: cold-models, mount_command: [sudo, mount, /x]}", "sudo"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := load(t, tierDisk+"  tiering: "+tc.tier+"\n")

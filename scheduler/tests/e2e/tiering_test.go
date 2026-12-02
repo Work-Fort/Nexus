@@ -101,7 +101,11 @@ func TestTieringEndToEnd(t *testing.T) {
 	if exists(filepath.Join(fast, retired)) || !exists(filepath.Join(cold, retired, "w.bin")) {
 		t.Errorf("%s was not moved to cold storage", retired)
 	}
-	for _, leftover := range []string{"fam.nexus-tmp", retired + ".nexus-del", retired + ".nexus-tmp"} {
+	// the manifest of the retired model sits beside its folder, written by this daemon
+	if b, err := os.ReadFile(filepath.Join(cold, retired+".sha256.json")); err != nil || !strings.Contains(string(b), `"tool": "nexus"`) || !strings.Contains(string(b), `"w.bin"`) || !strings.Contains(string(b), `"schema": 1`) {
+		t.Errorf("manifest: %v\n%s", err, b)
+	}
+	for _, leftover := range []string{"fam/model-Q4.gguf.nexus-tmp", retired + "/w.bin.nexus-del", retired + "/w.bin.nexus-tmp"} {
 		if exists(filepath.Join(fast, leftover)) || exists(filepath.Join(cold, leftover)) {
 			t.Errorf("%s was left behind", leftover)
 		}
@@ -109,7 +113,7 @@ func TestTieringEndToEnd(t *testing.T) {
 
 	_, disk := d.API("GET", "/v1/disk", "")
 	tier, _ := disk["tiering"].(map[string]any)
-	if tier == nil || tier["fast_root"] != "models" || tier["cold_root"] != "cold-models" || tier["unit_depth"] != 1.0 || len(tier["recent_moves"].([]any)) != 2 {
+	if tier == nil || tier["fast_root"] != "models" || tier["cold_root"] != "cold-models" || tier["settle_min"] != 15.0 || len(tier["recent_moves"].([]any)) != 2 {
 		t.Errorf("tiering in /v1/disk: %v", disk["tiering"])
 	}
 	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "tiering: models move between models (fast) and cold-models (cold)") || !strings.Contains(out, "fam staged on the fast disk") || !strings.Contains(out, retired+" retired to cold storage") {
@@ -141,13 +145,13 @@ func TestTieringEndToEnd(t *testing.T) {
 // is removed, a removal that was begun is finished when cold storage has the model.
 func TestTieringRecoversAtStart(t *testing.T) {
 	d, fast, cold := tierDaemon(t)
-	tierPut(t, fast, "half.nexus-tmp/w.bin", 5, true)
-	tierPut(t, fast, "gone.nexus-del/w.bin", 5, true)
+	tierPut(t, fast, "half/w.bin.nexus-tmp", 5, true)
+	tierPut(t, fast, "gone/w.bin.nexus-del", 5, true)
 	tierPut(t, cold, "gone/w.bin", 5, true)
 	tierPut(t, fast, "keep/w.bin", 5, true)
 	d.Start()
 	deadline := time.Now().Add(20 * time.Second)
-	for exists(filepath.Join(fast, "half.nexus-tmp")) || exists(filepath.Join(fast, "gone.nexus-del")) {
+	for exists(filepath.Join(fast, "half")) || exists(filepath.Join(fast, "gone")) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the leftovers stayed\n%s", d.Log())
 		}

@@ -125,11 +125,13 @@ func TestTierJobFailsWhenAModelIsNowhere(t *testing.T) {
 func TestTierStepRetiresForItsDiskCheck(t *testing.T) {
 	te := newTierEnv(t)
 	for _, m := range []string{"fam", "idle1", "idle2"} {
-		te.put(te.fast, m+"/w.bin", 40)
+		f := "/w.bin"
+		if m == "fam" {
+			f = "/m-Q4.gguf" // what the job's model flag names
+		}
+		te.put(te.fast, m+f, 40)
+		te.old(te.fast, m+f)
 	}
-	te.old(te.fast, "fam")
-	te.old(te.fast, "idle1")
-	te.old(te.fast, "idle2")
 	doc := strings.Replace(te.doc("llama", eng1, 5, "fake", "--spans", "2"), `"args":`, `"disk":{"volume":"fast","expect_gib":0.1},"args":`, 1)
 	te.submit(doc)
 	te.run(te.queueEmpty, nil)
@@ -144,7 +146,7 @@ func TestTierStepRetiresForItsDiskCheck(t *testing.T) {
 	if len(moved) != 1 || !strings.HasPrefix(moved[0], "retire:idle") {
 		t.Errorf("moves: %v", moved)
 	}
-	if !te.exists(te.fast, "fam/w.bin") {
+	if !te.exists(te.fast, "fam/m-Q4.gguf") {
 		t.Error("the job's own model was retired")
 	}
 	if te.exists(te.fast, "idle1/w.bin") == te.exists(te.fast, "idle2/w.bin") {
@@ -155,11 +157,11 @@ func TestTierStepRetiresForItsDiskCheck(t *testing.T) {
 // A stop in the middle of a move is resolved when the daemon starts, before any job.
 func TestTierRecoversAtStart(t *testing.T) {
 	te := newTierEnv(t)
-	te.put(te.fast, "half"+domain.TierSuffixTmp+"/w.bin", 5)
-	te.put(te.fast, "done"+domain.TierSuffixDel+"/w.bin", 5)
+	te.put(te.fast, "half/w.bin"+domain.TierSuffixTmp, 5)
+	te.put(te.fast, "done/w.bin"+domain.TierSuffixDel, 5)
 	te.put(te.cold, "done/w.bin", 5)
 	te.run(func() bool {
-		return !te.exists(te.fast, "half"+domain.TierSuffixTmp) && !te.exists(te.fast, "done"+domain.TierSuffixDel)
+		return !te.exists(te.fast, "half") && !te.exists(te.fast, "done")
 	}, nil)
 	if !te.exists(te.cold, "done/w.bin") {
 		t.Error("the cold copy went")
