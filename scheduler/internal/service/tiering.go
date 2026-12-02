@@ -35,6 +35,9 @@ const (
 	maxTierMoves = 20
 	// tierPoll is how often the progress of a copy is read.
 	tierPoll = 3 * time.Second
+	// holdTTL is how long a peer's hold lasts without a heartbeat; the peer renews every holdBeat.
+	holdTTL  = 2 * time.Minute
+	holdBeat = 30 * time.Second
 )
 
 // tierer is the tiering of one daemon. It is off (on() is false) unless disk.tiering is set.
@@ -50,13 +53,20 @@ type tierer struct {
 	log    *slog.Logger
 	change *Changes
 	poll   time.Duration
+	peers  domain.TierPeers
+	// beat is how often a hold on a peer is renewed; holdTTL how long a hold this daemon gave
+	// lasts without a heartbeat.
+	beat    time.Duration
+	holdTTL time.Duration
+	hmu     sync.Mutex
+	holds   map[string]*heldUnit
 
 	// mu serializes the moves: two lanes never retire or stage at once.
 	mu sync.Mutex
 }
 
 func newTierer(cfg Config, d Deps, disk *diskWatch, changes *Changes) *tierer {
-	t := &tierer{mover: d.Machine, disk: disk, store: d.Store, policy: cfg.Policy, clock: cfg.Now, log: d.Log, change: changes, poll: tierPoll}
+	t := &tierer{mover: d.Machine, disk: disk, store: d.Store, policy: cfg.Policy, clock: cfg.Now, log: d.Log, change: changes, poll: tierPoll, peers: d.TierPeers, beat: holdBeat, holdTTL: holdTTL, holds: map[string]*heldUnit{}}
 	t.plan, t.ok = cfg.Policy.Disk.Tier()
 	t.cold = &coldSide{t: t}
 	return t
@@ -267,7 +277,7 @@ func (t *tierer) status(ctx context.Context) *domain.TierStatus {
 	if !t.on() {
 		return nil
 	}
-	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Recent: []domain.ModelMove{}}
+	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Serves: append([]string{}, t.plan.Serve...), Sources: t.sourceNames(), Holds: t.heldList(), Recent: []domain.ModelMove{}}
 	if text, ok, err := t.store.GetSetting(ctx, keyTierMoves); err == nil && ok {
 		_ = json.Unmarshal([]byte(text), &st.Recent)
 	}

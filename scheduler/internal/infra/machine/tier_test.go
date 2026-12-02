@@ -189,6 +189,17 @@ func TestModelMoverSmallFilesAndMount(t *testing.T) {
 			if b, ok, err := mv.ReadFile(ctx, p); !ok || err != nil || strings.TrimSpace(string(b)) != `{"files": {}}` {
 				t.Errorf("read %q %v %v", b, ok, err)
 			}
+			// a file well over the 128 KiB of a command line goes through (by standard input)
+			big := []byte(strings.Repeat("0123456789abcdef", 64<<10)) // 1 MiB
+			if err := mv.WriteLarge(ctx, p, big); err != nil {
+				t.Fatal(err)
+			}
+			if b, ok, err := mv.ReadFile(ctx, p); !ok || err != nil || len(b) != len(big) {
+				t.Errorf("big read: %d %v %v", len(b), ok, err)
+			}
+			if left, _ := filepath.Glob(p + "*" + domain.TierSuffixTmp); len(left) != 0 {
+				t.Errorf("a temporary file was left: %v", left)
+			}
 			if _, _, err := mv.ReadFile(ctx, "relative"); err == nil {
 				t.Error("relative path")
 			}

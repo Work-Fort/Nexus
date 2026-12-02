@@ -30,8 +30,8 @@ const tierLong = 12 * time.Hour
 // tierListLimit is the longest a listing may run.
 const tierListLimit = 10 * time.Minute
 
-// tierSmallFile is the largest file ReadFile and WriteFile handle (a manifest).
-const tierSmallFile = 8 << 20
+// tierSmallFile is the largest file ReadFile and WriteLarge handle (a manifest): 16 MiB.
+const tierSmallFile = domain.TierMaxManifest
 
 // fieldSep separates the fields of a listing record; a name with it or another control
 // character is left out.
@@ -122,6 +122,9 @@ func copyScript(req domain.CopyRequest) string {
   if [ ` + hash + ` = 1 ]; then h=$(nice -n 19 ionice -c3 cat -- "$src" | tee -- "$tmp" | sha256sum); touch -r "$src" -- "$tmp"; chmod --reference="$src" -- "$tmp"
     printf '%s\t%s\t%s\0' "$1" "$(stat -c %s -- "$src")" "${h%% *}"
   else nice -n 19 ionice -c3 cp -a -- "$src" "$tmp"; fi; }` + "\n")
+	for _, d := range req.Dirs {
+		b.WriteString(`mkdir -p -- "$d"/` + quote(d) + "\n")
+	}
 	for _, d := range req.NoCow {
 		b.WriteString("nc " + quote(d) + "\n")
 	}
@@ -163,7 +166,7 @@ func (m *Shell) Copy(ctx context.Context, req domain.CopyRequest) ([]domain.Tier
 	if err := tierRels(req.Rels...); err != nil {
 		return nil, err
 	}
-	if err := tierRels(req.NoCow...); err != nil {
+	if err := tierRels(append(append([]string{}, req.NoCow...), req.Dirs...)...); err != nil {
 		return nil, err
 	}
 	out, err := m.try(ctx, copyScript(req), tierLong, 1)
@@ -271,10 +274,26 @@ func (m *Shell) ReadFile(ctx context.Context, p string) ([]byte, bool, error) {
 	switch {
 	case head == "absent":
 		return nil, false, nil
-	case head != "present" || len(body) > tierSmallFile:
+	case head != "present":
 		return nil, false, fmt.Errorf("%w (unexpected file)", domain.ErrMachine)
+	case len(body) > tierSmallFile:
+		return nil, false, fmt.Errorf("%w (file over 16 MiB)", domain.ErrMachine)
 	}
 	return []byte(body), true, nil
+}
+
+// WriteLarge writes a file of up to 16 MiB atomically: the data goes by standard input, a
+// temporary name, then a rename.
+func (m *Shell) WriteLarge(ctx context.Context, p string, data []byte) error {
+	if err := tierPaths(p); err != nil {
+		return err
+	}
+	if len(data) > tierSmallFile {
+		return fmt.Errorf("%w (file over 16 MiB)", domain.ErrMachine)
+	}
+	tmp := p + domain.TierSuffixTmp
+	_, err := m.tryIn(ctx, `set -e; cat > `+quote(tmp)+`; mv -T -- `+quote(tmp)+` `+quote(p), data, 5*time.Minute, 1)
+	return err
 }
 
 // NoCowDirs says which directories have the no-copy-on-write attribute (lsattr; a machine
@@ -320,6 +339,37 @@ func (m *Shell) Mount(ctx context.Context, argv []string) error {
 	}
 	_, err := m.try(ctx, "exec timeout -k 5 "+strconv.Itoa(int(domain.TierMountLimit.Seconds()))+" "+quoteAll(argv)+" </dev/null >/dev/null 2>&1", domain.TierMountLimit+15*time.Second, 1)
 	return err
+}
+
+// RunCommand runs argv as it stands. The command is the shell's only word (exec), so the
+// machine's group kill when the limit passes or ctx ends reaches it and what it started.
+func (m *Shell) RunCommand(ctx context.Context, argv []string, limit time.Duration) error {
+	if len(argv) == 0 || limit <= 0 {
+		return fmt.Errorf("%w (bad command)", domain.ErrMachine)
+	}
+	for _, w := range argv {
+		if w == "" || strings.ContainsRune(w, 0) {
+			return fmt.Errorf("%w (bad command)", domain.ErrMachine)
+		}
+	}
+	_, err := m.try(ctx, "exec "+quoteAll(argv)+" </dev/null >/dev/null 2>&1", limit, 1)
+	return err
+}
+
+// DirBytes is the number of bytes of the files under p, 0 when it is not there.
+func (m *Shell) DirBytes(ctx context.Context, p string) (int64, error) {
+	if err := tierPaths(p); err != nil {
+		return 0, err
+	}
+	out, err := m.run(ctx, `p=`+quote(p)+`; if [ -e "$p" ]; then find "$p" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}'; else echo 0; fi`, 0)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return 0, nil
+	}
+	return n, nil
 }
 
 // ---- the fake machine: the same operations on this host's files ----
@@ -397,8 +447,13 @@ func (m *Fake) Copy(ctx context.Context, req domain.CopyRequest) ([]domain.TierS
 	if err := tierRels(req.Rels...); err != nil {
 		return nil, err
 	}
-	if err := tierRels(req.NoCow...); err != nil {
+	if err := tierRels(append(append([]string{}, req.NoCow...), req.Dirs...)...); err != nil {
 		return nil, err
+	}
+	for _, d := range req.Dirs {
+		if err := os.MkdirAll(filepath.Join(req.DstRoot, d), 0o755); err != nil {
+			return nil, fmt.Errorf("%w: %v", domain.ErrMachine, err)
+		}
 	}
 	for _, d := range req.NoCow {
 		dir := filepath.Join(req.DstRoot, d)
@@ -575,10 +630,30 @@ func (m *Fake) ReadFile(_ context.Context, p string) ([]byte, bool, error) {
 	switch {
 	case os.IsNotExist(err):
 		return nil, false, nil
-	case err != nil || len(b) > tierSmallFile:
+	case err != nil:
 		return nil, false, fmt.Errorf("%w (unexpected file)", domain.ErrMachine)
+	case len(b) > tierSmallFile:
+		return nil, false, fmt.Errorf("%w (file over 16 MiB)", domain.ErrMachine)
 	}
 	return b, true, nil
+}
+
+// WriteLarge writes a file atomically.
+func (m *Fake) WriteLarge(_ context.Context, p string, data []byte) error {
+	if err := tierPaths(p); err != nil {
+		return err
+	}
+	if len(data) > tierSmallFile {
+		return fmt.Errorf("%w (file over 16 MiB)", domain.ErrMachine)
+	}
+	tmp := p + domain.TierSuffixTmp
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	return nil
 }
 
 // NoCowDirs answers from the file "nocow".
@@ -603,6 +678,74 @@ func (m *Fake) NoCowDirs(_ context.Context, root string, dirs []string) ([]strin
 		}
 	}
 	return got, nil
+}
+
+// RunCommand logs "run <argv>" with the limit. With the file hold.run it waits until ctx ends
+// (a test then cancels it); with fail.run it fails; with run.copy it makes the copy a peer
+// command would: the first word is "cp" and the last two are a source and a destination root,
+// of which the files in the --files-from list (the word after "cp") are copied.
+func (m *Fake) RunCommand(ctx context.Context, argv []string, limit time.Duration) error {
+	if len(argv) == 0 || limit <= 0 {
+		return fmt.Errorf("%w (bad command)", domain.ErrMachine)
+	}
+	m.appendLine("tier", "run "+limit.String()+" "+strings.Join(argv, " "))
+	for m.flag("hold.run") {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if m.flag("fail.run") {
+		return fmt.Errorf("%w: the command failed", domain.ErrMachine)
+	}
+	if argv[0] != "fakecopy" || len(argv) != 4 {
+		return nil
+	}
+	// fakecopy <files_from> <src_root> <dst_root>
+	list, err := os.ReadFile(argv[1])
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	for _, rel := range strings.Split(strings.TrimSpace(string(list)), "\n") {
+		if rel == "" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(argv[2], rel))
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(filepath.Join(argv[3], rel)), 0o755)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(argv[3], rel), b, 0o644)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+		}
+	}
+	if m.flag("corrupt.run") {
+		_ = filepath.WalkDir(argv[3], func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if b, e := os.ReadFile(p); e == nil && len(b) > 0 {
+					b[0] ^= 0xff
+					_ = os.WriteFile(p, b, 0o644)
+					return filepath.SkipAll
+				}
+			}
+			return nil
+		})
+	}
+	return nil
+}
+
+// DirBytes is the number of bytes of the files under p.
+func (m *Fake) DirBytes(_ context.Context, p string) (int64, error) {
+	if err := tierPaths(p); err != nil {
+		return 0, err
+	}
+	if _, err := os.Lstat(p); err != nil {
+		return 0, nil
+	}
+	return dirBytes(p)
 }
 
 // Mount logs the command; with mount.ok it mounts the volumes that disk_free.json lists as not mounted.

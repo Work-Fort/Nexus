@@ -142,6 +142,8 @@ type Deps struct {
 	Probe domain.NetProbe
 	// Peers is the head's line to the peripherals' daemons; nil: no job has a worker.
 	Peers domain.WorkerPeers
+	// TierPeers reads a peer's models for a peer source (disk.tiering.sources); nil: none.
+	TierPeers domain.TierPeers
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and

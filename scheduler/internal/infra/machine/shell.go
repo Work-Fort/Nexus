@@ -102,6 +102,12 @@ func (m *Shell) run(ctx context.Context, script string, timeout time.Duration) (
 
 // try is run with a number of attempts: a long read-only scan is tried once.
 func (m *Shell) try(ctx context.Context, script string, timeout time.Duration, attempts int) (string, error) {
+	return m.tryIn(ctx, script, nil, timeout, attempts)
+}
+
+// tryIn is try with data on the script's standard input (a script is one argument of a command
+// line, which is limited to 128 KiB; a big file goes by stdin).
+func (m *Shell) tryIn(ctx context.Context, script string, stdin []byte, timeout time.Duration, attempts int) (string, error) {
 	if timeout <= 0 {
 		timeout = m.cfg.Timeout
 	}
@@ -115,6 +121,9 @@ func (m *Shell) try(ctx context.Context, script string, timeout time.Duration, a
 		cmd.WaitDelay = 5 * time.Second
 		var stdout bytes.Buffer
 		cmd.Stdout = &stdout
+		if stdin != nil {
+			cmd.Stdin = bytes.NewReader(stdin)
+		}
 		err := cmd.Run()
 		// read the deadline before cancel: cancel alone makes cctx.Err() non-nil, which used
 		// to report every failure, a quick non-zero exit included, as a timeout

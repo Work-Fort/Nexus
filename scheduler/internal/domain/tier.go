@@ -22,6 +22,8 @@ const (
 
 // Limits of the tiering settings.
 const (
+	// TierMaxManifest is the largest manifest that is read or written: 16 MiB.
+	TierMaxManifest = 16 << 20
 	// DefaultTierSettleMin is how many minutes a unit must be unchanged before it may be retired.
 	DefaultTierSettleMin = 15
 	// MaxTierSettleMin is the longest settle time that is accepted (a week).
@@ -56,9 +58,94 @@ type DiskTiering struct {
 	// MountCommand, when set, is run once (no shell, no sudo, 60 seconds) when cold storage is
 	// not mounted; the volume is then looked at again. Empty: nothing is ever mounted.
 	MountCommand []string
+	// Serve names the roots ("cold", "fast") that peers of peers.accept_workers_from may read
+	// through this daemon (units, manifests, sums and holds, never a write). Empty: none.
+	Serve []string
+	// Sources are the peer machines a model may be staged from, tried in order after this
+	// machine's cold storage.
+	Sources []TierSourceCfg
 	// Keep lists paths under the fast root (the baseline server's models, which the daemon cannot
 	// know) that are never retired; each maps to its unit by the unit rule.
 	Keep []string
+}
+
+// TierSourceCfg is one entry of disk.tiering.sources: a peer's cold or fast root and the copy
+// command that reads it. Copy is an argv with no shell; the words may hold {peer_host} (the
+// peer's host on the data path), {src_root} (the root on the peer), {dst_root} (a staging
+// directory on this machine), {files_from} (a file that lists the unit's files, one a line,
+// relative to both roots) and {unit}.
+type TierSourceCfg struct {
+	Peer string
+	Root string // "cold" or "fast"
+	Host string // filled in from peers.list: the link, else the host of the url
+	Copy []string
+	// TimeoutMin is how long a copy of one unit may run (default 720); StallMin how long the
+	// staging directory may stay the same size before the copy is killed (default 10).
+	TimeoutMin, StallMin int
+}
+
+// Timeout and Stall are the two limits with their defaults.
+func (c TierSourceCfg) Timeout() time.Duration {
+	if c.TimeoutMin <= 0 {
+		return 12 * time.Hour
+	}
+	return time.Duration(c.TimeoutMin) * time.Minute
+}
+func (c TierSourceCfg) Stall() time.Duration {
+	if c.StallMin <= 0 {
+		return 10 * time.Minute
+	}
+	return time.Duration(c.StallMin) * time.Minute
+}
+
+// Name is how a move and a log line name the source.
+func (c TierSourceCfg) Name() string { return "peer " + c.Peer + " " + c.Root }
+
+// CopyVars are the variables a copy command may use.
+var CopyVars = []string{"peer_host", "src_root", "dst_root", "files_from", "unit"}
+
+var copyVarRe = regexp.MustCompile(`\{([a-z_]*)\}`)
+
+// ExpandCopy fills the variables into the argv, word by word.
+func (c TierSourceCfg) ExpandCopy(vars map[string]string) []string {
+	out := make([]string, len(c.Copy))
+	for i, w := range c.Copy {
+		out[i] = copyVarRe.ReplaceAllStringFunc(w, func(m string) string { return vars[m[1:len(m)-1]] })
+	}
+	return out
+}
+
+func validTierSources(list []TierSourceCfg) error {
+	for i, c := range list {
+		at := fmt.Sprintf("disk.tiering.sources[%d]", i)
+		if c.Peer == "" {
+			return fmt.Errorf("%s.peer: name a peer of peers.list", at)
+		}
+		if c.Root != "cold" && c.Root != "fast" {
+			return fmt.Errorf("%s.root: cold or fast, the root of the peer to read", at)
+		}
+		if c.TimeoutMin < 0 || c.StallMin < 0 {
+			return fmt.Errorf("%s: timeout_min and stall_min are minutes, not negative", at)
+		}
+		if err := validTierMount(c.Copy); err != nil || len(c.Copy) == 0 {
+			if err == nil {
+				err = fmt.Errorf("disk.tiering.mount_command: a copy command is needed")
+			}
+			return fmt.Errorf("%s.copy: %s", at, strings.TrimPrefix(err.Error(), "disk.tiering.mount_command: "))
+		}
+		known := map[string]bool{}
+		for _, v := range CopyVars {
+			known[v] = true
+		}
+		for _, w := range c.Copy {
+			for _, m := range copyVarRe.FindAllStringSubmatch(w, -1) {
+				if !known[m[1]] {
+					return fmt.Errorf("%s.copy: {%s} is not a variable (%s)", at, m[1], strings.Join(CopyVars, ", "))
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Settle is SettleMin with its default, as a duration.
@@ -76,6 +163,8 @@ type TierPlan struct {
 	Settle           time.Duration
 	MountCommand     []string
 	Keep             []string
+	Serve            []string
+	Sources          []TierSourceCfg
 }
 
 // Tier returns the roots and volumes tiering works on; ok is false when it is off or the
@@ -100,6 +189,8 @@ func (d DiskSettings) Tier() (TierPlan, bool) {
 	p.Settle = d.Tiering.Settle()
 	p.MountCommand = d.Tiering.MountCommand
 	p.Keep = d.Tiering.Keep
+	p.Serve = d.Tiering.Serve
+	p.Sources = d.Tiering.Sources
 	return p, ok1 && ok2
 }
 
@@ -139,6 +230,14 @@ func (d DiskSettings) validateTiering() error {
 		if !ValidTierRel(k) {
 			return fmt.Errorf("disk.tiering.keep: %q must be a clean path relative to the fast root (no .., not absolute)", k)
 		}
+	}
+	for _, r := range t.Serve {
+		if r != "cold" && r != "fast" {
+			return fmt.Errorf("disk.tiering.serve: %q is not cold or fast", r)
+		}
+	}
+	if err := validTierSources(t.Sources); err != nil {
+		return err
 	}
 	return validTierMount(t.MountCommand)
 }
@@ -186,11 +285,20 @@ func (a TierSum) Same(b TierSum) bool {
 // TierUnit is what moves as one: its files, all under Rel when Dir is set, else the file or
 // the shards of a split set (Rel is the first shard).
 type TierUnit struct {
-	Rel    string    `json:"rel"`
-	Dir    bool      `json:"dir"`
-	Files  []string  `json:"files"` // relative to the root, sorted
-	Bytes  int64     `json:"bytes"`
-	Newest time.Time `json:"newest"` // the newest modification time of any file in it
+	Rel   string   `json:"rel"`
+	Dir   bool     `json:"dir"`
+	Files []string `json:"files"` // relative to the root, sorted
+	// Sizes holds the size of each file (0 for a link), by its path in Files.
+	Sizes  map[string]int64 `json:"sizes,omitempty"`
+	Bytes  int64            `json:"bytes"`
+	Newest time.Time        `json:"newest"` // the newest modification time of any file in it
+}
+
+func (u *TierUnit) sized(f TierFile) {
+	if u.Sizes == nil {
+		u.Sizes = map[string]int64{}
+	}
+	u.Sizes[f.Rel] = f.Size
 }
 
 // Model is the top-level name a unit belongs to: the folder (or file) its manifest is named after.
@@ -242,6 +350,7 @@ func TierUnits(files []TierFile) []TierUnit {
 			byRel[rel] = u
 		}
 		u.Files = append(u.Files, f.Rel)
+		u.sized(f)
 		u.Bytes += f.Size
 		if f.Mtime.After(u.Newest) {
 			u.Newest = f.Mtime
@@ -254,6 +363,7 @@ func TierUnits(files []TierFile) []TierUnit {
 			set[k] = u
 		}
 		u.Files = append(u.Files, f.Rel)
+		u.sized(f)
 		u.Bytes += f.Size
 		if f.Mtime.After(u.Newest) {
 			u.Newest = f.Mtime
@@ -380,14 +490,20 @@ type ModelMover interface {
 	Rename(ctx context.Context, from, to string) error
 	// Remove deletes root/rel and then the parent directories that are left empty, below root.
 	Remove(ctx context.Context, root, rel string) error
+	// WriteLarge writes a file of up to TierMaxManifest bytes atomically (a temporary name, then a rename).
+	WriteLarge(ctx context.Context, path string, data []byte) error
 	// ReadFile reads a small file; ok is false when it is not there.
 	ReadFile(ctx context.Context, path string) (data []byte, ok bool, err error)
-	// (Writing a small file atomically is Machine.WriteFile.)
 	// NoCowDirs says which of the directories dirs (relative to root) have the
 	// no-copy-on-write attribute; none where the file system does not know it.
 	NoCowDirs(ctx context.Context, root string, dirs []string) ([]string, error)
 	// Mount runs argv once, as it stands (no shell), for at most TierMountLimit.
 	Mount(ctx context.Context, argv []string) error
+	// RunCommand runs argv as it stands (no shell) for at most limit; when ctx ends or the limit
+	// passes, the command's whole process group is killed. A copy command of a peer source.
+	RunCommand(ctx context.Context, argv []string, limit time.Duration) error
+	// DirBytes is the number of bytes of the files under a path (0 when it is not there).
+	DirBytes(ctx context.Context, path string) (int64, error)
 }
 
 // CopyRequest is what ModelMover.Copy copies.
@@ -395,6 +511,7 @@ type CopyRequest struct {
 	SrcRoot, DstRoot string
 	Rels             []string
 	NoCow            []string // directories relative to DstRoot
+	Dirs             []string // directories relative to DstRoot that are only made
 	Hash             bool
 }
 

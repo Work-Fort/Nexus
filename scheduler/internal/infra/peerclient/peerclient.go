@@ -22,9 +22,12 @@ import (
 type Client struct {
 	urls map[string]string
 	http *http.Client
+	// long is for the calls that read big files on the peer (sums): the caller's context is the limit.
+	long *http.Client
 }
 
 var _ domain.WorkerPeers = (*Client)(nil)
+var _ domain.TierPeers = (*Client)(nil)
 
 // New returns a client for the peers: name -> the base URL of its daemon. A nil transport is
 // the default one without a proxy.
@@ -36,13 +39,17 @@ func New(peers map[string]string, rt http.RoundTripper) *Client {
 	for n, u := range peers {
 		urls[n] = strings.TrimRight(u, "/")
 	}
-	return &Client{urls: urls, http: &http.Client{Transport: rt, Timeout: 15 * time.Second}}
+	return &Client{urls: urls, http: &http.Client{Transport: rt, Timeout: 15 * time.Second}, long: &http.Client{Transport: rt}}
 }
 
 // Known reports whether the name is a peer.
 func (c *Client) Known(peer string) bool { _, ok := c.urls[peer]; return ok }
 
 func (c *Client) do(ctx context.Context, peer, method, path string, body []byte) ([]byte, int, error) {
+	return c.doWith(c.http, ctx, peer, method, path, body, 2<<20)
+}
+
+func (c *Client) doWith(hc *http.Client, ctx context.Context, peer, method, path string, body []byte, limit int64) ([]byte, int, error) {
 	base, ok := c.urls[peer]
 	if !ok {
 		return nil, 0, fmt.Errorf("%w: %q is not a peer of the configuration", domain.ErrPeerRefused, peer)
@@ -58,12 +65,12 @@ func (c *Client) do(ctx context.Context, peer, method, path string, body []byte)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %v", domain.ErrPeerUnreachable, errors.Unwrap(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %v", domain.ErrPeerUnreachable, err)
 	}

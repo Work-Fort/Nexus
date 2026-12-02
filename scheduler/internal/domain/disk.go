@@ -337,6 +337,11 @@ type TierStatus struct {
 	SettleMin int `json:"settle_min"`
 	// Mounts is set when a mount command is configured for cold storage.
 	Mounts bool `json:"mount_command"`
+	// Serves are the roots peers may read here; Sources the peers' roots a model may be staged from.
+	Serves  []string `json:"serves"`
+	Sources []string `json:"sources"`
+	// Holds are the units a peer holds for staging, which are therefore not retired.
+	Holds []TierHold `json:"holds"`
 	// Recent: the last moves, oldest first, at most 20.
 	Recent []ModelMove `json:"recent_moves"`
 }

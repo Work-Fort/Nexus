@@ -79,3 +79,59 @@ func TestTieringValidation(t *testing.T) {
 		t.Errorf("same volume: %v", err)
 	}
 }
+
+const tierPeers = `peers:
+  list:
+    - {name: store, url: "http://store.example:8080", link: 10.9.0.1}
+    - {name: plain, url: "http://plain.example:8080"}
+`
+
+func TestTieringSources(t *testing.T) {
+	c := load(t, tierDisk+`  tiering:
+    enabled: true
+    fast_root: models
+    cold_root: cold-models
+    serve: [cold]
+    sources:
+      - {peer: store, root: cold, copy: [rsync, -a, "--files-from={files_from}", "{peer_host}:{src_root}/", "{dst_root}/"], timeout_min: 60, stall_min: 5}
+      - {peer: plain, root: fast, copy: [cp, "{unit}"]}
+`+tierPeers)
+	if err := c.Policy().Disk.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	p, ok := c.Policy().Disk.Tier()
+	if !ok || len(p.Sources) != 2 || len(p.Serve) != 1 || p.Serve[0] != "cold" {
+		t.Fatalf("plan: %+v", p)
+	}
+	s := p.Sources[0]
+	if s.Host != "10.9.0.1" || s.Timeout() != time.Hour || s.Stall() != 5*time.Minute || p.Sources[1].Host != "plain.example" || p.Sources[1].Timeout() != 12*time.Hour || p.Sources[1].Stall() != 10*time.Minute {
+		t.Errorf("sources: %+v", p.Sources)
+	}
+	got := s.ExpandCopy(map[string]string{"files_from": "/f", "peer_host": "h", "src_root": "/s", "dst_root": "/d"})
+	if got[2] != "--files-from=/f" || got[3] != "h:/s/" || got[4] != "/d/" {
+		t.Errorf("expanded: %q", got)
+	}
+}
+
+func TestTieringSourceValidation(t *testing.T) {
+	for name, tc := range map[string]struct{ src, want string }{
+		"bad root":    {"{peer: store, root: warm, copy: [cp]}", "root"},
+		"no copy":     {"{peer: store, root: cold}", "copy"},
+		"no peer":     {"{root: cold, copy: [cp]}", "peer"},
+		"sudo":        {"{peer: store, root: cold, copy: [sudo, rsync]}", "sudo"},
+		"unknown var": {"{peer: store, root: cold, copy: [cp, \"{where}\"]}", "{where}"},
+		"negative":    {"{peer: store, root: cold, copy: [cp], stall_min: -1}", "stall_min"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, sources: ["+tc.src+"]}\n"+tierPeers)
+			err := c.Policy().Disk.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, serve: [warm]}\n"+tierPeers)
+	if err := c.Policy().Disk.Validate(); err == nil || !strings.Contains(err.Error(), "serve") {
+		t.Errorf("serve: %v", err)
+	}
+}

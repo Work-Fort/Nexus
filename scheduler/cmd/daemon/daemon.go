@@ -237,7 +237,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg)})
+		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg), TierPeers: tierPeerLine(cfg)})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
@@ -256,6 +256,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		return err
 	}
 	httpapi.RegisterWorker(mux, svc, accept)
+	httpapi.RegisterTier(mux, svc, accept)
 	mux.Handle("/mcp", mcpHandler)
 	if cfg.MetricsEnabled() {
 		mux.Handle("GET /metrics", meter.Handler(svc))
@@ -434,6 +435,18 @@ func workerConfig(cfg *config.Config) service.WorkerConfig {
 // peerLine is the head's line to the peripherals' daemons, nil when none is configured.
 func peerLine(cfg *config.Config) domain.WorkerPeers {
 	if len(cfg.Peers.List) == 0 {
+		return nil
+	}
+	urls := map[string]string{}
+	for _, p := range cfg.Peers.List {
+		urls[p.Name] = p.URL
+	}
+	return peerclient.New(urls, api.Transport())
+}
+
+// tierPeerLine is the line to the peers' models for a peer source, nil when no source is configured.
+func tierPeerLine(cfg *config.Config) domain.TierPeers {
+	if len(cfg.Disk.Tiering.Sources) == 0 {
 		return nil
 	}
 	urls := map[string]string{}

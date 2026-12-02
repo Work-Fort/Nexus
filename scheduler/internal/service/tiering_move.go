@@ -93,10 +93,33 @@ func (t *tierer) place(ctx context.Context, root string, rels []string, want map
 	return "", nil
 }
 
-// watchCopy reads the bytes of the temporary copies every poll and passes them to progress until
-// the returned stop is called, which waits for the last call.
-func (t *tierer) watchCopy(ctx context.Context, root string, rels []string, total int64, progress func(done int64)) (stop func()) {
-	if progress == nil {
+// stallGuard says when a copy has stopped: the bytes it measures stay the same for a whole
+// stall time. It takes the time as an argument, so a test moves a clock instead of waiting.
+type stallGuard struct {
+	after   time.Duration
+	bytes   int64
+	since   time.Time
+	started bool
+}
+
+func (g *stallGuard) observe(now time.Time, n int64) (stalled bool) {
+	if !g.started || n != g.bytes {
+		g.started, g.bytes, g.since = true, n, now
+		return false
+	}
+	return now.Sub(g.since) >= g.after
+}
+
+// tmpBytes measures the temporary copies of rels under root.
+func (t *tierer) tmpBytes(root string, rels []string) func(context.Context) (int64, error) {
+	return func(ctx context.Context) (int64, error) { return t.mover.TmpBytes(ctx, root, rels) }
+}
+
+// watchCopy reads measure every poll and passes it to progress (when there is one) until the
+// returned stop is called, which waits for the last call. With a guard, a measure that stays the
+// same for the guard's stall time calls onStall (which kills the copy).
+func (t *tierer) watchCopy(ctx context.Context, measure func(context.Context) (int64, error), total int64, progress func(done int64), guard *stallGuard, onStall func()) (stop func()) {
+	if progress == nil && guard == nil {
 		return func() {}
 	}
 	done := make(chan struct{})
@@ -113,8 +136,16 @@ func (t *tierer) watchCopy(ctx context.Context, root string, rels []string, tota
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if n, err := t.mover.TmpBytes(ctx, root, rels); err == nil {
+				n, err := measure(ctx)
+				if err != nil {
+					continue
+				}
+				if progress != nil {
 					progress(min(n, total))
+				}
+				if guard != nil && guard.observe(t.now(), n) {
+					onStall()
+					return
 				}
 			}
 		}
@@ -164,6 +195,9 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 		pins[u] = true
 	}
 	// the paths disk.tiering.keep names (the baseline's models) are pinned like a job's needs
+	for u := range t.heldFast() { // a peer is copying it
+		pins[u] = true
+	}
 	held, _ := domain.TierNeeded(units, p.Keep)
 	for _, u := range held {
 		pins[u.Rel] = true
@@ -286,7 +320,7 @@ func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast, cold ma
 		if cf-absentBytes < floorBytes(p.ColdVol) {
 			return skip(fmt.Sprintf("cold storage would be left with %s GiB, below its %s GiB minimum", gib(cf-absentBytes), domain.FmtGiB(p.ColdVol.MinFreeGiB)))
 		}
-		stop := t.watchCopy(ctx, p.Cold.Path, absent, absentBytes, progress)
+		stop := t.watchCopy(ctx, t.tmpBytes(p.Cold.Path, absent), absentBytes, progress, nil, nil)
 		got, cerr := t.mover.Copy(ctx, domain.CopyRequest{SrcRoot: p.Fast.Path, DstRoot: p.Cold.Path, Rels: absent, Hash: true})
 		stop()
 		if cerr != nil {
@@ -353,7 +387,6 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 	defer t.mu.Unlock()
 	defer t.clearStaging(ctx, job)
 	p := t.plan
-	var src tierSource = t.cold
 	t.setStaging(ctx, job, "checking the models", "", 0)
 	onFast, err := t.fastUnits(ctx)
 	if err != nil {
@@ -363,16 +396,51 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	if code, detail := src.Ready(ctx); code != "" && code != CodeDiskUnreadable {
-		return &tierFailure{code, "not on the fast disk: " + strings.Join(missing, ", ") + "; " + detail}
+	// every source that has a missing unit, in order: this machine's cold storage first, then
+	// the peers; a source that cannot be asked is noted, and decides the code when no other has it
+	type offer struct {
+		src  tierSource
+		unit domain.TierUnit
 	}
-	onCold, err := src.Units(ctx)
-	if err != nil {
-		return err
+	offers := map[string][]offer{}
+	var order []string
+	var down []string
+	downCode := ""
+	left := missing
+	for i, src := range t.sources() {
+		if code, detail := src.Ready(ctx); code != "" && code != CodeDiskUnreadable {
+			down = append(down, src.Name()+": "+detail)
+			if downCode == "" {
+				downCode = code
+			}
+			continue
+		}
+		onSrc, err := src.Units(ctx)
+		if err != nil {
+			if i == 0 {
+				return err
+			}
+			down = append(down, src.Name()+": "+errText(err))
+			continue
+		}
+		found, nowhere := domain.TierNeeded(onSrc, missing)
+		for _, u := range found {
+			if _, seen := offers[u.Rel]; !seen {
+				order = append(order, u.Rel)
+			}
+			offers[u.Rel] = append(offers[u.Rel], offer{src, u})
+		}
+		left = intersect(left, nowhere)
 	}
-	stage, nowhere := domain.TierNeeded(onCold, missing)
-	if len(nowhere) > 0 {
-		return &tierFailure{domain.CodeModelMissing, "not on the fast disk and not in cold storage: " + strings.Join(nowhere, ", ")}
+	if len(left) > 0 {
+		if downCode != "" {
+			return &tierFailure{downCode, "not on the fast disk: " + strings.Join(left, ", ") + "; " + strings.Join(down, "; ")}
+		}
+		return &tierFailure{domain.CodeModelMissing, "not on the fast disk and not in cold storage: " + strings.Join(left, ", ")}
+	}
+	var stage []domain.TierUnit
+	for _, rel := range order {
+		stage = append(stage, offers[rel][0].unit)
 	}
 	keep := map[string]bool{}
 	for _, u := range have {
@@ -395,12 +463,26 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 			}
 		}
 		began := t.now()
-		t.setStaging(ctx, job, "staging "+u.Rel+" from cold storage", u.Rel, u.Bytes)
-		reason, err := t.stageOne(ctx, src, u, func(done int64) { t.progress(ctx, job, done) })
-		if err != nil {
-			return err
+		reason, from := "", ""
+		var reasons []string
+		for _, o := range offers[u.Rel] {
+			t.setStaging(ctx, job, "staging "+u.Rel+" from "+o.src.Name(), u.Rel, o.unit.Bytes)
+			r, err := t.stageOne(ctx, o.src, o.unit, func(done int64) { t.progress(ctx, job, done) })
+			if err != nil {
+				return err
+			}
+			if r == "" {
+				reasons, from = nil, o.src.Name()
+				break
+			}
+			reasons = append(reasons, o.src.Name()+": "+r)
 		}
-		mv := domain.ModelMove{Unit: u.Rel, Direction: domain.MoveStage, Bytes: u.Bytes, At: began.UTC(), Seconds: t.now().Sub(began).Seconds(), Why: "needed by job " + job.ID}
+		reason = strings.Join(reasons, "; ")
+		why := "needed by job " + job.ID
+		if from != "" && from != t.cold.Name() {
+			why += " (from " + from + ")"
+		}
+		mv := domain.ModelMove{Unit: u.Rel, Direction: domain.MoveStage, Bytes: u.Bytes, At: began.UTC(), Seconds: t.now().Sub(began).Seconds(), Why: why}
 		if reason != "" {
 			mv.Skipped = reason
 			t.record(ctx, job, mv)
@@ -413,9 +495,9 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 
 // stageOne copies one unit from the source to the fast root and checks it. The sums to check
 // against are the manifest's when it has every file at the size the source has (the source is
-// then read once, by the copy); otherwise they are made while the source is read. Directories
-// the manifest says are no-copy-on-write are made and marked before data goes in. why is ""
-// when it succeeded.
+// then read once, by the copy); otherwise they are made while the source is read (a peer
+// source reads them on the peer). Directories the manifest says are no-copy-on-write are made
+// and marked before data goes in. why is "" when it succeeded.
 func (t *tierer) stageOne(ctx context.Context, src tierSource, u domain.TierUnit, progress func(int64)) (why string, err error) {
 	p := t.plan
 	man, merr := src.Manifest(ctx, u.Model())
@@ -423,18 +505,13 @@ func (t *tierer) stageOne(ctx context.Context, src tierSource, u domain.TierUnit
 		t.log.Warn("the manifest is not used", "unit", u.Rel, "error", errText(merr))
 		man = nil
 	}
-	sizes := map[string]domain.TierFile{}
-	listed := false
-	if files, lerr := t.mover.Files(ctx, p.Cold.Path); lerr == nil {
-		sizes, listed = filesByRel(files), true
-	}
 	want := map[string]domain.TierSum{}
-	trusted := man != nil && listed
+	trusted := man != nil
 	if trusted {
 		for _, r := range u.Files {
 			_, within := domain.ManifestPath(r)
 			ms, ok := man.Sum(within, r)
-			if !ok || (ms.Link == "" && ms.Size != sizes[r].Size) {
+			if !ok || (ms.Link == "" && ms.Size != u.Sizes[r]) {
 				trusted = false
 				break
 			}
@@ -445,9 +522,7 @@ func (t *tierer) stageOne(ctx context.Context, src tierSource, u domain.TierUnit
 	if man != nil {
 		nocow = man.NoCowDirs(u)
 	}
-	stop := t.watchCopy(ctx, p.Fast.Path, u.Files, u.Bytes, progress)
-	got, cerr := src.Fetch(ctx, u, u.Files, p.Fast.Path, nocow, !trusted)
-	stop()
+	got, cerr := src.Fetch(ctx, u, u.Files, p.Fast.Path, nocow, !trusted, progress)
 	if cerr != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -459,6 +534,21 @@ func (t *tierer) stageOne(ctx context.Context, src tierSource, u domain.TierUnit
 		want = sumsByRel(got)
 	}
 	return t.place(ctx, p.Fast.Path, u.Files, want)
+}
+
+// intersect keeps the entries of a that are also in b.
+func intersect(a, b []string) []string {
+	in := map[string]bool{}
+	for _, x := range b {
+		in[x] = true
+	}
+	var out []string
+	for _, x := range a {
+		if in[x] {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // recover resolves what a stop in the middle of a move left, before the queue starts: an

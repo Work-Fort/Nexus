@@ -357,9 +357,9 @@ type recSource struct {
 	hashes []bool
 }
 
-func (r *recSource) Fetch(ctx context.Context, u domain.TierUnit, rels []string, dst string, nocow []string, hash bool) ([]domain.TierSum, error) {
+func (r *recSource) Fetch(ctx context.Context, u domain.TierUnit, rels []string, dst string, nocow []string, hash bool, progress func(int64)) ([]domain.TierSum, error) {
 	r.hashes = append(r.hashes, hash)
-	return r.coldSide.Fetch(ctx, u, rels, dst, nocow, hash)
+	return r.coldSide.Fetch(ctx, u, rels, dst, nocow, hash, progress)
 }
 
 // A stage-in takes the hashes of the manifest when it has every file at the size the source has,
@@ -519,5 +519,21 @@ func TestTierKeepIsNeverRetired(t *testing.T) {
 	}
 	if !f.exists(f.fast, "a/w.bin") || f.exists(f.fast, "b") {
 		t.Errorf("a:%v b:%v", f.exists(f.fast, "a/w.bin"), f.exists(f.fast, "b"))
+	}
+}
+
+// A manifest over the cap is not written and the move says so; the unit stays on the fast disk.
+func TestTierManifestOverTheCap(t *testing.T) {
+	old := maxManifest
+	maxManifest = 100 // tiny: a manifest of one file is over it
+	defer func() { maxManifest = old }()
+	f := threeModels(t)
+	code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "z"), stepDisk)
+	if code != domain.CodeDiskLow || !strings.Contains(detail, "manifest over 16 MiB") || !f.exists(f.fast, "a/w.bin") {
+		t.Errorf("guard: %s %q", code, detail)
+	}
+	st := f.tier.status(f.ctx)
+	if len(st.Recent) == 0 || !strings.Contains(st.Recent[0].Skipped, "manifest over 16 MiB") {
+		t.Errorf("recent: %+v", st.Recent)
 	}
 }

@@ -2612,7 +2612,8 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   The shape is that of the operator's own model store (`"tool": "model_store"`), which nexus reads
   and extends: a move changes only the entries under its unit, keeps every other entry, the links,
   the hidden `.cache` entries (never used) and fields it does not know, and sets `tool` to `nexus`.
-  It is written atomically (a temporary name, then a rename). A manifest that cannot be read is never
+  It is written atomically (a temporary name, then a rename) and may be up to 16 MiB; one over that
+  is not written and the move says "manifest over 16 MiB". A manifest that cannot be read is never
   overwritten: the unit stays where it is. `nocow` lists the directories (relative to the model
   folder, `.` for the folder itself) that have the no-copy-on-write attribute.
 - **Checking.** On a retire the source is read once: the copy and the sha256 are made from the
@@ -2641,6 +2642,69 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   3 (`nexus model retired to cold storage: <unit> (N GiB)`). `GET /v1/disk`, `nexus disk`
   and `disk_status` carry `tiering` (the roots, `settle_min`, whether a mount command is set, and
   the last 20 moves).
+
+#### Staging from a peer
+
+One machine may hold the cold disk (or a fast disk with more models) for several. A machine lists
+the peers it may stage from in `disk.tiering.sources`, and a machine that holds models lets its
+peers read them with `disk.tiering.serve`. Both sides name each other in `peers.list`, and the
+serving side's `peers.accept_workers_from` must hold the address of the machine that asks: the
+calls are answered only to those addresses (the address of the connection, never a header).
+
+```yaml
+# the machine that holds the models
+disk:
+  tiering: {enabled: true, fast_root: models, cold_root: cold-models, serve: [cold]}
+peers:
+  accept_workers_from: [10.9.0.2]
+
+# the machine that needs them
+disk:
+  tiering:
+    enabled: true
+    fast_root: models
+    cold_root: cold-models
+    sources:
+      - peer: store                      # a name of peers.list
+        root: cold                       # the peer's cold or fast root
+        timeout_min: 720                 # the longest one unit may take (default 720)
+        stall_min: 10                    # killed when the staging directory stops growing this long (default 10)
+        copy: [rsync, -a, "--files-from={files_from}", "--partial", "{peer_host}:{src_root}/", "{dst_root}/"]
+peers:
+  list:
+    - {name: store, url: "http://store:8080", link: 10.9.0.1}   # the link, when set, is {peer_host}
+```
+
+- **Order.** When a model a job needs is not on the fast disk, this machine's cold storage is
+  asked first, then each source in the order written. A source that cannot be asked is noted; when
+  no source has the model, the job fails with `disk_unavailable` naming the sources that did not
+  answer if there were any, else with `model_missing`. When a copy from one source fails its check,
+  the next source that has the unit is tried; when all fail the job fails with `tier_failed` and
+  the reason of each.
+- **The peer only reads.** The peer's daemon answers `GET /v1/tier/units` (the units of the roots
+  it serves, with their file sizes), `GET /v1/tier/manifest`, `POST /v1/tier/sums` (it reads the
+  named files of the served roots, and only those, when there is no manifest to check against) and
+  `POST /v1/tier/holds` (with its heartbeat and `DELETE`). Every write and every check is made on
+  the machine that stages.
+- **Holds.** Before it copies, the destination asks the peer to hold the unit. A held unit of the
+  peer's fast root is not retired while the copy runs; the destination renews the hold every 30
+  seconds and the peer drops it after two minutes without one. Holds are in the peer's
+  `GET /v1/disk` (`tiering.holds`) and on its Disk tab ("held by <address> for staging"), so an
+  operator sees why a unit is not retired. They are kept in memory: a restart of the peer drops
+  them, and a copy that was running then fails its check rather than going unseen.
+- **The command.** `copy` is an argv with no shell, run as the daemon's own user (`sudo` is
+  refused), one copy at a time. Variables in its words: `{peer_host}` (the peer's `link`, else the
+  host of its `url`), `{src_root}` (the root's path on the peer), `{dst_root}` (a staging directory
+  `.nexus-stage/<id>` under the fast root, hidden, made first, with the no-copy-on-write
+  attribute on the directories the manifest names), `{files_from}` (a file that lists the unit's
+  files, one a line, relative to both roots) and `{unit}`. The files the command leaves are renamed
+  to their temporary names, checked against the manifest's sums (or the sums the peer read), and
+  only then put in place: the check never trusts what the command says. The staging directory is
+  removed whatever happens.
+- **Limits.** `timeout_min` is the longest one unit may take; the command's whole process group is
+  killed when it passes, when the staging directory stays the same size for `stall_min`, when the
+  hold is lost, and when the peer stops answering heartbeats (three in a row). The staging
+  shows on the job as before (`run.staging`, bytes copied).
 
 ### The page
 

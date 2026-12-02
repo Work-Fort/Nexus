@@ -274,6 +274,19 @@ disk:
 #  # keep lists paths under the fast root that are never retired, such as the models of the
 #  # baseline server, which the daemon cannot know.
 #  tiering: {enabled: true, fast_root: models, cold_root: cold-models, settle_min: 15, keep: [base-model/q4]}
+#  # A machine that holds models for others lists the roots its peers may read (serve), and
+#  # peers.accept_workers_from must hold their addresses. A machine that stages from a peer
+#  # names it in sources: copy is an argv with no shell; {peer_host}, {src_root}, {dst_root}
+#  # (a staging directory), {files_from} and {unit} are filled in. See README, "Tiering".
+#  # tiering:
+#  #   enabled: true
+#  #   fast_root: models
+#  #   cold_root: cold-models
+#  #   serve: [cold]
+#  #   sources:
+#  #     - peer: store
+#  #       root: cold
+#  #       copy: [rsync, -a, "--files-from={files_from}", "{peer_host}:{src_root}/", "{dst_root}/"]
 #  # tiering: {enabled: true, fast_root: models, cold_root: cold-models, mount_command: [mount, /mnt/cold]}
 
 # Other model servers a main-lane job may run instead of the baseline's, for the length of

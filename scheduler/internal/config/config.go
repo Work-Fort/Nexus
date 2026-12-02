@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -500,6 +501,16 @@ type Config struct {
 			MountCommand []string `koanf:"mount_command"`
 			// Keep: paths under the fast root that are never retired (the baseline's models).
 			Keep []string `koanf:"keep"`
+			// Serve: roots ("cold", "fast") that peers of peers.accept_workers_from may read.
+			Serve []string `koanf:"serve"`
+			// Sources: peers a model may be staged from, after this machine's cold storage.
+			Sources []struct {
+				Peer       string   `koanf:"peer"`
+				Root       string   `koanf:"root"`
+				Copy       []string `koanf:"copy"`
+				TimeoutMin int      `koanf:"timeout_min"`
+				StallMin   int      `koanf:"stall_min"`
+			} `koanf:"sources"`
 		} `koanf:"tiering"`
 	} `koanf:"disk"`
 	// Engines: model servers other than the baseline's that a job may run instead of it (see
@@ -1087,6 +1098,11 @@ func (c *Config) Validate(path string) error {
 	if err := c.DiskSettings().Validate(); err != nil {
 		return errors.New("config: " + err.Error())
 	}
+	for i, src := range c.Disk.Tiering.Sources {
+		if c.peerDataHost(src.Peer) == "" {
+			return fmt.Errorf("config: disk.tiering.sources[%d].peer: %q is not a peer of peers.list", i, src.Peer)
+		}
+	}
 	if c.Limits.MaxToolYields < 0 || c.Limits.MaxToolYields > 20 {
 		return errors.New("config: limits.max_tool_yields: a number from 1 to 20")
 	}
@@ -1202,10 +1218,30 @@ func (c *Config) Validate(path string) error {
 	return nil
 }
 
+// peerDataHost is the host to reach a peer's files at: its link when it has one, else the host of
+// its url ("" for a name that is not a peer).
+func (c *Config) peerDataHost(name string) string {
+	for _, p := range c.Peers.List {
+		if p.Name != name {
+			continue
+		}
+		if p.Link != "" {
+			return p.Link
+		}
+		if u, err := url.Parse(p.URL); err == nil {
+			return u.Hostname()
+		}
+	}
+	return ""
+}
+
 // DiskSettings is the disk block as the domain takes it.
 func (c *Config) DiskSettings() domain.DiskSettings {
 	t := c.Disk.Tiering
-	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep}}
+	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep, Serve: t.Serve}}
+	for _, src := range t.Sources {
+		d.Tiering.Sources = append(d.Tiering.Sources, domain.TierSourceCfg{Peer: src.Peer, Root: src.Root, Host: c.peerDataHost(src.Peer), Copy: src.Copy, TimeoutMin: src.TimeoutMin, StallMin: src.StallMin})
+	}
 	for _, v := range c.Disk.Volumes {
 		d.Volumes = append(d.Volumes, domain.DiskVolume{Name: v.Name, Path: v.Path, MinFreeGiB: v.MinFreeGiB})
 	}

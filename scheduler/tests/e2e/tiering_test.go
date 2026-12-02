@@ -15,7 +15,13 @@ import (
 // expects 0.1 GiB on the fast volume needs 1.1 GiB free and 90 bytes of models are over it.
 func tierDaemon(t *testing.T) (d *Daemon, fast, cold string) {
 	t.Helper()
-	d = NewDaemonDir(t)
+	return tierDaemonWith(t, NewDaemonDir(t), "{enabled: true, fast_root: models, cold_root: cold-models}", "")
+}
+
+// tierDaemonWith is tierDaemon for a daemon made by the caller, with its tiering block and more
+// configuration (appended after the disk block).
+func tierDaemonWith(t *testing.T, d *Daemon, tiering, more string) (_ *Daemon, fast, cold string) {
+	t.Helper()
 	fast, cold = filepath.Join(d.dir, "fast-models"), filepath.Join(d.dir, "cold-models")
 	for _, p := range []string{fast, cold} {
 		must(t, os.MkdirAll(p, 0o755))
@@ -34,8 +40,8 @@ func tierDaemon(t *testing.T) (d *Daemon, fast, cold string) {
     - {name: models, path: %s, volume: fast}
     - {name: cold-models, path: %s, volume: cold}
   scan_minutes: 15
-  tiering: {enabled: true, fast_root: models, cold_root: cold-models}
-`, vf, vc, fast, cold))
+  tiering: %s
+%s`, vf, vc, fast, cold, tiering, more))
 	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "disk_free.json"),
 		[]byte(fmt.Sprintf(`{%q:{"size_bytes":%d,"dir":%q},%q:{"size_bytes":%d,"dir":%q}}`, vf, int64(1181116007)+90, fast, vc, int64(100)<<30, cold)), 0o600))
 	const ref = "localhost/llamacpp-image:12d47ba-r2"
@@ -162,5 +168,83 @@ func TestTieringRecoversAtStart(t *testing.T) {
 	}
 	if !strings.Contains(d.Log(), "tiering recovery") {
 		t.Errorf("the recovery was not logged:\n%s", d.Log())
+	}
+}
+
+// A model that is only on another machine is staged from it: two real daemons, the store serving
+// its cold root to the address of the other, the other staging with its copy command (the fake
+// machine's "fakecopy") into a staging directory and checking the files itself. The store is only
+// read, holds nothing afterwards, and shows a hold while one is taken. A daemon that serves
+// nothing refuses the calls.
+func TestTieringStageFromAPeer(t *testing.T) {
+	store := NewDaemonDir(t)
+	_, _, storeCold := tierDaemonWith(t, store, "{enabled: true, fast_root: models, cold_root: cold-models, serve: [cold]}", "peers:\n  accept_workers_from: [127.0.0.1]\n")
+	tierPut(t, storeCold, "fam/model-Q4.gguf", 30, false)
+	store.Start()
+
+	user := NewDaemonDir(t)
+	_, fast, _ := tierDaemonWith(t, user, "{enabled: true, fast_root: models, cold_root: cold-models, sources: [{peer: store, root: cold, copy: [fakecopy, \"{files_from}\", \"{src_root}\", \"{dst_root}\"], timeout_min: 30, stall_min: 5}]}",
+		"peers:\n  list:\n    - {name: store, url: \"http://"+store.addr+"\"}\n")
+	user.Start()
+
+	// the store's calls, from an address it accepts
+	code, listing := store.API("GET", "/v1/tier/units", "")
+	units, _ := listing["units"].(map[string]any)["cold"].([]any)
+	if code != 200 || len(units) != 1 || units[0].(map[string]any)["rel"] != "fam" {
+		t.Fatalf("units: %d %v", code, listing)
+	}
+	if code, hold := store.API("POST", "/v1/tier/holds", `{"root":"cold","unit":"fam"}`); code != 201 {
+		t.Fatalf("hold: %d %v", code, hold)
+	} else {
+		_, disk := store.API("GET", "/v1/disk", "")
+		if h, _ := disk["tiering"].(map[string]any)["holds"].([]any); len(h) != 1 {
+			t.Errorf("the hold is not in the disk status: %v", disk["tiering"])
+		}
+		if c, _ := store.API("POST", "/v1/tier/holds/"+hold["id"].(string)+"/heartbeat", `{}`); c != 200 {
+			t.Errorf("heartbeat: %d", c)
+		}
+		store.API("DELETE", "/v1/tier/holds/"+hold["id"].(string), "")
+		if c, _ := store.API("POST", "/v1/tier/holds/"+hold["id"].(string)+"/heartbeat", `{}`); c != 404 {
+			t.Errorf("heartbeat of a released hold: %d", c)
+		}
+	}
+	if code, _ := store.API("POST", "/v1/tier/sums", `{"root":"cold","files":["../../etc/passwd"]}`); code != 422 {
+		t.Errorf("sums of an unlisted path: %d", code)
+	}
+	if code, _ := store.API("POST", "/v1/tier/sums", `{"root":"fast","files":["x"]}`); code != 422 {
+		t.Errorf("sums of a root that is not served: %d", code)
+	}
+	// a daemon that serves nothing and accepts nobody refuses
+	if code, _ := user.API("GET", "/v1/tier/units", ""); code != 403 {
+		t.Errorf("a daemon that accepts nobody answered %d", code)
+	}
+
+	if code, body := user.API("POST", "/v1/jobs", tierJob("p1", "fam/model-Q4.gguf", false)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j := user.WaitJob("p1", "done", "failed")
+	if j["state"] != "done" {
+		t.Fatalf("p1: %v %v %v\n%s", j["state"], j["error"], j["run"], user.Log())
+	}
+	moves, _ := j["run"].(map[string]any)["moves"].([]any)
+	if len(moves) != 1 || moves[0].(map[string]any)["direction"] != "stage" || !strings.Contains(fmt.Sprint(moves[0].(map[string]any)["why"]), "from peer store cold") {
+		t.Errorf("moves: %v", moves)
+	}
+	if b, err := os.ReadFile(filepath.Join(fast, "fam", "model-Q4.gguf")); err != nil || len(b) != 30 {
+		t.Errorf("the model on this machine: %v", err)
+	}
+	if exists(filepath.Join(fast, ".nexus-stage")) || exists(filepath.Join(fast, "fam", "model-Q4.gguf.nexus-tmp")) {
+		t.Error("the staging was left")
+	}
+	// the store was only read, and holds nothing now
+	if log := store.Machine("tier"); strings.Contains(log, "copy ") || strings.Contains(log, "rename ") || strings.Contains(log, "remove ") {
+		t.Errorf("the store's machine was written to:\n%s", log)
+	}
+	if !strings.Contains(user.Machine("tier"), "run 30m0s fakecopy ") {
+		t.Errorf("the copy command did not run with its limit:\n%s", user.Machine("tier"))
+	}
+	_, disk := store.API("GET", "/v1/disk", "")
+	if h, _ := disk["tiering"].(map[string]any)["holds"].([]any); len(h) != 0 {
+		t.Errorf("a hold is left: %v", h)
 	}
 }

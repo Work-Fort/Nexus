@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strings"
 
 	"nexus/internal/domain"
 )
+
+// maxManifest is the largest manifest nexus writes (a variable so that a test can lower it).
+var maxManifest = domain.TierMaxManifest
 
 // tierMachine is what tiering needs of the machine: the model mover and small files.
 type tierMachine interface {
@@ -29,8 +33,11 @@ type tierSource interface {
 	Manifest(ctx context.Context, model string) (*domain.ModelManifest, error)
 	// Fetch copies the files rels of unit to their temporary names under dstRoot, preparing the
 	// directories nocow (relative to dstRoot) first; with hash it returns the sums made while
-	// the source was read.
-	Fetch(ctx context.Context, unit domain.TierUnit, rels []string, dstRoot string, nocow []string, hash bool) ([]domain.TierSum, error)
+	// the source was read. progress, when set, is told the bytes copied so far. The source only
+	// reads: every write is on this machine.
+	Fetch(ctx context.Context, unit domain.TierUnit, rels []string, dstRoot string, nocow []string, hash bool, progress func(int64)) ([]domain.TierSum, error)
+	// Name says what the source is, for a move's reason and a failure's detail.
+	Name() string
 }
 
 // manifestStore reads and writes the manifests beside the models of a root: one small
@@ -54,6 +61,9 @@ func (f fileManifests) path(model string) string {
 // manifest is an error (it is never overwritten).
 func (f fileManifests) Read(ctx context.Context, model string) (*domain.ModelManifest, error) {
 	data, ok, err := f.m.ReadFile(ctx, f.path(model))
+	if err != nil && strings.Contains(err.Error(), "over 16 MiB") {
+		return nil, fmt.Errorf("%s: manifest over 16 MiB", domain.ManifestName(model))
+	}
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -70,7 +80,10 @@ func (f fileManifests) Write(ctx context.Context, m *domain.ModelManifest) error
 	if err != nil {
 		return err
 	}
-	return f.m.WriteFile(ctx, f.path(m.Model), data)
+	if len(data) > maxManifest {
+		return fmt.Errorf("%s: manifest over 16 MiB (%d bytes), so it cannot be kept", domain.ManifestName(m.Model), len(data))
+	}
+	return f.m.WriteLarge(ctx, f.path(m.Model), data)
 }
 
 // coldSide is cold storage on this machine: the source of a stage-in and the place a retire
@@ -117,6 +130,10 @@ func (c *coldSide) Manifest(ctx context.Context, model string) (*domain.ModelMan
 	return c.manifests().Read(ctx, model)
 }
 
-func (c *coldSide) Fetch(ctx context.Context, _ domain.TierUnit, rels []string, dstRoot string, nocow []string, hash bool) ([]domain.TierSum, error) {
+func (c *coldSide) Name() string { return "cold storage" }
+
+func (c *coldSide) Fetch(ctx context.Context, u domain.TierUnit, rels []string, dstRoot string, nocow []string, hash bool, progress func(int64)) ([]domain.TierSum, error) {
+	stop := c.t.watchCopy(ctx, c.t.tmpBytes(dstRoot, rels), u.Bytes, progress, nil, nil)
+	defer stop()
 	return c.t.mover.Copy(ctx, domain.CopyRequest{SrcRoot: c.t.plan.Cold.Path, DstRoot: dstRoot, Rels: rels, NoCow: nocow, Hash: hash})
 }
