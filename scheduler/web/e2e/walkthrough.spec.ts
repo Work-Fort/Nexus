@@ -3156,3 +3156,52 @@ test("53 CEL gates: a job waits for its start_when without blocking the jobs beh
     await s.stop();
   }
 });
+
+test("54 start_after: a job waits for the jobs it names, the pending list and the job page say which, a failed dependency cancels it, and the submit form writes the list", async ({ page }) => {
+  test.setTimeout(180_000);
+  const s = await Daemon.create();
+  try {
+    const mem = join(s.dir, "machine", "mem_available_gib");
+    writeFileSync(mem, "8");
+    await s.submit({ id: "probe", owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib < 10.0", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJobLong("probe", 30_000, "done"); // the daemon has read the low memory
+    // the dependency waits for a memory reading that is not there, so the jobs after it stay pending
+    await s.submit({ id: "fetch", owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib > 20.0", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.submit({ id: "bench", owner: "kaz", server: "baseline", start_after: ["fetch"], steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await expect.poll(async () => (await s.api("GET", "/v1/jobs/bench")).dependency_wait, { timeout: 30_000 }).toBe("waiting for job fetch");
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("[data-field='dependency-wait']")).toContainText("waiting for job fetch");
+    await page.goto(s.url + "/ui/#/job/bench");
+    await expect(page.locator("[data-field='dependency-wait-note']")).toContainText("waiting for job fetch");
+    await expect(page.locator("[data-field='dependencies'] [data-dependency='fetch']")).toContainText("pending");
+    await shot(page, "54a-start-after-waiting");
+
+    // a failed job and the job that waited for it
+    await s.submit({ id: "bad", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--exit", "3"] }] });
+    await s.submit({ id: "after-bad", owner: "kaz", server: "baseline", start_after: ["bad"], steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    const cancelled = await s.waitJob("after-bad", "cancelled");
+    expect(cancelled.error).toBe("dependency_failed");
+    await page.goto(s.url + "/ui/#/job/after-bad");
+    await expect(page.locator("[data-field='error-detail']")).toContainText("job bad ended failed");
+    await expect(page.locator("[data-field='dependencies'] [data-dependency='bad']")).toContainText("failed");
+    await shot(page, "54b-start-after-cancelled");
+
+    // the submit form: the field writes the document
+    await page.goto(s.url + "/ui/#/submit");
+    await fillJob(page, { owner: "kaz", steps: [{ tool: "fake", args: ["exp1"] }] });
+    await page.locator("[data-field='start-after-input']").fill("fetch, bench");
+    await page.locator("[data-field='start-after-input']").dispatchEvent("change");
+    await expect(page.locator("void-textarea textarea")).toHaveValue(/start_after/);
+    await page.locator("[data-action='validate']").click();
+    await shot(page, "54c-submit-start-after");
+
+    // the reading changes: the chain runs in order
+    writeFileSync(mem, "64");
+    expect((await s.waitJobLong("bench", 30_000, "done")).state).toBe("done");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});

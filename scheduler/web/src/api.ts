@@ -83,6 +83,9 @@ export interface JobSummary {
   waiting_since?: string;
   start_when?: string; // the job's CEL start_when
   start_wait?: StartWait; // set while the pending job waits for it
+  start_after?: string[]; // ids of the jobs it waits for
+  dependencies?: Dependency[]; // those jobs and where each stands
+  dependency_wait?: string; // while pending and one is not done: "waiting for job X"
   lease?: string; // a peer's lease on this machine's lane: its holder (machine/job)
   worker?: WorkerBrief; // the job's lease on a peer's lane, for its worker
 }
@@ -490,9 +493,18 @@ export interface StartWait {
   error?: string;
 }
 
+// A job of a start_after list and its state; latest is the newest attempt when the job was requeued.
+export interface Dependency {
+  id: string;
+  state: string;
+  latest?: string;
+}
+
 export interface JobDetail {
   warnings?: string[];
   start_wait?: StartWait;
+  dependencies?: Dependency[];
+  dependency_wait?: string;
   pause_pending?: PausePending;
   id: string;
   owner: string;

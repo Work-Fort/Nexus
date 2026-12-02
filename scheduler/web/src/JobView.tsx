@@ -290,6 +290,13 @@ export function JobView(props: { id: string }) {
                 <span>{waitingWords(j().waiting_for, j().waiting_since, now())}: the wait is install time, not running time.</span>
               </void-alert>
             </Show>
+            <Show when={j().state === "pending" && j().dependency_wait}>
+              <void-alert color="info" data-field="dependency-wait-note">
+                <span>
+                  {j().dependency_wait}. The queue passes this job over until every job it waits for is done, and cancels it (dependency_failed) if one fails or is cancelled.
+                </span>
+              </void-alert>
+            </Show>
             <Show when={j().state === "pending" && j().start_wait}>
               <void-alert color={j().start_wait!.error ? "warning" : "info"} data-field="start-wait-note">
                 <span>
@@ -340,6 +347,24 @@ export function JobView(props: { id: string }) {
                     <Rel iso={j().finished_at} /> <span class="ls-muted ls-num">{took() && `(took ${took()})`}</span>
                   </Show>
                 </dd>
+                <Show when={(j().dependencies ?? []).length > 0}>
+                  <dt>Waits for</dt>
+                  <dd data-field="dependencies">
+                    <For each={j().dependencies}>
+                      {(d) => (
+                        <span class="ls-block ls-small" data-dependency={d.id} data-state={d.state}>
+                          <a class="ls-mono" href={"#/job/" + encodeURIComponent(d.latest ?? d.id)}>
+                            {d.latest ?? d.id}
+                          </a>{" "}
+                          <span class={d.state === "failed" || d.state === "cancelled" ? "ls-error" : "ls-muted"}>{d.state}</span>
+                          <Show when={d.latest}>
+                            <span class="ls-muted"> (a retry of {d.id})</span>
+                          </Show>
+                        </span>
+                      )}
+                    </For>
+                  </dd>
+                </Show>
                 <Show when={j().error}>
                   <dt>Error</dt>
                   <dd>

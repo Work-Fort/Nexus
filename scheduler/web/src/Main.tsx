@@ -800,6 +800,11 @@ function Pending() {
                               waiting: reserved for {reservedFor(job.owner, "main")}
                             </span>
                           </Show>
+                          <Show when={job.dependency_wait}>
+                            <span class="ls-sub ls-worker-wait" data-field="dependency-wait" title="Runs after the jobs it waits for are done">
+                              {job.dependency_wait}
+                            </span>
+                          </Show>
                           <Show when={job.start_wait}>
                             <span class="ls-sub ls-worker-wait" data-field="start-wait" title={job.start_when}>
                               {startWaitWords(job.start_wait, now())}

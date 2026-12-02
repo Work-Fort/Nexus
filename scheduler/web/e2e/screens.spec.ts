@@ -1050,3 +1050,50 @@ test("screens gates", async ({ browser }) => {
     await s.stop();
   }
 });
+
+// v-after: start_after, 1440 and 390, light and dark. v-after-1-waiting: a pending job that waits for a job that is
+// itself waiting (the job page's note and Waits for list); v-after-1b-queue: the queue page's pending rows;
+// v-after-2-cancelled: a job cancelled with dependency_failed after its dependency failed; v-after-3-submit: the field.
+test("screens start_after", async ({ browser }) => {
+  test.setTimeout(300_000);
+  mkdirSync(shots, { recursive: true });
+  const s = await Daemon.create();
+  try {
+    writeFileSync(join(s.dir, "machine", "mem_available_gib"), "8");
+    await s.submit({ id: "probe", owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib < 10.0", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJobLong("probe", 30_000, "done"); // the daemon has read the low memory
+    await s.submit({ id: "fetch-model", owner: "kaz", server: "baseline", start_when: "machine.memory_available_gib > 20.0", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.submit({ id: "bench-model", owner: "kaz", server: "baseline", start_after: ["fetch-model"], steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.submit({ id: "fetch-bad", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--exit", "3"] }] });
+    await s.submit({ id: "bench-bad", owner: "kaz", server: "baseline", start_after: ["fetch-bad", "fetch-model"], steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJob("bench-bad", "cancelled");
+    await s.submit({ id: "report", owner: "kaz", server: "baseline", start_after: ["bench-model"], steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await expect.poll(async () => (await s.api("GET", "/v1/jobs/report")).dependency_wait, { timeout: 30_000 }).toBeTruthy();
+    const scenes: [string, string, (p: import("@playwright/test").Page) => Promise<void>][] = [
+      ["v-after-1-waiting", "#/job/bench-model", async (p) => { await expect(p.locator("[data-field='dependency-wait-note']")).toBeVisible(); }],
+      ["v-after-1b-queue", "", async (p) => { await expect(p.locator("[data-field='dependency-wait']").first()).toBeVisible(); }],
+      ["v-after-2-cancelled", "#/job/bench-bad", async (p) => { await expect(p.locator("[data-field='dependencies']")).toBeVisible(); }],
+      ["v-after-3-submit", "#/submit", async (p) => {
+        await p.locator("void-textarea textarea").fill('{"owner":"kaz","steps":[{"tool":"fake","args":["exp1"]}]}');
+        await p.locator("[data-field='start-after-input']").fill("fetch-model, bench-model");
+        await p.locator("[data-field='start-after-input']").dispatchEvent("change");
+      }],
+    ];
+    for (const [name, hash, fn] of scenes) {
+      for (const t of themes) for (const z of sizes) {
+        const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+        const page = await ctx.newPage();
+        await page.goto(s.url + "/ui/" + hash);
+        await expect(page.locator("void-nav-bar")).toContainText("nexus");
+        await fn(page);
+        await page.waitForTimeout(800);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        await ctx.close();
+      }
+    }
+  } finally {
+    await s.stop();
+  }
+});

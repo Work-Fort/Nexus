@@ -137,6 +137,26 @@ export function Submit() {
       /* the field is disabled while the document does not parse */
     }
   };
+  // the document's own "start_after" (job ids), shown and edited as a comma-separated list
+  const docStartAfter = () => {
+    try {
+      const v = JSON.parse(doc());
+      return Array.isArray(v?.start_after) ? v.start_after.join(", ") : "";
+    } catch {
+      return "";
+    }
+  };
+  const setDocStartAfter = (text: string) => {
+    try {
+      const v = JSON.parse(doc());
+      const ids = text.split(/[\s,]+/).filter(Boolean);
+      if (ids.length > 0) v.start_after = ids;
+      else delete v.start_after;
+      setDoc(JSON.stringify(v, null, 1));
+    } catch {
+      /* the field is disabled while the document does not parse */
+    }
+  };
   // the variables of each kind of expression, from the job format
   const [exprVars, setExprVars] = createSignal<Record<string, { name: string; doc: string }[]>>({});
   createEffect(() => {
@@ -367,6 +387,22 @@ export function Submit() {
               </span>
             </label>
           </Show>
+          <label class="ls-usage-date ls-kind-field" data-field="start-after-field">
+            <span class="ls-label">Start after (optional)</span>
+            <input
+              type="text"
+              class="ls-mono"
+              data-field="start-after-input"
+              aria-label="Start after: ids of the jobs this one waits for"
+              placeholder="fetch-model, build-image"
+              disabled={!docParses()}
+              value={docStartAfter()}
+              on:change={(e) => setDocStartAfter(e.currentTarget.value)}
+            />
+            <span class="ls-muted ls-small">
+              Job ids, separated by commas. The job runs only after every one is done; if one fails or is cancelled, this job is cancelled (dependency_failed).
+            </span>
+          </label>
           <label class="ls-usage-date ls-kind-field" data-field="start-when-field">
             <span class="ls-label">Start when (optional)</span>
             <input
