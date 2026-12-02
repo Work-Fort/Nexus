@@ -171,9 +171,10 @@ type ModelMover interface {
 	// removed first, the parent directories are made) and keeps times and modes. It never
 	// touches dstRoot/rel.
 	Copy(ctx context.Context, srcRoot, dstRoot, rel string) error
-	// Manifest is the check of a unit: one line "<relative path>\t<size>\t<sha256>" for each
-	// file, in sorted order (a file unit has the single path "."). The two sides of a copy
-	// agree when their manifests are equal. An unreadable entry is an error.
+	// Manifest is the check of a unit: one NUL-ended record "<relative path>\t<size>\t<sha256>"
+	// for each file ("<relative path>\tL\t<target>" for a symbolic link), in byte order of the
+	// path (a file unit has the single path "."). The two sides of a copy agree when their
+	// manifests are equal. An unreadable entry is an error.
 	Manifest(ctx context.Context, path string) (string, error)
 	// Rename renames a path; it fails when the target exists.
 	Rename(ctx context.Context, from, to string) error
@@ -285,4 +286,18 @@ func TierCandidates(entries []TierEntry, pinned map[string]bool, lastUse map[str
 		return out[i].Rel < out[j].Rel
 	})
 	return out
+}
+
+// ValidTierRel reports whether rel can be moved: a clean relative path without control
+// characters, at most 400 bytes.
+func ValidTierRel(rel string) bool {
+	if rel == "" || len(rel) > 400 || path.Clean(rel) != rel || strings.HasPrefix(rel, "/") || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	for _, r := range rel {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }

@@ -166,6 +166,7 @@ type Machine interface {
 	ServerJournaler
 	EngineControl
 	DiskReader
+	ModelMover
 	ResourceCommands
 	io.Closer
 }
