@@ -225,6 +225,11 @@ function Tiering(props: { t: DiskTiering }) {
   const t = () => props.t;
   return (
     <Panel card="disk-tiering" title="Tiering" meta={<span class="ls-mono">{t().fast_root} → {t().cold_root}</span>} flush>
+      <Show when={t().warnings.length > 0}>
+        <ul class="ls-pad" data-field="tiering-warnings">
+          <For each={t().warnings}>{(w) => <li class="ls-low ls-break" data-field="tiering-warning">{w}</li>}</For>
+        </ul>
+      </Show>
       <Show when={t().preview}>
         <p class="ls-muted ls-small ls-pad" data-field="tiering-preview-words">
           Tiering is off (<span class="ls-mono">disk.tiering.enabled</span> is false), so nothing moves. This is what it would do: the units on <span class="ls-mono">{t().fast_root}</span> in the order they would be retired to <span class="ls-mono">{t().cold_root}</span>, then the ones it keeps and why.

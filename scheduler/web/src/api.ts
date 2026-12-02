@@ -407,6 +407,7 @@ export interface TierPreviewUnit {
   on_cold: boolean; // cold storage already holds all of it
 }
 export interface DiskTiering {
+  warnings: string[]; // for example a keep entry that matches no unit
   preview?: boolean; // tiering is off: nothing moves, units shows what it would do
   units?: TierPreviewUnit[];
   preview_error?: string;

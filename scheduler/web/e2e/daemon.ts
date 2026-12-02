@@ -158,7 +158,7 @@ const tierDiskConfig = (dir: string, off = false) => `disk:
     - {name: models, path: ${dir}/fast-models, volume: fast}
     - {name: cold-models, path: ${dir}/cold-models, volume: cold}
   scan_minutes: 15
-  tiering: {enabled: ${!off}, fast_root: models, cold_root: cold-models, serve: [cold, fast]${off ? ", keep: [bge-m3/model.safetensors]" : ""}}
+  tiering: {enabled: ${!off}, fast_root: models, cold_root: cold-models, serve: [cold, fast]${off ? `, keep: [bge-m3/model.safetensors, ${dir}/fast-models/not-here]` : ""}}
 peers:
   accept_workers_from: [127.0.0.1]
 `;
