@@ -29,7 +29,13 @@ func gateLinesAt(job []byte, loc *time.Location) []string {
 				PassResult string `json:"pass_result"`
 			} `json:"steps"`
 		} `json:"run"`
-		StartWait *struct {
+		Dependencies []struct {
+			ID     string `json:"id"`
+			State  string `json:"state"`
+			Latest string `json:"latest"`
+		} `json:"dependencies"`
+		DependencyWait string `json:"dependency_wait"`
+		StartWait      *struct {
 			Since time.Time `json:"since"`
 			Error string    `json:"error"`
 		} `json:"start_wait"`
@@ -38,6 +44,20 @@ func gateLinesAt(job []byte, loc *time.Location) []string {
 		return nil
 	}
 	var out []string
+	if len(j.Dependencies) > 0 {
+		parts := make([]string, len(j.Dependencies))
+		for i, d := range j.Dependencies {
+			parts[i] = d.ID + " " + d.State
+			if d.Latest != "" {
+				parts[i] = d.ID + " requeued as " + d.Latest + " " + d.State
+			}
+		}
+		line := "start_after: " + strings.Join(parts, ", ")
+		if j.DependencyWait != "" {
+			line += " · " + j.DependencyWait
+		}
+		out = append(out, line)
+	}
 	if j.Spec.StartWhen != "" {
 		line := "start_when: " + j.Spec.StartWhen
 		if w := j.StartWait; w != nil {

@@ -83,6 +83,8 @@ const (
 	CodeNotResumable   = "crash_not_resumable"
 	CodeTooManyResumes = "too_many_resumes"
 	CodeCancelled      = "cancelled"
+	// CodeDependencyFailed: a job of start_after failed or was cancelled, so the job never ran.
+	CodeDependencyFailed = "dependency_failed"
 	// CodeYieldLimit: a step's tool yielded more than limits.max_tool_yields times (the step fails).
 	CodeYieldLimit = "yield_limit"
 	// CodeCompanionStop: a companion unit could not be stopped for a job (the job fails).

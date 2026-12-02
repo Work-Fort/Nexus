@@ -112,6 +112,9 @@ func (r *Runner) startVars(j *domain.Job) map[string]any {
 // why. A job without start_when is never blocked; one whose expression cannot be evaluated
 // waits, with the problem as its reason.
 func (r *Runner) startBlocked(ctx context.Context, j *domain.Job) bool {
+	if r.dependencyBlocked(ctx, j) {
+		return true
+	}
 	if j.Spec.StartWhen == "" {
 		return false
 	}

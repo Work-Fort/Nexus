@@ -35,6 +35,9 @@ type QueueOrderStore interface {
 	SetPositions(ctx context.Context, positions map[string]int) error
 	// CountAttempts counts the job rootID and the jobs requeued from it.
 	CountAttempts(ctx context.Context, rootID string) (int, error)
+	// LatestAttempt returns the newest job of a retry chain (rootID, or the job requeued from
+	// it with the highest attempt); ErrNotFound when the chain has none.
+	LatestAttempt(ctx context.Context, rootID string) (*Job, error)
 }
 
 // JobStateStore persists the state machine's state and the cancel request.

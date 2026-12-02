@@ -58,6 +58,19 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// LatestAttempt returns the newest job of a retry chain: the job rootID or the job requeued
+// from it with the highest attempt. ErrNotFound when the chain has none.
+func (s *Store) LatestAttempt(ctx context.Context, rootID string) (*domain.Job, error) {
+	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE id = ? OR retry_of = ? ORDER BY attempt DESC, submitted_at DESC LIMIT 1", rootID, rootID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("latest attempt of %s: %w", rootID, err)
+	}
+	return j, nil
+}
+
 // DB exposes the connection for adapters that share the database (the notification outbox).
 func (s *Store) DB() *sql.DB { return s.db }
 

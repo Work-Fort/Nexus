@@ -54,6 +54,9 @@ type JobSpec struct {
 	// StartWhen: a CEL expression the queue evaluates for the job while it is pending; the
 	// job is passed over (it waits) until it gives true. See gates.go.
 	StartWhen string `json:"start_when,omitempty"`
+	// StartAfter: ids of jobs this one waits for; it runs only after all are done, and ends
+	// cancelled (dependency_failed) when one of them fails or is cancelled. See dependency.go.
+	StartAfter []string `json:"start_after,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
@@ -300,6 +303,11 @@ type Job struct {
 	// StartWait: why a pending job with a start_when has not started, as the queue last
 	// looked. Not stored: the daemon sets it on what it returns, and the queue looks again.
 	StartWait *StartWait `json:"start_wait,omitempty"`
+	// Dependencies and DependencyWait: the jobs of spec.start_after with the state of each,
+	// and, while this job is pending and one is not done, a sentence naming the ones it waits
+	// for. Not stored: the daemon sets them on what it returns.
+	Dependencies   []Dependency `json:"dependencies,omitempty"`
+	DependencyWait string       `json:"dependency_wait,omitempty"`
 }
 
 // SyncWaiting (a function, not a method: JobDetail embeds a Job, and the API schema cannot be made for an embedded type with methods) copies the run record's wait into the job's own fields.

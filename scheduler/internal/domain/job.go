@@ -200,7 +200,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -270,6 +270,11 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		} else {
 			json.Unmarshal(v, &job.StartWhen)
 		}
+	}
+	if v, ok := doc["start_after"]; ok {
+		ids, problems := parseStartAfter(v, job.ID)
+		errs = append(errs, problems...)
+		job.StartAfter = ids
 	}
 	if v, ok := doc["lease"]; ok {
 		l, problems := parseLease(v)
@@ -1159,6 +1164,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"notify":       "optional {topic, spans}; spans=false posts only the start and the finish of the job",
 			"gpu_clocks":   "optional, main lane only, needs gpu_clocks.driver set on the daemon: pins the GPU's clocks for the steps. \"auto\", or an object {performance_level?, <clock>: MHz or a list of MHz, ...}; the clock names (for example sclk, mclk, fclk, socclk on an AMD GPU) and the MHz levels are those the device lists, and a request for another is refused with the levels it offers; any clock implies the device's pinning level (manual on an AMD GPU), and a different performance_level with clocks is refused; a clock that is not named stays free. A step's own gpu_clocks replaces the job's for that step. Each step with a setting is applied after the server is healthy and before the step starts, then settled for gpu_settle_s seconds, read back (a mismatch fails the step without running it: gpu_clocks_mismatch; a failed write is gpu_clocks_apply), and put back after the step. Every step of a job that sets gpu_clocks anywhere, auto steps included, records the clocks at 1 Hz in its result directory (gpu_clocks.jsonl: t, ts, level, clocks{domain: MHz}) and a gpu_clocks summary (clocks{domain: min, mean, max MHz})",
 			"start_when":   "optional CEL expression (see expressions.start_when for its variables): while the job is pending the queue evaluates it each time it chooses the next job, and passes the job over until it gives true; the job shows why it waits (false, or the evaluation error). It is type-checked when the job is submitted; an expression whose worst case is over the cost limit is refused",
+			"start_after":  "optional list of 1 to 50 job ids (pending, running, paused or finished; not the job itself; no cycle): the job waits, without holding up the jobs behind it, until every one is done, then start_when applies. When one ends failed or cancelled the job does not run: it ends cancelled with error dependency_failed (the dependency's id and state in error_detail), and so do the jobs that wait for it. A dependency that is requeued counts by its newest attempt, so the waiting jobs wait again; the job shows each dependency's state",
 			"gpu_settle_s": "optional, 0 to 60: seconds to wait after the clocks are set and verified, before the step starts; default gpu_clocks.settle_seconds (2)",
 		},
 		Example: json.RawMessage(`{"id":"ram16g","owner":"research","priority":10,"server":{"flags":{"--cache-ram-bytes":"17179869184","--log-level":"debug"}},"steps":[{"tool":"compaction_cost","args":["exp3","--cases","w102-k3wjpm","--reps","1","--arms","ii"]}],"guards":{"min_mem_available_gib":6}}`),

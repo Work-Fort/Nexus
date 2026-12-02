@@ -526,6 +526,34 @@ validation:
  ]}
 ```
 
+## Jobs that wait for other jobs: start_after
+
+A job may list the jobs it needs first, for example a model fetch that a benchmark reads:
+
+```json
+{"owner": "me", "start_after": ["fetch-model"],
+ "steps": [{"tool": "bench", "args": ["run"]}]}
+```
+
+`nexus add --after fetch-model JOB.json` sets the same list (repeat `--after` for more ids); the
+web page's submit form has a "Start after" field.
+
+- **At submit** each id must be a job that exists, pending, running, paused or finished (a
+  requeued job counts by its newest attempt), and not the job itself. A list that closes a cycle
+  is refused with the ids on the loop. A list has 1 to 50 distinct ids.
+- **Waiting.** The job waits while any listed job is not finished, and it does not block the jobs
+  behind it, as with `start_when`. The job page, `nexus status ID`, the pending list, `job_get`
+  and `job_list` show `dependencies` (each job's id and state) and `dependency_wait`
+  ("waiting for job fetch-model").
+- **Done.** When every listed job is `done` the job may start; its `start_when` still applies.
+- **Failed or cancelled.** If a listed job ends `failed` or `cancelled`, the job does not run. It
+  ends `cancelled` with the error code `dependency_failed`, the dependency's id and state in
+  `error_detail` ("job fetch-model ended failed"), and the usual notice is posted. The same
+  happens to the jobs that wait for it, down the chain.
+- **Requeue.** A requeued dependency (`fetch-model.r2`) stands in for the job it retries: the jobs
+  waiting for it wait again, and are not cancelled while the new attempt may still finish. A job
+  that was already cancelled stays cancelled; requeue it too.
+
 ## A second server: an engine for a job
 
 Gufo is the baseline server. A job may instead ask for one of the configured **engines**:

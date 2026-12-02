@@ -48,6 +48,21 @@ func withKind(doc []byte, kind string) ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// withAfter sets the job's "start_after" in a job document: the ids of jobs it waits for (the
+// flag wins over the file's own list). No ids leaves the document as it is.
+func withAfter(doc []byte, ids []string) ([]byte, error) {
+	if len(ids) == 0 {
+		return doc, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &m); err != nil || m == nil {
+		return nil, fmt.Errorf("the job file is not one JSON object")
+	}
+	a, _ := json.Marshal(ids)
+	m["start_after"] = a
+	return json.Marshal(m)
+}
+
 func printJSON(w io.Writer, b []byte) {
 	var buf bytes.Buffer
 	if json.Indent(&buf, b, "", " ") == nil {
@@ -74,6 +89,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 
 	var dryRun bool
 	var kind string
+	var after []string
 	add := &cobra.Command{Use: "add JOB.json", Short: "Check a job file and put it in the queue (- reads standard input)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			doc, err := readJob(args[0])
@@ -81,6 +97,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				return err
 			}
 			if doc, err = withKind(doc, kind); err != nil {
+				return err
+			}
+			if doc, err = withAfter(doc, after); err != nil {
 				return err
 			}
 			if dryRun {
@@ -147,6 +166,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				return err
 			}
 			if doc, err = withKind(doc, kind); err != nil {
+				return err
+			}
+			if doc, err = withAfter(doc, after); err != nil {
 				return err
 			}
 			var v struct {
@@ -634,6 +656,8 @@ With no arguments the reservation in force is shown.`,
 
 	add.Flags().BoolVar(&dryRun, "dry-run", false, "check and render only, and say where the job would land")
 	add.Flags().StringVar(&kind, "kind", "", "what the job's machine time counts as in the usage reports (sets \"kind\" in the job; one of the daemon's usage kinds, other or verify)")
+	add.Flags().StringArrayVar(&after, "after", nil, "a job this one waits for (sets \"start_after\" in the job; repeat it for more): the job runs only after every one is done, and is cancelled with dependency_failed if one fails or is cancelled")
+	validate.Flags().StringArrayVar(&after, "after", nil, "set the job's \"start_after\" (a job it waits for; repeatable) before checking it")
 	validate.Flags().StringVar(&kind, "kind", "", "set the job's \"kind\" before checking it")
 	notifyCmd := &cobra.Command{Use: "notify", Short: "Notifications"}
 	notifyCmd.AddCommand(&cobra.Command{Use: "test", Short: "Post a test notification to the default topic and say what happened", Args: cobra.NoArgs,

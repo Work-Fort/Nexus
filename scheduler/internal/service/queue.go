@@ -120,6 +120,11 @@ func (s *Service) Order(ctx context.Context) ([]QueueEntry, error) {
 	}
 	out := append([]QueueEntry{}, f.entries...)
 	for i := range out {
+		if len(out[i].StartAfter) > 0 {
+			j := &domain.Job{State: domain.JobPending, Spec: domain.JobSpec{StartAfter: out[i].StartAfter}}
+			s.annotateDeps(ctx, j)
+			out[i].Dependencies, out[i].DependencyWait = j.Dependencies, j.DependencyWait
+		}
 		out[i].ImageAbsent = s.localImageAbsent(ctx, out[i].ServerSpec)
 		if out[i].StartWhen != "" && !out[i].Resumes {
 			out[i].StartWait = s.runner.startWaitOf(out[i].ID)

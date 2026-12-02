@@ -347,6 +347,7 @@ func (r *Runner) Run(ctx context.Context) {
 
 // iterate does one unit of work. It reports whether it ran a job.
 func (r *Runner) iterate(ctx, work context.Context) (bool, error) {
+	r.sweepDependencies(work)
 	_, queuePaused, err := r.store.GetSetting(work, keyPaused)
 	if err != nil {
 		return false, err
