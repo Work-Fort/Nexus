@@ -222,7 +222,8 @@ func (m *Shell) Size(ctx context.Context, p string) (int64, error) {
 // ---- the fake machine: the same operations on this host's files ----
 //
 // Files in the fake's directory steer it (a test writes them): fail.copy (a copy fails),
-// corrupt.copy (a copy changes one byte of what it wrote), fail.remove (a removal fails).
+// corrupt.copy (a copy changes one byte of what it wrote), fail.remove (a removal fails),
+// hold.copy (a copy waits, after it has written what it copies, until the file is gone).
 // The file "tier" has one line for each operation that ran: "copy <src> <dst>", "rename
 // <from> <to>", "remove <root> <rel>".
 
@@ -317,7 +318,7 @@ func copyTree(src, dst string) error {
 }
 
 // Copy copies srcRoot/rel to dstRoot/rel+TierSuffixTmp.
-func (m *Fake) Copy(_ context.Context, srcRoot, dstRoot, rel string) error {
+func (m *Fake) Copy(ctx context.Context, srcRoot, dstRoot, rel string) error {
 	if err := tierPaths(srcRoot, dstRoot); err != nil {
 		return err
 	}
@@ -337,6 +338,13 @@ func (m *Fake) Copy(_ context.Context, srcRoot, dstRoot, rel string) error {
 	}
 	if err := copyTree(src, tmp); err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrMachine, err)
+	}
+	for m.flag("hold.copy") {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	if m.flag("corrupt.copy") {
 		_ = filepath.WalkDir(tmp, func(p string, d os.DirEntry, err error) error {

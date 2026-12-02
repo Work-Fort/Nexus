@@ -18,7 +18,9 @@ import (
 //	hold.scan       while it exists a scan waits (a test can then ask for a second one)
 //	scans           one line per scan that started
 //
-// An entry {"not_mounted": true} is a volume that is not mounted. A path that is not in the file is unreadable (a volume with that path is "unknown"; a
+// An entry may have "dir": the path of a directory on this host; what is used is then the
+// size of the files under it, and free is size_bytes less that (a volume that the models of
+// a test fill). An entry {"not_mounted": true} is a volume that is not mounted. A path that is not in the file is unreadable (a volume with that path is "unknown"; a
 // model root, an error).
 
 func (m *Fake) readJSON(name string, into any) error {
@@ -37,18 +39,26 @@ func (m *Fake) readJSON(name string, into any) error {
 
 // Free answers from disk_free.json.
 func (m *Fake) Free(_ context.Context, paths []string) ([]domain.VolumeFree, error) {
-	var table map[string]domain.VolumeFree
+	var table map[string]struct {
+		domain.VolumeFree
+		Dir string `json:"dir"`
+	}
 	if err := m.readJSON("disk_free.json", &table); err != nil {
 		return nil, err
 	}
 	out := make([]domain.VolumeFree, len(paths))
 	for i, p := range paths {
-		v, ok := table[p]
+		e, ok := table[p]
 		if !ok {
 			out[i] = domain.VolumeFree{Path: p, Error: "unreadable"}
 			continue
 		}
+		v := e.VolumeFree
 		v.Path = p
+		if e.Dir != "" && !v.NotMounted {
+			used, _ := dirBytes(e.Dir)
+			v.UsedBytes, v.FreeBytes = used, v.SizeBytes-used
+		}
 		out[i] = v
 	}
 	return out, nil

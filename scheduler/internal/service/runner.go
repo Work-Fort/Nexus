@@ -69,6 +69,7 @@ type Runner struct {
 	resv *reserver
 	// disk watches the volumes and guards the steps that declare a disk need.
 	disk *diskWatch
+	tier *tierer
 	// res: the resources tools may require (see resources.go); nil when none is configured.
 	res *resourceSet
 	// led records what each lane does, as it happens (see ledger.go).
@@ -277,6 +278,7 @@ func (r *Runner) Run(ctx context.Context) {
 	helpers.Go(func() { r.idleWatch(ctx) })
 	r.log.Info("runner started")
 	r.engineStartup(work)
+	r.tier.recover(work) // what a stop in the middle of a move left, before any job starts
 	helpers.Go(func() { r.disk.run(ctx, r.cfg.IdlePoll) })
 	if r.res != nil {
 		r.res.start(ctx, work)
@@ -1099,7 +1101,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		}
 		// The disk guard: a step that declares what it will write does not start when that
 		// would leave its volume below the minimum free space.
-		if code, detail := r.disk.guard(work, step.Disk); code != "" {
+		if code, detail := r.tier.guard(work, job, step.Disk); code != "" {
 			rec.Error, job.Run.ErrorDetail = code, detail
 			if code == domain.CodeDiskLow {
 				r.rec.DiskLowRefusal()
@@ -1504,6 +1506,38 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 	}
 	defer waits.abort()
 	if todo && att == nil {
+		// The models the job's engine needs are on the fast disk before its server is touched.
+		// This time is not the job's running time.
+		if err := asFailure(job, r.tier.stage(work, job)); err != nil {
+			r.log.Warn("the job's models are not ready", "job", job.ID, "error", errText(err), "detail", job.Run.ErrorDetail)
+			var failure *domain.JobFailure
+			switch {
+			case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+				return r.store.UpdateJob(work, job)
+			case errors.As(err, &failure) && failure.Code == domain.CodeCancelled:
+				for i := range job.Run.Steps {
+					if rec := &job.Run.Steps[i]; !rec.Final() {
+						rec.Outcome = domain.OutcomeSkipped
+					}
+				}
+				return r.finish(work, job, domain.JobCancelled, domain.CodeCancelled, false)
+			case errors.As(err, &failure):
+				for i := range job.Run.Steps {
+					if rec := &job.Run.Steps[i]; !rec.Final() {
+						rec.Outcome = domain.OutcomeSkipped
+					}
+				}
+				return r.finish(work, job, domain.JobFailed, failure.Code, false)
+			default:
+				if !resumed {
+					job.Run, job.StartedAt = domain.RunRecord{}, nil
+					_ = r.store.UpdateJob(work, job)
+					_ = r.fsm.fire(work, job.ID, domain.TriggerRequeue)
+				}
+				r.log.Error("test machine error", "job", job.ID, "cause", errText(err))
+				return fatal(domain.CodeRemoteError)
+			}
+		}
 		began := time.Now()
 		err := r.install(ctx, work, job)
 		job.Run.RanSeconds += time.Since(began).Seconds() // installing the server is running time
@@ -1524,7 +1558,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 			}
 			final, code, forceRestore = domain.JobCancelled, domain.CodeCancelled, true
 		case errors.As(err, &failure):
-			final, code, forceRestore = domain.JobFailed, failure.Code, failure.Code != domain.CodeImageMissing && failure.Code != domain.CodeImageAbsent
+			final, code, forceRestore = domain.JobFailed, failure.Code, !untouched(failure.Code)
 		default:
 			// Not this job's fault: give it back to the queue untouched, then halt.
 			if !resumed {
@@ -1706,8 +1740,10 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		_ = r.store.DeleteSetting(work, pauseKey(job)) // the job ended before the pause took effect
 	}
 	job.Run.Pause = nil
+	job.Run.Staging = nil
 	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
 	domain.SyncWaiting(job)
+	r.tier.stamp(work, job) // its models were used until now
 	job.FinishedAt, job.Error, job.Run.Final = &now, code, final.String()
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err

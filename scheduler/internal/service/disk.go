@@ -430,7 +430,9 @@ func (w *diskWatch) guard(ctx context.Context, d *domain.StepDisk) (code, detail
 
 // Disk returns the disk status from the caches; Enabled is false when nothing is watched.
 func (s *Service) Disk(ctx context.Context) (*domain.DiskStatus, error) {
-	return s.disk.status(ctx), nil
+	st := s.disk.status(ctx)
+	st.Tiering = s.tier.status(ctx)
+	return st, nil
 }
 
 // DiskRescan starts a full scan now. ErrAlreadyScanning when one is running; ErrDiskOff

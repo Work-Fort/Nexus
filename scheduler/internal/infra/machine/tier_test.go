@@ -228,3 +228,23 @@ func TestTierScriptsQuoteEveryPath(t *testing.T) {
 		t.Errorf("remove: %s", s)
 	}
 }
+
+// A fake volume with a directory is filled by the files under it.
+func TestFakeFreeFromADirectory(t *testing.T) {
+	fm, err := NewFake(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write(t, dir, "m/w.bin", "0123456789")
+	if err := os.WriteFile(filepath.Join(fm.root, "disk_free.json"), []byte(`{"/v":{"size_bytes":100,"dir":"`+dir+`"},"/gone":{"not_mounted":true,"dir":"`+dir+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := fm.Free(context.Background(), []string{"/v", "/gone", "/other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].UsedBytes != 10 || got[0].FreeBytes != 90 || got[0].SizeBytes != 100 || !got[1].NotMounted || got[2].Error == "" {
+		t.Errorf("free: %+v", got)
+	}
+}

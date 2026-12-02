@@ -325,6 +325,17 @@ type DiskStatus struct {
 	Scan   DiskScanInfo `json:"scan"`
 	// ScanMinutes is the interval of the full scan.
 	ScanMinutes int `json:"scan_minutes"`
+	// Tiering is set when the daemon moves models between the fast and the cold root itself.
+	Tiering *TierStatus `json:"tiering,omitempty"`
+}
+
+// TierStatus is the tiering part of the disk status.
+type TierStatus struct {
+	FastRoot  string `json:"fast_root"`
+	ColdRoot  string `json:"cold_root"`
+	UnitDepth int    `json:"unit_depth"`
+	// Recent: the last moves, oldest first, at most 20.
+	Recent []ModelMove `json:"recent_moves"`
 }
 
 // DiskLine is one volume's free space as the queue status carries it.

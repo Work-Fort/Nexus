@@ -179,6 +179,7 @@ type Service struct {
 	note    domain.Notifier
 	resv    *reserver
 	disk    *diskWatch
+	tier    *tierer
 	stop    func()
 
 	imgMu   sync.Mutex
@@ -220,7 +221,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.res = newResourceSet(r)
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
-	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, outputs: d.Outputs}, r
+	r.tier = newTierer(cfg, d, r.disk, changes)
+	return &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier, outputs: d.Outputs}, r
 }
 
 // SummarizeJob is Summarize with what only the daemon knows about a job that is active: the
