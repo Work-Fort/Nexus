@@ -379,6 +379,10 @@ type RunRecord struct {
 	ResourceWaits []ResourceWait `json:"resource_waits,omitempty"`
 	// Worker: the lease this job holds on a peer's main lane for its worker (see worker.go).
 	Worker *WorkerRun `json:"worker,omitempty"`
+	// Staging: set while the job's models are prepared before its server starts (see
+	// tier.go). Moves: the models moved for this job, by retiring or staging.
+	Staging *Staging    `json:"staging,omitempty"`
+	Moves   []ModelMove `json:"moves,omitempty"`
 }
 
 // Step outcomes.

@@ -488,6 +488,14 @@ type Config struct {
 			Volume string `koanf:"volume"`
 		} `koanf:"model_roots"`
 		ScanMinutes int `koanf:"scan_minutes"`
+		// Tiering: moves models between FastRoot and ColdRoot (names of ModelRoots) by
+		// itself; off unless Enabled (see README, "Tiering").
+		Tiering struct {
+			Enabled   bool   `koanf:"enabled"`
+			FastRoot  string `koanf:"fast_root"`
+			ColdRoot  string `koanf:"cold_root"`
+			UnitDepth int    `koanf:"unit_depth"`
+		} `koanf:"tiering"`
 	} `koanf:"disk"`
 	// Engines: model servers other than the baseline's that a job may run instead of it (see
 	// README, "Engines"), by key. An engine that is absent is off: a job that asks for it is
@@ -1191,7 +1199,8 @@ func (c *Config) Validate(path string) error {
 
 // DiskSettings is the disk block as the domain takes it.
 func (c *Config) DiskSettings() domain.DiskSettings {
-	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes}
+	t := c.Disk.Tiering
+	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, UnitDepth: t.UnitDepth}}
 	for _, v := range c.Disk.Volumes {
 		d.Volumes = append(d.Volumes, domain.DiskVolume{Name: v.Name, Path: v.Path, MinFreeGiB: v.MinFreeGiB})
 	}

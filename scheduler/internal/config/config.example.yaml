@@ -260,6 +260,13 @@ disk:
 #    - {name: models, path: /models}
 #    - {name: cold-models, path: /mnt/cold/models, volume: cold}
   scan_minutes: 15
+#  # Tiering: the daemon moves models between a fast root and a cold root itself (README,
+#  # "Tiering"): it retires the least recently used models that no job needs to the cold
+#  # root when a step's disk check would fail, and stages the models a job needs back
+#  # before its server starts. Off unless enabled. Both roots must name a volume, on
+#  # different volumes. unit_depth is how many path segments make one model: 1 (default,
+#  # <model>) or 2 (<model>/<variant>), up to 3.
+#  tiering: {enabled: true, fast_root: models, cold_root: cold-models, unit_depth: 1}
 
 # Other model servers a main-lane job may run instead of the baseline's, for the length of
 # the job (README, "Engines"). The block is off while it is absent: a job that asks for the

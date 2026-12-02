@@ -76,6 +76,8 @@ type DiskSettings struct {
 	Volumes     []DiskVolume
 	Roots       []DiskRoot
 	ScanMinutes int
+	// Tiering moves models between a fast root and a cold root by itself (see tier.go).
+	Tiering DiskTiering
 }
 
 // Enabled reports whether anything is watched.
@@ -145,7 +147,7 @@ func (d DiskSettings) Validate() error {
 	if d.ScanMinutes < 0 || d.ScanMinutes > MaxScanMinutes {
 		return fmt.Errorf("disk.scan_minutes: a number of minutes from %d to %d", MinScanMinutes, MaxScanMinutes)
 	}
-	return nil
+	return d.validateTiering()
 }
 
 // StepDisk is what a step declares it will write (the step field "disk").
