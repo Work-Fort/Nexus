@@ -397,7 +397,19 @@ export interface TierHold {
   since: string;
   ttl_s: number;
 }
+export interface TierPreviewUnit {
+  rel: string;
+  bytes: number;
+  last_use: string;
+  last_use_from: "job" | "files";
+  pin: string; // why it is kept, empty when it may be retired
+  retire_order: number; // 1 is retired first, 0 is not a candidate
+  on_cold: boolean; // cold storage already holds all of it
+}
 export interface DiskTiering {
+  preview?: boolean; // tiering is off: nothing moves, units shows what it would do
+  units?: TierPreviewUnit[];
+  preview_error?: string;
   serves: string[]; // roots a peer may read here
   sources: string[]; // peers' roots a model may be staged from
   holds: TierHold[]; // units a peer holds while it copies them

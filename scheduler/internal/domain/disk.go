@@ -342,6 +342,12 @@ type TierStatus struct {
 	Sources []string `json:"sources"`
 	// Holds are the units a peer holds for staging, which are therefore not retired.
 	Holds []TierHold `json:"holds"`
+	// Preview is set when tiering is off: nothing is moved, and Units show what it would do.
+	Preview bool `json:"preview"`
+	// Units are the units on the fast root with their last use, pin and retire order (preview only).
+	Units []TierPreviewUnit `json:"units,omitempty"`
+	// PreviewError says why the preview could not be made.
+	PreviewError string `json:"preview_error,omitempty"`
 	// Recent: the last moves, oldest first, at most 20.
 	Recent []ModelMove `json:"recent_moves"`
 }

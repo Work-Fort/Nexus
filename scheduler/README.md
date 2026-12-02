@@ -2643,6 +2643,8 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   and `disk_status` carry `tiering` (the roots, `settle_min`, whether a mount command is set, and
   the last 20 moves).
 
+**Preview before enabling.** With `disk.tiering.enabled: false` but `fast_root` and `cold_root` set, `GET /v1/disk`, `nexus disk` and the Disk tab show a read-only preview: each unit on the fast root with its size, last use (a job's, else its newest file), why it would be kept (needed by a job, `keep`, changed within `settle_min`) and the order in which tiering would retire the rest. Nothing is moved, copied or removed.
+
 #### Staging from a peer
 
 One machine may hold the cold disk (or a fast disk with more models) for several. A machine lists

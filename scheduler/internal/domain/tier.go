@@ -170,8 +170,17 @@ type TierPlan struct {
 // Tier returns the roots and volumes tiering works on; ok is false when it is off or the
 // settings do not resolve (Validate refuses those).
 func (d DiskSettings) Tier() (TierPlan, bool) {
-	var p TierPlan
 	if !d.Tiering.Enabled {
+		return TierPlan{}, false
+	}
+	return d.TierPlan()
+}
+
+// TierPlan resolves the roots whether or not tiering is enabled, so that what it would do can
+// be previewed; ok is false when the two roots are not both configured with a volume.
+func (d DiskSettings) TierPlan() (TierPlan, bool) {
+	var p TierPlan
+	if d.Tiering.FastRoot == "" || d.Tiering.ColdRoot == "" {
 		return p, false
 	}
 	find := func(name string) (DiskRoot, DiskVolume, bool) {
@@ -634,4 +643,19 @@ func ValidTierRel(rel string) bool {
 		}
 	}
 	return true
+}
+
+// TierPreviewUnit is one unit on the fast root as a preview shows it.
+type TierPreviewUnit struct {
+	Rel      string    `json:"rel"`
+	Bytes    int64     `json:"bytes"`
+	LastUse  time.Time `json:"last_use"`
+	LastFrom string    `json:"last_use_from"` // "job" when a job used it, else "files" (its newest file)
+	// Pin is why it is not retired ("needed by a job", "kept by disk.tiering.keep", "held by a
+	// peer", "changed in the last N minutes"), empty when it may be.
+	Pin string `json:"pin"`
+	// RetireOrder is 1 for the unit retired first, 0 when it is not a candidate.
+	RetireOrder int `json:"retire_order"`
+	// OnCold is set when cold storage already holds all of it.
+	OnCold bool `json:"on_cold"`
 }

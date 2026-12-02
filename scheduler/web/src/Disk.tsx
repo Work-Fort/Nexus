@@ -218,6 +218,44 @@ function Tiering(props: { t: DiskTiering }) {
   const t = () => props.t;
   return (
     <Panel card="disk-tiering" title="Tiering" meta={<span class="ls-mono">{t().fast_root} → {t().cold_root}</span>} flush>
+      <Show when={t().preview}>
+        <p class="ls-muted ls-small ls-pad" data-field="tiering-preview-words">
+          Tiering is off (<span class="ls-mono">disk.tiering.enabled</span> is false), so nothing moves. This is what it would do: the units on <span class="ls-mono">{t().fast_root}</span> in the order they would be retired to <span class="ls-mono">{t().cold_root}</span>, then the ones it keeps and why.
+        </p>
+        <Show when={t().preview_error}>
+          <p class="ls-low ls-pad" data-field="tiering-preview-error">{t().preview_error}</p>
+        </Show>
+        <Show when={(t().units ?? []).length > 0}>
+          <void-table class="ls-table ls-disk-table" data-field="tiering-preview">
+            <table>
+              <thead>
+                <tr>
+                  <th>Unit</th>
+                  <th class="ls-right">Size</th>
+                  <th class="ls-right">Last use</th>
+                  <th>Retire order / kept because</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={t().units}>
+                  {(u) => (
+                    <tr data-unit={u.rel} data-order={u.retire_order}>
+                      <td class="ls-wrap ls-mono ls-break">{u.rel}</td>
+                      <td class="ls-right">{size(u.bytes)}</td>
+                      <td class="ls-right ls-muted">
+                        <Rel iso={u.last_use} /> <span class="ls-small">({u.last_use_from === "job" ? "job" : "newest file"})</span>
+                      </td>
+                      <td class="ls-wrap">
+                        {u.retire_order > 0 ? `#${u.retire_order}${u.on_cold ? " (already in cold storage)" : ""}` : <span class="ls-muted">kept: {u.pin}</span>}
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </void-table>
+        </Show>
+      </Show>
       <p class="ls-muted ls-small ls-pad" data-field="tiering-words">
         When a step's disk check would fail, the least recently used models that no job needs move from <span class="ls-mono">{t().fast_root}</span> to{" "}
         <span class="ls-mono">{t().cold_root}</span>; before a job starts, the models its engine needs are copied back. What moves is a file under a root, a variant directory in a model directory, a model directory of files only, or a split GGUF set; a unit with a file changed in the last {t().settle_min} minutes stays. Every copy is checked by the sha256 of its files, against the manifest beside the model in cold storage, before the original is removed.{t().mount_command ? " Cold storage is mounted by a command when it is not mounted." : " When cold storage is not mounted nothing is moved and the step fails with disk_unavailable."}
@@ -243,7 +281,7 @@ function Tiering(props: { t: DiskTiering }) {
           </For>
         </ul>
       </Show>
-      <Show when={t().recent_moves.length > 0} fallback={<p class="ls-muted ls-pad" data-field="tiering-none">Nothing has been moved yet.</p>}>
+      <Show when={t().recent_moves.length > 0} fallback={<Show when={!t().preview}><p class="ls-muted ls-pad" data-field="tiering-none">Nothing has been moved yet.</p></Show>}>
         <void-table class="ls-table ls-disk-table" data-field="tiering-moves">
           <table>
             <thead>

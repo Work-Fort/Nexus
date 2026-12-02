@@ -818,7 +818,19 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 			_, _ = fmt.Fprintf(w, "  %10s    %s (%s)\n", humanBytes(f.Bytes), f.Path, f.Mtime.Local().Format("2006-01-02 15:04"))
 		}
 	}
-	if t := st.Tiering; t != nil {
+	if t := st.Tiering; t != nil && t.Preview {
+		_, _ = fmt.Fprintf(w, "\ntiering is off; preview of %s (fast) to %s (cold), in the order units would be retired:\n", t.FastRoot, t.ColdRoot)
+		if t.PreviewError != "" {
+			_, _ = fmt.Fprintf(w, "  %s\n", t.PreviewError)
+		}
+		for _, u := range t.Units {
+			state := "kept: " + u.Pin
+			if u.RetireOrder > 0 {
+				state = fmt.Sprintf("retire #%d", u.RetireOrder)
+			}
+			_, _ = fmt.Fprintf(w, "  %10s  %-40s  last use %s (%s)  %s\n", humanBytes(u.Bytes), u.Rel, u.LastUse.Local().Format("2006-01-02 15:04"), u.LastFrom, state)
+		}
+	} else if t != nil {
 		_, _ = fmt.Fprintf(w, "\ntiering: models move between %s (fast) and %s (cold); a unit with a file changed in the last %d min stays%s\n", t.FastRoot, t.ColdRoot, t.SettleMin, map[bool]string{true: "; cold storage is mounted by a command when it is not", false: ""}[t.Mounts])
 		for _, m := range t.Recent {
 			_, _ = fmt.Fprintf(w, "  %s  %s\n", m.At.Local().Format("2006-01-02 15:04"), MoveLine(m))

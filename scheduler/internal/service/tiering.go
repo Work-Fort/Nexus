@@ -44,6 +44,7 @@ const (
 type tierer struct {
 	plan   domain.TierPlan
 	ok     bool
+	view   bool // tiering is off but the roots resolve: status() previews
 	mover  tierMachine
 	cold   *coldSide
 	disk   *diskWatch
@@ -68,6 +69,9 @@ type tierer struct {
 func newTierer(cfg Config, d Deps, disk *diskWatch, changes *Changes) *tierer {
 	t := &tierer{mover: d.Machine, disk: disk, store: d.Store, policy: cfg.Policy, clock: cfg.Now, log: d.Log, change: changes, poll: tierPoll, peers: d.TierPeers, beat: holdBeat, holdTTL: holdTTL, holds: map[string]*heldUnit{}}
 	t.plan, t.ok = cfg.Policy.Disk.Tier()
+	if !t.ok && !cfg.Policy.Disk.Tiering.Enabled {
+		t.plan, t.view = cfg.Policy.Disk.TierPlan()
+	}
 	t.cold = &coldSide{t: t}
 	return t
 }
@@ -274,6 +278,9 @@ func (t *tierer) clearStaging(ctx context.Context, job *domain.Job) {
 
 // status is the tiering part of the Disk status; nil when tiering is off.
 func (t *tierer) status(ctx context.Context) *domain.TierStatus {
+	if t != nil && t.view && !t.ok {
+		return t.preview(ctx)
+	}
 	if !t.on() {
 		return nil
 	}
