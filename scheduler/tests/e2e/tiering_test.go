@@ -253,7 +253,10 @@ func TestTieringStageFromAPeer(t *testing.T) {
 // what it would do: the units, why they are kept and the order the rest would be retired in. No
 // copy, rename or removal runs and the files stay where they are.
 func TestTieringPreviewWhileOff(t *testing.T) {
-	d, fast, cold := tierDaemonWith(t, NewDaemonDir(t), "{enabled: false, fast_root: models, cold_root: cold-models}", "")
+	dd := NewDaemonDir(t)
+	// keep names one unit by its absolute path and one that is not there
+	keep := filepath.Join(dd.dir, "fast-models", "newer") + ", not-there"
+	d, fast, cold := tierDaemonWith(t, dd, "{enabled: false, fast_root: models, cold_root: cold-models, keep: ["+keep+"]}", "")
 	tierPut(t, fast, "oldest/w.bin", 40, true)
 	tierPut(t, fast, "newer/w.bin", 40, true)
 	must(t, os.Chtimes(filepath.Join(fast, "newer/w.bin"), time.Now().Add(-24*time.Hour), time.Now().Add(-24*time.Hour)))
@@ -274,14 +277,17 @@ func TestTieringPreviewWhileOff(t *testing.T) {
 		by[m["rel"].(string)] = m
 		order = append(order, m["rel"].(string))
 	}
-	if len(units) != 3 || order[0] != "oldest" || order[1] != "newer" || order[2] != "fresh" {
+	if len(units) != 3 || order[0] != "oldest" {
 		t.Fatalf("units in order: %v", order)
 	}
-	if by["oldest"]["retire_order"] != 1.0 || by["newer"]["retire_order"] != 2.0 || by["fresh"]["retire_order"] != 0.0 ||
+	if by["oldest"]["retire_order"] != 1.0 || by["newer"]["retire_order"] != 0.0 || !strings.Contains(by["newer"]["pin"].(string), "keep") || by["fresh"]["retire_order"] != 0.0 ||
 		!strings.Contains(by["fresh"]["pin"].(string), "changed in the last") || by["oldest"]["bytes"] != 40.0 {
 		t.Errorf("units: %v", units)
 	}
-	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "tiering is off; preview") || !strings.Contains(out, "retire #1") || !strings.Contains(out, "kept: changed in the last") {
+	if w, _ := tier["warnings"].([]any); len(w) != 1 || w[0] != "keep entry not-there matches no unit on models" {
+		t.Errorf("warnings: %v", tier["warnings"])
+	}
+	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "tiering warning: keep entry not-there matches no unit on models") || !strings.Contains(out, "tiering is off; preview") || !strings.Contains(out, "retire #1") || !strings.Contains(out, "kept: changed in the last") {
 		t.Errorf("disk: %d %s", code, out)
 	}
 	for _, p := range []string{"oldest/w.bin", "newer/w.bin", "fresh/w.bin"} {

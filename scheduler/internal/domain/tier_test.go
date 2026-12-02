@@ -255,3 +255,59 @@ func TestDiskSettingsTier(t *testing.T) {
 		t.Errorf("validate: %v", err)
 	}
 }
+
+// Every way a job names a model maps to a path relative to the fast root: relative, as the
+// engine's container sees it, or as the host has it; a path outside both is no need.
+func TestEngineModelPathsAbsolute(t *testing.T) {
+	e := &domain.EngineSettings{ModelsRootHost: "/srv/models", ContainerModels: "/models", ModelFlags: []string{"--model", "--draft-model"}, EnvPathVars: []string{"MODEL_FILE"}}
+	spec := domain.ServerSpec{
+		Flags: map[string]domain.FlagEdit{
+			"--model":       {Value: "/models/fam1/q4/model.gguf"},  // the container's path
+			"--draft-model": {Value: "/srv/models/fam2/draft.gguf"}, // the host's path
+		},
+		Env: map[string]string{"MODEL_FILE": "/elsewhere/x.bin"}, // under neither root
+	}
+	got := domain.EngineModelPaths(e, spec)
+	if want := []string{"fam1/q4/model.gguf", "fam2/draft.gguf"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("paths: %v, want %v", got, want)
+	}
+}
+
+func TestTierServerPaths(t *testing.T) {
+	plan := domain.TierPlan{Fast: domain.DiskRoot{Name: "models", Path: "/home/u/gufo/models"}, ContainerModels: "/models"}
+	flag := func(v string) domain.FlagEdit { return domain.FlagEdit{Value: v} }
+	cases := []struct {
+		name string
+		spec domain.ServerSpec
+		want []string
+	}{
+		{"container path", domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/models/caveling-2-mini/q4_k_m-ec4b4b4/Caveling-2-Mini-Q4_K_M.gguf")}},
+			[]string{"caveling-2-mini/q4_k_m-ec4b4b4/Caveling-2-Mini-Q4_K_M.gguf"}},
+		{"host path", domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/home/u/gufo/models/a/b.gguf")}}, []string{"a/b.gguf"}},
+		{"two flags and an environment value, repeats once", domain.ServerSpec{
+			Flags:       map[string]domain.FlagEdit{"-m": flag("/models/a/b.gguf"), "-md": flag("/models/a/b.gguf"), "--mmproj": flag("/models/a/proj.gguf")},
+			Environment: map[string]domain.FlagEdit{"DRAFT": flag("/models/c/d.gguf")}},
+			[]string{"a/b.gguf", "a/proj.gguf", "c/d.gguf"}},
+		{"split set: the first shard names the set", domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/models/big/Q4/m-00001-of-00003.gguf")}}, []string{"big/Q4/m-00001-of-00003.gguf"}},
+		{"outside every root, numbers and relative values", domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/etc/passwd"), "-c": flag("4096"), "--x": flag("models/a")}}, []string{}},
+		{"the root itself and a dot-dot", domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/models"), "-md": flag("/models/../etc/x")}}, []string{}},
+		{"bare and removed flags", domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": {Bare: true, Value: "/models/a"}, "-md": {Remove: true, Value: "/models/b"}}}, []string{}},
+	}
+	for _, c := range cases {
+		if got := domain.TierServerPaths(plan, c.spec); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// no container root configured: only host paths map
+	plan.ContainerModels = ""
+	if got := domain.TierServerPaths(plan, domain.ServerSpec{Flags: map[string]domain.FlagEdit{"-m": flag("/models/a/b.gguf")}}); len(got) != 0 {
+		t.Errorf("without container_models: %v", got)
+	}
+}
+
+func TestNormalizeKeep(t *testing.T) {
+	got := domain.NormalizeKeep("/home/u/gufo/models", []string{"/home/u/gufo/models/qwen3.8-27b", "q4//x/", "/home/u/gufo/models/a/../b", "/etc", "../x", "a/../../x"})
+	if want := []string{"qwen3.8-27b", "q4/x"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("keep: %v, want %v", got, want)
+	}
+}

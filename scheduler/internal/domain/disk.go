@@ -342,6 +342,8 @@ type TierStatus struct {
 	Sources []string `json:"sources"`
 	// Holds are the units a peer holds for staging, which are therefore not retired.
 	Holds []TierHold `json:"holds"`
+	// Warnings are things the operator should look at: a keep entry that matches no unit.
+	Warnings []string `json:"warnings"`
 	// Preview is set when tiering is off: nothing is moved, and Units show what it would do.
 	Preview bool `json:"preview"`
 	// Units are the units on the fast root with their last use, pin and retire order (preview only).

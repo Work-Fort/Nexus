@@ -818,6 +818,11 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 			_, _ = fmt.Fprintf(w, "  %10s    %s (%s)\n", humanBytes(f.Bytes), f.Path, f.Mtime.Local().Format("2006-01-02 15:04"))
 		}
 	}
+	if t := st.Tiering; t != nil {
+		for _, warn := range t.Warnings {
+			_, _ = fmt.Fprintf(w, "\ntiering warning: %s\n", warn)
+		}
+	}
 	if t := st.Tiering; t != nil && t.Preview {
 		_, _ = fmt.Fprintf(w, "\ntiering is off; preview of %s (fast) to %s (cold), in the order units would be retired:\n", t.FastRoot, t.ColdRoot)
 		if t.PreviewError != "" {

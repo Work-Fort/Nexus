@@ -65,8 +65,12 @@ type DiskTiering struct {
 	// machine's cold storage.
 	Sources []TierSourceCfg
 	// Keep lists paths under the fast root (the baseline server's models, which the daemon cannot
-	// know) that are never retired; each maps to its unit by the unit rule.
+	// know) that are never retired; each maps to its unit by the unit rule. An absolute path under
+	// the fast root is the same as that path relative to it.
 	Keep []string
+	// ContainerModels is where the baseline server and an inline server block see the fast root
+	// (a container path such as /models): a flag or variable value under it names a model.
+	ContainerModels string
 }
 
 // TierSourceCfg is one entry of disk.tiering.sources: a peer's cold or fast root and the copy
@@ -163,6 +167,7 @@ type TierPlan struct {
 	Settle           time.Duration
 	MountCommand     []string
 	Keep             []string
+	ContainerModels  string
 	Serve            []string
 	Sources          []TierSourceCfg
 }
@@ -197,16 +202,67 @@ func (d DiskSettings) TierPlan() (TierPlan, bool) {
 	p.Cold, p.ColdVol, ok2 = find(d.Tiering.ColdRoot)
 	p.Settle = d.Tiering.Settle()
 	p.MountCommand = d.Tiering.MountCommand
-	p.Keep = d.Tiering.Keep
+	p.Keep = NormalizeKeep(p.Fast.Path, d.Tiering.Keep)
+	p.ContainerModels = d.Tiering.ContainerModels
 	p.Serve = d.Tiering.Serve
 	p.Sources = d.Tiering.Sources
 	return p, ok1 && ok2
 }
 
+// NormalizeKeep makes the keep entries relative to the fast root: a path is cleaned, and an
+// absolute one under fastPath loses that prefix. An entry that is not under the root, or that
+// leaves it, is left out (validateKeep refuses those).
+func NormalizeKeep(fastPath string, keep []string) []string {
+	var out []string
+	for _, k := range keep {
+		if rel, ok := keepRel(fastPath, k); ok {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+func keepRel(fastPath, k string) (string, bool) {
+	for _, part := range strings.Split(k, "/") {
+		if part == ".." {
+			return "", false
+		}
+	}
+	c := path.Clean(k)
+	if strings.HasPrefix(c, "/") {
+		f := path.Clean(fastPath)
+		if fastPath == "" || !strings.HasPrefix(c, f+"/") {
+			return "", false
+		}
+		c = strings.TrimPrefix(c, f+"/")
+	}
+	if !ValidTierRel(c) {
+		return "", false
+	}
+	return c, true
+}
+
+// validateKeep refuses a keep entry that is not a path under the fast root: one with "..", or an
+// absolute one outside the fast root (fastPath is empty when the root is not known).
+func validateKeep(fastPath string, keep []string) error {
+	for _, k := range keep {
+		if _, ok := keepRel(fastPath, k); !ok {
+			return fmt.Errorf("disk.tiering.keep: %q must be a path under the fast root (relative to it, or absolute inside it), without ..", k)
+		}
+	}
+	return nil
+}
+
 func (d DiskSettings) validateTiering() error {
 	t := d.Tiering
 	if !t.Enabled {
-		return nil
+		fastPath := ""
+		for _, r := range d.Roots {
+			if r.Name == t.FastRoot {
+				fastPath = r.Path
+			}
+		}
+		return validateKeep(fastPath, t.Keep)
 	}
 	root := func(key, name string) (DiskRoot, error) {
 		for _, r := range d.Roots {
@@ -235,10 +291,11 @@ func (d DiskSettings) validateTiering() error {
 	case t.SettleMin < 0 || t.SettleMin > MaxTierSettleMin:
 		return fmt.Errorf("disk.tiering.settle_min: a number of minutes from 1 to %d (default %d)", MaxTierSettleMin, DefaultTierSettleMin)
 	}
-	for _, k := range t.Keep {
-		if !ValidTierRel(k) {
-			return fmt.Errorf("disk.tiering.keep: %q must be a clean path relative to the fast root (no .., not absolute)", k)
-		}
+	if err := validateKeep(f.Path, t.Keep); err != nil {
+		return err
+	}
+	if t.ContainerModels != "" && (!strings.HasPrefix(t.ContainerModels, "/") || path.Clean(t.ContainerModels) != strings.TrimSuffix(t.ContainerModels, "/") || t.ContainerModels == "/") {
+		return fmt.Errorf("disk.tiering.container_models: %q must be a clean absolute container path such as /models", t.ContainerModels)
 	}
 	for _, r := range t.Serve {
 		if r != "cold" && r != "fast" {
@@ -571,6 +628,18 @@ func EngineModelPaths(e *EngineSettings, s ServerSpec) []string {
 		}
 		return rel
 	}
+	// value adds a path a job names: relative to the models mount, or absolute, as the engine's
+	// container sees it (under ContainerModels) or as the host has it (under ModelsRootHost).
+	value := func(v string) {
+		switch {
+		case !strings.HasPrefix(v, "/"):
+			add(under(v))
+		case e.ContainerModels != "" && strings.HasPrefix(v, strings.TrimSuffix(e.ContainerModels, "/")+"/"):
+			add(under(strings.TrimPrefix(v, strings.TrimSuffix(e.ContainerModels, "/")+"/")))
+		case e.ModelsRootHost != "" && strings.HasPrefix(v, strings.TrimSuffix(e.ModelsRootHost, "/")+"/"):
+			add(strings.TrimPrefix(v, strings.TrimSuffix(e.ModelsRootHost, "/")+"/"))
+		}
+	}
 	if e.JobDirMount() {
 		for _, d := range EngineDirs(e, s) {
 			add(d)
@@ -578,18 +647,18 @@ func EngineModelPaths(e *EngineSettings, s ServerSpec) []string {
 	}
 	for _, name := range e.ModelFlags {
 		if f, ok := s.Flags[name]; ok && !f.Bare && !f.Remove {
-			add(under(f.Value))
+			value(f.Value)
 		}
 	}
 	for _, name := range e.EnvPathVars {
 		if v, ok := s.Env[name]; ok {
-			add(under(v))
+			value(v)
 		}
 	}
 	if len(e.ConfigPathKeys) > 0 {
 		for _, leaf := range ConfigLeaves(MergeConfig(e.ConfigBase, s.Config)) {
 			if v, ok := leaf.Value.(string); ok && e.IsConfigPathKey(leaf.Path) {
-				add(under(v))
+				value(v)
 			}
 		}
 	}
@@ -658,4 +727,43 @@ type TierPreviewUnit struct {
 	RetireOrder int `json:"retire_order"`
 	// OnCold is set when cold storage already holds all of it.
 	OnCold bool `json:"on_cold"`
+}
+
+// TierServerPaths lists the paths, relative to the fast root, that a job's inline server block
+// (the baseline server, no engine) names: every flag and environment value that is an absolute
+// path under the container's models root (plan.ContainerModels) or under the fast root itself.
+// Sorted, without repeats. Values that are not such paths (numbers, names) are left out.
+func TierServerPaths(p TierPlan, s ServerSpec) []string {
+	set := map[string]bool{}
+	add := func(v string) {
+		if !strings.HasPrefix(v, "/") {
+			return
+		}
+		c := path.Clean(v)
+		for _, root := range []string{p.ContainerModels, p.Fast.Path} {
+			root = strings.TrimSuffix(root, "/")
+			if root != "" && strings.HasPrefix(c, root+"/") {
+				if rel := strings.TrimPrefix(c, root+"/"); ValidTierRel(rel) {
+					set[rel] = true
+				}
+				return
+			}
+		}
+	}
+	for _, f := range s.Flags {
+		if !f.Bare && !f.Remove {
+			add(f.Value)
+		}
+	}
+	for _, f := range s.Environment {
+		if !f.Bare && !f.Remove {
+			add(f.Value)
+		}
+	}
+	out := make([]string, 0, len(set))
+	for r := range set {
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
 }

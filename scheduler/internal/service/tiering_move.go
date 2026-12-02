@@ -202,7 +202,7 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 	for _, u := range held {
 		pins[u.Rel] = true
 	}
-	cands, recent := domain.TierCandidates(units, pins, t.loadUse(ctx), t.now(), p.Settle)
+	cands, recent := domain.TierCandidates(units, pins, t.usage(ctx, units), t.now(), p.Settle)
 	nPinned := 0
 	for _, u := range units {
 		if pins[u.Rel] {

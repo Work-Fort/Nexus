@@ -38,15 +38,32 @@ func TestTieringIsRead(t *testing.T) {
 	}
 }
 
+// An absolute keep entry under the fast root is the same as that path relative to it, and
+// container_models is read: the plan has both.
+func TestTieringKeepAbsolute(t *testing.T) {
+	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, keep: [/models/qwen3.8-27b, base/q4], container_models: /models}\n")
+	if err := c.Policy().Disk.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := c.Policy().Disk.Tier()
+	if !ok || strings.Join(p.Keep, ",") != "qwen3.8-27b,base/q4" || p.ContainerModels != "/models" {
+		t.Errorf("plan: %+v", p)
+	}
+}
+
 func TestTieringValidation(t *testing.T) {
 	for name, tc := range map[string]struct{ tier, want string }{
-		"unknown fast":    {"{enabled: true, fast_root: nope, cold_root: cold-models}", "disk.tiering.fast_root"},
-		"unknown cold":    {"{enabled: true, fast_root: models, cold_root: nope}", "disk.tiering.cold_root"},
-		"same root":       {"{enabled: true, fast_root: models, cold_root: models}", "same root"},
-		"settle negative": {"{enabled: true, fast_root: models, cold_root: cold-models, settle_min: -1}", "settle_min"},
-		"keep absolute":   {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [/etc]}", "disk.tiering.keep"},
-		"keep dotdot":     {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [a/../../b]}", "disk.tiering.keep"},
-		"mount sudo":      {"{enabled: true, fast_root: models, cold_root: cold-models, mount_command: [sudo, mount, /x]}", "sudo"},
+		"unknown fast":               {"{enabled: true, fast_root: nope, cold_root: cold-models}", "disk.tiering.fast_root"},
+		"unknown cold":               {"{enabled: true, fast_root: models, cold_root: nope}", "disk.tiering.cold_root"},
+		"same root":                  {"{enabled: true, fast_root: models, cold_root: models}", "same root"},
+		"settle negative":            {"{enabled: true, fast_root: models, cold_root: cold-models, settle_min: -1}", "settle_min"},
+		"keep absolute":              {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [/etc]}", "disk.tiering.keep"},
+		"keep outside the fast root": {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [/modelsx/a]}", "disk.tiering.keep"},
+		"keep absolute dotdot":       {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [/models/a/../../etc]}", "disk.tiering.keep"},
+		"keep off, still checked":    {"{enabled: false, fast_root: models, cold_root: cold-models, keep: [/etc]}", "disk.tiering.keep"},
+		"container_models relative":  {"{enabled: true, fast_root: models, cold_root: cold-models, container_models: models}", "container_models"},
+		"keep dotdot":                {"{enabled: true, fast_root: models, cold_root: cold-models, keep: [a/../../b]}", "disk.tiering.keep"},
+		"mount sudo":                 {"{enabled: true, fast_root: models, cold_root: cold-models, mount_command: [sudo, mount, /x]}", "sudo"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := load(t, tierDisk+"  tiering: "+tc.tier+"\n")

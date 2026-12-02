@@ -14,13 +14,14 @@ import (
 func (t *tierer) preview(ctx context.Context) *domain.TierStatus {
 	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute),
 		Mounts: len(t.plan.MountCommand) > 0, Serves: []string{}, Sources: []string{}, Holds: []domain.TierHold{}, Recent: []domain.ModelMove{},
-		Preview: true, Units: []domain.TierPreviewUnit{}}
+		Preview: true, Units: []domain.TierPreviewUnit{}, Warnings: []string{}}
 	fastFiles, err := t.mover.Files(ctx, t.plan.Fast.Path)
 	if err != nil {
 		st.PreviewError = "the models on the fast disk could not be listed: " + errText(err)
 		return st
 	}
 	units := domain.TierUnits(fastFiles)
+	st.Warnings = t.keepWarnings(ctx, units, true)
 	pins := map[string]string{}
 	if jobs, err := t.pinned(ctx, units); err == nil {
 		for u := range jobs {
@@ -48,7 +49,7 @@ func (t *tierer) preview(ctx context.Context) *domain.TierStatus {
 	for k := range pins {
 		pinned[k] = true
 	}
-	use := t.loadUse(ctx)
+	use := t.usage(ctx, units)
 	now := t.now()
 	cands, _ := domain.TierCandidates(units, pinned, use, now, t.plan.Settle)
 	order := map[string]int{}

@@ -9,6 +9,7 @@ import (
 	"math"
 	"path"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,6 +61,9 @@ type tierer struct {
 	beat    time.Duration
 	holdTTL time.Duration
 	hmu     sync.Mutex
+	kmu     sync.Mutex // guards the keep warnings cache
+	kwAt    time.Time
+	kw      []string
 	holds   map[string]*heldUnit
 
 	// mu serializes the moves: two lanes never retire or stage at once.
@@ -94,7 +98,10 @@ func (t *tierer) fastEngine(set *domain.EngineSettings) bool {
 // needs lists the paths, relative to the models root, that the job's engine needs on the fast
 // root (a file is often one shard of a split set; the unit that holds it is what moves).
 func (t *tierer) needs(spec domain.ServerSpec) []string {
-	if spec.Engine == "" {
+	if spec.Engine == "" { // the baseline server or an inline block: container paths of the fast root
+		if paths := domain.TierServerPaths(t.plan, spec); len(paths) > 0 {
+			return paths
+		}
 		return nil
 	}
 	set := t.policy.Engine(spec.Engine)
@@ -145,6 +152,89 @@ func (t *tierer) loadUse(ctx context.Context) map[string]time.Time {
 		_ = json.Unmarshal([]byte(text), &use)
 	}
 	return use
+}
+
+// keepWarnings lists the keep entries that match no unit on the fast root ("keep entry X matches
+// no unit on <root>"), logging a changed list once. The fast root is listed at most once a
+// minute; units, when given, is the listing the caller already has.
+func (t *tierer) keepWarnings(ctx context.Context, units []domain.TierUnit, have bool) []string {
+	if len(t.plan.Keep) == 0 {
+		return []string{}
+	}
+	t.kmu.Lock()
+	defer t.kmu.Unlock()
+	if !have && t.kw != nil && t.now().Sub(t.kwAt) < time.Minute {
+		return append([]string{}, t.kw...)
+	}
+	if !have {
+		var err error
+		if units, err = t.fastUnits(ctx); err != nil {
+			return []string{}
+		}
+	}
+	_, missing := domain.TierNeeded(units, t.plan.Keep)
+	out := []string{}
+	for _, k := range missing {
+		out = append(out, fmt.Sprintf("keep entry %s matches no unit on %s", k, t.plan.Fast.Name))
+	}
+	if strings.Join(out, "\n") != strings.Join(t.kw, "\n") {
+		for _, w := range out {
+			t.log.Warn(w)
+		}
+	}
+	t.kw, t.kwAt = out, t.now()
+	return append([]string{}, out...)
+}
+
+// usage returns when each unit was last used by a job: the end of the latest job that loaded
+// it (now, while one runs), found from the jobs' history, and the stamps kept at the end of a
+// job, whichever is later. A unit no job has used is not in the map.
+func (t *tierer) usage(ctx context.Context, units []domain.TierUnit) map[string]time.Time {
+	use := t.loadUse(ctx)
+	now := t.now().UTC()
+	for offset := 0; offset < maxUsageJobs; {
+		jobs, total, err := t.store.ListJobs(ctx, domain.JobFilter{Limit: 200, Offset: offset})
+		if err != nil {
+			break
+		}
+		for _, j := range jobs {
+			at, ok := jobUsedAt(j, now)
+			if !ok {
+				continue
+			}
+			found, _ := domain.TierNeeded(units, t.needs(j.Spec.Server))
+			for _, u := range found {
+				if at.After(use[u.Rel]) {
+					use[u.Rel] = at
+				}
+			}
+		}
+		offset += len(jobs)
+		if len(jobs) == 0 || offset >= total {
+			break
+		}
+	}
+	return use
+}
+
+// maxUsageJobs bounds how many jobs of the history are read for the last use of the units.
+const maxUsageJobs = 5000
+
+// jobUsedAt says when a job last had its models loaded: now while it is under way, the time it
+// finished otherwise; a job that never started did not load them.
+func jobUsedAt(j *domain.Job, now time.Time) (time.Time, bool) {
+	switch {
+	case j.StartedAt == nil:
+		return time.Time{}, false
+	case !j.State.Terminal():
+		if j.State == domain.JobPending {
+			return time.Time{}, false
+		}
+		return now, true
+	case j.FinishedAt != nil:
+		return j.FinishedAt.UTC(), true
+	}
+	return j.StartedAt.UTC(), true
 }
 
 // stamp records that the job's models are used now (when it starts and when it ends).
@@ -284,7 +374,7 @@ func (t *tierer) status(ctx context.Context) *domain.TierStatus {
 	if !t.on() {
 		return nil
 	}
-	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Serves: append([]string{}, t.plan.Serve...), Sources: t.sourceNames(), Holds: t.heldList(), Recent: []domain.ModelMove{}}
+	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Serves: append([]string{}, t.plan.Serve...), Sources: t.sourceNames(), Holds: t.heldList(), Recent: []domain.ModelMove{}, Warnings: t.keepWarnings(ctx, nil, false)}
 	if text, ok, err := t.store.GetSetting(ctx, keyTierMoves); err == nil && ok {
 		_ = json.Unmarshal([]byte(text), &st.Recent)
 	}

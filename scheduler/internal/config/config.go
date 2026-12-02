@@ -499,8 +499,12 @@ type Config struct {
 			SettleMin int `koanf:"settle_min"`
 			// MountCommand: argv run once (no shell, 60 s) when cold storage is not mounted.
 			MountCommand []string `koanf:"mount_command"`
-			// Keep: paths under the fast root that are never retired (the baseline's models).
+			// Keep: paths under the fast root that are never retired (the baseline's models);
+			// relative to it, or absolute inside it.
 			Keep []string `koanf:"keep"`
+			// ContainerModels: where the baseline server and inline server blocks see the fast
+			// root (/models, say), so that the model paths a job names map to its units.
+			ContainerModels string `koanf:"container_models"`
 			// Serve: roots ("cold", "fast") that peers of peers.accept_workers_from may read.
 			Serve []string `koanf:"serve"`
 			// Sources: peers a model may be staged from, after this machine's cold storage.
@@ -1238,7 +1242,7 @@ func (c *Config) peerDataHost(name string) string {
 // DiskSettings is the disk block as the domain takes it.
 func (c *Config) DiskSettings() domain.DiskSettings {
 	t := c.Disk.Tiering
-	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep, Serve: t.Serve}}
+	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep, ContainerModels: t.ContainerModels, Serve: t.Serve}}
 	for _, src := range t.Sources {
 		d.Tiering.Sources = append(d.Tiering.Sources, domain.TierSourceCfg{Peer: src.Peer, Root: src.Root, Host: c.peerDataHost(src.Peer), Copy: src.Copy, TimeoutMin: src.TimeoutMin, StallMin: src.StallMin})
 	}
