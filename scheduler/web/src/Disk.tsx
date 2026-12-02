@@ -222,6 +222,27 @@ function Tiering(props: { t: DiskTiering }) {
         When a step's disk check would fail, the least recently used models that no job needs move from <span class="ls-mono">{t().fast_root}</span> to{" "}
         <span class="ls-mono">{t().cold_root}</span>; before a job starts, the models its engine needs are copied back. What moves is a file under a root, a variant directory in a model directory, a model directory of files only, or a split GGUF set; a unit with a file changed in the last {t().settle_min} minutes stays. Every copy is checked by the sha256 of its files, against the manifest beside the model in cold storage, before the original is removed.{t().mount_command ? " Cold storage is mounted by a command when it is not mounted." : " When cold storage is not mounted nothing is moved and the step fails with disk_unavailable."}
       </p>
+      <Show when={t().sources.length > 0}>
+        <p class="ls-muted ls-small ls-pad" data-field="tiering-sources">
+          A model that is not in cold storage here is staged from a peer: <span class="ls-mono">{t().sources.join(", ")}</span>, by the configured copy command into a staging directory; this machine checks every file before it is used.
+        </p>
+      </Show>
+      <Show when={t().serves.length > 0}>
+        <p class="ls-muted ls-small ls-pad" data-field="tiering-serves">
+          Peers may read this machine's <span class="ls-mono">{t().serves.join(", ")}</span> root (read only).
+        </p>
+      </Show>
+      <Show when={t().holds.length > 0}>
+        <ul class="ls-pad" data-field="tiering-holds">
+          <For each={t().holds}>
+            {(h) => (
+              <li data-field="tiering-hold">
+                <span class="ls-mono ls-break">{h.unit}</span> held by <span class="ls-mono">{h.peer}</span> for staging (not retired while the copy runs)
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
       <Show when={t().recent_moves.length > 0} fallback={<p class="ls-muted ls-pad" data-field="tiering-none">Nothing has been moved yet.</p>}>
         <void-table class="ls-table ls-disk-table" data-field="tiering-moves">
           <table>

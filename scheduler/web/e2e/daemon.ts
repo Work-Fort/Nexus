@@ -158,7 +158,9 @@ const tierDiskConfig = (dir: string) => `disk:
     - {name: models, path: ${dir}/fast-models, volume: fast}
     - {name: cold-models, path: ${dir}/cold-models, volume: cold}
   scan_minutes: 15
-  tiering: {enabled: true, fast_root: models, cold_root: cold-models}
+  tiering: {enabled: true, fast_root: models, cold_root: cold-models, serve: [cold, fast]}
+peers:
+  accept_workers_from: [127.0.0.1]
 `;
 
 // tierFixture makes the fast and the cold root of the tiering scene, with files of a few MiB

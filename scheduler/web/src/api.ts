@@ -389,7 +389,19 @@ export interface Staging {
   done_bytes?: number;
   total_bytes?: number;
 }
+export interface TierHold {
+  id: string;
+  unit: string;
+  root: string; // cold or fast
+  peer: string; // the address that asked
+  since: string;
+  ttl_s: number;
+}
 export interface DiskTiering {
+  serves: string[]; // roots a peer may read here
+  sources: string[]; // peers' roots a model may be staged from
+  holds: TierHold[]; // units a peer holds while it copies them
+
   fast_root: string;
   cold_root: string;
   settle_min: number; // minutes a unit must be unchanged before it is retired
