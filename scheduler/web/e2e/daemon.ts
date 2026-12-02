@@ -148,6 +148,49 @@ ${wake ? "    wake: [/opt/example-ctl, wake, harness]\n" : ""}    ready: [/opt/e
 
 const GiB = 2 ** 30;
 
+// The disk block of the tiering scene: a fast models root (the llama-server engine's) and a cold
+// one, each on a volume, and the daemon moving models between them by itself.
+const tierDiskConfig = (dir: string) => `disk:
+  volumes:
+    - {name: fast, path: ${dir}/vol-fast, min_free_gib: 100}
+    - {name: cold, path: ${dir}/vol-cold, min_free_gib: 100}
+  model_roots:
+    - {name: models, path: ${dir}/fast-models, volume: fast}
+    - {name: cold-models, path: ${dir}/cold-models, volume: cold}
+  scan_minutes: 15
+  tiering: {enabled: true, fast_root: models, cold_root: cold-models}
+`;
+
+// tierFixture makes the fast and the cold root of the tiering scene, with files of a few MiB
+// standing for models, and the free space of the two volumes.
+function tierFixture(dir: string, machine: string) {
+  const mib = (n: number) => Buffer.alloc(n * 1024 * 1024, 7);
+  const put = (root: string, rel: string, n: number) => {
+    mkdirSync(dirname(join(dir, root, rel)), { recursive: true });
+    writeFileSync(join(dir, root, rel), mib(n));
+  };
+  put("fast-models", "example-model-mini/Example-Model-Mini-Q4_K_M.gguf", 6);
+  put("fast-models", "bge-m3/model.safetensors", 3);
+  put("cold-models", "Qwen3.5-27B-Instruct/Q4_K_M.gguf", 24);
+  put("cold-models", "Qwen3.5-27B-Instruct/draft-Q8_0.gguf", 4);
+  const vol = (sizeGiB: number, freeGiB: number) => ({ size_bytes: Math.round(sizeGiB * GiB), used_bytes: Math.round((sizeGiB - freeGiB) * GiB), free_bytes: Math.round(freeGiB * GiB) });
+  const model = (name: string, files: [string, number][]) => ({
+    name,
+    bytes: files.reduce((a, f) => a + f[1], 0) * 1024 * 1024,
+    newest: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    variants: [],
+  });
+  const part = { count: 0, bytes: 0, cache_bytes: 0, largest: [] };
+  writeFileSync(
+    join(machine, "disk_scan.json"),
+    JSON.stringify({
+      [`${dir}/fast-models`]: { total_bytes: 9 * 1024 * 1024, models: [model("example-model-mini", [["a", 6]]), model("bge-m3", [["b", 3]])], partials: part },
+      [`${dir}/cold-models`]: { total_bytes: 28 * 1024 * 1024, models: [model("Qwen3.5-27B-Instruct", [["a", 24], ["b", 4]])], partials: part },
+    }),
+  );
+  writeFileSync(join(machine, "disk_free.json"), JSON.stringify({ [`${dir}/vol-fast`]: vol(1.8 * 1024, 900), [`${dir}/vol-cold`]: vol(7.3 * 1024, 5200) }));
+}
+
 // The disk block of the configuration the panel's tests use: two volumes and two model roots.
 const DISK_CONFIG = `disk:
   volumes:
@@ -338,7 +381,7 @@ export class Daemon {
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store. outputs
   // turns on outputs.serve (the job view's Output panel).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
@@ -371,7 +414,8 @@ export class Daemon {
       writeFileSync(join(g, "device.json"), JSON.stringify({ id: "fake-0", levels: ["auto", "manual", "high", "low"], pin_level: "manual", domains, level: "auto", clocks }));
     }
     if (options.disk) diskFixture(machine);
-    if (options.engine) {
+    if (options.tier) tierFixture(d.dir, machine);
+    if (options.engine || options.tier) {
       appendFileSync(join(machine, "images"), ENGINE_IMAGE + "\n" + ENV_ENGINE_IMAGE + "\n");
       // the directories of the env engine's model, as the fake machine has them under its fs/
       mkdirSync(join(machine, "fs", "path", "to", "models", "family", "variant", "tokenizer"), { recursive: true });
@@ -412,7 +456,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : ""}${options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : options.tier ? tierDiskConfig(d.dir) : ""}${options.tier ? ENGINE_CONFIG.replace("models_root_host: /path/to/models", `models_root_host: ${d.dir}/fast-models`) : options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
 ${options.resources ? `  needy:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

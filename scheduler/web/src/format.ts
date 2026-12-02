@@ -1,4 +1,4 @@
-import type { GpuClocks, PausePending, ResourceRun, ServerSpec } from "./api";
+import type { GpuClocks, ModelMove, PausePending, ResourceRun, ServerSpec, Staging } from "./api";
 
 export function duration(seconds: number | undefined): string {
   if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
@@ -353,4 +353,17 @@ export function startWaitWords(w: { since: string; error?: string } | undefined,
 // gateWords shows the result a gate recorded: true, false, or the evaluation error.
 export function gateWords(result: string | undefined): string {
   return result ? result : "not evaluated";
+}
+
+// moveWords says in one line what a model move was: "fam retired to cold storage · 41 GiB in 380 s".
+export function moveWords(m: ModelMove): string {
+  const verb = m.direction === "stage" ? "staged on the fast disk" : "retired to cold storage";
+  if (m.skipped) return `${m.unit} not ${verb}: ${m.skipped}`;
+  return `${m.unit} ${verb} · ${size(m.bytes)} in ${Math.round(m.seconds)} s`;
+}
+
+// stagingWords is what a job says while its models are prepared: "staging fam from cold storage · 3.2 GiB of 41 GiB".
+export function stagingWords(s: Staging): string {
+  const total = s.total_bytes ?? 0;
+  return total > 0 ? `${s.text} · ${size(s.done_bytes ?? 0)} of ${size(total)}` : s.text;
 }

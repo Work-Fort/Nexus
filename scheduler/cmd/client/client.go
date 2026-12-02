@@ -338,6 +338,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				for _, l := range EngineLines(b) {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
+				for _, l := range TierLines(b) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
 				if l := WorkerLine(b); l != "" {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
@@ -681,7 +684,7 @@ With no arguments the reservation in force is shown.`,
 	var dsk struct{ rescan, asJSON bool }
 	diskCmd := &cobra.Command{Use: "disk", Short: "Show the watched volumes and the models on disk (--rescan: measure the model roots again first)", Args: cobra.NoArgs,
 		Long: `Show what the daemon watches on the test machine's disks: each volume's size, used and free space against its minimum (status ok, low, unknown or not_mounted), and for each model root the size of each model and variant, and the unfinished downloads (*.incomplete files and .cache directories) with the ten largest.
-The sizes of the model roots are as of the last scan (every disk.scan_minutes). --rescan starts a scan now and waits for it (a scan can take minutes); it is refused while one is already running. This only reads: nothing is deleted. --json prints the answer as the API gives it (sizes in bytes).`,
+The sizes of the model roots are as of the last scan (every disk.scan_minutes). --rescan starts a scan now and waits for it (a scan can take minutes); it is refused while one is already running. It only reads. With disk.tiering set it also shows the roots the daemon moves models between and its last moves (see the README, "Tiering"). --json prints the answer as the API gives it (sizes in bytes).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if dsk.rescan {
 				if _, err := call(cmd.Context(), http.MethodPost, "/v1/disk/scan", nil); err != nil {
@@ -813,6 +816,12 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 		_, _ = fmt.Fprintf(w, "  partials: %d files, %s (.cache directories: %s)\n", p.Count, humanBytes(p.Bytes), humanBytes(p.CacheBytes))
 		for _, f := range p.Largest {
 			_, _ = fmt.Fprintf(w, "  %10s    %s (%s)\n", humanBytes(f.Bytes), f.Path, f.Mtime.Local().Format("2006-01-02 15:04"))
+		}
+	}
+	if t := st.Tiering; t != nil {
+		_, _ = fmt.Fprintf(w, "\ntiering: models move between %s (fast) and %s (cold), one unit is %d path segment(s)\n", t.FastRoot, t.ColdRoot, t.UnitDepth)
+		for _, m := range t.Recent {
+			_, _ = fmt.Fprintf(w, "  %s  %s\n", m.At.Local().Format("2006-01-02 15:04"), MoveLine(m))
 		}
 	}
 	switch {

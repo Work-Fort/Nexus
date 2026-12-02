@@ -370,7 +370,33 @@ export interface DiskRoot {
   partials: { count: number; bytes: number; cache_bytes: number; largest: DiskPartial[] };
   error?: string;
 }
+// One move of a model between the fast disk and cold storage (disk.tiering).
+export interface ModelMove {
+  unit: string; // the model's name under its root
+  direction: "retire" | "stage"; // retire: fast disk to cold storage; stage: back
+  bytes: number;
+  seconds: number;
+  at: string;
+  why?: string;
+  skipped?: string; // why a retire did not go through: the unit stayed where it was
+}
+// What a job shows while its models are prepared before its server starts.
+export interface Staging {
+  phase: string; // "preparing"
+  text: string;
+  unit?: string;
+  since: string;
+  done_bytes?: number;
+  total_bytes?: number;
+}
+export interface DiskTiering {
+  fast_root: string;
+  cold_root: string;
+  unit_depth: number;
+  recent_moves: ModelMove[]; // the last 20, oldest first
+}
 export interface DiskStatus {
+  tiering?: DiskTiering; // set when the daemon moves models between the roots itself
   enabled: boolean;
   volumes: DiskVolume[];
   model_roots: DiskRoot[];
@@ -549,6 +575,8 @@ export interface JobDetail {
     pause?: { mode: string; server: string; at: string; step: string; yield_reason?: string; yield_exit?: number; waiting_for?: string; waiting_since?: string; wait_failed?: string; wait_failed_at?: string };
     resource_waits?: ResourceWait[];
     worker?: WorkerRun;
+    staging?: Staging; // set while the job's models are prepared (retired and staged) before its server starts
+    moves?: ModelMove[]; // the models moved for this job
   };
   spans: { step: string; name: string; data: unknown }[];
 }

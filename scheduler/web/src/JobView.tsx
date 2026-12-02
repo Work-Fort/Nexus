@@ -3,7 +3,7 @@ import { api, ApiError, type EngineConfigFile, type EngineStateRef, type EngineS
 import { PauseControls } from "./Pause";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, waitingWords, workerWords, yieldWords } from "./format";
+import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -296,6 +296,15 @@ export function JobView(props: { id: string }) {
                   {j().dependency_wait}. The queue passes this job over until every job it waits for is done, and cancels it (dependency_failed) if one fails or is cancelled.
                 </span>
               </void-alert>
+            </Show>
+            <Show when={j().run.staging}>
+              {(s) => (
+                <void-alert color="info" data-field="staging-note" data-phase={s().phase}>
+                  <span>
+                    Preparing the models before the server starts: <span data-field="staging-words">{stagingWords(s())}</span>. This time is not the job's running time.
+                  </span>
+                </void-alert>
+              )}
             </Show>
             <Show when={j().state === "pending" && j().start_wait}>
               <void-alert color={j().start_wait!.error ? "warning" : "info"} data-field="start-wait-note">
@@ -758,6 +767,42 @@ export function JobView(props: { id: string }) {
                 </void-tab-panel>
               </void-tabs>
             </Panel>
+
+            <Show when={(j().run.moves ?? []).length > 0}>
+              <Panel card="model-moves" count={(j().run.moves ?? []).length} title="Models moved" flush meta="between the fast disk and cold storage">
+                <void-table class="ls-table ls-cards">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Model</th>
+                        <th>Move</th>
+                        <th class="ls-right">Size</th>
+                        <th class="ls-right">Time</th>
+                        <th>Why</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={j().run.moves}>
+                        {(m) => (
+                          <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"}>
+                            <td data-label="Model" class="ls-mono ls-break">{m.unit}</td>
+                            <td data-label="Move" class="ls-small" title={m.skipped}>
+                              <span classList={{ "ls-low": !!m.skipped }}>{m.skipped ? "not moved" : m.direction === "stage" ? "staged on the fast disk" : "retired to cold storage"}</span>
+                              <Show when={m.skipped}>
+                                <div class="ls-muted" data-field="move-skipped">{m.skipped}</div>
+                              </Show>
+                            </td>
+                            <td data-label="Size" class="ls-right ls-num">{size(m.bytes)}</td>
+                            <td data-label="Time" class="ls-right ls-num">{m.skipped ? "" : duration(m.seconds)}</td>
+                            <td data-label="Why" class="ls-small ls-muted">{m.why}</td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </void-table>
+              </Panel>
+            </Show>
 
             <Panel card="steps" title="Steps" flush meta={(j().run.steps ?? []).length > 0 ? `${(j().run.steps ?? []).length} of ${(j().spec.steps as unknown[]).length} started` : undefined}>
               <Show when={(j().run.steps ?? []).length > 0} fallback={<Empty icon={<Icons.idle />} title="No step has started." />}>

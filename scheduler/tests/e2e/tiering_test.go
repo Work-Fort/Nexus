@@ -1,0 +1,162 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Tiering over the real binary and the fake machine, which works on this host's directories:
+// a fast models root (the engine's), a cold one, and volumes whose free space is their size
+// less the files under them. The files are a few bytes; the volume is sized so that a step that
+// expects 0.1 GiB on the fast volume needs 1.1 GiB free and 90 bytes of models are over it.
+func tierDaemon(t *testing.T) (d *Daemon, fast, cold string) {
+	t.Helper()
+	d = NewDaemonDir(t)
+	fast, cold = filepath.Join(d.dir, "fast-models"), filepath.Join(d.dir, "cold-models")
+	for _, p := range []string{fast, cold} {
+		must(t, os.MkdirAll(p, 0o755))
+	}
+	cfg := filepath.Join(d.dir, "config", "nexus", "config.yaml")
+	b, err := os.ReadFile(cfg)
+	must(t, err)
+	b = []byte(strings.Replace(string(b), "models_root_host: /path/to/models", "models_root_host: "+fast, 1)) // the llama-server engine's
+	must(t, os.WriteFile(cfg, b, 0o600))
+	vf, vc := filepath.Join(d.dir, "vol-fast"), filepath.Join(d.dir, "vol-cold")
+	d.AppendConfig(fmt.Sprintf(`disk:
+  volumes:
+    - {name: fast, path: %s, min_free_gib: 1}
+    - {name: cold, path: %s, min_free_gib: 0}
+  model_roots:
+    - {name: models, path: %s, volume: fast}
+    - {name: cold-models, path: %s, volume: cold}
+  scan_minutes: 15
+  tiering: {enabled: true, fast_root: models, cold_root: cold-models}
+`, vf, vc, fast, cold))
+	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "disk_free.json"),
+		[]byte(fmt.Sprintf(`{%q:{"size_bytes":%d,"dir":%q},%q:{"size_bytes":%d,"dir":%q}}`, vf, int64(1181116007)+90, fast, vc, int64(100)<<30, cold)), 0o600))
+	const ref = "localhost/llamacpp-image:12d47ba-r2"
+	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "images"), []byte(ref+" "+strings.Repeat("7c", 32)+"\n"), 0o600))
+	return d, fast, cold
+}
+
+func tierPut(t *testing.T, root, rel string, n int, old bool) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	must(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	must(t, os.WriteFile(p, []byte(strings.Repeat("x", n)), 0o644))
+	if old {
+		at := time.Now().Add(-48 * time.Hour)
+		must(t, os.Chtimes(p, at, at))
+		must(t, os.Chtimes(filepath.Dir(p), at, at))
+	}
+}
+
+func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+func tierJob(id, model string, disk bool) string {
+	dsk := ""
+	if disk {
+		dsk = `"disk":{"volume":"fast","expect_gib":0.1},`
+	}
+	return `{"id":"` + id + `","owner":"e2e","priority":5,"server":{"engine":"llama-server","image_tag":"12d47ba-r2","flags":{"--model":"` + model +
+		`"},"memory_gib":10},"steps":[{"tool":"fake",` + dsk + `"args":["exp1","--spans","2","--sleep","0.2"]}]}`
+}
+
+// A job whose model is only in cold storage has it staged before the engine starts, a step that
+// checks the disk retires the idle model that has been used least (never the job's own), and the
+// moves are on the job, in the disk status, in the command line and in the notices. A job whose
+// model is nowhere fails with model_missing and no engine starts.
+func TestTieringEndToEnd(t *testing.T) {
+	d, fast, cold := tierDaemon(t)
+	tierPut(t, fast, "old1/w.bin", 40, true)
+	tierPut(t, fast, "old2/w.bin", 40, true)
+	tierPut(t, cold, "fam/model-Q4.gguf", 30, false)
+	d.Start()
+
+	if code, body := d.API("POST", "/v1/jobs", tierJob("t1", "fam/model-Q4.gguf", true)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j := d.WaitJob("t1", "done", "failed")
+	if j["state"] != "done" {
+		t.Fatalf("t1: %v %v %v", j["state"], j["error"], j["run"])
+	}
+	run := j["run"].(map[string]any)
+	moves, _ := run["moves"].([]any)
+	if len(moves) != 2 || run["staging"] != nil {
+		t.Fatalf("moves: %v, staging %v", moves, run["staging"])
+	}
+	first, second := moves[0].(map[string]any), moves[1].(map[string]any)
+	if first["direction"] != "stage" || first["unit"] != "fam" || first["bytes"] != 30.0 ||
+		second["direction"] != "retire" || !strings.HasPrefix(second["unit"].(string), "old") || second["bytes"] != 40.0 {
+		t.Errorf("moves: %v", moves)
+	}
+	retired := second["unit"].(string)
+	if !exists(filepath.Join(fast, "fam", "model-Q4.gguf")) || !exists(filepath.Join(cold, "fam", "model-Q4.gguf")) {
+		t.Error("fam is not on both disks")
+	}
+	if exists(filepath.Join(fast, retired)) || !exists(filepath.Join(cold, retired, "w.bin")) {
+		t.Errorf("%s was not moved to cold storage", retired)
+	}
+	for _, leftover := range []string{"fam.nexus-tmp", retired + ".nexus-del", retired + ".nexus-tmp"} {
+		if exists(filepath.Join(fast, leftover)) || exists(filepath.Join(cold, leftover)) {
+			t.Errorf("%s was left behind", leftover)
+		}
+	}
+
+	_, disk := d.API("GET", "/v1/disk", "")
+	tier, _ := disk["tiering"].(map[string]any)
+	if tier == nil || tier["fast_root"] != "models" || tier["cold_root"] != "cold-models" || tier["unit_depth"] != 1.0 || len(tier["recent_moves"].([]any)) != 2 {
+		t.Errorf("tiering in /v1/disk: %v", disk["tiering"])
+	}
+	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "tiering: models move between models (fast) and cold-models (cold)") || !strings.Contains(out, "fam staged on the fast disk") || !strings.Contains(out, retired+" retired to cold storage") {
+		t.Errorf("disk: %d %s", code, out)
+	}
+	if out, code := d.CLI("status", "t1"); code != 0 || !strings.Contains(out, "model fam staged on the fast disk") {
+		t.Errorf("status t1: %d %s", code, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(d.dir, "ntfy.jsonl")); !strings.Contains(string(b), "retired to cold storage: "+retired) || !strings.Contains(string(b), "staged on the fast disk: fam") {
+		t.Errorf("notices:\n%s", b)
+	}
+
+	// a model that is nowhere: the job fails before any engine starts
+	starts := strings.Count(d.Machine("engine.log"), "start")
+	if code, body := d.API("POST", "/v1/jobs", tierJob("t2", "ghost/x.gguf", false)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j = d.WaitJob("t2", "done", "failed")
+	run = j["run"].(map[string]any)
+	if j["state"] != "failed" || j["error"] != "model_missing" || !strings.Contains(fmt.Sprint(run["error_detail"]), "ghost") {
+		t.Errorf("t2: %v %v %v", j["state"], j["error"], run["error_detail"])
+	}
+	if got := strings.Count(d.Machine("engine.log"), "start"); got != starts {
+		t.Errorf("an engine started for t2")
+	}
+}
+
+// What a stop left in the middle of a move is resolved when the daemon starts: an unfinished copy
+// is removed, a removal that was begun is finished when cold storage has the model.
+func TestTieringRecoversAtStart(t *testing.T) {
+	d, fast, cold := tierDaemon(t)
+	tierPut(t, fast, "half.nexus-tmp/w.bin", 5, true)
+	tierPut(t, fast, "gone.nexus-del/w.bin", 5, true)
+	tierPut(t, cold, "gone/w.bin", 5, true)
+	tierPut(t, fast, "keep/w.bin", 5, true)
+	d.Start()
+	deadline := time.Now().Add(20 * time.Second)
+	for exists(filepath.Join(fast, "half.nexus-tmp")) || exists(filepath.Join(fast, "gone.nexus-del")) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the leftovers stayed\n%s", d.Log())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !exists(filepath.Join(fast, "keep", "w.bin")) || !exists(filepath.Join(cold, "gone", "w.bin")) {
+		t.Error("a model went")
+	}
+	if !strings.Contains(d.Log(), "tiering recovery") {
+		t.Errorf("the recovery was not logged:\n%s", d.Log())
+	}
+}

@@ -2420,7 +2420,7 @@ Model downloads and stores run in the background lane for hours and can fill a d
 warning; abandoned partial downloads (Hugging Face leaves `*.incomplete` files under a model
 directory's `.cache/huggingface/download`) are easy to miss and can reach hundreds of GiB. The
 Disk panel shows what is on the disks, and a free-space guard keeps a step from filling a
-volume. Nothing is deleted by it: it only shows and refuses.
+volume. Nothing is deleted by it: it only shows and refuses (unless `disk.tiering` is set, see "Tiering" below, when models move to cold storage instead).
 
 The feature is off until `disk.volumes` or `disk.model_roots` is set. Every path comes from the
 configuration; the program knows none.
@@ -2544,6 +2544,65 @@ again; a reading that fails changes nothing. The warning state is kept in the st
 of the daemon does not repeat a warning. The queue page shows the volume in the warning colour as
 long as it is low.
 
+### Tiering
+
+With `disk.tiering` set the daemon moves models between the fast models disk and cold storage
+itself. It is off unless `enabled` is true.
+
+```yaml
+disk:
+  volumes:
+    - {name: fast, path: /, min_free_gib: 100}
+    - {name: cold, path: /mnt/cold, min_free_gib: 10}
+  model_roots:
+    - {name: models, path: /models, volume: fast}
+    - {name: cold-models, path: /mnt/cold/models, volume: cold}
+  tiering: {enabled: true, fast_root: models, cold_root: cold-models, unit_depth: 1}
+```
+
+`fast_root` and `cold_root` are names from `model_roots`; each must name a `volume`, and the two
+must be on different volumes (the fast volume's `min_free_gib` is the floor, the cold volume's the
+room that must be left there). It applies to the engines whose `models_root_host` is the fast
+root, and to the steps whose `disk` names the fast root's volume.
+
+- **A unit** is what moves: the entry `unit_depth` levels under a root (default 1, up to 3), a
+  directory or a file. `1` suits `<root>/<model>/...` and a lone `some-model.rad`; `2` suits
+  `<root>/<model>/<variant>/...` (a file above that depth is a unit too). A job's needs are
+  reduced to the same depth: the values of the engine's `model_flags`, `env_path_vars` and
+  `config_path_keys` (the config base merged with the job's), and the job's `models_dir` and
+  extra mounts. Names that start with a `.` are never moved.
+- **Retire.** When a step's disk check would fail on the fast volume, units move to cold storage,
+  least recently used first, until it passes. "Used" is the time a job that needed the unit last
+  started or ended (kept in the store), else the unit's newest change on disk. A unit is never
+  retired when a job that has not ended needs it (pending, installing, running, paused,
+  collecting or restoring, in either lane; the job holds its engine state's settings), or when it
+  changed in the last 10 minutes (a download may still be writing). If cold storage already has
+  the unit and it is the same, nothing is copied; if it differs it is never replaced and the unit
+  stays. If not enough can be freed the step fails with `disk_low` as before, and the detail
+  says what was retired, how many units jobs need, and what was not moved and why. A cold volume
+  that is not mounted fails it with `disk_unavailable`.
+- **Stage.** Before a job's server is touched, the units its engine needs are looked for on the
+  fast disk. One that is only in cold storage is copied back (cold storage keeps its copy), retiring
+  others first when the fast disk lacks the room (needed units are kept). One that is on neither
+  disk fails the job with `model_missing` and the detail names the units; a copy that fails its
+  check fails it with `tier_failed`. In every case nothing was restarted. The time spent is not
+  the job's running time.
+- **Order and safety.** A copy goes to `<name>.nexus-tmp`; its manifest (the relative path,
+  size and sha256 of every file, links by target) is compared with the original's, and only then
+  is it renamed to the final name, which is never replaced. sha256 over size alone, because a
+  retire deletes the only fast copy and a corrupted copy would go unseen. The original is renamed
+  to `<name>.nexus-del` and then removed, so a stop between the steps leaves a model on both
+  disks, never on neither. At start-up, before any job starts, the daemon resolves what a stop
+  left: a temporary copy is removed, a `-del` is removed when cold storage has the model and put
+  back when nothing else has it (and logged). Moves run one at a time, through the machine's command
+  channel with `nice` and `ionice`, and a job's cancel is read between units, not in the middle of a copy.
+- **What is shown.** While a job prepares its models it stays `installing` with `run.staging`
+  (`phase: preparing`, a `text`, the unit, `done_bytes` and `total_bytes` of the copy under way); the
+  job's `run.moves` lists each move (`unit`, `direction` `retire` or `stage`, `bytes`, `seconds`,
+  `why`, and `skipped` for a retire that did not go through). Each move posts a notice at priority
+  3 (`nexus model retired to cold storage: <unit> (N GiB)`). `GET /v1/disk`, `nexus disk`
+  and `disk_status` carry `tiering` (the roots, the unit depth and the last 20 moves).
+
 ### The page
 
 The **Disk** tab, beside States, has a card per volume with a usage bar and the minimum marked
@@ -2552,7 +2611,10 @@ that opens to the variants, with sizes right-aligned. Each root has a "Partials"
 and `.cache` bytes) that opens to the ten largest partial files and is highlighted when the
 partials exceed 1 GiB. "Rescan" starts a scan; the last scan's time and duration are shown. The
 queue page has a compact line with each volume's free space, in the warning colour when low, that
-links to the tab. The tab has no delete action.
+links to the tab. The tab has no delete action. With tiering on it also has a Tiering panel: the two roots,
+what the daemon does by itself, and the last 20 moves (a retire that did not go through in the warning
+colour, with the reason). A job view shows a note "Preparing the models before the server starts" with the
+bytes copied while its models are staged, and a "Models moved" panel with each move made for the job.
 
 The **Usage** tab, after Disk, shows the machine-hours report (see "Usage: machine hours"): tiles for
 the range (busy, idle by reason, daemon down, not recorded, both utilization figures, energy when a probe
@@ -2563,7 +2625,7 @@ machine, and links to the report and the raw intervals as CSV. A job's own kind 
 history and a fact in its view, and the Submit page has a Kind field that edits the document.
 
 Metrics: `nexus_disk_free_bytes{volume}`, `nexus_disk_partials_bytes{root}`,
-`nexus_disk_scan_seconds` and `nexus_disk_low_refusals_total` (see "Metrics").
+`nexus_disk_scan_seconds` and `nexus_disk_low_refusals_total` (see "Metrics"). Tiering has no metric of its own: its moves are in the log, the notices and the job records.
 
 ## Usage: machine hours
 
@@ -2984,7 +3046,7 @@ otherwise the job is marked failed. A step process that outlived the daemon is k
   reach the listen address, because the API has no login. Read "Reading job outputs" before you
   turn it on. ntfy never carries output text, with the switch on or off.
 
-Error codes on a job: `image_missing`, `install_sha_mismatch`, `service_failed`,
+Error codes on a job: `image_missing`, `model_missing` (a model the job's engine needs is on neither disk, see "Tiering"), `tier_failed` (a model could not be copied back), `install_sha_mismatch`, `service_failed`,
 `health_timeout`, `props_mismatch`, `step_failed`, `guard` (memory), `guard_unreadable`
 (memory could not be read), `timeout`, `cancelled`, `invalid_job`, `crash_not_resumable`,
 `too_many_resumes`, `companion_stop` (a companion unit did not stop), `image_absent` (a

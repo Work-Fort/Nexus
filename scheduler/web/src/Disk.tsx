@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
-import { api, ApiError, type DiskModel, type DiskRoot, type DiskStatus, type DiskVolume } from "./api";
+import { api, ApiError, type DiskModel, type DiskTiering, type DiskRoot, type DiskStatus, type DiskVolume } from "./api";
 import { queue, seq, toast } from "./store";
-import { size } from "./format";
+import { moveWords, size } from "./format";
 import { Empty, Icons, PageHead, Panel, Rel } from "./ui";
 
 const GiB = 1024 ** 3;
@@ -213,6 +213,48 @@ function Partials(props: { root: DiskRoot }) {
   );
 }
 
+// Tiering says what the daemon does by itself with the models and lists its last moves.
+function Tiering(props: { t: DiskTiering }) {
+  const t = () => props.t;
+  return (
+    <Panel card="disk-tiering" title="Tiering" meta={<span class="ls-mono">{t().fast_root} → {t().cold_root}</span>} flush>
+      <p class="ls-muted ls-small ls-pad" data-field="tiering-words">
+        When a step's disk check would fail, the least recently used models that no job needs move from <span class="ls-mono">{t().fast_root}</span> to{" "}
+        <span class="ls-mono">{t().cold_root}</span>; before a job starts, the models its engine needs are copied back. A model is {t().unit_depth === 1 ? "the entry" : `${t().unit_depth} path segments`} under a root. Every copy is checked by the sha256 of its files before the original is removed.
+      </p>
+      <Show when={t().recent_moves.length > 0} fallback={<p class="ls-muted ls-pad" data-field="tiering-none">Nothing has been moved yet.</p>}>
+        <void-table class="ls-table ls-disk-table" data-field="tiering-moves">
+          <table>
+            <thead>
+              <tr>
+                <th>Move</th>
+                <th class="ls-right">When</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={[...t().recent_moves].reverse()}>
+                {(m) => (
+                  <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"}>
+                    <td class="ls-wrap">
+                      <span classList={{ "ls-low": !!m.skipped }}>{moveWords(m)}</span>
+                      <Show when={m.why}>
+                        <span class="ls-muted ls-small"> · {m.why}</span>
+                      </Show>
+                    </td>
+                    <td class="ls-right ls-muted">
+                      <Rel iso={m.at} />
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </void-table>
+      </Show>
+    </Panel>
+  );
+}
+
 function Root(props: { root: DiskRoot; scanned: boolean }) {
   const r = () => props.root;
   return (
@@ -224,7 +266,7 @@ function Root(props: { root: DiskRoot; scanned: boolean }) {
         </>
       }
       meta={
-        <span class="ls-mono" data-field="root-path">
+        <span class="ls-mono ls-break" data-field="root-path">
           {r().path}
           {props.scanned && !r().error && !r().not_mounted ? ` · ${size(r().total_bytes)} · ${r().models.length} ${r().models.length === 1 ? "model" : "models"}` : ""}
         </span>
@@ -257,7 +299,7 @@ function Root(props: { root: DiskRoot; scanned: boolean }) {
   );
 }
 
-// Disk shows the watched volumes and the models on disk. It only shows: nothing here deletes.
+// Disk shows the watched volumes and the models on disk. It only shows: nothing here deletes (the daemon's tiering moves models by itself).
 export function Disk() {
   const [busy, setBusy] = createSignal(false);
   const load = async () => {
@@ -325,6 +367,7 @@ export function Disk() {
             Free space read <Rel iso={st()?.read_at} />, on every poll. Model sizes are from the last scan, which runs every {st()?.scan_minutes} min at the lowest priority.
           </p>
         </Show>
+        <Show when={st()?.tiering}>{(t) => <Tiering t={t()} />}</Show>
         <For each={st()?.model_roots ?? []}>{(r) => <Root root={r} scanned={scanned()} />}</For>
       </Show>
     </>
