@@ -3225,3 +3225,45 @@ test("55 engine state rows are the same elements after the queue changes, so a c
     await s.stop();
   }
 });
+
+// markElement remembers the element a locator found, and sameElement says whether it is still that
+// element and still on the page: a list that reloads and replaces its rows fails it.
+const markElement = (row: import("@playwright/test").Locator, key: string) => row.evaluate((el, k) => ((window as unknown as Record<string, Element>)[k] = el), key);
+const sameElement = (row: import("@playwright/test").Locator, key: string) => row.evaluate((el, k) => el === (window as unknown as Record<string, Element>)[k] && el.isConnected, key);
+
+test("56 baseline state rows are the same elements after the queue changes", async ({ page }) => {
+  const s = await Daemon.create();
+  try {
+    await s.api("PUT", "/v1/states/walk-rows?by=walk", { description: "rows stay put", server: { flags: { "--sessions": "2" } } });
+    await page.goto(s.url + "/ui/#/states");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const row = page.locator("[data-card='states'] tr[data-state-name='walk-rows']");
+    await expect(row).toBeVisible();
+    await markElement(row, "__row");
+    await s.submit({ id: "tick", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJob("tick", "done");
+    await expect(row.locator("[data-action='show']")).toBeVisible();
+    expect(await sameElement(row, "__row")).toBe(true);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
+
+test("57 disk rows are the same elements after the queue changes", async ({ page }) => {
+  const s = await Daemon.create({ disk: true });
+  try {
+    await page.goto(s.url + "/ui/#/disk");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const vol = page.locator("[data-card='disk-volume']").first();
+    await expect(vol).toBeVisible();
+    await markElement(vol, "__vol");
+    await s.submit({ id: "tick", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJob("tick", "done");
+    await expect(vol.locator("[data-field='volume-status']")).not.toHaveText("");
+    expect(await sameElement(vol, "__vol")).toBe(true);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});

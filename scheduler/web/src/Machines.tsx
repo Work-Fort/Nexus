@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { api, type PeerRow, type QueueState } from "./api";
 import { viewing, switchMachine } from "./machine";
 import { loadPeers, peers } from "./store";
@@ -65,7 +66,11 @@ export function Machines() {
     const t = setInterval(() => void load(), 5000);
     onCleanup(() => clearInterval(t));
   });
-  const cards = () => [...(self() ? [self()!] : []), ...(peers()?.peers ?? []).map(peer)];
+  // The cards are reconciled by key, so the poll keeps each card's element (a click on "Show this
+  // machine" is not lost to the reload that replaces it).
+  const [shown, setShown] = createStore<{ cards: Card[] }>({ cards: [] });
+  createEffect(() => setShown("cards", reconcile([...(self() ? [self()!] : []), ...(peers()?.peers ?? []).map(peer)], { key: "key" })));
+  const cards = () => shown.cards;
   return (
     <>
       <PageHead crumb="Machines" title="Machines">

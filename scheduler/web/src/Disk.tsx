@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { api, ApiError, type DiskModel, type DiskTiering, type DiskRoot, type DiskStatus, type DiskVolume } from "./api";
 import { queue, seq, toast } from "./store";
 import { moveWords, size } from "./format";
@@ -8,7 +9,11 @@ const GiB = 1024 ** 3;
 // Partials above this are highlighted: a download that was abandoned and forgotten.
 const PARTIALS_WARN = 1 * GiB;
 
-const [status, setStatus] = createSignal<DiskStatus | null>(null);
+// The status is reconciled by name, so a reload keeps each volume's, root's and model's element:
+// a click or a scroll on a row is not lost to the poll that replaces it.
+const [held, setHeld] = createStore<{ s: DiskStatus | null }>({ s: null });
+const status = () => held.s;
+const setStatus = (next: DiskStatus) => setHeld("s", reconcile(next, { key: "name" }));
 
 // DiskLine is the compact line on the queue page: each volume's free space, in the warning
 // colour when it is below its minimum, linking to the Disk tab.

@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { api, type StateChange, type StateDetail, type StateList, type StateView } from "./api";
 import { act, queue, seq, toast } from "./store";
 import { EngineStates } from "./EngineStates";
@@ -18,6 +19,8 @@ type Ask =
 // no experiment. A state has no end, so nothing here looks like a job: no bar, no clock.
 export function States() {
   const [list, setList] = createSignal<StateList | null>(null);
+  // The rows are reconciled by name, so a reload (the queue changes often) keeps each row's element.
+  const [rows, setRows] = createStore<{ states: StateView[] }>({ states: [] });
   const [shown, setShown] = createSignal(PAGE);
   const [changes, setChanges] = createSignal<StateChange[]>([]);
   const [open, setOpen] = createSignal<string | null>(null);
@@ -27,7 +30,9 @@ export function States() {
 
   const load = async () => {
     try {
-      setList(await api.states(shown(), 0));
+      const r = await api.states(shown(), 0);
+      setRows("states", reconcile(r.states, { key: "name" }));
+      setList({ ...r, states: rows.states });
       setChanges((await api.stateChanges(20)).changes);
       const name = open();
       if (name) setDetail(await api.state(name).catch(() => null));
