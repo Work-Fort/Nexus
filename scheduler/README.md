@@ -2584,7 +2584,8 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   that holds it: a path to one shard inside a variant directory is that variant; one shard of a
   loose set is the whole set.
 - **Retire.** When a step's disk check would fail on the fast volume, units move to cold storage,
-  least recently used first, until it passes. "Used" is the time a job that needed the unit last
+  least recently used first, until it passes. Nothing moves otherwise: retiring is demand-driven,
+  with no idle sweep (the unit list in the disk status shows the order it would follow). "Used" is the time a job that needed the unit last
   started or ended (kept in the store); a unit no job has used has its newest file's change time
   as its last use, so a fresh download is not retired first. A unit is never retired when a job that
   has not ended needs it (pending, installing, running, paused, collecting or restoring, in either
@@ -2645,7 +2646,9 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
 
 **What a job needs.** A job names its models in the engine's flags, variables or config (relative to the engine's models root, or as its container or the host sees the path), or, for the baseline server and inline server blocks, in any flag or environment value that is an absolute path: a container path under `baseline.container_models` (default `/models`) is taken to `baseline.models_root_host` plus the rest, and what is then under the fast root is a unit's (a host path under the fast root maps directly; anything else, a model on another disk, is ignored). Set `baseline.models_root_host` (and `container_models` if it is not `/models`) when tiering is configured; without it the Disk tab and the log say that container paths are not mapped. The same mapping to units is used for the pin (a queued or running job's units are never retired), for staging a model back, and for last use. A unit's last use is the end of the latest job that loaded it (now, while one runs), read from the job history, and the file times only when no job has used it. `keep` entries are relative to the fast root, or absolute inside it; one that matches no unit is shown as a warning in the disk status, on the Disk tab and in the log.
 
-**Preview before enabling.** With `disk.tiering.enabled: false` but `fast_root` and `cold_root` set, `GET /v1/disk`, `nexus disk` and the Disk tab show a read-only preview: each unit on the fast root with its size, last use (a job's, else its newest file), why it would be kept (needed by a job, `keep`, changed within `settle_min`) and the order in which tiering would retire the rest. Nothing is moved, copied or removed.
+**Retiring is demand-driven.** With tiering on, a unit is retired only when a step's disk check on the fast volume would fail (and only as many as it takes); there is no idle settle that moves models in the background. `settle_min` only keeps a unit with a file changed lately from being retired.
+
+**Preview before enabling.** With `disk.tiering.enabled: false` but `fast_root` and `cold_root` set, `GET /v1/disk`, `nexus disk` and the Disk tab show a read-only preview: each unit on the fast root with its size, last use (a job's, else its newest file), why it would be kept (needed by a job, `keep`, changed within `settle_min`) and the order in which tiering would retire the rest. Nothing is moved, copied or removed. The same unit list, pins (a job needs it, a peer holds it for staging, `keep`, a file changed lately) and retire order show while tiering is on, too, in `GET /v1/disk`, `nexus disk`, the MCP `disk_status` and the Tiering panel, so the live order can be checked; there `preview` is false and retiring still happens only when a step's disk check would fail. The list is reused for 10 seconds.
 
 #### Staging from a peer
 

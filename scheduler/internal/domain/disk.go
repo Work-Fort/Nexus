@@ -347,11 +347,12 @@ type TierStatus struct {
 	Holds []TierHold `json:"holds"`
 	// Warnings are things the operator should look at: a keep entry that matches no unit.
 	Warnings []string `json:"warnings"`
-	// Preview is set when tiering is off: nothing is moved, and Units show what it would do.
+	// Preview is set only when tiering is off: nothing is moved, and Units show what it would do.
 	Preview bool `json:"preview"`
-	// Units are the units on the fast root with their last use, pin and retire order (preview only).
+	// Units are the units on the fast root with their last use, pin and retire order, in both modes
+	// (when tiering is on, retiring happens only when a step's disk check on the fast volume would fail).
 	Units []TierPreviewUnit `json:"units,omitempty"`
-	// PreviewError says why the preview could not be made.
+	// PreviewError says why the unit list could not be made.
 	PreviewError string `json:"preview_error,omitempty"`
 	// Recent: the last moves, oldest first, at most 20.
 	Recent []ModelMove `json:"recent_moves"`

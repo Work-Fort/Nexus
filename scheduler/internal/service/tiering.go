@@ -61,6 +61,11 @@ type tierer struct {
 	beat    time.Duration
 	holdTTL time.Duration
 	hmu     sync.Mutex
+	vmu     sync.Mutex // guards the unit list of the status, kept for unitViewTTL
+	vAt     time.Time
+	vUnits  []domain.TierPreviewUnit
+	vWarn   []string
+	vErr    string
 	kmu     sync.Mutex // guards the keep warnings cache
 	kwAt    time.Time
 	kw      []string
@@ -303,6 +308,9 @@ func floorBytes(v domain.DiskVolume) int64 { return int64(v.MinFreeGiB * float64
 // record keeps a move on the job and in the list of recent moves, posts a notice for a move
 // that was made, and logs it.
 func (t *tierer) record(ctx context.Context, job *domain.Job, mv domain.ModelMove) {
+	t.vmu.Lock()
+	t.vUnits = nil // the units on the fast root changed: the status lists them again
+	t.vmu.Unlock()
 	if mv.Skipped != "" {
 		t.log.Warn("model not moved", "unit", mv.Unit, "direction", mv.Direction, "reason", mv.Skipped)
 	} else {
@@ -377,7 +385,8 @@ func (t *tierer) status(ctx context.Context) *domain.TierStatus {
 	if !t.on() {
 		return nil
 	}
-	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Serves: append([]string{}, t.plan.Serve...), Sources: t.sourceNames(), Holds: t.heldList(), Recent: []domain.ModelMove{}, Warnings: t.keepWarnings(ctx, nil, false)}
+	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Serves: append([]string{}, t.plan.Serve...), Sources: t.sourceNames(), Holds: t.heldList(), Recent: []domain.ModelMove{}}
+	t.fillUnits(ctx, st)
 	if text, ok, err := t.store.GetSetting(ctx, keyTierMoves); err == nil && ok {
 		_ = json.Unmarshal([]byte(text), &st.Recent)
 	}

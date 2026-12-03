@@ -14,19 +14,48 @@ import (
 func (t *tierer) preview(ctx context.Context) *domain.TierStatus {
 	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute),
 		Mounts: len(t.plan.MountCommand) > 0, Serves: []string{}, Sources: []string{}, Holds: []domain.TierHold{}, Recent: []domain.ModelMove{},
-		Preview: true, Units: []domain.TierPreviewUnit{}, Warnings: []string{}}
+		Preview: true}
+	t.fillUnits(ctx, st)
+	return st
+}
+
+// unitViewTTL is how long the unit list of the status is reused: it needs a walk of both roots and
+// a read of the job history, and the page asks for the status often.
+const unitViewTTL = 10 * time.Second
+
+// fillUnits puts the units on the fast root into the status, in both modes (tiering on or off), as
+// the retire step sees them: why each is kept (a job needs it, a peer holds it for staging, keep
+// names it, a file changed lately), its last use and the order the rest would be retired in; and the
+// warnings. The result is kept for unitViewTTL, and one call at a time makes it.
+func (t *tierer) fillUnits(ctx context.Context, st *domain.TierStatus) {
+	t.vmu.Lock()
+	defer t.vmu.Unlock()
+	if t.vUnits == nil || time.Since(t.vAt) >= unitViewTTL {
+		t.vUnits, t.vWarn, t.vErr = t.unitView(ctx)
+		t.vAt = time.Now()
+	}
+	st.Units = append([]domain.TierPreviewUnit{}, t.vUnits...)
+	st.Warnings = append([]string{}, t.vWarn...)
+	st.PreviewError = t.vErr
+}
+
+// unitView lists the units on the fast root with their pins, last use and retire order.
+func (t *tierer) unitView(ctx context.Context) (out []domain.TierPreviewUnit, warnings []string, errMsg string) {
+	out = []domain.TierPreviewUnit{}
 	fastFiles, err := t.mover.Files(ctx, t.plan.Fast.Path)
 	if err != nil {
-		st.PreviewError = "the models on the fast disk could not be listed: " + errText(err)
-		return st
+		return out, t.keepWarnings(ctx, nil, false), "the models on the fast disk could not be listed: " + errText(err)
 	}
 	units := domain.TierUnits(fastFiles)
-	st.Warnings = t.keepWarnings(ctx, units, true)
+	warnings = t.keepWarnings(ctx, units, true)
 	pins := map[string]string{}
 	if jobs, err := t.pinned(ctx, units); err == nil {
 		for u := range jobs {
 			pins[u] = "needed by a queued or running job"
 		}
+	}
+	for u := range t.heldFast() {
+		pins[u] = "held by a peer for staging"
 	}
 	held, _ := domain.TierNeeded(units, t.plan.Keep)
 	for _, u := range held {
@@ -64,10 +93,10 @@ func (t *tierer) preview(ctx context.Context) *domain.TierStatus {
 		if pu.Pin == "" && order[u.Rel] == 0 {
 			pu.Pin = fmt.Sprintf("changed in the last %d minutes", int(t.plan.Settle/time.Minute))
 		}
-		st.Units = append(st.Units, pu)
+		out = append(out, pu)
 	}
-	sortPreview(st.Units)
-	return st
+	sortPreview(out)
+	return out, warnings, ""
 }
 
 // sortPreview puts the units tiering would retire first at the top, then the ones it keeps.

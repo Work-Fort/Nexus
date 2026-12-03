@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -35,5 +36,31 @@ func TestTierLines(t *testing.T) {
 	}
 	if TierLines([]byte(`{"run":{}}`)) != nil || TierLines([]byte(`not json`)) != nil {
 		t.Error("a job without moves has lines")
+	}
+}
+
+// nexus disk lists the units with tiering on or off; the header says which, and only the
+// preview says "would".
+func TestPrintDiskTierUnits(t *testing.T) {
+	st := &domain.DiskStatus{Enabled: true, Tiering: &domain.TierStatus{FastRoot: "models", ColdRoot: "cold-models", SettleMin: 15,
+		Units: []domain.TierPreviewUnit{
+			{Rel: "old", Bytes: 40, LastFrom: "job", RetireOrder: 1},
+			{Rel: "held", Bytes: 40, LastFrom: "files", Pin: "held by a peer for staging"},
+		}}}
+	var on bytes.Buffer
+	printDisk(&on, st)
+	for _, want := range []string{"units on models in retire order (retired only when a step's disk check on the fast volume would fail):", "retire #1", "kept: held by a peer for staging"} {
+		if !strings.Contains(on.String(), want) {
+			t.Errorf("on: missing %q in\n%s", want, on.String())
+		}
+	}
+	if strings.Contains(on.String(), "would be retired") || strings.Contains(on.String(), "preview") {
+		t.Errorf("on: preview wording:\n%s", on.String())
+	}
+	st.Tiering.Preview = true
+	var off bytes.Buffer
+	printDisk(&off, st)
+	if !strings.Contains(off.String(), "tiering is off; preview of models (fast) to cold-models (cold), in the order units would be retired:") || strings.Contains(off.String(), "retired only when") {
+		t.Errorf("off:\n%s", off.String())
 	}
 }

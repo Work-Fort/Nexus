@@ -179,3 +179,45 @@ func TestTierWarnsWithoutTheBaselineMount(t *testing.T) {
 		t.Errorf("a container path was guessed: %v", got)
 	}
 }
+
+// While tiering is on the status lists the same units, pins and retire order as the preview, with
+// a unit a peer holds shown as held, and the order is the one the retire step then follows.
+func TestTierStatusListsUnitsWhileOn(t *testing.T) {
+	f := threeModels(t)
+	f.setAge(f.fast, "a", 5*time.Hour)
+	f.setAge(f.fast, "b", 4*time.Hour)
+	f.pol.Disk.Tiering.Serve = []string{"fast"}
+	f.tier = newTierer(Config{Policy: f.pol, Now: func() time.Time { return f.now }},
+		Deps{Store: f.store, Machine: f.mach, Notifier: f.note, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, f.tier.disk, newChanges())
+	f.tier.poll = time.Hour
+	job := f.job(domain.JobRunning, "c")
+	if _, err := f.tier.TierHold(f.ctx, "fast", "a", "store"); err != nil {
+		t.Fatal(err)
+	}
+	st := f.tier.status(f.ctx)
+	if st == nil || st.Preview || len(st.Units) != 3 {
+		t.Fatalf("status: %+v", st)
+	}
+	want := map[string]struct {
+		order int
+		pin   string
+	}{"a": {0, "held by a peer for staging"}, "b": {1, ""}, "c": {0, "needed by a queued or running job"}}
+	for _, u := range st.Units {
+		if w := want[u.Rel]; u.RetireOrder != w.order || u.Pin != w.pin {
+			t.Errorf("%s: order %d pin %q, want %d %q", u.Rel, u.RetireOrder, u.Pin, w.order, w.pin)
+		}
+	}
+	if st.Units[0].Rel != "b" {
+		t.Errorf("the first retired is listed first: %+v", st.Units)
+	}
+	// the step retires what the list says is first, and the list follows
+	if code, detail := f.tier.guard(f.ctx, job, stepDisk); code != "" {
+		t.Fatalf("guard: %s %s", code, detail)
+	}
+	if f.exists(f.fast, "b") || !f.exists(f.fast, "a") || !f.exists(f.fast, "c") {
+		t.Error("the retire step did not follow the listed order")
+	}
+	if st = f.tier.status(f.ctx); len(st.Units) != 2 {
+		t.Errorf("units after the move: %+v", st.Units)
+	}
+}

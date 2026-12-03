@@ -234,39 +234,44 @@ function Tiering(props: { t: DiskTiering }) {
         <p class="ls-muted ls-small ls-pad" data-field="tiering-preview-words">
           Tiering is off (<span class="ls-mono">disk.tiering.enabled</span> is false), so nothing moves. This is what it would do: the units on <span class="ls-mono">{t().fast_root}</span> in the order they would be retired to <span class="ls-mono">{t().cold_root}</span>, then the ones it keeps and why.
         </p>
-        <Show when={t().preview_error}>
-          <p class="ls-low ls-pad" data-field="tiering-preview-error">{t().preview_error}</p>
-        </Show>
-        <Show when={(t().units ?? []).length > 0}>
-          <void-table class="ls-table ls-disk-table" data-field="tiering-preview">
-            <table>
-              <thead>
-                <tr>
-                  <th>Unit</th>
-                  <th class="ls-right">Size</th>
-                  <th class="ls-right">Last use</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={t().units}>
-                  {(u) => (
-                    <tr data-unit={u.rel} data-order={u.retire_order}>
-                      <td class="ls-wrap ls-mono ls-break">{u.rel}</td>
-                      <td class="ls-right">{size(u.bytes)}</td>
-                      <td class="ls-right ls-muted">
-                        <Rel iso={u.last_use} /> <span class="ls-small">({u.last_use_from === "job" ? "job" : "file"})</span>
-                      </td>
-                      <td class="ls-wrap" style={{ "overflow-wrap": "anywhere" }}>
-                        {u.retire_order > 0 ? `retire ${ordinal(u.retire_order)}${u.on_cold ? " (already in cold storage)" : ""}` : <span class="ls-muted">kept: {u.pin}</span>}
-                      </td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
-          </void-table>
-        </Show>
+      </Show>
+      <Show when={!t().preview && (t().units ?? []).length > 0}>
+        <p class="ls-muted ls-small ls-pad" data-field="tiering-units-words">
+          The units on <span class="ls-mono">{t().fast_root}</span> in the order they would be retired (a unit is retired only when a step's disk check on the fast volume would fail), then the ones kept and why.
+        </p>
+      </Show>
+      <Show when={t().preview_error}>
+        <p class="ls-low ls-pad" data-field="tiering-preview-error">{t().preview_error}</p>
+      </Show>
+      <Show when={(t().units ?? []).length > 0}>
+        <void-table class="ls-table ls-disk-table" data-field="tiering-preview">
+          <table>
+            <thead>
+              <tr>
+                <th>Unit</th>
+                <th class="ls-right">Size</th>
+                <th class="ls-right">Last use</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={t().units}>
+                {(u) => (
+                  <tr data-unit={u.rel} data-order={u.retire_order}>
+                    <td class="ls-wrap ls-mono ls-break">{u.rel}</td>
+                    <td class="ls-right">{size(u.bytes)}</td>
+                    <td class="ls-right ls-muted">
+                      <Rel iso={u.last_use} /> <span class="ls-small">({u.last_use_from === "job" ? "job" : "file"})</span>
+                    </td>
+                    <td class="ls-wrap" style={{ "overflow-wrap": "anywhere" }}>
+                      {u.retire_order > 0 ? `retire ${ordinal(u.retire_order)}${u.on_cold ? " (already in cold storage)" : ""}` : <span class="ls-muted">kept: {u.pin}</span>}
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </void-table>
       </Show>
       <p class="ls-muted ls-small ls-pad" data-field="tiering-words">
         When a step's disk check would fail, the least recently used models that no job needs move from <span class="ls-mono">{t().fast_root}</span> to{" "}

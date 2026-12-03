@@ -122,7 +122,10 @@ func TestTieringEndToEnd(t *testing.T) {
 	if tier == nil || tier["fast_root"] != "models" || tier["cold_root"] != "cold-models" || tier["settle_min"] != 15.0 || len(tier["recent_moves"].([]any)) != 2 {
 		t.Errorf("tiering in /v1/disk: %v", disk["tiering"])
 	}
-	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "tiering: models move between models (fast) and cold-models (cold)") || !strings.Contains(out, "fam staged on the fast disk") || !strings.Contains(out, retired+" retired to cold storage") {
+	if us, _ := tier["units"].([]any); len(us) == 0 || tier["preview"] == true {
+		t.Errorf("units in the status while tiering is on: %v preview %v", tier["units"], tier["preview"])
+	}
+	if out, code := d.CLI("disk"); code != 0 || !strings.Contains(out, "units on models in retire order") || !strings.Contains(out, "tiering: models move between models (fast) and cold-models (cold)") || !strings.Contains(out, "fam staged on the fast disk") || !strings.Contains(out, retired+" retired to cold storage") {
 		t.Errorf("disk: %d %s", code, out)
 	}
 	if out, code := d.CLI("status", "t1"); code != 0 || !strings.Contains(out, "model fam staged on the fast disk") {

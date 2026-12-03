@@ -825,18 +825,11 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 	}
 	if t := st.Tiering; t != nil && t.Preview {
 		_, _ = fmt.Fprintf(w, "\ntiering is off; preview of %s (fast) to %s (cold), in the order units would be retired:\n", t.FastRoot, t.ColdRoot)
-		if t.PreviewError != "" {
-			_, _ = fmt.Fprintf(w, "  %s\n", t.PreviewError)
-		}
-		for _, u := range t.Units {
-			state := "kept: " + u.Pin
-			if u.RetireOrder > 0 {
-				state = fmt.Sprintf("retire #%d", u.RetireOrder)
-			}
-			_, _ = fmt.Fprintf(w, "  %10s  %-40s  last use %s (%s)  %s\n", humanBytes(u.Bytes), u.Rel, u.LastUse.Local().Format("2006-01-02 15:04"), u.LastFrom, state)
-		}
+		printTierUnits(w, t)
 	} else if t != nil {
 		_, _ = fmt.Fprintf(w, "\ntiering: models move between %s (fast) and %s (cold); a unit with a file changed in the last %d min stays%s\n", t.FastRoot, t.ColdRoot, t.SettleMin, map[bool]string{true: "; cold storage is mounted by a command when it is not", false: ""}[t.Mounts])
+		_, _ = fmt.Fprintf(w, "units on %s in retire order (retired only when a step's disk check on the fast volume would fail):\n", t.FastRoot)
+		printTierUnits(w, t)
 		for _, m := range t.Recent {
 			_, _ = fmt.Fprintf(w, "  %s  %s\n", m.At.Local().Format("2006-01-02 15:04"), MoveLine(m))
 		}
@@ -852,6 +845,21 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 		_, _ = fmt.Fprintln(w)
 	case len(st.Roots) > 0:
 		_, _ = fmt.Fprintln(w, "\nscan: none yet")
+	}
+}
+
+// printTierUnits lists the units of the tiering status: size, last use and its source, and the
+// retire order or why the unit is kept.
+func printTierUnits(w io.Writer, t *domain.TierStatus) {
+	if t.PreviewError != "" {
+		_, _ = fmt.Fprintf(w, "  %s\n", t.PreviewError)
+	}
+	for _, u := range t.Units {
+		state := "kept: " + u.Pin
+		if u.RetireOrder > 0 {
+			state = fmt.Sprintf("retire #%d", u.RetireOrder)
+		}
+		_, _ = fmt.Fprintf(w, "  %10s  %-40s  last use %s (%s)  %s\n", humanBytes(u.Bytes), u.Rel, u.LastUse.Local().Format("2006-01-02 15:04"), u.LastFrom, state)
 	}
 }
 
