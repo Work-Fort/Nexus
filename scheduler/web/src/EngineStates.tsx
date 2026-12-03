@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { api, type EngineInfo, type EngineStateView } from "./api";
 import { act, queue, seq, toast } from "./store";
 import { Config, Empty, Icons, Panel, Rel } from "./ui";
@@ -42,7 +43,11 @@ type Form = { name: string; description: string; server: string; fresh: boolean 
 // EngineStates lists the engine states beside the model server's states. An engine state is
 // not something the machine runs: it fills in a job's server block.
 export function EngineStates() {
-  const [list, setList] = createSignal<{ states: EngineStateView[]; total: number } | null>(null);
+  // The rows are reconciled by name, so a reload (the queue changes often) keeps each row's
+  // element: a row that is replaced under a click or a scroll is a row the user loses.
+  const [rows, setRows] = createStore<{ states: EngineStateView[] }>({ states: [] });
+  const [total, setTotal] = createSignal<number | null>(null);
+  const list = () => (total() === null ? null : { states: rows.states, total: total() as number });
   const [shown, setShown] = createSignal(PAGE);
   const [open, setOpen] = createSignal<string | null>(null);
   const [ask, setAsk] = createSignal<EngineStateView | null>(null);
@@ -52,7 +57,9 @@ export function EngineStates() {
 
   const load = async () => {
     try {
-      setList(await api.engineStates(shown(), 0));
+      const r = await api.engineStates(shown(), 0);
+      setRows("states", reconcile(r.states, { key: "name" }));
+      setTotal(r.total);
     } catch {
       /* the banner at the top says when the daemon cannot be reached */
     }

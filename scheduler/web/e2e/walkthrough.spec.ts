@@ -3205,3 +3205,23 @@ test("54 start_after: a job waits for the jobs it names, the pending list and th
     await s.stop();
   }
 });
+
+test("55 engine state rows are the same elements after the queue changes, so a click or a scroll on one is not lost to a reload", async ({ page }) => {
+  const s = await Daemon.create({ engine: true });
+  try {
+    await s.api("PUT", "/v1/engine-states/llama-ok", { description: "flags engine", server: ENGINE_SERVER });
+    await page.goto(s.url + "/ui/#/states");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const row = page.locator("[data-card='engine-states'] tr[data-engine-state='llama-ok']");
+    await expect(row).toBeVisible();
+    await row.evaluate((el) => ((window as unknown as { __row: Element }).__row = el)); // this very element
+    // the queue changes (a job runs and ends), and the page reloads the states each time
+    await s.submit({ id: "tick", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1"] }] });
+    await s.waitJob("tick", "done");
+    await expect(row.locator("[data-field='check-mark']")).not.toHaveText("");
+    expect(await row.evaluate((el) => el === (window as unknown as { __row: Element }).__row && el.isConnected)).toBe(true);
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});
