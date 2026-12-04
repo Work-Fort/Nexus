@@ -597,7 +597,13 @@ func TestTierRecover(t *testing.T) {
 	f.put(f.fast, "odd/w.bin"+del, 5)
 	// ordinary models stay
 	f.put(f.fast, "keep/w.bin", 5)
+	// what a copy command from a peer left in its staging directory, and the list of its files
+	f.put(f.fast, stageDir+"/17a/m/w.bin", 5)
+	f.put(f.fast, stageDir+"/17a.files", 5)
 	f.tier.recover(f.ctx)
+	if f.exists(f.fast, stageDir) {
+		t.Error("the staging directory a stopped copy left is still there")
+	}
 	for rel, want := range map[string]bool{
 		"half": false, "done": false, "back/w.bin" + del: false, "back/w.bin": true,
 		"odd/w.bin": true, "odd/w.bin" + del: true, "keep/w.bin": true,
@@ -620,6 +626,10 @@ func TestTierRecover(t *testing.T) {
 	g.tier.recover(g.ctx)
 	if g.exists(g.fast, "half") || !g.exists(g.fast, "d/w.bin"+del) || g.logHas("mount") != 0 {
 		t.Error("recovery with cold storage away")
+	}
+	// with no staging directory nothing is removed for it
+	if g.logHas("remove "+g.fast+" "+stageDir) != 0 {
+		t.Error("a staging directory that is not there was removed")
 	}
 }
 

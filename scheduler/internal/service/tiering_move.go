@@ -553,7 +553,8 @@ func intersect(a, b []string) []string {
 
 // recover resolves what a stop in the middle of a move left, before the queue starts: an
 // unfinished copy (a temporary name) is removed; a removal that was begun (a .nexus-del name
-// on the fast root) is finished when cold storage has the file, and undone when it does not.
+// on the fast root) is finished when cold storage has the file, and undone when it does not; the
+// staging directory a peer's copy command wrote into (hidden, so never a unit) is removed.
 func (t *tierer) recover(ctx context.Context) {
 	if !t.on() {
 		return
@@ -579,6 +580,11 @@ func (t *tierer) recover(ctx context.Context) {
 		if err := t.mover.Remove(ctx, root, rel); err != nil {
 			t.log.Warn("tiering recovery: could not remove", "entry", rel, "error", errText(err))
 		}
+	}
+	// no copy runs before the queue starts, so whatever is in the staging directory is left over
+	if n, err := t.mover.DirBytes(ctx, path.Join(p.Fast.Path, stageDir)); err == nil && n > 0 {
+		t.log.Warn("tiering recovery: removing what an unfinished copy from a peer left", "entry", stageDir, "bytes", n)
+		drop(p.Fast.Path, stageDir)
 	}
 	for _, side := range []struct {
 		root  string

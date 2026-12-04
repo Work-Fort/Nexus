@@ -2644,7 +2644,8 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   `<name>.nexus-del` and removed, so a stop between the steps leaves a model on both disks,
   never on neither. At start-up, before any job starts, the daemon resolves what a stop left: a
   temporary copy is removed, a `-del` is removed when cold storage has the file and put back when
-  nothing else has it (and logged); a cold volume that is not mounted is only looked at, never
+  nothing else has it (and logged), and what a copy command from a peer left in the staging
+  directory `.nexus-stage` is removed; a cold volume that is not mounted is only looked at, never
   mounted, then. Moves run one at a time, through the machine's command channel with `nice` and
   `ionice`, and a job's cancel is read between units, not in the middle of a copy.
 - **What is shown.** While a job prepares its models it stays `installing` with `run.staging`
