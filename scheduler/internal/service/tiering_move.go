@@ -181,11 +181,11 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 	if err != nil {
 		return CodeDiskUnreadable, "the models on the fast disk could not be listed: " + errText(err)
 	}
-	coldFiles, err := t.mover.Files(ctx, p.Cold.Path)
+	put, err := t.cold.forRetire(ctx)
 	if err != nil {
 		return CodeDiskUnreadable, "the models in cold storage could not be listed: " + errText(err)
 	}
-	fast, cold := filesByRel(fastFiles), filesByRel(coldFiles)
+	fast := filesByRel(fastFiles)
 	units := domain.TierUnits(fastFiles)
 	pins, err := t.pinned(ctx, units)
 	if err != nil {
@@ -215,7 +215,7 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 			return CodeDiskUnreadable, "stopped"
 		}
 		t.setStaging(ctx, job, "retiring "+c.Rel+" to cold storage", c.Rel, c.Bytes)
-		mv := t.retireOne(ctx, c, fast, cold, why, func(done int64) { t.progress(ctx, job, done) })
+		mv := t.retireOne(ctx, c, fast, put, why, func(done int64) { t.progress(ctx, job, done) })
 		t.record(ctx, job, mv)
 		if mv.Skipped != "" {
 			skipped = append(skipped, c.Rel+" ("+mv.Skipped+")")
@@ -244,107 +244,28 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 }
 
 // retireOne moves one unit to cold storage and says what happened in the move it returns:
-// Skipped is set when the unit stayed where it was. What is in cold storage already is compared
-// with the fast copy and never replaced; what is not is copied (hashed while it is read, once),
-// checked against those sums, put in place, and recorded in the manifest, all before the
-// original goes. The original goes in two steps, so that a stop between them leaves it on both
-// disks and never on neither: each file is renamed, then removed (start-up finishes a removal
-// that did not).
-func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast, cold map[string]domain.TierFile, why string, progress func(int64)) domain.ModelMove {
-	p := t.plan
+// Skipped is set when the unit stayed where it was. The cold store first holds the unit,
+// checked (put), and only then does the original go (takeOffFast).
+func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, put coldPut, why string, progress func(int64)) domain.ModelMove {
 	began := t.now()
 	mv := domain.ModelMove{Unit: u.Rel, Direction: domain.MoveRetire, Bytes: u.Bytes, At: began.UTC(), Why: why}
-	skip := func(s string) domain.ModelMove { mv.Skipped = s; return mv }
-	const differs = "cold storage has a different copy of it, which is never replaced"
+	if s := put(ctx, u, fast, progress); s != "" {
+		mv.Skipped = s
+		return mv
+	}
+	if s := t.takeOffFast(ctx, u); s != "" {
+		mv.Skipped = s
+		return mv
+	}
+	mv.Seconds = t.now().Sub(began).Seconds()
+	return mv
+}
 
-	store := t.cold.manifests()
-	man, err := store.Read(ctx, u.Model())
-	if err != nil {
-		return skip("its manifest in cold storage cannot be read, so it is left alone: " + errText(err))
-	}
-	if man == nil {
-		man = domain.NewManifest(u.Model())
-	}
-	var present, absent []string
-	var absentBytes int64
-	for _, r := range u.Files {
-		if cf, ok := cold[r]; ok {
-			if cf.Size != fast[r].Size || cf.Link != fast[r].Link {
-				return skip(differs)
-			}
-			present = append(present, r)
-		} else {
-			absent = append(absent, r)
-			absentBytes += fast[r].Size
-		}
-	}
-	var sums []domain.TierSum
-	if len(present) > 0 {
-		// the fast copy is read for its sums; cold storage's files are taken from the manifest
-		// when their sizes match it, and read when they do not
-		fs, err := t.mover.Sums(ctx, p.Fast.Path, present)
-		if err != nil {
-			return skip("the fast copy could not be read: " + errText(err))
-		}
-		want := map[string]domain.TierSum{}
-		var unknown []string
-		for _, r := range present {
-			_, within := domain.ManifestPath(r)
-			if ms, ok := man.Sum(within, r); ok && (ms.Link != "" || ms.Size == cold[r].Size) {
-				want[r] = ms
-			} else {
-				unknown = append(unknown, r)
-			}
-		}
-		if len(unknown) > 0 {
-			cs, err := t.mover.Sums(ctx, p.Cold.Path, unknown)
-			if err != nil {
-				return skip("cold storage's copy could not be read: " + errText(err))
-			}
-			for _, s := range cs {
-				want[s.Rel] = s
-			}
-		}
-		for _, f := range fs {
-			if !f.Same(want[f.Rel]) {
-				return skip(differs)
-			}
-		}
-		sums = append(sums, fs...)
-	}
-	if len(absent) > 0 {
-		cf, code, detail := t.free(ctx, p.ColdVol)
-		if code != "" {
-			return skip(detail)
-		}
-		if cf-absentBytes < floorBytes(p.ColdVol) {
-			return skip(fmt.Sprintf("cold storage would be left with %s GiB, below its %s GiB minimum", gib(cf-absentBytes), domain.FmtGiB(p.ColdVol.MinFreeGiB)))
-		}
-		stop := t.watchCopy(ctx, t.tmpBytes(p.Cold.Path, absent), absentBytes, progress, nil, nil)
-		got, cerr := t.mover.Copy(ctx, domain.CopyRequest{SrcRoot: p.Fast.Path, DstRoot: p.Cold.Path, Rels: absent, Hash: true})
-		stop()
-		if cerr != nil {
-			if ctx.Err() != nil {
-				return skip("stopped")
-			}
-			t.dropTmp(ctx, p.Cold.Path, absent)
-			return skip("the copy failed: " + errText(cerr))
-		}
-		reason, err := t.place(ctx, p.Cold.Path, absent, sumsByRel(got))
-		if err != nil {
-			return skip("stopped")
-		}
-		if reason != "" {
-			return skip(reason)
-		}
-		sums = append(sums, got...)
-	}
-	// which directories have the no-copy-on-write attribute is kept with the sums
-	nocow, _ := t.mover.NoCowDirs(ctx, p.Fast.Path, unitDirs(u))
-	man.Apply(u, sums, nocow)
-	if err := store.Write(ctx, man); err != nil {
-		return skip("it is in cold storage but its manifest could not be written: " + errText(err))
-	}
+// takeOffFast removes a unit that the cold store holds from the fast root, in two steps, so
+// that a stop between them leaves it on both disks and never on neither: each file is renamed,
+// then removed (start-up finishes a removal that did not). It says why when it could not.
+func (t *tierer) takeOffFast(ctx context.Context, u domain.TierUnit) (skipped string) {
+	p := t.plan
 	var renamed []string
 	for _, r := range u.Files {
 		gone := path.Join(p.Fast.Path, r)
@@ -352,17 +273,16 @@ func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast, cold ma
 			for _, x := range renamed {
 				_ = t.mover.Rename(ctx, x+domain.TierSuffixDel, x)
 			}
-			return skip("it could not be taken off the fast disk: " + errText(err))
+			return "it could not be taken off the fast disk: " + errText(err)
 		}
 		renamed = append(renamed, gone)
 	}
 	for _, r := range u.Files {
 		if err := t.mover.Remove(ctx, p.Fast.Path, r+domain.TierSuffixDel); err != nil {
-			return skip("it is in cold storage but could not be removed from the fast disk: " + errText(err))
+			return "it is in cold storage but could not be removed from the fast disk: " + errText(err)
 		}
 	}
-	mv.Seconds = t.now().Sub(began).Seconds()
-	return mv
+	return ""
 }
 
 // tierFailure is a failure of the preparation of a job: the job's error code and detail.
@@ -567,14 +487,8 @@ func (t *tierer) recover(ctx context.Context) {
 		t.log.Warn("tiering recovery: the fast disk could not be listed", "error", errText(err))
 		return
 	}
-	var cold []domain.TierFile
-	coldOK := false
 	// cold storage is only looked at: recovery never runs the mount command
-	if _, code, _ := t.free(ctx, p.ColdVol); code == "" {
-		if cold, err = t.mover.Files(ctx, p.Cold.Path); err == nil {
-			coldOK = true
-		}
-	}
+	cold, coldOK := t.cold.peek(ctx)
 	fastBy, coldBy := filesByRel(fast), filesByRel(cold)
 	drop := func(root, rel string) {
 		if err := t.mover.Remove(ctx, root, rel); err != nil {
@@ -586,30 +500,26 @@ func (t *tierer) recover(ctx context.Context) {
 		t.log.Warn("tiering recovery: removing what an unfinished copy from a peer left", "entry", stageDir, "bytes", n)
 		drop(p.Fast.Path, stageDir)
 	}
-	for _, side := range []struct {
-		root  string
-		files []domain.TierFile
-		ok    bool
-	}{{p.Fast.Path, fast, true}, {p.Cold.Path, cold, coldOK}} {
-		for _, f := range domain.TierLeftovers(side.files) {
-			unit, kind, _ := domain.TierLeftover(f.Rel)
-			switch {
-			case !side.ok:
-			case kind == domain.TierSuffixTmp:
-				t.log.Warn("tiering recovery: removing an unfinished copy", "entry", f.Rel, "root", side.root)
-				drop(side.root, f.Rel)
-			case side.root != p.Fast.Path:
-			case coldOK && coldBy[unit].Rel != "":
-				t.log.Warn("tiering recovery: finishing a removal; cold storage has the file", "file", unit)
-				drop(side.root, f.Rel)
-			case coldOK && fastBy[unit].Rel == "":
-				t.log.Warn("tiering recovery: putting back a file whose removal was begun but is not in cold storage", "file", unit)
-				if err := t.mover.Rename(ctx, path.Join(side.root, f.Rel), path.Join(side.root, unit)); err != nil {
-					t.log.Warn("tiering recovery: could not put it back", "file", unit, "error", errText(err))
-				}
-			default:
-				t.log.Warn("tiering recovery: left alone, the cold side is not known or both sides have the file", "entry", f.Rel)
+	root := p.Fast.Path
+	for _, f := range domain.TierLeftovers(fast) {
+		unit, kind, _ := domain.TierLeftover(f.Rel)
+		switch {
+		case kind == domain.TierSuffixTmp:
+			t.log.Warn("tiering recovery: removing an unfinished copy", "entry", f.Rel, "root", root)
+			drop(root, f.Rel)
+		case coldOK && coldBy[unit].Rel != "":
+			t.log.Warn("tiering recovery: finishing a removal; cold storage has the file", "file", unit)
+			drop(root, f.Rel)
+		case coldOK && fastBy[unit].Rel == "":
+			t.log.Warn("tiering recovery: putting back a file whose removal was begun but is not in cold storage", "file", unit)
+			if err := t.mover.Rename(ctx, path.Join(root, f.Rel), path.Join(root, unit)); err != nil {
+				t.log.Warn("tiering recovery: could not put it back", "file", unit, "error", errText(err))
 			}
+		default:
+			t.log.Warn("tiering recovery: left alone, the cold side is not known or both sides have the file", "entry", f.Rel)
 		}
+	}
+	if coldOK {
+		t.cold.dropLeftovers(ctx, cold)
 	}
 }

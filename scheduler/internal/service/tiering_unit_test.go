@@ -370,7 +370,7 @@ func TestTierStageTrustsTheManifest(t *testing.T) {
 	f.put(f.cold, "m/w.bin", 30)
 	u := domain.TierUnits([]domain.TierFile{{Rel: "m/w.bin", Size: 30}})[0]
 	// no manifest: the source is hashed while it is read
-	src := &recSource{coldSide: f.tier.cold}
+	src := &recSource{coldSide: f.tier.cold.(*coldSide)}
 	if why, err := f.tier.stageOne(f.ctx, src, u, nil); err != nil || why != "" {
 		t.Fatalf("stage: %q %v", why, err)
 	}
@@ -391,7 +391,7 @@ func TestTierStageTrustsTheManifest(t *testing.T) {
 	}
 	f.writeManifest(f.cold, "m", `{"files": {"w.bin": {"sha256": "`+good+`", "size": 30}}, "model": "m", "schema": 1, "tool": "model_store"}`)
 	before := f.logHas("sums " + f.cold)
-	src = &recSource{coldSide: f.tier.cold}
+	src = &recSource{coldSide: f.tier.cold.(*coldSide)}
 	if why, err := f.tier.stageOne(f.ctx, src, u, nil); err != nil || why != "" {
 		t.Fatalf("stage with a manifest: %q %v", why, err)
 	}
@@ -403,13 +403,13 @@ func TestTierStageTrustsTheManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.writeManifest(f.cold, "m", `{"files": {"w.bin": {"sha256": "`+strings.Repeat("0", 64)+`", "size": 30}}, "model": "m", "schema": 1}`)
-	why, err := f.tier.stageOne(f.ctx, &recSource{coldSide: f.tier.cold}, u, nil)
+	why, err := f.tier.stageOne(f.ctx, &recSource{coldSide: f.tier.cold.(*coldSide)}, u, nil)
 	if err != nil || !strings.Contains(why, "does not match") || f.exists(f.fast, "m") {
 		t.Errorf("wrong manifest: %q %v", why, err)
 	}
 	// a manifest whose size does not fit is not trusted: the source is hashed
 	f.writeManifest(f.cold, "m", `{"files": {"w.bin": {"sha256": "`+good+`", "size": 31}}, "model": "m", "schema": 1}`)
-	src = &recSource{coldSide: f.tier.cold}
+	src = &recSource{coldSide: f.tier.cold.(*coldSide)}
 	if why, err := f.tier.stageOne(f.ctx, src, u, nil); err != nil || why != "" || len(src.hashes) != 1 || !src.hashes[0] {
 		t.Errorf("stale manifest: %q %v %v", why, err, src.hashes)
 	}
@@ -419,7 +419,7 @@ func TestTierStageTrustsTheManifest(t *testing.T) {
 	}
 	f.writeManifest(f.cold, "m", `{"files": {"w.bin": {"sha256": "`+good+`", "size": 30}}, "model": "m", "schema": 1}`)
 	f.flag("corrupt.copy")
-	if why, err := f.tier.stageOne(f.ctx, &recSource{coldSide: f.tier.cold}, u, nil); err != nil || !strings.Contains(why, "does not match") {
+	if why, err := f.tier.stageOne(f.ctx, &recSource{coldSide: f.tier.cold.(*coldSide)}, u, nil); err != nil || !strings.Contains(why, "does not match") {
 		t.Errorf("corrupt copy: %q %v", why, err)
 	}
 }

@@ -47,7 +47,7 @@ type tierer struct {
 	ok     bool
 	view   bool // tiering is off but the roots resolve: status() previews
 	mover  tierMachine
-	cold   *coldSide
+	cold   coldStore
 	disk   *diskWatch
 	store  domain.Store
 	policy *domain.Policy
