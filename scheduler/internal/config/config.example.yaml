@@ -7,12 +7,14 @@
 # Where the daemon serves its REST API, its MCP endpoint and its web page, as host:port. The
 # default is loopback. To let other machines reach it, set an address of this machine, then
 # :8377. There is no authentication: anything that can reach the address can use the queue.
+# A list serves on several addresses, for example [192.0.2.10:8377, 127.0.0.1:8377]; the first
+# is the primary, and every address serves the same API with the same rules.
 listen: 127.0.0.1:8377
-# If the address does not exist yet when the daemon starts (a VPN or a late interface), the daemon retries for this long before giving up.
+# If an address does not exist yet when the daemon starts (a VPN or a late interface), the daemon retries for this long before giving up.
 listen_wait: 3m
 
 # Where the client verbs and "nexus mcp" reach the daemon. Set this (or NEXUS_URL) on
-# machines that only run clients. Default: http://<listen>.
+# machines that only run clients. Default: http://<the first listen address>.
 url: ""                   # for example http://<test-machine>:8377
 
 server:

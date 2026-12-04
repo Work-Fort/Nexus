@@ -25,7 +25,7 @@ func TestBackgroundLimitsDefaultsAndBounds(t *testing.T) {
 	}
 
 	valid := func(slots int) *Config {
-		cfg := &Config{Listen: "127.0.0.1:8377", ResultsRoot: "/var/tmp/results", Tools: map[string]Tool{"fake": {Argv: []string{"python3"}}}}
+		cfg := &Config{Listen: []string{"127.0.0.1:8377"}, ResultsRoot: "/var/tmp/results", Tools: map[string]Tool{"fake": {Argv: []string{"python3"}}}}
 		cfg.Server.BaseURL = "http://127.0.0.1:8080"
 		cfg.Baseline.UnitSHA256 = strings.Repeat("a", 64)
 		cfg.Ntfy.Topic = "topic"

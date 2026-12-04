@@ -72,11 +72,36 @@ func logger(level string) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
 }
 
-// listen binds the listen address. The address may not exist yet when the
-// service starts (a VPN or a late interface), so "cannot assign requested address" is retried with a growing
-// pause for up to wait. Any other error, such as a port in use, fails at once.
-func listen(ctx context.Context, addr string, wait time.Duration, log *slog.Logger) (net.Listener, error) {
-	return listenWith(ctx, func() (net.Listener, error) { return net.Listen("tcp", addr) }, addr, wait, time.Second, log)
+// listenAll binds every listen address, in order. An address may not exist yet when the
+// service starts (a VPN or a late interface), so "cannot assign requested address" is retried
+// with a growing pause; every address must be up within wait of the start. Any other error,
+// such as a port in use, fails at once. When one address fails, the ones already bound are
+// closed and the error names the address.
+func listenAll(ctx context.Context, addrs []string, bind func(addr string) (net.Listener, error), wait, pause time.Duration, log *slog.Logger) ([]net.Listener, error) {
+	deadline := time.Now().Add(wait)
+	lns := make([]net.Listener, 0, len(addrs))
+	for _, addr := range addrs {
+		ln, err := listenWith(ctx, func() (net.Listener, error) { return bind(addr) }, addr, time.Until(deadline), pause, log)
+		if err != nil {
+			for _, l := range lns {
+				_ = l.Close()
+			}
+			return nil, err
+		}
+		lns = append(lns, ln)
+	}
+	return lns, nil
+}
+
+func bindTCP(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
+
+// serveAll serves srv on every listener. The channel receives each Serve's return.
+func serveAll(srv *http.Server, lns []net.Listener) <-chan error {
+	errs := make(chan error, len(lns))
+	for _, ln := range lns {
+		go func() { errs <- srv.Serve(ln) }()
+	}
+	return errs
 }
 
 func listenWith(ctx context.Context, bind func() (net.Listener, error), addr string, wait, pause time.Duration, log *slog.Logger) (net.Listener, error) {
@@ -267,7 +292,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		httpapi.RegisterUI(mux, web.Dist, "") // built without the page
 	}
 
-	ln, err := listen(ctx, cfg.Listen, cfg.ListenWait, log)
+	lns, err := listenAll(ctx, cfg.Listen, bindTCP, cfg.ListenWait, time.Second, log)
 	if err != nil {
 		return err
 	}
@@ -278,9 +303,12 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		IdleTimeout:       60 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	srvErr := make(chan error, 1)
-	go func() { srvErr <- srv.Serve(ln) }()
-	log.Info("nexus daemon started", "listen", ln.Addr().String(), "version", version, "machine", cfg.Machine.Kind, "step_launch", launch)
+	srvErr := serveAll(srv, lns)
+	bound := make([]string, len(lns))
+	for i, ln := range lns {
+		bound[i] = ln.Addr().String()
+	}
+	log.Info("nexus daemon started", "listen", strings.Join(bound, ","), "version", version, "machine", cfg.Machine.Kind, "step_launch", launch)
 
 	// Each subsystem gets its own context so the shutdown can be ordered.
 	outboxCtx, outboxCancel := context.WithCancel(context.Background())

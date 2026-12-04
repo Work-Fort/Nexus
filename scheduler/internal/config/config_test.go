@@ -13,7 +13,7 @@ func TestListenAddress(t *testing.T) {
 		":8377":           true,
 		"8377":            false,
 	} {
-		c := &Config{Listen: addr}
+		c := &Config{Listen: []string{addr}}
 		if err := c.ValidateListen(); (err == nil) != ok {
 			t.Errorf("%s: %v", addr, err)
 		}

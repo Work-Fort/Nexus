@@ -306,7 +306,9 @@ func (e *EngineConfig) ranges() map[string][2]int {
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
 type Config struct {
-	Listen     string        `koanf:"listen"`
+	// Listen is where the daemon serves: one host:port, or a list of them. The first is the
+	// primary address (url defaults from it); every address serves the same API.
+	Listen     []string      `koanf:"listen"`
 	ListenWait time.Duration `koanf:"listen_wait"`
 	URL        string        `koanf:"url"` // where clients reach the daemon
 	Server     struct {
@@ -631,9 +633,11 @@ func Load(path string) (*Config, error) {
 			*d = v
 		}
 	}
-	def(&c.Listen, "127.0.0.1:8377")
+	if c.Listen == nil || (len(c.Listen) == 1 && c.Listen[0] == "") { // an empty list stays empty: Validate refuses it
+		c.Listen = []string{"127.0.0.1:8377"}
+	}
 	dur(&c.ListenWait, 3*time.Minute)
-	def(&c.URL, "http://"+c.Listen)
+	def(&c.URL, "http://"+c.PrimaryListen())
 	c.URL = strings.TrimRight(c.URL, "/")
 	def(&c.Server.HealthPath, "/health")
 	dur(&c.Server.HealthTimeout, 15*time.Minute)
@@ -959,11 +963,29 @@ func missing(key, path string) error {
 	return fmt.Errorf("config: %s is not set (set it in %s or as %s)", key, path, EnvKey(key))
 }
 
-// ValidateListen checks that the listen address is host:port.
+// PrimaryListen is the first listen address: the one url defaults from. Empty when there is none.
+func (c *Config) PrimaryListen() string {
+	if len(c.Listen) == 0 {
+		return ""
+	}
+	return c.Listen[0]
+}
+
+// ValidateListen checks that there is at least one listen address, that each is host:port
+// and that none is given twice.
 func (c *Config) ValidateListen() error {
-	_, _, err := net.SplitHostPort(c.Listen)
-	if err != nil {
-		return fmt.Errorf("config: listen must be host:port: %w", err)
+	if len(c.Listen) == 0 {
+		return errors.New("config: listen is an empty list: give at least one host:port")
+	}
+	seen := make(map[string]bool, len(c.Listen))
+	for _, a := range c.Listen {
+		if _, _, err := net.SplitHostPort(a); err != nil {
+			return fmt.Errorf("config: listen %q must be host:port: %w", a, err)
+		}
+		if seen[a] {
+			return fmt.Errorf("config: listen names %s twice", a)
+		}
+		seen[a] = true
 	}
 	return nil
 }

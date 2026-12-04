@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -84,12 +85,10 @@ func NewRootCmd() *cobra.Command {
 	}
 
 	daemonCmd := daemon.NewCmd(Version, func() (*config.Config, string, error) {
-		if listenFlag != "" {
-			cfg.Listen = listenFlag
-		}
+		useListenFlag(cfg, listenFlag)
 		return cfg, path(), config.InitDirs()
 	})
-	daemonCmd.Flags().StringVar(&listenFlag, "listen", "", "listen address, host:port (default: listen from the configuration)")
+	daemonCmd.Flags().StringVar(&listenFlag, "listen", "", "listen address, host:port; replaces every address in listen (default: listen from the configuration)")
 	var withJob bool
 	stopCmd := &cobra.Command{Use: "stop", Short: "Shut the running daemon down; a running step is left for the next daemon unless --with-job", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -171,7 +170,7 @@ func NewRootCmd() *cobra.Command {
 				if info == nil {
 					info = []string{}
 				}
-				return enc.Encode(checkReport{OK: true, Warnings: warnings, Info: info, Paths: paths, Listen: cfg.Listen})
+				return enc.Encode(checkReport{OK: true, Warnings: warnings, Info: info, Paths: paths, Listen: cfg.PrimaryListen(), ListenAll: cfg.Listen})
 			}
 			for _, w := range warnings {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
@@ -179,13 +178,13 @@ func NewRootCmd() *cobra.Command {
 			for _, i := range cfg.BothRolesInfo() {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "info: "+i)
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, cfg.Listen)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, strings.Join(cfg.Listen, ", "))
 			for _, k := range checkPathOrder {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "path %s: %s\n", k, paths[k])
 			}
 			return nil
 		}}
-	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "print the result as one JSON object (ok, warnings, info, paths, listen)")
+	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "print the result as one JSON object (ok, warnings, info, paths, listen, listen_all)")
 	conf.AddCommand(initCmd,
 		&cobra.Command{Use: "path", Short: "Print the configuration file's path", Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
@@ -197,13 +196,21 @@ func NewRootCmd() *cobra.Command {
 	return root
 }
 
+// useListenFlag applies daemon --listen: one address, in place of every address in listen.
+func useListenFlag(cfg *config.Config, flag string) {
+	if flag != "" {
+		cfg.Listen = []string{flag}
+	}
+}
+
 // checkReport is what "config check --json" prints.
 type checkReport struct {
-	OK       bool              `json:"ok"`
-	Warnings []string          `json:"warnings"`
-	Info     []string          `json:"info"`
-	Paths    map[string]string `json:"paths"`
-	Listen   string            `json:"listen"`
+	OK        bool              `json:"ok"`
+	Warnings  []string          `json:"warnings"`
+	Info      []string          `json:"info"`
+	Paths     map[string]string `json:"paths"`
+	Listen    string            `json:"listen"`     // the primary address (the first)
+	ListenAll []string          `json:"listen_all"` // every address, the primary first
 }
 
 // checkPathOrder is the order the human "config check" output lists the resolved paths in.

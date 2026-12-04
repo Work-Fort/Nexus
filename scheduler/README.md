@@ -57,7 +57,19 @@ the page are built in. Do not commit binaries or `web/dist`.
    cases too: the steps run there, as subprocesses of the daemon.
 2. Run `nexus config init`. It writes `~/.config/nexus/config.yaml` with every key
    explained. Fill in:
-   - `listen`: the address and port the daemon serves on (default `127.0.0.1:8377`).
+   - `listen`: the address and port the daemon serves on (default `127.0.0.1:8377`). It also
+     takes a list, to serve on several addresses at once; the first is the primary (`url`
+     defaults from it):
+
+     ```yaml
+     listen:
+       - 192.0.2.10:8377
+       - 127.0.0.1:8377
+     ```
+
+     Every address serves the same API with the same rules. `daemon --listen ADDR` replaces
+     the whole list with one address. `nexus config check` prints every address; in its
+     `--json` output `listen` is the primary and `listen_all` the whole list.
    - `server.base_url`: the model server on loopback.
    - `baseline.unit_sha256`: `sha256sum` of the model server's unit as it should normally be.
    - `machine.kind: local` (the default).
@@ -98,7 +110,9 @@ the page are built in. Do not commit binaries or `web/dist`.
    The unit needs no wait for the listen address. If that address comes up after the daemon
    starts (a VPN or a late interface), the daemon handles it itself: if the address cannot be bound yet, it tries again (after 1,
    2, 4, 8, then every 15 seconds) for `listen_wait` (default 3 minutes) and only then gives
-   up; `Restart=on-failure` then starts it again. A port that is in use fails at once.
+   up; `Restart=on-failure` then starts it again. A port that is in use fails at once. With
+   several addresses, every one must be up within `listen_wait`; if one fails, the daemon
+   closes the others and stops with an error that names it.
 
 ### Deploying a new version
 
@@ -2938,7 +2952,8 @@ and the energy of each span in joules is the same with `sum_over_time(...) * 15`
 
 ## REST API
 
-The daemon listens on the address in `listen` (default `127.0.0.1:8377`). The command line
+The daemon listens on the address in `listen` (default `127.0.0.1:8377`), or on each address
+when `listen` is a list. The command line
 and the MCP tools use the same operations, so plain HTTP works too. `/docs` shows the full
 API; `/openapi.json` is the schema.
 

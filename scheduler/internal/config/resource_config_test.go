@@ -49,7 +49,7 @@ func TestResourcesLoadAndPolicy(t *testing.T) {
 
 // validCfg completes a loaded configuration with the keys Validate requires.
 func validCfg(c *Config) *Config {
-	c.Listen = "127.0.0.1:8377"
+	c.Listen = []string{"127.0.0.1:8377"}
 	c.ResultsRoot = "/var/tmp/results"
 	c.Server.BaseURL = "http://127.0.0.1:8080"
 	c.Baseline.UnitSHA256 = strings.Repeat("a", 64)

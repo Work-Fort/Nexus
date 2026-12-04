@@ -8,7 +8,7 @@ import (
 )
 
 func yieldCfg(yields []int, max int) *Config {
-	cfg := &Config{Listen: "127.0.0.1:8377", ResultsRoot: "/var/tmp/results", Tools: map[string]Tool{"fake": {Argv: []string{"python3"}, YieldExits: yields}}}
+	cfg := &Config{Listen: []string{"127.0.0.1:8377"}, ResultsRoot: "/var/tmp/results", Tools: map[string]Tool{"fake": {Argv: []string{"python3"}, YieldExits: yields}}}
 	cfg.Server.BaseURL = "http://127.0.0.1:8080"
 	cfg.Baseline.UnitSHA256 = strings.Repeat("a", 64)
 	cfg.Ntfy.Topic = "topic"
