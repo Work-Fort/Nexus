@@ -169,7 +169,7 @@ frontend guide: `web/`, Vite, the `ui` build tag). Built with SolidJS and the Vo
 - [x] Submit form: paste, validate, dry-run, submit
 - [x] Live updates from the change endpoint
 - [x] Uses Voidable components and tokens throughout; light and dark follow the theme
-- [x] Warns in the log and on the page when the listen address is not loopback (there is no authentication)
+- [x] Warns in the log and on the page when the listen address is not loopback (there is no authentication); both warnings were removed later
 - [x] Tests for the UI's API paths
 - [x] The build agent has driven the page itself in a real browser with Playwright, step by step, reading a
       screenshot after each step: empty queue, submit (validate, dry-run, submit), a rejected job, run order
