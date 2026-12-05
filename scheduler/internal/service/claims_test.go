@@ -227,3 +227,41 @@ func TestNoMemoryBlockNoClaims(t *testing.T) {
 		return be.is("b2", domain.JobDone)() && be.is("b1", domain.JobDone)()
 	}, nil)
 }
+
+// A main job whose claim can never fit (over the usable memory, or over pools.models) is told
+// so when it is checked and submitted, and runs as without claims: beside a build whose claim
+// leaves it no room, without waiting. A claim that fits draws no warning.
+func TestMainClaimThatCanNeverFitIsNotEnforced(t *testing.T) {
+	be := newBuildEnv(t, 24)
+	be.write("images", be.read("images")+engRef+"\n")
+	ctx := context.Background()
+	warn := func(memGiB string) []string {
+		t.Helper()
+		doc := be.doc("w", strings.Replace(eng1, `"image_tag"`, `"memory_gib":`+memGiB+`,"image_tag"`, 1), 0, "fake")
+		spec, err := be.svc.Validate(ctx, []byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return be.svc.Warnings(ctx, spec)
+	}
+	eq(t, "over the usable memory", strings.Join(warn("80"), "|"),
+		"claim 80 GiB exceeds the usable 64 GiB (memory.capacity_gib less reserved_gib): not enforced for this job, which runs as without claims")
+	eq(t, "a claim that fits", len(warn("40")), 0)
+	be.cfg.Policy.Memory.ModelsPool = 32
+	eq(t, "over the models pool", strings.Join(warn("40"), "|"),
+		"claim 40 GiB exceeds the models pool of 32 GiB (memory.pools.models): not enforced for this job, which runs as without claims")
+	be.cfg.Policy.Memory.ModelsPool = 0
+
+	hold := be.holdBuilds()
+	be.submit(be.buildDoc("b1", "main"))
+	huge := strings.Replace(eng1, `"image_tag"`, `"memory_gib":80,"image_tag"`, 1)
+	be.run(func() bool {
+		if be.done("m1") {
+			_ = os.Remove(hold)
+		}
+		return be.done("b1")
+	}, func() {
+		be.submit(be.doc("m1", huge, 0, "fake", "--spans", "1"))
+	})
+	before(t, "the main job ran while the build held its claim", be.job("m1").FinishedAt, be.job("b1").FinishedAt)
+}

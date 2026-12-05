@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -293,4 +294,49 @@ func TestArtifactRetention(t *testing.T) {
 	be.run(be.is("b3", domain.JobDone), nil)
 	eq(t, "past retention_days", be.job("b2").Run.Build.ArtifactsRemoved, true)
 	eq(t, "the new job's stay", be.job("b3").Run.Build.ArtifactsRemoved, false)
+}
+
+// A build is paused at once (a graceful pause is refused: its commands report no progress):
+// its step's processes are stopped, so its slot and its claim are freed while it is paused,
+// and resume-job runs that step again from its start in the same workspace.
+func TestBuildPauseStopsItsStep(t *testing.T) {
+	be := newBuildEnv(t, 24)
+	ctx := context.Background()
+	hold := filepath.Join(be.dir, "hold")
+	be.write("../hold", "")
+	be.prof.Steps[0].Argv = append(be.prof.Steps[0].Argv, "--hold-file", hold, "--marker", be.marker)
+	be.submit(be.buildDoc("b1", "main"))
+	var pid int
+	be.run(be.is("b1", domain.JobPaused), func() {
+		pid = be.job("b1").Run.Steps[1].PID
+		if _, err := be.svc.PauseJob(ctx, "b1", "", ""); err != domain.ErrPauseNotResumable {
+			t.Errorf("a graceful pause of a build: %v", err)
+		}
+		res, err := be.svc.PauseJob(ctx, "b1", domain.PauseNow, "")
+		if err != nil || !res.RestartsStep || !strings.Contains(res.Message, "slot and its claim are freed") {
+			t.Errorf("pause --now: %+v %v", res, err)
+		}
+	})
+	if pid <= 1 {
+		t.Fatalf("the compile step had no process: %d", pid)
+	}
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Errorf("the paused build's step (pid %d) is still alive", pid)
+	}
+	if q := be.queue(); len(q.Builds) != 0 || q.Memory == nil || q.Memory.BuildsGiB != 0 {
+		t.Errorf("a paused build holds its slot or claim: builds %v, memory %+v", q.Builds, q.Memory)
+	}
+	eq(t, "steps while paused", outcomes(be.job("b1")), "ok paused ")
+	_ = os.Remove(hold)
+	if _, err := be.svc.ResumeJob(ctx, "b1"); err != nil {
+		t.Fatal(err)
+	}
+	be.run(be.is("b1", domain.JobDone), nil)
+	j := be.job("b1")
+	eq(t, "steps", outcomes(j), "ok ok ok")
+	eq(t, "commands", len(be.cmds.all()), 3) // compile twice, check once
+	marks, _ := os.ReadFile(be.marker)
+	eq(t, "the compile step ran again", strings.Count(string(marks), "compile start"), 2)
+	eq(t, "the compile step's resumes", j.Run.Steps[1].Resumes, 1)
+	eq(t, "same workspace", j.Run.Build.Workspace, "app--demo")
 }

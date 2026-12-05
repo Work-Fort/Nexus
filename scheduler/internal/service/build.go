@@ -324,6 +324,10 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 			default:
 				stopped = domain.CodeBuildFetch
 			}
+			// a pause asked during the fetch lands when it ends, before a command starts
+			if req := r.pauseRequest(work, job); req != nil && stopped == "" {
+				return r.pauseJob(work, job, -1)
+			}
 			continue
 		}
 		var taken domain.StepProcess

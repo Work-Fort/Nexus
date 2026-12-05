@@ -359,12 +359,21 @@ func (s *Service) renderEngine(spec domain.ServerSpec, jobID string) (*RenderRes
 	return &RenderResult{SHA256: domain.SHA256Text(sum), BaselineSHA256: s.cfg.BaselineSHA, Engine: spec.Engine, Image: ref, Command: cmd, Mounts: mounts, RunCommand: runCmd, ConfigFile: cfgFile, Worker: worker}, nil
 }
 
-// Warnings says what is not wrong with a job but will make it fail unless something changes
-// before it runs: today, an image that is not on the test machine. A job may be queued
-// behind the job that builds its image, so this never refuses; the runner's own check, at
-// the moment the job starts, is the one that counts.
+// Warnings says what is not wrong with a job but will not go as asked unless something
+// changes before it runs: a main-lane claim that can never fit (the job runs as without
+// claims), and an image that is not on the test machine. A job may be queued behind the job
+// that builds its image, so this never refuses; the runner's own check, at the moment the
+// job starts, is the one that counts.
 func (s *Service) Warnings(ctx context.Context, spec *domain.JobSpec) []string {
-	if spec == nil || spec.Server.ImageTag == "" || spec.Server.Stopped {
+	if spec == nil {
+		return nil
+	}
+	return append(s.runner.claimWarnings(spec), s.imageWarnings(ctx, spec)...)
+}
+
+// imageWarnings: an image the job needs that is not on the test machine now.
+func (s *Service) imageWarnings(ctx context.Context, spec *domain.JobSpec) []string {
+	if spec.Server.ImageTag == "" || spec.Server.Stopped {
 		return nil
 	}
 	if spec.Server.Engine != "" {

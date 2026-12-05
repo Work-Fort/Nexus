@@ -140,6 +140,22 @@ type MemorySettings struct {
 // Usable is the capacity less the reserved memory.
 func (m *MemorySettings) Usable() float64 { return m.CapacityGiB - m.ReservedGiB }
 
+// MainClaimUnenforced says why a main-lane claim of gib can never fit (more than the usable
+// memory, or than pools.models), "" when it can. Such a job does not wait for memory: it
+// runs as it would without claims, and the answers that can tell say so (the caller adds
+// whose claim it is).
+func (m *MemorySettings) MainClaimUnenforced(gib float64) string {
+	switch {
+	case m == nil:
+		return ""
+	case gib > m.Usable():
+		return fmt.Sprintf("claim %g GiB exceeds the usable %g GiB (memory.capacity_gib less reserved_gib)", gib, m.Usable())
+	case m.ModelsPool > 0 && gib > m.ModelsPool:
+		return fmt.Sprintf("claim %g GiB exceeds the models pool of %g GiB (memory.pools.models)", gib, m.ModelsPool)
+	}
+	return ""
+}
+
 // BuildSpec is a build job's build block, as stored: the profile, the repository (its name
 // when the profile names it) and its URL, the ref, the parameters with their defaults, and
 // the claim taken from the profile when the job was submitted.

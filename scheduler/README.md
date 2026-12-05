@@ -1304,7 +1304,8 @@ builds:
 ```
 
 `config.example.yaml` describes every key. `nexus config check` warns when `workspace_root`
-is not on a tmpfs (every build would fail with `workspace_not_ram`), and refuses a profile whose
+is not on a tmpfs: it only warns (the root may be mounted later), but the runner refuses to
+build there, and every build fails with `workspace_not_ram` before anything runs. It refuses a profile whose
 placeholders, patterns, globs or numbers are wrong, a claim larger than the machine's memory or
 the builds pool, and a tool whose name starts with `@` (the build steps' tool name).
 `nexus format` (`job_format`) lists the profiles with their repositories, refs, parameters,
@@ -1383,8 +1384,14 @@ queue's order (priority, then submit order). Each:
    have `lane: build` and `build`: the commit, the number of artifacts and their bytes; never a
    name or a line of output.
 
-A build that is paused frees its slot; its workspace may then go to another build, and a build
-that finds its workspace gone when it starts again begins again with the fetch. A build whose
+A build is paused only at once (`pause-job --now`; a graceful pause is refused, as for any
+step that reports no progress and is not resumable): its running command is stopped with
+everything it started (its systemd unit is stopped), so a paused build holds no process, and
+its slot and its claim are freed. A pause asked during the fetch lands when the fetch ends.
+`resume-job` runs the stopped command again from its start, in the workspace as it was left
+(the files it wrote stay, so an incremental build goes on), when a slot and the claim are
+free. Its workspace may meanwhile go to another build; a build that finds its workspace gone
+when it starts again begins again with the fetch. A build whose
 daemon restarted is taken over like a background job (its running step is found again); one
 whose step is gone runs it again. At start, with `keep_workspaces: false`, the daemon removes
 every workspace no running build holds. A profile that is gone from the configuration fails its
@@ -1478,8 +1485,13 @@ memory is `capacity_gib` less `reserved_gib`, which is for services nexus does n
   that would no longer fit beside one more build: models are not starved by a stream of builds.
   A waiting main job keeps the main lane: the jobs behind it wait too. Without pools there is one
   shared capacity, first come first served; pools keep a part for each side. A claim larger than
-  the usable memory (or its pool) is refused at submit for a build, and a main job whose claim
-  can never fit runs as it would without claims.
+  the usable memory (or its pool) is refused at submit for a build. A main job whose claim can
+  never fit (an engine's `memory_gib` over the usable memory or `pools.models`) does not wait
+  for memory: it runs as it would without claims, and the answer to its submit and validate
+  (`warnings`, printed by `nexus add`, `add --dry-run` and `validate`) says so: `claim 80 GiB exceeds
+  the usable 64 GiB (memory.capacity_gib less reserved_gib): not enforced for this job, which
+  runs as without claims`. `nexus config check` warns the same way when `baseline_gib` is
+  over `pools.models` (every job on the baseline server would run as without claims).
 - **Enforcement.** A claim is a promise: a build is held to it by its memory limit (see "What
   the runner does with a build"), and the memory guard (`min_mem_available_gib`) stays the floor
   under every job, as before.

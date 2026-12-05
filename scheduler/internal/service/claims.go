@@ -63,17 +63,32 @@ const bytesPerGiB = float64(1 << 30)
 
 // mainClaimOf is what a main-lane job claims: its engine's memory_gib, else what the
 // baseline server holds; nothing for a job that runs with the server stopped.
-func (r *Runner) mainClaimOf(j *domain.Job) float64 {
+func (r *Runner) mainClaimOf(j *domain.Job) float64 { return r.specClaim(&j.Spec) }
+
+// specClaim is what a main-lane job of spec claims (see mainClaimOf).
+func (r *Runner) specClaim(spec *domain.JobSpec) float64 {
 	m := r.cfg.Policy.Memory
 	switch {
 	case m == nil:
 		return 0
-	case j.Spec.Server.Stopped:
+	case spec.Server.Stopped:
 		return 0
-	case j.Spec.Server.Engine != "" && j.Spec.Server.MemoryGiB > 0:
-		return float64(j.Spec.Server.MemoryGiB)
+	case spec.Server.Engine != "" && spec.Server.MemoryGiB > 0:
+		return float64(spec.Server.MemoryGiB)
 	}
 	return m.BaselineGiB
+}
+
+// claimWarnings: a main-lane job whose claim can never fit runs as without claims; the
+// answers to a submit and a validate say so.
+func (r *Runner) claimWarnings(spec *domain.JobSpec) []string {
+	if r.cfg.Policy.Memory == nil || spec.LaneName() != domain.LaneMain {
+		return nil
+	}
+	if why := r.cfg.Policy.Memory.MainClaimUnenforced(r.specClaim(spec)); why != "" {
+		return []string{why + ": not enforced for this job, which runs as without claims"}
+	}
+	return nil
 }
 
 // claimsNow adds up what is claimed now. ws are the build workspaces with their sizes, used
@@ -278,7 +293,7 @@ func (r *Runner) buildAdmits(ctx context.Context, job *domain.Job) bool {
 		need := float64(job.Spec.Build.MemoryGiB)
 		c, kept := r.claimsNow(ctx)
 		if next != nil {
-			if mn := r.mainClaimOf(next); mn <= c.UsableGiB && mn > c.UsableGiB-c.BuildsGiB-need && mn > c.MainGiB {
+			if mn := r.mainClaimOf(next); r.cfg.Policy.Memory.MainClaimUnenforced(mn) == "" && mn > c.UsableGiB-c.BuildsGiB-need && mn > c.MainGiB {
 				return hold("main job "+next.ID+" waits for memory", "waiting: builds held while main job "+next.ID+" needs the memory")
 			}
 		}
@@ -343,7 +358,7 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 		// baseline's (or the claim of the job that held it)
 		free := c.UsableGiB - c.BuildsGiB - c.KeptGiB
 		short := need - free
-		if p := c.ModelsPoolGiB; need > c.UsableGiB || p > 0 && need > p {
+		if r.cfg.Policy.Memory.MainClaimUnenforced(need) != "" {
 			short = 0 // a claim that can never fit does not hold the lane forever (it runs as without claims)
 		}
 		if short > 0 {

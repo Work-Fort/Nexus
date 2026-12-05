@@ -579,6 +579,9 @@ resources: {}
 #   baseline_gib   what the baseline model server holds while it runs
 #   pools          optional caps: models (the main lane's claim), builds (all builds together).
 #                  0 or absent: one shared capacity, first come first served
+#   A main-lane claim that can never fit (over the usable memory or pools.models) is not
+#   enforced: the job runs as without claims, and its submit answer and config check (for
+#   baseline_gib) warn.
 memory: null
 #  capacity_gib: 120
 #  reserved_gib: 8

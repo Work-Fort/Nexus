@@ -162,6 +162,7 @@ func NewRootCmd() *cobra.Command {
 				}
 			}
 			warnings := append(cfg.ResourceWarnings(), cfg.PeerWarnings()...)
+			warnings = append(warnings, cfg.MemoryWarnings()...)
 			warnings = append(warnings, buildWarnings(cfg)...)
 			paths := cfg.ResolvedPaths()
 			if checkJSON {

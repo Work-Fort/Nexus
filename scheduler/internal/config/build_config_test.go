@@ -89,3 +89,22 @@ func TestBuildsValidate(t *testing.T) {
 		}
 	}
 }
+
+// config check warns when the baseline server claims more than the models pool: jobs on it
+// would run as without claims. Without the pool, or with a baseline that fits, it says nothing.
+func TestMemoryWarnings(t *testing.T) {
+	c := validCfg(load(t, strings.Replace(buildDoc, "pools: {builds: 48}", "pools: {models: 32, builds: 48}", 1)))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	w := c.MemoryWarnings()
+	if len(w) != 1 || w[0] != "memory.baseline_gib: claim 40 GiB exceeds the models pool of 32 GiB (memory.pools.models): not enforced for jobs on the baseline server, which run as without claims" {
+		t.Errorf("baseline over the models pool: %q", w)
+	}
+	if w := validCfg(load(t, buildDoc)).MemoryWarnings(); len(w) != 0 {
+		t.Errorf("a baseline that fits: %q", w)
+	}
+	if w := validCfg(load(t, strings.Replace(buildDoc, "pools: {builds: 48}", "pools: {models: 64, builds: 48}", 1))).MemoryWarnings(); len(w) != 0 {
+		t.Errorf("a baseline within the models pool: %q", w)
+	}
+}

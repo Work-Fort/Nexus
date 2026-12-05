@@ -700,6 +700,21 @@ func (c *Config) MemorySettings() *domain.MemorySettings {
 	return &domain.MemorySettings{CapacityGiB: m.CapacityGiB, ReservedGiB: m.ReservedGiB, BaselineGiB: m.BaselineGiB, ModelsPool: m.Pools.Models, BuildsPool: m.Pools.Builds}
 }
 
+// MemoryWarnings lists what the memory block allows but probably does not mean: a
+// baseline_gib larger than pools.models, so that every job on the baseline server claims
+// more than the main lane may and runs as without claims. (A job's own engine memory_gib is
+// checked when it is submitted: the answer warns.)
+func (c *Config) MemoryWarnings() []string {
+	m := c.MemorySettings()
+	if m == nil || m.BaselineGiB <= 0 {
+		return nil
+	}
+	if why := m.MainClaimUnenforced(m.BaselineGiB); why != "" {
+		return []string{"memory.baseline_gib: " + why + ": not enforced for jobs on the baseline server, which run as without claims"}
+	}
+	return nil
+}
+
 func (c *Config) validateBuilds() error {
 	if m := c.Memory; m != nil {
 		switch {
