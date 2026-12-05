@@ -66,12 +66,14 @@ func (t *tierer) unitView(ctx context.Context) (out []domain.TierPreviewUnit, wa
 		pins[u.Rel] = "named in disk.tiering.keep"
 	}
 	onCold := map[string]bool{}
+	coldKnown := false
 	coldFiles, err := t.viewColdFiles(ctx)
 	if err != nil {
 		if t.plan.ColdPeer != nil { // a local cold root that cannot be read has its own warnings
-			warnings = append(warnings, err.Error()+": on_cold is false for every unit")
+			warnings = append(warnings, err.Error()+": on_cold is unknown (null) for every unit")
 		}
 	} else {
+		coldKnown = true
 		cold := filesByRel(coldFiles)
 		for _, u := range units {
 			all := len(u.Files) > 0
@@ -95,7 +97,11 @@ func (t *tierer) unitView(ctx context.Context) (out []domain.TierPreviewUnit, wa
 		order[c.Rel] = i + 1
 	}
 	for _, u := range units {
-		pu := domain.TierPreviewUnit{Rel: u.Rel, Bytes: u.Bytes, LastUse: u.Newest, LastFrom: "files", Pin: pins[u.Rel], RetireOrder: order[u.Rel], OnCold: onCold[u.Rel]}
+		pu := domain.TierPreviewUnit{Rel: u.Rel, Bytes: u.Bytes, LastUse: u.Newest, LastFrom: "files", Pin: pins[u.Rel], RetireOrder: order[u.Rel]}
+		if coldKnown {
+			v := onCold[u.Rel]
+			pu.OnCold = &v
+		}
 		if at, ok := use[u.Rel]; ok {
 			pu.LastUse, pu.LastFrom = at, "job"
 		}

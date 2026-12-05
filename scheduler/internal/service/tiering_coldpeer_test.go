@@ -388,7 +388,8 @@ func TestTierRecoverRemovesAnIntakesStaging(t *testing.T) {
 }
 
 // With cold storage on a peer, a unit is on_cold when the peer's listing has every file of it
-// with the same size; a peer that cannot be asked leaves on_cold false and the view says why.
+// with the same size; a peer that cannot be asked leaves on_cold unknown (nil) and the view says
+// why; a move makes the view again at once.
 // The view is kept for unitViewTTL, so the test makes it again by forgetting its time.
 func TestTierUnitViewOnColdFromThePeer(t *testing.T) {
 	cp := newColdPair(t)
@@ -406,9 +407,21 @@ func TestTierUnitViewOnColdFromThePeer(t *testing.T) {
 	onCold := func(st *domain.TierStatus) map[string]bool {
 		out := map[string]bool{}
 		for _, u := range st.Units {
-			out[u.Rel] = u.OnCold
+			if u.OnCold == nil {
+				t.Errorf("%s: on_cold unknown while the peer answers", u.Rel)
+				continue
+			}
+			out[u.Rel] = *u.OnCold
 		}
 		return out
+	}
+	unknown := func(st *domain.TierStatus) bool {
+		for _, u := range st.Units {
+			if u.OnCold != nil {
+				return false
+			}
+		}
+		return len(st.Units) > 0
 	}
 	st := view()
 	if got := onCold(st); !got["m"] || got["n"] || got["o"] || len(got) != 3 {
@@ -419,14 +432,18 @@ func TestTierUnitViewOnColdFromThePeer(t *testing.T) {
 	if cp.toB.count("units") != asked {
 		t.Error("the peer was asked again within the view's time")
 	}
+	cp.a.tier.record(cp.a.ctx, nil, domain.ModelMove{Unit: "x", Direction: domain.MoveRetire, Skipped: "a test"}) // a move
+	if cp.a.tier.status(cp.a.ctx); cp.toB.count("units") != asked+1 {
+		t.Error("a move did not make the view again")
+	}
 	cp.toB.down = true
 	st = view()
-	if got := onCold(st); got["m"] || !strings.Contains(strings.Join(st.Warnings, "\n"), "cold storage on store could not be asked") {
-		t.Errorf("peer down: %v %q", got, st.Warnings)
+	if !unknown(st) || !strings.Contains(strings.Join(st.Warnings, "\n"), "cold storage on store could not be asked") {
+		t.Errorf("peer down: %+v %q", st.Units, st.Warnings)
 	}
 	cp.toB.down = false
 	cp.b.mach.unmounted[volCold] = true
-	if st = view(); onCold(st)["m"] || !strings.Contains(strings.Join(st.Warnings, "\n"), "cold storage on store is unavailable") {
+	if st = view(); !unknown(st) || !strings.Contains(strings.Join(st.Warnings, "\n"), "cold storage on store is unavailable") {
 		t.Errorf("peer's cold storage away: %q", st.Warnings)
 	}
 }

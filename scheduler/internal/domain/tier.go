@@ -843,8 +843,9 @@ type TierPreviewUnit struct {
 	Pin string `json:"pin"`
 	// RetireOrder is 1 for the unit retired first, 0 when it is not a candidate.
 	RetireOrder int `json:"retire_order"`
-	// OnCold is set when cold storage already holds all of it.
-	OnCold bool `json:"on_cold"`
+	// OnCold is true when cold storage already holds all of it, false when it does not, and nil
+	// (null) when that is unknown: cold storage (here, or the cold peer) could not be read.
+	OnCold *bool `json:"on_cold"`
 }
 
 // ModelsMount says where a server sees the models: the host directory mounted into its

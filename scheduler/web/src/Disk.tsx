@@ -269,7 +269,7 @@ function Tiering(props: { t: DiskTiering }) {
                       <Rel iso={u.last_use} /> <span class="ls-small">({u.last_use_from === "job" ? "job" : "file"})</span>
                     </td>
                     <td class="ls-wrap" style={{ "overflow-wrap": "anywhere" }}>
-                      {u.retire_order > 0 ? `retire ${ordinal(u.retire_order)}${u.on_cold ? " (already in cold storage)" : ""}` : <span class="ls-muted">kept: {u.pin}</span>}
+                      {u.retire_order > 0 ? `retire ${ordinal(u.retire_order)}${u.on_cold ? " (already in cold storage)" : u.on_cold === null ? " (whether cold storage holds it is unknown)" : ""}` : <span class="ls-muted">kept: {u.pin}</span>}
                     </td>
                   </tr>
                 )}

@@ -558,7 +558,7 @@ export interface TierPreviewUnit {
   last_use_from: "job" | "files";
   pin: string; // why it is kept, empty when it may be retired
   retire_order: number; // 1 is retired first, 0 is not a candidate
-  on_cold: boolean; // cold storage already holds all of it
+  on_cold: boolean | null; // cold storage already holds all of it; null: unknown (cold storage could not be read)
 }
 export interface DiskTiering {
   warnings: string[]; // for example a keep entry that matches no unit
