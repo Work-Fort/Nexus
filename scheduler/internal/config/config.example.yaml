@@ -300,7 +300,7 @@ disk:
 #  # Cold storage on a peer (README, "Cold storage on a peer"): cold names the peer instead of
 #  # cold_root, and this machine serves its fast root, which the peer copies from. The peer
 #  # lists this machine in accept_into, with from: the addresses this machine's calls come from.
-#  # {peer_host} is the peer's link in peers.list, which a copy that uses it needs.
+#  # {peer_host} is the peer's link in peers.list when it has one, otherwise the host of its url.
 #  # tiering:                       # here
 #  #   enabled: true
 #  #   fast_root: models

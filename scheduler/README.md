@@ -2724,8 +2724,8 @@ peers:
   killed when it passes, when the staging directory stays the same size for `stall_min`, when the
   hold is lost, and when the peer stops answering heartbeats (three in a row). The staging
   shows on the job as before (`run.staging`, bytes copied).
-- **`{peer_host}`** is the peer's `link`. A copy command that uses it needs one: `config check`
-  refuses it otherwise, since the host of the peer's `url` may be a bridge on this machine.
+- **`{peer_host}`** is the peer's `link` in `peers.list` when it has one, otherwise the host of its
+  `url`. The same rule holds for the copy commands of `sources`, `cold` and `accept_into`.
 
 #### Cold storage on a peer
 
@@ -2777,7 +2777,7 @@ peers:
 - **A retire.** At a step's disk check, as before, laptop reads the unit's files on its fast disk
   for their sha256 and sends them to store (`POST /v1/tier/intakes`). store compares what its cold
   storage has of the unit (never replaced; the same files are not copied again), checks its own
-  `min_free_gib`, and runs its `copy` against laptop's fast root (`{peer_host}` is laptop's link,
+  `min_free_gib`, and runs its `copy` against laptop's fast root (`{peer_host}` is laptop's link in store's `peers.list`, else the host of its url;
   `{src_root}` laptop's fast root, `{dst_root}` a staging directory under store's cold root) while
   it holds the unit on laptop. The files are checked against laptop's sums, never against what the
   command says, put in place and recorded in store's manifest. laptop asks how it stands every few

@@ -1267,10 +1267,8 @@ func (c *Config) Validate(path string) error {
 
 // peerDataHost is the host to reach a peer's files at: its link when it has one, else the host of
 // its url ("" for a name that is not a peer).
-// validateTierPeers checks the peers that tiering names: each is a peer of peers.list; a copy
-// command that uses {peer_host} needs the peer's link (the address the copy reaches it on, never
-// the host of its url, which may be a bridge on this machine); and every address of
-// accept_into's from is one of peers.accept_workers_from.
+// validateTierPeers checks the peers that tiering names: each is a peer of peers.list, and every
+// address of accept_into's from is one of peers.accept_workers_from.
 func (c *Config) validateTierPeers() error {
 	t := c.DiskSettings().Tiering
 	type named struct {
@@ -1288,12 +1286,8 @@ func (c *Config) validateTierPeers() error {
 		all = append(all, named{fmt.Sprintf("disk.tiering.accept_into[%d]", i), a.TierSourceCfg})
 	}
 	for _, n := range all {
-		p, ok := c.peer(n.cfg.Peer)
-		switch {
-		case !ok:
+		if _, ok := c.peer(n.cfg.Peer); !ok {
 			return fmt.Errorf("config: %s.peer: %q is not a peer of peers.list", n.at, n.cfg.Peer)
-		case p.Link == "" && n.cfg.UsesPeerHost():
-			return fmt.Errorf("config: %s.copy uses {peer_host}, which is the link of the peer, and peers.list has no link for %q", n.at, p.Name)
 		}
 	}
 	accept := map[string]bool{}

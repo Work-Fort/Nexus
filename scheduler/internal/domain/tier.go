@@ -156,16 +156,6 @@ func validTierSources(list []TierSourceCfg) error {
 	return nil
 }
 
-// UsesPeerHost reports whether the copy command names {peer_host}.
-func (c TierSourceCfg) UsesPeerHost() bool {
-	for _, w := range c.Copy {
-		if strings.Contains(w, "{peer_host}") {
-			return true
-		}
-	}
-	return false
-}
-
 // validTierSource checks one peer's copy settings; at is the key it is under.
 func validTierSource(at string, c TierSourceCfg) error {
 	if c.Peer == "" {

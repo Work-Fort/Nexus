@@ -79,14 +79,11 @@ func TestTieringColdPeerValidation(t *testing.T) {
 	}
 }
 
-// The peers that tiering names are in peers.list; {peer_host} is the link and never the host of
-// the url (a peer reached through a bridge has a loopback url); every from address is one that
-// peers.accept_workers_from answers.
+// The peers that tiering names are in peers.list; every from address is one that
+// peers.accept_workers_from answers. {peer_host} is the peer's link when set, else its url host.
 func TestTieringPeerChecks(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, want string }{
 		"unknown cold peer":   {strings.Replace(coldOnPeer, "peer: store", "peer: nobody", 1) + tierPeers, `"nobody" is not a peer`},
-		"peer_host, no link":  {strings.Replace(coldOnPeer, "peer: store", "peer: plain", 1) + tierPeers, "no link for \"plain\""},
-		"source, no link":     {"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, sources: [{peer: plain, root: cold, copy: [rsync, \"{peer_host}:{src_root}/\", \"{dst_root}/\"]}]}\n" + tierPeers, "sources[0].copy uses {peer_host}"},
 		"from not accepted":   {takesRetires + tierPeers + "  accept_workers_from: [127.0.0.4]\n", "127.0.0.3 is not in peers.accept_workers_from"},
 		"unknown accept peer": {strings.Replace(takesRetires, "peer: store", "peer: nobody", 1) + tierPeers + "  accept_workers_from: [127.0.0.3]\n", `"nobody" is not a peer`},
 	} {
@@ -98,9 +95,12 @@ func TestTieringPeerChecks(t *testing.T) {
 			}
 		})
 	}
-	// a copy without {peer_host} needs no link
-	c := load(t, tierDisk+"  tiering: {enabled: true, fast_root: models, cold_root: cold-models, sources: [{peer: plain, root: cold, copy: [cp, \"{unit}\"]}]}\n"+tierPeers)
+	// a peer with no link is fine: {peer_host} is then the host of its url
+	c := load(t, tierDisk+strings.Replace(coldOnPeer, "peer: store", "peer: plain", 1)+tierPeers)
 	if err := c.validateTierPeers(); err != nil {
-		t.Errorf("no {peer_host}: %v", err)
+		t.Errorf("no link: %v", err)
+	}
+	if p, _ := c.Policy().Disk.Tier(); p.ColdPeer == nil || p.ColdPeer.Host != "plain.example" {
+		t.Errorf("peer_host without a link: %+v", p.ColdPeer)
 	}
 }
