@@ -18,17 +18,22 @@ import (
 
 // Runner works through the queue: one job at a time, in priority order.
 type Runner struct {
-	cfg   Config
-	store domain.Store
-	mach  domain.Machine
-	gpuc  domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
-	srv   domain.ModelServer
-	note  domain.Notifier
-	steps domain.StepRunner
-	spans domain.SpanSource
-	fsm   *transitions
-	log   *slog.Logger
-	rec   domain.Recorder
+	// admitMu: a member's admission of a placed job and the lanes' decisions to start a job
+	// take it, so each sees the other's claim (cluster_member.go). placed holds the claims of
+	// admitted jobs until they start.
+	admitMu sync.Mutex
+	placed  placedClaims
+	cfg     Config
+	store   domain.Store
+	mach    domain.Machine
+	gpuc    domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
+	srv     domain.ModelServer
+	note    domain.Notifier
+	steps   domain.StepRunner
+	spans   domain.SpanSource
+	fsm     *transitions
+	log     *slog.Logger
+	rec     domain.Recorder
 
 	wakeCh   chan struct{}
 	cancelCh chan string

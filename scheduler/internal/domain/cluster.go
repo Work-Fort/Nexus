@@ -1,0 +1,239 @@
+package domain
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"nexus/internal/labels"
+)
+
+// A cluster (README, "Cluster: a head and members"): one daemon, the head, keeps a cluster
+// queue of jobs that are not bound to a machine yet and places each on a member only when the
+// member can start it at once (late binding). A member takes a placement through its own
+// admission, which checks the job and its room under the lock its scheduler uses, and runs it
+// as an ordinary job that says which head placed it.
+
+// Cluster roles.
+const (
+	ClusterHead   = "head"
+	ClusterMember = "member"
+	// LaneCluster is the lane of a head's job that is placed on members: no lane of the head
+	// runs it.
+	LaneCluster = "cluster"
+)
+
+// ClusterSettings is the cluster block (nil: no cluster).
+type ClusterSettings struct {
+	Role        string
+	Members     []string
+	Poll        time.Duration
+	PlaceBuilds bool
+}
+
+// Head reports whether the settings make this machine a head.
+func (c *ClusterSettings) Head() bool { return c != nil && c.Role == ClusterHead }
+
+// PlaceSpec is a head's job to place: the selector that limits the members, the lane the job
+// runs in on a member, and the job document a member is given (without place; its id is set
+// per placement).
+type PlaceSpec struct {
+	Selector string          `json:"selector,omitempty"`
+	Lane     string          `json:"lane"`
+	Doc      json.RawMessage `json:"doc"`
+}
+
+// PlacedBy is set on a member's job that a head placed: the head's machine name and its job.
+type PlacedBy struct {
+	Head string `json:"head"`
+	Job  string `json:"job"`
+}
+
+// ClusterRun is a head's record of a placed job: where it runs now, the member job's state as
+// last read, and the placements before.
+type ClusterRun struct {
+	Member      string `json:"member,omitempty"`
+	MemberJob   string `json:"member_job,omitempty"`
+	MemberState string `json:"member_state,omitempty"`
+	MemberError string `json:"member_error,omitempty"`
+	// MemberStep and Steps: the step the member job is on and how many it has done of how many.
+	MemberStep string `json:"member_step,omitempty"`
+	StepsDone  int    `json:"steps_done,omitempty"`
+	Steps      int    `json:"steps,omitempty"`
+	// Reason: why the head chose the member, as the placement said it.
+	Reason   string     `json:"reason,omitempty"`
+	PlacedAt *time.Time `json:"placed_at,omitempty"`
+	// Unknown: the member did not answer the last three polls; Misses counts them.
+	Unknown bool `json:"unknown,omitempty"`
+	Misses  int  `json:"misses,omitempty"`
+	// Waiting: why the job is not placed now, as the head last looked (members and why each
+	// cannot start it).
+	Waiting string `json:"waiting,omitempty"`
+	// Placements counts the placements so far; Retries is how many more a build may get after
+	// it failed for its machine's sake (the profile's retries, read from the first member).
+	Placements int              `json:"placements,omitempty"`
+	Retries    int              `json:"retries,omitempty"`
+	History    []ClusterAttempt `json:"history,omitempty"`
+}
+
+// ClusterAttempt is an earlier placement of a job that ended and was placed again.
+type ClusterAttempt struct {
+	Member    string `json:"member"`
+	MemberJob string `json:"member_job"`
+	State     string `json:"state"`
+	Error     string `json:"error,omitempty"`
+}
+
+// AdmitRequest is what a head sends a member to place a job there (POST /v1/cluster/placements).
+type AdmitRequest struct {
+	Head    string          `json:"head"`
+	HeadJob string          `json:"head_job"`
+	Job     json.RawMessage `json:"job"`
+	// Claim is what the head saw the job claim there when it chose the member; the member
+	// checks again.
+	Claim *JobClaim `json:"claim,omitempty"`
+}
+
+// Admitted is a member's answer to an admission it took.
+type Admitted struct {
+	Machine string `json:"machine"`
+	Job     string `json:"job"`
+	Reason  string `json:"reason"`
+}
+
+// AdmitRefusal: the member cannot start the job now (HTTP 409); the head tries the next one.
+type AdmitRefusal struct{ Reason string }
+
+func (e *AdmitRefusal) Error() string { return "the member cannot start the job now: " + e.Reason }
+
+// PlacedJob is one job of a member that a head placed, as GET /v1/cluster/placed lists it.
+type PlacedJob struct {
+	ID       string   `json:"id"`
+	PlacedBy PlacedBy `json:"placed_by"`
+	State    string   `json:"state"`
+	Error    string   `json:"error,omitempty"`
+}
+
+// MemberJobID is the id of a head's job's n-th placement on a member.
+func MemberJobID(headJob string, n int) string { return fmt.Sprintf("%s.p%d", headJob, n) }
+
+// RetryableOnMember reports whether a build that ended failed with code failed for its
+// machine's sake (a crash, a lost lease, a workspace or disk the machine did not have), so a
+// head places it again; a build that failed for its own code (a failed command, the fetch,
+// its artifacts, its claim) is not placed again.
+func RetryableOnMember(code string) bool {
+	switch code {
+	case CodeNotResumable, CodeTooManyResumes, CodeLeaseExpired, CodeWorkspaceNotRAM, CodeWorkspaceNoMemory,
+		CodeDiskLow, CodeDiskUnavailable, CodeBuildProfileGone, CodeMemberLost:
+		return true
+	}
+	return false
+}
+
+// CodeMemberLost: a member answers again but no longer has the job the head placed there.
+const CodeMemberLost = "member_lost"
+
+// CodeNoMember: a placed job's member is no longer in the head's cluster.members.
+const CodeNoMember = "member_not_configured"
+
+// ParsePlaced reads a job document a head takes into its cluster queue: the fields the head
+// itself needs (id, owner, priority, notes, notify, place) are checked here; the job as a
+// whole is checked by the members, which run it. placeBuilds puts a build without place in
+// the cluster queue too. It returns nil when the document is not for the cluster queue.
+func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil, nil // ParseJob says what is wrong
+	}
+	place, hasPlace := doc["place"]
+	_, isBuild := doc["build"]
+	var lane string
+	if v, ok := doc["lane"]; ok {
+		_ = json.Unmarshal(v, &lane)
+	}
+	if isBuild {
+		lane = LaneBuild
+	}
+	if !hasPlace && !(placeBuilds && lane == LaneBuild) {
+		return nil, nil
+	}
+	if _, ok := doc["placed_by"]; ok {
+		return nil, &ValidationError{Problems: []string{"placed_by: set by a member's admission only"}}
+	}
+	var errs []string
+	ps := &PlaceSpec{Lane: lane}
+	if ps.Lane == "" {
+		ps.Lane = LaneMain
+	}
+	if hasPlace && string(bytes.TrimSpace(place)) != "null" {
+		var pv map[string]json.RawMessage
+		if json.Unmarshal(place, &pv) != nil {
+			errs = append(errs, `place: an object, {} or {"selector": "role=builder"}`)
+		}
+		for k, v := range pv {
+			switch k {
+			case "selector":
+				if json.Unmarshal(v, &ps.Selector) != nil {
+					errs = append(errs, "place.selector: a label selector")
+				} else if _, err := labels.Parse(ps.Selector); err != nil {
+					errs = append(errs, "place.selector: "+err.Error())
+				}
+			default:
+				errs = append(errs, "place: unknown field "+ctrlRE.ReplaceAllString(k, "?"))
+			}
+		}
+	}
+	spec := &JobSpec{Notify: Notify{Topic: p.DefaultTopic, Spans: true}, Place: ps}
+	if v, ok := doc["id"]; ok {
+		if json.Unmarshal(v, &spec.ID) != nil || !ValidID(spec.ID) || len(spec.ID) > 44 {
+			errs = append(errs, "id: letters, digits, '.', '_' and '-' only, at most 44 for a job to place (its placements add .pN), not starting with '.' or '-'")
+		}
+	}
+	if json.Unmarshal(doc["owner"], &spec.Owner) != nil || !ValidOwner(spec.Owner) {
+		errs = append(errs, "owner: a short name (letters, digits, '.', '_', '-')")
+	}
+	if v, ok := doc["priority"]; ok {
+		n, ok := strictInt(v)
+		if !ok || !ValidPriority(n) {
+			errs = append(errs, fmt.Sprintf("priority: an integer from %d to %d", MinPriority, MaxPriority))
+		}
+		spec.Priority = n
+	}
+	if v, ok := doc["notes"]; ok {
+		if json.Unmarshal(v, &spec.Notes) != nil || len(spec.Notes) > 2000 {
+			errs = append(errs, "notes: text of at most 2000 characters")
+		}
+	}
+	if v, ok := doc["notify"]; ok {
+		var n struct {
+			Topic *string `json:"topic"`
+		}
+		if json.Unmarshal(v, &n) == nil && n.Topic != nil {
+			if !ValidTopic(*n.Topic) {
+				errs = append(errs, "notify.topic: a plain topic name")
+			}
+			spec.Notify.Topic = *n.Topic
+		}
+	}
+	if len(errs) > 0 {
+		return nil, &ValidationError{Problems: errs}
+	}
+	delete(doc, "place")
+	delete(doc, "id")
+	spec.Place.Doc, _ = json.Marshal(doc)
+	return spec, nil
+}
+
+// MemberDoc is the document a member is given for a placement: the job without place, with
+// its id.
+func (p *PlaceSpec) MemberDoc(id string) []byte {
+	var doc map[string]json.RawMessage
+	_ = json.Unmarshal(p.Doc, &doc)
+	if doc == nil {
+		doc = map[string]json.RawMessage{}
+	}
+	doc["id"], _ = json.Marshal(id)
+	out, _ := json.Marshal(doc)
+	return out
+}

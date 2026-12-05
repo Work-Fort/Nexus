@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -82,106 +79,23 @@ func (p Placement) Message() string {
 	return s
 }
 
-// score is what Choose ranks one candidate by.
-type score struct {
-	i       int
-	tier    int     // 0: fits now, 1: room unknown (no memory block), 2: waits
-	free    float64 // the room in the job's pool (-1: unknown)
-	pending int     // the pending jobs of the job's lane
-	why     string
-}
-
-// Choose picks the machine for the job from the candidates' answers: one where it fits now
-// (its claim within the room of its pool, kept workspaces counted free; for a build also a
-// free slot and no quiet job holding builds; and a queue neither paused nor halted), the
-// most room first, then the fewest pending jobs in the job's lane, then the order of the
-// list. A machine without a memory block has no known room: it comes after those where the
-// job fits and before those where it would wait. When it fits nowhere, the best of the rest.
+// Choose picks the machine for the job from the candidates' answers (domain.RankPlacement, as
+// a cluster head ranks members): the best where it fits now, or when it fits nowhere the best
+// of the rest, where it waits.
 func Choose(cands []Candidate) (Placement, error) {
-	var scores []score
-	var skipped []string
+	pc := make([]domain.PlaceCandidate, len(cands))
 	for i, c := range cands {
-		if c.Err != nil {
-			why := "down: "
-			if ae := (*APIError)(nil); errors.As(c.Err, &ae) {
-				why = "refuses the job: "
-			}
-			skipped = append(skipped, c.Machine.Name+" ("+why+Down(c.Err)+")")
-			continue
+		pc[i] = domain.PlaceCandidate{Name: c.Machine.Name, View: c.View, Err: c.Err}
+		if ae := (*APIError)(nil); errors.As(c.Err, &ae) {
+			pc[i].Refused = true
 		}
-		scores = append(scores, rate(i, c.View))
 	}
-	if len(scores) == 0 {
+	ranked, skipped := domain.RankPlacement(pc, domain.PlaceLoose)
+	if len(ranked) == 0 {
 		return Placement{}, errors.New("no machine can take the job: " + strings.Join(skipped, "; "))
 	}
-	sort.SliceStable(scores, func(a, b int) bool {
-		x, y := scores[a], scores[b]
-		switch {
-		case x.tier != y.tier:
-			return x.tier < y.tier
-		case x.free != y.free:
-			return x.free > y.free
-		case x.pending != y.pending:
-			return x.pending < y.pending
-		}
-		return x.i < y.i
-	})
-	best := scores[0]
-	return Placement{Machine: cands[best.i].Machine, FitsNow: best.tier != 2, Reason: best.why, Skipped: skipped}, nil
-}
-
-// rate scores one machine's answer for its job.
-func rate(i int, v *domain.ClaimsView) score {
-	j := v.Job
-	s := score{i: i, free: -1, pending: v.Pending[j.Lane]}
-	var parts, waits []string
-	var room *domain.PoolRoom
-	switch j.Pool {
-	case "models":
-		room = v.Models
-	case "builds":
-		room = v.Builds
-	}
-	switch {
-	case j.Pool == "":
-		// a background job claims nothing
-	case v.Memory == nil:
-		s.tier = 1
-		parts = append(parts, "no memory block, so its room is unknown")
-	case room != nil:
-		s.free = room.FreeGiB
-		parts = append(parts, fmt.Sprintf("%s GiB free in %s (claims %s)", gib(room.FreeGiB), j.Pool, gib(j.GiB)))
-		if room.FreeGiB < j.GiB {
-			waits = append(waits, "not enough room")
-		}
-	}
-	if j.Lane == domain.LaneBuild {
-		parts = append(parts, fmt.Sprintf("%d of %d build slots in use", v.BuildsRunning, v.BuildSlots))
-		if v.BuildsRunning >= v.BuildSlots {
-			waits = append(waits, "every build slot in use")
-		}
-		if v.QuietHold {
-			waits = append(waits, v.BuildsHeld+" holds builds")
-		}
-	}
-	parts = append(parts, fmt.Sprintf("%d pending in the %s lane", s.pending, j.Lane))
-	if v.Paused {
-		waits = append(waits, "queue paused")
-	}
-	if v.Halted != "" {
-		waits = append(waits, "queue halted ("+v.Halted+")")
-	}
-	if len(waits) > 0 {
-		s.tier = 2
-		parts = append(parts, strings.Join(waits, ", "))
-	}
-	s.why = strings.Join(parts, ", ")
-	return s
-}
-
-// gib writes a number of GiB with at most one decimal.
-func gib(v float64) string {
-	return strconv.FormatFloat(float64(int64(v*10+0.5))/10, 'f', -1, 64)
+	best := ranked[0]
+	return Placement{Machine: cands[best.Index].Machine, FitsNow: best.FitsNow, Reason: best.Reason, Skipped: skipped}, nil
 }
 
 // Place asks the machines of ms about the job doc and chooses one (see Choose).

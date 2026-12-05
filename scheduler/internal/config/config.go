@@ -587,6 +587,70 @@ type Config struct {
 	Builds *BuildsConfig `koanf:"builds"`
 	// Memory: what jobs may claim on this machine (README, "Memory claims"). Absent: no claims.
 	Memory *MemoryConfig `koanf:"memory"`
+	// Cluster: this machine as a cluster head or member (README, "Cluster: a head and
+	// members"). Absent: neither, as before.
+	Cluster *ClusterConfig `koanf:"cluster"`
+}
+
+// ClusterConfig is the cluster block. Role is head or member. A head places the jobs of its
+// cluster queue on Members (names of peers.list; it may name itself through its own entry);
+// it looks at them every PollS seconds (default 5). PlaceBuilds: every build job submitted to
+// the head goes to the cluster queue, not only those with place. Any machine with the block
+// takes placements from the addresses of peers.accept_workers_from.
+type ClusterConfig struct {
+	Role        string   `koanf:"role"`
+	Members     []string `koanf:"members"`
+	PollS       int      `koanf:"poll_s"`
+	PlaceBuilds bool     `koanf:"place_builds"`
+}
+
+// ClusterSettings is the cluster block with its defaults, nil when it is absent.
+func (c *Config) ClusterSettings() *domain.ClusterSettings {
+	cl := c.Cluster
+	if cl == nil {
+		return nil
+	}
+	out := &domain.ClusterSettings{Role: cl.Role, Members: cl.Members, Poll: time.Duration(cl.PollS) * time.Second, PlaceBuilds: cl.PlaceBuilds}
+	if out.Poll == 0 {
+		out.Poll = 5 * time.Second
+	}
+	return out
+}
+
+func (c *Config) validateCluster() error {
+	cl := c.Cluster
+	if cl == nil {
+		return nil
+	}
+	peers := map[string]bool{}
+	for _, p := range c.Peers.List {
+		peers[p.Name] = true
+	}
+	switch {
+	case cl.Role != domain.ClusterHead && cl.Role != domain.ClusterMember:
+		return errors.New("config: cluster.role: head or member")
+	case cl.PollS < 0 || cl.PollS > 300:
+		return errors.New("config: cluster.poll_s: seconds from 1 to 300 (default 5)")
+	case cl.Role == domain.ClusterHead && len(cl.Members) == 0:
+		return errors.New("config: cluster.members: a head names at least one member (a name of peers.list; its own entry to place on itself)")
+	case cl.Role == domain.ClusterMember && len(cl.Members) > 0:
+		return errors.New("config: cluster.members: only a head names members")
+	case cl.Role == domain.ClusterMember && cl.PlaceBuilds:
+		return errors.New("config: cluster.place_builds: only a head places jobs")
+	case cl.Role == domain.ClusterMember && len(c.Peers.AcceptWorkersFrom) == 0:
+		return errors.New("config: cluster: a member takes placements only from the addresses of peers.accept_workers_from, and it is empty")
+	}
+	seen := map[string]bool{}
+	for _, m := range cl.Members {
+		if !peers[m] {
+			return errors.New("config: cluster.members: " + strconv.Quote(m) + " is not a name of peers.list")
+		}
+		if seen[m] {
+			return errors.New("config: cluster.members: " + strconv.Quote(m) + " is listed twice")
+		}
+		seen[m] = true
+	}
+	return nil
 }
 
 // BuildsConfig is the builds block.
@@ -622,8 +686,11 @@ type BuildProfileConfig struct {
 	MaxJobArtifactsMiB int               `koanf:"max_job_artifacts_mib"`
 	MemoryGiB          int               `koanf:"memory_gib"`
 	TimeoutMin         int               `koanf:"timeout_min"`
-	CPUWeight          string            `koanf:"cpu_weight"`
-	IOWeight           int               `koanf:"io_weight"`
+	// Retries: how often a cluster head places a build of the profile again after it failed
+	// for its machine's sake (default 1; 0 to 5, 0 for none).
+	Retries   *int   `koanf:"retries"`
+	CPUWeight string `koanf:"cpu_weight"`
+	IOWeight  int    `koanf:"io_weight"`
 }
 
 // MemoryConfig is the memory block.
@@ -661,7 +728,10 @@ func (c *Config) BuildSettings() *domain.BuildSettings {
 		}
 		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Env: pc.Env, Wrapper: pc.Wrapper,
 			Artifacts: pc.Artifacts, MaxArtifactMiB: pc.MaxArtifactMiB, MaxJobArtifactsMiB: pc.MaxJobArtifactsMiB, MemoryGiB: pc.MemoryGiB,
-			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight}
+			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight, Retries: 1}
+		if pc.Retries != nil {
+			p.Retries = *pc.Retries
+		}
 		if p.MaxArtifactMiB == 0 {
 			p.MaxArtifactMiB = 2048
 		}
@@ -765,6 +835,9 @@ func (c *Config) validateBuilds() error {
 		}
 		if err := set.Profiles[n].Check(); err != nil {
 			return errors.New("config: builds.profiles." + n + "." + err.Error())
+		}
+		if r := set.Profiles[n].Retries; r < 0 || r > 5 {
+			return errors.New("config: builds.profiles." + n + ".retries: 0 to 5 (default 1)")
 		}
 		if m := c.MemorySettings(); float64(set.Profiles[n].MemoryGiB) > m.Usable() || (m.BuildsPool > 0 && float64(set.Profiles[n].MemoryGiB) > m.BuildsPool) {
 			return errors.New("config: builds.profiles." + n + ".memory_gib: more than the memory a build may claim here (memory.capacity_gib less reserved_gib, and pools.builds)")
@@ -1332,6 +1405,9 @@ func (c *Config) Validate(path string) error {
 	if err := c.validateUsage(); err != nil {
 		return err
 	}
+	if err := c.validateCluster(); err != nil {
+		return err
+	}
 	if err := c.validateBuilds(); err != nil {
 		return err
 	}
@@ -1572,6 +1648,7 @@ func (c *Config) Policy() *domain.Policy {
 		Rules:         c.Rules(),
 		Builds:        c.BuildSettings(),
 		Memory:        c.MemorySettings(),
+		Cluster:       c.ClusterSettings(),
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

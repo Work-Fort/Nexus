@@ -139,6 +139,8 @@ type Policy struct {
 	// claims are kept).
 	Builds *BuildSettings
 	Memory *MemorySettings
+	// Cluster: the cluster block (nil: this machine is neither head nor member).
+	Cluster *ClusterSettings
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -204,7 +206,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -214,6 +216,9 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
 		errs = append(errs, "unknown fields: "+ctrlRE.ReplaceAllString(strings.Join(unknown, ", "), "?"))
+	}
+	if _, ok := doc["place"]; ok {
+		errs = append(errs, "place: this machine is not a cluster head (give the job to the head, or let the client choose with --place)")
 	}
 	job := &JobSpec{Guards: p.DefaultGuards, Notify: Notify{Topic: p.DefaultTopic, Spans: true}}
 

@@ -25,8 +25,11 @@ type ClaimsView struct {
 	QuietHold  bool   `json:"quiet_hold"`
 	// Pending counts the pending jobs of each lane (main, background, build).
 	Pending map[string]int `json:"pending"`
-	Paused  bool           `json:"paused"`
-	Halted  string         `json:"halted,omitempty"`
+	// MainBusy says what holds the main lane now ("" when it is free): the job that runs, a
+	// paused job that holds the server, or a placed job about to start.
+	MainBusy string `json:"main_busy,omitempty"`
+	Paused   bool   `json:"paused"`
+	Halted   string `json:"halted,omitempty"`
 	// Job: for POST /v1/claims, what the job given would claim here (after the machine's own
 	// check of it: its profile, its engine or state, its baseline).
 	Job *JobClaim `json:"job,omitempty"`
@@ -47,6 +50,12 @@ type JobClaim struct {
 	Lane string  `json:"lane"`
 	Pool string  `json:"pool,omitempty"`
 	GiB  float64 `json:"gib"`
+	// KeptWorkspace: for a build, the machine keeps a workspace of its profile and repository
+	// that no build uses (the build would be incremental there). Retries: for a build, how
+	// often a cluster head places it again after it failed for the machine's sake (the
+	// profile's retries).
+	KeptWorkspace bool `json:"kept_workspace,omitempty"`
+	Retries       int  `json:"retries,omitempty"`
 }
 
 // ModelsRoom is the room for one more main-lane job: the usable memory less what the builds

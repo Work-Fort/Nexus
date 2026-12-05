@@ -94,6 +94,12 @@ func (r *Runner) claimWarnings(spec *domain.JobSpec) []string {
 // claimsNow adds up what is claimed now. ws are the build workspaces with their sizes, used
 // the ones builds use; the kept ones (no build uses them) are listed oldest first.
 func (r *Runner) claimsNow(ctx context.Context) (domain.MemoryClaims, []domain.Workspace) {
+	return r.claimsBut(ctx, "")
+}
+
+// claimsBut is claimsNow without the admission of job but (the job asking: its own placement
+// does not stand in its way).
+func (r *Runner) claimsBut(ctx context.Context, but string) (domain.MemoryClaims, []domain.Workspace) {
 	m := r.cfg.Policy.Memory
 	c := domain.MemoryClaims{CapacityGiB: m.CapacityGiB, ReservedGiB: m.ReservedGiB, UsableGiB: m.Usable(),
 		ModelsPoolGiB: m.ModelsPool, BuildsPoolGiB: m.BuildsPool}
@@ -119,6 +125,17 @@ func (r *Runner) claimsNow(ctx context.Context) (domain.MemoryClaims, []domain.W
 			c.Builds++
 		}
 		r.bl.mu.Unlock()
+	}
+	for _, a := range r.placed.pending(ctx, r, but) {
+		switch a.claim.Pool {
+		case "builds":
+			c.BuildsGiB += a.claim.GiB
+			c.Builds++
+		case "models":
+			if c.Main == "baseline" {
+				c.Main, c.MainGiB = a.id, a.claim.GiB
+			}
+		}
 	}
 	var kept []domain.Workspace
 	if r.builds != nil {
@@ -257,6 +274,8 @@ func (r *Runner) nextMainCandidate(ctx context.Context) *domain.Job {
 // builds, no main job waits for memory, and its claim fits (kept workspaces are removed,
 // oldest first, to make it fit). Why it waits is kept for the queue's answer.
 func (r *Runner) buildAdmits(ctx context.Context, job *domain.Job) bool {
+	r.admitMu.Lock() // a member's admission and this decision see each other (cluster.go)
+	defer r.admitMu.Unlock()
 	h := &r.holds
 	hold := func(builds, why string) bool {
 		h.mu.Lock()
@@ -291,7 +310,7 @@ func (r *Runner) buildAdmits(ctx context.Context, job *domain.Job) bool {
 	}
 	if r.cfg.Policy.Memory != nil {
 		need := float64(job.Spec.Build.MemoryGiB)
-		c, kept := r.claimsNow(ctx)
+		c, kept := r.claimsBut(ctx, job.ID)
 		if next != nil {
 			if mn := r.mainClaimOf(next); r.cfg.Policy.Memory.MainClaimUnenforced(mn) == "" && mn > c.UsableGiB-c.BuildsGiB-need && mn > c.MainGiB {
 				return hold("main job "+next.ID+" waits for memory", "waiting: builds held while main job "+next.ID+" needs the memory")
@@ -340,6 +359,8 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 	if j == nil || j.Spec.Lease != nil {
 		return false
 	}
+	r.admitMu.Lock()
+	defer r.admitMu.Unlock()
 	h := &r.holds
 	now := r.now()
 	if j.Spec.Quiet && r.bl != nil {
@@ -353,7 +374,7 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 	}
 	if r.cfg.Policy.Memory != nil && j.Spec.LaneName() == domain.LaneMain {
 		need := r.mainClaimOf(j)
-		c, kept := r.claimsNow(ctx)
+		c, kept := r.claimsBut(ctx, j.ID)
 		// the main lane is free when its next job is chosen: what it claims replaces the
 		// baseline's (or the claim of the job that held it)
 		free := c.UsableGiB - c.BuildsGiB - c.KeptGiB

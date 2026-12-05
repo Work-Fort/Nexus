@@ -367,6 +367,23 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 	return nil
 }
 
+func (s *Store) ListPlacedBy(ctx context.Context, head string) ([]*domain.Job, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE json_extract(spec, '$.placed_by.head') = ? ORDER BY submitted_at ASC, id ASC", head)
+	if err != nil {
+		return nil, fmt.Errorf("placed jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []*domain.Job{}
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("placed jobs: %w", err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) PendingInOrder(ctx context.Context, lane, installedKey string) ([]*domain.Job, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ? ORDER BY "+queueOrder, int(domain.JobPending), lane, installedKey)
 	if err != nil {

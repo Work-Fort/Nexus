@@ -21,6 +21,9 @@ const (
 // LaneName returns the lane of a job document: "background" or "build" when it says so, else
 // "main" (a job without a lane, or with "main", is a main job).
 func (s JobSpec) LaneName() string {
+	if s.Place != nil {
+		return LaneCluster
+	}
 	switch s.Lane {
 	case LaneBackground, LaneBuild:
 		return s.Lane
@@ -63,6 +66,11 @@ type JobSpec struct {
 	// Quiet: no build runs while the job runs; it waits for running builds to end and new
 	// builds wait for it (benchmarks that builds beside them would skew).
 	Quiet bool `json:"quiet,omitempty"`
+	// Place: on a cluster head, a job of its cluster queue (lane "cluster"), placed on a
+	// member when one can start it. PlacedBy: on a member, the head and head job that placed
+	// this one. See cluster.go.
+	Place    *PlaceSpec `json:"place,omitempty"`
+	PlacedBy *PlacedBy  `json:"placed_by,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
@@ -324,6 +332,8 @@ func SyncWaiting(j *Job) { j.WaitingFor, j.WaitingSince = j.Run.WaitingFor, j.Ru
 
 // RunRecord is what the runner learned while running a job.
 type RunRecord struct {
+	// Cluster: on a head, where a job of its cluster queue was placed and its state there.
+	Cluster *ClusterRun `json:"cluster,omitempty"`
 	// Build: what a build job's run did (its workspace, commit and artifacts); see build.go.
 	Build       *BuildRun `json:"build,omitempty"`
 	ServerSHA   string    `json:"server_sha,omitempty"`

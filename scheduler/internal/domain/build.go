@@ -104,6 +104,9 @@ type BuildProfile struct {
 	// enforced as the steps' memory limit.
 	MemoryGiB  int `json:"memory_gib"`
 	TimeoutMin int `json:"timeout_min"`
+	// Retries: how often a cluster head places a build of the profile again after it failed
+	// for its machine's sake (README, "Cluster: a head and members").
+	Retries int `json:"retries,omitempty"`
 	// CPUWeight ("idle" or 1 to 10000) and IOWeight (1 to 10000) are the steps' scheduling
 	// weights, so a build yields the machine to everything else.
 	CPUWeight string `json:"cpu_weight"`

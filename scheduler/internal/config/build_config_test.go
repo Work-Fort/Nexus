@@ -77,6 +77,7 @@ func TestBuildsValidate(t *testing.T) {
 		"tool name with @":   {"some_tool:", "\"@build\":", "may not start with '@'"},
 		"no profiles":        {"  profiles:\n", "  profiles: {}\n  old:\n", "at least one build profile"},
 		"unanchored pattern": {`'^main$'`, `'main'`, "anchored"},
+		"retries":            {"memory_gib: 24", "memory_gib: 24\n      retries: 9", "retries: 0 to 5"},
 	}
 	for name, c := range cases {
 		doc := strings.Replace(buildDoc, c.from, c.to, 1)

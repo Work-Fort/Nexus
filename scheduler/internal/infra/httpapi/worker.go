@@ -62,24 +62,30 @@ func from(r *http.Request) (netip.Addr, bool) {
 }
 
 func (w *workerAPI) guard(h http.HandlerFunc) http.HandlerFunc {
+	return allowGuard(w.accept, "this machine takes no worker", "this address may not ask for a worker", h)
+}
+
+// allowGuard answers h only to an address of accept (peers.accept_workers_from): none is the
+// title of the refusal when the list is empty, denied when the address is not on it.
+func allowGuard(accept Allower, none, denied string, h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		if w.accept == nil || w.accept.Empty() {
-			problem(rw, http.StatusForbidden, "this machine takes no worker", "peers.accept_workers_from is empty")
+		if accept == nil || accept.Empty() {
+			problem(rw, http.StatusForbidden, none, "peers.accept_workers_from is empty")
 			return
 		}
 		a, ok := from(r)
 		if !ok {
-			problem(rw, http.StatusForbidden, "this address may not ask for a worker", "it is not in peers.accept_workers_from")
+			problem(rw, http.StatusForbidden, denied, "it is not in peers.accept_workers_from")
 			return
 		}
-		allowed, err := w.accept.Allowed(r.Context(), a)
+		allowed, err := accept.Allowed(r.Context(), a)
 		switch {
 		case allowed:
 			h(rw, r)
 		case err != nil:
 			problem(rw, http.StatusForbidden, "this address could not be checked against peers.accept_workers_from", err.Error())
 		default:
-			problem(rw, http.StatusForbidden, "this address may not ask for a worker", "it is not in peers.accept_workers_from")
+			problem(rw, http.StatusForbidden, denied, "it is not in peers.accept_workers_from")
 		}
 	}
 }

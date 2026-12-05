@@ -24,6 +24,9 @@ type JobStore interface {
 	CountJobs(ctx context.Context) (map[JobState]int, error)
 	// CountJobsIn counts the jobs of one lane by state.
 	CountJobsIn(ctx context.Context, lane string) (map[JobState]int, error)
+	// ListPlacedBy returns the jobs a cluster head of that name placed here (spec.placed_by),
+	// oldest first.
+	ListPlacedBy(ctx context.Context, head string) ([]*Job, error)
 }
 
 // QueueOrderStore serves the queue's order and the moves within it.

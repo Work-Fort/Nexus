@@ -302,6 +302,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		return err
 	}
 	httpapi.RegisterWorker(mux, svc, accept)
+	httpapi.RegisterCluster(mux, svc, accept)
 	intake := httpapi.IntakeFrom{}
 	for _, a := range cfg.DiskSettings().Tiering.AcceptInto {
 		l, err := domain.NewAllowlist(a.From, stdResolver{}, nil, func(name string, err error) {
