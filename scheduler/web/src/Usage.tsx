@@ -106,7 +106,7 @@ function Legend() {
 
 // The days of one lane as bars and as a table with the same numbers.
 function LaneDays(props: { lane: string; mach: string; days: UsagePeriod[]; energy: boolean }) {
-  const bg = () => props.lane === "background";
+  const bg = () => props.lane !== "main";
   return (
     <>
       <div class="ls-daybars" data-lane={props.lane}>
@@ -309,6 +309,7 @@ function Report(props: { s: UsageSummary; mach: string }) {
   const s = () => props.s;
   const main = () => laneOf(s().total, "main", props.mach);
   const bg = () => laneOf(s().total, "background", props.mach);
+  const builds = () => laneOf(s().total, "build", props.mach);
   const hasEnergy = () => (s().energy ?? []).some((e) => e.machine === props.mach) || (s().days ?? []).some((d) => (d.energy ?? []).some((e) => e.machine === props.mach && e.wh != null));
   const approx = () => (main()?.approx_busy_s ?? 0) + (main()?.approx_idle_s ?? 0) + (main()?.approx_down_s ?? 0);
   const noData = () => !main() || (main()!.busy_s + main()!.idle_s + main()!.down_s === 0);
@@ -369,6 +370,19 @@ function Report(props: { s: UsageSummary; mach: string }) {
             <LaneDays lane="background" mach={props.mach} days={s().days} energy={false} />
           </div>
         </Panel>
+
+        <Show when={builds()}>
+          <Panel
+            card="usage-builds"
+            title="Build lane, by day"
+            meta={`${builds()!.slots} ${builds()!.slots === 1 ? "slot" : "slots"} · ${hours(builds()!.busy_s)} h busy of ${hours(builds()!.wall_s)} h`}
+            flush
+          >
+            <div class="ls-pad ls-usage-chart">
+              <LaneDays lane="build" mach={props.mach} days={s().days} energy={false} />
+            </div>
+          </Panel>
+        </Show>
 
         <IdleStretches />
 

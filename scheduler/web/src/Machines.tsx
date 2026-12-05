@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { api, type PeerRow, type QueueState } from "./api";
+import { api, type MemoryClaims, type PeerRow, type QueueState } from "./api";
+import { gibWords, memoryWords } from "./format";
 import { viewing, switchMachine } from "./machine";
 import { loadPeers, peers } from "./store";
 import { Empty, Icons, PageHead } from "./ui";
@@ -18,6 +19,8 @@ interface Card {
   reservedFor: string;
   version: string;
   labels: [string, string][];
+  builds: number;
+  memory?: MemoryClaims;
 }
 
 const pairs = (l?: Record<string, string>): [string, string][] => Object.entries(l ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
@@ -33,6 +36,8 @@ const own = (name: string, q: QueueState): Card => ({
   reservedFor: q.reservation?.owner ?? "",
   version: q.version ?? "",
   labels: pairs(q.labels),
+  builds: (q.builds ?? []).length,
+  memory: q.memory,
 });
 
 const peer = (p: PeerRow): Card => ({
@@ -46,6 +51,8 @@ const peer = (p: PeerRow): Card => ({
   reservedFor: p.reserved_for ?? "",
   version: p.version ?? "",
   labels: pairs(p.labels),
+  builds: p.builds ?? 0,
+  memory: p.memory,
 });
 
 // Machines: every machine this daemon knows, in one place. A card says what the machine is
@@ -121,6 +128,22 @@ export function Machines() {
                     <dd class="ls-num" data-field="machine-pending">
                       {c.pending}
                     </dd>
+                    <Show when={c.builds > 0}>
+                      <dt>Builds</dt>
+                      <dd class="ls-num" data-field="machine-builds">
+                        {c.builds} running
+                      </dd>
+                    </Show>
+                    <Show when={c.memory}>
+                      {(m) => (
+                        <>
+                          <dt>Memory</dt>
+                          <dd class="ls-num ls-small" data-field="machine-memory" title={memoryWords(m())}>
+                            {gibWords(m().main_gib + m().builds_gib + m().kept_gib)} of {gibWords(m().usable_gib)} GiB claimed
+                          </dd>
+                        </>
+                      )}
+                    </Show>
                     <Show when={c.reservedFor}>
                       <dt>Reserved</dt>
                       <dd data-field="machine-reserved">main lane for {c.reservedFor}</dd>

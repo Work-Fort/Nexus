@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
-import { api, ApiError, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type RenderResult } from "./api";
+import { api, ApiError, type BuildSpec, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
@@ -117,6 +117,7 @@ export function JobView(props: { id: string }) {
   );
 
   // a job that runs on an engine (a server other than Gufo): its name, from the record once it ran
+  const build = () => (job()?.spec as { build?: BuildSpec } | undefined)?.build;
   const engine = () => job()?.run.engine || ((job()?.spec.server as { engine?: string } | undefined)?.engine ?? "");
   // the engine state the job's server block was made from, with what the job overrode, and (for a job
   // that has not run) whether the state is as it was when the job was queued
@@ -313,6 +314,11 @@ export function JobView(props: { id: string }) {
                 </span>
               </void-alert>
             </Show>
+            <Show when={j().state === "pending" && j().hold}>
+              <void-alert color="info" data-field="hold-note">
+                <span>{j().hold}. The queue looks again as soon as a job ends or memory is freed.</span>
+              </void-alert>
+            </Show>
             <Show when={j().state === "paused" && j().run.pause?.wait_failed}>
               <void-alert color="warning" data-field="wait-failed-note">
                 <span>
@@ -329,6 +335,12 @@ export function JobView(props: { id: string }) {
                   <dt>Kind</dt>
                   <dd data-field="job-kind-fact" title="All of this job's machine time counts under this kind in the Usage report">
                     <KindBadge kind={(j().spec as { kind?: string }).kind} />
+                  </dd>
+                </Show>
+                <Show when={(j().spec as { quiet?: boolean }).quiet}>
+                  <dt>Quiet</dt>
+                  <dd data-field="quiet" title="No build runs while this job runs; it waits for running builds to end">
+                    no build runs beside it
                   </dd>
                 </Show>
                 <dt>Priority</dt>
@@ -413,10 +425,20 @@ export function JobView(props: { id: string }) {
                 </Show>
               </dl>
               <dl class="ls-facts" data-card="job-server">
-                <dt>{engine() ? "Engine" : "Gufo"}</dt>
-                <dd data-field="server-config">
-                  <Config spec={j().spec.server as any} />
-                </dd>
+                <Show
+                  when={!build()}
+                  fallback={
+                    <>
+                      <dt>Lane</dt>
+                      <dd data-field="build-lane">build: beside the main job, at low priority, without the model server</dd>
+                    </>
+                  }
+                >
+                  <dt>{engine() ? "Engine" : "Gufo"}</dt>
+                  <dd data-field="server-config">
+                    <Config spec={j().spec.server as any} />
+                  </dd>
+                </Show>
                 <Show when={engineState()}>
                   <dt>Engine state</dt>
                   <dd data-field="engine-state" data-state-name={engineState()!.name}>
@@ -436,8 +458,8 @@ export function JobView(props: { id: string }) {
                     </Show>
                   </dd>
                 </Show>
-                <dt>Restarted for it</dt>
-                <dd data-field="restarted">
+                <dt hidden={!!build()}>Restarted for it</dt>
+                <dd data-field="restarted" hidden={!!build()}>
                   {j().started_at ? (
                     j().run.server_stopped ? (
                       engine() ? (
@@ -679,94 +701,177 @@ export function JobView(props: { id: string }) {
               </dl>
             </section>
 
-            <Panel card="document" title={engine() ? "Engine and document" : "Gufo variant and document"} flush>
-              <void-tabs value="diff">
-                <void-tab-panel tab="diff" label={engine() ? "Engine" : "Changes"}>
-                  <div class="ls-tab">
-                    <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
-                      <Show when={rendered()!.engine}>
-                        <div class="ls-stack" data-field="engine-command">
-                          <span class="ls-muted ls-small">
-                            Gufo is stopped while this job runs; {rendered()!.engine} runs from the image{" "}
-                            <span class="ls-mono ls-break">{rendered()!.image}</span>{" "}
-                            {envEngine() ? "with these variables (a path as the container sees it)" : "with this command line (the models are read from the models mount)"}:
-                          </span>
-                          <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label={envEngine() ? "The engine's variables" : "The engine's command line"}>
-                            {(rendered()!.command ?? []).join(envEngine() ? "\n" : " ")}
-                          </pre>
-                          <Copy what={envEngine() ? "the variables" : "the command line"} text={() => (rendered()!.command ?? []).join(envEngine() ? "\n" : " ")} />
-                        </div>
-                      </Show>
-                      <Show when={!rendered()!.engine}>
-                      <div class="ls-row">
-                        <span class="ls-muted ls-small">
-                          Variant sha256 <span class="ls-mono ls-break">{rendered()!.sha256}</span>
-                          <Show when={rendered()!.stopped_companions?.length}>
-                            <span data-field="companions">
-                              {" · stopped while it is installed: "}
-                              <span class="ls-mono">{rendered()!.stopped_companions!.join(", ")}</span>
+            <Show when={build()}>
+              {(b) => (
+                <Panel card="build" title="Build" flush meta={`claims ${b().memory_gib} GiB · at most ${b().timeout_min} min`}>
+                  <dl class="ls-facts ls-pad" data-card="build-facts">
+                    <dt>Profile</dt>
+                    <dd class="ls-mono" data-field="build-profile">{b().profile}</dd>
+                    <dt>Repository</dt>
+                    <dd class="ls-mono ls-break" data-field="build-repo">{b().repo ?? b().url}</dd>
+                    <dt>Ref</dt>
+                    <dd class="ls-mono ls-break" data-field="build-ref">{b().ref}</dd>
+                    <Show when={j().run.build?.commit}>
+                      <dt>Commit</dt>
+                      <dd class="ls-mono ls-break" data-field="build-commit">{j().run.build!.commit}</dd>
+                    </Show>
+                    <Show when={Object.keys(b().params ?? {}).length > 0}>
+                      <dt>Parameters</dt>
+                      <dd class="ls-mono ls-small" data-field="build-params">
+                        <For each={Object.entries(b().params ?? {})}>
+                          {([k, v]) => (
+                            <span class="ls-block">
+                              {k} = {v === "" ? <span class="ls-muted">(empty)</span> : v}
                             </span>
-                          </Show>
-                        </span>
-                        <span class="ls-grow" />
-                        <Show when={rendered()!.diff}>
-                          <Copy what="the changes" text={() => rendered()!.diff} />
-                        </Show>
-                      </div>
-                      </Show>
-                      <Show when={!rendered()!.engine}>
-                        <Show when={rendered()!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
-                          <Diff text={rendered()!.diff} />
-                        </Show>
-                      </Show>
+                          )}
+                        </For>
+                      </dd>
                     </Show>
-                  </div>
-                </void-tab-panel>
-                <Show when={!engine()}>
-                <void-tab-panel tab="unit" label="Rendered unit">
-                  <div class="ls-tab">
-                    <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
-                      <div class="ls-row">
-                        <span class="ls-muted ls-small">{rendered()!.engine ? "A job on an engine installs no unit file: Gufo's unit stays as it is." : "The whole unit file this job installs."}</span>
-                        <span class="ls-grow" />
+                    <Show when={j().run.build?.workspace}>
+                      <dt>Workspace</dt>
+                      <dd data-field="build-workspace">
+                        <span class="ls-mono">{j().run.build!.workspace}</span>{" "}
+                        <span class="ls-muted ls-small">{j().run.build!.reused ? "kept from an earlier build: incremental" : "new"}</span>
+                      </dd>
+                    </Show>
+                  </dl>
+                  <Show
+                    when={(j().run.build?.artifacts ?? []).length > 0}
+                    fallback={<Empty icon={<Icons.idle />} title={j().state === "done" || j().state === "failed" || j().state === "cancelled" ? "No artifacts were kept." : "The artifacts are kept when the build ends."} />}
+                  >
+                    <Show when={j().run.build?.artifacts_removed}>
+                      <p class="ls-muted ls-small ls-pad" data-field="artifacts-removed">The retention removed these files; the list is what the build kept.</p>
+                    </Show>
+                    <Show when={!queue()?.artifacts_enabled && !j().run.build?.artifacts_removed}>
+                      <p class="ls-muted ls-small ls-pad" data-field="artifacts-not-served">
+                        Downloads are off on this daemon (builds.serve_artifacts). nexus artifacts {j().id} -o DIR on a machine that can reach it fetches them once the operator turns them on.
+                      </p>
+                    </Show>
+                    <void-table class="ls-table ls-cards">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Artifact</th>
+                            <th class="ls-right">Size</th>
+                            <th>sha256</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={j().run.build?.artifacts}>
+                            {(a) => (
+                              <tr data-artifact={a.name}>
+                                <td data-label="Artifact" class="ls-mono ls-break">
+                                  <Show when={queue()?.artifacts_enabled && !j().run.build?.artifacts_removed} fallback={a.name}>
+                                    <a href={api.artifactUrl(j().id, a.name)} download="" data-action="download-artifact">
+                                      {a.name}
+                                    </a>
+                                  </Show>
+                                </td>
+                                <td data-label="Size" class="ls-right ls-num">{size(a.bytes)}</td>
+                                <td data-label="sha256" class="ls-mono ls-small ls-break" title={a.sha256}>
+                                  {a.sha256.slice(0, 16)}…
+                                </td>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </void-table>
+                  </Show>
+                </Panel>
+              )}
+            </Show>
+
+            <Show when={!build()}>
+              <Panel card="document" title={engine() ? "Engine and document" : "Gufo variant and document"} flush>
+                <void-tabs value="diff">
+                  <void-tab-panel tab="diff" label={engine() ? "Engine" : "Changes"}>
+                    <div class="ls-tab">
+                      <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
+                        <Show when={rendered()!.engine}>
+                          <div class="ls-stack" data-field="engine-command">
+                            <span class="ls-muted ls-small">
+                              Gufo is stopped while this job runs; {rendered()!.engine} runs from the image{" "}
+                              <span class="ls-mono ls-break">{rendered()!.image}</span>{" "}
+                              {envEngine() ? "with these variables (a path as the container sees it)" : "with this command line (the models are read from the models mount)"}:
+                            </span>
+                            <pre class="ls-code ls-wrap" tabindex="0" role="region" aria-label={envEngine() ? "The engine's variables" : "The engine's command line"}>
+                              {(rendered()!.command ?? []).join(envEngine() ? "\n" : " ")}
+                            </pre>
+                            <Copy what={envEngine() ? "the variables" : "the command line"} text={() => (rendered()!.command ?? []).join(envEngine() ? "\n" : " ")} />
+                          </div>
+                        </Show>
                         <Show when={!rendered()!.engine}>
-                          <Copy what="the unit" text={() => rendered()!.unit} />
+                        <div class="ls-row">
+                          <span class="ls-muted ls-small">
+                            Variant sha256 <span class="ls-mono ls-break">{rendered()!.sha256}</span>
+                            <Show when={rendered()!.stopped_companions?.length}>
+                              <span data-field="companions">
+                                {" · stopped while it is installed: "}
+                                <span class="ls-mono">{rendered()!.stopped_companions!.join(", ")}</span>
+                              </span>
+                            </Show>
+                          </span>
+                          <span class="ls-grow" />
+                          <Show when={rendered()!.diff}>
+                            <Copy what="the changes" text={() => rendered()!.diff} />
+                          </Show>
+                        </div>
                         </Show>
-                      </div>
-                      <Show when={!rendered()!.engine}>
-                        <Unit text={rendered()!.unit} />
+                        <Show when={!rendered()!.engine}>
+                          <Show when={rendered()!.diff} fallback={<p class="ls-nochange">No changes: this job runs on the baseline.</p>}>
+                            <Diff text={rendered()!.diff} />
+                          </Show>
+                        </Show>
                       </Show>
-                    </Show>
-                  </div>
-                </void-tab-panel>
-                </Show>
-                <Show when={configFile()}>
-                  <void-tab-panel tab="config" label="Config file">
-                    <div class="ls-tab" data-field="engine-config">
-                      <div class="ls-row">
-                        <span class="ls-muted ls-small">
-                          Mounted read-only at <span class="ls-mono ls-break">{configFile()!.path}</span> ({configFile()!.format}). The settings of the job merged over the operator's defaults;
-                          sha256 <span class="ls-mono ls-break" data-field="config-file-sha">{configFile()!.sha256}</span>, part of the variant.
-                        </span>
-                        <span class="ls-grow" />
-                        <Copy what="the config file" text={() => configFile()!.text} />
-                      </div>
-                      <Yaml text={configFile()!.text} />
                     </div>
                   </void-tab-panel>
-                </Show>
-                <void-tab-panel tab="document" label="Document">
-                  <div class="ls-tab">
-                    <div class="ls-row">
-                      <span class="ls-muted ls-small">As stored, with defaults filled in.</span>
-                      <span class="ls-grow" />
-                      <Copy what="the document" text={() => JSON.stringify(j().spec, null, 1)} />
+                  <Show when={!engine()}>
+                  <void-tab-panel tab="unit" label="Rendered unit">
+                    <div class="ls-tab">
+                      <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
+                        <div class="ls-row">
+                          <span class="ls-muted ls-small">{rendered()!.engine ? "A job on an engine installs no unit file: Gufo's unit stays as it is." : "The whole unit file this job installs."}</span>
+                          <span class="ls-grow" />
+                          <Show when={!rendered()!.engine}>
+                            <Copy what="the unit" text={() => rendered()!.unit} />
+                          </Show>
+                        </div>
+                        <Show when={!rendered()!.engine}>
+                          <Unit text={rendered()!.unit} />
+                        </Show>
+                      </Show>
                     </div>
-                    <pre class="ls-code" tabindex="0" role="region" aria-label="Text; scrolls">{JSON.stringify(j().spec, null, 1)}</pre>
-                  </div>
-                </void-tab-panel>
-              </void-tabs>
-            </Panel>
+                  </void-tab-panel>
+                  </Show>
+                  <Show when={configFile()}>
+                    <void-tab-panel tab="config" label="Config file">
+                      <div class="ls-tab" data-field="engine-config">
+                        <div class="ls-row">
+                          <span class="ls-muted ls-small">
+                            Mounted read-only at <span class="ls-mono ls-break">{configFile()!.path}</span> ({configFile()!.format}). The settings of the job merged over the operator's defaults;
+                            sha256 <span class="ls-mono ls-break" data-field="config-file-sha">{configFile()!.sha256}</span>, part of the variant.
+                          </span>
+                          <span class="ls-grow" />
+                          <Copy what="the config file" text={() => configFile()!.text} />
+                        </div>
+                        <Yaml text={configFile()!.text} />
+                      </div>
+                    </void-tab-panel>
+                  </Show>
+                  <void-tab-panel tab="document" label="Document">
+                    <div class="ls-tab">
+                      <div class="ls-row">
+                        <span class="ls-muted ls-small">As stored, with defaults filled in.</span>
+                        <span class="ls-grow" />
+                        <Copy what="the document" text={() => JSON.stringify(j().spec, null, 1)} />
+                      </div>
+                      <pre class="ls-code" tabindex="0" role="region" aria-label="Text; scrolls">{JSON.stringify(j().spec, null, 1)}</pre>
+                    </div>
+                  </void-tab-panel>
+                </void-tabs>
+              </Panel>
+            </Show>
 
             <Show when={(j().run.moves ?? []).length > 0}>
               <Panel card="model-moves" count={(j().run.moves ?? []).length} title="Models moved" flush meta="between the fast disk and cold storage">
@@ -977,67 +1082,71 @@ export function JobView(props: { id: string }) {
               </Panel>
             </Show>
 
-            <Panel card="results" count={spanRows().length} title="Results" flush meta={`${spanRows().length} spans · numbers, booleans and short ids only`}>
-              <Show
-                when={spanRows().length > 0}
-                fallback={<Empty icon={<Icons.queue />} title="No results yet.">Each finished measurement appears here as a row.</Empty>}
-              >
-                <void-table hoverable class="ls-table ls-scroll" tabindex="0" role="region" aria-label="Results table; scrolls sideways">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Span</th>
-                        <For each={spanColumns()}>{(c) => <th class="ls-right">{c}</th>}</For>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={spanRows()}>
-                        {(row) => (
-                          <tr>
-                            <td class="ls-mono">{row.name}</td>
-                            <For each={spanColumns()}>{(c) => <td class="ls-num" classList={{ "ls-right": true, "ls-mono": !isNumber(row.data[c]) }}>{row.data[c] ?? ""}</td>}</For>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </void-table>
-              </Show>
-            </Panel>
-
-            <Panel card="journal" title="Gufo log counts" flush meta={engine() ? "Gufo was stopped for this job" : "while the job ran"}>
-              <Show when={j().run.journal} fallback={<Empty icon={<Icons.history />} title="Counted when the job ends." />}>
-                <Show when={j().run.journal!.error}>
-                  <p class="ls-muted ls-pad">
-                    The log could not be read: <span class="ls-mono">{j().run.journal!.error}</span>
-                  </p>
+            <Show when={!build()}>
+              <Panel card="results" count={spanRows().length} title="Results" flush meta={`${spanRows().length} spans · numbers, booleans and short ids only`}>
+                <Show
+                  when={spanRows().length > 0}
+                  fallback={<Empty icon={<Icons.queue />} title="No results yet.">Each finished measurement appears here as a row.</Empty>}
+                >
+                  <void-table hoverable class="ls-table ls-scroll" tabindex="0" role="region" aria-label="Results table; scrolls sideways">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Span</th>
+                          <For each={spanColumns()}>{(c) => <th class="ls-right">{c}</th>}</For>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={spanRows()}>
+                          {(row) => (
+                            <tr>
+                              <td class="ls-mono">{row.name}</td>
+                              <For each={spanColumns()}>{(c) => <td class="ls-num" classList={{ "ls-right": true, "ls-mono": !isNumber(row.data[c]) }}>{row.data[c] ?? ""}</td>}</For>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </void-table>
                 </Show>
-                <void-table class="ls-table">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Event and reason</th>
-                        <th class="ls-right">Lines</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={journal()}>
-                        {([name, n]) => (
-                          <tr>
-                            <td class="ls-mono">{name}</td>
-                            <td class="ls-right ls-num">{n}</td>
-                          </tr>
-                        )}
-                      </For>
-                      <tr>
-                        <td class="ls-mono">byte_capacity (any line)</td>
-                        <td class="ls-right ls-num">{j().run.journal!.byte_capacity}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </void-table>
-              </Show>
-            </Panel>
+              </Panel>
+            </Show>
+
+            <Show when={!build()}>
+              <Panel card="journal" title="Gufo log counts" flush meta={engine() ? "Gufo was stopped for this job" : "while the job ran"}>
+                <Show when={j().run.journal} fallback={<Empty icon={<Icons.history />} title="Counted when the job ends." />}>
+                  <Show when={j().run.journal!.error}>
+                    <p class="ls-muted ls-pad">
+                      The log could not be read: <span class="ls-mono">{j().run.journal!.error}</span>
+                    </p>
+                  </Show>
+                  <void-table class="ls-table">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Event and reason</th>
+                          <th class="ls-right">Lines</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={journal()}>
+                          {([name, n]) => (
+                            <tr>
+                              <td class="ls-mono">{name}</td>
+                              <td class="ls-right ls-num">{n}</td>
+                            </tr>
+                          )}
+                        </For>
+                        <tr>
+                          <td class="ls-mono">byte_capacity (any line)</td>
+                          <td class="ls-right ls-num">{j().run.journal!.byte_capacity}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </void-table>
+                </Show>
+              </Panel>
+            </Show>
           </>
         )}
       </Show>

@@ -1421,6 +1421,18 @@ anyone who can reach the daemon can read them while it is on. The switch is apar
   status` adds a Builds line and a Memory line. `nexus build` writes and queues a build
   job; MCP `build_submit` does the same.
 
+### On the page
+
+With builds, the queue page has a Builds figure (running of the slots, pending, and why the
+lane holds its builds: "builds held: quiet job X"), a Build lane panel with each running
+build's bar, and the pending builds after the main lane with their hold text. With a memory
+block it has a Memory claimed figure: the main lane's claim, the builds', the kept workspaces,
+what is free and what is reserved; the Machines overview shows the same for each machine. A
+build's view has a Build panel: profile, repository, ref, the commit it built, parameters, the
+workspace (new, or kept from an earlier build), and its artifacts with size and sha256, each
+a download link while `builds.serve_artifacts` is on. A pending job that waits for memory or a
+quiet job says so in its row and its view. The Usage tab has a Build lane panel by day.
+
 ### Quiet jobs
 
 A job with `"quiet": true` (the default for the lanes in `builds.quiet_lanes`; a job may say

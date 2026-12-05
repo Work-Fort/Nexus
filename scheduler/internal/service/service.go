@@ -723,7 +723,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	if waiting, err := s.waitingIn(ctx, domain.LaneBackground, ""); err == nil {
 		for _, e := range order(waiting, "", domain.LaneBackground) {
-			q.BackgroundWaiting = append(q.BackgroundWaiting, domain.BackgroundWait{ID: e.ID, Owner: e.Owner, Priority: e.Priority, Index: e.Index, Steps: e.Steps})
+			q.BackgroundWaiting = append(q.BackgroundWaiting, domain.BackgroundWait{ID: e.ID, Owner: e.Owner, Priority: e.Priority, Index: e.Index, Steps: e.Steps, Hold: s.runner.holds.of(e.ID)})
 		}
 	}
 	if s.runner.bl != nil {
@@ -733,7 +733,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		}
 		if waiting, err := s.waitingIn(ctx, domain.LaneBuild, ""); err == nil {
 			for _, e := range order(waiting, "", domain.LaneBuild) {
-				q.BuildsWaiting = append(q.BuildsWaiting, domain.BackgroundWait{ID: e.ID, Owner: e.Owner, Priority: e.Priority, Index: e.Index, Steps: e.Steps})
+				q.BuildsWaiting = append(q.BuildsWaiting, domain.BackgroundWait{ID: e.ID, Owner: e.Owner, Priority: e.Priority, Index: e.Index, Steps: e.Steps, Hold: s.runner.holds.of(e.ID)})
 			}
 		}
 		s.runner.holds.mu.Lock()
@@ -837,6 +837,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	q.Seq, q.Machine = seq, s.cfg.MachineName
 	q.Labels = s.cfg.MachineLabels
 	q.OutputsEnabled = s.OutputsEnabled()
+	q.ArtifactsEnabled = s.ArtifactsEnabled()
 	q.StaleReads = s.staleReads(q.CurrentJob != "")
 	q.UIBuild = s.cfg.UIBuild
 	q.GPUClocks = s.runner.gpuQueue(ctx)

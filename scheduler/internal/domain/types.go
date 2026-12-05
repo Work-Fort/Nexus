@@ -571,6 +571,8 @@ type QueueState struct {
 	StaleReads []StaleRead `json:"stale_reads,omitempty"`
 	// OutputsEnabled: the daemon serves the text of job logs and result files (outputs.serve).
 	OutputsEnabled bool `json:"outputs_enabled"`
+	// ArtifactsEnabled: the daemon serves build artifacts (builds.serve_artifacts).
+	ArtifactsEnabled bool `json:"artifacts_enabled,omitempty"`
 	// Version is the daemon's build. StepsDetached: steps run outside the daemon, so a
 	// restart of the daemon does not interrupt a job.
 	Version       string `json:"version,omitempty"`
@@ -838,6 +840,8 @@ type BackgroundWait struct {
 	Priority int    `json:"priority"`
 	Index    int    `json:"index"` // 1 is next in the background lane
 	Steps    int    `json:"steps"`
+	// Hold: why it waits for memory or a quiet job (see claims.go).
+	Hold string `json:"hold,omitempty"`
 }
 
 // PausedJob is a paused job in the queue state.

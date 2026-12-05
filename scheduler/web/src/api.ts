@@ -88,6 +88,7 @@ export interface JobSummary {
   dependency_wait?: string; // while pending and one is not done: "waiting for job X"
   lease?: string; // a peer's lease on this machine's lane: its holder (machine/job)
   worker?: WorkerBrief; // the job's lease on a peer's lane, for its worker
+  hold?: string; // why the pending job waits for memory, a quiet job or the builds
 }
 
 // A GPU clock setting: "auto", or a performance level and the clocks to pin (MHz). The clock
@@ -286,6 +287,50 @@ export interface ResumeResult {
   ahead?: number;
 }
 
+// What is claimed of the machine's memory now, in GiB.
+export interface MemoryClaims {
+  capacity_gib: number;
+  reserved_gib: number;
+  usable_gib: number;
+  main: string; // the job that holds the main lane's claim, or "baseline"
+  main_gib: number;
+  builds: number;
+  builds_gib: number;
+  kept_gib: number; // the kept build workspaces, removed oldest first when a job needs the memory
+  workspaces: number;
+  free_gib: number;
+  models_pool_gib?: number;
+  builds_pool_gib?: number;
+}
+
+// A build job's build block, as stored.
+export interface BuildSpec {
+  profile: string;
+  repo?: string;
+  url: string;
+  ref: string;
+  params?: Record<string, string>;
+  memory_gib: number;
+  timeout_min: number;
+}
+
+// One file a build kept.
+export interface Artifact {
+  name: string;
+  bytes: number;
+  sha256: string;
+}
+
+// What a build job's run did.
+export interface BuildRun {
+  workspace?: string;
+  reused?: boolean;
+  commit?: string;
+  artifacts?: Artifact[];
+  artifact_bytes?: number;
+  artifacts_removed?: boolean;
+}
+
 // A background job that works now, beside the main job, with its own progress.
 export interface BackgroundRun {
   id: string;
@@ -305,6 +350,7 @@ export interface BackgroundWait {
   priority: number;
   index: number;
   steps: number;
+  hold?: string; // why it waits for memory or a quiet job
 }
 
 // A reservation of the main lane: other owners' main-lane jobs wait while it is in force.
@@ -517,6 +563,13 @@ export interface QueueState {
   background_pending?: number;
   background_slots?: number;
   background_waiting?: BackgroundWait[];
+  builds?: BackgroundRun[]; // the builds that run now (with a builds block)
+  builds_pending?: number;
+  build_slots?: number;
+  builds_waiting?: BackgroundWait[];
+  builds_held?: string; // why the build lane holds its pending builds: "quiet job X", "memory", "main job X waits for memory"
+  memory?: MemoryClaims; // what is claimed of the machine's memory (with a memory block)
+  artifacts_enabled?: boolean; // the daemon serves build artifacts (builds.serve_artifacts)
   gpu_clocks?: GpuQueue;
   resources?: ResourceStatus[]; // the resources tools may require; absent when none is configured
   counts: Record<string, number>;
@@ -573,6 +626,7 @@ export interface JobDetail {
   dependencies?: Dependency[];
   dependency_wait?: string;
   pause_pending?: PausePending;
+  hold?: string; // why the pending job waits for memory, a quiet job or the builds
   id: string;
   owner: string;
   priority: number;
@@ -618,6 +672,7 @@ export interface JobDetail {
     worker?: WorkerRun;
     staging?: Staging; // set while the job's models are prepared (retired and staged) before its server starts
     moves?: ModelMove[]; // the models moved for this job
+    build?: BuildRun; // a build job's workspace, commit and artifacts
   };
   spans: { step: string; name: string; data: unknown }[];
 }
@@ -932,6 +987,8 @@ export interface PeerRow {
   job?: string;
   pending: number;
   reserved_for?: string;
+  builds?: number; // builds that run now
+  memory?: MemoryClaims; // what is claimed of the peer's memory
 }
 export interface PeerList {
   self: string;
@@ -947,6 +1004,7 @@ export const api = {
   files: (id: string, path: string) => call<OutputListing>("GET", `${job(id)}/files?path=${encodeURIComponent(path)}`),
   fileRead: (id: string, path: string, o: { tail?: number; decompress?: boolean } = {}) =>
     textCall(`${job(id)}/files/content?path=${encodeURIComponent(path)}${o.tail ? "&tail=" + o.tail : ""}${o.decompress ? "&decompress=1" : ""}`),
+  artifactUrl: (id: string, name: string) => at(`${job(id)}/artifacts/content?name=${encodeURIComponent(name)}`),
   fileRawUrl: (id: string, path: string) => at(`${job(id)}/files/content?raw=1&path=${encodeURIComponent(path)}`),
   engineLog: (id: string, tail: number) => textCall(`${job(id)}/engine-log?tail=${tail}`),
   queue: () => call<QueueState>("GET", "/v1/queue"),

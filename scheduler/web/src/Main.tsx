@@ -6,7 +6,7 @@ import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, readOnly, seq, setHistoryShown, toast, waitOf } from "./store";
-import { about, clock, duration, engineStopWords, gpuWords, pausePendingWords, progressWords, relative, resourceYieldWords, startWaitWords, waitingWords, workerWords, yieldWords } from "./format";
+import { about, claimedFraction, clock, duration, gibWords, heldWords, memoryWords, engineStopWords, gpuWords, pausePendingWords, progressWords, relative, resourceYieldWords, startWaitWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
@@ -73,7 +73,7 @@ function Now() {
   const reservedWaits = () => !!q()?.reservation && order().some((j) => reservedFor(j.owner, "main"));
   // the second half of the headline sentence
   // jobs that will run: the pending ones and those that wait for their turn to resume
-  const waitingCount = () => (counts().pending ?? 0) - (q()?.background_pending ?? 0) + (q()?.resuming ?? 0);
+  const waitingCount = () => (counts().pending ?? 0) - (q()?.background_pending ?? 0) - (q()?.builds_pending ?? 0) + (q()?.resuming ?? 0);
   const haltWords: Record<string, string> = { foreign_unit: "the Gufo unit was changed by someone else" };
   const detail = () => {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
@@ -340,6 +340,35 @@ function Now() {
             </span>
           </div>
         </Show>
+        <Show when={(q()?.build_slots ?? 0) > 0}>
+          <div class="ls-figure" data-card="builds">
+            <span class="ls-label">Builds</span>
+            <span class="ls-value ls-num" data-field="builds-running">
+              {(q()?.builds ?? []).length} of {q()?.build_slots} <small>{q()?.build_slots === 1 ? "slot" : "slots"} running</small>
+            </span>
+            <span class="ls-muted ls-small ls-num" data-field="builds-pending">
+              {q()?.builds_pending ?? 0} pending
+              <Show when={q()?.builds_held} fallback={<> · low priority, beside the main job</>}>
+                {" "}
+                · <span data-field="builds-held">builds held: {heldWords(q()!.builds_held!)}</span>
+              </Show>
+            </span>
+          </div>
+        </Show>
+        <Show when={q()?.memory}>
+          {(m) => (
+            <div class="ls-figure" data-card="memory-claims">
+              <span class="ls-label">Memory claimed</span>
+              <span class="ls-value ls-num" data-field="memory-claimed">
+                {gibWords(m().main_gib + m().builds_gib + m().kept_gib)} <small>of {gibWords(m().usable_gib)} GiB</small>
+              </span>
+              <Bar value={claimedFraction(m())} label="Memory claimed" text={memoryWords(m())} state="running" />
+              <span class="ls-muted ls-small ls-num" data-field="memory-words">
+                {memoryWords(m())}
+              </span>
+            </div>
+          )}
+        </Show>
         <div class="ls-figure" data-card="server">
           <span
             class="ls-label ls-state"
@@ -560,15 +589,17 @@ function GpuClocks() {
   );
 }
 
-// BackgroundRuns: the background jobs that work now, beside the main job, each with its own bar.
-function BackgroundRuns() {
-  const runs = () => queue()?.background ?? [];
-  const slots = () => queue()?.background_slots ?? 0;
+// BackgroundRuns: the jobs of a lane beside the main one (background, or builds) that work now,
+// each with its own bar.
+function BackgroundRuns(props: { lane?: "background" | "build" }) {
+  const lane = () => props.lane ?? "background";
+  const runs = () => (lane() === "build" ? queue()?.builds : queue()?.background) ?? [];
+  const slots = () => (lane() === "build" ? queue()?.build_slots : queue()?.background_slots) ?? 0;
   return (
     <Show when={runs().length > 0}>
       <Panel
-        card="background-runs"
-        title="Background lane"
+        card={lane() === "build" ? "build-runs" : "background-runs"}
+        title={lane() === "build" ? "Build lane" : "Background lane"}
         flush
         count={runs().length}
         meta={`${runs().length} of ${slots()} ${slots() === 1 ? "slot" : "slots"} running`}
@@ -595,13 +626,13 @@ function BackgroundRuns() {
                   };
                   const barText = () => [words() || "no progress reported", elapsed() ? `running ${elapsed()}` : ""].filter(Boolean).join(", ");
                   return (
-                    <tr data-job={run.id} data-lane="background" data-state={run.state}>
+                    <tr data-job={run.id} data-lane={lane()} data-state={run.state}>
                       <td data-label="Job">
                         <a class="ls-job" href={jobHref(run.id)}>
                           {run.id}
                         </a>
                         <span class="ls-sub">
-                          {run.owner} · <span data-field="lane">background</span>
+                          {run.owner} · <span data-field="lane">{lane()}</span>
                         </span>
                       </td>
                       <td data-label="State">
@@ -612,7 +643,7 @@ function BackgroundRuns() {
                       </td>
                       <td data-label="Progress">
                         <div class="ls-bgcell">
-                        <Bar value={run.progress?.fraction} label={`Progress of background job ${run.id}`} text={barText()} state="running" />
+                        <Bar value={run.progress?.fraction} label={`Progress of ${lane()} job ${run.id}`} text={barText()} state="running" />
                         <span class="ls-bgwords ls-num ls-small">
                           <Show when={words()} fallback={<span class="ls-muted" data-field="background-words">no progress reported</span>}>
                             <span class="ls-muted" data-field="background-words">{words()}</span>
@@ -650,8 +681,11 @@ function Pending() {
   const [priority, setPriority] = createSignal(0);
   const [dragged, setDragged] = createSignal<QueueEntry | null>(null);
   const [over, setOver] = createSignal("");
-  // the background jobs waiting for a slot: listed after the main lane, with no moves
-  const waiting = () => queue()?.background_waiting ?? [];
+  // the background jobs waiting for a slot, then the builds: listed after the main lane, with no moves
+  const waiting = () => [
+    ...(queue()?.background_waiting ?? []).map((w) => ({ ...w, lane: "background" as const })),
+    ...(queue()?.builds_waiting ?? []).map((w) => ({ ...w, lane: "build" as const })),
+  ];
   // the neighbour within the same priority level, if any
   const neighbour = (i: number, step: number) => {
     const jobs = order();
@@ -810,6 +844,11 @@ function Pending() {
                               {startWaitWords(job.start_wait, now())}
                             </span>
                           </Show>
+                          <Show when={job.hold}>
+                            <span class="ls-sub ls-worker-wait" data-field="hold">
+                              {job.hold}
+                            </span>
+                          </Show>
                           <Show when={job.worker}>
                             <span class="ls-sub ls-worker-wait" data-field="worker-wait" data-state={job.worker!.state} title="The job starts once the worker is up on the other machine; this machine's lane stays free for other jobs meanwhile">
                               {workerWords(job.worker)}
@@ -916,7 +955,7 @@ function Pending() {
               </For>
               <For each={waiting()}>
                 {(job) => (
-                  <tr data-job={job.id} data-lane="background" class="ls-bg-row">
+                  <tr data-job={job.id} data-lane={job.lane} class="ls-bg-row">
                     <td class="ls-col-grip" aria-hidden="true" />
                     <td class="ls-right ls-num ls-muted" data-label="Order">
                       {job.index}
@@ -930,14 +969,23 @@ function Pending() {
                         <span class="ls-sub ls-reserved-wait" data-field="reserved-wait">
                           waiting: reserved for {reservedFor(job.owner, "background")}
                         </span>
+                      </Show>
+                      <Show when={job.hold}>
+                        <span class="ls-sub ls-worker-wait" data-field="hold">
+                          {job.hold}
+                        </span>
                       </Show>{" "}
                       <void-badge
                         color="info"
                         variant="outline"
                         data-field="lane"
-                        title="A background job: it runs beside the main job, never with the model server, and it does not move or restart Gufo."
+                        title={
+                          job.lane === "build"
+                            ? "A build: it fetches a commit and runs a build profile's commands on the RAM disk, beside the main job, at low priority, within its memory claim."
+                            : "A background job: it runs beside the main job, never with the model server, and it does not move or restart Gufo."
+                        }
                       >
-                        background
+                        {job.lane}
                       </void-badge>
                     </td>
                     <td class="ls-right" data-label="Priority">
@@ -956,7 +1004,7 @@ function Pending() {
                       <void-button
                         data-action="cancel-background"
                         size="sm"
-                        aria-label={`Cancel background job ${job.id}`}
+                        aria-label={`Cancel ${job.lane} job ${job.id}`}
                         on:void-click={() => act("Cancel", () => api.cancel(job.id))}
                       >
                         Cancel
@@ -1244,6 +1292,7 @@ export function Main() {
         <Resources />
         <PausedJobs />
         <BackgroundRuns />
+        <BackgroundRuns lane="build" />
         <Pending />
         <Finished />
       </Show>

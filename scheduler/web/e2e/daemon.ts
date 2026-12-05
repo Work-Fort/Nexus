@@ -1,6 +1,6 @@
 // A nexus daemon for the walk-through: the real binary (built with the page inside),
 // a directory standing in for the test machine, and the mock model server.
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -362,6 +362,52 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
+// buildsConfig makes a tiny bare git repository under dir (two commits) and returns a memory and
+// builds block for it: the profile "app" whose steps are the stand-in build script (compile waits
+// while the file hold exists in dir, then writes target/release/PACKAGE), claiming 24 GiB of 64.
+// The fake machine counts the workspace root as a RAM disk.
+function buildsConfig(dir: string): string {
+  const work = join(dir, "src-work");
+  const bare = join(dir, "repo.git");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, {
+      cwd,
+      env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.org", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.org", GIT_CONFIG_GLOBAL: "/dev/null" },
+      stdio: "pipe",
+    });
+  mkdirSync(join(work, "src"), { recursive: true });
+  git(dir, "init", "-q", "-b", "main", work);
+  writeFileSync(join(work, "README"), "demo\n");
+  writeFileSync(join(work, "src", "main.txt"), "one\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "first");
+  git(dir, "clone", "-q", "--bare", work, bare);
+  const script = join(root, "testdata", "fake_build.py");
+  return `memory:
+  capacity_gib: 64
+  reserved_gib: 4
+  baseline_gib: 16
+builds:
+  workspace_root: ${join(dir, "ws")}
+  slots: 2
+  serve_artifacts: true
+  quiet_lanes: []
+  profiles:
+    app:
+      repos: {demo: "${bare}"}
+      repo_patterns: ['^https://git\\.example\\.org/team/[a-z0-9-]+\\.git$']
+      refs: ['^main$']
+      params:
+        package: {values: [cli, server], default: cli}
+      steps:
+        - {name: compile, argv: [python3, -I, ${script}, compile, --hold-file, ${join(dir, "hold")}, --write, "target/release/{package}", --size, "2048"]}
+        - {name: check, argv: [python3, -I, ${script}, check]}
+      artifacts: ["target/release/{package}"]
+      memory_gib: 24
+      timeout_min: 10
+`;
+}
+
 export class Daemon {
   // stopAll stops every daemon still running (for afterAll, which runs after a failure too), then
   // removes their scratch directories.
@@ -383,7 +429,7 @@ export class Daemon {
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store. outputs
   // turns on outputs.serve (the job view's Output panel).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string> } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string>; builds?: boolean } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
@@ -428,6 +474,7 @@ export class Daemon {
       appendFileSync(join(machine, "images"), `${RPC_IMAGE}:t1\n${RPC_IMAGE}:w1\n`);
       mkdirSync(join(machine, "fs", "path", "to", "models", "example-model-mini"), { recursive: true });
     }
+    const builds = options.builds ? buildsConfig(d.dir) : "";
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
     writeFileSync(
       join(d.dir, "config", "nexus", "config.yaml"),
@@ -458,7 +505,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : options.tier ? tierDiskConfig(d.dir, options.tierOff) : ""}${options.tier ? ENGINE_CONFIG.replace("models_root_host: /path/to/models", `models_root_host: ${d.dir}/fast-models`) : options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : options.tier ? tierDiskConfig(d.dir, options.tierOff) : ""}${options.tier ? ENGINE_CONFIG.replace("models_root_host: /path/to/models", `models_root_host: ${d.dir}/fast-models`) : options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}${builds}tools:
 ${options.resources ? `  needy:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

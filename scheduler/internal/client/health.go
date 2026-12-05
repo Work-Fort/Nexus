@@ -25,6 +25,10 @@ type HealthRow struct {
 	Job         string `json:"job,omitempty"`
 	Pending     int    `json:"pending"`
 	ReservedFor string `json:"reserved_for,omitempty"`
+	// Builds counts the builds that run (with builds); Memory is what is claimed of the
+	// machine's memory (with a memory block).
+	Builds int                  `json:"builds,omitempty"`
+	Memory *domain.MemoryClaims `json:"memory,omitempty"`
 }
 
 // QueueSummary says what a queue is doing: a state word and, when a job runs, its id and step.
@@ -71,6 +75,7 @@ func Health(ctx context.Context, ms []Machine, def string) []HealthRow {
 				row.Queue, row.Job = QueueSummary(q.QueueState)
 				row.Version = q.Version
 				row.Pending = q.Counts["pending"]
+				row.Builds, row.Memory = len(q.Builds), q.Memory
 				if q.Reservation != nil {
 					row.ReservedFor = q.Reservation.Owner
 				}

@@ -3267,3 +3267,80 @@ test("57 disk rows are the same elements after the queue changes", async ({ page
     await s.stop();
   }
 });
+
+test("58 builds: the build lane, the memory claims, a quiet job's holds and a build's artifacts", async ({ page }) => {
+  test.setTimeout(120_000);
+  const s = await Daemon.create({ builds: true });
+  try {
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const builds = page.locator("[data-card='builds']");
+    await expect(builds.locator("[data-field='builds-running']")).toContainText("0 of 2");
+    const memory = page.locator("[data-card='memory-claims']");
+    // nothing runs: Gufo's baseline claim of 16 GiB of the 60 usable (64 less 4 reserved)
+    await expect(memory.locator("[data-field='memory-claimed']")).toContainText("16 of 60 GiB");
+    await expect(memory.locator("[data-field='memory-words']")).toHaveText("Gufo 16 · 0 builds 0 · free 44 · reserved 4 GiB");
+
+    // a build that waits on the hold file in its compile step
+    const hold = join(s.dir, "hold");
+    writeFileSync(hold, "");
+    await s.api("POST", "/v1/jobs", { id: "b1", owner: "walk", build: { profile: "app", repo: "demo", ref: "main", params: { package: "server" } } });
+    const run = page.locator("[data-card='build-runs'] tr[data-job='b1']");
+    await expect(run).toBeVisible({ timeout: 30_000 });
+    await expect(run.locator("[data-field='lane']")).toHaveText("build");
+    await expect(builds.locator("[data-field='builds-running']")).toContainText("1 of 2");
+    await expect(memory.locator("[data-field='memory-words']")).toHaveText("Gufo 16 · 1 build 24 · free 20 · reserved 4 GiB");
+
+    // a quiet job waits for the running build
+    const quietHold = join(s.dir, "quiet-hold");
+    writeFileSync(quietHold, "");
+    await s.submit({ id: "q1", owner: "walk", quiet: true, server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1", "--hold", quietHold] }] });
+    await expect(page.locator("[data-card='pending'] tr[data-job='q1'] [data-field='hold']")).toHaveText("waiting for quiet: 1 builds running", { timeout: 15_000 });
+    await shot(page, "58a-builds-quiet-waits");
+    await noAxeViolations(page);
+
+    // the build ends; the quiet job runs, and a new build is held for it
+    unlinkSync(hold);
+    await s.waitJob("b1", "done");
+    await s.waitJob("q1", "running");
+    await s.api("POST", "/v1/jobs", { id: "b2", owner: "walk", build: { profile: "app", repo: "demo", ref: "main" } });
+    await expect(builds.locator("[data-field='builds-held']")).toHaveText("builds held: quiet job q1", { timeout: 15_000 });
+    const waiting = page.locator("[data-card='pending'] tr[data-job='b2'][data-lane='build']");
+    await expect(waiting.locator("[data-field='hold']")).toHaveText("waiting: builds held while quiet job q1 runs");
+    await shot(page, "58b-builds-held");
+    await noAxeViolations(page);
+    unlinkSync(quietHold);
+    await s.waitJob("q1", "done");
+    await s.waitJob("b2", "done");
+
+    // the build's view: profile, repository, commit, workspace and its artifact, downloadable
+    await page.goto(s.url + "/ui/#/job/b1");
+    const panel = page.locator("[data-card='build']");
+    await expect(panel.locator("[data-field='build-profile']")).toHaveText("app");
+    await expect(panel.locator("[data-field='build-repo']")).toHaveText("demo");
+    await expect(panel.locator("[data-field='build-commit']")).toHaveText(/^[0-9a-f]{40}$/);
+    await expect(panel.locator("[data-field='build-params']")).toContainText("package = server");
+    const art = panel.locator("tr[data-artifact='target/release/server']");
+    await expect(art).toContainText("2 KiB");
+    const link = art.locator("[data-action='download-artifact']");
+    await expect(link).toHaveAttribute("href", /\/v1\/jobs\/b1\/artifacts\/content\?name=target%2Frelease%2Fserver$/);
+    const got = await page.request.get(s.url + "/v1/jobs/b1/artifacts/content?name=target%2Frelease%2Fserver");
+    expect(got.status()).toBe(200);
+    expect((await got.body()).length).toBe(2048);
+    await shot(page, "58c-build-job");
+    await noAxeViolations(page);
+
+    // at 390 wide nothing is wider than the page
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(s.url + "/ui/#/job/b1");
+    await expect(panel.locator("tr[data-artifact='target/release/server']")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    await page.goto(s.url + "/ui/");
+    await expect(memory).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    await shot(page, "58d-builds-queue-390");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});

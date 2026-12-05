@@ -380,3 +380,30 @@ export function stagingWords(s: Staging): string {
   const total = s.total_bytes ?? 0;
   return total > 0 ? `${s.text} · ${size(s.done_bytes ?? 0)} of ${size(total)}` : s.text;
 }
+
+// gibWords: a size in GiB with at most one decimal (no decimal from 10 up).
+export function gibWords(g: number): string {
+  if (!isFinite(g)) return "";
+  return g >= 10 || Number.isInteger(g) ? String(Math.round(g)) : g.toFixed(1);
+}
+
+// memoryWords: what claims the machine's memory, in words.
+export function memoryWords(m: { main: string; main_gib: number; builds: number; builds_gib: number; kept_gib: number; free_gib: number; reserved_gib: number }): string {
+  const parts = [`${m.main === "baseline" ? "Gufo" : m.main} ${gibWords(m.main_gib)}`, `${m.builds} ${m.builds === 1 ? "build" : "builds"} ${gibWords(m.builds_gib)}`];
+  if (m.kept_gib >= 0.05) parts.push(`kept workspaces ${gibWords(m.kept_gib)}`);
+  parts.push(`free ${gibWords(m.free_gib)}`);
+  if (m.reserved_gib > 0) parts.push(`reserved ${gibWords(m.reserved_gib)}`);
+  return parts.join(" · ") + " GiB";
+}
+
+// claimedFraction: the part of the usable memory that is claimed, 0 to 1.
+export function claimedFraction(m: { usable_gib: number; main_gib: number; builds_gib: number; kept_gib: number }): number {
+  if (m.usable_gib <= 0) return 0;
+  return Math.max(0, Math.min(1, (m.main_gib + m.builds_gib + m.kept_gib) / m.usable_gib));
+}
+
+// heldWords: why the build lane holds its builds, as the queue says it.
+export function heldWords(held: string): string {
+  if (held === "memory") return "the next build's claim does not fit";
+  return held;
+}
