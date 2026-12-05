@@ -332,7 +332,7 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 			h.mu.Lock()
 			h.quietWait = holdNote{id: j.ID, at: now}
 			h.mu.Unlock()
-			h.set(j.ID, fmt.Sprintf("waiting for quiet: %d builds running", n), now)
+			h.set(j.ID, quietWords(n), now)
 			return true
 		}
 	}
@@ -379,7 +379,7 @@ func (r *Runner) quietHeld(_ context.Context, j *domain.Job) bool {
 		r.holds.mu.Lock()
 		r.holds.quietWait = holdNote{id: j.ID, at: now}
 		r.holds.mu.Unlock()
-		r.holds.set(j.ID, fmt.Sprintf("waiting for quiet: %d builds running", n), now)
+		r.holds.set(j.ID, quietWords(n), now)
 		return true
 	}
 	r.holds.mu.Lock()
@@ -407,4 +407,12 @@ func (r *Runner) memoryClaims(ctx context.Context) *domain.MemoryClaims {
 	}
 	c, _ := r.claimsNow(ctx)
 	return &c
+}
+
+// quietWords is the hold of a quiet job that waits for n running builds.
+func quietWords(n int) string {
+	if n == 1 {
+		return "waiting for quiet: 1 build running"
+	}
+	return fmt.Sprintf("waiting for quiet: %d builds running", n)
 }

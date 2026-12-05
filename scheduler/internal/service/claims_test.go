@@ -74,7 +74,7 @@ func TestQuietJobWaitsForBuildsAndHoldsNewOnes(t *testing.T) {
 		q := be.queue()
 		switch {
 		case len(q.Builds) == 1 && be.pending("q1") && be.pending("b2"):
-			if strings.HasPrefix(be.holdOf("q1"), "waiting for quiet: 1 builds running") {
+			if strings.HasPrefix(be.holdOf("q1"), "waiting for quiet: 1 build running") {
 				sawQuietWait = true
 			}
 			if q.BuildsHeld == "quiet job q1" {

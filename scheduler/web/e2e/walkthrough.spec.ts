@@ -3295,7 +3295,7 @@ test("58 builds: the build lane, the memory claims, a quiet job's holds and a bu
     const quietHold = join(s.dir, "quiet-hold");
     writeFileSync(quietHold, "");
     await s.submit({ id: "q1", owner: "walk", quiet: true, server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1", "--hold", quietHold] }] });
-    await expect(page.locator("[data-card='pending'] tr[data-job='q1'] [data-field='hold']")).toHaveText("waiting for quiet: 1 builds running", { timeout: 15_000 });
+    await expect(page.locator("[data-card='pending'] tr[data-job='q1'] [data-field='hold']")).toHaveText("waiting for quiet: 1 build running", { timeout: 15_000 });
     await shot(page, "58a-builds-quiet-waits");
     await noAxeViolations(page);
 
