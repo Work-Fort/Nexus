@@ -65,8 +65,8 @@ func TestReleaseTheServerOfAPausedJob(t *testing.T) {
 	if job["state"] != "done" || step0(job)["resumes"] != 1.0 || len(job["spans"].([]any)) != 30 {
 		t.Errorf("state %v, step resumes %v, spans %d\n%s", job["state"], step0(job)["resumes"], len(job["spans"].([]any)), d.Log())
 	}
+	d.WaitQueue("baseline", baselineIdle) // the baseline is restored after the job is done: read the restarts after it
 	if got := strings.TrimPrefix(d.Machine("restarts"), restarts); len(strings.Fields(got)) < 2 {
 		t.Errorf("restarts after the resume %q: the variant is installed again and the baseline restored", got)
 	}
-	d.WaitQueue("baseline", baselineIdle)
 }
