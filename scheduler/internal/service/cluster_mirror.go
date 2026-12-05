@@ -24,6 +24,7 @@ func (r *Runner) clusterMirror(work context.Context) {
 	}
 	for _, j := range jobs {
 		if cr := j.Run.Cluster; cr != nil && cr.MemberJob != "" {
+			r.clusterCancelOrphans(work, j)
 			r.clusterMirrorOne(work, j)
 		}
 	}

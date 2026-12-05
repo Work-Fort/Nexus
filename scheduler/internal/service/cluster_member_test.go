@@ -26,7 +26,7 @@ func (be *buildEnv) admit(id, headJob string) (*domain.Admitted, error) {
 // A member takes a placement only when it can start the job now, and holds its claim until it
 // starts: a second admission sees the first one's claim (60 GiB usable, Gufo's 16, 24 per
 // build: one fits), a third waits for a slot, a local pending build keeps placements out, the
-// same placement asked again is answered again, and a machine without a cluster block takes none.
+// same placement asked again is answered again (under any member job id), and a machine without a cluster block takes none.
 func TestMemberAdmission(t *testing.T) {
 	be := newBuildEnv(t, 24)
 	be.cfg.Policy.Memory.ReservedGiB = 4
@@ -48,6 +48,14 @@ func TestMemberAdmission(t *testing.T) {
 	}
 	if again, err := be.admit("a.p1", "a"); err != nil || again.Job != "a.p1" {
 		t.Errorf("the same placement again: %+v %v", again, err)
+	}
+	// the same head job under a new member job id (the head gave the first answer up) gets
+	// the job it has here, not a second copy
+	if again, err := be.admit("a.p2", "a"); err != nil || again.Job != "a.p1" || again.Reason != "already admitted" {
+		t.Errorf("the same head job again under another id: %+v %v", again, err)
+	}
+	if _, err := be.svc.Get(context.Background(), "a.p2"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("a second copy was made: %v", err)
 	}
 	if _, err := be.admit("a.p1", "other"); !errors.As(err, &refusal) {
 		t.Errorf("an id taken by another placement: %v", err)

@@ -30,10 +30,13 @@ type fakeMember struct {
 	retries     int
 	pending     int      // jobs pending in the job's lane there
 	aged        []string // the admissions asked as aged
-	labels      map[string]string
-	jobs        map[string]*domain.Job
-	cancelled   []string
-	claimsAsked int
+	// lost: the admission takes the job but its answer is lost (and the member goes down when
+	// lostDown); fail: the admission's answer is lost and it took nothing
+	lost, lostDown, fail bool
+	labels               map[string]string
+	jobs                 map[string]*domain.Job
+	cancelled            []string
+	claimsAsked          int
 }
 
 func newFakeMembers(names ...string) *fakeMembers {
@@ -91,6 +94,9 @@ func (f *fakeMembers) Admit(_ context.Context, name string, req domain.AdmitRequ
 	if m.race {
 		return domain.Admitted{}, &domain.AdmitRefusal{Reason: "every build slot in use"}
 	}
+	if m.fail {
+		return domain.Admitted{}, errors.New("read: connection reset by peer")
+	}
 	var d struct {
 		ID string `json:"id"`
 	}
@@ -100,6 +106,10 @@ func (f *fakeMembers) Admit(_ context.Context, name string, req domain.AdmitRequ
 	}
 	m.jobs[d.ID] = &domain.Job{ID: d.ID, State: domain.JobPending, Spec: domain.JobSpec{PlacedBy: &domain.PlacedBy{Head: req.Head, Job: req.HeadJob}}}
 	f.admits = append(f.admits, name+":"+d.ID)
+	if m.lost {
+		m.lost, m.down = false, m.lostDown
+		return domain.Admitted{}, context.DeadlineExceeded
+	}
 	return domain.Admitted{Machine: name, Job: d.ID, Reason: "fits"}, nil
 }
 
@@ -463,4 +473,60 @@ func TestClusterAgedJobQueuesBehindAMembersLane(t *testing.T) {
 	if strings.Contains(f.admitted(), "big") {
 		t.Errorf("an aged job without room was placed: %s", f.admitted())
 	}
+}
+
+// An admission whose answer is lost: the head asks that member whether it took the job before
+// it offers the job to another. Taken, it is adopted; not taken, the next member gets it; with
+// the member not answering the job waits, then after three unanswered asks it is placed
+// elsewhere under a new member job id and the first admission, once its member answers, is
+// cancelled there.
+func TestClusterLostAdmissionAnswer(t *testing.T) {
+	e, f := newHead(t)
+	f.set("m2", func(m *fakeMember) { m.free = 30 })
+	f.set("m1", func(m *fakeMember) { m.lost = true })
+	e.submit(placedBuild)
+	e.run(e.is("b", domain.JobRunning), nil)
+	c := cluster(e, "b")
+	if c.Member != "m1" || c.MemberJob != "b.p1" || !strings.Contains(c.Reason, "answer was lost; found on m1") || f.admitted() != "m1:b.p1" {
+		t.Errorf("adopted: %+v; admissions %s", c, f.admitted())
+	}
+
+	// not taken: the next member
+	e2, f2 := newHead(t)
+	f2.set("m2", func(m *fakeMember) { m.free = 30 })
+	f2.set("m1", func(m *fakeMember) { m.fail = true })
+	e2.submit(placedBuild)
+	e2.run(e2.is("b", domain.JobRunning), nil)
+	eq(t, "the next member", cluster(e2, "b").Member, "m2")
+	eq(t, "admissions", f2.admitted(), "m2:b.p1")
+
+	// taken, then the member stops answering: the job waits, then goes elsewhere
+	e3, f3 := newHead(t)
+	f3.set("m2", func(m *fakeMember) { m.free = 30 })
+	f3.set("m1", func(m *fakeMember) { m.lost, m.lostDown = true, true })
+	e3.submit(placedBuild)
+	sawWait := false
+	e3.run(func() bool {
+		if strings.Contains(holdOf(e3, "b"), "m1 may have taken it (its answer was lost) and does not answer") {
+			sawWait = true
+			if strings.Contains(f3.admitted(), "m2:") {
+				t.Errorf("offered to another member while m1 may hold it: %s", f3.admitted())
+			}
+		}
+		return e3.job("b").State == domain.JobRunning
+	}, nil)
+	if !sawWait {
+		t.Error("the job never said it waits for m1")
+	}
+	c = cluster(e3, "b")
+	if c.Member != "m2" || c.MemberJob != "b.p2" || c.Lost != 1 || len(c.Orphans) != 1 || c.Orphans[0].MemberJob != "b.p1" {
+		t.Errorf("placed elsewhere: %+v; admissions %s", c, f3.admitted())
+	}
+	eq(t, "admissions", f3.admitted(), "m1:b.p1 m2:b.p2")
+	f3.set("m1", func(m *fakeMember) { m.down = false })
+	e3.run(func() bool { return len(cluster(e3, "b").Orphans) == 0 }, nil)
+	f3.mu.Lock()
+	cancelled := strings.Join(f3.m["m1"].cancelled, " ")
+	f3.mu.Unlock()
+	eq(t, "the orphan cancelled on m1", cancelled, "b.p1")
 }

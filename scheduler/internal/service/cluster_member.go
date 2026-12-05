@@ -65,9 +65,10 @@ func (p *placedClaims) pending(ctx context.Context, r *Runner, but string) []pla
 // AdmitPlacement is a member's admission of a head's job (POST /v1/cluster/placements): the
 // job is checked as any submit is, and taken only when this machine can start it now (see
 // domain.RankPlacement with PlaceNow) under the lock the scheduler decides under; it is then
-// queued as an ordinary job with placed_by, and its claim is held until it starts. A job of
-// the same id that the same head placed is answered again (the head did not see the first
-// answer). An *domain.AdmitRefusal says why the machine cannot start it now.
+// queued as an ordinary job with placed_by, and its claim is held until it starts. A head job
+// this member holds a live job for already (whatever its member job id) is answered with that
+// job (the head did not see the first answer). An *domain.AdmitRefusal says why the machine
+// cannot start it now.
 func (s *Service) AdmitPlacement(ctx context.Context, req domain.AdmitRequest) (*domain.Admitted, error) {
 	if s.cfg.Policy.Cluster == nil {
 		return nil, &domain.ValidationError{Problems: []string{"cluster: this machine is not in a cluster (it has no cluster block)"}}
@@ -87,6 +88,18 @@ func (s *Service) AdmitPlacement(ctx context.Context, req domain.AdmitRequest) (
 	}
 	if spec.ID == "" {
 		return nil, &domain.ValidationError{Problems: []string{"id: a placed job has the id its head gives it"}}
+	}
+	// the same head job admitted again (the head did not get the first answer) is answered with
+	// the member job it has, never a second copy
+	placed, err := s.store.ListPlacedBy(ctx, req.Head)
+	if err != nil {
+		return nil, err
+	}
+	for _, old := range placed {
+		if old.Spec.PlacedBy.Job == req.HeadJob && !old.State.Terminal() {
+			s.log.Info("placement admitted already", "head", req.Head, "head_job", req.HeadJob, "job", old.ID)
+			return &domain.Admitted{Machine: s.cfg.MachineName, Job: old.ID, Reason: "already admitted"}, nil
+		}
 	}
 	if old, err := s.store.GetJob(ctx, spec.ID); err == nil {
 		if pb := old.Spec.PlacedBy; pb != nil && pb.Head == req.Head && pb.Job == req.HeadJob {

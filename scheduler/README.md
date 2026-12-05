@@ -1607,6 +1607,16 @@ members: list it in its own `peers.list` and `cluster.members`, and its own addr
   the reads of a placed job's outputs (`/v1/jobs/ID/artifacts`, step logs, files, the engine's
   log) go through the read-only peer proxy to the member job, so the member's switches
   (`outputs.serve`, `builds.serve_artifacts`) decide.
+- **A lost answer.** An admission whose answer is lost to a network error or a timeout, not a
+  409, may still have queued the job. Before offering the job to any other member, the head asks
+  that member (`GET /v1/cluster/placed`) whether it holds a job for it. If it does, the head
+  adopts that job. If it does not, the head offers the job to the next member. If the member
+  does not answer, the job waits and says so. After three unanswered asks, the head gives the
+  admission up and places the job elsewhere under a new member job id. It then cancels the
+  given-up admission on its member once that member answers, or adopts it if the job is still
+  waiting by then. A member also never makes a second copy: an admission for a head job it
+  already holds a live job for is answered with that job, whatever member job id it was asked
+  for.
 - **Failures.** If the head is down, placed jobs keep running and unplaced ones wait. When the
   head starts, it lists on each member the jobs it placed there (`GET /v1/cluster/placed`) and
   adopts any placement it did not record. A member that misses three looks shows `unknown`; when

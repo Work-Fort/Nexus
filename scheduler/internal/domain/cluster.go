@@ -94,6 +94,14 @@ type ClusterRun struct {
 	// Requeued: when the head put the job back in its queue to place it again (its wait for
 	// cluster.aged_min counts from then; before the first placement, from the submit).
 	Requeued *time.Time `json:"requeued,omitempty"`
+	// Uncertain: an admission whose answer was lost (a network error or a timeout, not a
+	// 409): the member may have taken the job. The head asks that member before it offers the
+	// job to another. Lost counts the admissions given up after memberLostAfter unanswered
+	// asks, so that the next placement has a new member job id; Orphans are those admissions,
+	// which the head cancels where it finds them once the job is placed elsewhere.
+	Uncertain *UncertainAdmit  `json:"uncertain,omitempty"`
+	Lost      int              `json:"lost,omitempty"`
+	Orphans   []UncertainAdmit `json:"orphans,omitempty"`
 	// Placements counts the placements so far; Retries is how many more a build may get after
 	// it failed for its machine's sake (the profile's retries, read from the first member).
 	Placements int              `json:"placements,omitempty"`
@@ -107,6 +115,14 @@ type ClusterAttempt struct {
 	MemberJob string `json:"member_job"`
 	State     string `json:"state"`
 	Error     string `json:"error,omitempty"`
+}
+
+// UncertainAdmit is an admission whose answer the head did not get: the member, the member job
+// id it asked for, and how many asks since went unanswered.
+type UncertainAdmit struct {
+	Member    string `json:"member"`
+	MemberJob string `json:"member_job"`
+	Misses    int    `json:"misses,omitempty"`
 }
 
 // AdmitRequest is what a head sends a member to place a job there (POST /v1/cluster/placements).

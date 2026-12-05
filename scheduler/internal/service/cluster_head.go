@@ -144,7 +144,13 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 	if cr == nil {
 		cr = &domain.ClusterRun{}
 	}
-	n := cr.Placements + 1
+	if !r.clusterSettle(work, j, cr) {
+		return
+	}
+	if j.Run.Cluster != nil && j.Run.Cluster.MemberJob != "" {
+		return // adopted
+	}
+	n := cr.Placements + cr.Lost + 1
 	id := domain.MemberJobID(j.ID, n)
 	doc := j.Spec.Place.MemberDoc(id)
 	cands, names := r.clusterCandidates(r.clusterAsk(work, doc), j.Spec.Place.Selector)
@@ -182,7 +188,15 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 			why = append(why, name+" (took another job first: "+refusal.Reason+")")
 			continue
 		case err != nil:
-			why = append(why, name+" ("+strings.Join(strings.Fields(err.Error()), " ")+")")
+			// the answer was lost: the member may have taken it, so no other member is asked
+			// until it says
+			r.log.Warn("an admission's answer was lost; the member is asked whether it took the job before any other", "job", j.ID, "member", name, "error", errText(err))
+			cr.Uncertain = &domain.UncertainAdmit{Member: name, MemberJob: id}
+			j.Run.Cluster = cr
+			if !r.clusterSettle(work, j, cr) || (j.Run.Cluster.MemberJob != "") {
+				return
+			}
+			why = append(why, name+" (did not take it: "+strings.Join(strings.Fields(err.Error()), " ")+")")
 			continue
 		}
 		r.clusterPlaced(work, j, name, a.Job, c.Reason, claim)
@@ -198,6 +212,94 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 		_ = r.store.UpdateJob(work, j)
 	}
 	r.holds.set(j.ID, "waiting for a member: "+strings.Join(why, "; "), r.now())
+}
+
+// clusterSettle resolves a job's uncertain admission and its orphans before it is offered:
+// it asks the member whether it holds a job this head placed for it (GET /v1/cluster/placed).
+// A job found there is adopted. Not found, the job is free to place. With the member not
+// answering, the job waits (false) and says so, until memberLostAfter asks went unanswered;
+// the admission is then given up as an orphan, which the head cancels where it finds it later,
+// and the job is placed with a new member job id. An orphan found on a member that answers
+// while the job still waits is adopted too.
+func (r *Runner) clusterSettle(work context.Context, j *domain.Job, cr *domain.ClusterRun) bool {
+	j.Run.Cluster = cr
+	held := func(member string) (*domain.PlacedJob, error) {
+		c, cancel := context.WithTimeout(work, 10*time.Second)
+		defer cancel()
+		list, err := r.head.peers.Placed(c, member, r.cfg.MachineName)
+		if err != nil {
+			return nil, err
+		}
+		for _, pj := range list {
+			if pj.PlacedBy.Job == j.ID && pj.State != domain.JobCancelled.String() {
+				return &pj, nil
+			}
+		}
+		return nil, nil
+	}
+	for i := 0; i < len(cr.Orphans); i++ {
+		o := cr.Orphans[i]
+		if pj, err := held(o.Member); err == nil && pj != nil {
+			cr.Orphans = append(cr.Orphans[:i], cr.Orphans[i+1:]...)
+			r.log.Info("an admission given up is found on its member and adopted", "job", j.ID, "member", o.Member, "member_job", pj.ID)
+			r.clusterPlaced(work, j, o.Member, pj.ID, "its admission's answer was lost; found on "+o.Member, nil)
+			return true
+		}
+	}
+	u := cr.Uncertain
+	if u == nil {
+		return true
+	}
+	pj, err := held(u.Member)
+	switch {
+	case err == nil && pj != nil:
+		cr.Uncertain = nil
+		r.log.Info("an admission whose answer was lost is found on its member and adopted", "job", j.ID, "member", u.Member, "member_job", pj.ID)
+		r.clusterPlaced(work, j, u.Member, pj.ID, "its admission's answer was lost; found on "+u.Member, nil)
+		return true
+	case err == nil:
+		cr.Uncertain = nil // it did not take it
+		_ = r.store.UpdateJob(work, j)
+		return true
+	}
+	u.Misses++
+	if u.Misses >= memberLostAfter {
+		r.log.Warn("a member does not say whether it took a job; the admission is given up and the job placed again", "job", j.ID, "member", u.Member, "member_job", u.MemberJob)
+		cr.Orphans = append(cr.Orphans, *u)
+		cr.Uncertain, cr.Lost = nil, cr.Lost+1
+		_ = r.store.UpdateJob(work, j)
+		return true
+	}
+	why := fmt.Sprintf("%s may have taken it (its answer was lost) and does not answer (%d of %d asks): %s", u.Member, u.Misses, memberLostAfter, strings.Join(strings.Fields(err.Error()), " "))
+	cr.Waiting = "no member is offered it now: " + why
+	_ = r.store.UpdateJob(work, j)
+	r.holds.set(j.ID, "waiting for a member: "+why, r.now())
+	return false
+}
+
+// clusterCancelOrphans cancels, on their members, the admissions of a placed job that the head
+// gave up (it placed the job elsewhere); an orphan stays listed until its member answers.
+func (r *Runner) clusterCancelOrphans(work context.Context, j *domain.Job) {
+	cr := j.Run.Cluster
+	if cr == nil || len(cr.Orphans) == 0 {
+		return
+	}
+	var left []domain.UncertainAdmit
+	for _, o := range cr.Orphans {
+		c, cancel := context.WithTimeout(work, 10*time.Second)
+		err := r.head.peers.CancelPlaced(c, o.Member, r.cfg.MachineName, o.MemberJob)
+		cancel()
+		var refusal *domain.PeerRefusal
+		if err != nil && !errors.Is(err, domain.ErrNotFound) && !(errors.As(err, &refusal) && refusal.Status == 404) {
+			left = append(left, o)
+			continue
+		}
+		r.log.Info("a placement given up is cancelled on its member", "job", j.ID, "member", o.Member, "member_job", o.MemberJob)
+	}
+	if len(left) != len(cr.Orphans) {
+		cr.Orphans = left
+		_ = r.store.UpdateJob(work, j)
+	}
 }
 
 // clusterRefusedByAll fails a job of the cluster queue that every member that answers refuses
