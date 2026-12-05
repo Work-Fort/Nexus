@@ -476,11 +476,11 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 // admits says whether a job of a lane beside the main one may start now. The background lane
 // admits every job; the build lane admits by memory claim and quiet jobs (see claims.go).
 func (r *Runner) admits(work context.Context, b *backgroundLane, job *domain.Job) bool {
-	if b.lane != domain.LaneBuild {
-		return true
+	switch b.lane {
+	case domain.LaneBuild:
+		return r.buildAdmits(work, job)
+	case domain.LaneBackground:
+		return !r.quietHeld(work, job)
 	}
-	return r.buildAdmits(work, job)
+	return true
 }
-
-// buildAdmits: every build may start (the claims come with the next change).
-func (r *Runner) buildAdmits(context.Context, *domain.Job) bool { return true }

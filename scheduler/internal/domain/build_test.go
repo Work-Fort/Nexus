@@ -155,20 +155,25 @@ func TestBuildProfileCheck(t *testing.T) {
 		t.Fatalf("the test profile: %v", err)
 	}
 	bad := map[string]func(p *domain.BuildProfile){
-		"no repos":             func(p *domain.BuildProfile) { p.Repos, p.RepoPatterns = nil, nil },
-		"unanchored pattern":   func(p *domain.BuildProfile) { p.RepoPatterns = []string{`git\.example\.org`} },
-		"unknown placeholder":  func(p *domain.BuildProfile) { p.Steps[0].Argv = append(p.Steps[0].Argv, "{target}") },
-		"placeholder command":  func(p *domain.BuildProfile) { p.Steps[0].Argv[0] = "{workspace}/run" },
-		"step named fetch":     func(p *domain.BuildProfile) { p.Steps[0].Name = "fetch" },
-		"duplicate step":       func(p *domain.BuildProfile) { p.Steps[1].Name = p.Steps[0].Name },
-		"absolute glob":        func(p *domain.BuildProfile) { p.Artifacts = []string{"/etc/passwd"} },
-		"dotdot glob":          func(p *domain.BuildProfile) { p.Artifacts = []string{"target/../../x"} },
-		"no claim":             func(p *domain.BuildProfile) { p.MemoryGiB = 0 },
-		"relative wrapper":     func(p *domain.BuildProfile) { p.Wrapper = []string{"bwrap"} },
-		"cpu weight":           func(p *domain.BuildProfile) { p.CPUWeight = "low" },
-		"param both":           func(p *domain.BuildProfile) { p.Params["package"] = domain.BuildParam{Pattern: "^a$", Values: []string{"a"}} },
-		"param reserved name":  func(p *domain.BuildProfile) { p.Params["workspace"] = domain.BuildParam{Pattern: "^a$"} },
-		"bad default":          func(p *domain.BuildProfile) { d := "daemon"; p.Params["package"] = domain.BuildParam{Values: []string{"cli"}, Default: &d} },
+		"no repos":            func(p *domain.BuildProfile) { p.Repos, p.RepoPatterns = nil, nil },
+		"unanchored pattern":  func(p *domain.BuildProfile) { p.RepoPatterns = []string{`git\.example\.org`} },
+		"unknown placeholder": func(p *domain.BuildProfile) { p.Steps[0].Argv = append(p.Steps[0].Argv, "{target}") },
+		"placeholder command": func(p *domain.BuildProfile) { p.Steps[0].Argv[0] = "{workspace}/run" },
+		"step named fetch":    func(p *domain.BuildProfile) { p.Steps[0].Name = "fetch" },
+		"duplicate step":      func(p *domain.BuildProfile) { p.Steps[1].Name = p.Steps[0].Name },
+		"absolute glob":       func(p *domain.BuildProfile) { p.Artifacts = []string{"/etc/passwd"} },
+		"dotdot glob":         func(p *domain.BuildProfile) { p.Artifacts = []string{"target/../../x"} },
+		"no claim":            func(p *domain.BuildProfile) { p.MemoryGiB = 0 },
+		"relative wrapper":    func(p *domain.BuildProfile) { p.Wrapper = []string{"bwrap"} },
+		"cpu weight":          func(p *domain.BuildProfile) { p.CPUWeight = "low" },
+		"param both": func(p *domain.BuildProfile) {
+			p.Params["package"] = domain.BuildParam{Pattern: "^a$", Values: []string{"a"}}
+		},
+		"param reserved name": func(p *domain.BuildProfile) { p.Params["workspace"] = domain.BuildParam{Pattern: "^a$"} },
+		"bad default": func(p *domain.BuildProfile) {
+			d := "daemon"
+			p.Params["package"] = domain.BuildParam{Values: []string{"cli"}, Default: &d}
+		},
 		"value with option":    func(p *domain.BuildProfile) { p.Params["package"] = domain.BuildParam{Values: []string{"--all"}} },
 		"env placeholder":      func(p *domain.BuildProfile) { p.Env["X"] = "{nope}" },
 		"repo url with option": func(p *domain.BuildProfile) { p.Repos["demo"] = "--upload-pack=x" },

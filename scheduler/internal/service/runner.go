@@ -39,6 +39,8 @@ type Runner struct {
 	bg     *backgroundLane
 	bl     *backgroundLane
 	builds *buildState
+	// holds: what keeps jobs and builds waiting for memory or a quiet job (see claims.go)
+	holds holds
 
 	mu  sync.Mutex
 	cur domain.QueueState // CurrentJob, CurrentState, CurrentStep, CurrentSince only

@@ -1394,8 +1394,59 @@ The usage ledger has a `build` lane with one slot per `builds.slots`.
 ### Quiet jobs
 
 A job with `"quiet": true` (the default for the lanes in `builds.quiet_lanes`; a job may say
-`"quiet": false`) is one that builds beside it would disturb, a benchmark say. A build job
+`"quiet": false`) is one that builds beside it would disturb: a benchmark, whose numbers
+builds would skew through the processors, the memory bandwidth and the heat. A build job
 cannot be quiet.
+
+- A quiet job that is next in its lane **waits for the running builds to end**: it says
+  `waiting for quiet: 2 builds running` (`hold` on the job, the order and the job list), and
+  the main lane waits with it (the jobs behind it do not pass it).
+- **No build starts** while a quiet job waits for them, is next in the free main lane, or runs:
+  the queue says `builds_held: quiet job ID`, and each pending build says why it waits.
+- When the quiet job ends, the builds go on. Builds are otherwise always at low priority (their
+  CPU and IO weights), so a job that is not quiet still gets the machine first.
+
+### Memory claims
+
+```yaml
+memory:
+  capacity_gib: 120    # what jobs may claim on this machine
+  reserved_gib: 8      # used by services nexus does not schedule (a compile server, say)
+  baseline_gib: 40     # what the baseline model server holds while it runs
+  pools: {models: 96, builds: 48}   # optional
+```
+
+With a memory block, jobs claim memory and start only while what they claim fits. The usable
+memory is `capacity_gib` less `reserved_gib`, which is for services nexus does not schedule
+(a distributed compile server that runs other machines' compiles here, say).
+
+- **What claims.** The main lane claims what its job's server holds: an engine job its
+  `memory_gib`, any other job (and the baseline server while the lane has no job) `baseline_gib`,
+  a job with `"server": "stopped"` nothing. A paused job that holds the server keeps its claim.
+  Each running build claims its profile's `memory_gib`. Background jobs claim nothing. Kept
+  workspaces hold what their files use on the RAM disk.
+- **Admission.** A build starts when its claim fits in what is free (and, with `pools.builds`,
+  in that pool beside the other builds and the kept workspaces); a main job when its claim fits
+  beside the builds (and in `pools.models`). Before a job waits, kept workspaces are removed,
+  oldest first (never the one the build would reuse). A job that does not fit waits and says
+  why, with the numbers: `waiting for memory: claims 40 GiB, 8.0 GiB free (main 16, builds 40,
+  kept workspaces 0.0, reserved 8)`. The build lane then says `builds_held: memory`.
+- **Who goes first.** A main job that waits for memory holds new builds back
+  (`builds_held: main job ID waits for memory`), and so does the next job of a free main lane
+  that would no longer fit beside one more build: models are not starved by a stream of builds.
+  A waiting main job keeps the main lane: the jobs behind it wait too. Without pools there is one
+  shared capacity, first come first served; pools keep a part for each side. A claim larger than
+  the usable memory (or its pool) is refused at submit for a build, and a main job whose claim
+  can never fit runs as it would without claims.
+- **Enforcement.** A claim is a promise: a build is held to it by its memory limit (see "What
+  the runner does with a build"), and the memory guard (`min_mem_available_gib`) stays the floor
+  under every job, as before.
+- **Seeing it.** `GET /v1/queue` (`queue_status`) carries `memory`: `capacity_gib`,
+  `reserved_gib`, `usable_gib`, `main` (the job holding the main lane's claim, or `baseline`),
+  `main_gib`, `builds`, `builds_gib`, `kept_gib`, `workspaces`, `free_gib` and the pools; and
+  `builds` (running), `builds_pending`, `build_slots`, `builds_waiting` and `builds_held`.
+
+Without a memory block nothing is claimed and nothing waits for memory, as before.
 
 ## GPU clocks
 

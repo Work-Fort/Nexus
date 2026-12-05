@@ -315,7 +315,11 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 	}
 	j, err := r.nextStartable(ctx, lane, key, rv)
 	if err == nil && (j.Spec.Server.Worker != nil && needsWorker(j) || r.leaseDeferred(ctx, j)) {
-		return r.firstReady(ctx, lane, key, rv) // a job waiting for its lease, or a lease that waits for this machine's own job, is passed over
+		j, err = r.firstReady(ctx, lane, key, rv) // a job waiting for its lease, or a lease that waits for this machine's own job, is passed over
+	}
+	if err == nil && r.mainHeld(ctx, j) {
+		// the next job waits for memory or for the builds to end; the jobs behind it wait too
+		return nil, fmt.Errorf("next pending job waits (%s): %w", r.holds.of(j.ID), domain.ErrNotFound)
 	}
 	return j, err
 }

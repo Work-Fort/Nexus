@@ -56,6 +56,7 @@ type backgroundLane struct {
 // bgRun is a background job that works now: what it shows and how it is signalled.
 type bgRun struct {
 	slot  int // the ledger's slot (1 to limits.background_slots)
+	claim int // a build's memory claim in GiB (0 in the background lane)
 	id    string
 	owner string
 	state string
@@ -94,7 +95,11 @@ func (b *backgroundLane) add(job *domain.Job) *bgRun {
 	for used[slot] {
 		slot++
 	}
-	run := &bgRun{slot: slot, id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
+	claim := 0
+	if job.Spec.Build != nil {
+		claim = job.Spec.Build.MemoryGiB
+	}
+	run := &bgRun{slot: slot, claim: claim, id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
 		cancel: make(chan string, 1), pause: make(chan struct{}, 1)}
 	b.runs[job.ID] = run
 	b.changes.bump()
@@ -541,7 +546,7 @@ func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *doma
 				r.ledIdleSlot(b.lane, slot, paused, halted, rv, true)
 			}
 			b.wakeLoop()
-			r.wakeBuilds() // a build may wait for this job (a quiet one), or for its memory
+			r.wake() // a build may wait for this job (a quiet one), a main job for this build
 			b.wg.Done()
 		}()
 		var err error

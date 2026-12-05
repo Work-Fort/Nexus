@@ -129,6 +129,9 @@ func (s *Service) Order(ctx context.Context) ([]QueueEntry, error) {
 		if out[i].StartWhen != "" && !out[i].Resumes {
 			out[i].StartWait = s.runner.startWaitOf(out[i].ID)
 		}
+		if !out[i].Resumes {
+			out[i].Hold = s.runner.holds.of(out[i].ID)
+		}
 	}
 	return out, nil
 }

@@ -531,6 +531,7 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 	jobs, total, err := s.store.ListJobs(ctx, f)
 	s.runner.res.annotate(jobs...)
 	s.runner.annotateStart(jobs...)
+	s.runner.annotateHold(jobs...)
 	s.annotateDeps(ctx, jobs...)
 	return jobs, total, err
 }
@@ -559,6 +560,7 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 	}
 	s.runner.res.annotate(job)
 	s.runner.annotateStart(job)
+	s.runner.annotateHold(job)
 	s.annotateDeps(ctx, job)
 	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job), LeaseFor: leaseFor(job)}
 	if job.State.Active() {
@@ -724,6 +726,21 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 			q.BackgroundWaiting = append(q.BackgroundWaiting, domain.BackgroundWait{ID: e.ID, Owner: e.Owner, Priority: e.Priority, Index: e.Index, Steps: e.Steps})
 		}
 	}
+	if s.runner.bl != nil {
+		q.BuildSlots = s.runner.buildSlots()
+		if counts, err := s.store.CountJobsIn(ctx, domain.LaneBuild); err == nil {
+			q.BuildsPending = counts[domain.JobPending]
+		}
+		if waiting, err := s.waitingIn(ctx, domain.LaneBuild, ""); err == nil {
+			for _, e := range order(waiting, "", domain.LaneBuild) {
+				q.BuildsWaiting = append(q.BuildsWaiting, domain.BackgroundWait{ID: e.ID, Owner: e.Owner, Priority: e.Priority, Index: e.Index, Steps: e.Steps})
+			}
+		}
+		s.runner.holds.mu.Lock()
+		q.BuildsHeld = s.runner.holds.builds
+		s.runner.holds.mu.Unlock()
+	}
+	q.Memory = s.runner.memoryClaims(ctx)
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	if q.Halted != "" {
@@ -960,6 +977,8 @@ type JobSummary struct {
 	// WaitingFor and WaitingSince: the resource the job waits for, and since when.
 	StartWhen string            `json:"start_when,omitempty"`
 	StartWait *domain.StartWait `json:"start_wait,omitempty"`
+	// Hold: why the pending job waits for memory, a quiet job or the builds.
+	Hold string `json:"hold,omitempty"`
 	// StartAfter: the jobs it waits for (spec.start_after), with each one's state in
 	// Dependencies, and DependencyWait naming the ones not done while it is pending.
 	StartAfter     []string            `json:"start_after,omitempty"`
@@ -993,7 +1012,7 @@ func Summarize(j *domain.Job) JobSummary {
 		s.EngineState = j.Spec.EngineState.Name
 	}
 	s.WaitingFor, s.WaitingSince = j.WaitingFor, j.WaitingSince
-	s.StartWhen, s.StartWait = j.Spec.StartWhen, j.StartWait
+	s.StartWhen, s.StartWait, s.Hold = j.Spec.StartWhen, j.StartWait, j.Hold
 	s.StartAfter, s.Dependencies, s.DependencyWait = j.Spec.StartAfter, j.Dependencies, j.DependencyWait
 	if j.Spec.Server.Baseline {
 		s.Server = "baseline"

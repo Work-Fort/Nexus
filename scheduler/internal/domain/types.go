@@ -309,6 +309,9 @@ type Job struct {
 	// StartWait: why a pending job with a start_when has not started, as the queue last
 	// looked. Not stored: the daemon sets it on what it returns, and the queue looks again.
 	StartWait *StartWait `json:"start_wait,omitempty"`
+	// Hold: why a pending job waits for memory or for a quiet job or the builds, as the queue
+	// last looked (numbers and ids only). Not stored.
+	Hold string `json:"hold,omitempty"`
 	// Dependencies and DependencyWait: the jobs of spec.start_after with the state of each,
 	// and, while this job is pending and one is not done, a sentence naming the ones it waits
 	// for. Not stored: the daemon sets them on what it returns.
@@ -597,13 +600,21 @@ type QueueState struct {
 	ElapsedSeconds float64      `json:"elapsed_seconds,omitempty"`
 	// Background: the background jobs working now (beside the current job). BackgroundPending
 	// counts the background jobs waiting for a slot; BackgroundSlots is limits.background_slots.
-	Background []BackgroundRun `json:"background,omitempty"`
-	// Builds: the build jobs that run now (see build.go), as Background.
-	Builds            []BackgroundRun `json:"builds,omitempty"`
+	Background        []BackgroundRun `json:"background,omitempty"`
 	BackgroundPending int             `json:"background_pending,omitempty"`
 	BackgroundSlots   int             `json:"background_slots"`
 	// BackgroundWaiting: the background jobs waiting for a slot, in run order.
 	BackgroundWaiting []BackgroundWait `json:"background_waiting,omitempty"`
+	// Builds: the build jobs that run now (see build.go), as Background; BuildsPending,
+	// BuildSlots and BuildsWaiting as their background counterparts; BuildsHeld: why the
+	// build lane holds its pending builds now ("quiet job X", "memory", ...).
+	Builds        []BackgroundRun  `json:"builds,omitempty"`
+	BuildsPending int              `json:"builds_pending,omitempty"`
+	BuildSlots    int              `json:"build_slots,omitempty"`
+	BuildsWaiting []BackgroundWait `json:"builds_waiting,omitempty"`
+	BuildsHeld    string           `json:"builds_held,omitempty"`
+	// Memory: what is claimed of the machine's memory (with a memory block).
+	Memory *MemoryClaims `json:"memory,omitempty"`
 	// The memory guard's latest reading while a step runs, and the job's floor.
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`

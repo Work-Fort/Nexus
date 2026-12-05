@@ -635,3 +635,24 @@ type BuildRun struct {
 
 // ArtifactsDir is the name of a build job's artifact directory under its results directory.
 const ArtifactsDir = "artifacts"
+
+// MemoryClaims is what is claimed of the machine's memory now, in GiB.
+type MemoryClaims struct {
+	CapacityGiB float64 `json:"capacity_gib"`
+	ReservedGiB float64 `json:"reserved_gib"`
+	UsableGiB   float64 `json:"usable_gib"`
+	// Main: the job that holds the main lane's claim, or "baseline"; MainGiB its claim.
+	Main    string  `json:"main"`
+	MainGiB float64 `json:"main_gib"`
+	// Builds: the builds that run and BuildsGiB what they claim.
+	Builds    int     `json:"builds"`
+	BuildsGiB float64 `json:"builds_gib"`
+	// KeptGiB: what the kept workspaces hold (removed, oldest first, when a job needs it);
+	// Workspaces counts every workspace.
+	KeptGiB    float64 `json:"kept_gib"`
+	Workspaces int     `json:"workspaces"`
+	FreeGiB    float64 `json:"free_gib"`
+	// ModelsPoolGiB and BuildsPoolGiB: the pools (0: none).
+	ModelsPoolGiB float64 `json:"models_pool_gib,omitempty"`
+	BuildsPoolGiB float64 `json:"builds_pool_gib,omitempty"`
+}
