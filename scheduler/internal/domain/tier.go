@@ -45,7 +45,22 @@ const (
 const (
 	MoveRetire = "retire" // fast disk to cold storage
 	MoveStage  = "stage"  // cold storage to fast disk
+	MoveIntake = "intake" // a peer's fast disk to cold storage here (the peer's retire)
 )
+
+// MoveVerb says what a move did, in words: "retired to cold storage", "retired to store's cold
+// storage", "staged on the fast disk", "taken into cold storage from laptop".
+func MoveVerb(m ModelMove) string {
+	switch {
+	case m.Direction == MoveStage:
+		return "staged on the fast disk"
+	case m.Direction == MoveIntake:
+		return "taken into cold storage from " + m.Peer
+	case m.Peer != "":
+		return "retired to " + m.Peer + "'s cold storage"
+	}
+	return "retired to cold storage"
+}
 
 // DiskTiering is config disk.tiering.
 type DiskTiering struct {
@@ -64,6 +79,13 @@ type DiskTiering struct {
 	// Sources are the peer machines a model may be staged from, tried in order after this
 	// machine's cold storage.
 	Sources []TierSourceCfg
+	// ColdPeer, when its Peer is set, is cold storage on a peer instead of ColdRoot: a retire has
+	// the peer take the unit (the peer copies it from this machine's fast root, which must be
+	// served, and checks it), and it is the first source a unit is staged from. Its Root is cold.
+	ColdPeer TierSourceCfg
+	// AcceptInto are the peers whose retires this machine's cold root takes (README, "Cold storage
+	// on a peer"). Empty: none.
+	AcceptInto []TierIntakeCfg
 	// Keep lists paths under the fast root (the baseline server's models, which the daemon cannot
 	// know) that are never retired; each maps to its unit by the unit rule. An absolute path under
 	// the fast root is the same as that path relative to it.
@@ -83,6 +105,15 @@ type TierSourceCfg struct {
 	// TimeoutMin is how long a copy of one unit may run (default 720); StallMin how long the
 	// staging directory may stay the same size before the copy is killed (default 10).
 	TimeoutMin, StallMin int
+}
+
+// TierIntakeCfg is one entry of disk.tiering.accept_into: a peer whose retires this machine's
+// cold root takes. The copy reads the peer's fast root (Root is "fast"), so it is a source's
+// settings; From lists the addresses the peer's calls come from (the entries of
+// peers.accept_workers_from's syntax): the peer is known by them alone.
+type TierIntakeCfg struct {
+	TierSourceCfg
+	From []string
 }
 
 // Timeout and Stall are the two limits with their defaults.
@@ -118,32 +149,80 @@ func (c TierSourceCfg) ExpandCopy(vars map[string]string) []string {
 
 func validTierSources(list []TierSourceCfg) error {
 	for i, c := range list {
-		at := fmt.Sprintf("disk.tiering.sources[%d]", i)
-		if c.Peer == "" {
-			return fmt.Errorf("%s.peer: name a peer of peers.list", at)
+		if err := validTierSource(fmt.Sprintf("disk.tiering.sources[%d]", i), c); err != nil {
+			return err
 		}
-		if c.Root != "cold" && c.Root != "fast" {
-			return fmt.Errorf("%s.root: cold or fast, the root of the peer to read", at)
+	}
+	return nil
+}
+
+// UsesPeerHost reports whether the copy command names {peer_host}.
+func (c TierSourceCfg) UsesPeerHost() bool {
+	for _, w := range c.Copy {
+		if strings.Contains(w, "{peer_host}") {
+			return true
 		}
-		if c.TimeoutMin < 0 || c.StallMin < 0 {
-			return fmt.Errorf("%s: timeout_min and stall_min are minutes, not negative", at)
+	}
+	return false
+}
+
+// validTierSource checks one peer's copy settings; at is the key it is under.
+func validTierSource(at string, c TierSourceCfg) error {
+	if c.Peer == "" {
+		return fmt.Errorf("%s.peer: name a peer of peers.list", at)
+	}
+	if c.Root != "cold" && c.Root != "fast" {
+		return fmt.Errorf("%s.root: cold or fast, the root of the peer to read", at)
+	}
+	if c.TimeoutMin < 0 || c.StallMin < 0 {
+		return fmt.Errorf("%s: timeout_min and stall_min are minutes, not negative", at)
+	}
+	if err := validTierMount(c.Copy); err != nil || len(c.Copy) == 0 {
+		if err == nil {
+			err = fmt.Errorf("disk.tiering.mount_command: a copy command is needed")
 		}
-		if err := validTierMount(c.Copy); err != nil || len(c.Copy) == 0 {
-			if err == nil {
-				err = fmt.Errorf("disk.tiering.mount_command: a copy command is needed")
+		return fmt.Errorf("%s.copy: %s", at, strings.TrimPrefix(err.Error(), "disk.tiering.mount_command: "))
+	}
+	known := map[string]bool{}
+	for _, v := range CopyVars {
+		known[v] = true
+	}
+	for _, w := range c.Copy {
+		for _, m := range copyVarRe.FindAllStringSubmatch(w, -1) {
+			if !known[m[1]] {
+				return fmt.Errorf("%s.copy: {%s} is not a variable (%s)", at, m[1], strings.Join(CopyVars, ", "))
 			}
-			return fmt.Errorf("%s.copy: %s", at, strings.TrimPrefix(err.Error(), "disk.tiering.mount_command: "))
 		}
-		known := map[string]bool{}
-		for _, v := range CopyVars {
-			known[v] = true
+	}
+	return nil
+}
+
+// validAcceptInto checks disk.tiering.accept_into: each peer once, a copy command, and the
+// addresses its calls come from, which no two entries share.
+func validAcceptInto(list []TierIntakeCfg) error {
+	peers, from := map[string]bool{}, map[string]string{}
+	for i, c := range list {
+		at := fmt.Sprintf("disk.tiering.accept_into[%d]", i)
+		c.Root = "fast"
+		if err := validTierSource(at, c.TierSourceCfg); err != nil {
+			return err
 		}
-		for _, w := range c.Copy {
-			for _, m := range copyVarRe.FindAllStringSubmatch(w, -1) {
-				if !known[m[1]] {
-					return fmt.Errorf("%s.copy: {%s} is not a variable (%s)", at, m[1], strings.Join(CopyVars, ", "))
-				}
+		if peers[c.Peer] {
+			return fmt.Errorf("%s.peer: %q is listed twice", at, c.Peer)
+		}
+		peers[c.Peer] = true
+		if len(c.From) == 0 {
+			return fmt.Errorf("%s.from: the addresses the peer's calls come from (the connection's address, as peers.accept_workers_from lists them) are needed", at)
+		}
+		for _, e := range c.From {
+			key, err := AllowKey(e)
+			if err != nil {
+				return fmt.Errorf("%s.from: %w", at, err)
 			}
+			if other, ok := from[key]; ok && other != c.Peer {
+				return fmt.Errorf("%s.from: %s is also an address of %s: a call must name one peer", at, e, other)
+			}
+			from[key] = c.Peer
 		}
 	}
 	return nil
@@ -167,6 +246,9 @@ type TierPlan struct {
 	Baseline         ModelsMount
 	Serve            []string
 	Sources          []TierSourceCfg
+	// ColdPeer is set when cold storage is on a peer (Cold and ColdVol are then empty).
+	ColdPeer   *TierSourceCfg
+	AcceptInto []TierIntakeCfg
 }
 
 // Tier returns the roots and volumes tiering works on; ok is false when it is off or the
@@ -182,7 +264,8 @@ func (d DiskSettings) Tier() (TierPlan, bool) {
 // be previewed; ok is false when the two roots are not both configured with a volume.
 func (d DiskSettings) TierPlan() (TierPlan, bool) {
 	var p TierPlan
-	if d.Tiering.FastRoot == "" || d.Tiering.ColdRoot == "" {
+	remote := d.Tiering.ColdPeer.Peer != ""
+	if d.Tiering.FastRoot == "" || (d.Tiering.ColdRoot == "") == !remote {
 		return p, false
 	}
 	find := func(name string) (DiskRoot, DiskVolume, bool) {
@@ -196,13 +279,20 @@ func (d DiskSettings) TierPlan() (TierPlan, bool) {
 	}
 	var ok1, ok2 bool
 	p.Fast, p.FastVol, ok1 = find(d.Tiering.FastRoot)
-	p.Cold, p.ColdVol, ok2 = find(d.Tiering.ColdRoot)
+	if remote {
+		c := d.Tiering.ColdPeer
+		c.Root = "cold"
+		p.ColdPeer, ok2 = &c, true
+	} else {
+		p.Cold, p.ColdVol, ok2 = find(d.Tiering.ColdRoot)
+	}
 	p.Settle = d.Tiering.Settle()
 	p.MountCommand = d.Tiering.MountCommand
 	p.Keep = NormalizeKeep(p.Fast.Path, d.Tiering.Keep)
 	p.Baseline = d.BaselineModels
 	p.Serve = d.Tiering.Serve
 	p.Sources = d.Tiering.Sources
+	p.AcceptInto = d.Tiering.AcceptInto
 	return p, ok1 && ok2
 }
 
@@ -276,17 +366,27 @@ func (d DiskSettings) validateTiering() error {
 	if err != nil {
 		return err
 	}
-	c, err := root("cold_root", t.ColdRoot)
-	if err != nil {
-		return err
+	if t.ColdPeer.Peer != "" {
+		if err := validColdPeer(t); err != nil {
+			return err
+		}
+	} else {
+		c, err := root("cold_root", t.ColdRoot)
+		if err != nil {
+			return err
+		}
+		switch {
+		case f.Name == c.Name:
+			return fmt.Errorf("disk.tiering: fast_root and cold_root are the same root")
+		case f.Volume == c.Volume:
+			return fmt.Errorf("disk.tiering: the two roots are on the same volume %q, so moving a model frees nothing", f.Volume)
+		}
 	}
-	switch {
-	case f.Name == c.Name:
-		return fmt.Errorf("disk.tiering: fast_root and cold_root are the same root")
-	case f.Volume == c.Volume:
-		return fmt.Errorf("disk.tiering: the two roots are on the same volume %q, so moving a model frees nothing", f.Volume)
-	case t.SettleMin < 0 || t.SettleMin > MaxTierSettleMin:
+	if t.SettleMin < 0 || t.SettleMin > MaxTierSettleMin {
 		return fmt.Errorf("disk.tiering.settle_min: a number of minutes from 1 to %d (default %d)", MaxTierSettleMin, DefaultTierSettleMin)
+	}
+	if err := validAcceptInto(t.AcceptInto); err != nil {
+		return err
 	}
 	if err := validateKeep(f.Path, t.Keep); err != nil {
 		return err
@@ -300,6 +400,38 @@ func (d DiskSettings) validateTiering() error {
 		return err
 	}
 	return validTierMount(t.MountCommand)
+}
+
+// validColdPeer checks cold storage on a peer: instead of cold_root, never mounted here, and the
+// fast root served (the peer copies from it); this machine takes no peer's retires.
+func validColdPeer(t DiskTiering) error {
+	c := t.ColdPeer
+	c.Root = "cold"
+	served := map[string]bool{}
+	for _, r := range t.Serve {
+		served[r] = true
+	}
+	switch {
+	case t.ColdRoot != "":
+		return fmt.Errorf("disk.tiering: cold_root and cold are both set; cold storage is either a root here or a peer's")
+	case len(t.MountCommand) > 0:
+		return fmt.Errorf("disk.tiering.mount_command: cold storage is on a peer, so nothing is mounted here")
+	case served["cold"]:
+		return fmt.Errorf("disk.tiering.serve: cold storage is on a peer, so this machine has no cold root to serve")
+	case !served["fast"]:
+		return fmt.Errorf("disk.tiering.cold: the peer copies the units it takes from this machine's fast root, so disk.tiering.serve must include fast")
+	case len(t.AcceptInto) > 0:
+		return fmt.Errorf("disk.tiering.accept_into: cold storage is on a peer, so this machine takes no peer's retires")
+	}
+	if err := validTierSource("disk.tiering.cold", c); err != nil {
+		return err
+	}
+	for i, s := range t.Sources {
+		if s.Peer == c.Peer && s.Root == "cold" {
+			return fmt.Errorf("disk.tiering.sources[%d]: %s's cold root is cold storage already (disk.tiering.cold), which is asked first", i, c.Peer)
+		}
+	}
+	return nil
 }
 
 // validTierMount checks disk.tiering.mount_command: an argv with no empty word and no sudo.
@@ -586,6 +718,8 @@ type ModelMove struct {
 	// Skipped says why a retire did not go through (the cold copy differs, the check failed);
 	// the unit stayed where it was.
 	Skipped string `json:"skipped,omitempty"`
+	// Peer names the peer of a retire to its cold storage, or of an intake from it.
+	Peer string `json:"peer,omitempty"`
 }
 
 // Staging is what a job shows while its models are prepared: the job stays installing, with

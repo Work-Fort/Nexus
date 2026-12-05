@@ -9,10 +9,7 @@ import (
 
 // MoveLine says in one line what a model move was.
 func MoveLine(m domain.ModelMove) string {
-	verb := "retired to cold storage"
-	if m.Direction == domain.MoveStage {
-		verb = "staged on the fast disk"
-	}
+	verb := domain.MoveVerb(m)
 	if m.Skipped != "" {
 		return fmt.Sprintf("%s not %s: %s", m.Unit, verb, m.Skipped)
 	}

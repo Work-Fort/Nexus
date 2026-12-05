@@ -71,6 +71,16 @@ type tierer struct {
 	kw      []string
 	holds   map[string]*heldUnit
 
+	// intakes are the units peers asked this daemon to take into its cold root (tiering_intake.go);
+	// life is what ends them when the daemon stops, iwg waits for them.
+	imu     sync.Mutex
+	intakes map[string]*intakeRun
+	life    context.Context
+	iwg     sync.WaitGroup
+	// recoverPending: a removal begun before a stop was left alone because cold storage on a
+	// peer did not answer at start-up; it is resolved before the next move.
+	recoverPending bool
+
 	// mu serializes the moves: two lanes never retire or stage at once.
 	mu sync.Mutex
 }
@@ -81,8 +91,21 @@ func newTierer(cfg Config, d Deps, disk *diskWatch, changes *Changes) *tierer {
 	if !t.ok && !cfg.Policy.Disk.Tiering.Enabled {
 		t.plan, t.view = cfg.Policy.Disk.TierPlan()
 	}
-	t.cold = &coldSide{t: t}
+	if t.plan.ColdPeer != nil {
+		t.cold = &peerCold{peerSource: peerSource{t: t, cfg: *t.plan.ColdPeer}}
+	} else {
+		t.cold = &coldSide{t: t}
+	}
+	t.intakes = map[string]*intakeRun{}
 	return t
+}
+
+// coldWords names cold storage in a sentence: "cold storage", or "store's cold storage".
+func (t *tierer) coldWords() string {
+	if t.plan.ColdPeer != nil {
+		return t.plan.ColdPeer.Peer + "'s cold storage"
+	}
+	return "cold storage"
 }
 
 func (t *tierer) on() bool { return t != nil && t.ok }
@@ -334,11 +357,11 @@ func (t *tierer) record(ctx context.Context, job *domain.Job, mv domain.ModelMov
 	if mv.Skipped != "" || t.disk.note == nil {
 		return
 	}
-	verb := "retired to cold storage"
-	if mv.Direction == domain.MoveStage {
-		verb = "staged on the fast disk"
-	}
+	verb := domain.MoveVerb(mv)
 	body := map[string]any{"unit": mv.Unit, "direction": mv.Direction, "bytes": mv.Bytes, "seconds": mv.Seconds, "why": mv.Why}
+	if mv.Peer != "" {
+		body["peer"] = mv.Peer
+	}
 	if job != nil {
 		body["job"] = job.ID
 	}
@@ -385,7 +408,10 @@ func (t *tierer) status(ctx context.Context) *domain.TierStatus {
 	if !t.on() {
 		return nil
 	}
-	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Serves: append([]string{}, t.plan.Serve...), Sources: t.sourceNames(), Holds: t.heldList(), Recent: []domain.ModelMove{}}
+	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute), Mounts: len(t.plan.MountCommand) > 0, Serves: append([]string{}, t.plan.Serve...), Sources: t.sourceNames(), Holds: t.heldList(), Recent: []domain.ModelMove{}, Intakes: t.intakeList()}
+	if t.plan.ColdPeer != nil {
+		st.ColdPeer = t.plan.ColdPeer.Peer
+	}
 	t.fillUnits(ctx, st)
 	if text, ok, err := t.store.GetSetting(ctx, keyTierMoves); err == nil && ok {
 		_ = json.Unmarshal([]byte(text), &st.Recent)

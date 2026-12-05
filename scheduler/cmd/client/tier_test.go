@@ -64,3 +64,23 @@ func TestPrintDiskTierUnits(t *testing.T) {
 		t.Errorf("off:\n%s", off.String())
 	}
 }
+
+// With cold storage on a peer, the moves and the disk status name it; a peer's unit taken into
+// cold storage here is an intake.
+func TestColdOnAPeerLines(t *testing.T) {
+	if got := MoveLine(domain.ModelMove{Unit: "fam", Direction: domain.MoveRetire, Peer: "store", Bytes: 1 << 20, Seconds: 2}); got != "fam retired to store's cold storage, 1.0 MiB in 2 s" {
+		t.Errorf("retire: %q", got)
+	}
+	if got := MoveLine(domain.ModelMove{Unit: "fam", Direction: domain.MoveIntake, Peer: "laptop", Skipped: "busy"}); got != "fam not taken into cold storage from laptop: busy" {
+		t.Errorf("intake: %q", got)
+	}
+	st := &domain.DiskStatus{Enabled: true, Tiering: &domain.TierStatus{FastRoot: "models", ColdPeer: "store", SettleMin: 15,
+		Intakes: []domain.TierIntake{{Unit: "big", Peer: "laptop", State: domain.IntakeCopying, DoneBytes: 1 << 30, TotalBytes: 3 << 30}}}}
+	var b bytes.Buffer
+	printDisk(&b, st)
+	for _, want := range []string{"between models (fast) and store's cold storage (cold)", "big from laptop into cold storage: copying, 1.0 GiB of 3.0 GiB"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("missing %q in\n%s", want, b.String())
+		}
+	}
+}

@@ -2724,6 +2724,90 @@ peers:
   killed when it passes, when the staging directory stays the same size for `stall_min`, when the
   hold is lost, and when the peer stops answering heartbeats (three in a row). The staging
   shows on the job as before (`run.staging`, bytes copied).
+- **`{peer_host}`** is the peer's `link`. A copy command that uses it needs one: `config check`
+  refuses it otherwise, since the host of the peer's `url` may be a bridge on this machine.
+
+#### Cold storage on a peer
+
+A machine's cold storage may be another machine's cold disk. The machine without the disk names
+the peer in `disk.tiering.cold` instead of `cold_root`; the peer takes its retires with
+`disk.tiering.accept_into`. Every copy runs on the machine that owns the disk it writes to: the
+peer copies a unit from this machine's fast root with its own command and checks it, and this
+machine removes its copy only after the peer says it holds the unit.
+
+```yaml
+# laptop: its cold storage is on store
+disk:
+  tiering:
+    enabled: true
+    fast_root: models
+    serve: [fast]                      # store copies from here, and holds the unit while it does
+    cold:
+      peer: store
+      copy: [rsync, -a, "--files-from={files_from}", "{peer_host}:{src_root}/", "{dst_root}/"]   # to stage back
+peers:
+  accept_workers_from: [192.0.2.1]     # where store's calls come from
+  list:
+    - {name: store, url: "http://store:8377", link: 192.0.2.1}
+
+# store: holds the cold disk and takes laptop's retires
+disk:
+  tiering:
+    enabled: true
+    fast_root: models
+    cold_root: cold-models
+    serve: [cold]                      # laptop stages back from here
+    accept_into:
+      - peer: laptop
+        from: [192.0.2.2]              # where laptop's calls come from (the connection's address)
+        copy: [rsync, -a, "--files-from={files_from}", "{peer_host}:{src_root}/", "{dst_root}/"]
+        timeout_min: 720
+        stall_min: 10
+peers:
+  accept_workers_from: [192.0.2.2]
+  list:
+    - {name: laptop, url: "http://laptop:8377", link: 192.0.2.2}
+```
+
+- **Who asks.** The peer knows the machine that asks by `from` alone: the addresses its calls come
+  from, in the syntax of `peers.accept_workers_from`, each of which must also be in that list. The
+  peer's `url` and `link` are not used for this (a call that comes through a bridge on the peer has
+  a source address of its own). `config check` refuses an entry without `from`, a `from` address
+  that is not in `peers.accept_workers_from`, and two entries that share one.
+- **A retire.** At a step's disk check, as before, laptop reads the unit's files on its fast disk
+  for their sha256 and sends them to store (`POST /v1/tier/intakes`). store compares what its cold
+  storage has of the unit (never replaced; the same files are not copied again), checks its own
+  `min_free_gib`, and runs its `copy` against laptop's fast root (`{peer_host}` is laptop's link,
+  `{src_root}` laptop's fast root, `{dst_root}` a staging directory under store's cold root) while
+  it holds the unit on laptop. The files are checked against laptop's sums, never against what the
+  command says, put in place and recorded in store's manifest. laptop asks how it stands every few
+  seconds (`GET /v1/tier/intakes/ID`); when store says it holds the unit, and no file of it changed
+  on laptop meanwhile, laptop removes its copy in the usual two steps.
+- **Time.** A unit is read twice on laptop (for the sums, then by the copy command) and once more
+  on store after the copy (its check). On a disk of about 150 MB/s a 300 GB unit takes some 35
+  minutes to copy and as long again to check, and the step waits for it.
+- **One move at a time.** store takes a unit only while it moves nothing else; otherwise it
+  refuses at once (busy) and laptop leaves the unit. While store takes a unit its own stages and
+  retires wait behind it, as they do behind a local retire. Two machines whose cold storage is on
+  each other work, one move at a time: a retire to a peer that is busy leaves that unit.
+- **Failures.** When store cannot be asked, or its cold storage is not mounted, the step fails with
+  `disk_unavailable` and nothing moves. A unit store refuses (busy, a different copy, below its
+  minimum, an unreadable manifest) or whose copy or check fails stays on laptop, and the step fails
+  with `disk_low` naming store's reason, as a local retire does. store's `timeout_min` and
+  `stall_min` end a copy as for a stage-in. The stall guard watches the files grow, so a copy
+  command must not preallocate them (rsync's `--preallocate`). When store no longer knows the move
+  (it restarted) or does not answer three times in a row, laptop stops waiting, cancels it, and the
+  unit stays; store cancels a move laptop stopped asking about for two minutes. A unit store took
+  but laptop did not remove is found in store's cold storage at the next retire and only removed.
+- **Restarts.** Moves in progress are kept in memory. At start-up store removes what a copy it was
+  making left in its staging directory. laptop resolves a removal it had begun against store's
+  cold storage; when store does not answer then, the files are left and resolved before the next
+  move.
+- **Stage.** store's cold root is the first source a unit is staged from, as a peer source.
+- **What is shown.** laptop's moves say `retired to store's cold storage` (`peer` in the move),
+  and its disk status has `cold_peer`. store's moves have `direction: intake` and the peer, and its
+  `GET /v1/disk`, `nexus disk` and Disk tab list the units it is taking in
+  (`tiering.intakes`: state, bytes copied).
 
 ### The page
 

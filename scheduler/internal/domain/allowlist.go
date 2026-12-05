@@ -42,6 +42,19 @@ func ParseAllowEntry(s string) (addr netip.Addr, name string, err error) {
 	return netip.Addr{}, strings.TrimSuffix(strings.ToLower(s), "."), nil
 }
 
+// AllowKey is an allowlist entry in one spelling (an address, or a host name in lower case), so
+// that two lists can be compared entry by entry.
+func AllowKey(s string) (string, error) {
+	a, name, err := ParseAllowEntry(s)
+	if err != nil {
+		return "", err
+	}
+	if name != "" {
+		return name, nil
+	}
+	return a.String(), nil
+}
+
 // Allowlist decides whether a source address may act: it equals a listed IP address, or it is
 // among the current addresses of a listed host name. A name's addresses are cached for a short
 // time; a source that is not in the cached set makes one fresh lookup before it is refused, so

@@ -4,7 +4,7 @@
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant
 // running: the Gufo figure shut and open, the GPU row with live values and "clocks unreadable"),
-// t-tier (tiering, 1440 and 390, light and dark: t-tier-1-staging, the view of a job whose models are being copied back from cold storage, with the note and the bytes copied; t-tier-2-moves, the same job done, with the Models moved table; t-tier-3-disk, the Disk tab with the tiering panel, its unit table (retire order, last use, a unit a peer holds for staging) and recent moves; t-tier-4-missing, a job whose model is on neither disk, failed with model_missing; t-tier-5-preview, the Disk tab with tiering off: the units in retire order and the kept ones with their reason), // t-engstates (engine states, 1440 and 390, light and dark: t-engstates-1-list, the States page with the Engine states panel: a verified state, a state whose image is not on the machine marked as a problem with its reason open, and the note that they are for jobs and never run while the queue is idle; t-engstates-1b-verifying, the same list with one state's Verify request held: its mark reads "not verified"; t-engstates-2-edit, the editor open; t-engstates-3-remove, the removal confirmation saying one queued job keeps its settings; t-engstates-4-submit, the submit page with a state picked, an override, and the resolved settings and command line; t-engstates-5-job, a queued job's view with the state, its version, the overrides and the note that the state changed after it was queued; t-engstates-6-history, the History row with the state's name), f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden), s-engine (a job on the llama-server engine, 1440 and 390, light and dark: s-engine-1-queue, the queue page while the job runs: "Gufo stopped", "llama-server running for job ..." with the image tag and a green health dot, and a second engine job pending with its flags; s-engine-2-job, that job's view with Engine as the server fact, the flags with the model paths relative to the models root, the engine image and the engine's command line), s-engine-env (a job on an engine configured by environment variables, 1440 and 390, light and dark: s-engine-env-1-queue, the queue page while the job runs: "Gufo stopped", "env-engine running for job ..." with the tag and a health dot, the pending row with models_dir and NAME=value settings, and "1 server change ahead"; s-engine-env-2-job, the job view with Engine as the server fact (models_dir and the NAME=value settings), the read-only mounts, the served model name, the image, and the variables the engine runs with; s-engine-env-3-submit, the submit page with the help and the example button for each configured engine), s-engine-stop (an engine's container that outlives its unit, 1440 and 390, light and dark: s-engine-stop-1-forced, the job view with Engine stop saying the container survived podman stop and was removed by force, with its name; s-engine-stop-2-halt, the queue page halted with engine_stop_failed, the container named and the note that Gufo was not started; s-engine-stop-3-failed-job, that job's view with Engine stop in the error colour; s-engine-stop-4-removal-listed, the queue page after the halt was cleared, with the Gufo card listing the container the queue removed), s-history-engine-stop (the History list with one job each for a failed, a forced and a clean engine stop and a plain done job: engine stop failed in the error colour, engine forced to stop in the warning colour, nothing for the others). s-engine-config (a job on an engine that reads its settings from a rendered YAML file, 1440 and 390, light and dark: s-engine-config-1-job, the job view with the Config file tab open: the merged settings as the container read them, the model path under the models mount, and the sha256 that is part of the variant; s-engine-config-2-submit, the submit page with the help and the example for the engine).
+// t-tier (tiering, 1440 and 390, light and dark: t-tier-1-staging, the view of a job whose models are being copied back from cold storage, with the note and the bytes copied; t-tier-2-moves, the same job done, with the Models moved table; t-tier-3-disk, the Disk tab with the tiering panel, its unit table (retire order, last use, a unit a peer holds for staging) and recent moves; t-tier-4-missing, a job whose model is on neither disk, failed with model_missing; t-tier-5-preview, the Disk tab with tiering off: the units in retire order and the kept ones with their reason; t-tier-6-cold-peer, the Disk tab of a machine whose cold storage is on a peer, after a step's disk check retired a unit to it; t-tier-7-intake, the peer's Disk tab while it copies the unit, and t-tier-8-intake-done, after), // t-engstates (engine states, 1440 and 390, light and dark: t-engstates-1-list, the States page with the Engine states panel: a verified state, a state whose image is not on the machine marked as a problem with its reason open, and the note that they are for jobs and never run while the queue is idle; t-engstates-1b-verifying, the same list with one state's Verify request held: its mark reads "not verified"; t-engstates-2-edit, the editor open; t-engstates-3-remove, the removal confirmation saying one queued job keeps its settings; t-engstates-4-submit, the submit page with a state picked, an override, and the resolved settings and command line; t-engstates-5-job, a queued job's view with the state, its version, the overrides and the note that the state changed after it was queued; t-engstates-6-history, the History row with the state's name), f-* (the background row with no usable progress and with a size), g-long-history (125 finished jobs), k-* (the server journal line: load, no load, error), m-states (the 8 real state documents in e2e/fixtures/states with qwen27b-4x installed: the States tab, with one state's detail open, and at 1000 wide, and with the Apply confirmation open), n-halt-cleared (the note after "Clear the halt"), o-timeout-detail (the job view of a job stopped by its time limit), p-fixed-clocks (the GPU row with sclk and mclk fixed), m-states-1000 (the States tab at 1000 wide, the four actions two and two), q-reservation (a reservation of the main lane, at 1440 and 390, light and dark: q-reservation-1-active, one owner's job running and another owner's jobs waiting (a main-lane and a background one, the lane holds background); q-reservation-2-grace, the grace countdown after the owner's job is done; q-reservation-3-form, the reserve form open), r-disk (the Disk tab and the queue page's disk line, 1440 and 390, light and dark: r-disk-1-tab, root 1.8 TiB with 44 GiB free (low) and cold 7.3 TiB, models of 4 to 400 GiB with 2 to 4 variants each, one model open to its variants, and the cold root's 256 GiB of partials open; r-disk-2-queue-line, the queue page with the low-disk line; r-disk-3-reserve-form, the reserve form at 1440 only, for the Note's width; r-disk-4-tab-cold-not-mounted and r-disk-5-queue-line-cold-not-mounted, the same with the cold volume not mounted: muted "not mounted", no numbers, its root hidden), s-engine (a job on the llama-server engine, 1440 and 390, light and dark: s-engine-1-queue, the queue page while the job runs: "Gufo stopped", "llama-server running for job ..." with the image tag and a green health dot, and a second engine job pending with its flags; s-engine-2-job, that job's view with Engine as the server fact, the flags with the model paths relative to the models root, the engine image and the engine's command line), s-engine-env (a job on an engine configured by environment variables, 1440 and 390, light and dark: s-engine-env-1-queue, the queue page while the job runs: "Gufo stopped", "env-engine running for job ..." with the tag and a health dot, the pending row with models_dir and NAME=value settings, and "1 server change ahead"; s-engine-env-2-job, the job view with Engine as the server fact (models_dir and the NAME=value settings), the read-only mounts, the served model name, the image, and the variables the engine runs with; s-engine-env-3-submit, the submit page with the help and the example button for each configured engine), s-engine-stop (an engine's container that outlives its unit, 1440 and 390, light and dark: s-engine-stop-1-forced, the job view with Engine stop saying the container survived podman stop and was removed by force, with its name; s-engine-stop-2-halt, the queue page halted with engine_stop_failed, the container named and the note that Gufo was not started; s-engine-stop-3-failed-job, that job's view with Engine stop in the error colour; s-engine-stop-4-removal-listed, the queue page after the halt was cleared, with the Gufo card listing the container the queue removed), s-history-engine-stop (the History list with one job each for a failed, a forced and a clean engine stop and a plain done job: engine stop failed in the error colour, engine forced to stop in the warning colour, nothing for the others). s-engine-config (a job on an engine that reads its settings from a rendered YAML file, 1440 and 390, light and dark: s-engine-config-1-job, the job view with the Config file tab open: the merged settings as the container read them, the model path under the models mount, and the sha256 that is part of the variant; s-engine-config-2-submit, the submit page with the help and the example for the engine).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -1095,6 +1095,79 @@ test("screens start_after", async ({ browser }) => {
     }
   } finally {
     await s.stop();
+  }
+});
+
+test("screens tiering cold-on-peer", async ({ browser }) => {
+  test.setTimeout(300_000);
+  mkdirSync(shots, { recursive: true });
+  // two machines: laptop's cold storage is on store; a step on laptop whose disk check fails
+  // retires a unit to store, which copies it from laptop's fast root with its own command
+  const store = await Daemon.create({ tier: true, name: "store" });
+  const laptop = await Daemon.create({ tier: true, name: "laptop" });
+  const copy = `[fakecopy, "{files_from}", "{src_root}", "{dst_root}"]`;
+  const peers = (name: string, url: string) => `peers:\n  accept_workers_from: [127.0.0.1]\n  list:\n    - {name: ${name}, url: "${url}"}\n`;
+  const tieringLine = /  tiering: \{.*\}\npeers:\n  accept_workers_from: \[127\.0\.0\.1\]\n/;
+  const shotsOf = async (d: Daemon, name: string, fn: (p: import("@playwright/test").Page) => Promise<void>) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(d.url + "/ui/#/disk");
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await fn(page);
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  try {
+    await store.reconfigure((c) =>
+      c.replace(tieringLine, `  tiering: {enabled: true, fast_root: models, cold_root: cold-models, serve: [cold, fast], accept_into: [{peer: laptop, from: [127.0.0.1], copy: ${copy}}]}\n` + peers("laptop", laptop.url)),
+    );
+    // laptop's fast volume is 2 MiB short of what a step needs (its free space follows the files)
+    const want = Math.ceil(100.1 * 2 ** 30);
+    const free = JSON.parse(readFileSync(join(laptop.dir, "machine", "disk_free.json"), "utf8"));
+    free[`${laptop.dir}/vol-fast`] = { size_bytes: want + 7 * 2 ** 20, dir: `${laptop.dir}/fast-models` };
+    writeFileSync(join(laptop.dir, "machine", "disk_free.json"), JSON.stringify(free));
+    const old = new Date(Date.now() - 2 * 86_400_000); // unchanged for longer than settle_min
+    for (const f of ["example-model-mini/Example-Model-Mini-Q4_K_M.gguf", "bge-m3/model.safetensors"]) utimesSync(join(laptop.dir, "fast-models", f), old, new Date(old.getTime() + (f.startsWith("bge") ? 60_000 : 0)));
+    await laptop.reconfigure((c) => c.replace(tieringLine, `  tiering: {enabled: true, fast_root: models, serve: [fast], cold: {peer: store, copy: ${copy}}}\n` + peers("store", store.url)));
+    const holdRun = join(store.dir, "machine", "hold.run");
+    writeFileSync(holdRun, ""); // store's copy waits, so the move is seen while it runs
+    await laptop.submit({ id: "needs-room", owner: "kaz", priority: 5, steps: [{ tool: "build", disk: { volume: "fast", expect_gib: 0.1 }, args: ["exp1"] }] });
+    await expect(async () => {
+      const d = await store.api("GET", "/v1/disk");
+      expect(d.tiering.intakes?.[0]?.state).toBe("copying");
+    })
+      .toPass({ timeout: 30_000 })
+      .catch(async (e) => {
+        const job = await laptop.api("GET", "/v1/jobs/needs-room");
+        const disk = await laptop.api("GET", "/v1/disk");
+        throw new Error(`${e}\nlaptop's job: ${JSON.stringify({ state: job.state, error: job.error, detail: job.run?.error_detail, moves: job.run?.moves })}\nlaptop's tiering: ${JSON.stringify(disk.tiering)}`);
+      });
+    await shotsOf(store, "t-tier-7-intake", async (p) => {
+      await expect(p.locator("[data-field='tiering-intake'][data-state='copying']")).toContainText("example-model-mini from laptop into cold storage: copying");
+    });
+    unlinkSync(holdRun);
+    await laptop.waitJob("needs-room", "done");
+    await shotsOf(laptop, "t-tier-6-cold-peer", async (p) => {
+      const card = p.locator("[data-card='disk-tiering']");
+      await expect(card).toContainText("models → store's cold storage");
+      await expect(card.locator("[data-field='tiering-words']")).toContainText("Cold storage is on store");
+      await expect(card.locator("tr[data-move='example-model-mini'][data-direction='retire']")).toContainText("retired to store's cold storage");
+    });
+    await shotsOf(store, "t-tier-8-intake-done", async (p) => {
+      const card = p.locator("[data-card='disk-tiering']");
+      await expect(card.locator("[data-field='tiering-intake'][data-state='done']")).toContainText("example-model-mini from laptop into cold storage: done");
+      await expect(card.locator("tr[data-move='example-model-mini'][data-direction='intake']")).toContainText("taken into cold storage from laptop");
+    });
+    expect(existsSync(join(store.dir, "cold-models", "example-model-mini", "Example-Model-Mini-Q4_K_M.gguf"))).toBe(true);
+    expect(existsSync(join(laptop.dir, "fast-models", "example-model-mini"))).toBe(false);
+  } finally {
+    await laptop.stop();
+    await store.stop();
   }
 });
 

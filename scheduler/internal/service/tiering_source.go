@@ -103,7 +103,8 @@ type coldStore interface {
 // coldPut makes the cold store hold unit u of the fast root (fast: the fast root's files by
 // path), checked; skipped says why it does not, and then nothing of the unit has changed on the
 // fast root. What the store holds already is compared with the fast copy and never replaced.
-type coldPut func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) (skipped string)
+// abort, when set, is the code that ends the whole retire (the store cannot be used at all).
+type coldPut func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) (skipped, abort string)
 
 // coldSide is cold storage on this machine: the source of a stage-in and the place a retire
 // moves to. A volume that is not mounted is mounted by the configured command, once, when there
@@ -157,8 +158,8 @@ func (c *coldSide) forRetire(ctx context.Context) (coldPut, error) {
 		return nil, err
 	}
 	cold := filesByRel(files)
-	return func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) string {
-		return c.put(ctx, u, fast, cold, progress)
+	return func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) (string, string) {
+		return c.put(ctx, u, fast, cold, progress), ""
 	}, nil
 }
 
@@ -176,6 +177,13 @@ func (c *coldSide) peek(ctx context.Context) ([]domain.TierFile, bool) {
 
 func (c *coldSide) dropLeftovers(ctx context.Context, files []domain.TierFile) {
 	t, root := c.t, c.t.plan.Cold.Path
+	// a peer's unit that this daemon was taking in when it stopped (an intake) left its staging
+	if n, err := t.mover.DirBytes(ctx, path.Join(root, stageDir)); err == nil && n > 0 {
+		t.log.Warn("tiering recovery: removing what an unfinished copy from a peer left", "entry", stageDir, "root", root, "bytes", n)
+		if err := t.mover.Remove(ctx, root, stageDir); err != nil {
+			t.log.Warn("tiering recovery: could not remove", "entry", stageDir, "error", errText(err))
+		}
+	}
 	for _, f := range domain.TierLeftovers(files) {
 		if _, kind, _ := domain.TierLeftover(f.Rel); kind != domain.TierSuffixTmp {
 			continue
@@ -187,10 +195,58 @@ func (c *coldSide) dropLeftovers(ctx context.Context, files []domain.TierFile) {
 	}
 }
 
-// put copies what cold storage lacks of the unit (hashed while it is read, once), checks it
-// against those sums, puts it in place and records it in the manifest. What cold storage has
-// already is compared with the fast copy and never replaced.
+// put copies what cold storage lacks of the unit from the fast root (hashed while it is read,
+// once), checks it against those sums, puts it in place and records it in the manifest. What
+// cold storage has already is compared with the fast copy and never replaced.
 func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[string]domain.TierFile, progress func(int64)) (skipped string) {
+	t := c.t
+	p := t.plan
+	src := putSource{
+		file: func(r string) domain.TierFile { return fast[r] },
+		sums: func(ctx context.Context, rels []string) ([]domain.TierSum, string) {
+			fs, err := t.mover.Sums(ctx, p.Fast.Path, rels)
+			if err != nil {
+				return nil, "the fast copy could not be read: " + errText(err)
+			}
+			return fs, ""
+		},
+		copy: func(ctx context.Context, rels []string, bytes int64, progress func(int64)) ([]domain.TierSum, error) {
+			stop := t.watchCopy(ctx, t.tmpBytes(p.Cold.Path, rels), bytes, progress, nil, nil)
+			defer stop()
+			return t.mover.Copy(ctx, domain.CopyRequest{SrcRoot: p.Fast.Path, DstRoot: p.Cold.Path, Rels: rels, Hash: true})
+		},
+		nocow: func(ctx context.Context) []string {
+			nocow, _ := t.mover.NoCowDirs(ctx, p.Fast.Path, unitDirs(u))
+			return nocow
+		},
+	}
+	_, why := c.putWith(ctx, u, src, cold, progress)
+	return why
+}
+
+// putSource is where the files of a unit that cold storage takes come from: this machine's fast
+// root, or a peer's (an intake). file gives a file's size and link; sums the sums of files that
+// cold storage has already (why, when they cannot be had); copy copies files to their temporary
+// names under the cold root and returns the sums to check them against (never the copy tool's
+// word); nocow the directories that have the no-copy-on-write attribute at the source.
+type putSource struct {
+	file  func(rel string) domain.TierFile
+	sums  func(ctx context.Context, rels []string) ([]domain.TierSum, string)
+	copy  func(ctx context.Context, rels []string, bytes int64, progress func(int64)) ([]domain.TierSum, error)
+	nocow func(ctx context.Context) []string
+}
+
+// Codes of a put that did not go through, for an intake's answer.
+const (
+	putFailed   = "failed"   // the copy or its check failed, or a file could not be read
+	putManifest = "manifest" // the manifest cannot be read or written
+)
+
+// putWith makes cold storage hold the unit from src: what it has already is compared and never
+// replaced, the rest is copied, checked, put in place and recorded in the manifest. code and why
+// are "" when it holds the unit now; code is IntakeDiffers, disk_low, disk_unavailable,
+// putManifest or putFailed otherwise.
+func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource, cold map[string]domain.TierFile, progress func(int64)) (code, why string) {
 	t := c.t
 	p := t.plan
 	const differs = "cold storage has a different copy of it, which is never replaced"
@@ -198,7 +254,7 @@ func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[st
 	store := c.manifests()
 	man, err := store.Read(ctx, u.Model())
 	if err != nil {
-		return "its manifest in cold storage cannot be read, so it is left alone: " + errText(err)
+		return putManifest, "its manifest in cold storage cannot be read, so it is left alone: " + errText(err)
 	}
 	if man == nil {
 		man = domain.NewManifest(u.Model())
@@ -206,23 +262,24 @@ func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[st
 	var present, absent []string
 	var absentBytes int64
 	for _, r := range u.Files {
+		f := src.file(r)
 		if cf, ok := cold[r]; ok {
-			if cf.Size != fast[r].Size || cf.Link != fast[r].Link {
-				return differs
+			if cf.Size != f.Size || cf.Link != f.Link {
+				return domain.IntakeDiffers, differs
 			}
 			present = append(present, r)
 		} else {
 			absent = append(absent, r)
-			absentBytes += fast[r].Size
+			absentBytes += f.Size
 		}
 	}
 	var sums []domain.TierSum
 	if len(present) > 0 {
-		// the fast copy is read for its sums; cold storage's files are taken from the manifest
-		// when their sizes match it, and read when they do not
-		fs, err := t.mover.Sums(ctx, p.Fast.Path, present)
-		if err != nil {
-			return "the fast copy could not be read: " + errText(err)
+		// the source's sums; cold storage's files are taken from the manifest when their sizes
+		// match it, and read when they do not
+		fs, why := src.sums(ctx, present)
+		if why != "" {
+			return putFailed, why
 		}
 		want := map[string]domain.TierSum{}
 		var unknown []string
@@ -237,7 +294,7 @@ func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[st
 		if len(unknown) > 0 {
 			cs, err := t.mover.Sums(ctx, p.Cold.Path, unknown)
 			if err != nil {
-				return "cold storage's copy could not be read: " + errText(err)
+				return putFailed, "cold storage's copy could not be read: " + errText(err)
 			}
 			for _, s := range cs {
 				want[s.Rel] = s
@@ -245,7 +302,7 @@ func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[st
 		}
 		for _, f := range fs {
 			if !f.Same(want[f.Rel]) {
-				return differs
+				return domain.IntakeDiffers, differs
 			}
 		}
 		sums = append(sums, fs...)
@@ -253,37 +310,34 @@ func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[st
 	if len(absent) > 0 {
 		cf, code, detail := t.free(ctx, p.ColdVol)
 		if code != "" {
-			return detail
+			return code, detail
 		}
 		if cf-absentBytes < floorBytes(p.ColdVol) {
-			return fmt.Sprintf("cold storage would be left with %s GiB, below its %s GiB minimum", gib(cf-absentBytes), domain.FmtGiB(p.ColdVol.MinFreeGiB))
+			return domain.CodeDiskLow, fmt.Sprintf("cold storage would be left with %s GiB, below its %s GiB minimum", gib(cf-absentBytes), domain.FmtGiB(p.ColdVol.MinFreeGiB))
 		}
-		stop := t.watchCopy(ctx, t.tmpBytes(p.Cold.Path, absent), absentBytes, progress, nil, nil)
-		got, cerr := t.mover.Copy(ctx, domain.CopyRequest{SrcRoot: p.Fast.Path, DstRoot: p.Cold.Path, Rels: absent, Hash: true})
-		stop()
+		got, cerr := src.copy(ctx, absent, absentBytes, progress)
 		if cerr != nil {
 			if ctx.Err() != nil {
-				return "stopped"
+				return putFailed, "stopped"
 			}
 			t.dropTmp(ctx, p.Cold.Path, absent)
-			return "the copy failed: " + errText(cerr)
+			return putFailed, "the copy failed: " + errText(cerr)
 		}
 		reason, err := t.place(ctx, p.Cold.Path, absent, sumsByRel(got))
 		if err != nil {
-			return "stopped"
+			return putFailed, "stopped"
 		}
 		if reason != "" {
-			return reason
+			return putFailed, reason
 		}
 		sums = append(sums, got...)
 	}
 	// which directories have the no-copy-on-write attribute is kept with the sums
-	nocow, _ := t.mover.NoCowDirs(ctx, p.Fast.Path, unitDirs(u))
-	man.Apply(u, sums, nocow)
+	man.Apply(u, sums, src.nocow(ctx))
 	if err := store.Write(ctx, man); err != nil {
-		return "it is in cold storage but its manifest could not be written: " + errText(err)
+		return putManifest, "it is in cold storage but its manifest could not be written: " + errText(err)
 	}
-	return ""
+	return "", ""
 }
 
 func (c *coldSide) Fetch(ctx context.Context, u domain.TierUnit, rels []string, dstRoot string, nocow []string, hash bool, progress func(int64)) ([]domain.TierSum, error) {

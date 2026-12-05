@@ -336,6 +336,11 @@ type DiskStatus struct {
 type TierStatus struct {
 	FastRoot string `json:"fast_root"`
 	ColdRoot string `json:"cold_root"`
+	// ColdPeer names the peer whose cold storage this machine's is (ColdRoot is then empty).
+	ColdPeer string `json:"cold_peer,omitempty"`
+	// Intakes are the units peers have asked this daemon to take into its cold root, while they
+	// run and for a short time after.
+	Intakes []TierIntake `json:"intakes,omitempty"`
 	// SettleMin is how many minutes a unit must be unchanged before it is retired.
 	SettleMin int `json:"settle_min"`
 	// Mounts is set when a mount command is configured for cold storage.

@@ -29,6 +29,7 @@ func (s *Service) StartReadings(ctx context.Context) {
 	if s.readingsOn.Swap(true) {
 		return
 	}
+	s.runner.tier.setLife(ctx) // a peer's move into cold storage here ends with the readings
 	loop := func(every func() time.Duration, read func(context.Context)) {
 		s.readingsWG.Go(func() {
 			for {
@@ -52,7 +53,7 @@ func (s *Service) StartReadings(ctx context.Context) {
 
 // WaitReadings blocks until the refreshers started by StartReadings have returned. Cancel
 // their context first; the store may be closed once this returns.
-func (s *Service) WaitReadings() { s.readingsWG.Wait() }
+func (s *Service) WaitReadings() { s.readingsWG.Wait(); s.runner.tier.waitIntakes() }
 
 // RefreshReadings makes every reading once, now. The refreshers do it in the background;
 // this is for a caller that has to see the machine as it is (a test).

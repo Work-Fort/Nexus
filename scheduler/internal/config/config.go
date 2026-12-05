@@ -520,6 +520,21 @@ type Config struct {
 				TimeoutMin int      `koanf:"timeout_min"`
 				StallMin   int      `koanf:"stall_min"`
 			} `koanf:"sources"`
+			// Cold: cold storage on a peer instead of cold_root (README, "Cold storage on a peer").
+			Cold struct {
+				Peer       string   `koanf:"peer"`
+				Copy       []string `koanf:"copy"`
+				TimeoutMin int      `koanf:"timeout_min"`
+				StallMin   int      `koanf:"stall_min"`
+			} `koanf:"cold"`
+			// AcceptInto: peers whose retires this machine's cold root takes, known by From.
+			AcceptInto []struct {
+				Peer       string   `koanf:"peer"`
+				From       []string `koanf:"from"`
+				Copy       []string `koanf:"copy"`
+				TimeoutMin int      `koanf:"timeout_min"`
+				StallMin   int      `koanf:"stall_min"`
+			} `koanf:"accept_into"`
 		} `koanf:"tiering"`
 	} `koanf:"disk"`
 	// Engines: model servers other than the baseline's that a job may run instead of it (see
@@ -1132,10 +1147,8 @@ func (c *Config) Validate(path string) error {
 	if err := c.DiskSettings().Validate(); err != nil {
 		return errors.New("config: " + err.Error())
 	}
-	for i, src := range c.Disk.Tiering.Sources {
-		if c.peerDataHost(src.Peer) == "" {
-			return fmt.Errorf("config: disk.tiering.sources[%d].peer: %q is not a peer of peers.list", i, src.Peer)
-		}
+	if err := c.validateTierPeers(); err != nil {
+		return err
 	}
 	if c.Limits.MaxToolYields < 0 || c.Limits.MaxToolYields > 20 {
 		return errors.New("config: limits.max_tool_yields: a number from 1 to 20")
@@ -1254,6 +1267,61 @@ func (c *Config) Validate(path string) error {
 
 // peerDataHost is the host to reach a peer's files at: its link when it has one, else the host of
 // its url ("" for a name that is not a peer).
+// validateTierPeers checks the peers that tiering names: each is a peer of peers.list; a copy
+// command that uses {peer_host} needs the peer's link (the address the copy reaches it on, never
+// the host of its url, which may be a bridge on this machine); and every address of
+// accept_into's from is one of peers.accept_workers_from.
+func (c *Config) validateTierPeers() error {
+	t := c.DiskSettings().Tiering
+	type named struct {
+		at  string
+		cfg domain.TierSourceCfg
+	}
+	var all []named
+	for i, s := range t.Sources {
+		all = append(all, named{fmt.Sprintf("disk.tiering.sources[%d]", i), s})
+	}
+	if t.ColdPeer.Peer != "" {
+		all = append(all, named{"disk.tiering.cold", t.ColdPeer})
+	}
+	for i, a := range t.AcceptInto {
+		all = append(all, named{fmt.Sprintf("disk.tiering.accept_into[%d]", i), a.TierSourceCfg})
+	}
+	for _, n := range all {
+		p, ok := c.peer(n.cfg.Peer)
+		switch {
+		case !ok:
+			return fmt.Errorf("config: %s.peer: %q is not a peer of peers.list", n.at, n.cfg.Peer)
+		case p.Link == "" && n.cfg.UsesPeerHost():
+			return fmt.Errorf("config: %s.copy uses {peer_host}, which is the link of the peer, and peers.list has no link for %q", n.at, p.Name)
+		}
+	}
+	accept := map[string]bool{}
+	for _, a := range c.Peers.AcceptWorkersFrom {
+		if k, err := domain.AllowKey(a); err == nil {
+			accept[k] = true
+		}
+	}
+	for i, a := range t.AcceptInto {
+		for _, f := range a.From {
+			if k, err := domain.AllowKey(f); err == nil && !accept[k] {
+				return fmt.Errorf("config: disk.tiering.accept_into[%d].from: %s is not in peers.accept_workers_from (the tiering calls are answered only to those addresses)", i, f)
+			}
+		}
+	}
+	return nil
+}
+
+// peer returns the peer of peers.list with that name.
+func (c *Config) peer(name string) (PeerConfig, bool) {
+	for _, p := range c.Peers.List {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return PeerConfig{}, false
+}
+
 func (c *Config) peerDataHost(name string) string {
 	for _, p := range c.Peers.List {
 		if p.Name != name {
@@ -1273,6 +1341,14 @@ func (c *Config) peerDataHost(name string) string {
 func (c *Config) DiskSettings() domain.DiskSettings {
 	t := c.Disk.Tiering
 	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep, Serve: t.Serve}, BaselineModels: domain.ModelsMount{Host: Expand(c.Baseline.ModelsRootHost), Container: c.Baseline.ContainerModels}}
+	if cp := t.Cold; cp.Peer != "" {
+		d.Tiering.ColdPeer = domain.TierSourceCfg{Peer: cp.Peer, Root: "cold", Host: c.peerDataHost(cp.Peer), Copy: cp.Copy, TimeoutMin: cp.TimeoutMin, StallMin: cp.StallMin}
+	}
+	for _, a := range t.AcceptInto {
+		d.Tiering.AcceptInto = append(d.Tiering.AcceptInto, domain.TierIntakeCfg{
+			TierSourceCfg: domain.TierSourceCfg{Peer: a.Peer, Root: "fast", Host: c.peerDataHost(a.Peer), Copy: a.Copy, TimeoutMin: a.TimeoutMin, StallMin: a.StallMin},
+			From:          a.From})
+	}
 	for _, src := range t.Sources {
 		d.Tiering.Sources = append(d.Tiering.Sources, domain.TierSourceCfg{Peer: src.Peer, Root: src.Root, Host: c.peerDataHost(src.Peer), Copy: src.Copy, TimeoutMin: src.TimeoutMin, StallMin: src.StallMin})
 	}

@@ -88,3 +88,22 @@ func (c *Client) TierBeat(ctx context.Context, peer, id string) error {
 func (c *Client) TierRelease(ctx context.Context, peer, id string) error {
 	return c.tierJSON(ctx, peer, http.MethodDelete, "/v1/tier/holds/"+url.PathEscape(id), nil, nil)
 }
+
+// TierIntake asks the peer to take a unit of this machine's fast root into its cold root.
+func (c *Client) TierIntake(ctx context.Context, peer string, req domain.TierIntakeRequest) (domain.TierIntake, error) {
+	var in domain.TierIntake
+	err := c.tierJSON(ctx, peer, http.MethodPost, "/v1/tier/intakes", req, &in)
+	return in, err
+}
+
+// TierIntakeStatus asks how an intake stands; domain.ErrNotFound when the peer no longer knows it.
+func (c *Client) TierIntakeStatus(ctx context.Context, peer, id string) (domain.TierIntake, error) {
+	var in domain.TierIntake
+	err := c.tierJSON(ctx, peer, http.MethodGet, "/v1/tier/intakes/"+url.PathEscape(id), nil, &in)
+	return in, err
+}
+
+// TierIntakeCancel ends an intake.
+func (c *Client) TierIntakeCancel(ctx context.Context, peer, id string) error {
+	return c.tierJSON(ctx, peer, http.MethodDelete, "/v1/tier/intakes/"+url.PathEscape(id), nil, nil)
+}

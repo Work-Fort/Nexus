@@ -536,6 +536,14 @@ ${options.resources ? `  needy:
     await this.start();
   }
 
+  // reconfigure stops the daemon, changes its configuration file with edit and starts it again.
+  async reconfigure(edit: (config: string) => string) {
+    await this.stop();
+    const path = join(this.dir, "config", "nexus", "config.yaml");
+    writeFileSync(path, edit(readFileSync(path, "utf8")));
+    await this.start();
+  }
+
   // setDiskFree changes what the fake machine says is free (GiB on the root and the cold volume).
   setDiskFree(rootGiB: number, coldGiB: number, coldMounted = true) {
     setDiskFree(join(this.dir, "machine"), rootGiB, coldGiB, coldMounted);

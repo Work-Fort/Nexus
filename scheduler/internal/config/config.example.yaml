@@ -297,6 +297,22 @@ disk:
 #  #       root: cold
 #  #       copy: [rsync, -a, "--files-from={files_from}", "{peer_host}:{src_root}/", "{dst_root}/"]
 #  # tiering: {enabled: true, fast_root: models, cold_root: cold-models, mount_command: [mount, /mnt/cold]}
+#  # Cold storage on a peer (README, "Cold storage on a peer"): cold names the peer instead of
+#  # cold_root, and this machine serves its fast root, which the peer copies from. The peer
+#  # lists this machine in accept_into, with from: the addresses this machine's calls come from.
+#  # {peer_host} is the peer's link in peers.list, which a copy that uses it needs.
+#  # tiering:                       # here
+#  #   enabled: true
+#  #   fast_root: models
+#  #   serve: [fast]
+#  #   cold: {peer: store, copy: [rsync, -a, "--files-from={files_from}", "{peer_host}:{src_root}/", "{dst_root}/"]}
+#  # tiering:                       # on store
+#  #   enabled: true
+#  #   fast_root: models
+#  #   cold_root: cold-models
+#  #   serve: [cold]
+#  #   accept_into:
+#  #     - {peer: laptop, from: [192.0.2.2], copy: [rsync, -a, "--files-from={files_from}", "{peer_host}:{src_root}/", "{dst_root}/"]}
 
 # Other model servers a main-lane job may run instead of the baseline's, for the length of
 # the job (README, "Engines"). The block is off while it is absent: a job that asks for the

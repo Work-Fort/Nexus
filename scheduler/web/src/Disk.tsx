@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { api, ApiError, type DiskModel, type DiskTiering, type DiskRoot, type DiskStatus, type DiskVolume } from "./api";
 import { queue, seq, toast } from "./store";
-import { moveWords, size } from "./format";
+import { coldName, intakeWords, moveWords, size } from "./format";
 import { Empty, Icons, PageHead, Panel, Rel } from "./ui";
 
 const GiB = 1024 ** 3;
@@ -229,7 +229,7 @@ function ordinal(n: number): string {
 function Tiering(props: { t: DiskTiering }) {
   const t = () => props.t;
   return (
-    <Panel card="disk-tiering" title="Tiering" meta={<span class="ls-mono">{t().fast_root} → {t().cold_root}</span>} flush>
+    <Panel card="disk-tiering" title="Tiering" meta={<span class="ls-mono ls-break">{t().fast_root} → {coldName(t())}</span>} flush>
       <Show when={t().warnings.length > 0}>
         <ul class="ls-pad" data-field="tiering-warnings">
           <For each={t().warnings}>{(w) => <li class="ls-low ls-break" data-field="tiering-warning">{w}</li>}</For>
@@ -237,7 +237,7 @@ function Tiering(props: { t: DiskTiering }) {
       </Show>
       <Show when={t().preview}>
         <p class="ls-muted ls-small ls-pad" data-field="tiering-preview-words">
-          Tiering is off (<span class="ls-mono">disk.tiering.enabled</span> is false), so nothing moves. This is what it would do: the units on <span class="ls-mono">{t().fast_root}</span> in the order they would be retired to <span class="ls-mono">{t().cold_root}</span>, then the ones it keeps and why.
+          Tiering is off (<span class="ls-mono">disk.tiering.enabled</span> is false), so nothing moves. This is what it would do: the units on <span class="ls-mono">{t().fast_root}</span> in the order they would be retired to <span class="ls-mono">{coldName(t())}</span>, then the ones it keeps and why.
         </p>
       </Show>
       <Show when={!t().preview && (t().units ?? []).length > 0}>
@@ -280,8 +280,24 @@ function Tiering(props: { t: DiskTiering }) {
       </Show>
       <p class="ls-muted ls-small ls-pad" data-field="tiering-words">
         When a step's disk check would fail, the least recently used models that no job needs move from <span class="ls-mono">{t().fast_root}</span> to{" "}
-        <span class="ls-mono">{t().cold_root}</span>; before a job starts, the models its engine needs are copied back. What moves is a file under a root, a variant directory in a model directory, a model directory of files only, or a split GGUF set; a unit with a file changed in the last {t().settle_min} minutes stays. Every copy is checked by the sha256 of its files, against the manifest beside the model in cold storage, before the original is removed.{t().mount_command ? " Cold storage is mounted by a command when it is not mounted." : " When cold storage is not mounted nothing is moved and the step fails with disk_unavailable."}
+        <span class="ls-mono">{coldName(t())}</span>; before a job starts, the models its engine needs are copied back. What moves is a file under a root, a variant directory in a model directory, a model directory of files only, or a split GGUF set; a unit with a file changed in the last {t().settle_min} minutes stays. Every copy is checked by the sha256 of its files, against the manifest beside the model in cold storage, before the original is removed.
+        {t().cold_peer
+          ? ` Cold storage is on ${t().cold_peer}: it copies a unit from this machine's fast root with its own command and checks it against the sums this machine sends; when ${t().cold_peer} cannot be asked nothing is moved and the step fails with disk_unavailable.`
+          : t().mount_command
+            ? " Cold storage is mounted by a command when it is not mounted."
+            : " When cold storage is not mounted nothing is moved and the step fails with disk_unavailable."}
       </p>
+      <Show when={(t().intakes ?? []).length > 0}>
+        <ul class="ls-pad" data-field="tiering-intakes">
+          <For each={t().intakes}>
+            {(i) => (
+              <li data-field="tiering-intake" data-state={i.state} class="ls-break" classList={{ "ls-low": i.state === "failed" || i.state === "refused" || i.state === "cancelled" }}>
+                {intakeWords(i)}
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
       <Show when={t().sources.length > 0}>
         <p class="ls-muted ls-small ls-pad" data-field="tiering-sources">
           A model that is not in cold storage here is staged from a peer: <span class="ls-mono">{t().sources.join(", ")}</span>, by the configured copy command into a staging directory; this machine checks every file before it is used.

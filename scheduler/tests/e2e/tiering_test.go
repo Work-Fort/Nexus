@@ -302,3 +302,131 @@ func TestTieringPreviewWhileOff(t *testing.T) {
 		t.Errorf("the preview ran something:\n%s", log)
 	}
 }
+
+// Cold storage on a peer, over two real daemons: laptop's cold storage is store's. A step on
+// laptop whose disk check fails retires a unit to store, which copies it from laptop's fast root
+// with its own command (laptop serves it), checks it against the sums laptop sent and keeps it in
+// its manifest; laptop then removes its copy. store knows laptop by accept_into's from alone: its
+// peers.list has laptop at "localhost" with a link that is not the address laptop's calls come
+// from. The unit is staged back from store; with store stopped, a step that needs room fails with
+// disk_unavailable; a store killed in the middle of a copy leaves no staging behind when it
+// starts again, and laptop's unit stays.
+func TestTieringColdOnAPeer(t *testing.T) {
+	store, laptop := NewDaemonDir(t), NewDaemonDir(t)
+	copyCmd := `[fakecopy, "{files_from}", "{src_root}", "{dst_root}"]`
+	_, _, storeCold := tierDaemonWith(t, store, "{enabled: true, fast_root: models, cold_root: cold-models, serve: [cold], accept_into: [{peer: laptop, from: [127.0.0.1], copy: "+copyCmd+"}]}",
+		"peers:\n  accept_workers_from: [127.0.0.1]\n  list:\n    - {name: laptop, url: \"http://localhost:"+portOf(laptop.addr)+"\", link: 192.0.2.5}\n")
+	_, fast, _ := tierDaemonWith(t, laptop, "{enabled: true, fast_root: models, serve: [fast], cold: {peer: store, copy: "+copyCmd+"}}",
+		"peers:\n  accept_workers_from: [127.0.0.1]\n  list:\n    - {name: store, url: \"http://"+store.addr+"\"}\n")
+	tierPut(t, fast, "old/w.bin", 60, true)    // the one to retire
+	tierPut(t, fast, "fresh/w.bin", 40, false) // changed a moment ago, and the job's own
+	for _, d := range []*Daemon{store, laptop} {
+		if out, code := d.CLI("config", "check"); code != 0 {
+			t.Fatalf("config check: %s", out)
+		}
+	}
+	store.Start()
+	laptop.Start()
+
+	if code, body := laptop.API("POST", "/v1/jobs", tierJob("r1", "fresh/w.bin", true)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j := laptop.WaitJob("r1", "done", "failed")
+	if j["state"] != "done" {
+		t.Fatalf("r1: %v %v %v\n%s\n%s", j["state"], j["error"], j["run"], laptop.Log(), store.Log())
+	}
+	moves, _ := j["run"].(map[string]any)["moves"].([]any)
+	if len(moves) != 1 || moves[0].(map[string]any)["direction"] != "retire" || moves[0].(map[string]any)["peer"] != "store" {
+		t.Errorf("laptop's moves: %v", moves)
+	}
+	if exists(filepath.Join(fast, "old")) || !exists(filepath.Join(storeCold, "old", "w.bin")) || !exists(filepath.Join(storeCold, "old.sha256.json")) {
+		t.Error("the unit is not in store's cold storage alone, with its manifest")
+	}
+	if !strings.Contains(store.Machine("tier"), "run 12h0m0s fakecopy ") || strings.Contains(laptop.Machine("tier"), "copy ") {
+		t.Errorf("store did not copy, or laptop did:\nstore %s\nlaptop %s", store.Machine("tier"), laptop.Machine("tier"))
+	}
+	_, sd := store.API("GET", "/v1/disk", "")
+	recent, _ := sd["tiering"].(map[string]any)["recent_moves"].([]any)
+	if len(recent) != 1 || recent[0].(map[string]any)["direction"] != "intake" || recent[0].(map[string]any)["peer"] != "laptop" {
+		t.Errorf("store's moves: %v", recent)
+	}
+	if out, _ := laptop.CLI("disk"); !strings.Contains(out, "store's cold storage") || !strings.Contains(out, "old retired to store's cold storage") {
+		t.Errorf("nexus disk on laptop:\n%s", out)
+	}
+	// an address that is in accept_workers_from but no from may not ask: here every caller is
+	// 127.0.0.1, so a daemon whose accept_into is empty refuses it
+	if code, _ := laptop.API("POST", "/v1/tier/intakes", `{"root":"cold","unit":"x","files":[]}`); code != 403 {
+		t.Errorf("an intake call to a daemon that takes none: %d", code)
+	}
+
+	// staged back from store's cold storage
+	if code, body := laptop.API("POST", "/v1/jobs", tierJob("r2", "old/w.bin", false)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j = laptop.WaitJob("r2", "done", "failed")
+	moves, _ = j["run"].(map[string]any)["moves"].([]any)
+	if j["state"] != "done" || len(moves) == 0 || !strings.Contains(fmt.Sprint(moves[0].(map[string]any)["why"]), "from peer store cold") {
+		t.Fatalf("r2: %v %v", j["state"], j["run"])
+	}
+
+	// the copy staged back was written just now: make it old again, so it may be retired
+	at := time.Now().Add(-48 * time.Hour)
+	must(t, os.Chtimes(filepath.Join(fast, "old", "w.bin"), at, at))
+
+	// store stopped: a step that needs room fails with disk_unavailable and nothing moves
+	store.Stop()
+	if code, body := laptop.API("POST", "/v1/jobs", tierJob("r3", "fresh/w.bin", true)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j = laptop.WaitJob("r3", "done", "failed")
+	if j["state"] != "failed" || !strings.Contains(fmt.Sprint(j["error"]), "disk_unavailable") || !exists(filepath.Join(fast, "old", "w.bin")) {
+		t.Errorf("r3: %v %v", j["state"], j["error"])
+	}
+
+	// store killed while it copies: laptop's unit stays, store keeps no staging when it starts again
+	must(t, os.RemoveAll(filepath.Join(storeCold, "old")))
+	must(t, os.Remove(filepath.Join(storeCold, "old.sha256.json")))
+	must(t, os.WriteFile(filepath.Join(store.dir, "machine", "hold.run"), nil, 0o600))
+	store.Start()
+	if code, body := laptop.API("POST", "/v1/jobs", tierJob("r4", "fresh/w.bin", true)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	store.WaitDisk(func(d map[string]any) bool {
+		if _, j := laptop.API("GET", "/v1/jobs/r4", ""); j["state"] == "done" || j["state"] == "failed" {
+			t.Fatalf("r4 ended before store copied: %v %v %v\n%s", j["state"], j["error"], j["run"], laptop.Log())
+		}
+		in, _ := d["tiering"].(map[string]any)["intakes"].([]any)
+		return len(in) == 1 && in[0].(map[string]any)["state"] == "copying"
+	})
+	store.Kill()
+	j = laptop.WaitJob("r4", "done", "failed")
+	if j["state"] != "failed" || !exists(filepath.Join(fast, "old", "w.bin")) {
+		t.Errorf("r4: %v %v", j["state"], j["error"])
+	}
+	must(t, os.Remove(filepath.Join(store.dir, "machine", "hold.run")))
+	store.Start()
+	for deadline := time.Now().Add(20 * time.Second); exists(filepath.Join(storeCold, ".nexus-stage")) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if exists(filepath.Join(storeCold, ".nexus-stage")) || exists(filepath.Join(storeCold, "old", "w.bin")) || exists(filepath.Join(storeCold, "old.sha256.json")) {
+		t.Errorf("store kept something of the copy it was killed in\n%s", store.Log())
+	}
+}
+
+func portOf(addr string) string { _, p, _ := strings.Cut(addr, ":"); return p }
+
+// WaitDisk polls the disk status until ok says it is what the test waits for.
+func (d *Daemon) WaitDisk(ok func(map[string]any) bool) {
+	d.t.Helper()
+	deadline := time.Now().Add(40 * time.Second)
+	for {
+		_, st := d.API("GET", "/v1/disk", "")
+		if ok(st) {
+			return
+		}
+		if time.Now().After(deadline) {
+			d.t.Fatalf("the disk status never got there (last %v)\n%s", st, d.Log())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

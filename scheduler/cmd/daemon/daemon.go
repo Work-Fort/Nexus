@@ -281,7 +281,17 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		return err
 	}
 	httpapi.RegisterWorker(mux, svc, accept)
-	httpapi.RegisterTier(mux, svc, accept)
+	intake := httpapi.IntakeFrom{}
+	for _, a := range cfg.DiskSettings().Tiering.AcceptInto {
+		l, err := domain.NewAllowlist(a.From, stdResolver{}, nil, func(name string, err error) {
+			log.Warn("a name in disk.tiering.accept_into's from did not resolve: a call from its address is refused", "peer", a.Peer, "name", name, "error", err)
+		})
+		if err != nil { // Validate has checked them
+			return err
+		}
+		intake[a.Peer] = l
+	}
+	httpapi.RegisterTier(mux, svc, accept, intake)
 	mux.Handle("/mcp", mcpHandler)
 	if cfg.MetricsEnabled() {
 		mux.Handle("GET /metrics", meter.Handler(svc))
@@ -472,9 +482,11 @@ func peerLine(cfg *config.Config) domain.WorkerPeers {
 	return peerclient.New(urls, api.Transport())
 }
 
-// tierPeerLine is the line to the peers' models for a peer source, nil when no source is configured.
+// tierPeerLine is the line to the peers' models: for a peer source, cold storage on a peer, and
+// the peers whose retires this machine takes (it copies from them); nil when none is configured.
 func tierPeerLine(cfg *config.Config) domain.TierPeers {
-	if len(cfg.Disk.Tiering.Sources) == 0 {
+	t := cfg.Disk.Tiering
+	if len(t.Sources) == 0 && t.Cold.Peer == "" && len(t.AcceptInto) == 0 {
 		return nil
 	}
 	urls := map[string]string{}

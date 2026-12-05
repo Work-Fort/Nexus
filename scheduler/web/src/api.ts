@@ -373,12 +373,25 @@ export interface DiskRoot {
 // One move of a model between the fast disk and cold storage (disk.tiering).
 export interface ModelMove {
   unit: string; // the model's name under its root
-  direction: "retire" | "stage"; // retire: fast disk to cold storage; stage: back
+  direction: "retire" | "stage" | "intake"; // retire: fast disk to cold storage; stage: back; intake: a peer's unit taken into cold storage here
   bytes: number;
   seconds: number;
   at: string;
   why?: string;
   skipped?: string; // why a retire did not go through: the unit stayed where it was
+  peer?: string; // the peer of a retire to its cold storage, or of an intake from it
+}
+// A unit a peer asked this daemon to take into its cold storage (the peer's retire).
+export interface TierIntake {
+  id: string;
+  peer: string;
+  unit: string;
+  state: "checking" | "copying" | "done" | "refused" | "failed" | "cancelled";
+  done_bytes: number;
+  total_bytes: number;
+  code?: string;
+  detail?: string;
+  since: string;
 }
 // What a job shows while its models are prepared before its server starts.
 export interface Staging {
@@ -417,6 +430,8 @@ export interface DiskTiering {
 
   fast_root: string;
   cold_root: string;
+  cold_peer?: string; // set instead of cold_root when cold storage is on that peer
+  intakes?: TierIntake[]; // units peers asked this daemon to take into its cold storage
   settle_min: number; // minutes a unit must be unchanged before it is retired
   mount_command: boolean; // a command mounts cold storage when it is not mounted
   recent_moves: ModelMove[]; // the last 20, oldest first

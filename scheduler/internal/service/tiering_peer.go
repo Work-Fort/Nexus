@@ -31,6 +31,9 @@ const stageDir = ".nexus-stage"
 // sources are the places a model may be staged from, in order: cold storage here, then the peers.
 func (t *tierer) sources() []tierSource {
 	out := []tierSource{t.cold}
+	if c := t.plan.ColdPeer; c != nil {
+		out[0] = &peerSource{t: t, cfg: *c} // a fresh listing for each stage
+	}
 	if t.peers != nil {
 		for _, c := range t.plan.Sources {
 			out = append(out, &peerSource{t: t, cfg: c})

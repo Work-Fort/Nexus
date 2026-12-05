@@ -824,12 +824,15 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 		}
 	}
 	if t := st.Tiering; t != nil && t.Preview {
-		_, _ = fmt.Fprintf(w, "\ntiering is off; preview of %s (fast) to %s (cold), in the order units would be retired:\n", t.FastRoot, t.ColdRoot)
+		_, _ = fmt.Fprintf(w, "\ntiering is off; preview of %s (fast) to %s (cold), in the order units would be retired:\n", t.FastRoot, coldName(t))
 		printTierUnits(w, t)
 	} else if t != nil {
-		_, _ = fmt.Fprintf(w, "\ntiering: models move between %s (fast) and %s (cold); a unit with a file changed in the last %d min stays%s\n", t.FastRoot, t.ColdRoot, t.SettleMin, map[bool]string{true: "; cold storage is mounted by a command when it is not", false: ""}[t.Mounts])
+		_, _ = fmt.Fprintf(w, "\ntiering: models move between %s (fast) and %s (cold); a unit with a file changed in the last %d min stays%s\n", t.FastRoot, coldName(t), t.SettleMin, map[bool]string{true: "; cold storage is mounted by a command when it is not", false: ""}[t.Mounts])
 		_, _ = fmt.Fprintf(w, "units on %s in retire order (retired only when a step's disk check on the fast volume would fail):\n", t.FastRoot)
 		printTierUnits(w, t)
+		for _, in := range t.Intakes {
+			_, _ = fmt.Fprintf(w, "  %s from %s into cold storage: %s, %s of %s%s\n", in.Unit, in.Peer, in.State, humanBytes(in.DoneBytes), humanBytes(in.TotalBytes), map[bool]string{true: " (" + in.Detail + ")", false: ""}[in.Detail != ""])
+		}
 		for _, m := range t.Recent {
 			_, _ = fmt.Fprintf(w, "  %s  %s\n", m.At.Local().Format("2006-01-02 15:04"), MoveLine(m))
 		}
@@ -846,6 +849,14 @@ func printDisk(w io.Writer, st *domain.DiskStatus) {
 	case len(st.Roots) > 0:
 		_, _ = fmt.Fprintln(w, "\nscan: none yet")
 	}
+}
+
+// coldName names cold storage: its root here, or the peer's cold storage it is.
+func coldName(t *domain.TierStatus) string {
+	if t.ColdPeer != "" {
+		return t.ColdPeer + "'s cold storage"
+	}
+	return t.ColdRoot
 }
 
 // printTierUnits lists the units of the tiering status: size, last use and its source, and the

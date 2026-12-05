@@ -1,4 +1,4 @@
-import type { GpuClocks, ModelMove, PausePending, ResourceRun, ServerSpec, Staging } from "./api";
+import type { GpuClocks, ModelMove, PausePending, ResourceRun, ServerSpec, Staging, TierIntake } from "./api";
 
 export function duration(seconds: number | undefined): string {
   if (seconds === undefined || !isFinite(seconds) || seconds < 0) return "";
@@ -357,9 +357,22 @@ export function gateWords(result: string | undefined): string {
 
 // moveWords says in one line what a model move was: "fam retired to cold storage · 41 GiB in 380 s".
 export function moveWords(m: ModelMove): string {
-  const verb = m.direction === "stage" ? "staged on the fast disk" : "retired to cold storage";
+  const verb =
+    m.direction === "stage" ? "staged on the fast disk" : m.direction === "intake" ? `taken into cold storage from ${m.peer}` : m.peer ? `retired to ${m.peer}'s cold storage` : "retired to cold storage";
   if (m.skipped) return `${m.unit} not ${verb}: ${m.skipped}`;
   return `${m.unit} ${verb} · ${size(m.bytes)} in ${Math.round(m.seconds)} s`;
+}
+
+// coldName names cold storage: its root here, or the peer's cold storage it is.
+export function coldName(t: { cold_root: string; cold_peer?: string }): string {
+  return t.cold_peer ? `${t.cold_peer}'s cold storage` : t.cold_root;
+}
+
+// intakeWords says how a peer's unit taken into cold storage here stands: "Qwen from laptop into cold storage: copying · 3.2 GiB of 41 GiB".
+export function intakeWords(i: TierIntake): string {
+  const head = `${i.unit} from ${i.peer} into cold storage: ${i.state}`;
+  if (i.detail) return `${head}: ${i.detail}`;
+  return i.state === "copying" && i.total_bytes > 0 ? `${head} · ${size(i.done_bytes)} of ${size(i.total_bytes)}` : head;
 }
 
 // stagingWords is what a job says while its models are prepared: "staging fam from cold storage · 3.2 GiB of 41 GiB".

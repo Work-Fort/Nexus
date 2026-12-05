@@ -18,6 +18,11 @@ import (
 type fakePeers struct {
 	src  *tierer
 	down bool
+	// as is the name of accept_into the source knows this machine as; lost makes the source
+	// forget every intake, mute makes its intake questions go unanswered
+	as   string
+	lost bool
+	mute bool
 	mu   sync.Mutex
 	// calls counts what was asked
 	calls map[string]int
@@ -75,6 +80,44 @@ func (p *fakePeers) TierBeat(ctx context.Context, _, id string) error {
 	}
 	_, err := p.src.TierBeat(ctx, id)
 	return err
+}
+func (p *fakePeers) TierIntake(ctx context.Context, _ string, req domain.TierIntakeRequest) (domain.TierIntake, error) {
+	if err := p.note("intake"); err != nil {
+		return domain.TierIntake{}, err
+	}
+	in, err := p.src.TierIntake(ctx, p.as, req)
+	if problems, ok := IsValidation(err); ok { // as the API answers it
+		return domain.TierIntake{}, &domain.PeerRefusal{Status: 422, Message: strings.Join(problems, "; ")}
+	}
+	if err != nil {
+		return domain.TierIntake{}, err
+	}
+	return *in, nil
+}
+func (p *fakePeers) TierIntakeStatus(ctx context.Context, _, id string) (domain.TierIntake, error) {
+	if err := p.note("intake status"); err != nil {
+		return domain.TierIntake{}, err
+	}
+	p.mu.Lock()
+	lost, mute := p.lost, p.mute
+	p.mu.Unlock()
+	if mute {
+		return domain.TierIntake{}, domain.ErrPeerUnreachable
+	}
+	if lost {
+		return domain.TierIntake{}, domain.ErrNotFound
+	}
+	in, err := p.src.TierIntakeStatus(ctx, p.as, id)
+	if err != nil {
+		return domain.TierIntake{}, err
+	}
+	return *in, nil
+}
+func (p *fakePeers) TierIntakeCancel(ctx context.Context, _, id string) error {
+	if err := p.note("intake cancel"); err != nil {
+		return err
+	}
+	return p.src.TierIntakeCancel(ctx, p.as, id)
 }
 func (p *fakePeers) TierRelease(ctx context.Context, _, id string) error {
 	if err := p.note("release"); err != nil {

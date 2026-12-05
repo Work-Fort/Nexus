@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,6 +16,9 @@ func (t *tierer) preview(ctx context.Context) *domain.TierStatus {
 	st := &domain.TierStatus{FastRoot: t.plan.Fast.Name, ColdRoot: t.plan.Cold.Name, SettleMin: int(t.plan.Settle / time.Minute),
 		Mounts: len(t.plan.MountCommand) > 0, Serves: []string{}, Sources: []string{}, Holds: []domain.TierHold{}, Recent: []domain.ModelMove{},
 		Preview: true}
+	if t.plan.ColdPeer != nil {
+		st.ColdPeer = t.plan.ColdPeer.Peer
+	}
 	t.fillUnits(ctx, st)
 	return st
 }
@@ -62,7 +66,8 @@ func (t *tierer) unitView(ctx context.Context) (out []domain.TierPreviewUnit, wa
 		pins[u.Rel] = "named in disk.tiering.keep"
 	}
 	onCold := map[string]bool{}
-	if coldFiles, err := t.mover.Files(ctx, t.plan.Cold.Path); err == nil {
+	// what a peer's cold storage holds is not asked for here: on_cold stays false
+	if coldFiles, err := t.localColdFiles(ctx); err == nil {
 		cold := filesByRel(coldFiles)
 		for _, u := range units {
 			all := len(u.Files) > 0
@@ -112,4 +117,12 @@ func sortPreview(u []domain.TierPreviewUnit) {
 			u[j], u[j-1] = u[j-1], u[j]
 		}
 	}
+}
+
+// localColdFiles lists cold storage on this machine; an error when it is on a peer.
+func (t *tierer) localColdFiles(ctx context.Context) ([]domain.TierFile, error) {
+	if t.plan.ColdPeer != nil {
+		return nil, errors.New("cold storage is on a peer")
+	}
+	return t.mover.Files(ctx, t.plan.Cold.Path)
 }

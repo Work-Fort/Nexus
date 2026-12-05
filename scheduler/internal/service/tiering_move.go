@@ -177,6 +177,9 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 	if code, detail := t.cold.Ready(ctx); code != "" {
 		return code, detail
 	}
+	if t.recoverPending {
+		t.recoverLocked(ctx)
+	}
 	fastFiles, err := t.mover.Files(ctx, p.Fast.Path)
 	if err != nil {
 		return CodeDiskUnreadable, "the models on the fast disk could not be listed: " + errText(err)
@@ -214,9 +217,12 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 		if ctx.Err() != nil {
 			return CodeDiskUnreadable, "stopped"
 		}
-		t.setStaging(ctx, job, "retiring "+c.Rel+" to cold storage", c.Rel, c.Bytes)
-		mv := t.retireOne(ctx, c, fast, put, why, func(done int64) { t.progress(ctx, job, done) })
+		t.setStaging(ctx, job, "retiring "+c.Rel+" to "+t.coldWords(), c.Rel, c.Bytes)
+		mv, abort := t.retireOne(ctx, c, fast, put, why, func(done int64) { t.progress(ctx, job, done) })
 		t.record(ctx, job, mv)
+		if abort != "" {
+			return abort, mv.Skipped
+		}
 		if mv.Skipped != "" {
 			skipped = append(skipped, c.Rel+" ("+mv.Skipped+")")
 			continue
@@ -245,20 +251,24 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 
 // retireOne moves one unit to cold storage and says what happened in the move it returns:
 // Skipped is set when the unit stayed where it was. The cold store first holds the unit,
-// checked (put), and only then does the original go (takeOffFast).
-func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, put coldPut, why string, progress func(int64)) domain.ModelMove {
+// checked (put), and only then does the original go (takeOffFast). abort is set when the cold
+// store cannot be used at all, which ends the retire.
+func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, put coldPut, why string, progress func(int64)) (mv domain.ModelMove, abort string) {
 	began := t.now()
-	mv := domain.ModelMove{Unit: u.Rel, Direction: domain.MoveRetire, Bytes: u.Bytes, At: began.UTC(), Why: why}
-	if s := put(ctx, u, fast, progress); s != "" {
+	mv = domain.ModelMove{Unit: u.Rel, Direction: domain.MoveRetire, Bytes: u.Bytes, At: began.UTC(), Why: why}
+	if t.plan.ColdPeer != nil {
+		mv.Peer = t.plan.ColdPeer.Peer
+	}
+	if s, abort := put(ctx, u, fast, progress); s != "" {
 		mv.Skipped = s
-		return mv
+		return mv, abort
 	}
 	if s := t.takeOffFast(ctx, u); s != "" {
 		mv.Skipped = s
-		return mv
+		return mv, ""
 	}
 	mv.Seconds = t.now().Sub(began).Seconds()
-	return mv
+	return mv, ""
 }
 
 // takeOffFast removes a unit that the cold store holds from the fast root, in two steps, so
@@ -307,6 +317,9 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 	defer t.mu.Unlock()
 	defer t.clearStaging(ctx, job)
 	p := t.plan
+	if t.recoverPending {
+		t.recoverLocked(ctx)
+	}
 	t.setStaging(ctx, job, "checking the models", "", 0)
 	onFast, err := t.fastUnits(ctx)
 	if err != nil {
@@ -399,7 +412,7 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 		}
 		reason = strings.Join(reasons, "; ")
 		why := "needed by job " + job.ID
-		if from != "" && from != t.cold.Name() {
+		if from != "" && (from != t.cold.Name() || t.plan.ColdPeer != nil) { // cold storage here goes unnamed
 			why += " (from " + from + ")"
 		}
 		mv := domain.ModelMove{Unit: u.Rel, Direction: domain.MoveStage, Bytes: u.Bytes, At: began.UTC(), Seconds: t.now().Sub(began).Seconds(), Why: why}
@@ -481,6 +494,13 @@ func (t *tierer) recover(ctx context.Context) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.recoverLocked(ctx)
+}
+
+// recoverLocked is recover with mu held. With cold storage on a peer that did not answer, a
+// removal that was begun is left alone and tried again before the next move (recoverPending).
+func (t *tierer) recoverLocked(ctx context.Context) {
+	t.recoverPending = false
 	p := t.plan
 	fast, err := t.mover.Files(ctx, p.Fast.Path)
 	if err != nil {
@@ -517,6 +537,9 @@ func (t *tierer) recover(ctx context.Context) {
 			}
 		default:
 			t.log.Warn("tiering recovery: left alone, the cold side is not known or both sides have the file", "entry", f.Rel)
+			if !coldOK && t.plan.ColdPeer != nil {
+				t.recoverPending = true
+			}
 		}
 	}
 	if coldOK {
