@@ -44,6 +44,13 @@ func (s *Service) SubmitLease(ctx context.Context, raw []byte) (*domain.LeaseSta
 	}
 	s.runner.beats.set(job.ID, time.Now())
 	s.log.Info("lease requested", "job", job.ID, "holder", spec.Lease.Holder, "owner", job.Owner)
+	if isHold(job) {
+		s.preemptFor(ctx, job)
+		s.runner.clusterHoldOf(ctx) // the listings say it at once
+		if s.runner.bl != nil {
+			s.runner.bl.wakeLoop()
+		}
+	}
 	s.runner.wake()
 	return s.leaseStatus(ctx, job), nil
 }
@@ -165,6 +172,11 @@ func (s *Service) leaseWaiting(ctx context.Context, job *domain.Job) string {
 	}
 	if s.runner.leaseWasDeferred(job) {
 		return "its own two-machine job"
+	}
+	if isHold(job) {
+		if w := s.holdWaiting(ctx, job); w != "" {
+			return w
+		}
 	}
 	if q := s.runner.snapshot(); q.CurrentJob != "" {
 		return "its current job"

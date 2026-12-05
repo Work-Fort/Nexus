@@ -482,14 +482,18 @@ func workerConfig(cfg *config.Config) service.WorkerConfig {
 	links := map[string]string{}
 	var names []string
 	peerLabels := map[string]map[string]string{}
+	ports := map[string]int{}
 	for _, p := range cfg.Peers.List {
+		if p.WorkerPort > 0 {
+			ports[p.Name] = p.WorkerPort
+		}
 		names = append(names, p.Name)
 		peerLabels[p.Name] = p.Labels
 		if p.Link != "" {
 			links[p.Name] = p.Link
 		}
 	}
-	return service.WorkerConfig{PeerNames: names, PeerLabels: peerLabels, LeaseTTL: l.TTL(), Heartbeat: l.Heartbeat(), GrantWait: l.GrantWait(), RetryWindow: l.RetryWindow(), LinkTimeout: l.LinkTimeout(), Links: links}
+	return service.WorkerConfig{PeerNames: names, PeerLabels: peerLabels, LeaseTTL: l.TTL(), Heartbeat: l.Heartbeat(), GrantWait: l.GrantWait(), RetryWindow: l.RetryWindow(), LinkTimeout: l.LinkTimeout(), Links: links, WorkerPorts: ports}
 }
 
 // peerLine is the head's line to the peripherals' daemons, nil when none is configured.

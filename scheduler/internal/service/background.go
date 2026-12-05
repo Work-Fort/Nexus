@@ -314,6 +314,9 @@ func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
 		r.ledIdleSlot(b.lane, slot, paused, halted, rv, false)
 	}
 	r.bgUnfinished(ctx, work, b, stopped)
+	if b.lane == domain.LaneBuild && r.cfg.Policy.Cluster != nil {
+		r.resumePreempted(work) // the builds a cluster job's hold paused go on once it is over
+	}
 	if stopped {
 		r.log.Debug("lane held; no job starts in it", "lane", b.lane, "paused", paused, "halted", halted)
 		return

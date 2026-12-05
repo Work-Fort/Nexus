@@ -131,6 +131,9 @@ func (s *Service) Order(ctx context.Context) ([]QueueEntry, error) {
 		}
 		if !out[i].Resumes {
 			out[i].Hold = s.runner.holds.of(out[i].ID)
+			if h := s.runner.held.get(); h != "" && out[i].Lease == "" {
+				out[i].Hold = h
+			}
 		}
 	}
 	return out, nil

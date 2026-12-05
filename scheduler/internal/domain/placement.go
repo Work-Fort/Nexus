@@ -138,6 +138,9 @@ func rate(i int, v *ClaimsView, mode PlaceMode) PlaceChoice {
 	case mode == PlaceAged && (s.pending > 0 || (j.Lane == LaneMain && v.MainBusy != "")):
 		parts = append(parts, "waited long: it queues there in the member's order")
 	}
+	if v.Held != "" {
+		waits = append(waits, v.Held)
+	}
 	if v.Paused {
 		waits = append(waits, "queue paused")
 	}

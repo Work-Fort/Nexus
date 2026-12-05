@@ -107,6 +107,9 @@ type BuildProfile struct {
 	// Retries: how often a cluster head places a build of the profile again after it failed
 	// for its machine's sake (README, "Cluster: a head and members").
 	Retries int `json:"retries,omitempty"`
+	// Preemptible: a cluster job's drain may pause a running build of the profile and resume
+	// it after the job (the head's cluster.preempt_builds).
+	Preemptible bool `json:"preemptible,omitempty"`
 	// CPUWeight ("idle" or 1 to 10000) and IOWeight (1 to 10000) are the steps' scheduling
 	// weights, so a build yields the machine to everything else.
 	CPUWeight string `json:"cpu_weight"`

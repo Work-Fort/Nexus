@@ -482,6 +482,9 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 // admits says whether a job of a lane beside the main one may start now. The background lane
 // admits every job; the build lane admits by memory claim and quiet jobs (see claims.go).
 func (r *Runner) admits(work context.Context, b *backgroundLane, job *domain.Job) bool {
+	if r.holdBlocks(work, job) {
+		return false // a cluster job holds this machine, or drains it
+	}
 	switch b.lane {
 	case domain.LaneBuild:
 		return r.buildAdmits(work, job)

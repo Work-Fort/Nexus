@@ -24,18 +24,22 @@ type Runner struct {
 	admitMu sync.Mutex
 	placed  placedClaims
 	// head: a cluster head's placement loop and line to its members (nil: not a head).
-	head  *clusterHead
-	cfg   Config
-	store domain.Store
-	mach  domain.Machine
-	gpuc  domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
-	srv   domain.ModelServer
-	note  domain.Notifier
-	steps domain.StepRunner
-	spans domain.SpanSource
-	fsm   *transitions
-	log   *slog.Logger
-	rec   domain.Recorder
+	head *clusterHead
+	// held: the words of the cluster hold that holds this machine now (cluster_hold_member.go).
+	held heldFor
+	// holdBook: one writer at a time of the cluster jobs' hold records (cluster_hold_head.go).
+	holdBook holdBook
+	cfg      Config
+	store    domain.Store
+	mach     domain.Machine
+	gpuc     domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
+	srv      domain.ModelServer
+	note     domain.Notifier
+	steps    domain.StepRunner
+	spans    domain.SpanSource
+	fsm      *transitions
+	log      *slog.Logger
+	rec      domain.Recorder
 
 	wakeCh   chan struct{}
 	cancelCh chan string
@@ -1781,6 +1785,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 // finish records a job's end: notification, the restore when one is due, then the end state.
 func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobState, code string, forceRestore bool) error {
 	final, code = r.workerVerdict(work, job, final, code)
+	final, code = r.holdVerdict(work, job, final, code)
 	now := time.Now().UTC()
 	if r.pauseRequest(work, job) != nil {
 		_ = r.store.DeleteSetting(work, pauseKey(job)) // the job ended before the pause took effect
@@ -1832,8 +1837,10 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 		r.ledJob(job, domain.UsageRestore, -1)
 	}
 	settled := r.releaseLeaseEarly(work, job) // before the engine's slow stop: the lease ends and is recorded meanwhile
+	holdsSettled := r.releaseHoldsEarly(work, job)
 	restoreErr = r.finishEngine(work, job)
 	settled() // the lease's end was recorded while the engine stopped; a peripheral that did not answer is retried by the poll
+	holdsSettled()
 	if r.wk != nil && job.Spec.Server.Worker != nil {
 		_ = r.store.UpdateJob(work, job)
 	}
@@ -2059,7 +2066,7 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool, rv *domain.Res
 		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want && mayResume && allowsOwner(rv, job.Owner) {
 			if !holds {
 				// a job with a worker waits for its new lease: the broker asks for it (worker.go)
-				if job.Spec.Server.Worker != nil && !(r.wk != nil && r.wk.granted(work, job)) {
+				if singleWorker(job) && !(r.wk != nil && r.wk.granted(work, job)) {
 					continue
 				}
 				yielded = append(yielded, job)

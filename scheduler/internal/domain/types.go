@@ -71,6 +71,10 @@ type JobSpec struct {
 	// this one. See cluster.go.
 	Place    *PlaceSpec `json:"place,omitempty"`
 	PlacedBy *PlacedBy  `json:"placed_by,omitempty"`
+	// ClusterJob: on a cluster head, a job that needs every member (place: {"cluster": true}):
+	// it runs in the head's main lane once the head holds every member (README, "Cluster: a
+	// head and members"). It is quiet.
+	ClusterJob bool `json:"cluster_job,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.
@@ -334,6 +338,9 @@ func SyncWaiting(j *Job) { j.WaitingFor, j.WaitingSince = j.Run.WaitingFor, j.Ru
 type RunRecord struct {
 	// Cluster: on a head, where a job of its cluster queue was placed and its state there.
 	Cluster *ClusterRun `json:"cluster,omitempty"`
+	// Hold: a cluster job's holds on the members (the drain, then the holds), kept by the
+	// head's cluster loop.
+	Hold *ClusterHold `json:"hold,omitempty"`
 	// Build: what a build job's run did (its workspace, commit and artifacts); see build.go.
 	Build       *BuildRun `json:"build,omitempty"`
 	ServerSHA   string    `json:"server_sha,omitempty"`
@@ -630,6 +637,9 @@ type QueueState struct {
 	// Cluster: on a cluster head, its members with their room, and its jobs to place (those
 	// waiting and those placed); nil elsewhere.
 	Cluster *ClusterState `json:"cluster,omitempty"`
+	// HeldFor: on a cluster member, the cluster hold that holds or drains this machine
+	// ("held for cluster job HEAD/X"); empty when none.
+	HeldFor string `json:"held_for,omitempty"`
 	// The memory guard's latest reading while a step runs, and the job's floor.
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`

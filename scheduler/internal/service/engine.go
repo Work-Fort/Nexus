@@ -170,7 +170,14 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 		}
 	}
 	// the worker comes first: it runs and answers at the link address before the engine starts
-	if set.Worker != nil {
+	if set.Worker != nil && job.Spec.ClusterJob {
+		addr, err := r.clusterWorkers(ctx, work, job, set) // a worker on every member it holds
+		if err != nil {
+			return err
+		}
+		argv = withWorker(argv, set, addr)
+		run.ServerFlags += " " + set.Worker.FlagName() + " " + addr
+	} else if set.Worker != nil {
 		addr, err := r.workerReady(ctx, work, job, set)
 		if err != nil {
 			return err

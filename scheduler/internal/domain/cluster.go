@@ -51,6 +51,10 @@ type ClusterSettings struct {
 	// AgedAfter: a job that has waited this long to be placed is offered with PlaceAged (0:
 	// never).
 	AgedAfter time.Duration
+	// DrainMax: how long a cluster job's drain may last (cluster.drain_max_min).
+	// PreemptBuilds: the drain pauses the members' preemptible builds (cluster.preempt_builds).
+	DrainMax      time.Duration
+	PreemptBuilds bool
 }
 
 // Head reports whether the settings make this machine a head.
@@ -190,6 +194,9 @@ func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
 		return nil, nil // ParseJob says what is wrong
 	}
 	place, hasPlace := doc["place"]
+	if hasPlace && IsClusterPlace(place) {
+		return nil, nil // a cluster job: the head runs it itself (ParseJob)
+	}
 	_, isBuild := doc["build"]
 	var lane string
 	if v, ok := doc["lane"]; ok {
@@ -293,6 +300,16 @@ type ClusterState struct {
 	// a member now.
 	Unplaced []ClusterEntry `json:"unplaced"`
 	Placed   []ClusterEntry `json:"placed"`
+	// Job: the cluster job that drains or holds the members now (placement waits for it).
+	Job *ClusterJobView `json:"job,omitempty"`
+}
+
+// ClusterJobView is the cluster job that drains or holds the members, with each member's hold.
+type ClusterJobView struct {
+	ID    string       `json:"id"`
+	Owner string       `json:"owner"`
+	State string       `json:"state"`
+	Hold  *ClusterHold `json:"hold,omitempty"`
 }
 
 // MemberStatus is a member as the head last read it: up, and its claims answer, or why it
@@ -317,4 +334,131 @@ type ClusterEntry struct {
 	MemberStep  string `json:"member_step,omitempty"`
 	Waiting     string `json:"waiting,omitempty"`
 	Placements  int    `json:"placements,omitempty"`
+}
+
+// IsClusterPlace reports whether a job's place block is {"cluster": true}: the job needs every
+// member (a cluster job), it is not placed on one.
+func IsClusterPlace(raw json.RawMessage) bool {
+	var pv map[string]json.RawMessage
+	if json.Unmarshal(raw, &pv) != nil || len(pv) != 1 {
+		return false
+	}
+	return string(bytes.TrimSpace(pv["cluster"])) == "true"
+}
+
+// clusterJobRules are what a cluster job may not be: it runs in the head's main lane.
+func clusterJobRules(job *JobSpec) []string {
+	var errs []string
+	switch {
+	case job.Build != nil:
+		errs = append(errs, `place: {"cluster": true} is for a job of the main lane, not a build`)
+	case job.LaneName() != LaneMain:
+		errs = append(errs, `place: {"cluster": true} is for a job of the main lane`)
+	case job.Lease != nil:
+		errs = append(errs, `place: {"cluster": true} is not for a lease`)
+	}
+	return errs
+}
+
+// Cluster job errors.
+const (
+	// CodeDrainTimeout: the members did not drain (their running jobs did not end) within
+	// cluster.drain_max_min.
+	CodeDrainTimeout = "drain_timeout"
+)
+
+// Phases of a cluster job's hold (ClusterHold.Phase).
+const (
+	HoldDraining = "draining" // the holds are asked for; the members finish what runs
+	HoldHeld     = "held"     // every member is held for the job
+	HoldReleased = "released" // the holds are released
+	HoldFailed   = "failed"   // a hold ended with an error; see Error
+)
+
+// ClusterHold is a cluster job's record of its holds: one lease on each member, asked for when
+// the drain starts and granted when the member has nothing running and its worker (if the job's
+// engine has one) is up.
+type ClusterHold struct {
+	Phase       string       `json:"phase"`
+	RequestedAt *time.Time   `json:"requested_at,omitempty"`
+	AcquiredAt  *time.Time   `json:"acquired_at,omitempty"`
+	ReleasedAt  *time.Time   `json:"released_at,omitempty"`
+	Error       string       `json:"error,omitempty"`
+	Detail      string       `json:"detail,omitempty"`
+	Members     []MemberHold `json:"members"`
+}
+
+// MemberHold is the hold on one member: its lease, where it stands and, while it waits, what the
+// member still runs.
+type MemberHold struct {
+	Member      string       `json:"member"`
+	Lease       string       `json:"lease,omitempty"`
+	State       string       `json:"state"` // WorkerWaiting, WorkerGranted, WorkerReleased, WorkerFailed
+	Waiting     string       `json:"waiting,omitempty"`
+	Address     string       `json:"address,omitempty"`
+	RenewedAt   *time.Time   `json:"renewed_at,omitempty"`
+	Unreachable *time.Time   `json:"unreachable,omitempty"`
+	Error       string       `json:"error,omitempty"`
+	Detail      string       `json:"detail,omitempty"`
+	Final       *WorkerFinal `json:"final,omitempty"`
+}
+
+// AllGranted reports whether every member holds for the job.
+func (h *ClusterHold) AllGranted() bool {
+	if h == nil || len(h.Members) == 0 {
+		return false
+	}
+	for _, m := range h.Members {
+		if m.State != WorkerGranted {
+			return false
+		}
+	}
+	return true
+}
+
+// Over reports whether nothing of the holds needs the head any more.
+func (h *ClusterHold) Over() bool {
+	if h == nil {
+		return true
+	}
+	for _, m := range h.Members {
+		if m.Lease != "" && m.State != WorkerReleased && m.State != WorkerFailed {
+			return false
+		}
+	}
+	return true
+}
+
+// HoldLeaseID is the id of a cluster job's hold on a member.
+func HoldLeaseID(job string) string {
+	if len(job) > 46 {
+		job = job[:46]
+	}
+	return job + ".h"
+}
+
+// HoldDoc builds the document of a cluster job's hold on a member: a lease that holds all the
+// member's lanes, with the worker engine of the link when the job's engine has one (w its
+// block), else with the model server stopped.
+func HoldDoc(link *WorkerLink, w *WorkerSpec, leaseID, owner, holder string, ttlS int, preempt bool, topic string) ([]byte, error) {
+	server := any("stopped")
+	if link != nil && w != nil {
+		s := map[string]any{"engine": link.Engine, "image_tag": w.ImageTag}
+		if len(w.Flags) > 0 {
+			s["flags"] = w.Flags
+		}
+		server = s
+	}
+	lease := map[string]any{"holder": holder, "hold": true}
+	if ttlS > 0 {
+		lease["ttl_s"] = ttlS
+	}
+	if preempt {
+		lease["preempt_builds"] = true
+	}
+	doc := map[string]any{"id": leaseID, "owner": owner, "server": server, "steps": []any{}, "lease": lease}
+	if topic != "" {
+		doc["notify"] = map[string]any{"topic": topic, "spans": false}
+	}
+	return json.Marshal(doc)
 }

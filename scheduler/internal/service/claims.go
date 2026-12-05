@@ -259,7 +259,7 @@ func (r *Runner) nextMainCandidate(ctx context.Context) *domain.Job {
 		return nil
 	}
 	for _, j := range jobs {
-		if j.Spec.Lease != nil || j.Spec.Server.Worker != nil || r.startWaitOf(j.ID) != nil || len(j.Spec.StartAfter) > 0 && j.DependencyWait != "" {
+		if j.Spec.Lease != nil || j.Spec.Server.Worker != nil || j.Spec.ClusterJob || r.startWaitOf(j.ID) != nil || len(j.Spec.StartAfter) > 0 && j.DependencyWait != "" {
 			continue
 		}
 		if j.Spec.StartWhen != "" || len(j.Spec.StartAfter) > 0 {
@@ -432,6 +432,9 @@ func (r *Runner) annotateHold(jobs ...*domain.Job) {
 	for _, j := range jobs {
 		if j != nil && j.State == domain.JobPending {
 			j.Hold = r.holds.of(j.ID)
+			if h := r.held.get(); h != "" && j.Spec.Lease == nil {
+				j.Hold = h
+			}
 		}
 	}
 }

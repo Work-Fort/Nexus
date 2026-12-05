@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,6 +75,12 @@ type LeaseSpec struct {
 	TTLS int `json:"ttl_s,omitempty"`
 	// Transitions: how many leases the head's job held before this one (see WorkerRun).
 	Transitions int `json:"transitions,omitempty"`
+	// Hold: a cluster job's hold: the lease holds every lane of this machine (no build or
+	// background job starts while it waits or runs), and it is taken only when none runs (the
+	// drain). Its server is a worker engine or "stopped". PreemptBuilds: the running builds of
+	// preemptible profiles are paused when it arrives and resumed when it ends.
+	Hold          bool `json:"hold,omitempty"`
+	PreemptBuilds bool `json:"preempt_builds,omitempty"`
 }
 
 var holderRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}/[A-Za-z0-9._-]{1,48}$`)
@@ -458,6 +465,16 @@ func parseLease(raw json.RawMessage) (*LeaseSpec, []string) {
 				errs = append(errs, "lease.transitions: a number from 0 to 1000")
 			}
 			l.Transitions = n
+		case "hold", "preempt_builds":
+			s := string(bytes.TrimSpace(v))
+			if s != "true" && s != "false" {
+				errs = append(errs, "lease."+k+": true or false")
+			}
+			if k == "hold" {
+				l.Hold = s == "true"
+			} else {
+				l.PreemptBuilds = s == "true"
+			}
 		case "ttl_s":
 			n, ok := strictInt(v)
 			if !ok || n < int(MinLeaseTTL/time.Second) || n > int(MaxLeaseTTL/time.Second) {
@@ -465,7 +482,7 @@ func parseLease(raw json.RawMessage) (*LeaseSpec, []string) {
 			}
 			l.TTLS = n
 		default:
-			errs = append(errs, "lease: unknown key (allowed: holder, ttl_s, transitions)")
+			errs = append(errs, "lease: unknown key (allowed: holder, ttl_s, transitions, hold, preempt_builds)")
 		}
 	}
 	if doc["holder"] == nil {
@@ -544,10 +561,15 @@ func leaseRules(job *JobSpec, background, hasServer bool, p *Policy) []string {
 	switch {
 	case job.Lease != nil && background:
 		errs = append(errs, "lease: a lease holds the main lane")
+	case job.Lease != nil && job.Lease.Hold && hasServer && job.Server.Stopped && job.Server.Engine == "":
+		// a cluster job's hold without a worker: the model server is stopped while it holds
 	case job.Lease != nil && (!hasServer || set == nil || !set.IsWorker()):
 		errs = append(errs, "lease: the server must name a worker engine of this machine (role worker)")
 	case job.Lease == nil && set.IsWorker():
 		errs = append(errs, "server.engine: "+job.Server.Engine+" is a worker engine: only a peer's lease starts it")
+	}
+	if job.Lease != nil && job.Lease.Hold && p.Cluster == nil {
+		errs = append(errs, "lease.hold: this machine is in no cluster (it has no cluster block)")
 	}
 	if job.Lease != nil && job.Server.Worker != nil {
 		errs = append(errs, "server.worker: a worker has no worker of its own")

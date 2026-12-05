@@ -75,6 +75,22 @@ func (r *Runner) clusterPass(work context.Context) {
 		r.log.Error("list the cluster queue", "error", errText(err))
 		return
 	}
+	if cj := r.clusterHolds(work); cj != nil {
+		// the drain gate: nothing is placed while a cluster job drains or holds the members
+		words := gateWords(cj)
+		for _, j := range jobs {
+			if cr := j.Run.Cluster; cr == nil || cr.Waiting != words {
+				if cr == nil {
+					cr = &domain.ClusterRun{}
+				}
+				cr.Waiting = words
+				j.Run.Cluster = cr
+				_ = r.store.UpdateJob(work, j)
+			}
+			r.holds.set(j.ID, "waiting for a member: "+words, r.now())
+		}
+		return
+	}
 	for _, j := range jobs {
 		r.clusterPlace(work, j)
 	}
@@ -461,6 +477,9 @@ func (s *Service) clusterState(ctx context.Context) *domain.ClusterState {
 		for _, j := range pending {
 			st.Unplaced = append(st.Unplaced, entry(j))
 		}
+	}
+	if cj := s.runner.clusterJobNow(ctx); cj != nil {
+		st.Job = &domain.ClusterJobView{ID: cj.ID, Owner: cj.Owner, State: cj.State.String(), Hold: cj.Run.Hold}
 	}
 	if placed, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobInstalling, domain.JobRunning}, Lane: domain.LaneCluster, Limit: 100}); err == nil {
 		for _, j := range placed {

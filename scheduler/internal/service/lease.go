@@ -139,6 +139,9 @@ func (r *Runner) pendingLease(ctx context.Context, key string, rv *domain.Reserv
 		if r.leaseDeferred(ctx, j) {
 			continue
 		}
+		if isHold(j) && len(r.drainWaits(ctx, j)) > 0 {
+			continue // a cluster job's hold is taken once nothing runs here (the drain)
+		}
 		if first == nil || j.SubmittedAt.Before(first.SubmittedAt) {
 			first = j
 		}
@@ -287,7 +290,7 @@ func (r *Runner) headJobsInLine(ctx context.Context) []*domain.Job {
 	}
 	var heads []*domain.Job
 	for _, j := range pending {
-		if j.Spec.Server.Worker != nil && j.Spec.Lease == nil {
+		if singleWorker(j) && j.Spec.Lease == nil {
 			heads = append(heads, j)
 		}
 	}
@@ -338,7 +341,12 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 	set := r.cfg.Policy.Engine(job.Spec.Server.Engine)
 
 	final, code, detail := domain.JobState(-1), "", ""
-	err := r.installEngine(ctx, work, job)
+	var err error
+	if job.Spec.Server.Stopped {
+		err = r.stopForJob(work, job) // a cluster job's hold without a worker: the model server is stopped while it holds
+	} else {
+		err = r.installEngine(ctx, work, job)
+	}
 	job.Run.RanSeconds += time.Since(began).Seconds()
 	var failure *domain.JobFailure
 	switch {
@@ -406,17 +414,20 @@ func (r *Runner) holdLease(ctx, work context.Context, job *domain.Job, set *doma
 			r.log.Warn("a lease was not renewed in time; ending it", "job", job.ID, "holder", job.Spec.Lease.Holder, "silence", time.Since(seen).Round(time.Second).String())
 			return domain.JobFailed, domain.CodeLeaseExpired, "no heartbeat from " + job.Spec.Lease.Holder + " for " + ttl.String()
 		}
-		if active, err := r.mach.EngineActive(work, set.UnitName()); err == nil && !active {
-			return domain.JobFailed, domain.CodeWorkerExited, "the worker's unit stopped"
-		}
-		if r.engineUp(work, set) {
-			misses = 0
-			r.beats.setUp(job.ID, true)
-		} else {
-			misses++
-			r.beats.setUp(job.ID, false)
-			if misses >= 3 {
-				return domain.JobFailed, domain.CodeWorkerExited, "the worker stopped answering"
+		// a hold without a worker has nothing to look at but its head's heartbeat
+		if set != nil {
+			if active, err := r.mach.EngineActive(work, set.UnitName()); err == nil && !active {
+				return domain.JobFailed, domain.CodeWorkerExited, "the worker's unit stopped"
+			}
+			if r.engineUp(work, set) {
+				misses = 0
+				r.beats.setUp(job.ID, true)
+			} else {
+				misses++
+				r.beats.setUp(job.ID, false)
+				if misses >= 3 {
+					return domain.JobFailed, domain.CodeWorkerExited, "the worker stopped answering"
+				}
 			}
 		}
 		t := time.NewTimer(r.cfg.HealthPoll)
@@ -433,8 +444,8 @@ func (r *Runner) holdLease(ctx, work context.Context, job *domain.Job, set *doma
 
 // workerValidate refuses a job with a worker on a daemon that has no line to its peer.
 func (s *Service) workerValidate(spec *domain.JobSpec) error {
-	if spec.Server.Worker == nil {
-		return nil
+	if spec.Server.Worker == nil || spec.ClusterJob {
+		return nil // a cluster job's workers run on the members it holds
 	}
 	set := s.cfg.Policy.Engine(spec.Server.Engine)
 	if set == nil || set.Worker == nil {

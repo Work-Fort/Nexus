@@ -605,6 +605,11 @@ type ClusterConfig struct {
 	PollS       int      `koanf:"poll_s"`
 	PlaceBuilds bool     `koanf:"place_builds"`
 	AgedMin     *int     `koanf:"aged_min"`
+	// DrainMaxMin: how long a cluster job waits for the members' running jobs to end before it
+	// fails with drain_timeout (default 120). PreemptBuilds: a cluster job's drain pauses the
+	// members' running builds of preemptible profiles instead of waiting for them (default off).
+	DrainMaxMin   int  `koanf:"drain_max_min"`
+	PreemptBuilds bool `koanf:"preempt_builds"`
 }
 
 // ClusterSettings is the cluster block with its defaults, nil when it is absent.
@@ -617,6 +622,11 @@ func (c *Config) ClusterSettings() *domain.ClusterSettings {
 	if out.Poll == 0 {
 		out.Poll = 5 * time.Second
 	}
+	out.DrainMax = 120 * time.Minute
+	if cl.DrainMaxMin > 0 {
+		out.DrainMax = time.Duration(cl.DrainMaxMin) * time.Minute
+	}
+	out.PreemptBuilds = cl.PreemptBuilds
 	out.AgedAfter = 10 * time.Minute
 	if cl.AgedMin != nil {
 		out.AgedAfter = time.Duration(*cl.AgedMin) * time.Minute
@@ -640,6 +650,10 @@ func (c *Config) validateCluster() error {
 		return errors.New("config: cluster.poll_s: seconds from 1 to 300 (default 5)")
 	case cl.AgedMin != nil && (*cl.AgedMin < 0 || *cl.AgedMin > 1440):
 		return errors.New("config: cluster.aged_min: minutes from 0 (never) to 1440 (default 10)")
+	case cl.DrainMaxMin < 0 || cl.DrainMaxMin > 10080:
+		return errors.New("config: cluster.drain_max_min: minutes from 1 to 10080 (default 120)")
+	case cl.Role == domain.ClusterMember && (cl.DrainMaxMin != 0 || cl.PreemptBuilds):
+		return errors.New("config: cluster.drain_max_min and preempt_builds: only a head runs cluster jobs")
 	case cl.Role == domain.ClusterMember && cl.AgedMin != nil:
 		return errors.New("config: cluster.aged_min: only a head places jobs")
 	case cl.Role == domain.ClusterHead && len(cl.Members) == 0:
@@ -699,9 +713,12 @@ type BuildProfileConfig struct {
 	TimeoutMin         int               `koanf:"timeout_min"`
 	// Retries: how often a cluster head places a build of the profile again after it failed
 	// for its machine's sake (default 1; 0 to 5, 0 for none).
-	Retries   *int   `koanf:"retries"`
-	CPUWeight string `koanf:"cpu_weight"`
-	IOWeight  int    `koanf:"io_weight"`
+	Retries *int `koanf:"retries"`
+	// Preemptible: a cluster job's drain may pause a running build of the profile (with the
+	// head's cluster.preempt_builds) and resume it after the job.
+	Preemptible bool   `koanf:"preemptible"`
+	CPUWeight   string `koanf:"cpu_weight"`
+	IOWeight    int    `koanf:"io_weight"`
 }
 
 // MemoryConfig is the memory block.
@@ -740,6 +757,7 @@ func (c *Config) BuildSettings() *domain.BuildSettings {
 		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Env: pc.Env, Wrapper: pc.Wrapper,
 			Artifacts: pc.Artifacts, MaxArtifactMiB: pc.MaxArtifactMiB, MaxJobArtifactsMiB: pc.MaxJobArtifactsMiB, MemoryGiB: pc.MemoryGiB,
 			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight, Retries: 1}
+		p.Preemptible = pc.Preemptible
 		if pc.Retries != nil {
 			p.Retries = *pc.Retries
 		}
@@ -1150,6 +1168,9 @@ type PeerConfig struct {
 	Name string `koanf:"name"`
 	URL  string `koanf:"url"`
 	Link string `koanf:"link"`
+	// WorkerPort: where this peer's worker answers on the link, for a cluster job whose
+	// engine has a worker (0: the engine's worker.port).
+	WorkerPort int `koanf:"worker_port"`
 	// Labels: what this peer is, for a worker's peer_selector; the peer's own machine.labels,
 	// read from its queue, win key by key. Same syntax as machine.labels.
 	Labels map[string]string `koanf:"labels"`
@@ -1174,6 +1195,8 @@ func (c *Config) validatePeers() error {
 			return fmt.Errorf("config: peers.list[%d].url must look like http://host:port", i)
 		case p.Link != "" && !linkHostRE.MatchString(p.Link):
 			return fmt.Errorf("config: peers.list[%d].link must be a host or an address, without a port", i)
+		case p.WorkerPort < 0 || p.WorkerPort > 65535:
+			return fmt.Errorf("config: peers.list[%d].worker_port: a port from 1 to 65535", i)
 		}
 		if err := labels.Set(p.Labels).Validate(); err != nil {
 			return fmt.Errorf("config: peers.list[%d].labels: %w", i, err)

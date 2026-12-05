@@ -83,6 +83,15 @@ func (c WorkerConfig) poll() time.Duration {
 type workerStore struct{ domain.Store }
 
 func (w workerStore) overlay(ctx context.Context, j *domain.Job) {
+	if j != nil && j.Spec.ClusterJob {
+		if raw, ok, err := w.Store.GetSetting(ctx, keyHold+j.ID); err == nil && ok {
+			var h domain.ClusterHold
+			if json.Unmarshal([]byte(raw), &h) == nil {
+				j.Run.Hold = &h
+			}
+		}
+		return
+	}
 	if j == nil || j.Spec.Server.Worker == nil {
 		return
 	}
@@ -203,7 +212,7 @@ func (w *workers) mod(ctx context.Context, id string, fn func(*domain.WorkerRun)
 
 // workerOf is the record of a job's lease.
 func (w *workers) workerOf(ctx context.Context, job *domain.Job) *domain.WorkerRun {
-	if w == nil || job.Spec.Server.Worker == nil {
+	if w == nil || !singleWorker(job) {
 		return nil
 	}
 	return w.load(ctx, job.ID)
@@ -211,8 +220,15 @@ func (w *workers) workerOf(ctx context.Context, job *domain.Job) *domain.WorkerR
 
 // needsWorker reports whether a pending job must wait for its lease to be granted.
 func needsWorker(j *domain.Job) bool {
+	if j.Spec.ClusterJob {
+		return needsHolds(j) // a cluster job waits for its holds on every member instead
+	}
 	return j.Spec.Server.Worker != nil && (j.Run.Worker == nil || j.Run.Worker.State != domain.WorkerGranted)
 }
+
+// singleWorker reports whether a job has a worker on one peer through a lease (a two-machine
+// job); a cluster job's workers come with its holds.
+func singleWorker(j *domain.Job) bool { return j.Spec.Server.Worker != nil && !j.Spec.ClusterJob }
 
 // run looks at the leases every poll: it asks for the lease of the next job that needs one,
 // follows the leases that wait, renews the ones that are held and settles the ones of jobs that
@@ -247,7 +263,7 @@ func (w *workers) tickN(ctx context.Context, n int) {
 	}
 	var held []*domain.Job
 	for _, j := range paused {
-		if j.Spec.Server.Worker == nil || j.CancelRequested {
+		if !singleWorker(j) || j.CancelRequested {
 			continue
 		}
 		if yieldedPause(j) {
@@ -261,7 +277,7 @@ func (w *workers) tickN(ctx context.Context, n int) {
 	outstanding := false
 	var next *domain.Job
 	for _, j := range pending {
-		if j.Spec.Server.Worker == nil {
+		if !singleWorker(j) {
 			continue
 		}
 		wr := j.Run.Worker
@@ -633,7 +649,7 @@ func (w *workers) release(ctx context.Context, j *domain.Job) {
 // the function that waits for that to finish; the caller calls it after the engine's stop. A
 // peripheral that does not answer is retried by the poll.
 func (r *Runner) releaseLeaseEarly(work context.Context, job *domain.Job) func() {
-	if r.wk == nil || job.Spec.Server.Worker == nil {
+	if r.wk == nil || !singleWorker(job) {
 		return func() {}
 	}
 	w := r.wk
@@ -782,7 +798,7 @@ func (w *workers) granted(ctx context.Context, j *domain.Job) bool {
 // workerVerdict makes a cancel that the broker asked for (the worker is gone) a failure with
 // the code of the lease.
 func (r *Runner) workerVerdict(work context.Context, job *domain.Job, final domain.JobState, code string) (domain.JobState, string) {
-	if r.wk == nil || job.Spec.Server.Worker == nil || final != domain.JobCancelled {
+	if r.wk == nil || !singleWorker(job) || final != domain.JobCancelled {
 		return final, code
 	}
 	if wr := r.wk.load(work, job.ID); wr != nil && wr.State == domain.WorkerFailed && wr.Error != "" {

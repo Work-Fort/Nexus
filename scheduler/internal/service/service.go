@@ -113,6 +113,9 @@ type WorkerConfig struct {
 	Poll time.Duration
 	// Links: peer name -> its address on the link, where a worker is reached.
 	Links map[string]string
+	// WorkerPorts: peer name -> where its worker answers on the link for a cluster job, when
+	// peers.list says (else the engine's worker.port).
+	WorkerPorts map[string]int
 	// PeerNames: the peers of peers.list in order. PeerLabels: their labels in peers.list (a
 	// peer's own labels, which win, are read from it when a worker is placed by a selector).
 	PeerNames  []string
@@ -780,6 +783,9 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.Memory = s.runner.memoryClaims(ctx)
 	q.Cluster = s.clusterState(ctx)
+	if hold := s.runner.clusterHoldOf(ctx); hold != nil {
+		q.HeldFor = holdWords(hold)
+	}
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	if q.Halted != "" {

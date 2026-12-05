@@ -30,8 +30,10 @@ type ClaimsView struct {
 	// MainBusy says what holds the main lane now ("" when it is free): the job that runs, a
 	// paused job that holds the server, or a placed job about to start.
 	MainBusy string `json:"main_busy,omitempty"`
-	Paused   bool   `json:"paused"`
-	Halted   string `json:"halted,omitempty"`
+	// Held: the cluster hold that holds the machine, in words ("held for cluster job HEAD/X").
+	Held   string `json:"held,omitempty"`
+	Paused bool   `json:"paused"`
+	Halted string `json:"halted,omitempty"`
 	// Job: for POST /v1/claims, what the job given would claim here (after the machine's own
 	// check of it: its profile, its engine or state, its baseline).
 	Job *JobClaim `json:"job,omitempty"`

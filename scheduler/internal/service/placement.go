@@ -27,6 +27,9 @@ func (s *Service) Claims(ctx context.Context, raw []byte) (*domain.ClaimsView, e
 func (s *Service) claimsView(ctx context.Context, spec *domain.JobSpec) *domain.ClaimsView {
 	r := s.runner
 	v := &domain.ClaimsView{Machine: s.cfg.MachineName, Labels: s.cfg.MachineLabels, Pending: map[string]int{}}
+	if hold := r.clusterHoldOf(ctx); hold != nil {
+		v.Held = holdWords(hold)
+	}
 	var kept []domain.Workspace
 	if r.cfg.Policy.Memory != nil {
 		c, k := r.claimsNow(ctx)

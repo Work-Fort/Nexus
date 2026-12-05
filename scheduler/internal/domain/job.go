@@ -217,10 +217,17 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		sort.Strings(unknown)
 		errs = append(errs, "unknown fields: "+ctrlRE.ReplaceAllString(strings.Join(unknown, ", "), "?"))
 	}
-	if _, ok := doc["place"]; ok {
-		errs = append(errs, "place: this machine is not a cluster head (give the job to the head, or let the client choose with --place)")
-	}
 	job := &JobSpec{Guards: p.DefaultGuards, Notify: Notify{Topic: p.DefaultTopic, Spans: true}}
+	if v, ok := doc["place"]; ok {
+		switch {
+		case !IsClusterPlace(v):
+			errs = append(errs, "place: this machine is not a cluster head (give the job to the head, or let the client choose with --place)")
+		case !p.Cluster.Head():
+			errs = append(errs, `place: {"cluster": true} is for a cluster head: this machine is not one`)
+		default:
+			job.ClusterJob = true
+		}
+	}
 
 	if v, ok := doc["id"]; ok {
 		if json.Unmarshal(v, &job.ID) != nil || !ValidID(job.ID) {
@@ -379,6 +386,10 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	}
 	if v, ok := doc["notify"]; ok {
 		errs = append(errs, parseNotify(v, job)...)
+	}
+	if job.ClusterJob {
+		errs = append(errs, clusterJobRules(job)...)
+		job.Quiet = true // it holds every machine
 	}
 	if len(errs) > 0 {
 		return nil, &ValidationError{Problems: errs}

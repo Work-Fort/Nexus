@@ -305,6 +305,9 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 	// the lease: with both roles on both machines, a lease taken first would hold the lane the
 	// job needs while the job holds the other machine's lane for its own worker (README, "Both
 	// roles on both machines").
+	if j := r.heldClusterJob(ctx, key, rv); j != nil {
+		return j, nil // every member holds for it
+	}
 	if r.wk != nil {
 		if j := r.grantedWorkerJob(ctx, key, rv); j != nil {
 			return j, nil
@@ -313,8 +316,16 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 	if j := r.pendingLease(ctx, key, rv); j != nil {
 		return j, nil
 	}
+	if r.cfg.Policy.Cluster != nil && r.clusterHoldOf(ctx) != nil {
+		// a cluster job's hold waits for this machine to drain, or holds it: the main lane
+		// takes nothing else, and its next job says so
+		if j, err := r.nextStartable(ctx, lane, key, rv); err == nil {
+			r.holdBlocks(ctx, j)
+		}
+		return nil, fmt.Errorf("held for a cluster job: %w", domain.ErrNotFound)
+	}
 	j, err := r.nextStartable(ctx, lane, key, rv)
-	if err == nil && (j.Spec.Server.Worker != nil && needsWorker(j) || r.leaseDeferred(ctx, j)) {
+	if err == nil && ((j.Spec.Server.Worker != nil || j.Spec.ClusterJob) && needsWorker(j) || r.leaseDeferred(ctx, j)) {
 		j, err = r.firstReady(ctx, lane, key, rv) // a job waiting for its lease, or a lease that waits for this machine's own job, is passed over
 	}
 	if err == nil && r.mainHeld(ctx, j) {
@@ -333,7 +344,7 @@ func (r *Runner) grantedWorkerJob(ctx context.Context, key string, rv *domain.Re
 	}
 	var first *domain.Job
 	for _, j := range jobs {
-		if j.Spec.Server.Worker == nil || needsWorker(j) || (rv != nil && j.Owner != rv.Owner) || r.startBlocked(ctx, j) {
+		if !singleWorker(j) || needsWorker(j) || (rv != nil && j.Owner != rv.Owner) || r.startBlocked(ctx, j) {
 			continue
 		}
 		if first == nil || j.Run.Worker.AcquiredAt != nil && first.Run.Worker.AcquiredAt != nil && j.Run.Worker.AcquiredAt.Before(*first.Run.Worker.AcquiredAt) {
