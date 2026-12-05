@@ -148,7 +148,20 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 	id := domain.MemberJobID(j.ID, n)
 	doc := j.Spec.Place.MemberDoc(id)
 	cands, names := r.clusterCandidates(r.clusterAsk(work, doc), j.Spec.Place.Selector)
-	ranked, why := domain.RankPlacement(cands, domain.PlaceNow)
+	if r.clusterRefusedByAll(work, j, cands) {
+		return
+	}
+	// a job that has waited long is offered behind a member's pending jobs (no starvation)
+	since := j.SubmittedAt
+	if cr.Requeued != nil {
+		since = *cr.Requeued
+	}
+	aged := r.head.set.AgedAfter > 0 && r.now().Sub(since) >= r.head.set.AgedAfter
+	mode := domain.PlaceNow
+	if aged {
+		mode = domain.PlaceAged
+	}
+	ranked, why := domain.RankPlacement(cands, mode)
 	// a build placed again goes to another member when one can take it
 	tried := map[string]bool{}
 	for _, a := range cr.History {
@@ -162,7 +175,7 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 			continue
 		}
 		claim := cands[c.Index].View.Job
-		a, err := r.head.peers.Admit(work, name, domain.AdmitRequest{Head: r.cfg.MachineName, HeadJob: j.ID, Job: doc, Claim: claim})
+		a, err := r.head.peers.Admit(work, name, domain.AdmitRequest{Head: r.cfg.MachineName, HeadJob: j.ID, Job: doc, Claim: claim, Aged: aged})
 		var refusal *domain.AdmitRefusal
 		switch {
 		case errors.As(err, &refusal):
@@ -185,6 +198,43 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 		_ = r.store.UpdateJob(work, j)
 	}
 	r.holds.set(j.ID, "waiting for a member: "+strings.Join(why, "; "), r.now())
+}
+
+// clusterRefusedByAll fails a job of the cluster queue that every member that answers refuses
+// (a member that does not answer has no say; with none answering the job waits): it is not
+// valid anywhere now, say after a profile was removed, so it must not wait for ever. The
+// members' reasons are its error detail. Until then a refusal is part of its hold text.
+func (r *Runner) clusterRefusedByAll(work context.Context, j *domain.Job, cands []domain.PlaceCandidate) bool {
+	var reasons []string
+	for _, c := range cands {
+		var refusal *domain.PeerRefusal
+		switch {
+		case c.Err == nil:
+			return false // a member takes it
+		case errors.As(c.Err, &refusal) && refusal.Status < 500:
+			reasons = append(reasons, c.Name+": "+refusal.Message)
+		}
+	}
+	if len(reasons) == 0 {
+		return false // no member answers
+	}
+	now := time.Now().UTC()
+	j.FinishedAt, j.Error = &now, domain.CodeInvalidJob
+	j.Run.ErrorDetail = "every member that answers refuses the job: " + strings.Join(reasons, "; ")
+	if err := r.store.UpdateJob(work, j); err != nil {
+		r.log.Error("record a refused job", "job", j.ID, "error", errText(err))
+		return true
+	}
+	if err := r.fsm.fire(work, j.ID, domain.TriggerFail); err != nil {
+		r.log.Error("fail a refused job", "job", j.ID, "error", errText(err))
+		return true
+	}
+	r.holds.clear(j.ID)
+	r.log.Warn("every member that answers refuses a job to place; it fails", "job", j.ID, "members", len(reasons))
+	r.notify(work, j.Spec.Notify.Topic, "job failed "+j.ID, map[string]any{"job": j.ID, "error": domain.CodeInvalidJob, "members": len(reasons)}, 4)
+	r.changes.bump()
+	r.sweepDependencies(work)
+	return true
 }
 
 // clusterPlaced records that the member took the job.

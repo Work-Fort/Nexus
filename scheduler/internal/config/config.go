@@ -595,13 +595,16 @@ type Config struct {
 // ClusterConfig is the cluster block. Role is head or member. A head places the jobs of its
 // cluster queue on Members (names of peers.list; it may name itself through its own entry);
 // it looks at them every PollS seconds (default 5). PlaceBuilds: every build job submitted to
-// the head goes to the cluster queue, not only those with place. Any machine with the block
-// takes placements from the addresses of peers.accept_workers_from.
+// the head goes to the cluster queue, not only those with place. AgedMin: a job that has waited
+// that long (default 10, 0 never) is placed on a member where its claim fits even when jobs
+// wait in the member's lane, and waits there in the member's order. Any machine with the
+// block takes placements from the addresses of peers.accept_workers_from.
 type ClusterConfig struct {
 	Role        string   `koanf:"role"`
 	Members     []string `koanf:"members"`
 	PollS       int      `koanf:"poll_s"`
 	PlaceBuilds bool     `koanf:"place_builds"`
+	AgedMin     *int     `koanf:"aged_min"`
 }
 
 // ClusterSettings is the cluster block with its defaults, nil when it is absent.
@@ -613,6 +616,10 @@ func (c *Config) ClusterSettings() *domain.ClusterSettings {
 	out := &domain.ClusterSettings{Role: cl.Role, Members: cl.Members, Poll: time.Duration(cl.PollS) * time.Second, PlaceBuilds: cl.PlaceBuilds}
 	if out.Poll == 0 {
 		out.Poll = 5 * time.Second
+	}
+	out.AgedAfter = 10 * time.Minute
+	if cl.AgedMin != nil {
+		out.AgedAfter = time.Duration(*cl.AgedMin) * time.Minute
 	}
 	return out
 }
@@ -631,6 +638,10 @@ func (c *Config) validateCluster() error {
 		return errors.New("config: cluster.role: head or member")
 	case cl.PollS < 0 || cl.PollS > 300:
 		return errors.New("config: cluster.poll_s: seconds from 1 to 300 (default 5)")
+	case cl.AgedMin != nil && (*cl.AgedMin < 0 || *cl.AgedMin > 1440):
+		return errors.New("config: cluster.aged_min: minutes from 0 (never) to 1440 (default 10)")
+	case cl.Role == domain.ClusterMember && cl.AgedMin != nil:
+		return errors.New("config: cluster.aged_min: only a head places jobs")
 	case cl.Role == domain.ClusterHead && len(cl.Members) == 0:
 		return errors.New("config: cluster.members: a head names at least one member (a name of peers.list; its own entry to place on itself)")
 	case cl.Role == domain.ClusterMember && len(cl.Members) > 0:

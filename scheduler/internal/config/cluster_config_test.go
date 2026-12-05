@@ -30,15 +30,20 @@ func TestClusterConfig(t *testing.T) {
 		t.Fatalf("a valid head: %v", err)
 	}
 	cl := c.Policy().Cluster
-	if cl == nil || !cl.Head() || cl.Poll != 5*time.Second || len(cl.Members) != 2 || !cl.PlaceBuilds {
+	if cl == nil || !cl.Head() || cl.Poll != 5*time.Second || cl.AgedAfter != 10*time.Minute || len(cl.Members) != 2 || !cl.PlaceBuilds {
 		t.Errorf("cluster: %+v", cl)
 	}
 	if p := validCfg(load(t, "tools:\n  some_tool:\n    argv: [python3]\n")).Policy(); p.Cluster != nil {
 		t.Error("a cluster without the block")
 	}
+	if cl := validCfg(load(t, strings.Replace(clusterDoc, "place_builds: true", "aged_min: 0", 1))).Policy().Cluster; cl.AgedAfter != 0 {
+		t.Errorf("aged_min 0 is never: %v", cl.AgedAfter)
+	}
 	for name, c := range map[string]struct{ from, to, want string }{
 		"role":                  {"role: head", "role: boss", "cluster.role"},
 		"poll":                  {"place_builds: true", "poll_s: 900", "cluster.poll_s"},
+		"aged":                  {"place_builds: true", "aged_min: 2000", "cluster.aged_min"},
+		"member aged":           {"role: head\n  members: [head, m1]\n  place_builds: true", "role: member\n  aged_min: 5", "cluster.aged_min: only a head"},
 		"no members":            {"members: [head, m1]", "members: []", "names at least one member"},
 		"unknown member":        {"members: [head, m1]", "members: [head, m2]", `"m2" is not a name of peers.list`},
 		"twice":                 {"members: [head, m1]", "members: [m1, m1]", "listed twice"},

@@ -36,12 +36,17 @@ type PlaceChoice struct {
 
 // PlaceMode says how strict "fits now" is. The client's --place (PlaceLoose) lets a job queue
 // behind others; a cluster head (PlaceNow) offers a job only to a machine that would start it
-// at once: no pending job in its lane, and for a main-lane job a free main lane.
+// at once: no pending job in its lane, and for a main-lane job a free main lane. PlaceAged is
+// a head's mode for a job that has waited past cluster.aged_min, so that a member whose lane
+// never empties (direct submissions) does not starve it: its claim must fit now, as with
+// PlaceNow, but it may queue behind the member's pending jobs and its main job, where the
+// member's own order (priority, then age) decides.
 type PlaceMode int
 
 const (
 	PlaceLoose PlaceMode = iota
 	PlaceNow
+	PlaceAged
 )
 
 // RankPlacement orders the candidates that answered, best first, and lists the others with
@@ -122,13 +127,16 @@ func rate(i int, v *ClaimsView, mode PlaceMode) PlaceChoice {
 		}
 	}
 	parts = append(parts, fmt.Sprintf("%d pending in the %s lane", s.pending, j.Lane))
-	if mode == PlaceNow {
+	switch {
+	case mode == PlaceNow:
 		if s.pending > 0 {
 			waits = append(waits, "jobs wait in its "+j.Lane+" lane")
 		}
 		if j.Lane == LaneMain && v.MainBusy != "" {
 			waits = append(waits, "main lane busy ("+v.MainBusy+")")
 		}
+	case mode == PlaceAged && (s.pending > 0 || (j.Lane == LaneMain && v.MainBusy != "")):
+		parts = append(parts, "waited long: it queues there in the member's order")
 	}
 	if v.Paused {
 		waits = append(waits, "queue paused")

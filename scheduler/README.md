@@ -1559,6 +1559,7 @@ cluster:
   members: [build-a, build-b]   # names of peers.list
   poll_s: 5                     # how often it looks (and on each submit)
   place_builds: true            # every build goes to the cluster queue, not only those with place
+  aged_min: 10                  # a job waiting this long may queue behind a member's jobs (0: never)
 
 # on each member
 peers:
@@ -1576,6 +1577,9 @@ members: list it in its own `peers.list` and `cluster.members`, and its own addr
   head checks only what it needs itself (`id` of at most 44 characters, `owner`, `priority`,
   `notes`, `notify`); the members check the rest. A submit is refused when every member that
   answers refuses the job (their reasons are listed) or when the selector matches no member.
+  When no member answers, the job is taken and waits. Later, once every member that answers
+  refuses it (say its build profile was removed), it fails with `invalid_job` and the members'
+  reasons instead of waiting for ever. Until then, a member's refusal is part of its hold text.
   `start_after`, `start_when` and `lease` are refused on a job to place, because a member would
   read them against its own queue.
 - **Placing.** Each look, the head asks every member at once `POST /v1/claims` for the job and
@@ -1586,6 +1590,12 @@ members: list it in its own `peers.list` and `cluster.members`, and its own addr
   with a reason if the member took something else meanwhile, and the head tries the next. When
   no member takes the job, it stays on the head as `waiting for a member: build-a (...);
   build-b (...)`.
+- **No starvation.** A member whose lane always has jobs waiting, for example from direct
+  submissions, would never fit strictly. A job that has waited `aged_min` minutes (from its
+  submit, or from when it was put back to be placed again) is therefore offered where its claim
+  fits now even with jobs pending in that lane or a busy main lane. The member admits it as
+  aged, and it then waits in the member's own order (priority, then age). Room still decides:
+  an aged job never goes where its claim does not fit.
 - **On a member**, the admission checks the job as a submit would and checks its room under the
   same lock the member's scheduler uses. It then queues an ordinary job, `HEADJOB.pN`, with
   `placed_by: {head, job}`, and holds the job's claim and slot until a lane starts it. The job

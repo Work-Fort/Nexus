@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,8 @@ type fakeMember struct {
 	refuse      string // the job is refused (422) with this
 	race        bool   // the admission answers 409 although the claims fitted
 	retries     int
+	pending     int      // jobs pending in the job's lane there
+	aged        []string // the admissions asked as aged
 	labels      map[string]string
 	jobs        map[string]*domain.Job
 	cancelled   []string
@@ -75,7 +78,7 @@ func (f *fakeMembers) MemberClaims(_ context.Context, name string, doc []byte) (
 		job = &domain.JobClaim{Lane: domain.LaneBuild, Pool: "builds", GiB: 8, KeptWorkspace: m.kept, Retries: m.retries}
 	}
 	return domain.ClaimsView{Machine: name, Labels: m.labels, Memory: &domain.MemoryClaims{}, Models: &domain.PoolRoom{FreeGiB: m.free},
-		Builds: &domain.PoolRoom{FreeGiB: m.free}, BuildSlots: m.slots, BuildsRunning: m.busy, Pending: map[string]int{}, Job: job}, nil
+		Builds: &domain.PoolRoom{FreeGiB: m.free}, BuildSlots: m.slots, BuildsRunning: m.busy, Pending: map[string]int{job.Lane: m.pending}, Job: job}, nil
 }
 
 func (f *fakeMembers) Admit(_ context.Context, name string, req domain.AdmitRequest) (domain.Admitted, error) {
@@ -92,6 +95,9 @@ func (f *fakeMembers) Admit(_ context.Context, name string, req domain.AdmitRequ
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal(req.Job, &d)
+	if req.Aged {
+		m.aged = append(m.aged, d.ID)
+	}
 	m.jobs[d.ID] = &domain.Job{ID: d.ID, State: domain.JobPending, Spec: domain.JobSpec{PlacedBy: &domain.PlacedBy{Head: req.Head, Job: req.HeadJob}}}
 	f.admits = append(f.admits, name+":"+d.ID)
 	return domain.Admitted{Machine: name, Job: d.ID, Reason: "fits"}, nil
@@ -371,5 +377,90 @@ func TestClusterSubmitSelectorAndCancel(t *testing.T) {
 	f.mu.Unlock()
 	if !strings.HasPrefix(cancelled, "b.p1") {
 		t.Errorf("the member's cancels: %q", cancelled)
+	}
+}
+
+// A job submitted while no member answers is taken and waits; once the members answer and every
+// one refuses it, it fails with invalid_job and their reasons rather than waiting for ever. A
+// job one member still takes waits with the other's refusal in its hold text, and fails once
+// that member refuses it too (its profile removed, say). A member that does not answer has no
+// say.
+func TestClusterJobEveryMemberRefusesFails(t *testing.T) {
+	e, f := newHead(t)
+	f.set("m1", func(m *fakeMember) { m.down = true })
+	f.set("m2", func(m *fakeMember) { m.down = true })
+	e.submit(placedBuild) // nobody answers: taken
+	if c := cluster(e, "b"); e.job("b").State != domain.JobPending || (c != nil && c.Member != "") {
+		t.Fatalf("taken unplaced: %v %+v", e.job("b").State, c)
+	}
+	f.set("m1", func(m *fakeMember) { m.down = false; m.refuse = "build.profile: no profile app here" })
+	f.set("m2", func(m *fakeMember) { m.down = false; m.refuse = "build.profile: no profile app here" })
+	e.run(e.is("b", domain.JobFailed), nil)
+	j := e.job("b")
+	eq(t, "code", j.Error, domain.CodeInvalidJob)
+	if !strings.Contains(j.Run.ErrorDetail, "every member that answers refuses the job: m1: build.profile: no profile app here; m2: ") {
+		t.Errorf("detail: %q", j.Run.ErrorDetail)
+	}
+
+	// one member takes it but is busy, the other refuses: it waits and says so
+	f.set("m1", func(m *fakeMember) { m.refuse = ""; m.busy = 2 })
+	e.submit(strings.Replace(placedBuild, `"id":"b"`, `"id":"c"`, 1))
+	e.run(func() bool {
+		h := holdOf(e, "c")
+		return strings.Contains(h, "m2 (refuses the job: ") && strings.Contains(h, "m1 (")
+	}, nil)
+	eq(t, "waits", e.job("c").State, domain.JobPending)
+	f.set("m1", func(m *fakeMember) { m.refuse = "build.profile: no profile app here" })
+	e.run(e.is("c", domain.JobFailed), nil)
+	eq(t, "code", e.job("c").Error, domain.CodeInvalidJob)
+
+	// m2 down, m1 refusing: every member that answers refuses
+	f.set("m2", func(m *fakeMember) { m.down = true })
+	f.set("m1", func(m *fakeMember) { m.refuse = "" })
+	e.submit(strings.Replace(placedBuild, `"id":"b"`, `"id":"d"`, 1))
+	f.set("m1", func(m *fakeMember) { m.refuse = "build.profile: no profile app here" })
+	e.run(e.is("d", domain.JobFailed), nil)
+	if d := e.job("d").Run.ErrorDetail; !strings.Contains(d, "m1: ") || strings.Contains(d, "m2") {
+		t.Errorf("only the answering member's reason: %q", d)
+	}
+	if f.admitted() != "" {
+		t.Errorf("admitted: %s", f.admitted())
+	}
+}
+
+// No starvation: a member whose lane always has pending jobs (direct submissions) never takes a
+// job strictly; once the job has waited cluster.aged_min it is admitted there as aged, to queue
+// in the member's order, provided its claim fits.
+func TestClusterAgedJobQueuesBehindAMembersLane(t *testing.T) {
+	e, f := newHead(t, "m1")
+	var shift atomic.Int64
+	e.cfg.Now = func() time.Time { return time.Now().Add(time.Duration(shift.Load())) }
+	e.cfg.Policy.Cluster.AgedAfter = 10 * time.Minute
+	e.build()
+	f.set("m1", func(m *fakeMember) { m.pending = 3 })
+	e.submit(placedBuild)
+	e.run(func() bool {
+		c := cluster(e, "b")
+		return c != nil && strings.Contains(c.Waiting, "jobs wait in its build lane")
+	}, nil)
+	if f.admitted() != "" {
+		t.Fatalf("placed before it aged: %s", f.admitted())
+	}
+	shift.Store(int64(11 * time.Minute))
+	e.run(e.is("b", domain.JobRunning), nil)
+	if c := cluster(e, "b"); !strings.Contains(c.Reason, "waited long: it queues there in the member's order") {
+		t.Errorf("reason: %q", c.Reason)
+	}
+	f.mu.Lock()
+	aged := strings.Join(f.m["m1"].aged, " ")
+	f.mu.Unlock()
+	eq(t, "asked as aged", aged, "b.p1")
+
+	// aged or not, the claim must fit
+	f.set("m1", func(m *fakeMember) { m.free = 2 })
+	e.submit(strings.Replace(placedBuild, `"id":"b"`, `"id":"big"`, 1))
+	e.run(func() bool { c := cluster(e, "big"); return c != nil && strings.Contains(c.Waiting, "not enough room") }, nil)
+	if strings.Contains(f.admitted(), "big") {
+		t.Errorf("an aged job without room was placed: %s", f.admitted())
 	}
 }

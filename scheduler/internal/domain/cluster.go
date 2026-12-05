@@ -48,6 +48,9 @@ type ClusterSettings struct {
 	Members     []string
 	Poll        time.Duration
 	PlaceBuilds bool
+	// AgedAfter: a job that has waited this long to be placed is offered with PlaceAged (0:
+	// never).
+	AgedAfter time.Duration
 }
 
 // Head reports whether the settings make this machine a head.
@@ -88,6 +91,9 @@ type ClusterRun struct {
 	// Waiting: why the job is not placed now, as the head last looked (members and why each
 	// cannot start it).
 	Waiting string `json:"waiting,omitempty"`
+	// Requeued: when the head put the job back in its queue to place it again (its wait for
+	// cluster.aged_min counts from then; before the first placement, from the submit).
+	Requeued *time.Time `json:"requeued,omitempty"`
 	// Placements counts the placements so far; Retries is how many more a build may get after
 	// it failed for its machine's sake (the profile's retries, read from the first member).
 	Placements int              `json:"placements,omitempty"`
@@ -111,6 +117,9 @@ type AdmitRequest struct {
 	// Claim is what the head saw the job claim there when it chose the member; the member
 	// checks again.
 	Claim *JobClaim `json:"claim,omitempty"`
+	// Aged: the job has waited past the head's cluster.aged_min; the member takes it when its
+	// claim fits, even behind pending jobs of its lane (domain.PlaceAged).
+	Aged bool `json:"aged,omitempty"`
 }
 
 // Admitted is a member's answer to an admission it took.

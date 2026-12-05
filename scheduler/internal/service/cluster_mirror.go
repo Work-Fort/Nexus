@@ -100,6 +100,8 @@ func (r *Runner) clusterAttemptEnded(work context.Context, j *domain.Job, state 
 			"placement", cr.Placements, "retries", cr.Retries)
 		cr.Member, cr.MemberJob, cr.MemberState, cr.MemberError, cr.MemberStep, cr.PlacedAt = "", "", "", "", "", nil
 		cr.Unknown, cr.Misses = false, 0
+		now := time.Now().UTC()
+		cr.Requeued = &now
 		if err := r.store.UpdateJob(work, j); err != nil {
 			r.log.Error("record a placement's end", "job", j.ID, "error", errText(err))
 			return

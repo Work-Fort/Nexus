@@ -97,7 +97,11 @@ func (s *Service) AdmitPlacement(ctx context.Context, req domain.AdmitRequest) (
 		return nil, err
 	}
 	v := s.claimsView(ctx, spec)
-	ranked, _ := domain.RankPlacement([]domain.PlaceCandidate{{Name: s.cfg.MachineName, View: v}}, domain.PlaceNow)
+	mode := domain.PlaceNow
+	if req.Aged {
+		mode = domain.PlaceAged
+	}
+	ranked, _ := domain.RankPlacement([]domain.PlaceCandidate{{Name: s.cfg.MachineName, View: v}}, mode)
 	if len(ranked) == 0 || !ranked[0].FitsNow {
 		reason := "it cannot start it now"
 		if len(ranked) > 0 {
