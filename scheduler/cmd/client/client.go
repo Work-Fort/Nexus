@@ -254,6 +254,15 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 					printJSON(cmd.OutOrStdout(), b)
 					return nil
 				}
+				// the cluster job that drains or holds the members comes first: nothing is placed meanwhile
+				if qb, err := call(cmd.Context(), http.MethodGet, "/v1/queue", nil); err == nil {
+					var q struct {
+						Cluster *domain.ClusterState `json:"cluster"`
+					}
+					if json.Unmarshal(qb, &q) == nil && q.Cluster != nil && q.Cluster.Job != nil {
+						_, _ = fmt.Fprintln(cmd.OutOrStdout(), ClusterJobLine(q.Cluster.Job.ID, q.Cluster.Job.State, q.Cluster.Job.Hold))
+					}
+				}
 				return printClusterList(cmd.OutOrStdout(), b)
 			}
 			if ms, all := fleet(); all {

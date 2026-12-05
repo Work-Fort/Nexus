@@ -215,11 +215,19 @@ func BuildQueueLines(b []byte) []string {
 		BuildSlots    int                    `json:"build_slots"`
 		BuildsHeld    string                 `json:"builds_held"`
 		Memory        *domain.MemoryClaims   `json:"memory"`
+		HeldFor       string                 `json:"held_for"`
+		Cluster       *domain.ClusterState   `json:"cluster"`
 	}
 	if json.Unmarshal(b, &q) != nil {
 		return nil
 	}
 	var out []string
+	if q.HeldFor != "" {
+		out = append(out, "Held: "+q.HeldFor+" (this machine starts nothing of its own meanwhile)")
+	}
+	if c := q.Cluster; c != nil && c.Job != nil {
+		out = append(out, ClusterJobLine(c.Job.ID, c.Job.State, c.Job.Hold))
+	}
 	if q.BuildSlots > 0 {
 		l := fmt.Sprintf("Builds: %d of %d slots running, %d waiting", len(q.Builds), q.BuildSlots, q.BuildsPending)
 		if q.BuildsHeld != "" {
@@ -249,15 +257,19 @@ func BuildJobLines(b []byte) []string {
 	var j struct {
 		Hold string `json:"hold"`
 		Spec struct {
-			Quiet    bool              `json:"quiet"`
-			Build    *domain.BuildSpec `json:"build"`
-			Place    *domain.PlaceSpec `json:"place"`
-			PlacedBy *domain.PlacedBy  `json:"placed_by"`
+			Quiet      bool              `json:"quiet"`
+			Build      *domain.BuildSpec `json:"build"`
+			Place      *domain.PlaceSpec `json:"place"`
+			PlacedBy   *domain.PlacedBy  `json:"placed_by"`
+			ClusterJob bool              `json:"cluster_job"`
 		} `json:"spec"`
 		Run struct {
-			Build   *domain.BuildRun   `json:"build"`
-			Cluster *domain.ClusterRun `json:"cluster"`
+			Build   *domain.BuildRun    `json:"build"`
+			Cluster *domain.ClusterRun  `json:"cluster"`
+			Hold    *domain.ClusterHold `json:"hold"`
 		} `json:"run"`
+		ID    string `json:"id"`
+		State string `json:"state"`
 	}
 	if json.Unmarshal(b, &j) != nil {
 		return nil
@@ -297,6 +309,9 @@ func BuildJobLines(b []byte) []string {
 	if p := j.Spec.Place; p != nil {
 		out = append(out, ClusterLine(p, j.Run.Cluster))
 	}
+	if j.Spec.ClusterJob {
+		out = append(out, ClusterJobLine(j.ID, j.State, j.Run.Hold))
+	}
 	if j.Hold != "" {
 		out = append(out, "Hold: "+j.Hold)
 	}
@@ -331,6 +346,34 @@ func ClusterLine(p *domain.PlaceSpec, c *domain.ClusterRun) string {
 	}
 	if c != nil && c.Placements > 1 {
 		l += fmt.Sprintf("; placement %d", c.Placements)
+	}
+	return l
+}
+
+// ClusterJobLine says where a cluster job's holds on the members stand: each member's hold,
+// and what a member that drains still runs.
+func ClusterJobLine(id, state string, h *domain.ClusterHold) string {
+	l := "Cluster job " + id + ": "
+	if h == nil {
+		return l + "the drain begins at the head's next look"
+	}
+	l += h.Phase
+	if h.Error != "" {
+		l += " (" + h.Error + ")"
+	}
+	var parts []string
+	for _, m := range h.Members {
+		p := m.Member + " " + m.State
+		switch {
+		case m.State == domain.WorkerWaiting && m.Waiting != "":
+			p += " (" + m.Waiting + ")"
+		case m.Error != "":
+			p += " (" + m.Error + ")"
+		}
+		parts = append(parts, p)
+	}
+	if len(parts) > 0 {
+		l += ": " + strings.Join(parts, "; ")
 	}
 	return l
 }

@@ -41,3 +41,15 @@ func TestClusterLines(t *testing.T) {
 		t.Errorf("placed by: %q", lines)
 	}
 }
+
+// A cluster job's line, on the job and in the head's queue, and a member's Held line.
+func TestClusterJobLines(t *testing.T) {
+	lines := BuildJobLines([]byte(`{"id":"cj","state":"pending","spec":{"cluster_job":true},"run":{"hold":{"phase":"draining","members":[{"member":"m1","state":"waiting","waiting":"draining: build b1"},{"member":"m2","state":"granted"}]}}}`))
+	if len(lines) != 1 || lines[0] != "Cluster job cj: draining: m1 waiting (draining: build b1); m2 granted" {
+		t.Errorf("job: %q", lines)
+	}
+	q := strings.Join(BuildQueueLines([]byte(`{"held_for":"held for cluster job head/cj","cluster":{"members":[],"unplaced":[],"placed":[],"job":{"id":"cj","state":"running","hold":{"phase":"held","members":[{"member":"m1","state":"granted"}]}}}}`)), "\n")
+	if q != "Held: held for cluster job head/cj (this machine starts nothing of its own meanwhile)\nCluster job cj: held: m1 granted" {
+		t.Errorf("queue: %q", q)
+	}
+}

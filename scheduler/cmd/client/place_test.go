@@ -95,6 +95,10 @@ func TestPlaceSubmitsToTheMachineWithTheMostRoom(t *testing.T) {
 func TestListCluster(t *testing.T) {
 	var lane string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/queue" {
+			_, _ = io.WriteString(w, `{"cluster":{"members":[],"unplaced":[],"placed":[],"job":{"id":"cj","state":"pending","hold":{"phase":"draining","members":[{"member":"m1","state":"waiting","waiting":"draining: build b1"}]}}}}`)
+			return
+		}
 		lane = r.URL.Query().Get("lane")
 		_, _ = io.WriteString(w, `{"total":2,"jobs":[`+
 			`{"id":"b","owner":"o","priority":0,"state":"running","cluster":{"lane":"build","member":"m2","member_job":"b.p1","member_state":"running"}},`+
@@ -108,6 +112,9 @@ func TestListCluster(t *testing.T) {
 	root.SetArgs([]string{"list", "--cluster"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "Cluster job cj: draining: m1 waiting (draining: build b1)\n") {
+		t.Errorf("the cluster job first:\n%s", out.String())
 	}
 	if lane != "cluster" || !strings.Contains(out.String(), "MEMBER JOB") || !strings.Contains(out.String(), "b.p1") ||
 		!strings.Contains(out.String(), "unplaced  5    w") || !strings.Contains(out.String(), "main lane busy") {
