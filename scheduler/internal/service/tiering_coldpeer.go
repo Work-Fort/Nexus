@@ -33,17 +33,27 @@ func (p *peerCold) peek(ctx context.Context) ([]domain.TierFile, bool) {
 	if err != nil {
 		return nil, false
 	}
-	units, ok := l.Units["cold"]
-	if _, down := l.Unavailable["cold"]; !ok || down {
-		return nil, false
+	out, why := coldListing(l)
+	return out, why == ""
+}
+
+// coldListing is what a peer's listing says its cold root holds, file by file with sizes; why
+// says why it says nothing (the peer serves no cold root, or its volume is not mounted).
+func coldListing(l domain.TierListing) ([]domain.TierFile, string) {
+	if why, down := l.Unavailable["cold"]; down {
+		return nil, "is unavailable: " + why
 	}
-	var out []domain.TierFile
+	units, ok := l.Units["cold"]
+	if !ok {
+		return nil, "is not served (its disk.tiering.serve does not name cold)"
+	}
+	out := []domain.TierFile{}
 	for _, u := range units {
 		for _, f := range u.Files {
 			out = append(out, domain.TierFile{Rel: f, Size: u.Sizes[f]})
 		}
 	}
-	return out, true
+	return out, ""
 }
 
 // dropLeftovers does nothing: the peer removes its own unfinished copies.

@@ -386,3 +386,47 @@ func TestTierRecoverRemovesAnIntakesStaging(t *testing.T) {
 		t.Error("the staging under the cold root is still there, or more went")
 	}
 }
+
+// With cold storage on a peer, a unit is on_cold when the peer's listing has every file of it
+// with the same size; a peer that cannot be asked leaves on_cold false and the view says why.
+// The view is kept for unitViewTTL, so the test makes it again by forgetting its time.
+func TestTierUnitViewOnColdFromThePeer(t *testing.T) {
+	cp := newColdPair(t)
+	cp.model()                         // m/w.bin, 30 bytes, on a's fast root
+	cp.a.put(cp.a.fast, "n/w.bin", 20) // n: on the peer with another size
+	cp.a.put(cp.a.fast, "o/w.bin", 10) // o: not on the peer
+	cp.b.put(cp.b.cold, "m/w.bin", 30)
+	cp.b.put(cp.b.cold, "n/w.bin", 21)
+	view := func() *domain.TierStatus {
+		cp.a.tier.vmu.Lock()
+		cp.a.tier.vAt = time.Time{}
+		cp.a.tier.vmu.Unlock()
+		return cp.a.tier.status(cp.a.ctx)
+	}
+	onCold := func(st *domain.TierStatus) map[string]bool {
+		out := map[string]bool{}
+		for _, u := range st.Units {
+			out[u.Rel] = u.OnCold
+		}
+		return out
+	}
+	st := view()
+	if got := onCold(st); !got["m"] || got["n"] || got["o"] || len(got) != 3 {
+		t.Errorf("on_cold: %v", got)
+	}
+	asked := cp.toB.count("units")
+	cp.a.tier.status(cp.a.ctx) // within the view's time: not asked again
+	if cp.toB.count("units") != asked {
+		t.Error("the peer was asked again within the view's time")
+	}
+	cp.toB.down = true
+	st = view()
+	if got := onCold(st); got["m"] || !strings.Contains(strings.Join(st.Warnings, "\n"), "cold storage on store could not be asked") {
+		t.Errorf("peer down: %v %q", got, st.Warnings)
+	}
+	cp.toB.down = false
+	cp.b.mach.unmounted[volCold] = true
+	if st = view(); onCold(st)["m"] || !strings.Contains(strings.Join(st.Warnings, "\n"), "cold storage on store is unavailable") {
+		t.Errorf("peer's cold storage away: %q", st.Warnings)
+	}
+}

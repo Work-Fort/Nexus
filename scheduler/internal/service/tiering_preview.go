@@ -66,8 +66,12 @@ func (t *tierer) unitView(ctx context.Context) (out []domain.TierPreviewUnit, wa
 		pins[u.Rel] = "named in disk.tiering.keep"
 	}
 	onCold := map[string]bool{}
-	// what a peer's cold storage holds is not asked for here: on_cold stays false
-	if coldFiles, err := t.localColdFiles(ctx); err == nil {
+	coldFiles, err := t.viewColdFiles(ctx)
+	if err != nil {
+		if t.plan.ColdPeer != nil { // a local cold root that cannot be read has its own warnings
+			warnings = append(warnings, err.Error()+": on_cold is false for every unit")
+		}
+	} else {
 		cold := filesByRel(coldFiles)
 		for _, u := range units {
 			all := len(u.Files) > 0
@@ -117,6 +121,28 @@ func sortPreview(u []domain.TierPreviewUnit) {
 			u[j], u[j-1] = u[j-1], u[j]
 		}
 	}
+}
+
+// viewColdFiles lists what cold storage holds for the unit view: the cold root here, or what the
+// cold peer's listing (GET /v1/tier/units) says its cold root holds. An error says why it could
+// not be read ("cold storage on store could not be asked: ...").
+func (t *tierer) viewColdFiles(ctx context.Context) ([]domain.TierFile, error) {
+	cp := t.plan.ColdPeer
+	if cp == nil {
+		return t.localColdFiles(ctx)
+	}
+	if t.peers == nil {
+		return nil, errors.New("cold storage on " + cp.Peer + " could not be asked: no line to the peer")
+	}
+	l, err := t.peers.TierUnits(ctx, cp.Peer)
+	if err != nil {
+		return nil, errors.New("cold storage on " + cp.Peer + " could not be asked: " + errText(err))
+	}
+	files, why := coldListing(l)
+	if why != "" {
+		return nil, errors.New("cold storage on " + cp.Peer + " " + why)
+	}
+	return files, nil
 }
 
 // localColdFiles lists cold storage on this machine; an error when it is on a peer.
