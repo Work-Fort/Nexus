@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Builds: a job in the build lane fetches one commit of a repository into a workspace on a RAM
@@ -557,4 +559,62 @@ func (p *Policy) buildInfos() []*BuildProfile {
 		out = append(out, p.Builds.Profiles[n])
 	}
 	return out
+}
+
+// FetchRequest is one fetch of a build's commit into its workspace.
+type FetchRequest struct {
+	Dir string // the workspace (made a git repository when it is not one)
+	URL string
+	Ref string
+	// AllowLocal: the URL was written by the operator (the profile's repos), so git may use
+	// a local path or file://; a URL a job gave may only use https and ssh.
+	AllowLocal bool
+	LogPath    string // git's output is appended here
+}
+
+// SourceFetcher fetches one commit of a repository into a directory with git, as argument
+// lists, never through a shell, and returns the commit it checked out.
+type SourceFetcher interface {
+	Fetch(ctx context.Context, r FetchRequest) (commit string, err error)
+}
+
+// Workspace is a directory under builds.workspace_root.
+type Workspace struct {
+	Name  string    `json:"name"`
+	Bytes int64     `json:"bytes"` // what its files hold in memory
+	Used  time.Time `json:"used"`  // when a build last took it
+}
+
+// Artifact is one file a build kept.
+type Artifact struct {
+	Name   string `json:"name"` // relative to the job's artifact directory
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+// ArtifactRequest says which files of a workspace to keep and where.
+type ArtifactRequest struct {
+	Workspace string
+	Globs     []string // relative to the workspace, placeholders replaced
+	Dest      string   // the job's artifact directory
+	MaxFile   int64
+	MaxTotal  int64
+}
+
+// BuildWorkspaces is the RAM disk the workspaces live on.
+type BuildWorkspaces interface {
+	// IsRAM reports whether the root is on a tmpfs.
+	IsRAM() (bool, error)
+	// List lists the workspaces with their sizes.
+	List() ([]Workspace, error)
+	// Path is the directory of a workspace; Make creates it (and the root); Touch marks it
+	// used now; Remove removes it with everything in it.
+	Path(name string) string
+	Make(name string) error
+	Touch(name string) error
+	Remove(name string) error
+	// Collect copies the files the globs match into Dest and returns them; a missing match,
+	// a link, a file outside the workspace or a cap passed is an error and copies nothing
+	// more (what was copied is removed).
+	Collect(r ArtifactRequest) ([]Artifact, error)
 }
