@@ -77,7 +77,7 @@ func TestQuietJobWaitsForBuildsAndHoldsNewOnes(t *testing.T) {
 			if strings.HasPrefix(be.holdOf("q1"), "waiting for quiet: 1 build running") {
 				sawQuietWait = true
 			}
-			if q.BuildsHeld == "quiet job q1" {
+			if q.BuildsHeld == "quiet job q1" && !sawHeld { // once: the hold is removed right after
 				sawHeld = true
 				// what a client placing a build reads: the quiet hold, the running build and its claim
 				v, err := be.svc.Claims(context.Background(), nil)
