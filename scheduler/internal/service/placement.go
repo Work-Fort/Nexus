@@ -16,7 +16,7 @@ func (s *Service) Claims(ctx context.Context, raw []byte) (*domain.ClaimsView, e
 	if raw == nil {
 		return s.claimsView(ctx, nil), nil
 	}
-	spec, err := s.parse(ctx, raw)
+	spec, err := s.parseHere(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +26,7 @@ func (s *Service) Claims(ctx context.Context, raw []byte) (*domain.ClaimsView, e
 // claimsView is the claims answer, with spec's claim when spec is not nil.
 func (s *Service) claimsView(ctx context.Context, spec *domain.JobSpec) *domain.ClaimsView {
 	r := s.runner
-	v := &domain.ClaimsView{Machine: s.cfg.MachineName, Pending: map[string]int{}}
+	v := &domain.ClaimsView{Machine: s.cfg.MachineName, Labels: s.cfg.MachineLabels, Pending: map[string]int{}}
 	var kept []domain.Workspace
 	if r.cfg.Policy.Memory != nil {
 		c, k := r.claimsNow(ctx)

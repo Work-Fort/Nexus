@@ -7,6 +7,8 @@ import (
 )
 
 const clusterDoc = `
+machine:
+  name: head-box
 tools:
   some_tool:
     argv: [python3]

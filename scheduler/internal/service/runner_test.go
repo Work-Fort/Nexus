@@ -77,9 +77,10 @@ type env struct {
 	runner  *service.Runner
 	logs    *strings.Builder
 	marker  string
-	rec     domain.Recorder    // nil: nothing is counted
-	energy  domain.EnergyMeter // nil: no energy is recorded
-	peers   domain.WorkerPeers // nil: no worker
+	rec     domain.Recorder     // nil: nothing is counted
+	energy  domain.EnergyMeter  // nil: no energy is recorded
+	peers   domain.WorkerPeers  // nil: no worker
+	cluster domain.ClusterPeers // nil: not a cluster head
 	// steps: the step runner (nil: the real one); ws and fetcher: the build workspaces and
 	// the fetch (see build_test.go)
 	steps   domain.StepRunner
@@ -146,7 +147,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}})
+		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}})
 }
 
 func (e *env) write(name, text string) {

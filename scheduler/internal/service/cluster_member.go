@@ -78,7 +78,7 @@ func (s *Service) AdmitPlacement(ctx context.Context, req domain.AdmitRequest) (
 	r := s.runner
 	r.admitMu.Lock()
 	defer r.admitMu.Unlock()
-	spec, err := s.parse(ctx, req.Job)
+	spec, err := s.parseHere(ctx, req.Job)
 	if err != nil {
 		return nil, err
 	}

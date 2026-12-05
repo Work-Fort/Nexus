@@ -8,6 +8,8 @@ import "math"
 // memory block; nothing is computed twice.
 type ClaimsView struct {
 	Machine string `json:"machine"`
+	// Labels: the machine's machine.labels (a head matches a job's place.selector against them).
+	Labels map[string]string `json:"labels,omitempty"`
 	// Memory is the queue's memory block (nil without one: nothing is claimed and the room
 	// is unknown). Models and Builds are the room for one more job in each pool.
 	Memory *MemoryClaims `json:"memory,omitempty"`

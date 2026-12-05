@@ -148,6 +148,9 @@ type Deps struct {
 	// (needed when the policy has builds).
 	Workspaces domain.BuildWorkspaces
 	Fetcher    domain.SourceFetcher
+	// Cluster: a cluster head's line to its members (needed when the policy makes this
+	// machine a head).
+	Cluster domain.ClusterPeers
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -417,6 +420,24 @@ func (s *Service) Validate(ctx context.Context, raw []byte) (*domain.JobSpec, er
 // parse is the one check of a job document: its syntax and the policy (domain.ParseJob),
 // then, for a job that sets GPU clocks, the device (clocks it offers, feature usable).
 func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
+	if cl := s.cfg.Policy.Cluster; cl.Head() {
+		spec, err := domain.ParsePlaced(raw, s.cfg.Policy, cl.PlaceBuilds)
+		if err != nil {
+			return nil, err
+		}
+		if spec != nil {
+			if err := s.runner.placeCheck(ctx, spec); err != nil {
+				return nil, err
+			}
+			return spec, nil
+		}
+	}
+	return s.parseHere(ctx, raw)
+}
+
+// parseHere is parse for a job that runs on this machine: a member's admission and the claims
+// answer, which a head's job to place never is.
+func (s *Service) parseHere(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
 	raw, ref, err := s.resolveJobDoc(ctx, raw)
 	if err != nil {
 		return nil, err
@@ -461,6 +482,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	}
 	s.log.Info("job submitted", "job", job.ID, "owner", job.Owner, "priority", job.Priority)
 	s.runner.wake()
+	s.runner.head.poke()
 	return job, nil
 }
 
@@ -608,6 +630,13 @@ func (s *Service) Cancel(ctx context.Context, id string) (*domain.Job, error) {
 	}
 	if err := s.store.RequestCancel(ctx, id); err != nil {
 		return nil, err
+	}
+	if job.Spec.Place != nil && s.runner.head != nil && job.Run.Cluster != nil && job.Run.Cluster.MemberJob != "" {
+		job.CancelRequested = true
+		s.runner.clusterCancelOnMember(ctx, job) // and again at each poll until the member's job ends
+		s.runner.head.poke()
+		s.log.Info("cancel requested", "job", id, "member", job.Run.Cluster.Member)
+		return s.store.GetJob(ctx, id)
 	}
 	s.runner.cancel(id)
 	s.runner.wake() // a paused job is cancelled by the idle runner

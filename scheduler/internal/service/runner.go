@@ -23,17 +23,19 @@ type Runner struct {
 	// admitted jobs until they start.
 	admitMu sync.Mutex
 	placed  placedClaims
-	cfg     Config
-	store   domain.Store
-	mach    domain.Machine
-	gpuc    domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
-	srv     domain.ModelServer
-	note    domain.Notifier
-	steps   domain.StepRunner
-	spans   domain.SpanSource
-	fsm     *transitions
-	log     *slog.Logger
-	rec     domain.Recorder
+	// head: a cluster head's placement loop and line to its members (nil: not a head).
+	head  *clusterHead
+	cfg   Config
+	store domain.Store
+	mach  domain.Machine
+	gpuc  domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
+	srv   domain.ModelServer
+	note  domain.Notifier
+	steps domain.StepRunner
+	spans domain.SpanSource
+	fsm   *transitions
+	log   *slog.Logger
+	rec   domain.Recorder
 
 	wakeCh   chan struct{}
 	cancelCh chan string
@@ -148,6 +150,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 		}
 	}
 	r.artifacts = d.Outputs
+	r.head = newClusterHead(cfg.Policy.Cluster, d.Cluster)
 	if cfg.Policy.Builds != nil {
 		r.bl = newBackgroundLane(domain.LaneBuild)
 		r.builds = newBuildState(cfg, d, r)
@@ -306,6 +309,9 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	if r.wk != nil {
 		helpers.Go(func() { r.wk.run(ctx, work) })
+	}
+	if r.head != nil {
+		helpers.Go(func() { r.clusterRun(ctx, work) })
 	}
 	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is

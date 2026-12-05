@@ -2,6 +2,7 @@ package domain
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -14,6 +15,23 @@ import (
 // member can start it at once (late binding). A member takes a placement through its own
 // admission, which checks the job and its room under the lock its scheduler uses, and runs it
 // as an ordinary job that says which head placed it.
+
+// ClusterPeers is a head's line to its members' daemons (their peers.list URLs).
+type ClusterPeers interface {
+	// MemberClaims asks what the job would claim on the member and the room it has; a
+	// *PeerRefusal when the member refuses the job.
+	MemberClaims(ctx context.Context, member string, doc []byte) (ClaimsView, error)
+	// Admit places the job on the member; an *AdmitRefusal when it cannot start it now.
+	Admit(ctx context.Context, member string, req AdmitRequest) (Admitted, error)
+	// MemberJob reads a member's job; ErrNotFound when it has none of that id.
+	MemberJob(ctx context.Context, member, id string) (*Job, error)
+	// Placed lists the jobs the head placed on the member.
+	Placed(ctx context.Context, member, head string) ([]PlacedJob, error)
+	// CancelPlaced cancels a job the head placed on the member.
+	CancelPlaced(ctx context.Context, member, head, id string) error
+	// Labels reads the member's own machine.labels.
+	Labels(ctx context.Context, member string) (map[string]string, error)
+}
 
 // Cluster roles.
 const (
@@ -214,6 +232,11 @@ func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
 				errs = append(errs, "notify.topic: a plain topic name")
 			}
 			spec.Notify.Topic = *n.Topic
+		}
+	}
+	for _, k := range []string{"start_after", "start_when", "lease"} {
+		if _, ok := doc[k]; ok {
+			errs = append(errs, k+": not for a job to place (a member would read it against its own queue)")
 		}
 	}
 	if len(errs) > 0 {

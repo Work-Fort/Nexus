@@ -84,8 +84,8 @@ func buildBackfill(cfg UsageConfig, machine string, slots int, jobs []*domain.Jo
 	var segs []segment
 	jobsIn := map[domain.UsageLane]map[string]bool{}
 	for _, j := range started {
-		if j.Spec.IsBuild() {
-			continue // builds came after the ledger: they are never in its backfill
+		if j.Spec.IsBuild() || j.Spec.Place != nil {
+			continue // builds came after the ledger, and a head's placed job runs on a member
 		}
 		lane := mainLane
 		start := j.StartedAt.UnixMilli()

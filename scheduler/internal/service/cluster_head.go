@@ -1,0 +1,244 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"nexus/internal/domain"
+	"nexus/internal/labels"
+)
+
+// A cluster head (README, "Cluster: a head and members"): jobs with place (and, with
+// cluster.place_builds, every build) wait in its cluster queue, lane "cluster", which none of
+// its own lanes runs. A placement loop walks them in the queue's order and offers each to the
+// members that can start it now, best first (domain.RankPlacement, as the client's --place
+// ranks machines); the first member whose admission takes it runs it. Late binding: a job no
+// member can start now stays in the queue, never in a member's. The head then mirrors the
+// member job's state by polling it.
+
+// clusterHead is the head's side: its line to the members and its loop's wake-up.
+type clusterHead struct {
+	peers domain.ClusterPeers
+	set   *domain.ClusterSettings
+	wake  chan struct{}
+	// misses counts the polls a member did not answer, by member (reset when it answers).
+	mu     sync.Mutex
+	misses map[string]int
+}
+
+func newClusterHead(set *domain.ClusterSettings, peers domain.ClusterPeers) *clusterHead {
+	if !set.Head() || peers == nil {
+		return nil
+	}
+	return &clusterHead{peers: peers, set: set, wake: make(chan struct{}, 1), misses: map[string]int{}}
+}
+
+func (h *clusterHead) poke() {
+	if h == nil {
+		return
+	}
+	select {
+	case h.wake <- struct{}{}:
+	default:
+	}
+}
+
+// clusterRun is the head's loop: it finds its placements again, then places, mirrors and
+// cancels every cluster.poll_s seconds and whenever a job arrives.
+func (r *Runner) clusterRun(ctx, work context.Context) {
+	h := r.head
+	r.clusterReconcile(work)
+	t := time.NewTicker(h.set.Poll)
+	defer t.Stop()
+	for {
+		r.clusterPass(work)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-h.wake:
+		}
+	}
+}
+
+// clusterPass is one turn of the loop: the placed jobs first (their state, a cancel to pass
+// on, a build to place again), then the jobs waiting to be placed.
+func (r *Runner) clusterPass(work context.Context) {
+	r.clusterMirror(work)
+	jobs, err := r.store.PendingInOrder(work, domain.LaneCluster, "")
+	if err != nil {
+		r.log.Error("list the cluster queue", "error", errText(err))
+		return
+	}
+	for _, j := range jobs {
+		r.clusterPlace(work, j)
+	}
+}
+
+// clusterCandidate is a member's answer for one job.
+type clusterCandidate struct {
+	name string
+	view domain.ClaimsView
+	err  error
+}
+
+// clusterAsk asks every member at once what the job doc would claim there.
+func (r *Runner) clusterAsk(ctx context.Context, doc []byte) []clusterCandidate {
+	out := make([]clusterCandidate, len(r.head.set.Members))
+	var wg sync.WaitGroup
+	for i, m := range r.head.set.Members {
+		wg.Go(func() {
+			c, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			v, err := r.head.peers.MemberClaims(c, m, doc)
+			out[i] = clusterCandidate{name: m, view: v, err: err}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// clusterCandidates turns the members' answers into the ranking's candidates, leaving out
+// those the job's selector does not match (by their labels in peers.list, the member's own
+// winning).
+func (r *Runner) clusterCandidates(asked []clusterCandidate, selector string) ([]domain.PlaceCandidate, []string) {
+	sel, _ := labels.Parse(selector) // checked at submit
+	var cands []domain.PlaceCandidate
+	var names []string
+	for _, a := range asked {
+		if selector != "" {
+			l := r.cfg.Workers.PeerLabels[a.name]
+			if a.err == nil {
+				l = labels.Merge(l, a.view.Labels)
+			}
+			if !sel.Matches(labels.Set(l)) {
+				continue
+			}
+		}
+		c := domain.PlaceCandidate{Name: a.name, Err: a.err}
+		if a.err == nil {
+			v := a.view
+			c.View = &v
+		}
+		var refusal *domain.PeerRefusal
+		c.Refused = errors.As(a.err, &refusal)
+		cands = append(cands, c)
+		names = append(names, a.name)
+	}
+	return cands, names
+}
+
+// clusterPlace offers one job of the cluster queue to the members that can start it now,
+// best first, and records the placement of the first that takes it. When none does, the job
+// stays in the queue and says why.
+func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
+	if j.CancelRequested {
+		return
+	}
+	cr := j.Run.Cluster
+	if cr == nil {
+		cr = &domain.ClusterRun{}
+	}
+	n := cr.Placements + 1
+	id := domain.MemberJobID(j.ID, n)
+	doc := j.Spec.Place.MemberDoc(id)
+	cands, names := r.clusterCandidates(r.clusterAsk(work, doc), j.Spec.Place.Selector)
+	ranked, why := domain.RankPlacement(cands, domain.PlaceNow)
+	// a build placed again goes to another member when one can take it
+	tried := map[string]bool{}
+	for _, a := range cr.History {
+		tried[a.Member] = true
+	}
+	sort.SliceStable(ranked, func(a, b int) bool { return !tried[names[ranked[a].Index]] && tried[names[ranked[b].Index]] })
+	for _, c := range ranked {
+		name := names[c.Index]
+		if !c.FitsNow {
+			why = append(why, name+" ("+c.Reason+")")
+			continue
+		}
+		claim := cands[c.Index].View.Job
+		a, err := r.head.peers.Admit(work, name, domain.AdmitRequest{Head: r.cfg.MachineName, HeadJob: j.ID, Job: doc, Claim: claim})
+		var refusal *domain.AdmitRefusal
+		switch {
+		case errors.As(err, &refusal):
+			why = append(why, name+" (took another job first: "+refusal.Reason+")")
+			continue
+		case err != nil:
+			why = append(why, name+" ("+strings.Join(strings.Fields(err.Error()), " ")+")")
+			continue
+		}
+		r.clusterPlaced(work, j, name, a.Job, c.Reason, claim)
+		return
+	}
+	if len(names) == 0 {
+		why = append(why, "no member matches "+j.Spec.Place.Selector)
+	}
+	text := "no member can start it now: " + strings.Join(why, "; ")
+	if cr.Waiting != text {
+		cr.Waiting = text
+		j.Run.Cluster = cr
+		_ = r.store.UpdateJob(work, j)
+	}
+	r.holds.set(j.ID, "waiting for a member: "+strings.Join(why, "; "), r.now())
+}
+
+// clusterPlaced records that the member took the job.
+func (r *Runner) clusterPlaced(work context.Context, j *domain.Job, member, memberJob, reason string, claim *domain.JobClaim) {
+	now := time.Now().UTC()
+	cr := j.Run.Cluster
+	if cr == nil {
+		cr = &domain.ClusterRun{}
+	}
+	if cr.Placements == 0 && claim != nil && j.Spec.Place.Lane == domain.LaneBuild {
+		cr.Retries = claim.Retries
+	}
+	cr.Placements++
+	cr.Member, cr.MemberJob, cr.Reason, cr.PlacedAt = member, memberJob, reason, &now
+	cr.MemberState, cr.MemberError, cr.MemberStep, cr.StepsDone, cr.Steps = domain.JobPending.String(), "", "", 0, 0
+	cr.Waiting, cr.Unknown, cr.Misses = "", false, 0
+	j.Run.Cluster = cr
+	if j.StartedAt == nil {
+		j.StartedAt = &now
+	}
+	if err := r.store.UpdateJob(work, j); err != nil {
+		r.log.Error("record a placement", "job", j.ID, "error", errText(err))
+		return
+	}
+	r.holds.clear(j.ID)
+	if err := r.fsm.fire(work, j.ID, domain.TriggerStart); err != nil {
+		r.log.Error("start a placed job", "job", j.ID, "error", errText(err))
+		return
+	}
+	_ = r.fsm.fire(work, j.ID, domain.TriggerInstalled)
+	r.log.Info("job placed", "job", j.ID, "member", member, "member_job", memberJob, "why", reason)
+	r.notify(work, j.Spec.Notify.Topic, "job placed "+j.ID, map[string]any{"job": j.ID, "member": member, "member_job": memberJob,
+		"lane": j.Spec.Place.Lane, "placement": cr.Placements}, 3)
+	r.changes.bump()
+}
+
+// placeCheck is the check of a job a head takes into its cluster queue: the members that
+// answer must not all refuse it (each checks it as a submit would). With no member answering
+// it is taken; it waits until one can start it.
+func (r *Runner) placeCheck(ctx context.Context, spec *domain.JobSpec) error {
+	if r.head == nil {
+		return &domain.ValidationError{Problems: []string{"place: this head has no line to its members"}}
+	}
+	cands, names := r.clusterCandidates(r.clusterAsk(ctx, spec.Place.MemberDoc(domain.MemberJobID("check", 1))), spec.Place.Selector)
+	if len(names) == 0 {
+		return &domain.ValidationError{Problems: []string{"place.selector: no member of cluster.members matches " + spec.Place.Selector}}
+	}
+	var problems []string
+	for _, c := range cands {
+		var refusal *domain.PeerRefusal
+		if c.Err == nil || !errors.As(c.Err, &refusal) || refusal.Status >= 500 {
+			return nil // one member takes it, or cannot be asked now
+		}
+		problems = append(problems, fmt.Sprintf("%s: %s", c.Name, refusal.Message))
+	}
+	return &domain.ValidationError{Problems: append([]string{"every member refuses the job"}, problems...)}
+}
