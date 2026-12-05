@@ -20,10 +20,12 @@ import (
 )
 
 // Root is the workspace root. IsRAMFunc decides whether a directory is on a tmpfs (the tests
-// give their own).
+// give their own); BytesFunc, when set, says what a workspace holds in place of its files'
+// blocks (the tests give sizes without filling memory).
 type Root struct {
 	Dir       string
 	IsRAMFunc func(dir string) (bool, error)
+	BytesFunc func(dir string) int64
 }
 
 var _ domain.BuildWorkspaces = (*Root)(nil)
@@ -94,7 +96,11 @@ func (r *Root) List() ([]domain.Workspace, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, domain.Workspace{Name: e.Name(), Bytes: dirBytes(r.Path(e.Name())), Used: info.ModTime().UTC()})
+		size := dirBytes
+		if r.BytesFunc != nil {
+			size = r.BytesFunc
+		}
+		out = append(out, domain.Workspace{Name: e.Name(), Bytes: size(r.Path(e.Name())), Used: info.ModTime().UTC()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil

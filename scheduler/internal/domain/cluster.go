@@ -401,6 +401,8 @@ type MemberHold struct {
 	Error       string       `json:"error,omitempty"`
 	Detail      string       `json:"detail,omitempty"`
 	Final       *WorkerFinal `json:"final,omitempty"`
+	// Evicted: what the member evicted of its workspaces when it took the hold.
+	Evicted string `json:"evicted,omitempty"`
 }
 
 // AllGranted reports whether every member holds for the job.

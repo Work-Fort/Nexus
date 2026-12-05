@@ -369,6 +369,8 @@ func ClusterJobLine(id, state string, h *domain.ClusterHold) string {
 			p += " (" + m.Waiting + ")"
 		case m.Error != "":
 			p += " (" + m.Error + ")"
+		case m.Evicted != "":
+			p += " (" + m.Evicted + ")"
 		}
 		parts = append(parts, p)
 	}

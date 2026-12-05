@@ -140,6 +140,9 @@ func (r *Runner) pendingLease(ctx context.Context, key string, rv *domain.Reserv
 			continue
 		}
 		if isHold(j) && len(r.drainWaits(ctx, j)) > 0 {
+			if r.preempt != nil {
+				r.preempt(ctx, j) // a build that was between steps when the hold came is paused now
+			}
 			continue // a cluster job's hold is taken once nothing runs here (the drain)
 		}
 		if first == nil || j.SubmittedAt.Before(first.SubmittedAt) {
@@ -346,6 +349,9 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 		err = r.stopForJob(work, job) // a cluster job's hold without a worker: the model server is stopped while it holds
 	} else {
 		err = r.installEngine(ctx, work, job)
+	}
+	if err == nil && isHold(job) && !resumed {
+		r.evictForHold(work, job) // the cluster job needs the memory the kept workspaces hold
 	}
 	job.Run.RanSeconds += time.Since(began).Seconds()
 	var failure *domain.JobFailure

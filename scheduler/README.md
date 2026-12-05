@@ -1670,7 +1670,11 @@ head                                              each member (but the head itse
 - **The holds.** A hold is a lease (see "A job on two machines"): the same time-to-live,
   heartbeats and `lease_expired`. When the cluster job's engine has a `worker`, each hold runs
   that worker engine on its member; otherwise the member's model server is stopped while it
-  holds. Once every member holds, the job takes the head's main lane first. Its engine's
+  holds. When a hold takes a member, the member evicts every workspace no build uses: the kept
+  ones and those of builds paused for the hold (a paused build starts again from its fetch when
+  it goes on), since a RAM-disk workspace is the memory the cluster job needs. It logs it and the
+  head shows it with the member's hold ("evicted 3 workspaces, 41 GiB, for cluster job
+  HEAD/X"). Once every member holds, the job takes the head's main lane first. Its engine's
   worker flag gets every member's worker, comma-separated (for llama.cpp, `--rpc
   a:p1,b:p2`): each member's `link` address with its `peers.list` `worker_port`, else the
   engine's `worker.port`.
@@ -1684,8 +1688,9 @@ head                                              each member (but the head itse
 - **Preemption.** Off by default: the drain waits for running builds. With
   `cluster.preempt_builds: true` on the head, a member pauses the running builds whose profile
   has `preemptible: true` (`builds.profiles.NAME.preemptible`, default false) when the hold
-  arrives, so their slot and claim are free at once, and resumes them on the same member when
-  the hold is over; their workspace stays meanwhile. Other builds, and model jobs, are always
+  arrives (one caught between two steps is paused at the member's next look, once its next step runs), so their slot and claim
+  are free at once, and resumes them on the same member when the hold is over; their workspace
+  is evicted with the others when the hold takes the member, so they go on from their fetch. Other builds, and model jobs, are always
   waited for.
 - **Seeing it.** On the head, the Cluster panel shows the cluster job and each member's hold
   (holding, or draining with what it still runs); `nexus status` adds a `Cluster job X:`

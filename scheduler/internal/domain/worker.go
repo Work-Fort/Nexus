@@ -392,6 +392,8 @@ type LeaseStatus struct {
 	Waiting string `json:"waiting,omitempty"`
 	// WorkerUp: the worker answered its health at the last look.
 	WorkerUp bool `json:"worker_up"`
+	// Evicted: a cluster job's hold, what it evicted of the member's workspaces.
+	Evicted string `json:"evicted,omitempty"`
 	// Final is set once the lease job is over.
 	Final *WorkerFinal `json:"final,omitempty"`
 }

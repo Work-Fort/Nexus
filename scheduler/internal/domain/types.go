@@ -341,6 +341,9 @@ type RunRecord struct {
 	// Hold: a cluster job's holds on the members (the drain, then the holds), kept by the
 	// head's cluster loop.
 	Hold *ClusterHold `json:"hold,omitempty"`
+	// Evicted: on a member, a cluster job's hold says which kept workspaces it removed when it
+	// took the machine ("evicted 3 workspaces, 41 GiB, for cluster job HEAD/X").
+	Evicted string `json:"evicted,omitempty"`
 	// Build: what a build job's run did (its workspace, commit and artifacts); see build.go.
 	Build       *BuildRun `json:"build,omitempty"`
 	ServerSHA   string    `json:"server_sha,omitempty"`

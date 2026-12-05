@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -133,8 +135,12 @@ func (s *Service) preemptFor(ctx context.Context, hold *domain.Job) {
 		if p == nil || !p.Preemptible {
 			continue
 		}
+		if _, asked, _ := s.store.GetSetting(ctx, keyPreempted+j.ID); asked {
+			continue // its pause is on the way
+		}
 		if _, err := s.PauseJob(ctx, j.ID, "now", ""); err != nil {
-			s.log.Warn("a preemptible build could not be paused for a cluster job", "job", j.ID, "hold", hold.ID, "error", errText(err))
+			// between two steps: the runner asks again at its next look while the hold drains
+			s.log.Debug("a preemptible build cannot be paused yet for a cluster job", "job", j.ID, "hold", hold.ID, "error", errText(err))
 			continue
 		}
 		_ = s.store.SetSetting(ctx, keyPreempted+j.ID, hold.ID)
@@ -171,4 +177,49 @@ func (s *Service) holdWaiting(ctx context.Context, job *domain.Job) string {
 		return "draining: " + strings.Join(w, ", ")
 	}
 	return ""
+}
+
+// evictForHold removes, when a hold takes this machine, every workspace no build uses: the kept
+// ones and those of builds paused for the hold (such a build starts again from its fetch when
+// it goes on). A cluster job needs the machine's memory, and a RAM-disk workspace holds some.
+// It says what it removed on the hold ("evicted 3 workspaces, 41 GiB, for cluster job HEAD/X"),
+// which the head shows member by member.
+func (r *Runner) evictForHold(work context.Context, hold *domain.Job) {
+	if r.builds == nil {
+		return
+	}
+	list, err := r.builds.ws.List()
+	if err != nil {
+		r.log.Warn("the workspaces could not be listed for a cluster job", "job", hold.ID, "error", errText(err))
+		return
+	}
+	used := r.builds.used()
+	sort.Slice(list, func(i, j int) bool { return list[i].Used.Before(list[j].Used) })
+	n, gib := 0, 0.0
+	for _, w := range list {
+		if used[w.Name] != "" || r.builds.inUseBy(w.Name) != "" {
+			continue
+		}
+		if err := r.builds.ws.Remove(w.Name); err != nil {
+			r.log.Warn("a workspace could not be evicted for a cluster job", "workspace", w.Name, "error", errText(err))
+			continue
+		}
+		n++
+		gib += float64(w.Bytes) / bytesPerGiB
+	}
+	if n == 0 {
+		return
+	}
+	noun := "workspaces"
+	if n == 1 {
+		noun = "workspace"
+	}
+	size := fmt.Sprintf("%.0f", gib)
+	if gib < 10 {
+		size = fmt.Sprintf("%.1f", gib)
+	}
+	hold.Run.Evicted = fmt.Sprintf("evicted %d %s, %s GiB, for cluster job %s", n, noun, size, hold.Spec.Lease.Holder)
+	_ = r.store.UpdateJob(work, hold)
+	r.changes.bump()
+	r.log.Info("workspaces evicted for a cluster job", "job", hold.ID, "holder", hold.Spec.Lease.Holder, "workspaces", n, "gib", size)
 }

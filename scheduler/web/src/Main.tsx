@@ -823,7 +823,7 @@ export function ClusterJobHolds(props: { id: string; state: string; hold?: Clust
                 <span class="ls-state" data-state={m.state === "granted" ? "running" : m.state === "waiting" ? "pending" : m.state === "failed" ? "failed" : "done"}>
                   <i class="ls-dot" />
                   <span data-field="member-hold">
-                    {m.state === "granted" ? "holds for it" : m.state === "waiting" ? m.waiting || "asked for its hold" : m.state === "released" ? "released" : `${m.error ?? "failed"}${m.detail ? `: ${m.detail}` : ""}`}
+                    {m.state === "granted" ? `holds for it${m.evicted ? ` · ${m.evicted}` : ""}` : m.state === "waiting" ? m.waiting || "asked for its hold" : m.state === "released" ? "released" : `${m.error ?? "failed"}${m.detail ? `: ${m.detail}` : ""}`}
                   </span>
                 </span>
               </dd>

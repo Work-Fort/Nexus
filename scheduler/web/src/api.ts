@@ -357,6 +357,7 @@ export interface MemberHold {
   lease?: string;
   state: string; // waiting, granted, released, failed
   waiting?: string; // what the member still runs while it drains
+  evicted?: string; // the workspaces the member evicted when it took the hold
   address?: string;
   error?: string;
   detail?: string;

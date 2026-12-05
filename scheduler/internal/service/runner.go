@@ -27,6 +27,9 @@ type Runner struct {
 	head *clusterHead
 	// held: the words of the cluster hold that holds this machine now (cluster_hold_member.go).
 	held heldFor
+	// preempt pauses the preemptible builds a cluster hold may take (Service.preemptFor); the
+	// runner asks again while the hold drains, since a build between steps cannot be paused yet.
+	preempt func(context.Context, *domain.Job)
 	// holdBook: one writer at a time of the cluster jobs' hold records (cluster_hold_head.go).
 	holdBook holdBook
 	cfg      Config

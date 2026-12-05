@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"nexus/internal/domain"
+	"nexus/internal/infra/workspace"
 	"nexus/internal/service"
 )
 
@@ -134,7 +135,8 @@ func waitUntil(t *testing.T, hc *holdCluster, what string, ok func() bool) {
 			return
 		}
 	}
-	t.Fatalf("never: %s\n%s", what, hc.logs())
+	h, _ := json.Marshal(hc.hold("cj"))
+	t.Fatalf("never: %s\nhold: %s\n%s", what, h, hc.logs())
 }
 
 // A cluster job drains the members: the head stops placing, asks each member for a hold, an
@@ -251,6 +253,7 @@ func preemptBuild(t *testing.T, preemptible bool) (*buildEnv, string) {
 	be := newBuildEnv(t, 8)
 	hold := be.holdBuilds()
 	be.prof.Preemptible = preemptible
+	be.ws.(*workspace.Root).BytesFunc = func(string) int64 { return 20 << 30 } // every workspace holds 20 GiB
 	be.cfg.Policy.Cluster = &domain.ClusterSettings{Role: domain.ClusterMember}
 	be.cfg.Workers.LeaseTTL = 5 * time.Second
 	be.build()
@@ -259,7 +262,9 @@ func preemptBuild(t *testing.T, preemptible bool) (*buildEnv, string) {
 
 // Preemption is off by default: a running build is waited for. With cluster.preempt_builds, a
 // running build of a preemptible profile is paused when the hold arrives and goes on after the
-// cluster job; a build of a profile that is not preemptible is waited for all the same.
+// cluster job; a build of a profile that is not preemptible is waited for all the same. When
+// the hold takes the member, every workspace no build uses is evicted, a kept one and the
+// paused or ended build's, and the head shows it; the paused build goes on from its fetch.
 func TestClusterJobPreemption(t *testing.T) {
 	for _, c := range []struct {
 		name                 string
@@ -277,6 +282,9 @@ func TestClusterJobPreemption(t *testing.T) {
 			hc.line.m["m1"] = &inProc{svc: be.svc}
 			hc.head.cfg.Policy.Cluster.PreemptBuilds = c.preempt
 			hc.head.build()
+			if err := os.MkdirAll(filepath.Join(be.wsRoot, "old-build"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			be.submit(be.buildDoc("b1", "main"))
 			hc.start()
 			defer hc.stop()
@@ -284,7 +292,7 @@ func TestClusterJobPreemption(t *testing.T) {
 			jobHold := holdFile(t, "cj")
 			hc.clusterJob("cj", jobHold)
 			if c.paused {
-				hc.head.waitState("cj", domain.JobRunning)
+				waitUntil(t, hc, "the cluster job runs", func() bool { return hc.head.job("cj").State == domain.JobRunning })
 				eq(t, "the build", be.job("b1").State, domain.JobPaused)
 			} else {
 				waitUntil(t, hc, "m1 drains for the build", func() bool {
@@ -295,12 +303,21 @@ func TestClusterJobPreemption(t *testing.T) {
 				_ = os.Remove(buildHold)
 				hc.head.waitState("cj", domain.JobRunning)
 			}
+			if ev := hc.hold("cj").Members[0].Evicted; ev != "evicted 2 workspaces, 40 GiB, for cluster job head/cj" {
+				t.Errorf("m1's eviction: %q", ev)
+			}
+			if ws, _ := be.ws.List(); len(ws) != 0 {
+				t.Errorf("workspaces left under the hold: %+v", ws)
+			}
 			_ = os.Remove(jobHold)
 			_ = os.Remove(buildHold)
 			hc.head.waitState("cj", domain.JobDone)
 			waitUntil(t, hc, "the build ends", func() bool { return be.done("b1") })
 			if c.paused {
 				before(t, "the build went on after the cluster job", hc.head.job("cj").FinishedAt, be.job("b1").FinishedAt)
+				if !strings.Contains(be.logs.String(), "the build's workspace is gone; it starts again with the fetch") {
+					t.Error("the paused build did not start again from its fetch")
+				}
 			}
 		})
 	}

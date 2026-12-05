@@ -269,6 +269,9 @@ func (r *Runner) holdFollow(work context.Context, j *domain.Job, pending bool) {
 				lostCode, lostDetail = code, m.Member+": "+detail
 			default:
 				m.Unreachable, m.RenewedAt = nil, &now
+				if l.st.Evicted != "" {
+					m.Evicted = l.st.Evicted
+				}
 				if l.st.State == domain.JobRunning.String() && l.st.WorkerUp {
 					if m.State != domain.WorkerGranted {
 						r.log.Info("a member holds for the cluster job", "job", j.ID, "member", m.Member)
