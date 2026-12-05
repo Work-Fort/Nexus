@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
-import { api, type ClusterEntry, type MemberStatus, type QueueEntry } from "./api";
+import { api, type ClusterEntry, type ClusterHold, type MemberStatus, type QueueEntry } from "./api";
 import { memberJobHref, viewing } from "./machine";
 import { PauseControls, ReleaseServer, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
@@ -315,6 +315,13 @@ function Now() {
         </Show>
       </section>
       <ReservationBanner />
+      <Show when={q()?.held_for}>
+        <void-alert color="info" data-field="held-for">
+          <span>
+            <strong>{q()!.held_for}.</strong> This machine finishes what runs and starts nothing of its own until the cluster job releases it; its jobs wait.
+          </span>
+        </void-alert>
+      </Show>
       <DiskLine />
 
       <section class="ls-figures" aria-label="Key figures">
@@ -686,8 +693,9 @@ function memberRoom(m: MemberStatus): string {
   if (c.models) parts.push(`${c.models.free_gib.toFixed(0)} GiB free for models`);
   if (c.builds) parts.push(`${c.builds.free_gib.toFixed(0)} GiB free for builds`);
   if (!c.memory) parts.push("no memory block");
-  parts.push(`${c.builds_running} of ${c.build_slots} build slots in use`);
-  if (c.main_busy) parts.push(`main lane: ${c.main_busy}`);
+  if (c.build_slots > 0) parts.push(`${c.builds_running} of ${c.build_slots} build slots in use`);
+  if (c.held) parts.unshift(c.held);
+  else if (c.main_busy) parts.push(`main lane: ${c.main_busy}`);
   if (c.paused) parts.push("queue paused");
   if (c.halted) parts.push(`halted (${c.halted})`);
   return parts.join(" · ");
@@ -741,6 +749,9 @@ function Cluster() {
         count={jobs().length}
         meta={`${c()!.unplaced.length} waiting for a member · ${c()!.placed.length} placed · ${c()!.members.filter((m) => m.up).length} of ${c()!.members.length} members answer`}
       >
+        <Show when={c()!.job}>
+          {(cj) => <ClusterJobHolds id={cj().id} state={cj().state} hold={cj().hold} />}
+        </Show>
         <Show when={jobs().length > 0} fallback={<Empty icon={<Icons.idle />} title="No job to place: jobs submitted with place wait here until a member can start them." />}>
           <void-table class="ls-table ls-cards">
             <table>
@@ -775,6 +786,52 @@ function Cluster() {
         </dl>
       </Panel>
     </Show>
+  );
+}
+
+// ClusterJobHolds: a cluster job's drain and holds, member by member (the head's Cluster panel
+// and the job's view).
+export function ClusterJobHolds(props: { id: string; state: string; hold?: ClusterHold; link?: boolean }) {
+  const phase = () => props.hold?.phase ?? "draining";
+  const words = () =>
+    phase() === "draining"
+      ? "draining: the members finish what runs and start nothing new; nothing is placed meanwhile"
+      : phase() === "held"
+        ? "every member is held for it"
+        : phase() === "released"
+          ? "the holds are released"
+          : `a hold failed${props.hold?.error ? ` (${props.hold.error})` : ""}`;
+  return (
+    <div class="ls-pad ls-stack" data-card="cluster-job" data-phase={phase()}>
+      <p class="ls-small">
+        <strong>
+          Cluster job{" "}
+          <Show when={props.link !== false} fallback={<span class="ls-mono">{props.id}</span>}>
+            <a class="ls-mono" href={jobHref(props.id)}>
+              {props.id}
+            </a>
+          </Show>
+        </strong>{" "}
+        · <span data-field="cluster-job-phase">{words()}</span>
+      </p>
+      <dl class="ls-facts">
+        <For each={props.hold?.members ?? []}>
+          {(m) => (
+            <>
+              <dt class="ls-mono">{m.member}</dt>
+              <dd data-member-hold={m.member} data-state={m.state} class="ls-small ls-break">
+                <span class="ls-state" data-state={m.state === "granted" ? "running" : m.state === "waiting" ? "pending" : m.state === "failed" ? "failed" : "done"}>
+                  <i class="ls-dot" />
+                  <span data-field="member-hold">
+                    {m.state === "granted" ? "holds for it" : m.state === "waiting" ? m.waiting || "asked for its hold" : m.state === "released" ? "released" : `${m.error ?? "failed"}${m.detail ? `: ${m.detail}` : ""}`}
+                  </span>
+                </span>
+              </dd>
+            </>
+          )}
+        </For>
+      </dl>
+    </div>
   );
 }
 

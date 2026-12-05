@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { api, ApiError, type BuildSpec, type ClusterRun, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type PlacedBy, type PlaceSpec, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { memberJobHref } from "./machine";
+import { ClusterJobHolds } from "./Main";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
@@ -122,6 +123,7 @@ export function JobView(props: { id: string }) {
   // on a cluster head, a job it places on a member; on a member, the head that placed it
   const place = () => (job()?.spec as { place?: PlaceSpec } | undefined)?.place;
   const placedBy = () => (job()?.spec as { placed_by?: PlacedBy } | undefined)?.placed_by;
+  const clusterJob = () => !!(job()?.spec as { cluster_job?: boolean } | undefined)?.cluster_job;
   // a job with no model server here: a build, or a head's job that runs on a member
   const serverless = () => !!build() || !!place();
   const engine = () => job()?.run.engine || ((job()?.spec.server as { engine?: string } | undefined)?.engine ?? "");
@@ -335,6 +337,11 @@ export function JobView(props: { id: string }) {
             </Show>
             <Show when={place()}>
               {(p) => <ClusterPanel place={p()} run={j().run.cluster} state={j().state} />}
+            </Show>
+            <Show when={clusterJob()}>
+              <Panel card="cluster-hold" title="Cluster job" flush meta="needs every member: the head drains them, holds them all, then runs it">
+                <ClusterJobHolds id={j().id} state={j().state} hold={j().run.hold} link={false} />
+              </Panel>
             </Show>
             <Show when={j().state === "pending" && j().hold && !place()}>
               <void-alert color="info" data-field="hold-note">

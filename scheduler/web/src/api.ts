@@ -319,6 +319,7 @@ export interface ClaimsView {
   builds_held?: string;
   pending: Record<string, number>;
   main_busy?: string;
+  held?: string; // a cluster job's hold holds or drains it
   paused: boolean;
   halted?: string;
 }
@@ -347,6 +348,27 @@ export interface ClusterState {
   members: MemberStatus[];
   unplaced: ClusterEntry[];
   placed: ClusterEntry[];
+  job?: { id: string; owner: string; state: string; hold?: ClusterHold }; // the cluster job that drains or holds the members
+}
+
+// A cluster job's holds on the members (run.hold).
+export interface MemberHold {
+  member: string;
+  lease?: string;
+  state: string; // waiting, granted, released, failed
+  waiting?: string; // what the member still runs while it drains
+  address?: string;
+  error?: string;
+  detail?: string;
+}
+export interface ClusterHold {
+  phase: string; // draining, held, released, failed
+  requested_at?: string;
+  acquired_at?: string;
+  released_at?: string;
+  error?: string;
+  detail?: string;
+  members: MemberHold[];
 }
 
 // A head's record of a placed job (run.cluster).
@@ -642,6 +664,7 @@ export interface QueueState {
   builds_held?: string; // why the build lane holds its pending builds: "quiet job X", "memory", "main job X waits for memory"
   memory?: MemoryClaims; // what is claimed of the machine's memory (with a memory block)
   cluster?: ClusterState; // on a cluster head: its members and its jobs to place
+  held_for?: string; // on a cluster member: the cluster job that holds or drains it ("held for cluster job HEAD/X")
   artifacts_enabled?: boolean; // the daemon serves build artifacts (builds.serve_artifacts)
   gpu_clocks?: GpuQueue;
   resources?: ResourceStatus[]; // the resources tools may require; absent when none is configured
@@ -747,6 +770,7 @@ export interface JobDetail {
     moves?: ModelMove[]; // the models moved for this job
     build?: BuildRun; // a build job's workspace, commit and artifacts
     cluster?: ClusterRun; // on a cluster head: where the placed job runs, or why it waits
+    hold?: ClusterHold; // a cluster job: its holds on the members
   };
   spans: { step: string; name: string; data: unknown }[];
 }

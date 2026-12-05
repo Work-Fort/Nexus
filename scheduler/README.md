@@ -918,7 +918,9 @@ tools run against it unchanged. `/metrics` is available when the job passes `--m
 ## A job on two machines
 
 A job's engine can run on one machine with a worker on another: the model server on the
-**head**, a helper (for example a llama.cpp RPC server) on the **peripheral**. The job lives on
+**head**, a helper (for example a llama.cpp RPC server) on the **peripheral**. A cluster job
+takes the same lease on every member of a cluster at once, with a worker on each (see "A cluster
+job: every member at once"). The job lives on
 the head's daemon, in the head's queue. Each daemon only touches its own machine: the head asks
 the peripheral's daemon, over its API, to start and stop the worker.
 
@@ -1553,13 +1555,15 @@ job never waits in a member's queue.
 peers:
   list:
     - {name: build-a, url: "http://build-a:8377"}
-    - {name: build-b, url: "http://build-b:8377"}
+    - {name: build-b, url: "http://build-b:8377", worker_port: 50052}   # its worker's port, for a cluster job
 cluster:
   role: head
   members: [build-a, build-b]   # names of peers.list
   poll_s: 5                     # how often it looks (and on each submit)
   place_builds: true            # every build goes to the cluster queue, not only those with place
   aged_min: 10                  # a job waiting this long may queue behind a member's jobs (0: never)
+  drain_max_min: 120            # a cluster job's drain fails with drain_timeout past this
+  preempt_builds: false         # true: a cluster job pauses running builds of preemptible profiles
 
 # on each member
 peers:
@@ -1634,6 +1638,60 @@ members: list it in its own `peers.list` and `cluster.members`, and its own addr
   unplaced ones with why they wait, placed ones with their member and their state there.
   `nexus status JOB` adds a `Cluster:` line. The head's queue page has a Cluster panel with
   the jobs and each member's room.
+
+#### A cluster job: every member at once
+
+A job submitted to a head with `place: {"cluster": true}` needs every machine at once, for
+example a model spread over all members. It is a main-lane job of the head; it cannot be a
+build, go to another lane, or be paused, and it is quiet by nature. A machine that is not a head
+refuses it.
+
+```
+head                                              each member (but the head itself)
+  cluster job pending: placement stops            hold X.h pending in its main lane
+    jobs to place say "draining for cluster job X"   its own jobs wait: "held for cluster job HEAD/X"
+  asks every member for a hold  -- lease ----->    finishes what runs (main job, builds, background)
+  waits, up to cluster.drain_max_min               then takes the hold: worker up, or model server stopped
+  every member holds: the job runs  <-- granted --
+    its engine gets every member's worker
+  job ends: releases every hold  -- DELETE ---->   baseline back, its own jobs go on
+  placement resumes
+```
+
+- **The drain.** While a cluster job waits or runs, the head places nothing; its jobs to place
+  say "draining for cluster job X", then "held for cluster job X". It asks every member for a
+  hold, a lease `X.h` whose lease block has `hold: true` (the head does not hold itself when it
+  is also a member: the job runs in its own main lane). From the moment a member is asked, it
+  starts nothing of its own: its main lane takes no other job, its build and background lanes
+  start none, its pending jobs and direct submissions say "held for cluster job HEAD/X", its
+  queue answer has `held_for` and its claims answer `held`, so no other head's placement lands
+  there either. The hold is taken once nothing runs on the member any more; until then it says
+  what it waits for ("draining: main job Y, build Z").
+- **The holds.** A hold is a lease (see "A job on two machines"): the same time-to-live,
+  heartbeats and `lease_expired`. When the cluster job's engine has a `worker`, each hold runs
+  that worker engine on its member; otherwise the member's model server is stopped while it
+  holds. Once every member holds, the job takes the head's main lane first. Its engine's
+  worker flag gets every member's worker, comma-separated (for llama.cpp, `--rpc
+  a:p1,b:p2`): each member's `link` address with its `peers.list` `worker_port`, else the
+  engine's `worker.port`.
+- **Ends.** When the job ends, the head releases every hold and placement resumes. A drain that
+  lasts past `cluster.drain_max_min` (default 120 minutes, also when 0; at most 10080) fails the job with
+  `drain_timeout`, listing the members still draining and what they run, and releases every
+  hold, granted or not. A member lost while the job runs fails it as a lost peripheral fails a
+  two-machine job (`worker_unavailable`, `worker_exited`, `worker_failed`), and the other holds
+  are released. A member that refuses its hold (for example one without a cluster block) fails
+  the job with `worker_refused`.
+- **Preemption.** Off by default: the drain waits for running builds. With
+  `cluster.preempt_builds: true` on the head, a member pauses the running builds whose profile
+  has `preemptible: true` (`builds.profiles.NAME.preemptible`, default false) when the hold
+  arrives, so their slot and claim are free at once, and resumes them on the same member when
+  the hold is over; their workspace stays meanwhile. Other builds, and model jobs, are always
+  waited for.
+- **Seeing it.** On the head, the Cluster panel shows the cluster job and each member's hold
+  (holding, or draining with what it still runs); `nexus status` adds a `Cluster job X:`
+  line, `nexus list --cluster` begins with it, and the job's page has a Cluster job panel.
+  On a member, the queue page shows "held for cluster job HEAD/X" and `nexus status` a
+  `Held:` line.
 
 ## GPU clocks
 

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -172,4 +173,130 @@ cluster:
 	}
 	d.WaitJob("b1.p1", "done")
 	d.WaitJob("b1", "done")
+}
+
+// A cluster job over the real binary: a head and two members on 127.0.0.1, the head's engine
+// with a worker on every member (the fake worker engine, each on its own port, told by
+// peers.list worker_port). One member runs a job of its own when the cluster job arrives: the
+// other holds at once, that one drains first, and its new job waits "held for cluster job"; the
+// cluster job runs with both workers on its engine's command line; then every hold is released,
+// both members are back to their baselines, and the held job runs.
+func TestClusterJobEndToEnd(t *testing.T) {
+	head := NewDaemonDir(t)
+	members := map[string]*Daemon{"m1": NewDaemonDir(t), "m2": NewDaemonDir(t)}
+	ports := map[string]string{}
+	for _, name := range []string{"m1", "m2"} {
+		d := members[name]
+		d.SetEnv("NEXUS_MACHINE__NAME=" + name)
+		id := strings.Repeat("7c", 32)
+		must(t, os.WriteFile(filepath.Join(d.dir, "machine", "images"), []byte(rpcImage+":w1 "+id+"\n"), 0o600))
+		port := strings.TrimSpace(d.Machine("port"))
+		ports[name] = port
+		d.AppendConfig(`  rpc_worker:
+    role: worker
+    unit: nexus-rpc-worker
+    image_name: ` + rpcImage + `
+    models_root_host: /path/to/models
+    container_port: ` + port + `
+    publish: ["127.0.0.1:` + port + `:` + port + `"]
+    command: [rpc-server, --host, 0.0.0.0, --port, "{port}"]
+    health_timeout_min: 1
+    allowed_flags: ["--threads"]
+peers:
+  accept_workers_from: [127.0.0.1]
+  lease: {ttl_s: 10, heartbeat_s: 2}
+cluster:
+  role: member
+`)
+	}
+	head.SetEnv("NEXUS_MACHINE__NAME=head")
+	must(t, os.WriteFile(filepath.Join(head.dir, "machine", "images"), []byte(rpcImage+":t1 "+strings.Repeat("7c", 32)+"\n"), 0o600))
+	head.AppendConfig(`  llama_rpc:
+    unit: nexus-llama-rpc
+    image_name: ` + rpcImage + `
+    models_root_host: /path/to/models
+    publish: ["127.0.0.1:8080:8080"]
+    health_timeout_min: 1
+    allowed_flags: ["--model", "--ctx-size"]
+    model_flags: ["--model"]
+    worker: {peer: m1, engine: rpc-worker, port: ` + ports["m1"] + `}
+peers:
+  list:
+    - {name: m1, url: "http://` + members["m1"].addr + `", link: 127.0.0.1, worker_port: ` + ports["m1"] + `}
+    - {name: m2, url: "http://` + members["m2"].addr + `", link: 127.0.0.1, worker_port: ` + ports["m2"] + `}
+  lease: {ttl_s: 10, heartbeat_s: 2, link_timeout_s: 5, retry_window_min: 1}
+cluster:
+  role: head
+  members: [m1, m2]
+  poll_s: 1
+`)
+	members["m1"].Start()
+	members["m2"].Start()
+	head.Start()
+
+	// m1 is busy with a job of its own
+	busy := filepath.Join(members["m1"].dir, "busy")
+	must(t, os.WriteFile(busy, nil, 0o600))
+	if code, body := members["m1"].API("POST", "/v1/jobs", `{"id":"own","owner":"e2e","server":"baseline","steps":[{"tool":"model_fetch","args":["exp1","--spans","1","--ignore-server","--hold",`+fmt.Sprintf("%q", busy)+`]}]}`); code != 201 {
+		t.Fatalf("submit own: %d %v", code, body)
+	}
+	members["m1"].WaitJob("own", "running")
+
+	doc := strings.Replace(jobDoc("cj", twoMachineJob, 0, "--spans", "2", "--sleep", "0.2"), `{"id"`, `{"place":{"cluster":true},"id"`, 1)
+	if code, body := head.API("POST", "/v1/jobs", doc); code != 201 {
+		t.Fatalf("submit cj: %d %v", code, body)
+	}
+	head.WaitQueue("m2 holds, m1 drains", func(q map[string]any) bool {
+		c, _ := q["cluster"].(map[string]any)
+		job, _ := c["job"].(map[string]any)
+		h, _ := job["hold"].(map[string]any)
+		ms, _ := h["members"].([]any)
+		if len(ms) != 2 {
+			return false
+		}
+		a, b := ms[0].(map[string]any), ms[1].(map[string]any)
+		w, _ := a["waiting"].(string)
+		return h["phase"] == "draining" && b["state"] == "granted" && strings.Contains(w, "main job own")
+	})
+	if code, body := members["m1"].API("POST", "/v1/jobs", jobDoc("later", `"baseline"`, 0, "--spans", "1")); code != 201 {
+		t.Fatalf("submit later: %d %v", code, body)
+	}
+	members["m1"].WaitQueue("m1 says it is held", func(q map[string]any) bool { return q["held_for"] == "held for cluster job head/cj" })
+	if out, _ := members["m1"].CLI("status", "later"); !strings.Contains(out, "held for cluster job head/cj") {
+		t.Errorf("the held job's status:\n%s", out)
+	}
+	if out, _ := head.CLI("list", "--cluster"); !strings.HasPrefix(out, "Cluster job cj: draining: m1 waiting (draining: main job own); m2 granted") {
+		t.Errorf("list --cluster:\n%s", out)
+	}
+
+	must(t, os.Remove(busy))
+	j := head.WaitJob("cj", "done", "failed", "cancelled")
+	if j["state"] != "done" {
+		t.Fatalf("cj: %v %v %v\nhead:\n%s", j["state"], j["error"], runOf(j)["error_detail"], head.Log())
+	}
+	flags, _ := runOf(j)["server_flags"].(string)
+	if !strings.HasSuffix(strings.TrimSpace(flags), "--rpc 127.0.0.1:"+ports["m1"]+",127.0.0.1:"+ports["m2"]) {
+		t.Errorf("the head engine's flags: %q", flags)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		_, j = head.API("GET", "/v1/jobs/cj", "")
+		if h, _ := runOf(j)["hold"].(map[string]any); h["phase"] == "released" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the holds were not released: %v", runOf(j)["hold"])
+		}
+	}
+	for name, d := range members {
+		if lease := d.WaitJob("cj.h", "done", "failed", "cancelled"); lease["state"] != "done" {
+			t.Errorf("%s's hold: %v %v", name, lease["state"], lease["error"])
+		}
+		if log := d.Machine("engine.log"); !strings.Contains(log, "start nexus-rpc-worker") || !strings.Contains(log, "stop nexus-rpc-worker") {
+			t.Errorf("%s's worker:\n%s", name, log)
+		}
+	}
+	later := members["m1"].WaitJob("later", "done")
+	if later["started_at"].(string) < j["finished_at"].(string) {
+		t.Errorf("m1's job started before the cluster job ended: %v < %v", later["started_at"], j["finished_at"])
+	}
 }
