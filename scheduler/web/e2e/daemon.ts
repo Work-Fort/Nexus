@@ -428,8 +428,9 @@ export class Daemon {
   // stallMinutes sets limits.stall_minutes (the page's stall check); the default is the daemon's.
   // disk turns the Disk panel on over the fake machine's disk files (see diskFixture). engine
   // configures llama-server as an engine and puts its image in the machine's store. outputs
-  // turns on outputs.serve (the job view's Output panel).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string>; builds?: boolean } = {}): Promise<Daemon> {
+  // turns on outputs.serve (the job view's Output panel). accept takes worker leases and cluster
+  // placements from 127.0.0.1; cluster is the body of a cluster block (indented YAML).
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string>; builds?: boolean; accept?: boolean; cluster?: string } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
@@ -505,7 +506,7 @@ limits:
   local_image_tags: ["^(main|pr)-[0-9a-f]{12}$"]
   background_tools: [fake]
   stall_minutes: ${options.stallMinutes ?? 15}
-${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : options.tier ? tierDiskConfig(d.dir, options.tierOff) : ""}${options.tier ? ENGINE_CONFIG.replace("models_root_host: /path/to/models", `models_root_host: ${d.dir}/fast-models`) : options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}${builds}tools:
+${options.gpu ? "gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n" : ""}${options.disk ? DISK_CONFIG : options.tier ? tierDiskConfig(d.dir, options.tierOff) : ""}${options.tier ? ENGINE_CONFIG.replace("models_root_host: /path/to/models", `models_root_host: ${d.dir}/fast-models`) : options.engine ? ENGINE_CONFIG : options.configEngine ? CONFIG_ENGINE_CONFIG : ""}${options.outputs ? "outputs:\n  serve: true\n" : ""}${options.rpcPeriph ? rpcConfig(mock) : options.rpcHead ? rpcConfig(mock, { url: options.rpcHead.url, mock: options.rpcHead.mock }) : ""}${options.accept && !options.peers ? "peers:\n  accept_workers_from: [127.0.0.1]\n" : ""}${options.cluster ? `cluster:\n${options.cluster}` : ""}${options.peers ? `peers:\n  allow_write: ${options.peerWrite ? "true" : "false"}\n${options.accept ? "  accept_workers_from: [127.0.0.1]\n" : ""}  list:\n${options.peers.map((p) => `    - {name: ${p.name}, url: "${p.url}"${p.labels ? ", labels: {" + Object.entries(p.labels).map(([k, v]) => `${k}: "${v}"`).join(", ") + "}" : ""}}\n`).join("")}` : ""}${options.resources ? resourceConfig(!options.noWake) : ""}${builds}tools:
 ${options.resources ? `  needy:
     argv: [python3, -I, ${join(root, "testdata", "fake_tool.py")}]
     subcommands: [exp1]

@@ -1541,6 +1541,80 @@ queued build app-main-3 (priority 0)
   less what the job holding the main lane claims (a new job waits for it); the builds room is
   what is free with the kept workspaces removed, within `pools.builds`.
 
+### Cluster: a head and members
+
+`--place` chooses once, at submit, and a job that does not fit anywhere waits on the machine it
+was sent to. A cluster binds late instead: one daemon, the **head**, keeps the jobs in a cluster
+queue of its own and gives each to a **member** only when the member can start it at once. A
+job never waits in a member's queue.
+
+```yaml
+# on the head
+peers:
+  list:
+    - {name: build-a, url: "http://build-a:8377"}
+    - {name: build-b, url: "http://build-b:8377"}
+cluster:
+  role: head
+  members: [build-a, build-b]   # names of peers.list
+  poll_s: 5                     # how often it looks (and on each submit)
+  place_builds: true            # every build goes to the cluster queue, not only those with place
+
+# on each member
+peers:
+  accept_workers_from: [10.0.0.5]   # the head's address: only it may place jobs here
+cluster:
+  role: member
+```
+
+Without a `cluster` block nothing changes. A machine may be the head and one of its own
+members: list it in its own `peers.list` and `cluster.members`, and its own address in
+`accept_workers_from`. It then places on itself through the same admission as on any member.
+
+- **Submitting.** A job with `place: {}`, or `place: {"selector": "role=builder"}` to limit the
+  members, goes to the head's cluster queue. With `place_builds`, every build goes there. The
+  head checks only what it needs itself (`id` of at most 44 characters, `owner`, `priority`,
+  `notes`, `notify`); the members check the rest. A submit is refused when every member that
+  answers refuses the job (their reasons are listed) or when the selector matches no member.
+  `start_after`, `start_when` and `lease` are refused on a job to place, because a member would
+  read them against its own queue.
+- **Placing.** Each look, the head asks every member at once `POST /v1/claims` for the job and
+  ranks the answers as `--place` does, but strictly. A member fits only if it would start the job
+  now: no job pending in that lane, and for a main-lane job a free main lane. Among those that
+  fit, a member that keeps a workspace of the build comes first, then the most room. The head
+  then asks the best member to admit the job: `POST /v1/cluster/placements` answers 201, or 409
+  with a reason if the member took something else meanwhile, and the head tries the next. When
+  no member takes the job, it stays on the head as `waiting for a member: build-a (...);
+  build-b (...)`.
+- **On a member**, the admission checks the job as a submit would and checks its room under the
+  same lock the member's scheduler uses. It then queues an ordinary job, `HEADJOB.pN`, with
+  `placed_by: {head, job}`, and holds the job's claim and slot until a lane starts it. The job
+  gets the same ntfy notices, ledger and artifacts as any other. Its page says "Placed by
+  head/JOB".
+- **Following.** On every look, the head reads each placed job's state on its member and shows
+  it (member, member job, state, step), and passes a cancel on. It ends its own job when the
+  member's job ends, and posts a notice on its own topic with numbers and ids only. On the head,
+  the reads of a placed job's outputs (`/v1/jobs/ID/artifacts`, step logs, files, the engine's
+  log) go through the read-only peer proxy to the member job, so the member's switches
+  (`outputs.serve`, `builds.serve_artifacts`) decide.
+- **Failures.** If the head is down, placed jobs keep running and unplaced ones wait. When the
+  head starts, it lists on each member the jobs it placed there (`GET /v1/cluster/placed`) and
+  adopts any placement it did not record. A member that misses three looks shows `unknown`; when
+  it answers again, its state is adopted. A member that answers but no longer has the job ends
+  it with `member_lost`. A build that ended for its machine's sake is placed again, on another
+  member when one can take it, up to its profile's `retries` (default 1). Those codes are
+  `crash_not_resumable`, `too_many_resumes`, `lease_expired`, `workspace_not_ram`,
+  `workspace_no_room`, `disk_low`, `disk_unavailable`, `build_profile_gone` and `member_lost`. A
+  build that failed for its own sake, such as a failed step or fetch, is not placed again, and
+  neither is a model job.
+- **Client.** In `machines.yaml`, `head: true` on one machine sends `nexus add` and
+  `nexus build` to it when there is no `--url`, `--machine` or `NEXUS_URL`. The MCP
+  bridge does the same for `job_submit` and `build_submit` without `machine` or `selector`.
+  `nexus list --cluster` (MCP `job_list` with `lane: "cluster"`) shows the head's jobs:
+  unplaced ones with why they wait, placed ones with their member and their state there.
+  `nexus status JOB` adds a `Cluster:` line. The head's queue page has a Cluster panel with
+  the jobs and each member's room.
+
 ## GPU clocks
 
 A job, or one of its steps, can pin the GPU's clocks for the run, so that two steps can be
