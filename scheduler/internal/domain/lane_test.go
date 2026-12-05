@@ -54,7 +54,7 @@ func TestLaneValuesAndDefault(t *testing.T) {
 			t.Errorf("lane %q: got %q, want %q", c.lane, got, c.want)
 		}
 	}
-	if got := problems(t, laneJob("fast", "", "fake")); !strings.Contains(got, `lane: "main" (the default) or "background"`) {
+	if got := problems(t, laneJob("fast", "", "fake")); !strings.Contains(got, `lane: "main" (the default), "background" or "build"`) {
 		t.Errorf("unknown lane: %q", got)
 	}
 }

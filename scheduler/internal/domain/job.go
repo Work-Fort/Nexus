@@ -135,6 +135,10 @@ type Policy struct {
 	Exprs Expressions
 	// Rules: the configuration's validation rules, evaluated over every submitted job.
 	Rules []ValidationRule
+	// Builds: the builds block (nil: builds are off). Memory: the memory block (nil: no
+	// claims are kept).
+	Builds *BuildSettings
+	Memory *MemorySettings
 }
 
 // LocalTag reports whether tag is the tag of a locally built image under this policy.
@@ -200,7 +204,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -230,10 +234,22 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	}
 	if v, ok := doc["lane"]; ok {
 		var lane string
-		if json.Unmarshal(v, &lane) != nil || (lane != LaneMain && lane != LaneBackground) {
-			errs = append(errs, `lane: "main" (the default) or "background"`)
+		if json.Unmarshal(v, &lane) != nil || (lane != LaneMain && lane != LaneBackground && lane != LaneBuild) {
+			errs = append(errs, `lane: "main" (the default), "background" or "build"`)
 		}
 		job.Lane = lane
+	}
+	if _, ok := doc["build"]; ok || job.Lane == LaneBuild {
+		return parseBuildJob(doc, job, p, errs)
+	}
+	if v, ok := doc["quiet"]; ok {
+		s := string(bytes.TrimSpace(v))
+		if s != "true" && s != "false" {
+			errs = append(errs, "quiet: true or false")
+		}
+		job.Quiet = s == "true"
+	} else if p.Builds != nil {
+		job.Quiet = contains(p.Builds.QuietLanes, job.LaneName())
 	}
 	background := job.LaneName() == LaneBackground
 	if v, ok := doc["kind"]; ok {
@@ -357,26 +373,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		}
 	}
 	if v, ok := doc["notify"]; ok {
-		var n map[string]json.RawMessage
-		if json.Unmarshal(v, &n) != nil || n == nil {
-			errs = append(errs, "notify: an object with topic and spans")
-		}
-		for k, raw := range n {
-			switch k {
-			case "topic":
-				if json.Unmarshal(raw, &job.Notify.Topic) != nil || !ValidTopic(job.Notify.Topic) {
-					errs = append(errs, "notify.topic: a plain ntfy topic name")
-				}
-			case "spans":
-				s := string(bytes.TrimSpace(raw))
-				if s != "true" && s != "false" {
-					errs = append(errs, "notify.spans: true or false")
-				}
-				job.Notify.Spans = s == "true"
-			default:
-				errs = append(errs, "notify: unknown key (allowed: topic, spans)")
-			}
-		}
+		errs = append(errs, parseNotify(v, job)...)
 	}
 	if len(errs) > 0 {
 		return nil, &ValidationError{Problems: errs}
@@ -385,6 +382,32 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: problems}
 	}
 	return job, nil
+}
+
+// parseNotify reads a job's notify block into job.Notify.
+func parseNotify(v json.RawMessage, job *JobSpec) []string {
+	var errs []string
+	var n map[string]json.RawMessage
+	if json.Unmarshal(v, &n) != nil || n == nil {
+		errs = append(errs, "notify: an object with topic and spans")
+	}
+	for k, raw := range n {
+		switch k {
+		case "topic":
+			if json.Unmarshal(raw, &job.Notify.Topic) != nil || !ValidTopic(job.Notify.Topic) {
+				errs = append(errs, "notify.topic: a plain ntfy topic name")
+			}
+		case "spans":
+			s := string(bytes.TrimSpace(raw))
+			if s != "true" && s != "false" {
+				errs = append(errs, "notify.spans: true or false")
+			}
+			job.Notify.Spans = s == "true"
+		default:
+			errs = append(errs, "notify: unknown key (allowed: topic, spans)")
+		}
+	}
+	return errs
 }
 
 // applyRules evaluates the configuration's validation rules over a parsed job and returns the
@@ -993,6 +1016,9 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // StepName is the name of step i (0-based): its result directory and its label in posts.
 func StepName(i int, s Step) string {
+	if s.Tool == BuildTool && len(s.Args) > 0 {
+		return fmt.Sprintf("%02d-%s", i+1, s.Args[0])
+	}
 	name := fmt.Sprintf("%02d-%s", i+1, s.Tool)
 	if len(s.Args) > 0 && idRE.MatchString(s.Args[0]) {
 		name += "-" + s.Args[0]
@@ -1045,6 +1071,9 @@ type JobFormat struct {
 	// Resources: the resources this daemon is configured for and the tools that require
 	// each (none: absent).
 	Resources []ResourceInfo `json:"resources,omitempty"`
+	// Builds: the build profiles a build job may name (none: builds are off). Their
+	// commands, environment and wrapper are not shown.
+	Builds []*BuildProfile `json:"builds,omitempty"`
 }
 
 // EngineStateInfo names an engine state for the clients that write jobs.
@@ -1156,7 +1185,9 @@ func DescribeFormat(p *Policy) JobFormat {
 			"owner":        "required; a short name (letters, digits, '.', '_', '-')",
 			"priority":     fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
 			"kind":         `optional: what the job's machine time counts as in the usage reports ("other" and "verify" are always allowed, the others are the daemon's usage.kinds: see kinds); it overrides the kind of every tool in the job; left out, each step counts as its tool's kind, else "other"`,
-			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools)`,
+			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools); "build": a build job (see build), implied by a build block`,
+			"build":        `a build job, on a daemon with builds (see builds of this description): {"profile": NAME, "repo": NAME (one of the profile's repos) or "url": URL (an https:// or ssh:// URL its repo_patterns allow), "ref": a full commit id or a ref name its refs allow, "params": {NAME: VALUE} (only the profile's params, each by its pattern or values, no leading '-'), "timeout_min": N (at most the profile's)}. The job fetches the commit into a workspace on the machine's RAM disk, runs the profile's commands there (an argument list, never a shell) within the profile's memory claim, and keeps the files of the profile's artifact globs. server, steps, guards, gpu_clocks, kind and quiet are not for a build job; priority, notes, notify, start_when and start_after are`,
+			"quiet":        "optional true or false: no build runs while a quiet job runs (a benchmark that builds beside it would skew): the job waits for the running builds to end, and new builds wait for it. The default is true for the lanes in the daemon's builds.quiet_lanes, else false",
 			"notes":        "optional free text for people; never posted or logged",
 			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead; or an object with "engine_state": the name of a stored engine state (see engine_states of this description), plus optional overrides image_tag, flags, env, config, models_dir, memory_gib (in flags, env and config each key is merged alone, config down to its settings, null removes one): the job keeps the resolved settings`,
 			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?, skip_when?, pass_when?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a volume that is not mounted refuses it with error code disk_unavailable; a step without disk is not checked; skip_when and pass_when are CEL expressions: skip_when is evaluated before the step and true skips it (the step counts as passed), pass_when is evaluated when the tool exited 0 and false fails the step with error code pass_when_false (the expression is in the job's error detail); a gate that cannot be evaluated fails the step with pass_when_error or skip_when_error",
@@ -1196,6 +1227,7 @@ func DescribeFormat(p *Policy) JobFormat {
 		Kinds:            p.JobKindNames(),
 		Engines:          p.engineInfos(),
 		Resources:        p.resourceInfos(),
+		Builds:           p.buildInfos(),
 		Expressions:      expressionDocs(),
 	}
 }

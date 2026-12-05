@@ -570,3 +570,68 @@ resources: {}
 #    argv: [python3, -I, /path/to/repo/swebench_run.py]
 #    resumable: true
 #    yield_exits: [75]
+
+# Memory claims (README, "Memory claims"). Absent: nothing is claimed and builds are off. Jobs
+# claim memory and start only while what they claim fits.
+#   capacity_gib   what jobs may claim on this machine (1 to 4096; required in the block)
+#   reserved_gib   memory used by services nexus does not schedule (a compile server that
+#                  runs other machines' compiles here, say); taken off the capacity
+#   baseline_gib   what the baseline model server holds while it runs
+#   pools          optional caps: models (the main lane's claim), builds (all builds together).
+#                  0 or absent: one shared capacity, first come first served
+memory: null
+#  capacity_gib: 120
+#  reserved_gib: 8
+#  baseline_gib: 40
+#  pools: {models: 96, builds: 48}
+
+# Builds (README, "Builds"). Absent: builds are off. A build job names a profile, a repository
+# the profile allows, a ref and the profile's parameters; everything else is the profile's.
+#   workspace_root   an absolute directory on a RAM disk (tmpfs); never mounted by nexus
+#   slots            builds that run at once, 1 to 8 (default 1); memory may allow fewer
+#   keep_workspaces  keep a checkout per profile and repository for incremental builds
+#                    (default true); kept ones are removed, oldest first, when memory is short
+#   retention_days   how long build jobs' artifacts are kept (1 to 365, default 7)
+#   max_artifacts_gib  all build artifacts together; the oldest jobs' go first (default 50)
+#   serve_artifacts  the artifact list and download answer (default false). Artifacts are
+#                    files built from the repository's code; anyone who reaches the daemon can
+#                    read them while this is on
+#   quiet_lanes      jobs of these lanes ("main", "background") are quiet unless they say
+#                    "quiet": false: no build runs while they run
+#   profiles.NAME
+#     repos          repository name -> URL or path git fetches (written by the operator)
+#     repo_patterns  anchored regular expressions a URL a job gives must match (https:// or
+#                    ssh:// only). repos, repo_patterns or both
+#     refs           anchored patterns of the ref names a job may give; a full commit id is
+#                    always allowed
+#     params         NAME -> {pattern: ANCHORED_RE} or {values: [..]}, optional default
+#     steps          [{name, argv}]: run in the workspace, an argument list, never a shell.
+#                    argv, env and artifacts may use {workspace}, {ref}, {commit},
+#                    {artifacts} and {PARAM}, each replaced inside one argument
+#     env            variables added to the steps' environment
+#     wrapper        optional argv put before every step (a sandbox such as bubblewrap);
+#                    the first word is an absolute path
+#     artifacts      globs relative to the workspace (no '..', no leading '/')
+#     max_artifact_mib, max_job_artifacts_mib  caps of one file and of a job (2048, 4096)
+#     memory_gib     the job's claim (required): the workspace and the build's memory, the
+#                    steps' memory limit
+#     timeout_min    1 to 2880 (default 120)
+#     cpu_weight     "idle" (default) or 1 to 10000; io_weight 1 to 10000 (default 10)
+builds: null
+#  workspace_root: /dev/shm/nexus-builds
+#  slots: 2
+#  quiet_lanes: [main]
+#  profiles:
+#    rust-release:
+#      repos: {tool-a: "https://git.example.org/team/tool-a.git"}
+#      repo_patterns: ['^https://git\.example\.org/team/[a-z0-9-]+\.git$']
+#      refs: ['^main$', '^release/[0-9.]+$']
+#      params:
+#        package: {values: [cli, server], default: cli}
+#        features: {pattern: '^[a-z0-9_,-]{0,200}$', default: ""}
+#      steps:
+#        - {name: compile, argv: [cargo, build, --release, --locked, "--features={features}", -p, "{package}"]}
+#      env: {CARGO_TARGET_DIR: "{workspace}/target", CARGO_TERM_COLOR: never}
+#      artifacts: ["target/release/{package}"]
+#      memory_gib: 24
+#      timeout_min: 90

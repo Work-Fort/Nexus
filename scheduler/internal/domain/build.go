@@ -1,0 +1,560 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Builds: a job in the build lane fetches one commit of a repository into a workspace on a RAM
+// disk, runs the commands of an operator-defined build profile there and keeps the files the
+// profile names as the job's artifacts. A job only picks a profile, a repository the profile
+// allows, a ref and the parameters the profile declares; the commands, the environment, the
+// artifact globs and the limits are the operator's (README, "Builds").
+
+// LaneBuild is the lane of build jobs: beside the main lane, admitted by memory claim.
+const LaneBuild = "build"
+
+// KindBuild is the usage kind of a build job's time.
+const KindBuild = "build"
+
+// Error codes of a build job.
+const (
+	CodeBuildFetch        = "fetch_failed"      // the commit could not be fetched
+	CodeClaimExceeded     = "claim_exceeded"    // a step used more memory than the job claimed and was killed
+	CodeWorkspaceNotRAM   = "workspace_not_ram" // builds.workspace_root is not a RAM disk (tmpfs)
+	CodeBuildProfileGone  = "build_profile_gone"
+	CodeArtifactsFailed   = "artifacts_failed" // an artifact was missing, a link, outside the workspace or over its cap
+	CodeWorkspaceNoMemory = "workspace_no_room"
+)
+
+// BuildTool is the tool name of a build job's steps: no configured tool can have it (a
+// tool's name may not start with '@'), so nothing of a tool's settings applies to them.
+const BuildTool = "@build"
+
+// BuildFetchStep is the name of a build job's first step (the fetch of the commit).
+const BuildFetchStep = "fetch"
+
+// The placeholders of a build profile's argv, env and artifact globs, besides its params.
+const (
+	BuildWorkspace = "workspace" // the job's workspace directory (the checkout)
+	BuildRef       = "ref"       // the ref the job named
+	BuildCommit    = "commit"    // the commit the fetch resolved (40 hexadecimal digits)
+	BuildArtifacts = "artifacts" // the job's artifact directory (under its results directory)
+)
+
+// BuildSettings is the builds block of the configuration.
+type BuildSettings struct {
+	WorkspaceRoot  string
+	Slots          int
+	KeepWorkspaces bool
+	// RetentionDays and MaxArtifactsGiB bound the artifacts of finished build jobs.
+	RetentionDays   int
+	MaxArtifactsGiB float64
+	// ServeArtifacts: the artifact list and fetch endpoints answer (builds.serve_artifacts).
+	ServeArtifacts bool
+	// QuietLanes: jobs of these lanes are quiet unless they say "quiet": false.
+	QuietLanes []string
+	Profiles   map[string]*BuildProfile
+}
+
+// BuildProfile is what may be built and how: one entry of builds.profiles.
+type BuildProfile struct {
+	Name string `json:"name"`
+	// Repos: repository name -> URL (the job names the repository). RepoPatterns: anchored
+	// regular expressions a URL the job gives must match. One or both.
+	Repos        map[string]string     `json:"repos,omitempty"`
+	RepoPatterns []string              `json:"repo_patterns,omitempty"`
+	Refs         []string              `json:"refs,omitempty"`
+	Params       map[string]BuildParam `json:"params,omitempty"`
+	Steps        []BuildStep           `json:"steps"`
+	Env          map[string]string     `json:"-"`
+	Wrapper      []string              `json:"-"`
+	Artifacts    []string              `json:"artifacts"`
+	// MaxArtifactMiB caps one file, MaxJobArtifactsMiB the job's files together.
+	MaxArtifactMiB     int `json:"max_artifact_mib"`
+	MaxJobArtifactsMiB int `json:"max_job_artifacts_mib"`
+	// MemoryGiB is the job's claim: the workspace on the RAM disk and the build's own memory,
+	// enforced as the steps' memory limit.
+	MemoryGiB  int `json:"memory_gib"`
+	TimeoutMin int `json:"timeout_min"`
+	// CPUWeight ("idle" or 1 to 10000) and IOWeight (1 to 10000) are the steps' scheduling
+	// weights, so a build yields the machine to everything else.
+	CPUWeight string `json:"cpu_weight"`
+	IOWeight  int    `json:"io_weight"`
+}
+
+// BuildParam is a parameter a job may give: a value that matches Pattern, or one of Values.
+type BuildParam struct {
+	Pattern string   `json:"pattern,omitempty"`
+	Values  []string `json:"values,omitempty"`
+	Default *string  `json:"default,omitempty"`
+}
+
+// BuildStep is one command of a profile.
+type BuildStep struct {
+	Name string   `json:"name"`
+	Argv []string `json:"-"`
+}
+
+// MemorySettings is the memory block: what jobs may claim on this machine.
+type MemorySettings struct {
+	CapacityGiB float64
+	// ReservedGiB is memory used by services nexus does not schedule; it is taken off
+	// the capacity.
+	ReservedGiB float64
+	// BaselineGiB is what the baseline model server holds while it runs (an idle main lane
+	// with the baseline up counts this much).
+	BaselineGiB float64
+	// ModelsPool and BuildsPool cap the claims of the main lane and of the build lane; 0
+	// is no pool (one shared capacity, first come first served).
+	ModelsPool, BuildsPool float64
+}
+
+// Usable is the capacity less the reserved memory.
+func (m *MemorySettings) Usable() float64 { return m.CapacityGiB - m.ReservedGiB }
+
+// BuildSpec is a build job's build block, as stored: the profile, the repository (its name
+// when the profile names it) and its URL, the ref, the parameters with their defaults, and
+// the claim taken from the profile when the job was submitted.
+type BuildSpec struct {
+	Profile    string            `json:"profile"`
+	Repo       string            `json:"repo,omitempty"`
+	URL        string            `json:"url"`
+	Ref        string            `json:"ref"`
+	Params     map[string]string `json:"params,omitempty"`
+	MemoryGiB  int               `json:"memory_gib"`
+	TimeoutMin int               `json:"timeout_min"`
+}
+
+// RepoKey names the repository in a workspace's directory name: the profile's name for it,
+// else a digest of its URL.
+func (b *BuildSpec) RepoKey() string {
+	if b.Repo != "" {
+		return b.Repo
+	}
+	sum := sha256.Sum256([]byte(b.URL))
+	return "u-" + hex.EncodeToString(sum[:6])
+}
+
+// FromRepos reports whether the URL is one the operator wrote in the profile's repos (only
+// those may use a scheme other than https and ssh, such as a local path).
+func (b *BuildSpec) FromRepos() bool { return b.Repo != "" }
+
+var (
+	commitRE     = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	refRE        = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
+	buildValueRE = regexp.MustCompile(`^[A-Za-z0-9_./:=,+@-]{0,200}$`)
+	repoURLRE    = regexp.MustCompile(`^(https|ssh)://[A-Za-z0-9._~@:+-]+(/[A-Za-z0-9._~+-]+)+/?$`)
+	placeRE      = regexp.MustCompile(`\{([A-Za-z0-9_]*)\}`)
+	buildNameRE  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+)
+
+// ValidBuildName reports whether s can name a profile, a repository, a parameter or a step.
+func ValidBuildName(s string) bool { return buildNameRE.MatchString(s) }
+
+// ValidCommit reports whether s is a full commit id (SHA-1 or SHA-256).
+func ValidCommit(s string) bool { return commitRE.MatchString(s) }
+
+// ValidRef reports whether s is a ref a job may give: a full commit id, or a ref name of safe
+// characters (no leading '-', no "..", no "//", no "@{", not ending in "/" or ".lock") that
+// matches one of the profile's ref patterns.
+func ValidRef(s string, patterns []string) bool {
+	if ValidCommit(s) {
+		return true
+	}
+	if !refRE.MatchString(s) || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") || strings.Contains(s, "..") ||
+		strings.Contains(s, "//") || strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".lock") || strings.HasPrefix(s, ".") {
+		return false
+	}
+	return matchesAny(s, patterns)
+}
+
+// ValidJobRepoURL reports whether a URL a job gives is safe to hand to git: https or ssh only,
+// no leading '-', no spaces, quotes, "..", '%' or other transports (ext::, file, local paths).
+func ValidJobRepoURL(u string) bool {
+	return len(u) <= 300 && repoURLRE.MatchString(u) && !strings.Contains(u, "..") && !strings.Contains(u, "::")
+}
+
+func matchesAny(s string, patterns []string) bool {
+	for _, pat := range patterns {
+		if re, err := regexp.Compile(pat); err == nil && ValidLocalTagPattern(pat) && re.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidBuildValue reports whether a parameter's value may reach an argument list: safe
+// characters only and no leading '-', whatever the profile's own pattern allows.
+func ValidBuildValue(v string) bool {
+	return buildValueRE.MatchString(v) && !strings.HasPrefix(v, "-")
+}
+
+// Accepts reports whether v is a value of the parameter.
+func (p BuildParam) Accepts(v string) bool {
+	if !ValidBuildValue(v) {
+		return false
+	}
+	if len(p.Values) > 0 {
+		return contains(p.Values, v)
+	}
+	if p.Pattern == "" {
+		return false
+	}
+	re, err := regexp.Compile(p.Pattern)
+	return err == nil && ValidLocalTagPattern(p.Pattern) && re.MatchString(v)
+}
+
+// Placeholders lists the {names} in s.
+func Placeholders(s string) []string {
+	var out []string
+	for _, m := range placeRE.FindAllStringSubmatch(s, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// ExpandBuild replaces each {name} of s by its value. The values were checked (parameters by
+// their rules, the paths are the daemon's own), and each is put into one argument: nothing is
+// split or read by a shell.
+func ExpandBuild(s string, vals map[string]string) string {
+	return placeRE.ReplaceAllStringFunc(s, func(m string) string {
+		if v, ok := vals[m[1:len(m)-1]]; ok {
+			return v
+		}
+		return m
+	})
+}
+
+// BuildValues are the values the placeholders of a job's profile take.
+func BuildValues(b *BuildSpec, workspace, commit, artifacts string) map[string]string {
+	vals := map[string]string{BuildWorkspace: workspace, BuildRef: b.Ref, BuildCommit: commit, BuildArtifacts: artifacts}
+	for k, v := range b.Params {
+		vals[k] = v
+	}
+	return vals
+}
+
+// CheckProfile checks a profile for the configuration; the error says which key is wrong.
+func (p *BuildProfile) Check() error {
+	if len(p.Repos) == 0 && len(p.RepoPatterns) == 0 {
+		return fmt.Errorf("repos or repo_patterns: name at least one repository or URL pattern")
+	}
+	for name, u := range p.Repos {
+		if !ValidBuildName(name) {
+			return fmt.Errorf("repos.%s: a repository name is lower case letters, digits, '_' and '-', starting with a letter, at most 32", name)
+		}
+		if strings.TrimSpace(u) == "" || strings.HasPrefix(u, "-") || strings.ContainsAny(u, " \t\r\n") {
+			return fmt.Errorf("repos.%s: a URL or path git can fetch, with no spaces and not starting with '-'", name)
+		}
+	}
+	for _, pat := range append(append([]string{}, p.RepoPatterns...), p.Refs...) {
+		if !ValidLocalTagPattern(pat) {
+			return fmt.Errorf("repo_patterns and refs: %q is not an anchored regular expression (^...$)", pat)
+		}
+	}
+	known := map[string]bool{BuildWorkspace: true, BuildRef: true, BuildCommit: true, BuildArtifacts: true}
+	for name, prm := range p.Params {
+		if !ValidBuildName(name) || known[name] {
+			return fmt.Errorf("params.%s: a parameter name is lower case letters, digits, '_' and '-', starting with a letter, and not one of workspace, ref, commit, artifacts", name)
+		}
+		if (prm.Pattern == "") == (len(prm.Values) == 0) {
+			return fmt.Errorf("params.%s: give pattern or values, not both", name)
+		}
+		if prm.Pattern != "" && !ValidLocalTagPattern(prm.Pattern) {
+			return fmt.Errorf("params.%s.pattern: an anchored regular expression (^...$)", name)
+		}
+		for _, v := range prm.Values {
+			if !ValidBuildValue(v) {
+				return fmt.Errorf("params.%s.values: %q has characters a value may not have (or starts with '-')", name, v)
+			}
+		}
+		if prm.Default != nil && !prm.Accepts(*prm.Default) {
+			return fmt.Errorf("params.%s.default: %q is not a value the parameter accepts", name, *prm.Default)
+		}
+	}
+	for name := range p.Params {
+		known[name] = true
+	}
+	placeholders := func(where, s string) error {
+		for _, ph := range Placeholders(s) {
+			if !known[ph] {
+				return fmt.Errorf("%s: {%s} is neither a parameter of the profile nor workspace, ref, commit or artifacts", where, ph)
+			}
+		}
+		return nil
+	}
+	if len(p.Steps) == 0 || len(p.Steps) > 20 {
+		return fmt.Errorf("steps: 1 to 20 commands")
+	}
+	seen := map[string]bool{}
+	for i, st := range p.Steps {
+		if !ValidBuildName(st.Name) || st.Name == BuildFetchStep || seen[st.Name] {
+			return fmt.Errorf("steps[%d].name: a name of lower case letters, digits, '_' and '-', unique in the profile and not %q", i, BuildFetchStep)
+		}
+		seen[st.Name] = true
+		if len(st.Argv) == 0 || st.Argv[0] == "" || strings.Contains(st.Argv[0], "{") {
+			return fmt.Errorf("steps[%d].argv: a command and its arguments (the command itself takes no placeholder)", i)
+		}
+		for _, a := range st.Argv {
+			if err := placeholders(fmt.Sprintf("steps[%d].argv", i), a); err != nil {
+				return err
+			}
+		}
+	}
+	for k, v := range p.Env {
+		if !envNameRE.MatchString(k) {
+			return fmt.Errorf("env: %q is not a variable name", k)
+		}
+		if err := placeholders("env."+k, v); err != nil {
+			return err
+		}
+	}
+	if len(p.Wrapper) > 0 && !strings.HasPrefix(p.Wrapper[0], "/") {
+		return fmt.Errorf("wrapper: the first word is an absolute path")
+	}
+	if len(p.Artifacts) == 0 {
+		return fmt.Errorf("artifacts: at least one glob, relative to the workspace")
+	}
+	for _, g := range p.Artifacts {
+		if err := placeholders("artifacts", g); err != nil {
+			return err
+		}
+		if !validArtifactGlob(g) {
+			return fmt.Errorf("artifacts: %q must be a relative path or glob inside the workspace (no leading '/', no '..')", g)
+		}
+	}
+	switch {
+	case p.MemoryGiB < 1 || p.MemoryGiB > 1024:
+		return fmt.Errorf("memory_gib: the claim, 1 to 1024 (required)")
+	case p.TimeoutMin < 1 || p.TimeoutMin > 2880:
+		return fmt.Errorf("timeout_min: 1 to 2880")
+	case p.MaxArtifactMiB < 1 || p.MaxArtifactMiB > 65536 || p.MaxJobArtifactsMiB < p.MaxArtifactMiB || p.MaxJobArtifactsMiB > 262144:
+		return fmt.Errorf("max_artifact_mib (1 to 65536) and max_job_artifacts_mib (at least max_artifact_mib, at most 262144)")
+	case p.CPUWeight != "idle" && !regexp.MustCompile(`^[1-9][0-9]{0,4}$`).MatchString(p.CPUWeight):
+		return fmt.Errorf(`cpu_weight: "idle" or 1 to 10000`)
+	case p.IOWeight < 1 || p.IOWeight > 10000:
+		return fmt.Errorf("io_weight: 1 to 10000")
+	}
+	return nil
+}
+
+func validArtifactGlob(g string) bool {
+	if g == "" || strings.HasPrefix(g, "/") || strings.Contains(g, `\`) || strings.ContainsAny(g, "\x00\n") {
+		return false
+	}
+	for _, part := range strings.Split(g, "/") {
+		if part == ".." || part == "" || part == "." {
+			return false
+		}
+	}
+	_, err := path.Match(g, "")
+	return err == nil
+}
+
+// parseBuild reads a job's build block against the policy.
+func parseBuild(raw json.RawMessage, p *Policy) (*BuildSpec, *BuildProfile, []string) {
+	if p == nil || p.Builds == nil || len(p.Builds.Profiles) == 0 {
+		return nil, nil, []string{"build: builds are off on this daemon (no builds block in its configuration)"}
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil, nil, []string{"build: an object with profile, repo or url, ref and params"}
+	}
+	var errs []string
+	for k := range doc {
+		switch k {
+		case "profile", "repo", "url", "ref", "params", "timeout_min":
+		default:
+			errs = append(errs, "build: unknown key "+ctrlRE.ReplaceAllString(k, "?")+" (allowed: profile, repo, url, ref, params, timeout_min)")
+		}
+	}
+	b := &BuildSpec{}
+	_ = json.Unmarshal(doc["profile"], &b.Profile)
+	prof := p.Builds.Profiles[b.Profile]
+	if prof == nil {
+		names := make([]string, 0, len(p.Builds.Profiles))
+		for n := range p.Builds.Profiles {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		return nil, nil, append(errs, "build.profile: one of "+strings.Join(names, ", "))
+	}
+	_, hasRepo := doc["repo"]
+	_, hasURL := doc["url"]
+	switch {
+	case hasRepo == hasURL:
+		errs = append(errs, "build: give repo (a repository the profile names) or url (one its repo_patterns allow), not both")
+	case hasRepo:
+		_ = json.Unmarshal(doc["repo"], &b.Repo)
+		u, ok := prof.Repos[b.Repo]
+		if !ok {
+			names := make([]string, 0, len(prof.Repos))
+			for n := range prof.Repos {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			errs = append(errs, "build.repo: one of the profile's repositories: "+strings.Join(names, ", "))
+		}
+		b.URL = u
+	default:
+		_ = json.Unmarshal(doc["url"], &b.URL)
+		switch {
+		case !ValidJobRepoURL(b.URL):
+			errs = append(errs, "build.url: an https:// or ssh:// URL of letters, digits and . _ ~ @ : + - / only (no spaces, '..', '%', '::', or other transports)")
+		case !matchesAny(b.URL, prof.RepoPatterns):
+			errs = append(errs, "build.url: not a repository the profile allows (its repo_patterns)")
+		}
+	}
+	if json.Unmarshal(doc["ref"], &b.Ref) != nil || !ValidRef(b.Ref, prof.Refs) {
+		errs = append(errs, "build.ref: a full commit id (40 hexadecimal digits), or a ref name the profile allows")
+	}
+	given := map[string]string{}
+	if v, ok := doc["params"]; ok {
+		if json.Unmarshal(v, &given) != nil {
+			errs = append(errs, "build.params: an object of parameter name to text value")
+		}
+	}
+	b.Params = map[string]string{}
+	keys := make([]string, 0, len(given))
+	for k := range given {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		prm, ok := prof.Params[k]
+		switch {
+		case !ok:
+			errs = append(errs, "build.params: "+ctrlRE.ReplaceAllString(k, "?")+" is not a parameter of the profile")
+		case !prm.Accepts(given[k]):
+			errs = append(errs, "build.params."+k+": not a value the profile allows")
+		default:
+			b.Params[k] = given[k]
+		}
+	}
+	for k, prm := range prof.Params {
+		if _, ok := given[k]; ok {
+			continue
+		}
+		if prm.Default == nil {
+			errs = append(errs, "build.params."+k+": required by the profile")
+			continue
+		}
+		b.Params[k] = *prm.Default
+	}
+	if len(b.Params) == 0 {
+		b.Params = nil
+	}
+	b.TimeoutMin = prof.TimeoutMin
+	if v, ok := doc["timeout_min"]; ok {
+		n, ok := strictInt(v)
+		if !ok || n < 1 || n > prof.TimeoutMin {
+			errs = append(errs, fmt.Sprintf("build.timeout_min: 1 to the profile's %d", prof.TimeoutMin))
+		}
+		b.TimeoutMin = n
+	}
+	b.MemoryGiB = prof.MemoryGiB
+	if m := p.Memory; m != nil {
+		switch {
+		case float64(b.MemoryGiB) > m.Usable():
+			errs = append(errs, fmt.Sprintf("build: the profile claims %d GiB, more than this machine's %g GiB (memory.capacity_gib less reserved_gib)", b.MemoryGiB, m.Usable()))
+		case m.BuildsPool > 0 && float64(b.MemoryGiB) > m.BuildsPool:
+			errs = append(errs, fmt.Sprintf("build: the profile claims %d GiB, more than the builds pool's %g GiB", b.MemoryGiB, m.BuildsPool))
+		}
+	}
+	return b, prof, errs
+}
+
+// buildSteps are a build job's steps: the fetch, then each command of the profile.
+func buildSteps(prof *BuildProfile) []Step {
+	steps := []Step{{Tool: BuildTool, Args: []string{BuildFetchStep}}}
+	for _, st := range prof.Steps {
+		steps = append(steps, Step{Tool: BuildTool, Args: []string{st.Name}})
+	}
+	return steps
+}
+
+// BuildStepName is the profile step a build job's step i runs ("" for the fetch).
+func BuildStepName(s *JobSpec, i int) string {
+	if i <= 0 || i >= len(s.Steps) || len(s.Steps[i].Args) == 0 {
+		return ""
+	}
+	return s.Steps[i].Args[0]
+}
+
+// IsBuild reports whether the job is a build job.
+func (s JobSpec) IsBuild() bool { return s.Build != nil }
+
+// parseBuildJob finishes the parse of a build job: job holds what ParseJob read before it saw
+// the build block (id, owner, priority, lane), errs its problems so far.
+func parseBuildJob(doc map[string]json.RawMessage, job *JobSpec, p *Policy, errs []string) (*JobSpec, error) {
+	job.Lane = LaneBuild
+	job.Kind = KindBuild
+	job.Server = ServerSpec{Any: true}
+	for _, k := range []string{"server", "steps", "guards", "gpu_clocks", "gpu_settle_s", "lease", "kind", "quiet"} {
+		if _, ok := doc[k]; ok {
+			errs = append(errs, k+": not for a build job (its commands, limits and kind come from the build profile)")
+		}
+	}
+	if v, ok := doc["notes"]; ok {
+		if json.Unmarshal(v, &job.Notes) != nil || len(job.Notes) > 2000 {
+			errs = append(errs, "notes: text of at most 2000 characters")
+		}
+	}
+	if v, ok := doc["start_when"]; ok {
+		if msg := checkGate(p, ExprStartWhen, v); msg != "" {
+			errs = append(errs, "start_when: "+msg)
+		} else {
+			_ = json.Unmarshal(v, &job.StartWhen)
+		}
+	}
+	if v, ok := doc["start_after"]; ok {
+		ids, problems := parseStartAfter(v, job.ID)
+		errs = append(errs, problems...)
+		job.StartAfter = ids
+	}
+	if v, ok := doc["notify"]; ok {
+		errs = append(errs, parseNotify(v, job)...)
+	}
+	raw, ok := doc["build"]
+	if !ok {
+		errs = append(errs, `build: a job in lane "build" needs a build block (profile, repo or url, ref, params)`)
+		return nil, &ValidationError{Problems: errs}
+	}
+	b, prof, problems := parseBuild(raw, p)
+	errs = append(errs, problems...)
+	if len(errs) > 0 {
+		return nil, &ValidationError{Problems: errs}
+	}
+	job.Build = b
+	job.Steps = buildSteps(prof)
+	job.Guards.StepTimeoutMin = float64(b.TimeoutMin)
+	job.Guards.JobTimeoutMin = float64(b.TimeoutMin)
+	if problems := applyRules(job, p); len(problems) > 0 {
+		return nil, &ValidationError{Problems: problems}
+	}
+	return job, nil
+}
+
+// buildInfos lists the profiles, by name, for the job format.
+func (p *Policy) buildInfos() []*BuildProfile {
+	if p.Builds == nil {
+		return nil
+	}
+	names := make([]string, 0, len(p.Builds.Profiles))
+	for n := range p.Builds.Profiles {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]*BuildProfile, 0, len(names))
+	for _, n := range names {
+		out = append(out, p.Builds.Profiles[n])
+	}
+	return out
+}

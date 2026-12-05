@@ -583,6 +583,179 @@ type Config struct {
 		Enabled *bool `koanf:"enabled"`
 	} `koanf:"metrics"`
 	Tools map[string]Tool `koanf:"tools"`
+	// Builds: build jobs and their profiles (README, "Builds"). Absent: builds are off.
+	Builds *BuildsConfig `koanf:"builds"`
+	// Memory: what jobs may claim on this machine (README, "Memory claims"). Absent: no claims.
+	Memory *MemoryConfig `koanf:"memory"`
+}
+
+// BuildsConfig is the builds block.
+type BuildsConfig struct {
+	WorkspaceRoot   string                         `koanf:"workspace_root"`
+	Slots           int                            `koanf:"slots"`
+	KeepWorkspaces  *bool                          `koanf:"keep_workspaces"`
+	RetentionDays   int                            `koanf:"retention_days"`
+	MaxArtifactsGiB float64                        `koanf:"max_artifacts_gib"`
+	ServeArtifacts  bool                           `koanf:"serve_artifacts"`
+	QuietLanes      []string                       `koanf:"quiet_lanes"`
+	Profiles        map[string]*BuildProfileConfig `koanf:"profiles"`
+}
+
+// BuildProfileConfig is one entry of builds.profiles.
+type BuildProfileConfig struct {
+	Repos        map[string]string `koanf:"repos"`
+	RepoPatterns []string          `koanf:"repo_patterns"`
+	Refs         []string          `koanf:"refs"`
+	Params       map[string]struct {
+		Pattern string   `koanf:"pattern"`
+		Values  []string `koanf:"values"`
+		Default *string  `koanf:"default"`
+	} `koanf:"params"`
+	Steps []struct {
+		Name string   `koanf:"name"`
+		Argv []string `koanf:"argv"`
+	} `koanf:"steps"`
+	Env                map[string]string `koanf:"env"`
+	Wrapper            []string          `koanf:"wrapper"`
+	Artifacts          []string          `koanf:"artifacts"`
+	MaxArtifactMiB     int               `koanf:"max_artifact_mib"`
+	MaxJobArtifactsMiB int               `koanf:"max_job_artifacts_mib"`
+	MemoryGiB          int               `koanf:"memory_gib"`
+	TimeoutMin         int               `koanf:"timeout_min"`
+	CPUWeight          string            `koanf:"cpu_weight"`
+	IOWeight           int               `koanf:"io_weight"`
+}
+
+// MemoryConfig is the memory block.
+type MemoryConfig struct {
+	CapacityGiB float64 `koanf:"capacity_gib"`
+	ReservedGiB float64 `koanf:"reserved_gib"`
+	BaselineGiB float64 `koanf:"baseline_gib"`
+	Pools       struct {
+		Models float64 `koanf:"models"`
+		Builds float64 `koanf:"builds"`
+	} `koanf:"pools"`
+}
+
+// BuildSettings is the builds block with its defaults, nil when builds are off.
+func (c *Config) BuildSettings() *domain.BuildSettings {
+	b := c.Builds
+	if b == nil {
+		return nil
+	}
+	out := &domain.BuildSettings{WorkspaceRoot: Expand(b.WorkspaceRoot), Slots: b.Slots, KeepWorkspaces: b.KeepWorkspaces == nil || *b.KeepWorkspaces,
+		RetentionDays: b.RetentionDays, MaxArtifactsGiB: b.MaxArtifactsGiB, ServeArtifacts: b.ServeArtifacts, QuietLanes: b.QuietLanes,
+		Profiles: map[string]*domain.BuildProfile{}}
+	if out.Slots == 0 {
+		out.Slots = 1
+	}
+	if out.RetentionDays == 0 {
+		out.RetentionDays = 7
+	}
+	if out.MaxArtifactsGiB == 0 {
+		out.MaxArtifactsGiB = 50
+	}
+	for name, pc := range b.Profiles {
+		if pc == nil {
+			pc = &BuildProfileConfig{}
+		}
+		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Env: pc.Env, Wrapper: pc.Wrapper,
+			Artifacts: pc.Artifacts, MaxArtifactMiB: pc.MaxArtifactMiB, MaxJobArtifactsMiB: pc.MaxJobArtifactsMiB, MemoryGiB: pc.MemoryGiB,
+			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight}
+		if p.MaxArtifactMiB == 0 {
+			p.MaxArtifactMiB = 2048
+		}
+		if p.MaxJobArtifactsMiB == 0 {
+			p.MaxJobArtifactsMiB = max(4096, p.MaxArtifactMiB)
+		}
+		if p.TimeoutMin == 0 {
+			p.TimeoutMin = 120
+		}
+		if p.CPUWeight == "" {
+			p.CPUWeight = "idle"
+		}
+		if p.IOWeight == 0 {
+			p.IOWeight = 10
+		}
+		if len(pc.Params) > 0 {
+			p.Params = map[string]domain.BuildParam{}
+			for k, v := range pc.Params {
+				p.Params[k] = domain.BuildParam{Pattern: v.Pattern, Values: v.Values, Default: v.Default}
+			}
+		}
+		for _, st := range pc.Steps {
+			p.Steps = append(p.Steps, domain.BuildStep{Name: st.Name, Argv: st.Argv})
+		}
+		out.Profiles[name] = p
+	}
+	return out
+}
+
+// MemorySettings is the memory block, nil when it is absent.
+func (c *Config) MemorySettings() *domain.MemorySettings {
+	m := c.Memory
+	if m == nil {
+		return nil
+	}
+	return &domain.MemorySettings{CapacityGiB: m.CapacityGiB, ReservedGiB: m.ReservedGiB, BaselineGiB: m.BaselineGiB, ModelsPool: m.Pools.Models, BuildsPool: m.Pools.Builds}
+}
+
+func (c *Config) validateBuilds() error {
+	if m := c.Memory; m != nil {
+		switch {
+		case m.CapacityGiB < 1 || m.CapacityGiB > 4096:
+			return errors.New("config: memory.capacity_gib: what jobs may claim on this machine, 1 to 4096 GiB (required in a memory block)")
+		case m.ReservedGiB < 0 || m.ReservedGiB >= m.CapacityGiB:
+			return errors.New("config: memory.reserved_gib: 0 to less than capacity_gib")
+		case m.BaselineGiB < 0 || m.BaselineGiB > m.CapacityGiB-m.ReservedGiB:
+			return errors.New("config: memory.baseline_gib: 0 to capacity_gib less reserved_gib")
+		case m.Pools.Models < 0 || m.Pools.Models > m.CapacityGiB-m.ReservedGiB:
+			return errors.New("config: memory.pools.models: 0 (no pool) to capacity_gib less reserved_gib")
+		case m.Pools.Builds < 0 || m.Pools.Builds > m.CapacityGiB-m.ReservedGiB:
+			return errors.New("config: memory.pools.builds: 0 (no pool) to capacity_gib less reserved_gib")
+		}
+	}
+	b := c.Builds
+	if b == nil {
+		return nil
+	}
+	switch {
+	case c.Memory == nil:
+		return errors.New("config: builds: a memory block (memory.capacity_gib) is needed, so builds are admitted by what they claim")
+	case b.WorkspaceRoot == "" || !filepath.IsAbs(Expand(b.WorkspaceRoot)) || filepath.Clean(Expand(b.WorkspaceRoot)) == "/":
+		return errors.New("config: builds.workspace_root: an absolute directory on a RAM disk (tmpfs), such as /dev/shm/nexus-builds")
+	case b.Slots < 0 || b.Slots > 8:
+		return errors.New("config: builds.slots: 1 to 8 (default 1)")
+	case b.RetentionDays < 0 || b.RetentionDays > 365:
+		return errors.New("config: builds.retention_days: 1 to 365 (default 7)")
+	case b.MaxArtifactsGiB < 0 || b.MaxArtifactsGiB > 10240:
+		return errors.New("config: builds.max_artifacts_gib: up to 10240 (default 50)")
+	case len(b.Profiles) == 0:
+		return errors.New("config: builds.profiles: at least one build profile")
+	}
+	for _, l := range b.QuietLanes {
+		if l != domain.LaneMain && l != domain.LaneBackground {
+			return errors.New(`config: builds.quiet_lanes: "main" and "background" only`)
+		}
+	}
+	set := c.BuildSettings()
+	names := make([]string, 0, len(set.Profiles))
+	for n := range set.Profiles {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if !domain.ValidBuildName(n) {
+			return errors.New("config: builds.profiles." + n + ": a profile name is lower case letters, digits, '_' and '-', starting with a letter, at most 32")
+		}
+		if err := set.Profiles[n].Check(); err != nil {
+			return errors.New("config: builds.profiles." + n + "." + err.Error())
+		}
+		if m := c.MemorySettings(); float64(set.Profiles[n].MemoryGiB) > m.Usable() || (m.BuildsPool > 0 && float64(set.Profiles[n].MemoryGiB) > m.BuildsPool) {
+			return errors.New("config: builds.profiles." + n + ".memory_gib: more than the memory a build may claim here (memory.capacity_gib less reserved_gib, and pools.builds)")
+		}
+	}
+	return nil
 }
 
 func xdg(envName, fallback string) string {
@@ -1055,6 +1228,9 @@ func (c *Config) Validate(path string) error {
 		}
 	}
 	for name, t := range c.Tools {
+		if strings.HasPrefix(name, "@") {
+			return errors.New("config: tools." + name + ": a tool's name may not start with '@' (the names of build steps)")
+		}
 		switch t.Pause {
 		case "", domain.PauseByProgress:
 		case domain.PauseByFile:
@@ -1139,6 +1315,9 @@ func (c *Config) Validate(path string) error {
 		}
 	}
 	if err := c.validateUsage(); err != nil {
+		return err
+	}
+	if err := c.validateBuilds(); err != nil {
 		return err
 	}
 	if err := c.validateResources(); err != nil {
@@ -1376,6 +1555,8 @@ func (c *Config) Policy() *domain.Policy {
 		Engines:       c.engineSettings(),
 		Resources:     c.resourceSettings(),
 		Rules:         c.Rules(),
+		Builds:        c.BuildSettings(),
+		Memory:        c.MemorySettings(),
 		ServerBaseURL: strings.TrimRight(c.Server.BaseURL, "/"), DefaultTopic: c.Ntfy.Topic,
 		DefaultGuards: domain.Guards{MinMemAvailableGiB: c.Guards.MinMemAvailableGiB, StepTimeoutMin: c.Guards.StepTimeoutMin, JobTimeoutMin: c.Guards.JobTimeoutMin},
 	}

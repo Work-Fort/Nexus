@@ -3,11 +3,14 @@
 package testkit
 
 import (
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,4 +204,63 @@ func Policy(port int) *domain.Policy {
 		BackgroundSlots:    1,
 		Engines:            map[string]*domain.EngineSettings{domain.EngineLlamaServer: Engine(), "env-engine": EnvEngine()},
 	}
+}
+
+// GitRepo makes a bare git repository with two commits in a new directory under t's
+// temporary directory and returns its path and the two commit ids (oldest first). Each
+// commit holds README and src/main.txt. It needs git on PATH.
+func GitRepo(t testing.TB) (string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work")
+	bare := filepath.Join(dir, "repo.git")
+	run := func(cwd string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.org", "GIT_COMMITTER_NAME=t",
+			"GIT_COMMITTER_EMAIL=t@example.org", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.MkdirAll(filepath.Join(work, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run(dir, "init", "-q", "-b", "main", work)
+	var commits []string
+	for i, text := range []string{"one", "two"} {
+		_ = os.WriteFile(filepath.Join(work, "README"), []byte("demo "+text+"\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(work, "src", "main.txt"), []byte(text+"\n"), 0o600)
+		run(work, "add", "-A")
+		run(work, "commit", "-q", "-m", fmt.Sprintf("commit %d", i+1))
+		commits = append(commits, run(work, "rev-parse", "HEAD"))
+	}
+	run(dir, "clone", "-q", "--bare", work, bare)
+	return bare, commits
+}
+
+// BuildProfile is a build profile for the tests: the repository "demo" at repo, URLs of
+// git.example.org/team, the refs main and release/N, the parameters package (cli or server,
+// default cli) and features, two steps of the stand-in build script (compile writes
+// target/release/PACKAGE, check does nothing) and the artifact glob target/release/{package}.
+func BuildProfile(repo string, memGiB int) *domain.BuildProfile {
+	def := "cli"
+	empty := ""
+	script := Testdata("fake_build.py")
+	return &domain.BuildProfile{Name: "app",
+		Repos:        map[string]string{"demo": repo},
+		RepoPatterns: []string{`^https://git\.example\.org/team/[a-z0-9-]+\.git$`},
+		Refs:         []string{`^main$`, `^release/[0-9.]+$`},
+		Params: map[string]domain.BuildParam{"package": {Values: []string{"cli", "server"}, Default: &def},
+			"features": {Pattern: `^[a-z0-9_,-]{0,100}$`, Default: &empty}},
+		Steps: []domain.BuildStep{
+			{Name: "compile", Argv: []string{"python3", "-I", script, "compile", "--write", "target/release/{package}", "--env", "CARGO_TARGET_DIR"}},
+			{Name: "check", Argv: []string{"python3", "-I", script, "check"}},
+		},
+		Env:       map[string]string{"CARGO_TARGET_DIR": "{workspace}/target"},
+		Artifacts: []string{"target/release/{package}"}, MaxArtifactMiB: 1, MaxJobArtifactsMiB: 2,
+		MemoryGiB: memGiB, TimeoutMin: 10, CPUWeight: "idle", IOWeight: 10}
 }

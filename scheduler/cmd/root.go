@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"nexus/internal/infra/ramdisk"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -160,6 +161,7 @@ func NewRootCmd() *cobra.Command {
 				}
 			}
 			warnings := append(cfg.ResourceWarnings(), cfg.PeerWarnings()...)
+			warnings = append(warnings, buildWarnings(cfg)...)
 			paths := cfg.ResolvedPaths()
 			if checkJSON {
 				if warnings == nil {
@@ -204,6 +206,23 @@ func useListenFlag(cfg *config.Config, flag string) {
 }
 
 // checkReport is what "config check --json" prints.
+// buildWarnings says when builds.workspace_root is not on a RAM disk: builds would fail
+// with workspace_not_ram.
+func buildWarnings(cfg *config.Config) []string {
+	b := cfg.BuildSettings()
+	if b == nil {
+		return nil
+	}
+	ram, err := ramdisk.IsTmpfs(b.WorkspaceRoot)
+	switch {
+	case err != nil:
+		return []string{"builds.workspace_root " + b.WorkspaceRoot + " could not be checked (" + err.Error() + "); builds need it on a RAM disk (tmpfs)"}
+	case !ram:
+		return []string{"builds.workspace_root " + b.WorkspaceRoot + " is not on a RAM disk (tmpfs): every build will fail with workspace_not_ram"}
+	}
+	return nil
+}
+
 type checkReport struct {
 	OK        bool              `json:"ok"`
 	Warnings  []string          `json:"warnings"`

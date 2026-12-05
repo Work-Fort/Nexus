@@ -219,6 +219,7 @@ A job is one JSON document. See `examples/`.
   `--config-tag` of every step. An id is never reused. Leave it out to get one assigned.
 - `lane`: `"main"` (the default: one job at a time, with the model server) or `"background"`: a job
   that runs beside the main lane and never touches the model server. See "The background lane".
+  A job with a `build` block is in lane `"build"`: see "Builds".
 - `priority`: an integer from -100 to 100, default 0. Higher runs first. Within a priority,
   jobs that were moved by hand (`nexus move`) come first, in the order given; then a job
   whose server configuration is already installed; then the order of submission. Priority
@@ -1262,6 +1263,93 @@ does not change the order of the main lane, and it does not keep a server state 
   page's pending list are the main lane's.
 - **Configuration.** `limits.background_tools` and `limits.background_slots` (see
   `config.example.yaml`). Changing them takes effect when the daemon restarts.
+
+## Builds
+
+A build job fetches one commit of a repository into a workspace on the machine's RAM disk, runs
+the commands of a **build profile** there and keeps the files the profile names as the job's
+artifacts. The operator writes the profiles; a job only picks one, with a repository, a ref and
+the parameters the profile declares:
+
+```json
+{"id": "tool-a-7f3c", "owner": "agent-3",
+ "build": {"profile": "rust-release", "repo": "tool-a", "ref": "7f3c0d9e5b1a2c4d6e8f0a1b3c5d7e9f1a2b3c4d",
+           "params": {"package": "cli"}},
+ "notify": {"topic": "builds"}}
+```
+
+A job with a `build` block is in lane `build` (`"lane": "build"` may be given; it needs the
+block). Builds are off on a daemon without a `builds` block, and a `builds` block needs a `memory`
+block (see "Memory claims"): a build is admitted by what it claims.
+
+```yaml
+builds:
+  workspace_root: /dev/shm/nexus-builds   # a RAM disk (tmpfs); nexus never mounts it
+  slots: 2
+  quiet_lanes: [main]
+  profiles:
+    rust-release:
+      repos: {tool-a: "https://git.example.org/team/tool-a.git"}
+      repo_patterns: ['^https://git\.example\.org/team/[a-z0-9-]+\.git$']
+      refs: ['^main$', '^release/[0-9.]+$']
+      params:
+        package: {values: [cli, server], default: cli}
+        features: {pattern: '^[a-z0-9_,-]{0,200}$', default: ""}
+      steps:
+        - {name: compile, argv: [cargo, build, --release, --locked, "--features={features}", -p, "{package}"]}
+      env: {CARGO_TARGET_DIR: "{workspace}/target", RUSTC_WRAPPER: sccache}
+      artifacts: ["target/release/{package}"]
+      memory_gib: 24
+      timeout_min: 90
+```
+
+`config.example.yaml` describes every key. `nexus config check` warns when `workspace_root`
+is not on a tmpfs (every build would fail with `workspace_not_ram`), and refuses a profile whose
+placeholders, patterns, globs or numbers are wrong, a claim larger than the machine's memory or
+the builds pool, and a tool whose name starts with `@` (the build steps' tool name).
+`nexus format` (`job_format`) lists the profiles with their repositories, refs, parameters,
+step names, artifact globs and limits; never their commands, environment or wrapper.
+
+### What a job controls, and what it cannot
+
+A build job gives:
+
+- `profile`: a name from `builds.profiles`;
+- `repo`, a repository the profile names in `repos`, **or** `url`, which must be `https://` or
+  `ssh://`, of letters, digits and `. _ ~ @ : + - /` only (no spaces, quotes, `%`, `..` or
+  `::`, so no `ext::` transport, no `file://`, no local path and no leading `-`), and must match
+  one of the profile's `repo_patterns`. Only the URLs the operator wrote in `repos` may use
+  another form (a local path, say);
+- `ref`: a full commit id (40 or 64 hexadecimal digits), or a ref name that matches one of the
+  profile's `refs` and has no leading `-` or `.`, no `..`, `//` or `@{`, and does not end in
+  `/` or `.lock`;
+- `params`: only the profile's parameters, each a value of its `values` or matching its
+  `pattern`, and in every case of letters, digits and `_ . / : = , + @ -` only, at most 200
+  characters, never starting with `-` (so a value cannot become an option). A parameter
+  with no default must be given;
+- `timeout_min` (up to the profile's), and the fields every job has: `id`, `owner`,
+  `priority`, `notes`, `notify`, `start_when`, `start_after`.
+
+It cannot give the URL of a named repository, the commands, their environment, the working
+directory, the artifact globs, the claim or any limit, and `server`, `steps`, `guards`,
+`gpu_clocks`, `kind` and `quiet` are refused for it. A placeholder (`{workspace}`, `{ref}`,
+`{commit}`, `{artifacts}` or a parameter's name) is replaced inside the one argument that holds
+it; nothing is split, joined or read by a shell.
+
+**What the build code can reach.** A build runs code from the repository (`build.rs`,
+procedural macros, tests): it runs as the daemon's user, with that user's files, network and
+credentials (git credentials, ssh keys, the daemon's own database and results), unless the
+profile's `wrapper` puts it in a sandbox (bubblewrap, a separate user). nexus does not
+require one; whether to set it is the operator's choice. Credentials for private repositories
+are the daemon user's own git and ssh setup: nexus never stores or sends a secret. What
+the commands download (crates, say) is theirs; `--locked` in the profile is the operator's
+control. Build logs and artifact names come from the repository, so ntfy never carries them.
+
+### Quiet jobs
+
+A job with `"quiet": true` (the default for the lanes in `builds.quiet_lanes`; a job may say
+`"quiet": false`) is one that builds beside it would disturb, a benchmark say. A build job
+cannot be quiet.
 
 ## GPU clocks
 

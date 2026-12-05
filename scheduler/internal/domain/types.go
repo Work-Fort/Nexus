@@ -18,11 +18,12 @@ const (
 	LaneBackground = "background"
 )
 
-// LaneName returns the lane of a job document: "background" when it says so, else "main"
-// (a job without a lane, or with "main", is a main job).
+// LaneName returns the lane of a job document: "background" or "build" when it says so, else
+// "main" (a job without a lane, or with "main", is a main job).
 func (s JobSpec) LaneName() string {
-	if s.Lane == LaneBackground {
-		return LaneBackground
+	switch s.Lane {
+	case LaneBackground, LaneBuild:
+		return s.Lane
 	}
 	return LaneMain
 }
@@ -57,6 +58,11 @@ type JobSpec struct {
 	// StartAfter: ids of jobs this one waits for; it runs only after all are done, and ends
 	// cancelled (dependency_failed) when one of them fails or is cancelled. See dependency.go.
 	StartAfter []string `json:"start_after,omitempty"`
+	// Build: a build job's build block (lane "build"); see build.go.
+	Build *BuildSpec `json:"build,omitempty"`
+	// Quiet: no build runs while the job runs; it waits for running builds to end and new
+	// builds wait for it (benchmarks that builds beside them would skew).
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.

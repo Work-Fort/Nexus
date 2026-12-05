@@ -1,0 +1,91 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+const buildDoc = `
+tools:
+  some_tool:
+    argv: [python3]
+memory:
+  capacity_gib: 120
+  reserved_gib: 8
+  baseline_gib: 40
+  pools: {builds: 48}
+builds:
+  workspace_root: /dev/shm/nexus-builds
+  slots: 2
+  serve_artifacts: true
+  quiet_lanes: [main]
+  profiles:
+    rust-release:
+      repos: {tool-a: "https://git.example.org/team/tool-a.git"}
+      repo_patterns: ['^https://git\.example\.org/team/[a-z0-9-]+\.git$']
+      refs: ['^main$']
+      params:
+        package: {values: [cli, server], default: cli}
+        features: {pattern: '^[a-z0-9_,-]{0,200}$', default: ""}
+      steps:
+        - {name: compile, argv: [cargo, build, --release, --locked, "--features={features}", -p, "{package}"]}
+      env: {CARGO_TARGET_DIR: "{workspace}/target"}
+      artifacts: ["target/release/{package}"]
+      memory_gib: 24
+      cpu_weight: 20
+`
+
+// The builds and memory blocks: the defaults, the policy, and a valid configuration.
+func TestBuildsLoadAndPolicy(t *testing.T) {
+	c := validCfg(load(t, buildDoc))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatalf("a valid configuration: %v", err)
+	}
+	p := c.Policy()
+	b := p.Builds
+	if b == nil || b.Slots != 2 || !b.KeepWorkspaces || b.RetentionDays != 7 || b.MaxArtifactsGiB != 50 || !b.ServeArtifacts || b.WorkspaceRoot != "/dev/shm/nexus-builds" {
+		t.Fatalf("builds: %+v", b)
+	}
+	prof := b.Profiles["rust-release"]
+	if prof.MemoryGiB != 24 || prof.TimeoutMin != 120 || prof.CPUWeight != "20" || prof.IOWeight != 10 || prof.MaxArtifactMiB != 2048 ||
+		prof.MaxJobArtifactsMiB != 4096 || *prof.Params["features"].Default != "" || prof.Steps[0].Argv[4] != "--features={features}" {
+		t.Errorf("profile: %+v", prof)
+	}
+	m := p.Memory
+	if m.Usable() != 112 || m.BaselineGiB != 40 || m.BuildsPool != 48 || m.ModelsPool != 0 {
+		t.Errorf("memory: %+v", m)
+	}
+	// without the blocks nothing is on
+	plain := validCfg(load(t, "tools:\n  some_tool:\n    argv: [python3]\n"))
+	if pp := plain.Policy(); pp.Builds != nil || pp.Memory != nil {
+		t.Error("builds or memory on without their blocks")
+	}
+}
+
+// What config check refuses in the builds and memory blocks.
+func TestBuildsValidate(t *testing.T) {
+	cases := map[string]struct{ from, to, want string }{
+		"no memory block":    {"memory:\n  capacity_gib: 120\n  reserved_gib: 8\n  baseline_gib: 40\n  pools: {builds: 48}\n", "", "a memory block"},
+		"relative root":      {"/dev/shm/nexus-builds", "shm/builds", "builds.workspace_root"},
+		"slots":              {"slots: 2", "slots: 9", "builds.slots"},
+		"quiet lane":         {"quiet_lanes: [main]", "quiet_lanes: [build]", "builds.quiet_lanes"},
+		"reserved":           {"reserved_gib: 8", "reserved_gib: 120", "memory.reserved_gib"},
+		"pool":               {"pools: {builds: 48}", "pools: {builds: 200}", "memory.pools.builds"},
+		"claim over pool":    {"memory_gib: 24", "memory_gib: 64", "memory_gib"},
+		"profile name":       {"rust-release:", "Rust:", "builds.profiles.Rust"},
+		"placeholder":        {`"{package}"]}`, `"{target}"]}`, "{target}"},
+		"tool name with @":   {"some_tool:", "\"@build\":", "may not start with '@'"},
+		"no profiles":        {"  profiles:\n", "  profiles: {}\n  old:\n", "at least one build profile"},
+		"unanchored pattern": {`'^main$'`, `'main'`, "anchored"},
+	}
+	for name, c := range cases {
+		doc := strings.Replace(buildDoc, c.from, c.to, 1)
+		if name == "no profiles" {
+			doc = buildDoc[:strings.Index(buildDoc, "  profiles:")] + "  profiles: {}\n"
+		}
+		err := validCfg(load(t, doc)).Validate("config.yaml")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
