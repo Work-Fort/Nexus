@@ -22,6 +22,9 @@ type TierHold struct {
 type TierListing struct {
 	Roots map[string]string     `json:"roots"`
 	Units map[string][]TierUnit `json:"units"`
+	// Unavailable names the served roots whose volume is not mounted, with why: such a root
+	// lists no units, and that is not "it has none".
+	Unavailable map[string]string `json:"unavailable,omitempty"`
 }
 
 // TierPeers is the destination's side of a peer source: calls to the peer's daemon over the

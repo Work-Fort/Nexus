@@ -69,6 +69,13 @@ func (p *peerSource) Ready(ctx context.Context) (code, detail string) {
 	if _, ok := l.Roots[p.cfg.Root]; !ok {
 		return domain.CodeDiskUnavailable, "the peer does not serve its " + p.cfg.Root + " root"
 	}
+	if _, down := l.Unavailable[p.cfg.Root]; down {
+		what := "cold storage"
+		if p.cfg.Root == "fast" {
+			what = "fast disk"
+		}
+		return domain.CodeDiskUnavailable, p.cfg.Peer + "'s " + what + " is not mounted"
+	}
 	p.listing = &l
 	return "", ""
 }

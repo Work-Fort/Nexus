@@ -5,4 +5,4 @@ set -euo pipefail
 
 cd web
 pnpm install --frozen-lockfile
-NEXUS_SCREENS=1 pnpm exec playwright test
+NEXUS_SCREENS=1 pnpm exec playwright test "$@"

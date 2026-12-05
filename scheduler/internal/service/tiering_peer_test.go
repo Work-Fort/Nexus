@@ -408,3 +408,24 @@ func TestTierServeHoldsAndReads(t *testing.T) {
 		t.Error("a machine with no serve lists its models")
 	}
 }
+
+// A peer whose served root's volume is not mounted says so in its listing, rather than listing it
+// empty: a model only there fails with disk_unavailable naming the peer, never model_missing. No
+// mount command runs on the peer for a listing.
+func TestTierPeerRootNotMounted(t *testing.T) {
+	pp := newPeerPair(t, "cold")
+	pp.src.pol.Disk.Tiering.MountCommand = []string{"mount", "/x"}
+	pp.src.rebuild()
+	pp.peers.src = pp.src.tier
+	pp.src.put(pp.src.cold, "m/w.bin", 30)
+	pp.src.mach.unmounted[volCold] = true
+	l, err := pp.src.tier.TierListing(pp.src.ctx)
+	if err != nil || l.Unavailable["cold"] == "" || len(l.Units["cold"]) != 0 || l.Unavailable["fast"] != "" || pp.src.logHas("mount") != 0 {
+		t.Fatalf("listing: %+v %v", l, err)
+	}
+	err = pp.dst.tier.stage(pp.dst.ctx, pp.dst.job(domain.JobPending, "m"))
+	var tf *tierFailure
+	if !asTierFailure(err, &tf) || tf.code != domain.CodeDiskUnavailable || !strings.Contains(tf.detail, "box2's cold storage is not mounted") {
+		t.Errorf("stage: %v", err)
+	}
+}

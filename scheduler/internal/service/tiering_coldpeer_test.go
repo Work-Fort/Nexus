@@ -161,8 +161,18 @@ func TestTierRetireToAPeerThatIsAway(t *testing.T) {
 	cp.toB.down = false
 	cp.b.mach.unmounted[volCold] = true
 	code, detail := cp.guard()
-	if code != domain.CodeDiskUnavailable || !strings.Contains(detail, "store:") || !cp.a.exists(cp.a.fast, "m/w.bin") {
+	if code != domain.CodeDiskUnavailable || !strings.Contains(detail, "store's cold storage is not mounted") || !cp.a.exists(cp.a.fast, "m/w.bin") || cp.toB.count("intake") != 0 {
 		t.Errorf("peer's cold storage away: %s %s", code, detail)
+	}
+	// the peer checks its own cold storage when it is asked all the same
+	sums, _ := cp.a.fm.Sums(cp.a.ctx, cp.a.fast, []string{"m/w.bin"})
+	in, err := cp.b.tier.TierIntake(cp.b.ctx, "laptop", domain.TierIntakeRequest{Root: "cold", Unit: "m", Files: sums})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.b.tier.waitIntakes()
+	if got, _ := cp.b.tier.TierIntakeStatus(cp.b.ctx, "laptop", in.ID); got.State != domain.IntakeRefused || got.Code != domain.CodeDiskUnavailable {
+		t.Errorf("intake with cold storage away: %+v", got)
 	}
 }
 

@@ -250,6 +250,22 @@ func TestTieringStageFromAPeer(t *testing.T) {
 	if h, _ := disk["tiering"].(map[string]any)["holds"].([]any); len(h) != 0 {
 		t.Errorf("a hold is left: %v", h)
 	}
+
+	// the store's cold volume not mounted: its listing says so, and a model only there fails with
+	// disk_unavailable naming the store, not model_missing
+	tierPut(t, storeCold, "other/model-Q4.gguf", 30, false)
+	must(t, os.WriteFile(filepath.Join(store.dir, "machine", "disk_free.json"),
+		[]byte(fmt.Sprintf(`{%q:{"size_bytes":%d,"dir":%q},%q:{"not_mounted":true}}`, filepath.Join(store.dir, "vol-fast"), int64(1181116007)+90, filepath.Join(store.dir, "fast-models"), filepath.Join(store.dir, "vol-cold"))), 0o600))
+	if code, listing := store.API("GET", "/v1/tier/units", ""); code != 200 || listing["unavailable"].(map[string]any)["cold"] == nil {
+		t.Errorf("units with cold storage away: %d %v", code, listing)
+	}
+	if code, body := user.API("POST", "/v1/jobs", tierJob("p2", "other/model-Q4.gguf", false)); code != 201 {
+		t.Fatalf("POST: %d %v", code, body)
+	}
+	j = user.WaitJob("p2", "done", "failed")
+	if j["state"] != "failed" || j["error"] != "disk_unavailable" || !strings.Contains(fmt.Sprint(j["run"].(map[string]any)["error_detail"]), "store's cold storage is not mounted") {
+		t.Errorf("p2: %v %v %v", j["state"], j["error"], j["run"].(map[string]any)["error_detail"])
+	}
 }
 
 // With tiering off but both roots set, the disk status, the command line and the page preview

@@ -2701,7 +2701,9 @@ peers:
   the next source that has the unit is tried; when all fail the job fails with `tier_failed` and
   the reason of each.
 - **The peer only reads.** The peer's daemon answers `GET /v1/tier/units` (the units of the roots
-  it serves, with their file sizes), `GET /v1/tier/manifest`, `POST /v1/tier/sums` (it reads the
+  it serves, with their file sizes; a root whose volume is not mounted is named in `unavailable`
+  and lists nothing, and a model a job needs from it fails with `disk_unavailable`, "<peer>'s cold
+  storage is not mounted", never `model_missing`; no mount command runs for a peer), `GET /v1/tier/manifest`, `POST /v1/tier/sums` (it reads the
   named files of the served roots, and only those, when there is no manifest to check against) and
   `POST /v1/tier/holds` (with its heartbeat and `DELETE`). Every write and every check is made on
   the machine that stages.

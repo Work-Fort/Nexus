@@ -52,6 +52,19 @@ func (t *tierer) listing(ctx context.Context) (*domain.TierListing, error) {
 		if err != nil {
 			return nil, err
 		}
+		// a root whose volume is not mounted is said to be so, never listed as empty (no mount
+		// command runs on a peer's behalf)
+		v := t.plan.FastVol
+		if name == "cold" {
+			v = t.plan.ColdVol
+		}
+		if _, code, _ := t.free(ctx, v); code == domain.CodeDiskUnavailable {
+			if l.Unavailable == nil {
+				l.Unavailable = map[string]string{}
+			}
+			l.Roots[name], l.Units[name], l.Unavailable[name] = p, []domain.TierUnit{}, "its volume is not mounted"
+			continue
+		}
 		files, err := t.mover.Files(ctx, p)
 		if err != nil {
 			return nil, err

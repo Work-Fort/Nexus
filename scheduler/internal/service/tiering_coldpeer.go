@@ -34,7 +34,7 @@ func (p *peerCold) peek(ctx context.Context) ([]domain.TierFile, bool) {
 		return nil, false
 	}
 	units, ok := l.Units["cold"]
-	if !ok {
+	if _, down := l.Unavailable["cold"]; !ok || down {
 		return nil, false
 	}
 	var out []domain.TierFile
