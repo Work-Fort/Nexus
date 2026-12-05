@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -215,6 +216,7 @@ func RelayMachines(ctx context.Context, in io.Reader, out io.Writer, machines []
 		target, _ := b.find("")
 		send := line
 		isTools := false
+		placeNote := "" // where --place put the job, and why
 		if b.multi() {
 			switch head.Method {
 			case "initialize":
@@ -262,7 +264,27 @@ func RelayMachines(ctx context.Context, in io.Reader, out io.Writer, machines []
 					toolError("use machine or selector, not both")
 					continue
 				}
-				if hasMachine || hasSelector {
+				rewrite := hasMachine || hasSelector
+				if rawPlace, ok := args["place"]; ok && placeTools[call.Name] {
+					delete(args, "place")
+					rewrite = true
+					var on bool
+					if json.Unmarshal(rawPlace, &on) != nil {
+						toolError("place must be true or false")
+						continue
+					}
+					if on {
+						p, err := b.place(call.Name, args, hasMachine, rawSelector, hasSelector)
+						if err != nil {
+							toolError(err.Error())
+							continue
+						}
+						delete(args, "selector")
+						hasSelector = false
+						target, placeNote = p.Machine, p.Message()
+					}
+				}
+				if rewrite {
 					if hasSelector {
 						var text string
 						if json.Unmarshal(rawSelector, &text) != nil || text == "" {
@@ -278,7 +300,7 @@ func RelayMachines(ctx context.Context, in io.Reader, out io.Writer, machines []
 							continue
 						}
 						delete(args, "selector")
-					} else {
+					} else if hasMachine {
 						var name string
 						if json.Unmarshal(rawMachine, &name) != nil {
 							toolError("machine must be a string: one of " + b.names())
@@ -321,6 +343,9 @@ func RelayMachines(ctx context.Context, in io.Reader, out io.Writer, machines []
 			if isTools {
 				m = b.addMachineTool(m)
 			}
+			if placeNote != "" {
+				m = withNote(m, placeNote)
+			}
 			write(m)
 		}
 		if len(msgs) == 0 && status != "" {
@@ -344,6 +369,7 @@ func (b *bridge) addMachineTool(msg []byte) []byte {
 	}
 	prop := map[string]any{"type": "string", "description": fmt.Sprintf("the machine to run this on, one of: %s (default %s)", b.names(), b.def)}
 	selProp := map[string]any{"type": "string", "description": "instead of machine: pick the machine by its labels (Kubernetes label selector syntax, for example role=head or role in (head,spare), comma for AND); it must match exactly one machine. The machines tool shows each machine's labels."}
+	placeProp := map[string]any{"type": "boolean", "description": "instead of machine: choose the machine with the most room for the job's memory claim (its pool: builds for a build, models for a main-lane job; kept workspaces count as free), then the fewest pending jobs in its lane, among every machine or those selector matches; the job is submitted there, and the answer starts with where it went and why. When no machine has room now it goes to the best one and waits there."}
 	for _, t := range tools {
 		schema, _ := t["inputSchema"].(map[string]any)
 		if schema == nil {
@@ -355,6 +381,9 @@ func (b *bridge) addMachineTool(msg []byte) []byte {
 		}
 		props["machine"] = prop
 		props["selector"] = selProp
+		if name, _ := t["name"].(string); placeTools[name] {
+			props["place"] = placeProp
+		}
 		schema["properties"] = props
 		t["inputSchema"] = schema
 	}
@@ -365,6 +394,77 @@ func (b *bridge) addMachineTool(msg []byte) []byte {
 		"annotations": map[string]any{"readOnlyHint": true},
 	})
 	result["tools"], _ = json.Marshal(tools)
+	doc["result"], _ = json.Marshal(result)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return msg
+	}
+	return out
+}
+
+// placeTools are the tools that take place: true.
+var placeTools = map[string]bool{"job_submit": true, "build_submit": true}
+
+// place chooses the machine for a job_submit or build_submit call with place: true, among
+// every machine or those the selector matches.
+func (b *bridge) place(tool string, args map[string]json.RawMessage, hasMachine bool, rawSelector json.RawMessage, hasSelector bool) (api.Placement, error) {
+	if hasMachine {
+		return api.Placement{}, errors.New("place chooses the machine: limit the candidates with selector, not machine")
+	}
+	cands := b.machines
+	if hasSelector {
+		var text string
+		if json.Unmarshal(rawSelector, &text) != nil || text == "" {
+			return api.Placement{}, errors.New("selector must be a non-empty string in Kubernetes label selector syntax, for example role=head")
+		}
+		found, err := api.SelectMachines(b.ctx, b.machines, text)
+		if err != nil {
+			return api.Placement{}, err
+		}
+		cands = found
+	}
+	return api.Place(b.ctx, cands, placeDoc(tool, args))
+}
+
+// placeDoc is the job document of a submit call, to ask the machines what it would claim:
+// job_submit's job argument, or the build job build_submit writes from its arguments.
+func placeDoc(tool string, args map[string]json.RawMessage) []byte {
+	if tool == "job_submit" {
+		var text string
+		if json.Unmarshal(args["job"], &text) == nil {
+			return []byte(text)
+		}
+		return args["job"]
+	}
+	blk := map[string]json.RawMessage{}
+	for _, k := range []string{"profile", "ref", "repo", "url", "params", "timeout_min"} {
+		if v, ok := args[k]; ok {
+			blk[k] = v
+		}
+	}
+	doc := map[string]any{"build": blk}
+	for _, k := range []string{"owner", "id", "priority"} {
+		if v, ok := args[k]; ok {
+			doc[k] = v
+		}
+	}
+	out, _ := json.Marshal(doc)
+	return out
+}
+
+// withNote puts text first in a tools/call answer's content.
+func withNote(msg []byte, text string) []byte {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(msg, &doc) != nil || doc["result"] == nil {
+		return msg
+	}
+	var result map[string]json.RawMessage
+	var content []json.RawMessage
+	if json.Unmarshal(doc["result"], &result) != nil || json.Unmarshal(result["content"], &content) != nil {
+		return msg
+	}
+	note, _ := json.Marshal(map[string]any{"type": "text", "text": text})
+	result["content"], _ = json.Marshal(append([]json.RawMessage{note}, content...))
 	doc["result"], _ = json.Marshal(result)
 	out, err := json.Marshal(doc)
 	if err != nil {

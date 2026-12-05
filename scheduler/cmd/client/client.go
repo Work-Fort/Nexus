@@ -71,6 +71,18 @@ func printJSON(w io.Writer, b []byte) {
 	_, _ = fmt.Fprintln(w, string(b))
 }
 
+// placed chooses the machine for doc among the machines --place may use (every machine of
+// machines.yaml, or those -l matches), says which and why, and returns its client.
+func placed(cmd *cobra.Command, fleet func() ([]api.Machine, bool), doc []byte) (*api.Client, error) {
+	ms, _ := fleet()
+	p, err := api.Place(cmd.Context(), ms, doc)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), p.Message())
+	return api.New(p.Machine.URL), nil
+}
+
 type jobView struct {
 	ID       string   `json:"id"`
 	Owner    string   `json:"owner"`
@@ -87,7 +99,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 		return c().Do(ctx, method, path, body)
 	}
 
-	var dryRun bool
+	var dryRun, place bool
 	var kind string
 	var after []string
 	add := &cobra.Command{Use: "add JOB.json", Short: "Check a job file and put it in the queue (- reads standard input)", Args: cobra.ExactArgs(1),
@@ -101,6 +113,14 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 			}
 			if doc, err = withAfter(doc, after); err != nil {
 				return err
+			}
+			c := c
+			if place {
+				pc, err := placed(cmd, fleet, doc)
+				if err != nil {
+					return err
+				}
+				c = func() *api.Client { return pc }
 			}
 			if dryRun {
 				var d struct {
@@ -664,6 +684,7 @@ With no arguments the reservation in force is shown.`,
 	format.Flags().BoolVar(&formatTools, "tools", false, "print only what each tool accepts, as text: subcommands, the values of restricted flags, forbidden and queue-set flags")
 
 	add.Flags().BoolVar(&dryRun, "dry-run", false, "check and render only, and say where the job would land")
+	add.Flags().BoolVar(&place, "place", false, "choose the machine with the most room for the job's memory claim among the machines of machines.yaml (-l limits them by label), submit it there and say why")
 	add.Flags().StringVar(&kind, "kind", "", "what the job's machine time counts as in the usage reports (sets \"kind\" in the job; one of the daemon's usage kinds, other or verify)")
 	add.Flags().StringArrayVar(&after, "after", nil, "a job this one waits for (sets \"start_after\" in the job; repeat it for more): the job runs only after every one is done, and is cancelled with dependency_failed if one fails or is cancelled")
 	validate.Flags().StringArrayVar(&after, "after", nil, "set the job's \"start_after\" (a job it waits for; repeatable) before checking it")
@@ -751,7 +772,7 @@ The sizes of the model roots are as of the last scan (every disk.scan_minutes). 
 		}}
 	resourcesCmd.Flags().BoolVar(&res.asJSON, "json", false, "print the answer as JSON")
 
-	return append(append(outputCommands(base), buildCommands(base)...), []*cobra.Command{machinesCmd(listed, base), diskCmd, resourcesCmd, usageCmd(c, fleet), stateCmd(c), engineStateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
+	return append(append(outputCommands(base), buildCommands(base, fleet)...), []*cobra.Command{machinesCmd(listed, base), diskCmd, resourcesCmd, usageCmd(c, fleet), stateCmd(c), engineStateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),

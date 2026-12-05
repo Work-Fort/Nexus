@@ -22,13 +22,14 @@ import (
 
 // buildCommands are the verbs of build jobs: build writes and queues one, artifacts lists or
 // downloads what one kept (the daemon must have builds.serve_artifacts on).
-func buildCommands(base func() string) []*cobra.Command {
+func buildCommands(base func() string, fleet func() ([]api.Machine, bool)) []*cobra.Command {
 	c := func() *api.Client { return api.New(base()) }
 	var b struct {
 		repo, url, id, owner, notes, topic string
 		params                             []string
 		priority, timeout                  int
 		after                              []string
+		place                              bool
 	}
 	build := &cobra.Command{Use: "build PROFILE REF (--repo NAME | --url URL)", Short: "Queue a build job: a profile of the daemon's builds, a commit or ref, the repository, and the profile's parameters (nexus format lists the profiles)",
 		Args: cobra.ExactArgs(2),
@@ -77,8 +78,16 @@ func buildCommands(base func() string) []*cobra.Command {
 				doc["start_after"] = b.after
 			}
 			raw, _ := json.Marshal(doc)
+			cl := c()
+			if b.place {
+				pc, err := placed(cmd, fleet, raw)
+				if err != nil {
+					return err
+				}
+				cl = pc
+			}
 			var j jobView
-			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs", raw, &j); err != nil {
+			if err := cl.JSON(cmd.Context(), http.MethodPost, "/v1/jobs", raw, &j); err != nil {
 				return err
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "queued build %s (priority %d)\n", j.ID, j.Priority)
@@ -94,6 +103,7 @@ func buildCommands(base func() string) []*cobra.Command {
 	build.Flags().IntVar(&b.priority, "priority", 0, "the job's priority, -100 to 100")
 	build.Flags().IntVar(&b.timeout, "timeout", 0, "minutes, at most the profile's timeout_min")
 	build.Flags().StringSliceVar(&b.after, "after", nil, "job ids the build waits for (start_after)")
+	build.Flags().BoolVar(&b.place, "place", false, "choose the machine with the most room in its builds pool among the machines of machines.yaml (-l limits them by label), queue the build there and say why")
 
 	var outDir, only string
 	var asJSON bool

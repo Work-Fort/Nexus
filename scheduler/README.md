@@ -1502,6 +1502,45 @@ memory is `capacity_gib` less `reserved_gib`, which is for services nexus does n
 
 Without a memory block nothing is claimed and nothing waits for memory, as before.
 
+### Placing a job
+
+With several machines in `machines.yaml` (see "Several machines"), the client can choose the
+machine for a job by the room its memory claim has there:
+
+```
+nexus build app main --repo demo --place            # any machine of machines.yaml
+nexus -l role=builder build app main --repo demo --place   # only the machines -l matches
+nexus add job.json --place
+placed on store: 40 GiB free in builds (claims 24), 1 of 2 build slots in use, 0 pending in the build lane
+queued build app-main-3 (priority 0)
+```
+
+- The client asks every candidate, at once, `POST /v1/claims` with the job document: the machine
+  checks the job as a submit would (a machine that would refuse it, say without the build
+  profile, is left out and named) and answers what the job would claim there (a build its
+  profile's `memory_gib`, a main-lane job its engine's or state's `memory_gib`, else
+  `baseline_gib`; a background job nothing) and the room it has in each pool. A machine that does
+  not answer within the client's read timeout is left out and named.
+- **The choice.** A machine where the job fits now comes first: its claim within the room of its
+  pool (`builds` for a build, `models` for a main-lane job; kept workspaces count as free, since
+  they are removed for a claim), and for a build a free slot and no quiet job holding builds,
+  on a queue that is neither paused nor halted. Among those the most room wins, then the fewest
+  pending jobs in the job's lane, then the order of `machines.yaml`. A machine without a memory
+  block has no known room: it comes after those where the job fits. A background job goes by
+  the pending jobs of its lane alone.
+- **When nothing fits now**, the job goes to the machine with the most room anyway and waits
+  there; the client says so (`nothing has room for it now; placed on ...; it waits there`).
+- Two clients that place at the same moment may pick the same machine: the second job then
+  waits there, as any job does. Nothing is reserved between the question and the submit.
+- `--place` does not go with `--machine` or `--url`. MCP: `build_submit` and `job_submit` take
+  `place: true` (with `selector` to limit the candidates); the answer starts with the same line.
+- `GET /v1/claims` is the room without a job: `memory` (the queue's memory block), `models` and
+  `builds` (`limit_gib`, `claimed_gib`, `free_gib`: the room for one more job), `evictable_gib`,
+  `builds_running`, `build_slots`, `builds_held`, `quiet_hold`, `pending` by lane, `paused` and
+  `halted`. The models room is the usable memory less the builds' claims, within `pools.models`,
+  less what the job holding the main lane claims (a new job waits for it); the builds room is
+  what is free with the kept workspaces removed, within `pools.builds`.
+
 ## GPU clocks
 
 A job, or one of its steps, can pin the GPU's clocks for the run, so that two steps can be
@@ -3310,6 +3349,8 @@ GET  /v1/queue/reservation     {"reservation": {...}} or {"reservation": null}
 POST /v1/queue/reservation     {"owner","minutes","grace_minutes","hold_background","note"}: reserve the main lane (see "Reserving the main lane")
 DELETE /v1/queue/reservation   cancel it; {"ended": {...}}; 404 when there is none
 POST /v1/queue/unhalt          clears the halt; the answer is the queue state with message (what the runner does first)
+GET  /v1/claims                the room for one more job in each memory pool, the build slots and the pending jobs (see "Placing a job")
+POST /v1/claims                the same for one job (the body): checked as a submit would, with what it would claim here; stores nothing
 GET  /v1/disk                  the watched volumes, the models and the partials (see "Disk"); sizes in bytes
 GET  /v1/usage                 the machine-hours report (from, to, machine, format=json|csv; see "Usage: machine hours")
 GET  /v1/usage/intervals       the raw ledger rows (from, to, machine, lane, slot, limit, offset, format=json|csv)
@@ -3378,13 +3419,13 @@ and the tools are unchanged.
 | `job_format` | Describes the job document: fields, allowlisted tools, limits, defaults |
 | `job_validate` | Checks a job without queueing it |
 | `job_render` | Shows the unit a job would install and its diff against the baseline |
-| `job_submit` | Checks a job and queues it; `dry_run: true` only says where it would land |
+| `job_submit` | Checks a job and queues it; `dry_run: true` only says where it would land; through the bridge, `place: true` chooses the machine |
 | `job_list` | Lists jobs; filter by state and owner |
 | `job_get` | One job: state, step results, exit codes, log counts, results path, spans |
 | `job_log` | A step's log, capped (answers only with outputs.serve on; see "Reading job outputs") |
 | `job_files` | Lists a directory of a job's results, or says what a file is (outputs.serve) |
 | `job_file_read` | Reads a text file of a job's results, capped (outputs.serve) |
-| `build_submit` | Queues a build job: profile, ref, repo or url, params (see "Builds") |
+| `build_submit` | Queues a build job: profile, ref, repo or url, params (see "Builds"); through the bridge, `place: true` chooses the machine (see "Placing a job") |
 | `job_artifacts` | Lists a build job's artifacts with their sizes and sha256 (builds.serve_artifacts) |
 | `job_engine_log` | The last lines of the engine's journal while its engine runs for the job (outputs.serve) |
 | `job_cancel` | Cancels a pending or running job |

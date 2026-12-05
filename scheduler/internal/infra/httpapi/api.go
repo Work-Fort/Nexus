@@ -369,6 +369,25 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/queue", OperationID: "get-queue",
 		Summary: "Queue state: paused or halted, what is installed, the current job and step, counts by state"},
 		func(ctx context.Context, _ *struct{}) (*queueOutput, error) { return state(ctx) })
+	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/claims", OperationID: "get-claims",
+		Summary: "The room for one more job in each memory pool, the build slots, what holds the build lane and the pending jobs of each lane: what a client reads to place a job (nexus add --place)"},
+		func(ctx context.Context, _ *struct{}) (*struct{ Body *domain.ClaimsView }, error) {
+			v, err := svc.Claims(ctx, nil)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *domain.ClaimsView }{Body: v}, nil
+		})
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/claims", OperationID: "job-claims",
+		Summary:      "GET /v1/claims for one job: the job is checked as a submit would check it (nothing is stored) and the answer adds what it would claim here (job: lane, pool, gib)",
+		MaxBodyBytes: 1 << 20, SkipValidateBody: true},
+		func(ctx context.Context, in *jobDocInput) (*struct{ Body *domain.ClaimsView }, error) {
+			v, err := svc.Claims(ctx, in.RawBody)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &struct{ Body *domain.ClaimsView }{Body: v}, nil
+		})
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/daemon/stop", OperationID: "stop-daemon",
 		Summary: "Shut the daemon down. A running step is left running for the next daemon unless with_job is true"},
 		func(ctx context.Context, in *struct {

@@ -22,10 +22,24 @@ type fakeMCP struct {
 	inited int
 	args   []string // the arguments of the calls received
 	labels string   // the labels member of its queue, as JSON ("" for none)
+	claims string   // its answer to POST /v1/claims ("" answers 404)
+	asked  []string // the job documents POST /v1/claims was asked about
 }
 
 func (f *fakeMCP) server(t *testing.T) *httptest.Server {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/claims" {
+			b, _ := io.ReadAll(r.Body)
+			f.mu.Lock()
+			f.asked = append(f.asked, string(b))
+			f.mu.Unlock()
+			if f.claims == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = io.WriteString(w, f.claims)
+			return
+		}
 		if r.URL.Path == "/v1/queue" {
 			_, _ = io.WriteString(w, `{"machine":"`+f.name+`","installed":"baseline","version":"v9","counts":{}`+f.labels+`}`)
 			return

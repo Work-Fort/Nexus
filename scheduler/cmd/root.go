@@ -261,6 +261,9 @@ func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPa
 		return err
 	}
 	*machines = m
+	if f := cmd.Flags().Lookup("place"); f != nil && f.Changed {
+		return placeCandidates(cmd, m, urlFlag, machineFlag, selectorFlag, fleet)
+	}
 	if selectorFlag != "" {
 		return selectByLabels(cmd, args, m, urlFlag, machineFlag, selectorFlag, target, fleet)
 	}
@@ -279,6 +282,27 @@ func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPa
 	*fleet = nil
 	*target, err = m.Resolve(sel)
 	return err
+}
+
+// placeCandidates: with --place the client chooses the machine itself, among every machine of
+// machines.yaml or those --selector matches; --machine and --url name one and do not go with it.
+func placeCandidates(cmd *cobra.Command, m *apiclient.Machines, urlFlag, machineFlag, text string, fleet *[]apiclient.Machine) error {
+	if urlFlag != "" || machineFlag != "" {
+		return errors.New("--place chooses the machine: limit the candidates with --selector (-l), not --machine or --url")
+	}
+	if len(m.Machines) == 0 {
+		return errors.New("--place needs machines.yaml listing the machines to choose from (see nexus machines)")
+	}
+	if text == "" {
+		*fleet = m.Machines
+		return nil
+	}
+	ms, err := apiclient.SelectMachines(cmd.Context(), m.Machines, text)
+	if err != nil {
+		return err
+	}
+	*fleet = ms
+	return nil
 }
 
 // selectByLabels resolves --selector into the machines it matches: for a verb that takes

@@ -115,8 +115,15 @@ func TestBuildEndToEnd(t *testing.T) {
 		t.Fatalf("the compile step (pid %d) did not outlive the daemon\n%s", pid, d.Log())
 	}
 	d.Start()
-	if _, job := d.API("GET", "/v1/jobs/b1", ""); job["state"] != "running" || stepOf(job, "02-compile")["attached"] != 1.0 {
-		t.Fatalf("after the restart: state %v, step %v\n%s", job["state"], stepOf(job, "02-compile"), d.Log())
+	// the build lane takes the step over on its first pass, which may come just after the start
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		_, job := d.API("GET", "/v1/jobs/b1", "")
+		if job["state"] == "running" && stepOf(job, "02-compile")["attached"] == 1.0 {
+			break
+		}
+		if time.Now().After(deadline) || job["state"] != "running" {
+			t.Fatalf("after the restart: state %v, step %v\n%s", job["state"], stepOf(job, "02-compile"), d.Log())
+		}
 	}
 
 	// a quiet job waits for the running build
@@ -242,5 +249,46 @@ func TestBuildRefusalsEndToEnd(t *testing.T) {
 	}
 	if out, code := d.CLI("artifacts", "notram"); code == 0 || !strings.Contains(out, "serve_artifacts") {
 		t.Errorf("artifacts with serve_artifacts off: %d %s", code, out)
+	}
+}
+
+// nexus build --place and add --place over two daemons: the one running a build has less
+// room in its builds pool, so the build goes to the other, and the client says where and why.
+func TestPlaceEndToEnd(t *testing.T) {
+	busy, idle := buildDaemon(t, false), buildDaemon(t, false)
+	hold := filepath.Join(busy.dir, "hold")
+	must(t, os.WriteFile(hold, nil, 0o600))
+	busy.Start()
+	idle.Start()
+	t.Cleanup(func() { _ = os.Remove(hold) })
+	if out, code := busy.CLI("build", "app", "main", "--repo", "demo", "--id", "first", "--owner", "e2e"); code != 0 {
+		t.Fatalf("build: %d %s", code, out)
+	}
+	busy.WaitQueue("one build running", func(q map[string]any) bool { b, _ := q["builds"].([]any); return len(b) == 1 })
+
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "nexus"), 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, "nexus", "machines.yaml"), []byte("default: busy\nmachines:\n  - {name: busy, url: \"http://"+busy.addr+"\"}\n  - {name: idle, url: \"http://"+idle.addr+"\"}\n"), 0o600))
+	env := append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_URL=")
+
+	out, code := runClient(t, env, "build", "app", "main", "--repo", "demo", "--id", "placed", "--owner", "e2e", "--place")
+	if code != 0 || !strings.Contains(out, "placed on idle: 44 GiB free in builds (claims 24), 0 of 2 build slots in use") || !strings.Contains(out, "queued build placed") {
+		t.Fatalf("build --place: %d\n%s", code, out)
+	}
+	if job := idle.WaitJob("placed", "done", "failed"); job["state"] != "done" {
+		t.Errorf("the placed build on idle: %v %v", job["state"], job["error"])
+	}
+	if c, _ := busy.API("GET", "/v1/jobs/placed", ""); c != 404 {
+		t.Errorf("the placed build is on busy too: %d", c)
+	}
+	// a main job claims the baseline's 16 GiB in the models pool: busy has 36 (its build's 24
+	// taken off 60), idle 60
+	job := filepath.Join(dir, "job.json")
+	must(t, os.WriteFile(job, []byte(jobDoc("main1", ram16, 0)), 0o600))
+	if out, code := runClient(t, env, "add", job, "--place"); code != 0 || !strings.Contains(out, "placed on idle: 60 GiB free in models (claims 16)") {
+		t.Errorf("add --place: %d\n%s", code, out)
+	}
+	if code, v := busy.API("GET", "/v1/claims", ""); code != 200 || v["builds_running"] != 1.0 || v["builds"].(map[string]any)["free_gib"] != 20.0 {
+		t.Errorf("GET /v1/claims on busy: %d %v", code, v)
 	}
 }

@@ -79,6 +79,11 @@ func TestQuietJobWaitsForBuildsAndHoldsNewOnes(t *testing.T) {
 			}
 			if q.BuildsHeld == "quiet job q1" {
 				sawHeld = true
+				// what a client placing a build reads: the quiet hold, the running build and its claim
+				v, err := be.svc.Claims(context.Background(), nil)
+				if err != nil || !v.QuietHold || v.BuildsRunning != 1 || v.BuildSlots != 2 || v.Builds.FreeGiB != 40 || v.Models.FreeGiB != 56 || v.Pending["build"] != 1 || v.Pending["main"] != 1 {
+					t.Errorf("claims while q1 waits: %+v %+v %+v %v", v, v.Builds, v.Models, err)
+				}
 			}
 			if sawQuietWait && sawHeld {
 				_ = os.Remove(hold)

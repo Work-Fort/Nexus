@@ -48,6 +48,16 @@ func (e *APIError) Error() string {
 // Do sends one request and returns the response body. Answers of 400 and above become an
 // *APIError.
 func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	return c.do(ctx, method, path, body, method != http.MethodGet && method != http.MethodHead)
+}
+
+// Ask sends a POST that changes nothing (a question with a body, such as POST /v1/claims):
+// it has a read's time limit, and an answer that does not come is an error like a read's.
+func (c *Client) Ask(ctx context.Context, path string, body []byte) ([]byte, error) {
+	return c.do(ctx, http.MethodPost, path, body, false)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body []byte, write bool) ([]byte, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -55,7 +65,6 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) ([]by
 	// a few seconds to connect (see Transport); the whole call gets 30 s, a long poll 90 s, a
 	// write (WriteTimeout, 60 s unless set): a busy machine may be slow to answer one
 	limit := 30 * time.Second
-	write := method != http.MethodGet && method != http.MethodHead
 	if strings.HasPrefix(path, "/v1/changes") {
 		limit = 90 * time.Second
 	} else if write {

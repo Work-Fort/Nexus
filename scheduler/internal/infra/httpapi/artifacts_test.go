@@ -17,6 +17,7 @@ import (
 	"nexus/internal/infra/machine"
 	"nexus/internal/infra/results"
 	"nexus/internal/infra/sqlite"
+	"nexus/internal/infra/workspace"
 	"nexus/internal/service"
 	"nexus/internal/testkit"
 )
@@ -43,7 +44,8 @@ func newArtifactsAPI(t *testing.T, serve bool) (*httptest.Server, string) {
 	pol.Memory = &domain.MemorySettings{CapacityGiB: 64}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc, _ := service.New(service.Config{Policy: pol, BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800, ResultsRoot: root, IdlePoll: time.Second},
-		service.Deps{Store: store, Machine: mach, Log: log, Outputs: results.Outputs{Root: root}})
+		service.Deps{Store: store, Machine: mach, Log: log, Outputs: results.Outputs{Root: root},
+			Workspaces: &workspace.Root{Dir: pol.Builds.WorkspaceRoot, IsRAMFunc: func(string) (bool, error) { return true, nil }}})
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, "test")
 	srv := httptest.NewServer(httpapi.WithMiddleware(mux, log))
@@ -104,4 +106,51 @@ func TestArtifactRoutes(t *testing.T) {
 	if resp, _ := getBody(t, srv.URL+"/v1/jobs/j1/artifacts"); resp.StatusCode != 409 {
 		t.Errorf("a job that is not a build: %d", resp.StatusCode)
 	}
+}
+
+// GET /v1/claims says the room in each pool, the build slots and the pending jobs of each
+// lane; POST /v1/claims with a job checks it and adds what it would claim here, and refuses
+// a job the machine would refuse.
+func TestClaimsRoutes(t *testing.T) {
+	srv, _ := newArtifactsAPI(t, false)
+	code, body := rawCall(t, srv, "GET", "/v1/claims", "")
+	if code != 200 {
+		t.Fatalf("GET: %d %s", code, body)
+	}
+	for _, want := range []string{`"models":{"limit_gib":64,"claimed_gib":0,"free_gib":64}`, `"builds":{"limit_gib":64,"claimed_gib":0,"free_gib":64}`,
+		`"build_slots":1`, `"builds_running":0`, `"pending":{"background":0,"build":1,"main":1}`, `"quiet_hold":false`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET /v1/claims has no %s: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `"job"`) {
+		t.Errorf("GET with a job: %s", body)
+	}
+	code, body = rawCall(t, srv, "POST", "/v1/claims", `{"owner":"o","build":{"profile":"app","repo":"demo","ref":"main"}}`)
+	if code != 200 || !strings.Contains(body, `"job":{"lane":"build","pool":"builds","gib":8}`) {
+		t.Errorf("POST a build: %d %s", code, body)
+	}
+	code, body = rawCall(t, srv, "POST", "/v1/claims", job)
+	if code != 200 || !strings.Contains(body, `"job":{"lane":"main","pool":"models","gib":0}`) {
+		t.Errorf("POST a main job: %d %s", code, body)
+	}
+	if code, body = rawCall(t, srv, "POST", "/v1/claims", `{"owner":"o","build":{"profile":"nope","repo":"demo","ref":"main"}}`); code < 400 {
+		t.Errorf("POST a build of an unknown profile: %d %s", code, body)
+	}
+	if _, list := rawCall(t, srv, "GET", "/v1/jobs", ""); !strings.Contains(list, `"total":2`) {
+		t.Errorf("POST /v1/claims stored a job: %s", list)
+	}
+}
+
+func rawCall(t *testing.T, srv *httptest.Server, method, path, body string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
 }
