@@ -79,11 +79,22 @@ func (l *Ledger) slotLane(n int) domain.UsageLane {
 	return domain.UsageLane{Machine: l.machine, Lane: domain.LaneBackground, Slot: n}
 }
 
-// lanes lists the lanes of this daemon's configuration: the main lane and each slot.
-func (l *Ledger) lanes(slots int) []domain.UsageLane {
+// slotLaneOf is slot n of a lane beside the main one (background or build).
+func (l *Ledger) slotLaneOf(lane string, n int) domain.UsageLane {
+	return domain.UsageLane{Machine: l.machine, Lane: lane, Slot: n}
+}
+
+// lanes lists the lanes of this daemon's configuration: the main lane, each background slot
+// and each build slot.
+func (l *Ledger) lanes(slots int, buildSlots ...int) []domain.UsageLane {
 	out := []domain.UsageLane{l.mainLane()}
 	for n := 1; n <= slots; n++ {
 		out = append(out, l.slotLane(n))
+	}
+	for _, bs := range buildSlots {
+		for n := 1; n <= bs; n++ {
+			out = append(out, l.slotLaneOf(domain.LaneBuild, n))
+		}
 	}
 	return out
 }
@@ -97,7 +108,7 @@ func downFrom(src domain.UsageInterval, source, reason string, approx bool) doma
 // of the runner: an interval an earlier daemon left open is closed (at its clean stop, or
 // at the last heartbeat after a crash, marked approximate), the time between then and now
 // is recorded as daemon_down, and each lane starts an interval at the same instant.
-func (l *Ledger) Start(ctx context.Context, slots int) {
+func (l *Ledger) Start(ctx context.Context, slots int, buildSlots ...int) {
 	if l == nil {
 		return
 	}
@@ -146,7 +157,7 @@ func (l *Ledger) Start(ctx context.Context, slots int) {
 		}
 	}
 	l.open = map[domain.UsageLane]*domain.UsageInterval{}
-	for _, lane := range l.lanes(slots) {
+	for _, lane := range l.lanes(slots, buildSlots...) {
 		l.born[lane] = now
 		if at, ok := l.adopt[lane]; ok && at <= now {
 			l.born[lane] = at

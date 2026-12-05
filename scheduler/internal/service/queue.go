@@ -225,8 +225,8 @@ func (s *Service) Move(ctx context.Context, id, to, ref string) (*domain.Job, er
 	if err != nil {
 		return nil, err
 	}
-	if job.Spec.LaneName() == domain.LaneBackground {
-		key = "" // a background job's order ignores the server's configuration
+	if job.Spec.LaneName() != domain.LaneMain {
+		key = "" // a background or build job's order ignores the server's configuration
 	}
 	pending, err := s.waitingIn(ctx, job.Spec.LaneName(), key)
 	if err != nil {

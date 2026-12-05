@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io/fs"
 	api "nexus/internal/client"
+	"nexus/internal/infra/gitfetch"
 	"nexus/internal/infra/gpu/amdgpu"
 	gpufake "nexus/internal/infra/gpu/fake"
 	gpunone "nexus/internal/infra/gpu/none"
+	"nexus/internal/infra/ramdisk"
+	"nexus/internal/infra/workspace"
 	"log/slog"
 	"net"
 	"net/http"
@@ -93,6 +96,20 @@ func listenAll(ctx context.Context, addrs []string, bind func(addr string) (net.
 	return lns, nil
 }
 
+// buildWorkspaces is the workspace root of builds (nil without builds). On the fake machine a
+// file in its directory says whether the root counts as a RAM disk.
+func buildWorkspaces(cfg *config.Config) domain.BuildWorkspaces {
+	b := cfg.BuildSettings()
+	if b == nil {
+		return nil
+	}
+	isRAM := ramdisk.IsTmpfs
+	if cfg.Machine.Kind == "fake" {
+		isRAM = machine.FakeIsRAM(cfg.Machine.FakeRoot)
+	}
+	return &workspace.Root{Dir: b.WorkspaceRoot, IsRAMFunc: isRAM}
+}
+
 func bindTCP(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
 
 // serveAll serves srv on every listener. The channel receives each Serve's return.
@@ -152,6 +169,9 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 			return errors.New("runner.step_launch is systemd, but no systemd user manager answers")
 		}
 		steps = steprun.NewDetached(exe, launch == "systemd")
+	}
+	if cfg.Builds != nil && launch != "systemd" {
+		log.Warn("builds run without systemd units (runner.step_launch is " + launch + "): their memory claims and CPU and IO weights are not enforced, only counted")
 	}
 
 	if err := os.MkdirAll(filepath.Dir(cfg.DB), 0o700); err != nil {
@@ -262,7 +282,8 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg), TierPeers: tierPeerLine(cfg)})
+		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg), TierPeers: tierPeerLine(cfg),
+		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 

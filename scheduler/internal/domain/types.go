@@ -321,9 +321,11 @@ func SyncWaiting(j *Job) { j.WaitingFor, j.WaitingSince = j.Run.WaitingFor, j.Ru
 
 // RunRecord is what the runner learned while running a job.
 type RunRecord struct {
-	ServerSHA   string `json:"server_sha,omitempty"`
-	ServerFlags string `json:"server_flags,omitempty"`
-	Restarted   bool   `json:"restarted"`
+	// Build: what a build job's run did (its workspace, commit and artifacts); see build.go.
+	Build       *BuildRun `json:"build,omitempty"`
+	ServerSHA   string    `json:"server_sha,omitempty"`
+	ServerFlags string    `json:"server_flags,omitempty"`
+	Restarted   bool      `json:"restarted"`
 	// ImageID is the id (sha256, 64 hexadecimal digits) of the image the model server was
 	// started from for this job, as the machine's image store had it under the unit's
 	// tag. ImageRebuilt: the unit was installed already, but its tag named another image
@@ -595,7 +597,9 @@ type QueueState struct {
 	ElapsedSeconds float64      `json:"elapsed_seconds,omitempty"`
 	// Background: the background jobs working now (beside the current job). BackgroundPending
 	// counts the background jobs waiting for a slot; BackgroundSlots is limits.background_slots.
-	Background        []BackgroundRun `json:"background,omitempty"`
+	Background []BackgroundRun `json:"background,omitempty"`
+	// Builds: the build jobs that run now (see build.go), as Background.
+	Builds            []BackgroundRun `json:"builds,omitempty"`
 	BackgroundPending int             `json:"background_pending,omitempty"`
 	BackgroundSlots   int             `json:"background_slots"`
 	// BackgroundWaiting: the background jobs waiting for a slot, in run order.
@@ -773,6 +777,8 @@ func PauseMessage(lane, server string) string {
 	switch {
 	case lane == LaneBackground:
 		return "this job's background slot is freed while it is paused (resume-job takes a slot again when one is free); the main lane continues"
+	case lane == LaneBuild:
+		return "this build's slot and its claim are freed while it is paused, and its workspace may be reused by another build (resume-job starts it again when a slot and its claim are free, with a new fetch if its workspace is gone); the main lane continues"
 	case server == ServerYield:
 		return "the baseline is then restored and other jobs run; the variant is installed again on resume"
 	}

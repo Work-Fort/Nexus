@@ -109,17 +109,18 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(&cobra.Command{Use: "version", Short: "Print this program's version", Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "nexus", Version) }})
 	// step-exec is the supervisor the daemon starts each step under; it is not for people.
-	var seStatus, seLog, seDir, seEnv string
+	var seStatus, seLog, seDir, seEnv, seMem string
 	var seMax int
 	stepExec := &cobra.Command{Use: "step-exec -- COMMAND...", Hidden: true, Args: cobra.MinimumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			return steprun.Supervise(seStatus, seLog, seDir, seEnv, seMax, args)
+			return steprun.Supervise(seStatus, seLog, seDir, seEnv, seMax, seMem, args)
 		}}
 	stepExec.Flags().StringVar(&seStatus, "status", "", "file the exit code is left in")
 	stepExec.Flags().StringVar(&seLog, "log", "", "file the command's output goes to")
 	stepExec.Flags().StringVar(&seDir, "dir", "", "working directory")
 	stepExec.Flags().StringVar(&seEnv, "env-file", "", "JSON file holding the environment")
 	stepExec.Flags().IntVar(&seMax, "max-seconds", 0, "end the command after this long (0: no limit)")
+	stepExec.Flags().StringVar(&seMem, "memory-events", "", `a cgroup memory.events file ("cgroup": this process's own) to record a kill for memory from`)
 	root.AddCommand(stepExec)
 	root.AddCommand(mcpbridge.NewCmd(base, func() *apiclient.Machines { return machines }, func() string { return target.Name }))
 	root.AddCommand(client.Commands(base, fleetOf, func() *apiclient.Machines { return machines })...)

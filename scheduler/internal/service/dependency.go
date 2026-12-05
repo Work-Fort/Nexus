@@ -130,7 +130,7 @@ func (r *Runner) dependencyBlocked(ctx context.Context, j *domain.Job) bool {
 func (r *Runner) sweepDependencies(ctx context.Context) {
 	for round := 0; round < 100 && ctx.Err() == nil; round++ {
 		ended := false
-		for _, lane := range []string{domain.LaneMain, domain.LaneBackground} {
+		for _, lane := range []string{domain.LaneMain, domain.LaneBackground, domain.LaneBuild} {
 			jobs, err := r.store.PendingInOrder(ctx, lane, "")
 			if err != nil {
 				return

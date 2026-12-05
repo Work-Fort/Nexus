@@ -1,0 +1,486 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"nexus/internal/domain"
+)
+
+// The build lane runs build jobs beside the main lane (README, "Builds"). It is a lane like
+// the background one (slots, takeover, pause, cancel, the ledger) with its own run of a job:
+// a workspace on the RAM disk, the fetch of the commit, the profile's commands as steps under
+// the job's memory claim, and the artifacts kept at the end.
+
+// buildState is the build lane's own state: the workspaces in use.
+type buildState struct {
+	set   *domain.BuildSettings
+	ws    domain.BuildWorkspaces
+	fetch domain.SourceFetcher
+	mu    sync.Mutex
+	inUse map[string]string // workspace name -> the job that builds in it
+}
+
+func newBuildState(cfg Config, d Deps, _ *Runner) *buildState {
+	return &buildState{set: cfg.Policy.Builds, ws: d.Workspaces, fetch: d.Fetcher, inUse: map[string]string{}}
+}
+
+// buildSlots is how many builds may run at once (builds.slots); 0 without builds.
+func (r *Runner) buildSlots() int {
+	if r.cfg.Policy.Builds == nil {
+		return 0
+	}
+	if n := r.cfg.Policy.Builds.Slots; n > 0 {
+		return n
+	}
+	return 1
+}
+
+// wakeBuilds tells the build lane to look again (a quiet job ended, memory was freed).
+func (r *Runner) wakeBuilds() { r.bl.wakeLoop() }
+
+// workspaceKey is the first part of the names of a job's workspaces: profile and repository.
+func workspaceKey(b *domain.BuildSpec) string { return b.Profile + "--" + b.RepoKey() }
+
+// acquire gives a build job a workspace: a kept one of the same profile and repository that
+// no build uses (its checkout and output make the build incremental), else a new one.
+func (bs *buildState) acquire(job *domain.Job) (name string, reused bool, err error) {
+	key := workspaceKey(job.Spec.Build)
+	list, err := bs.ws.List()
+	if err != nil {
+		return "", false, err
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	have := map[string]bool{}
+	for _, w := range list {
+		have[w.Name] = true
+	}
+	if bs.set.KeepWorkspaces {
+		for _, w := range list {
+			if (w.Name == key || strings.HasPrefix(w.Name, key+".")) && bs.inUse[w.Name] == "" {
+				bs.inUse[w.Name] = job.ID
+				_ = bs.ws.Touch(w.Name)
+				return w.Name, true, nil
+			}
+		}
+	}
+	name = key
+	for n := 2; have[name] || bs.inUse[name] != ""; n++ {
+		name = key + "." + strconv.Itoa(n)
+	}
+	if err := bs.ws.Make(name); err != nil {
+		return "", false, err
+	}
+	bs.inUse[name] = job.ID
+	return name, false, nil
+}
+
+// claim takes the workspace a job's record names back for it (a takeover, a resume): false
+// when it is gone or another build uses it.
+func (bs *buildState) claim(name, job string) bool {
+	list, err := bs.ws.List()
+	if err != nil {
+		return false
+	}
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if other := bs.inUse[name]; other != "" && other != job {
+		return false
+	}
+	for _, w := range list {
+		if w.Name == name {
+			bs.inUse[name] = job
+			_ = bs.ws.Touch(name)
+			return true
+		}
+	}
+	return false
+}
+
+// release ends a job's use of its workspace; the workspace is removed unless keep (and
+// builds.keep_workspaces) says to keep it for the next build of its repository.
+func (bs *buildState) release(name, job string, keep bool) {
+	if name == "" {
+		return
+	}
+	bs.mu.Lock()
+	if bs.inUse[name] == job {
+		delete(bs.inUse, name)
+	}
+	bs.mu.Unlock()
+	if !keep || !bs.set.KeepWorkspaces {
+		_ = bs.ws.Remove(name)
+	}
+}
+
+// used lists the workspaces builds use now.
+func (bs *buildState) used() map[string]string {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	out := make(map[string]string, len(bs.inUse))
+	for k, v := range bs.inUse {
+		out[k] = v
+	}
+	return out
+}
+
+// buildStartup sees to what an earlier daemon left under the workspace root before any build
+// starts: the workspaces of builds that run on are theirs; without keep_workspaces every other
+// one is removed.
+func (r *Runner) buildStartup(work context.Context) {
+	bs := r.builds
+	active, _, err := r.store.ListJobs(work, domain.JobFilter{
+		States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting}, Lane: domain.LaneBuild, Limit: 50})
+	if err != nil {
+		r.log.Error("list build jobs", "error", errText(err))
+		return
+	}
+	bs.mu.Lock()
+	for _, j := range active {
+		if b := j.Run.Build; b != nil && b.Workspace != "" {
+			bs.inUse[b.Workspace] = j.ID
+		}
+	}
+	bs.mu.Unlock()
+	if bs.set.KeepWorkspaces {
+		return
+	}
+	list, err := bs.ws.List()
+	if err != nil {
+		r.log.Warn("the build workspaces could not be listed", "error", errText(err))
+		return
+	}
+	used := bs.used()
+	for _, w := range list {
+		if used[w.Name] == "" {
+			r.log.Info("a workspace no build uses is removed", "workspace", w.Name)
+			_ = bs.ws.Remove(w.Name)
+		}
+	}
+}
+
+// buildProfile is the profile a build job names, nil when the configuration no longer has it.
+func (r *Runner) buildProfile(job *domain.Job) *domain.BuildProfile {
+	if r.cfg.Policy.Builds == nil || job.Spec.Build == nil {
+		return nil
+	}
+	return r.cfg.Policy.Builds.Profiles[job.Spec.Build.Profile]
+}
+
+// buildCommand fills in a build step's command: the profile's argv (behind its wrapper) with
+// the placeholders replaced, the workspace as its directory, the profile's environment, and the
+// claim and the weights as the unit's properties. False when the profile or the step is gone.
+func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) bool {
+	prof := r.buildProfile(job)
+	name := domain.BuildStepName(&job.Spec, i)
+	if prof == nil || job.Run.Build == nil || job.Run.Build.Workspace == "" {
+		return false
+	}
+	var step *domain.BuildStep
+	for k := range prof.Steps {
+		if prof.Steps[k].Name == name {
+			step = &prof.Steps[k]
+		}
+	}
+	if step == nil {
+		return false
+	}
+	ws := r.builds.ws.Path(job.Run.Build.Workspace)
+	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir))
+	argv := append([]string{}, prof.Wrapper...)
+	for _, a := range step.Argv {
+		argv = append(argv, domain.ExpandBuild(a, vals))
+	}
+	env := map[string]string{}
+	for k, v := range prof.Env {
+		env[k] = domain.ExpandBuild(v, vals)
+	}
+	cmd.Argv, cmd.Dir, cmd.Env = argv, ws, env
+	cmd.Properties = []string{
+		fmt.Sprintf("MemoryMax=%dG", job.Spec.Build.MemoryGiB), "MemorySwapMax=0",
+		"CPUWeight=" + prof.CPUWeight, "IOWeight=" + strconv.Itoa(prof.IOWeight),
+	}
+	return true
+}
+
+// oomKilled reports whether a finished step was killed for passing its memory limit.
+func oomKilled(proc domain.StepProcess) bool {
+	o, ok := proc.(domain.OOMReporter)
+	return ok && o.OOMKilled()
+}
+
+// runBuild takes one build job from its start to its end state: the workspace, the fetch,
+// the profile's commands, the artifacts.
+func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *domain.Job, run *bgRun, att *attachment, mode bgMode) error {
+	sig := b.sig(run)
+	if mode == bgNew {
+		now := time.Now().UTC()
+		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
+		job.Run = domain.RunRecord{Results: r.jobDir(job.ID), Build: &domain.BuildRun{}}
+		for i, s := range job.Spec.Steps {
+			job.Run.Steps = append(job.Run.Steps, domain.StepResult{Name: domain.StepName(i, s), Tool: s.Tool})
+		}
+		if err := r.store.UpdateJob(work, job); err != nil {
+			return err
+		}
+	}
+	if job.Run.Build == nil {
+		job.Run.Build = &domain.BuildRun{}
+	}
+	sig.setCurrent(job.ID, domain.JobRunning.String(), "")
+	if att == nil {
+		if err := r.fsm.fire(work, job.ID, domain.TriggerInstalled); err != nil {
+			return err
+		}
+		body := map[string]any{"job": job.ID, "owner": job.Owner, "priority": job.Priority, "steps": len(job.Spec.Steps),
+			"lane": domain.LaneBuild, "resumed": mode != bgNew, "claim_gib": job.Spec.Build.MemoryGiB}
+		title := "job started "
+		if mode == bgResumed {
+			title = "job resumed "
+		}
+		r.notify(work, job.Spec.Notify.Topic, title+job.ID, body, 3)
+	}
+	r.log.Info("build running", "job", job.ID, "owner", job.Owner, "profile", job.Spec.Build.Profile, "mode", mode)
+	if att != nil {
+		r.ledJob(job, domain.UsageStep, att.step)
+		r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
+	} else {
+		r.ledJob(job, domain.UsageSetup, -1)
+	}
+
+	fail := func(code, detail string) error {
+		for i := range job.Run.Steps {
+			if !job.Run.Steps[i].Final() {
+				job.Run.Steps[i].Outcome = domain.OutcomeSkipped
+			}
+		}
+		job.Run.ErrorDetail = detail
+		r.builds.release(job.Run.Build.Workspace, job.ID, false)
+		return r.finish(work, job, domain.JobFailed, code, false)
+	}
+	if r.buildProfile(job) == nil {
+		return fail(domain.CodeBuildProfileGone, "the build profile "+job.Spec.Build.Profile+" is no longer in the configuration")
+	}
+	if ram, err := r.builds.ws.IsRAM(); err != nil || !ram {
+		return fail(domain.CodeWorkspaceNotRAM, "builds.workspace_root is not on a RAM disk (tmpfs)")
+	}
+	// The workspace: the one the record names when it is still there and free (a takeover, a
+	// resume), else a kept or new one; a build that lost its workspace starts again with the
+	// fetch.
+	ws := job.Run.Build.Workspace
+	if ws == "" || !r.builds.claim(ws, job.ID) {
+		name, reused, err := r.builds.acquire(job)
+		if err != nil {
+			r.log.Error("no workspace for the build", "job", job.ID, "error", errText(err))
+			return fail(domain.CodeWorkspaceNotRAM, "no workspace could be made under builds.workspace_root")
+		}
+		if ws != "" && att == nil {
+			r.log.Info("the build's workspace is gone; it starts again with the fetch", "job", job.ID)
+			for i := range job.Run.Steps {
+				job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
+			}
+			job.Run.Build.Commit = ""
+		}
+		job.Run.Build.Workspace, job.Run.Build.Reused = name, reused
+		_ = r.store.UpdateJob(work, job)
+	}
+	defer func() {
+		if job.Run.Final == "" { // paused, yielded, left running: the workspace stays as it is
+			r.builds.mu.Lock()
+			if r.builds.inUse[job.Run.Build.Workspace] == job.ID {
+				delete(r.builds.inUse, job.Run.Build.Workspace)
+			}
+			r.builds.mu.Unlock()
+		}
+	}()
+
+	stopped := ""
+	for i := range job.Run.Steps {
+		rec := &job.Run.Steps[i]
+		if rec.Final() {
+			continue
+		}
+		if stopped != "" {
+			rec.Outcome = domain.OutcomeSkipped
+			continue
+		}
+		if i == 0 {
+			outcome := r.buildFetch(ctx, work, job, sig)
+			_ = r.store.UpdateJob(work, job)
+			switch outcome {
+			case domain.OutcomeInterrupted:
+				return nil
+			case domain.OutcomeOK:
+			case domain.OutcomeCancelled:
+				stopped = domain.OutcomeCancelled
+			default:
+				stopped = domain.CodeBuildFetch
+			}
+			continue
+		}
+		var taken domain.StepProcess
+		if att != nil && att.step == i {
+			taken = att.proc
+		}
+		clock := newJobClock(job, time.Now())
+		outcome := r.runStep(ctx, work, job, i, clock, taken, sig)
+		job.Run.RanSeconds += time.Since(clock.began).Seconds()
+		_ = r.store.UpdateJob(work, job)
+		switch outcome {
+		case outcomeLeft, domain.OutcomeInterrupted:
+			return nil
+		case domain.OutcomePaused:
+			return r.pauseJob(work, job, i)
+		case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeCancelled:
+			stopped = outcome
+		}
+		switch rec.Error {
+		case domain.CodeClaimExceeded, domain.CodeBuildProfileGone:
+			stopped = rec.Error
+		}
+		if rec.Outcome == domain.OutcomeFailed && stopped == "" {
+			stopped = domain.CodeStepFailed // a failed command ends the build
+		}
+		if req := r.pauseRequest(work, job); req != nil && stopped == "" && i+1 < len(job.Run.Steps) {
+			return r.pauseJob(work, job, -1)
+		}
+	}
+	if err := r.fsm.fire(work, job.ID, domain.TriggerCollect); err != nil {
+		return err
+	}
+	sig.setCurrent(job.ID, domain.JobCollecting.String(), "")
+	r.ledJob(job, domain.UsageCollect, -1)
+	final, code := domain.JobDone, ""
+	switch {
+	case stopped == domain.OutcomeCancelled:
+		final, code = domain.JobCancelled, domain.CodeCancelled
+	case stopped != "":
+		final, code = domain.JobFailed, stopped
+	default:
+		if err := r.collectArtifacts(work, job); err != nil {
+			final, code = domain.JobFailed, domain.CodeArtifactsFailed
+			job.Run.ErrorDetail = "the artifacts could not be kept: " + err.Error()
+		}
+	}
+	r.builds.release(job.Run.Build.Workspace, job.ID, job.Run.Build.Commit != "")
+	return r.finish(work, job, final, code, false)
+}
+
+// buildFetch runs the fetch step: the commit into the workspace, git's output in the step's
+// log. It returns the step's outcome.
+func (r *Runner) buildFetch(ctx, work context.Context, job *domain.Job, sig laneSig) string {
+	rec := &job.Run.Steps[0]
+	dir := r.jobDir(job.ID)
+	now := time.Now().UTC()
+	rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit, rec.FinishedAt = filepath.Join(dir, rec.Name), filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil, nil
+	_ = r.store.UpdateJob(work, job)
+	sig.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
+	r.ledJob(job, domain.UsageStep, 0)
+	if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
+		end := time.Now().UTC()
+		rec.Outcome, rec.FinishedAt = domain.OutcomeCancelled, &end
+		return rec.Outcome
+	}
+	limit := time.Duration(job.Spec.Guards.StepTimeoutMin * float64(time.Minute))
+	fctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cancelled := make(chan struct{})
+	go func() {
+		select {
+		case id := <-sig.cancel:
+			if id == job.ID {
+				close(cancelled)
+				cancel()
+			}
+		case <-fctx.Done():
+		}
+	}()
+	b := job.Spec.Build
+	commit, err := r.builds.fetch.Fetch(fctx, domain.FetchRequest{Dir: r.builds.ws.Path(job.Run.Build.Workspace), URL: b.URL, Ref: b.Ref,
+		AllowLocal: b.FromRepos(), LogPath: rec.Log})
+	end := time.Now().UTC()
+	rec.FinishedAt = &end
+	code := 0
+	switch {
+	case err == nil:
+		job.Run.Build.Commit = commit
+		rec.Outcome = domain.OutcomeOK
+	case isClosed(cancelled):
+		rec.Outcome = domain.OutcomeCancelled
+	case ctx.Err() != nil:
+		rec.Outcome, rec.FinishedAt = domain.OutcomeInterrupted, nil // the next start fetches again
+		return rec.Outcome
+	default:
+		code = 1
+		rec.Outcome, rec.Error = domain.OutcomeFailed, domain.CodeBuildFetch
+		job.Run.ErrorDetail = "the commit could not be fetched (the fetch step's log has git's output)"
+		if fctx.Err() != nil {
+			job.Run.ErrorDetail = fmt.Sprintf("the fetch did not end within the build's %g min", job.Spec.Guards.StepTimeoutMin)
+		}
+		r.log.Warn("build fetch failed", "job", job.ID)
+	}
+	rec.Exit = &code
+	r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", rec.Outcome)
+	return rec.Outcome
+}
+
+func isClosed(c chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// collectArtifacts keeps the files of the profile's artifact globs in the job's artifacts
+// directory and records them. What went wrong is also written to artifacts.log in the job's
+// results directory.
+func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
+	prof := r.buildProfile(job)
+	if prof == nil {
+		return fmt.Errorf("the build profile is gone")
+	}
+	ws := r.builds.ws.Path(job.Run.Build.Workspace)
+	dest := filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir)
+	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, dest)
+	globs := make([]string, 0, len(prof.Artifacts))
+	for _, g := range prof.Artifacts {
+		globs = append(globs, domain.ExpandBuild(g, vals))
+	}
+	arts, err := r.builds.ws.Collect(domain.ArtifactRequest{Workspace: ws, Globs: globs, Dest: dest,
+		MaxFile: int64(prof.MaxArtifactMiB) << 20, MaxTotal: int64(prof.MaxJobArtifactsMiB) << 20})
+	if err != nil {
+		_ = os.WriteFile(filepath.Join(r.jobDir(job.ID), "artifacts.log"), []byte(err.Error()+"\n"), 0o600)
+		r.log.Warn("build artifacts not kept", "job", job.ID)
+		return fmt.Errorf("see artifacts.log in the job's results")
+	}
+	sort.Slice(arts, func(i, j int) bool { return arts[i].Name < arts[j].Name })
+	var total int64
+	for _, a := range arts {
+		total += a.Bytes
+	}
+	job.Run.Build.Artifacts, job.Run.Build.ArtifactBytes = arts, total
+	_ = r.store.UpdateJob(work, job)
+	return nil
+}
+
+// admits says whether a job of a lane beside the main one may start now. The background lane
+// admits every job; the build lane admits by memory claim and quiet jobs (see claims.go).
+func (r *Runner) admits(work context.Context, b *backgroundLane, job *domain.Job) bool {
+	if b.lane != domain.LaneBuild {
+		return true
+	}
+	return r.buildAdmits(work, job)
+}
+
+// buildAdmits: every build may start (the claims come with the next change).
+func (r *Runner) buildAdmits(context.Context, *domain.Job) bool { return true }

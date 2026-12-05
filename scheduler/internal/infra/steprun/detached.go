@@ -56,6 +56,9 @@ type Status struct {
 	Exit     int       `json:"exit"`
 	Finished time.Time `json:"finished"`
 	Timeout  bool      `json:"timeout,omitempty"` // the supervisor's own ceiling ended it
+	// OOMKill: the step's control group counted a kill for memory (only looked at for a
+	// step with a memory limit).
+	OOMKill bool `json:"oom_kill,omitempty"`
 }
 
 // Detached is true: the steps outlive the daemon.
@@ -98,7 +101,11 @@ func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.Step
 		return nil, err
 	}
 	sup := []string{d.Exe, "step-exec", "--status", c.StatusPath, "--log", c.LogPath, "--dir", c.Dir, "--env-file", envPath,
-		"--max-seconds", strconv.Itoa(c.MaxSeconds), "--"}
+		"--max-seconds", strconv.Itoa(c.MaxSeconds)}
+	if d.Systemd && hasMemoryMax(c.Properties) {
+		sup = append(sup, "--memory-events", "cgroup")
+	}
+	sup = append(sup, "--")
 	sup = append(sup, c.Argv...)
 	h := domain.StepHandle{Status: c.StatusPath}
 	if d.Systemd {
@@ -110,6 +117,9 @@ func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.Step
 			"--property=KillMode=control-group", "--property=TimeoutStopSec=20"}
 		if c.MaxSeconds > 0 {
 			args = append(args, "--property=RuntimeMaxSec="+strconv.Itoa(c.MaxSeconds+60))
+		}
+		for _, p := range c.Properties {
+			args = append(args, "--property="+p)
 		}
 		args = append(append(args, "--"), sup...)
 		if out, err := exec.CommandContext(run, "systemd-run", args...).CombinedOutput(); err != nil {
@@ -199,6 +209,51 @@ func (w *watched) poll() {
 	}
 }
 
+// OOMKilled reports whether the supervisor recorded a kill for memory.
+func (w *watched) OOMKilled() bool {
+	st, ok := readStatus(w.h.Status)
+	return ok && st.OOMKill
+}
+
+func hasMemoryMax(props []string) bool {
+	for _, p := range props {
+		if strings.HasPrefix(p, "MemoryMax=") {
+			return true
+		}
+	}
+	return false
+}
+
+// oomKills reads the oom_kill count of a cgroup's memory.events file. With "cgroup" the file
+// is that of the process's own control group (from /proc/self/cgroup, cgroup v2).
+func oomKills(events string) int {
+	if events == "cgroup" {
+		b, err := os.ReadFile("/proc/self/cgroup")
+		if err != nil {
+			return 0
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			if rest, ok := strings.CutPrefix(line, "0::"); ok {
+				events = filepath.Join("/sys/fs/cgroup", rest, "memory.events")
+			}
+		}
+		if events == "cgroup" {
+			return 0
+		}
+	}
+	b, err := os.ReadFile(events)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "oom_kill" {
+			n, _ := strconv.Atoi(f[1])
+			return n
+		}
+	}
+	return 0
+}
+
 func (w *watched) PID() int                  { return w.h.PID }
 func (w *watched) Handle() domain.StepHandle { return w.h }
 func (w *watched) Done() <-chan struct{}     { return w.done }
@@ -259,7 +314,10 @@ func (d *Detached) KillOrphan(ctx context.Context, pid int, marker string) bool 
 // and leave its exit code in statusPath (written to a temporary name, then renamed). It
 // survives SIGTERM and SIGINT itself: whoever stops the step signals the whole group, the
 // tool ends, and the supervisor still records how.
-func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, argv []string) error {
+//
+// memEvents names a cgroup memory.events file ("cgroup": the supervisor's own control
+// group's); when given, a kill for memory counted there while the command ran is recorded.
+func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, memEvents string, argv []string) error {
 	if len(argv) == 0 || statusPath == "" {
 		return errors.New("step-exec: a status path and a command are needed")
 	}
@@ -311,6 +369,10 @@ func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, argv []
 		defer func() { _ = logf.Close() }()
 		cmd.Stdout, cmd.Stderr = logf, logf
 	}
+	oomBefore := 0
+	if memEvents != "" {
+		oomBefore = oomKills(memEvents)
+	}
 	if err := cmd.Start(); err != nil {
 		_ = write(Status{Exit: -1})
 		return err
@@ -342,5 +404,6 @@ func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, argv []
 	if err != nil && code == 0 {
 		code = -1
 	}
-	return write(Status{Exit: code, Timeout: timedOut})
+	oom := memEvents != "" && oomKills(memEvents) > oomBefore
+	return write(Status{Exit: code, Timeout: timedOut, OOMKill: oom})
 }

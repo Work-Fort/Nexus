@@ -135,8 +135,8 @@ func (s *Service) UsageIntervals(ctx context.Context, q UsageQuery) (*UsageExpor
 		return nil, err
 	}
 	var problems []string
-	if q.Lane != "" && q.Lane != domain.UsageMainLane && q.Lane != domain.LaneBackground {
-		problems = append(problems, `lane: "main" or "background"`)
+	if q.Lane != "" && q.Lane != domain.UsageMainLane && q.Lane != domain.LaneBackground && q.Lane != domain.LaneBuild {
+		problems = append(problems, `lane: "main", "background" or "build"`)
 	}
 	if q.Limit < 0 || q.Offset < 0 {
 		problems = append(problems, "limit and offset: not negative")

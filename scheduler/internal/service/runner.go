@@ -35,7 +35,10 @@ type Runner struct {
 	pauseCh  chan struct{} // a pause of the running job was asked for or withdrawn
 	changes  *Changes
 	// bg is the background lane: the jobs that run beside the main job (see background.go).
-	bg *backgroundLane
+	// bl is the build lane (nil without builds; see build.go), builds its state.
+	bg     *backgroundLane
+	bl     *backgroundLane
+	builds *buildState
 
 	mu  sync.Mutex
 	cur domain.QueueState // CurrentJob, CurrentState, CurrentStep, CurrentSince only
@@ -126,12 +129,16 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	}
 	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps, probe: d.Probe,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
-		peerLine: d.Peers, bg: newBackgroundLane(), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
+		peerLine: d.Peers, bg: newBackgroundLane(domain.LaneBackground), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
 	r.led.onClose = func(iv domain.UsageInterval) {
 		if iv.EndMS != nil && *iv.EndMS > iv.StartMS {
 			lane := iv.Lane
 			r.rec.LaneTime(iv.Machine, lane, string(domain.ClassOf(iv.Kind)), iv.Kind, float64(*iv.EndMS-iv.StartMS)/1000)
 		}
+	}
+	if cfg.Policy.Builds != nil {
+		r.bl = newBackgroundLane(domain.LaneBuild)
+		r.builds = newBuildState(cfg, d, r)
 	}
 	r.led.energy = newEnergySampler(d.Energy, d.Store, cfg.MachineName, cfg.Now, cfg.Usage.EnergySample, cfg.Usage.EnergyTimeout, d.Log)
 	if r.led.energy != nil {
@@ -147,6 +154,7 @@ func (r *Runner) wake() {
 	default:
 	}
 	r.bg.wakeLoop()
+	r.bl.wakeLoop()
 }
 
 func (r *Runner) pauseWake() {
@@ -157,7 +165,7 @@ func (r *Runner) pauseWake() {
 }
 
 func (r *Runner) cancel(id string) {
-	if r.bg.cancel(id) {
+	if r.bg.cancel(id) || r.bl.cancel(id) {
 		return
 	}
 	select {
@@ -174,6 +182,7 @@ func (r *Runner) snapshot() domain.QueueState {
 		q.ElapsedSeconds = time.Since(*q.CurrentSince).Round(time.Second).Seconds()
 	}
 	q.Background = r.bg.snapshot()
+	q.Builds = r.bl.snapshot()
 	return q
 }
 
@@ -267,7 +276,7 @@ func (r *Runner) Run(ctx context.Context) {
 	if rep := usageBackfillOnce(work, r.store, r.cfg.Usage, r.cfg.MachineName, r.bgSlots(), r.now(), r.log); rep != nil {
 		r.led.adopt = rep.Open
 	}
-	r.led.Start(work, r.bgSlots())
+	r.led.Start(work, r.bgSlots(), r.buildSlots())
 	defer r.led.Stop(work)
 	// The helper goroutines use the store; Run returns only after they have, so the caller
 	// can close the store as soon as Run returns. (Deferred after led.Stop: runs before it.)
@@ -298,7 +307,14 @@ func (r *Runner) Run(ctx context.Context) {
 	// The background lane starts before a taken-over main job runs: runJob returns only when
 	// that job ends, and the lane must not wait for it.
 	bgDone := make(chan struct{})
-	go func() { defer close(bgDone); r.bgLoop(ctx, work) }()
+	go func() { defer close(bgDone); r.bgLoop(ctx, work, r.bg) }()
+	blDone := make(chan struct{})
+	if r.bl != nil {
+		r.buildStartup(work) // what an earlier daemon left in the workspace root, before a build starts
+		go func() { defer close(blDone); r.bgLoop(ctx, work, r.bl) }()
+	} else {
+		close(blDone)
+	}
 	if job != nil {
 		if err := r.runJob(ctx, work, job, true); err != nil {
 			r.halt(work, err)
@@ -327,10 +343,12 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 	}
 	<-bgDone
+	<-blDone
 	if r.res != nil {
 		r.res.wait()
 	}
 	r.bg.wait() // background jobs end (their steps are stopped or left) before the restore
+	r.bl.wait()
 	if r.left.Load() {
 		r.log.Info("runner stopped; the running step is left for the next daemon to take over")
 		return
@@ -1128,6 +1146,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			rec.GPU.Applied = applied
 		}
 		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: tool.Env, LogPath: rec.Log, MaxSeconds: int(limit * 60)}
+		if job.Spec.IsBuild() && !r.buildCommand(job, i, &cmd) {
+			rec.Error = domain.CodeBuildProfileGone
+			job.Run.ErrorDetail = "the build profile or its step is no longer in the configuration"
+			return finish(domain.OutcomeFailed)
+		}
 		if r.steps.Detached() {
 			// what finds the step again is stored before it starts
 			cmd.Name = fmt.Sprintf("nexus-step-%s-%d-r%d", job.ID, i+1, job.Run.Resumes+rec.Resumes)
@@ -1268,6 +1291,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			_ = r.stallCheck(work, job, rec, 0)
 			code := proc.ExitCode()
 			rec.Exit = &code
+			if code != 0 && job.Spec.IsBuild() && oomKilled(proc) {
+				rec.Error = domain.CodeClaimExceeded
+				job.Run.ErrorDetail = fmt.Sprintf("a step used more memory than the %d GiB the build claims and was killed", job.Spec.Build.MemoryGiB)
+				return finish(domain.OutcomeFailed)
+			}
 			if code == 0 {
 				if !r.passGate(work, job, i) {
 					return finish(domain.OutcomeFailed)
@@ -1763,6 +1791,9 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	}
 	if job.Run.ErrorDetail != "" {
 		body["error_detail"] = job.Run.ErrorDetail
+	}
+	if b := job.Run.Build; b != nil {
+		body["build"] = map[string]any{"commit": b.Commit, "artifacts": len(b.Artifacts), "artifact_bytes": b.ArtifactBytes}
 	}
 	if j := job.Run.Journal; j != nil {
 		counts := map[string]any{}

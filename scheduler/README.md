@@ -1345,6 +1345,52 @@ are the daemon user's own git and ssh setup: nexus never stores or sends a secre
 the commands download (crates, say) is theirs; `--locked` in the profile is the operator's
 control. Build logs and artifact names come from the repository, so ntfy never carries them.
 
+### What the runner does with a build
+
+Up to `builds.slots` builds run at once, beside the main lane and the background lane, in the
+queue's order (priority, then submit order). Each:
+
+1. **Takes a workspace** under `workspace_root`, which must be on a tmpfs (else the job fails
+   with `workspace_not_ram` before anything runs). With `keep_workspaces` (the default) a kept
+   workspace of the same profile and repository that no build uses is taken (`run.build.reused`),
+   so its checkout and build output make the build incremental; otherwise a new one
+   (`PROFILE--REPO`, then `.2`, `.3`, ...). Two builds never share one.
+2. **Fetches the commit** (the first step, `01-fetch`): `git init` once, `git fetch --depth 1
+   --no-tags -- URL REF` with only the https and ssh transports allowed (and a local path only
+   for a URL from the profile's `repos`), never a prompt for a password, and `git checkout
+   --force --detach`: tracked files follow the commit, untracked build output stays. A full
+   commit id must come out as asked. git's output is the step's log; the commit is
+   `run.build.commit`. A fetch that fails ends the job with `fetch_failed`.
+3. **Runs the profile's steps** (`02-NAME`, ...) in the workspace, as steps run (the step log,
+   the time limit, cancel, pause, the memory guard, the takeover after a restart), with the
+   profile's environment and behind its `wrapper`. With `runner.step_launch` systemd each step
+   is a transient unit with `MemoryMax` (the claim), `MemorySwapMax=0`, `CPUWeight`
+   (`cpu_weight`, `idle` by default) and `IOWeight` (`io_weight`, 10): the kernel charges the
+   workspace's tmpfs pages to the unit that writes them, so one limit holds the RAM disk and
+   the build together, and the build yields the processors and the disk to everything else.
+   A step the kernel kills for passing the limit fails the job with `claim_exceeded`; nothing
+   else is touched. Without systemd units the daemon warns at start that claims and weights are
+   counted, not enforced. A step that fails ends the job (`step_failed`); the later steps are
+   skipped.
+4. **Keeps the artifacts**: every glob of the profile must match at least one regular file
+   inside the workspace; each is copied to `artifacts/` in the job's results directory with its
+   size and sha256 (`run.build.artifacts`, `run.build.artifact_bytes`). A glob that matches
+   nothing, a symbolic link anywhere on a path, a file over `max_artifact_mib` or a job over
+   `max_job_artifacts_mib` fails the job with `artifacts_failed` and keeps none; what went
+   wrong is in `artifacts.log` in the results directory.
+5. **Gives the workspace back**: kept for the next build of the repository, or removed (with
+   `keep_workspaces: false`, or when the fetch failed). The `job done` and `job failed` posts
+   have `lane: build` and `build`: the commit, the number of artifacts and their bytes; never a
+   name or a line of output.
+
+A build that is paused frees its slot; its workspace may then go to another build, and a build
+that finds its workspace gone when it starts again begins again with the fetch. A build whose
+daemon restarted is taken over like a background job (its running step is found again); one
+whose step is gone runs it again. At start, with `keep_workspaces: false`, the daemon removes
+every workspace no running build holds. A profile that is gone from the configuration fails its
+jobs with `build_profile_gone`. A reservation with `--hold-background` holds the build lane too.
+The usage ledger has a `build` lane with one slot per `builds.slots`.
+
 ### Quiet jobs
 
 A job with `"quiet": true` (the default for the lanes in `builds.quiet_lanes`; a job may say

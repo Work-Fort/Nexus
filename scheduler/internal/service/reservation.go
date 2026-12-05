@@ -366,7 +366,7 @@ func (r *Runner) nextStartable(ctx context.Context, lane, key string, rv *domain
 		return nil, err
 	}
 	for _, c := range jobs {
-		if (rv != nil && (c.Owner != rv.Owner || lane == domain.LaneBackground && !rv.HoldBackground)) || r.startBlocked(ctx, c) {
+		if (rv != nil && c.Owner != rv.Owner && (lane == domain.LaneMain || rv.HoldBackground)) || r.startBlocked(ctx, c) {
 			continue
 		}
 		return c, nil
@@ -375,7 +375,7 @@ func (r *Runner) nextStartable(ctx context.Context, lane, key string, rv *domain
 }
 
 func (r *Runner) nextAllowedPlain(ctx context.Context, lane, key string, rv *domain.Reservation) (*domain.Job, error) {
-	if rv == nil || (lane == domain.LaneBackground && !rv.HoldBackground) {
+	if rv == nil || (lane != domain.LaneMain && !rv.HoldBackground) {
 		return r.store.NextPending(ctx, lane, key)
 	}
 	jobs, err := r.store.PendingInOrder(ctx, lane, key)

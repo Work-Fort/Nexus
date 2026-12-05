@@ -247,9 +247,14 @@ func (s *Service) UsageSummary(ctx context.Context, q UsageSummaryQuery) (*Usage
 		machines[s.cfg.MachineName] = true
 	}
 	maxSlot := map[string]int{}
+	maxBuildSlot := map[string]int{} // build slots, kept apart from the background ones
 	for _, iv := range ivs {
 		machines[iv.Machine] = true
-		maxSlot[iv.Machine] = max(maxSlot[iv.Machine], iv.Slot)
+		if iv.Lane == domain.LaneBuild {
+			maxBuildSlot[iv.Machine] = max(maxBuildSlot[iv.Machine], iv.Slot)
+		} else {
+			maxSlot[iv.Machine] = max(maxSlot[iv.Machine], iv.Slot)
+		}
 	}
 	var names []string
 	for m := range machines {
@@ -262,6 +267,13 @@ func (s *Service) UsageSummary(ctx context.Context, q UsageSummaryQuery) (*Usage
 			n = s.cfg.Policy.BackgroundSlots
 		}
 		return max(n, maxSlot[machine])
+	}
+	buildSlotsOf := func(machine string) int {
+		n := 0
+		if b := s.cfg.Policy.Builds; b != nil {
+			n = max(b.Slots, 1)
+		}
+		return max(n, maxBuildSlot[machine])
 	}
 	type key struct {
 		machine, lane string
@@ -385,10 +397,15 @@ func (s *Service) UsageSummary(ctx context.Context, q UsageSummaryQuery) (*Usage
 	lanes := func(m map[key]*acc, idx int, p period) []UsageLaneStat {
 		var out []UsageLaneStat
 		for _, mc := range names {
-			for _, ln := range []string{domain.UsageMainLane, domain.LaneBackground} {
+			for _, ln := range []string{domain.UsageMainLane, domain.LaneBackground, domain.LaneBuild} {
 				slots := 1
-				if ln == domain.LaneBackground {
+				switch ln {
+				case domain.LaneBackground:
 					slots = slotsOf(mc)
+				case domain.LaneBuild:
+					if slots = buildSlotsOf(mc); slots == 0 {
+						continue // no builds here: no build lane in the report
+					}
 				}
 				a := m[key{mc, ln, idx}]
 				if a == nil {

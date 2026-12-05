@@ -35,14 +35,17 @@ func (r *Runner) mainSig() laneSig {
 // pauseKey is the setting that holds the pause asked for a job. The main lane runs one job,
 // so it has one; each background job has its own.
 func pauseKey(job *domain.Job) string {
-	if job.Spec.LaneName() == domain.LaneBackground {
+	if job.Spec.LaneName() != domain.LaneMain {
 		return keyJobPause + ".bg." + job.ID
 	}
 	return keyJobPause
 }
 
-// backgroundLane holds the background jobs that work now.
+// backgroundLane holds the jobs of a lane beside the main one that work now: the background
+// lane, or the build lane (see build.go), which works the same way with its own slots, its
+// admission by memory claim and its own run of a job.
 type backgroundLane struct {
+	lane    string
 	mu      sync.Mutex
 	runs    map[string]*bgRun
 	wake    chan struct{}
@@ -65,12 +68,15 @@ type bgRun struct {
 	pause     chan struct{}
 }
 
-func newBackgroundLane() *backgroundLane {
-	return &backgroundLane{runs: map[string]*bgRun{}, wake: make(chan struct{}, 1), changes: newChanges()}
+func newBackgroundLane(lane string) *backgroundLane {
+	return &backgroundLane{lane: lane, runs: map[string]*bgRun{}, wake: make(chan struct{}, 1), changes: newChanges()}
 }
 
 // wakeLoop tells the lane's loop that a slot may be free or a job has arrived.
 func (b *backgroundLane) wakeLoop() {
+	if b == nil {
+		return
+	}
 	select {
 	case b.wake <- struct{}{}:
 	default:
@@ -104,6 +110,9 @@ func (b *backgroundLane) remove(id string) {
 
 // slotOf is the slot of a running background job, 0 when it holds none.
 func (b *backgroundLane) slotOf(id string) int {
+	if b == nil {
+		return 0
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if run, ok := b.runs[id]; ok {
@@ -130,6 +139,9 @@ func (b *backgroundLane) freeSlots(n int) []int {
 }
 
 func (b *backgroundLane) has(id string) bool {
+	if b == nil {
+		return false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	_, ok := b.runs[id]
@@ -137,6 +149,9 @@ func (b *backgroundLane) has(id string) bool {
 }
 
 func (b *backgroundLane) count() int {
+	if b == nil {
+		return 0
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return len(b.runs)
@@ -144,6 +159,9 @@ func (b *backgroundLane) count() int {
 
 // cancel passes a cancel to a running background job; false when the job does not run here.
 func (b *backgroundLane) cancel(id string) bool {
+	if b == nil {
+		return false
+	}
 	b.mu.Lock()
 	run, ok := b.runs[id]
 	b.mu.Unlock()
@@ -157,6 +175,9 @@ func (b *backgroundLane) cancel(id string) bool {
 }
 
 func (b *backgroundLane) pauseWake(id string) {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	run, ok := b.runs[id]
 	b.mu.Unlock()
@@ -197,6 +218,9 @@ func (b *backgroundLane) sig(run *bgRun) laneSig {
 
 // snapshot lists the background jobs that work now, oldest first.
 func (b *backgroundLane) snapshot() []domain.BackgroundRun {
+	if b == nil {
+		return nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.runs) == 0 {
@@ -222,7 +246,11 @@ func (b *backgroundLane) snapshot() []domain.BackgroundRun {
 }
 
 // wait returns once every background job has ended.
-func (b *backgroundLane) wait() { b.wg.Wait() }
+func (b *backgroundLane) wait() {
+	if b != nil {
+		b.wg.Wait()
+	}
+}
 
 // bgSlots is how many background jobs may run at once (limits.background_slots).
 func (r *Runner) bgSlots() int {
@@ -232,17 +260,25 @@ func (r *Runner) bgSlots() int {
 	return 1
 }
 
-// bgLoop starts background jobs as slots free up and the queue has work, until ctx ends.
-func (r *Runner) bgLoop(ctx, work context.Context) {
+// slotsOf is how many jobs of a lane beside the main one may run at once.
+func (r *Runner) slotsOf(b *backgroundLane) int {
+	if b.lane == domain.LaneBuild {
+		return r.buildSlots()
+	}
+	return r.bgSlots()
+}
+
+// bgLoop starts a lane's jobs as slots free up and the queue has work, until ctx ends.
+func (r *Runner) bgLoop(ctx, work context.Context, b *backgroundLane) {
 	idle := r.cfg.IdlePoll
 	if idle <= 0 {
 		idle = 5 * time.Second
 	}
 	for ctx.Err() == nil {
-		r.bgStart(ctx, work)
+		r.bgStart(ctx, work, b)
 		t := time.NewTimer(idle)
 		select {
-		case <-r.bg.wake:
+		case <-b.wake:
 		case <-t.C:
 		case <-ctx.Done():
 		}
@@ -254,7 +290,7 @@ func (r *Runner) bgLoop(ctx, work context.Context) {
 // are taken over, or recovered, as the main lane does it. While the queue is paused or
 // halted nothing new starts; otherwise paused jobs asked to go on run again, and pending
 // jobs start while slots are free.
-func (r *Runner) bgStart(ctx, work context.Context) {
+func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
 	// This lane runs while a job works in the main lane, so it also sees to the
 	// reservation's deadline.
 	rv, err := r.resv.current(work)
@@ -265,32 +301,32 @@ func (r *Runner) bgStart(ctx, work context.Context) {
 	_, paused, _ := r.store.GetSetting(work, keyPaused)
 	_, halted, _ := r.store.GetSetting(work, keyHalted)
 	stopped := paused || halted
-	for _, slot := range r.bg.freeSlots(r.bgSlots()) {
-		r.ledIdleSlot(slot, paused, halted, rv, false)
+	for _, slot := range b.freeSlots(r.slotsOf(b)) {
+		r.ledIdleSlot(b.lane, slot, paused, halted, rv, false)
 	}
-	r.bgUnfinished(ctx, work, stopped)
+	r.bgUnfinished(ctx, work, b, stopped)
 	if stopped {
-		r.log.Debug("background lane held; no background job starts", "paused", paused, "halted", halted)
+		r.log.Debug("lane held; no job starts in it", "lane", b.lane, "paused", paused, "halted", halted)
 		return
 	}
-	r.bgPaused(ctx, work, rv)
-	r.bgPending(ctx, work, rv)
+	r.bgPaused(ctx, work, b, rv)
+	r.bgPending(ctx, work, b, rv)
 }
 
 // bgUnfinished takes over or recovers the background jobs an earlier daemon left active.
-func (r *Runner) bgUnfinished(ctx, work context.Context, stopped bool) {
+func (r *Runner) bgUnfinished(ctx, work context.Context, b *backgroundLane, stopped bool) {
 	active, _, err := r.store.ListJobs(work, domain.JobFilter{
-		States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting}, Lane: domain.LaneBackground, Limit: 50})
+		States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting}, Lane: b.lane, Limit: 50})
 	if err != nil {
 		r.log.Error("list background jobs", "error", errText(err))
 		return
 	}
 	for _, job := range active {
-		if r.bg.has(job.ID) || r.bg.count() >= r.bgSlots() {
+		if b.has(job.ID) || b.count() >= r.slotsOf(b) {
 			continue
 		}
 		if att := r.bgAttach(work, job); att != nil {
-			r.bgSpawn(ctx, work, job, att, bgTakeOver)
+			r.bgSpawn(ctx, work, b, job, att, bgTakeOver)
 			continue
 		}
 		if stopped {
@@ -308,7 +344,7 @@ func (r *Runner) bgUnfinished(ctx, work context.Context, stopped bool) {
 			}
 			continue
 		}
-		r.bgSpawn(ctx, work, job, nil, bgRecovered)
+		r.bgSpawn(ctx, work, b, job, nil, bgRecovered)
 	}
 }
 
@@ -372,7 +408,7 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 	case job.Run.Resumes >= r.cfg.MaxResumes:
 		final, code = domain.JobFailed, domain.CodeTooManyResumes
 	case cur >= 0 && (job.Run.Steps[cur].Outcome == domain.OutcomeRunning || job.Run.Steps[cur].Outcome == domain.OutcomeInterrupted) &&
-		!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable:
+		!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable && !job.Spec.IsBuild(): // a build's step is run again
 		final, code = domain.JobFailed, domain.CodeNotResumable
 	}
 	if final >= 0 {
@@ -392,14 +428,14 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 
 // bgPaused finishes the paused background jobs cancelled meanwhile, and starts again those
 // asked to resume while slots are free.
-func (r *Runner) bgPaused(ctx, work context.Context, rv *domain.Reservation) {
-	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: domain.LaneBackground, Limit: 50})
+func (r *Runner) bgPaused(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
+	jobs, _, err := r.store.ListJobs(work, domain.JobFilter{States: []domain.JobState{domain.JobPaused}, Lane: b.lane, Limit: 50})
 	if err != nil {
 		r.log.Error("list paused background jobs", "error", errText(err))
 		return
 	}
 	for _, job := range jobs {
-		if r.bg.has(job.ID) {
+		if b.has(job.ID) {
 			continue
 		}
 		if job.CancelRequested {
@@ -418,14 +454,17 @@ func (r *Runner) bgPaused(ctx, work context.Context, rv *domain.Reservation) {
 			}
 			continue
 		}
-		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); !want || r.bg.count() >= r.bgSlots() || (rv != nil && rv.HoldBackground && rv.Owner != job.Owner) {
+		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); !want || b.count() >= r.slotsOf(b) || (rv != nil && rv.HoldBackground && rv.Owner != job.Owner) {
 			continue
 		}
 		if err := r.bgUnpause(work, job); err != nil {
 			r.log.Error("resume background job", "job", job.ID, "error", errText(err))
 			continue
 		}
-		r.bgSpawn(ctx, work, job, nil, bgResumed)
+		if !r.admits(work, b, job) {
+			continue
+		}
+		r.bgSpawn(ctx, work, b, job, nil, bgResumed)
 	}
 }
 
@@ -452,9 +491,9 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 
 // bgPending starts pending background jobs while slots are free. A job is moved to its
 // installing state before it is handed to its goroutine, so it is not picked twice.
-func (r *Runner) bgPending(ctx, work context.Context, rv *domain.Reservation) {
+func (r *Runner) bgPending(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
 	for ctx.Err() == nil {
-		job, err := r.nextAllowed(work, domain.LaneBackground, "", rv)
+		job, err := r.nextAllowed(work, b.lane, "", rv)
 		if errors.Is(err, domain.ErrNotFound) {
 			return
 		}
@@ -462,14 +501,17 @@ func (r *Runner) bgPending(ctx, work context.Context, rv *domain.Reservation) {
 			r.log.Error("next background job", "error", errText(err))
 			return
 		}
-		if n := r.bg.count(); n >= r.bgSlots() {
-			r.log.Debug("background job waits for a free slot", "job", job.ID, "running", n, "slots", r.bgSlots())
+		if n := b.count(); n >= r.slotsOf(b) {
+			r.log.Debug("job waits for a free slot", "lane", b.lane, "job", job.ID, "running", n, "slots", r.slotsOf(b))
 			return
+		}
+		if !r.admits(work, b, job) {
+			return // it waits (for memory, or for a quiet job), and the jobs behind it with it
 		}
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
 			return // cancelled between the query and the start
 		}
-		r.bgSpawn(ctx, work, job, nil, bgNew)
+		r.bgSpawn(ctx, work, b, job, nil, bgNew)
 	}
 }
 
@@ -483,33 +525,41 @@ const (
 	bgTakeOver                // a step an earlier daemon left running, taken over
 )
 
-// bgSpawn runs a background job in a goroutine of its own, registered in the lane.
-func (r *Runner) bgSpawn(ctx, work context.Context, job *domain.Job, att *attachment, mode bgMode) {
-	run := r.bg.add(job)
-	r.bg.wg.Add(1)
+// bgSpawn runs a job of a lane beside the main one in a goroutine of its own, registered in
+// the lane.
+func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *domain.Job, att *attachment, mode bgMode) {
+	run := b.add(job)
+	b.wg.Add(1)
 	slot := run.slot
 	go func() {
 		defer func() {
-			r.bg.remove(job.ID)
+			b.remove(job.ID)
 			if ctx.Err() == nil { // a stop leaves the slot as it is: the ledger's stop records it
 				_, paused, _ := r.store.GetSetting(work, keyPaused)
 				_, halted, _ := r.store.GetSetting(work, keyHalted)
 				rv, _ := r.resv.current(work)
-				r.ledIdleSlot(slot, paused, halted, rv, true)
+				r.ledIdleSlot(b.lane, slot, paused, halted, rv, true)
 			}
-			r.bg.wakeLoop()
-			r.bg.wg.Done()
+			b.wakeLoop()
+			r.wakeBuilds() // a build may wait for this job (a quiet one), or for its memory
+			b.wg.Done()
 		}()
-		if err := r.runBackground(ctx, work, job, run, att, mode); err != nil {
-			r.log.Error("background job stopped", "job", job.ID, "error", errText(err))
+		var err error
+		if b.lane == domain.LaneBuild {
+			err = r.runBuild(ctx, work, b, job, run, att, mode)
+		} else {
+			err = r.runBackground(ctx, work, b, job, run, att, mode)
+		}
+		if err != nil {
+			r.log.Error("job stopped", "lane", b.lane, "job", job.ID, "error", errText(err))
 		}
 	}()
 }
 
 // runBackground takes one background job from its start to its end state. It is runJob
 // without the install and the restore.
-func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *bgRun, att *attachment, mode bgMode) error {
-	sig := r.bg.sig(run)
+func (r *Runner) runBackground(ctx, work context.Context, b *backgroundLane, job *domain.Job, run *bgRun, att *attachment, mode bgMode) error {
+	sig := b.sig(run)
 	if mode == bgNew {
 		now := time.Now().UTC()
 		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
@@ -527,7 +577,7 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 			return err
 		}
 		body := map[string]any{"job": job.ID, "owner": job.Owner, "priority": job.Priority, "steps": len(job.Spec.Steps),
-			"lane": domain.LaneBackground, "resumed": mode != bgNew}
+			"lane": b.lane, "resumed": mode != bgNew}
 		title := "job started "
 		if mode == bgResumed {
 			title = "job resumed "
@@ -537,7 +587,7 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 	r.log.Info("background job running", "job", job.ID, "owner", job.Owner, "mode", mode)
 	if att != nil {
 		r.ledJob(job, domain.UsageStep, att.step)
-		r.led.TakenOver(work, r.led.slotLane(run.slot), job.ID, !att.finished)
+		r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
 	} else {
 		r.ledJob(job, domain.UsageSetup, -1)
 	}
@@ -649,24 +699,36 @@ func (r *Runner) runBackground(ctx, work context.Context, job *domain.Job, run *
 // laneBody adds the lane to the body of a notification about a background job; the main
 // lane's bodies are left as they were.
 func laneBody(body map[string]any, job *domain.Job) map[string]any {
-	if job.Spec.LaneName() == domain.LaneBackground {
-		body["lane"] = domain.LaneBackground
+	if lane := job.Spec.LaneName(); lane != domain.LaneMain {
+		body["lane"] = lane
 	}
 	return body
 }
 
+// sideLane is the lane beside the main one that a job belongs to, nil for a main job (and
+// for a build job on a daemon without builds).
+func (r *Runner) sideLane(job *domain.Job) *backgroundLane {
+	switch job.Spec.LaneName() {
+	case domain.LaneBackground:
+		return r.bg
+	case domain.LaneBuild:
+		return r.bl
+	}
+	return nil
+}
+
 // pauseWakeJob wakes the lane of a job that was asked to pause.
 func (r *Runner) pauseWakeJob(job *domain.Job) {
-	if job.Spec.LaneName() == domain.LaneBackground {
-		r.bg.pauseWake(job.ID)
+	if b := r.sideLane(job); b != nil {
+		b.pauseWake(job.ID)
 		return
 	}
 	r.pauseWake()
 }
 
-// holdsJob reports whether a job's step runs now, in either lane.
+// holdsJob reports whether a job's step runs now, in any lane.
 func (r *Runner) holdsJob(id string) bool {
-	if r.bg.has(id) {
+	if r.bg.has(id) || r.bl.has(id) {
 		return true
 	}
 	return r.snapshot().CurrentJob == id

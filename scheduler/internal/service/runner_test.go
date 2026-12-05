@@ -80,6 +80,11 @@ type env struct {
 	rec     domain.Recorder    // nil: nothing is counted
 	energy  domain.EnergyMeter // nil: no energy is recorded
 	peers   domain.WorkerPeers // nil: no worker
+	// steps: the step runner (nil: the real one); ws and fetcher: the build workspaces and
+	// the fetch (see build_test.go)
+	steps   domain.StepRunner
+	ws      domain.BuildWorkspaces
+	fetcher domain.SourceFetcher
 }
 
 type lockedWriter struct {
@@ -135,8 +140,13 @@ func newEnv(t *testing.T) *env {
 // build makes a new service and runner over the same store, as a daemon restart would.
 func (e *env) build() {
 	log := slog.New(slog.NewTextHandler(&lockedWriter{w: e.logs}, nil))
+	var steps domain.StepRunner = steprun.Runner{}
+	if e.steps != nil {
+		steps = e.steps
+	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
-		Notifier: e.note, Steps: steprun.Runner{}, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers})
+		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
+		Workspaces: e.ws, Fetcher: e.fetcher})
 }
 
 func (e *env) write(name, text string) {

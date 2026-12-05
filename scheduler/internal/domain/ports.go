@@ -200,6 +200,17 @@ type StepCommand struct {
 	Name       string
 	StatusPath string
 	MaxSeconds int
+	// Properties are systemd unit properties (NAME=VALUE) for a launcher that runs the step
+	// as a unit: a build's memory limit and scheduling weights. Another launcher ignores
+	// them. With MemoryMax among them the launcher also records whether the step was killed
+	// for memory (see OOMReporter).
+	Properties []string
+}
+
+// OOMReporter is a StepProcess that can say, once it is done, whether the kernel killed the
+// step for using more memory than its limit.
+type OOMReporter interface {
+	OOMKilled() bool
 }
 
 // StepHandle is what is needed to find a step again after the daemon restarted.

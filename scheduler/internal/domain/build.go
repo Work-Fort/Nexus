@@ -618,3 +618,20 @@ type BuildWorkspaces interface {
 	// more (what was copied is removed).
 	Collect(r ArtifactRequest) ([]Artifact, error)
 }
+
+// BuildRun is what a build job's run record holds about the build.
+type BuildRun struct {
+	// Workspace: the workspace it builds in (its name under builds.workspace_root); Reused:
+	// it held an earlier build's checkout and output.
+	Workspace string `json:"workspace,omitempty"`
+	Reused    bool   `json:"reused,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+	// Artifacts: the files kept, in the job's artifacts directory; ArtifactBytes their sum.
+	Artifacts     []Artifact `json:"artifacts,omitempty"`
+	ArtifactBytes int64      `json:"artifact_bytes,omitempty"`
+	// ArtifactsRemoved: the retention removed the artifacts (the record stays).
+	ArtifactsRemoved bool `json:"artifacts_removed,omitempty"`
+}
+
+// ArtifactsDir is the name of a build job's artifact directory under its results directory.
+const ArtifactsDir = "artifacts"

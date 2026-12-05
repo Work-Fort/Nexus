@@ -70,7 +70,7 @@ func (c UsageConfig) kindOf(job *domain.Job, i int) (kind, source string) {
 func serverOfJob(job *domain.Job) (kind, detail string) {
 	sv := job.Spec.Server
 	switch {
-	case job.Spec.LaneName() == domain.LaneBackground || sv.Any:
+	case job.Spec.LaneName() != domain.LaneMain || sv.Any:
 		return "any", ""
 	case sv.Engine != "":
 		return "engine", sv.Engine
@@ -130,11 +130,12 @@ func (r *Runner) occJob(job *domain.Job, kind string, i int) Occupant {
 // laneOf finds the ledger lane a job's work is in: the main lane, or the slot of a
 // background job. It reports false for a background job that holds no slot.
 func (r *Runner) laneOf(job *domain.Job) (domain.UsageLane, bool) {
-	if job.Spec.LaneName() != domain.LaneBackground {
+	b := r.sideLane(job)
+	if b == nil {
 		return r.led.mainLane(), true
 	}
-	if n := r.bg.slotOf(job.ID); n > 0 {
-		return r.led.slotLane(n), true
+	if n := b.slotOf(job.ID); n > 0 {
+		return r.led.slotLaneOf(b.lane, n), true
 	}
 	return domain.UsageLane{}, false
 }
@@ -211,7 +212,7 @@ func (r *Runner) ledMachineWork(kind, detail string) {
 
 // ledIdleSlot records that a background slot has no job. Without force a slot a job holds
 // is left alone.
-func (r *Runner) ledIdleSlot(slot int, paused, halted bool, rv *domain.Reservation, force bool) {
+func (r *Runner) ledIdleSlot(lane string, slot int, paused, halted bool, rv *domain.Reservation, force bool) {
 	kind := domain.UsageIdleEmpty
 	switch {
 	case halted:
@@ -223,8 +224,8 @@ func (r *Runner) ledIdleSlot(slot int, paused, halted bool, rv *domain.Reservati
 	}
 	o := Occupant{Kind: kind, ServerKind: "any"}
 	if force {
-		r.led.Enter(r.led.slotLane(slot), o)
+		r.led.Enter(r.led.slotLaneOf(lane, slot), o)
 	} else {
-		r.led.Idle(r.led.slotLane(slot), o)
+		r.led.Idle(r.led.slotLaneOf(lane, slot), o)
 	}
 }

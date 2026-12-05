@@ -144,6 +144,10 @@ type Deps struct {
 	Peers domain.WorkerPeers
 	// TierPeers reads a peer's models for a peer source (disk.tiering.sources); nil: none.
 	TierPeers domain.TierPeers
+	// Workspaces and Fetcher: the build workspaces and the fetch of a build's commit
+	// (needed when the policy has builds).
+	Workspaces domain.BuildWorkspaces
+	Fetcher    domain.SourceFetcher
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -220,6 +224,9 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		r.wk = newWorkers(r, d.Peers)
 	}
 	r.bg.changes = changes
+	if r.bl != nil {
+		r.bl.changes = changes
+	}
 	r.res = newResourceSet(r)
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
@@ -1000,8 +1007,8 @@ func Summarize(j *domain.Job) JobSummary {
 	if j.Spec.Server.Any {
 		s.Server = "any"
 	}
-	if j.Spec.LaneName() == domain.LaneBackground {
-		s.Lane = domain.LaneBackground
+	if lane := j.Spec.LaneName(); lane != domain.LaneMain {
+		s.Lane = lane
 	}
 	for _, rec := range j.Run.Steps {
 		if rec.Final() {

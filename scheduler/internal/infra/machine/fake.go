@@ -717,3 +717,12 @@ func (m *Fake) fakeEngineCat(argv []string) {
 		}
 	}
 }
+
+// FakeIsRAM is the fake machine's answer to whether a build workspace root is on a RAM
+// disk: yes, unless the file "not_ram" is in the fake directory.
+func FakeIsRAM(fakeRoot string) func(string) (bool, error) {
+	return func(string) (bool, error) {
+		_, err := os.Stat(filepath.Join(fakeRoot, "not_ram"))
+		return err != nil, nil
+	}
+}

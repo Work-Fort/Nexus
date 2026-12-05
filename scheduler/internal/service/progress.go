@@ -315,9 +315,9 @@ func (s *Service) releasePaused(ctx context.Context, job *domain.Job, mode strin
 		res.Step = p.Step
 	}
 	switch {
-	case lane == domain.LaneBackground:
+	case lane != domain.LaneMain:
 		res.Already = true
-		res.Message = "the job is already paused and a background job holds no server: nothing to release; " + domain.PauseMessage(lane, domain.ServerYield)
+		res.Message = "the job is already paused and a " + lane + " job holds no server: nothing to release; " + domain.PauseMessage(lane, domain.ServerYield)
 		return res, nil
 	case job.Run.Pause != nil && job.Run.Pause.Server == domain.ServerYield:
 		res.Already = true
