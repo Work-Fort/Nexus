@@ -18,8 +18,8 @@ import (
 
 // ClusterPeers is a head's line to its members' daemons (their peers.list URLs).
 type ClusterPeers interface {
-	// MemberClaims asks what the job would claim on the member and the room it has; a
-	// *PeerRefusal when the member refuses the job.
+	// MemberClaims asks what the job would claim on the member and the room it has (doc nil:
+	// the room alone); a *PeerRefusal when the member refuses the job.
 	MemberClaims(ctx context.Context, member string, doc []byte) (ClaimsView, error)
 	// Admit places the job on the member; an *AdmitRefusal when it cannot start it now.
 	Admit(ctx context.Context, member string, req AdmitRequest) (Admitted, error)
@@ -259,4 +259,37 @@ func (p *PlaceSpec) MemberDoc(id string) []byte {
 	doc["id"], _ = json.Marshal(id)
 	out, _ := json.Marshal(doc)
 	return out
+}
+
+// ClusterState is a head's cluster as its queue answer shows it.
+type ClusterState struct {
+	Members []MemberStatus `json:"members"`
+	// Unplaced: the jobs waiting for a member, in the order they are offered; Placed: those on
+	// a member now.
+	Unplaced []ClusterEntry `json:"unplaced"`
+	Placed   []ClusterEntry `json:"placed"`
+}
+
+// MemberStatus is a member as the head last read it: up, and its claims answer, or why it
+// could not be read.
+type MemberStatus struct {
+	Name   string      `json:"name"`
+	Up     bool        `json:"up"`
+	Error  string      `json:"error,omitempty"`
+	Claims *ClaimsView `json:"claims,omitempty"`
+	At     *time.Time  `json:"at,omitempty"`
+}
+
+// ClusterEntry is one job of a head's cluster queue.
+type ClusterEntry struct {
+	ID          string `json:"id"`
+	Owner       string `json:"owner"`
+	Priority    int    `json:"priority"`
+	Lane        string `json:"lane"`
+	Member      string `json:"member,omitempty"`
+	MemberJob   string `json:"member_job,omitempty"`
+	MemberState string `json:"member_state,omitempty"`
+	MemberStep  string `json:"member_step,omitempty"`
+	Waiting     string `json:"waiting,omitempty"`
+	Placements  int    `json:"placements,omitempty"`
 }

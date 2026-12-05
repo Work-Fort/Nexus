@@ -15,9 +15,13 @@ import (
 
 var _ domain.ClusterPeers = (*Client)(nil)
 
-// MemberClaims asks a member what the job doc would claim there and what room it has.
+// MemberClaims asks a member what the job doc would claim there and what room it has (with a
+// nil doc, the room alone).
 func (c *Client) MemberClaims(ctx context.Context, member string, doc []byte) (domain.ClaimsView, error) {
 	var v domain.ClaimsView
+	if doc == nil { // the room alone
+		return v, c.clusterJSON(ctx, member, http.MethodGet, "/v1/claims", nil, &v)
+	}
 	err := c.clusterJSON(ctx, member, http.MethodPost, "/v1/claims", doc, &v)
 	return v, err
 }

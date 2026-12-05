@@ -23,19 +23,18 @@ import (
 
 // clusterHead is the head's side: its line to the members and its loop's wake-up.
 type clusterHead struct {
-	peers domain.ClusterPeers
-	set   *domain.ClusterSettings
-	wake  chan struct{}
-	// misses counts the polls a member did not answer, by member (reset when it answers).
-	mu     sync.Mutex
-	misses map[string]int
+	peers   domain.ClusterPeers
+	set     *domain.ClusterSettings
+	wake    chan struct{}
+	mu      sync.Mutex
+	members map[string]domain.MemberStatus // as the last pass read them
 }
 
 func newClusterHead(set *domain.ClusterSettings, peers domain.ClusterPeers) *clusterHead {
 	if !set.Head() || peers == nil {
 		return nil
 	}
-	return &clusterHead{peers: peers, set: set, wake: make(chan struct{}, 1), misses: map[string]int{}}
+	return &clusterHead{peers: peers, set: set, wake: make(chan struct{}, 1), members: map[string]domain.MemberStatus{}}
 }
 
 func (h *clusterHead) poke() {
@@ -69,6 +68,7 @@ func (r *Runner) clusterRun(ctx, work context.Context) {
 // clusterPass is one turn of the loop: the placed jobs first (their state, a cancel to pass
 // on, a build to place again), then the jobs waiting to be placed.
 func (r *Runner) clusterPass(work context.Context) {
+	r.clusterLook(work)
 	r.clusterMirror(work)
 	jobs, err := r.store.PendingInOrder(work, domain.LaneCluster, "")
 	if err != nil {
@@ -254,4 +254,66 @@ func (s *Service) PlacedOn(ctx context.Context, id string) (member, job string, 
 		return "", "", false
 	}
 	return j.Run.Cluster.Member, j.Run.Cluster.MemberJob, true
+}
+
+// clusterLook reads every member's room for the head's page (GET /v1/claims).
+func (r *Runner) clusterLook(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, m := range r.head.set.Members {
+		wg.Go(func() {
+			c, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			v, err := r.head.peers.MemberClaims(c, m, nil)
+			now := time.Now().UTC()
+			st := domain.MemberStatus{Name: m, Up: err == nil, At: &now}
+			if err != nil {
+				st.Error = strings.Join(strings.Fields(err.Error()), " ")
+			} else {
+				st.Claims = &v
+			}
+			r.head.mu.Lock()
+			r.head.members[m] = st
+			r.head.mu.Unlock()
+		})
+	}
+	wg.Wait()
+}
+
+// clusterState is the head's cluster for its queue answer.
+func (s *Service) clusterState(ctx context.Context) *domain.ClusterState {
+	h := s.runner.head
+	if h == nil {
+		return nil
+	}
+	st := &domain.ClusterState{Members: []domain.MemberStatus{}, Unplaced: []domain.ClusterEntry{}, Placed: []domain.ClusterEntry{}}
+	h.mu.Lock()
+	for _, m := range h.set.Members {
+		cm, ok := h.members[m]
+		if !ok {
+			cm = domain.MemberStatus{Name: m}
+		}
+		st.Members = append(st.Members, cm)
+	}
+	h.mu.Unlock()
+	entry := func(j *domain.Job) domain.ClusterEntry {
+		e := domain.ClusterEntry{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Lane: j.Spec.Place.Lane}
+		if c := j.Run.Cluster; c != nil {
+			e.Member, e.MemberJob, e.MemberState, e.MemberStep, e.Waiting, e.Placements = c.Member, c.MemberJob, c.MemberState, c.MemberStep, c.Waiting, c.Placements
+			if c.Unknown {
+				e.MemberState = "unknown"
+			}
+		}
+		return e
+	}
+	if pending, err := s.store.PendingInOrder(ctx, domain.LaneCluster, ""); err == nil {
+		for _, j := range pending {
+			st.Unplaced = append(st.Unplaced, entry(j))
+		}
+	}
+	if placed, _, err := s.store.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{domain.JobInstalling, domain.JobRunning}, Lane: domain.LaneCluster, Limit: 100}); err == nil {
+		for _, j := range placed {
+			st.Placed = append(st.Placed, entry(j))
+		}
+	}
+	return st
 }

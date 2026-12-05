@@ -29,3 +29,9 @@ export function switchMachine(name: string) {
   if (url.hash.startsWith("#/job/") || url.hash === "#/machines") url.hash = "#/";
   location.assign(url.toString());
 }
+
+// memberJobHref: a cluster member's job, shown through this daemon's peer proxy (a head's
+// members are its peers).
+export function memberJobHref(member: string, id: string): string {
+  return `${location.pathname}?machine=${encodeURIComponent(member)}#/job/${encodeURIComponent(id)}`;
+}

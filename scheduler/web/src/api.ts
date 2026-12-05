@@ -303,6 +303,78 @@ export interface MemoryClaims {
   builds_pool_gib?: number;
 }
 
+// A machine's room for one more job, as GET /v1/claims answers (a head shows its members').
+export interface PoolRoom {
+  limit_gib: number;
+  claimed_gib: number;
+  free_gib: number;
+}
+export interface ClaimsView {
+  machine: string;
+  memory?: MemoryClaims;
+  models?: PoolRoom;
+  builds?: PoolRoom;
+  builds_running: number;
+  build_slots: number;
+  builds_held?: string;
+  pending: Record<string, number>;
+  main_busy?: string;
+  paused: boolean;
+  halted?: string;
+}
+
+// A cluster head's members and its jobs to place (QueueState.cluster).
+export interface MemberStatus {
+  name: string;
+  up: boolean;
+  error?: string;
+  claims?: ClaimsView;
+  at?: string;
+}
+export interface ClusterEntry {
+  id: string;
+  owner: string;
+  priority: number;
+  lane: string; // the lane it runs in on a member
+  member?: string;
+  member_job?: string;
+  member_state?: string; // "unknown" while the member does not answer
+  member_step?: string;
+  waiting?: string; // why it is not placed yet
+  placements?: number;
+}
+export interface ClusterState {
+  members: MemberStatus[];
+  unplaced: ClusterEntry[];
+  placed: ClusterEntry[];
+}
+
+// A head's record of a placed job (run.cluster).
+export interface ClusterRun {
+  member?: string;
+  member_job?: string;
+  member_state?: string;
+  member_error?: string;
+  member_step?: string;
+  steps_done?: number;
+  steps?: number;
+  reason?: string;
+  placed_at?: string;
+  unknown?: boolean;
+  waiting?: string;
+  placements?: number;
+  retries?: number;
+  history?: { member: string; member_job: string; state: string; error?: string }[];
+}
+export interface PlaceSpec {
+  selector?: string;
+  lane: string;
+}
+export interface PlacedBy {
+  head: string;
+  job: string;
+}
+
 // A build job's build block, as stored.
 export interface BuildSpec {
   profile: string;
@@ -569,6 +641,7 @@ export interface QueueState {
   builds_waiting?: BackgroundWait[];
   builds_held?: string; // why the build lane holds its pending builds: "quiet job X", "memory", "main job X waits for memory"
   memory?: MemoryClaims; // what is claimed of the machine's memory (with a memory block)
+  cluster?: ClusterState; // on a cluster head: its members and its jobs to place
   artifacts_enabled?: boolean; // the daemon serves build artifacts (builds.serve_artifacts)
   gpu_clocks?: GpuQueue;
   resources?: ResourceStatus[]; // the resources tools may require; absent when none is configured
@@ -673,6 +746,7 @@ export interface JobDetail {
     staging?: Staging; // set while the job's models are prepared (retired and staged) before its server starts
     moves?: ModelMove[]; // the models moved for this job
     build?: BuildRun; // a build job's workspace, commit and artifacts
+    cluster?: ClusterRun; // on a cluster head: where the placed job runs, or why it waits
   };
   spans: { step: string; name: string; data: unknown }[];
 }

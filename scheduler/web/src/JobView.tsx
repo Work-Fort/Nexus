@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
-import { api, ApiError, type BuildSpec, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type RenderResult } from "./api";
+import { api, ApiError, type BuildSpec, type ClusterRun, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type PlacedBy, type PlaceSpec, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
+import { memberJobHref } from "./machine";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
@@ -118,6 +119,11 @@ export function JobView(props: { id: string }) {
 
   // a job that runs on an engine (a server other than Gufo): its name, from the record once it ran
   const build = () => (job()?.spec as { build?: BuildSpec } | undefined)?.build;
+  // on a cluster head, a job it places on a member; on a member, the head that placed it
+  const place = () => (job()?.spec as { place?: PlaceSpec } | undefined)?.place;
+  const placedBy = () => (job()?.spec as { placed_by?: PlacedBy } | undefined)?.placed_by;
+  // a job with no model server here: a build, or a head's job that runs on a member
+  const serverless = () => !!build() || !!place();
   const engine = () => job()?.run.engine || ((job()?.spec.server as { engine?: string } | undefined)?.engine ?? "");
   // the engine state the job's server block was made from, with what the job overrode, and (for a job
   // that has not run) whether the state is as it was when the job was queued
@@ -314,7 +320,23 @@ export function JobView(props: { id: string }) {
                 </span>
               </void-alert>
             </Show>
-            <Show when={j().state === "pending" && j().hold}>
+            <Show when={placedBy()}>
+              {(pb) => (
+                <void-alert color="info" data-field="placed-by">
+                  <span>
+                    Placed by{" "}
+                    <span class="ls-mono" data-field="placed-by-job">
+                      {pb().head}/{pb().job}
+                    </span>
+                    : the cluster head chose this machine and follows the job from there.
+                  </span>
+                </void-alert>
+              )}
+            </Show>
+            <Show when={place()}>
+              {(p) => <ClusterPanel place={p()} run={j().run.cluster} state={j().state} />}
+            </Show>
+            <Show when={j().state === "pending" && j().hold && !place()}>
               <void-alert color="info" data-field="hold-note">
                 <span>{j().hold}. The queue looks again as soon as a job ends or memory is freed.</span>
               </void-alert>
@@ -426,11 +448,13 @@ export function JobView(props: { id: string }) {
               </dl>
               <dl class="ls-facts" data-card="job-server">
                 <Show
-                  when={!build()}
+                  when={!serverless()}
                   fallback={
                     <>
                       <dt>Lane</dt>
-                      <dd data-field="build-lane">build: beside the main job, at low priority, without the model server</dd>
+                      <Show when={!place()} fallback={<dd data-field="cluster-lane">cluster: placed on a member, where it runs in the {place()!.lane} lane</dd>}>
+                        <dd data-field="build-lane">build: beside the main job, at low priority, without the model server</dd>
+                      </Show>
                     </>
                   }
                 >
@@ -458,8 +482,8 @@ export function JobView(props: { id: string }) {
                     </Show>
                   </dd>
                 </Show>
-                <dt hidden={!!build()}>Restarted for it</dt>
-                <dd data-field="restarted" hidden={!!build()}>
+                <dt hidden={serverless()}>Restarted for it</dt>
+                <dd data-field="restarted" hidden={serverless()}>
                   {j().started_at ? (
                     j().run.server_stopped ? (
                       engine() ? (
@@ -782,7 +806,7 @@ export function JobView(props: { id: string }) {
               )}
             </Show>
 
-            <Show when={!build()}>
+            <Show when={!serverless()}>
               <Panel card="document" title={engine() ? "Engine and document" : "Gufo variant and document"} flush>
                 <void-tabs value="diff">
                   <void-tab-panel tab="diff" label={engine() ? "Engine" : "Changes"}>
@@ -909,6 +933,7 @@ export function JobView(props: { id: string }) {
               </Panel>
             </Show>
 
+            <Show when={!place()}>
             <Panel card="steps" title="Steps" flush meta={(j().run.steps ?? []).length > 0 ? `${(j().run.steps ?? []).length} of ${(j().spec.steps as unknown[]).length} started` : undefined}>
               <Show when={(j().run.steps ?? []).length > 0} fallback={<Empty icon={<Icons.idle />} title="No step has started." />}>
                 <void-table class="ls-table ls-cards">
@@ -968,6 +993,7 @@ export function JobView(props: { id: string }) {
                 </void-table>
               </Show>
             </Panel>
+            </Show>
 
             <Show when={gates().hasAny}>
               <Panel card="gates" title="Gates" flush meta="CEL expressions">
@@ -1082,7 +1108,7 @@ export function JobView(props: { id: string }) {
               </Panel>
             </Show>
 
-            <Show when={!build()}>
+            <Show when={!serverless()}>
               <Panel card="results" count={spanRows().length} title="Results" flush meta={`${spanRows().length} spans · numbers, booleans and short ids only`}>
                 <Show
                   when={spanRows().length > 0}
@@ -1112,7 +1138,7 @@ export function JobView(props: { id: string }) {
               </Panel>
             </Show>
 
-            <Show when={!build()}>
+            <Show when={!serverless()}>
               <Panel card="journal" title="Gufo log counts" flush meta={engine() ? "Gufo was stopped for this job" : "while the job ran"}>
                 <Show when={j().run.journal} fallback={<Empty icon={<Icons.history />} title="Counted when the job ends." />}>
                   <Show when={j().run.journal!.error}>
@@ -1151,5 +1177,70 @@ export function JobView(props: { id: string }) {
         )}
       </Show>
     </>
+  );
+}
+
+// ClusterPanel: on a cluster head, where a job it places runs (its member, the member's job and
+// its state there) or why no member has it yet, and its earlier placements.
+function ClusterPanel(props: { place: PlaceSpec; run?: ClusterRun; state: string }) {
+  const r = () => props.run;
+  return (
+    <Panel card="cluster-job" title="Cluster" flush meta={`${props.place.lane} lane on a member${props.place.selector ? ` · for ${props.place.selector}` : ""}`}>
+      <dl class="ls-facts ls-pad">
+        <Show
+          when={r()?.member}
+          fallback={
+            <>
+              <dt>Member</dt>
+              <dd data-field="cluster-waiting" class="ls-break">
+                {props.state === "pending" ? r()?.waiting || "not placed yet: the head offers it to its members at its next look" : "not placed"}
+              </dd>
+            </>
+          }
+        >
+          <dt>Member</dt>
+          <dd data-field="cluster-member">
+            <span class="ls-mono">{r()!.member}</span>{" "}
+            <a class="ls-mono ls-small" href={memberJobHref(r()!.member!, r()!.member_job!)} data-field="member-job">
+              {r()!.member_job}
+            </a>
+          </dd>
+          <dt>On the member</dt>
+          <dd data-field="cluster-member-state">
+            <State state={r()!.unknown ? "unknown" : (r()!.member_state ?? "pending")} />
+            <Show when={r()!.unknown}>
+              <span class="ls-sub ls-muted ls-small">the member has not answered the last polls; the head adopts its state when it does</span>
+            </Show>
+            <Show when={r()!.member_error}>
+              <span class="ls-sub ls-mono ls-small">{r()!.member_error}</span>
+            </Show>
+            <Show when={(r()!.steps ?? 0) > 0}>
+              <span class="ls-sub ls-small ls-num">
+                {r()!.steps_done ?? 0} of {r()!.steps} steps{r()!.member_step ? ` · ${r()!.member_step}` : ""}
+              </span>
+            </Show>
+          </dd>
+          <Show when={r()!.reason}>
+            <dt>Why there</dt>
+            <dd class="ls-small ls-break" data-field="cluster-reason">
+              {r()!.reason}
+            </dd>
+          </Show>
+        </Show>
+        <Show when={(r()?.history ?? []).length > 0}>
+          <dt>Placed before</dt>
+          <dd data-field="cluster-history">
+            <For each={r()!.history}>
+              {(h) => (
+                <span class="ls-block ls-small">
+                  <span class="ls-mono">{h.member}</span> as <span class="ls-mono">{h.member_job}</span>: {h.state}
+                  {h.error ? <span class="ls-mono"> ({h.error})</span> : ""}
+                </span>
+              )}
+            </For>
+          </dd>
+        </Show>
+      </dl>
+    </Panel>
   );
 }

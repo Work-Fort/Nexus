@@ -627,6 +627,9 @@ type QueueState struct {
 	BuildsHeld    string           `json:"builds_held,omitempty"`
 	// Memory: what is claimed of the machine's memory (with a memory block).
 	Memory *MemoryClaims `json:"memory,omitempty"`
+	// Cluster: on a cluster head, its members with their room, and its jobs to place (those
+	// waiting and those placed); nil elsewhere.
+	Cluster *ClusterState `json:"cluster,omitempty"`
 	// The memory guard's latest reading while a step runs, and the job's floor.
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`

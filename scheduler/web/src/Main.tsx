@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
-import { api, type QueueEntry } from "./api";
-import { viewing } from "./machine";
+import { api, type ClusterEntry, type MemberStatus, type QueueEntry } from "./api";
+import { memberJobHref, viewing } from "./machine";
 import { PauseControls, ReleaseServer, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
@@ -73,7 +73,8 @@ function Now() {
   const reservedWaits = () => !!q()?.reservation && order().some((j) => reservedFor(j.owner, "main"));
   // the second half of the headline sentence
   // jobs that will run: the pending ones and those that wait for their turn to resume
-  const waitingCount = () => (counts().pending ?? 0) - (q()?.background_pending ?? 0) - (q()?.builds_pending ?? 0) + (q()?.resuming ?? 0);
+  // the main lane's: not the background jobs, the builds, or a cluster head's jobs to place
+  const waitingCount = () => (counts().pending ?? 0) - (q()?.background_pending ?? 0) - (q()?.builds_pending ?? 0) - (q()?.cluster?.unplaced.length ?? 0) + (q()?.resuming ?? 0);
   const haltWords: Record<string, string> = { foreign_unit: "the Gufo unit was changed by someone else" };
   const detail = () => {
     if (q()?.halted) return haltWords[q()!.halted!] ?? q()!.halted!;
@@ -671,6 +672,107 @@ function BackgroundRuns(props: { lane?: "background" | "build" }) {
             </tbody>
           </table>
         </void-table>
+      </Panel>
+    </Show>
+  );
+}
+
+// memberRoom: a member's room as the head last read it, in words.
+function memberRoom(m: MemberStatus): string {
+  const c = m.claims;
+  if (!m.up) return m.error ? `does not answer: ${m.error}` : "not read yet";
+  if (!c) return "";
+  const parts: string[] = [];
+  if (c.models) parts.push(`${c.models.free_gib.toFixed(0)} GiB free for models`);
+  if (c.builds) parts.push(`${c.builds.free_gib.toFixed(0)} GiB free for builds`);
+  if (!c.memory) parts.push("no memory block");
+  parts.push(`${c.builds_running} of ${c.build_slots} build slots in use`);
+  if (c.main_busy) parts.push(`main lane: ${c.main_busy}`);
+  if (c.paused) parts.push("queue paused");
+  if (c.halted) parts.push(`halted (${c.halted})`);
+  return parts.join(" · ");
+}
+
+// Cluster: on a cluster head, the jobs it places on its members (those waiting for a member,
+// then those placed, each with its member and its state there) and the members' room.
+function Cluster() {
+  const c = () => queue()?.cluster;
+  const jobs = () => [...(c()?.unplaced ?? []), ...(c()?.placed ?? [])];
+  const row = (e: ClusterEntry) => (
+    <tr data-job={e.id} data-cluster={e.member ? "placed" : "unplaced"}>
+      <td data-label="Job">
+        <a class="ls-job" href={jobHref(e.id)}>
+          {e.id}
+        </a>
+        <span class="ls-sub">
+          {e.owner} · {e.lane} lane{e.priority ? ` · priority ${e.priority}` : ""}
+        </span>
+      </td>
+      <td data-label="Member" data-field="member">
+        <Show when={e.member} fallback={<span class="ls-muted">not placed</span>}>
+          <span class="ls-mono">{e.member}</span>
+          <span class="ls-sub">
+            <a class="ls-mono ls-small" href={memberJobHref(e.member!, e.member_job!)} data-field="member-job">
+              {e.member_job}
+            </a>
+            {(e.placements ?? 0) > 1 ? <span class="ls-muted ls-small"> · placement {e.placements}</span> : ""}
+          </span>
+        </Show>
+      </td>
+      <td class="ls-wrap" data-label="On the member" data-field="member-state">
+        <Show when={e.member} fallback={<span class="ls-small ls-break" data-field="cluster-waiting">{e.waiting || "waits for the next look at the members"}</span>}>
+          <State state={e.member_state === "unknown" ? "unknown" : (e.member_state ?? "pending")} />
+          <Show when={e.member_state === "unknown"}>
+            <span class="ls-sub ls-muted ls-small">the member does not answer</span>
+          </Show>
+          <Show when={e.member_step}>
+            <span class="ls-sub ls-mono ls-small">{e.member_step}</span>
+          </Show>
+        </Show>
+      </td>
+    </tr>
+  );
+  return (
+    <Show when={c()}>
+      <Panel
+        card="cluster"
+        title="Cluster"
+        flush
+        count={jobs().length}
+        meta={`${c()!.unplaced.length} waiting for a member · ${c()!.placed.length} placed · ${c()!.members.filter((m) => m.up).length} of ${c()!.members.length} members answer`}
+      >
+        <Show when={jobs().length > 0} fallback={<Empty icon={<Icons.idle />} title="No job to place: jobs submitted with place wait here until a member can start them." />}>
+          <void-table class="ls-table ls-cards">
+            <table>
+              <thead>
+                <tr>
+                  <th>Job</th>
+                  <th>Member</th>
+                  <th>On the member</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={jobs()}>{row}</For>
+              </tbody>
+            </table>
+          </void-table>
+        </Show>
+        <dl class="ls-facts ls-pad" data-card="cluster-members">
+          <For each={c()!.members}>
+            {(m) => (
+              <>
+                <dt>
+                  <a class="ls-mono" href={`${location.pathname}?machine=${encodeURIComponent(m.name)}#/`} data-member={m.name}>
+                    {m.name}
+                  </a>
+                </dt>
+                <dd class="ls-small ls-break" data-field="member-room" data-up={m.up ? "true" : "false"}>
+                  {memberRoom(m)}
+                </dd>
+              </>
+            )}
+          </For>
+        </dl>
       </Panel>
     </Show>
   );
@@ -1293,6 +1395,7 @@ export function Main() {
         <PausedJobs />
         <BackgroundRuns />
         <BackgroundRuns lane="build" />
+        <Cluster />
         <Pending />
         <Finished />
       </Show>

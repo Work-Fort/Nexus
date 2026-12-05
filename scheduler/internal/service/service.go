@@ -779,6 +779,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 		s.runner.holds.mu.Unlock()
 	}
 	q.Memory = s.runner.memoryClaims(ctx)
+	q.Cluster = s.clusterState(ctx)
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	if q.Halted != "" {
