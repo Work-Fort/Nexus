@@ -329,7 +329,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           httpapi.WithMiddleware(mux, log),
+		Handler:           httpapi.WithMiddleware(httpapi.ClusterReads(mux, svc), log),
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,

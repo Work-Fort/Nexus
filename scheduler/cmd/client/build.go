@@ -249,11 +249,14 @@ func BuildJobLines(b []byte) []string {
 	var j struct {
 		Hold string `json:"hold"`
 		Spec struct {
-			Quiet bool              `json:"quiet"`
-			Build *domain.BuildSpec `json:"build"`
+			Quiet    bool              `json:"quiet"`
+			Build    *domain.BuildSpec `json:"build"`
+			Place    *domain.PlaceSpec `json:"place"`
+			PlacedBy *domain.PlacedBy  `json:"placed_by"`
 		} `json:"spec"`
 		Run struct {
-			Build *domain.BuildRun `json:"build"`
+			Build   *domain.BuildRun   `json:"build"`
+			Cluster *domain.ClusterRun `json:"cluster"`
 		} `json:"run"`
 	}
 	if json.Unmarshal(b, &j) != nil {
@@ -288,8 +291,46 @@ func BuildJobLines(b []byte) []string {
 	if j.Spec.Quiet {
 		out = append(out, "Quiet: no build runs beside this job")
 	}
+	if pb := j.Spec.PlacedBy; pb != nil {
+		out = append(out, "Placed by: "+pb.Head+"/"+pb.Job)
+	}
+	if p := j.Spec.Place; p != nil {
+		out = append(out, ClusterLine(p, j.Run.Cluster))
+	}
 	if j.Hold != "" {
 		out = append(out, "Hold: "+j.Hold)
 	}
 	return out
+}
+
+// ClusterLine says where a head's placed job is: its member and the member job's state, or
+// that it waits to be placed.
+func ClusterLine(p *domain.PlaceSpec, c *domain.ClusterRun) string {
+	l := "Cluster: " + p.Lane + " job"
+	if p.Selector != "" {
+		l += " for " + p.Selector
+	}
+	switch {
+	case c == nil || c.MemberJob == "":
+		l += ", not placed yet"
+		if c != nil && c.Waiting != "" {
+			l += " (" + c.Waiting + ")"
+		}
+	default:
+		state := c.MemberState
+		if c.Unknown {
+			state = "unknown (the member does not answer)"
+		}
+		l += fmt.Sprintf(", on %s as %s, %s", c.Member, c.MemberJob, state)
+		if c.MemberError != "" {
+			l += " (" + c.MemberError + ")"
+		}
+		if c.Steps > 0 {
+			l += fmt.Sprintf(", %d of %d steps", c.StepsDone, c.Steps)
+		}
+	}
+	if c != nil && c.Placements > 1 {
+		l += fmt.Sprintf("; placement %d", c.Placements)
+	}
+	return l
 }

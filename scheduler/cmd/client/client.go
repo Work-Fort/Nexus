@@ -233,6 +233,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 
 	var state, owner string
 	var limit, offset int
+	var clusterList bool
 	var asJSON bool
 	list := &cobra.Command{Use: "list", Short: "List jobs: the active one, the queue in run order, then finished jobs", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -242,6 +243,18 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 			}
 			if owner != "" {
 				q.Set("owner", owner)
+			}
+			if clusterList {
+				q.Set("lane", domain.LaneCluster)
+				b, err := call(cmd.Context(), http.MethodGet, "/v1/jobs?"+q.Encode(), nil)
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					printJSON(cmd.OutOrStdout(), b)
+					return nil
+				}
+				return printClusterList(cmd.OutOrStdout(), b)
 			}
 			if ms, all := fleet(); all {
 				return fleetList(cmd, ms, "/v1/jobs?"+q.Encode(), asJSON)
@@ -325,6 +338,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 	list.Flags().IntVar(&limit, "limit", 100, "page size")
 	list.Flags().IntVar(&offset, "offset", 0, "jobs to skip")
 	list.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	list.Flags().BoolVar(&clusterList, "cluster", false, "a cluster head's jobs to place: those waiting to be placed (and why) and the placed ones with their member and state there")
 
 	status := &cobra.Command{Use: "status [ID]", Short: "The queue's state, or one job with its step results and spans", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1221,4 +1235,40 @@ func shellWord(w string) string {
 		return w
 	}
 	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+}
+
+// printClusterList writes a head's cluster queue: each job with its member and its state there,
+// or why it waits to be placed.
+func printClusterList(w io.Writer, b []byte) error {
+	var page struct {
+		Jobs []struct {
+			jobView
+			Cluster *struct {
+				Lane        string `json:"lane"`
+				Member      string `json:"member"`
+				MemberJob   string `json:"member_job"`
+				MemberState string `json:"member_state"`
+				Waiting     string `json:"waiting"`
+				Placements  int    `json:"placements"`
+			} `json:"cluster"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(b, &page); err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "STATE\tPRI\tID\tOWNER\tLANE\tMEMBER\tMEMBER JOB\tON THE MEMBER\tERROR")
+	for _, j := range page.Jobs {
+		c := j.Cluster
+		if c == nil {
+			continue
+		}
+		state := j.State
+		member, mj, there := c.Member, c.MemberJob, c.MemberState
+		if member == "" {
+			state, member, mj, there = "unplaced", "-", "-", c.Waiting
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", state, j.Priority, j.ID, j.Owner, c.Lane, member, mj, there, j.Error)
+	}
+	return tw.Flush()
 }

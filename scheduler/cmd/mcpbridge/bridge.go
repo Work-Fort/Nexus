@@ -265,6 +265,10 @@ func RelayMachines(ctx context.Context, in io.Reader, out io.Writer, machines []
 					continue
 				}
 				rewrite := hasMachine || hasSelector
+				// a job queued without a machine goes to the cluster head, when the list marks one
+				if h, ok := b.head(); ok && placeTools[call.Name] && !hasMachine && !hasSelector && !placeOn(args) {
+					target = h
+				}
 				if rawPlace, ok := args["place"]; ok && placeTools[call.Name] {
 					delete(args, "place")
 					rewrite = true
@@ -367,7 +371,11 @@ func (b *bridge) addMachineTool(msg []byte) []byte {
 	if json.Unmarshal(doc["result"], &result) != nil || json.Unmarshal(result["tools"], &tools) != nil {
 		return msg
 	}
-	prop := map[string]any{"type": "string", "description": fmt.Sprintf("the machine to run this on, one of: %s (default %s)", b.names(), b.def)}
+	def := b.def
+	if h, ok := b.head(); ok {
+		def += "; job_submit and build_submit go to the cluster head " + h.Name
+	}
+	prop := map[string]any{"type": "string", "description": fmt.Sprintf("the machine to run this on, one of: %s (default %s)", b.names(), def)}
 	selProp := map[string]any{"type": "string", "description": "instead of machine: pick the machine by its labels (Kubernetes label selector syntax, for example role=head or role in (head,spare), comma for AND); it must match exactly one machine. The machines tool shows each machine's labels."}
 	placeProp := map[string]any{"type": "boolean", "description": "instead of machine: choose the machine with the most room for the job's memory claim (its pool: builds for a build, models for a main-lane job; kept workspaces count as free), then the fewest pending jobs in its lane, among every machine or those selector matches; the job is submitted there, and the answer starts with where it went and why. When no machine has room now it goes to the best one and waits there."}
 	for _, t := range tools {
@@ -471,4 +479,21 @@ func withNote(msg []byte, text string) []byte {
 		return msg
 	}
 	return out
+}
+
+// head is the machine the list marks as the cluster head.
+func (b *bridge) head() (api.Machine, bool) {
+	for _, m := range b.machines {
+		if m.Head {
+			return m, true
+		}
+	}
+	return api.Machine{}, false
+}
+
+// placeOn reports whether a call asks the bridge to place the job (place: true).
+func placeOn(args map[string]json.RawMessage) bool {
+	var on bool
+	_ = json.Unmarshal(args["place"], &on)
+	return on
 }

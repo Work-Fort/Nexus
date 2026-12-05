@@ -76,6 +76,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 		mcp.WithDescription("List jobs, shortest form: {jobs:[{id, owner, priority, state, error, kind (only when the job set its own usage kind), server, steps, steps_done, submitted_at, started_at, finished_at}], total, limit, offset}. Order: the job being worked on, then pending jobs in the order they will run, then finished jobs, newest first. States: pending, installing, running, collecting, restoring, done, failed, cancelled. A pending job that waits for its start_when has start_when and start_wait {since, error}. A job with start_after has start_after (the ids), dependencies [{id, state, latest (the newest attempt, when the job was requeued)}] and, while it is pending and a dependency is not done, dependency_wait (\"waiting for job X\")."),
 		mcp.WithString("state", mcp.Description("Only these states, comma-separated (for example \"pending,running\")")),
 		mcp.WithString("owner", mcp.Description("Only this owner's jobs")),
+		mcp.WithString("lane", mcp.Description("Only one lane's jobs: main, background, build, or cluster (on a cluster head, the jobs it places on members, each with cluster: {lane, member, member_job, member_state (unknown while the member does not answer), waiting (why it is not placed yet), placements})")),
 		mcp.WithNumber("limit", mcp.Description("Page size, 1 to 500 (default 100)")),
 		mcp.WithNumber("offset", mcp.Description("Jobs to skip (default 0)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -84,7 +85,13 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 			return result(nil, err)
 		}
 		limit, offset := req.GetInt("limit", 100), req.GetInt("offset", 0)
-		jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: req.GetString("owner", ""), Limit: limit, Offset: offset})
+		lane := req.GetString("lane", "")
+		switch lane {
+		case "", domain.LaneMain, domain.LaneBackground, domain.LaneBuild, domain.LaneCluster:
+		default:
+			return result(nil, &domain.ValidationError{Problems: []string{"lane: main, background, build or cluster"}})
+		}
+		jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: req.GetString("owner", ""), Lane: lane, Limit: limit, Offset: offset})
 		if err != nil {
 			return result(nil, err)
 		}

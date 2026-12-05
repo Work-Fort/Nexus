@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"nexus/internal/domain"
@@ -91,4 +93,30 @@ func writeJSON(rw http.ResponseWriter, status int, v any) {
 	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(status)
 	_ = json.NewEncoder(rw).Encode(v)
+}
+
+// clusterReadRE: the reads of a job's outputs that, for a head's placed job, are its member
+// job's (artifacts, step logs, files, the engine's log).
+var clusterReadRE = regexp.MustCompile(`^/v1/jobs/([^/]+)/((?:artifacts|steps|files|engine-log)(?:/.*)?)$`)
+
+// ClusterReads sends the output reads of a head's placed job to its member through the
+// read-only peer proxy (/v1/peers/MEMBER/v1/jobs/MEMBER_JOB/...), so the member's own switches
+// (outputs.serve, builds.serve_artifacts) decide, and a client talks to the head alone.
+// Every other request goes to next.
+func ClusterReads(next http.Handler, svc *service.Service) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			if m := clusterReadRE.FindStringSubmatch(r.URL.Path); m != nil {
+				if member, job, ok := svc.PlacedOn(r.Context(), m[1]); ok {
+					to := "/v1/peers/" + url.PathEscape(member) + "/v1/jobs/" + url.PathEscape(job) + "/" + m[2]
+					if r.URL.RawQuery != "" {
+						to += "?" + r.URL.RawQuery
+					}
+					http.Redirect(rw, r, to, http.StatusTemporaryRedirect)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(rw, r)
+	})
 }

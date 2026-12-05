@@ -25,3 +25,19 @@ func TestBuildLines(t *testing.T) {
 		t.Errorf("job lines:\n%s\nwant\n%s", got, want)
 	}
 }
+
+// The Cluster line of a head's placed job, and the Placed by line of a member's.
+func TestClusterLines(t *testing.T) {
+	lines := BuildJobLines([]byte(`{"spec":{"place":{"lane":"build","selector":"role=builder"}},"run":{"cluster":{"waiting":"no member can start it now: m1 (every build slot in use)"}}}`))
+	if len(lines) != 1 || lines[0] != "Cluster: build job for role=builder, not placed yet (no member can start it now: m1 (every build slot in use))" {
+		t.Errorf("unplaced: %q", lines)
+	}
+	lines = BuildJobLines([]byte(`{"spec":{"place":{"lane":"build"}},"run":{"cluster":{"member":"m2","member_job":"b.p2","member_state":"running","steps":3,"steps_done":1,"placements":2}}}`))
+	if len(lines) != 1 || lines[0] != "Cluster: build job, on m2 as b.p2, running, 1 of 3 steps; placement 2" {
+		t.Errorf("placed: %q", lines)
+	}
+	lines = BuildJobLines([]byte(`{"spec":{"placed_by":{"head":"head","job":"b"}}}`))
+	if len(lines) != 1 || lines[0] != "Placed by: head/b" {
+		t.Errorf("placed by: %q", lines)
+	}
+}

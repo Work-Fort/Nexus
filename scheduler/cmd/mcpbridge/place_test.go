@@ -62,3 +62,19 @@ func TestBridgePlacesASubmit(t *testing.T) {
 		t.Errorf("build_submit and job_submit do not offer place: %s", listed)
 	}
 }
+
+// With a cluster head in machines.yaml, job_submit and build_submit without a machine go to
+// the head; other tools and a named machine keep their routing.
+func TestBridgeSubmitsGoToTheHead(t *testing.T) {
+	def, h := &fakeMCP{name: "laptop"}, &fakeMCP{name: "head"}
+	ms := []api.Machine{{Name: "laptop", URL: def.server(t).URL}, {Name: "head", URL: h.server(t).URL, Head: true}}
+	got := relay(t, ms, "laptop", initLine,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job_submit","arguments":{"job":{"owner":"o","place":{}}}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"build_submit","arguments":{"profile":"app","ref":"main","repo":"demo","owner":"o"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"queue_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"job_submit","arguments":{"machine":"laptop","job":{"owner":"o"}}}}`,
+	)
+	if text(got[1]) != "answered by head" || text(got[2]) != "answered by head" || text(got[3]) != "answered by laptop" || text(got[4]) != "answered by laptop" {
+		t.Errorf("routing: %v", got)
+	}
+}

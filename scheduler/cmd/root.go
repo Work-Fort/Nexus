@@ -267,7 +267,8 @@ func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPa
 	if selectorFlag != "" {
 		return selectByLabels(cmd, args, m, urlFlag, machineFlag, selectorFlag, target, fleet)
 	}
-	sel := apiclient.Selection{URLFlag: urlFlag, MachineArg: machineFlag, EnvURL: os.Getenv("NEXUS_URL"), ConfigURL: cfg.URL}
+	sel := apiclient.Selection{URLFlag: urlFlag, MachineArg: machineFlag, EnvURL: os.Getenv("NEXUS_URL"), ConfigURL: cfg.URL,
+		Submit: submitVerbs[cmd.Name()] && cmd.Parent() != nil && cmd.Parent().Parent() == nil}
 	if machineFlag == apiclient.All {
 		if p := cmd.Parent(); p == nil || p.Parent() != nil || !fleetVerbs[cmd.Name()] {
 			return errors.New("--machine all is for list, status, usage and resources only; name one machine for this verb")
@@ -283,6 +284,9 @@ func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPa
 	*target, err = m.Resolve(sel)
 	return err
 }
+
+// submitVerbs queue a job: with machines.yaml marking a cluster head they go to it by default.
+var submitVerbs = map[string]bool{"add": true, "build": true}
 
 // placeCandidates: with --place the client chooses the machine itself, among every machine of
 // machines.yaml or those --selector matches; --machine and --url name one and do not go with it.

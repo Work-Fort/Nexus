@@ -242,3 +242,16 @@ func (r *Runner) placeCheck(ctx context.Context, spec *domain.JobSpec) error {
 	}
 	return &domain.ValidationError{Problems: append([]string{"every member refuses the job"}, problems...)}
 }
+
+// PlacedOn says where a head's placed job runs now: its member and the member's job; false for
+// any other job, and for one that waits to be placed.
+func (s *Service) PlacedOn(ctx context.Context, id string) (member, job string, ok bool) {
+	if s.runner.head == nil {
+		return "", "", false
+	}
+	j, err := s.store.GetJob(ctx, id)
+	if err != nil || j.Spec.Place == nil || j.Run.Cluster == nil || j.Run.Cluster.MemberJob == "" {
+		return "", "", false
+	}
+	return j.Run.Cluster.Member, j.Run.Cluster.MemberJob, true
+}

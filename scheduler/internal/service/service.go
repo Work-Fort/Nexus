@@ -1034,6 +1034,21 @@ type JobSummary struct {
 	// PausePending: set by the job list only, for a running or installing job with a graceful
 	// pause that has not happened yet (see JobDetail).
 	PausePending *domain.PausePending `json:"pause_pending,omitempty"`
+	// Cluster: on a head, for a job of its cluster queue, where it runs (member, member job,
+	// its state there) or why it waits. PlacedBy: on a member, the head and job that placed it.
+	Cluster  *ClusterBrief    `json:"cluster,omitempty"`
+	PlacedBy *domain.PlacedBy `json:"placed_by,omitempty"`
+}
+
+// ClusterBrief is the short form of a head's placed job.
+type ClusterBrief struct {
+	Lane        string `json:"lane"`
+	Selector    string `json:"selector,omitempty"`
+	Member      string `json:"member,omitempty"`
+	MemberJob   string `json:"member_job,omitempty"`
+	MemberState string `json:"member_state,omitempty"` // "unknown" while the member does not answer
+	Waiting     string `json:"waiting,omitempty"`
+	Placements  int    `json:"placements,omitempty"`
 }
 
 // Summarize builds the short form of a job.
@@ -1067,6 +1082,19 @@ func Summarize(j *domain.Job) JobSummary {
 	}
 	if lane := j.Spec.LaneName(); lane != domain.LaneMain {
 		s.Lane = lane
+	}
+	s.PlacedBy = j.Spec.PlacedBy
+	if p := j.Spec.Place; p != nil {
+		b := &ClusterBrief{Lane: p.Lane, Selector: p.Selector}
+		if c := j.Run.Cluster; c != nil {
+			b.Member, b.MemberJob, b.MemberState, b.Waiting, b.Placements = c.Member, c.MemberJob, c.MemberState, c.Waiting, c.Placements
+			if c.Unknown {
+				b.MemberState = "unknown"
+			}
+			s.Steps, s.StepsDone = c.Steps, c.StepsDone
+		}
+		s.Server = ""
+		s.Cluster = b
 	}
 	for _, rec := range j.Run.Steps {
 		if rec.Final() {

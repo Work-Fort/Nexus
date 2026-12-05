@@ -151,6 +151,7 @@ type jobOutput struct {
 type listInput struct {
 	State  string `query:"state" doc:"Comma-separated states to include"`
 	Owner  string `query:"owner"`
+	Lane   string `query:"lane" enum:"main,background,build,cluster," doc:"Only the jobs of one lane (cluster: a head's jobs to place on its members)"`
 	Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"500"`
 	Offset int    `query:"offset" default:"0" minimum:"0"`
 }
@@ -236,7 +237,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			if err != nil {
 				return nil, mapDomainErr(err)
 			}
-			jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: in.Owner, Limit: in.Limit, Offset: in.Offset})
+			jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: in.Owner, Lane: in.Lane, Limit: in.Limit, Offset: in.Offset})
 			if err != nil {
 				return nil, mapDomainErr(err)
 			}

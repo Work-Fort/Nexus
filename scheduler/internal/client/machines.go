@@ -29,6 +29,8 @@ type Machine struct {
 	// Labels: what this machine is, for --selector; a fallback for a daemon that does not
 	// answer. The daemon's own machine.labels win, key by key, when it does.
 	Labels map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
+	// Head: this machine is the cluster head; jobs submitted without --machine go to it.
+	Head bool `yaml:"head,omitempty" json:"head,omitempty"`
 }
 
 // Machines is the client's list of daemons: the file machines.yaml next to the configuration.
@@ -91,6 +93,15 @@ func (m *Machines) Validate() error {
 			return fmt.Errorf("machine %q: url must start with http:// or https://", mc.Name)
 		}
 	}
+	heads := 0
+	for _, mc := range m.Machines {
+		if mc.Head {
+			heads++
+		}
+	}
+	if heads > 1 {
+		return errors.New("head: at most one machine is the cluster head")
+	}
 	if m.WriteTimeout < 0 {
 		return fmt.Errorf("write_timeout: a duration such as 90s")
 	}
@@ -127,6 +138,19 @@ type Selection struct {
 	MachineArg string // --machine
 	EnvURL     string // NEXUS_URL
 	ConfigURL  string // url of the daemon's configuration (a default of its own)
+	// Submit: the verb queues a job (add, build): with no --url, --machine or NEXUS_URL it
+	// goes to the cluster head, when the list marks one.
+	Submit bool
+}
+
+// HeadMachine is the machine the list marks as the cluster head.
+func (m *Machines) HeadMachine() (Machine, bool) {
+	for _, mc := range m.Machines {
+		if mc.Head {
+			return mc, true
+		}
+	}
+	return Machine{}, false
 }
 
 // Resolve picks one daemon. Order: --url, --machine, NEXUS_URL, the list's default, the
@@ -148,6 +172,9 @@ func (m *Machines) Resolve(s Selection) (Machine, error) {
 		return mc, nil
 	case s.EnvURL != "":
 		return Machine{URL: strings.TrimRight(s.EnvURL, "/")}, nil
+	}
+	if h, ok := m.HeadMachine(); ok && s.Submit {
+		return h, nil
 	}
 	if mc, ok := m.DefaultMachine(); ok {
 		return mc, nil

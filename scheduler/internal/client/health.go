@@ -14,6 +14,8 @@ type HealthRow struct {
 	Name    string `json:"name"`
 	URL     string `json:"url,omitempty"`
 	Default bool   `json:"default"`
+	// Head: machines.yaml marks it the cluster head (add and build go to it by default).
+	Head bool `json:"head,omitempty"`
 	// Labels: the daemon's own machine.labels laid over the ones machines.yaml gives.
 	Labels  map[string]string `json:"labels,omitempty"`
 	Health  string            `json:"health"`            // "up" or "down: reason"
@@ -58,7 +60,7 @@ func Health(ctx context.Context, ms []Machine, def string) []HealthRow {
 	res := FanOut(ctx, ms, "/v1/queue", 5*time.Second)
 	rows := make([]HealthRow, len(res))
 	for i, r := range res {
-		row := HealthRow{Name: r.Machine.Name, URL: r.Machine.URL, Default: r.Machine.Name == def, Labels: r.Machine.Labels}
+		row := HealthRow{Name: r.Machine.Name, URL: r.Machine.URL, Default: r.Machine.Name == def, Head: r.Machine.Head, Labels: r.Machine.Labels}
 		if r.Err != nil {
 			row.Health = "down: " + Down(r.Err)
 		} else {

@@ -270,6 +270,9 @@ func machinesCmd(listed func() *api.Machines, base func() string) *cobra.Command
 				if r.Default {
 					def = "yes"
 				}
+				if r.Head {
+					def = strings.TrimPrefix(def+", head", ", ") // add and build go to the head
+				}
 				_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.URL, def, r.Health, r.Queue, r.Version, labels.Set(r.Labels))
 			}
 			return t.Flush()
