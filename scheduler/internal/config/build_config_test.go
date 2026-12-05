@@ -51,6 +51,12 @@ func TestBuildsLoadAndPolicy(t *testing.T) {
 		prof.MaxJobArtifactsMiB != 4096 || *prof.Params["features"].Default != "" || prof.Steps[0].Argv[4] != "--features={features}" {
 		t.Errorf("profile: %+v", prof)
 	}
+	if prof.Preemptible {
+		t.Error("a profile is preemptible by default")
+	}
+	if pr := validCfg(load(t, strings.Replace(buildDoc, "memory_gib: 24", "memory_gib: 24\n      preemptible: true", 1))).Policy().Builds.Profiles["rust-release"]; !pr.Preemptible {
+		t.Error("preemptible: true")
+	}
 	m := p.Memory
 	if m.Usable() != 112 || m.BaselineGiB != 40 || m.BuildsPool != 48 || m.ModelsPool != 0 {
 		t.Errorf("memory: %+v", m)
