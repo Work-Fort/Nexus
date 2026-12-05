@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -52,14 +53,34 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// handedOut: the ports freeAddr gave this test process. The kernel may give a port it just
+// freed again at once (about one pick in 400 repeats one of the 8 before it), and two daemons
+// of a test, or a daemon and its own mock, would then share it: a worker's mock answering on
+// the head's Gufo port made the head's job fail with server_not_stopped.
+var (
+	handedMu  sync.Mutex
+	handedOut = map[int]bool{}
+)
+
+// freeAddr is a free 127.0.0.1 address whose port no earlier call in this process returned.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	handedMu.Lock()
+	defer handedMu.Unlock()
+	for range 1000 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().(*net.TCPAddr)
+		_ = ln.Close()
+		if !handedOut[addr.Port] {
+			handedOut[addr.Port] = true
+			return addr.String()
+		}
 	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
+	t.Fatal("no port that was not handed out already")
+	return ""
 }
 
 func mockServer() string {
