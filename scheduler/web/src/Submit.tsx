@@ -298,6 +298,11 @@ export function Submit() {
             Paste a job document. Steps may only use the approved tools, and the Gufo variant is a set of edits to the
             baseline unit. The format is described at <a href="/v1/job-format">/v1/job-format</a>.
           </p>
+          <Show when={queue()?.no_model_server}>
+            <void-alert color="info" data-field="no-model-server">
+              <span>This machine runs no model server (baseline.manage is false and no engine is configured): it takes builds and leases; a job with steps needs a tool in its allowlist.</span>
+            </void-alert>
+          </Show>
           <Show when={needs().length > 0}>
             <p class="ls-muted" data-field="resource-help">
               Some tools need an external host: nexus checks that it is ready before the job's first step that uses it, wakes it if it is not, and the wait is not counted as running time.{" "}

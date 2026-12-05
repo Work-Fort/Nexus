@@ -3344,3 +3344,29 @@ test("58 builds: the build lane, the memory claims, a quiet job's holds and a bu
     await s.stop();
   }
 });
+
+test("59 a machine without a model server: no server card, no Gufo restarts, a build runs, the submit page says why steps need a tool", async ({ page }) => {
+  test.setTimeout(120_000);
+  const s = await Daemon.create({ builds: true, noModel: true });
+  try {
+    await page.goto(s.url + "/ui/");
+    await expect(page.locator("void-nav-bar")).toContainText("nexus");
+    const none = page.locator("[data-card='server'][data-none='true']");
+    await expect(none.locator("[data-field='installed']")).toHaveText("None");
+    await expect(none.locator("[data-field='no-model-server']")).toContainText("runs no model server");
+    await expect(page.locator("[data-card='server']:not([data-none])")).toBeHidden();
+    await expect(page.locator("[data-card='pending-count']")).not.toContainText("Gufo");
+    await shot(page, "59-no-model-server");
+    await noAxeViolations(page);
+    await s.api("POST", "/v1/jobs", { id: "b1", owner: "walk", build: { profile: "app", repo: "demo", ref: "main", params: { package: "server" } } });
+    await s.waitJob("b1", "done");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(none).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    await page.goto(s.url + "/ui/#/submit");
+    await expect(page.locator("[data-field='no-model-server']")).toContainText("a job with steps needs a tool");
+  } finally {
+    await page.goto("about:blank");
+    await s.stop();
+  }
+});

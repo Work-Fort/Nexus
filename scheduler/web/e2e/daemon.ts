@@ -430,7 +430,7 @@ export class Daemon {
   // configures llama-server as an engine and puts its image in the machine's store. outputs
   // turns on outputs.serve (the job view's Output panel). accept takes worker leases and cluster
   // placements from 127.0.0.1; cluster is the body of a cluster block (indented YAML).
-  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string>; builds?: boolean; accept?: boolean; cluster?: string } = {}): Promise<Daemon> {
+  static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string>; builds?: boolean; accept?: boolean; cluster?: string; noModel?: boolean } = {}): Promise<Daemon> {
     if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
@@ -540,6 +540,19 @@ ${options.resources ? `  needy:
     yield_exits: [75]
 `,
     );
+    if (options.noModel) {
+      // a machine without a model server: baseline.manage false, no server block, no unit hash, no tool, no engine
+      const file = join(d.dir, "config", "nexus", "config.yaml");
+      const out: string[] = [];
+      let skip = false;
+      for (const line of readFileSync(file, "utf8").split("\n")) {
+        if (/^[a-z_]+:/.test(line)) skip = /^(server|baseline|tools|engines):/.test(line);
+        if (/^ {2}baseline_gib:/.test(line)) continue; // nothing claims it
+        if (line.startsWith("baseline:")) out.push("baseline:", "  manage: false");
+        if (!skip) out.push(line);
+      }
+      writeFileSync(file, out.join("\n"));
+    }
     d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data"), NEXUS_EXIT_WITH_PARENT: String(process.pid) };
     try {
       await d.start();

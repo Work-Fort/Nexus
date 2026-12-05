@@ -643,6 +643,9 @@ type QueueState struct {
 	// HeldFor: on a cluster member, the cluster hold that holds or drains this machine
 	// ("held for cluster job HEAD/X"); empty when none.
 	HeldFor string `json:"held_for,omitempty"`
+	// NoModelServer: the machine runs no model server (baseline.manage false, no engine): it
+	// takes builds, leases and tiering only.
+	NoModelServer bool `json:"no_model_server,omitempty"`
 	// The memory guard's latest reading while a step runs, and the job's floor.
 	MemAvailableGiB    *float64       `json:"mem_available_gib,omitempty"`
 	MinMemAvailableGiB float64        `json:"min_mem_available_gib,omitempty"`

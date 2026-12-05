@@ -823,6 +823,8 @@ func (c *Config) validateBuilds() error {
 			return errors.New("config: memory.reserved_gib: 0 to less than capacity_gib")
 		case m.BaselineGiB < 0 || m.BaselineGiB > m.CapacityGiB-m.ReservedGiB:
 			return errors.New("config: memory.baseline_gib: 0 to capacity_gib less reserved_gib")
+		case m.BaselineGiB > 0 && c.NoModelServer():
+			return errors.New("config: memory.baseline_gib: this machine runs no model server (baseline.manage is false and no engine is configured), so nothing claims it: leave it out")
 		case m.Pools.Models < 0 || m.Pools.Models > m.CapacityGiB-m.ReservedGiB:
 			return errors.New("config: memory.pools.models: 0 (no pool) to capacity_gib less reserved_gib")
 		case m.Pools.Builds < 0 || m.Pools.Builds > m.CapacityGiB-m.ReservedGiB:
@@ -1315,27 +1317,25 @@ func (c *Config) Validate(path string) error {
 		return err
 	}
 	switch {
-	case c.Server.BaseURL == "":
+	case c.Server.BaseURL == "" && !c.NoModelServer():
 		return missing("server.base_url", path)
-	case !baseURLRE.MatchString(c.Server.BaseURL):
+	case c.Server.BaseURL != "" && !baseURLRE.MatchString(c.Server.BaseURL):
 		return errors.New("config: server.base_url must look like http://host:port")
-	case c.Baseline.UnitSHA256 == "":
+	case c.Baseline.UnitSHA256 == "" && !c.NoModelServer():
 		return missing("baseline.unit_sha256", path)
-	case !domain.ValidSHA256(c.Baseline.UnitSHA256):
+	case c.Baseline.UnitSHA256 != "" && !domain.ValidSHA256(c.Baseline.UnitSHA256):
 		return errors.New("config: baseline.unit_sha256 must be 64 hexadecimal digits")
 	case c.Baseline.ModelsRootHost != "" && !strings.HasPrefix(Expand(c.Baseline.ModelsRootHost), "/"):
 		return errors.New("config: baseline.models_root_host must be an absolute path (or start with ~/)")
 	case c.Baseline.ModelsRootHost != "" && (!strings.HasPrefix(c.Baseline.ContainerModels, "/") || filepath.Clean(c.Baseline.ContainerModels) != c.Baseline.ContainerModels || c.Baseline.ContainerModels == "/"):
 		return errors.New("config: baseline.container_models must be a clean absolute container path such as /models")
-	case !c.ManagesBaseline() && len(c.Engines) == 0:
-		return errors.New("config: baseline.manage is false, so the daemon can only run engine jobs: configure an engine")
 	case c.ResultsRoot == "":
 		return missing("results_root", path)
 	case !filepath.IsAbs(c.ResultsRoot):
 		return errors.New("config: results_root must be an absolute path (or start with ~/)")
 	case !domain.ValidTopic(c.Ntfy.Topic):
 		return errors.New("config: ntfy.topic must be a plain topic name")
-	case len(c.Tools) == 0:
+	case len(c.Tools) == 0 && c.ManagesBaseline():
 		return missing("tools", path)
 	}
 	known := domain.KnownServiceSettings()
@@ -1728,6 +1728,11 @@ func (c *Config) ResolvedPaths() map[string]string {
 		"states_seed_dir": c.States.SeedDir,
 	}
 }
+
+// NoModelServer reports whether the machine runs no model server at all: baseline.manage is
+// false and no engine is configured. Such a machine (storage, builds, a cluster member that only
+// takes builds and holds) needs no server block, unit hash or tool.
+func (c *Config) NoModelServer() bool { return !c.ManagesBaseline() && len(c.Engines) == 0 }
 
 // ManagesBaseline reports whether the daemon owns the baseline server and its unit.
 func (c *Config) ManagesBaseline() bool { return c.Baseline.Manage == nil || *c.Baseline.Manage }

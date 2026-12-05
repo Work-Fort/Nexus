@@ -582,6 +582,9 @@ body {
   min-width: 0;
 }
 
+.ls-figure[hidden] {
+  display: none;
+}
 .ls-figure + .ls-figure {
   padding-left: var(--void-space-5);
   border-left: var(--ls-hairline);

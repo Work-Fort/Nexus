@@ -165,12 +165,15 @@ func NewRootCmd() *cobra.Command {
 			warnings = append(warnings, cfg.MemoryWarnings()...)
 			warnings = append(warnings, buildWarnings(cfg)...)
 			paths := cfg.ResolvedPaths()
+			info := cfg.BothRolesInfo()
+			if cfg.NoModelServer() {
+				info = append(info, "no model server: baseline.manage is false and no engine is configured, so this machine takes builds, leases, holds and tiering moves; a job with steps needs a tool of its own")
+			}
 			if checkJSON {
 				if warnings == nil {
 					warnings = []string{}
 				}
 				enc := json.NewEncoder(cmd.OutOrStdout())
-				info := cfg.BothRolesInfo()
 				if info == nil {
 					info = []string{}
 				}
@@ -179,7 +182,7 @@ func NewRootCmd() *cobra.Command {
 			for _, w := range warnings {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
 			}
-			for _, i := range cfg.BothRolesInfo() {
+			for _, i := range info {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "info: "+i)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, strings.Join(cfg.Listen, ", "))

@@ -389,7 +389,9 @@ export function gibWords(g: number): string {
 
 // memoryWords: what claims the machine's memory, in words.
 export function memoryWords(m: { main: string; main_gib: number; builds: number; builds_gib: number; kept_gib: number; free_gib: number; reserved_gib: number }): string {
-  const parts = [`${m.main === "baseline" ? "Gufo" : m.main} ${gibWords(m.main_gib)}`, `${m.builds} ${m.builds === 1 ? "build" : "builds"} ${gibWords(m.builds_gib)}`];
+  const parts = [`${m.builds} ${m.builds === 1 ? "build" : "builds"} ${gibWords(m.builds_gib)}`];
+  // the main lane's claim; none on a machine without a model server (nothing claims it)
+  if (m.main !== "baseline" || m.main_gib > 0) parts.unshift(`${m.main === "baseline" ? "Gufo" : m.main} ${gibWords(m.main_gib)}`);
   if (m.kept_gib >= 0.05) parts.push(`kept workspaces ${gibWords(m.kept_gib)}`);
   parts.push(`free ${gibWords(m.free_gib)}`);
   if (m.reserved_gib > 0) parts.push(`reserved ${gibWords(m.reserved_gib)}`);

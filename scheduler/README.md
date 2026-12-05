@@ -1164,8 +1164,30 @@ behaves as before; set false for a daemon that shares its host). Give the two da
 the host's: the baseline model server and its unit, the images, the models and the GPU. Set
 `baseline.manage: false` on a daemon that must not touch the baseline (the rehearsal configs do):
 it never stops, restarts or rewrites the baseline server or its unit, it refuses a job that
-would (a variant, or `"server": "stopped"`), it needs an engine in its configuration, and the
-operator stops the baseline server by hand when an engine needs its port or the GPU.
+would (a variant, or `"server": "stopped"`), and the operator stops the baseline server by hand
+when an engine needs its port or the GPU.
+
+**A machine without a model server.** `baseline.manage: false` with no `engines` block is a
+machine that runs no model server at all: a storage machine (`disk.tiering` with `serve` or
+`accept_into`), a build machine (`builds`), or a cluster member that only takes builds and holds.
+It needs no `server` block, no `baseline.unit_sha256`, no `tools` and no engine, and
+`memory.baseline_gib` is refused there (nothing claims it). `nexus config check` says "info:
+no model server". Such a machine takes builds, leases, a cluster job's holds (`"server":
+"stopped"` is accepted there, as there is nothing to stop) and tiering moves; a job with steps
+needs a tool of its allowlist as anywhere, and with none it is refused, saying so. Its queue answer has `no_model_server:
+true`, and its queue page shows "Model server: None" in place of the Gufo figure.
+
+```yaml
+listen: 0.0.0.0:8377
+baseline:
+  manage: false        # with no engines: no model server
+results_root: ~/nexus/results
+ntfy: {topic: build-b}
+memory: {capacity_gib: 128, reserved_gib: 8}
+builds: {workspace_root: /srv/ram/nexus, slots: 2, profiles: {...}}
+peers: {accept_workers_from: [head]}
+cluster: {role: member}
+```
 
 ### Trust and the two paths
 

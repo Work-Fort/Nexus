@@ -480,6 +480,9 @@ func (s *Service) unmanagedValidate(spec *domain.JobSpec) error {
 		return nil
 	}
 	sv := spec.Server
+	if sv.Stopped && s.cfg.NoModelServer {
+		return nil // nothing runs to be stopped
+	}
 	if sv.Engine == "" && !sv.Baseline && !sv.Any {
 		return &domain.ValidationError{Problems: []string{"server: this daemon does not manage the baseline server (baseline.manage is false): a job names an engine, or leaves the server as it is"}}
 	}

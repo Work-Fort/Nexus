@@ -665,7 +665,8 @@ export interface QueueState {
   builds_held?: string; // why the build lane holds its pending builds: "quiet job X", "memory", "main job X waits for memory"
   memory?: MemoryClaims; // what is claimed of the machine's memory (with a memory block)
   cluster?: ClusterState; // on a cluster head: its members and its jobs to place
-  held_for?: string; // on a cluster member: the cluster job that holds or drains it ("held for cluster job HEAD/X")
+  held_for?: string;
+  no_model_server?: boolean; // no baseline to manage and no engine: builds, leases and tiering only // on a cluster member: the cluster job that holds or drains it ("held for cluster job HEAD/X")
   artifacts_enabled?: boolean; // the daemon serves build artifacts (builds.serve_artifacts)
   gpu_clocks?: GpuQueue;
   resources?: ResourceStatus[]; // the resources tools may require; absent when none is configured

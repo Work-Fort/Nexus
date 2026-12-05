@@ -76,6 +76,9 @@ type Config struct {
 	NoAdoptUnlabeled bool
 	// BaselineUnmanaged: baseline.manage is false: the daemon never touches the baseline server or unit.
 	BaselineUnmanaged bool
+	// NoModelServer: no baseline to manage and no engine (a storage or build machine): a job may
+	// still ask for the server stopped (a cluster job's hold), which there is nothing to do.
+	NoModelServer bool
 	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
 	Now func() time.Time
 	// GPUSettle is gpu_clocks.settle_seconds. GPUSample is the interval of the clock
@@ -788,6 +791,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	if hold := s.runner.clusterHoldOf(ctx); hold != nil {
 		q.HeldFor = holdWords(hold)
 	}
+	q.NoModelServer = s.cfg.NoModelServer
 	_, q.Paused, _ = s.store.GetSetting(ctx, keyPaused)
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	if q.Halted != "" {

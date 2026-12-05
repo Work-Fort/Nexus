@@ -332,8 +332,10 @@ function Now() {
             <Show when={q()?.resuming}>
               <span data-field="resuming-count">{q()?.resuming} resuming · </span>
             </Show>
-            <Show when={listsReady()} fallback={<span data-field="restarts-loading">loading the order…</span>}>
-              {restarts()} {serverWord()} {restarts() === 1 ? serverChange().one : serverChange().many} ahead
+            <Show when={!q()?.no_model_server}>
+              <Show when={listsReady()} fallback={<span data-field="restarts-loading">loading the order…</span>}>
+                {restarts()} {serverWord()} {restarts() === 1 ? serverChange().one : serverChange().many} ahead
+              </Show>
             </Show>
           </span>
         </div>
@@ -344,7 +346,7 @@ function Now() {
               {(q()?.background ?? []).length} of {q()?.background_slots} <small>{q()?.background_slots === 1 ? "slot" : "slots"} running</small>
             </span>
             <span class="ls-muted ls-small ls-num" data-field="background-pending">
-              {q()?.background_pending ?? 0} pending · runs beside the main job, never with Gufo
+              {q()?.background_pending ?? 0} pending · runs beside the main job{q()?.no_model_server ? "" : ", never with Gufo"}
             </span>
           </div>
         </Show>
@@ -377,7 +379,16 @@ function Now() {
             </div>
           )}
         </Show>
-        <div class="ls-figure" data-card="server">
+        <Show when={q()?.no_model_server}>
+          <div class="ls-figure" data-card="server" data-none="true">
+            <span class="ls-label">Model server</span>
+            <span class="ls-value ls-value-words" data-field="installed">None</span>
+            <span class="ls-muted ls-small" data-field="no-model-server">
+              This machine runs no model server (baseline.manage is false and no engine is configured): it takes builds, holds and leases, and moves models for tiering.
+            </span>
+          </div>
+        </Show>
+        <div class="ls-figure" data-card="server" hidden={q()?.no_model_server}>
           <span
             class="ls-label ls-state"
             data-state={

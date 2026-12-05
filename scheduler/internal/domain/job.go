@@ -862,7 +862,11 @@ func parseSteps(raw json.RawMessage, p *Policy) ([]Step, []string) {
 			tool, ok = p.Tools[name]
 		}
 		if !ok {
-			errs = append(errs, w+": the tool is not in the allowlist ("+strings.Join(toolNames(p), ", ")+")")
+			if len(p.Tools) == 0 {
+				errs = append(errs, w+": this machine allowlists no tool (its configuration has no tools): it runs builds and leases, not steps")
+			} else {
+				errs = append(errs, w+": the tool is not in the allowlist ("+strings.Join(toolNames(p), ", ")+")")
+			}
 			continue
 		}
 		args := []string{}
