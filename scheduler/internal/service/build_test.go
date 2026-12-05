@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"nexus/internal/domain"
 	"nexus/internal/infra/gitfetch"
@@ -258,4 +259,38 @@ func TestBuildsRunBesideTheMainLane(t *testing.T) {
 	if buildRows == 0 {
 		t.Error("the ledger has no build lane rows")
 	}
+}
+
+// The artifacts' retention: past max_artifacts_gib the oldest job's artifacts go, and those of
+// jobs finished more than retention_days ago go (the record's end is moved back); the record stays,
+// marked removed.
+func TestArtifactRetention(t *testing.T) {
+	be := newBuildEnv(t, 8)
+	be.cfg.Policy.Builds.MaxArtifactsGiB = 20.0 / (1 << 30) // 20 bytes: one job's 16
+	be.build()
+	for _, id := range []string{"b1", "b2"} {
+		be.submit(be.buildDoc(id, "main"))
+		be.run(be.is(id, domain.JobDone), nil)
+	}
+	b1, b2 := be.job("b1"), be.job("b2")
+	eq(t, "the oldest is removed past the cap", b1.Run.Build.ArtifactsRemoved, true)
+	eq(t, "the newest stays", b2.Run.Build.ArtifactsRemoved, false)
+	eq(t, "the record stays", len(b1.Run.Build.Artifacts), 1)
+	if _, err := os.Stat(filepath.Join(b1.Run.Results, "artifacts")); err == nil {
+		t.Error("the removed artifacts are still there")
+	}
+	if _, err := os.Stat(filepath.Join(b2.Run.Results, "artifacts", "target", "release", "cli")); err != nil {
+		t.Error("the kept artifact is gone")
+	}
+	old := time.Now().Add(-8 * 24 * time.Hour) // b2 finished eight days ago
+	b2.FinishedAt = &old
+	if err := be.store.UpdateJob(context.Background(), b2); err != nil {
+		t.Fatal(err)
+	}
+	be.cfg.Policy.Builds.MaxArtifactsGiB = 1
+	be.build()
+	be.submit(be.buildDoc("b3", "main"))
+	be.run(be.is("b3", domain.JobDone), nil)
+	eq(t, "past retention_days", be.job("b2").Run.Build.ArtifactsRemoved, true)
+	eq(t, "the new job's stay", be.job("b3").Run.Build.ArtifactsRemoved, false)
 }

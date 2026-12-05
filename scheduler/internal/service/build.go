@@ -371,7 +371,9 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 		}
 	}
 	r.builds.release(job.Run.Build.Workspace, job.ID, job.Run.Build.Commit != "")
-	return r.finish(work, job, final, code, false)
+	err := r.finish(work, job, final, code, false)
+	r.sweepArtifacts(work) // the new artifacts may put all of them over max_artifacts_gib
+	return err
 }
 
 // buildFetch runs the fetch step: the commit into the workspace, git's output in the step's

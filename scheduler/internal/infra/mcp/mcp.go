@@ -277,6 +277,7 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	addStateTools(s, svc)
 	addEngineStateTools(s, svc)
 	addOutputTools(s, svc)
+	addBuildTools(s, svc)
 
 	return server.NewStreamableHTTPServer(s, server.WithStateLess(true))
 }

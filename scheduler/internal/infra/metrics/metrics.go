@@ -308,6 +308,28 @@ func (s *scrape) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 
+	// the builds and the memory claims, when the configuration has them
+	if q.BuildSlots > 0 {
+		gauge(ch, "nexus_builds", "Build jobs, by state: running, pending.", float64(len(q.Builds)), "state", "running")
+		gauge(ch, "nexus_builds", "Build jobs, by state: running, pending.", float64(q.BuildsPending), "state", "pending")
+		held := "none"
+		switch {
+		case strings.HasPrefix(q.BuildsHeld, "quiet job"):
+			held = "quiet"
+		case q.BuildsHeld == "memory":
+			held = "memory"
+		case strings.HasPrefix(q.BuildsHeld, "main job"):
+			held = "main_memory"
+		}
+		gauge(ch, "nexus_builds_held", "1 while the build lane holds its pending builds, by why: quiet (a quiet job), memory (the next build's claim does not fit), main_memory (a main job needs the memory); none is 1 when nothing holds them.", 1, "reason", held)
+	}
+	if m := q.Memory; m != nil {
+		for what, v := range map[string]float64{"main": m.MainGiB, "builds": m.BuildsGiB, "kept_workspaces": m.KeptGiB, "reserved": m.ReservedGiB, "free": m.FreeGiB} {
+			gauge(ch, "nexus_memory_claimed_bytes", "The machine's memory as the claims see it, by what: main (the main lane's claim), builds, kept_workspaces, reserved (memory.reserved_gib), free (usable less the claims).", v*gib, "what", what)
+		}
+		gauge(ch, "nexus_memory_capacity_bytes", "memory.capacity_gib.", m.CapacityGiB*gib)
+	}
+
 	// what is installed
 	kind, state := id(q.Installed, "unknown"), ""
 	if q.Installed == "state" {

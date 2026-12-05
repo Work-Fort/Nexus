@@ -1,0 +1,285 @@
+package client
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	api "nexus/internal/client"
+	"nexus/internal/domain"
+)
+
+// buildCommands are the verbs of build jobs: build writes and queues one, artifacts lists or
+// downloads what one kept (the daemon must have builds.serve_artifacts on).
+func buildCommands(base func() string) []*cobra.Command {
+	c := func() *api.Client { return api.New(base()) }
+	var b struct {
+		repo, url, id, owner, notes, topic string
+		params                             []string
+		priority, timeout                  int
+		after                              []string
+	}
+	build := &cobra.Command{Use: "build PROFILE REF (--repo NAME | --url URL)", Short: "Queue a build job: a profile of the daemon's builds, a commit or ref, the repository, and the profile's parameters (nexus format lists the profiles)",
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if (b.repo == "") == (b.url == "") {
+				return errors.New("give --repo (a repository the profile names) or --url (one its repo_patterns allow)")
+			}
+			blk := map[string]any{"profile": args[0], "ref": args[1]}
+			if b.repo != "" {
+				blk["repo"] = b.repo
+			} else {
+				blk["url"] = b.url
+			}
+			if len(b.params) > 0 {
+				p := map[string]string{}
+				for _, kv := range b.params {
+					k, v, ok := strings.Cut(kv, "=")
+					if !ok || k == "" {
+						return fmt.Errorf("--param %q: NAME=VALUE", kv)
+					}
+					p[k] = v
+				}
+				blk["params"] = p
+			}
+			if b.timeout > 0 {
+				blk["timeout_min"] = b.timeout
+			}
+			owner := b.owner
+			if owner == "" {
+				owner = os.Getenv("USER")
+			}
+			doc := map[string]any{"owner": owner, "build": blk}
+			if b.id != "" {
+				doc["id"] = b.id
+			}
+			if b.priority != 0 {
+				doc["priority"] = b.priority
+			}
+			if b.notes != "" {
+				doc["notes"] = b.notes
+			}
+			if b.topic != "" {
+				doc["notify"] = map[string]any{"topic": b.topic}
+			}
+			if len(b.after) > 0 {
+				doc["start_after"] = b.after
+			}
+			raw, _ := json.Marshal(doc)
+			var j jobView
+			if err := c().JSON(cmd.Context(), http.MethodPost, "/v1/jobs", raw, &j); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "queued build %s (priority %d)\n", j.ID, j.Priority)
+			return nil
+		}}
+	build.Flags().StringVar(&b.repo, "repo", "", "a repository the profile names")
+	build.Flags().StringVar(&b.url, "url", "", "an https:// or ssh:// URL the profile's repo_patterns allow")
+	build.Flags().StringArrayVar(&b.params, "param", nil, "NAME=VALUE: a parameter of the profile (repeat for more)")
+	build.Flags().StringVar(&b.id, "id", "", "the job's id (assigned when left out)")
+	build.Flags().StringVar(&b.owner, "owner", "", "the job's owner (default: $USER)")
+	build.Flags().StringVar(&b.notes, "notes", "", "free text for people")
+	build.Flags().StringVar(&b.topic, "topic", "", "the ntfy topic of the job's notices")
+	build.Flags().IntVar(&b.priority, "priority", 0, "the job's priority, -100 to 100")
+	build.Flags().IntVar(&b.timeout, "timeout", 0, "minutes, at most the profile's timeout_min")
+	build.Flags().StringSliceVar(&b.after, "after", nil, "job ids the build waits for (start_after)")
+
+	var outDir, only string
+	var asJSON bool
+	artifacts := &cobra.Command{Use: "artifacts JOB", Short: "List a build job's artifacts, or download them with -o DIR (each checked against its sha256). Needs builds.serve_artifacts on the daemon",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var l struct {
+				Job       string            `json:"job"`
+				State     string            `json:"state"`
+				Commit    string            `json:"commit"`
+				Artifacts []domain.Artifact `json:"artifacts"`
+				Bytes     int64             `json:"bytes"`
+				Removed   bool              `json:"removed"`
+			}
+			if err := c().JSON(cmd.Context(), http.MethodGet, "/v1/jobs/"+url.PathEscape(args[0])+"/artifacts", nil, &l); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if outDir == "" {
+				if asJSON {
+					enc := json.NewEncoder(out)
+					enc.SetIndent("", "  ")
+					return enc.Encode(l)
+				}
+				_, _ = fmt.Fprintf(out, "%s %s commit %s: %d artifacts, %d bytes", l.Job, l.State, l.Commit, len(l.Artifacts), l.Bytes)
+				if l.Removed {
+					_, _ = fmt.Fprint(out, " (removed by the retention)")
+				}
+				_, _ = fmt.Fprintln(out)
+				tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+				for _, a := range l.Artifacts {
+					_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\n", a.Name, a.Bytes, a.SHA256)
+				}
+				return tw.Flush()
+			}
+			if l.Removed {
+				return errors.New("the retention removed this job's artifacts")
+			}
+			n := 0
+			for _, a := range l.Artifacts {
+				if only != "" && a.Name != only {
+					continue
+				}
+				if err := fetchArtifact(cmd, c(), args[0], a, outDir); err != nil {
+					return err
+				}
+				n++
+				_, _ = fmt.Fprintf(out, "%s\t%d bytes\tsha256 ok\n", a.Name, a.Bytes)
+			}
+			if only != "" && n == 0 {
+				return fmt.Errorf("the job has no artifact %q", only)
+			}
+			return nil
+		}}
+	artifacts.Flags().StringVarP(&outDir, "out", "o", "", "download the artifacts into this directory (their paths kept)")
+	artifacts.Flags().StringVar(&only, "name", "", "with -o: only this artifact")
+	artifacts.Flags().BoolVar(&asJSON, "json", false, "print the list as JSON")
+	return []*cobra.Command{build, artifacts}
+}
+
+// fetchArtifact downloads one artifact into dir under its name, through a temporary file, and
+// checks its size and sha256 before it takes the name.
+func fetchArtifact(cmd *cobra.Command, c *api.Client, job string, a domain.Artifact, dir string) error {
+	rel := filepath.FromSlash(a.Name)
+	if !filepath.IsLocal(rel) {
+		return fmt.Errorf("artifact %q: not a relative path", a.Name)
+	}
+	to := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(to), ".artifact-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	h := sha256.New()
+	cw := &countWriter{w: io.MultiWriter(tmp, h)}
+	_, err = c.Stream(cmd.Context(), "/v1/jobs/"+url.PathEscape(job)+"/artifacts/content?name="+url.QueryEscape(a.Name), cw)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if cw.n != a.Bytes || hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
+		return fmt.Errorf("artifact %q: the download does not match its size and sha256", a.Name)
+	}
+	return os.Rename(tmp.Name(), to)
+}
+
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// BuildQueueLines are the lines "status" adds on standard error for the queue's builds and
+// memory claims: none on a daemon without them.
+func BuildQueueLines(b []byte) []string {
+	var q struct {
+		Builds        []domain.BackgroundRun `json:"builds"`
+		BuildsPending int                    `json:"builds_pending"`
+		BuildSlots    int                    `json:"build_slots"`
+		BuildsHeld    string                 `json:"builds_held"`
+		Memory        *domain.MemoryClaims   `json:"memory"`
+	}
+	if json.Unmarshal(b, &q) != nil {
+		return nil
+	}
+	var out []string
+	if q.BuildSlots > 0 {
+		l := fmt.Sprintf("Builds: %d of %d slots running, %d waiting", len(q.Builds), q.BuildSlots, q.BuildsPending)
+		if q.BuildsHeld != "" {
+			l += "; held: " + q.BuildsHeld
+		}
+		out = append(out, l)
+	}
+	if m := q.Memory; m != nil {
+		out = append(out, MemoryLine(m))
+	}
+	return out
+}
+
+// MemoryLine says what is claimed of the machine's memory.
+func MemoryLine(m *domain.MemoryClaims) string {
+	l := fmt.Sprintf("Memory: %.0f of %.0f GiB claimed (main %s %.0f, builds %.0f, kept workspaces %.1f), %.1f free",
+		m.MainGiB+m.BuildsGiB+m.KeptGiB, m.UsableGiB, m.Main, m.MainGiB, m.BuildsGiB, m.KeptGiB, m.FreeGiB)
+	if m.ReservedGiB > 0 {
+		l += fmt.Sprintf("; %.0f reserved", m.ReservedGiB)
+	}
+	return l
+}
+
+// BuildJobLines are the lines "status ID" adds for a build job, and for any job that waits for
+// memory, a quiet job or the builds.
+func BuildJobLines(b []byte) []string {
+	var j struct {
+		Hold string `json:"hold"`
+		Spec struct {
+			Quiet bool              `json:"quiet"`
+			Build *domain.BuildSpec `json:"build"`
+		} `json:"spec"`
+		Run struct {
+			Build *domain.BuildRun `json:"build"`
+		} `json:"run"`
+	}
+	if json.Unmarshal(b, &j) != nil {
+		return nil
+	}
+	var out []string
+	if bs := j.Spec.Build; bs != nil {
+		repo := bs.Repo
+		if repo == "" {
+			repo = bs.URL
+		}
+		l := fmt.Sprintf("Build: %s of %s at %s, claims %d GiB", bs.Profile, repo, bs.Ref, bs.MemoryGiB)
+		if r := j.Run.Build; r != nil {
+			if r.Commit != "" {
+				l += ", commit " + r.Commit
+			}
+			if r.Workspace != "" {
+				l += ", workspace " + r.Workspace
+				if r.Reused {
+					l += " (reused)"
+				}
+			}
+			if len(r.Artifacts) > 0 {
+				l += fmt.Sprintf("; %d artifacts, %d bytes", len(r.Artifacts), r.ArtifactBytes)
+			}
+			if r.ArtifactsRemoved {
+				l += " (removed by the retention)"
+			}
+		}
+		out = append(out, l)
+	}
+	if j.Spec.Quiet {
+		out = append(out, "Quiet: no build runs beside this job")
+	}
+	if j.Hold != "" {
+		out = append(out, "Hold: "+j.Hold)
+	}
+	return out
+}

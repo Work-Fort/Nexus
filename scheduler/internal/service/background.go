@@ -296,6 +296,10 @@ func (r *Runner) bgLoop(ctx, work context.Context, b *backgroundLane) {
 // halted nothing new starts; otherwise paused jobs asked to go on run again, and pending
 // jobs start while slots are free.
 func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
+	if b.lane == domain.LaneBuild && r.now().Sub(r.swept) >= 10*time.Minute {
+		r.swept = r.now()
+		r.sweepArtifacts(work) // the artifacts' retention, every ten minutes and after each build
+	}
 	// This lane runs while a job works in the main lane, so it also sees to the
 	// reservation's deadline.
 	rv, err := r.resv.current(work)

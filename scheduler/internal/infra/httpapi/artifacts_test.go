@@ -1,0 +1,107 @@
+package httpapi_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"nexus/internal/domain"
+	"nexus/internal/infra/httpapi"
+	"nexus/internal/infra/machine"
+	"nexus/internal/infra/results"
+	"nexus/internal/infra/sqlite"
+	"nexus/internal/service"
+	"nexus/internal/testkit"
+)
+
+// newArtifactsAPI serves the routes with builds on and builds.serve_artifacts as given. Build
+// job b1 kept one artifact (and a file beside it that it did not record); j1 is not a build.
+func newArtifactsAPI(t *testing.T, serve bool) (*httptest.Server, string) {
+	t.Helper()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := t.TempDir()
+	base, sha := testkit.Baseline(t)
+	_ = os.WriteFile(filepath.Join(fake, "gufo.container"), []byte(base), 0o600)
+	mach, err := machine.NewFake(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	pol := testkit.Policy(1)
+	pol.Builds = &domain.BuildSettings{WorkspaceRoot: t.TempDir(), Slots: 1, ServeArtifacts: serve,
+		Profiles: map[string]*domain.BuildProfile{"app": testkit.BuildProfile("/srv/git/demo.git", 8)}}
+	pol.Memory = &domain.MemorySettings{CapacityGiB: 64}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc, _ := service.New(service.Config{Policy: pol, BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800, ResultsRoot: root, IdlePoll: time.Second},
+		service.Deps{Store: store, Machine: mach, Log: log, Outputs: results.Outputs{Root: root}})
+	mux := http.NewServeMux()
+	httpapi.Register(mux, svc, store, "test")
+	srv := httptest.NewServer(httpapi.WithMiddleware(mux, log))
+	t.Cleanup(func() { srv.Close(); _ = store.Close() })
+	for _, doc := range []string{`{"id":"b1","owner":"o","build":{"profile":"app","repo":"demo","ref":"main"}}`, job} {
+		if code, body := call(t, srv, "POST", "/v1/jobs", doc); code != 201 {
+			t.Fatalf("submit %d %s", code, body)
+		}
+	}
+	art := filepath.Join(root, "b1", "artifacts", "target", "release")
+	_ = os.MkdirAll(art, 0o700)
+	_ = os.WriteFile(filepath.Join(art, "cli"), []byte("BINARY\x00"), 0o600)
+	_ = os.WriteFile(filepath.Join(art, "other"), []byte("not recorded"), 0o600)
+	j, _ := store.GetJob(context.Background(), "b1")
+	j.Run.Build = &domain.BuildRun{Commit: strings.Repeat("a", 40), ArtifactBytes: 7,
+		Artifacts: []domain.Artifact{{Name: "target/release/cli", Bytes: 7, SHA256: domain.SHA256Text("BINARY\x00")}}}
+	_ = store.UpdateJob(context.Background(), j)
+	return srv, root
+}
+
+func getBody(t *testing.T, url string) (*http.Response, string) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+// With builds.serve_artifacts off the artifact endpoints answer 403; on, the list has the
+// record and a recorded artifact is sent as bytes with its digest, while a name the job did
+// not record, a path that leaves the directory and a job that is not a build are refused.
+func TestArtifactRoutes(t *testing.T) {
+	off, _ := newArtifactsAPI(t, false)
+	for _, p := range []string{"/v1/jobs/b1/artifacts", "/v1/jobs/b1/artifacts/content?name=target/release/cli"} {
+		if resp, body := getBody(t, off.URL+p); resp.StatusCode != 403 || !strings.Contains(body, "builds.serve_artifacts") {
+			t.Errorf("%s with the switch off: %d %s", p, resp.StatusCode, body)
+		}
+	}
+	srv, _ := newArtifactsAPI(t, true)
+	resp, body := getBody(t, srv.URL+"/v1/jobs/b1/artifacts")
+	if resp.StatusCode != 200 || !strings.Contains(body, `"name":"target/release/cli"`) || !strings.Contains(body, `"bytes":7`) {
+		t.Errorf("list: %d %s", resp.StatusCode, body)
+	}
+	resp, body = getBody(t, srv.URL+"/v1/jobs/b1/artifacts/content?name=target/release/cli")
+	if resp.StatusCode != 200 || body != "BINARY\x00" || resp.Header.Get("Content-Type") != "application/octet-stream" ||
+		resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("X-Artifact-SHA256") != domain.SHA256Text("BINARY\x00") ||
+		!strings.Contains(resp.Header.Get("Content-Disposition"), `attachment; filename="cli"`) {
+		t.Errorf("download: %d %q %v", resp.StatusCode, body, resp.Header)
+	}
+	for name, want := range map[string]int{"target/release/other": 404, "../../j1/01-fake.log": 404, "/etc/passwd": 404} {
+		if resp, _ := getBody(t, srv.URL+"/v1/jobs/b1/artifacts/content?name="+name); resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", name, resp.StatusCode, want)
+		}
+	}
+	if resp, _ := getBody(t, srv.URL+"/v1/jobs/j1/artifacts"); resp.StatusCode != 409 {
+		t.Errorf("a job that is not a build: %d", resp.StatusCode)
+	}
+}

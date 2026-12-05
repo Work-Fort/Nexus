@@ -146,7 +146,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher})
+		Workspaces: e.ws, Fetcher: e.fetcher, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}})
 }
 
 func (e *env) write(name, text string) {

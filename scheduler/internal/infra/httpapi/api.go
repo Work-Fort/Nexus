@@ -30,6 +30,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	registerEngineStateRoutes(api, svc)
 	registerUsageRoutes(api, svc)
 	registerOutputRoutes(api, svc)
+	registerArtifactRoutes(api, svc)
 	return api
 }
 
@@ -94,6 +95,10 @@ func mapDomainErr(err error) error {
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, domain.ErrNoBaseline):
 		return huma.Error409Conflict("the baseline unit text is not known: the installed unit is not the baseline, or the test machine cannot be reached")
+	case errors.Is(err, domain.ErrArtifactsDisabled):
+		return huma.Error403Forbidden(domain.ErrArtifactsDisabled.Error())
+	case errors.Is(err, domain.ErrNotABuild):
+		return huma.Error409Conflict(domain.ErrNotABuild.Error())
 	case errors.Is(err, domain.ErrOutputsDisabled):
 		return huma.Error403Forbidden(domain.ErrOutputsDisabled.Error())
 	case errors.Is(err, domain.ErrOutputPath):

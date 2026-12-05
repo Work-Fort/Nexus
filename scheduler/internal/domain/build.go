@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"sort"
@@ -38,6 +40,23 @@ const (
 // BuildTool is the tool name of a build job's steps: no configured tool can have it (a
 // tool's name may not start with '@'), so nothing of a tool's settings applies to them.
 const BuildTool = "@build"
+
+// Errors of the artifact endpoints.
+var (
+	// ErrArtifactsDisabled: the switch builds.serve_artifacts is off.
+	ErrArtifactsDisabled = errors.New("build artifacts are not served by config (builds.serve_artifacts)")
+	// ErrNotABuild: the job is not a build job.
+	ErrNotABuild = errors.New("the job is not a build job")
+)
+
+// ArtifactReader opens one regular file of a job's results directory for reading, with the
+// confinement of the output reads (no link on the path, not outside the directory).
+type ArtifactReader interface {
+	OpenFile(ctx context.Context, jobID, rel string) (io.ReadCloser, int64, error)
+	// RemoveDir removes a directory of a job's results directory with what is in it (the
+	// artifacts the retention ends).
+	RemoveDir(ctx context.Context, jobID, rel string) error
+}
 
 // BuildFetchStep is the name of a build job's first step (the fetch of the commit).
 const BuildFetchStep = "fetch"

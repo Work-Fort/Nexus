@@ -334,7 +334,13 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 				if l := PauseLine(b, time.Now()); l != "" {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
+				for _, l := range BuildQueueLines(b) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
 			} else {
+				for _, l := range BuildJobLines(b) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
+				}
 				for _, l := range EngineLines(b) {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), l)
 				}
@@ -745,7 +751,7 @@ The sizes of the model roots are as of the last scan (every disk.scan_minutes). 
 		}}
 	resourcesCmd.Flags().BoolVar(&res.asJSON, "json", false, "print the answer as JSON")
 
-	return append(outputCommands(base), []*cobra.Command{machinesCmd(listed, base), diskCmd, resourcesCmd, usageCmd(c, fleet), stateCmd(c), engineStateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
+	return append(append(outputCommands(base), buildCommands(base)...), []*cobra.Command{machinesCmd(listed, base), diskCmd, resourcesCmd, usageCmd(c, fleet), stateCmd(c), engineStateCmd(c), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),

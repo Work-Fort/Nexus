@@ -1391,6 +1391,36 @@ every workspace no running build holds. A profile that is gone from the configur
 jobs with `build_profile_gone`. A reservation with `--hold-background` holds the build lane too.
 The usage ledger has a `build` lane with one slot per `builds.slots`.
 
+### Artifacts
+
+A build's artifacts are in `artifacts/` of its results directory, on the machine that built
+it, each with its size and sha256 in the job's record (`run.build.artifacts`). They are
+kept for `builds.retention_days` (7) after the job ended, and while all of them together stay
+under `builds.max_artifacts_gib` (50): past it the oldest jobs' go first. The retention looks
+every ten minutes and after each build; the record stays, with `artifacts_removed: true`.
+
+They are listed and downloaded over the API **only with `builds.serve_artifacts: true`**
+(off by default): they are files built from a repository's code, and the API has no login, so
+anyone who can reach the daemon can read them while it is on. The switch is apart from
+`outputs.serve`, which also exposes every log and result file; the build's logs stay under
+`outputs.serve`. ntfy never carries an artifact's name or content.
+
+- `nexus artifacts JOB` lists them (name, bytes, sha256); `-o DIR` downloads them into
+  DIR under their names (`--name NAME` for one), each through a temporary file that takes its
+  name only when its size and sha256 match.
+- `GET /v1/jobs/ID/artifacts` lists them; `GET /v1/jobs/ID/artifacts/content?name=NAME` sends
+  one as `application/octet-stream`, as an attachment, never sniffed, with its sha256 in
+  `X-Artifact-SHA256`. Only a name the job recorded is served, from the job's own directory,
+  with the confinement of the output reads (no link on the path, nothing outside the
+  directory), and only while the file still has its recorded size. With the switch off both
+  answer 403; for a job that is not a build, 409. Each read is a line of the daemon's log
+  (`output read`, kind `artifacts` or `artifact`, with the bytes).
+- MCP `job_artifacts` lists them (MCP never returns binary).
+- `nexus status JOB` adds a Build line (profile, repository, ref, claim, commit, workspace,
+  artifacts) and, for any job that waits for memory or the builds, a Hold line; `nexus
+  status` adds a Builds line and a Memory line. `nexus build` writes and queues a build
+  job; MCP `build_submit` does the same.
+
 ### Quiet jobs
 
 A job with `"quiet": true` (the default for the lanes in `builds.quiet_lanes`; a job may say
@@ -1697,6 +1727,8 @@ nexus daemon stop [--with-job]   stop the daemon; a running step is left for the
 nexus status [ID]            the queue's state, or one job with step results and spans
 nexus logs JOB [STEP] [--tail N] [--follow] [--raw]   print a step's log (needs outputs.serve)
 nexus files JOB [PATH] [--tail N] [--offset N] [--bytes N] [--raw] [--decompress] [-o FILE]   list a results directory, or print a file (needs outputs.serve)
+nexus build PROFILE REF (--repo NAME | --url URL) [--param K=V]... [--priority N] [--timeout MIN] [--id ID] [--after IDS]   queue a build job
+nexus artifacts JOB [-o DIR [--name NAME]] [--json]   list a build job's artifacts, or download them checked against their sha256 (needs builds.serve_artifacts)
 nexus engine-logs JOB [--tail N]   the engine's journal while its engine runs for the job (needs outputs.serve)
 nexus cancel ID              pending: removed. running: step stopped, baseline restored
 nexus reprioritize ID N      change a pending job's priority
@@ -3138,6 +3170,10 @@ of its own (the scrape job's name) and would rename ours to `exported_job`.
 | `nexus_step_min_mem_available_bytes` | `job_id`, `step` | least available memory seen in the step |
 | `nexus_mem_available_bytes` | | the guard's last reading; absent while no step runs |
 | `nexus_resource_ready` | `resource` | 1 ready, 0 not ready; absent while not looked at |
+| `nexus_builds` | `state` (`running`, `pending`) | build jobs; with builds only |
+| `nexus_builds_held` | `reason` (`none`, `quiet`, `memory`, `main_memory`) | 1 for why the build lane holds its pending builds |
+| `nexus_memory_claimed_bytes` | `what` (`main`, `builds`, `kept_workspaces`, `reserved`, `free`) | the memory as the claims see it; with a memory block only |
+| `nexus_memory_capacity_bytes` | | `memory.capacity_gib` |
 | `nexus_resource_waiting_jobs` | `resource` | jobs that wait for it |
 | `nexus_resource_wakes_total`, `nexus_resource_keepalives_total` | `resource`, `outcome` (`ok`, `exit`, `error`) | counters |
 | `nexus_resource_ready_timeouts_total` | `resource` | waits that ended without the resource ready |
@@ -3324,6 +3360,8 @@ and the tools are unchanged.
 | `job_log` | A step's log, capped (answers only with outputs.serve on; see "Reading job outputs") |
 | `job_files` | Lists a directory of a job's results, or says what a file is (outputs.serve) |
 | `job_file_read` | Reads a text file of a job's results, capped (outputs.serve) |
+| `build_submit` | Queues a build job: profile, ref, repo or url, params (see "Builds") |
+| `job_artifacts` | Lists a build job's artifacts with their sizes and sha256 (builds.serve_artifacts) |
 | `job_engine_log` | The last lines of the engine's journal while its engine runs for the job (outputs.serve) |
 | `job_cancel` | Cancels a pending or running job |
 | `job_pause` | Pauses the running job: at the end of its current unit, or at once; holding the server or yielding it |

@@ -145,6 +145,47 @@ func (o Outputs) open(jobID, rel string, wantDir bool) (*os.File, fs.FileInfo, f
 	return f, st, closeAll2, nil
 }
 
+// OpenFile opens a regular file of a job's results directory (for the artifact download),
+// with the same confinement as Read: rel may not leave the directory or pass a link.
+func (o Outputs) OpenFile(_ context.Context, jobID, rel string) (io.ReadCloser, int64, error) {
+	f, st, closeAll, err := o.open(jobID, rel, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	return closer{File: f, done: closeAll}, st.Size(), nil
+}
+
+// RemoveDir removes rel, a directory of a job's results directory, with what is in it. rel
+// must be a plain relative path without links.
+func (o Outputs) RemoveDir(_ context.Context, jobID, rel string) error {
+	rel, err := cleanRel(rel)
+	if err != nil || rel == "" || rel == "." {
+		return domain.ErrOutputPath
+	}
+	root, _, err := o.job(jobID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := noLinks(root, rel); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	return root.RemoveAll(rel)
+}
+
+type closer struct {
+	*os.File
+	done func()
+}
+
+func (c closer) Close() error { c.done(); return nil }
+
 // Stat says what rel is. A symbolic link on the path, the last component included, is refused.
 func (o Outputs) Stat(_ context.Context, jobID, rel string) (domain.OutputEntry, error) {
 	rel, err := cleanRel(rel)

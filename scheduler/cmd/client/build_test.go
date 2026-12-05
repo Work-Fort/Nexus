@@ -1,0 +1,27 @@
+package client
+
+import (
+	"strings"
+	"testing"
+)
+
+// The lines status adds for the builds, the memory claims and a build job.
+func TestBuildLines(t *testing.T) {
+	q := `{"builds":[{"id":"b1"}],"builds_pending":2,"build_slots":2,"builds_held":"quiet job q1",
+	 "memory":{"capacity_gib":120,"reserved_gib":8,"usable_gib":112,"main":"baseline","main_gib":40,"builds":1,"builds_gib":24,"kept_gib":1.5,"free_gib":46.5}}`
+	got := strings.Join(BuildQueueLines([]byte(q)), "\n")
+	want := "Builds: 1 of 2 slots running, 2 waiting; held: quiet job q1\nMemory: 66 of 112 GiB claimed (main baseline 40, builds 24, kept workspaces 1.5), 46.5 free; 8 reserved"
+	if got != want {
+		t.Errorf("queue lines:\n%s\nwant\n%s", got, want)
+	}
+	if l := BuildQueueLines([]byte(`{"background_slots":1}`)); len(l) != 0 {
+		t.Errorf("lines without builds: %v", l)
+	}
+	j := `{"hold":"waiting for memory: claims 24 GiB","spec":{"build":{"profile":"app","repo":"demo","url":"/x","ref":"main","memory_gib":24}},
+	 "run":{"build":{"workspace":"app--demo","reused":true,"commit":"abc","artifacts":[{"name":"a","bytes":3,"sha256":"x"}],"artifact_bytes":3}}}`
+	got = strings.Join(BuildJobLines([]byte(j)), "\n")
+	want = "Build: app of demo at main, claims 24 GiB, commit abc, workspace app--demo (reused); 1 artifacts, 3 bytes\nHold: waiting for memory: claims 24 GiB"
+	if got != want {
+		t.Errorf("job lines:\n%s\nwant\n%s", got, want)
+	}
+}

@@ -41,6 +41,10 @@ type Runner struct {
 	builds *buildState
 	// holds: what keeps jobs and builds waiting for memory or a quiet job (see claims.go)
 	holds holds
+	// artifacts: the results' reader, which also removes the artifacts the retention ends;
+	// swept: when the retention last looked (owned by the build lane's loop)
+	artifacts domain.OutputStore
+	swept     time.Time
 
 	mu  sync.Mutex
 	cur domain.QueueState // CurrentJob, CurrentState, CurrentStep, CurrentSince only
@@ -138,6 +142,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 			r.rec.LaneTime(iv.Machine, lane, string(domain.ClassOf(iv.Kind)), iv.Kind, float64(*iv.EndMS-iv.StartMS)/1000)
 		}
 	}
+	r.artifacts = d.Outputs
 	if cfg.Policy.Builds != nil {
 		r.bl = newBackgroundLane(domain.LaneBuild)
 		r.builds = newBuildState(cfg, d, r)
