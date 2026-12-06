@@ -64,7 +64,7 @@ func TestChooseClusterMembers(t *testing.T) {
 		waiting string
 	}{
 		{name: "the triangle, all three", cands: up("b", "c"), pairs: triangle(), n: 3, want: []string{"b", "c"}, reason: "members b, c: bottleneck 9.5 Gb/s ip"},
-		{name: "two machines: the faster pair", cands: up("c", "b"), pairs: triangle(), n: 2, want: []string{"b"}, reason: "member b: bottleneck 42 Gb/s rdma"},
+		{name: "two machines: the faster pair", cands: up("c", "b"), pairs: triangle(), n: 2, want: []string{"b"}, reason: "member b: bottleneck 73 Gb/s rdma (2 links)"},
 		{name: "the head in cluster.members is not a candidate", cands: up("head", "c", "b"), pairs: triangle(), n: 2, want: []string{"b"}},
 		{
 			name: "unmeasured ranks below measured", cands: up("b", "c"), n: 2, want: []string{"c"},
@@ -79,7 +79,31 @@ func TestChooseClusterMembers(t *testing.T) {
 				{Machines: [2]string{"head", "b"}, Links: []domain.ClusterLink{link("", "1", "2", nil, nil)}},
 				{Machines: [2]string{"head", "c"}, Links: []domain.ClusterLink{link("", "1", "3", nil, gbps(0.5))}},
 			},
-			reason: "members c, b: bottleneck unmeasured (b's links to head have no measured Gb/s)",
+			reason: "members c, b: bottleneck unmeasured; b's links to head have no measured Gb/s",
+		},
+		{
+			// one connection stripes over every link to the same host: 43 + 37 beats 60
+			name: "a pair is the sum of its links", cands: up("b", "c"), n: 2, want: []string{"c"},
+			pairs: []domain.ClusterPair{
+				{Machines: [2]string{"head", "b"}, Links: []domain.ClusterLink{link("", "1", "2", gbps(60), nil)}},
+				{Machines: [2]string{"head", "c"}, Links: []domain.ClusterLink{link("rear", "1", "3", gbps(43), nil), link("front", "4", "5", gbps(37), nil)}},
+			},
+			reason: "member c: bottleneck 80 Gb/s rdma (2 links)",
+		},
+		{
+			name: "a partly measured pair counts its measured links and says so", cands: up("b", "c"), n: 2, want: []string{"b"},
+			pairs: []domain.ClusterPair{
+				{Machines: [2]string{"head", "b"}, Links: []domain.ClusterLink{link("", "1", "2", gbps(50), nil), link("", "3", "4", nil, nil)}},
+				{Machines: [2]string{"head", "c"}, Links: []domain.ClusterLink{link("", "1", "5", gbps(40), nil)}},
+			},
+			reason: "member b: bottleneck 50 Gb/s rdma (2 links, partly measured)",
+		},
+		{
+			name: "kinds mix in a sum", cands: up("b"), n: 2, want: []string{"b"},
+			pairs: []domain.ClusterPair{
+				{Machines: [2]string{"head", "b"}, Links: []domain.ClusterLink{link("", "1", "2", gbps(40), nil), link("", "3", "4", nil, gbps(10))}},
+			},
+			reason: "member b: bottleneck 50 Gb/s rdma+ip (2 links)",
 		},
 		{
 			name: "an unlinked member is left out", cands: up("b", "c", "d"), pairs: triangle(), n: 3, want: []string{"b", "c"},
@@ -130,5 +154,25 @@ func TestChooseClusterMembers(t *testing.T) {
 				t.Errorf("reason %q", pick.Reason)
 			}
 		})
+	}
+}
+
+// A pair's rate sums its measured links (rails are not counted); routing still takes the best
+// single link.
+func TestPairRate(t *testing.T) {
+	g := triangle()
+	g[0].Links[1].Rails = 2
+	if r := domain.PairRateOf(g[0]); r.Gbps != 73 || r.Kind != "rdma" || r.Links != 2 || r.Measured != 2 || r.Words() != "73 Gb/s rdma (2 links)" {
+		t.Errorf("head-b: %+v %q", r, r.Words())
+	}
+	if r := domain.PairRateOf(g[2]); r.Measured != 1 || r.Words() != "40 Gb/s rdma" {
+		t.Errorf("b-c: %+v %q", r, r.Words())
+	}
+	bare := domain.ClusterPair{Links: []domain.ClusterLink{link("", "1", "2", nil, nil), link("", "3", "4", nil, nil)}}
+	if r := domain.PairRateOf(bare); r.Measured != 0 || r.Words() != "unmeasured (2 links)" {
+		t.Errorf("bare: %+v %q", r, r.Words())
+	}
+	if l, _ := domain.BestLink(g, "head", "b"); l.Link.Name != "rear" {
+		t.Errorf("routing: %+v", l)
 	}
 }

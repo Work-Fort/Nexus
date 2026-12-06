@@ -1489,7 +1489,7 @@ test("screens cluster links", async ({ browser }) => {
   test.setTimeout(300_000);
   mkdirSync(shots, { recursive: true });
   // the head's link graph (e-clusterlinks-1-graph): build-b is back to back with the head on two links, build-a
-  // is linked to each; a cluster job that asks for two machines holds build-b only (the faster link), and
+  // is linked to each; a cluster job that asks for two machines holds build-b only (the faster pair), and
   // build-a's own job runs on (e-clusterlinks-2-job: the job's view with the reason)
   const m1 = await Daemon.create({ name: "build-a", accept: true, cluster: "  role: member\n" });
   const m2 = await Daemon.create({ name: "build-b", accept: true, cluster: "  role: member\n" });
@@ -1541,7 +1541,8 @@ test("screens cluster links", async ({ browser }) => {
       await expect(graph.locator("tr[data-pair='head-build-b']")).toHaveCount(2);
       await expect(graph.locator("tr[data-pair='head-build-b'][data-link='rear'] [data-field='link-rate']")).toContainText("42.1 Gb/s rdma · 30.3 Gb/s ip");
       await expect(graph.locator("tr[data-pair='build-a-build-b'] [data-field='link-rate']")).toContainText("not measured");
-      await expect(p.locator("[data-card='cluster'] [data-field='cluster-job-reason']")).toHaveText("member build-b: bottleneck 42.1 Gb/s rdma");
+      await expect(p.locator("[data-card='cluster'] [data-field='cluster-job-reason']")).toHaveText("member build-b: bottleneck 79.4 Gb/s rdma (2 links)");
+      await expect(graph.locator("tr[data-pair='head-build-b'] [data-field='pair-total']")).toHaveText("79.4 Gb/s rdma (2 links)");
       await expect(p.locator("[data-card='cluster'] [data-member-hold]")).toHaveCount(1);
     });
     await shotsOf(head, "#/job/train-two", "e-clusterlinks-2-job", async (p) => {

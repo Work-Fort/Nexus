@@ -67,7 +67,7 @@ func TestClusterLinkLines(t *testing.T) {
 	}
 	q := strings.Join(BuildQueueLines([]byte(`{"cluster":{"members":[],"unplaced":[],"placed":[],"links":[
 		{"machines":["head","m2"],"links":[{"name":"back","addresses":["10.0.2.1","10.0.2.2"],"rails":2,"rdma_gbps":40,"ip_gbps":31.5,"measured_at":"2026-12-05"},{"addresses":["10.0.3.1","10.0.3.2"],"rails":1}]}]}}`)), "\n")
-	if q != "Cluster links (cluster.links):\n  head - m2: link back 10.0.2.1 - 10.0.2.2, 2 rails, 40 Gb/s rdma, 31.5 Gb/s ip (measured 2026-12-05); link 10.0.3.1 - 10.0.3.2, not measured" {
+	if q != "Cluster links (cluster.links):\n  head - m2 = 40 Gb/s rdma (2 links, partly measured): link back 10.0.2.1 - 10.0.2.2, 2 rails, 40 Gb/s rdma, 31.5 Gb/s ip (measured 2026-12-05); link 10.0.3.1 - 10.0.3.2, not measured" {
 		t.Errorf("status: %q", q)
 	}
 }

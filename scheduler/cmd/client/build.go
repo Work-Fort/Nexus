@@ -393,7 +393,8 @@ func ClusterJobLine(id, state string, h *domain.ClusterHold) string {
 }
 
 // ClusterLinkLines say a head's link graph (cluster.links), a line per pair:
-// "  head - m2: link back 10.0.2.1 - 10.0.2.2, 2 rails, 40 Gb/s rdma, 31 Gb/s ip (measured 2026-12-05)".
+// "  head - m2 = 40 Gb/s rdma: link back 10.0.2.1 - 10.0.2.2, 2 rails, 40 Gb/s rdma, 31 Gb/s ip
+// (measured 2026-12-05)", the pair's total (the sum of its measured links) first.
 func ClusterLinkLines(pairs []domain.ClusterPair) []string {
 	if len(pairs) == 0 {
 		return nil
@@ -427,7 +428,11 @@ func ClusterLinkLines(pairs []domain.ClusterPair) []string {
 			}
 			links = append(links, s)
 		}
-		out = append(out, "  "+p.Machines[0]+" - "+p.Machines[1]+": "+strings.Join(links, "; "))
+		total := domain.PairRateOf(p)
+		if p.Total != nil {
+			total = *p.Total
+		}
+		out = append(out, "  "+p.Machines[0]+" - "+p.Machines[1]+" = "+total.Words()+": "+strings.Join(links, "; "))
 	}
 	return out
 }

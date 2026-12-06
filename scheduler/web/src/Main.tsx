@@ -809,12 +809,22 @@ function linkRate(l: ClusterLink): string {
   return parts.length ? parts.join(" · ") : "not measured";
 }
 
+// pairTotal says what a pair carries, the sum of its measured links: "79.4 Gb/s rdma (2 links)",
+// "50 Gb/s rdma (2 links, partly measured)", "unmeasured".
+function pairTotal(p: ClusterPair): string {
+  const t = p.total;
+  if (!t) return "";
+  const notes = [t.links > 1 ? `${t.links} links` : "", t.measured > 0 && t.measured < t.links ? "partly measured" : ""].filter(Boolean);
+  const head = t.measured > 0 ? `${Math.round(t.gbps * 10) / 10} Gb/s ${t.kind ?? ""}`.trim() : "unmeasured";
+  return notes.length ? `${head} (${notes.join(", ")})` : head;
+}
+
 // ClusterLinks: the head's link graph (cluster.links), a pair per row with each of its links.
 function ClusterLinks(props: { pairs: ClusterPair[] }) {
   return (
     <div class="ls-pad ls-stack" data-card="cluster-links">
       <p class="ls-small">
-        <strong>Links</strong> · <span class="ls-muted">a cluster job that names its machines holds the members best linked to the head; each worker is reached on its best link</span>
+        <strong>Links</strong> · <span class="ls-muted">a pair carries the sum of its measured links; a cluster job that names its machines holds the members whose pairs with the head are fastest, and each worker is reached on its best single link</span>
       </p>
       <void-table class="ls-table ls-cards">
         <table>
@@ -833,8 +843,17 @@ function ClusterLinks(props: { pairs: ClusterPair[] }) {
                 <For each={p.links}>
                   {(l, i) => (
                     <tr data-pair={`${p.machines[0]}-${p.machines[1]}`} data-link={l.name ?? String(i() + 1)}>
-                      <td data-label="Machines" class="ls-mono">
-                        {p.machines[0]} – {p.machines[1]}
+                      <td data-label="Machines">
+                        <div>
+                          <span class="ls-mono">
+                            {p.machines[0]} – {p.machines[1]}
+                          </span>
+                          <Show when={i() === 0 && p.total}>
+                            <span class="ls-sub ls-small" data-field="pair-total" classList={{ "ls-muted": !p.total!.measured }}>
+                              {pairTotal(p)}
+                            </span>
+                          </Show>
+                        </div>
                       </td>
                       <td data-label="Link" data-field="link-rate">
                         <div>

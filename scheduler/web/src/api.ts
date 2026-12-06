@@ -356,6 +356,7 @@ export interface ClusterState {
 export interface ClusterPair {
   machines: [string, string];
   links: ClusterLink[];
+  total?: { gbps: number; kind?: string; links: number; measured: number }; // the sum of its measured links (RDMA stripes over every link to the same host)
 }
 export interface ClusterLink {
   name?: string;

@@ -107,7 +107,7 @@ func TestClusterLinksConfig(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ from, to, want string }{
 		"unknown machine": {"[head-box, m1]", "[head-box, m9]", `"m9" is neither this head`},
-		"self link":       {"[head-box, m1]", "[m1, m1]", "linked to itself"},
+		"self link":       {"[head-box, m1]", "[m1, m1]", `a link joins two different machines; "m1" is named twice`},
 		"one machine":     {"[head-box, m1]", "[m1]", "machines: two names"},
 		"a port":          {"10.0.1.2]", "10.0.1.2:5000]", "without a port"},
 		"one address":     {"[10.0.1.1, 10.0.1.2]", "[10.0.1.1]", "addresses: two"},

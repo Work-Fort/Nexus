@@ -519,7 +519,11 @@ func (s *Service) clusterState(ctx context.Context) *domain.ClusterState {
 			st.Unplaced = append(st.Unplaced, entry(j))
 		}
 	}
-	st.Links = h.set.Links
+	for _, p := range h.set.Links {
+		total := domain.PairRateOf(p)
+		p.Total = &total
+		st.Links = append(st.Links, p)
+	}
 	if cj := s.runner.clusterJobNow(ctx); cj != nil {
 		st.Job = &domain.ClusterJobView{ID: cj.ID, Owner: cj.Owner, State: cj.State.String(), Hold: cj.Run.Hold}
 	}

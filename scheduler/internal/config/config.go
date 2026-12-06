@@ -768,7 +768,7 @@ func (c *Config) validateClusterLinks() error {
 			}
 		}
 		if a == b {
-			return fmt.Errorf("%s.machines: %q is linked to itself", at, a)
+			return fmt.Errorf("%s.machines: a link joins two different machines; %q is named twice", at, a)
 		}
 		key := [2]string{min(a, b), max(a, b)}
 		if pairs[key] {

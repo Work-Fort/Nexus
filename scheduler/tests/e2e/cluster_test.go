@@ -182,7 +182,7 @@ cluster:
 // cluster job runs with both workers on its engine's command line; then every hold is released,
 // both members are back to their baselines, and the held job runs. The workers are reached on
 // cluster.links (peers.list's links lead nowhere): m1 on its best link of two (the measured one).
-// Then a cluster job that asks for two machines holds m1 alone (its link is the faster), while
+// Then a cluster job that asks for two machines holds m1 alone (its pair is the faster), while
 // m2 runs a job of its own, and its engine is given m1's worker only.
 func TestClusterJobEndToEnd(t *testing.T) {
 	head := NewDaemonDir(t)
@@ -334,7 +334,7 @@ cluster:
 		t.Errorf("cj2's engine flags: %q", flags)
 	}
 	h, _ = runOf(j)["hold"].(map[string]any)
-	if ms, _ := h["members"].([]any); len(ms) != 1 || ms[0].(map[string]any)["member"] != "m1" || h["reason"] != "member m1: bottleneck 40 Gb/s rdma" {
+	if ms, _ := h["members"].([]any); len(ms) != 1 || ms[0].(map[string]any)["member"] != "m1" || h["reason"] != "member m1: bottleneck 40 Gb/s rdma (2 links, partly measured)" {
 		t.Errorf("cj2's hold: %v", h)
 	}
 	if _, own2 := members["m2"].API("GET", "/v1/jobs/own2", ""); own2["state"] != "running" {
@@ -343,7 +343,7 @@ cluster:
 	if code, _ := members["m2"].API("GET", "/v1/jobs/cj2.h", ""); code != 404 {
 		t.Errorf("m2 was asked for a hold: %d", code)
 	}
-	if out, _ := head.CLI("status"); !strings.Contains(out, "head - m1: link bare 192.0.2.1 - 192.0.2.9, not measured; link fast 127.0.0.1 - 127.0.0.1, 2 rails, 40 Gb/s rdma (measured 2026-12-06)") {
+	if out, _ := head.CLI("status"); !strings.Contains(out, "head - m1 = 40 Gb/s rdma (2 links, partly measured): link bare 192.0.2.1 - 192.0.2.9, not measured; link fast 127.0.0.1 - 127.0.0.1, 2 rails, 40 Gb/s rdma (measured 2026-12-06)") {
 		t.Errorf("status on the head:\n%s", out)
 	}
 	must(t, os.Remove(busy))

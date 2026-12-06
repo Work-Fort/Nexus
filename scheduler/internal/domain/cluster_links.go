@@ -2,21 +2,26 @@ package domain
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 // The link graph of a cluster (README, "Cluster links"): the operator says, on the head, which
-// machines are linked point to point, by which links ("rails" are lanes of one link), each end's
-// address on the link, and what was measured on it. A cluster job that asks for a number of
-// machines gets the members best linked to the head (ChooseClusterMembers), and each worker is
-// reached at its address on its best link to the head (BestLink).
+// machines are linked point to point, by which links ("rails" are lanes of one link, shown only),
+// each end's address on the link, and what was measured on it, as configured. A pair of machines
+// is as fast as the sum of its measured links (an RDMA connection stripes over every link to the
+// same host: PairRateOf). A cluster job that asks for a number of machines gets the members whose
+// pairs with the head are fastest (ChooseClusterMembers), and each worker is reached at its
+// address on its best single link to the head (BestLink).
 
 // ClusterPair is the links between two machines (cluster.links): the head's name or a member's.
 type ClusterPair struct {
 	Machines [2]string     `json:"machines"`
 	Links    []ClusterLink `json:"links"`
+	// Total: what the pair carries (PairRateOf), filled in for the views.
+	Total *PairRate `json:"total,omitempty"`
 }
 
 // ClusterLink is one link of a pair: the address of each end on it (in the order of the pair's
@@ -77,8 +82,81 @@ func (p LinkPick) Describe() string {
 	return s + ", " + p.Words()
 }
 
-// FmtGbps writes a bandwidth without trailing zeros: 37.3, 40.
-func FmtGbps(g float64) string { return strconv.FormatFloat(g, 'f', -1, 64) }
+// FmtGbps writes a bandwidth to a tenth, without trailing zeros: 37.3, 40, 79.4 (a sum).
+func FmtGbps(g float64) string { return strconv.FormatFloat(math.Round(g*10)/10, 'f', -1, 64) }
+
+// PairRate is what a pair of machines can carry: the sum of its measured links (each its
+// rdma_gbps, else its ip_gbps), the kinds summed ("rdma", "ip" or "rdma+ip"), and how many links
+// it has and how many of them were measured. A pair with no measured link ranks below any pair
+// with one; a pair with some links unmeasured counts the measured ones only (partly measured).
+type PairRate struct {
+	Gbps     float64 `json:"gbps"`
+	Kind     string  `json:"kind,omitempty"`
+	Links    int     `json:"links"`
+	Measured int     `json:"measured"`
+}
+
+// PairRateOf is the rate of a pair's links.
+func PairRateOf(p ClusterPair) PairRate {
+	r := PairRate{Links: len(p.Links)}
+	rdma, ip := false, false
+	for _, l := range p.Links {
+		g, kind, ok := l.Rate()
+		if !ok {
+			continue
+		}
+		r.Gbps += g
+		r.Measured++
+		rdma, ip = rdma || kind == "rdma", ip || kind == "ip"
+	}
+	switch {
+	case rdma && ip:
+		r.Kind = "rdma+ip"
+	case rdma:
+		r.Kind = "rdma"
+	case ip:
+		r.Kind = "ip"
+	}
+	return r
+}
+
+// better reports whether r ranks above q: measured above unmeasured, then the higher sum.
+func (r PairRate) better(q PairRate) bool {
+	if (r.Measured > 0) != (q.Measured > 0) {
+		return r.Measured > 0
+	}
+	return r.Gbps > q.Gbps
+}
+
+// Words says the pair's rate: "80 Gb/s rdma (2 links)", "43 Gb/s rdma (2 links, partly
+// measured)", "unmeasured (2 links)", "42 Gb/s rdma".
+func (r PairRate) Words() string {
+	s := "unmeasured"
+	if r.Measured > 0 {
+		s = FmtGbps(r.Gbps) + " Gb/s " + r.Kind
+	}
+	var notes []string
+	if r.Links > 1 {
+		notes = append(notes, fmt.Sprintf("%d links", r.Links))
+	}
+	if r.Measured > 0 && r.Measured < r.Links {
+		notes = append(notes, "partly measured")
+	}
+	if len(notes) > 0 {
+		s += " (" + strings.Join(notes, ", ") + ")"
+	}
+	return s
+}
+
+// PairOf is the pair of a and b in pairs (in either order).
+func PairOf(pairs []ClusterPair, a, b string) (ClusterPair, bool) {
+	for _, p := range pairs {
+		if p.Machines == [2]string{a, b} || p.Machines == [2]string{b, a} {
+			return p, true
+		}
+	}
+	return ClusterPair{}, false
+}
 
 // BestLink is the best link between from and to in pairs, with to's address on it; the first
 // of equal links in the configuration wins. ok is false when the two have no link.
@@ -124,15 +202,16 @@ type ClusterPick struct {
 // ChooseClusterMembers picks the n-1 members of a cluster job that asks for n machines (the
 // head runs the main engine and is one of them). A member is a candidate when it answers and has
 // a link to the head (with no links configured, every member counts as linked, unmeasured). The
-// set maximizes the bottleneck, the lowest rate among the chosen members' best links to the
+// set maximizes the bottleneck, the lowest rate among the chosen members' pairs with the
 // head (an engine whose workers each talk to the head, such as llama.cpp RPC, is as fast as its
-// slowest link); then the sum of the rates; then the members' order. Taking the best n-1 links
-// does all three at once. waiting says why no set exists now ("" when one does).
+// slowest pair; a pair's rate is the sum of its measured links, PairRateOf); then the sum of the
+// rates; then the members' order. Taking the best n-1 pairs does all three at once. waiting
+// says why no set exists now ("" when one does).
 func ChooseClusterMembers(head string, cands []MemberCandidate, pairs []ClusterPair, n int) (pick ClusterPick, waiting string) {
 	k := n - 1
 	type linked struct {
 		name string
-		link LinkPick
+		rate PairRate
 	}
 	var ok []linked
 	var why []string
@@ -152,17 +231,17 @@ func ChooseClusterMembers(head string, cands []MemberCandidate, pairs []ClusterP
 			ok = append(ok, linked{name: c.Name})
 			continue
 		}
-		l, found := BestLink(pairs, head, c.Name)
-		if !found {
+		p, found := PairOf(pairs, head, c.Name)
+		if !found || len(p.Links) == 0 {
 			why = append(why, c.Name+" has no link to "+head)
 			continue
 		}
-		ok = append(ok, linked{c.Name, l})
+		ok = append(ok, linked{c.Name, PairRateOf(p)})
 	}
 	if len(ok) < k {
 		return ClusterPick{}, fmt.Sprintf("no %d machines with links to %s answer now (%d of %d members can be held): %s", n, head, len(ok), k, strings.Join(why, "; "))
 	}
-	sort.SliceStable(ok, func(a, b int) bool { return ok[a].link.better(ok[b].link) })
+	sort.SliceStable(ok, func(a, b int) bool { return ok[a].rate.better(ok[b].rate) })
 	ok = ok[:max(k, 0)]
 	for _, l := range ok {
 		pick.Members = append(pick.Members, l.name)
@@ -178,9 +257,9 @@ func ChooseClusterMembers(head string, cands []MemberCandidate, pairs []ClusterP
 		pick.Reason = who + ": the first that answer, in the order of cluster.members (no cluster.links)"
 	default:
 		low := ok[len(ok)-1]
-		pick.Reason = who + ": bottleneck " + low.link.Words()
-		if !low.link.Measured {
-			pick.Reason += " (" + low.name + "'s links to " + head + " have no measured Gb/s)"
+		pick.Reason = who + ": bottleneck " + low.rate.Words()
+		if low.rate.Measured == 0 {
+			pick.Reason += "; " + low.name + "'s links to " + head + " have no measured Gb/s"
 		}
 	}
 	return pick, ""

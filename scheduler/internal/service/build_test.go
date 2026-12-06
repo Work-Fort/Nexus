@@ -309,6 +309,13 @@ func TestBuildPauseStopsItsStep(t *testing.T) {
 	var pid int
 	be.run(be.is("b1", domain.JobPaused), func() {
 		pid = be.job("b1").Run.Steps[1].PID
+		// the step has a process; pause it once it has begun its work (marked it), else a pause
+		// that comes before the tool wrote its mark counts one run fewer
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if marks, _ := os.ReadFile(be.marker); strings.Contains(string(marks), "compile start") {
+				break
+			}
+		}
 		if _, err := be.svc.PauseJob(ctx, "b1", "", ""); err != domain.ErrPauseNotResumable {
 			t.Errorf("a graceful pause of a build: %v", err)
 		}
