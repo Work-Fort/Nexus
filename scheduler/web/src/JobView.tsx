@@ -5,7 +5,7 @@ import { memberJobHref } from "./machine";
 import { ClusterJobHolds } from "./Main";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
-import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
+import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, copiedWords, moveVerb, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
@@ -920,12 +920,15 @@ export function JobView(props: { id: string }) {
                     <tbody>
                       <For each={j().run.moves}>
                         {(m) => (
-                          <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"}>
+                          <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"} data-copied={m.copied_bytes ?? ""}>
                             <td data-label="Model" class="ls-mono ls-break">{m.unit}</td>
                             <td data-label="Move" class="ls-small" title={m.skipped}>
-                              <span classList={{ "ls-low": !!m.skipped }}>{m.skipped ? "not moved" : m.direction === "stage" ? "staged on the fast disk" : "retired to cold storage"}</span>
+                              <span classList={{ "ls-low": !!m.skipped }}>{m.skipped ? "not moved" : moveVerb(m)}</span>
                               <Show when={m.skipped}>
                                 <div class="ls-muted" data-field="move-skipped">{m.skipped}</div>
+                              </Show>
+                              <Show when={copiedWords(m)}>
+                                <div class="ls-muted" data-field="move-copied">{copiedWords(m)}</div>
                               </Show>
                             </td>
                             <td data-label="Size" class="ls-right ls-num">{size(m.bytes)}</td>

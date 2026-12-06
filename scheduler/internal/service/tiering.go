@@ -337,7 +337,11 @@ func (t *tierer) record(ctx context.Context, job *domain.Job, mv domain.ModelMov
 	if mv.Skipped != "" {
 		t.log.Warn("model not moved", "unit", mv.Unit, "direction", mv.Direction, "reason", mv.Skipped)
 	} else {
-		t.log.Info("model moved", "unit", mv.Unit, "direction", mv.Direction, "bytes", mv.Bytes, "seconds", mv.Seconds, "why", mv.Why)
+		attrs := []any{"unit", mv.Unit, "direction", mv.Direction, "bytes", mv.Bytes, "seconds", mv.Seconds, "why", mv.Why}
+		if mv.CopiedBytes != nil {
+			attrs = append(attrs, "copied_bytes", *mv.CopiedBytes)
+		}
+		t.log.Info("model moved", attrs...)
 	}
 	if job != nil {
 		job.Run.Moves = append(job.Run.Moves, mv)
@@ -359,6 +363,9 @@ func (t *tierer) record(ctx context.Context, job *domain.Job, mv domain.ModelMov
 	}
 	verb := domain.MoveVerb(mv)
 	body := map[string]any{"unit": mv.Unit, "direction": mv.Direction, "bytes": mv.Bytes, "seconds": mv.Seconds, "why": mv.Why}
+	if mv.CopiedBytes != nil {
+		body["copied_bytes"] = *mv.CopiedBytes
+	}
 	if mv.Peer != "" {
 		body["peer"] = mv.Peer
 	}

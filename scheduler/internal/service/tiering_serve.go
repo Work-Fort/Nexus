@@ -133,14 +133,9 @@ func (t *tierer) TierHold(ctx context.Context, root, unit, peer string) (*domain
 	if err != nil {
 		return nil, err
 	}
-	found := false
-	for _, u := range domain.TierUnits(files) {
-		if u.Rel == unit {
-			found = true
-			break
-		}
-	}
-	if !found {
+	// by its name: a peer may name a loose file of a model folder whose variants it has, and
+	// this root has not (a cold root holds only what was retired to it)
+	if _, ok := domain.TierUnitNamed(files, unit); !ok {
 		return nil, domain.ErrNotFound
 	}
 	now := t.now()
@@ -201,13 +196,19 @@ func (t *tierer) heldList() []domain.TierHold {
 	return out
 }
 
-// heldFast is the units of the fast root that a peer holds.
-func (t *tierer) heldFast() map[string]bool {
-	m := map[string]bool{}
+// heldFast is the units among units (those of the fast root) that a peer holds: the ones that
+// hold a file of a held unit, since a peer names a unit as its own fast root makes it.
+func (t *tierer) heldFast(units []domain.TierUnit) map[string]bool {
+	var names []string
 	for _, h := range t.heldList() {
 		if h.Root == "fast" {
-			m[h.Unit] = true
+			names = append(names, h.Unit)
 		}
+	}
+	m := map[string]bool{}
+	found, _ := domain.TierNeeded(units, names)
+	for _, u := range found {
+		m[u.Rel] = true
 	}
 	return m
 }

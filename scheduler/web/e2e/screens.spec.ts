@@ -1157,6 +1157,9 @@ test("screens tiering cold-on-peer", async ({ browser }) => {
       await expect(card).toContainText("models → store's cold storage");
       await expect(card.locator("[data-field='tiering-words']")).toContainText("Cold storage is on store");
       await expect(card.locator("tr[data-move='example-model-mini'][data-direction='retire']")).toContainText("retired to store's cold storage");
+      // store copied all of it, so the move says no "nothing copied" and records the bytes
+      await expect(card.locator("tr[data-move='example-model-mini'][data-direction='retire']")).not.toHaveAttribute("data-copied", "");
+      await expect(card.locator("tr[data-move='example-model-mini'][data-direction='retire']")).not.toContainText("nothing copied");
     });
     await shotsOf(store, "t-tier-8-intake-done", async (p) => {
       const card = p.locator("[data-card='disk-tiering']");

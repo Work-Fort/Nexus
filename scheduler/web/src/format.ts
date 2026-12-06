@@ -355,12 +355,24 @@ export function gateWords(result: string | undefined): string {
   return result ? result : "not evaluated";
 }
 
+// moveVerb says what a move did: "retired to cold storage", "retired to store's cold storage", "staged on the fast disk".
+export function moveVerb(m: ModelMove): string {
+  return m.direction === "stage" ? "staged on the fast disk" : m.direction === "intake" ? `taken into cold storage from ${m.peer}` : m.peer ? `retired to ${m.peer}'s cold storage` : "retired to cold storage";
+}
+
+// copiedWords says when a move copied less than the unit: "nothing copied: cold storage held it already",
+// "1.2 GiB copied: cold storage held the rest"; "" when it copied all of it or that is not known.
+export function copiedWords(m: ModelMove): string {
+  if (m.skipped || m.copied_bytes == null || m.copied_bytes >= m.bytes) return "";
+  return m.copied_bytes === 0 ? "nothing copied: cold storage held it already" : `${size(m.copied_bytes)} copied: cold storage held the rest`;
+}
+
 // moveWords says in one line what a model move was: "fam retired to cold storage · 41 GiB in 380 s".
 export function moveWords(m: ModelMove): string {
-  const verb =
-    m.direction === "stage" ? "staged on the fast disk" : m.direction === "intake" ? `taken into cold storage from ${m.peer}` : m.peer ? `retired to ${m.peer}'s cold storage` : "retired to cold storage";
+  const verb = moveVerb(m);
   if (m.skipped) return `${m.unit} not ${verb}: ${m.skipped}`;
-  return `${m.unit} ${verb} · ${size(m.bytes)} in ${Math.round(m.seconds)} s`;
+  const copied = copiedWords(m);
+  return `${m.unit} ${verb} · ${size(m.bytes)} in ${Math.round(m.seconds)} s${copied ? ` · ${copied}` : ""}`;
 }
 
 // coldName names cold storage: its root here, or the peer's cold storage it is.

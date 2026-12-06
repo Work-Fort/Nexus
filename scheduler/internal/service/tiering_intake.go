@@ -86,11 +86,12 @@ func intakeUnit(req domain.TierIntakeRequest) (domain.TierUnit, error) {
 		seen[f.Rel] = true
 		files = append(files, domain.TierFile{Rel: f.Rel, Size: f.Size, Link: f.Link})
 	}
-	units := domain.TierUnits(files)
-	if len(units) != 1 || units[0].Rel != req.Unit || len(units[0].Files) != len(files) {
+	// the unit is judged by its name, since the peer sends its files alone: a loose file of a
+	// model folder with variants is a unit of its own, though the variants are not sent
+	u, ok := domain.TierUnitNamed(files, req.Unit)
+	if !ok || len(u.Files) != len(files) {
 		return bad("unit: the files must be those of the one unit " + req.Unit)
 	}
-	u := units[0]
 	dirs := map[string]bool{}
 	for _, d := range unitDirs(u) {
 		dirs[d] = true
@@ -171,7 +172,7 @@ func (t *tierer) runIntake(ctx context.Context, run *intakeRun, cfg domain.TierI
 			}
 		}
 	}()
-	code, why, already := t.intake(ctx, run, cfg, u, req)
+	code, why, already, copied := t.intake(ctx, run, cfg, u, req)
 	close(watchDone)
 	if cause := context.Cause(ctx); cause != nil && code != "" {
 		code, why = domain.IntakeCancelled, errText(cause)
@@ -190,12 +191,14 @@ func (t *tierer) runIntake(ctx context.Context, run *intakeRun, cfg domain.TierI
 	run.in.State, run.in.Already, run.in.Code, run.in.Detail = state, already, code, why
 	if state == domain.IntakeDone {
 		run.in.DoneBytes = run.in.TotalBytes
+		run.in.CopiedBytes = &copied
 	}
 	run.ended = t.now()
 	t.imu.Unlock()
 	mv := domain.ModelMove{Unit: u.Rel, Direction: domain.MoveIntake, Peer: cfg.Peer, Bytes: u.Bytes, At: began.UTC(), Why: "a retire of " + cfg.Peer}
 	if state == domain.IntakeDone {
 		mv.Seconds = t.now().Sub(began).Seconds()
+		mv.CopiedBytes = &copied
 	} else {
 		mv.Skipped = why
 	}
@@ -206,17 +209,17 @@ func (t *tierer) runIntake(ctx context.Context, run *intakeRun, cfg domain.TierI
 
 // intake makes cold storage here hold the unit, copied from the peer's fast root by the entry's
 // command and checked against the sums the peer sent.
-func (t *tierer) intake(ctx context.Context, run *intakeRun, cfg domain.TierIntakeCfg, u domain.TierUnit, req domain.TierIntakeRequest) (code, why string, already bool) {
+func (t *tierer) intake(ctx context.Context, run *intakeRun, cfg domain.TierIntakeCfg, u domain.TierUnit, req domain.TierIntakeRequest) (code, why string, already bool, copiedBytes int64) {
 	cold, ok := t.cold.(*coldSide)
 	if !ok {
-		return putFailed, "this machine has no cold root of its own", false
+		return putFailed, "this machine has no cold root of its own", false, 0
 	}
 	if code, detail := cold.Ready(ctx); code != "" {
-		return code, detail, false
+		return code, detail, false, 0
 	}
 	files, err := t.mover.Files(ctx, t.plan.Cold.Path)
 	if err != nil {
-		return CodeDiskUnreadable, "the models in cold storage could not be listed: " + errText(err), false
+		return CodeDiskUnreadable, "the models in cold storage could not be listed: " + errText(err), false, 0
 	}
 	have := filesByRel(files)
 	sent := map[string]domain.TierSum{}
@@ -265,8 +268,8 @@ func (t *tierer) intake(ctx context.Context, run *intakeRun, cfg domain.TierInta
 		},
 		nocow: func(context.Context) []string { return req.NoCow },
 	}
-	code, why = cold.putWith(ctx, u, ps, have, progress)
-	return code, why, code == "" && !copied
+	code, why, copiedBytes = cold.putWith(ctx, u, ps, have, progress)
+	return code, why, code == "" && !copied, copiedBytes
 }
 
 // TierIntakeStatus says how an intake of this peer stands; asking keeps it alive.

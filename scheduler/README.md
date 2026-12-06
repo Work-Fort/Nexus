@@ -3052,7 +3052,10 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   paths: the values of the engine's `model_flags`, `env_path_vars` and `config_path_keys` (the config
   base merged with the job's), and the job's `models_dir` and extra mounts. A path maps to the unit
   that holds it: a path to one shard inside a variant directory is that variant; one shard of a
-  loose set is the whole set.
+  loose set is the whole set. Cold storage holds only what was retired to it, so a loose file
+  retired from a folder whose variants stayed on the fast disk would look there like a folder of
+  files only: units are always named as the fast disk makes them, and a unit is looked up in cold
+  storage (or by a peer) by that name, so such a file moves, and comes back, on its own.
 - **Retire.** When a step's disk check would fail on the fast volume, units move to cold storage,
   least recently used first, until it passes. Nothing moves otherwise: retiring is demand-driven,
   with no idle sweep (the unit list in the disk status shows the order it would follow). "Used" is the time a job that needed the unit last
@@ -3061,7 +3064,8 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   has not ended needs it (pending, installing, running, paused, collecting or restoring, in either
   lane; the job holds its engine state's settings), or when a file in it changed within
   `settle_min`. What cold storage already has of the unit is compared with the fast copy and never
-  replaced: if the same, it is not copied again; if different, the unit stays. If not enough can be
+  replaced: if the same, it is not copied again (the move's `copied_bytes` is 0 then, and its
+  seconds are those of reading the sums); if different, the unit stays. If not enough can be
   freed the step fails with `disk_low` as before, and the detail says what was retired, how many
   units jobs need, and what was not moved and why.
 - **Cold storage that is absent.** A removable disk that is mounted by hand may be away. When the
@@ -3110,7 +3114,13 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
 - **What is shown.** While a job prepares its models it stays `installing` with `run.staging`
   (`phase: preparing`, a `text`, the unit, `done_bytes` and `total_bytes` of the copy under way); the
   job's `run.moves` lists each move (`unit`, `direction` `retire` or `stage`, `bytes`, `seconds`,
-  `why`, and `skipped` for a retire that did not go through). Each move posts a notice at priority
+  `why`, `copied_bytes`, and `skipped` for a retire that did not go through). `copied_bytes` is what
+  the move copied: all of `bytes` for a stage, and for a retire 0 when cold storage (here or on a
+  peer) held every file of the unit already, so no data crossed and only the sums were compared,
+  or less than `bytes` when it held some; it is absent for a move that did not go through and in
+  moves recorded before it was kept. `nexus disk`, the job's lines in the CLI, the Disk tab and
+  the job view say "nothing copied: cold storage held it already" (or how much was copied) when it
+  is less than the unit. Each move posts a notice at priority
   3 (`nexus model retired to cold storage: <unit> (N GiB)`). `GET /v1/disk`, `nexus disk`
   and `disk_status` carry `tiering` (the roots, `settle_min`, whether a mount command is set, and
   the last 20 moves).
@@ -3237,7 +3247,8 @@ peers:
   that is not in `peers.accept_workers_from`, and two entries that share one.
 - **A retire.** At a step's disk check, as before, laptop reads the unit's files on its fast disk
   for their sha256 and sends them to store (`POST /v1/tier/intakes`). store compares what its cold
-  storage has of the unit (never replaced; the same files are not copied again), checks its own
+  storage has of the unit (never replaced; the same files are not copied again, and both machines'
+  moves then have `copied_bytes: 0`), checks its own
   `min_free_gib`, and runs its `copy` against laptop's fast root (`{peer_host}` is laptop's link in store's `peers.list`, else the host of its url;
   `{src_root}` laptop's fast root, `{dst_root}` a staging directory under store's cold root) while
   it holds the unit on laptop. The files are checked against laptop's sums, never against what the
@@ -3268,7 +3279,7 @@ peers:
 - **What is shown.** laptop's moves say `retired to store's cold storage` (`peer` in the move),
   and its disk status has `cold_peer`. store's moves have `direction: intake` and the peer, and its
   `GET /v1/disk`, `nexus disk` and Disk tab list the units it is taking in
-  (`tiering.intakes`: state, bytes copied).
+  (`tiering.intakes`: state, bytes copied, and once done `copied_bytes`).
 
 ### The page
 

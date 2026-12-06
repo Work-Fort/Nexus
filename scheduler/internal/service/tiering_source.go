@@ -104,7 +104,9 @@ type coldStore interface {
 // path), checked; skipped says why it does not, and then nothing of the unit has changed on the
 // fast root. What the store holds already is compared with the fast copy and never replaced.
 // abort, when set, is the code that ends the whole retire (the store cannot be used at all).
-type coldPut func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) (skipped, abort string)
+// copied is the bytes copied when it holds the unit now (0: it held them all already), nil when
+// that is not known.
+type coldPut func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) (copied *int64, skipped, abort string)
 
 // coldSide is cold storage on this machine: the source of a stage-in and the place a retire
 // moves to. A volume that is not mounted is mounted by the configured command, once, when there
@@ -158,8 +160,9 @@ func (c *coldSide) forRetire(ctx context.Context) (coldPut, error) {
 		return nil, err
 	}
 	cold := filesByRel(files)
-	return func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) (string, string) {
-		return c.put(ctx, u, fast, cold, progress), ""
+	return func(ctx context.Context, u domain.TierUnit, fast map[string]domain.TierFile, progress func(int64)) (*int64, string, string) {
+		copied, skipped := c.put(ctx, u, fast, cold, progress)
+		return &copied, skipped, ""
 	}, nil
 }
 
@@ -197,8 +200,9 @@ func (c *coldSide) dropLeftovers(ctx context.Context, files []domain.TierFile) {
 
 // put copies what cold storage lacks of the unit from the fast root (hashed while it is read,
 // once), checks it against those sums, puts it in place and records it in the manifest. What
-// cold storage has already is compared with the fast copy and never replaced.
-func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[string]domain.TierFile, progress func(int64)) (skipped string) {
+// cold storage has already is compared with the fast copy and never replaced. copied is the
+// bytes copied.
+func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[string]domain.TierFile, progress func(int64)) (copied int64, skipped string) {
 	t := c.t
 	p := t.plan
 	src := putSource{
@@ -220,8 +224,8 @@ func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[st
 			return nocow
 		},
 	}
-	_, why := c.putWith(ctx, u, src, cold, progress)
-	return why
+	_, why, copied := c.putWith(ctx, u, src, cold, progress)
+	return copied, why
 }
 
 // putSource is where the files of a unit that cold storage takes come from: this machine's fast
@@ -245,8 +249,8 @@ const (
 // putWith makes cold storage hold the unit from src: what it has already is compared and never
 // replaced, the rest is copied, checked, put in place and recorded in the manifest. code and why
 // are "" when it holds the unit now; code is IntakeDiffers, disk_low, disk_unavailable,
-// putManifest or putFailed otherwise.
-func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource, cold map[string]domain.TierFile, progress func(int64)) (code, why string) {
+// putManifest or putFailed otherwise. copied is the bytes copied (0 when it had every file).
+func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource, cold map[string]domain.TierFile, progress func(int64)) (code, why string, copied int64) {
 	t := c.t
 	p := t.plan
 	const differs = "cold storage has a different copy of it, which is never replaced"
@@ -254,7 +258,7 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 	store := c.manifests()
 	man, err := store.Read(ctx, u.Model())
 	if err != nil {
-		return putManifest, "its manifest in cold storage cannot be read, so it is left alone: " + errText(err)
+		return putManifest, "its manifest in cold storage cannot be read, so it is left alone: " + errText(err), 0
 	}
 	if man == nil {
 		man = domain.NewManifest(u.Model())
@@ -265,7 +269,7 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 		f := src.file(r)
 		if cf, ok := cold[r]; ok {
 			if cf.Size != f.Size || cf.Link != f.Link {
-				return domain.IntakeDiffers, differs
+				return domain.IntakeDiffers, differs, 0
 			}
 			present = append(present, r)
 		} else {
@@ -279,7 +283,7 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 		// match it, and read when they do not
 		fs, why := src.sums(ctx, present)
 		if why != "" {
-			return putFailed, why
+			return putFailed, why, 0
 		}
 		want := map[string]domain.TierSum{}
 		var unknown []string
@@ -294,7 +298,7 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 		if len(unknown) > 0 {
 			cs, err := t.mover.Sums(ctx, p.Cold.Path, unknown)
 			if err != nil {
-				return putFailed, "cold storage's copy could not be read: " + errText(err)
+				return putFailed, "cold storage's copy could not be read: " + errText(err), 0
 			}
 			for _, s := range cs {
 				want[s.Rel] = s
@@ -302,7 +306,7 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 		}
 		for _, f := range fs {
 			if !f.Same(want[f.Rel]) {
-				return domain.IntakeDiffers, differs
+				return domain.IntakeDiffers, differs, 0
 			}
 		}
 		sums = append(sums, fs...)
@@ -310,34 +314,34 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 	if len(absent) > 0 {
 		cf, code, detail := t.free(ctx, p.ColdVol)
 		if code != "" {
-			return code, detail
+			return code, detail, 0
 		}
 		if cf-absentBytes < floorBytes(p.ColdVol) {
-			return domain.CodeDiskLow, fmt.Sprintf("cold storage would be left with %s GiB, below its %s GiB minimum", gib(cf-absentBytes), domain.FmtGiB(p.ColdVol.MinFreeGiB))
+			return domain.CodeDiskLow, fmt.Sprintf("cold storage would be left with %s GiB, below its %s GiB minimum", gib(cf-absentBytes), domain.FmtGiB(p.ColdVol.MinFreeGiB)), 0
 		}
 		got, cerr := src.copy(ctx, absent, absentBytes, progress)
 		if cerr != nil {
 			if ctx.Err() != nil {
-				return putFailed, "stopped"
+				return putFailed, "stopped", 0
 			}
 			t.dropTmp(ctx, p.Cold.Path, absent)
-			return putFailed, "the copy failed: " + errText(cerr)
+			return putFailed, "the copy failed: " + errText(cerr), 0
 		}
 		reason, err := t.place(ctx, p.Cold.Path, absent, sumsByRel(got))
 		if err != nil {
-			return putFailed, "stopped"
+			return putFailed, "stopped", 0
 		}
 		if reason != "" {
-			return putFailed, reason
+			return putFailed, reason, 0
 		}
 		sums = append(sums, got...)
 	}
 	// which directories have the no-copy-on-write attribute is kept with the sums
 	man.Apply(u, sums, src.nocow(ctx))
 	if err := store.Write(ctx, man); err != nil {
-		return putManifest, "it is in cold storage but its manifest could not be written: " + errText(err)
+		return putManifest, "it is in cold storage but its manifest could not be written: " + errText(err), 0
 	}
-	return "", ""
+	return "", "", absentBytes
 }
 
 func (c *coldSide) Fetch(ctx context.Context, u domain.TierUnit, rels []string, dstRoot string, nocow []string, hash bool, progress func(int64)) ([]domain.TierSum, error) {

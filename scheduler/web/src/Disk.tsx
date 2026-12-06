@@ -331,7 +331,7 @@ function Tiering(props: { t: DiskTiering }) {
             <tbody>
               <For each={[...t().recent_moves].reverse()}>
                 {(m) => (
-                  <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"}>
+                  <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"} data-copied={m.copied_bytes ?? ""}>
                     <td class="ls-wrap">
                       <span classList={{ "ls-low": !!m.skipped }}>{moveWords(m)}</span>
                       <Show when={m.why}>

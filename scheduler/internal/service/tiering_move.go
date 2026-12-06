@@ -198,7 +198,7 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 		pins[u] = true
 	}
 	// the paths disk.tiering.keep names (the baseline's models) are pinned like a job's needs
-	for u := range t.heldFast() { // a peer is copying it
+	for u := range t.heldFast(units) { // a peer is copying it
 		pins[u] = true
 	}
 	held, _ := domain.TierNeeded(units, p.Keep)
@@ -259,7 +259,8 @@ func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast map[stri
 	if t.plan.ColdPeer != nil {
 		mv.Peer = t.plan.ColdPeer.Peer
 	}
-	if s, abort := put(ctx, u, fast, progress); s != "" {
+	copied, s, abort := put(ctx, u, fast, progress)
+	if s != "" {
 		mv.Skipped = s
 		return mv, abort
 	}
@@ -267,7 +268,7 @@ func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast map[stri
 		mv.Skipped = s
 		return mv, ""
 	}
-	mv.Seconds = t.now().Sub(began).Seconds()
+	mv.Seconds, mv.CopiedBytes = t.now().Sub(began).Seconds(), copied
 	return mv, ""
 }
 
@@ -356,6 +357,9 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 			down = append(down, src.Name()+": "+errText(err))
 			continue
 		}
+		// a source may hold only part of a model folder (a loose file retired beside a variant
+		// that stayed): its units are those the fast root would make
+		onSrc = domain.TierRegroup(onSrc, domain.TierDeep(onFast))
 		found, nowhere := domain.TierNeeded(onSrc, missing)
 		for _, u := range found {
 			if _, seen := offers[u.Rel]; !seen {
@@ -421,6 +425,8 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 			t.record(ctx, job, mv)
 			return &tierFailure{domain.CodeTierFailed, u.Rel + ": " + reason}
 		}
+		copied := u.Bytes // a stage copies every file of the unit
+		mv.CopiedBytes = &copied
 		t.record(ctx, job, mv)
 	}
 	return nil

@@ -58,7 +58,7 @@ func (t *tierer) unitView(ctx context.Context) (out []domain.TierPreviewUnit, wa
 			pins[u] = "needed by a queued or running job"
 		}
 	}
-	for u := range t.heldFast() {
+	for u := range t.heldFast(units) {
 		pins[u] = "held by a peer for staging"
 	}
 	held, _ := domain.TierNeeded(units, t.plan.Keep)

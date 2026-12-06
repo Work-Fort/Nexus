@@ -14,6 +14,13 @@ func MoveLine(m domain.ModelMove) string {
 		return fmt.Sprintf("%s not %s: %s", m.Unit, verb, m.Skipped)
 	}
 	s := fmt.Sprintf("%s %s, %s in %.0f s", m.Unit, verb, humanBytes(m.Bytes), m.Seconds)
+	if c := m.CopiedBytes; c != nil && *c < m.Bytes {
+		if *c == 0 {
+			s += ", nothing copied: cold storage held it already"
+		} else {
+			s += fmt.Sprintf(", %s copied: cold storage held the rest", humanBytes(*c))
+		}
+	}
 	if m.Why != "" {
 		s += " (" + m.Why + ")"
 	}

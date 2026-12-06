@@ -79,7 +79,7 @@ func TestTierRetireToAPeer(t *testing.T) {
 	if e, ok := cp.b.readManifest(cp.b.cold, "m").File("w.bin"); !ok || e.SHA256 != want {
 		t.Errorf("the peer's manifest: %+v", e)
 	}
-	if mv := lastMove(t, cp.a); mv.Direction != domain.MoveRetire || mv.Peer != "store" || mv.Skipped != "" {
+	if mv := lastMove(t, cp.a); mv.Direction != domain.MoveRetire || mv.Peer != "store" || mv.Skipped != "" || mv.CopiedBytes == nil || *mv.CopiedBytes != 30 {
 		t.Errorf("this machine's move: %+v", mv)
 	}
 	cp.b.tier.waitIntakes()
@@ -135,6 +135,13 @@ func TestTierRetireToAPeerComparesWhatItHas(t *testing.T) {
 	cp.b.tier.waitIntakes()
 	if cp.a.exists(cp.a.fast, "m") || cp.b.logHas("run ") != 0 {
 		t.Errorf("already there: fast %v, peer ran %d", cp.a.exists(cp.a.fast, "m"), cp.b.logHas("run "))
+	}
+	// no byte crossed, and both moves say so
+	if mv := lastMove(t, cp.a); mv.CopiedBytes == nil || *mv.CopiedBytes != 0 || mv.Bytes != 30 {
+		t.Errorf("this machine's move: %+v", mv)
+	}
+	if mv := lastMove(t, cp.b); mv.CopiedBytes == nil || *mv.CopiedBytes != 0 {
+		t.Errorf("the peer's move: %+v", mv)
 	}
 
 	cp = newColdPair(t)
@@ -303,7 +310,7 @@ func TestTierRetireToAPeerKeepsAChangedFile(t *testing.T) {
 	fast["m/w.bin"] = f
 	u := domain.TierUnits(files)[0]
 	put, _ := cp.a.tier.cold.forRetire(cp.a.ctx)
-	if why, abort := put(cp.a.ctx, u, fast, nil); !strings.Contains(why, "changed while store copied it") || abort != "" {
+	if _, why, abort := put(cp.a.ctx, u, fast, nil); !strings.Contains(why, "changed while store copied it") || abort != "" {
 		t.Errorf("put: %q %q", why, abort)
 	}
 	if !cp.a.exists(cp.a.fast, "m/w.bin") {
@@ -335,6 +342,48 @@ func TestTierIntakeRequestIsChecked(t *testing.T) {
 		mut(&r)
 		if _, err := intakeUnit(r); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+	// a loose file of a model folder with variants is a unit of its own, though the peer sends
+	// it alone (unit refused for a while: seen alone the folder held only files); a folder of
+	// files and a split set beside variants are units as before
+	for unit, rels := range map[string][]string{
+		"fam/draft.gguf":            {"fam/draft.gguf"},
+		"fam/m-00001-of-00002.gguf": {"fam/m-00001-of-00002.gguf", "fam/m-00002-of-00002.gguf"},
+		"fam/q4":                    {"fam/q4/a.gguf", "fam/q4/sub/b.gguf"},
+		"flat":                      {"flat/a.gguf", "flat/b.json"},
+		"solo.gguf":                 {"solo.gguf"},
+		"s-00001-of-00002.gguf":     {"s-00001-of-00002.gguf", "s-00002-of-00002.gguf"},
+	} {
+		r := domain.TierIntakeRequest{Root: "cold", Unit: unit}
+		for _, rel := range rels {
+			r.Files = append(r.Files, domain.TierSum{Rel: rel, Size: 3, SHA256: sum})
+		}
+		if u, err := intakeUnit(r); err != nil || u.Rel != unit || len(u.Files) != len(rels) {
+			t.Errorf("%s: %v %+v", unit, err, u)
+		}
+	}
+	// and files that are not one unit are still refused
+	for name, r := range map[string]struct {
+		unit string
+		rels []string
+	}{
+		"two loose files":         {"fam/draft.gguf", []string{"fam/draft.gguf", "fam/mmproj.gguf"}},
+		"a file of a variant":     {"fam/draft.gguf", []string{"fam/draft.gguf", "fam/q4/a.gguf"}},
+		"another model":           {"fam/draft.gguf", []string{"fam/draft.gguf", "other/x.gguf"}},
+		"the folder by its name":  {"fam", []string{"fam/draft.gguf", "fam/q4/a.gguf"}},
+		"a name it is not":        {"fam/mmproj.gguf", []string{"fam/draft.gguf"}},
+		"a variant's file alone":  {"fam/q4/a.gguf", []string{"fam/q4/a.gguf"}},
+		"half a split set":        {"fam/m-00001-of-00002.gguf", []string{"fam/m-00001-of-00002.gguf", "fam/x.gguf"}},
+		"two top-level files":     {"a.gguf", []string{"a.gguf", "b.gguf"}},
+		"outside the unit's tree": {"fam/q4", []string{"fam/q4/a.gguf", "fam/q8/a.gguf"}},
+	} {
+		req := domain.TierIntakeRequest{Root: "cold", Unit: r.unit}
+		for _, rel := range r.rels {
+			req.Files = append(req.Files, domain.TierSum{Rel: rel, Size: 3, SHA256: sum})
+		}
+		if u, err := intakeUnit(req); err == nil {
+			t.Errorf("%s: accepted as %+v", name, u)
 		}
 	}
 	// a machine whose own cold storage is on a peer takes nobody's units, nor does a peer not listed
@@ -445,5 +494,49 @@ func TestTierUnitViewOnColdFromThePeer(t *testing.T) {
 	cp.b.mach.unmounted[volCold] = true
 	if st = view(); !unknown(st) || !strings.Contains(strings.Join(st.Warnings, "\n"), "cold storage on store is unavailable") {
 		t.Errorf("peer's cold storage away: %q", st.Warnings)
+	}
+}
+
+// A loose file beside a variant (a draft model in a model folder with variants) is a unit of its
+// own: the peer takes it though it is sent alone, it leaves the fast disk while the variant a job
+// needs stays, the move says what was copied, and it is staged back from the peer under its own
+// name (the peer holds it, though its cold root has no variant of the folder).
+func TestTierRetireToAPeerALooseFileBesideAVariant(t *testing.T) {
+	cp := newColdPair(t)
+	cp.a.put(cp.a.fast, "fam/q4/w.bin", 10)
+	cp.a.put(cp.a.fast, "fam/draft.gguf", 30)
+	cp.a.setAge(cp.a.fast, "fam", 5*time.Hour)
+	want := sumOf(t, cp.a, cp.a.fast, "fam/draft.gguf")
+	if code, detail := cp.a.tier.guard(cp.a.ctx, cp.a.job(domain.JobRunning, "fam/q4"), stepDisk); code != "" {
+		t.Fatalf("guard: %s %s", code, detail)
+	}
+	cp.b.tier.waitIntakes()
+	if cp.a.exists(cp.a.fast, "fam/draft.gguf") || !cp.a.exists(cp.a.fast, "fam/q4/w.bin") || sumOf(t, cp.b, cp.b.cold, "fam/draft.gguf") != want {
+		t.Fatal("the loose file is not in the peer's cold storage alone, or the variant went")
+	}
+	mv := lastMove(t, cp.a)
+	if mv.Unit != "fam/draft.gguf" || mv.Skipped != "" || mv.CopiedBytes == nil || *mv.CopiedBytes != 30 {
+		t.Errorf("this machine's move: %+v", mv)
+	}
+	if in := lastMove(t, cp.b); in.Unit != "fam/draft.gguf" || in.Direction != domain.MoveIntake || in.CopiedBytes == nil || *in.CopiedBytes != 30 {
+		t.Errorf("the peer's move: %+v", in)
+	}
+	if e, ok := cp.b.readManifest(cp.b.cold, "fam").File("draft.gguf"); !ok || e.SHA256 != want {
+		t.Errorf("the peer's manifest: %+v", e)
+	}
+	// the view agrees with the intake on the unit: the loose file is on cold, the variant is not
+	units, _, _ := cp.a.tier.unitView(cp.a.ctx)
+	if len(units) != 1 || units[0].Rel != "fam/q4" || units[0].OnCold == nil || *units[0].OnCold {
+		t.Errorf("view: %+v", units)
+	}
+	job := cp.a.jobWith(domain.JobPending, map[string]domain.FlagEdit{"--model": {Value: "fam/draft.gguf"}})
+	if err := cp.a.tier.stage(cp.a.ctx, job); err != nil || sumOf(t, cp.a, cp.a.fast, "fam/draft.gguf") != want {
+		t.Fatalf("stage back: %v", err)
+	}
+	if len(job.Run.Moves) != 1 || job.Run.Moves[0].Unit != "fam/draft.gguf" || job.Run.Moves[0].Skipped != "" || job.Run.Moves[0].CopiedBytes == nil || *job.Run.Moves[0].CopiedBytes != 30 {
+		t.Errorf("stage moves: %+v", job.Run.Moves)
+	}
+	if cp.toA.count("hold") != 1 || cp.toB.count("hold") != 1 {
+		t.Errorf("holds: on this machine %d, on the peer %d", cp.toA.count("hold"), cp.toB.count("hold"))
 	}
 }

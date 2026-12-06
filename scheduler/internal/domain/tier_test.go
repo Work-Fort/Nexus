@@ -59,6 +59,59 @@ func TestTierUnitsRule(t *testing.T) {
 	}
 }
 
+// A root that holds only part of a model folder (cold storage with a loose file retired beside a
+// variant that stayed on the fast disk) makes the units the whole folder makes, once the folder
+// is known to have a sub-directory: by the unit's name, or by the fast root's units.
+func TestTierUnitsOfAPartialRoot(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cold := files(at, "fam/draft.gguf", "fam/mmproj.gguf", "flat/a.gguf", "flat/b.json",
+		"fam/big-00001-of-00002.gguf", "fam/big-00002-of-00002.gguf")
+	// alone, fam holds only files and is one unit
+	if m := unitMap(domain.TierUnits(cold)); len(m["fam"]) != 4 {
+		t.Errorf("alone: %v", m)
+	}
+	for rel, want := range map[string][]string{
+		"fam/draft.gguf":              {"fam/draft.gguf"},
+		"fam/big-00001-of-00002.gguf": {"fam/big-00001-of-00002.gguf", "fam/big-00002-of-00002.gguf"},
+		"flat":                        {"flat/a.gguf", "flat/b.json"},
+	} {
+		u, ok := domain.TierUnitNamed(cold, rel)
+		if !ok || !reflect.DeepEqual(u.Files, want) || u.Bytes != int64(10*len(want)) {
+			t.Errorf("%s: %v %+v", rel, ok, u)
+		}
+	}
+	// the name decides where the files alone cannot: "fam" is the folder's unit when it has no
+	// variant, as here; a name whose files are not all there, or not there, is no unit
+	if u, ok := domain.TierUnitNamed(cold, "fam"); !ok || len(u.Files) != 4 {
+		t.Errorf("fam: %v %+v", ok, u)
+	}
+	for _, rel := range []string{"fam/q4", "flat/c.gguf", "other", "fam/big-00002-of-00002.gguf"} {
+		if u, ok := domain.TierUnitNamed(cold, rel); ok {
+			t.Errorf("%s found: %+v", rel, u)
+		}
+	}
+	fast := domain.TierUnits(files(at, "fam/q4/m.gguf", "solo.gguf"))
+	deep := domain.TierDeep(fast)
+	if !reflect.DeepEqual(deep, map[string]bool{"fam": true}) {
+		t.Errorf("deep: %v", deep)
+	}
+	got := domain.TierRegroup(domain.TierUnits(cold), deep)
+	want := map[string][]string{
+		"fam/draft.gguf":              {"fam/draft.gguf"},
+		"fam/mmproj.gguf":             {"fam/mmproj.gguf"},
+		"fam/big-00001-of-00002.gguf": {"fam/big-00001-of-00002.gguf", "fam/big-00002-of-00002.gguf"},
+		"flat":                        {"flat/a.gguf", "flat/b.json"},
+	}
+	if !reflect.DeepEqual(unitMap(got), want) {
+		t.Errorf("regrouped:\n got %v\nwant %v", unitMap(got), want)
+	}
+	for _, u := range got {
+		if u.Bytes != int64(10*len(u.Files)) || u.Sizes[u.Files[0]] != 10 || !u.Newest.Equal(at) {
+			t.Errorf("%s: bytes %d newest %v", u.Rel, u.Bytes, u.Newest)
+		}
+	}
+}
+
 func TestTierUnitsNewestAndModel(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	fs := files(at, "fam/q4/a", "fam/q4/b", "fam/q8/c")

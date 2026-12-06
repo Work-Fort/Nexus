@@ -19,6 +19,19 @@ func TestMoveLine(t *testing.T) {
 	if got != "fam staged on the fast disk, 1.0 MiB in 1 s" {
 		t.Errorf("stage: %q", got)
 	}
+	none, part, all := int64(0), int64(1<<20), int64(3<<30)
+	got = MoveLine(domain.ModelMove{Unit: "fam", Direction: domain.MoveRetire, Peer: "store", Bytes: 3 << 30, Seconds: 9, CopiedBytes: &none})
+	if got != "fam retired to store's cold storage, 3.0 GiB in 9 s, nothing copied: cold storage held it already" {
+		t.Errorf("already there: %q", got)
+	}
+	got = MoveLine(domain.ModelMove{Unit: "fam", Direction: domain.MoveRetire, Bytes: 3 << 30, Seconds: 9, CopiedBytes: &part})
+	if got != "fam retired to cold storage, 3.0 GiB in 9 s, 1.0 MiB copied: cold storage held the rest" {
+		t.Errorf("partly there: %q", got)
+	}
+	got = MoveLine(domain.ModelMove{Unit: "fam", Direction: domain.MoveRetire, Bytes: 3 << 30, Seconds: 9, CopiedBytes: &all})
+	if got != "fam retired to cold storage, 3.0 GiB in 9 s" {
+		t.Errorf("all copied: %q", got)
+	}
 	got = MoveLine(domain.ModelMove{Unit: "fam", Direction: domain.MoveRetire, Skipped: "the copy failed"})
 	if got != "fam not retired to cold storage: the copy failed" {
 		t.Errorf("skipped: %q", got)

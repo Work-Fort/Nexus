@@ -79,16 +79,18 @@ const (
 
 // TierIntake is one unit a peer asked this daemon to take into its cold root, as both sides see it.
 type TierIntake struct {
-	ID         string    `json:"id"`
-	Peer       string    `json:"peer"` // the name of accept_into that asked
-	Unit       string    `json:"unit"`
-	State      string    `json:"state"`
-	Already    bool      `json:"already,omitempty"` // done: cold storage had every file, nothing was copied
-	DoneBytes  int64     `json:"done_bytes"`
-	TotalBytes int64     `json:"total_bytes"`
-	Code       string    `json:"code,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Since      time.Time `json:"since"`
+	ID      string `json:"id"`
+	Peer    string `json:"peer"` // the name of accept_into that asked
+	Unit    string `json:"unit"`
+	State   string `json:"state"`
+	Already bool   `json:"already,omitempty"` // done: cold storage had every file, nothing was copied
+	// CopiedBytes is set when the intake is done: the bytes copied (0 when Already).
+	CopiedBytes *int64    `json:"copied_bytes,omitempty"`
+	DoneBytes   int64     `json:"done_bytes"`
+	TotalBytes  int64     `json:"total_bytes"`
+	Code        string    `json:"code,omitempty"`
+	Detail      string    `json:"detail,omitempty"`
+	Since       time.Time `json:"since"`
 }
 
 // Final reports whether the intake has ended.

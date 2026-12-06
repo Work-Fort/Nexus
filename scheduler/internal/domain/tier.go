@@ -522,7 +522,14 @@ func shardKey(rel string) string {
 //     (ManifestSuffix) are never part of a unit.
 //
 // The units are sorted by Rel.
-func TierUnits(files []TierFile) []TierUnit {
+func TierUnits(files []TierFile) []TierUnit { return TierUnitsWith(files, nil) }
+
+// TierUnitsWith is TierUnits for files that may be only part of a model tree, such as a cold
+// root that holds some units of a fast root: deep names the top-level directories known to have
+// a sub-directory elsewhere, so that a loose file in one is a unit of its own even where none of
+// its sub-directories is among files (seen alone, the directory would hold only files and be one
+// unit).
+func TierUnitsWith(files []TierFile, deep map[string]bool) []TierUnit {
 	byRel := map[string]*TierUnit{}
 	set := map[string]*TierUnit{} // split sets by key
 	add := func(rel string, dir bool, f TierFile) {
@@ -552,7 +559,11 @@ func TierUnits(files []TierFile) []TierUnit {
 		}
 	}
 	// the top-level directories that have a sub-directory
-	deep := map[string]bool{}
+	known := deep
+	deep = map[string]bool{}
+	for d, ok := range known {
+		deep[d] = ok
+	}
 	visible := make([]TierFile, 0, len(files))
 	for _, f := range files {
 		if _, _, left := TierLeftover(f.Rel); left || TierHidden(f.Rel) || !ValidTierRel(f.Rel) ||
@@ -600,6 +611,49 @@ func TierUnits(files []TierFile) []TierUnit {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Rel < out[j].Rel })
 	return out
+}
+
+// TierDeep names the top-level directories that units show to have a sub-directory: those of a
+// unit whose Rel has a "/" (only inside such a directory is a unit below the top level).
+func TierDeep(units []TierUnit) map[string]bool {
+	deep := map[string]bool{}
+	for _, u := range units {
+		if top, _, ok := strings.Cut(u.Rel, "/"); ok {
+			deep[top] = true
+		}
+	}
+	return deep
+}
+
+// TierRegroup applies the unit rule again to the files of units (TierUnitsWith), with the
+// top-level directories in deep known to have a sub-directory: the units of a partial root (a
+// cold root, a peer's listing) as the fast root would make them. A unit's Newest is kept as its
+// files' time.
+func TierRegroup(units []TierUnit, deep map[string]bool) []TierUnit {
+	var files []TierFile
+	for _, u := range units {
+		for _, f := range u.Files {
+			files = append(files, TierFile{Rel: f, Size: u.Sizes[f], Mtime: u.Newest})
+		}
+	}
+	return TierUnitsWith(files, deep)
+}
+
+// TierUnitNamed finds the unit rel among files that may be only part of a model tree (a cold
+// root, the files a peer sent): a rel with a "/" lies in a top-level directory that has a
+// sub-directory, wherever that is, since no other unit is below the top level, so the rule is
+// applied with that known. ok is false when no unit of files is rel.
+func TierUnitNamed(files []TierFile, rel string) (TierUnit, bool) {
+	var deep map[string]bool
+	if top, _, nested := strings.Cut(rel, "/"); nested {
+		deep = map[string]bool{top: true}
+	}
+	for _, u := range TierUnitsWith(files, deep) {
+		if u.Rel == rel {
+			return u, true
+		}
+	}
+	return TierUnit{}, false
 }
 
 // TierLeftovers lists the files that an unfinished copy or removal left.
@@ -710,6 +764,11 @@ type ModelMove struct {
 	Skipped string `json:"skipped,omitempty"`
 	// Peer names the peer of a retire to its cold storage, or of an intake from it.
 	Peer string `json:"peer,omitempty"`
+	// CopiedBytes is how many bytes the move copied: 0 when cold storage held every file of the
+	// unit already (only the sums were compared, so the time is that of reading them), less
+	// than Bytes when it held some. Unset (null) for a move that did not go through, and for one
+	// recorded before it was kept or whose cold peer does not say.
+	CopiedBytes *int64 `json:"copied_bytes,omitempty"`
 }
 
 // Staging is what a job shows while its models are prepared: the job stays installing, with

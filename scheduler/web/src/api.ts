@@ -521,6 +521,7 @@ export interface ModelMove {
   why?: string;
   skipped?: string; // why a retire did not go through: the unit stayed where it was
   peer?: string; // the peer of a retire to its cold storage, or of an intake from it
+  copied_bytes?: number; // bytes copied: 0 when cold storage held the unit already (only its sums were compared); absent when not known or skipped
 }
 // A unit a peer asked this daemon to take into its cold storage (the peer's retire).
 export interface TierIntake {

@@ -326,7 +326,8 @@ func TestTieringPreviewWhileOff(t *testing.T) {
 // peers.list has laptop at "localhost" with a link that is not the address laptop's calls come
 // from. The unit is staged back from store; with store stopped, a step that needs room fails with
 // disk_unavailable; a store killed in the middle of a copy leaves no staging behind when it
-// starts again, and laptop's unit stays.
+// starts again, and laptop's unit stays. The unit is a loose file beside a variant (old/w.bin
+// beside old/q4), which store takes though laptop sends it alone; the moves say what crossed.
 func TestTieringColdOnAPeer(t *testing.T) {
 	store, laptop := NewDaemonDir(t), NewDaemonDir(t)
 	copyCmd := `[fakecopy, "{files_from}", "{src_root}", "{dst_root}"]`
@@ -334,7 +335,8 @@ func TestTieringColdOnAPeer(t *testing.T) {
 		"peers:\n  accept_workers_from: [127.0.0.1]\n  list:\n    - {name: laptop, url: \"http://localhost:"+portOf(laptop.addr)+"\", link: 192.0.2.5}\n")
 	_, fast, _ := tierDaemonWith(t, laptop, "{enabled: true, fast_root: models, serve: [fast], cold: {peer: store, copy: "+copyCmd+"}}",
 		"peers:\n  accept_workers_from: [127.0.0.1]\n  list:\n    - {name: store, url: \"http://"+store.addr+"\"}\n")
-	tierPut(t, fast, "old/w.bin", 60, true)    // the one to retire
+	tierPut(t, fast, "old/w.bin", 60, true)    // the one to retire: a loose file beside a variant
+	tierPut(t, fast, "old/q4/w.bin", 1, false) // the variant, changed a moment ago: it stays
 	tierPut(t, fast, "fresh/w.bin", 40, false) // changed a moment ago, and the job's own
 	for _, d := range []*Daemon{store, laptop} {
 		if out, code := d.CLI("config", "check"); code != 0 {
@@ -352,10 +354,12 @@ func TestTieringColdOnAPeer(t *testing.T) {
 		t.Fatalf("r1: %v %v %v\n%s\n%s", j["state"], j["error"], j["run"], laptop.Log(), store.Log())
 	}
 	moves, _ := j["run"].(map[string]any)["moves"].([]any)
-	if len(moves) != 1 || moves[0].(map[string]any)["direction"] != "retire" || moves[0].(map[string]any)["peer"] != "store" {
+	if len(moves) != 1 || moves[0].(map[string]any)["direction"] != "retire" || moves[0].(map[string]any)["peer"] != "store" ||
+		moves[0].(map[string]any)["unit"] != "old/w.bin" || moves[0].(map[string]any)["copied_bytes"] != float64(60) {
 		t.Errorf("laptop's moves: %v", moves)
 	}
-	if exists(filepath.Join(fast, "old")) || !exists(filepath.Join(storeCold, "old", "w.bin")) || !exists(filepath.Join(storeCold, "old.sha256.json")) {
+	if exists(filepath.Join(fast, "old", "w.bin")) || !exists(filepath.Join(fast, "old", "q4", "w.bin")) || !exists(filepath.Join(storeCold, "old", "w.bin")) ||
+		exists(filepath.Join(storeCold, "old", "q4")) || !exists(filepath.Join(storeCold, "old.sha256.json")) {
 		t.Error("the unit is not in store's cold storage alone, with its manifest")
 	}
 	if !strings.Contains(store.Machine("tier"), "run 12h0m0s fakecopy ") || strings.Contains(laptop.Machine("tier"), "copy ") {
@@ -363,10 +367,11 @@ func TestTieringColdOnAPeer(t *testing.T) {
 	}
 	_, sd := store.API("GET", "/v1/disk", "")
 	recent, _ := sd["tiering"].(map[string]any)["recent_moves"].([]any)
-	if len(recent) != 1 || recent[0].(map[string]any)["direction"] != "intake" || recent[0].(map[string]any)["peer"] != "laptop" {
+	if len(recent) != 1 || recent[0].(map[string]any)["direction"] != "intake" || recent[0].(map[string]any)["peer"] != "laptop" ||
+		recent[0].(map[string]any)["unit"] != "old/w.bin" || recent[0].(map[string]any)["copied_bytes"] != float64(60) {
 		t.Errorf("store's moves: %v", recent)
 	}
-	if out, _ := laptop.CLI("disk"); !strings.Contains(out, "store's cold storage") || !strings.Contains(out, "old retired to store's cold storage") {
+	if out, _ := laptop.CLI("disk"); !strings.Contains(out, "store's cold storage") || !strings.Contains(out, "old/w.bin retired to store's cold storage") {
 		t.Errorf("nexus disk on laptop:\n%s", out)
 	}
 	// an address that is in accept_workers_from but no from may not ask: here every caller is
@@ -381,7 +386,8 @@ func TestTieringColdOnAPeer(t *testing.T) {
 	}
 	j = laptop.WaitJob("r2", "done", "failed")
 	moves, _ = j["run"].(map[string]any)["moves"].([]any)
-	if j["state"] != "done" || len(moves) == 0 || !strings.Contains(fmt.Sprint(moves[0].(map[string]any)["why"]), "from peer store cold") {
+	if j["state"] != "done" || len(moves) == 0 || !strings.Contains(fmt.Sprint(moves[0].(map[string]any)["why"]), "from peer store cold") ||
+		moves[0].(map[string]any)["unit"] != "old/w.bin" {
 		t.Fatalf("r2: %v %v", j["state"], j["run"])
 	}
 

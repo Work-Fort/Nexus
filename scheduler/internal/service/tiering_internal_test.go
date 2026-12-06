@@ -425,6 +425,9 @@ func TestTierColdCopies(t *testing.T) {
 			t.Errorf("a copy was made: %v", f.tierLog())
 		}
 	}
+	if mv := lastMove(t, f); mv.Unit != "a" || mv.CopiedBytes == nil || *mv.CopiedBytes != 0 || mv.Bytes != 40 {
+		t.Errorf("the move: %+v", mv)
+	}
 	// the different one: skipped, never replaced, and the step fails when nothing else is left
 	g := threeModels(t)
 	g.put(g.cold, "a/w.bin", 39)
@@ -473,7 +476,7 @@ func TestTierStageFromCold(t *testing.T) {
 	if got := strings.Join(f.tierLog(), " "); got != "copy sums rename" {
 		t.Errorf("operations: %s", got)
 	}
-	if len(job.Run.Moves) != 1 || job.Run.Moves[0].Direction != domain.MoveStage || job.Run.Moves[0].Unit != "gone" || job.Run.Moves[0].Bytes != 30 {
+	if len(job.Run.Moves) != 1 || job.Run.Moves[0].Direction != domain.MoveStage || job.Run.Moves[0].Unit != "gone" || job.Run.Moves[0].Bytes != 30 || job.Run.Moves[0].CopiedBytes == nil || *job.Run.Moves[0].CopiedBytes != 30 {
 		t.Errorf("moves: %+v", job.Run.Moves)
 	}
 	if job.Run.Staging != nil {
@@ -485,6 +488,26 @@ func TestTierStageFromCold(t *testing.T) {
 	// everything is there now: a second stage runs nothing
 	if err := f.tier.stage(f.ctx, job); err != nil || len(f.tierLog()) != 3 {
 		t.Errorf("second stage: %v %v", err, f.tierLog())
+	}
+}
+
+// A loose file retired beside a variant that stayed is staged back alone, under its own name: in
+// cold storage, which holds no variant of the folder, the folder would be one unit of its loose
+// files.
+func TestTierStageALooseFileBesideAVariant(t *testing.T) {
+	f := newTierFix(t, 100*domain.GiB)
+	f.put(f.fast, "fam/q4/w.bin", 10)
+	f.put(f.cold, "fam/draft.gguf", 30)
+	f.put(f.cold, "fam/mmproj.gguf", 20)
+	job := f.jobWith(domain.JobPending, map[string]domain.FlagEdit{"--model": {Value: "fam/q4/w.bin"}, "--draft-model": {Value: "fam/draft.gguf"}})
+	if err := f.tier.stage(f.ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if !f.exists(f.fast, "fam/draft.gguf") || f.exists(f.fast, "fam/mmproj.gguf") {
+		t.Error("not the loose file alone")
+	}
+	if len(job.Run.Moves) != 1 || job.Run.Moves[0].Unit != "fam/draft.gguf" || job.Run.Moves[0].Bytes != 30 {
+		t.Errorf("moves: %+v", job.Run.Moves)
 	}
 }
 
