@@ -180,7 +180,10 @@ cluster:
 // peers.list worker_port). One member runs a job of its own when the cluster job arrives: the
 // other holds at once, that one drains first, and its new job waits "held for cluster job"; the
 // cluster job runs with both workers on its engine's command line; then every hold is released,
-// both members are back to their baselines, and the held job runs.
+// both members are back to their baselines, and the held job runs. The workers are reached on
+// cluster.links (peers.list's links lead nowhere): m1 on its best link of two (the measured one).
+// Then a cluster job that asks for two machines holds m1 alone (its link is the faster), while
+// m2 runs a job of its own, and its engine is given m1's worker only.
 func TestClusterJobEndToEnd(t *testing.T) {
 	head := NewDaemonDir(t)
 	members := map[string]*Daemon{"m1": NewDaemonDir(t), "m2": NewDaemonDir(t)}
@@ -222,13 +225,21 @@ cluster:
     worker: {peer: m1, engine: rpc-worker, port: ` + ports["m1"] + `}
 peers:
   list:
-    - {name: m1, url: "http://` + members["m1"].addr + `", link: 127.0.0.1, worker_port: ` + ports["m1"] + `}
-    - {name: m2, url: "http://` + members["m2"].addr + `", link: 127.0.0.1, worker_port: ` + ports["m2"] + `}
+    - {name: m1, url: "http://` + members["m1"].addr + `", link: 192.0.2.9, worker_port: ` + ports["m1"] + `}
+    - {name: m2, url: "http://` + members["m2"].addr + `", link: 192.0.2.9, worker_port: ` + ports["m2"] + `}
   lease: {ttl_s: 10, heartbeat_s: 2, link_timeout_s: 5, retry_window_min: 1}
 cluster:
   role: head
   members: [m1, m2]
   poll_s: 1
+  links:
+    - machines: [head, m1]
+      links:
+        - {name: bare, addresses: [192.0.2.1, 192.0.2.9]}
+        - {name: fast, addresses: [127.0.0.1, 127.0.0.1], rails: 2, rdma_gbps: 40, measured_at: 2026-12-06}
+    - machines: [m2, head]
+      links:
+        - {addresses: [127.0.0.1, 127.0.0.1], ip_gbps: 10}
 `)
 	members["m1"].Start()
 	members["m2"].Start()
@@ -299,4 +310,42 @@ cluster:
 	if later["started_at"].(string) < j["finished_at"].(string) {
 		t.Errorf("m1's job started before the cluster job ended: %v < %v", later["started_at"], j["finished_at"])
 	}
+	h, _ := runOf(j)["hold"].(map[string]any)
+	if ms, _ := h["members"].([]any); len(ms) != 2 || ms[0].(map[string]any)["link"] != "link fast, 40 Gb/s rdma" || ms[1].(map[string]any)["link"] != "link, 10 Gb/s ip" {
+		t.Errorf("the links the workers were reached on: %v", h["members"])
+	}
+
+	// two machines: m1 alone is held (40 Gb/s against m2's 10), m2 runs its own job meanwhile
+	must(t, os.WriteFile(busy, nil, 0o600))
+	if code, body := members["m2"].API("POST", "/v1/jobs", `{"id":"own2","owner":"e2e","server":"baseline","steps":[{"tool":"model_fetch","args":["exp1","--spans","1","--ignore-server","--hold",`+fmt.Sprintf("%q", busy)+`]}]}`); code != 201 {
+		t.Fatalf("submit own2: %d %v", code, body)
+	}
+	members["m2"].WaitJob("own2", "running")
+	doc = strings.Replace(jobDoc("cj2", twoMachineJob, 0, "--spans", "2", "--sleep", "0.2"), `{"id"`, `{"place":{"cluster":true,"machines":2},"id"`, 1)
+	if code, body := head.API("POST", "/v1/jobs", doc); code != 201 {
+		t.Fatalf("submit cj2: %d %v", code, body)
+	}
+	j = head.WaitJob("cj2", "done", "failed", "cancelled")
+	if j["state"] != "done" {
+		t.Fatalf("cj2: %v %v %v\nhead:\n%s", j["state"], j["error"], runOf(j)["error_detail"], head.Log())
+	}
+	flags, _ = runOf(j)["server_flags"].(string)
+	if !strings.HasSuffix(strings.TrimSpace(flags), "--rpc 127.0.0.1:"+ports["m1"]) {
+		t.Errorf("cj2's engine flags: %q", flags)
+	}
+	h, _ = runOf(j)["hold"].(map[string]any)
+	if ms, _ := h["members"].([]any); len(ms) != 1 || ms[0].(map[string]any)["member"] != "m1" || h["reason"] != "member m1: bottleneck 40 Gb/s rdma" {
+		t.Errorf("cj2's hold: %v", h)
+	}
+	if _, own2 := members["m2"].API("GET", "/v1/jobs/own2", ""); own2["state"] != "running" {
+		t.Errorf("m2's own job: %v", own2["state"])
+	}
+	if code, _ := members["m2"].API("GET", "/v1/jobs/cj2.h", ""); code != 404 {
+		t.Errorf("m2 was asked for a hold: %d", code)
+	}
+	if out, _ := head.CLI("status"); !strings.Contains(out, "head - m1: link bare 192.0.2.1 - 192.0.2.9, not measured; link fast 127.0.0.1 - 127.0.0.1, 2 rails, 40 Gb/s rdma (measured 2026-12-06)") {
+		t.Errorf("status on the head:\n%s", out)
+	}
+	must(t, os.Remove(busy))
+	members["m2"].WaitJob("own2", "done")
 }

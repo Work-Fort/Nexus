@@ -61,13 +61,45 @@ func (r *Runner) modHold(ctx context.Context, id string, fn func(*domain.Cluster
 }
 
 // holdMembers are the members a cluster job holds: every member but this machine, which runs
-// the job in its own main lane.
-func (r *Runner) holdMembers() []string {
-	var out []string
+// the job in its own main lane; with place.machines, the members best linked to the head among
+// those that answer (domain.ChooseClusterMembers). waiting says why there is no such set now.
+func (r *Runner) holdMembers(j *domain.Job) (members []string, reason, waiting string) {
+	var all []string
 	for _, m := range r.head.set.Members {
 		if m != r.cfg.MachineName {
-			out = append(out, m)
+			all = append(all, m)
 		}
+	}
+	if j.Spec.ClusterMachines == 0 {
+		return all, "", ""
+	}
+	cands := make([]domain.MemberCandidate, 0, len(all))
+	r.head.mu.Lock()
+	for _, m := range all {
+		st, seen := r.head.members[m]
+		c := domain.MemberCandidate{Name: m, Up: st.Up, Why: st.Error}
+		if !seen {
+			c.Why = "not looked at yet"
+		}
+		cands = append(cands, c)
+	}
+	r.head.mu.Unlock()
+	pick, waiting := domain.ChooseClusterMembers(r.cfg.MachineName, cands, r.head.set.Links, j.Spec.ClusterMachines)
+	return pick.Members, pick.Reason, waiting
+}
+
+// gated is what a cluster job keeps from placement while it drains or holds: the head and the
+// members it holds, each with the words its jobs to place say. A job that waits for its set of
+// members gates nothing.
+func (r *Runner) gated(ctx context.Context, cj *domain.Job) map[string]string {
+	h := r.holdOf(ctx, cj.ID)
+	if h == nil || h.Phase == domain.HoldWaiting {
+		return nil
+	}
+	words := gateWords(cj)
+	out := map[string]string{r.cfg.MachineName: words}
+	for _, m := range h.Members {
+		out[m.Member] = words
 	}
 	return out
 }
@@ -142,15 +174,31 @@ func (r *Runner) holdDrain(work context.Context, j *domain.Job) {
 	h := r.holdOf(work, j.ID)
 	if h == nil || h.RequestedAt == nil {
 		now := time.Now().UTC()
-		members := r.holdMembers()
+		members, reason, waiting := r.holdMembers(j)
+		if waiting != "" {
+			// no set of members with links to the head answers: nothing is drained meanwhile
+			r.modHold(work, j.ID, func(h *domain.ClusterHold) bool {
+				if h.Phase == domain.HoldWaiting && h.Waiting == waiting {
+					return false
+				}
+				if h.Phase != domain.HoldWaiting {
+					r.log.Info("a cluster job waits for members with links to the head", "job", j.ID, "why", waiting)
+				}
+				*h = domain.ClusterHold{Phase: domain.HoldWaiting, Waiting: waiting, Members: []domain.MemberHold{}}
+				return true
+			})
+			r.holds.set(j.ID, "waiting for members: "+waiting, r.now())
+			return
+		}
+		r.holds.clear(j.ID)
 		h = r.modHold(work, j.ID, func(h *domain.ClusterHold) bool {
-			*h = domain.ClusterHold{Phase: domain.HoldDraining, RequestedAt: &now, Members: []domain.MemberHold{}}
+			*h = domain.ClusterHold{Phase: domain.HoldDraining, RequestedAt: &now, Reason: reason, Members: []domain.MemberHold{}}
 			for _, m := range members {
 				h.Members = append(h.Members, domain.MemberHold{Member: m, State: domain.WorkerWaiting, Waiting: "asking"})
 			}
 			return true
 		})
-		r.log.Info("a cluster job drains the members", "job", j.ID, "members", len(members))
+		r.log.Info("a cluster job drains the members", "job", j.ID, "members", len(members), "why", reason)
 		r.notify(work, j.Spec.Notify.Topic, "cluster job draining "+j.ID, map[string]any{"job": j.ID, "members": len(members)}, 3)
 	}
 	if h.Phase == domain.HoldHeld {
@@ -469,11 +517,17 @@ func (r *Runner) clusterWorkers(ctx, work context.Context, job *domain.Job, set 
 		}
 		return "", &domain.JobFailure{Code: code}
 	}
-	var addrs []string
+	var addrs, vias []string
 	for _, m := range h.Members {
-		link := r.cfg.Workers.Links[m.Member]
+		// the member's address on its best link to the head (cluster.links), else its
+		// peers.list link
+		link, via := r.cfg.Workers.Links[m.Member], ""
+		if best, ok := domain.BestLink(r.head.set.Links, r.cfg.MachineName, m.Member); ok {
+			link, via = best.Address, best.Describe()
+		}
+		vias = append(vias, via)
 		if link == "" {
-			job.Run.ErrorDetail = "peers.list " + m.Member + " has no link address"
+			job.Run.ErrorDetail = "peers.list " + m.Member + " has no link address, and cluster.links no link from " + r.cfg.MachineName
 			return "", &domain.JobFailure{Code: domain.CodeWorkerLink}
 		}
 		port := set.Worker.Port
@@ -507,7 +561,7 @@ func (r *Runner) clusterWorkers(ctx, work context.Context, job *domain.Job, set 
 	r.modHold(work, job.ID, func(h *domain.ClusterHold) bool {
 		for i := range h.Members {
 			if i < len(addrs) {
-				h.Members[i].Address = addrs[i]
+				h.Members[i].Address, h.Members[i].Link = addrs[i], vias[i]
 			}
 		}
 		return true

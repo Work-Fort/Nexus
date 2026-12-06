@@ -1484,3 +1484,79 @@ test("screens cluster job", async ({ browser }) => {
     await m2.stop();
   }
 });
+
+test("screens cluster links", async ({ browser }) => {
+  test.setTimeout(300_000);
+  mkdirSync(shots, { recursive: true });
+  // the head's link graph (e-clusterlinks-1-graph): build-b is back to back with the head on two links, build-a
+  // is linked to each; a cluster job that asks for two machines holds build-b only (the faster link), and
+  // build-a's own job runs on (e-clusterlinks-2-job: the job's view with the reason)
+  const m1 = await Daemon.create({ name: "build-a", accept: true, cluster: "  role: member\n" });
+  const m2 = await Daemon.create({ name: "build-b", accept: true, cluster: "  role: member\n" });
+  const links = `  links:
+    - machines: [head, build-b]
+      links:
+        - {name: rear, addresses: [192.0.2.1, 192.0.2.2], rdma_gbps: 42.1, ip_gbps: 30.3, measured_at: 2026-12-05}
+        - {name: front, addresses: [192.0.2.5, 192.0.2.6], rails: 2, rdma_gbps: 37.3, measured_at: 2026-12-06}
+    - machines: [head, build-a]
+      links:
+        - {name: side, addresses: [198.51.100.1, 198.51.100.2], ip_gbps: 9.4, measured_at: 2026-12-06}
+    - machines: [build-a, build-b]
+      links:
+        - {addresses: [203.0.113.1, 203.0.113.2]}
+`;
+  const head = await Daemon.create({
+    name: "head",
+    peers: [
+      { name: "build-a", url: m1.url },
+      { name: "build-b", url: m2.url },
+    ],
+    cluster: "  role: head\n  members: [build-a, build-b]\n  poll_s: 1\n" + links,
+  });
+  const shotsOf = async (d: Daemon, hash: string, name: string, fn: (p: import("@playwright/test").Page) => Promise<void>) => {
+    for (const t of themes) for (const z of sizes) {
+      const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
+      const page = await ctx.newPage();
+      await page.goto(d.url + "/ui/" + hash);
+      await expect(page.locator("void-nav-bar")).toContainText("nexus");
+      await fn(page);
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await ctx.close();
+    }
+  };
+  try {
+    const busy = join(m1.dir, "busy");
+    const cjHold = join(head.dir, "cj-hold");
+    writeFileSync(busy, "");
+    writeFileSync(cjHold, "");
+    await m1.api("POST", "/v1/jobs", { id: "eval-local", owner: "kaz", server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1", "--hold", busy] }] });
+    await m1.waitJob("eval-local", "running");
+    await head.api("POST", "/v1/jobs", { id: "train-two", owner: "kaz", place: { cluster: true, machines: 2 }, server: "baseline", steps: [{ tool: "fake", args: ["exp1", "--spans", "1", "--hold", cjHold] }] });
+    await head.waitJob("train-two", "running");
+    await shotsOf(head, "", "e-clusterlinks-1-graph", async (p) => {
+      const graph = p.locator("[data-card='cluster'] [data-card='cluster-links']");
+      await expect(graph.locator("tr[data-pair='head-build-b']")).toHaveCount(2);
+      await expect(graph.locator("tr[data-pair='head-build-b'][data-link='rear'] [data-field='link-rate']")).toContainText("42.1 Gb/s rdma · 30.3 Gb/s ip");
+      await expect(graph.locator("tr[data-pair='build-a-build-b'] [data-field='link-rate']")).toContainText("not measured");
+      await expect(p.locator("[data-card='cluster'] [data-field='cluster-job-reason']")).toHaveText("member build-b: bottleneck 42.1 Gb/s rdma");
+      await expect(p.locator("[data-card='cluster'] [data-member-hold]")).toHaveCount(1);
+    });
+    await shotsOf(head, "#/job/train-two", "e-clusterlinks-2-job", async (p) => {
+      await expect(p.locator("[data-card='cluster-hold'] [data-card='cluster-job']")).toHaveAttribute("data-phase", "held");
+      await expect(p.locator("[data-card='cluster-hold']")).toContainText("needs 2 machines");
+    });
+    // build-a was never held: its own job still runs
+    expect(((await m1.api("GET", "/v1/jobs/eval-local")) as { state: string }).state).toBe("running");
+    unlinkSync(cjHold);
+    await head.waitJob("train-two", "done");
+    unlinkSync(busy);
+    await m1.waitJob("eval-local", "done");
+  } finally {
+    await head.stop();
+    await m1.stop();
+    await m2.stop();
+  }
+});

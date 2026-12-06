@@ -1720,6 +1720,67 @@ head                                              each member (but the head itse
   On a member, the queue page shows "held for cluster job HEAD/X" and `nexus status` a
   `Held:` line.
 
+#### Cluster links: some members, by bandwidth
+
+A cluster of a few machines is often joined by point-to-point links (USB4 or Thunderbolt cables
+carrying RDMA and IP, say): a pair of machines may have no link, one, or several, each with its
+own speed. The head can be told the graph, and a cluster job can ask for fewer machines than the
+cluster has; the head then holds the members best linked to it, and only those.
+
+```yaml
+# on the head (machine.name: head); two machines back to back on two links, a third linked to each
+cluster:
+  role: head
+  members: [node-b, node-c]
+  links:
+    - machines: [head, node-b]
+      links:
+        - {name: rear, addresses: [192.0.2.1, 192.0.2.2], rdma_gbps: 42, ip_gbps: 30, measured_at: 2026-12-05}
+        - {name: front, addresses: [192.0.2.5, 192.0.2.6], rails: 2, rdma_gbps: 37.3}
+    - machines: [head, node-c]
+      links:
+        - {addresses: [198.51.100.1, 198.51.100.2], ip_gbps: 9.4}
+    - machines: [node-b, node-c]
+      links:
+        - {addresses: [203.0.113.1, 203.0.113.2]}
+```
+
+- **The graph.** Each entry of `cluster.links` names two machines, the head's own `machine.name`
+  or members of `cluster.members`, and lists the links between them. A link gives the address of
+  each machine on it, in the order of `machines` (a host or an address, no port), its `rails`
+  (lanes of the link, 1 to 16, default 1, shown only), and what was measured on it, each optional:
+  `rdma_gbps`, `ip_gbps` (Gb/s, 0 or more) and `measured_at` (a date or an RFC 3339 time).
+  `config check` refuses an unknown machine, a machine linked to itself, a pair listed twice, an
+  address with a port, a negative number, and the block on a member. Without `cluster.links`
+  everything is as before.
+- **A link's rank.** A link is ranked by its `rdma_gbps`, else its `ip_gbps`; a link with neither
+  is known but unmeasured and ranks below every measured one. The best link between the head and
+  a member is its fastest (the first of equal ones).
+- **Asking for machines.** `place: {"cluster": true, "machines": N}` asks for N machines, the
+  head included (from 2 to the head and its members; more is refused at submit). The head runs
+  the main engine, as for every cluster job, and chooses N-1 members among those that answer and
+  have a link to it (an engine such as llama.cpp RPC connects the head to each worker, so links
+  between members do not count): the set whose slowest best link (the bottleneck) is fastest,
+  then the one with the highest sum, then the earlier members of `cluster.members`. With no
+  `cluster.links` every member counts as linked, unmeasured, so the first that answer are taken.
+  Without `machines` the job takes every member, as before.
+- **Only those are held.** The chosen members are drained and held as above; the others keep
+  working, and the head goes on placing jobs on them (a job to place says which members are held
+  for the cluster job). The choice is made when the drain begins and kept; the job's hold says
+  why (`reason`: "member node-b: bottleneck 42 Gb/s rdma"). While no such set answers (too few
+  members answer, or have a link), the job waits in phase `waiting`, says why ("no 3 machines
+  with links to head answer now ...: node-c does not answer"), drains nothing and gates nothing,
+  and the head looks again at every pass.
+- **Routing.** A worker is reached at its member's address on the member's best link to the head
+  (with its `worker_port`), whether the job asked for machines or not; a member with no link in
+  the graph is reached at its `peers.list` `link`, as before. The hold records the address and the
+  link ("link rear, 42 Gb/s rdma").
+- **Seeing it.** The head's Cluster panel lists the graph (each pair, its links, addresses,
+  rails, Gb/s and when they were measured) and the cluster job's reason, or why it waits;
+  `nexus status` adds a `Cluster links` section, `nexus list --cluster` and the job's
+  lines carry the reason and each worker's link, and MCP `queue_status` has `cluster.links` and
+  the hold's `reason` and `waiting`.
+
 ## GPU clocks
 
 A job, or one of its steps, can pin the GPU's clocks for the run, so that two steps can be

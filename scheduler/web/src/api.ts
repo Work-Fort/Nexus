@@ -349,6 +349,21 @@ export interface ClusterState {
   unplaced: ClusterEntry[];
   placed: ClusterEntry[];
   job?: { id: string; owner: string; state: string; hold?: ClusterHold }; // the cluster job that drains or holds the members
+  links?: ClusterPair[]; // the head's link graph (cluster.links)
+}
+
+// Two machines of a cluster and the links between them (cluster.links).
+export interface ClusterPair {
+  machines: [string, string];
+  links: ClusterLink[];
+}
+export interface ClusterLink {
+  name?: string;
+  addresses: [string, string]; // each machine's address on the link, in the order of machines
+  rails: number;
+  rdma_gbps?: number;
+  ip_gbps?: number;
+  measured_at?: string;
 }
 
 // A cluster job's holds on the members (run.hold).
@@ -359,11 +374,14 @@ export interface MemberHold {
   waiting?: string; // what the member still runs while it drains
   evicted?: string; // the workspaces the member evicted when it took the hold
   address?: string;
+  link?: string; // the link of cluster.links its worker is reached on ("link back, 40 Gb/s rdma")
   error?: string;
   detail?: string;
 }
 export interface ClusterHold {
-  phase: string; // draining, held, released, failed
+  phase: string; // waiting (for a set of members with links to the head), draining, held, released, failed
+  reason?: string; // why these members (place.machines): "member m2: bottleneck 40 Gb/s rdma"
+  waiting?: string; // phase waiting: why no set of members is chosen
   requested_at?: string;
   acquired_at?: string;
   released_at?: string;

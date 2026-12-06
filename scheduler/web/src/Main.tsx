@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
-import { api, type ClusterEntry, type ClusterHold, type MemberStatus, type QueueEntry } from "./api";
+import { api, type ClusterEntry, type ClusterHold, type ClusterLink, type ClusterPair, type MemberStatus, type QueueEntry } from "./api";
 import { memberJobHref, viewing } from "./machine";
 import { PauseControls, ReleaseServer, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
@@ -779,6 +779,9 @@ function Cluster() {
             </table>
           </void-table>
         </Show>
+        <Show when={(c()!.links ?? []).length > 0}>
+          <ClusterLinks pairs={c()!.links!} />
+        </Show>
         <dl class="ls-facts ls-pad" data-card="cluster-members">
           <For each={c()!.members}>
             {(m) => (
@@ -800,18 +803,82 @@ function Cluster() {
   );
 }
 
+// linkRate says what was measured on a link: "40 Gb/s rdma · 31.5 Gb/s ip", or "not measured".
+function linkRate(l: ClusterLink): string {
+  const parts = [l.rdma_gbps !== undefined ? `${l.rdma_gbps} Gb/s rdma` : "", l.ip_gbps !== undefined ? `${l.ip_gbps} Gb/s ip` : ""].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "not measured";
+}
+
+// ClusterLinks: the head's link graph (cluster.links), a pair per row with each of its links.
+function ClusterLinks(props: { pairs: ClusterPair[] }) {
+  return (
+    <div class="ls-pad ls-stack" data-card="cluster-links">
+      <p class="ls-small">
+        <strong>Links</strong> · <span class="ls-muted">a cluster job that names its machines holds the members best linked to the head; each worker is reached on its best link</span>
+      </p>
+      <void-table class="ls-table ls-cards">
+        <table>
+          <thead>
+            <tr>
+              <th>Machines</th>
+              <th>Link</th>
+              <th>Addresses</th>
+              <th class="ls-right">Rails</th>
+              <th>Measured</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={props.pairs}>
+              {(p) => (
+                <For each={p.links}>
+                  {(l, i) => (
+                    <tr data-pair={`${p.machines[0]}-${p.machines[1]}`} data-link={l.name ?? String(i() + 1)}>
+                      <td data-label="Machines" class="ls-mono">
+                        {p.machines[0]} – {p.machines[1]}
+                      </td>
+                      <td data-label="Link" data-field="link-rate">
+                        <div>
+                          <span class="ls-mono">{l.name ?? `link ${i() + 1}`}</span>
+                          <span class="ls-sub ls-small" classList={{ "ls-muted": l.rdma_gbps === undefined && l.ip_gbps === undefined }}>
+                            {linkRate(l)}
+                          </span>
+                        </div>
+                      </td>
+                      <td data-label="Addresses" class="ls-mono ls-small ls-break">
+                        {l.addresses[0]} – {l.addresses[1]}
+                      </td>
+                      <td data-label="Rails" class="ls-right ls-num">
+                        {l.rails}
+                      </td>
+                      <td data-label="Measured" class="ls-small ls-muted">
+                        {l.measured_at ?? "—"}
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </void-table>
+    </div>
+  );
+}
+
 // ClusterJobHolds: a cluster job's drain and holds, member by member (the head's Cluster panel
 // and the job's view).
 export function ClusterJobHolds(props: { id: string; state: string; hold?: ClusterHold; link?: boolean }) {
   const phase = () => props.hold?.phase ?? "draining";
   const words = () =>
-    phase() === "draining"
-      ? "draining: the members finish what runs and start nothing new; nothing is placed meanwhile"
-      : phase() === "held"
-        ? "every member is held for it"
-        : phase() === "released"
-          ? "the holds are released"
-          : `a hold failed${props.hold?.error ? ` (${props.hold.error})` : ""}`;
+    phase() === "waiting"
+      ? `waiting for members: ${props.hold?.waiting ?? ""}`
+      : phase() === "draining"
+        ? "draining: the members finish what runs and start nothing new; nothing is placed on them meanwhile"
+        : phase() === "held"
+          ? "every member it needs is held for it"
+          : phase() === "released"
+            ? "the holds are released"
+            : `a hold failed${props.hold?.error ? ` (${props.hold.error})` : ""}`;
   return (
     <div class="ls-pad ls-stack" data-card="cluster-job" data-phase={phase()}>
       <p class="ls-small">
@@ -825,6 +892,11 @@ export function ClusterJobHolds(props: { id: string; state: string; hold?: Clust
         </strong>{" "}
         · <span data-field="cluster-job-phase">{words()}</span>
       </p>
+      <Show when={props.hold?.reason}>
+        <p class="ls-small ls-muted" data-field="cluster-job-reason">
+          {props.hold!.reason}
+        </p>
+      </Show>
       <dl class="ls-facts">
         <For each={props.hold?.members ?? []}>
           {(m) => (
@@ -836,6 +908,12 @@ export function ClusterJobHolds(props: { id: string; state: string; hold?: Clust
                   <span data-field="member-hold">
                     {m.state === "granted" ? `holds for it${m.evicted ? ` · ${m.evicted}` : ""}` : m.state === "waiting" ? m.waiting || "asked for its hold" : m.state === "released" ? "released" : `${m.error ?? "failed"}${m.detail ? `: ${m.detail}` : ""}`}
                   </span>
+                  <Show when={m.link}>
+                    <span class="ls-muted" data-field="member-link">
+                      {" "}
+                      · worker at <span class="ls-mono">{m.address}</span> on {m.link}
+                    </span>
+                  </Show>
                 </span>
               </dd>
             </>

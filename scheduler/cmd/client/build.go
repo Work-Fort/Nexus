@@ -228,6 +228,9 @@ func BuildQueueLines(b []byte) []string {
 	if c := q.Cluster; c != nil && c.Job != nil {
 		out = append(out, ClusterJobLine(c.Job.ID, c.Job.State, c.Job.Hold))
 	}
+	if c := q.Cluster; c != nil {
+		out = append(out, ClusterLinkLines(c.Links)...)
+	}
 	if q.BuildSlots > 0 {
 		l := fmt.Sprintf("Builds: %d of %d slots running, %d waiting", len(q.Builds), q.BuildSlots, q.BuildsPending)
 		if q.BuildsHeld != "" {
@@ -361,6 +364,9 @@ func ClusterJobLine(id, state string, h *domain.ClusterHold) string {
 	if h.Error != "" {
 		l += " (" + h.Error + ")"
 	}
+	if h.Phase == domain.HoldWaiting {
+		return l + ": " + h.Waiting
+	}
 	var parts []string
 	for _, m := range h.Members {
 		p := m.Member + " " + m.State
@@ -372,10 +378,56 @@ func ClusterJobLine(id, state string, h *domain.ClusterHold) string {
 		case m.Evicted != "":
 			p += " (" + m.Evicted + ")"
 		}
+		if m.Link != "" {
+			p += " at " + m.Address + " on " + m.Link
+		}
 		parts = append(parts, p)
 	}
 	if len(parts) > 0 {
 		l += ": " + strings.Join(parts, "; ")
 	}
+	if h.Reason != "" {
+		l += " [" + h.Reason + "]"
+	}
 	return l
+}
+
+// ClusterLinkLines say a head's link graph (cluster.links), a line per pair:
+// "  head - m2: link back 10.0.2.1 - 10.0.2.2, 2 rails, 40 Gb/s rdma, 31 Gb/s ip (measured 2026-12-05)".
+func ClusterLinkLines(pairs []domain.ClusterPair) []string {
+	if len(pairs) == 0 {
+		return nil
+	}
+	out := []string{"Cluster links (cluster.links):"}
+	for _, p := range pairs {
+		var links []string
+		for _, l := range p.Links {
+			s := "link"
+			if l.Name != "" {
+				s += " " + l.Name
+			}
+			s += " " + l.Addresses[0] + " - " + l.Addresses[1]
+			if l.Rails > 1 {
+				s += fmt.Sprintf(", %d rails", l.Rails)
+			}
+			measured := false
+			if l.RDMAGbps != nil {
+				s += ", " + domain.FmtGbps(*l.RDMAGbps) + " Gb/s rdma"
+				measured = true
+			}
+			if l.IPGbps != nil {
+				s += ", " + domain.FmtGbps(*l.IPGbps) + " Gb/s ip"
+				measured = true
+			}
+			if !measured {
+				s += ", not measured"
+			}
+			if l.MeasuredAt != "" {
+				s += " (measured " + l.MeasuredAt + ")"
+			}
+			links = append(links, s)
+		}
+		out = append(out, "  "+p.Machines[0]+" - "+p.Machines[1]+": "+strings.Join(links, "; "))
+	}
+	return out
 }

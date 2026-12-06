@@ -75,6 +75,9 @@ type JobSpec struct {
 	// it runs in the head's main lane once the head holds every member (README, "Cluster: a
 	// head and members"). It is quiet.
 	ClusterJob bool `json:"cluster_job,omitempty"`
+	// ClusterMachines: how many machines the cluster job needs, the head included
+	// (place.machines); 0: every member. The head holds the members best linked to it.
+	ClusterMachines int `json:"cluster_machines,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.

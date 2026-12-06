@@ -124,6 +124,7 @@ export function JobView(props: { id: string }) {
   const place = () => (job()?.spec as { place?: PlaceSpec } | undefined)?.place;
   const placedBy = () => (job()?.spec as { placed_by?: PlacedBy } | undefined)?.placed_by;
   const clusterJob = () => !!(job()?.spec as { cluster_job?: boolean } | undefined)?.cluster_job;
+  const clusterMachines = () => (job()?.spec as { cluster_machines?: number } | undefined)?.cluster_machines ?? 0;
   // a job with no model server here: a build, or a head's job that runs on a member
   const serverless = () => !!build() || !!place();
   const engine = () => job()?.run.engine || ((job()?.spec.server as { engine?: string } | undefined)?.engine ?? "");
@@ -339,7 +340,16 @@ export function JobView(props: { id: string }) {
               {(p) => <ClusterPanel place={p()} run={j().run.cluster} state={j().state} />}
             </Show>
             <Show when={clusterJob()}>
-              <Panel card="cluster-hold" title="Cluster job" flush meta="needs every member: the head drains them, holds them all, then runs it">
+              <Panel
+                card="cluster-hold"
+                title="Cluster job"
+                flush
+                meta={
+                  clusterMachines()
+                    ? `needs ${clusterMachines()} machines: the head holds the members best linked to it, then runs it`
+                    : "needs every member: the head drains them, holds them all, then runs it"
+                }
+              >
                 <ClusterJobHolds id={j().id} state={j().state} hold={j().run.hold} link={false} />
               </Panel>
             </Show>

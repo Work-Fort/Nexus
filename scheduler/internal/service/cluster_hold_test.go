@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -347,5 +348,116 @@ func TestClusterJobValidation(t *testing.T) {
 	}
 	if _, err := hc.head.svc.PauseJob(context.Background(), "cj", "", ""); err == nil {
 		t.Error("a cluster job paused")
+	}
+}
+
+func gb(g float64) *float64 { return &g }
+
+// A cluster job that asks for two machines (place.machines) holds only the member best linked
+// to the head (cluster.links: m2 at 40 Gb/s, m1 at 10): m1 keeps running its build, a job to
+// place goes to m1 while m2 is held, and the head's cluster says why m2 and shows the graph.
+func TestClusterJobHoldsOnlyTheBestLinkedMember(t *testing.T) {
+	be, buildHold := preemptBuild(t, true)
+	hc := newHoldCluster(t)
+	hc.m["m1"] = be.env
+	hc.line.m["m1"] = &inProc{svc: be.svc}
+	set := hc.head.cfg.Policy.Cluster
+	set.Self = "head"
+	set.Links = []domain.ClusterPair{
+		{Machines: [2]string{"head", "m1"}, Links: []domain.ClusterLink{{Addresses: [2]string{"10.0.1.1", "10.0.1.2"}, Rails: 1, RDMAGbps: gb(10)}}},
+		{Machines: [2]string{"m2", "head"}, Links: []domain.ClusterLink{{Name: "back", Addresses: [2]string{"10.0.2.2", "10.0.2.1"}, Rails: 2, RDMAGbps: gb(40)}}},
+	}
+	hc.head.build()
+	defer os.Remove(buildHold)
+	be.submit(be.buildDoc("b1", "main"))
+	hc.start()
+	defer hc.stop()
+	waitUntil(t, hc, "the build runs", func() bool { return be.job("b1").State == domain.JobRunning })
+
+	jobHold := holdFile(t, "cj")
+	hc.machinesJob("cj", 2, jobHold)
+	hc.head.waitState("cj", domain.JobRunning)
+	h := hc.hold("cj")
+	if len(h.Members) != 1 || h.Members[0].Member != "m2" || h.Reason != "member m2: bottleneck 40 Gb/s rdma" {
+		t.Errorf("the hold: %+v", h)
+	}
+	eq(t, "m1's build runs on", be.job("b1").State, domain.JobRunning)
+	if _, err := be.svc.Get(context.Background(), "cj.h"); err == nil {
+		t.Error("m1 was asked for a hold")
+	}
+	// placement goes on, on the member that is not held
+	hc.head.submit(placedBuild)
+	waitUntil(t, hc, "the build is placed on m1", func() bool { return strings.HasPrefix(hc.place.admitted(), "m1:") })
+	q, _ := hc.head.svc.Queue(context.Background())
+	if q.Cluster == nil || len(q.Cluster.Links) != 2 || q.Cluster.Job == nil || q.Cluster.Job.Hold.Reason != h.Reason {
+		t.Errorf("the head's cluster: %+v", q.Cluster)
+	}
+	_ = os.Remove(jobHold)
+	hc.head.waitState("cj", domain.JobDone)
+	waitUntil(t, hc, "the hold released", func() bool { return hc.hold("cj").Phase == domain.HoldReleased })
+	eq(t, "m1's build runs on", be.job("b1").State, domain.JobRunning)
+}
+
+// machinesJob submits a cluster job that asks for n machines.
+func (hc *holdCluster) machinesJob(id string, n int, hold string) {
+	hc.head.t.Helper()
+	doc := hc.head.doc(id, `"baseline"`, 0, "fake", "--spans", "1", "--hold", hold)
+	hc.head.submit(strings.Replace(doc, `{"id"`, fmt.Sprintf(`{"place":{"cluster":true,"machines":%d},"id"`, n), 1))
+}
+
+// While no set of members with links to the head answers (m1 has no link, m2 does not answer),
+// the job waits and says why, nothing is drained and placement goes on; once m2 answers it is
+// held and the job runs.
+func TestClusterJobWaitsForLinkedMembers(t *testing.T) {
+	hc := newHoldCluster(t)
+	set := hc.head.cfg.Policy.Cluster
+	set.Self = "head"
+	set.Links = []domain.ClusterPair{{Machines: [2]string{"head", "m2"}, Links: []domain.ClusterLink{{Addresses: [2]string{"10.0.2.1", "10.0.2.2"}, Rails: 1}}}}
+	hc.head.build()
+	hc.place.set("m2", func(m *fakeMember) { m.down = true })
+	hc.start()
+	defer hc.stop()
+	jobHold := holdFile(t, "cj")
+	defer os.Remove(jobHold)
+	hc.machinesJob("cj", 2, jobHold)
+	waitUntil(t, hc, "the job waits for m2", func() bool {
+		h := hc.hold("cj")
+		return h != nil && h.Phase == domain.HoldWaiting && strings.Contains(h.Waiting, "m1 has no link to head") && strings.Contains(h.Waiting, "m2 does not answer")
+	})
+	if j := listHold(hc.head, "cj"); !strings.Contains(j, "waiting for members: no 2 machines with links to head answer now") {
+		t.Errorf("the job's hold text: %q", j)
+	}
+	hc.head.submit(placedBuild)
+	waitUntil(t, hc, "placement goes on", func() bool { return strings.HasPrefix(hc.place.admitted(), "m1:") })
+	for _, m := range []string{"m1", "m2"} {
+		if _, err := hc.m[m].svc.Get(context.Background(), "cj.h"); err == nil {
+			t.Errorf("%s was asked for a hold", m)
+		}
+	}
+	hc.place.set("m2", func(m *fakeMember) { m.down = false })
+	hc.head.waitState("cj", domain.JobRunning)
+	if h := hc.hold("cj"); len(h.Members) != 1 || h.Members[0].Member != "m2" || !strings.Contains(h.Reason, "bottleneck unmeasured") {
+		t.Errorf("the hold: %+v", h)
+	}
+}
+
+// place.machines is from 2 to the head and its members, for a cluster job only.
+func TestClusterJobMachinesValidation(t *testing.T) {
+	hc := newHoldCluster(t)
+	sub := func(place string) error {
+		_, err := hc.head.svc.Submit(context.Background(), []byte(strings.Replace(hc.head.doc("x", `"baseline"`, 0, "fake"), `{"id"`, `{"place":`+place+`,"id"`, 1)))
+		return err
+	}
+	j := hc.head.submit(strings.Replace(hc.head.doc("ok", `"baseline"`, 0, "fake"), `{"id"`, `{"place":{"cluster":true,"machines":3},"id"`, 1))
+	if j.Spec.ClusterMachines != 3 || !j.Spec.ClusterJob {
+		t.Errorf("spec: %+v", j.Spec)
+	}
+	for _, place := range []string{`{"cluster":true,"machines":4}`, `{"cluster":true,"machines":1}`, `{"cluster":true,"machines":"2"}`, `{"cluster":true,"machines":2.5}`} {
+		if err := sub(place); err == nil || !strings.Contains(err.Error(), "place.machines: from 2 to 3 (the head and its 2 members)") {
+			t.Errorf("%s: %v", place, err)
+		}
+	}
+	if err := sub(`{"cluster":true,"nodes":2}`); err == nil {
+		t.Error("an unknown key of a cluster place")
 	}
 }

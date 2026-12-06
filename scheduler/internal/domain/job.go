@@ -226,6 +226,9 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 			errs = append(errs, `place: {"cluster": true} is for a cluster head: this machine is not one`)
 		default:
 			job.ClusterJob = true
+			n, problems := clusterMachines(v, p.Cluster)
+			job.ClusterMachines = n
+			errs = append(errs, problems...)
 		}
 	}
 

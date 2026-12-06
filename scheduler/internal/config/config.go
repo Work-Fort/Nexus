@@ -610,6 +610,49 @@ type ClusterConfig struct {
 	// members' running builds of preemptible profiles instead of waiting for them (default off).
 	DrainMaxMin   int  `koanf:"drain_max_min"`
 	PreemptBuilds bool `koanf:"preempt_builds"`
+	// Links: the head's link graph (README, "Cluster links"): which machines (the head's
+	// machine.name and members) are linked point to point, by which links.
+	Links []ClusterPairConfig `koanf:"links"`
+}
+
+// ClusterPairConfig is one entry of cluster.links: two machines and the links between them.
+type ClusterPairConfig struct {
+	Machines []string            `koanf:"machines"`
+	Links    []ClusterLinkConfig `koanf:"links"`
+}
+
+// ClusterLinkConfig is one link of a pair: each end's address on it (in the order of the pair's
+// machines), its rails (default 1), and what was measured on it.
+type ClusterLinkConfig struct {
+	Name      string   `koanf:"name"`
+	Addresses []string `koanf:"addresses"`
+	Rails     int      `koanf:"rails"`
+	RDMAGbps  *float64 `koanf:"rdma_gbps"`
+	IPGbps    *float64 `koanf:"ip_gbps"`
+	// MeasuredAt: a date or a time (YAML may read a bare date as a time).
+	MeasuredAt any `koanf:"measured_at"`
+}
+
+// measuredAt is a link's measured_at as text, "" when unset; ok is false when it is neither a
+// date (2026-12-06) nor a time (RFC 3339).
+func (l ClusterLinkConfig) measuredAt() (string, bool) {
+	switch v := l.MeasuredAt.(type) {
+	case nil:
+		return "", true
+	case time.Time:
+		if h, m, s := v.Clock(); h == 0 && m == 0 && s == 0 && v.Nanosecond() == 0 {
+			return v.Format(time.DateOnly), true
+		}
+		return v.Format(time.RFC3339), true
+	case string:
+		if _, err := time.Parse(time.DateOnly, v); err == nil {
+			return v, true
+		}
+		if _, err := time.Parse(time.RFC3339, v); err == nil {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // ClusterSettings is the cluster block with its defaults, nil when it is absent.
@@ -627,6 +670,23 @@ func (c *Config) ClusterSettings() *domain.ClusterSettings {
 		out.DrainMax = time.Duration(cl.DrainMaxMin) * time.Minute
 	}
 	out.PreemptBuilds = cl.PreemptBuilds
+	out.Self = c.Machine.Name
+	for _, pc := range cl.Links {
+		if len(pc.Machines) != 2 {
+			continue // refused by config check
+		}
+		pair := domain.ClusterPair{Machines: [2]string{pc.Machines[0], pc.Machines[1]}, Links: []domain.ClusterLink{}}
+		for _, lc := range pc.Links {
+			at, _ := lc.measuredAt()
+			l := domain.ClusterLink{Name: lc.Name, Rails: lc.Rails, RDMAGbps: lc.RDMAGbps, IPGbps: lc.IPGbps, MeasuredAt: at}
+			if l.Rails == 0 {
+				l.Rails = 1
+			}
+			copy(l.Addresses[:], lc.Addresses)
+			pair.Links = append(pair.Links, l)
+		}
+		out.Links = append(out.Links, pair)
+	}
 	out.AgedAfter = 10 * time.Minute
 	if cl.AgedMin != nil {
 		out.AgedAfter = time.Duration(*cl.AgedMin) * time.Minute
@@ -674,6 +734,72 @@ func (c *Config) validateCluster() error {
 			return errors.New("config: cluster.members: " + strconv.Quote(m) + " is listed twice")
 		}
 		seen[m] = true
+	}
+	return c.validateClusterLinks()
+}
+
+var linkNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`)
+
+// validateClusterLinks checks cluster.links: on a head only, between two machines of the cluster
+// (its own machine.name and its members), each pair once, every link with an address for each
+// end (a host or an address, no port), rails from 1 to 16 and numbers that are not negative.
+func (c *Config) validateClusterLinks() error {
+	cl := c.Cluster
+	if len(cl.Links) == 0 {
+		return nil
+	}
+	if cl.Role != domain.ClusterHead {
+		return errors.New("config: cluster.links: only a head places cluster jobs by their links")
+	}
+	known := map[string]bool{c.Machine.Name: true}
+	for _, m := range cl.Members {
+		known[m] = true
+	}
+	pairs := map[[2]string]bool{}
+	for i, p := range cl.Links {
+		at := fmt.Sprintf("config: cluster.links[%d]", i)
+		if len(p.Machines) != 2 {
+			return errors.New(at + ".machines: two names, the head's machine.name or a member's")
+		}
+		a, b := p.Machines[0], p.Machines[1]
+		for _, m := range p.Machines {
+			if !known[m] {
+				return fmt.Errorf("%s.machines: %q is neither this head (machine.name %q) nor a member of cluster.members", at, m, c.Machine.Name)
+			}
+		}
+		if a == b {
+			return fmt.Errorf("%s.machines: %q is linked to itself", at, a)
+		}
+		key := [2]string{min(a, b), max(a, b)}
+		if pairs[key] {
+			return fmt.Errorf("%s: %s and %s are listed twice (put every link of a pair in one entry)", at, a, b)
+		}
+		pairs[key] = true
+		if len(p.Links) == 0 {
+			return errors.New(at + ".links: at least one link")
+		}
+		names := map[string]bool{}
+		for j, l := range p.Links {
+			lat := fmt.Sprintf("%s.links[%d]", at, j)
+			switch {
+			case len(l.Addresses) != 2:
+				return errors.New(lat + ".addresses: two, the address of each machine on the link in the order of machines")
+			case !linkHostRE.MatchString(l.Addresses[0]) || !linkHostRE.MatchString(l.Addresses[1]):
+				return errors.New(lat + ".addresses: a host or an address each, without a port")
+			case l.Rails < 0 || l.Rails > 16:
+				return errors.New(lat + ".rails: from 1 to 16 (default 1)")
+			case l.RDMAGbps != nil && !(*l.RDMAGbps >= 0) || l.IPGbps != nil && !(*l.IPGbps >= 0):
+				return errors.New(lat + ": rdma_gbps and ip_gbps are Gb/s, 0 or more")
+			case l.Name != "" && !linkNameRE.MatchString(l.Name):
+				return errors.New(lat + ".name: letters, digits, '.', '_' and '-', up to 40")
+			case l.Name != "" && names[l.Name]:
+				return fmt.Errorf("%s.name: %q is used twice for %s and %s", lat, l.Name, a, b)
+			}
+			names[l.Name] = l.Name != ""
+			if _, ok := l.measuredAt(); !ok {
+				return errors.New(lat + ".measured_at: a date (2026-12-06) or a time (2026-12-06T12:55:00Z)")
+			}
+		}
 	}
 	return nil
 }

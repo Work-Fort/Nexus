@@ -75,9 +75,12 @@ func (r *Runner) clusterPass(work context.Context) {
 		r.log.Error("list the cluster queue", "error", errText(err))
 		return
 	}
+	var gated map[string]string
 	if cj := r.clusterHolds(work); cj != nil {
-		// the drain gate: nothing is placed while a cluster job drains or holds the members
-		words := gateWords(cj)
+		gated = r.gated(work, cj)
+	}
+	if words, all := r.allGated(gated); all {
+		// the drain gate: nothing is placed while a cluster job drains or holds every member
 		for _, j := range jobs {
 			if cr := j.Run.Cluster; cr == nil || cr.Waiting != words {
 				if cr == nil {
@@ -92,22 +95,48 @@ func (r *Runner) clusterPass(work context.Context) {
 		return
 	}
 	for _, j := range jobs {
-		r.clusterPlace(work, j)
+		r.clusterPlace(work, j, gated)
 	}
+}
+
+// allGated reports whether a cluster job gates every member (and says with what words): no job
+// is offered then.
+func (r *Runner) allGated(gated map[string]string) (string, bool) {
+	if len(gated) == 0 {
+		return "", false
+	}
+	words := ""
+	for _, m := range r.head.set.Members {
+		w, ok := gated[m]
+		if !ok {
+			return "", false
+		}
+		words = w
+	}
+	if words == "" {
+		words = gated[r.cfg.MachineName]
+	}
+	return words, true
 }
 
 // clusterCandidate is a member's answer for one job.
 type clusterCandidate struct {
-	name string
-	view domain.ClaimsView
-	err  error
+	name  string
+	view  domain.ClaimsView
+	err   error
+	gated string // a cluster job holds the member: not asked
 }
 
-// clusterAsk asks every member at once what the job doc would claim there.
-func (r *Runner) clusterAsk(ctx context.Context, doc []byte) []clusterCandidate {
+// clusterAsk asks every member at once what the job doc would claim there; the gated ones (a
+// cluster job holds them) are not asked and answer with the gate's words.
+func (r *Runner) clusterAsk(ctx context.Context, doc []byte, gated map[string]string) []clusterCandidate {
 	out := make([]clusterCandidate, len(r.head.set.Members))
 	var wg sync.WaitGroup
 	for i, m := range r.head.set.Members {
+		if words, ok := gated[m]; ok {
+			out[i] = clusterCandidate{name: m, gated: words}
+			continue
+		}
 		wg.Go(func() {
 			c, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
@@ -123,9 +152,16 @@ func (r *Runner) clusterAsk(ctx context.Context, doc []byte) []clusterCandidate 
 // those the job's selector does not match (by their labels in peers.list, the member's own
 // winning).
 func (r *Runner) clusterCandidates(asked []clusterCandidate, selector string) ([]domain.PlaceCandidate, []string) {
+	cands, names, _ := r.clusterCandidatesGated(asked, selector)
+	return cands, names
+}
+
+// clusterCandidatesGated is clusterCandidates that also says which matching members a cluster
+// job holds ("m1 (held for cluster job cj)").
+func (r *Runner) clusterCandidatesGated(asked []clusterCandidate, selector string) ([]domain.PlaceCandidate, []string, []string) {
 	sel, _ := labels.Parse(selector) // checked at submit
 	var cands []domain.PlaceCandidate
-	var names []string
+	var names, gated []string
 	for _, a := range asked {
 		if selector != "" {
 			l := r.cfg.Workers.PeerLabels[a.name]
@@ -135,6 +171,10 @@ func (r *Runner) clusterCandidates(asked []clusterCandidate, selector string) ([
 			if !sel.Matches(labels.Set(l)) {
 				continue
 			}
+		}
+		if a.gated != "" {
+			gated = append(gated, a.name+" ("+a.gated+")")
+			continue
 		}
 		c := domain.PlaceCandidate{Name: a.name, Err: a.err}
 		if a.err == nil {
@@ -146,13 +186,13 @@ func (r *Runner) clusterCandidates(asked []clusterCandidate, selector string) ([
 		cands = append(cands, c)
 		names = append(names, a.name)
 	}
-	return cands, names
+	return cands, names, gated
 }
 
 // clusterPlace offers one job of the cluster queue to the members that can start it now,
 // best first, and records the placement of the first that takes it. When none does, the job
 // stays in the queue and says why.
-func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
+func (r *Runner) clusterPlace(work context.Context, j *domain.Job, gated map[string]string) {
 	if j.CancelRequested {
 		return
 	}
@@ -169,7 +209,7 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 	n := cr.Placements + cr.Lost + 1
 	id := domain.MemberJobID(j.ID, n)
 	doc := j.Spec.Place.MemberDoc(id)
-	cands, names := r.clusterCandidates(r.clusterAsk(work, doc), j.Spec.Place.Selector)
+	cands, names, held := r.clusterCandidatesGated(r.clusterAsk(work, doc, gated), j.Spec.Place.Selector)
 	if r.clusterRefusedByAll(work, j, cands) {
 		return
 	}
@@ -184,6 +224,7 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 		mode = domain.PlaceAged
 	}
 	ranked, why := domain.RankPlacement(cands, mode)
+	why = append(why, held...)
 	// a build placed again goes to another member when one can take it
 	tried := map[string]bool{}
 	for _, a := range cr.History {
@@ -218,7 +259,7 @@ func (r *Runner) clusterPlace(work context.Context, j *domain.Job) {
 		r.clusterPlaced(work, j, name, a.Job, c.Reason, claim)
 		return
 	}
-	if len(names) == 0 {
+	if len(names) == 0 && len(held) == 0 {
 		why = append(why, "no member matches "+j.Spec.Place.Selector)
 	}
 	text := "no member can start it now: " + strings.Join(why, "; ")
@@ -396,7 +437,7 @@ func (r *Runner) placeCheck(ctx context.Context, spec *domain.JobSpec) error {
 	if r.head == nil {
 		return &domain.ValidationError{Problems: []string{"place: this head has no line to its members"}}
 	}
-	cands, names := r.clusterCandidates(r.clusterAsk(ctx, spec.Place.MemberDoc(domain.MemberJobID("check", 1))), spec.Place.Selector)
+	cands, names := r.clusterCandidates(r.clusterAsk(ctx, spec.Place.MemberDoc(domain.MemberJobID("check", 1)), nil), spec.Place.Selector)
 	if len(names) == 0 {
 		return &domain.ValidationError{Problems: []string{"place.selector: no member of cluster.members matches " + spec.Place.Selector}}
 	}
@@ -478,6 +519,7 @@ func (s *Service) clusterState(ctx context.Context) *domain.ClusterState {
 			st.Unplaced = append(st.Unplaced, entry(j))
 		}
 	}
+	st.Links = h.set.Links
 	if cj := s.runner.clusterJobNow(ctx); cj != nil {
 		st.Job = &domain.ClusterJobView{ID: cj.ID, Owner: cj.Owner, State: cj.State.String(), Hold: cj.Run.Hold}
 	}

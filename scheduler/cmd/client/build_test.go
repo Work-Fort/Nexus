@@ -53,3 +53,21 @@ func TestClusterJobLines(t *testing.T) {
 		t.Errorf("queue: %q", q)
 	}
 }
+
+// A cluster job with place.machines: its reason, the link its worker is reached on, its wait for
+// a set of members; and the head's link graph in status.
+func TestClusterLinkLines(t *testing.T) {
+	lines := BuildJobLines([]byte(`{"id":"cj","state":"running","spec":{"cluster_job":true},"run":{"hold":{"phase":"held","reason":"member m2: bottleneck 40 Gb/s rdma","members":[{"member":"m2","state":"granted","address":"10.0.2.2:50052","link":"link back, 40 Gb/s rdma"}]}}}`))
+	if len(lines) != 1 || lines[0] != "Cluster job cj: held: m2 granted at 10.0.2.2:50052 on link back, 40 Gb/s rdma [member m2: bottleneck 40 Gb/s rdma]" {
+		t.Errorf("held: %q", lines)
+	}
+	lines = BuildJobLines([]byte(`{"id":"cj","state":"pending","spec":{"cluster_job":true},"run":{"hold":{"phase":"waiting","waiting":"no 2 machines with links to head answer now (0 of 1 members can be held): m2 does not answer","members":[]}}}`))
+	if len(lines) != 1 || lines[0] != "Cluster job cj: waiting: no 2 machines with links to head answer now (0 of 1 members can be held): m2 does not answer" {
+		t.Errorf("waiting: %q", lines)
+	}
+	q := strings.Join(BuildQueueLines([]byte(`{"cluster":{"members":[],"unplaced":[],"placed":[],"links":[
+		{"machines":["head","m2"],"links":[{"name":"back","addresses":["10.0.2.1","10.0.2.2"],"rails":2,"rdma_gbps":40,"ip_gbps":31.5,"measured_at":"2026-12-05"},{"addresses":["10.0.3.1","10.0.3.2"],"rails":1}]}]}}`)), "\n")
+	if q != "Cluster links (cluster.links):\n  head - m2: link back 10.0.2.1 - 10.0.2.2, 2 rails, 40 Gb/s rdma, 31.5 Gb/s ip (measured 2026-12-05); link 10.0.3.1 - 10.0.3.2, not measured" {
+		t.Errorf("status: %q", q)
+	}
+}

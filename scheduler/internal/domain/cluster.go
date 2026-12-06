@@ -55,10 +55,30 @@ type ClusterSettings struct {
 	// PreemptBuilds: the drain pauses the members' preemptible builds (cluster.preempt_builds).
 	DrainMax      time.Duration
 	PreemptBuilds bool
+	// Self is this machine's name (machine.name); Links is the head's link graph
+	// (cluster.links, README "Cluster links"): empty, every member is reached at its
+	// peers.list link and a cluster job's members are taken in their order.
+	Self  string
+	Links []ClusterPair
 }
 
 // Head reports whether the settings make this machine a head.
 func (c *ClusterSettings) Head() bool { return c != nil && c.Role == ClusterHead }
+
+// HoldMembers are the members a cluster job may hold: every member but the head itself, which
+// runs the job in its own main lane.
+func (c *ClusterSettings) HoldMembers() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	for _, m := range c.Members {
+		if m != c.Self {
+			out = append(out, m)
+		}
+	}
+	return out
+}
 
 // PlaceSpec is a head's job to place: the selector that limits the members, the lane the job
 // runs in on a member, and the job document a member is given (without place; its id is set
@@ -300,6 +320,8 @@ type ClusterState struct {
 	// a member now.
 	Unplaced []ClusterEntry `json:"unplaced"`
 	Placed   []ClusterEntry `json:"placed"`
+	// Links: the head's link graph (cluster.links), as configured.
+	Links []ClusterPair `json:"links,omitempty"`
 	// Job: the cluster job that drains or holds the members now (placement waits for it).
 	Job *ClusterJobView `json:"job,omitempty"`
 }
@@ -336,14 +358,36 @@ type ClusterEntry struct {
 	Placements  int    `json:"placements,omitempty"`
 }
 
-// IsClusterPlace reports whether a job's place block is {"cluster": true}: the job needs every
-// member (a cluster job), it is not placed on one.
+// IsClusterPlace reports whether a job's place block is {"cluster": true}, with machines or
+// not: the job needs the members (a cluster job), it is not placed on one.
 func IsClusterPlace(raw json.RawMessage) bool {
 	var pv map[string]json.RawMessage
-	if json.Unmarshal(raw, &pv) != nil || len(pv) != 1 {
+	if json.Unmarshal(raw, &pv) != nil {
 		return false
 	}
+	for k := range pv {
+		if k != "cluster" && k != "machines" {
+			return false
+		}
+	}
 	return string(bytes.TrimSpace(pv["cluster"])) == "true"
+}
+
+// clusterMachines reads place.machines of a cluster job: how many machines it needs, the head
+// included (0: every member). It must be from 2 to the head and its members.
+func clusterMachines(raw json.RawMessage, set *ClusterSettings) (int, []string) {
+	var pv map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &pv)
+	v, ok := pv["machines"]
+	if !ok {
+		return 0, nil
+	}
+	most := len(set.HoldMembers()) + 1
+	n, isInt := strictInt(v)
+	if !isInt || n < 2 || n > most {
+		return 0, []string{fmt.Sprintf("place.machines: from 2 to %d (the head and its %d members); leave it out for every member", most, most-1)}
+	}
+	return n, nil
 }
 
 // clusterJobRules are what a cluster job may not be: it runs in the head's main lane.
@@ -372,30 +416,40 @@ const (
 	HoldDraining = "draining" // the holds are asked for; the members finish what runs
 	HoldHeld     = "held"     // every member is held for the job
 	HoldReleased = "released" // the holds are released
-	HoldFailed   = "failed"   // a hold ended with an error; see Error
+	// HoldWaiting: a cluster job that asks for a number of machines waits for a set of members
+	// with links to the head that answer (Waiting says why none is there); nothing is drained.
+	HoldWaiting = "waiting"
+	HoldFailed  = "failed" // a hold ended with an error; see Error
 )
 
 // ClusterHold is a cluster job's record of its holds: one lease on each member, asked for when
 // the drain starts and granted when the member has nothing running and its worker (if the job's
 // engine has one) is up.
 type ClusterHold struct {
-	Phase       string       `json:"phase"`
-	RequestedAt *time.Time   `json:"requested_at,omitempty"`
-	AcquiredAt  *time.Time   `json:"acquired_at,omitempty"`
-	ReleasedAt  *time.Time   `json:"released_at,omitempty"`
-	Error       string       `json:"error,omitempty"`
-	Detail      string       `json:"detail,omitempty"`
-	Members     []MemberHold `json:"members"`
+	Phase       string     `json:"phase"`
+	RequestedAt *time.Time `json:"requested_at,omitempty"`
+	AcquiredAt  *time.Time `json:"acquired_at,omitempty"`
+	ReleasedAt  *time.Time `json:"released_at,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	Detail      string     `json:"detail,omitempty"`
+	// Reason: why these members (a job with place.machines): "members m1: bottleneck 37 Gb/s
+	// rdma". Waiting: why no set of members is chosen yet (phase waiting).
+	Reason  string       `json:"reason,omitempty"`
+	Waiting string       `json:"waiting,omitempty"`
+	Members []MemberHold `json:"members"`
 }
 
 // MemberHold is the hold on one member: its lease, where it stands and, while it waits, what the
 // member still runs.
 type MemberHold struct {
-	Member      string       `json:"member"`
-	Lease       string       `json:"lease,omitempty"`
-	State       string       `json:"state"` // WorkerWaiting, WorkerGranted, WorkerReleased, WorkerFailed
-	Waiting     string       `json:"waiting,omitempty"`
-	Address     string       `json:"address,omitempty"`
+	Member  string `json:"member"`
+	Lease   string `json:"lease,omitempty"`
+	State   string `json:"state"` // WorkerWaiting, WorkerGranted, WorkerReleased, WorkerFailed
+	Waiting string `json:"waiting,omitempty"`
+	Address string `json:"address,omitempty"`
+	// Link: the link of cluster.links the worker is reached on ("link front, 37 Gb/s rdma");
+	// empty for the peers.list link.
+	Link        string       `json:"link,omitempty"`
 	RenewedAt   *time.Time   `json:"renewed_at,omitempty"`
 	Unreachable *time.Time   `json:"unreachable,omitempty"`
 	Error       string       `json:"error,omitempty"`

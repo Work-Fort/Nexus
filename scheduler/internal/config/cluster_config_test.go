@@ -75,3 +75,61 @@ func TestClusterConfig(t *testing.T) {
 		}
 	}
 }
+
+const linksDoc = `
+  links:
+    - machines: [head-box, m1]
+      links:
+        - {name: rear, addresses: [10.0.1.1, 10.0.1.2], rdma_gbps: 42.5, ip_gbps: 30, measured_at: 2026-12-05}
+        - {name: front, addresses: [10.0.2.1, m1-front], rails: 2}
+`
+
+// cluster.links: the head's link graph, with rails defaulting to 1 and the numbers kept as
+// given; what config check refuses in it.
+func TestClusterLinksConfig(t *testing.T) {
+	c := validCfg(load(t, clusterDoc+linksDoc))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatalf("a valid graph: %v", err)
+	}
+	cl := c.Policy().Cluster
+	if cl.Self != "head-box" || len(cl.Links) != 1 || cl.Links[0].Machines != [2]string{"head-box", "m1"} || len(cl.Links[0].Links) != 2 {
+		t.Fatalf("links: %+v", cl.Links)
+	}
+	rear, front := cl.Links[0].Links[0], cl.Links[0].Links[1]
+	if rear.Rails != 1 || *rear.RDMAGbps != 42.5 || *rear.IPGbps != 30 || rear.MeasuredAt != "2026-12-05" || rear.Addresses != [2]string{"10.0.1.1", "10.0.1.2"} {
+		t.Errorf("rear: %+v", rear)
+	}
+	if front.Rails != 2 || front.RDMAGbps != nil || front.IPGbps != nil || front.Addresses[1] != "m1-front" {
+		t.Errorf("front: %+v", front)
+	}
+	if cl := validCfg(load(t, clusterDoc)).Policy().Cluster; len(cl.Links) != 0 {
+		t.Errorf("no graph: %+v", cl.Links)
+	}
+	for name, c := range map[string]struct{ from, to, want string }{
+		"unknown machine": {"[head-box, m1]", "[head-box, m9]", `"m9" is neither this head`},
+		"self link":       {"[head-box, m1]", "[m1, m1]", "linked to itself"},
+		"one machine":     {"[head-box, m1]", "[m1]", "machines: two names"},
+		"a port":          {"10.0.1.2]", "10.0.1.2:5000]", "without a port"},
+		"one address":     {"[10.0.1.1, 10.0.1.2]", "[10.0.1.1]", "addresses: two"},
+		"negative":        {"rdma_gbps: 42.5", "rdma_gbps: -1", "0 or more"},
+		"negative ip":     {"ip_gbps: 30", "ip_gbps: -0.5", "0 or more"},
+		"rails":           {"rails: 2", "rails: 40", "rails: from 1 to 16"},
+		"measured_at":     {"2026-12-05", "last tuesday", "measured_at"},
+		"no links":        {"      links:\n        - {name: rear, addresses: [10.0.1.1, 10.0.1.2], rdma_gbps: 42.5, ip_gbps: 30, measured_at: 2026-12-05}\n        - {name: front, addresses: [10.0.2.1, m1-front], rails: 2}\n", "      links: []\n", "at least one link"},
+		"same name":       {"name: front", "name: rear", `"rear" is used twice`},
+		"twice":           {"\n", "\n    - machines: [m1, head-box]\n      links: [{addresses: [a, b]}]\n", "listed twice"},
+		"on a member":     {"role: head\n  members: [head, m1]\n  place_builds: true", "role: member", "only a head"},
+	} {
+		doc := clusterDoc + strings.Replace(linksDoc, c.from, c.to, 1)
+		if name == "twice" {
+			doc = clusterDoc + linksDoc + "    - machines: [m1, head-box]\n      links: [{addresses: [a, b]}]\n"
+		}
+		if name == "on a member" {
+			doc = strings.Replace(clusterDoc, c.from, c.to, 1) + linksDoc
+		}
+		err := validCfg(load(t, doc)).Validate("config.yaml")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
