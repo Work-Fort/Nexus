@@ -1,17 +1,48 @@
 # Nexus
 
-HTTP service for managing agent and service VMs via containerd. Designed to run
-as an unprivileged systemd user service.
+HTTP service for managing agent and service VMs via containerd, and a cluster
+job scheduler. Designed to run as an unprivileged systemd user service.
 
 ## Quick Start
 
 ```bash
-go build -o nexus .
-./nexus daemon
+mise run build          # build/nexus, with the scheduler's web page inside
+build/nexus daemon
 ```
 
-The daemon listens on `127.0.0.1:9600` by default. See `nexus daemon --help`
-for all flags.
+`nexus daemon` runs two services in one process, each on its own listener:
+
+| Half | Listens on | Turned on by |
+|------|------------|--------------|
+| VM service | `listen`, default `127.0.0.1:9600` | `vm-enabled` (default `true`) |
+| Scheduler | `scheduler.listen`, default `127.0.0.1:8377` | `scheduler.enabled` (default `false`) |
+
+Both are configured in one file, `~/.config/nexus/config.yaml`: the VM
+service's keys at the top level (environment: `NEXUS_` plus the key, such as
+`NEXUS_DB`), the scheduler's under `scheduler:` (environment:
+`NEXUS_SCHEDULER__` plus the key, with `__` between levels). See
+`nexus daemon --help` for the VM service's flags. One user unit,
+`dist/nexus.service`, runs the daemon.
+
+## Scheduler
+
+The scheduler is a job queue and multi-machine scheduler with memory claims,
+inference engines, builds, disk tiering and a link-aware cluster. Its commands
+are `nexus` subcommands (`nexus add`, `nexus status`, `nexus mcp`,
+`nexus config check`, ...). Its spec, configuration and operation are in
+[scheduler/README.md](scheduler/README.md). A machine that runs only the
+scheduler (no containerd or Kata) sets:
+
+```yaml
+vm-enabled: false
+scheduler:
+  enabled: true
+  # ... see scheduler/README.md, or run "nexus config init"
+```
+
+`GET /metrics` on the scheduler's listener serves its Prometheus series
+(`nexus_` prefix). The VM service serves no `/metrics`; `GET
+/v1/prometheus/targets` on its listener lists the VMs' node_exporter targets.
 
 ## Prerequisites
 

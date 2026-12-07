@@ -5,15 +5,30 @@ the loop. A job says which server configuration it wants and which experiment to
 The daemon restarts the model server (Gufo) with that configuration, runs the tools under a
 memory guard, posts the numbers to ntfy, and puts the original configuration back.
 
-It is one static binary, `nexus`:
+The scheduler is part of Nexus's one static binary, `nexus`, beside the VM service:
 
-- `nexus daemon`: the runner, the REST API and the MCP endpoint (a systemd user service).
-  It runs on the test machine itself, beside the model server.
+- `nexus daemon`: runs the scheduler (the runner, the REST API and the MCP endpoint, on port
+  8377) and the VM service (on port 9600) in one process, a systemd user service. Each half
+  can be turned off: the scheduler runs when `scheduler.enabled` is true, the VM service unless
+  `vm-enabled` is false. It runs on the test machine itself, beside the model server.
 - `nexus mcp`: a stdio bridge so an agent can drive the queue through MCP.
 - `nexus add`, `list`, `status`, ...: command-line verbs. Each is a call to the daemon.
 
 The bridge and the verbs run on any machine and reach the daemon at its URL
 (`http://<test-machine>:8377`). It is the same binary on both sides.
+
+**Configuration keys in this document** are keys of the `scheduler:` section of nexus's
+configuration file, `~/.config/nexus/config.yaml`. `listen` here is `scheduler.listen` in the
+file, and every YAML example below goes under `scheduler:`, indented:
+
+```yaml
+vm-enabled: false          # the VM service's keys are at the top level (see the repository's README)
+scheduler:
+  enabled: true
+  listen: 127.0.0.1:8377
+  server:
+    base_url: http://127.0.0.1:8080
+```
 
 **There is no authentication.** Anything that can reach the daemon's listen address can
 submit, cancel and reorder jobs. The default listen address is loopback; `listen` takes any
@@ -25,30 +40,23 @@ listen address can read what it serves.
 
 ## Build
 
-Go is pinned in the repository's `mise.toml`. Use mise so the pinned version is the one that builds
-(paths here and below are relative to `scheduler/`):
+Go, Node and pnpm are pinned in the repository's `mise.toml`. Use mise so the pinned versions are
+the ones that build. From the repository's root (not `scheduler/`):
 
 ```
-cd <the nexus checkout>/scheduler
-CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o ~/.local/bin/nexus .
-CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o build/nexus-amdgpu-clocks ./cmd/nexus-amdgpu-clocks
+mise run build                  # builds scheduler/web/dist with Vite (mise run scheduler:build:web),
+                                # then go build -tags ui: build/nexus with the page inside, and
+                                # build/nexus-amdgpu-clocks beside it (with the VM service's helpers)
+mise run build:release          # the same, static and stripped, with the VM service's page too
+NEXUS_VERSION=<commit sha> mise run build:release   # to stamp the version the binary reports
 ```
 
-Or `mise run scheduler:build:go`, which writes `build/nexus` and `build/nexus-amdgpu-clocks`. Those
-binaries have no web page. `nexus-amdgpu-clocks` is the small root helper for AMD GPU clocks (see
-"GPU clocks"); it is needed only when `gpu_clocks.driver` is `amdgpu`.
-
-To build the binary with the web page inside it (the one to install on the test machine):
-
-```
-mise run scheduler:release      # builds web/dist with Vite (mise run scheduler:build:web), then go build -tags ui
-                                # into build/nexus, and build/nexus-amdgpu-clocks beside it
-NEXUS_VERSION=<commit sha> mise run scheduler:release   # to stamp the version the binary reports
-```
-
-Node and pnpm are pinned in `mise.toml` too. Either way the binary is one static file that
-needs nothing beside it at run time: the database migrations, the starter configuration and
-the page are built in. Do not commit binaries or `web/dist`.
+There is one `nexus`: the root package of the repository, with the VM service and the scheduler.
+`nexus-amdgpu-clocks` is the small root helper for AMD GPU clocks (see "GPU clocks"); it is needed
+only when `gpu_clocks.driver` is `amdgpu`. A plain `go build .` at the root gives a binary without
+the page. The released `nexus` is one static file that needs nothing beside it at run time: the
+database migrations, the starter configuration and the page are built in. Do not commit binaries
+or `web/dist`.
 
 ## Install
 
@@ -57,19 +65,22 @@ the page are built in. Do not commit binaries or `web/dist`.
 1. Copy the `nexus` binary to `~/.local/bin/`. Copy the experiment scripts and their
    cases too: the steps run there, as subprocesses of the daemon.
 2. Run `nexus config init`. It writes `~/.config/nexus/config.yaml` with every key
-   explained. Fill in:
+   explained, all under `scheduler:` and with `scheduler.enabled: true`. On a machine without
+   containerd and Kata, add `vm-enabled: false` at the top level, so that `nexus daemon` runs
+   the scheduler alone. Fill in (keys of the `scheduler:` section):
    - `listen`: the address and port the daemon serves on (default `127.0.0.1:8377`). It also
      takes a list, to serve on several addresses at once; the first is the primary (`url`
      defaults from it):
 
      ```yaml
-     listen:
-       - 192.0.2.10:8377
-       - 127.0.0.1:8377
+     scheduler:
+       listen:
+         - 192.0.2.10:8377
+         - 127.0.0.1:8377
      ```
 
-     Every address serves the same API with the same rules. `daemon --listen ADDR` replaces
-     the whole list with one address. `nexus config check` prints every address; in its
+     Every address serves the same API with the same rules. `daemon --scheduler-listen ADDR`
+     replaces the whole list with one address (`--listen` is the VM service's). `nexus config check` prints every address; in its
      `--json` output `listen` is the primary and `listen_all` the whole list.
    - `server.base_url`: the model server on loopback.
    - `baseline.unit_sha256`: `sha256sum` of the model server's unit as it should normally be.
@@ -82,17 +93,22 @@ the page are built in. Do not commit binaries or `web/dist`.
      machine. A tool's `env` sets variables such as the directory its cases are in.
 
    Then run `nexus config check`. A missing key is named in the error.
-3. Install the user service and start it:
+3. Install the user service and start it. The unit is the repository's
+   `dist/nexus.service`, one unit for the whole daemon (the VM service and the scheduler):
 
    ```ini
    # ~/.config/systemd/user/nexus.service
    [Unit]
-   Description=nexus experiment queue
+   Description=Nexus daemon (VM service and cluster scheduler)
+   After=containerd.service
+   Wants=containerd.service
 
    [Service]
+   Type=simple
    ExecStart=%h/.local/bin/nexus daemon
+   Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
    Restart=on-failure
-   RestartSec=30
+   RestartSec=5
    # A stop leaves a running step alone (it runs in a unit of its own) and is quick.
    # "nexus daemon stop --with-job" stops the step and restores the baseline first,
    # and a stop between a job's steps waits for a restore: give those time.
@@ -103,10 +119,17 @@ the page are built in. Do not commit binaries or `web/dist`.
    ```
 
    ```
+   cp dist/nexus.service ~/.config/systemd/user/
    systemctl --user daemon-reload
    systemctl --user enable --now nexus.service
    loginctl enable-linger "$USER"    # once: the service then starts at boot, without a login
    ```
+
+   Without containerd the `After=` and `Wants=` lines do nothing. A signal stops both halves
+   of the daemon; so does `nexus daemon stop`, and so does either half ending: a scheduler
+   that cannot keep its listen address stops the VM service with it, and the other way round.
+   If the VM service cannot start (no containerd, for example), the daemon exits with its error
+   before the scheduler starts: set `vm-enabled: false` on a machine without it.
 
    The unit needs no wait for the listen address. If that address comes up after the daemon
    starts (a VPN or a late interface), the daemon handles it itself: if the address cannot be bound yet, it tries again (after 1,
@@ -163,9 +186,9 @@ the previous one.
 ### On every other machine (clients)
 
 1. Copy the same `nexus` binary to `~/.local/bin/`.
-2. Tell it where the daemon is: `export NEXUS_URL=http://<test-machine>:8377`, or
-   `url:` in `~/.config/nexus/config.yaml`, or `--url` on the command line. Clients need
-   no other configuration.
+2. Tell it where the daemon is: `export NEXUS_SCHEDULER__URL=http://<test-machine>:8377`, or
+   `scheduler.url` in `~/.config/nexus/config.yaml`, or `--url` on the command line. Clients
+   need no other configuration (and no `scheduler.enabled`: that is for the daemon).
 3. For agents, add the MCP entry (see "MCP" below).
 
 A connection attempt gives up after 5 seconds, a call after 30 (a wait for change after 90). The error says whether
@@ -184,12 +207,18 @@ Nothing in nexus runs through a login shell otherwise: tools and `systemctl` are
 started with an argument list, and the local machine kind calls `bash -c` itself.
 `machine.kind: fake` uses a local directory as the machine, for tests and dry runs.
 
-Nothing about a machine is compiled in. Every key can also come from the environment:
-`NEXUS_` plus the key in capitals, with `__` between levels
-(`server.base_url` is `NEXUS_SERVER__BASE_URL`).
+Nothing about a machine is compiled in. Every key of the `scheduler:` section can also come
+from the environment: `NEXUS_SCHEDULER__` plus the key in capitals, with `__` between levels
+(`scheduler.server.base_url` is `NEXUS_SCHEDULER__SERVER__BASE_URL`,
+`scheduler.gpu_clocks.settle_seconds` is `NEXUS_SCHEDULER__GPU_CLOCKS__SETTLE_SECONDS`).
+The scheduler reads no other `NEXUS_` variable: `NEXUS_DB`, `NEXUS_LISTEN` and the rest are
+the VM service's (they set its top-level keys). A scheduler key at the top level of the file
+is refused, naming it: it would be read by no one.
 
-Files: configuration in `~/.config/nexus/`, the SQLite database in
-`~/.local/share/nexus/`, results under `results_root` from the configuration.
+Files: configuration in `~/.config/nexus/` (`config.yaml`, shared with the VM service, and
+the scheduler's `machines.yaml` and `states.d/`), the SQLite database in
+`~/.local/share/nexus/nexus.db` (the VM service keeps its own database and logs in
+`~/.local/state/nexus/`), results under `results_root` from the configuration.
 
 Scripts that back up the machine should not read the configuration file for paths: an empty
 `db` means the default, and the file says `""`. `nexus config check` prints the resolved
@@ -1655,7 +1684,7 @@ members: list it in its own `peers.list` and `cluster.members`, and its own addr
   build that failed for its own sake, such as a failed step or fetch, is not placed again, and
   neither is a model job.
 - **Client.** In `machines.yaml`, `head: true` on one machine sends `nexus add` and
-  `nexus build` to it when there is no `--url`, `--machine` or `NEXUS_URL`. The MCP
+  `nexus build` to it when there is no `--url`, `--machine` or `NEXUS_SCHEDULER__URL`. The MCP
   bridge does the same for `job_submit` and `build_submit` without `machine` or `selector`.
   `nexus list --cluster` (MCP `job_list` with `lane: "cluster"`) shows the head's jobs:
   unplaced ones with why they wait, placed ones with their member and their state there.
@@ -1930,7 +1959,9 @@ domain or service code changes.
 
 The daemon never writes to sysfs itself. The amdgpu adapter reads `/sys` without privilege (level and
 clock tables) and runs `sudo -n <helper> ...` for every write. Build `nexus-amdgpu-clocks` (see
-Build; `mise run scheduler:build:go` and `mise run scheduler:release` build it static), then on the machine, as root.
+Build; `mise run build` and `mise run build:release` build it static), then on the machine, as root.
+No package installs the sudoers drop-in: that step is the operator's. (The Arch package installs
+the helper as `/usr/lib/nexus/nexus-amdgpu-clocks`; set `gpu_clocks.amdgpu.helper` to that path.)
 
 `/usr/local`, `/usr/local/libexec` and every other parent directory of the helper must be owned by root
 and not writable by anyone else (check with `namei -l /usr/local/libexec/nexus-amdgpu-clocks`);
@@ -2050,8 +2081,8 @@ nexus pause | resume         the runner finishes the current job, restores, wait
 nexus unhalt                 clear the halt flag after a fatal error has been looked at; prints what the runner does first
 nexus format                 the job format, allowlisted tools and limits
 nexus format --tools         what each tool accepts: subcommands, values of restricted flags
-nexus config init | check | path
-nexus daemon [--listen ADDR] run the queue
+nexus config init | check | path   write the starter file; check the scheduler: section; print the file's path
+nexus daemon [--scheduler-listen ADDR]   run the queue (and the VM service, unless vm-enabled is false)
 nexus machines [--json] [-l SELECTOR]   the machines of machines.yaml with their labels and health
 nexus mcp                    the MCP bridge (stdio)
 ```
@@ -2059,8 +2090,14 @@ nexus mcp                    the MCP bridge (stdio)
 `--url URL` names the daemon; `--machine NAME` names one of the machines of `machines.yaml`, and
 `--machine all` is for list, status, usage and resources (see "Several machines"); `--selector
 SELECTOR` (`-l`) picks machines by their labels instead (see "Several machines"); with none of them,
-the default is `NEXUS_URL`, then the file's default machine, then `url` from the
-configuration. `--config FILE` names another configuration file.
+the default is `NEXUS_SCHEDULER__URL`, then the file's default machine, then `scheduler.url`
+from the configuration. `--config FILE` names another configuration file (for the daemon, the
+file of both halves).
+
+These are top-level commands of the one `nexus`, beside the VM service's `export` and `import`
+(VM backups; the scheduler's states are imported with `nexus state import`). `-l` is
+`--selector` on the scheduler's commands; the VM service's log level is `--log-level`, with no
+short form.
 
 A move stays within a priority level and is stored, so it survives a restart of the daemon.
 A requeue never changes the old job: the new job has the same document and priority, and
@@ -2154,7 +2191,7 @@ peers:
   beside its name in the top bar.
 
 To work on the page: run a daemon, then `mise run scheduler:dev:web` (Vite on port 5173, sending API
-calls to `NEXUS_URL` or the loopback daemon). `mise run scheduler:lint:web` type-checks it.
+calls to `NEXUS_SCHEDULER__URL` or the loopback daemon). `mise run scheduler:lint:web` type-checks it.
 
 ### After a deploy
 
@@ -3445,7 +3482,9 @@ not; running it again replaces only its own rows.
 `GET /metrics` on the daemon's listener answers in the Prometheus text format. Its purpose
 is joining: the machine's other telemetry (package power, temperatures, memory, Gufo's own
 metrics) is already in Prometheus, and these series say which job, step and span was
-running at any moment. It is on by default; `metrics.enabled: false` turns it off. Like the
+running at any moment. It is on by default; `metrics.enabled: false` turns it off. It is
+served on the scheduler's listener only (port 8377), from a registry of the scheduler's own:
+the VM service on port 9600 serves no `/metrics`, so the two never share a series. Like the
 rest of the API it has no login, and it shows only what `status` shows.
 
 Scrape it like any other target (the Prometheus configuration is not part of this project):
@@ -3653,7 +3692,7 @@ Add this to a Claude Code session's `.mcp.json`:
     "nexus": {
       "command": "nexus",
       "args": ["mcp"],
-      "env": {"NEXUS_URL": "http://<test-machine>:8377"}
+      "env": {"NEXUS_SCHEDULER__URL": "http://<test-machine>:8377"}
     }
   }
 }
@@ -3663,7 +3702,7 @@ Add this to a Claude Code session's `.mcp.json`:
 with the same checks as the REST API.
 
 With a `machines.yaml` (see "Several machines") one bridge serves every machine, and the entry
-needs no `NEXUS_URL`: every tool takes an optional `machine` argument (a name from the file;
+needs no `NEXUS_SCHEDULER__URL`: every tool takes an optional `machine` argument (a name from the file;
 the default machine when left out), and one more tool, `machines`, lists them with their health
 (up or down and why), the queue state, the labels and the daemon's version. Instead of `machine`,
 a tool takes `selector` (the same syntax; it must match exactly one machine, and the error names
@@ -3818,11 +3857,12 @@ machine could not be reached).
 ## Layout
 
 The code follows the service patterns in [docs/go-service-patterns.md](docs/go-service-patterns.md): ports in
-`internal/domain`, adapters in `internal/infra`, one composition root in `cmd/daemon`.
+`internal/domain`, adapters in `internal/infra`, one composition root in `cmd/daemon`. The entry
+point is the repository's `main.go`; its `cmd/` mounts this tree's commands (`cmd.Mount`) and
+runs `cmd/daemon` beside the VM service in `nexus daemon`.
 
 ```
-main.go                  entry point
-cmd/                     command wiring: root, daemon, mcpbridge (one machine or all), client verbs
+cmd/                     command wiring: Mount, daemon, mcpbridge (one machine or all), client verbs
 internal/labels/         machine labels and label selectors (Kubernetes syntax, standard library only)
 internal/client/         the REST client, the name resolver, machines.yaml and the fan-out over machines
 cmd/nexus-amdgpu-clocks/ the root helper of the amdgpu adapter (its own binary, stdlib only)
@@ -3846,15 +3886,16 @@ tests/e2e/               end-to-end tests (their own module)
 
 ```
 mise exec -- go test -p 2 ./...                           # from scheduler/, about 20 seconds
-mise run scheduler:test:e2e                               # tests/e2e, about 20 seconds
-mise run scheduler:test:web                               # the page in Chromium, about 50 seconds
+mise run scheduler:test:e2e                               # tests/e2e: builds the root nexus
+mise run scheduler:test:web                               # the page in Chromium (after mise run build)
 ```
 
 The tests never contact a test machine. A local directory stands in for it, a small Python
 mock server stands in for Gufo, and the machine adapter's commands (both the local and the
 SSH form) run with a scratch home directory and stub `systemctl`, `journalctl`, `zstd` and `podman`
-(`testdata/`). The end-to-end tests build the binary, run `nexus daemon` as a
-subprocess, and drive it over REST, the command line and `nexus mcp`. Scratch files go
+(`testdata/`). The end-to-end tests build the repository's `nexus`, run `nexus daemon` as a
+subprocess with the VM service off (`NEXUS_VM_ENABLED=false`), and drive it over REST, the
+command line and `nexus mcp`. Scratch files go
 to `$TMPDIR`.
 
 ## License
