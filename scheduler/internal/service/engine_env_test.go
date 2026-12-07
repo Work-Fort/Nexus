@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/gufo"
-	"nexus/internal/infra/results"
-	"nexus/internal/infra/steprun"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 const (

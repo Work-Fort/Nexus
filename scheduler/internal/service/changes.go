@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Changes counts the changes to the queue and wakes whoever waits for the next one. The

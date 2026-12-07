@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 )
 
 func TestEngineStateStore(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"strings"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // RegisterCluster mounts the calls a cluster head makes to a member (README, "Cluster: a head

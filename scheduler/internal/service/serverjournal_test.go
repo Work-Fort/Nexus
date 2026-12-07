@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // jmach wraps the fake machine with a clock that moves one second per reading, a zone, and

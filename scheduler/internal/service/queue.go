@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // QueueEntry is a pending job at its place in the run order.

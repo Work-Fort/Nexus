@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Settings of the named states. A state is a database row; these only point at rows.

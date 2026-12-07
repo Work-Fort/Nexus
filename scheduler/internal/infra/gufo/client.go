@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Client implements domain.ModelServer.

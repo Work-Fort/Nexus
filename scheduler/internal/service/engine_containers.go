@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Engine containers (README, "Engines: the container"). The engine's unit starts "podman run"

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Step gates (see domain/gates.go): the variables a step's skip_when and pass_when see, and

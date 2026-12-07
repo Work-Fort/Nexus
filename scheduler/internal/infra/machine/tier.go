@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Moving models: listing, copying, checking, renaming and removing. The shell machine does it

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func TestQuote(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/config"
+	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 )
 
 // A configuration that passes "config check", with db left empty.

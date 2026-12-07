@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // other is a configuration of another model family: other slots and context, flags

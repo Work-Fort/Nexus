@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // A cluster head (README, "Cluster: a head and members"): jobs with place (and, with

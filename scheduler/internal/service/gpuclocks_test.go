@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	gpufake "nexus/internal/infra/gpu/fake"
-	"nexus/internal/infra/gufo"
-	"nexus/internal/infra/results"
-	"nexus/internal/infra/steprun"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	gpufake "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // The GPU clocks over the fake GPU adapter (internal/infra/gpu/fake): a device in a directory

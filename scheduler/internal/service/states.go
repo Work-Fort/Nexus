@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // wishName is how a wish shows in the queue state: the state's name, "-" for the baseline unit.

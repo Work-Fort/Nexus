@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 func ms(t time.Time) int64 { return t.UnixMilli() }

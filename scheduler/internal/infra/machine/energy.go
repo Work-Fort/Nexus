@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // maxProbeOutput is how much of a probe's output is read: one short JSON line.

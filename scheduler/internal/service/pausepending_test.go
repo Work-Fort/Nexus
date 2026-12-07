@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // While a graceful pause waits for the unit in flight, the job and the queue state say since

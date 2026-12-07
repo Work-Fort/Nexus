@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Probe implements domain.NetProbe. Proxies are never used.

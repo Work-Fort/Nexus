@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/sqlite"
-	"nexus/internal/service"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 func (e *env) order() string {

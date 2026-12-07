@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Claims is the answer to GET /v1/claims (and, with a job document, POST /v1/claims): the room

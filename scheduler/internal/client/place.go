@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Placing a job (README, "Placing a job"): the client asks every candidate machine what the

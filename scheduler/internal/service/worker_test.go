@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // inProc is the head's line to a peripheral that lives in the same test: the calls go straight

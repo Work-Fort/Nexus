@@ -10,7 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 func fakeDaemon(t *testing.T, machine string) *httptest.Server {

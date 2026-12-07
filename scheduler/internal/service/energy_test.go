@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // powerMeter is a counter that runs at a constant power from the time it is made, wraps at

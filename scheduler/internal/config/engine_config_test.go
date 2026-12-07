@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 const engineDoc = `engines:

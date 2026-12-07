@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // A peer source: a model is staged from another machine's cold or fast root. The peer's daemon

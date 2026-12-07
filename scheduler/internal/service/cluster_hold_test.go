@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/workspace"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/workspace"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // multiProc is a head's line to several members that live in the same test, by name.

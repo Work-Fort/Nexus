@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // connects plays the worker seeing the head's engine connect: once the head's engine started, a line

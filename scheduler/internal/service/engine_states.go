@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // EngineStateView is an engine state with what it means on this daemon now.

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // defaultEnergySample is how often the energy counter is read when nothing else has: the

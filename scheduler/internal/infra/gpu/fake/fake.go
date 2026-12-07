@@ -31,7 +31,7 @@ import (
 	"strings"
 	"sync"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 type file struct {

@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/machine"
-	"nexus/internal/infra/sqlite"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // tierMach is the fake machine with free space computed from the files under each volume's

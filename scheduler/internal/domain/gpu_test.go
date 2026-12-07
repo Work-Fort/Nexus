@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // device is a fixture: generic numbers, not any real device's table. Its clock names are

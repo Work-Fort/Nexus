@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // HealthRow is one machine's line in "nexus machines" and the MCP machines tool.

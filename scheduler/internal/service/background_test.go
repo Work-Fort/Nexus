@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // bg is a background job document: one step of the stand-in fetch tool, in the background lane.

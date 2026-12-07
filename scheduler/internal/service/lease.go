@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The peripheral's side of a job that runs on two machines (README, "A job on two machines").

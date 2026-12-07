@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The destination's calls of a peer source (README, "Tiering"): what the peer serves, manifests,

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // holdBuilds makes the profile's second step wait while the file hold exists; it returns

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The head's calls to its cluster's members (README, "Cluster: a head and members").

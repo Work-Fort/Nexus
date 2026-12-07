@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // A cluster job on the head (README, "Cluster: a head and members"): a job with

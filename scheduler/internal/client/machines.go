@@ -14,7 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // All is the machine name that stands for every configured machine (read verbs only).

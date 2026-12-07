@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // preview is the tiering status while tiering is off: it only reads the two roots and the queue,

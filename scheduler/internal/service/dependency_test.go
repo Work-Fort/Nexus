@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // withAfter adds a start_after to a job document.

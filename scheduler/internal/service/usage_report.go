@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // UsageOverhead is the name, in the by-kind and by-owner tables, of busy time that belongs

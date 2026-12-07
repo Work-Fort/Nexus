@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // metaBackfillDone is the usage_meta key that says the startup backfill ran (its value is

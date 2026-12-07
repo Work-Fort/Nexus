@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The fake machine's disks are files in its root:

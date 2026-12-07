@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Exec runs one fixed script on the machine and returns its standard output.

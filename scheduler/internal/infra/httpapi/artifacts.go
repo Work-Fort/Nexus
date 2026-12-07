@@ -9,7 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 func registerArtifactRoutes(api huma.API, svc *service.Service) {

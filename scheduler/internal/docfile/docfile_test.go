@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"nexus/internal/docfile"
+	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
 )
 
 func TestToJSON(t *testing.T) {

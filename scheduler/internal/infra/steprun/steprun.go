@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Runner implements domain.StepRunner.

@@ -13,8 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
-	"nexus/internal/docfile"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
 )
 
 var byRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`)

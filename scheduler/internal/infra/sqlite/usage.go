@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 const usageColumns = "id, machine, lane, slot, kind, job_id, owner, step, tool, job_kind, kind_source, server_kind, server_detail, start_ms, end_ms, source, approx, approx_reason, alerted"

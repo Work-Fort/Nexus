@@ -3,8 +3,8 @@ package service_test
 import (
 	"context"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // queueRead is the status as it is once the refreshers have looked at the machine: tests that

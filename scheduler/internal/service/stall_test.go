@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // stallClock is the clock of the stall check in these tests: it moves only when a test moves it.

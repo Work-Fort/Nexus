@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Detached starts each step outside the daemon, so that a restart of the daemon (a new

@@ -10,8 +10,8 @@ import (
 	"net/netip"
 	"strings"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // RegisterWorker mounts the calls a head's daemon makes to take this machine's main lane for

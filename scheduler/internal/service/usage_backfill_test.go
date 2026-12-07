@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // setTimes gives a stored job the times and run record a finished run would have left.

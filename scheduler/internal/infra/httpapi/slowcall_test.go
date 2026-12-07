@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	gpufake "nexus/internal/infra/gpu/fake"
-	"nexus/internal/infra/httpapi"
-	"nexus/internal/infra/machine"
-	"nexus/internal/infra/sqlite"
-	"nexus/internal/service"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	gpufake "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // slowBound is how long a request may take while another request waits on a slow machine

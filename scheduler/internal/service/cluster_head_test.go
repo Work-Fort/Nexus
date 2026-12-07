@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // fakeMembers stands in for a head's members: each answers claims from its settings, takes or

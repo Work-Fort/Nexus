@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/machine"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // adapters are the two forms of the shell adapter under test. Both run the real command

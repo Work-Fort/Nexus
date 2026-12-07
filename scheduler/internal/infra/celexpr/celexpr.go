@@ -15,7 +15,7 @@ import (
 	"github.com/google/cel-go/checker"
 	"github.com/google/cel-go/ext"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // cacheMax bounds the compiled programs kept; a full cache is emptied (the texts in use are

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // fakePeers is the destination's line to a peer: the calls go straight to the source's tierer,

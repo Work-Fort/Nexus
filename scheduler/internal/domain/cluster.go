@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // A cluster (README, "Cluster: a head and members"): one daemon, the head, keeps a cluster

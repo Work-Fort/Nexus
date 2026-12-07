@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // spanWords is a length of time as "1 h 12 min", "5 min" or "40 s".

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	gpufake "nexus/internal/infra/gpu/fake"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	gpufake "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
 )
 
 // gpuEnvWith is gpuEnv with files in the fake device's directory from the start: "fixed" (clock

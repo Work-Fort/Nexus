@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Engine jobs (README, "Engines"). A job whose server block names an engine runs on that

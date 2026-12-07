@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 // placeDaemon answers POST /v1/claims with claims (a JSON ClaimsView) and keeps the jobs

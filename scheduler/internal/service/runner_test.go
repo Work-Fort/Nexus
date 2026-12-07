@@ -16,15 +16,15 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/gufo"
-	"nexus/internal/infra/machine"
-	"nexus/internal/infra/netprobe"
-	"nexus/internal/infra/results"
-	"nexus/internal/infra/sqlite"
-	"nexus/internal/infra/steprun"
-	"nexus/internal/service"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/netprobe"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 const (

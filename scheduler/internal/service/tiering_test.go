@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // tierEnv is an engine queue whose models live in two directories of this host: a fast one

@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Runner works through the queue: one job at a time, in priority order.

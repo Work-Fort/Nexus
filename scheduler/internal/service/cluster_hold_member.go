@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // A member's side of a cluster job (README, "Cluster: a head and members"): the head asks each

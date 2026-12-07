@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // MoveLine says in one line what a model move was.

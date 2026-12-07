@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Memory claims (README, "Memory claims"): with a memory block, the main lane's job and each

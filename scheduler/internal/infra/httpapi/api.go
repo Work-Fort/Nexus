@@ -13,9 +13,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/notify"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/notify"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // Register adds the REST routes to mux.

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 const engineStateCols = "name, description, server, hash, created_at, updated_at, verify"

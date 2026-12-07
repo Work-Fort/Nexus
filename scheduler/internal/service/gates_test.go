@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/celexpr"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 )
 
 // gateEnv is a scratch queue whose policy and runner evaluate CEL gates.

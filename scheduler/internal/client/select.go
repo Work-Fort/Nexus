@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // SelectMachines returns the machines of ms whose labels match the selector text (Kubernetes

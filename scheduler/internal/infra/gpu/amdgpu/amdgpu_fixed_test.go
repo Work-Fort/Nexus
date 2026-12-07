@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/gpu/amdgpu"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/amdgpu"
 )
 
 // The fixed domains (the machine's fixed_domains): described as not settable, never written.

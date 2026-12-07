@@ -7,8 +7,8 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 const outputsWhat = " This tool is the one exception to the rule that results hold no output text: it answers only when the daemon's outputs.serve is on (otherwise it says it is disabled by config), it only reads, and one answer is capped (the cap is in the answer's truncated and next fields: read on with offset set to next). A file that is not text is refused."

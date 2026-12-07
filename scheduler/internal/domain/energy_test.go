@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func TestParseEnergyLine(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The source side of a peer source (README, "Tiering"): a daemon that lists the units of the

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"nexus/internal/infra/ramdisk"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,13 +14,14 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"nexus/cmd/client"
-	"nexus/cmd/daemon"
-	"nexus/cmd/mcpbridge"
-	apiclient "nexus/internal/client"
-	"nexus/internal/config"
-	"nexus/internal/infra/celexpr"
-	"nexus/internal/infra/steprun"
+	"github.com/Work-Fort/Nexus/scheduler/cmd/client"
+	"github.com/Work-Fort/Nexus/scheduler/cmd/daemon"
+	"github.com/Work-Fort/Nexus/scheduler/cmd/mcpbridge"
+	apiclient "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/scheduler/internal/config"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 )
 
 // Version is set via -ldflags at build time.

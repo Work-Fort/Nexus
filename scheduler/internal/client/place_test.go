@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // view is a machine's claims answer for a job of lane (pool from the lane) claiming gib.

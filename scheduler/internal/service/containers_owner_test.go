@@ -3,8 +3,8 @@ package service
 import (
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // Which containers a daemon may sweep: its own, the older ones of its own engines that carry no

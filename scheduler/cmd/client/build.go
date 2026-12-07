@@ -16,8 +16,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
-	"nexus/internal/domain"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // buildCommands are the verbs of build jobs: build writes and queues one, artifacts lists or

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func (s *stubDisk) setMounted(path string, mounted bool) {

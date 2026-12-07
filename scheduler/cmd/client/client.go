@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"nexus/internal/domain"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,7 +19,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func readJob(path string) ([]byte, error) {

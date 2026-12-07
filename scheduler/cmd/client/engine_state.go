@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 type engineVerifyView struct {

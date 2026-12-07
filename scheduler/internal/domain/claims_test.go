@@ -3,7 +3,7 @@ package domain_test
 import (
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The room for one more job in each pool, from the queue's memory block: kept workspaces count

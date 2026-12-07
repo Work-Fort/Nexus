@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The cluster calls are answered only to an address of peers.accept_workers_from, as leases are.

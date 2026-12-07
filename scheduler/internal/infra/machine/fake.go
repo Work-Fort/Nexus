@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Fake stands in for the test machine with a local directory, for tests and dry runs.

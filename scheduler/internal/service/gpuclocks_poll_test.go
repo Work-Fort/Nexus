@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // stubGPU is a GPU port that shows what a test scripts. Before the first write the device is

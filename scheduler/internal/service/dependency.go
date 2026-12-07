@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // start_after: see domain/dependency.go. The queue passes a pending job over while a job it

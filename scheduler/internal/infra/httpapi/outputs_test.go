@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/httpapi"
-	"nexus/internal/infra/machine"
-	"nexus/internal/infra/results"
-	"nexus/internal/infra/sqlite"
-	"nexus/internal/service"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 type syncBuf struct {

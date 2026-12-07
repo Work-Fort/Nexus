@@ -8,7 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 type usageIntervalsInput struct {

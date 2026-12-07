@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // fixedDevice is device() with sclk and mclk fixed: the machine's driver does not let them be set.

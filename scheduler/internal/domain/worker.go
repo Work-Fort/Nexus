@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // Worker engines: a job's engine may have a second part that runs on another machine, a

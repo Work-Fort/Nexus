@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/gufo"
-	"nexus/internal/infra/results"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // buildWithSteps makes a new service and runner over the same store, with the given step

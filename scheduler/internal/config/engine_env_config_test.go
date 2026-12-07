@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The block of the first version, with the key llama_server and no name, loads unchanged:

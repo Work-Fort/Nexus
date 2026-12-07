@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The build lane runs build jobs beside the main lane (README, "Builds"). It is a lane like

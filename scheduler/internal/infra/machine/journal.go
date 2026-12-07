@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 var (

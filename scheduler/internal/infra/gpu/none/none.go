@@ -5,7 +5,7 @@ package none
 import (
 	"context"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Adapter has no device.

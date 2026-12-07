@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/gitfetch"
-	"nexus/internal/infra/steprun"
-	"nexus/internal/infra/workspace"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gitfetch"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/workspace"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // buildEnv is a scratch queue with builds on: a tiny bare repository, the test profile "app"

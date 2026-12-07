@@ -20,8 +20,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
-	"nexus/internal/labels"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // NewCmd returns the mcp subcommand. base yields the daemon's base URL; listed the machines

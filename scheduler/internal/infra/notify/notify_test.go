@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/notify"
-	"nexus/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/notify"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 )
 
 var post = domain.Notification{Topic: "tests", Title: "nexus step finished j1/01", Priority: 3, Body: map[string]any{"job": "j1", "spans": 3}}

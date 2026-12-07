@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // With baseline.manage false the daemon never stops, restarts or rewrites the baseline server:

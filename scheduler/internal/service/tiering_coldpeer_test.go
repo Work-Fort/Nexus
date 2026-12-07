@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 var fakeCopy = []string{"fakecopy", "{files_from}", "{src_root}", "{dst_root}"}

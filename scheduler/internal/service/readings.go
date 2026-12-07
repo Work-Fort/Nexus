@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The readings of the machine that the status shows (the unit's sha256, the engine's health,

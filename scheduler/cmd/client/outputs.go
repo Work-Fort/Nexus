@@ -12,8 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
-	"nexus/internal/domain"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // outputCommands are the verbs that read a job's output (the daemon must have outputs.serve

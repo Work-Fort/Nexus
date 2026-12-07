@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // container is the text of the [Container] section of a unit.

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 const envExample = `{"engine":"env-engine","image_tag":"v1","models_dir":"family/variant",` +

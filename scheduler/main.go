@@ -2,6 +2,6 @@
 // documents, a runner works through them, and results come out as numbers.
 package main
 
-import "nexus/cmd"
+import "github.com/Work-Fort/Nexus/scheduler/cmd"
 
 func main() { cmd.Execute() }

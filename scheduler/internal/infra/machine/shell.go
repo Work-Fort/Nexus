@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // ShellConfig says where the model server's unit lives and how commands reach its machine.

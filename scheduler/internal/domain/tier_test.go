@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // files builds a listing of files of 10 bytes each, all modified at the same time.

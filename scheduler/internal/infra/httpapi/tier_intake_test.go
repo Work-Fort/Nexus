@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // An intake call names its peer by the connection's address alone, through each accept_into

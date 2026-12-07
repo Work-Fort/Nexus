@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 // build_submit and job_submit with place: true go to the machine with the most room for the

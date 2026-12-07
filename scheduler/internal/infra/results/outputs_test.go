@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // outFixture makes <root>/job1/ with files, and a secret beside it that nothing may reveal.

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // holdInstall keeps a job's install waiting while on is set (the fake machine waits in a unit

@@ -13,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 // usageRow is one interval of the ledger as the daemon's export gives it.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // sample is the shape of a manifest the operator's own tool wrote: a hidden entry, a link, an

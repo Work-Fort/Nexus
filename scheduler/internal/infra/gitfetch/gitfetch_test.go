@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/testkit"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
 // A commit and a branch are fetched into a new workspace and into one that holds an earlier

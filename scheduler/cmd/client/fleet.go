@@ -12,9 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	api "nexus/internal/client"
-	"nexus/internal/domain"
-	"nexus/internal/labels"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // fleetWait is how long each machine gets to answer a call fanned out over all of them. A

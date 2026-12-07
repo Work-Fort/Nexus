@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // start_when: a pending job may state one CEL expression that must give true before the queue

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func sumsByRel(sums []domain.TierSum) map[string]domain.TierSum {

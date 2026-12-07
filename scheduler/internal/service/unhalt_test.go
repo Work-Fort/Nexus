@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The unhalt answer says what the runner does first, worked out from the halt's code: a failed

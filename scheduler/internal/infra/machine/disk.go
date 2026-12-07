@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // quote makes s one word for bash: single quotes, with each quote inside as '\”. No

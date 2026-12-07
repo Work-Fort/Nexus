@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 // fakeMCP is a daemon's /mcp endpoint with one tool, queue_status, that says who answered.

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Occupant says what a lane is doing from now on: the kind of interval, and whose it is.

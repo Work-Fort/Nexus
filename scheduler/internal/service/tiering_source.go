@@ -6,7 +6,7 @@ import (
 	"path"
 	"strings"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // maxManifest is the largest manifest nexus writes (a variable so that a test can lower it).

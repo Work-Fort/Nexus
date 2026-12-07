@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 func toolErr(m map[string]any) string {

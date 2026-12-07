@@ -10,8 +10,8 @@ import (
 	"net/netip"
 	"strings"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // RegisterTier mounts the calls a peer's daemon makes to stage models from this machine (README,

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 const configFileEngine = engineDoc + `  config_engine:

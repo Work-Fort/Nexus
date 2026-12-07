@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // A job paused with its server held can give the server up with pause-job --yield: the

@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // keyReservation holds the main-lane reservation (a domain.Reservation as JSON). It is kept

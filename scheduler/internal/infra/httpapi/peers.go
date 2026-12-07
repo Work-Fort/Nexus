@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	api "nexus/internal/client"
+	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
 // Peer is another nexus daemon this one may show on its page.

@@ -22,8 +22,8 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 
-	"nexus/internal/domain"
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // Name is the service name: directories, the environment prefix and the MCP server name.

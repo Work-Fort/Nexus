@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Resources: external hosts that tools require (domain/resource.go). The runner checks that

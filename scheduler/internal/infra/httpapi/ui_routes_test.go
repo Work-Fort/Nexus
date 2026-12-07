@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"nexus/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 )
 
 func get(t *testing.T, srv *httptest.Server, path string) (*http.Response, string) {

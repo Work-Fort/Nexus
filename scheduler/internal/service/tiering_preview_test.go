@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // With tiering off and both roots configured, the status previews: the units, their last use,

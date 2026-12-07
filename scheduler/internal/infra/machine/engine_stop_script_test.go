@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // stop_timeout_s bounds the time to a hard kill: the unit's stop timeout is that many seconds and the

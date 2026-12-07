@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Build artifacts over the API (README, "Artifacts"): listed and fetched only with

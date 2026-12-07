@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Git is the fetcher. Exe is the git program (default "git" on PATH); Timeout bounds each

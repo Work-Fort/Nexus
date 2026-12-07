@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // withStart adds a start_when to a job document.

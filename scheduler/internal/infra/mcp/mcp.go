@@ -13,8 +13,8 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"nexus/internal/domain"
-	"nexus/internal/service"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 const rules = " Rules: steps may only use the allowlisted tools (see job_format); the server variant is a set of edits to the baseline unit (image_tag, flags, volumes), never a whole unit file; results hold numbers, booleans and short ids only, never free text from experiment output (the output tools job_log, job_files and job_file_read are the one exception, and answer only when the daemon's outputs.serve is on)."

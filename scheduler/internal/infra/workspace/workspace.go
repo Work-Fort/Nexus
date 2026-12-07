@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Root is the workspace root. IsRAMFunc decides whether a directory is on a tmpfs (the tests

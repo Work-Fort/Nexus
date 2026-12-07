@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/gpu/fake"
-	"nexus/internal/infra/gpu/none"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/none"
 )
 
 var doms = []domain.GPUDomain{{Name: "gfx", MHz: []int{210, 900, 1410}}, {Name: "mem", MHz: []int{400, 800}}}

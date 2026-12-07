@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The background lane runs jobs with "lane": "background" beside the main job. Such a job

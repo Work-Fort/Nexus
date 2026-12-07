@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func mkOpen(lane string, slot int, kind string) *domain.UsageInterval {

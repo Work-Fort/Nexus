@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // setToolStall gives one allowlisted tool its own stall_minutes and rebuilds the daemon.

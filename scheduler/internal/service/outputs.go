@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // OutputsConfig is outputs.* of the configuration. Serve is the master switch; nothing in

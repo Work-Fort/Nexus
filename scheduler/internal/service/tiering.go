@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Tiering: the daemon moves models between the fast models disk and cold storage itself (see

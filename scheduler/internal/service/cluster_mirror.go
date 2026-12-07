@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The head's view of its placed jobs (README, "Cluster: a head and members"): it reads each

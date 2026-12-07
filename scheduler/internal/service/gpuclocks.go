@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // GPU clocks (gpu_clocks in a job or a step). The runner reaches the device only through the

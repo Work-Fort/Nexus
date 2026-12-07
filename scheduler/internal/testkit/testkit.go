@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
-// Root is the module's root directory.
+// Root is the scheduler's root directory (scheduler/ in the repository).
 func Root() string {
 	_, file, _, _ := runtime.Caller(0)
 	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
@@ -42,7 +42,7 @@ func MockServer() string {
 	if p := os.Getenv("NEXUS_MOCK_SERVER"); p != "" {
 		return p
 	}
-	p := filepath.Join(Root(), "..", "..", "..", "..", "tmp", "research-build", "mock_server.py")
+	p := filepath.Join(Root(), "..", "..", "..", "..", "..", "tmp", "research-build", "mock_server.py")
 	if _, err := os.Stat(p); err == nil {
 		return p
 	}

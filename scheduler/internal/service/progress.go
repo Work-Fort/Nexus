@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 const keyRunSince = "run_since"

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // peerCold is cold storage on a peer (disk.tiering.cold): the peer's cold root is the first

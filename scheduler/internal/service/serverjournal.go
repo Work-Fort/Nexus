@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The server journal of a job (README, "Server journal"). The window opens when the job's

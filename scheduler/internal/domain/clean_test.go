@@ -8,7 +8,7 @@ import (
 
 	"github.com/qmuntal/stateless"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func TestCleanKeepsNumbersBooleansAndIDsOnly(t *testing.T) {

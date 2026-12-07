@@ -22,7 +22,7 @@ import (
 
 	"maragu.dev/goqite"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // maxBody is the largest post body sent (ntfy turns larger ones into attachments).

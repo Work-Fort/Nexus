@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // A member's side of a cluster (README, "Cluster: a head and members"): its admission takes a

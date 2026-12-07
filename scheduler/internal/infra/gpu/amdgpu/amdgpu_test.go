@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
-	"nexus/internal/infra/gpu/amdgpu"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/amdgpu"
 )
 
 // bash runs a script locally: the machine's command channel of a test.

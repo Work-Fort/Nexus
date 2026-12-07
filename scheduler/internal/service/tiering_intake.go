@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The cold side of cold storage on a peer (README, "Cold storage on a peer"): a peer of

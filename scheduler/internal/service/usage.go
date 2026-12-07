@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // UsageConfig is the service's side of the usage settings.

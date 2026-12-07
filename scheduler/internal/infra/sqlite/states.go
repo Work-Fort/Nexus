@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // keepStateChanges is how many lines of the state log are kept.

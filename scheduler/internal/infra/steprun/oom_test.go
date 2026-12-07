@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The supervisor records a kill for memory when the oom_kill count of the memory.events file

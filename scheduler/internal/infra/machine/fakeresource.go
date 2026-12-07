@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The fake machine simulates resources (see domain.ResourceSettings) with files, as it does

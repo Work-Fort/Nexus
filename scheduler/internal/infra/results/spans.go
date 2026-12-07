@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // maxSpanBytes bounds one span file; larger files are skipped.

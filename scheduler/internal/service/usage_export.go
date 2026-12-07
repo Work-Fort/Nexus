@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // UsageQuery selects ledger intervals: those that overlap [From, To). A date (2026-03-01)

@@ -1,3 +1,3 @@
-module nexus/tests/e2e
+module github.com/Work-Fort/Nexus/scheduler/tests/e2e
 
-go 1.26.10
+go 1.27.0

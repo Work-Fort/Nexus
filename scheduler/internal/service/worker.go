@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"nexus/internal/domain"
-	"nexus/internal/labels"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // The head's side of a job that runs on two machines (README, "A job on two machines").

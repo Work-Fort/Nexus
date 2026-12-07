@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // The calls a peer's daemon makes to take this machine's lane for its worker (see lease.go).

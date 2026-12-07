@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func ivl(lane string, slot int, start int64, end *int64) domain.UsageInterval {

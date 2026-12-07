@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // idleWatch posts once when the main lane has been idle for usage.idle_alert_minutes with
