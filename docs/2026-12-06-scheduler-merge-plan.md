@@ -52,9 +52,21 @@ Guiding direction:
 - A heavy-run wrapper is in place (one heavy run at a time, a memory and CPU
   cap, and a watchdog for spinning tests).
 
-## Phase 1: Land the history as one module
+## Phase 1: Land the history as one module (done)
 
-*Estimate: about 2–3 hours of agent time.*
+*Done 2026-12-06. Results: vet and lint clean, 42 packages' unit tests pass, the
+scheduler's service tests pass (391), scheduler e2e 115/115, web tests 62/62,
+screens 18/18.* The mise tasks ended up under a `scheduler:` namespace
+(`scheduler:test:e2e`, `scheduler:test:web`, `scheduler:screens`,
+`scheduler:release`, ...). Heavy tasks are wrapped when invoked, not inside the
+task files, because the wrapper is machine-local.
+
+Follow-ups:
+- `scheduler/internal/service` tests take about 6 minutes, mostly real waiting.
+  Move them to a fake clock; CI's default 10-minute per-package timeout is
+  close.
+- About 21 root files aren't gofmt-clean under Go 1.27, and CI doesn't check
+  formatting.
 
 1. Move the rewritten history into `scheduler/`, merge it with
    `--allow-unrelated-histories`, and make the merge commit conventional
@@ -101,11 +113,25 @@ Resolution:
 - **Listeners.** Both HTTP APIs stay as they are for now: the VM API on 9600
   and the scheduler API on 8377, each configured separately. Unifying them is
   Phase 6.
+- **The scheduler API stays on port 8377.** Monitoring and network policy
+  already target it.
+- **Metric names change prefix only, and keep identical labels.** Monitoring
+  alert rules depend on the labels. The release notes list every renamed
+  metric.
+- **Environment overlap.** The scheduler reads every `NEXUS_*` variable as
+  config, so `NEXUS_DB` and other VM-service variables must be namespaced
+  apart.
 - **Live migration.** The code contains no old-name fallback. Instead, the
   release notes carry paste-ready steps: move config, the database and units
   to the new paths, check the config, restart, and roll back if needed. The
   deploy operator does the install. Releases are immutable binaries with
-  sha256 sums, never a build directory.
+  sha256 sums, never a build directory. The live install is a systemd
+  **user** unit on each machine, with no VM daemon installed, so this is a
+  fresh install. These must carry over:
+  - the usage ledger (export it first, then migrate);
+  - engine and state definitions;
+  - cluster, peer and tiering config;
+  - job history, if the database moves cheaply.
 
 ## Phase 3: One runtime interface, enforced claims
 
@@ -125,6 +151,13 @@ The port must cover:
 - a CPU quota and weight;
 - devices that can be **shared** between containers (GPU render nodes) as well
   as exclusive ones;
+- **device classes as schedulable resources:** `gpu` and `npu` (the NPU on
+  Ryzen AI Max machines is `/dev/accel/*`, through the `amdxdna` driver; a
+  candidate for speech-to-text and embeddings). A job asks for a class, and
+  the machine's inventory says what it has. The NPU is never given to a
+  container implicitly;
+- **machine capabilities** (e.g. a kernel module such as `vcan`) that a job can
+  require, matched at placement;
 - logs captured to a file or stream, a persisted exit code, wait, and kill on
   cancel;
 - teardown that is explicit and verified. Podman containers outlive their
@@ -157,6 +190,29 @@ trusts measurements.
 - **Step tools** (benchmarks and similar) become tool images.
 - **Remove host execution** of steps entirely. Nothing in production uses
   builds yet, so there is nothing to migrate.
+- **Build images per project.** Base pinned by digest, packages locked by
+  checksum, the tag derived from a hash of the toolchain definition (rebuilt
+  only when it changes), and the same in-container source and build paths on
+  every machine. Identical paths and toolchains are what make shared compiler
+  caches hit across machines.
+- **The RAM-disk workspace counts inside the memory claim.** tmpfs pages can't
+  be reclaimed; a real build peaked near 49 GB.
+- **Job groups (fan-out).** One submission becomes many independent jobs (a
+  CI gate's tasks, a board or platform matrix, test shards), placed across the
+  cluster and waited on as a group. The jobs share a read-only source checkout,
+  which is copied to each machine once, not once per job.
+- **Shared caches as a cluster service.** A network sccache store for Rust and
+  C/C++, and a `GOCACHEPROG` backend for Go. Caching plus parallel whole jobs is
+  what speeds up the target workloads. Splitting single compiles is not:
+  distributed Rust compiles measured slower than local, and Go compiles are
+  already fast.
+
+| Build type | What parallelizes |
+|---|---|
+| Rust | shared sccache, `mold`, incremental workspaces kept on a node |
+| C / C++ (incl. Qt) | shared sccache or ccache; distributed compiles can help |
+| Zephyr | fan-out of gate tasks and board/app matrices of small pristine builds |
+| Go | shared build cache, test suites sharded across nodes, platform matrix |
 
 ## Phase 5: Images on every machine
 
@@ -180,9 +236,24 @@ trusts measurements.
 
 - Run the main engine on a node other than the head.
 - Multi-hop routing across machines.
-- Link measurements through the API instead of config.
+- Link measurements through the API instead of config. Measured bandwidth
+  changes, for example when a link comes up at a lower generation and retrains
+  later.
+- Per-link quality, not only bandwidth: some ports lose packets under heavy
+  two-way traffic, so placement must prefer other links for two-way-heavy
+  jobs. Identify links by subnet or MAC address; interface names aren't stable
+  across driver reloads.
 - Use several links at once.
 - Run the first real distributed-inference cluster job.
+
+## Later: Distributed ThinLTO
+
+lld's Integrated Distributed ThinLTO (`--thinlto-distributor=<program>`) hands
+ThinLTO back-end compilations to an external distributor during the link.
+Nexus could be that distributor, placing each back end as a short container job.
+Plain linking doesn't distribute usefully. rustc doesn't support distributed
+ThinLTO yet (recheck periodically); it already applies to clang/lld C and C++
+builds. Nothing is committed here.
 
 ## The Earlier Nexus Roadmap
 
@@ -193,14 +264,16 @@ port.
 
 ## Open Questions for the Owner
 
-1. Do the live machines run the existing Nexus VM daemon today, or only the
-   scheduler? This decides whether the Phase 2 cutover is a fresh install or a
-   merge of two installs.
+1. ~~VM daemon on the live machines?~~ Answered 2026-12-06: no, only the
+   scheduler, so Phase 2 is a fresh install.
 2. ~~Runtime defaults~~ — decided 2026-12-06: Podman for
    engines and the model server (that is what's deployed), and containerd for
    builds, VMs and services.
-3. The scheduler's earlier open questions are still open:
+3. Which node is the cluster head? Today it's the node that runs the model
+   server; an earlier plan made the other node the head.
+4. The scheduler's earlier open questions are still open:
    - serving build artifacts over the API;
+   - (the build sandbox wrapper is moot: build steps run in containers);
    - repo allowlist vs patterns;
    - memory pools;
    - build preemption;
