@@ -83,7 +83,7 @@ type tierFix struct {
 	fm           *machine.Fake
 	fakeDir      string
 	mach         *tierMach
-	store        *sqlite.Store
+	store        domain.Store
 	note         *sink
 	tier         *tierer
 	pol          *domain.Policy
