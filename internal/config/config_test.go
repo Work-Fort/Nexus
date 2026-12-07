@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/viper"
+)
+
+func loadVM(t *testing.T, doc string) {
+	t.Helper()
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	InitViper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadConfig(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The scheduler: section and the NEXUS_SCHEDULER__ variables are the scheduler's: the VM
+// service's keys of the same names keep their own values.
+func TestSchedulerSectionDoesNotReachVMKeys(t *testing.T) {
+	t.Setenv("NEXUS_SCHEDULER__LISTEN", "127.0.0.1:1")
+	t.Setenv("NEXUS_SCHEDULER__DB", "/elsewhere/scheduler.db")
+	t.Setenv("NEXUS_SCHEDULER__ENABLED", "false")
+	loadVM(t, "listen: 127.0.0.1:9601\nscheduler:\n  enabled: true\n  listen: 127.0.0.1:8377\n  db: /elsewhere/x.db\n  metrics: {enabled: false}\n")
+	if got := viper.GetString("listen"); got != "127.0.0.1:9601" {
+		t.Errorf("listen = %q", got)
+	}
+	if got := viper.GetString("db"); got != "" {
+		t.Errorf("db = %q", got)
+	}
+	if got := viper.GetInt("metrics.listen-port"); got != DefaultMetricsPort {
+		t.Errorf("metrics.listen-port = %d", got)
+	}
+	if !viper.GetBool("vm-enabled") {
+		t.Error("vm-enabled is not on by default")
+	}
+}
+
+// vm-enabled turns the VM service off from the file or from NEXUS_VM_ENABLED.
+func TestVMEnabled(t *testing.T) {
+	loadVM(t, "vm-enabled: false\n")
+	if viper.GetBool("vm-enabled") {
+		t.Error("vm-enabled: false in the file is not read")
+	}
+	t.Setenv("NEXUS_VM_ENABLED", "false")
+	loadVM(t, "")
+	if viper.GetBool("vm-enabled") {
+		t.Error("NEXUS_VM_ENABLED=false is not read")
+	}
+}
+
+// A --config file that does not exist is no error, as a missing default file is not.
+func TestLoadConfigMissingFile(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	InitViper()
+	if err := LoadConfig(filepath.Join(t.TempDir(), "absent.yaml")); err != nil {
+		t.Errorf("missing file: %v", err)
+	}
+}

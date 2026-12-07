@@ -2,7 +2,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,29 +14,29 @@ import (
 )
 
 const (
-	EnvPrefix         = "NEXUS"
-	ConfigFileName    = "config"
-	ConfigType        = "yaml"
-	DefaultListenAddr = "127.0.0.1:9600"
-	DefaultSocketPath = "/run/containerd/containerd.sock"
-	DefaultRuntime    = "io.containerd.runc.v2"
-	DefaultNamespace  = "nexus"
-	DefaultAgentImage  = "docker.io/library/alpine:latest"
-	DefaultCNIBinDir    = "/opt/cni/bin"
-	DefaultNetSubnet    = "172.16.0.0/12"
-	DefaultBridgeName   = "nexus0"
-	DefaultNetNSHelper  = "nexus-netns"
-	DefaultCNIExecBin   = "nexus-cni-exec"
-	DefaultDrivesDir    = "" // empty = auto-detect ($XDG_STATE_HOME/nexus/drives)
-	DefaultQuotaHelper  = "nexus-quota"
-	DefaultBtrfsHelper  = "nexus-btrfs"
-	DefaultSnapshotter  = "" // empty = containerd default (overlayfs)
-	DefaultCoreDNSBin       = "coredns"
-	DefaultDNSHelper        = "nexus-dns"
-	DefaultDNSLoopback      = "127.0.0.100"
-	DefaultDNSDomains       = "nexus"
-	DefaultNodeExporterPath = "node_exporter" // resolved via PATH; install:local puts it in ~/.local/bin
-	DefaultMetricsPort      = 9100
+	EnvPrefix                = "NEXUS"
+	ConfigFileName           = "config"
+	ConfigType               = "yaml"
+	DefaultListenAddr        = "127.0.0.1:9600"
+	DefaultSocketPath        = "/run/containerd/containerd.sock"
+	DefaultRuntime           = "io.containerd.runc.v2"
+	DefaultNamespace         = "nexus"
+	DefaultAgentImage        = "docker.io/library/alpine:latest"
+	DefaultCNIBinDir         = "/opt/cni/bin"
+	DefaultNetSubnet         = "172.16.0.0/12"
+	DefaultBridgeName        = "nexus0"
+	DefaultNetNSHelper       = "nexus-netns"
+	DefaultCNIExecBin        = "nexus-cni-exec"
+	DefaultDrivesDir         = "" // empty = auto-detect ($XDG_STATE_HOME/nexus/drives)
+	DefaultQuotaHelper       = "nexus-quota"
+	DefaultBtrfsHelper       = "nexus-btrfs"
+	DefaultSnapshotter       = "" // empty = containerd default (overlayfs)
+	DefaultCoreDNSBin        = "coredns"
+	DefaultDNSHelper         = "nexus-dns"
+	DefaultDNSLoopback       = "127.0.0.100"
+	DefaultDNSDomains        = "nexus"
+	DefaultNodeExporterPath  = "node_exporter" // resolved via PATH; install:local puts it in ~/.local/bin
+	DefaultMetricsPort       = 9100
 	DefaultKataKernelVersion = "6.19.6"
 )
 
@@ -94,6 +96,7 @@ func InitDirs() error {
 
 // InitViper sets up viper defaults and config file search paths.
 func InitViper() {
+	viper.SetDefault("vm-enabled", true)
 	viper.SetDefault("listen", DefaultListenAddr)
 	viper.SetDefault("log-level", "debug")
 	viper.SetDefault("containerd-socket", DefaultSocketPath)
@@ -132,10 +135,15 @@ func InitViper() {
 	viper.AutomaticEnv()
 }
 
-// LoadConfig reads the config file if present.
-func LoadConfig() error {
+// LoadConfig reads the config file if present: path, or config.yaml in the config directory
+// when path is empty. The file's scheduler: section is the scheduler's; nothing here reads it.
+func LoadConfig(path string) error {
+	if path != "" {
+		viper.SetConfigFile(path)
+	}
 	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) || errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("read config: %w", err)
