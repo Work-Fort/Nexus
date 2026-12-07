@@ -26,10 +26,7 @@ var gpuDomains = []fakeDomain{{"sclk", []int{600, 1500, 2500}}, {"mclk", []int{4
 func gpuDaemon(t *testing.T) *Daemon {
 	t.Helper()
 	d := NewDaemonDir(t)
-	cfg := filepath.Join(d.dir, "config", "nexus", "config.yaml")
-	b, err := os.ReadFile(cfg)
-	must(t, err)
-	must(t, os.WriteFile(cfg, append(b, []byte("gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n")...), 0o600))
+	d.AppendConfig("gpu_clocks:\n  driver: fake\n  settle_seconds: 0\n")
 	g := filepath.Join(d.dir, "machine", "gpu")
 	must(t, os.MkdirAll(g, 0o700))
 	clocks := map[string]int{}

@@ -1,6 +1,7 @@
-// End-to-end tests: build the real binary, run "nexus daemon" as a subprocess against a
-// fake test machine (a local directory and a mock model server), and drive it through the
-// REST API, the command line and the MCP bridge. Nothing here touches a real machine.
+// End-to-end tests: build the real binary (the repository's one nexus), run "nexus daemon" as a
+// subprocess with the VM service off against a fake test machine (a local directory and a mock
+// model server), and drive the scheduler through the REST API, the command line and the MCP
+// bridge. Nothing here touches a real machine.
 package e2e
 
 import (
@@ -39,10 +40,17 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Every daemon of the suite inherits this: the VM service stays off, so nothing touches
+	// containerd or the VM service's state directory. (XDG_STATE_HOME is left alone: the
+	// tools' own launchers, such as mise's shims, keep state there.)
+	if err := os.Setenv("NEXUS_VM_ENABLED", "false"); err != nil {
+		log.Fatal(err)
+	}
 	bin = filepath.Join(tmp, "nexus")
-	// Built as it ships: static, no cgo. (The race detector needs cgo, so it is not used.)
+	// The repository's one binary, built as it ships: static, no cgo. (The race detector needs
+	// cgo, so it is not used.)
 	cmd := exec.Command("go", "build", "-p", "2", "-o", bin, ".")
-	cmd.Dir = root
+	cmd.Dir = filepath.Dir(root)
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(tmp) // log.Fatal does not return to the RemoveAll below
@@ -232,7 +240,7 @@ engines:
     config_path_keys: [models.*.path]
 `, d.addr, mockPort, sha, fake, filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), launch, tool, tool, tool, tool, tool)
 	must(t, os.MkdirAll(filepath.Join(d.dir, "config", "nexus"), 0o700))
-	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
+	d.WriteConfig(config)
 	d.env = append(os.Environ(), "XDG_CONFIG_HOME="+filepath.Join(d.dir, "config"), "XDG_DATA_HOME="+filepath.Join(d.dir, "data"),
 		"NEXUS_EXIT_WITH_PARENT="+strconv.Itoa(os.Getpid())) // the daemon stops when this test run is gone, even if killed
 	t.Cleanup(d.killMock) // always stop the mock model server
@@ -241,16 +249,37 @@ engines:
 	return d
 }
 
-// AppendConfig adds text to the daemon's configuration file (for a block the file does not
-// have yet); SetEnv sets an environment variable for the daemon and the client verbs run with
-// d.env. Both are for before Start.
+// ConfigPath is the daemon's configuration file.
+func (d *Daemon) ConfigPath() string { return filepath.Join(d.dir, "config", "nexus", "config.yaml") }
+
+// WriteConfig replaces the daemon's configuration file: doc is the scheduler's keys, written
+// under the scheduler: section with the scheduler on and the VM service off.
+func (d *Daemon) WriteConfig(doc string) {
+	d.t.Helper()
+	must(d.t, os.WriteFile(d.ConfigPath(), []byte("vm-enabled: false\nscheduler:\n  enabled: true\n"+indent(doc)), 0o600))
+}
+
+// AppendConfig adds scheduler keys to the daemon's configuration file (for a block the file
+// does not have yet), at the end of its scheduler: section; SetEnv sets an environment
+// variable for the daemon and the client verbs run with d.env. Both are for before Start.
 func (d *Daemon) AppendConfig(text string) {
 	d.t.Helper()
-	f, err := os.OpenFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(d.ConfigPath(), os.O_APPEND|os.O_WRONLY, 0o600)
 	must(d.t, err)
-	_, err = f.WriteString("\n" + text)
+	_, err = f.WriteString("\n" + indent(text))
 	must(d.t, err)
 	must(d.t, f.Close())
+}
+
+// indent moves YAML text two spaces in, into the scheduler: section.
+func indent(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		if l != "" {
+			lines[i] = "  " + l
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (d *Daemon) SetEnv(kv string) { d.env = append(d.env, kv) }

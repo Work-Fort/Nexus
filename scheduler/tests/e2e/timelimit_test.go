@@ -2,8 +2,6 @@ package e2e
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -12,11 +10,7 @@ import (
 // It must be called before the daemon starts.
 func withGuards(t *testing.T, d *Daemon, stepMin, jobMin float64) {
 	t.Helper()
-	path := filepath.Join(d.dir, "config", "nexus", "config.yaml")
-	b, err := os.ReadFile(path)
-	must(t, err)
-	extra := fmt.Sprintf("guards:\n  step_timeout_min: %g\n  job_timeout_min: %g\n", stepMin, jobMin)
-	must(t, os.WriteFile(path, append(b, extra...), 0o600))
+	d.AppendConfig(fmt.Sprintf("guards:\n  step_timeout_min: %g\n  job_timeout_min: %g\n", stepMin, jobMin))
 }
 
 // A job's time limit counts the time it runs, not the time it is paused. With a budget of six

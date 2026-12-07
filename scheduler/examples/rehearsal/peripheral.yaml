@@ -1,53 +1,56 @@
 # Rehearsal of a job on two machines on ONE machine: this is the "peripheral" daemon. See
 # head.yaml and README.md in this directory.
 
-listen: 127.0.0.1:8378
-url: http://127.0.0.1:8378
-db: /var/tmp/nexus-rehearsal/periph/nexus.db
-results_root: /var/tmp/nexus-rehearsal/periph/results
-log_level: info
+vm-enabled: false    # the rehearsal runs the scheduler only
+scheduler:
+  enabled: true
+  listen: 127.0.0.1:8378
+  url: http://127.0.0.1:8378
+  db: /var/tmp/nexus-rehearsal/periph/nexus.db
+  results_root: /var/tmp/nexus-rehearsal/periph/results
+  log_level: info
 
-server:
-  base_url: http://127.0.0.1:8080                             # CHANGE: the same baseline server as the head's
+  server:
+    base_url: http://127.0.0.1:8080                             # CHANGE: the same baseline server as the head's
 
-baseline:
-  unit_sha256: "0000000000000000000000000000000000000000000000000000000000000000"   # CHANGE: the same value as the head's
-  total_slots: 4
-  n_ctx: 204800
-  manage: false                                               # never stop, restart or rewrite the baseline server or its unit
+  baseline:
+    unit_sha256: "0000000000000000000000000000000000000000000000000000000000000000"   # CHANGE: the same value as the head's
+    total_slots: 4
+    n_ctx: 204800
+    manage: false                                               # never stop, restart or rewrite the baseline server or its unit
 
-machine:
-  name: rehearsal-periph
-  labels: {role: peripheral}                                  # the head's peer_selector finds this machine by it
-  kind: local
-  backup: .local/share/nexus/rehearsal-periph.baseline
-  adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it
+  machine:
+    name: rehearsal-periph
+    labels: {role: peripheral}                                  # the head's peer_selector finds this machine by it
+    kind: local
+    backup: .local/share/nexus/rehearsal-periph.baseline
+    adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it
 
-# the peripheral has no GPU clocks helper in the rehearsal: the head's jobs do not need it here
-gpu_clocks:
-  driver: none
+  # the peripheral has no GPU clocks helper in the rehearsal: the head's jobs do not need it here
+  gpu_clocks:
+    driver: none
 
-peers:
-  accept_workers_from: [127.0.0.1]                            # the head, on the same machine
+  peers:
+    accept_workers_from: [127.0.0.1]                            # the head, on the same machine
 
-engines:
-  rpc_worker:
-    role: worker
-    unit: nexus-rehearsal-periph-worker
-    image_name: localhost/llamacpp-image                      # CHANGE
-    models_root_host: /path/to/models                         # CHANGE
-    container_port: 50052
-    publish: ["127.0.0.1:50052:50052"]                        # loopback only: the worker has no authentication
-    command: [ggml-rpc-server, --host, 0.0.0.0, --port, "{port}"]   # rpc-server in older llama.cpp
-    # CHANGE: the GPU the worker computes on (example for one kind of GPU: devices of an AMD one)
-    # devices: [/dev/kfd, /dev/dri/renderD128]
-    # CHANGE: more arguments of "podman run" for it (example for the same GPU)
-    # extra_run_args: ["--group-add", "keep-groups", "--init"]
-    stop_timeout_s: 10
-    health_timeout_min: 5
-    allowed_flags: ["--threads", "-t"]
+  engines:
+    rpc_worker:
+      role: worker
+      unit: nexus-rehearsal-periph-worker
+      image_name: localhost/llamacpp-image                      # CHANGE
+      models_root_host: /path/to/models                         # CHANGE
+      container_port: 50052
+      publish: ["127.0.0.1:50052:50052"]                        # loopback only: the worker has no authentication
+      command: [ggml-rpc-server, --host, 0.0.0.0, --port, "{port}"]   # rpc-server in older llama.cpp
+      # CHANGE: the GPU the worker computes on (example for one kind of GPU: devices of an AMD one)
+      # devices: [/dev/kfd, /dev/dri/renderD128]
+      # CHANGE: more arguments of "podman run" for it (example for the same GPU)
+      # extra_run_args: ["--group-add", "keep-groups", "--init"]
+      stop_timeout_s: 10
+      health_timeout_min: 5
+      allowed_flags: ["--threads", "-t"]
 
-tools:
-  example:
-    argv: [/path/to/your/tool]                                # CHANGE
-    subcommands: [run]
+  tools:
+    example:
+      argv: [/path/to/your/tool]                                # CHANGE
+      subcommands: [run]

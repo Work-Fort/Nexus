@@ -18,8 +18,8 @@ type mutualPair struct{ a, b *Daemon }
 func newMutualPair(t *testing.T) *mutualPair {
 	t.Helper()
 	a, b := NewDaemonDir(t), NewDaemonDir(t)
-	a.SetEnv("NEXUS_MACHINE__NAME=box-a")
-	b.SetEnv("NEXUS_MACHINE__NAME=box-b")
+	a.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=box-a")
+	b.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=box-b")
 	for _, d := range []*Daemon{a, b} {
 		id := strings.Repeat("7c", 32)
 		must(t, os.WriteFile(filepath.Join(d.dir, "machine", "images"), []byte(rpcImage+":t1 "+id+"\n"+rpcImage+":w1 "+id+"\n"), 0o600))
@@ -138,7 +138,7 @@ func TestMutualWorkersQueues(t *testing.T) {
 // hold the lane the job needs. The job fails at once with worker_refused.
 func TestMutualWorkerNeverFromItself(t *testing.T) {
 	d := NewDaemonDir(t)
-	d.SetEnv("NEXUS_MACHINE__NAME=box-a")
+	d.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=box-a")
 	id := strings.Repeat("7c", 32)
 	must(t, os.WriteFile(filepath.Join(d.dir, "machine", "images"), []byte(rpcImage+":t1 "+id+"\n"+rpcImage+":w1 "+id+"\n"), 0o600))
 	port := strings.TrimSpace(d.Machine("port"))

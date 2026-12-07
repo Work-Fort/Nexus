@@ -269,7 +269,7 @@ func TestPlaceEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(dir, "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(dir, "nexus", "machines.yaml"), []byte("default: busy\nmachines:\n  - {name: busy, url: \"http://"+busy.addr+"\"}\n  - {name: idle, url: \"http://"+idle.addr+"\"}\n"), 0o600))
-	env := append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_URL=")
+	env := append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_SCHEDULER__URL=")
 
 	out, code := runClient(t, env, "build", "app", "main", "--repo", "demo", "--id", "placed", "--owner", "e2e", "--place")
 	if code != 0 || !strings.Contains(out, "placed on idle: 44 GiB free in builds (claims 24), 0 of 2 build slots in use") || !strings.Contains(out, "queued build placed") {

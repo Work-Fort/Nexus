@@ -14,15 +14,15 @@ import (
 func twoMachines(t *testing.T) (head, periph *Daemon, client []string) {
 	t.Helper()
 	head, periph = NewDaemonDir(t), NewDaemonDir(t)
-	head.SetEnv("NEXUS_MACHINE__NAME=head-box")
-	periph.SetEnv("NEXUS_MACHINE__NAME=periph-box")
+	head.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=head-box")
+	periph.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=periph-box")
 	head.AppendConfig("peers:\n  list:\n    - {name: periph, url: \"http://" + periph.addr + "\"}\n    - {name: spare, url: \"http://127.0.0.1:9\"}\n")
 	periph.Start()
 	head.Start()
 	dir := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(dir, "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(dir, "nexus", "machines.yaml"), []byte("default: head\nmachines:\n  - {name: head, url: \"http://"+head.addr+"\"}\n  - {name: periph, url: \"http://"+periph.addr+"\"}\n"), 0o600))
-	client = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_URL=")
+	client = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_SCHEDULER__URL=")
 	return head, periph, client
 }
 
@@ -214,17 +214,17 @@ func TestPeerProxyOverTwoDaemons(t *testing.T) {
 func labeledMachines(t *testing.T) (head, periph *Daemon, client []string) {
 	t.Helper()
 	head, periph = NewDaemonDir(t), NewDaemonDir(t)
-	head.SetEnv("NEXUS_MACHINE__NAME=head-box")
-	head.SetEnv("NEXUS_MACHINE__LABELS__ROLE=head")
-	periph.SetEnv("NEXUS_MACHINE__NAME=periph-box")
-	periph.SetEnv("NEXUS_MACHINE__LABELS__ROLE=peripheral")
-	periph.SetEnv("NEXUS_MACHINE__LABELS__LINK=usb4")
+	head.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=head-box")
+	head.SetEnv("NEXUS_SCHEDULER__MACHINE__LABELS__ROLE=head")
+	periph.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=periph-box")
+	periph.SetEnv("NEXUS_SCHEDULER__MACHINE__LABELS__ROLE=peripheral")
+	periph.SetEnv("NEXUS_SCHEDULER__MACHINE__LABELS__LINK=usb4")
 	periph.Start()
 	head.Start()
 	dir := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(dir, "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(dir, "nexus", "machines.yaml"), []byte("default: head\nmachines:\n  - {name: head, url: \"http://"+head.addr+"\", labels: {rack: a1, role: ignored}}\n  - {name: periph, url: \"http://"+periph.addr+"\", labels: {rack: a1}}\n"), 0o600))
-	client = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_URL=")
+	client = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_SCHEDULER__URL=")
 	return head, periph, client
 }
 

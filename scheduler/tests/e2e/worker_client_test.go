@@ -14,7 +14,7 @@ func TestTwoMachineJobThroughTheClientAndMCP(t *testing.T) {
 	dir := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(dir, "nexus"), 0o700))
 	must(t, os.WriteFile(filepath.Join(dir, "nexus", "machines.yaml"), []byte("default: head\nmachines:\n  - {name: head, url: \"http://"+p.head.addr+"\"}\n  - {name: periph, url: \"http://"+p.periph.addr+"\"}\n"), 0o600))
-	env := append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_URL=")
+	env := append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_DATA_HOME="+dir, "NEXUS_SCHEDULER__URL=")
 
 	p.submit("tm20", "60", "0.5")
 	p.waitWorker("tm20", "granted", func(w map[string]any) bool { return w["state"] == "granted" })

@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,7 +54,7 @@ peers:
 cluster:
   role: member
 `, d.addr, filepath.Join(d.dir, "machine"), filepath.Join(d.dir, "results"), filepath.Join(d.dir, "ntfy.jsonl"), filepath.Join(d.dir, "ws"), bare, script)
-	must(t, os.WriteFile(filepath.Join(d.dir, "config", "nexus", "config.yaml"), []byte(config), 0o600))
+	d.WriteConfig(config)
 	return d
 }
 

@@ -266,16 +266,13 @@ func runCounter(t *testing.T, d *Daemon, watts float64, base, rng uint64) {
 // times, and the energy the probe's counter counted over a step (with a wrap of the counter).
 func TestUsageKindsZoneAndEnergyOverREST(t *testing.T) {
 	d := NewDaemonDir(t)
-	cfgPath := filepath.Join(d.dir, "config", "nexus", "config.yaml")
-	b, err := os.ReadFile(cfgPath)
-	must(t, err)
-	must(t, os.WriteFile(cfgPath, append(b, []byte(`usage:
+	d.AppendConfig(`usage:
   timezone: Pacific/Auckland
   kinds:
     speed: [fake]
   energy_probe: ["/usr/local/bin/energy-probe"]
   energy_sample_minutes: 1
-`)...), 0o600))
+`)
 	const watts = 40.0
 	runCounter(t, d, watts, 95_000_000, 100_000_000) // wraps 5 J in
 	d.Start()

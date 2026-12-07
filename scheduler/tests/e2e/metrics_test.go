@@ -3,8 +3,6 @@ package e2e
 import (
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -96,10 +94,7 @@ func TestMetricsScrape(t *testing.T) {
 
 func TestMetricsCanBeTurnedOff(t *testing.T) {
 	d := NewDaemonDir(t)
-	path := filepath.Join(d.dir, "config", "nexus", "config.yaml")
-	cfg, err := os.ReadFile(path)
-	must(t, err)
-	must(t, os.WriteFile(path, append(cfg, []byte("metrics:\n  enabled: false\n")...), 0o600))
+	d.AppendConfig("metrics:\n  enabled: false\n")
 	d.Start()
 	if code, _ := d.scrape(t); code != 404 {
 		t.Errorf("/metrics with metrics.enabled false: %d", code)

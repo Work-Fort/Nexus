@@ -10,7 +10,20 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const binary = process.env.NEXUS_BIN ?? join(root, "build", "nexus");
+// the repository's one nexus binary (mise run build), with the page inside
+const binary = process.env.NEXUS_BIN ?? join(root, "..", "build", "nexus");
+
+// The configuration file is nexus's: the scheduler's keys go under scheduler:, and the VM
+// service is off. nest writes a document of the scheduler's keys as that file; unnest reads
+// the document back out of it.
+const HEADER = "vm-enabled: false\nscheduler:\n  enabled: true\n";
+function nest(doc: string): string {
+  return HEADER + doc.split("\n").map((l) => (l === "" ? l : "  " + l)).join("\n");
+}
+function unnest(file: string): string {
+  if (!file.startsWith(HEADER)) throw new Error("not a configuration file written by nest");
+  return file.slice(HEADER.length).split("\n").map((l) => l.replace(/^ {2}/, "")).join("\n");
+}
 
 function freePort(): Promise<number> {
   return new Promise((done, fail) => {
@@ -431,7 +444,7 @@ export class Daemon {
   // turns on outputs.serve (the job view's Output panel). accept takes worker leases and cluster
   // placements from 127.0.0.1; cluster is the body of a cluster block (indented YAML).
   static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string>; builds?: boolean; accept?: boolean; cluster?: string; noModel?: boolean } = {}): Promise<Daemon> {
-    if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run scheduler:release" first`);
+    if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run build" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
     scratch.add(d.dir);
@@ -479,7 +492,7 @@ export class Daemon {
     const sha = createHash("sha256").update(readFileSync(join(machine, "gufo.container"))).digest("hex");
     writeFileSync(
       join(d.dir, "config", "nexus", "config.yaml"),
-      `listen: 127.0.0.1:${port}
+      nest(`listen: 127.0.0.1:${port}
 server:
   base_url: http://localhost:${mock}
   health_timeout: 8s
@@ -538,20 +551,20 @@ ${options.resources ? `  needy:
     inject: {"--out": out, "--config-tag": job_id, "--server-flags": server_flags, "--base-url": base_url}
     resumable: true
     yield_exits: [75]
-`,
+`),
     );
     if (options.noModel) {
       // a machine without a model server: baseline.manage false, no server block, no unit hash, no tool, no engine
       const file = join(d.dir, "config", "nexus", "config.yaml");
       const out: string[] = [];
       let skip = false;
-      for (const line of readFileSync(file, "utf8").split("\n")) {
+      for (const line of unnest(readFileSync(file, "utf8")).split("\n")) {
         if (/^[a-z_]+:/.test(line)) skip = /^(server|baseline|tools|engines):/.test(line);
         if (/^ {2}baseline_gib:/.test(line)) continue; // nothing claims it
         if (line.startsWith("baseline:")) out.push("baseline:", "  manage: false");
         if (!skip) out.push(line);
       }
-      writeFileSync(file, out.join("\n"));
+      writeFileSync(file, nest(out.join("\n")));
     }
     d.env = { ...process.env, XDG_CONFIG_HOME: join(d.dir, "config"), XDG_DATA_HOME: join(d.dir, "data"), NEXUS_EXIT_WITH_PARENT: String(process.pid) };
     try {
@@ -601,7 +614,7 @@ ${options.resources ? `  needy:
   async reconfigure(edit: (config: string) => string) {
     await this.stop();
     const path = join(this.dir, "config", "nexus", "config.yaml");
-    writeFileSync(path, edit(readFileSync(path, "utf8")));
+    writeFileSync(path, nest(edit(unnest(readFileSync(path, "utf8")))));
     await this.start();
   }
 

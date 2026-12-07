@@ -5,71 +5,74 @@
 # Nothing here is shared between the two daemons except the machine itself: each has its own
 # port, state directory, machine name, engine unit, container names and results directory.
 
-listen: 127.0.0.1:8377
-url: http://127.0.0.1:8377
-db: /var/tmp/nexus-rehearsal/head/nexus.db            # its own state directory (and lock file)
-results_root: /var/tmp/nexus-rehearsal/head/results
-log_level: info
+vm-enabled: false    # the rehearsal runs the scheduler only
+scheduler:
+  enabled: true
+  listen: 127.0.0.1:8377
+  url: http://127.0.0.1:8377
+  db: /var/tmp/nexus-rehearsal/head/nexus.db            # its own state directory (and lock file)
+  results_root: /var/tmp/nexus-rehearsal/head/results
+  log_level: info
 
-server:
-  base_url: http://127.0.0.1:8080                             # CHANGE: where the baseline model server answers
+  server:
+    base_url: http://127.0.0.1:8080                             # CHANGE: where the baseline model server answers
 
-baseline:
-  unit_sha256: "0000000000000000000000000000000000000000000000000000000000000000"   # CHANGE: sha256 of the baseline unit file
-  total_slots: 4
-  n_ctx: 204800
-  manage: false                                               # never stop, restart or rewrite the baseline server or its unit
+  baseline:
+    unit_sha256: "0000000000000000000000000000000000000000000000000000000000000000"   # CHANGE: sha256 of the baseline unit file
+    total_slots: 4
+    n_ctx: 204800
+    manage: false                                               # never stop, restart or rewrite the baseline server or its unit
 
-machine:
-  name: rehearsal-head                                        # unique: the daemon's containers carry it
-  labels: {role: head}                                        # what clients select this machine by (nexus -l role=head)
-  kind: local
-  backup: .local/share/nexus/rehearsal-head.baseline      # its own backup file of the baseline unit
-  adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it
+  machine:
+    name: rehearsal-head                                        # unique: the daemon's containers carry it
+    labels: {role: head}                                        # what clients select this machine by (nexus -l role=head)
+    kind: local
+    backup: .local/share/nexus/rehearsal-head.baseline      # its own backup file of the baseline unit
+    adopt_unlabeled: false                                    # never take a container an older version started: the production daemon may own it
 
-# the GPU clocks helper is not used in the rehearsal (the default)
-gpu_clocks:
-  driver: none
+  # the GPU clocks helper is not used in the rehearsal (the default)
+  gpu_clocks:
+    driver: none
 
-peers:
-  list:
-    # labels: what the engine's peer_selector matches
-    # (the peer's own machine.labels, read from its queue, win over these).
-    - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1, labels: {role: peripheral}}
-  lease: {ttl_s: 30, heartbeat_s: 5}
+  peers:
+    list:
+      # labels: what the engine's peer_selector matches
+      # (the peer's own machine.labels, read from its queue, win over these).
+      - {name: rehearsal-periph, url: "http://127.0.0.1:8378", link: 127.0.0.1, labels: {role: peripheral}}
+    lease: {ttl_s: 30, heartbeat_s: 5}
 
-engines:
-  llama_rpc:
-    unit: nexus-rehearsal-head-engine                     # its own unit, never the peripheral's
-    image_name: localhost/llamacpp-image                      # CHANGE
-    models_root_host: /path/to/models                         # CHANGE
-    container_port: 8080
-    publish: ["127.0.0.1:8080:8080"]
-    health_timeout_min: 10
-    # "--network host": the container shares the host's network, so the worker's address on the
-    # link (127.0.0.1 here) is the machine's own, not the container's. Without it, --rpc 127.0.0.1
-    # points at the head's container itself and the worker is never reached. With it, podman
-    # discards the publish below with a warning (the server listens on the host's port 8080 itself).
-    extra_run_args: ["--network", "host"]
-    # CHANGE: the GPU the head's engine computes on (example for one kind of GPU: devices of an AMD one)
-    # devices: [/dev/kfd, /dev/dri/renderD128]
-    # CHANGE: more arguments of "podman run" for that GPU, to add to the line above
-    # extra_run_args: ["--network", "host", "--group-add", "keep-groups", "--init"]
-    stop_timeout_s: 10                                        # llama-server with --rpc ignores SIGTERM: do not wait 30 s for it
-    allowed_flags: ["--model", "-m", "--ctx-size", "-c"]
-    model_flags: ["--model", "-m"]
-    # the worker's machine is the one peer that has role=peripheral, found when the lease is asked
-    # for (peer: rehearsal-periph names it directly instead; give one of the two)
-    # engine names: the key above uses underscores (llama_rpc), a job and "engine:" use dashes
-    # (llama-rpc, rpc-worker). attached_when: the start fails with worker_not_attached when the
-    # head's log says it did not take the worker, or the worker's log shows no new connection.
-    worker:
-      peer_selector: "role=peripheral"
-      engine: rpc-worker
-      port: 50052
-      attached_when: {head_log_not_matches: "Failed to connect to", worker_log_matches: "Accepted client connection", within_s: 60}
+  engines:
+    llama_rpc:
+      unit: nexus-rehearsal-head-engine                     # its own unit, never the peripheral's
+      image_name: localhost/llamacpp-image                      # CHANGE
+      models_root_host: /path/to/models                         # CHANGE
+      container_port: 8080
+      publish: ["127.0.0.1:8080:8080"]
+      health_timeout_min: 10
+      # "--network host": the container shares the host's network, so the worker's address on the
+      # link (127.0.0.1 here) is the machine's own, not the container's. Without it, --rpc 127.0.0.1
+      # points at the head's container itself and the worker is never reached. With it, podman
+      # discards the publish below with a warning (the server listens on the host's port 8080 itself).
+      extra_run_args: ["--network", "host"]
+      # CHANGE: the GPU the head's engine computes on (example for one kind of GPU: devices of an AMD one)
+      # devices: [/dev/kfd, /dev/dri/renderD128]
+      # CHANGE: more arguments of "podman run" for that GPU, to add to the line above
+      # extra_run_args: ["--network", "host", "--group-add", "keep-groups", "--init"]
+      stop_timeout_s: 10                                        # llama-server with --rpc ignores SIGTERM: do not wait 30 s for it
+      allowed_flags: ["--model", "-m", "--ctx-size", "-c"]
+      model_flags: ["--model", "-m"]
+      # the worker's machine is the one peer that has role=peripheral, found when the lease is asked
+      # for (peer: rehearsal-periph names it directly instead; give one of the two)
+      # engine names: the key above uses underscores (llama_rpc), a job and "engine:" use dashes
+      # (llama-rpc, rpc-worker). attached_when: the start fails with worker_not_attached when the
+      # head's log says it did not take the worker, or the worker's log shows no new connection.
+      worker:
+        peer_selector: "role=peripheral"
+        engine: rpc-worker
+        port: 50052
+        attached_when: {head_log_not_matches: "Failed to connect to", worker_log_matches: "Accepted client connection", within_s: 60}
 
-tools:
-  example:
-    argv: [/path/to/your/tool]                                # CHANGE
-    subcommands: [run]
+  tools:
+    example:
+      argv: [/path/to/your/tool]                                # CHANGE
+      subcommands: [run]

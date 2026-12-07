@@ -22,11 +22,11 @@ func clusterOf(t *testing.T) (head, m1, m2 *Daemon) {
 		d    *Daemon
 		name string
 	}{{m1, "m1"}, {m2, "m2"}} {
-		m.d.SetEnv("NEXUS_MACHINE__NAME=" + m.name)
+		m.d.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=" + m.name)
 		m.d.AppendConfig("peers:\n  accept_workers_from: [127.0.0.1]\ncluster:\n  role: member\n")
 		must(t, os.WriteFile(filepath.Join(m.d.dir, "hold"), nil, 0o600))
 	}
-	head.SetEnv("NEXUS_MACHINE__NAME=head")
+	head.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=head")
 	head.AppendConfig(`peers:
   list:
     - {name: m1, url: "http://` + m1.addr + `"}
@@ -153,7 +153,7 @@ func TestClusterHeadAndMembers(t *testing.T) {
 // the build runs as head job b1's member job b1.p1 on the same daemon.
 func TestClusterHeadIsItsOwnMember(t *testing.T) {
 	d := buildDaemon(t, true)
-	d.SetEnv("NEXUS_MACHINE__NAME=solo")
+	d.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=solo")
 	d.AppendConfig(`peers:
   accept_workers_from: [127.0.0.1]
   list:
@@ -190,7 +190,7 @@ func TestClusterJobEndToEnd(t *testing.T) {
 	ports := map[string]string{}
 	for _, name := range []string{"m1", "m2"} {
 		d := members[name]
-		d.SetEnv("NEXUS_MACHINE__NAME=" + name)
+		d.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=" + name)
 		id := strings.Repeat("7c", 32)
 		must(t, os.WriteFile(filepath.Join(d.dir, "machine", "images"), []byte(rpcImage+":w1 "+id+"\n"), 0o600))
 		port := strings.TrimSpace(d.Machine("port"))
@@ -212,7 +212,7 @@ cluster:
   role: member
 `)
 	}
-	head.SetEnv("NEXUS_MACHINE__NAME=head")
+	head.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=head")
 	must(t, os.WriteFile(filepath.Join(head.dir, "machine", "images"), []byte(rpcImage+":t1 "+strings.Repeat("7c", 32)+"\n"), 0o600))
 	head.AppendConfig(`  llama_rpc:
     unit: nexus-llama-rpc

@@ -11,10 +11,7 @@ import (
 
 func withOutputs(t *testing.T, d *Daemon, extra string) {
 	t.Helper()
-	path := filepath.Join(d.dir, "config", "nexus", "config.yaml")
-	b, err := os.ReadFile(path)
-	must(t, err)
-	must(t, os.WriteFile(path, append(b, "outputs:\n"+extra...), 0o600))
+	d.AppendConfig("outputs:\n" + extra)
 }
 
 func doneJob(t *testing.T, d *Daemon, id string) (stepName, logFile string) {

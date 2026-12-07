@@ -344,7 +344,7 @@ func TestStartRefusals(t *testing.T) {
 	d := NewDaemonDir(t)
 	d.Start()
 	// a second daemon on the same database
-	second := exec.Command(bin, "daemon", "--listen", freeAddr(t))
+	second := exec.Command(bin, "daemon", "--scheduler-listen", freeAddr(t))
 	second.Env = d.env
 	if out, err := second.CombinedOutput(); err == nil || !strings.Contains(string(out), "another nexus daemon") {
 		t.Errorf("a second daemon started: %v %s", err, out)
@@ -370,9 +370,9 @@ func TestStartRefusals(t *testing.T) {
 		want string
 	}{
 		{"", "server.base_url is not set"},
-		{"NEXUS_SERVER__BASE_URL=http://test-machine:8080", "baseline.unit_sha256 is not set"},
-		{"NEXUS_BASELINE__UNIT_SHA256=" + strings.Repeat("0", 64), "results_root is not set"},
-		{"NEXUS_RESULTS_ROOT=" + filepath.Join(fresh, "results"), "tools is not set"},
+		{"NEXUS_SCHEDULER__SERVER__BASE_URL=http://test-machine:8080", "baseline.unit_sha256 is not set"},
+		{"NEXUS_SCHEDULER__BASELINE__UNIT_SHA256=" + strings.Repeat("0", 64), "results_root is not set"},
+		{"NEXUS_SCHEDULER__RESULTS_ROOT=" + filepath.Join(fresh, "results"), "tools is not set"},
 	}
 	var extra []string
 	for _, s := range steps {
@@ -383,15 +383,15 @@ func TestStartRefusals(t *testing.T) {
 			t.Errorf("want %q, got: %v %s", s.want, err, out)
 		}
 	}
-	if out, err := run([]string{"NEXUS_LISTEN=8377"}, "config", "check"); err == nil || !strings.Contains(out, "host:port") {
+	if out, err := run([]string{"NEXUS_SCHEDULER__LISTEN=8377"}, "config", "check"); err == nil || !strings.Contains(out, "host:port") {
 		t.Errorf("a listen address without a host was accepted: %s", out)
 	}
-	// a client with nothing but NEXUS_URL reaches the daemon
+	// a client with nothing but NEXUS_SCHEDULER__URL reaches the daemon
 	bare := t.TempDir()
 	remote := exec.Command(bin, "status")
-	remote.Env = append(os.Environ(), "XDG_CONFIG_HOME="+bare, "XDG_DATA_HOME="+bare, "NEXUS_URL=http://"+d.addr+"/")
+	remote.Env = append(os.Environ(), "XDG_CONFIG_HOME="+bare, "XDG_DATA_HOME="+bare, "NEXUS_SCHEDULER__URL=http://"+d.addr+"/")
 	if out, err := remote.CombinedOutput(); err != nil || !strings.Contains(string(out), `"installed"`) {
-		t.Errorf("status through NEXUS_URL: %v %s", err, out)
+		t.Errorf("status through NEXUS_SCHEDULER__URL: %v %s", err, out)
 	}
 	// the client verbs say so when no daemon is there
 	if out, err := run(nil, "--url", "http://"+freeAddr(t), "list"); err == nil || !strings.Contains(out, "not reachable") {
@@ -542,8 +542,8 @@ func TestQueueControlsSurviveARestart(t *testing.T) {
 // An address this machine does not have is waited for, not refused at once.
 func TestListenWaitsForTheAddress(t *testing.T) {
 	d := NewDaemonDir(t)
-	cmd := exec.Command(bin, "daemon", "--listen", "192.0.2.1:8377") // TEST-NET-1: never assigned
-	cmd.Env = append(d.env, "NEXUS_LISTEN_WAIT=2s")
+	cmd := exec.Command(bin, "daemon", "--scheduler-listen", "192.0.2.1:8377") // TEST-NET-1: never assigned
+	cmd.Env = append(d.env, "NEXUS_SCHEDULER__LISTEN_WAIT=2s")
 	start := time.Now()
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "not up yet; waiting") || !strings.Contains(string(out), "listen on 192.0.2.1:8377") {

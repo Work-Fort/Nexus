@@ -29,9 +29,6 @@ func (d *Daemon) setFree(root, cold int64) {
 func diskDaemon(t *testing.T, rootFree, coldFree int64) *Daemon {
 	t.Helper()
 	d := NewDaemonDir(t)
-	cfg := filepath.Join(d.dir, "config", "nexus", "config.yaml")
-	b, err := os.ReadFile(cfg)
-	must(t, err)
 	disk := `disk:
   volumes:
     - {name: root, path: /, min_free_gib: 60}
@@ -41,7 +38,7 @@ func diskDaemon(t *testing.T, rootFree, coldFree int64) *Daemon {
     - {name: cold-models, path: /mnt/cold/models}
   scan_minutes: 15
 `
-	must(t, os.WriteFile(cfg, append(b, []byte(disk)...), 0o600))
+	d.AppendConfig(disk)
 	d.setFree(rootFree, coldFree)
 	scan := map[string]any{"/models": map[string]any{
 		"total_bytes": 480 * gib,

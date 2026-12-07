@@ -53,13 +53,13 @@ type pairShape struct {
 func newWorkerPairShape(t *testing.T, accept string, link string, ttl int, shape pairShape) *workerPair {
 	t.Helper()
 	head, periph := NewDaemonDir(t), NewDaemonDir(t)
-	head.SetEnv("NEXUS_MACHINE__NAME=" + shape.headName)
-	periph.SetEnv("NEXUS_MACHINE__NAME=" + shape.periphName)
+	head.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=" + shape.headName)
+	periph.SetEnv("NEXUS_SCHEDULER__MACHINE__NAME=" + shape.periphName)
 	for _, kv := range shape.headEnv {
 		head.SetEnv(kv)
 	}
 	for _, l := range shape.periphLabels {
-		periph.SetEnv("NEXUS_MACHINE__LABELS__" + l)
+		periph.SetEnv("NEXUS_SCHEDULER__MACHINE__LABELS__" + l)
 	}
 	if shape.shareContainers {
 		must(t, os.MkdirAll(filepath.Join(head.dir, "machine", "containers"), 0o700))

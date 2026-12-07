@@ -26,11 +26,11 @@ func resourceDaemon(t *testing.T) *Daemon {
     resumable: true
     requires: [harness]
 `
-	if !strings.Contains(text, "tools:\n") {
+	if !strings.Contains(text, "\n  tools:\n") {
 		t.Fatal("no tools block in the test configuration")
 	}
-	text = strings.Replace(text, "tools:\n", needy, 1)
-	text += `resources:
+	text = strings.Replace(text, "\n  tools:\n", "\n"+indent(needy), 1)
+	text += indent(`resources:
   harness:
     wake: [/opt/example-ctl, wake, harness]
     ready: [/opt/example-ctl, ready, harness]
@@ -39,7 +39,7 @@ func resourceDaemon(t *testing.T) *Daemon {
     poll_seconds: 5
     keepalive_minutes: 1
     yield_exits: [69]
-`
+`)
 	must(t, os.WriteFile(cfg, []byte(text), 0o600))
 	return d
 }

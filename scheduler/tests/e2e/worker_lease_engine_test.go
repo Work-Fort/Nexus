@@ -30,7 +30,7 @@ func engineLines(d *Daemon, unit string) (starts, stops int, lines []string) {
 // wired to a worker that is gone, is never reused.
 func TestTwoMachineYieldStopsTheEngineAndResumeRestartsIt(t *testing.T) {
 	p := newWorkerPairShape(t, "127.0.0.1", "", 10, pairShape{headName: "head-box", periphName: "periph-box",
-		headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker", headEnv: []string{"NEXUS_BASELINE__MANAGE=false"}})
+		headUnit: "nexus-llama-rpc", workerUnit: "nexus-rpc-worker", headEnv: []string{"NEXUS_SCHEDULER__BASELINE__MANAGE=false"}})
 	p.submitProgress("tm20", "60", "0.2")
 	p.waitWorker("tm20", "granted", func(w map[string]any) bool { return w["state"] == "granted" })
 	p.head.WaitJob("tm20", "running")

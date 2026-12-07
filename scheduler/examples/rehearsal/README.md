@@ -6,7 +6,7 @@ worker is published on 127.0.0.1, so nothing leaves the machine. The worker's bi
 `ggml-rpc-server` in current llama.cpp (`rpc-server` in older versions; `peripheral.yaml` says
 which). The README's section "A job on two machines" explains the lease; this is how to try it on one host.
 
-What each daemon has of its own (the two files differ in exactly these):
+What each daemon has of its own (the two files differ in exactly these keys of their `scheduler:` sections; both set `vm-enabled: false`, so neither runs the VM service):
 
 | | head | peripheral |
 |---|---|---|
