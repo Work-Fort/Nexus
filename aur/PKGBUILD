@@ -3,12 +3,12 @@
 pkgname=nexus-virt
 pkgver=0.0.0
 pkgrel=1
-pkgdesc='Lightweight VM lifecycle daemon for containerd and Kata Containers'
+pkgdesc='VM lifecycle daemon for containerd and Kata Containers, and a cluster job scheduler'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Work-Fort/Nexus'
 license=('Apache-2.0')
 depends=('containerd' 'cni-plugins-bin' 'coredns' 'kata-all-bin')
-makedepends=('go')
+makedepends=('go' 'nodejs' 'pnpm')
 install=nexus-virt.install
 backup=('etc/kata-containers/configuration.toml')
 
@@ -41,7 +41,10 @@ build() {
     rm -f mise.toml .mise.toml
     export CGO_ENABLED=0
     _ver="${pkgver}-aur"
-    go build -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}" -o nexus
+    # the scheduler's web page, embedded in nexus by -tags ui
+    (cd scheduler/web && pnpm install --frozen-lockfile && pnpm exec vite build)
+    go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}" -o nexus
+    go build -trimpath -ldflags "-s -w" -o nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
     go build -trimpath -ldflags "-s -w -X main.Version=${_ver}" -o nexusctl ./cmd/nexusctl/
     go build -trimpath -ldflags "-s -w" -o nexus-netns ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o nexus-cni-exec ./cmd/nexus-cni-exec/
@@ -59,6 +62,10 @@ package() {
     install -Dm755 nexus-quota "${pkgdir}/usr/bin/nexus-quota"
     install -Dm755 nexus-btrfs "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm755 nexus-dns "${pkgdir}/usr/bin/nexus-dns"
+    # The scheduler's root helper for GPU clocks (gpu_clocks.driver: amdgpu). It runs through
+    # sudo; the sudoers rule is the operator's to add, and scheduler.gpu_clocks.amdgpu.helper
+    # must name this path.
+    install -Dm755 nexus-amdgpu-clocks "${pkgdir}/usr/lib/nexus/nexus-amdgpu-clocks"
     install -Dm644 dist/nexus.service "${pkgdir}/usr/lib/systemd/user/nexus.service"
     install -dm750 "${pkgdir}/etc/polkit-1/rules.d"
     install -m644 dist/49-nexus-resolved.rules "${pkgdir}/etc/polkit-1/rules.d/49-nexus-resolved.rules"
