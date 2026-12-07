@@ -4,7 +4,8 @@
 # Two rules enforce the hexagonal architecture boundary:
 #
 #   depguard   — prevents non-infra, non-cmd *production* code from importing
-#                concrete adapter packages (infra/sqlite, infra/postgres).
+#                concrete adapter packages (infra/sqlite, infra/postgres, and
+#                the scheduler's scheduler/internal/infra/sqlite).
 #                Test files may import them (sqlite.Open(":memory:") is the
 #                endorsed in-memory-store testing pattern). The forbidigo rule
 #                below still prohibits leaking the concrete type into function
@@ -60,6 +61,15 @@ linters:
                 Production code outside internal/infra/ and cmd/ must not
                 depend on the Postgres adapter. Accept domain.VMStore,
                 domain.TemplateStore, or infra.Store as a parameter instead.
+            # The scheduler (scheduler/, see
+            # docs/2026-12-06-scheduler-merge-plan.md) has the same layout:
+            # ports in scheduler/internal/domain, adapters in
+            # scheduler/internal/infra, composition root in scheduler/cmd.
+            - pkg: github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite
+              desc: >
+                Scheduler production code outside internal/infra/ and cmd/
+                must not depend on its SQLite adapter. Accept domain.Store
+                (scheduler/internal/domain) as a parameter instead.
 
     forbidigo:
       # Forbid the qualified concrete types sqlite.Store and postgres.Store
@@ -91,6 +101,19 @@ linters:
             not the concrete *postgres.Store. See skills/lead/
             go-service-architecture/references/architecture-reference.md
             §"Test Fixture Return Types".
+
+  exclusions:
+    rules:
+      # The scheduler's SQLite adapter tests (package sqlite_test) open the
+      # store through a helper that already returns domain.Store, then
+      # type-assert to *sqlite.Store once to reach DB() and write a row in
+      # an older shape. That is the adapter testing itself, not a fixture
+      # leaking the concrete type, so forbidigo is off for these tests only.
+      # Tracked in docs/2026-12-06-scheduler-merge-plan.md (Phase 1, lint).
+      - path: ^scheduler/internal/infra/sqlite/.*_test\.go$
+        linters:
+          - forbidigo
+        text: 'sqlite\.Store'
 
 issues:
   max-issues-per-linter: 0
