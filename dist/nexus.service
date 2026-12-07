@@ -1,5 +1,6 @@
 [Unit]
-Description=Nexus VM lifecycle daemon
+Description=Nexus daemon (VM service and cluster scheduler)
+# For the VM service. Without containerd (vm-enabled: false) these are no-ops.
 After=containerd.service
 Wants=containerd.service
 
@@ -9,6 +10,10 @@ ExecStart=%h/.local/bin/nexus daemon
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=5
+# A stop leaves a running scheduler step alone (it runs in a unit of its own) and is quick.
+# "nexus daemon stop --with-job" stops the step and restores the baseline first, and a stop
+# between a job's steps waits for a restore: give those time.
+TimeoutStopSec=25min
 
 [Install]
 WantedBy=default.target
