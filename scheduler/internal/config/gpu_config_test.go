@@ -10,7 +10,7 @@ import (
 func loadGPU(t *testing.T, yaml string) *Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("listen: 127.0.0.1:8377\n"+yaml), 0o600); err != nil {
+	if err := os.WriteFile(path, nest("listen: 127.0.0.1:8377\n"+yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)

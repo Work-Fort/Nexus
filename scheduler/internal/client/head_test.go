@@ -6,7 +6,7 @@ import (
 )
 
 // With machines.yaml marking a cluster head, a verb that queues a job goes to it unless
-// --url, --machine or NEXUS_URL names another; other verbs keep the default. Two heads are
+// --url, --machine or NEXUS_SCHEDULER__URL names another; other verbs keep the default. Two heads are
 // refused.
 func TestHeadMachine(t *testing.T) {
 	m, err := LoadMachines(writeMachines(t, "default: a\nmachines:\n  - {name: a, url: \"http://a:1\"}\n  - {name: h, url: \"http://h:2\", head: true}\n"))

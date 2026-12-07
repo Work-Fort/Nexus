@@ -1,5 +1,5 @@
-// Package config loads nexus's configuration (koanf: a YAML file, then the environment)
-// and knows the XDG paths.
+// Package config loads the scheduler's configuration (koanf: the scheduler: section of nexus's
+// YAML file, then the NEXUS_SCHEDULER__ environment variables) and knows the XDG paths.
 package config
 
 import (
@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -26,8 +27,16 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
-// Name is the service name: directories, the environment prefix and the MCP server name.
+// Name is the service name: directories and the MCP server name.
 const Name = "nexus"
+
+// Section is the top-level key of nexus's configuration file that holds the scheduler's
+// keys. The file's other top-level keys belong to the VM service.
+const Section = "scheduler"
+
+// EnvPrefix starts every environment variable the scheduler reads as configuration. Every
+// other NEXUS_ variable is the VM service's and is ignored here.
+const EnvPrefix = "NEXUS_SCHEDULER__"
 
 // Starter is the commented configuration file "nexus config init" writes.
 //
@@ -306,6 +315,9 @@ func (e *EngineConfig) ranges() map[string][2]int {
 
 // Config is everything machine-specific. Nothing about a machine is compiled in.
 type Config struct {
+	// Enabled: "nexus daemon" runs the scheduler. Off by default: an empty section is not a
+	// configuration the scheduler can run with (server.base_url and others are required).
+	Enabled bool `koanf:"enabled"`
 	// Listen is where the daemon serves: one host:port, or a list of them. The first is the
 	// primary address (url defaults from it); every address serves the same API.
 	Listen     []string      `koanf:"listen"`
@@ -1032,23 +1044,63 @@ func Expand(p string) string {
 	return p
 }
 
-// EnvKey is the environment variable for a configuration key.
+// EnvKey is the environment variable for a configuration key (a key of the scheduler: section).
 func EnvKey(key string) string {
-	return "NEXUS_" + strings.ToUpper(strings.ReplaceAll(key, ".", "__"))
+	return EnvPrefix + strings.ToUpper(strings.ReplaceAll(key, ".", "__"))
 }
 
-// Load reads the configuration: the file (a missing file is fine), then the environment.
-// Defaults fill what neither sets. It does not check required keys: see Validate.
+// sectionKeys are the top-level keys of the scheduler: section (Config's koanf tags).
+func sectionKeys() map[string]bool {
+	keys := map[string]bool{}
+	t := reflect.TypeFor[Config]()
+	for i := range t.NumField() {
+		if tag := t.Field(i).Tag.Get("koanf"); tag != "" {
+			keys[tag] = true
+		}
+	}
+	return keys
+}
+
+// vmKeys are top-level keys the VM service reads that have the same name as a key of the
+// scheduler: section: at the top level they are the VM service's.
+var vmKeys = map[string]bool{"listen": true, "db": true, "metrics": true}
+
+// misplaced names the top-level keys of the file that only the scheduler: section has: a
+// scheduler key left at the top level would be read by no one.
+func misplaced(top map[string]any) []string {
+	keys := sectionKeys()
+	var out []string
+	for k := range top {
+		if keys[k] && !vmKeys[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Load reads the configuration: the scheduler: section of the file (a missing file or section
+// is fine), then the NEXUS_SCHEDULER__ environment variables. Defaults fill what neither sets.
+// It does not check required keys: see Validate.
 func Load(path string) (*Config, error) {
 	if path == "" {
 		path = Path()
 	}
-	k := koanf.New(".")
-	if err := k.Load(file.Provider(path), yaml.Parser()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	whole := koanf.New(".")
+	if err := whole.Load(file.Provider(path), yaml.Parser()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("load %s: %w", path, err)
 	}
-	if err := k.Load(env.Provider("NEXUS_", ".", func(s string) string {
-		return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, "NEXUS_")), "__", ".")
+	if bad := misplaced(whole.Raw()); len(bad) > 0 {
+		return nil, fmt.Errorf("config: %s at the top level of %s: the scheduler's keys go under %s:", strings.Join(bad, ", "), path, Section)
+	}
+	if v := whole.Get(Section); v != nil {
+		if _, ok := v.(map[string]any); !ok {
+			return nil, fmt.Errorf("config: %s in %s must be a mapping of the scheduler's keys", Section, path)
+		}
+	}
+	k := whole.Cut(Section)
+	if err := k.Load(env.Provider(EnvPrefix, ".", func(s string) string {
+		return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, EnvPrefix)), "__", ".")
 	}), nil); err != nil {
 		return nil, fmt.Errorf("load env config: %w", err)
 	}
@@ -1398,7 +1450,7 @@ var engineKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,38}$`)
 var baseURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.\[\]:-]+$`)
 
 func missing(key, path string) error {
-	return fmt.Errorf("config: %s is not set (set it in %s or as %s)", key, path, EnvKey(key))
+	return fmt.Errorf("config: %s is not set (set it under %s: in %s, or as %s)", key, Section, path, EnvKey(key))
 }
 
 // PrimaryListen is the first listen address: the one url defaults from. Empty when there is none.

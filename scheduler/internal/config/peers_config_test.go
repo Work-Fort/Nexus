@@ -12,7 +12,7 @@ import (
 func TestPeersBlock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	body := "listen: 127.0.0.1:8377\npeers:\n  allow_write: true\n  list:\n    - {name: periph, url: \"http://periph:8377/\"}\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(path, nest(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)
@@ -73,7 +73,7 @@ engines:
     container_port: 50052
     publish: ["0.0.0.0:50052:50052"]
 `
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(path, nest(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)

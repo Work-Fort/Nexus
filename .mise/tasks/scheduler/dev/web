@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Run the scheduler page's Vite dev server on :5173; API calls go to the daemon at NEXUS_URL (default http://127.0.0.1:8377)"
+#MISE description="Run the scheduler page's Vite dev server on :5173; API calls go to the daemon at NEXUS_SCHEDULER__URL (default http://127.0.0.1:8377)"
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT}/scheduler/web"
 

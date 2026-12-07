@@ -12,7 +12,7 @@ func TestMachineName(t *testing.T) {
 	dir := t.TempDir()
 	load := func(extra string) (*Config, error) {
 		path := filepath.Join(dir, "config.yaml")
-		if err := os.WriteFile(path, []byte("listen: 127.0.0.1:8377\n"+extra), 0o600); err != nil {
+		if err := os.WriteFile(path, nest("listen: 127.0.0.1:8377\n"+extra), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return Load(path)

@@ -43,4 +43,4 @@ func TestMachineLabelsPrefixedKey(t *testing.T) {
 	}
 }
 
-func osWrite(p, s string) error { return os.WriteFile(p, []byte(s), 0o600) }
+func osWrite(p, s string) error { return os.WriteFile(p, nest(s), 0o600) }

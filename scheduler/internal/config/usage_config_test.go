@@ -14,7 +14,7 @@ func loadUsage(t *testing.T, usage string) (*Config, error) {
 	doc := "server: {base_url: http://127.0.0.1:8080}\n" + "baseline: {unit_sha256: " + strings.Repeat("a", 64) + ", total_slots: 1, n_ctx: 1}\n" +
 		"results_root: /var/tmp/results\n" +
 		"tools:\n  tool_a: {argv: [/bin/true]}\n  tool_b: {argv: [/bin/true]}\n" + usage
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+	if err := os.WriteFile(path, nest(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)

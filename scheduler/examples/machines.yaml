@@ -14,7 +14,7 @@
 #
 # Name each machine the way its daemon's machine.name says, so a notification's "machine"
 # field, the MACHINE column and this file agree. A name is lowercase letters, digits and -.
-# NEXUS_URL or --url still name one daemon without this file.
+# NEXUS_SCHEDULER__URL or --url still name one daemon without this file.
 #
 # url takes a host name or an address.
 default: head

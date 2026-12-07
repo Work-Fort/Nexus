@@ -136,9 +136,9 @@ func (m *Machines) DefaultMachine() (Machine, bool) {
 type Selection struct {
 	URLFlag    string // --url
 	MachineArg string // --machine
-	EnvURL     string // NEXUS_URL
+	EnvURL     string // NEXUS_SCHEDULER__URL
 	ConfigURL  string // url of the daemon's configuration (a default of its own)
-	// Submit: the verb queues a job (add, build): with no --url, --machine or NEXUS_URL it
+	// Submit: the verb queues a job (add, build): with no --url, --machine or NEXUS_SCHEDULER__URL it
 	// goes to the cluster head, when the list marks one.
 	Submit bool
 }
@@ -153,7 +153,7 @@ func (m *Machines) HeadMachine() (Machine, bool) {
 	return Machine{}, false
 }
 
-// Resolve picks one daemon. Order: --url, --machine, NEXUS_URL, the list's default, the
+// Resolve picks one daemon. Order: --url, --machine, NEXUS_SCHEDULER__URL, the list's default, the
 // configuration's url. "all" is not one daemon: see Fleet.
 func (m *Machines) Resolve(s Selection) (Machine, error) {
 	switch {

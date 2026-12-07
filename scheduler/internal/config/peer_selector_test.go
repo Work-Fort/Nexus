@@ -25,7 +25,7 @@ engines:
 func loadSel(t *testing.T, body string) *Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(path, nest(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)

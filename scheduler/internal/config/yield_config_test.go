@@ -24,7 +24,7 @@ func yieldCfg(yields []int, max int) *Config {
 func load(t *testing.T, doc string) *Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+	if err := os.WriteFile(path, nest(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)

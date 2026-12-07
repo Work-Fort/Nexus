@@ -10,7 +10,7 @@ import (
 // limits.stall_minutes: 15 by default, 0 turns the check off, and it is bounded.
 func TestStallMinutesDefaultAndBounds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("listen: 127.0.0.1:8377\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, nest("listen: 127.0.0.1:8377\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)
@@ -50,7 +50,7 @@ func TestStallMinutesDefaultAndBounds(t *testing.T) {
 func TestToolStallMinutesKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	doc := "tools:\n  fake:\n    argv: [python3]\n  off:\n    argv: [python3]\n    stall_minutes: 0\n  long:\n    argv: [python3]\n    stall_minutes: 1440\n"
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+	if err := os.WriteFile(path, nest(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)

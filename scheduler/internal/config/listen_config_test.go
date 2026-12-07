@@ -11,7 +11,7 @@ import (
 func loadListen(t *testing.T, doc string) *Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+	if err := os.WriteFile(path, nest(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)
@@ -62,7 +62,7 @@ func TestListenStringOrList(t *testing.T) {
 
 // The environment still sets the one address, as before.
 func TestListenFromEnvironment(t *testing.T) {
-	t.Setenv("NEXUS_LISTEN", "192.0.2.20:8377")
+	t.Setenv("NEXUS_SCHEDULER__LISTEN", "192.0.2.20:8377")
 	c := loadListen(t, "listen: [127.0.0.1:8377, 192.0.2.10:8377]\n")
 	if !slices.Equal(c.Listen, []string{"192.0.2.20:8377"}) || c.URL != "http://192.0.2.20:8377" {
 		t.Errorf("listen %v, url %q", c.Listen, c.URL)

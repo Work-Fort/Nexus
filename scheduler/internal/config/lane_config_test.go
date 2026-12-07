@@ -10,7 +10,7 @@ import (
 // The background lane's limits: the defaults when the file names none, and the bounds.
 func TestBackgroundLimitsDefaultsAndBounds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("listen: 127.0.0.1:8377\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, nest("listen: 127.0.0.1:8377\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)

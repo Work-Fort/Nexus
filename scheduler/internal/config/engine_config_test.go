@@ -87,6 +87,7 @@ func TestEngineExampleInStarterIsValid(t *testing.T) {
 	var out []string
 	in := false
 	for _, l := range strings.Split(string(Starter), "\n") {
+		l = strings.TrimPrefix(l, "  ") // the starter's keys are under scheduler:
 		if l == "# engines:" {
 			in = true
 		}
