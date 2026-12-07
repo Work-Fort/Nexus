@@ -1,8 +1,9 @@
 module github.com/Work-Fort/Nexus
 
-go 1.26.0
+go 1.27.0
 
 require (
+	github.com/Work-Fort/Scope/go/frontend v0.1.0
 	github.com/charmbracelet/log v0.4.2
 	github.com/containerd/containerd/api v1.10.0
 	github.com/containerd/containerd/v2 v2.2.1
@@ -32,7 +33,6 @@ require (
 require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/Microsoft/hcsshim v0.14.0-rc.1 // indirect
-	github.com/Work-Fort/Scope/go/frontend v0.1.0 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/buger/jsonparser v1.1.1 // indirect
