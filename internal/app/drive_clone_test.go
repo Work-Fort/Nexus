@@ -11,6 +11,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra"
 	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
 )
 
@@ -86,8 +87,9 @@ func (s *fakeStorage) SendVolumeSnapshot(context.Context, string, io.Writer) err
 // Returns the service, the fake, the underlying store (so tests can
 // AttachDrive directly to exercise the source-attached rejection
 // path), and a cleanup hook the test must defer.
-func newCloneTestSvc(t *testing.T) (*app.VMService, *fakeStorage, *sqlite.Store, func()) {
+func newCloneTestSvc(t *testing.T) (*app.VMService, *fakeStorage, infra.Store, func()) {
 	t.Helper()
+	var store infra.Store
 	store, err := sqlite.Open(":memory:")
 	if err != nil {
 		t.Fatalf("sqlite.Open: %v", err)
