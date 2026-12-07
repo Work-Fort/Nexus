@@ -150,8 +150,8 @@ func TestStepEndsWhileTheDaemonIsDown(t *testing.T) {
 func TestAnotherBuildTakesTheStepOver(t *testing.T) {
 	// the "new version": the same source built with another version string
 	other := filepath.Join(t.TempDir(), "nexus")
-	cmd := exec.Command("go", "build", "-p", "2", "-ldflags", "-X github.com/Work-Fort/Nexus/scheduler/cmd.Version=next-build", "-o", other, ".")
-	cmd.Dir = filepath.Join("..", "..")
+	cmd := exec.Command("go", "build", "-p", "2", "-ldflags", "-X github.com/Work-Fort/Nexus/cmd.Version=next-build", "-o", other, ".")
+	cmd.Dir = filepath.Join("..", "..", "..") // the repository's root: its one nexus
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
