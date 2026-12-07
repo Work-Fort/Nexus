@@ -91,7 +91,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.tag.outputs.new_tag }}
+      # installs Go, Node and pnpm as mise.toml pins them
       - uses: jdx/mise-action@v4
+
+      - name: Build the scheduler's web page
+        run: mise run scheduler:build:web
 
       - name: Build binaries
         env:
@@ -101,7 +105,9 @@ jobs:
           VERSION: ${{ needs.tag.outputs.new_tag }}
         run: |
           mkdir -p bin
-          go build -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${VERSION}" -o bin/nexus .
+          # -tags ui embeds the scheduler's web page (scheduler/web/dist)
+          go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${VERSION}" -o bin/nexus .
+          go build -trimpath -ldflags "-s -w" -o bin/nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
           go build -ldflags "-s -w -X main.Version=${VERSION}" -o bin/nexusctl ./cmd/nexusctl/
           go build -ldflags "-s -w" -o bin/nexus-netns ./cmd/nexus-netns/
           go build -ldflags "-s -w" -o bin/nexus-cni-exec ./cmd/nexus-cni-exec/
@@ -114,7 +120,7 @@ jobs:
           TARGET="${{ matrix.target }}"
           mkdir "nexus-${TARGET}"
           cp bin/nexus bin/nexusctl bin/nexus-netns bin/nexus-cni-exec \
-             bin/nexus-quota bin/nexus-btrfs bin/nexus-dns "nexus-${TARGET}/"
+             bin/nexus-quota bin/nexus-btrfs bin/nexus-dns bin/nexus-amdgpu-clocks "nexus-${TARGET}/"
           cp dist/nexus.service "nexus-${TARGET}/"
           tar cf - "nexus-${TARGET}" | xz -9 > "nexus-${TARGET}.tar.xz"
           sha256sum "nexus-${TARGET}.tar.xz" > "nexus-${TARGET}.sha256"
@@ -169,7 +175,8 @@ jobs:
           \`\`\`bash
           wget https://github.com/${REPO}/releases/download/${TAG}/nexus-linux-amd64.tar.xz
           tar xf nexus-linux-amd64.tar.xz
-          sudo cp nexus-linux-amd64/* /usr/local/bin/
+          cd nexus-linux-amd64
+          sudo cp nexus nexusctl nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-netns
           sudo setcap cap_net_admin,cap_sys_admin+ep /usr/local/bin/nexus-cni-exec
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-quota
@@ -181,12 +188,20 @@ jobs:
           \`\`\`bash
           wget https://github.com/${REPO}/releases/download/${TAG}/nexus-linux-arm64.tar.xz
           tar xf nexus-linux-arm64.tar.xz
-          sudo cp nexus-linux-arm64/* /usr/local/bin/
+          cd nexus-linux-arm64
+          sudo cp nexus nexusctl nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-netns
           sudo setcap cap_net_admin,cap_sys_admin+ep /usr/local/bin/nexus-cni-exec
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-quota
           sudo setcap cap_sys_admin,cap_fowner+ep /usr/local/bin/nexus-btrfs
           sudo setcap cap_net_bind_service+ep /usr/local/bin/nexus-dns
+          \`\`\`
+
+          The scheduler's GPU clock helper (only for \`gpu_clocks.driver: amdgpu\`) goes to a
+          root-owned directory; the sudoers rule for it is yours to add (see scheduler/README.md,
+          "Installing the amdgpu helper"):
+          \`\`\`bash
+          sudo install -D -o root -g root -m 0755 nexus-amdgpu-clocks /usr/local/libexec/nexus-amdgpu-clocks
           \`\`\`
 
           ### Arch Linux (AUR)
