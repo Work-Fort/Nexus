@@ -649,7 +649,7 @@ type InsertVMParams struct {
 	Env             string         `json:"env"`
 }
 
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) error {
 	_, err := q.db.ExecContext(ctx, insertVM,
 		arg.ID,

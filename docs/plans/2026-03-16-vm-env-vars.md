@@ -255,7 +255,7 @@ git commit -m "feat(domain): add Env field to VM, CreateVMParams, and VMStore"
 Create `internal/infra/sqlite/migrations/014_add_vm_env.sql`:
 
 ```sql
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: Apache-2.0
 
 -- +goose Up
 ALTER TABLE vms ADD COLUMN env TEXT NOT NULL DEFAULT '{}';

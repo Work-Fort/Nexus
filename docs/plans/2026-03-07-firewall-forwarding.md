@@ -49,7 +49,7 @@ and idempotency handling. It uses `coreos/go-iptables` to manage a
 **Step 1: Write forward.go**
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 package main
 

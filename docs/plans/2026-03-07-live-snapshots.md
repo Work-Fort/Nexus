@@ -21,7 +21,7 @@
 Create `internal/domain/snapshot.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import "time"
@@ -652,7 +652,7 @@ For now, focus on the implementation. Tests can use the real SQLite store with m
 Create `internal/app/snapshot.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package app
 
 import (

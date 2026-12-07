@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 // Package dns manages internal DNS for VM name resolution via CoreDNS.
 package dns

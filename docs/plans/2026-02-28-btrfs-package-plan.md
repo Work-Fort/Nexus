@@ -55,7 +55,7 @@ git commit -m "chore: initialize Go module github.com/Work-Fort/Nexus"
 **Step 1: Write ioctl.go with constants, struct, and syscall helper**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package btrfs
 
 import (
@@ -123,7 +123,7 @@ git commit -m "feat(btrfs): add ioctl constants, struct, and syscall helper"
 **Step 1: Write btrfs.go with errors, IsBtrfs, and IsSubvolume**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package btrfs
 
 import (
@@ -173,7 +173,7 @@ func IsSubvolume(path string) (bool, error) {
 Create `pkg/btrfs/btrfs_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package btrfs
 
 import (
@@ -846,7 +846,7 @@ Go code produces valid btrfs subvolumes.
 **Step 1: Write e2e_test.go**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package btrfs
 
 import (

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 // Package resolved registers split DNS routing with systemd-resolved
 // via D-Bus. This allows the host to resolve VM names (e.g. myvm.nexus)

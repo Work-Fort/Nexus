@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 // nexus-dns is a minimal helper that raises CAP_NET_BIND_SERVICE and execs
 // the CoreDNS binary. It requires cap_net_bind_service+ep via setcap so that

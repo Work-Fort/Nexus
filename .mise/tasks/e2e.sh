@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run E2E tests (requires root, containerd, btrfs)"
 #MISE depends=["build"]
 set -euo pipefail

@@ -131,7 +131,7 @@ asserts the group is empty. Without `Setpgid`,
 daemon's PID — the test fails immediately.
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (

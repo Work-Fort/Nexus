@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # golangci-lint v2 configuration for nexus.
 #
 # Two rules enforce the hexagonal architecture boundary:

@@ -62,7 +62,7 @@ VMs already get IPs from CNI (`172.16.0.0/12`, bridge `nexus0`, gateway
 Create `internal/infra/cni/gateway_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package cni
 
 import "testing"
@@ -103,7 +103,7 @@ Expected: FAIL — `GatewayIP` undefined
 Create `internal/infra/cni/gateway.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package cni
 
 import (
@@ -259,7 +259,7 @@ management yet — that's Task 4.
 Create `internal/infra/dns/manager_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package dns
 
 import (
@@ -441,7 +441,7 @@ Expected: FAIL — package doesn't exist yet
 Create `internal/infra/dns/manager.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 // Package dns manages internal DNS for VM name resolution via CoreDNS.
 package dns
@@ -694,7 +694,7 @@ func parseUpstreamsFrom(path string) []string {
 Create `internal/infra/dns/noop.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package dns
 
 import (

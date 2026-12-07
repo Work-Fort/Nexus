@@ -266,7 +266,7 @@ git commit -m "feat(store): add UpdateNetwork method to VMStore"
 - [ ] **Step 1: Write tests**
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 package cni
 
@@ -359,7 +359,7 @@ Expected: FAIL — `configHash`, `writeConfigHash`, `readConfigHash`, `configCha
 - [ ] **Step 1: Create fingerprint.go**
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 package cni
 

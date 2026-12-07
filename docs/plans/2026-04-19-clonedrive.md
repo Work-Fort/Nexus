@@ -385,7 +385,7 @@ new file keeps the diff bisectable.
 Create `internal/app/drive_clone_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package app_test
 
 import (
@@ -656,7 +656,7 @@ Expected: FAIL — `app.CloneDrive` and `app.CloneDriveParams` undefined.
 Create `internal/app/drive_clone.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package app
 
 import (
@@ -1586,7 +1586,7 @@ send/receive path which DOES shell out to `nexus-btrfs`).
 Create `tests/e2e/drive_clone_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 package e2e
 
 import (

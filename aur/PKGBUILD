@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Maintainer: Kaz Walker <me@kazatron.com>
 pkgname=nexus-virt
 pkgver=0.0.0
@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc='Lightweight VM lifecycle daemon for containerd and Kata Containers'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Work-Fort/Nexus'
-license=('GPL-3.0-or-later')
+license=('Apache-2.0')
 depends=('containerd' 'cni-plugins-bin' 'coredns' 'kata-all-bin')
 makedepends=('go')
 install=nexus-virt.install

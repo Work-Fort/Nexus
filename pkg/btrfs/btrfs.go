@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Package btrfs provides pure-Go wrappers for Linux btrfs kernel ioctls.
 // Subvolume and snapshot management works without CGo or CAP_SYS_ADMIN.
