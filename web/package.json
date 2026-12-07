@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite build --watch",
-    "build": "vite build"
+    "build": "vite build && touch dist/.gitkeep"
   },
   "dependencies": {
     "@workfort/auth": "^0.1.0",

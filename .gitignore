@@ -13,7 +13,9 @@
 /nexus-cni-exec
 /nexus-quota
 /nexus-dns
+/nexus-amdgpu-clocks
 
 # Frontend build artifacts
-/web/dist/
+/web/dist/*
+!/web/dist/.gitkeep
 /web/node_modules/

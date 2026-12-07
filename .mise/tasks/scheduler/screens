@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #MISE description="Take the scheduler's review screenshots (1440 and 390 wide, light and dark) into scheduler/web/e2e/screenshots"
-#MISE depends=["scheduler:release"]
+#MISE depends=["build"]
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT}/scheduler/web"
 

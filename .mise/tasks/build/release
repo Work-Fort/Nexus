@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build all binaries (static release)"
-#MISE depends=["build:deps"]
+#MISE description="Build all binaries (static release): nexus with both web pages embedded, nexus-amdgpu-clocks, nexusctl and the helpers"
+#MISE depends=["build:deps", "scheduler:build:web"]
 set -euo pipefail
 
 GIT_SHORT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+# NEXUS_VERSION stamps the version the binaries report
+VERSION="${NEXUS_VERSION:-dev-$GIT_SHORT_SHA}"
 export CGO_ENABLED=0
 
-echo "Building frontend..."
+echo "Building the VM service's frontend..."
 (cd web && npm ci --legacy-peer-deps && npm run build)
 
 echo "Building release binaries..."
-go build -tags ui -ldflags="-s -w -X github.com/Work-Fort/Nexus/cmd.Version=dev-$GIT_SHORT_SHA" -o build/nexus .
-go build -ldflags="-s -w -X main.Version=dev-$GIT_SHORT_SHA" -o build/nexusctl ./cmd/nexusctl/
-go build -ldflags="-s -w" -o build/nexus-netns ./cmd/nexus-netns/
-go build -ldflags="-s -w" -o build/nexus-cni-exec ./cmd/nexus-cni-exec/
-go build -ldflags="-s -w" -o build/nexus-quota ./cmd/nexus-quota/
-go build -ldflags="-s -w" -o build/nexus-btrfs ./cmd/nexus-btrfs/
-go build -ldflags="-s -w" -o build/nexus-dns ./cmd/nexus-dns/
+go build -tags ui -trimpath -ldflags="-s -w -X github.com/Work-Fort/Nexus/cmd.Version=$VERSION" -o build/nexus .
+go build -trimpath -ldflags="-s -w -X main.Version=$VERSION" -o build/nexusctl ./cmd/nexusctl/
+go build -trimpath -ldflags="-s -w" -o build/nexus-netns ./cmd/nexus-netns/
+go build -trimpath -ldflags="-s -w" -o build/nexus-cni-exec ./cmd/nexus-cni-exec/
+go build -trimpath -ldflags="-s -w" -o build/nexus-quota ./cmd/nexus-quota/
+go build -trimpath -ldflags="-s -w" -o build/nexus-btrfs ./cmd/nexus-btrfs/
+go build -trimpath -ldflags="-s -w" -o build/nexus-dns ./cmd/nexus-dns/
+go build -trimpath -ldflags="-s -w" -o build/nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
+
+# nexus and the root helper in particular must not depend on any shared library
+if command -v file >/dev/null 2>&1; then
+  for b in build/nexus build/nexus-amdgpu-clocks; do
+    file "$b" | grep -q "statically linked" || { echo "$b is not statically linked" >&2; exit 1; }
+  done
+fi
 echo "✓ Release build complete"

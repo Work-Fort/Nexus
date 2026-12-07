@@ -1,3 +1,5 @@
+# web/dist/.gitkeep stays, so that -tags ui builds without this page built
 node_modules/
-dist/
+dist/*
+!dist/.gitkeep
 .__mf__temp/

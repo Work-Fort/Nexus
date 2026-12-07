@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build the scheduler's web page with Vite into scheduler/web/dist (embedded by the ui build tag)"
+#MISE description="Build the scheduler's web page with Vite into scheduler/web/dist (embedded in nexus by the ui build tag: mise run build)"
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT}/scheduler/web"
 
