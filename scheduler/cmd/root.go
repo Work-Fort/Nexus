@@ -1,8 +1,10 @@
-// Package cmd wires the command line: one binary, with the daemon, the MCP bridge and the
-// client verbs as subcommands.
+// Package cmd is the scheduler's part of the nexus command line: the client verbs, the MCP
+// bridge, "config" and the hidden step supervisor, mounted into the nexus command tree, and
+// what "nexus daemon" needs to run the scheduler beside the VM service.
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,94 +26,43 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 )
 
-// Version is set via -ldflags at build time.
-var Version = "dev"
+// GroupID is the help group of the scheduler's commands.
+const GroupID = "scheduler"
 
-// NewRootCmd builds the command tree.
-func NewRootCmd() *cobra.Command {
-	var cfgPath, urlFlag, listenFlag, machineFlag, selectorFlag string
-	var cfg *config.Config
-	var machines *apiclient.Machines
-	var timeoutFlag time.Duration
-	var target apiclient.Machine
-	var fleet []apiclient.Machine
+// CLI holds the scheduler's flags and the configuration its commands share.
+type CLI struct {
+	version                                     string
+	cfgPath, urlFlag, machineFlag, selectorFlag string
+	timeoutFlag                                 time.Duration
+	cfg                                         *config.Config
+	machines                                    *apiclient.Machines
+	target                                      apiclient.Machine
+	fleet                                       []apiclient.Machine
+}
 
-	root := &cobra.Command{
-		Use:     "nexus",
-		Short:   "Experiment queue for an inference test machine",
-		Version: Version,
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Name() == "init" || cmd.Name() == "path" {
-				return nil
-			}
-			var err error
-			cfg, err = config.Load(cfgPath)
-			if err != nil {
-				return err
-			}
-			if err := selectMachines(cmd, args, cfg, cfgPath, urlFlag, machineFlag, selectorFlag, &machines, &target, &fleet); err != nil {
-				return err
-			}
-			wt := timeoutFlag
-			if wt <= 0 && machines != nil {
-				wt = machines.WriteTimeout
-			}
-			apiclient.SetWriteTimeout(wt)
-			return nil
-		},
-		SilenceUsage:      true,
-		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
-		SilenceErrors:     true,
-	}
-	root.PersistentFlags().StringVar(&cfgPath, "config", "", "configuration file (default "+config.Path()+")")
-	root.PersistentFlags().StringVar(&urlFlag, "url", "", "the daemon's base URL, for the client verbs and mcp (default: see --machine)")
+// Mount adds the scheduler's commands to root (the nexus command) and its --config flag,
+// which names the one configuration file of both halves. Each command it adds has its own
+// PersistentPreRunE (the scheduler's configuration and machines.yaml), so root's does not run
+// for them.
+func Mount(root *cobra.Command, version string) *CLI {
+	c := &CLI{version: version}
+	root.PersistentFlags().StringVar(&c.cfgPath, "config", "", "configuration file (default "+config.Path()+")")
+	root.AddGroup(&cobra.Group{ID: GroupID, Title: "Scheduler commands:"})
 
-	root.PersistentFlags().DurationVar(&timeoutFlag, "timeout", 0, "how long a write waits for the daemon's answer (default 60s, or write_timeout in machines.yaml); reads keep their own limits")
-	root.PersistentFlags().StringVar(&machineFlag, "machine", "", "the machine to talk to: a name from machines.yaml next to the configuration file, or \"all\" for list, status, usage and resources (default: the file's default, NEXUS_URL, or the configuration's url)")
-
-	root.PersistentFlags().StringVarP(&selectorFlag, "selector", "l", "", "the machines to talk to, by their labels (Kubernetes label selector syntax: role=head, role!=head, role in (a,b), role notin (a,b), role, !role; comma for AND), instead of --machine; list, status, usage and resources take every machine that matches, the other verbs need exactly one")
-
-	base := func() string {
-		if target.URL != "" {
-			return target.URL
+	mount := func(cmds ...*cobra.Command) {
+		for _, cmd := range cmds {
+			cmd.GroupID = GroupID
+			root.AddCommand(cmd)
 		}
-		return cfg.URL
 	}
-	fleetOf := func() ([]apiclient.Machine, bool) { return fleet, fleet != nil }
-	path := func() string {
-		if cfgPath != "" {
-			return cfgPath
-		}
-		return config.Path()
-	}
-
-	daemonCmd := daemon.NewCmd(Version, func() (*config.Config, string, error) {
-		useListenFlag(cfg, listenFlag)
-		return cfg, path(), config.InitDirs()
-	})
-	daemonCmd.Flags().StringVar(&listenFlag, "listen", "", "listen address, host:port; replaces every address in listen (default: listen from the configuration)")
-	var withJob bool
-	stopCmd := &cobra.Command{Use: "stop", Short: "Shut the running daemon down; a running step is left for the next daemon unless --with-job", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := apiclient.New(base()).JSON(cmd.Context(), http.MethodPost, fmt.Sprintf("/v1/daemon/stop?with_job=%t", withJob), nil, nil); err != nil {
-				return err
-			}
-			if withJob {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "stopping: the running step is stopped and the baseline restored first")
-			} else {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "stopping: a running step is left running; the next daemon takes it over")
-			}
-			return nil
-		}}
-	stopCmd.Flags().BoolVar(&withJob, "with-job", false, "also stop the running step and restore the baseline (the job is resumed by the next daemon)")
-	daemonCmd.AddCommand(stopCmd)
-	root.AddCommand(daemonCmd)
-	root.AddCommand(&cobra.Command{Use: "version", Short: "Print this program's version", Args: cobra.NoArgs,
-		Run: func(cmd *cobra.Command, _ []string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "nexus", Version) }})
+	// these need no configuration: root's hook (the VM service's) must not run for them either
+	none := func(*cobra.Command, []string) error { return nil }
+	mount(&cobra.Command{Use: "version", Short: "Print this program's version", Args: cobra.NoArgs, PersistentPreRunE: none,
+		Run: func(cmd *cobra.Command, _ []string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "nexus", c.version) }})
 	// step-exec is the supervisor the daemon starts each step under; it is not for people.
 	var seStatus, seLog, seDir, seEnv, seMem string
 	var seMax int
-	stepExec := &cobra.Command{Use: "step-exec -- COMMAND...", Hidden: true, Args: cobra.MinimumNArgs(1),
+	stepExec := &cobra.Command{Use: "step-exec -- COMMAND...", Hidden: true, Args: cobra.MinimumNArgs(1), PersistentPreRunE: none,
 		RunE: func(_ *cobra.Command, args []string) error {
 			return steprun.Supervise(seStatus, seLog, seDir, seEnv, seMax, seMem, args)
 		}}
@@ -121,15 +72,22 @@ func NewRootCmd() *cobra.Command {
 	stepExec.Flags().StringVar(&seEnv, "env-file", "", "JSON file holding the environment")
 	stepExec.Flags().IntVar(&seMax, "max-seconds", 0, "end the command after this long (0: no limit)")
 	stepExec.Flags().StringVar(&seMem, "memory-events", "", `a cgroup memory.events file ("cgroup": this process's own) to record a kill for memory from`)
-	root.AddCommand(stepExec)
-	root.AddCommand(mcpbridge.NewCmd(base, func() *apiclient.Machines { return machines }, func() string { return target.Name }))
-	root.AddCommand(client.Commands(base, fleetOf, func() *apiclient.Machines { return machines })...)
+	mount(stepExec)
 
-	conf := &cobra.Command{Use: "config", Short: "Write or check the configuration file"}
+	base := c.base
+	fleetOf := func() ([]apiclient.Machine, bool) { return c.fleet, c.fleet != nil }
+	listed := func() *apiclient.Machines { return c.machines }
+	verbs := append([]*cobra.Command{mcpbridge.NewCmd(base, listed, func() string { return c.target.Name })}, client.Commands(base, fleetOf, listed)...)
+	for _, v := range verbs {
+		c.clientCmd(v)
+	}
+	mount(verbs...)
+
+	conf := &cobra.Command{Use: "config", Short: "Write or check the configuration file (the scheduler: section)", PersistentPreRunE: c.preRun}
 	var force bool
 	initCmd := &cobra.Command{Use: "init", Short: "Write a commented starter configuration file", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p := path()
+			p := c.ConfigPath()
 			if _, err := os.Stat(p); err == nil && !force {
 				return fmt.Errorf("%s exists; use --force to overwrite it", p)
 			}
@@ -144,9 +102,10 @@ func NewRootCmd() *cobra.Command {
 		}}
 	initCmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file")
 	var checkJSON bool
-	checkCmd := &cobra.Command{Use: "check", Short: "Check that the configuration has everything the daemon needs", Args: cobra.NoArgs,
+	checkCmd := &cobra.Command{Use: "check", Short: "Check that the scheduler: section has everything the daemon needs", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := cfg.Validate(path()); err != nil {
+			cfg := c.cfg
+			if err := cfg.Validate(c.ConfigPath()); err != nil {
 				return err
 			}
 			exprs, err := celexpr.New(cfg.ExprLimits())
@@ -169,6 +128,9 @@ func NewRootCmd() *cobra.Command {
 			if cfg.NoModelServer() {
 				info = append(info, "no model server: baseline.manage is false and no engine is configured, so this machine takes builds, leases, holds and tiering moves; a job with steps needs a tool of its own")
 			}
+			if !cfg.Enabled {
+				info = append(info, "scheduler.enabled is false: nexus daemon does not run the scheduler")
+			}
 			if checkJSON {
 				if warnings == nil {
 					warnings = []string{}
@@ -177,7 +139,7 @@ func NewRootCmd() *cobra.Command {
 				if info == nil {
 					info = []string{}
 				}
-				return enc.Encode(checkReport{OK: true, Warnings: warnings, Info: info, Paths: paths, Listen: cfg.PrimaryListen(), ListenAll: cfg.Listen})
+				return enc.Encode(checkReport{OK: true, Enabled: cfg.Enabled, Warnings: warnings, Info: info, Paths: paths, Listen: cfg.PrimaryListen(), ListenAll: cfg.Listen})
 			}
 			for _, w := range warnings {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
@@ -191,19 +153,116 @@ func NewRootCmd() *cobra.Command {
 			}
 			return nil
 		}}
-	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "print the result as one JSON object (ok, warnings, info, paths, listen, listen_all)")
+	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "print the result as one JSON object (ok, enabled, warnings, info, paths, listen, listen_all)")
 	conf.AddCommand(initCmd,
 		&cobra.Command{Use: "path", Short: "Print the configuration file's path", Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), path())
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), c.ConfigPath())
 				return nil
 			}},
 		checkCmd)
-	root.AddCommand(conf)
-	return root
+	mount(conf)
+	return c
 }
 
-// useListenFlag applies daemon --listen: one address, in place of every address in listen.
+// clientCmd gives a command that talks to a daemon the scheduler's hook and the flags that
+// pick the daemon.
+func (c *CLI) clientCmd(cmd *cobra.Command) {
+	cmd.PersistentPreRunE = c.preRun
+	f := cmd.PersistentFlags()
+	f.StringVar(&c.urlFlag, "url", "", "the daemon's base URL, for the client verbs and mcp (default: see --machine)")
+	f.DurationVar(&c.timeoutFlag, "timeout", 0, "how long a write waits for the daemon's answer (default 60s, or write_timeout in machines.yaml); reads keep their own limits")
+	f.StringVar(&c.machineFlag, "machine", "", "the machine to talk to: a name from machines.yaml next to the configuration file, or \"all\" for list, status, usage and resources (default: the file's default, NEXUS_SCHEDULER__URL, or the configuration's scheduler.url)")
+	f.StringVarP(&c.selectorFlag, "selector", "l", "", "the machines to talk to, by their labels (Kubernetes label selector syntax: role=head, role!=head, role in (a,b), role notin (a,b), role, !role; comma for AND), instead of --machine; list, status, usage and resources take every machine that matches, the other verbs need exactly one")
+}
+
+// preRun loads the scheduler's configuration and machines.yaml and resolves the daemon a verb
+// talks to.
+func (c *CLI) preRun(cmd *cobra.Command, args []string) error {
+	if cmd.Name() == "init" || cmd.Name() == "path" {
+		return nil
+	}
+	var err error
+	c.cfg, err = config.Load(c.cfgPath)
+	if err != nil {
+		return err
+	}
+	if err := selectMachines(cmd, args, c.cfg, c.cfgPath, c.urlFlag, c.machineFlag, c.selectorFlag, &c.machines, &c.target, &c.fleet); err != nil {
+		return err
+	}
+	wt := c.timeoutFlag
+	if wt <= 0 && c.machines != nil {
+		wt = c.machines.WriteTimeout
+	}
+	apiclient.SetWriteTimeout(wt)
+	return nil
+}
+
+func (c *CLI) base() string {
+	if c.target.URL != "" {
+		return c.target.URL
+	}
+	return c.cfg.URL
+}
+
+// ConfigPath is the configuration file: --config, or the default.
+func (c *CLI) ConfigPath() string {
+	if c.cfgPath != "" {
+		return c.cfgPath
+	}
+	return config.Path()
+}
+
+// DaemonStopCmd is "nexus daemon stop": it asks the running daemon to shut down.
+func (c *CLI) DaemonStopCmd() *cobra.Command {
+	var withJob bool
+	stopCmd := &cobra.Command{Use: "stop", Short: "Shut the running daemon down; a running step is left for the next daemon unless --with-job", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := apiclient.New(c.base()).JSON(cmd.Context(), http.MethodPost, fmt.Sprintf("/v1/daemon/stop?with_job=%t", withJob), nil, nil); err != nil {
+				return err
+			}
+			if withJob {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "stopping: the running step is stopped and the baseline restored first")
+			} else {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "stopping: a running step is left running; the next daemon takes it over")
+			}
+			return nil
+		}}
+	stopCmd.Flags().BoolVar(&withJob, "with-job", false, "also stop the running step and restore the baseline (the job is resumed by the next daemon)")
+	c.clientCmd(stopCmd)
+	return stopCmd
+}
+
+// LoadDaemon loads the scheduler's configuration for "nexus daemon". listen, when not empty,
+// replaces every address in scheduler.listen. It reports whether the scheduler is enabled.
+func (c *CLI) LoadDaemon(listen string) (bool, error) {
+	cfg, err := config.Load(c.cfgPath)
+	if err != nil {
+		return false, err
+	}
+	useListenFlag(cfg, listen)
+	c.cfg = cfg
+	return cfg.Enabled, nil
+}
+
+// CheckDaemon checks the configuration LoadDaemon loaded and creates the data directory: what
+// must hold before anything starts.
+func (c *CLI) CheckDaemon() error {
+	if err := c.cfg.Validate(c.ConfigPath()); err != nil {
+		return err
+	}
+	return config.InitDirs()
+}
+
+// RunDaemon runs the scheduler until ctx ends or it is asked to stop (nexus daemon stop): then
+// it returns nil.
+func (c *CLI) RunDaemon(ctx context.Context) error { return daemon.Run(ctx, c.cfg, c.version) }
+
+// WatchParent is ctx, cancelled when the process the test-only NEXUS_EXIT_WITH_PARENT names
+// is gone.
+func WatchParent(ctx context.Context) context.Context { return daemon.WatchParentFromEnv(ctx) }
+
+// useListenFlag applies daemon --scheduler-listen: one address, in place of every address in listen.
 func useListenFlag(cfg *config.Config, flag string) {
 	if flag != "" {
 		cfg.Listen = []string{flag}
@@ -230,6 +289,7 @@ func buildWarnings(cfg *config.Config) []string {
 
 type checkReport struct {
 	OK        bool              `json:"ok"`
+	Enabled   bool              `json:"enabled"` // scheduler.enabled: nexus daemon runs the scheduler
 	Warnings  []string          `json:"warnings"`
 	Info      []string          `json:"info"`
 	Paths     map[string]string `json:"paths"`
@@ -240,18 +300,10 @@ type checkReport struct {
 // checkPathOrder is the order the human "config check" output lists the resolved paths in.
 var checkPathOrder = []string{"db", "db_wal", "db_shm", "results_root", "baseline_backup", "states_seed_dir"}
 
-// Execute runs the command line.
-func Execute() {
-	if err := NewRootCmd().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "nexus: "+err.Error())
-		os.Exit(1)
-	}
-}
-
 // fleetVerbs are the verbs that take --machine all, by their path from the root.
 var fleetVerbs = map[string]bool{"list": true, "status": true, "resources": true, "usage": true}
 
-// selectMachines resolves --machine, --url, NEXUS_URL and machines.yaml into the one
+// selectMachines resolves --machine, --url, NEXUS_SCHEDULER__URL and machines.yaml into the one
 // daemon the verb talks to, or the whole list for --machine all.
 func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPath, urlFlag, machineFlag, selectorFlag string,
 	machines **apiclient.Machines, target *apiclient.Machine, fleet *[]apiclient.Machine) error {
@@ -270,7 +322,7 @@ func selectMachines(cmd *cobra.Command, args []string, cfg *config.Config, cfgPa
 	if selectorFlag != "" {
 		return selectByLabels(cmd, args, m, urlFlag, machineFlag, selectorFlag, target, fleet)
 	}
-	sel := apiclient.Selection{URLFlag: urlFlag, MachineArg: machineFlag, EnvURL: os.Getenv("NEXUS_URL"), ConfigURL: cfg.URL,
+	sel := apiclient.Selection{URLFlag: urlFlag, MachineArg: machineFlag, EnvURL: os.Getenv("NEXUS_SCHEDULER__URL"), ConfigURL: cfg.URL,
 		Submit: submitVerbs[cmd.Name()] && cmd.Parent() != nil && cmd.Parent().Parent() == nil}
 	if machineFlag == apiclient.All {
 		if p := cmd.Parent(); p == nil || p.Parent() != nil || !fleetVerbs[cmd.Name()] {

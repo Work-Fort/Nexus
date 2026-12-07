@@ -35,9 +35,9 @@ func parentWatch(ctx context.Context, parent int, interval time.Duration, ppid f
 	}
 }
 
-// watchParentFromEnv starts the watch when ParentEnv names a process; the returned context is
+// WatchParentFromEnv starts the watch when ParentEnv names a process; the returned context is
 // cancelled when that process is gone. A value that is not a process id is ignored.
-func watchParentFromEnv(ctx context.Context) context.Context {
+func WatchParentFromEnv(ctx context.Context) context.Context {
 	pid, err := strconv.Atoi(os.Getenv(ParentEnv))
 	if err != nil || pid <= 1 {
 		return ctx

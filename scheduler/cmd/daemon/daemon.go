@@ -1,5 +1,5 @@
-// Package daemon is the "nexus daemon" subcommand: the runner, the REST API and the MCP
-// endpoint in one process, meant to run as a systemd user service.
+// Package daemon is the scheduler's half of "nexus daemon": the runner, the REST API and the
+// MCP endpoint, beside the VM service in one process, meant to run as a systemd user service.
 package daemon
 
 import (
@@ -11,14 +11,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/spf13/cobra"
 
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
@@ -45,27 +43,6 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 	"github.com/Work-Fort/Nexus/scheduler/web"
 )
-
-// NewCmd returns the daemon subcommand. load yields the configuration and its path.
-func NewCmd(version string, load func() (*config.Config, string, error)) *cobra.Command {
-	return &cobra.Command{
-		Use:   "daemon",
-		Short: "Run the queue: the runner, the REST API and the MCP endpoint",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, path, err := load()
-			if err != nil {
-				return err
-			}
-			if err := cfg.Validate(path); err != nil {
-				return err
-			}
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			return Run(watchParentFromEnv(ctx), cfg, version)
-		},
-	}
-}
 
 func logger(level string) *slog.Logger {
 	var lv slog.Level

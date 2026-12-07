@@ -24,7 +24,7 @@ func runRoot(t *testing.T, env map[string]string, args ...string) (string, error
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("XDG_DATA_HOME", dir)
-	t.Setenv("NEXUS_URL", env["NEXUS_URL"])
+	t.Setenv("NEXUS_SCHEDULER__URL", env["NEXUS_SCHEDULER__URL"])
 	if y := env["machines"]; y != "" {
 		if err := os.MkdirAll(filepath.Join(dir, "nexus"), 0o700); err != nil {
 			t.Fatal(err)
@@ -33,7 +33,7 @@ func runRoot(t *testing.T, env map[string]string, args ...string) (string, error
 			t.Fatal(err)
 		}
 	}
-	root := NewRootCmd()
+	root := newRoot(t)
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&out)
@@ -58,7 +58,7 @@ func TestMachineSelection(t *testing.T) {
 		{[]string{"--machine", "periph", "status"}, env.URL, "periph-box"},
 		{[]string{"--machine", "all", "status"}, "", "periph  "},
 	} {
-		out, err := runRoot(t, map[string]string{"machines": yaml, "NEXUS_URL": c.env}, c.args...)
+		out, err := runRoot(t, map[string]string{"machines": yaml, "NEXUS_SCHEDULER__URL": c.env}, c.args...)
 		if err != nil || !strings.Contains(out, c.want) {
 			t.Errorf("%v env=%q: %v\n%s", c.args, c.env, err, out)
 		}

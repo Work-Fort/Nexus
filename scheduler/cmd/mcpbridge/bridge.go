@@ -31,7 +31,7 @@ func NewCmd(base func() string, listed func() *api.Machines, current func() stri
 	return &cobra.Command{
 		Use:   "mcp",
 		Short: "MCP bridge: relay MCP over stdio to the daemon, or to every machine of machines.yaml",
-		Long:  "Reads MCP (JSON-RPC, one message per line) from standard input, forwards each message to a daemon's /mcp endpoint, and writes the answers to standard output. With machines.yaml listing machines, one bridge serves them all: every tool takes an optional machine argument (the default machine when left out) and a machines tool lists them with their health. Without it, the daemon's URL comes from --url, NEXUS_URL or the configuration.",
+		Long:  "Reads MCP (JSON-RPC, one message per line) from standard input, forwards each message to a daemon's /mcp endpoint, and writes the answers to standard output. With machines.yaml listing machines, one bridge serves them all: every tool takes an optional machine argument (the default machine when left out) and a machines tool lists them with their health. Without it, the daemon's URL comes from --url, NEXUS_SCHEDULER__URL or the configuration.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if m := listed(); m != nil && len(m.Machines) > 0 && current() != "" {

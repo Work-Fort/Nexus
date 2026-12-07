@@ -22,12 +22,12 @@ func runCheck(t *testing.T, doc string, args ...string) (string, error) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("XDG_DATA_HOME", dir)
-	t.Setenv("NEXUS_URL", "")
+	t.Setenv("NEXUS_SCHEDULER__URL", "")
 	cfg := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfg, []byte(doc), 0o600); err != nil {
+	if err := os.WriteFile(cfg, nest(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	root := NewRootCmd()
+	root := newRoot(t)
 	var out strings.Builder
 	root.SetOut(&out)
 	root.SetErr(&out)
