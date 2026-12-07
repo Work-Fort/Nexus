@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Take the scheduler's review screenshots (1440 and 390 wide, light and dark) into scheduler/web/e2e/screenshots"
+#MISE depends=["scheduler:release"]
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}/scheduler/web"
+
+pnpm install --frozen-lockfile
+NEXUS_SCREENS=1 pnpm exec playwright test "$@"

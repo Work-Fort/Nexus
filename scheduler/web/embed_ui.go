@@ -7,7 +7,7 @@ import "embed"
 
 // Dist holds the Vite build output. Built with:
 //
-//	mise run build:web
+//	mise run scheduler:build:web
 //	go build -tags ui
 //
 //go:embed all:dist

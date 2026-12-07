@@ -20,7 +20,7 @@ type uiManifest struct {
 }
 
 const noUI = `<!doctype html><meta charset="utf-8"><title>nexus</title>
-<p>This nexus binary was built without the web page. Build it with <code>mise run release:ui</code>.</p>
+<p>This nexus binary was built without the web page. Build it with <code>mise run scheduler:release</code>.</p>
 <p>The API is at <a href="/docs">/docs</a>.</p>
 `
 

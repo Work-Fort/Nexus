@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Remove the web page's build output and installed packages"
-set -euo pipefail
-
-rm -rf web/dist/assets web/dist/index.html web/node_modules

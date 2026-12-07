@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Scheduler unit and adapter tests only (fake machine, mock server; never a real machine)"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}"
+
+go test -p 2 -timeout 900s "$@" ./scheduler/...

@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Unit and adapter tests (fake machine, mock server; never a real machine)"
-set -euo pipefail
-
-mise exec -- go test -p 2 -timeout 900s ./...

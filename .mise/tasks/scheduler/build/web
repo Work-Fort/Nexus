@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the scheduler's web page with Vite into scheduler/web/dist (embedded by the ui build tag)"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}/scheduler/web"
+
+pnpm install --frozen-lockfile
+pnpm exec tsc --noEmit
+pnpm exec vite build

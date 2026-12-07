@@ -25,24 +25,25 @@ listen address can read what it serves.
 
 ## Build
 
-Go is pinned in `mise.toml`. Use mise so the pinned version is the one that builds:
+Go is pinned in the repository's `mise.toml`. Use mise so the pinned version is the one that builds
+(paths here and below are relative to `scheduler/`):
 
 ```
-cd <the nexus checkout>
+cd <the nexus checkout>/scheduler
 CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o ~/.local/bin/nexus .
 CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w" -o build/nexus-amdgpu-clocks ./cmd/nexus-amdgpu-clocks
 ```
 
-Or `mise run build:go`, which writes `build/nexus` and `build/nexus-amdgpu-clocks`. Those
+Or `mise run scheduler:build:go`, which writes `build/nexus` and `build/nexus-amdgpu-clocks`. Those
 binaries have no web page. `nexus-amdgpu-clocks` is the small root helper for AMD GPU clocks (see
 "GPU clocks"); it is needed only when `gpu_clocks.driver` is `amdgpu`.
 
 To build the binary with the web page inside it (the one to install on the test machine):
 
 ```
-mise run release:ui      # builds web/dist with Vite (mise run build:web), then go build -tags ui
-                         # into build/nexus, and build/nexus-amdgpu-clocks beside it
-NEXUS_VERSION=<commit sha> mise run release:ui   # to stamp the version the binary reports
+mise run scheduler:release      # builds web/dist with Vite (mise run scheduler:build:web), then go build -tags ui
+                                # into build/nexus, and build/nexus-amdgpu-clocks beside it
+NEXUS_VERSION=<commit sha> mise run scheduler:release   # to stamp the version the binary reports
 ```
 
 Node and pnpm are pinned in `mise.toml` too. Either way the binary is one static file that
@@ -1929,7 +1930,7 @@ domain or service code changes.
 
 The daemon never writes to sysfs itself. The amdgpu adapter reads `/sys` without privilege (level and
 clock tables) and runs `sudo -n <helper> ...` for every write. Build `nexus-amdgpu-clocks` (see
-Build; `mise run build:go` and `mise run release:ui` build it static), then on the machine, as root.
+Build; `mise run scheduler:build:go` and `mise run scheduler:release` build it static), then on the machine, as root.
 
 `/usr/local`, `/usr/local/libexec` and every other parent directory of the helper must be owned by root
 and not writable by anyone else (check with `namei -l /usr/local/libexec/nexus-amdgpu-clocks`);
@@ -2152,8 +2153,8 @@ peers:
 - A daemon with no peers shows no selector and no Machines link; its `machine.labels` are shown
   beside its name in the top bar.
 
-To work on the page: run a daemon, then `mise run dev:web` (Vite on port 5173, sending API
-calls to `NEXUS_URL` or the loopback daemon). `mise run lint:web` type-checks it.
+To work on the page: run a daemon, then `mise run scheduler:dev:web` (Vite on port 5173, sending API
+calls to `NEXUS_URL` or the loopback daemon). `mise run scheduler:lint:web` type-checks it.
 
 ### After a deploy
 
@@ -2597,7 +2598,7 @@ foreign unit is unchanged: the runner refuses and halts.
 
 ### Checking the page by hand
 
-The API paths the page uses are tested (`tests/e2e`), and `mise run test:web` walks through
+The API paths the page uses are tested (`tests/e2e`), and `mise run scheduler:test:web` walks through
 the page itself in Chromium with Playwright (`web/e2e/`): it builds the binary with the
 page, starts a daemon over the fake machine and the mock server, and goes through 24 steps,
 from an empty queue to a daemon restart with the page open, one that checks contrast and
@@ -3844,9 +3845,9 @@ tests/e2e/               end-to-end tests (their own module)
 ## Tests
 
 ```
-mise exec -- go test -p 2 ./...                           # about 20 seconds
-cd tests/e2e && mise exec -- go test -p 2 -count=1 ./...  # about 20 seconds
-mise run test:web                                         # the page in Chromium, about 50 seconds
+mise exec -- go test -p 2 ./...                           # from scheduler/, about 20 seconds
+mise run scheduler:test:e2e                               # tests/e2e, about 20 seconds
+mise run scheduler:test:web                               # the page in Chromium, about 50 seconds
 ```
 
 The tests never contact a test machine. A local directory stands in for it, a small Python

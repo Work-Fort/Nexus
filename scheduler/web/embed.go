@@ -5,6 +5,6 @@ package web
 
 import "embed"
 
-// Dist is empty when built without the "ui" tag. Use the dev server (mise run dev:web)
+// Dist is empty when built without the "ui" tag. Use the dev server (mise run scheduler:dev:web)
 // while working on the page; compile with -tags ui to serve the embedded build.
 var Dist embed.FS

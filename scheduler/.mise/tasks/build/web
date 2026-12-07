@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Build the web page with Vite into web/dist (embedded by the ui build tag)"
-set -euo pipefail
-
-cd web
-pnpm install --frozen-lockfile
-pnpm exec tsc --noEmit
-pnpm exec vite build

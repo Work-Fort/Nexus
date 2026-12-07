@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Scheduler end-to-end tests: the real binary as a daemon, driven over REST, CLI and MCP"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}/scheduler/tests/e2e"
+
+go test -p 2 -count=1 -timeout 1500s "$@" ./...

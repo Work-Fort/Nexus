@@ -63,7 +63,7 @@ func TestUIRoutesWithoutABuiltPage(t *testing.T) {
 	if resp, body := get(t, srv, "/ui/health"); resp.StatusCode != 503 || !strings.Contains(body, `"status":"unavailable"`) {
 		t.Errorf("health: %d %s", resp.StatusCode, body)
 	}
-	if resp, body := get(t, srv, "/ui/"); resp.StatusCode != 503 || !strings.Contains(body, "release:ui") {
+	if resp, body := get(t, srv, "/ui/"); resp.StatusCode != 503 || !strings.Contains(body, "scheduler:release") {
 		t.Errorf("page: %d %s", resp.StatusCode, body)
 	}
 }

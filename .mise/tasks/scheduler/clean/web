@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Remove the scheduler web page's build output and installed packages"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}/scheduler"
+
+rm -rf web/dist/assets web/dist/index.html web/node_modules

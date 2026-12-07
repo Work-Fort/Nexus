@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Type-check the web page"
-set -euo pipefail
-
-cd web
-pnpm install --frozen-lockfile
-pnpm exec tsc --noEmit

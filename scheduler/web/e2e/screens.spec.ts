@@ -1,5 +1,5 @@
 // Screenshots for review (the s-resource set is its own test at the end), not part of the normal suite: the GPU clocks page states at two sizes,
-// light and dark, 16 PNGs for the first sets in e2e/screenshots/ (or NEXUS_SHOTS). Run it with "mise run screens"
+// light and dark, 16 PNGs for the first sets in e2e/screenshots/ (or NEXUS_SHOTS). Run it with "mise run scheduler:screens"
 // after a UI change, then open every picture. Sets: a-pinned-running (a pinned step running, the
 // background lane and a stalled badge), b-idle (feature on, nothing running), c-job-ab (a finished
 // A/B job), e-* (a long variant

@@ -431,7 +431,7 @@ export class Daemon {
   // turns on outputs.serve (the job view's Output panel). accept takes worker leases and cluster
   // placements from 127.0.0.1; cluster is the body of a cluster block (indented YAML).
   static async create(options: { stallMinutes?: number; gpu?: boolean; fixed?: string[]; disk?: boolean; tier?: boolean; tierOff?: boolean; engine?: boolean; configEngine?: boolean; resources?: boolean; noWake?: boolean; outputs?: boolean; name?: string; peers?: { name: string; url: string; labels?: Record<string, string> }[]; peerWrite?: boolean; rpcPeriph?: boolean; rpcHead?: Daemon; labels?: Record<string, string>; builds?: boolean; accept?: boolean; cluster?: string; noModel?: boolean } = {}): Promise<Daemon> {
-    if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run release:ui" first`);
+    if (!existsSync(binary)) throw new Error(`${binary} is missing: run "mise run scheduler:release" first`);
     const d = new Daemon();
     d.dir = mkdtempSync(join(tmpdir(), "nexus-walk-")); // tmpdir() honors TMPDIR
     scratch.add(d.dir);

@@ -15,5 +15,5 @@
 /nexus-dns
 
 # Frontend build artifacts
-web/dist/
-web/node_modules/
+/web/dist/
+/web/node_modules/
