@@ -78,6 +78,13 @@ func (c WorkerConfig) poll() time.Duration {
 	return 2 * time.Second
 }
 
+func (c WorkerConfig) releaseWait() time.Duration {
+	if c.ReleaseWait > 0 {
+		return c.ReleaseWait
+	}
+	return 20 * time.Second
+}
+
 // workerStore shows the record of a job's lease on the job and keeps a write of the job from
 // replacing it.
 type workerStore struct{ domain.Store }

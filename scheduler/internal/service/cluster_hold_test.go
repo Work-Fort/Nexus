@@ -72,7 +72,7 @@ func newHoldCluster(t *testing.T, members ...func(*env)) *holdCluster {
 	h.cfg.MachineName = "head"
 	h.cfg.Policy.Cluster = &domain.ClusterSettings{Role: domain.ClusterHead, Members: []string{"m1", "m2"}, Poll: 30 * time.Millisecond, DrainMax: time.Hour}
 	h.cfg.Workers = service.WorkerConfig{Poll: 40 * time.Millisecond, Heartbeat: 100 * time.Millisecond, LeaseTTL: 600 * time.Millisecond,
-		RetryWindow: 600 * time.Millisecond, Links: map[string]string{"m1": "127.0.0.1", "m2": "127.0.0.1"}}
+		RetryWindow: 600 * time.Millisecond, ReleaseWait: 600 * time.Millisecond, Links: map[string]string{"m1": "127.0.0.1", "m2": "127.0.0.1"}}
 	h.build()
 	hc.head = h
 	return hc

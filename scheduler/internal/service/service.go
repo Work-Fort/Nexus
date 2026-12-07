@@ -114,6 +114,9 @@ type WorkerConfig struct {
 	Heartbeat, GrantWait, RetryWindow, LinkTimeout time.Duration
 	// Poll is how often the head looks at its leases (2 s when 0).
 	Poll time.Duration
+	// ReleaseWait: how long the head keeps asking a member to end a cluster hold's lease
+	// before it gives up on that member (20 s when 0).
+	ReleaseWait time.Duration
 	// Links: peer name -> its address on the link, where a worker is reached.
 	Links map[string]string
 	// WorkerPorts: peer name -> where its worker answers on the link for a cluster job, when

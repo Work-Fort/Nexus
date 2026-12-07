@@ -411,7 +411,7 @@ func (r *Runner) holdRelease(work context.Context, j *domain.Job) {
 			continue
 		}
 		wg.Go(func() {
-			deadline := time.Now().Add(20 * time.Second)
+			deadline := time.Now().Add(r.cfg.Workers.releaseWait())
 			for {
 				c, cancel := context.WithTimeout(work, 10*time.Second)
 				err := r.wk.peers.Release(c, m.Member, m.Lease)
