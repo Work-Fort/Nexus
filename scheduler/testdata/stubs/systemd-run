@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Test stand-in for systemd-run: keeps the arguments (NUL separated, so that none can be
+# confused with another) and makes the unit it was given active.
+printf '%s\0' "$@" > "$HOME/systemd-run.args"
+for a in "$@"; do
+  case "$a" in
+  --unit=*) echo active > "$HOME/unit-${a#--unit=}.service" ;;
+  esac
+done

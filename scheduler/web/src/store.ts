@@ -1,0 +1,244 @@
+import { createSignal } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
+import { duration, unitWord } from "./format";
+import { api, ApiError, type JobSummary, type PeerList, type QueueEntry, type QueueState } from "./api";
+import { viewing } from "./machine";
+
+export const [queue, setQueue] = createSignal<QueueState | null>(null);
+// The job lists are reconciled by id, so a row on the page stays the same element when the
+// data is loaded again (a drag in progress, or the keyboard focus, survives an update).
+const [lists, setLists] = createStore<{ order: QueueEntry[]; finished: JobSummary[] }>({ order: [], finished: [] });
+export const order = () => lists.order;
+export const finished = () => lists.finished;
+// How many finished jobs the History shows: ten, or what this browser's user last chose.
+// A convenience of this one viewer, so it is kept in the browser and not in the daemon.
+const HISTORY_KEY = "nexus.history";
+export const HISTORY_SHORT = 10;
+const stored = () => {
+  try {
+    const n = Number(localStorage.getItem(HISTORY_KEY));
+    return Number.isInteger(n) && n >= HISTORY_SHORT && n <= 500 ? n : HISTORY_SHORT;
+  } catch {
+    return HISTORY_SHORT;
+  }
+};
+export const [historyShown, setHistoryShownRaw] = createSignal(stored());
+export const [historyTotal, setHistoryTotal] = createSignal(0);
+export function setHistoryShown(n: number) {
+  const v = Math.max(HISTORY_SHORT, Math.min(500, n));
+  setHistoryShownRaw(v);
+  try {
+    localStorage.setItem(HISTORY_KEY, String(v));
+  } catch {
+    /* a browser without storage shows ten every time */
+  }
+  void refresh().catch(() => undefined);
+}
+export const [online, setOnline] = createSignal(true);
+// The peers of the daemon that serves this page (empty when it has none), read from that
+// daemon whichever machine is shown. The selector and the Machines screen show them.
+export const [peers, setPeers] = createSignal<PeerList | null>(null);
+
+// readOnly: the page shows a peer through a proxy that refuses writes (peers.allow_write is
+// off, or not known yet). No control that changes something is offered then: it could only
+// answer 403. The page's own machine is never read-only.
+export const readOnly = () => viewing !== "" && peers()?.allow_write !== true;
+export async function loadPeers() {
+  try {
+    setPeers(await api.peers());
+  } catch {
+    /* an older daemon has no peers route: the page then has one machine */
+  }
+}
+// seq changes whenever the queue does; views that show one job reload on it.
+export const [seq, setSeq] = createSignal(0);
+export const [now, setNow] = createSignal(Date.now());
+export const [route, setRoute] = createSignal(location.hash);
+
+export function toast(message: string, color: "success" | "error" | "info" = "info") {
+  const container = customElements.get("void-toast-container") as any;
+  container?.show({ message, color, duration: color === "error" ? 10000 : 5000, dismissable: true });
+}
+
+// waitOf finds the resource a job waits for in the queue state: the resource's name and since
+// when. Undefined when the job waits for none.
+export function waitOf(job: string | undefined): { resource: string; since: string; why: string } | undefined {
+  if (!job) return undefined;
+  for (const r of queue()?.resources ?? []) {
+    const w = r.waiting.find((x) => x.job === job);
+    if (w) return { resource: r.name, since: w.since, why: w.why };
+  }
+  return undefined;
+}
+
+// pausingWords says what a pause of the running job waits for. A tool that runs several
+// things at once is asked to finish them; the words then say how long that has taken.
+export function pausingWords(q: QueueState | null | undefined): string {
+  if (!q?.pausing) return "";
+  if (q.pausing === "tasks") {
+    const waited = q.pausing_since ? duration(Math.max(0, (now() - Date.parse(q.pausing_since)) / 1000)) : "";
+    const limit = q.pausing_limit_seconds ? ` · stopped by signal after ${duration(q.pausing_limit_seconds).replace(/ 0 s$/, "")}` : "";
+    return `pausing: waiting for running tasks to finish${waited ? ` · ${waited}` : ""}${limit}`;
+  }
+  if (q.pausing === "step") return "pausing when this step ends";
+  return `pausing after the current ${unitWord(q.progress?.report?.unit)}`;
+}
+
+// ---------- a newer build of the page ----------
+// The daemon writes the build id of the page it serves into index.html, and every queue
+// state carries the id it serves now. When they differ, a new version was deployed while
+// this page was open: the page loads itself again, once, at a moment when nothing typed
+// can be lost. If the id still differs after that reload, it says so and stops: no loop.
+export const ownBuild = document.querySelector('meta[name="nexus-ui-build"]')?.getAttribute("content") ?? "";
+// "": nothing new. Otherwise why the page has not reloaded by itself: "busy" (a dialog
+// or typed text is open; it reloads when that is gone) or "stuck" (it reloaded already).
+export const [newBuild, setNewBuild] = createSignal<"" | "busy" | "stuck">("");
+const RELOADED_FOR = "nexus.reloaded-for";
+
+function typing(): boolean {
+  if (document.querySelector("void-dialog[open]")) return true;
+  for (const el of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input:not([type]), input[type='text'], input[type='number']"))
+    if (!el.readOnly && !el.disabled && el.value.trim() !== "") return true;
+  return false;
+}
+
+let waiting: ReturnType<typeof setInterval> | undefined;
+function checkBuild(serving: string | undefined) {
+  if (!serving || !ownBuild || serving === ownBuild) {
+    if (newBuild() !== "" && serving === ownBuild) setNewBuild("");
+    return;
+  }
+  let reloadedFor = "";
+  try {
+    reloadedFor = sessionStorage.getItem(RELOADED_FOR) ?? "";
+  } catch {
+    reloadedFor = serving; // without storage a loop cannot be ruled out: do not reload by itself
+  }
+  if (reloadedFor === serving) return void setNewBuild("stuck");
+  const go = () => {
+    if (typing()) return false;
+    try {
+      sessionStorage.setItem(RELOADED_FOR, serving);
+    } catch {
+      return false;
+    }
+    location.reload(); // the address, with its #/route, stays
+    return true;
+  };
+  if (go()) return;
+  setNewBuild("busy");
+  waiting ??= setInterval(() => {
+    if (go()) clearInterval(waiting);
+  }, 500);
+}
+
+export function reloadNow() {
+  location.reload();
+}
+
+// act runs one action and reports a failure as a toast.
+export async function act<T>(what: string, fn: () => Promise<T>): Promise<T | undefined> {
+  try {
+    const out = await fn();
+    await refresh().catch(() => undefined);
+    return out;
+  } catch (e) {
+    const err = e as ApiError;
+    toast(`${what}: ${[err.message, ...(err.problems ?? [])].join("; ")}`, "error");
+    return undefined;
+  }
+}
+
+let newest = 0;
+let newestLists = 0;
+// false until the pending order and the history have been loaded once: the page shows the
+// queue as soon as the queue state is in, and these two panels say "loading" until then.
+export const [listsReady, setListsReady] = createSignal(false);
+
+// refresh loads the queue state, the pending order and the history at once. The page is
+// painted from the queue state alone, as soon as it arrives; the two lists fill in when they
+// are in and never hold the first paint back. The returned promise ends when all three are in.
+export async function refresh() {
+  const limit = historyShown();
+  const ordered = api.order();
+  const done = api.finished(limit);
+  ordered.catch(() => undefined); // an unread failure is reported by the await below
+  done.catch(() => undefined);
+  const q = await api.queue();
+  // Two loads can be under way at once (an action's own, and the one that follows the
+  // queue). An answer older than what is already shown is dropped, or it would put a
+  // stale picture over a newer one and leave it there until the next change.
+  const current = q.seq >= newest;
+  if (current) {
+    newest = q.seq;
+    // a peer serves its own build of the page, not the one this page runs: nothing to compare
+    if (!viewing) checkBuild(q.ui_build);
+    setQueue(q);
+    setSeq(q.seq);
+    setOnline(true);
+  }
+  const [o, f] = await Promise.all([ordered, done]);
+  if (q.seq >= newestLists) {
+    newestLists = q.seq;
+    setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
+    setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));
+    setHistoryTotal(f.total ?? (f.jobs ?? []).length);
+    setListsReady(true);
+  }
+  return Math.max(q.seq, newest);
+}
+
+// follow keeps the page current: load everything, then wait on the change endpoint. The wait
+// is a long poll that holds one connection (a browser allows six to one address, shared by
+// all its tabs). A tab that is not shown therefore lets go of it, and loads everything again
+// when it is shown, so tabs left open in the background do not use the connections up.
+export function follow() {
+  const stop = new AbortController();
+  let poll: AbortController | null = null;
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const shown = () =>
+    new Promise<void>((done) => {
+      const on = () => {
+        if (!document.hidden) {
+          document.removeEventListener("visibilitychange", on);
+          done();
+        }
+      };
+      document.addEventListener("visibilitychange", on);
+    });
+  const onVisibility = () => document.hidden && poll?.abort();
+  document.addEventListener("visibilitychange", onVisibility);
+  (async () => {
+    while (!stop.signal.aborted) {
+      poll = null;
+      try {
+        if (document.hidden) await Promise.race([shown(), new Promise((r) => stop.signal.addEventListener("abort", r))]);
+        if (stop.signal.aborted) return;
+        const at = await refresh();
+        if (document.hidden) continue;
+        poll = new AbortController();
+        const cancel = () => poll?.abort();
+        stop.signal.addEventListener("abort", cancel);
+        try {
+          await api.changes(at, poll.signal);
+        } finally {
+          stop.signal.removeEventListener("abort", cancel);
+        }
+      } catch {
+        if (stop.signal.aborted) return;
+        if (poll?.signal.aborted) continue; // the tab was hidden: wait until it is shown
+        setOnline(false);
+        await sleep(3000);
+      }
+    }
+  })();
+  const tick = setInterval(() => setNow(Date.now()), 1000);
+  const onHash = () => setRoute(location.hash);
+  window.addEventListener("hashchange", onHash);
+  return () => {
+    stop.abort();
+    clearInterval(tick);
+    window.removeEventListener("hashchange", onHash);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+}

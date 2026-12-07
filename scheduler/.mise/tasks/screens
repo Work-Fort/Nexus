@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Take the review screenshots (GPU clocks page states, 1440 and 390 wide, light and dark) into web/e2e/screenshots"
+#MISE depends=["release:ui"]
+set -euo pipefail
+
+cd web
+pnpm install --frozen-lockfile
+NEXUS_SCREENS=1 pnpm exec playwright test "$@"

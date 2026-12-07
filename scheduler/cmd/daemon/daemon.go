@@ -1,0 +1,550 @@
+// Package daemon is the "nexus daemon" subcommand: the runner, the REST API and the MCP
+// endpoint in one process, meant to run as a systemd user service.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	api "nexus/internal/client"
+	"nexus/internal/infra/gitfetch"
+	"nexus/internal/infra/gpu/amdgpu"
+	gpufake "nexus/internal/infra/gpu/fake"
+	gpunone "nexus/internal/infra/gpu/none"
+	"nexus/internal/infra/ramdisk"
+	"nexus/internal/infra/workspace"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"nexus/internal/config"
+	"nexus/internal/docfile"
+	"nexus/internal/domain"
+	"nexus/internal/infra/celexpr"
+	"nexus/internal/infra/gufo"
+	"nexus/internal/infra/httpapi"
+	"nexus/internal/infra/machine"
+	mcpapi "nexus/internal/infra/mcp"
+	"nexus/internal/infra/metrics"
+	"nexus/internal/infra/netprobe"
+	"nexus/internal/infra/notify"
+	"nexus/internal/infra/peerclient"
+	"nexus/internal/infra/results"
+	"nexus/internal/infra/sqlite"
+	"nexus/internal/infra/steprun"
+	"nexus/internal/service"
+	"nexus/web"
+)
+
+// NewCmd returns the daemon subcommand. load yields the configuration and its path.
+func NewCmd(version string, load func() (*config.Config, string, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:   "daemon",
+		Short: "Run the queue: the runner, the REST API and the MCP endpoint",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, path, err := load()
+			if err != nil {
+				return err
+			}
+			if err := cfg.Validate(path); err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return Run(watchParentFromEnv(ctx), cfg, version)
+		},
+	}
+}
+
+func logger(level string) *slog.Logger {
+	var lv slog.Level
+	if err := lv.UnmarshalText([]byte(level)); err != nil {
+		lv = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
+}
+
+// listenAll binds every listen address, in order. An address may not exist yet when the
+// service starts (a VPN or a late interface), so "cannot assign requested address" is retried
+// with a growing pause; every address must be up within wait of the start. Any other error,
+// such as a port in use, fails at once. When one address fails, the ones already bound are
+// closed and the error names the address.
+func listenAll(ctx context.Context, addrs []string, bind func(addr string) (net.Listener, error), wait, pause time.Duration, log *slog.Logger) ([]net.Listener, error) {
+	deadline := time.Now().Add(wait)
+	lns := make([]net.Listener, 0, len(addrs))
+	for _, addr := range addrs {
+		ln, err := listenWith(ctx, func() (net.Listener, error) { return bind(addr) }, addr, time.Until(deadline), pause, log)
+		if err != nil {
+			for _, l := range lns {
+				_ = l.Close()
+			}
+			return nil, err
+		}
+		lns = append(lns, ln)
+	}
+	return lns, nil
+}
+
+// buildWorkspaces is the workspace root of builds (nil without builds). On the fake machine a
+// file in its directory says whether the root counts as a RAM disk.
+func buildWorkspaces(cfg *config.Config) domain.BuildWorkspaces {
+	b := cfg.BuildSettings()
+	if b == nil {
+		return nil
+	}
+	isRAM := ramdisk.IsTmpfs
+	if cfg.Machine.Kind == "fake" {
+		isRAM = machine.FakeIsRAM(cfg.Machine.FakeRoot)
+	}
+	return &workspace.Root{Dir: b.WorkspaceRoot, IsRAMFunc: isRAM}
+}
+
+func bindTCP(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
+
+// serveAll serves srv on every listener. The channel receives each Serve's return.
+func serveAll(srv *http.Server, lns []net.Listener) <-chan error {
+	errs := make(chan error, len(lns))
+	for _, ln := range lns {
+		go func() { errs <- srv.Serve(ln) }()
+	}
+	return errs
+}
+
+func listenWith(ctx context.Context, bind func() (net.Listener, error), addr string, wait, pause time.Duration, log *slog.Logger) (net.Listener, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		ln, err := bind()
+		if err == nil {
+			return ln, nil
+		}
+		if !errors.Is(err, syscall.EADDRNOTAVAIL) || time.Now().After(deadline) {
+			return nil, fmt.Errorf("listen on %s: %w", addr, err)
+		}
+		log.Info("the listen address is not up yet; waiting", "listen", addr, "retry_in", pause.String())
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("listen on %s: stopped while waiting for the address", addr)
+		case <-time.After(pause):
+		}
+		if pause *= 2; pause > 15*time.Second {
+			pause = 15 * time.Second
+		}
+	}
+}
+
+// Run starts every subsystem and blocks until ctx is cancelled or the HTTP server fails.
+// Exported so tests can call it with a cancellable context.
+func Run(ctx context.Context, cfg *config.Config, version string) error {
+	log := logger(cfg.LogLevel)
+	slog.SetDefault(log)
+	ctx, stopDaemon := context.WithCancel(ctx)
+	defer stopDaemon()
+
+	// How steps are started decides whether a restart of this daemon interrupts a job.
+	var steps domain.StepRunner = steprun.Runner{}
+	launch := cfg.Runner.StepLaunch
+	if launch == "auto" {
+		launch = "detached"
+		if steprun.SystemdAvailable(ctx) {
+			launch = "systemd"
+		}
+	}
+	if launch != "child" {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("find this program for the step supervisor: %w", err)
+		}
+		if launch == "systemd" && !steprun.SystemdAvailable(ctx) {
+			return errors.New("runner.step_launch is systemd, but no systemd user manager answers")
+		}
+		steps = steprun.NewDetached(exe, launch == "systemd")
+	}
+	if cfg.Builds != nil && launch != "systemd" {
+		log.Warn("builds run without systemd units (runner.step_launch is " + launch + "): their memory claims and CPU and IO weights are not enforced, only counted")
+	}
+
+	if err := os.MkdirAll(filepath.Dir(cfg.DB), 0o700); err != nil {
+		return fmt.Errorf("create data directory: %w", err)
+	}
+	// One daemon per database. The kernel drops the lock when its holder dies, so a stale
+	// lock file never blocks a start.
+	lock, err := os.OpenFile(cfg.DB+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open lock file: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.New("another nexus daemon is using this database")
+	}
+	_ = lock.Truncate(0)
+	_, _ = lock.WriteAt([]byte(fmt.Sprintf("%d\n", os.Getpid())), 0)
+
+	store, err := sqlite.Open(cfg.DB)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	var mach domain.Machine
+	shell := machine.ShellConfig{Wrapper: cfg.Machine.SSHWrapper, Unit: cfg.Machine.Unit, Backup: cfg.Machine.Backup,
+		Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout}
+	switch cfg.Machine.Kind {
+	case "fake":
+		mach, err = machine.NewFake(cfg.Machine.FakeRoot)
+	case "ssh":
+		mach, err = machine.NewSSH(shell)
+	default:
+		mach, err = machine.NewLocal(shell)
+	}
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+
+	// The GPU clocks adapter is chosen here, once; nothing else names a driver.
+	var gpuc domain.GPUClocker = gpunone.Adapter{}
+	switch cfg.GPUClocks.Driver {
+	case "amdgpu":
+		sh, ok := mach.(*machine.Shell)
+		if !ok {
+			return errors.New("config: gpu_clocks.driver amdgpu needs machine.kind local or ssh")
+		}
+		gpuc = amdgpu.New(sh, amdgpu.Config{Device: cfg.GPUClocks.Amdgpu.Device, Helper: cfg.GPUClocks.Amdgpu.Helper, Sudo: cfg.GPUClocks.Amdgpu.Sudo, FixedDomains: cfg.GPUClocks.Amdgpu.FixedDomains})
+	case "fake":
+		gpuc = gpufake.New(filepath.Join(cfg.Machine.FakeRoot, "gpu"))
+	}
+
+	var deliver domain.Notifier = notify.Discard{}
+	switch {
+	case cfg.Ntfy.SinkFile != "":
+		deliver = notify.NewSink(cfg.Ntfy.SinkFile)
+	case cfg.NtfyURL() != "":
+		deliver = notify.NewNtfy(cfg.NtfyURL(), api.Transport())
+	default:
+		log.Warn("no ntfy URL configured (ntfy.url_file or ntfy.url): nothing will be posted")
+	}
+	if _, none := deliver.(notify.Discard); !none {
+		deliver = notify.Stamp(deliver, cfg.Machine.Name)
+	}
+	outbox := notify.NewOutbox(store.DB(), deliver, log)
+	meter := metrics.New(version)
+	outbox.Observe = meter.Notification
+
+	// The page's build id: a hash of the embedded files. NEXUS_UI_BUILD replaces it;
+	// that is for the page's own tests, which need one binary to stand for two builds.
+	var uiFS fs.FS
+	uiBuild := ""
+	if sub, err := fs.Sub(web.Dist, "dist"); err == nil {
+		if uiBuild = httpapi.UIBuild(sub); uiBuild != "" {
+			uiFS = sub
+		}
+	}
+	if v := os.Getenv("NEXUS_UI_BUILD"); v != "" {
+		if uiBuild != "" && httpapi.ValidUIBuild(v) {
+			uiBuild = v
+			log.Warn("NEXUS_UI_BUILD is set: the page's build id is taken from it, not from the embedded files (this is for the page's tests; unset it on a real machine)", "ui_build", v)
+		} else {
+			log.Warn("NEXUS_UI_BUILD is set but not used (no page is built in, or the value is not an id)")
+		}
+	}
+	exprs, err := celexpr.New(cfg.ExprLimits())
+	if err != nil {
+		return err
+	}
+	if err := cfg.CheckExpressions(exprs); err != nil {
+		return err
+	}
+	policy := cfg.Policy()
+	policy.Exprs = exprs
+	svc, runner := service.New(service.Config{
+		UIBuild: uiBuild, Exprs: exprs,
+		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
+		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
+		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
+		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, MachineName: cfg.Machine.Name, MachineLabels: cfg.Machine.Labels, NoAdoptUnlabeled: !cfg.AdoptsUnlabeled(), BaselineUnmanaged: !cfg.ManagesBaseline(), NoModelServer: cfg.NoModelServer(),
+		GPUSettle: cfg.GPUClocks.SettleSeconds,
+		GPUVerify: time.Duration(cfg.GPUClocks.VerifySeconds) * time.Second,
+		Usage: service.UsageConfig{Kinds: cfg.UsageToolKinds(), Location: usageZone(cfg.Usage.Timezone),
+			EnergySample:  time.Duration(cfg.Usage.EnergySampleMinutes) * time.Minute,
+			EnergyTimeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS+5) * time.Second,
+			IdleAlert:     time.Duration(cfg.Usage.IdleAlertMinutes) * time.Minute, Heartbeat: time.Duration(cfg.Usage.HeartbeatSeconds) * time.Second},
+		Outputs:       outputsConfig(cfg),
+		Workers:       workerConfig(cfg),
+		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
+	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
+		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg), TierPeers: tierPeerLine(cfg), Cluster: clusterLine(cfg),
+		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}})
+	svc.SetStopHook(stopDaemon)
+	seedStates(ctx, svc, cfg.States.SeedDir, log)
+
+	mux := http.NewServeMux()
+	httpapi.Register(mux, svc, store, version)
+	mcpHandler := mcpapi.NewHandler(svc, version)
+	peers := make([]httpapi.Peer, len(cfg.Peers.List))
+	for i, p := range cfg.Peers.List {
+		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
+	}
+	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(), cfg.Machine.Name)
+	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, stdResolver{}, nil, func(name string, err error) {
+		log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
+	})
+	if err != nil { // Validate has checked them
+		return err
+	}
+	httpapi.RegisterWorker(mux, svc, accept)
+	httpapi.RegisterCluster(mux, svc, accept)
+	intake := httpapi.IntakeFrom{}
+	for _, a := range cfg.DiskSettings().Tiering.AcceptInto {
+		l, err := domain.NewAllowlist(a.From, stdResolver{}, nil, func(name string, err error) {
+			log.Warn("a name in disk.tiering.accept_into's from did not resolve: a call from its address is refused", "peer", a.Peer, "name", name, "error", err)
+		})
+		if err != nil { // Validate has checked them
+			return err
+		}
+		intake[a.Peer] = l
+	}
+	httpapi.RegisterTier(mux, svc, accept, intake)
+	mux.Handle("/mcp", mcpHandler)
+	if cfg.MetricsEnabled() {
+		mux.Handle("GET /metrics", meter.Handler(svc))
+	}
+	if uiFS != nil {
+		httpapi.RegisterUI(mux, uiFS, uiBuild)
+	} else {
+		httpapi.RegisterUI(mux, web.Dist, "") // built without the page
+	}
+
+	lns, err := listenAll(ctx, cfg.Listen, bindTCP, cfg.ListenWait, time.Second, log)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler:           httpapi.WithMiddleware(httpapi.ClusterReads(mux, svc), log),
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	srvErr := serveAll(srv, lns)
+	bound := make([]string, len(lns))
+	for i, ln := range lns {
+		bound[i] = ln.Addr().String()
+	}
+	log.Info("nexus daemon started", "listen", strings.Join(bound, ","), "version", version, "machine", cfg.Machine.Kind, "step_launch", launch)
+
+	// Each subsystem gets its own context so the shutdown can be ordered.
+	outboxCtx, outboxCancel := context.WithCancel(context.Background())
+	defer outboxCancel()
+	outboxDone := make(chan struct{})
+	go func() { outbox.Run(outboxCtx, time.Minute); close(outboxDone) }()
+
+	runnerCtx, runnerCancel := context.WithCancel(context.Background())
+	defer runnerCancel()
+	runnerDone := make(chan struct{})
+	go func() { runner.Run(runnerCtx); close(runnerDone) }()
+	svc.StartReadings(runnerCtx) // the machine reads the status shows, made in the background
+
+	// Start-up (migrations, API schemas) leaves garbage behind; hand it back to the system
+	// once, so the idle daemon stays small.
+	debug.FreeOSMemory()
+
+	select {
+	case <-ctx.Done():
+	case err := <-srvErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("http server failed", "error", err)
+		}
+	}
+	log.Info("shutting down", "running_step", map[bool]string{true: "left running for the next daemon", false: "stopped, then the baseline is restored"}[steps.Detached()])
+
+	// 0. End the long polls (a page left open holds one all the time). 1. Drain HTTP.
+	// 2. Close MCP sessions. 3. Stop the runner and wait for its restore.
+	// 4. Deliver what is left in the outbox. 5. The store closes via defer.
+	svc.StopWaiting()
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := srv.Shutdown(httpCtx); err != nil {
+		log.Error("http shutdown", "error", err)
+	}
+	if err := mcpHandler.Shutdown(httpCtx); err != nil {
+		log.Error("mcp shutdown", "error", err)
+	}
+	httpCancel()
+	runnerCancel()
+	t := time.NewTimer(cfg.Runner.ShutdownTimeout)
+	defer t.Stop()
+	select {
+	case <-runnerDone:
+	case <-t.C:
+		log.Warn("shutdown timeout waiting for the runner")
+	}
+	// The readings use the store too: wait for them (the runner's context ended them) before
+	// the store closes. They are bounded by the same timer.
+	readingsDone := make(chan struct{})
+	go func() { svc.WaitReadings(); close(readingsDone) }()
+	select {
+	case <-readingsDone:
+	case <-t.C:
+		log.Warn("shutdown timeout waiting for the readings")
+	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	outbox.Flush(flushCtx)
+	flushCancel()
+	outboxCancel()
+	<-outboxDone
+	log.Info("nexus daemon stopped")
+	return nil
+}
+
+// seedStates brings the states of the seed files into the database. A seed only adds:
+// what was changed or removed through the API stays as it is. A file that cannot be used
+// is reported and skipped; the daemon starts all the same.
+func seedStates(ctx context.Context, svc *service.Service, dir string, log *slog.Logger) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return // no seed directory: nothing to seed
+	}
+	for _, e := range entries {
+		ext := filepath.Ext(e.Name())
+		if e.IsDir() || (ext != ".yaml" && ext != ".yml" && ext != ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			log.Error("seed file not read", "file", e.Name())
+			continue
+		}
+		doc, err := docfile.ToJSON(raw)
+		if err != nil {
+			log.Error("seed file not used", "file", e.Name(), "error", err)
+			continue
+		}
+		res, err := svc.ImportStates(ctx, doc, false, "seed")
+		if err != nil {
+			problems, _ := service.IsValidation(err)
+			log.Error("seed file not used", "file", e.Name(), "problems", strings.Join(problems, "; "))
+			continue
+		}
+		made := 0
+		for _, s := range res.States {
+			if s.Outcome == "created" || s.Outcome == "updated" {
+				made++
+			}
+		}
+		log.Info("seed file applied", "file", e.Name(), "states", len(res.States), "created_or_updated", made, "default", res.Default)
+	}
+}
+
+// usageZone loads usage.timezone (checked at load: UTC when it cannot be loaded here).
+func usageZone(name string) *time.Location {
+	if name == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// energyMeter builds the energy meter from usage.energy_probe: nil (no energy is recorded)
+// when it is empty or the machine adapter cannot run a program for its output.
+func energyMeter(cfg *config.Config, mach domain.Machine, log *slog.Logger) domain.EnergyMeter {
+	if len(cfg.Usage.EnergyProbe) == 0 {
+		return nil
+	}
+	cmd, ok := mach.(domain.CommandOutput)
+	if !ok {
+		log.Warn("usage.energy_probe is set but the machine adapter cannot run it: no energy is recorded")
+		return nil
+	}
+	return machine.EnergyProbe{Cmd: cmd, Argv: cfg.Usage.EnergyProbe, Timeout: time.Duration(cfg.Usage.EnergyProbeTimeoutS) * time.Second}
+}
+
+// outputsConfig is the outputs block as the service takes it.
+func outputsConfig(cfg *config.Config) service.OutputsConfig {
+	b, tail, followers, idle := cfg.OutputLimits()
+	return service.OutputsConfig{Serve: cfg.Outputs.Serve, MaxReadBytes: b, MaxTailLines: tail, MaxFollowers: followers, FollowIdle: idle}
+}
+
+// workerConfig is the timing of a lease and the peers' link addresses.
+func workerConfig(cfg *config.Config) service.WorkerConfig {
+	l := cfg.Peers.Lease
+	links := map[string]string{}
+	var names []string
+	peerLabels := map[string]map[string]string{}
+	ports := map[string]int{}
+	for _, p := range cfg.Peers.List {
+		if p.WorkerPort > 0 {
+			ports[p.Name] = p.WorkerPort
+		}
+		names = append(names, p.Name)
+		peerLabels[p.Name] = p.Labels
+		if p.Link != "" {
+			links[p.Name] = p.Link
+		}
+	}
+	return service.WorkerConfig{PeerNames: names, PeerLabels: peerLabels, LeaseTTL: l.TTL(), Heartbeat: l.Heartbeat(), GrantWait: l.GrantWait(), RetryWindow: l.RetryWindow(), LinkTimeout: l.LinkTimeout(), Links: links, WorkerPorts: ports}
+}
+
+// peerLine is the head's line to the peripherals' daemons, nil when none is configured.
+func peerLine(cfg *config.Config) domain.WorkerPeers {
+	if len(cfg.Peers.List) == 0 {
+		return nil
+	}
+	urls := map[string]string{}
+	for _, p := range cfg.Peers.List {
+		urls[p.Name] = p.URL
+	}
+	return peerclient.New(urls, api.Transport())
+}
+
+// clusterLine is a cluster head's line to its members, nil on a machine that is not a head.
+func clusterLine(cfg *config.Config) domain.ClusterPeers {
+	if !cfg.ClusterSettings().Head() {
+		return nil
+	}
+	urls := map[string]string{}
+	for _, p := range cfg.Peers.List {
+		urls[p.Name] = p.URL
+	}
+	return peerclient.New(urls, api.Transport())
+}
+
+// tierPeerLine is the line to the peers' models: for a peer source, cold storage on a peer, and
+// the peers whose retires this machine takes (it copies from them); nil when none is configured.
+func tierPeerLine(cfg *config.Config) domain.TierPeers {
+	t := cfg.Disk.Tiering
+	if len(t.Sources) == 0 && t.Cold.Peer == "" && len(t.AcceptInto) == 0 {
+		return nil
+	}
+	urls := map[string]string{}
+	for _, p := range cfg.Peers.List {
+		urls[p.Name] = p.URL
+	}
+	return peerclient.New(urls, api.Transport())
+}
+
+// stdResolver looks host names up with Go's standard resolver.
+type stdResolver struct{}
+
+func (stdResolver) Lookup(ctx context.Context, host string) ([]string, error) {
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.IP.String())
+	}
+	return out, nil
+}

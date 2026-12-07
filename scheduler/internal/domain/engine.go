@@ -1,0 +1,640 @@
+package domain
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// A model-server engine other than the baseline's: a job-scoped server that runs while the
+// baseline model server is stopped, as a transient unit of the machine's service manager.
+// The engine's name is a value of the job document and of the configuration; the code
+// around it knows no vendor beyond that string.
+
+// EngineLlamaServer is the name the starter configuration gives its flags-driven engine,
+// and the server whose command line an engine with params "flags" runs unless the
+// configuration names another (see DefaultEngineCommand).
+const EngineLlamaServer = "llama-server"
+
+// DefaultEngineCommand is the command an engine with params "flags" runs after the image
+// unless the configuration says otherwise; {port} is the container port.
+var DefaultEngineCommand = []string{"llama-server", "--host", "0.0.0.0", "--port", "{port}", "--no-webui"}
+
+// EngineSettings is the configuration of one engine (the config's engines block).
+type EngineSettings struct {
+	// Name is the name a job's server.engine gives (lower case, digits and dashes).
+	Name string
+	// Params says how a job's settings reach the server: "flags" (the default) puts the
+	// job's flags on the command line, "env" turns the job's env into -e NAME=value,
+	// "config_file" renders the job's config into a file the server reads.
+	Params string
+	// Command is what the container runs after the image, one word each, {port} for the
+	// container port. Empty: for params "flags" DefaultEngineCommand, for "env" nothing
+	// (the image's own entry point).
+	Command []string
+	// Unit is the name of the transient unit the engine runs as (a ".service" suffix is
+	// added when it has none).
+	Unit string
+	// ImageName is the local repository of the engine's image; a job names the tag.
+	ImageName string
+	// ModelsRootHost is the host directory with the models, mounted read-only at
+	// ContainerModels. A job's model paths are relative to it.
+	ModelsRootHost  string
+	ContainerModels string
+	ContainerPort   int
+	// Publish: the -p arguments (host:container port mappings), Devices: the --device
+	// arguments, ExtraRunArgs: further arguments of "podman run", each one a word.
+	Publish      []string
+	Devices      []string
+	ExtraRunArgs []string
+	// HealthPath is the path that answers 200 when the engine is ready (503 while it loads).
+	HealthPath    string
+	HealthTimeout time.Duration
+	// StopTimeoutS: seconds a container gets to stop on SIGTERM before SIGKILL (default 30,
+	// 1 to 600). ContainerPrefix starts the names of its containers (default
+	// "nexus-engine"); see engine_container.go.
+	StopTimeoutS    int
+	ContainerPrefix string
+	// AllowedFlags: the flags a job may set. ModelFlags: those of them whose value is a
+	// model path relative to ModelsRootHost.
+	AllowedFlags []string
+	ModelFlags   []string
+	// FlagRanges: for a flag of AllowedFlags, the inclusive range [low, high] of its integer
+	// value. A flag with a range takes an integer in it and nothing else.
+	FlagRanges map[string][2]int
+	// AllowedEnv: for params "env", the variables a job may set and the rule for each
+	// value. ForbiddenEnvNames are refused whatever the rules say (a trailing * makes an
+	// entry a prefix). EnvPathVars are variables whose value is a path relative to the job's
+	// models dir, joined under ContainerModels; they need no rule.
+	AllowedEnv        map[string]EnvRule
+	ForbiddenEnvNames []string
+	EnvPathVars       []string
+	// ConfigFile, for params "config_file": where the engine reads its settings in the
+	// container. ConfigBase is the operator's defaults, which a job's config is merged over.
+	// AllowedConfig maps dotted path patterns ("models.*.max-num-seqs"; a "*" is one segment)
+	// to the rule of the value at each path a job may set. ConfigPathKeys are path patterns
+	// whose value is a path relative to the job's models dir, joined under ContainerModels.
+	ConfigFile     *ConfigFile
+	ConfigBase     map[string]any
+	AllowedConfig  map[string]EnvRule
+	ConfigPathKeys []string
+	// ModelsMount says what is mounted at ContainerModels: "root" (the default) is the whole
+	// models root, "job_dir" the one directory the job names with models_dir. ExtraMounts
+	// (job_dir only) mount more of that directory elsewhere in the container.
+	ModelsMount string
+	ExtraMounts []ExtraMount
+	// Role is "" for an engine of the queue's jobs and EngineRoleWorker for the worker part
+	// of a job that runs on two machines: only a peer's lease starts it, and its health is a
+	// TCP connection to HealthPort (default ContainerPort) unless HealthPath is set.
+	Role       string
+	HealthPort int
+	// Worker, on an engine of the queue's jobs, says where its worker runs (see worker.go).
+	Worker *WorkerLink
+}
+
+func (e *EngineSettings) rangeOf(name string) ([2]int, bool) {
+	if e == nil {
+		return [2]int{}, false
+	}
+	r, ok := e.FlagRanges[name]
+	return r, ok
+}
+
+// UnitName is the unit's name with its ".service" suffix.
+func (e *EngineSettings) UnitName() string {
+	if strings.HasSuffix(e.Unit, ".service") {
+		return e.Unit
+	}
+	return e.Unit + ".service"
+}
+
+// EngineUnit returns the unit name an engine's journal and service are known by, or "".
+func (p *Policy) EngineUnit(name string) string {
+	if e := p.Engine(name); e != nil {
+		return e.UnitName()
+	}
+	return ""
+}
+
+// Engine returns the settings of the engine called name, or nil when it is not configured.
+func (p *Policy) Engine(name string) *EngineSettings {
+	if p == nil || p.Engines == nil {
+		return nil
+	}
+	return p.Engines[name]
+}
+
+// EngineRun is what the machine is asked to start: a unit name and the command line of the
+// process it runs. It is plain data; the machine adapter decides how a unit is started.
+type EngineRun struct {
+	Unit string
+	Argv []string
+	// Container is the name the command gives its container, StopTimeoutS how long the
+	// container gets to stop: the adapter has the unit remove the container when the unit
+	// ends, however it ends.
+	Container    string
+	StopTimeoutS int
+}
+
+// DirCheck is what the machine says of a directory under a root: whether it exists as a
+// directory and whether its real path (symbolic links followed) lies inside the root's.
+type DirCheck struct {
+	Exists bool
+	Inside bool
+}
+
+// EngineControl starts and stops the engine's unit on the test machine.
+type EngineControl interface {
+	// CheckDirs looks at the directories rels (clean paths relative to root) and answers one
+	// DirCheck each, in order. It only reads.
+	CheckDirs(ctx context.Context, root string, rels []string) ([]DirCheck, error)
+	// StartEngine starts the unit with the command line. It does not wait for the server.
+	StartEngine(ctx context.Context, run EngineRun) error
+	// EngineLog reads the end of the engine's output: the last tail lines (at most
+	// maxBytes) of the unit's journal for its present run, or of the container's own log
+	// when the journal has none. container may be empty. It only reads.
+	EngineLog(ctx context.Context, unit, container string, tail int, maxBytes int64) ([]byte, error)
+	// WriteFile writes a regular file on the machine at an absolute path: the directory is made,
+	// the file is written whole and renamed into place (a reader never sees half of it) and is
+	// readable by everyone. It is how an engine's rendered config file gets to the machine.
+	WriteFile(ctx context.Context, path string, data []byte) error
+	// StopEngine stops the unit and waits for it; a unit that is not there is not an error.
+	StopEngine(ctx context.Context, unit string) error
+	// EngineActive reports whether the unit is running or still going down.
+	EngineActive(ctx context.Context, unit string) (bool, error)
+	// Containers lists every container on the machine, running or not, with the engine
+	// labels. The caller picks the ones that are the queue's (Policy.SplitContainers).
+	Containers(ctx context.Context) ([]EngineContainer, error)
+	// StopContainer stops the container, giving it timeoutS seconds on SIGTERM before
+	// SIGKILL; a container that is not there is not an error.
+	StopContainer(ctx context.Context, name string, timeoutS int) error
+	// RemoveContainer removes the container, killing it first if it runs (podman rm -f); a
+	// container that is not there is not an error.
+	RemoveContainer(ctx context.Context, name string) error
+}
+
+var (
+	engineTagRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	engineFlagRE = regexp.MustCompile(`^-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}$`)
+	intRE        = regexp.MustCompile(`^[0-9]{1,9}$`)
+	numberRE     = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+	modelSegRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]*$`)
+	engineUnitRE = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,80}$`)
+)
+
+// forbiddenEngineFlags are flags no job may set and no configuration may allow: the ones
+// the daemon fixes, and every one that names a file or a download outside the models root.
+var forbiddenEngineFlags = []string{
+	"--host", "--port", "--path", "--api-prefix", "--api-key", "--api-key-file", "--log-file", "--log-prefix",
+	"--slot-save-path", "--media-path", "--models-dir", "--models-preset", "--models-max",
+	"--mmproj", "-mm", "--mmproj-url", "-mmu", "--lora", "--lora-scaled", "--control-vector",
+	"--control-vector-scaled", "--chat-template-file", "--grammar-file", "--json-schema-file",
+	"--system-prompt-file", "--ssl-key-file", "--ssl-cert-file", "--prompt-cache", "--model-url", "-mu",
+	"--docker-repo", "-dr", "--webui-config-file", "--no-webui", "--webui", "--tools", "--override-kv",
+	"--rpc", "--dump-kv-cache", "--offline",
+}
+
+// ForbiddenEngineFlag reports whether a flag is one no job may set (see forbiddenEngineFlags);
+// every Hugging Face flag (--hf-*, -hf*) is among them.
+func ForbiddenEngineFlag(name string) bool {
+	if strings.HasPrefix(name, "--hf") || strings.HasPrefix(name, "-hf") {
+		return true
+	}
+	return contains(forbiddenEngineFlags, name)
+}
+
+// ValidEngineUnit reports whether s can be the name of the engine's unit (with or without
+// ".service").
+func ValidEngineUnit(s string) bool {
+	return engineUnitRE.MatchString(s) && !strings.HasSuffix(s, ".")
+}
+
+// ValidEngineFlagName reports whether s looks like a flag: one or two dashes and a name.
+func ValidEngineFlagName(s string) bool { return engineFlagRE.MatchString(s) }
+
+// ValidModelRel reports whether s is a clean path relative to the models root: segments of
+// letters, digits and "_.+-" that start with a letter or a digit, joined by single slashes.
+// Absolute paths, "..", ".", empty segments (a//b, a trailing slash) and the empty string
+// are refused.
+func ValidModelRel(s string) bool {
+	if s == "" || len(s) > 200 {
+		return false
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if !modelSegRE.MatchString(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+// Validate checks the settings as the configuration file gives them.
+func (e *EngineSettings) Validate() error {
+	switch {
+	case !ValidEngineUnit(e.Unit):
+		return fmt.Errorf("unit: a unit name such as nexus-llama-server")
+	case !ValidImageName(e.ImageName):
+		return fmt.Errorf("image_name: a repository name such as localhost/llamacpp-image, without a tag")
+	case e.ModelsRootHost == "" || !strings.HasPrefix(e.ModelsRootHost, "/") || strings.ContainsAny(e.ModelsRootHost, ":\x00\n"):
+		return fmt.Errorf("models_root_host: an absolute path (or one that starts with ~/), without ':'")
+	case !strings.HasPrefix(e.ContainerModels, "/") || !cPathRE.MatchString(e.ContainerModels):
+		return fmt.Errorf("container_models: an absolute path in the container")
+	case e.ContainerPort < 1 || e.ContainerPort > 65535:
+		return fmt.Errorf("container_port: a port from 1 to 65535")
+	case e.HealthPath == "" && e.IsWorker():
+		// a worker answers a TCP connection
+	case !strings.HasPrefix(e.HealthPath, "/") || strings.ContainsAny(e.HealthPath, " \x00\n?#"):
+		return fmt.Errorf("health_path: a path that starts with /")
+	case e.HealthTimeout <= 0:
+		return fmt.Errorf("health_timeout_min: a positive number of minutes")
+	case len(e.Publish) == 0:
+		return fmt.Errorf("publish: at least one port mapping such as 127.0.0.1:8080:8080")
+	}
+	for _, list := range [][]string{e.Publish, e.Devices, e.ExtraRunArgs} {
+		for _, w := range list {
+			if w == "" || strings.ContainsAny(w, "\x00\n") {
+				return fmt.Errorf("publish, devices and extra_run_args: words without line breaks, none empty")
+			}
+		}
+	}
+	switch {
+	case e.Role != "" && e.Role != EngineRoleWorker:
+		return fmt.Errorf("role: left out, or worker")
+	case e.HealthPort < 0 || e.HealthPort > 65535:
+		return fmt.Errorf("health_port: a port from 1 to 65535")
+	case e.HealthPort > 0 && !e.IsWorker():
+		return fmt.Errorf("health_port: only for an engine with role worker")
+	case e.Worker != nil && e.IsWorker():
+		return fmt.Errorf("worker: an engine with role worker has no worker of its own")
+	}
+	if e.Worker != nil {
+		if err := e.Worker.Validate(); err != nil {
+			return err
+		}
+	}
+	if e.Name != "" && !ValidEngineName(e.Name) {
+		return fmt.Errorf("name: lower case letters, digits and single dashes, starting with a letter")
+	}
+	if err := e.validateContainer(); err != nil {
+		return err
+	}
+	if len(e.Command) > 40 {
+		return fmt.Errorf("command: at most 40 words")
+	}
+	for _, w := range e.Command {
+		if w == "" || strings.ContainsAny(w, "\x00\n") || len(w) > 200 {
+			return fmt.Errorf("command: words without line breaks, none empty")
+		}
+	}
+	if err := e.validateParams(); err != nil {
+		return err
+	}
+	if err := e.validateMounts(); err != nil {
+		return err
+	}
+	if err := e.validateConfigFile(); err != nil {
+		return err
+	}
+	for _, f := range e.AllowedFlags {
+		if !ValidEngineFlagName(f) {
+			return fmt.Errorf("allowed_flags: %q is not a flag", f)
+		}
+		if ForbiddenEngineFlag(f) {
+			return fmt.Errorf("allowed_flags: %q may never be allowed (the daemon fixes it, or it names a file or a download)", f)
+		}
+	}
+	for f, r := range e.FlagRanges {
+		switch {
+		case !contains(e.AllowedFlags, f):
+			return fmt.Errorf("flag_ranges: %q is not in allowed_flags", f)
+		case contains(e.ModelFlags, f):
+			return fmt.Errorf("flag_ranges: %q is a model flag", f)
+		case r[0] > r[1]:
+			return fmt.Errorf("flag_ranges: %q has a low above its high", f)
+		}
+	}
+	for _, f := range e.ModelFlags {
+		if !contains(e.AllowedFlags, f) {
+			return fmt.Errorf("model_flags: %q is not in allowed_flags", f)
+		}
+	}
+	return nil
+}
+
+// engineWords are the fixed words of the container's command.
+func engineWords(e *EngineSettings) []string {
+	words := e.Command
+	if len(words) == 0 && e.TakesFlags() {
+		words = DefaultEngineCommand
+	}
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = strings.ReplaceAll(w, "{port}", strconv.Itoa(e.ContainerPort))
+		if e.ConfigFile != nil {
+			out[i] = strings.ReplaceAll(out[i], "{config}", e.ConfigFile.ContainerPath)
+		}
+	}
+	return out
+}
+
+// EngineCommand is the command the container runs: the server and its fixed and chosen flags.
+// The chosen flags come in a fixed order (sorted by name). A model flag's value is the job's
+// relative path joined to container_models (/models/family/model.gguf); no path of the host
+// is in it. An engine with params "env" has only its fixed words (maybe none).
+func EngineCommand(e *EngineSettings, s ServerSpec) []string {
+	cmd := engineWords(e)
+	for _, name := range s.SortedFlags() {
+		edit := s.Flags[name]
+		cmd = append(cmd, name)
+		switch {
+		case edit.Bare:
+		case contains(e.ModelFlags, name):
+			// the job holds the path relative to the models root; the container gets it under its mount
+			cmd = append(cmd, path.Join(e.ContainerModels, edit.Value))
+		default:
+			cmd = append(cmd, edit.Value)
+		}
+	}
+	return cmd
+}
+
+// EngineRecord is what the job's record and the page show of the settings the engine ran
+// with, as words: for an engine with params "env" the NAME=value pairs (a path variable as
+// the container sees it) and then the fixed command, else the command line. It holds no
+// path of the host.
+func EngineRecord(e *EngineSettings, s ServerSpec) []string {
+	var out []string
+	for _, name := range s.SortedEnv() {
+		out = append(out, name+"="+EnvValue(e, name, s.Env[name]))
+	}
+	return append(out, EngineCommand(e, s)...)
+}
+
+// BuildEngineArgv builds the command line the machine runs for an engine job, from the
+// configuration and the job's spec alone:
+//
+//	podman run --rm --name N --label ... <--device d>... <extra_run_args>... [--memory Ng] -v models:cm:ro
+//	  <-v extra:to:ro>... <-e NAME=value>... <-p publish>... image:tag <EngineCommand>
+func BuildEngineArgv(e *EngineSettings, s ServerSpec, jobID string) ([]string, error) {
+	if e != nil && e.TakesConfigFile() {
+		return nil, fmt.Errorf("an engine with a config file needs the file's place on the host (BuildEngineArgvFile)")
+	}
+	return BuildEngineArgvFile(e, s, jobID, "")
+}
+
+// BuildEngineArgvFile is BuildEngineArgv for an engine with params "config_file": configHost
+// is the rendered file on the host, mounted read-only at config_file.container_path.
+func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost string) ([]string, error) {
+	if e == nil || s.Engine == "" || s.Engine != e.Name {
+		return nil, fmt.Errorf("not a job of a configured engine")
+	}
+	if s.ImageTag == "" || !engineTagRE.MatchString(s.ImageTag) {
+		return nil, fmt.Errorf("the engine's image tag is missing or malformed")
+	}
+	if e.JobDirMount() && !ValidModelRel(s.ModelsDir) {
+		return nil, fmt.Errorf("the engine's models_dir is missing or malformed")
+	}
+	argv := []string{"podman", "run", "--rm", "--name", e.ContainerName(jobID), "--label", LabelEngine + "=" + e.Name, "--label", LabelJob + "=" + jobID}
+	for _, d := range e.Devices {
+		argv = append(argv, "--device", d)
+	}
+	argv = append(argv, e.ExtraRunArgs...)
+	if s.MemoryGiB > 0 {
+		argv = append(argv, "--memory", strconv.Itoa(s.MemoryGiB)+"g")
+	}
+	argv = append(argv, "-v", e.ModelsSource(s)+":"+e.ContainerModels+":ro")
+	argv = append(argv, engineMountAndEnvArgs(e, s)...)
+	if e.TakesConfigFile() {
+		if configHost == "" || strings.ContainsAny(configHost, ":\x00\n") {
+			return nil, fmt.Errorf("the engine's config file has no place on the host")
+		}
+		argv = append(argv, "-v", configHost+":"+e.ConfigFile.ContainerPath+":ro")
+	}
+	for _, p := range e.Publish {
+		argv = append(argv, "-p", p)
+	}
+	argv = append(argv, e.ImageName+":"+s.ImageTag)
+	return append(argv, EngineCommand(e, s)...), nil
+}
+
+// EngineRunCommand is the whole "podman run" command an engine job runs, as the render shows it:
+// the container's name and labels, devices, extra arguments, memory, mounts, variables, port
+// mappings, the image and the command after it ({config} replaced). The host's paths are not in
+// it: the models root is "<models root>" and the rendered config file "<job dir>/engine-config.yaml".
+func EngineRunCommand(e *EngineSettings, s ServerSpec, jobID string) ([]string, error) {
+	argv, err := BuildEngineArgvFile(e, s, jobID, "<job dir>/"+EngineConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-v" && strings.HasPrefix(argv[i+1], e.ModelsRootHost) {
+			argv[i+1] = "<models root>" + strings.TrimPrefix(argv[i+1], e.ModelsRootHost)
+		}
+	}
+	return argv, nil
+}
+
+// EngineImageRef is the image a spec names, "name:tag".
+func EngineImageRef(e *EngineSettings, s ServerSpec) string { return e.ImageName + ":" + s.ImageTag }
+
+// parseEngineServer reads a server block that names an engine. With a nil policy only the
+// syntax rules apply (a stored block).
+func parseEngineServer(doc map[string]json.RawMessage, p *Policy) (ServerSpec, []string) {
+	var errs []string
+	spec := ServerSpec{}
+	if json.Unmarshal(doc["engine"], &spec.Engine) != nil || !ValidEngineName(spec.Engine) {
+		return ServerSpec{}, []string{`server.engine: the name of a configured engine` + engineChoices(p) + ` (or left out for the baseline's server)`}
+	}
+	var set *EngineSettings
+	if p != nil {
+		if set = p.Engine(spec.Engine); set == nil {
+			return ServerSpec{}, []string{"server.engine: engine " + spec.Engine + " is not configured" + engineChoices(p)}
+		}
+	}
+	for k := range doc {
+		switch k {
+		case "engine", "image_tag", "memory_gib":
+		case "flags", "env", "config", "models_dir":
+			if set != nil {
+				switch {
+				case k == "flags" && !set.TakesFlags():
+					errs = append(errs, "server.flags: engine "+spec.Engine+" takes "+paramsWord(set)+", not flags")
+				case k == "env" && !set.TakesEnv():
+					errs = append(errs, "server.env: engine "+spec.Engine+" takes "+paramsWord(set)+", not env")
+				case k == "config" && !set.TakesConfigFile():
+					errs = append(errs, "server.config: engine "+spec.Engine+" takes "+paramsWord(set)+", not config")
+				case k == "models_dir" && !set.JobDirMount():
+					errs = append(errs, "server.models_dir: engine "+spec.Engine+" mounts the whole models root, so it takes no models_dir")
+				}
+			}
+		case "image_name":
+			if p != nil {
+				errs = append(errs, "server: image_name is set by the daemon")
+			}
+		case "worker":
+			if set != nil && set.Worker == nil {
+				errs = append(errs, "server.worker: engine "+spec.Engine+" has no worker part")
+			}
+		case "volumes", "service", "environment", "companions":
+			errs = append(errs, "server."+k+": not for engine "+spec.Engine+" (it takes "+engineKeys(set)+" only)")
+		default:
+			errs = append(errs, "server: engine "+spec.Engine+" takes "+engineKeys(set)+" only")
+		}
+	}
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return ServerSpec{}, errs
+	}
+	if v, ok := doc["image_tag"]; !ok || json.Unmarshal(v, &spec.ImageTag) != nil || !engineTagRE.MatchString(spec.ImageTag) {
+		errs = append(errs, "server.image_tag: required for engine "+spec.Engine+" (letters, digits, '.', '_', '-', at most 64), the tag of an image on the test machine")
+	}
+	switch {
+	case set != nil:
+		spec.ImageName = set.ImageName
+	case doc["image_name"] != nil:
+		if json.Unmarshal(doc["image_name"], &spec.ImageName) != nil || !ValidImageName(spec.ImageName) {
+			errs = append(errs, "server.image_name: bad image name")
+		}
+	}
+	if v, ok := doc["memory_gib"]; ok {
+		n, isInt := strictInt(v)
+		if !isInt || n < 1 || n > 1024 {
+			errs = append(errs, "server.memory_gib: a whole number of GiB from 1 to 1024")
+		}
+		spec.MemoryGiB = n
+	}
+	if set != nil && set.JobDirMount() && doc["models_dir"] == nil {
+		errs = append(errs, "server.models_dir: required for engine "+spec.Engine+" (the directory of the model under the models root, such as family/variant)")
+	}
+	if v, ok := doc["models_dir"]; ok {
+		if json.Unmarshal(v, &spec.ModelsDir) != nil || !ValidModelRel(spec.ModelsDir) {
+			spec.ModelsDir = ""
+			errs = append(errs, "server.models_dir: a directory relative to the models root (letters, digits and '_.+-' in segments joined by single '/'; no absolute path, no '..', no empty segment)")
+		}
+	}
+	if v, ok := doc["flags"]; ok {
+		var flags map[string]json.RawMessage
+		if json.Unmarshal(v, &flags) != nil || flags == nil || len(flags) > 40 {
+			errs = append(errs, "server.flags: a map of flag to value (at most 40)")
+		}
+		spec.Flags = map[string]FlagEdit{}
+		for _, name := range sortedKeys(flags) {
+			edit, problem := parseEngineFlag(name, flags[name], set)
+			if problem != "" {
+				errs = append(errs, problem)
+				continue
+			}
+			spec.Flags[name] = edit
+		}
+	}
+	if v, ok := doc["env"]; ok {
+		env, problems := parseEnvBlock(v, set)
+		errs = append(errs, problems...)
+		spec.Env = env
+	}
+	if v, ok := doc["config"]; ok {
+		cfg, problems := parseConfigBlock(v, set)
+		errs = append(errs, problems...)
+		spec.Config = cfg
+	}
+	switch w, has := doc["worker"]; {
+	case has:
+		wk, problems := parseWorkerBlock(w, set)
+		errs = append(errs, problems...)
+		spec.Worker = wk
+	case set != nil && set.Worker != nil:
+		errs = append(errs, "server.worker: required for engine "+spec.Engine+" (the image_tag and flags of its worker on "+set.Worker.PeerTarget()+")")
+	}
+	if len(errs) > 0 {
+		return ServerSpec{}, errs
+	}
+	return spec, nil
+}
+
+// paramsWord names how an engine takes its settings, for a message.
+func paramsWord(set *EngineSettings) string {
+	switch {
+	case set.TakesEnv():
+		return "env"
+	case set.TakesConfigFile():
+		return "config"
+	}
+	return "flags"
+}
+
+// engineChoices lists the configured engines for an error message.
+func engineChoices(p *Policy) string {
+	if names := p.EngineNames(); len(names) > 0 {
+		return " (" + strings.Join(names, ", ") + ")"
+	}
+	return ""
+}
+
+// engineKeys names the keys an engine's server block takes.
+func engineKeys(set *EngineSettings) string {
+	if set != nil && set.Worker != nil {
+		return strings.TrimSuffix(engineKeysPlain(set), " only") + " and worker"
+	}
+	return engineKeysPlain(set)
+}
+
+func engineKeysPlain(set *EngineSettings) string {
+	switch {
+	case set == nil:
+		return "engine, image_tag, memory_gib, flags, env, config and models_dir"
+	case set.TakesConfigFile() && set.JobDirMount():
+		return "engine, image_tag, config, models_dir and memory_gib"
+	case set.TakesConfigFile():
+		return "engine, image_tag, config and memory_gib"
+	case set.TakesEnv() && set.JobDirMount():
+		return "engine, image_tag, env, models_dir and memory_gib"
+	case set.TakesEnv():
+		return "engine, image_tag, env and memory_gib"
+	case set.JobDirMount():
+		return "engine, image_tag, flags, models_dir and memory_gib"
+	}
+	return "engine, image_tag, flags and memory_gib"
+}
+
+// parseEngineFlag checks one flag of an engine block; the problem is "" when it is fine.
+func parseEngineFlag(name string, raw json.RawMessage, set *EngineSettings) (FlagEdit, string) {
+	switch {
+	case !ValidEngineFlagName(name):
+		return FlagEdit{}, "server.flags: bad flag name (a dash or two and letters, digits and '-')"
+	case ForbiddenEngineFlag(name):
+		return FlagEdit{}, "server.flags: " + name + " may not be set by a job"
+	case set != nil && !contains(set.AllowedFlags, name):
+		return FlagEdit{}, "server.flags: " + name + " is not an allowed flag of this engine"
+	}
+	if strings.TrimSpace(string(raw)) == `""` {
+		return FlagEdit{}, "server.flags: " + name + `: an empty value is refused; use true for a flag without a value`
+	}
+	edit, ok := parseFlagValue(raw)
+	switch {
+	case !ok || edit.Remove:
+		return FlagEdit{}, "server.flags: bad value for " + name + " (a string matching ^[A-Za-z0-9_./:=,+-]+$, an integer, or true; null does not apply to an engine)"
+	case !edit.Bare && strings.HasPrefix(edit.Value, "-") && !numberRE.MatchString(edit.Value):
+		return FlagEdit{}, "server.flags: the value of " + name + " may not look like a flag"
+	}
+	if r, ok := set.rangeOf(name); ok {
+		n, err := strconv.Atoi(edit.Value)
+		switch {
+		case edit.Bare || err != nil || !intRE.MatchString(edit.Value):
+			return FlagEdit{}, fmt.Sprintf("server.flags: %s takes an integer from %d to %d", name, r[0], r[1])
+		case n < r[0] || n > r[1]:
+			return FlagEdit{}, fmt.Sprintf("server.flags: %s is %d; this daemon allows %d to %d", name, n, r[0], r[1])
+		}
+	}
+	if set != nil && contains(set.ModelFlags, name) {
+		if edit.Bare || !ValidModelRel(edit.Value) {
+			return FlagEdit{}, "server.flags: " + name + " takes a model path relative to the models root (letters, digits and '_.+-' in segments joined by single '/'; no absolute path, no '..', no empty segment)"
+		}
+	}
+	return edit, ""
+}

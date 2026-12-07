@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# A stand-in for zstd: logs its arguments and passes its input through unchanged.
+echo "$*" >> "$HOME/zstd.log"
+cat

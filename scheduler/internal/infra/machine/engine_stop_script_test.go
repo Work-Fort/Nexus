@@ -1,0 +1,27 @@
+package machine
+
+import (
+	"strings"
+	"testing"
+
+	"nexus/internal/domain"
+)
+
+// stop_timeout_s bounds the time to a hard kill: the unit's stop timeout is that many seconds and the
+// container's removal afterwards does not wait again.
+func TestEngineStartScriptStopTimeIsNotDoubled(t *testing.T) {
+	run := domain.EngineRun{Unit: "eng.service", Argv: []string{"podman", "run", "x"}, Container: "nexus-engine-j1", StopTimeoutS: 10}
+	script := engineStartScript(run)
+	if !strings.Contains(script, "'TimeoutStopSec=10'") && !strings.Contains(script, "TimeoutStopSec=10 ") && !strings.Contains(script, "TimeoutStopSec=10\"") {
+		t.Errorf("the unit's stop timeout should be stop_timeout_s (10): %s", script)
+	}
+	if !strings.Contains(script, "podman rm -f --ignore --time 0 nexus-engine-j1") {
+		t.Errorf("the stop-post removal should not wait a second time: %s", script)
+	}
+	if strings.Contains(script, "--time 10") || strings.Contains(script, "TimeoutStopSec=20") {
+		t.Errorf("the stop time is counted twice: %s", script)
+	}
+	if got := engineStartScript(domain.EngineRun{Unit: "eng.service", Argv: []string{"x"}}); !strings.Contains(got, "TimeoutStopSec=120") {
+		t.Errorf("a unit without a container keeps its 120 s: %s", got)
+	}
+}

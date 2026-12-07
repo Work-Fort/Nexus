@@ -1,0 +1,111 @@
+package domain
+
+import (
+	"errors"
+	"strings"
+)
+
+// Error sentinels. Infra wraps them with context; callers check with errors.Is.
+var (
+	ErrNotFound          = errors.New("not found")
+	ErrAlreadyExists     = errors.New("already exists")
+	ErrInvalidJob        = errors.New("invalid job")
+	ErrNotPending        = errors.New("job is not pending")
+	ErrAlreadyFinished   = errors.New("job is already finished")
+	ErrNotRequeueable    = errors.New("only a failed or cancelled job can be requeued")
+	ErrNoBaseline        = errors.New("baseline unit text is not known yet")
+	ErrNotRunning        = errors.New("the job is not running a step or installing its server; only a job with a running step or an install can be paused, and a job paused with its server held can be released (pause-job --yield)")
+	ErrNotPaused         = errors.New("the job is not paused")
+	ErrPauseNotResumable = errors.New("the running step's tool is not marked resumable: it can only be paused at once (--now), and the step then starts from the beginning on resume")
+	ErrBadPause          = errors.New("the server choice of a pause is hold or yield")
+	ErrMachine           = errors.New("test machine command failed")
+
+	// Reservations of the main lane.
+	ErrReservationOwner   = errors.New("reservation: the owner is required: letters, digits, dot, underscore and dash")
+	ErrReservationMinutes = errors.New("reservation: minutes must be a whole number from 1 to 1440")
+	ErrReservationGrace   = errors.New("reservation: grace must be a whole number of minutes from 0 to 120")
+	ErrReservationNote    = errors.New("reservation: the note is at most 200 characters, without control characters")
+	ErrReservationField   = errors.New("reservation: unknown field; the fields are owner, minutes, grace_minutes, hold_background and note")
+	ErrReservationActive  = errors.New("reservation: the main lane is already reserved")
+	ErrNoReservation      = errors.New("no reservation is active")
+)
+
+// ValidationError lists every problem found in a job document. It is ErrInvalidJob.
+type ValidationError struct {
+	Problems []string
+	// What was checked: "job" (when empty) or "state".
+	What string
+}
+
+// Title is "invalid job" or "invalid state".
+func (e *ValidationError) Title() string {
+	if e.What != "" {
+		return "invalid " + e.What
+	}
+	return "invalid job"
+}
+
+func (e *ValidationError) Error() string { return e.Title() + ": " + strings.Join(e.Problems, "; ") }
+func (e *ValidationError) Unwrap() error { return ErrInvalidJob }
+
+// FatalError stops the runner. Code is a short id (foreign_unit, backup_sha_mismatch, ...).
+type FatalError struct {
+	Code string
+	// Detail says what the code alone does not (a container's name); it holds no host path.
+	Detail string
+}
+
+func (e *FatalError) Error() string { return "fatal: " + e.Code }
+
+// JobFailure ends one job (image_missing, health_timeout, ...); the runner carries on.
+type JobFailure struct {
+	Code string
+}
+
+func (e *JobFailure) Error() string { return "job failed: " + e.Code }
+
+// Halt codes and job error codes used across the service, the API and the notifications.
+const (
+	CodeForeignUnit    = "foreign_unit"
+	CodeBackupMismatch = "backup_sha_mismatch"
+	CodeBackupRead     = "backup_read_mismatch"
+	CodeRestoreSHA     = "restore_sha_mismatch"
+	CodeRestoreHealth  = "restore_health"
+	CodeRestoreProps   = "restore_props_mismatch"
+	CodeRemoteError    = "remote_error"
+	CodeImageMissing   = "image_missing"
+	CodeInstallSHA     = "install_sha_mismatch"
+	CodeServiceFailed  = "service_failed"
+	CodeHealthTimeout  = "health_timeout"
+	CodePropsMismatch  = "props_mismatch"
+	CodeStepFailed     = "step_failed"
+	CodeInvalidJob     = "invalid_job"
+	CodeNotResumable   = "crash_not_resumable"
+	CodeTooManyResumes = "too_many_resumes"
+	CodeCancelled      = "cancelled"
+	// CodeDependencyFailed: a job of start_after failed or was cancelled, so the job never ran.
+	CodeDependencyFailed = "dependency_failed"
+	// CodeYieldLimit: a step's tool yielded more than limits.max_tool_yields times (the step fails).
+	CodeYieldLimit = "yield_limit"
+	// CodeCompanionStop: a companion unit could not be stopped for a job (the job fails).
+	// CodeCompanionRestore: a companion unit could not be started again (the runner halts).
+	CodeCompanionStop = "companion_stop"
+	// CodeImageAbsent: a locally built image is not in the machine's store (it is never
+	// pulled). CodeServerNotStopped: the model server did not stop for a job that runs
+	// with it stopped.
+	CodeImageAbsent      = "image_absent"
+	CodeServerNotStopped = "server_not_stopped"
+	CodeCompanionRestore = "companion_restore"
+	// An engine job (see engine.go): the engine did not answer its health path in time,
+	// its unit stopped before it did (or while the job needed it), the engine is no longer
+	// configured, or it did not stop (the runner halts: two servers must never compete
+	// for the port).
+	CodeEngineHealthTimeout = "engine_health_timeout"
+	CodeEngineExited        = "engine_exited"
+	CodeEngineNotConfigured = "engine_not_configured"
+	CodeEngineStop          = "engine_not_stopped"
+	CodeEngineModelsDir     = "engine_models_dir"
+	// CodeEngineStopFailed: an engine's container could not be removed (the runner halts,
+	// and the baseline server is not started beside it).
+	CodeEngineStopFailed = "engine_stop_failed"
+)

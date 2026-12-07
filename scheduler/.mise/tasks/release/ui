@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Build the web page, then the static nexus binary with it embedded (the ui build tag) and nexus-amdgpu-clocks, into build/"
+#MISE depends=["build:web"]
+set -euo pipefail
+
+# static binaries, enforced here and not left to the caller's environment
+export CGO_ENABLED=0
+
+mkdir -p build
+version="${NEXUS_VERSION:-$(git describe --always --dirty --abbrev=40 2>/dev/null || echo dev)}"
+mise exec -- go build -tags ui -trimpath -ldflags "-s -w -X nexus/cmd.Version=${version}" -o build/nexus .
+mise exec -- go build -trimpath -ldflags "-s -w" -o build/nexus-amdgpu-clocks ./cmd/nexus-amdgpu-clocks
+
+# the root helper in particular must not depend on any shared library
+if command -v file >/dev/null 2>&1; then
+  for b in build/nexus build/nexus-amdgpu-clocks; do
+    file "$b" | grep -q "statically linked" || { echo "$b is not statically linked" >&2; exit 1; }
+  done
+fi

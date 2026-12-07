@@ -1,0 +1,218 @@
+import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
+import { useTheme } from "@voidable/ui-solid";
+import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, readOnly, reloadNow, route } from "./store";
+import { switchMachine, viewing } from "./machine";
+import { Machines } from "./Machines";
+import { Main } from "./Main";
+import { JobView } from "./JobView";
+import { Submit } from "./Submit";
+import { States } from "./States";
+import { Disk } from "./Disk";
+import { Usage } from "./Usage";
+import { Icons } from "./ui";
+
+function setTheme(theme: "dark" | "light") {
+  document.documentElement.setAttribute("data-theme", theme);
+  try {
+    localStorage.setItem("nexus-theme", theme);
+  } catch {
+    /* the choice lasts for this visit only */
+  }
+}
+
+const staleWhat: Record<string, string> = { unit: "the unit file check", engine: "the engine's health", gpu: "the GPU clocks" };
+const ageWords = (s: number) => (s < 120 ? `${s} s` : `${Math.round(s / 60)} min`);
+
+export function App() {
+  const theme = useTheme();
+  onMount(() => {
+    onCleanup(follow());
+    void loadPeers();
+    const t = setInterval(() => void loadPeers(), 15000);
+    onCleanup(() => clearInterval(t));
+  });
+  // A peer shown through a read-only proxy: the page offers nothing that changes it (see app.css, "read-only").
+  createEffect(() => document.documentElement.toggleAttribute("data-readonly", readOnly()));
+  // The machines this daemon shows: itself and its peers. Nothing is offered when it has none.
+  const machines = () => (peers()?.peers.length ? [{ key: "", name: peers()!.self || "this machine" }, ...peers()!.peers.map((p) => ({ key: p.name, name: p.name }))] : []);
+  const peerDown = () => viewing !== "" && (peers()?.peers.find((p) => p.name === viewing)?.health ?? "up") !== "up";
+  const jobID = () => (route().startsWith("#/job/") ? decodeURIComponent(route().slice(6)) : "");
+  const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
+
+  return (
+    <div class="ls-app">
+      <void-nav-bar sticky bordered>
+        <div class="ls-nav">
+          <a class="ls-brand" href="#/" aria-label="Nexus, the queue">
+            <Icons.logo />
+            <span>nexus</span>
+          </a>
+          <nav class="ls-navlinks" aria-label="Screens" data-many={machines().length > 0 ? "true" : undefined}>
+            <a href="#/" data-action="queue" aria-current={onQueue() ? "page" : undefined}>
+              Queue
+            </a>
+            <a href="#/submit" data-action="submit-a-job" aria-current={route() === "#/submit" ? "page" : undefined}>
+              Submit a job
+            </a>
+            <a href="#/states" data-action="states" aria-current={route() === "#/states" ? "page" : undefined}>
+              States
+            </a>
+            <a href="#/disk" data-action="disk" aria-current={route() === "#/disk" ? "page" : undefined}>
+              Disk
+            </a>
+            <Show when={machines().length > 0}>
+              <a href="#/machines" data-action="machines" aria-current={route() === "#/machines" ? "page" : undefined}>
+                Machines
+              </a>
+            </Show>
+            <a href="#/usage" data-action="usage" aria-current={route() === "#/usage" ? "page" : undefined}>
+              Usage
+            </a>
+          </nav>
+          <span class="ls-grow" />
+          <span class="ls-host">
+            <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
+            <Show when={machines().length > 0}>
+              <label class="ls-machine-pick" title="The machine this page shows; a peer is read through this daemon">
+                <span class="ls-sr">Machine</span>
+                <select data-field="machine-select" aria-label="Machine" on:change={(e) => switchMachine(e.currentTarget.value)}>
+                  <For each={machines()}>
+                    {(m) => (
+                      <option value={m.key} selected={m.key === viewing}>
+                        {m.name}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </label>
+            </Show>
+            <Show when={queue()?.machine && machines().length === 0}>
+              <strong class="ls-machine" data-field="machine-name" title="The machine this daemon runs on (machine.name)">
+                {queue()?.machine}
+              </strong>
+              <Show when={Object.keys(queue()?.labels ?? {}).length > 0}>
+                <span class="ls-mlabels-inline ls-mono" data-field="machine-labels" title="machine.labels of this daemon">
+                  {Object.entries(queue()!.labels!).map(([k, v]) => `${k}=${v}`).join(" ")}
+                </span>
+              </Show>
+            </Show>
+            <span class="ls-hostaddr" title="The daemon this page talks to">
+              {location.host}
+            </span>
+          </span>
+          <void-button
+            data-action="theme"
+            size="sm"
+            aria-label={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
+            title={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
+            aria-pressed={theme() === "light"}
+            on:void-click={() => setTheme(theme() === "light" ? "dark" : "light")}
+          >
+            <Show when={theme() === "light"} fallback={<Icons.sun />}>
+              <Icons.moon />
+            </Show>
+          </void-button>
+        </div>
+      </void-nav-bar>
+
+      <main class="ls-main">
+        {/* Notes appear in a strip of their own above the page's head, so they cover nothing that is read. */}
+        <void-toast-container position="top-right" class="ls-notes" />
+        <Show when={viewing !== ""}>
+          <void-alert color={peers()?.allow_write ? "info" : "warning"} data-card="viewing-peer">
+            <span>
+              Showing <strong class="ls-mono">{viewing}</strong>, read through <span class="ls-mono">{peers()?.self || location.host}</span>.{" "}
+              {peers()?.allow_write ? "Changes made here go to that machine." : "This view is read-only: open the page of that machine to cancel, submit or reserve."}
+              <Show when={peerDown()}> It does not answer now.</Show>
+            </span>
+          </void-alert>
+        </Show>
+        <Show when={!online()}>
+          <void-alert color="error">
+            <span>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</span>
+          </void-alert>
+        </Show>
+        <Show when={queue()?.stale_reads?.length}>
+          <void-alert color="warning" data-card="stale-reads">
+            <span data-field="stale-reads">
+              The machine is slow to answer, so these are from an earlier look:{" "}
+              {queue()!
+                .stale_reads!.map((r) => `${staleWhat[r.name] ?? r.name} (${ageWords(r.age_seconds)} old)`)
+                .join(", ")}
+              .
+            </span>
+          </void-alert>
+        </Show>
+        <Show when={newBuild()}>
+          <void-alert color="info" data-card="new-version">
+            <span class="ls-row">
+              <span>
+                {newBuild() === "busy"
+                  ? "New version available. The page reloads by itself when the dialog or the text you are typing is closed."
+                  : "New version available, but this page still runs the old one after a reload. Reload again, or clear the browser's cache for this page."}
+              </span>
+              <span class="ls-grow" />
+              <void-button data-action="reload" size="sm" on:void-click={reloadNow}>
+                Reload
+              </void-button>
+            </span>
+          </void-alert>
+        </Show>
+
+        <Switch fallback={<Main />}>
+          <Match when={jobID()}>
+            <JobView id={jobID()} />
+          </Match>
+          <Match when={route() === "#/submit"}>
+            <Show
+              when={!readOnly()}
+              fallback={
+                <void-alert color="warning" data-field="submit-read-only">
+                  <span>This view of {viewing} is read-only, so nothing can be submitted to it from here. Open that machine's own page to submit a job.</span>
+                </void-alert>
+              }
+            >
+              <Submit />
+            </Show>
+          </Match>
+          <Match when={route() === "#/states"}>
+            <States />
+          </Match>
+          <Match when={route() === "#/disk"}>
+            <Disk />
+          </Match>
+          <Match when={route() === "#/machines"}>
+            <Machines />
+          </Match>
+          <Match when={route() === "#/usage"}>
+            <Usage />
+          </Match>
+        </Switch>
+
+        <p class="ls-foot">
+          <Show
+            when={queue()?.outputs_enabled}
+            fallback={<>This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on the test machine.</>}
+          >
+            <span data-field="outputs-note">
+              This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address. The results tables show numbers, booleans and short ids only.
+            </span>
+          </Show>
+          <Show when={queue()?.version}>
+            {" "}
+            <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
+              nexus {queue()?.version}
+            </span>
+            <Show when={ownBuild}>
+              {" "}
+              <span class="ls-mono" data-field="ui-build" title="The build of this page">
+                page {ownBuild}
+              </span>
+            </Show>
+            {queue()?.steps_detached ? " · a restart of the daemon leaves a running job alone" : " · a restart of the daemon interrupts a running job"}
+          </Show>
+        </p>
+      </main>
+    </div>
+  );
+}

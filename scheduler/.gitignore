@@ -1,0 +1,6 @@
+/build/
+web/dist/*
+!web/dist/.gitkeep
+web/node_modules/
+web/e2e/screenshots/
+web/e2e/test-results/

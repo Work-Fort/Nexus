@@ -1,0 +1,349 @@
+package service_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"nexus/internal/domain"
+	"nexus/internal/infra/gitfetch"
+	"nexus/internal/infra/steprun"
+	"nexus/internal/infra/workspace"
+	"nexus/internal/testkit"
+)
+
+// buildEnv is a scratch queue with builds on: a tiny bare repository, the test profile "app"
+// (claiming claim GiB) and a workspace root in the test's directory that counts as a RAM disk
+// while the file not_ram is absent.
+type buildEnv struct {
+	*env
+	repo    string
+	commits []string
+	wsRoot  string
+	prof    *domain.BuildProfile
+	cmds    *cmdLog
+}
+
+func newBuildEnv(t *testing.T, claim int) *buildEnv {
+	e := newEnv(t)
+	be := &buildEnv{env: e}
+	be.repo, be.commits = testkit.GitRepo(t)
+	be.wsRoot = filepath.Join(e.dir, "ws")
+	be.prof = testkit.BuildProfile(be.repo, claim)
+	e.cfg.Policy.Builds = &domain.BuildSettings{WorkspaceRoot: be.wsRoot, Slots: 2, KeepWorkspaces: true, RetentionDays: 7, MaxArtifactsGiB: 1,
+		Profiles: map[string]*domain.BuildProfile{"app": be.prof}}
+	e.cfg.Policy.Memory = &domain.MemorySettings{CapacityGiB: 64, BaselineGiB: 16}
+	notRAM := filepath.Join(e.dir, "not_ram")
+	e.ws = &workspace.Root{Dir: be.wsRoot, IsRAMFunc: func(string) (bool, error) {
+		_, err := os.Stat(notRAM)
+		return err != nil, nil
+	}}
+	e.fetcher = gitfetch.Git{}
+	be.cmds = &cmdLog{StepRunner: steprun.Runner{}, oom: filepath.Join(e.dir, "oom")}
+	e.steps = be.cmds
+	e.build()
+	return be
+}
+
+// buildDoc is a build job of the repository "demo".
+func (be *buildEnv) buildDoc(id, ref string, extra ...string) string {
+	params := ""
+	if len(extra) > 0 {
+		params = `,"params":{` + strings.Join(extra, ",") + `}`
+	}
+	return fmt.Sprintf(`{"id":%q,"owner":"agent","build":{"profile":"app","repo":"demo","ref":%q%s}}`, id, ref, params)
+}
+
+// cmdLog is the real step runner that keeps the commands it was given, and whose steps say
+// they were killed for memory while the file oom exists (the claim is never proven with real
+// memory).
+type cmdLog struct {
+	domain.StepRunner
+	oom  string
+	mu   sync.Mutex
+	cmds []domain.StepCommand
+}
+
+func (c *cmdLog) Start(ctx context.Context, cmd domain.StepCommand) (domain.StepProcess, error) {
+	c.mu.Lock()
+	c.cmds = append(c.cmds, cmd)
+	c.mu.Unlock()
+	p, err := c.StepRunner.Start(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	return oomProc{StepProcess: p, oom: c.oom}, nil
+}
+
+func (c *cmdLog) all() []domain.StepCommand {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]domain.StepCommand{}, c.cmds...)
+}
+
+type oomProc struct {
+	domain.StepProcess
+	oom string
+}
+
+// ExitCode is that of a process the kernel killed (SIGKILL) while the file oom exists.
+func (p oomProc) ExitCode() int {
+	if p.OOMKilled() {
+		return -1
+	}
+	return p.StepProcess.ExitCode()
+}
+
+func (p oomProc) OOMKilled() bool {
+	_, err := os.Stat(p.oom)
+	return err == nil
+}
+
+// A build fetches the commit into a workspace, runs the profile's steps there with its
+// environment, the claim and the weights, keeps the artifacts with their digests, posts
+// numbers only, and keeps the workspace for the next build of the repository, which reuses it.
+func TestBuildRunsAndKeepsArtifacts(t *testing.T) {
+	be := newBuildEnv(t, 8)
+	be.prof.Wrapper = []string{"/usr/bin/env"}
+	be.submit(be.buildDoc("b1", be.commits[1], `"package":"server"`))
+	be.run(be.is("b1", domain.JobDone), nil)
+	j := be.job("b1")
+	eq(t, "steps", outcomes(j), "ok ok ok")
+	eq(t, "lane", j.Spec.LaneName(), domain.LaneBuild)
+	b := j.Run.Build
+	eq(t, "commit", b.Commit, be.commits[1])
+	if len(b.Artifacts) != 1 || b.Artifacts[0].Name != "target/release/server" || b.Artifacts[0].Bytes != 16 || len(b.Artifacts[0].SHA256) != 64 {
+		t.Fatalf("artifacts: %+v", b.Artifacts)
+	}
+	if st, err := os.Stat(filepath.Join(j.Run.Results, "artifacts", "target", "release", "server")); err != nil || st.Size() != 16 {
+		t.Errorf("the artifact is not in the results: %v", err)
+	}
+	ws := filepath.Join(be.wsRoot, "app--demo")
+	eq(t, "workspace", b.Workspace, "app--demo")
+	eq(t, "reused", b.Reused, false)
+	if env, _ := os.ReadFile(filepath.Join(ws, "env-compile.txt")); string(env) != "CARGO_TARGET_DIR="+ws+"/target\n" {
+		t.Errorf("the profile's environment: %q", env)
+	}
+	cmds := be.cmds.all()
+	if len(cmds) != 2 {
+		t.Fatalf("commands: %d", len(cmds))
+	}
+	c := cmds[0]
+	eq(t, "dir", c.Dir, ws)
+	eq(t, "wrapper", c.Argv[0], "/usr/bin/env")
+	eq(t, "placeholder", c.Argv[len(c.Argv)-3], "target/release/server")
+	eq(t, "properties", strings.Join(c.Properties, " "), "MemoryMax=8G MemorySwapMax=0 CPUWeight=idle IOWeight=10")
+	if _, err := os.Stat(filepath.Join(ws, "README")); err != nil {
+		t.Error("the workspace was not kept")
+	}
+	var done bool
+	for _, n := range be.note.all() {
+		if n.Title == "nexus job done b1" {
+			done = true
+			bb, _ := n.Body["build"].(map[string]any)
+			eq(t, "posted artifacts", fmt.Sprint(bb["artifacts"], " ", bb["artifact_bytes"]), "1 16")
+			eq(t, "lane posted", n.Body["lane"], any("build"))
+		}
+	}
+	if !done {
+		t.Errorf("no done post: %v", be.note.titles())
+	}
+	// the next build of the repository takes the kept workspace (an incremental build)
+	be.submit(be.buildDoc("b2", "main"))
+	be.run(be.is("b2", domain.JobDone), nil)
+	j2 := be.job("b2")
+	eq(t, "second reused", j2.Run.Build.Reused, true)
+	eq(t, "second workspace", j2.Run.Build.Workspace, "app--demo")
+	eq(t, "second artifact", j2.Run.Build.Artifacts[0].Name, "target/release/cli")
+}
+
+// A ref that is not in the repository fails the fetch: the job fails with fetch_failed, the
+// commands do not run and the workspace is removed.
+func TestBuildFetchFails(t *testing.T) {
+	be := newBuildEnv(t, 8)
+	be.submit(be.buildDoc("bf", "release/9.9"))
+	be.run(be.is("bf", domain.JobFailed), nil)
+	j := be.job("bf")
+	eq(t, "error", j.Error, domain.CodeBuildFetch)
+	eq(t, "steps", outcomes(j), "failed skipped skipped")
+	eq(t, "commands", len(be.cmds.all()), 0)
+	if _, err := os.Stat(filepath.Join(be.wsRoot, "app--demo")); err == nil {
+		t.Error("the workspace of a failed fetch stayed")
+	}
+	if b, _ := os.ReadFile(j.Run.Steps[0].Log); !strings.Contains(string(b), "$ git") {
+		t.Errorf("the fetch log: %s", b)
+	}
+}
+
+// A step that is killed for memory fails the build with claim_exceeded; a step that fails
+// ends it with step_failed, the later steps skipped; a glob that matches nothing fails it with
+// artifacts_failed; a workspace root that is not a RAM disk fails it before anything runs.
+func TestBuildFailures(t *testing.T) {
+	be := newBuildEnv(t, 8)
+	be.write("../oom", "")
+	be.submit(be.buildDoc("oom", "main"))
+	be.run(be.is("oom", domain.JobFailed), nil)
+	j := be.job("oom")
+	eq(t, "oom error", j.Error, domain.CodeClaimExceeded)
+	eq(t, "oom steps", outcomes(j), "ok failed skipped")
+	_ = os.Remove(filepath.Join(be.dir, "oom"))
+
+	be.prof.Steps[0].Argv = append(be.prof.Steps[0].Argv, "--exit", "3")
+	be.submit(be.buildDoc("fails", "main"))
+	be.run(be.is("fails", domain.JobFailed), nil)
+	j = be.job("fails")
+	eq(t, "failed error", j.Error, domain.CodeStepFailed)
+	eq(t, "failed steps", outcomes(j), "ok failed skipped")
+	be.prof.Steps[0].Argv = be.prof.Steps[0].Argv[:len(be.prof.Steps[0].Argv)-2]
+
+	be.prof.Artifacts = []string{"target/release/nothing-{package}"}
+	be.submit(be.buildDoc("noart", "main"))
+	be.run(be.is("noart", domain.JobFailed), nil)
+	j = be.job("noart")
+	eq(t, "artifacts error", j.Error, domain.CodeArtifactsFailed)
+	if b, _ := os.ReadFile(filepath.Join(j.Run.Results, "artifacts.log")); !strings.Contains(string(b), "matched no file") {
+		t.Errorf("artifacts.log: %q", b)
+	}
+
+	be.write("../not_ram", "")
+	be.submit(be.buildDoc("notram", "main"))
+	be.run(be.is("notram", domain.JobFailed), nil)
+	j = be.job("notram")
+	eq(t, "not ram error", j.Error, domain.CodeWorkspaceNotRAM)
+	eq(t, "not ram steps", outcomes(j), "skipped skipped skipped")
+}
+
+// Builds run beside a main job and beside each other up to builds.slots, each in its own
+// workspace, and the ledger has a build lane.
+func TestBuildsRunBesideTheMainLane(t *testing.T) {
+	be := newBuildEnv(t, 8)
+	hold := filepath.Join(be.dir, "hold")
+	be.write("../hold", "")
+	be.prof.Steps[1].Argv = append(be.prof.Steps[1].Argv, "--hold-file", hold, "--marker", be.marker)
+	be.add("m1", ram16, 0, "--spans", "3", "--sleep", "0.3")
+	be.submit(be.buildDoc("b1", "main"))
+	be.submit(be.buildDoc("b2", "main"))
+	be.submit(be.buildDoc("b3", "main"))
+	both := func() bool {
+		q, _ := be.svc.Queue(context.Background())
+		return len(q.Builds) == 2
+	}
+	be.run(func() bool {
+		if both() {
+			_ = os.Remove(hold)
+		}
+		return be.is("b3", domain.JobDone)() && be.is("m1", domain.JobDone)()
+	}, nil)
+	names := map[string]bool{}
+	for _, id := range []string{"b1", "b2"} {
+		names[be.job(id).Run.Build.Workspace] = true
+	}
+	if len(names) != 2 {
+		t.Errorf("two builds at once shared a workspace: %v", names)
+	}
+	rows, err := be.store.UsageList(context.Background(), domain.UsageFilter{Lane: domain.LaneBuild, Slot: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buildRows int
+	for _, iv := range rows {
+		if iv.Lane == domain.LaneBuild && iv.JobID != "" {
+			buildRows++
+		}
+	}
+	if buildRows == 0 {
+		t.Error("the ledger has no build lane rows")
+	}
+}
+
+// The artifacts' retention: past max_artifacts_gib the oldest job's artifacts go, and those of
+// jobs finished more than retention_days ago go (the record's end is moved back); the record stays,
+// marked removed.
+func TestArtifactRetention(t *testing.T) {
+	be := newBuildEnv(t, 8)
+	be.cfg.Policy.Builds.MaxArtifactsGiB = 20.0 / (1 << 30) // 20 bytes: one job's 16
+	be.build()
+	for _, id := range []string{"b1", "b2"} {
+		be.submit(be.buildDoc(id, "main"))
+		be.run(be.is(id, domain.JobDone), nil)
+	}
+	b1, b2 := be.job("b1"), be.job("b2")
+	eq(t, "the oldest is removed past the cap", b1.Run.Build.ArtifactsRemoved, true)
+	eq(t, "the newest stays", b2.Run.Build.ArtifactsRemoved, false)
+	eq(t, "the record stays", len(b1.Run.Build.Artifacts), 1)
+	if _, err := os.Stat(filepath.Join(b1.Run.Results, "artifacts")); err == nil {
+		t.Error("the removed artifacts are still there")
+	}
+	if _, err := os.Stat(filepath.Join(b2.Run.Results, "artifacts", "target", "release", "cli")); err != nil {
+		t.Error("the kept artifact is gone")
+	}
+	old := time.Now().Add(-8 * 24 * time.Hour) // b2 finished eight days ago
+	b2.FinishedAt = &old
+	if err := be.store.UpdateJob(context.Background(), b2); err != nil {
+		t.Fatal(err)
+	}
+	be.cfg.Policy.Builds.MaxArtifactsGiB = 1
+	be.build()
+	be.submit(be.buildDoc("b3", "main"))
+	be.run(be.is("b3", domain.JobDone), nil)
+	eq(t, "past retention_days", be.job("b2").Run.Build.ArtifactsRemoved, true)
+	eq(t, "the new job's stay", be.job("b3").Run.Build.ArtifactsRemoved, false)
+}
+
+// A build is paused at once (a graceful pause is refused: its commands report no progress):
+// its step's processes are stopped, so its slot and its claim are freed while it is paused,
+// and resume-job runs that step again from its start in the same workspace.
+func TestBuildPauseStopsItsStep(t *testing.T) {
+	be := newBuildEnv(t, 24)
+	ctx := context.Background()
+	hold := filepath.Join(be.dir, "hold")
+	be.write("../hold", "")
+	be.prof.Steps[0].Argv = append(be.prof.Steps[0].Argv, "--hold-file", hold, "--marker", be.marker)
+	be.submit(be.buildDoc("b1", "main"))
+	var pid int
+	be.run(be.is("b1", domain.JobPaused), func() {
+		pid = be.job("b1").Run.Steps[1].PID
+		// the step has a process; pause it once it has begun its work (marked it), else a pause
+		// that comes before the tool wrote its mark counts one run fewer
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if marks, _ := os.ReadFile(be.marker); strings.Contains(string(marks), "compile start") {
+				break
+			}
+		}
+		if _, err := be.svc.PauseJob(ctx, "b1", "", ""); err != domain.ErrPauseNotResumable {
+			t.Errorf("a graceful pause of a build: %v", err)
+		}
+		res, err := be.svc.PauseJob(ctx, "b1", domain.PauseNow, "")
+		if err != nil || !res.RestartsStep || !strings.Contains(res.Message, "slot and its claim are freed") {
+			t.Errorf("pause --now: %+v %v", res, err)
+		}
+	})
+	if pid <= 1 {
+		t.Fatalf("the compile step had no process: %d", pid)
+	}
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Errorf("the paused build's step (pid %d) is still alive", pid)
+	}
+	if q := be.queue(); len(q.Builds) != 0 || q.Memory == nil || q.Memory.BuildsGiB != 0 {
+		t.Errorf("a paused build holds its slot or claim: builds %v, memory %+v", q.Builds, q.Memory)
+	}
+	eq(t, "steps while paused", outcomes(be.job("b1")), "ok paused ")
+	_ = os.Remove(hold)
+	if _, err := be.svc.ResumeJob(ctx, "b1"); err != nil {
+		t.Fatal(err)
+	}
+	be.run(be.is("b1", domain.JobDone), nil)
+	j := be.job("b1")
+	eq(t, "steps", outcomes(j), "ok ok ok")
+	eq(t, "commands", len(be.cmds.all()), 3) // compile twice, check once
+	marks, _ := os.ReadFile(be.marker)
+	eq(t, "the compile step ran again", strings.Count(string(marks), "compile start"), 2)
+	eq(t, "the compile step's resumes", j.Run.Steps[1].Resumes, 1)
+	eq(t, "same workspace", j.Run.Build.Workspace, "app--demo")
+}

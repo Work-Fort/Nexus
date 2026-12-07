@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Walk through the web page in Chromium (Playwright) against a daemon over the fake machine; screenshots in web/e2e/screenshots"
+#MISE depends=["release:ui"]
+set -euo pipefail
+
+cd web
+pnpm install --frozen-lockfile
+pnpm exec tsc --noEmit -p e2e
+pnpm exec playwright test "$@"

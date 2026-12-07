@@ -1,0 +1,15 @@
+{
+ "id": "ram16g",
+ "owner": "research",
+ "priority": 10,
+ "notes": "16 GiB RAM prompt cache, no disk cache. exp3 arm ii (placement same), then exp1 arm B with a forced retry, one case, one repetition.",
+ "server": {
+  "flags": {"--cache-ram-bytes": "17179869184", "--log-level": "debug"}
+ },
+ "steps": [
+  {"tool": "compaction_cost", "args": ["exp3", "--cases", "w102-k3wjpm", "--reps", "1", "--arms", "ii", "--ii-placements", "same"]},
+  {"tool": "compaction_cost", "args": ["exp1", "--cases", "w102-k3wjpm", "--reps", "1", "--arms", "B", "--tails", "none", "--force-retry"]}
+ ],
+ "guards": {"min_mem_available_gib": 6, "step_timeout_min": 120, "job_timeout_min": 240},
+ "notify": {"spans": true}
+}

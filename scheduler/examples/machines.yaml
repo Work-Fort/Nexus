@@ -1,0 +1,23 @@
+# The machines a client talks to. Copy it to ~/.config/nexus/machines.yaml (next to
+# config.yaml) on the machine where you run `nexus`, the MCP bridge or an agent.
+#
+# `nexus --machine NAME VERB` talks to one machine; with no --machine the `default` one
+# answers. `--machine all` shows list, status, usage and resources for every machine.
+# One `nexus mcp` bridge serves all of them: every tool takes an optional `machine`
+# argument, and the `machines` tool lists them with their health.
+#
+# Labels say what a machine is, and `--selector` (or -l, as in kubectl) picks machines by them
+# instead of by name: `nexus -l role=peripheral status`. The syntax is Kubernetes label
+# selectors: role=head, role!=head, role in (a,b), role notin (a,b), role (the label exists),
+# !role (it does not), comma for AND. A daemon's own machine.labels win, key by key, over the
+# labels here, which are only a fallback while the daemon does not answer.
+#
+# Name each machine the way its daemon's machine.name says, so a notification's "machine"
+# field, the MACHINE column and this file agree. A name is lowercase letters, digits and -.
+# NEXUS_URL or --url still name one daemon without this file.
+#
+# url takes a host name or an address.
+default: head
+machines:
+  - {name: head, url: "http://head:8377", labels: {role: head}}
+  - {name: periph, url: "http://periph:8377", labels: {role: peripheral, link: usb4}}

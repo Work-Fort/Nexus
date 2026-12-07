@@ -1,0 +1,19 @@
+{
+ "description": "Qwen3.8 27B Q4 + DFlash2 \u00b7 4 agents x 205K context \u00b7 Gufo on port 8080, model name qwen3.8-27b",
+ "server": {
+  "image_tag": "0.34.0",
+  "service": {
+   "TimeoutStartSec": "20min"
+  },
+  "flags": {
+   "--model": "/models/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+   "--served-model-name": "qwen3.8-27b",
+   "--sessions": "4",
+   "--context": "204800",
+   "--speculative": "dflash2",
+   "--dflash-model": "/models/qwen3.8-27b/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+   "--dspark-model": null,
+   "--cache-ram-bytes": "4294967296"
+  }
+ }
+}

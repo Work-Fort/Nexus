@@ -1,0 +1,2246 @@
+/* Nexus's layout and its small theme layer. Every colour, size, radius and font comes
+   from Voidable's tokens (--void-*); the few --ls-* values below are built from them. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+:root {
+  --ls-measure: 76rem; /* the widest the content gets */
+  --ls-gutter: var(--void-space-6);
+  --ls-hairline: 1px solid var(--void-color-border);
+  /* colour roles: one meaning each, used for dots, labels and tints */
+  --ls-running: var(--void-color-info);
+  --ls-done: var(--void-color-success);
+  --ls-failed: var(--void-color-error);
+  --ls-cancelled: var(--void-color-warning);
+  --ls-variant: var(--void-color-notice);
+  --ls-waiting: var(--void-color-text-secondary);
+}
+
+@media (max-width: 760px) {
+  :root {
+    --ls-gutter: var(--void-space-4);
+  }
+}
+
+body {
+  font-size: var(--void-text-base);
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* ---------- top bar ---------- */
+
+.ls-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-5);
+  width: 100%;
+  max-width: var(--ls-measure);
+  margin: 0 auto;
+  padding: 0 var(--ls-gutter);
+  min-height: 3rem;
+}
+
+.ls-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  font-family: var(--void-font-mono);
+  font-weight: var(--void-weight-bold);
+  font-size: var(--void-text-md);
+  letter-spacing: var(--void-tracking-tight);
+  color: var(--void-color-text);
+  text-decoration: none;
+}
+
+.ls-navlinks {
+  display: flex;
+  gap: var(--void-space-1);
+}
+
+.ls-navlinks a {
+  padding: var(--void-space-1) var(--void-space-3);
+  border-radius: var(--void-radius-md);
+  color: var(--void-color-text-secondary);
+  text-decoration: none;
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-navlinks a:hover {
+  color: var(--void-color-text);
+  background: var(--void-color-bg-hover);
+}
+
+.ls-navlinks a[aria-current="page"] {
+  color: var(--void-color-text);
+  background: var(--void-color-bg-accent);
+}
+
+.ls-host {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+}
+
+[data-field="stalled"] {
+  margin-inline-start: var(--void-space-2);
+}
+
+.ls-machine {
+  font-weight: var(--void-font-weight-semibold, 600);
+  color: var(--void-color-text);
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- page ---------- */
+
+.ls-main {
+  max-width: var(--ls-measure);
+  margin: 0 auto;
+  padding: 0 var(--ls-gutter) var(--void-space-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-5);
+}
+
+.ls-main > void-alert {
+  margin-top: var(--void-space-4);
+  margin-bottom: calc(-1 * var(--void-space-2));
+}
+
+.ls-pagehead {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--void-space-3);
+  padding: var(--void-space-5) 0 var(--void-space-4);
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-pagehead h1 .ls-mono {
+  font-size: inherit;
+}
+
+.ls-pagehead h1 .ls-state {
+  font-size: var(--void-text-base);
+  letter-spacing: 0;
+}
+
+.ls-pagehead h1 {
+  font-size: var(--void-text-xl);
+  font-weight: var(--void-weight-semibold);
+  letter-spacing: var(--void-tracking-tight);
+  line-height: var(--void-leading-tight);
+}
+
+.ls-crumb,
+.ls-label,
+.ls-table th,
+.ls-facts dt,
+.ls-now-facts dt,
+.ls-restart-label,
+.ls-empty-title {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-2xs);
+  font-weight: var(--void-weight-medium);
+  letter-spacing: var(--void-tracking-widest);
+  text-transform: uppercase;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-crumb {
+  margin-bottom: var(--void-space-1);
+}
+
+.ls-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--void-space-3);
+}
+
+.ls-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3);
+}
+
+.ls-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+
+.ls-grow {
+  flex: 1;
+}
+
+.ls-muted {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-text {
+  color: var(--void-color-text);
+}
+
+.ls-small {
+  font-size: var(--void-text-sm);
+}
+
+/* the server journal line of the job view: the window, what it holds, and the path with its copy button */
+.ls-sj-line {
+  display: block;
+}
+
+.ls-sj-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+  margin-top: var(--void-space-1);
+}
+
+.ls-sj-path code {
+  min-width: 0;
+}
+
+.ls-strong {
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-error {
+  color: var(--void-color-error);
+}
+
+.ls-mono,
+.ls-mono textarea {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-sm);
+}
+
+.ls-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+.ls-right {
+  text-align: right;
+}
+
+.ls-break {
+  overflow-wrap: anywhere;
+}
+
+.ls-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ls-main a,
+.ls-main a:visited {
+  color: var(--void-color-text);
+  text-decoration-color: var(--void-color-border-strong);
+  text-underline-offset: 0.2em;
+}
+
+.ls-main a:hover {
+  text-decoration-color: currentColor;
+}
+
+:focus-visible {
+  outline: 2px solid var(--void-color-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--void-radius-sm);
+}
+
+.ls-foot {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+  padding-top: var(--void-space-2);
+}
+
+/* ---------- state: a dot and a word ---------- */
+
+.ls-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  white-space: nowrap;
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-dot {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--void-radius-full);
+  background: var(--ls-waiting);
+  flex-shrink: 0;
+}
+
+[data-state="running"] > .ls-dot,
+[data-state="waking"] > .ls-dot,
+[data-state="installing"] > .ls-dot,
+[data-state="collecting"] > .ls-dot {
+  background: var(--ls-running);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ls-running) 25%, transparent);
+  animation: ls-pulse 1.6s ease-in-out infinite;
+}
+
+[data-state="done"] > .ls-dot,
+[data-state="ok"] > .ls-dot,
+[data-state="ready"] > .ls-dot,
+[data-state="baseline"] > .ls-dot,
+.ls-dot[data-state="done"] {
+  background: var(--ls-done);
+}
+
+[data-state="failed"] > .ls-dot,
+[data-state="not_ready"] > .ls-dot,
+[data-state="guard"] > .ls-dot,
+[data-state="guard_unreadable"] > .ls-dot,
+[data-state="timeout"] > .ls-dot,
+[data-state="spawn_failed"] > .ls-dot,
+.ls-dot[data-state="failed"] {
+  background: var(--ls-failed);
+}
+
+[data-state="cancelled"] > .ls-dot,
+[data-state="paused"] > .ls-dot,
+[data-state="interrupted"] > .ls-dot {
+  background: var(--ls-cancelled);
+}
+
+[data-state="variant"] > .ls-dot,
+[data-state="yielded"] > .ls-dot,
+[data-state="restoring"] > .ls-dot {
+  background: var(--ls-variant);
+}
+
+[data-state="pending"] > .ls-dot,
+[data-state="waiting"] > .ls-dot,
+[data-state="skipped"] > .ls-dot,
+[data-state="unknown"] > .ls-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--ls-waiting);
+}
+
+@keyframes ls-pulse {
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--ls-running) 0%, transparent);
+  }
+}
+
+/* ---------- status: the headline, the steps strip, the key figures ---------- */
+
+.ls-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-5);
+  padding: var(--void-space-4) 0 var(--void-space-2);
+}
+
+.ls-status-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--void-space-3);
+}
+
+.ls-status-top .ls-state {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text);
+}
+
+.ls-wide {
+  flex-basis: 100%;
+}
+
+.ls-status-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: var(--void-space-5) var(--void-space-8);
+}
+
+.ls-headline {
+  font-size: var(--void-text-4xl);
+  font-weight: var(--void-weight-semibold);
+  letter-spacing: var(--void-tracking-tight);
+  line-height: var(--void-leading-tight);
+  overflow-wrap: anywhere;
+  margin-bottom: var(--void-space-1);
+}
+
+.ls-headline a,
+.ls-main .ls-headline a:visited {
+  text-decoration: none;
+}
+
+.ls-main .ls-headline a:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
+
+.ls-headline-sub {
+  font-weight: var(--void-weight-normal);
+  color: var(--void-color-text-secondary);
+}
+
+
+
+.ls-status-clock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--void-space-1);
+}
+
+.ls-clock {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-4xl);
+  font-weight: 300;
+  letter-spacing: var(--void-tracking-wide);
+  line-height: var(--void-leading-tight);
+}
+
+.ls-status-main > void-button,
+.ls-status-actions {
+  margin-bottom: var(--void-space-2);
+}
+
+.ls-status-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+
+/* the running job's steps: one thin bar per step */
+.ls-steps {
+  display: flex;
+  gap: var(--void-space-1);
+  list-style: none;
+  padding: 0;
+}
+
+.ls-steps li {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ls-steps .ls-mono {
+  font-size: var(--void-text-xs);
+}
+
+.ls-step-bar,
+.ls-bar {
+  display: block;
+  height: 3px;
+  border-radius: var(--void-radius-full);
+  background: var(--void-color-border);
+  overflow: hidden;
+}
+
+.ls-step-bar i,
+.ls-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: var(--void-radius-full);
+  background: var(--ls-running);
+  transition: width var(--void-duration-slow) ease-out;
+}
+
+.ls-steps li[data-state="ok"] .ls-step-bar i {
+  background: var(--ls-done);
+}
+
+.ls-steps li[data-state="running"] {
+  color: var(--void-color-text);
+}
+
+/* a step whose tool does not say how far it is: the bar only shows that work goes on */
+.ls-steps li[data-state="running"][data-determinate="false"] .ls-step-bar,
+.ls-bar[data-determinate="false"] {
+  background: linear-gradient(90deg, var(--ls-running) 0 40%, color-mix(in srgb, var(--ls-running) 35%, transparent) 60% 100%);
+  background-size: 250% 100%;
+  animation: ls-sweep 2.4s linear infinite;
+}
+
+.ls-steps li:is([data-state="failed"], [data-state="guard"], [data-state="timeout"], [data-state="spawn_failed"], [data-state="guard_unreadable"]) .ls-step-bar i {
+  background: var(--ls-failed);
+}
+
+.ls-steps li:is([data-state="cancelled"], [data-state="interrupted"], [data-state="paused"], [data-state="yielded"]) .ls-step-bar i {
+  background: var(--ls-cancelled);
+}
+
+@keyframes ls-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -66% 0;
+  }
+}
+
+.ls-jobbar {
+  grid-column: 1 / -1;
+}
+
+/* the queue's run: a label, the words, a slim bar */
+.ls-run {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--void-space-2) var(--void-space-4);
+}
+
+.ls-run .ls-num {
+  text-align: right;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-run .ls-bar {
+  grid-column: 1 / -1;
+}
+
+.ls-bar[data-state="running"] i {
+  background: var(--void-color-text);
+}
+
+.ls-bar[data-state="paused"] i {
+  background: var(--ls-cancelled);
+}
+
+.ls-bar[data-state="failed"] i {
+  background: var(--ls-failed);
+}
+
+.ls-halt-action {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  margin-top: var(--void-space-3);
+}
+
+.ls-value-words {
+  font-size: var(--void-text-xl);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: var(--void-tracking-snug);
+}
+
+[data-state="foreign"] > .ls-dot {
+  background: var(--ls-cancelled);
+}
+
+.ls-figures {
+  display: grid;
+  /* one column per figure: four, or five while the background lane is on */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  border-top: var(--ls-hairline);
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-figure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  padding: var(--void-space-5) var(--void-space-5) var(--void-space-5) 0;
+  min-width: 0;
+}
+
+.ls-figure[hidden] {
+  display: none;
+}
+.ls-figure + .ls-figure {
+  padding-left: var(--void-space-5);
+  border-left: var(--ls-hairline);
+}
+
+.ls-figure .ls-label.ls-state {
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-value {
+  font-size: var(--void-text-3xl);
+  font-weight: 300;
+  letter-spacing: var(--void-tracking-tight);
+  line-height: var(--void-leading-tight);
+}
+
+.ls-value small {
+  font-size: var(--void-text-base);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: 0;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-figure void-progress {
+  display: block;
+}
+
+/* the GPU clocks row under the figures: level, the four clocks, a "pinned" badge */
+.ls-gpu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--void-space-2) var(--void-space-6);
+  padding: var(--void-space-3) 0;
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-gpu-clocks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-5);
+  margin: 0;
+}
+
+.ls-gpu-clocks > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-2);
+}
+
+.ls-gpu-clocks dt {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-gpu-clocks dd {
+  margin: 0;
+}
+
+.ls-gpu-clocks small {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-gpu-pin {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--void-space-2);
+}
+
+/* a step's error code sits under its outcome */
+td[data-field="outcome"] .ls-error,
+td[data-field="outcome"] void-badge {
+  display: block;
+  width: fit-content;
+  margin-top: var(--void-space-1);
+}
+
+/* why a job yielded: wraps inside its cell instead of widening the row */
+.ls-yield {
+  max-width: 28rem;
+  white-space: normal;
+}
+
+/* ---------- sections: a heading, then a hairline frame ---------- */
+
+.ls-panel {
+  margin-top: var(--void-space-4);
+}
+
+.ls-panel-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-3);
+  padding: 0 0 var(--void-space-3);
+}
+
+.ls-panel-head h2 {
+  font-size: var(--void-text-md);
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-meta {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-panel-body {
+  border-top: var(--ls-hairline);
+  padding: var(--void-space-5) 0;
+}
+
+.ls-panel-body.ls-flush {
+  padding: 0;
+}
+
+.ls-pad {
+  padding: var(--void-space-4) 0;
+}
+
+/* ---------- tables ---------- */
+
+void-table.ls-table {
+  overflow: visible; /* row menus open over the rows below; wide tables use .ls-scroll */
+}
+
+.ls-table th {
+  padding: var(--void-space-2) var(--void-space-3);
+  white-space: nowrap;
+}
+
+.ls-table th.ls-right {
+  text-align: right;
+}
+
+.ls-table td {
+  padding: var(--void-space-2) var(--void-space-3);
+  vertical-align: middle;
+  white-space: nowrap;
+  font-size: var(--void-text-sm);
+}
+
+/* no frame: the first and last columns line up with the page's edges */
+.ls-table th:first-child,
+.ls-table td:first-child {
+  padding-left: 0;
+}
+
+.ls-table th:last-child,
+.ls-table td:last-child {
+  padding-right: 0;
+}
+
+.ls-table td.ls-wrap {
+  white-space: normal;
+}
+
+.ls-table td.ls-muted {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-table tbody tr:focus-within {
+  background: var(--void-color-bg-hover);
+}
+
+.ls-job {
+  font-family: var(--void-font-mono);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-sub {
+  display: block;
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-col-grip {
+  width: 1.75rem;
+  padding-right: 0 !important;
+}
+
+void-button svg,
+.ls-grip svg {
+  flex-shrink: 0;
+}
+
+void-button[data-action="menu"] {
+  min-width: 2rem;
+  justify-content: center;
+}
+
+.ls-col-menu {
+  width: 1%;
+}
+
+.ls-grip {
+  display: inline-flex;
+  color: var(--void-color-text-secondary);
+  opacity: 0.35;
+}
+
+tr[draggable="true"] .ls-grip {
+  opacity: 1;
+  cursor: grab;
+}
+
+tr.ls-drop td {
+  box-shadow: inset 0 2px 0 var(--void-color-border-focus);
+}
+
+/* the restart marker: a quiet divider with a small label */
+.ls-table tr.ls-restart td {
+  padding: 0;
+  height: 1.375rem;
+  line-height: 1;
+  border-bottom: 0;
+  background: linear-gradient(var(--void-color-border), var(--void-color-border)) center / 100% 1px no-repeat;
+}
+
+.ls-table tr.ls-restart:hover {
+  background: none;
+}
+
+.ls-restart-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-1);
+  position: relative;
+  left: 1.5rem;
+  padding: 0 var(--void-space-2);
+  background: var(--void-color-bg);
+  line-height: 1;
+}
+
+
+
+/* configuration: quiet monospace, not pills */
+.ls-config {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--void-space-4);
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-xs);
+  line-height: var(--void-leading-relaxed);
+}
+
+.ls-kv {
+  overflow-wrap: anywhere;
+}
+
+/* a list that is shut until asked for: the key figure shows its summary, not every flag */
+.ls-disclosure {
+  min-width: 0;
+}
+
+.ls-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  cursor: pointer;
+  padding: var(--void-space-1) 0;
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+  list-style: none;
+  border-radius: var(--void-radius-sm);
+}
+
+.ls-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ls-disclosure > summary::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--void-duration-fast, 120ms) ease-out;
+}
+
+.ls-disclosure[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.ls-disclosure > summary:hover {
+  color: var(--void-color-text);
+}
+
+.ls-disclosure > summary:focus-visible {
+  outline: 2px solid var(--void-color-border-focus, currentColor);
+  outline-offset: 2px;
+}
+
+/* opened: the flags as in the pending table, one wrapped line each, a hairline to the left */
+.ls-disclosure[open] > .ls-config {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: var(--void-space-1);
+  margin-top: var(--void-space-2);
+  padding-left: var(--void-space-3);
+  border-left: var(--ls-hairline);
+}
+
+.ls-disclosure .ls-kv {
+  overflow-wrap: anywhere;
+}
+
+.ls-loading {
+  padding: var(--void-space-5) var(--void-space-4);
+  margin: 0;
+}
+
+/* the background row's words: what was reported on the left, how long the step has run on the right */
+.ls-bgcell {
+  min-width: 0;
+}
+
+.ls-bgwords {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--void-space-3);
+  margin-top: var(--void-space-1);
+}
+
+.ls-k {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-v {
+  color: var(--void-color-text);
+}
+
+@keyframes ls-settle {
+  from {
+    background: var(--void-color-bg-accent);
+  }
+}
+
+tr.ls-moved {
+  animation: ls-settle var(--void-duration-chart-enter, 700ms) ease-out;
+}
+
+/* wide tables scroll inside their panel; the shaded edge says there is more */
+void-table.ls-scroll {
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, var(--void-color-bg) 30%, transparent) left / 3rem 100% no-repeat local,
+    linear-gradient(to left, var(--void-color-bg) 30%, transparent) right / 3rem 100% no-repeat local,
+    linear-gradient(to right, var(--void-color-border-strong), transparent) left / 0.75rem 100% no-repeat scroll,
+    linear-gradient(to left, var(--void-color-border-strong), transparent) right / 0.75rem 100% no-repeat scroll;
+  border-radius: var(--void-radius-md);
+}
+
+/* ---------- job page ---------- */
+
+.ls-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: var(--void-space-8);
+}
+
+.ls-facts {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: var(--void-space-2) var(--void-space-4);
+  align-content: start;
+  align-items: baseline;
+}
+
+.ls-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ls-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3);
+  padding: 0 0 var(--void-space-2);
+}
+
+/* Voidable's inactive tab label is below AA contrast on this background */
+.ls-panel void-tabs [role="tab"]:not([aria-selected="true"]) {
+  color: var(--void-color-text-secondary);
+}
+
+
+
+.ls-code {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-xs);
+  line-height: var(--void-leading-relaxed);
+  background: var(--void-color-bg-secondary);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md);
+  padding: var(--void-space-3) 0;
+  overflow: auto;
+  max-height: 34rem;
+  tab-size: 2;
+}
+
+.ls-code,
+.ls-code .ls-line {
+  white-space: pre;
+}
+
+.ls-line {
+  display: block;
+  padding: 0 var(--void-space-4);
+  min-width: max-content;
+}
+
+.ls-code.ls-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+pre.ls-code:not(:has(.ls-line)) {
+  padding: var(--void-space-3) var(--void-space-4);
+}
+
+.ls-sign {
+  display: inline-block;
+  width: 1.25em;
+  user-select: none;
+}
+
+.ls-lineno {
+  display: inline-block;
+  width: 3.5em;
+  color: var(--void-color-text-secondary);
+  user-select: none;
+}
+
+.ls-add {
+  background: var(--void-color-success-subtle);
+  box-shadow: inset 2px 0 0 var(--void-color-success);
+}
+
+.ls-del {
+  background: var(--void-color-error-subtle);
+  box-shadow: inset 2px 0 0 var(--void-color-error);
+}
+
+.ls-comment {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-section {
+  color: var(--void-color-notice);
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-key {
+  color: var(--void-color-info);
+}
+
+[data-theme="light"] .ls-section {
+  color: color-mix(in srgb, var(--void-color-notice) 75%, var(--void-black));
+}
+
+[data-theme="light"] .ls-key {
+  color: color-mix(in srgb, var(--void-color-info) 70%, var(--void-black));
+}
+
+.ls-nochange {
+  padding: var(--void-space-4);
+  border: 1px dashed var(--void-color-border);
+  border-radius: var(--void-radius-md);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-list {
+  padding-left: var(--void-space-5);
+  margin-top: var(--void-space-1);
+}
+
+void-button svg {
+  display: inline-block;
+  vertical-align: -0.15em;
+}
+
+void-button[data-action="copy"] svg {
+  margin-right: var(--void-space-1);
+}
+
+/* row controls stay quiet until they are used */
+void-button[data-action="priority"],
+void-button[data-action="menu"] {
+  background: transparent;
+}
+
+void-button[data-action="priority"] {
+  font-family: var(--void-font-mono);
+  font-variant-numeric: tabular-nums;
+  min-width: 2.5rem;
+  justify-content: center;
+}
+
+/* ---------- empty states ---------- */
+
+.ls-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--void-space-2);
+  padding: var(--void-space-10) var(--void-space-4);
+  text-align: center;
+}
+
+.ls-empty-icon {
+  color: var(--void-color-text-secondary);
+  opacity: 0.7;
+}
+
+.ls-empty-title {
+  font-size: var(--void-text-xs);
+}
+
+/* ---------- narrow windows ---------- */
+
+@media (max-width: 900px) {
+  .ls-figures {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ls-figure:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .ls-figure:nth-child(n + 3) {
+    border-top: var(--ls-hairline);
+  }
+
+  .ls-figure:nth-child(even) {
+    padding-right: 0;
+  }
+
+  /* an odd figure out (five while the background lane is on) spans the row */
+  .ls-figure:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    padding-right: 0;
+  }
+
+  .ls-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--void-space-5);
+  }
+}
+
+@media (max-width: 600px) {
+  /* the four clocks in two columns, level and badge above */
+  .ls-gpu-clocks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+}
+
+@media (max-width: 760px) {
+  .ls-nav {
+    gap: var(--void-space-2);
+  }
+
+  .ls-navlinks a {
+    padding: var(--void-space-1) var(--void-space-2);
+    white-space: nowrap;
+  }
+
+  .ls-cards td[data-label] > void-button {
+    justify-self: start;
+  }
+
+  /* the machine's name gets a row of its own under the menu, so nothing is pushed off the side */
+  .ls-nav {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  /* with the Machines link there are six screens: the menu takes a row of its own */
+  .ls-navlinks[data-many="true"] {
+    order: 5;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+  }
+
+  .ls-host {
+    order: 9;
+    flex: 1 0 100%;
+    padding-bottom: var(--void-space-2);
+  }
+
+  .ls-hostaddr {
+    display: none;
+  }
+
+  .ls-machine {
+    max-width: 100%;
+  }
+
+  .ls-headline,
+  .ls-clock {
+    font-size: var(--void-text-2xl);
+  }
+
+  .ls-value {
+    font-size: var(--void-text-2xl);
+  }
+
+  .ls-status-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--void-space-4);
+  }
+
+  .ls-status-job {
+    grid-column: 1 / -1;
+  }
+
+  .ls-status-clock {
+    align-items: flex-start;
+  }
+
+  .ls-facts {
+    grid-template-columns: 7rem minmax(0, 1fr);
+  }
+
+  /* a table of jobs becomes one card per job: nothing is cut off at the edge */
+  .ls-cards table,
+  .ls-cards tbody,
+  .ls-cards tr,
+  .ls-cards td {
+    display: block;
+  }
+
+  .ls-cards thead {
+    display: none;
+  }
+
+  /* what the header says in the wide table is said in the cell when there is no header */
+  .ls-cards .ls-cards-only {
+    display: inline;
+  }
+
+  .ls-cards tbody tr:not(.ls-restart) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--void-space-1) var(--void-space-3);
+    padding: var(--void-space-3) 0;
+    border-bottom: var(--ls-hairline);
+    position: relative;
+  }
+
+  .ls-cards tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .ls-cards td,
+  .ls-cards td:first-child,
+  .ls-cards td:last-child {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    text-align: left;
+    grid-column: 1 / -1;
+  }
+
+  .ls-cards td[data-label]:not([data-label="Job"]):not(:empty) {
+    display: grid;
+    grid-template-columns: 5.25rem minmax(0, 1fr);
+    align-items: baseline;
+  }
+
+  /* the longest label, "Server configuration", gets a column that holds its longest word */
+  .ls-cards td[data-label="Server configuration"]:not([data-label="Job"]):not(:empty) {
+    grid-template-columns: 8.5rem minmax(0, 1fr);
+  }
+
+  /* short facts sit two to a line */
+  .ls-cards td[data-label="Order"],
+  .ls-cards td[data-label="Priority"],
+  .ls-cards td[data-label="Steps"],
+  .ls-cards td[data-label="State"],
+  .ls-cards td[data-label="Finished"],
+  .ls-cards td[data-label="Took"],
+  .ls-cards td[data-label="Exit codes"],
+  .ls-cards td[data-label="Outcome"],
+  .ls-cards td[data-label="Exit code"],
+  .ls-cards td[data-label="Spans"] {
+    grid-column: auto;
+  }
+
+  .ls-cards td[data-label]:not([data-label="Job"])::before {
+    content: attr(data-label);
+    font-family: var(--void-font-mono);
+    font-size: var(--void-text-2xs);
+    letter-spacing: var(--void-tracking-widest);
+    text-transform: uppercase;
+    color: var(--void-color-text-secondary);
+  }
+
+  /* the error's detail and engine note run the card's full width under the label row, not in the label column */
+  .ls-cards td[data-label="Error"] > .ls-sub {
+    grid-column: 1 / -1;
+  }
+
+  .ls-cards td:empty,
+  .ls-cards td.ls-col-grip {
+    display: none;
+  }
+
+  .ls-cards td[data-label="Job"] {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding-right: var(--void-space-10);
+  }
+
+  .ls-cards td.ls-col-menu {
+    position: absolute;
+    top: var(--void-space-3);
+    right: 0;
+    width: auto;
+  }
+
+  .ls-cards tr.ls-restart td {
+    padding: var(--void-space-1) 0;
+    height: auto;
+    border-bottom: var(--ls-hairline);
+    background: none;
+  }
+
+  .ls-restart-label {
+    left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Voidable's coloured badge text is below AA contrast on the light theme's tints */
+[data-theme="light"] .ls-main void-badge {
+  color: var(--void-color-text);
+}
+
+.ls-same {
+  font-size: var(--void-text-xs);
+  font-style: italic;
+}
+
+/* "Show more" under a list */
+.ls-more {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) 0 0;
+}
+
+/* a name that opens its details: a button that looks like a link */
+.ls-linkbutton {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--void-color-border-strong, currentColor);
+  text-underline-offset: 3px;
+}
+
+.ls-linkbutton:focus-visible {
+  outline: 2px solid var(--void-color-focus, currentColor);
+  outline-offset: 2px;
+}
+
+.ls-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-3);
+  margin-top: var(--void-space-1);
+}
+
+.ls-state-detail > td {
+  padding-bottom: var(--void-space-5);
+}
+
+/* the details never widen the table: long ids wrap, the diff scrolls inside its box */
+.ls-state-detail p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ls-state-detail .ls-code {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (min-width: 761px) {
+  .ls-state-detail > td {
+    max-width: 0;
+  }
+}
+
+.ls-states-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-4) var(--void-space-8);
+}
+
+.ls-states-facts {
+  margin: var(--void-space-4) 0;
+}
+
+.ls-headline-since {
+  font-size: var(--void-text-xl);
+}
+
+/* ---------- notes (toasts) ----------
+   In the page's flow, in a strip above the page's head: a note pushes the page down for the
+   few seconds it lives instead of lying over a heading or a figure. The strip is absent
+   while there is no note. */
+void-toast-container.ls-notes {
+  position: sticky;
+  top: var(--void-space-2);
+  inset-inline: auto;
+  bottom: auto;
+  transform: none;
+  align-items: flex-end;
+  padding: var(--void-space-3) 0 0;
+  margin-bottom: calc(-1 * var(--void-space-3));
+}
+
+void-toast-container.ls-notes:empty {
+  display: none;
+}
+
+void-toast-container.ls-notes void-toast {
+  max-width: min(40rem, 100%);
+  min-width: min(20rem, 100%);
+  padding-right: var(--void-space-8);
+}
+
+.ls-block {
+  display: block;
+}
+
+.ls-cards-only {
+  display: none;
+}
+
+/* the state a confirmation is about: its name, what it is for, its size */
+.ls-state-about {
+  display: grid;
+  gap: var(--void-space-1);
+  padding: var(--void-space-3);
+  border: 1px solid var(--void-color-border);
+  border-left: 3px solid var(--void-color-border-focus, currentColor);
+  border-radius: var(--void-radius-sm);
+}
+
+.ls-state-about p {
+  margin: 0;
+}
+
+.ls-state-about-name {
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-state-about-desc {
+  font-size: var(--void-text-base);
+  overflow-wrap: anywhere;
+}
+
+/* the States table: the description is the column that wraps, with room to be read */
+.ls-table td[data-label="Description"] {
+  white-space: normal;
+  min-width: 18rem;
+}
+
+.ls-table td[data-label="Edits"] {
+  white-space: normal;
+}
+
+/* a middle width: the four actions sit two and two instead of pushing past the edge */
+@media (min-width: 761px) and (max-width: 1200px) {
+  .ls-states-table td:last-child .ls-inline {
+    display: inline-grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: end;
+    justify-items: stretch;
+  }
+
+  .ls-states-table td[data-label="Description"] {
+    min-width: 12rem;
+  }
+}
+
+.ls-table tr[data-installed="true"] td:first-child {
+  box-shadow: inset 3px 0 0 var(--ls-running);
+  padding-left: var(--void-space-3);
+}
+
+.ls-table tr[data-installed="true"] {
+  background: color-mix(in srgb, var(--ls-running) 8%, transparent);
+}
+
+@media (max-width: 760px) {
+  /* a state's name is a heading line of its card, not half of a pair */
+  .ls-states-table td[data-label="State"] {
+    grid-column: 1 / -1;
+  }
+
+  .ls-states-table tr[data-installed="true"] td:first-child {
+    box-shadow: none;
+    padding-left: 0;
+  }
+
+  .ls-states-table tbody tr[data-installed="true"] {
+    box-shadow: inset 3px 0 0 var(--ls-running);
+    padding-left: var(--void-space-3);
+  }
+}
+
+/* the full edits of a state, in its detail: one per line, long paths and tags wrap */
+.ls-state-edits {
+  display: grid;
+  gap: var(--void-space-2);
+  margin-bottom: var(--void-space-3);
+}
+
+.ls-state-edits .ls-config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  white-space: normal;
+}
+
+.ls-state-edits .ls-kv,
+.ls-state-edits .ls-k,
+.ls-state-edits .ls-v {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* ---------- a reservation of the main lane: the banner, the form, the waiting note ---------- */
+
+.ls-reserve {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--void-space-4);
+  margin: var(--void-space-3) 0;
+  padding: var(--void-space-3) var(--void-space-4);
+  border: 1px solid var(--void-color-border-strong);
+  border-left: 3px solid var(--void-color-info);
+  border-radius: var(--void-radius-md, 6px);
+  background: var(--void-color-bg-accent);
+}
+
+.ls-reserve-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-reserve-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-3);
+  overflow-wrap: anywhere;
+}
+
+.ls-reserve-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  align-items: end;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) 0;
+}
+
+.ls-reserve-form .ls-wide {
+  grid-column: 1 / -1;
+}
+
+.ls-reserve-hold {
+  min-height: 2.25rem;
+}
+
+.ls-engine-stop[data-how="failed"] {
+  color: var(--void-color-error);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-engine-stop[data-how="forced"] {
+  color: color-mix(in srgb, var(--void-color-warning) 45%, var(--void-color-text));
+}
+
+.ls-engine-stop {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+.ls-reserved-wait,
+.ls-error-detail {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .ls-reserve {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ls-reserve > void-button {
+    align-self: flex-start;
+  }
+}
+
+.ls-reserve-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-width: 0;
+}
+
+/* the reservation's note takes the form's whole width */
+.ls-reserve-field void-input,
+.ls-reserve-field void-number-input {
+  width: 100%;
+}
+
+/* ---------- disk: the compact line, the volume cards, the partials ---------- */
+
+/* warning as text: the warning hue, darkened (or lightened) towards the text colour until it reads */
+.ls-low,
+.ls-diskline-volume[data-status="low"],
+.ls-volume[data-status="low"] [data-field="volume-status"] {
+  --ls-warn-text: color-mix(in srgb, var(--void-color-warning) 45%, var(--void-color-text));
+  color: var(--ls-warn-text);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-diskline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--void-space-1) var(--void-space-5);
+  padding: var(--void-space-2) var(--void-space-3);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+  color: var(--void-color-text);
+  text-decoration: none;
+  font-size: var(--void-text-sm);
+}
+
+.ls-diskline:hover {
+  background: var(--void-color-bg-hover);
+}
+
+.ls-diskline[data-low="true"] {
+  border-color: var(--void-color-warning);
+  border-left-width: 3px;
+}
+
+.ls-diskline-volume[data-status="low"] {
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-diskline-low {
+  margin-inline-start: var(--void-space-2);
+  font-size: var(--void-text-xs);
+}
+
+.ls-volumes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: var(--void-space-4);
+  padding-top: var(--void-space-4);
+}
+
+.ls-volume {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  min-width: 0;
+  padding: var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-volume[data-status="low"] {
+  border-color: var(--void-color-warning);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-volume-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-3);
+  min-width: 0;
+}
+
+.ls-volume-head h3 {
+  margin: 0;
+  font-size: var(--void-text-md);
+}
+
+.ls-volume-path {
+  overflow-wrap: anywhere;
+}
+
+
+.ls-usage {
+  position: relative;
+  height: 0.75rem;
+  border-radius: var(--void-radius-sm, 4px);
+  background: var(--void-color-bg-accent);
+  box-shadow: inset 0 0 0 1px var(--void-color-border);
+  overflow: visible;
+}
+
+.ls-usage-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--void-radius-sm, 4px);
+  background: var(--ls-running);
+}
+
+.ls-volume[data-status="low"] .ls-usage-fill {
+  background: var(--void-color-warning);
+}
+
+.ls-usage-min {
+  position: absolute;
+  top: -0.25rem;
+  bottom: -0.25rem;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--void-color-text);
+}
+
+.ls-volume-free {
+  margin: 0;
+}
+
+.ls-volume-free .ls-value {
+  font-size: var(--void-text-xl, 1.5rem);
+}
+
+.ls-partials {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  padding: var(--void-space-3) var(--void-space-4);
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-partials[data-heavy="true"] {
+  background: color-mix(in srgb, var(--void-color-warning) 12%, transparent);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-partials-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-4);
+}
+
+.ls-partials .ls-table {
+  margin-top: var(--void-space-1);
+}
+
+.ls-disk-name {
+  overflow-wrap: anywhere;
+}
+
+.ls-disk-table td,
+.ls-disk-table th {
+  vertical-align: top;
+}
+
+.ls-disk-table td.ls-right {
+  white-space: nowrap;
+}
+
+.ls-disk-variant td:first-child {
+  padding-left: var(--void-space-6);
+}
+
+.ls-disk-variant {
+  background: var(--void-color-bg-accent);
+}
+
+@media (max-width: 760px) {
+  .ls-disk-table td,
+  .ls-disk-table th {
+    padding-left: var(--void-space-2);
+    padding-right: var(--void-space-2);
+  }
+
+  .ls-partials,
+  .ls-diskline {
+    padding-left: var(--void-space-3);
+    padding-right: var(--void-space-3);
+  }
+}
+
+/* the disk tables keep their columns inside the page: the name wraps, the numbers do not */
+.ls-disk-table table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.ls-disk-table th:nth-child(2) {
+  width: 6.5rem;
+}
+
+.ls-disk-table th:nth-child(3) {
+  width: 10rem;
+}
+
+.ls-disk-table .ls-linkbutton {
+  text-align: left;
+}
+
+@media (max-width: 760px) {
+  .ls-disk-table th:nth-child(2) {
+    width: 5rem;
+  }
+
+  .ls-disk-table th:nth-child(3) {
+    width: 5.5rem;
+  }
+
+  .ls-disk-table td.ls-right {
+    white-space: normal;
+  }
+}
+
+/* ---------- resources: external hosts that tools require ---------- */
+
+.ls-resources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+  gap: var(--void-space-4);
+}
+
+.ls-resource {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3);
+  min-width: 0;
+  padding: var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-resource[data-status="not_ready"] {
+  border-color: var(--void-color-warning);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-resource-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-3);
+  min-width: 0;
+}
+
+.ls-resource-head h3 {
+  margin: 0;
+  font-size: var(--void-text-md);
+  overflow-wrap: anywhere;
+}
+
+.ls-resource-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--void-space-1) var(--void-space-4);
+  margin: 0;
+  font-size: var(--void-text-sm);
+}
+
+.ls-resource-facts dt {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-resource-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ls-resource-waiting {
+  list-style: none;
+  margin: 0;
+  padding: var(--void-space-2) 0 0;
+  border-top: var(--ls-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  font-size: var(--void-text-sm);
+}
+
+/* a lease on this machine's lane, and a job that waits for its worker */
+.ls-lease {
+  margin: var(--void-space-2) 0 0;
+  font-size: var(--void-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ls-worker-wait {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+/* a job that waits for a resource, on its row */
+.ls-waiting-for {
+  font-weight: var(--void-weight-medium);
+  white-space: normal;
+}
+
+/* Usage: the machine-hours report */
+.ls-usage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--void-space-4);
+  padding: var(--void-space-3) 0 var(--void-space-4);
+}
+
+.ls-usage-date {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-usage-date input,
+.ls-usage-date select,
+.ls-tab select,
+.ls-panel-head select,
+.ls-machine-pick select {
+  font: inherit;
+  color: var(--void-color-text);
+  background: var(--void-color-bg);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-sm, 4px);
+  padding: var(--void-space-1) var(--void-space-2);
+  min-height: 2rem;
+}
+
+.ls-usage-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: var(--void-space-3);
+  padding: var(--void-space-2) 0 var(--void-space-3);
+}
+
+.ls-usage-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-width: 0;
+  padding: var(--void-space-3) var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-usage-tile .ls-value {
+  font-size: var(--void-text-xl, 1.5rem);
+}
+
+.ls-usage-tile .ls-small {
+  overflow-wrap: anywhere;
+}
+
+.ls-usage-chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+}
+
+.ls-daybars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 9.5rem;
+  padding-bottom: 0.25rem;
+}
+
+.ls-daybar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 5rem;
+  height: 100%;
+}
+
+.ls-daybar-col {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  flex: 1;
+  border: 1px dashed var(--void-color-border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.ls-daybar-day {
+  font-size: var(--void-text-xs, 0.7rem);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-seg {
+  display: block;
+  width: 100%;
+}
+
+.ls-seg-busy {
+  background: var(--ls-running);
+}
+
+.ls-seg-idle {
+  background: color-mix(in srgb, var(--void-color-text-secondary) 28%, transparent);
+}
+
+.ls-seg-down {
+  background: var(--void-color-warning);
+}
+
+.ls-seg-none {
+  background: transparent;
+}
+
+/* approximate records: the same colour, hatched */
+.ls-seg-busy-approx,
+.ls-seg-idle-approx,
+.ls-seg-down-approx,
+.ls-seg-hatch {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--void-color-bg) 70%, transparent) 3px 5px);
+}
+
+.ls-seg-busy-approx {
+  background-color: var(--ls-running);
+}
+
+.ls-seg-idle-approx {
+  background-color: color-mix(in srgb, var(--void-color-text-secondary) 28%, transparent);
+}
+
+.ls-seg-down-approx {
+  background-color: var(--void-color-warning);
+}
+
+.ls-usage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-2) var(--void-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-seg-key {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-right: 0.25rem;
+  vertical-align: -1px;
+  border: 1px solid var(--void-color-border);
+  border-radius: 2px;
+}
+
+.ls-usage-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: var(--void-space-4);
+  align-items: start;
+}
+
+.ls-usage-table .ls-sans {
+  font-family: inherit;
+}
+
+@media (max-width: 600px) {
+  .ls-usage-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ls-daybars {
+    height: 7rem;
+  }
+}
+
+.ls-kind-field {
+  max-width: 34rem;
+}
+
+/* the usage tables become one card per row below the same breakpoint as the job lists:
+   the day, name or week is the title and the figures sit two to a line */
+@media (max-width: 760px) {
+  .ls-usage-table.ls-cards tbody tr:not(.ls-restart) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--void-space-1) var(--void-space-3);
+    padding: var(--void-space-2) 0;
+  }
+
+  .ls-usage-table.ls-cards td[data-label]:not(:empty) {
+    grid-column: auto;
+    grid-template-columns: 6.6rem minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .ls-usage-table.ls-cards td:not([data-label]) {
+    font-weight: var(--void-weight-semibold, 600);
+    overflow-wrap: anywhere;
+  }
+
+  /* the idle stretches: a time is wider than half a card, so its label sits above it */
+  .ls-usage-table.ls-cards.ls-usage-stack td[data-label]:not(:empty) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+/* the job's output: a log or a file in a scrolling frame, and the path above the files */
+.ls-outlog {
+  max-height: 24rem;
+  min-height: 6rem;
+  overflow: auto;
+}
+
+.ls-crumbs {
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-2);
+}
+
+.ls-tab input[type="checkbox"] {
+  accent-color: var(--void-color-primary, currentColor);
+}
+
+/* a name that opens a file or a folder keeps to the left, also where a table is shown as cards */
+.ls-cards td button.ls-linkbutton {
+  text-align: left;
+  justify-self: start;
+}
+
+/* ---------- machines: the selector in the menu, and the overview ---------- */
+
+.ls-machine-pick select {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-xs);
+  font-weight: var(--void-weight-semibold, 600);
+  min-height: 1.75rem;
+  max-width: 14rem;
+}
+
+.ls-machine-card[data-current="true"] {
+  border-color: var(--void-color-border-accent, var(--void-color-text-secondary));
+  border-left: 3px solid var(--void-color-border-accent, var(--void-color-text-secondary));
+}
+
+.ls-machine-card[data-status="down"] {
+  border-color: var(--void-color-error, var(--ls-failed));
+  border-left: 3px solid var(--void-color-error, var(--ls-failed));
+}
+
+[data-field="machine-down"] {
+  overflow-wrap: anywhere;
+}
+
+/* ---------- read-only: a peer shown through a proxy that refuses writes ----------
+   Nothing that changes the machine is offered, since it could only answer 403 (the page sets
+   data-readonly on the document, see App.tsx). The list is every control that sends a write. */
+html[data-readonly] .ls-write,
+html[data-readonly] .ls-col-menu,
+html[data-readonly] .ls-col-grip,
+html[data-readonly] [data-action="submit-a-job"],
+html[data-readonly] [data-action="new-job"],
+html[data-readonly] [data-action="cancel"],
+html[data-readonly] [data-action="cancel-background"],
+html[data-readonly] [data-action="requeue"],
+html[data-readonly] [data-action="clear-the-halt"],
+html[data-readonly] [data-action="priority"],
+html[data-readonly] [data-action="resume-job"],
+html[data-readonly] [data-action="reserve"],
+html[data-readonly] [data-action="cancel-reservation"],
+html[data-readonly] [data-action="new-state"],
+html[data-readonly] [data-action="apply-baseline"],
+html[data-readonly] [data-action="no-default"],
+html[data-readonly] [data-action="apply"],
+html[data-readonly] [data-action="make-default"],
+html[data-readonly] [data-action="edit"],
+html[data-readonly] [data-action="remove"],
+html[data-readonly] [data-action="new-engine-state"],
+html[data-readonly] [data-action="edit-engine-state"],
+html[data-readonly] [data-action="remove-engine-state"],
+html[data-readonly] [data-action="verify-engine-state"],
+html[data-readonly] [data-action="rescan"] {
+  display: none !important;
+}
+
+/* ---------- machine labels ---------- */
+
+.ls-mlabels {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-2);
+}
+
+.ls-mlabel {
+  font-size: var(--void-text-xs);
+  padding: 0 var(--void-space-2);
+  border: 1px solid var(--void-color-border);
+  border-radius: 999px;
+  color: var(--void-color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ls-mlabels-inline {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An expression is shown exactly as typed: no ligatures (== must not become a bar, >= must not become a single sign). */
+.ls-expr,
+.ls-expr input,
+void-textarea,
+[data-field="error-detail"],
+[data-field="start-when-input"] {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}

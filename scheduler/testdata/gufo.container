@@ -1,0 +1,139 @@
+# Gufo inference server for the ASUS ProArt PX13 (Ryzen AI Max+ 395, 128 GB), as a rootless
+# Podman Quadlet user unit. It is the file described in docs/inference/gufo-on-strix-halo.md.
+#
+# Tested on the PX13 on 2026-11-13: CachyOS, kernel 7.3.4-1-cachyos, Podman 6.2.0, crun 1.31,
+# image gufo-runtime 0.34.0. Every line below was in the unit that ran there.
+#
+# BEFORE INSTALLING: replace <private-address> (three places) with this machine's address on
+# the private network you trust. To serve on this machine only, delete the second PublishPort= line and
+# the ExecStartPre= line instead (see "Going back to this machine only" in the guide).
+#
+# Install as the normal user (not root):
+#   mkdir -p ~/.config/containers/systemd
+#   cp gufo.container gufo-isolated.network ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user start gufo.service      # returns once the model is loaded
+#   systemctl --user stop gufo.service       # frees the GPU memory
+#
+# Podman turns this file into the user service "gufo.service" and runs a container named
+# gufo-inference-server. Quadlet reads these keys: see podman-container.unit(5).
+
+[Unit]
+Description=Gufo inference server (Qwen3.8 27B) on 127.0.0.1 and a private address
+Documentation=https://github.com/gufo-org/toolboxes/blob/main/docs/quickstart.md
+# If the server keeps failing, stop retrying instead of loading the model over and over.
+StartLimitIntervalSec=10min
+StartLimitBurst=3
+
+[Quadlet]
+# Quadlet normally orders a user unit after the network is online. Gufo needs no network
+# once the image is pulled, so do not wait for it. (Same choice as omarchy-local-ai.)
+DefaultDependencies=false
+
+[Container]
+ContainerName=gufo-inference-server
+
+# Release 0.34.0 (2026-11-11). The pulled image's digest on the PX13 was
+# sha256:49b1fce40cb43e33c46d91595e300cb320cdec768fcd976f8c8da24b402fc133; to pin by content
+# instead of by tag, replace ":0.34.0" with "@sha256:" and that digest.
+Image=ghcr.io/gufo-org/toolboxes/gufo-runtime:0.34.0
+
+# Ports. The server listens on 8080 inside the container. On the host it is published on the
+# loopback address and on one private address, and nowhere else.
+# Gufo has no authentication since 0.29.0, so every device that can reach that
+# address can use it (see the guide). Use an address on a network that only trusted
+# devices can reach.
+PublishPort=127.0.0.1:8080:8080
+PublishPort=<private-address>:8080:8080
+
+# Internal network: the container has no route to the outside. Gufo needs none (it does not
+# download models), and it blocks the server fetching URLs a client puts in a request.
+# Published ports still work with it (tested with Podman 6.2.0: rootlessport forwards them).
+Network=gufo-isolated.network
+
+# GPU access. /dev/kfd is the compute interface; renderD128 is the iGPU's render node
+# ("drm_render_minor 128" in the KFD topology on the PX13).
+AddDevice=/dev/kfd
+AddDevice=/dev/dri/renderD128
+# The NPU (/dev/accel/accel0) is deliberately NOT passed: NPU work together with GPU work can
+# hang this class of machine (ROCm/TheRock issue 8709).
+
+# Keep the user's supplementary groups inside the container (they show as "nogroup" there).
+# crun supports this; runc does not. The global argument pins crun.
+GlobalArgs=--runtime=crun
+GroupAdd=keep-groups
+
+# Map the host user to the image's "gufo" account (uid and gid 1000), as Gufo's examples do.
+UserNS=keep-id:uid=1000,gid=1000
+
+# Unlimited locked memory for the container. Works because the user's service manager may
+# lock unlimited memory (the limits.d file from the guide) and LimitMEMLOCK below.
+Ulimit=memlock=-1:-1
+
+# Hardening, as in omarchy-local-ai's units. All three work with Gufo 0.34.0.
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+
+# Model store, read-only:
+#   ~/.local/share/gufo/models/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf     (16.45 GiB)
+#   ~/.local/share/gufo/models/qwen3.8-27b/Qwen3.8-27B-DFlash2-Q4_K_M.gguf (1.06 GiB, faster decoding)
+Volume=%h/.local/share/gufo/models:/models:ro
+
+# The server. The image has no entry point (its default command is bash).
+# Grammar: gufo serve [server options] <modality> [model options] ("gufo serve llm --help").
+#   --host 0.0.0.0        inside the container only; the host side is limited by PublishPort
+#   --sessions 4          four requests compute at once (up to 3 agents plus one spare); each
+#                         session reserves its full context at start
+#   --context 204800      tokens per session (about 200k per agent, within the model's native
+#                         262,144). Same 819,200-token total as the earlier 8 x 102400, which
+#                         measured 92.6 GiB GPU memory and 7.45 GB CPU memory (114 GiB limit)
+#   --max-pending 32      queued requests before Gufo answers 429 "Queue full" (default 16)
+#   --speculative dflash2 draft-model decoding, with the draft file
+#   --cache-ram-bytes     4 GiB of prompt cache in host memory (omarchy-local-ai's setting)
+#   sampling values       the recommended Qwen settings, as in omarchy-local-ai's recipe
+Exec=gufo serve --host 0.0.0.0 --port 8080 llm \
+  --model /models/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf \
+  --served-model-name qwen3.8-27b \
+  --sessions 4 --context 204800 --max-pending 32 \
+  --speculative dflash2 --dflash-model /models/qwen3.8-27b/Qwen3.8-27B-DFlash2-Q4_K_M.gguf \
+  --cache-ram-bytes 4294967296 \
+  --temperature 1.0 --top-p 0.95 --top-k 20
+
+# Health: /ready answers 200 only once the model is loaded. The service is reported
+# "started" only when this passes; the container is killed (and restarted by systemd) if it
+# then fails three times in a row. curl is in the image.
+# Loading can be slow (the owner has seen 6 to 10 minutes; a 100 GiB model read cold takes
+# longer), so every limit on the start allows 45 minutes: the startup check every 5 s, 540
+# times; the normal check ignored for 45 minutes; TimeoutStartSec below. Podman wants Go
+# durations here ("45m"), not systemd ones ("45min" fails with: invalid
+# healthcheck-start-period: time: unknown unit "min").
+Notify=healthy
+HealthStartupCmd=curl -fsS -o /dev/null http://127.0.0.1:8080/ready
+HealthStartupInterval=5s
+HealthStartupRetries=540
+HealthStartupSuccess=1
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8080/ready
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=45m
+HealthOnFailure=kill
+
+[Service]
+# Wait up to 2 minutes for the private address. A user unit cannot be ordered after the
+# service that brings that address up, and without the address the container fails with "rootlessport listen tcp ...: bind: cannot assign
+# requested address". If it does not appear, the start fails with the message below.
+ExecStartPre=/usr/bin/bash -c 'for attempt in {1..60}; do /usr/bin/ip -4 -o address show 2>/dev/null | /usr/bin/grep -q " inet <private-address>/" && exit 0; sleep 2; done; echo "Private address <private-address> is not up after 120 s: bring the address up, or remove the private PublishPort= and this ExecStartPre= line" >&2; exit 1'
+# Allow the container's unlimited locked memory (the user manager's hard limit is unlimited
+# through /etc/security/limits.d/99-gpu-locked-memory.conf).
+LimitMEMLOCK=infinity
+# Gufo exits with status 75 after a GPU reset ("device_lost"); systemd restarts it.
+Restart=on-failure
+RestartSec=10s
+# Must cover the slowest model load (see the health settings above). systemd syntax here.
+TimeoutStartSec=45min
+
+# No [Install] section on purpose: the service runs on demand and does not start at boot.
+# It keeps running after you log out because lingering is enabled for the user
+# (sudo loginctl enable-linger kazw). Nothing here depends on sleep.target or a login.

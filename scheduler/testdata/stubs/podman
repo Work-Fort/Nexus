@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The file $HOME/images lists the images in the store: a reference, optionally followed by its id.
+case "$1 $2" in
+"image exists") grep -qE "^$(printf '%s' "$3" | sed 's/[.[\*^$]/\\&/g')( |\$)" "$HOME/images" 2>/dev/null ;;
+"image inspect")
+  ref="${!#}"
+  line=$(grep -E "^$(printf '%s' "$ref" | sed 's/[.[\*^$]/\\&/g')( |\$)" "$HOME/images" 2>/dev/null | head -n 1) || exit 125
+  [ -n "$line" ] || exit 125
+  set -- $line
+  if [ -n "${2:-}" ]; then echo "$2"; else printf '%s' "$1" | sha256sum | cut -d" " -f1; fi ;;
+"ps -a") echo "$*" > "$HOME/podman.ps.args"; cat "$HOME/containers" 2>/dev/null ;; # one tab-separated line per container, as the format gives
+"stop "*|"rm "*) echo "$*" >> "$HOME/podman.log" ;;
+esac

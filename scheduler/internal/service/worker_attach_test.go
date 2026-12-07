@@ -1,0 +1,84 @@
+package service_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"nexus/internal/domain"
+)
+
+// connects plays the worker seeing the head's engine connect: once the head's engine started, a line
+// is added to the worker's log (the peripheral's engine log).
+func (p *pair) connects(line string) {
+	go func() {
+		for i := 0; i < 400; i++ {
+			if p.head.engineCount("start") > 0 {
+				p.periph.write("engine_log", p.periph.read("engine_log")+line+"\n")
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+}
+
+const attachWorkerLine = "Accepted client connection"
+
+// An engine that cannot reach its worker logs it and serves alone: with a worker attach check the
+// job fails with worker_not_attached, the line is in the error detail, no step ran, and the lease
+// is released.
+func TestWorkerNotAttachedFailsTheStart(t *testing.T) {
+	p := newPair(t)
+	p.head.cfg.Policy.Engines[headEngine].Worker.Attached = &domain.AttachCheck{HeadLogNotMatches: "Failed to connect", WorkerLogMatches: attachWorkerLine}
+	p.head.build()
+	p.head.write("engine_log", "load_backend: loaded RPC backend\nFailed to connect to 127.0.0.1:50052\nserver is listening\n")
+	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
+	defer stopP()
+	defer stopH()
+	p.headJob("hj", headOK, "--spans", "2")
+	p.head.waitState("hj", domain.JobFailed)
+	j := p.head.job("hj")
+	eq(t, "error", j.Error, domain.CodeWorkerNotAttached)
+	if !strings.Contains(j.Run.ErrorDetail, "Failed to connect to 127.0.0.1:50052") {
+		t.Errorf("the detail does not carry the log line: %q", j.Run.ErrorDetail)
+	}
+	eq(t, "no step ran", outcomes(j), "")
+	waitFor(t, "the lease to be released", func() bool { return p.leaseOf("hj").State.Terminal() })
+	stopH()
+	stopP()
+	p.head.engineGone()
+}
+
+// The head's log is clean and the worker logs a connection after the engine started: the job runs.
+func TestWorkerAttachedPasses(t *testing.T) {
+	p := newPair(t)
+	p.head.cfg.Policy.Engines[headEngine].Worker.Attached = &domain.AttachCheck{HeadLogNotMatches: "Failed to connect", WorkerLogMatches: attachWorkerLine, WithinS: 5}
+	p.head.build()
+	p.head.write("engine_log", "server is listening\n")
+	p.periph.write("engine_log", attachWorkerLine+"\n") // an old connection (before this start) does not count
+	p.connects(attachWorkerLine)
+	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
+	defer stopP()
+	defer stopH()
+	p.headJob("hj", headOK, "--spans", "2")
+	p.head.waitState("hj", domain.JobDone)
+}
+
+// The worker never sees a connection after the start: the check fails when within_s is over.
+func TestWorkerAttachedWithinTimesOut(t *testing.T) {
+	p := newPair(t)
+	p.head.cfg.Policy.Engines[headEngine].Worker.Attached = &domain.AttachCheck{WorkerLogMatches: attachWorkerLine, WithinS: 1}
+	p.head.build()
+	p.head.write("engine_log", "server is listening\n")
+	p.periph.write("engine_log", attachWorkerLine+"\n")
+	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
+	defer stopP()
+	defer stopH()
+	p.headJob("hj", headOK, "--spans", "2")
+	p.head.waitState("hj", domain.JobFailed)
+	j := p.head.job("hj")
+	eq(t, "error", j.Error, domain.CodeWorkerNotAttached)
+	if !strings.Contains(j.Run.ErrorDetail, attachWorkerLine) {
+		t.Errorf("detail %q", j.Run.ErrorDetail)
+	}
+}

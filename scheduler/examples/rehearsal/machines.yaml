@@ -1,0 +1,7 @@
+# For the client (~/.config/nexus/machines.yaml): both daemons, named as their machine.name.
+default: rehearsal-head
+machines:
+  # labels: a fallback for a daemon that does not answer; the daemon's own machine.labels win.
+  # `nexus -l role=peripheral status` talks to the machine with that label.
+  - {name: rehearsal-head, url: "http://127.0.0.1:8377", labels: {role: head}}
+  - {name: rehearsal-periph, url: "http://127.0.0.1:8378", labels: {role: peripheral}}
