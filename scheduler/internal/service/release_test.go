@@ -14,6 +14,7 @@ import (
 // yield, and a resume brings its server back as that of a yield-paused job. A repeat is a
 // no-op, and a state that is not paused with a held server is refused with what is allowed.
 func TestPauseYieldReleasesAHeldServer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("h1", ram16, 5, "--spans", "12", "--sleep", "0.25", "--progress", "yes")
@@ -73,6 +74,7 @@ func TestPauseYieldReleasesAHeldServer(t *testing.T) {
 
 // pause-job --yield is refused for a job that is neither running nor paused holding a server.
 func TestPauseYieldRefusedInOtherStates(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("p1", ram16, 0)
@@ -87,6 +89,7 @@ func TestPauseYieldRefusedInOtherStates(t *testing.T) {
 
 // A paused job that is asked to resume runs next: its server is not taken away.
 func TestPauseYieldRefusedOnAJobThatResumes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("g1", ram16, 5, "--spans", "12", "--sleep", "0.25", "--progress", "yes")

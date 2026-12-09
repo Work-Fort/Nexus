@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,15 +50,33 @@ func MockServer() string {
 	return Testdata("mock_gufo.py")
 }
 
-// FreePort returns a free loopback port.
+var (
+	portMu   sync.Mutex
+	usedPort = map[int]bool{}
+)
+
+// FreePort returns a free loopback port, avoiding reusing a port already handed out in this process.
 func FreePort(t testing.TB) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 32 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		portMu.Lock()
+		taken := usedPort[port]
+		if !taken {
+			usedPort[port] = true
+		}
+		portMu.Unlock()
+		if !taken {
+			return port
+		}
 	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().(*net.TCPAddr).Port
+	t.Fatal("could not allocate a distinct free port")
+	return 0
 }
 
 // FakeTool is the allowlist entry for the stand-in experiment tool.

@@ -24,6 +24,7 @@ func pendingWait(e *env, id string) *domain.StartWait {
 }
 
 func TestStartWhenFalsePassesTheJobOverUntilTheReadingChanges(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	ctx := context.Background()
 	e.svc.RefreshReadings(ctx) // memory is 64 GiB
@@ -51,6 +52,7 @@ func TestStartWhenFalsePassesTheJobOverUntilTheReadingChanges(t *testing.T) {
 }
 
 func TestStartWhenErrorIsAWaitingReasonNotACrash(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	ctx := context.Background()
 	// no reading of the memory has been made: the expression cannot be evaluated
@@ -77,6 +79,7 @@ func (p *peerStub) Labels(context.Context, string) (map[string]string, error) {
 }
 
 func TestStartWhenSeesPeersFromTheKeptReading(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	ctx := context.Background()
 	p := &peerStub{}
@@ -94,6 +97,7 @@ func TestStartWhenSeesPeersFromTheKeptReading(t *testing.T) {
 }
 
 func TestStartWhenIsTypeCheckedAtSubmit(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	for _, expr := range []string{"machine.queue ==", "result.spans == 1"} {
 		_, err := e.svc.Submit(context.Background(), []byte(withStart(e.doc("s1", ram16, 0, "fake"), expr)))

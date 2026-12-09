@@ -12,6 +12,7 @@ import (
 // when, which step and unit it waits for, and since when that unit runs; all of it is gone
 // once the job is paused.
 func TestPendingPauseShowsWhatItWaitsFor(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("pp", ram16, 5, "--spans", "12", "--sleep", "0.5", "--progress", "yes")
@@ -68,6 +69,7 @@ func TestPendingPauseShowsWhatItWaitsFor(t *testing.T) {
 // A tool that reports no progress is waited for to the end of its step: the step is the task.
 // A pause that is taken back leaves nothing pending.
 func TestPendingPauseOfAStepWithoutProgressAndWithdrawn(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("np", ram16, 5, "--spans", "6", "--sleep", "0.4")

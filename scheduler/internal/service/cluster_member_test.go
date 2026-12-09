@@ -28,6 +28,7 @@ func (be *buildEnv) admit(id, headJob string) (*domain.Admitted, error) {
 // build: one fits), a third waits for a slot, a local pending build keeps placements out, the
 // same placement asked again is answered again (under any member job id), and a machine without a cluster block takes none.
 func TestMemberAdmission(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 24)
 	be.cfg.Policy.Memory.ReservedGiB = 4
 	if _, err := be.admit("x.p1", "x"); err == nil || !strings.Contains(err.Error(), "not in a cluster") {
@@ -79,6 +80,7 @@ func TestMemberAdmission(t *testing.T) {
 // Admissions at the same moment are decided one at a time against the claims: with room for
 // two builds of 8 GiB and two slots, exactly two of eight are taken.
 func TestMemberAdmissionIsAtomic(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	be.member()
 	var wg sync.WaitGroup

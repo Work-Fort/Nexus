@@ -87,6 +87,7 @@ func showFclk(mhz func(n int) int) func(int) domain.GPUClockState {
 // refuses) but the device shows the automatic level. The read-back decides, as it does for a
 // restore: the step runs, with a warning.
 func TestGPUApplyAutoWithFailedWriteButAutoReadBackSucceeds(t *testing.T) {
+	t.Parallel()
 	s := &stubGPU{applyErr: errors.New("the helper refused or failed: exit 3"), show: func(int) domain.GPUClockState { return stubAuto }}
 	e := stubEnv(t, s)
 	e.submit(e.gdoc("au", "", gs{gpu: `"auto"`}))
@@ -103,6 +104,7 @@ func TestGPUApplyAutoWithFailedWriteButAutoReadBackSucceeds(t *testing.T) {
 // The same failed write, and the device does not show the automatic level (nor the baseline):
 // the step does not run and fails with gpu_clocks_apply.
 func TestGPUApplyAutoWithFailedWriteAndOtherReadBackFails(t *testing.T) {
+	t.Parallel()
 	s := &stubGPU{applyErr: errors.New("the helper refused or failed: exit 3"),
 		show: func(int) domain.GPUClockState { return domain.GPUClockState{Level: "high", Clocks: stubAuto.Clocks} }}
 	e := stubEnv(t, s)
@@ -116,6 +118,7 @@ func TestGPUApplyAutoWithFailedWriteAndOtherReadBackFails(t *testing.T) {
 
 // Pinned clocks that reach their target only on the third read-back: the polling waits for it.
 func TestGPUPinnedClocksReachingTheTargetOnTheThirdReadSucceed(t *testing.T) {
+	t.Parallel()
 	s := &stubGPU{show: showFclk(func(n int) int {
 		if n >= 3 {
 			return 1600
@@ -136,6 +139,7 @@ func TestGPUPinnedClocksReachingTheTargetOnTheThirdReadSucceed(t *testing.T) {
 // Pinned clocks that never reach the target within verify_seconds: gpu_clocks_mismatch, and the
 // message names the last reading.
 func TestGPUPinnedClocksNeverReachingTheTargetMismatch(t *testing.T) {
+	t.Parallel()
 	s := &stubGPU{show: showFclk(func(n int) int {
 		if n > 3 {
 			return 1850
@@ -158,6 +162,7 @@ func TestGPUPinnedClocksNeverReachingTheTargetMismatch(t *testing.T) {
 
 // A job cancelled while the read-back polls stops at once, not at the end of verify_seconds.
 func TestGPUCancelDuringReadBackPollingReturnsPromptly(t *testing.T) {
+	t.Parallel()
 	s := &stubGPU{show: showFclk(func(int) int { return 1000 })}
 	e := stubEnv(t, s)
 	e.cfg.GPUVerify = 30 * time.Second

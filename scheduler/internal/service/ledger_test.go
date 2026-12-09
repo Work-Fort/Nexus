@@ -82,6 +82,7 @@ func find(ivs []domain.UsageInterval, kind, job string) *domain.UsageInterval {
 // the job's owner, step and tool, and idle time around it; the stop closes the lanes into
 // daemon_down.
 func TestLedgerTilesAJobsLife(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	e.add("m1", ram16, 5, "--spans", "2")
@@ -126,6 +127,7 @@ func TestLedgerTilesAJobsLife(t *testing.T) {
 // A paused job that holds the server keeps the lane: paused_hold, then (resumed) install
 // again; each daemon stop and start is a daemon_down between exact edges.
 func TestLedgerPausedHoldAcrossARestart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	ctx := context.Background()
@@ -187,6 +189,7 @@ func TestLedgerPausedHoldAcrossARestart(t *testing.T) {
 // heartbeat (marked approximate), records the time up to now as daemon_down, and a step it
 // takes over that was still running turns that down time into the step's (approximate).
 func TestLedgerCrashRecoveryAndATakenOverStep(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	ctx := context.Background()
@@ -242,6 +245,7 @@ func TestLedgerCrashRecoveryAndATakenOverStep(t *testing.T) {
 
 // A clean stop followed by a start records the time between as daemon_down, exactly.
 func TestLedgerCleanStopAndStart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	until := time.Now().Add(200 * time.Millisecond)
@@ -265,6 +269,7 @@ func TestLedgerCleanStopAndStart(t *testing.T) {
 
 // A background job occupies its slot while it runs and the slot is idle again after.
 func TestLedgerBackgroundSlot(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	e.submit(e.bg("b1", 0, "--spans", "2"))
@@ -281,6 +286,7 @@ func TestLedgerBackgroundSlot(t *testing.T) {
 // A step's interval carries the kind of its tool from usage.kinds; a job's own kind
 // overrides the tool's for every interval of the job; a tool with no kind counts as other.
 func TestLedgerJobKinds(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.cfg.Policy.JobKinds = []string{"eval", "speed"}
 	e.cfg.Usage.Kinds = map[string]string{"fake": "speed"}

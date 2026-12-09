@@ -48,6 +48,7 @@ func (e *env) haltDetail() string {
 // The engine's command has the name and the labels, the record has the container's name, and
 // a unit that takes its container with it is a clean stop.
 func TestEngineArgvNamesAndLabelsTheContainer(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.add("named_job.1", env1, 5, "--spans", "2", "--sleep", "0.2")
 	e.runAll()
@@ -72,6 +73,7 @@ func TestEngineArgvNamesAndLabelsTheContainer(t *testing.T) {
 // The container is still running when the unit is gone (the incident): the queue stops it by
 // name, the server in it goes, the baseline comes back, and the record says "stopped".
 func TestContainerThatOutlivesTheUnitIsStopped(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.write("container_survives_unit", "")
 	e.add("lingers", env1, 5, "--spans", "2", "--sleep", "0.2")
@@ -92,6 +94,7 @@ func TestContainerThatOutlivesTheUnitIsStopped(t *testing.T) {
 
 // A container that podman stop does not end is removed by force.
 func TestContainerThatSurvivesStopIsForced(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.write("container_survives_unit", "")
 	e.write("container_survives_stop", "")
@@ -111,6 +114,7 @@ func TestContainerThatSurvivesStopIsForced(t *testing.T) {
 // names it; Gufo is not started beside it; the job's record says the stop failed. The operator
 // clears the cause and unhalts: the removal is tried first, and the baseline comes back.
 func TestContainerThatCannotBeRemovedHaltsAndUnhaltRetries(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	for _, sw := range []string{"container_survives_unit", "container_survives_stop", "container_survives_all"} {
 		e.write(sw, "")
@@ -155,6 +159,7 @@ func TestContainerThatCannotBeRemovedHaltsAndUnhaltRetries(t *testing.T) {
 // A halt for another reason while a container sticks is the container's halt: it is what the
 // operator has to look at.
 func TestStrayContainerThatCannotBeRemovedHaltsAtStartup(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.write("container_survives_all", "")
 	e.plantContainer("nexus-engine-ghost", "env-engine", "ghost", "localhost/example-engine:v1", true)
@@ -174,6 +179,7 @@ func TestStrayContainerThatCannotBeRemovedHaltsAtStartup(t *testing.T) {
 // that only runs an engine's image alone, and spares the container of the job it takes over,
 // which goes at the end of that job.
 func TestSweepAtStartupSparesTheTakenOverJobsContainer(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.persistEngineJob("held")
 	e.plantContainer("nexus-engine-held", "llama-server", "held", "localhost/llamacpp-test:t1", true)
@@ -214,6 +220,7 @@ func TestSweepAtStartupSparesTheTakenOverJobsContainer(t *testing.T) {
 
 // A stray container is removed before an engine starts, whatever the units say.
 func TestStrayContainerIsRemovedBeforeAnEngineStarts(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.plantContainer("nexus-engine-left-over", "env-engine", "earlier", "localhost/example-engine:v1", true)
 	e.add("fresh", env1, 5, "--spans", "2", "--sleep", "0.2")

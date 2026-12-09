@@ -81,6 +81,7 @@ func journalEnv(t *testing.T) (*env, *jmach) {
 // right before the restart), so the model load is inside it. It ends at the job's end, with
 // the machine's next second, and the capture asks for the server's unit and the job's file.
 func TestServerJournalWindowStartsAtTheRestart(t *testing.T) {
+	t.Parallel()
 	e, m := journalEnv(t)
 	e.add("r1", ram16, 5)
 	e.runAll()
@@ -119,6 +120,7 @@ func TestServerJournalWindowStartsAtTheRestart(t *testing.T) {
 // A job that finds its server installed and answering does not restart it: the window starts
 // when its steps are about to start, and says no load happened.
 func TestServerJournalWindowOfAReusedServerHasNoLoad(t *testing.T) {
+	t.Parallel()
 	e, m := journalEnv(t)
 	e.add("a1", ram16, 5)
 	e.add("a2", ram16, 4)
@@ -141,6 +143,7 @@ func TestServerJournalWindowOfAReusedServerHasNoLoad(t *testing.T) {
 // A daemon that stops mid-job and starts again closes the window it opened: the capture
 // uses the original start, and the record still says the window holds a load.
 func TestServerJournalAfterADaemonRestartKeepsTheStart(t *testing.T) {
+	t.Parallel()
 	e, m := journalEnv(t)
 	e.add("k1", ram16, 0, "--spans", "4", "--sleep", "0.5")
 	firstSpan := func() bool {
@@ -175,6 +178,7 @@ func TestServerJournalAfterADaemonRestartKeepsTheStart(t *testing.T) {
 
 // A failed capture is on the record, in the metrics, and does not fail the job.
 func TestServerJournalFailureDoesNotFailTheJob(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{"journal_failed", "zstd_missing", "write_failed"} {
 		t.Run(code, func(t *testing.T) {
 			e, m := journalEnv(t)
@@ -213,6 +217,7 @@ func TestServerJournalFailureDoesNotFailTheJob(t *testing.T) {
 
 // The cap reaches the machine in bytes; output cut there is kept and recorded.
 func TestServerJournalTruncatedAtTheCap(t *testing.T) {
+	t.Parallel()
 	e, m := journalEnv(t)
 	rc := &countRec{}
 	e.rec = rc
@@ -242,6 +247,7 @@ func TestServerJournalTruncatedAtTheCap(t *testing.T) {
 
 // A journal that fits is recorded as ok, with its size.
 func TestServerJournalOKCountsAndSize(t *testing.T) {
+	t.Parallel()
 	e, _ := journalEnv(t)
 	rc := &countRec{}
 	e.rec = rc
@@ -256,6 +262,7 @@ func TestServerJournalOKCountsAndSize(t *testing.T) {
 
 // No capture for a background job, a job with the server stopped, or with the switch off.
 func TestServerJournalNotTakenForBackgroundStoppedOrDisabled(t *testing.T) {
+	t.Parallel()
 	e, m := journalEnv(t)
 	e.submit(e.bg("b1", 0))
 	e.submit(e.buildDoc("s1", 0))

@@ -10,6 +10,7 @@ import (
 // Which containers a daemon may sweep: its own, the older ones of its own engines that carry no
 // instance label (an upgrade), and never another daemon's or another configuration's.
 func TestContainerOwnership(t *testing.T) {
+	t.Parallel()
 	p := testkit.Policy(0)
 	own := domain.EngineLlamaServer
 	for _, c := range []struct {

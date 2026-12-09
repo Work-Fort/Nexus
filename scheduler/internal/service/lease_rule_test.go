@@ -11,6 +11,7 @@ import (
 // first request goes first and exactly one defers except in the state the margin can make, where
 // both do.
 func TestDeferRuleHasNoStallPastTheBound(t *testing.T) {
+	t.Parallel()
 	const latency = 40 * time.Millisecond
 	bothBefore := 0
 	for x := -2 * leaseTieMargin; x <= 2*leaseTieMargin; x += 5 * time.Millisecond {

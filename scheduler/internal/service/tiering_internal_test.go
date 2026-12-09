@@ -260,6 +260,7 @@ var stepDisk = &domain.StepDisk{Volume: "fast", ExpectGiB: 0.1}
 // A step whose disk check fails retires the least recently used model that no job needs,
 // copies it first and removes it last, and the step then passes.
 func TestTierGuardRetiresLeastRecentlyUsed(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour) // oldest
 	f.setAge(f.fast, "b", 4*time.Hour)
@@ -294,6 +295,7 @@ func TestTierGuardRetiresLeastRecentlyUsed(t *testing.T) {
 
 // A model that was used lately outlives one that was not, whatever the age of its files.
 func TestTierStampDecidesOverFileAge(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour) // the oldest files, but a job used it a minute ago
 	f.setAge(f.fast, "b", 4*time.Hour)
@@ -310,6 +312,7 @@ func TestTierStampDecidesOverFileAge(t *testing.T) {
 // A model that a pending, running or paused job needs is never retired, in either lane; when
 // everything left is needed the step fails as before, with the reason.
 func TestTierNeverRetiresWhatAJobNeeds(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.job(domain.JobPending, "a")
 	f.job(domain.JobPaused, "b")
@@ -338,6 +341,7 @@ func TestTierNeverRetiresWhatAJobNeeds(t *testing.T) {
 
 // A unit with a file changed within settle_min is not touched: a download may still be adding files.
 func TestTierLeavesRecentlyChangedAlone(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	for _, m := range []string{"a", "b", "c"} {
 		f.setAge(f.fast, m, time.Minute)
@@ -354,6 +358,7 @@ func TestTierLeavesRecentlyChangedAlone(t *testing.T) {
 // A step that passes its check, or declares another volume, or runs without tiering, moves
 // nothing.
 func TestTierGuardLeavesAlone(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.fast, "a/w.bin", 40)
 	if code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "a"), stepDisk); code != "" {
@@ -380,6 +385,7 @@ func TestTierGuardLeavesAlone(t *testing.T) {
 // A copy that does not match is not trusted: the original stays, nothing is put in place and
 // no temporary name is left; the next model is tried.
 func TestTierVerifyFailureKeepsTheOriginal(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour)
 	f.flag("corrupt.copy")
@@ -395,6 +401,7 @@ func TestTierVerifyFailureKeepsTheOriginal(t *testing.T) {
 }
 
 func TestTierFailedCopyKeepsTheOriginal(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.flag("fail.copy")
 	code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "z"), stepDisk)
@@ -409,6 +416,7 @@ func TestTierFailedCopyKeepsTheOriginal(t *testing.T) {
 // A copy already in cold storage that is the same is not copied again; one that differs is never
 // replaced, and that model stays on the fast disk.
 func TestTierColdCopies(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour)
 	f.setAge(f.fast, "b", 4*time.Hour)
@@ -445,6 +453,7 @@ func TestTierColdCopies(t *testing.T) {
 // Cold storage with less room than the floor leaves is not filled; a cold volume that is not
 // mounted refuses with disk_unavailable.
 func TestTierColdVolume(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.pol.Disk.Volumes[1].MinFreeGiB = 0
 	f.mach.caps[volCold] = 30 // models of 40 bytes do not fit
@@ -463,6 +472,7 @@ func TestTierColdVolume(t *testing.T) {
 // A model on the fast disk already needs no move; one only in cold storage is copied back,
 // checked and put in place, with cold storage left as it was.
 func TestTierStageFromCold(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.fast, "have/w.bin", 10)
 	f.put(f.cold, "gone/w.bin", 30)
@@ -495,6 +505,7 @@ func TestTierStageFromCold(t *testing.T) {
 // cold storage, which holds no variant of the folder, the folder would be one unit of its loose
 // files.
 func TestTierStageALooseFileBesideAVariant(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.fast, "fam/q4/w.bin", 10)
 	f.put(f.cold, "fam/draft.gguf", 30)
@@ -513,6 +524,7 @@ func TestTierStageALooseFileBesideAVariant(t *testing.T) {
 
 // Staging that needs room retires another model first, never one the job itself needs.
 func TestTierStageRetiresForRoom(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, int64(1)<<30+100) // floor 1 GiB, 100 bytes of models
 	f.put(f.fast, "old/w.bin", 50)
 	f.put(f.fast, "mine/w.bin", 50)
@@ -550,6 +562,7 @@ func asTierFailure(err error, into **tierFailure) bool {
 
 // A model that is on neither disk fails the job with model_missing, before anything moves.
 func TestTierStageModelMissing(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.cold, "have-cold/w.bin", 10)
 	job := f.job(domain.JobPending, "have-cold", "nowhere")
@@ -571,6 +584,7 @@ func TestTierStageModelMissing(t *testing.T) {
 
 // A copy that fails its check while staging fails the job and leaves nothing behind.
 func TestTierStageVerifyFailure(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.cold, "m/w.bin", 30)
 	f.flag("corrupt.copy")
@@ -586,6 +600,7 @@ func TestTierStageVerifyFailure(t *testing.T) {
 
 // An engine whose models are not on the fast root, and a job without an engine, need nothing.
 func TestTierNeeds(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	spec := f.job(domain.JobPending, "x", "y").Spec.Server
 	if got := strings.Join(f.tier.needs(spec), ","); got != "x/w.bin,y/w.bin" {
@@ -605,6 +620,7 @@ func TestTierNeeds(t *testing.T) {
 
 // What a stop in the middle of a move left is resolved before the queue starts.
 func TestTierRecover(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	tmp, del := domain.TierSuffixTmp, domain.TierSuffixDel
 	// an unfinished copy on either side
@@ -658,6 +674,7 @@ func TestTierRecover(t *testing.T) {
 
 // The list of recent moves keeps the last twenty.
 func TestTierRecentMovesAreBounded(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	for i := 0; i < maxTierMoves+5; i++ {
 		f.tier.record(f.ctx, nil, domain.ModelMove{Unit: string(rune('a' + i)), Direction: domain.MoveRetire})
@@ -674,6 +691,7 @@ func TestTierRecentMovesAreBounded(t *testing.T) {
 // Inside a model directory each variant directory is a unit: one of them is retired, the
 // others and the model directory stay.
 func TestTierVariantUnits(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, stepWant+90)
 	for _, m := range []string{"fam/a", "fam/b", "fam/c"} {
 		f.put(f.fast, m+"/w.bin", 40)

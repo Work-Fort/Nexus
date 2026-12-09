@@ -28,6 +28,7 @@ const attachWorkerLine = "Accepted client connection"
 // job fails with worker_not_attached, the line is in the error detail, no step ran, and the lease
 // is released.
 func TestWorkerNotAttachedFailsTheStart(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Policy.Engines[headEngine].Worker.Attached = &domain.AttachCheck{HeadLogNotMatches: "Failed to connect", WorkerLogMatches: attachWorkerLine}
 	p.head.build()
@@ -51,6 +52,7 @@ func TestWorkerNotAttachedFailsTheStart(t *testing.T) {
 
 // The head's log is clean and the worker logs a connection after the engine started: the job runs.
 func TestWorkerAttachedPasses(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Policy.Engines[headEngine].Worker.Attached = &domain.AttachCheck{HeadLogNotMatches: "Failed to connect", WorkerLogMatches: attachWorkerLine, WithinS: 5}
 	p.head.build()
@@ -66,6 +68,7 @@ func TestWorkerAttachedPasses(t *testing.T) {
 
 // The worker never sees a connection after the start: the check fails when within_s is over.
 func TestWorkerAttachedWithinTimesOut(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Policy.Engines[headEngine].Worker.Attached = &domain.AttachCheck{WorkerLogMatches: attachWorkerLine, WithinS: 1}
 	p.head.build()

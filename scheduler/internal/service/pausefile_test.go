@@ -26,6 +26,7 @@ func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 // A tool that pauses by file is asked, not signalled: it finishes what runs, exits 75, and
 // that is a clean pause.
 func TestPauseByFileHonoured(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.multi("m1", "--spans", "30", "--sleep", "0.25", "--progress", "yes", "--honour-pause")
@@ -85,6 +86,7 @@ func TestPauseByFileHonoured(t *testing.T) {
 // A tool that ignores the file: past its pause_wait the step is stopped by signal, and the
 // record says the pause was forced.
 func TestPauseByFileForced(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.multi("m2", "--spans", "60", "--sleep", "0.25", "--progress", "yes")
@@ -116,6 +118,7 @@ func TestPauseByFileForced(t *testing.T) {
 // A pause that is taken back removes the request file; "now" never writes one; and exit 75
 // without a request is a failure like any other.
 func TestPauseByFileWithdrawnNowAndPlainExit(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.multi("m3", "--spans", "14", "--sleep", "0.25", "--progress", "yes")
@@ -167,6 +170,7 @@ func TestPauseByFileWithdrawnNowAndPlainExit(t *testing.T) {
 // "Now" during the wait stops the step at once; and a tool that ends with 0 after a
 // request has completed its step: the pause then happens between the steps.
 func TestPauseByFileNowDuringTheWaitAndExitZero(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.cfg.Policy.Tools["multi"] = func() domain.Tool { t := e.cfg.Policy.Tools["multi"]; t.PauseWaitSeconds = 4 * 3600; return t }()

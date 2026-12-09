@@ -67,6 +67,7 @@ func lastMove(t *testing.T, f *tierFix) domain.ModelMove {
 // with its own command, checks it against the sums this machine sent and keeps it in its manifest;
 // only then does the fast copy go. Both sides record the move and name the other.
 func TestTierRetireToAPeer(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	want := sumOf(t, cp.a, cp.a.fast, "m/w.bin")
@@ -126,6 +127,7 @@ func TestTierRetireToAPeer(t *testing.T) {
 // What the peer's cold storage has of the unit already is compared and never copied again;
 // a different copy is never replaced, and the unit stays.
 func TestTierRetireToAPeerComparesWhatItHas(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.b.put(cp.b.cold, "m/w.bin", 30) // the same bytes, no manifest: the peer reads its copy
@@ -159,6 +161,7 @@ func TestTierRetireToAPeerComparesWhatItHas(t *testing.T) {
 // When the peer cannot be asked, or its cold storage is not mounted, the retire ends with
 // disk_unavailable and nothing leaves the fast disk.
 func TestTierRetireToAPeerThatIsAway(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.toB.down = true
@@ -186,6 +189,7 @@ func TestTierRetireToAPeerThatIsAway(t *testing.T) {
 // A peer that is moving models refuses at once (one move at a time); one that does not know
 // this machine refuses; the unit stays and the step fails with disk_low naming why.
 func TestTierRetireToAPeerRefusals(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.b.tier.mu.Lock()
@@ -203,6 +207,7 @@ func TestTierRetireToAPeerRefusals(t *testing.T) {
 
 // A copy that the peer's check rejects leaves nothing on the peer and the unit here.
 func TestTierRetireToAPeerCheckFails(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.b.flag("corrupt.run")
@@ -222,6 +227,7 @@ func TestTierRetireToAPeerCheckFails(t *testing.T) {
 // A peer that forgot the move (it restarted) leaves the unit here; a later retire finds the unit
 // in its cold storage and only removes the fast copy.
 func TestTierRetireToAPeerThatRestarted(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.toB.lost = true
@@ -240,6 +246,7 @@ func TestTierRetireToAPeerThatRestarted(t *testing.T) {
 // Three questions in a row without an answer end the wait: the move is cancelled on the peer
 // (its command killed, nothing kept) and the unit stays.
 func TestTierRetireToAPeerThatStopsAnswering(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.b.flag("hold.run") // the peer's command waits until it is killed
@@ -259,6 +266,7 @@ func TestTierRetireToAPeerThatStopsAnswering(t *testing.T) {
 
 // An intake that its peer stopped asking about is cancelled on the peer's side as well.
 func TestTierIntakeLapsesWithoutQuestions(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.b.flag("hold.run")
@@ -282,6 +290,7 @@ func TestTierIntakeLapsesWithoutQuestions(t *testing.T) {
 // A copy on the peer whose staging directory stops growing is killed by the peer's stall guard
 // (a clock that moves a minute at every look, so no time passes).
 func TestTierIntakeStallIsKilled(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	cp.b.flag("hold.run")
@@ -301,6 +310,7 @@ func TestTierIntakeStallIsKilled(t *testing.T) {
 
 // A file that changed while the peer copied the unit keeps the unit on the fast disk.
 func TestTierRetireToAPeerKeepsAChangedFile(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()
 	files, _ := cp.a.fm.Files(cp.a.ctx, cp.a.fast)
@@ -321,6 +331,7 @@ func TestTierRetireToAPeerKeepsAChangedFile(t *testing.T) {
 // What a peer sends is checked: the files of one unit, plain paths, with sums, and no-copy-on-write
 // directories of its own.
 func TestTierIntakeRequestIsChecked(t *testing.T) {
+	t.Parallel()
 	sum := strings.Repeat("ab", 32)
 	ok := domain.TierIntakeRequest{Root: "cold", Unit: "m", Files: []domain.TierSum{{Rel: "m/a.bin", Size: 3, SHA256: sum}, {Rel: "m/b.bin", Size: 3, SHA256: sum}}, NoCow: []string{"m"}}
 	if _, err := intakeUnit(ok); err != nil {
@@ -400,6 +411,7 @@ func TestTierIntakeRequestIsChecked(t *testing.T) {
 // and undone when it has not; when the peer does not answer it is left, and resolved before the
 // next move once the peer answers.
 func TestTierRecoverWithColdOnAPeer(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	del := domain.TierSuffixDel
 	cp.a.put(cp.a.fast, "done/w.bin"+del, 5)
@@ -427,6 +439,7 @@ func writeBytes(root, rel, s string) error {
 // What a peer's unit being taken in left in the staging directory under the cold root, when this
 // daemon stopped in the middle, is removed at start-up.
 func TestTierRecoverRemovesAnIntakesStaging(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.cold, stageDir+"/17a/m/w.bin", 5)
 	f.put(f.cold, "kept/w.bin", 5)
@@ -441,6 +454,7 @@ func TestTierRecoverRemovesAnIntakesStaging(t *testing.T) {
 // why; a move makes the view again at once.
 // The view is kept for unitViewTTL, so the test makes it again by forgetting its time.
 func TestTierUnitViewOnColdFromThePeer(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.model()                         // m/w.bin, 30 bytes, on a's fast root
 	cp.a.put(cp.a.fast, "n/w.bin", 20) // n: on the peer with another size
@@ -502,6 +516,7 @@ func TestTierUnitViewOnColdFromThePeer(t *testing.T) {
 // needs stays, the move says what was copied, and it is staged back from the peer under its own
 // name (the peer holds it, though its cold root has no variant of the folder).
 func TestTierRetireToAPeerALooseFileBesideAVariant(t *testing.T) {
+	t.Parallel()
 	cp := newColdPair(t)
 	cp.a.put(cp.a.fast, "fam/q4/w.bin", 10)
 	cp.a.put(cp.a.fast, "fam/draft.gguf", 30)

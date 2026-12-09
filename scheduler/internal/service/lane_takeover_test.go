@@ -77,6 +77,7 @@ func (e *env) await(what string, ok func() bool, stop func()) {
 // A background job submitted after the daemon took over a running main step starts while
 // that step is still held: the lane does not wait for the main job to end.
 func TestBackgroundJobStartsAfterAMainStepIsTakenOver(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.persistHeld("held", nil, nil)
 	proc := heldProc{done: make(chan struct{})}
@@ -94,6 +95,7 @@ func TestBackgroundJobStartsAfterAMainStepIsTakenOver(t *testing.T) {
 
 // A background job submitted while a fresh main step runs starts beside it.
 func TestBackgroundJobSubmittedDuringAFreshMainStepStarts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("m1", ram16, 5, "--spans", "6", "--sleep", "0.5")
 	done := func() bool {
@@ -110,6 +112,7 @@ func TestBackgroundJobSubmittedDuringAFreshMainStepStarts(t *testing.T) {
 // A background job submitted to an idle main lane starts within a few seconds: the submit
 // wakes the lane.
 func TestBackgroundJobSubmittedToAnIdleMainLaneStarts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	stop := e.startDaemon()
 	time.Sleep(200 * time.Millisecond) // the queue is empty and the runner is idle
@@ -125,6 +128,7 @@ func TestBackgroundJobSubmittedToAnIdleMainLaneStarts(t *testing.T) {
 // limits.background_slots is 1: the second background job waits for the first, and starts
 // when it ends; at no time do two run.
 func TestBackgroundSlotOneRunsOneAtATime(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.cfg.Policy.BackgroundSlots = 1

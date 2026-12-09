@@ -50,6 +50,7 @@ func (e *env) postBody(title string) (domain.Notification, bool) {
 // the next job runs. resume-job puts the job back in line; its server is installed again
 // and the same step runs again with the same --out, the finished step before it does not.
 func TestYieldMainLaneAndResume(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	ctx := context.Background()
 	e.submit(e.ydoc("y1", ram16, 5, `"gpu_clocks":`+pinned,
@@ -130,6 +131,7 @@ func TestYieldMainLaneAndResume(t *testing.T) {
 // Exit 75 is also "paused cleanly" for a tool that is paused by file. With a pause asked
 // for the old path is taken, unchanged; without one the same exit is a yield.
 func TestYieldExitWithAPauseAskedTakesThePausePath(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.submit(e.ydoc("p1", base, 0, "", []string{"yielder_file", "--spans", "30", "--sleep", "0.25", "--progress", "yes", "--honour-pause"}))
@@ -170,6 +172,7 @@ func TestYieldExitWithAPauseAskedTakesThePausePath(t *testing.T) {
 // A status that is not in the tool's yield_exits fails the step as it always did, and so
 // does 75 for a tool that has no yield_exits.
 func TestExitOutsideYieldExitsFails(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.submit(e.ydoc("f1", base, 3, "", []string{"yielder", "--exit", "3"}, []string{"fake", "--spans", "1"}))
 	e.submit(e.ydoc("f2", base, 2, "", []string{"fake", "--exit", "75"}))
@@ -186,6 +189,7 @@ func TestExitOutsideYieldExitsFails(t *testing.T) {
 
 // More than limits.max_tool_yields yields of one job fail the step with yield_limit.
 func TestYieldLimit(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []int{0, 1} { // 0: the default, 3
 		want := limit
 		if want == 0 {
@@ -226,6 +230,7 @@ func TestYieldLimit(t *testing.T) {
 // A background step that yields frees its slot: the next background job runs, nothing is
 // installed or restored, and resume-job reruns the same step.
 func TestYieldBackgroundLane(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.cfg.Policy.BackgroundTools = []string{"fetch", "fetchy"}
@@ -264,6 +269,7 @@ func TestYieldBackgroundLane(t *testing.T) {
 // A yield is a pause: it survives a restart of the daemon, still yielded, and can be
 // resumed afterwards.
 func TestYieldSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.submit(e.ydoc("r1", ram16, 0, "", []string{"yielder", "--spans", "2", "--exit-first", "75"}))
@@ -313,6 +319,7 @@ func sortStrings(s []string) {
 // held; for a background job nothing about a server, only that its slot is freed and the
 // main lane continues. The reply and the ntfy body say the same.
 func TestPauseWordsPerLane(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("h1", ram16, 0, "--spans", "12", "--sleep", "0.25", "--progress", "yes")

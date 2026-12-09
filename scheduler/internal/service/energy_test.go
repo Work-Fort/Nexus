@@ -46,6 +46,7 @@ func (m *powerMeter) setFail(f bool) { m.mu.Lock(); m.fail = f; m.mu.Unlock() }
 // The energy of an interval is the counter's change between its edges, a wrap of the counter
 // counted from its range; only the main lane's rows have it.
 func TestLedgerEnergyOfAnInterval(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	const watts = 50.0
 	// the counter wraps once during the test: it starts 5 J before the end of its range
@@ -108,6 +109,7 @@ func TestLedgerEnergyOfAnInterval(t *testing.T) {
 
 // With no probe nothing is recorded and every row's energy is null, not partial.
 func TestLedgerWithoutAnEnergyProbe(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	e.add("m1", ram16, 5, "--spans", "1")
@@ -129,6 +131,7 @@ func TestLedgerWithoutAnEnergyProbe(t *testing.T) {
 // A probe that fails costs the readings, never the job: the rows have no energy and are
 // marked partial once readings have existed.
 func TestLedgerProbeFailureNeverFailsAJob(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	m := newPowerMeter(30, 0, 1<<40)
 	m.setFail(true)
@@ -161,6 +164,7 @@ func TestLedgerProbeFailureNeverFailsAJob(t *testing.T) {
 
 // The reading is taken off the hot path: a probe that blocks does not delay the ledger.
 func TestLedgerSlowProbeDoesNotDelayAJob(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	slow := &blockingMeter{release: make(chan struct{})}
 	e.energy = slow

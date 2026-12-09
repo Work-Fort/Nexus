@@ -65,6 +65,7 @@ func before(t *testing.T, what string, a, b *time.Time) {
 // A quiet job waits for the running build to end, no new build starts while it waits or
 // runs, and the builds go on after it.
 func TestQuietJobWaitsForBuildsAndHoldsNewOnes(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	hold := be.holdBuilds()
 	be.submit(be.buildDoc("b1", "main"))
@@ -112,6 +113,7 @@ func TestQuietJobWaitsForBuildsAndHoldsNewOnes(t *testing.T) {
 // A build whose claim does not fit waits ("waiting for memory", the build lane held for
 // memory) and starts when the claim of the build before it is freed.
 func TestBuildWaitsForMemory(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 40) // 64 GiB, the baseline 16: one build of 40 at a time
 	hold := be.holdBuilds()
 	be.submit(be.buildDoc("b1", "main"))
@@ -137,6 +139,7 @@ func TestBuildWaitsForMemory(t *testing.T) {
 // Kept workspaces hold memory; they are removed, oldest first, before a build waits for it,
 // and the one the build reuses is kept.
 func TestKeptWorkspacesAreRemovedForAClaim(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	be.cfg.Policy.Memory = &domain.MemorySettings{CapacityGiB: 20}
 	sized := &sizedWorkspaces{BuildWorkspaces: be.ws, sizes: map[string]int64{"other--a": 9 << 30, "other--b": 9 << 30}}
@@ -180,6 +183,7 @@ func (s *sizedWorkspaces) List() ([]domain.Workspace, error) {
 // and starts when the build's claim is freed; a build then waits while the main job claims
 // the memory.
 func TestMainJobWaitsForMemoryAndHoldsBuilds(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 24)
 	be.write("images", be.read("images")+engRef+"\n")
 	hold := be.holdBuilds()
@@ -216,6 +220,7 @@ func TestMainJobWaitsForMemoryAndHoldsBuilds(t *testing.T) {
 // Without a memory block nothing is claimed: no memory in the queue's answer, and two builds
 // whose claims would not fit run together.
 func TestNoMemoryBlockNoClaims(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 60)
 	be.cfg.Policy.Memory = nil
 	be.build()
@@ -237,6 +242,7 @@ func TestNoMemoryBlockNoClaims(t *testing.T) {
 // so when it is checked and submitted, and runs as without claims: beside a build whose claim
 // leaves it no room, without waiting. A claim that fits draws no warning.
 func TestMainClaimThatCanNeverFitIsNotEnforced(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 24)
 	be.write("images", be.read("images")+engRef+"\n")
 	ctx := context.Background()

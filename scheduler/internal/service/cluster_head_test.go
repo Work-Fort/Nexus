@@ -207,6 +207,7 @@ func cluster(e *env, id string) *domain.ClusterRun {
 // enough room) it stays in the head's queue and says why, and nothing is queued on a member;
 // when a member has room it is placed there at once and runs.
 func TestClusterPlacesOnlyWhereAJobStartsNow(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t)
 	f.set("m1", func(m *fakeMember) { m.busy = 2 })
 	f.set("m2", func(m *fakeMember) { m.free = 4 })
@@ -267,6 +268,7 @@ func holdOf(e *env, id string) string {
 // The most room wins, a kept workspace of the build first; a member whose admission is taken
 // meanwhile (409) is passed for the next.
 func TestClusterBestFitAffinityAndRace(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t, "m1", "m2", "m3")
 	f.set("m1", func(m *fakeMember) { m.free = 20 })
 	f.set("m2", func(m *fakeMember) { m.free = 40 })
@@ -293,6 +295,7 @@ func TestClusterBestFitAffinityAndRace(t *testing.T) {
 // A placed job's member that stops answering: after three polls the job is unknown; when the
 // member answers again its state is adopted. A member that no longer has the job is lost.
 func TestClusterMemberLossAndAdoption(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t, "m1")
 	f.set("m1", func(m *fakeMember) { m.retries = 0 }) // so that a lost job ends it
 	e.submit(placedBuild)
@@ -314,6 +317,7 @@ func TestClusterMemberLossAndAdoption(t *testing.T) {
 // take it) up to its profile's retries; one that failed for its own code is not, and a model
 // job never is.
 func TestClusterRetriesBuildsNotModelJobs(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t)
 	f.set("m2", func(m *fakeMember) { m.free = 10 })
 	e.submit(placedBuild)
@@ -346,6 +350,7 @@ func TestClusterRetriesBuildsNotModelJobs(t *testing.T) {
 // At its start a head finds a placement it did not record (it stopped between the member's
 // answer and its record) and adopts it instead of placing the job again.
 func TestClusterReconcilesAtStart(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t)
 	f.set("m1", func(m *fakeMember) { m.free = 0 })
 	f.set("m2", func(m *fakeMember) { m.free = 0 })
@@ -364,6 +369,7 @@ func TestClusterReconcilesAtStart(t *testing.T) {
 // A job no member can take is refused at submit with the members' reasons; a selector limits
 // the members; a cancel of a placed job reaches its member and the head mirrors it.
 func TestClusterSubmitSelectorAndCancel(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t)
 	f.set("m1", func(m *fakeMember) { m.refuse = "build: no profile app" })
 	f.set("m2", func(m *fakeMember) { m.refuse = "build: no profile app" })
@@ -396,6 +402,7 @@ func TestClusterSubmitSelectorAndCancel(t *testing.T) {
 // that member refuses it too (its profile removed, say). A member that does not answer has no
 // say.
 func TestClusterJobEveryMemberRefusesFails(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t)
 	f.set("m1", func(m *fakeMember) { m.down = true })
 	f.set("m2", func(m *fakeMember) { m.down = true })
@@ -442,6 +449,7 @@ func TestClusterJobEveryMemberRefusesFails(t *testing.T) {
 // job strictly; once the job has waited cluster.aged_min it is admitted there as aged, to queue
 // in the member's order, provided its claim fits.
 func TestClusterAgedJobQueuesBehindAMembersLane(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t, "m1")
 	var shift atomic.Int64
 	e.cfg.Now = func() time.Time { return time.Now().Add(time.Duration(shift.Load())) }
@@ -481,6 +489,7 @@ func TestClusterAgedJobQueuesBehindAMembersLane(t *testing.T) {
 // elsewhere under a new member job id and the first admission, once its member answers, is
 // cancelled there.
 func TestClusterLostAdmissionAnswer(t *testing.T) {
+	t.Parallel()
 	e, f := newHead(t)
 	f.set("m2", func(m *fakeMember) { m.free = 30 })
 	f.set("m1", func(m *fakeMember) { m.lost = true })

@@ -333,6 +333,7 @@ func eq[T comparable](t *testing.T, what string, got, want T) {
 // ------------------------------------------------------------------------------------------
 
 func TestPriorityOrderAndTiesBySubmitTime(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, j := range []struct {
 		id   string
@@ -357,6 +358,7 @@ func TestPriorityOrderAndTiesBySubmitTime(t *testing.T) {
 }
 
 func TestSameConfigurationSkipsTheRestart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("a1", ram16, 9)
 	e.add("a2", ram16, 8)
@@ -383,6 +385,7 @@ func TestSameConfigurationSkipsTheRestart(t *testing.T) {
 // Among equal priorities a job whose configuration is installed goes first; a higher
 // priority always wins over a matching configuration.
 func TestInstalledConfigurationBreaksPriorityTiesOnly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("a1", ram16, 9)
 	e.add("b-equal", ram8, 5) // submitted before a2, but a2 matches what a1 installs
@@ -400,6 +403,7 @@ func TestInstalledConfigurationBreaksPriorityTiesOnly(t *testing.T) {
 }
 
 func TestResultsAreNumbersAndIDsOnly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.write("journal.log", "")
 	// the step sleeps a little so the hook's log lines land inside the job's window
@@ -457,6 +461,7 @@ func TestResultsAreNumbersAndIDsOnly(t *testing.T) {
 }
 
 func TestSpansOffPostsStartAndFinishOnly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.submit(strings.Replace(e.doc("q1", base, 0, "fake"), `"owner"`, `"notify":{"spans":false,"topic":"other-topic"},"owner"`, 1))
 	e.runAll()
@@ -468,6 +473,7 @@ func TestSpansOffPostsStartAndFinishOnly(t *testing.T) {
 }
 
 func TestStepFailureIsRecordedAndLaterStepsStillRun(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	doc := strings.Replace(e.doc("f1", ram16, 0, "fake", "--exit", "3"), `}]}`, `},{"tool":"fake","args":["exp3"]}]}`, 1)
 	e.submit(doc)
@@ -487,6 +493,7 @@ func TestStepFailureIsRecordedAndLaterStepsStillRun(t *testing.T) {
 }
 
 func TestGuardTripStopsTheStepAndRestores(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	doc := strings.Replace(e.doc("g1", ram16, 0, "fake", "--spans", "50", "--sleep", "1"), `}]}`, `},{"tool":"fake","args":["exp3"]}]}`, 1)
 	e.submit(doc)
@@ -511,6 +518,7 @@ func TestGuardTripStopsTheStepAndRestores(t *testing.T) {
 }
 
 func TestStepTimeout(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	spec, err := domain.ParseJob([]byte(e.doc("t1", base, 0, "fake", "--spans", "50", "--sleep", "1")), e.cfg.Policy)
 	if err != nil {
@@ -527,6 +535,7 @@ func TestStepTimeout(t *testing.T) {
 }
 
 func TestFailedStartFailsTheJobRestoresAndCarriesOn(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.write("fail_start", "--cache-ram-bytes 8589934592")
 	e.add("bad", ram8, 5)
@@ -541,6 +550,7 @@ func TestFailedStartFailsTheJobRestoresAndCarriesOn(t *testing.T) {
 }
 
 func TestMissingImageChangesNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("noimg", `{"image_tag":"9.9.9"}`, 9)
 	e.runAll()
@@ -550,6 +560,7 @@ func TestMissingImageChangesNothing(t *testing.T) {
 }
 
 func TestHealthTimeoutThenRestoreTimeoutHalts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.cfg.HealthTimeout = time.Second
 	e.build()
@@ -564,6 +575,7 @@ func TestHealthTimeoutThenRestoreTimeoutHalts(t *testing.T) {
 }
 
 func TestCancelPendingAndRunning(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("c1", ram16, 5, "--spans", "50", "--sleep", "1")
@@ -593,6 +605,7 @@ func TestCancelPendingAndRunning(t *testing.T) {
 }
 
 func TestPauseFinishesTheCurrentJobThenWaits(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("p1", ram16, 5, "--spans", "2", "--sleep", "0.4")
@@ -619,6 +632,7 @@ func TestPauseFinishesTheCurrentJobThenWaits(t *testing.T) {
 }
 
 func TestReprioritizeOnlyWhilePending(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("first", base, 0, "--spans", "3", "--sleep", "0.3")
@@ -654,6 +668,7 @@ func TestReprioritizeOnlyWhilePending(t *testing.T) {
 }
 
 func TestRestoreWithAChangedBackupHaltsUrgently(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	baseline, _ := testkit.Baseline(t)
@@ -683,6 +698,7 @@ func TestRestoreWithAChangedBackupHaltsUrgently(t *testing.T) {
 }
 
 func TestRestoreWithWrongPropsHalts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("w1", ram16, 0, "--sleep", "0.3")
 	e.run(func() bool { return e.halted() != "" }, func() {
@@ -697,6 +713,7 @@ func TestRestoreWithWrongPropsHalts(t *testing.T) {
 }
 
 func TestUnitChangedBySomeoneElseIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	baseline, _ := testkit.Baseline(t)
 	foreign := strings.Replace(baseline, "--sessions 4", "--sessions 2", 1)
@@ -717,6 +734,7 @@ func TestUnitChangedBySomeoneElseIsLeftAlone(t *testing.T) {
 }
 
 func TestUnitChangedDuringAJobIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	baseline, _ := testkit.Baseline(t)
 	foreign := strings.Replace(baseline, "--sessions 4", "--sessions 2", 1)
@@ -727,6 +745,7 @@ func TestUnitChangedDuringAJobIsLeftAlone(t *testing.T) {
 }
 
 func TestStopRestoresAndTheNextStartResumes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("s1", ram16, 0, "--spans", "4", "--sleep", "0.5")
 	firstSpan := func() bool {
@@ -774,6 +793,7 @@ func TestStopRestoresAndTheNextStartResumes(t *testing.T) {
 }
 
 func TestStoppedJobWithAToolThatCannotResumeFails(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.submit(e.doc("k1", ram16, 0, "plain", "--spans", "4", "--sleep", "0.5"))
 	e.run(e.stepRunning, nil)
@@ -788,6 +808,7 @@ func TestStoppedJobWithAToolThatCannotResumeFails(t *testing.T) {
 }
 
 func TestRenderNeedsTheBaselineAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	res, err := e.svc.Render(ctx, []byte(e.doc("r1", ram16, 0, "fake")))

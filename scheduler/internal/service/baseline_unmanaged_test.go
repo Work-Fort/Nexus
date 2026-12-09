@@ -12,6 +12,7 @@ import (
 // an engine job runs and ends with no restart and no stop of the model server, and a job that
 // would change the server's unit is refused at submit.
 func TestUnmanagedBaselineIsNeverTouched(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.cfg.BaselineUnmanaged = true
 	e.build()

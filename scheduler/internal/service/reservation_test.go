@@ -94,6 +94,7 @@ func (e *env) ran() []string {
 // While the main lane is reserved for alice, bob's jobs stay pending and alice's jobs run in
 // their usual priority order, whatever the order of submit.
 func TestReservationOthersWaitAndTheOwnerRunsInOrder(t *testing.T) {
+	t.Parallel()
 	e, _, _ := resEnv(t)
 	e.addAs("bob", "b-high", 9)
 	e.addAs("alice", "a-low", 1)
@@ -117,6 +118,7 @@ func TestReservationOthersWaitAndTheOwnerRunsInOrder(t *testing.T) {
 // A job that is running when the reservation is made is not touched, and counts as the
 // owner's first job when it is the owner's.
 func TestReservationLeavesARunningJobAlone(t *testing.T) {
+	t.Parallel()
 	e, _, _ := resEnv(t)
 	e.addAs("bob", "b1", 0, "--spans", "4", "--sleep", "0.3")
 	e.run(func() bool { return e.job("b1").State == domain.JobDone }, func() {
@@ -130,6 +132,7 @@ func TestReservationLeavesARunningJobAlone(t *testing.T) {
 // owner has had no job running, pending or paused for the grace period. A new job during
 // the grace period keeps the reservation.
 func TestReservationGrace(t *testing.T) {
+	t.Parallel()
 	e, clk, rec := resEnv(t)
 	e.reserve("alice", 600, func(r *service.ReserveRequest) { r.GraceMinutes = intp(10) })
 	clk.Add(300 * time.Minute) // far past the grace, but alice has not started
@@ -170,6 +173,7 @@ func TestReservationGrace(t *testing.T) {
 
 // The minutes end it, with or without a job of the owner; without one the post says unused.
 func TestReservationExpiryByMinutes(t *testing.T) {
+	t.Parallel()
 	e, clk, rec := resEnv(t)
 	e.reserve("alice", 10, func(r *service.ReserveRequest) { r.GraceMinutes = intp(120) })
 	e.addAs("alice", "a1", 0)
@@ -198,6 +202,7 @@ func TestReservationExpiryByMinutes(t *testing.T) {
 
 // A cancel ends it at once and the other owner's job starts.
 func TestReservationCancel(t *testing.T) {
+	t.Parallel()
 	e, _, rec := resEnv(t)
 	ctx := context.Background()
 	e.reserve("alice", 60, nil)
@@ -220,6 +225,7 @@ func TestReservationCancel(t *testing.T) {
 
 // hold_background keeps other owners' background jobs waiting; without it the lane is free.
 func TestReservationHoldBackground(t *testing.T) {
+	t.Parallel()
 	for _, hold := range []bool{false, true} {
 		e, _, _ := resEnv(t)
 		e.reserve("alice", 60, func(r *service.ReserveRequest) { r.HoldBackground = hold })
@@ -240,6 +246,7 @@ func TestReservationHoldBackground(t *testing.T) {
 // The reservation is in the store: a new service sees it, and one that ran out while the
 // daemon was down ends at startup, with its post.
 func TestReservationSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	e, clk, rec := resEnv(t)
 	e.reserve("alice", 30, func(r *service.ReserveRequest) { r.Note = "batch"; r.HoldBackground = true })
 	e.build()
@@ -263,6 +270,7 @@ func TestReservationSurvivesARestart(t *testing.T) {
 }
 
 func TestReservationRefusals(t *testing.T) {
+	t.Parallel()
 	e, _, _ := resEnv(t)
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -300,6 +308,7 @@ func TestReservationRefusals(t *testing.T) {
 
 // A paused or halted queue stays so: the reservation only changes which job starts next.
 func TestReservationHaltAndPauseStillWin(t *testing.T) {
+	t.Parallel()
 	e, _, _ := resEnv(t)
 	ctx := context.Background()
 	e.reserve("alice", 60, nil)
@@ -324,6 +333,7 @@ func TestReservationHaltAndPauseStillWin(t *testing.T) {
 }
 
 func TestSummaryCarriesTheEngineStop(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"", "clean", "stopped", "forced", "failed"} {
 		j := &domain.Job{ID: "x", Run: domain.RunRecord{EngineStop: how}}
 		eq(t, "engine_stop "+how, service.Summarize(j).EngineStop, how)
@@ -331,6 +341,7 @@ func TestSummaryCarriesTheEngineStop(t *testing.T) {
 }
 
 func TestSummaryCarriesTheErrorDetail(t *testing.T) {
+	t.Parallel()
 	j := &domain.Job{ID: "x", Error: "step_timeout", Run: domain.RunRecord{ErrorDetail: "step time limit 1 min reached"}}
 	eq(t, "detail", service.Summarize(j).ErrorDetail, "step time limit 1 min reached")
 }

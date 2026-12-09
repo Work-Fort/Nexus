@@ -109,6 +109,7 @@ func (p oomProc) OOMKilled() bool {
 // environment, the claim and the weights, keeps the artifacts with their digests, posts
 // numbers only, and keeps the workspace for the next build of the repository, which reuses it.
 func TestBuildRunsAndKeepsArtifacts(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	be.prof.Wrapper = []string{"/usr/bin/env"}
 	be.submit(be.buildDoc("b1", be.commits[1], `"package":"server"`))
@@ -166,6 +167,7 @@ func TestBuildRunsAndKeepsArtifacts(t *testing.T) {
 // A ref that is not in the repository fails the fetch: the job fails with fetch_failed, the
 // commands do not run and the workspace is removed.
 func TestBuildFetchFails(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	be.submit(be.buildDoc("bf", "release/9.9"))
 	be.run(be.is("bf", domain.JobFailed), nil)
@@ -185,6 +187,7 @@ func TestBuildFetchFails(t *testing.T) {
 // ends it with step_failed, the later steps skipped; a glob that matches nothing fails it with
 // artifacts_failed; a workspace root that is not a RAM disk fails it before anything runs.
 func TestBuildFailures(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	be.write("../oom", "")
 	be.submit(be.buildDoc("oom", "main"))
@@ -222,6 +225,7 @@ func TestBuildFailures(t *testing.T) {
 // Builds run beside a main job and beside each other up to builds.slots, each in its own
 // workspace, and the ledger has a build lane.
 func TestBuildsRunBesideTheMainLane(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	hold := filepath.Join(be.dir, "hold")
 	be.write("../hold", "")
@@ -266,6 +270,7 @@ func TestBuildsRunBesideTheMainLane(t *testing.T) {
 // jobs finished more than retention_days ago go (the record's end is moved back); the record stays,
 // marked removed.
 func TestArtifactRetention(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 8)
 	be.cfg.Policy.Builds.MaxArtifactsGiB = 20.0 / (1 << 30) // 20 bytes: one job's 16
 	be.build()
@@ -300,6 +305,7 @@ func TestArtifactRetention(t *testing.T) {
 // its step's processes are stopped, so its slot and its claim are freed while it is paused,
 // and resume-job runs that step again from its start in the same workspace.
 func TestBuildPauseStopsItsStep(t *testing.T) {
+	t.Parallel()
 	be := newBuildEnv(t, 24)
 	ctx := context.Background()
 	hold := filepath.Join(be.dir, "hold")

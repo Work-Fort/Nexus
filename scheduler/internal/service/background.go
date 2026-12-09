@@ -573,7 +573,7 @@ func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *doma
 func (r *Runner) runBackground(ctx, work context.Context, b *backgroundLane, job *domain.Job, run *bgRun, att *attachment, mode bgMode) error {
 	sig := b.sig(run)
 	if mode == bgNew {
-		now := time.Now().UTC()
+		now := r.now().UTC()
 		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
 		job.Run = domain.RunRecord{Results: r.jobDir(job.ID)}
 		for i, s := range job.Spec.Steps {
@@ -651,9 +651,9 @@ func (r *Runner) runBackground(ctx, work context.Context, b *backgroundLane, job
 				}
 			}
 		}
-		clock := newJobClock(job, time.Now())
+		clock := newJobClock(job, r.now())
 		outcome := r.runStep(ctx, work, job, i, clock, taken, sig)
-		job.Run.RanSeconds += time.Since(clock.began).Seconds()
+		job.Run.RanSeconds += r.now().Sub(clock.began).Seconds()
 		_ = r.store.UpdateJob(work, job)
 		switch outcome {
 		case outcomeLeft, domain.OutcomeInterrupted:

@@ -28,6 +28,7 @@ func (e *env) companion(unit string) string {
 }
 
 func TestCompanionStoppedForTheJobAndStartedAgain(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("d1", other, 5, "--spans", "6", "--sleep", "0.2")
@@ -73,6 +74,7 @@ func TestCompanionStoppedForTheJobAndStartedAgain(t *testing.T) {
 }
 
 func TestCompanionOnTheBaselineUnit(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	only := `{"companions":{"side-lock.service":"stop"}}`
 	e.add("b1", only, 0, "--spans", "3", "--sleep", "0.2")
@@ -89,6 +91,7 @@ func TestCompanionOnTheBaselineUnit(t *testing.T) {
 }
 
 func TestCompanionThatDoesNotFollow(t *testing.T) {
+	t.Parallel()
 	// it does not stop: the job fails, the baseline is restored, the queue goes on
 	e := newEnv(t)
 	e.write("fail_companion", "side-lock.service")
@@ -120,6 +123,7 @@ func TestCompanionThatDoesNotFollow(t *testing.T) {
 
 // A state may stop a companion as well: what the machine serves outside the queue.
 func TestStateWithServiceSettingAndCompanion(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.setState("alt", `{"description":"another model","server":`+other+`}`)

@@ -11,6 +11,7 @@ import (
 // The head's engine ignores SIGTERM and takes seconds to stop: the lease is released as soon as the
 // job's work ends, so that the peripheral's worker comes down meanwhile, not after the engine.
 func TestLeaseReleasedBeforeTheSlowEngineStop(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
 	defer stopP()
@@ -31,6 +32,7 @@ func TestLeaseReleasedBeforeTheSlowEngineStop(t *testing.T) {
 // The head records the end of the lease (the state and the log line) while its own engine is
 // still stopping, whichever way the job ends: the record does not wait for the engine.
 func TestHeadRecordsTheLeaseEndBeforeItsEngineStops(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"finish", "cancel"} {
 		t.Run(how, func(t *testing.T) {
 			p := newPair(t)

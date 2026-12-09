@@ -51,6 +51,7 @@ func (e *env) reopen() {
 }
 
 func TestMoveWithinALevelSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	for _, id := range []string{"a", "b", "c", "d"} {
@@ -107,6 +108,7 @@ func TestMoveWithinALevelSurvivesARestart(t *testing.T) {
 
 // A move outranks the installed configuration; priority outranks both.
 func TestOrderMarksRestartsAndMovesOutrankBatching(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("a1", ram16, 9)
 	e.add("b", ram8, 5)
@@ -127,6 +129,7 @@ func TestOrderMarksRestartsAndMovesOutrankBatching(t *testing.T) {
 }
 
 func TestRequeueMakesANewAttempt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("x", base, 4, "--exit", "3")
@@ -168,6 +171,7 @@ func TestRequeueMakesANewAttempt(t *testing.T) {
 }
 
 func TestDryRunSaysWhereTheJobWouldLand(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("p9", ram16, 9)
@@ -205,6 +209,7 @@ func TestDryRunSaysWhereTheJobWouldLand(t *testing.T) {
 }
 
 func TestWaitForChange(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	first := e.svc.WaitChange(ctx, 0, 10*time.Second)
@@ -261,6 +266,7 @@ func TestWaitForChange(t *testing.T) {
 
 // What the page shows about the server and the listen address comes from the queue state.
 func TestQueueStateForThePage(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.cfg.MachineName = "strix-1"
@@ -304,6 +310,7 @@ func TestQueueStateForThePage(t *testing.T) {
 }
 
 func TestStopWaitingEndsWaits(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	seq := e.svc.WaitChange(ctx, 0, 0).Seq
@@ -334,6 +341,7 @@ func TestStopWaitingEndsWaits(t *testing.T) {
 // The status says what is really in the unit file: the baseline, a variant this daemon
 // installed, or something someone else put there.
 func TestInstalledStates(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.cfg.UnitCheck = 10 * time.Millisecond
 	e.build()
@@ -420,6 +428,7 @@ func (e *env) watch(ok func(q *domain.QueueState) bool) {
 }
 
 func TestProgressOfTheRunningJob(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 
@@ -502,6 +511,7 @@ func TestProgressOfTheRunningJob(t *testing.T) {
 }
 
 func TestQueueEstimates(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	same := []string{"--spans", "3", "--sleep", "0.1"}

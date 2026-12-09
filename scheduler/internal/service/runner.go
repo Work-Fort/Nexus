@@ -1080,7 +1080,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		limit = job.Spec.Guards.StepTimeoutMin
 	}
 	if att == nil {
-		now := time.Now().UTC()
+		now := r.now().UTC()
 		rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
 		rec.Progress = nil // a step that runs again reports again (ProgressSeen stays)
 		rec.StalledSince = nil
@@ -1095,7 +1095,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	// the baseline put back when it ends, whatever the outcome
 	var gp *gpuStep
 	finish := func(outcome string) string {
-		end := time.Now().UTC()
+		end := r.now().UTC()
 		rec.PID, rec.FinishedAt, rec.Outcome = 0, &end, outcome
 		r.gpuEnd(work, job, i, rec, gp)
 		r.log.Info("step finished", "job", job.ID, "step", rec.Name, "outcome", outcome, "exit", exitValue(rec.Exit))
@@ -1199,7 +1199,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	// The step's own limit counts from its start in this run: a step that was started now
 	// counts from its record's start, a step taken over from the takeover on. The job's
 	// limit is what its budget has left (see jobClock).
-	began := time.Now()
+	began := r.now()
 	if att == nil && rec.StartedAt != nil {
 		began = *rec.StartedAt
 	}
@@ -1208,8 +1208,20 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	if byJob {
 		deadline = clock.deadline()
 	}
-	timeout := time.NewTimer(time.Until(deadline))
-	defer timeout.Stop()
+	var timeoutC <-chan time.Time
+	if r.cfg.Now == nil {
+		timeout := time.NewTimer(max(deadline.Sub(r.now()), 0))
+		defer timeout.Stop()
+		timeoutC = timeout.C
+	}
+	onTimeout := func() string {
+		if byJob {
+			job.Run.ErrorDetail = clock.detail(r.now(), job.StartedAt)
+		} else {
+			job.Run.ErrorDetail = fmt.Sprintf("step time limit %g min reached", limit)
+		}
+		return domain.OutcomeTimeout
+	}
 	ticker := time.NewTicker(r.cfg.GuardPoll)
 	defer ticker.Stop()
 	seen := map[string]bool{}
@@ -1274,7 +1286,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		}
 		if byFile {
 			if rec.PauseAsked == nil {
-				now := time.Now().UTC()
+				now := r.now().UTC()
 				if err := r.spans.RequestPause(work, out, now, "pause-job"); err != nil {
 					r.log.Warn("the pause request file could not be written; pausing by signal", "job", job.ID, "step", rec.Name)
 					rec.PauseForced = true
@@ -1284,9 +1296,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				r.log.Info("pause request file written; waiting for the tool to finish what is running", "job", job.ID, "step", rec.Name, "limit_s", int(wait.Seconds()))
 			}
 			sig.setPausing("tasks", rec.PauseAsked, int(wait.Seconds()))
-			if time.Since(*rec.PauseAsked) >= wait {
+			if waited := r.now().Sub(*rec.PauseAsked); waited >= wait {
 				rec.PauseForced = true
-				r.log.Warn("the tool did not exit within its pause_wait: stopping the step by signal", "job", job.ID, "step", rec.Name, "waited_s", int(time.Since(*rec.PauseAsked).Seconds()))
+				r.log.Warn("the tool did not exit within its pause_wait: stopping the step by signal", "job", job.ID, "step", rec.Name, "waited_s", int(waited.Seconds()))
 				return domain.OutcomePaused
 			}
 			return ""
@@ -1305,6 +1317,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	why := guard()
 	if why == "" {
 		why = checkPause()
+	}
+	if why == "" && !r.now().Before(deadline) {
+		why = onTimeout()
 	}
 	for why == "" {
 		select {
@@ -1367,13 +1382,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			if id == job.ID {
 				why = domain.OutcomeCancelled
 			}
-		case <-timeout.C:
-			why = domain.OutcomeTimeout
-			if byJob {
-				job.Run.ErrorDetail = clock.detail(time.Now(), job.StartedAt)
-			} else {
-				job.Run.ErrorDetail = fmt.Sprintf("step time limit %g min reached", limit)
-			}
+		case <-timeoutC:
+			why = onTimeout()
 		case <-sig.pause:
 			r.readProgress(rec)
 			why = checkPause()
@@ -1387,6 +1397,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			_ = r.store.UpdateJob(work, job)
 			if why == "" {
 				why = checkPause()
+			}
+			if why == "" && !r.now().Before(deadline) {
+				why = onTimeout()
 			}
 		}
 	}
@@ -1512,7 +1525,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 	topic := job.Spec.Notify.Topic
 	r.resv.jobStarted(work, job)
 	if !resumed {
-		now := time.Now().UTC()
+		now := r.now().UTC()
 		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
 		job.Run = domain.RunRecord{Results: r.jobDir(job.ID)}
 		for i, s := range job.Spec.Steps {
@@ -1591,11 +1604,12 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 				return fatal(domain.CodeRemoteError)
 			}
 		}
-		began := time.Now()
+		began := r.now()
 		err := r.install(ctx, work, job)
-		job.Run.RanSeconds += time.Since(began).Seconds() // installing the server is running time
+		elapsed := r.now().Sub(began).Seconds()
+		job.Run.RanSeconds += elapsed // installing the server is running time
 		if err == nil && job.Run.Restarted {
-			job.Run.RestartSeconds = time.Since(began).Seconds()
+			job.Run.RestartSeconds = elapsed
 		}
 		var failure *domain.JobFailure
 		switch {
@@ -1707,9 +1721,9 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 					}
 				}
 			}
-			clock := newJobClock(job, time.Now())
+			clock := newJobClock(job, r.now())
 			outcome := r.runStep(ctx, work, job, i, clock, taken, r.mainSig())
-			job.Run.RanSeconds += time.Since(clock.began).Seconds()
+			job.Run.RanSeconds += r.now().Sub(clock.began).Seconds()
 			_ = r.store.UpdateJob(work, job)
 			if r.gpuTakeHalt() {
 				// the GPU clocks could not be put back: the job ends here and the runner halts

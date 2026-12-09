@@ -27,6 +27,7 @@ func (e *env) images(lines ...string) { e.write("images", strings.Join(lines, "\
 // A locally built image that is not in the store: the job fails before anything is
 // touched, and nothing is restarted for it.
 func TestLocalImageAbsent(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	job := e.submit(e.doc("gone", localBlock, 5, "fake"))
@@ -91,6 +92,7 @@ func TestLocalImageAbsent(t *testing.T) {
 // The image id is recorded for every job, and a tag that was built again is another
 // configuration: the server is restarted although the unit is the same.
 func TestImageIDAndRebuiltTag(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.images(baseRef+" "+idC, releaseRef, localRef+" "+idA)
 	e.add("t1", localBlock, 5, "--spans", "6", "--sleep", "0.2")
@@ -126,6 +128,7 @@ func (e *env) buildDoc(id string, prio int, extra ...string) string {
 // A job that runs with the model server stopped: a build that needs the machine. The tool
 // leaves an image in the store, and the job behind it uses that image.
 func TestServerStoppedForABuild(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	if _, err := e.svc.Submit(ctx, []byte(e.doc("no", `"stopped"`, 0, "fake"))); err == nil || !strings.Contains(err.Error(), "needs the model server") {
@@ -187,6 +190,7 @@ func TestServerStoppedForABuild(t *testing.T) {
 }
 
 func TestServerThatDoesNotStop(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.write("fail_stop", "1")
 	e.add("first", `"baseline"`, 9) // the server is up when the build's turn comes
@@ -202,6 +206,7 @@ func TestServerThatDoesNotStop(t *testing.T) {
 
 // A stopped job that is interrupted: a new daemon starts the server again and verifies it.
 func TestServerStoppedAndTheRunnerStops(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.submit(e.buildDoc("cut", 0, "--spans", "40", "--sleep", "0.3"))
 	e.run(e.stepRunning, nil)

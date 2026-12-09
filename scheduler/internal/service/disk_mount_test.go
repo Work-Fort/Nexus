@@ -39,6 +39,7 @@ func withColdRoot(e *env) {
 // warning, and its model roots are not scanned; a root without a volume still is. When it is
 // mounted again the next poll shows it and its roots are scanned.
 func TestDiskVolumeNotMounted(t *testing.T) {
+	t.Parallel()
 	e, st, _, _ := diskEnv(t)
 	withColdRoot(e)
 	st.setFree("/mnt/cold", 10) // far below its minimum: but it is not there
@@ -100,6 +101,7 @@ func TestDiskVolumeNotMounted(t *testing.T) {
 
 // A step that declares a volume that is not mounted is refused with disk_unavailable.
 func TestDiskGuardUnavailable(t *testing.T) {
+	t.Parallel()
 	e, st, _, rec := diskEnv(t)
 	st.setMounted("/mnt/cold", false)
 	e.submit(e.diskJob("j", "", `{"volume":"cold","expect_gib":1}`))

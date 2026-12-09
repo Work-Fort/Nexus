@@ -39,6 +39,7 @@ func (e *env) stateJob(id, server string) string {
 }
 
 func TestEngineStateVerify(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.setEngineState("env-a", esEnvDoc)
 	v := e.verifyEngineState("env-a")
@@ -72,6 +73,7 @@ func TestEngineStateVerify(t *testing.T) {
 }
 
 func TestEngineStateSetRefusals(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	for name, doc := range map[string]string{
 		"bad name":  `{"server":{"engine":"env-engine","image_tag":"v1","models_dir":"a"}}`,
@@ -95,6 +97,7 @@ func TestEngineStateSetRefusals(t *testing.T) {
 // resolved settings, the state's name, its hash and the overrides; the engine runs with them;
 // and a later change of the state does not touch the finished job.
 func TestEngineStateJobResolvesAndKeepsRecord(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	st := e.setEngineState("env-a", esEnvDoc).State
 	e.submit(e.stateJob("sj", `{"engine_state":"env-a","env":{"EXAMPLE_CTX":"16384","EXAMPLE_MODE":"fast"},"memory_gib":12}`))
@@ -125,6 +128,7 @@ func TestEngineStateJobResolvesAndKeepsRecord(t *testing.T) {
 }
 
 func TestEngineStateJobRefusals(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.setEngineState("env-a", esEnvDoc)
 	e.setEngineState("llama-a", esFlagsDoc)
@@ -166,6 +170,7 @@ func TestEngineStateJobRefusals(t *testing.T) {
 }
 
 func TestEngineStateResolveAndPending(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.setEngineState("env-a", esEnvDoc)
 	r, err := e.svc.ResolveEngineState(context.Background(), "env-a", []byte(`{"env":{"EXAMPLE_MODE":"slow"}}`))

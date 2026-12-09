@@ -23,6 +23,7 @@ func (e *env) setToolStall(tool string, minutes float64) {
 // the restart: neither counts. The step is flagged only once the limit has passed since the
 // takeover, and then once.
 func TestTakenOverStepIsNotFlaggedBeforeTheLimitFromTheTakeover(t *testing.T) {
+	t.Parallel()
 	e, clk, _ := stallEnv(t)
 	old := clk.Now().Add(-30 * time.Minute)
 	out := e.persistHeld("held", &domain.StepProgress{Done: 11, Total: 16, Base: 11, BaseAt: old, At: old, Moved: old}, &old)
@@ -67,6 +68,7 @@ func TestTakenOverStepIsNotFlaggedBeforeTheLimitFromTheTakeover(t *testing.T) {
 // is stuck for longer than the global 15 minutes, but within the tool's 60, is not flagged,
 // and is flagged past 60.
 func TestToolStallMinutesOverridesTheGlobalValue(t *testing.T) {
+	t.Parallel()
 	e, clk, hold := stallEnv(t)
 	e.setToolStall("fake", 60)
 	e.add("slow", base, 0, "--spans", "2", "--sleep", "0.01", "--progress", "yes", "--hold", hold)
@@ -100,6 +102,7 @@ func TestToolStallMinutesOverridesTheGlobalValue(t *testing.T) {
 
 // tools.NAME.stall_minutes 0 turns the check off for that tool, whatever limits.stall_minutes says.
 func TestToolStallMinutesZeroDisablesTheCheck(t *testing.T) {
+	t.Parallel()
 	e, clk, hold := stallEnv(t)
 	e.setToolStall("fake", 0)
 	e.add("quiet", base, 0, "--spans", "2", "--sleep", "0.01", "--progress", "yes", "--hold", hold)
@@ -127,6 +130,7 @@ func TestToolStallMinutesZeroDisablesTheCheck(t *testing.T) {
 // bounded by the simulated time, never minutes from the zero time.Time, and no zero stall
 // start is ever stored.
 func TestTakeoverWithAZeroChangeTimeNeverComputesFromZero(t *testing.T) {
+	t.Parallel()
 	e, clk, _ := stallEnv(t)
 	var zero time.Time
 	out := e.persistHeld("zero", &domain.StepProgress{Done: 11, Total: 16}, &zero)
@@ -182,6 +186,7 @@ func TestTakeoverWithAZeroChangeTimeNeverComputesFromZero(t *testing.T) {
 // stall still fires once the limit has passed.
 // (The clock is the takeover itself, so the file's modification time is never read here.)
 func TestTakeoverWithAFutureProgressTimeStillStalls(t *testing.T) {
+	t.Parallel()
 	e, clk, _ := stallEnv(t)
 	old := clk.Now().Add(-30 * time.Minute)
 	out := e.persistHeld("future", &domain.StepProgress{Done: 11, Total: 16, Base: 11, BaseAt: old, At: old, Moved: old}, &old)

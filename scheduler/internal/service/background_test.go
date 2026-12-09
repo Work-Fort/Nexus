@@ -31,6 +31,7 @@ func jsonList(items []string) string {
 // A background job runs beside the main job: it does not wait for it, and it never installs
 // or restarts the model server.
 func TestBackgroundJobRunsWhileTheMainJobRuns(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("m1", ram16, 5, "--spans", "6", "--sleep", "0.5")
 	e.submit(e.bg("b1", 0, "--spans", "2"))
@@ -62,6 +63,7 @@ func TestBackgroundJobRunsWhileTheMainJobRuns(t *testing.T) {
 
 // limits.background_slots bounds the background jobs that run at once.
 func TestBackgroundSlotsLimitTheLane(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.cfg.Policy.BackgroundSlots = 2
@@ -99,6 +101,7 @@ func TestBackgroundSlotsLimitTheLane(t *testing.T) {
 
 // A pause of the queue stops both lanes: what runs finishes, nothing new starts.
 func TestPauseStopsBothLanes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("m1", ram16, 5, "--spans", "3", "--sleep", "0.3")
@@ -133,6 +136,7 @@ func TestPauseStopsBothLanes(t *testing.T) {
 
 // A background job is cancelled like a main one, and nothing is restored for it.
 func TestCancelBackgroundJobWhileItRuns(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.submit(e.bg("b1", 0, "--spans", "6", "--sleep", "0.3"))
@@ -151,6 +155,7 @@ func TestCancelBackgroundJobWhileItRuns(t *testing.T) {
 // that reports no progress is stopped only when its step ends), and the second step runs after
 // the resume.
 func TestBackgroundJobPauseAndResume(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	args := jsonList([]string{"exp1", "--marker", e.marker, "--ignore-server", "--spans", "3", "--sleep", "0.3"})
@@ -177,6 +182,7 @@ func TestBackgroundJobPauseAndResume(t *testing.T) {
 // A stop of the daemon mid-step: the next daemon takes the background job up, as it does a
 // main one, and counts the resume.
 func TestBackgroundJobSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.submit(e.bg("b1", 0, "--spans", "4", "--sleep", "0.5"))
 	firstSpan := func() bool {

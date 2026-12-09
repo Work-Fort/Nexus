@@ -74,6 +74,7 @@ func (e *env) waitUp(id string) {
 // recorded as "worker" with the holder, a heartbeat keeps it, and a release takes the worker
 // down, verified, and brings the baseline back.
 func TestLeaseHoldsTheLaneUntilReleased(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	stop := e.startRunner()
 	defer stop()
@@ -117,6 +118,7 @@ func TestLeaseHoldsTheLaneUntilReleased(t *testing.T) {
 // A lease nobody renews ends by itself: the worker is stopped and swept and the baseline is
 // back (the head died).
 func TestLeaseExpiresWithoutHeartbeats(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	e.cfg.Workers.LeaseTTL = 600 * time.Millisecond
 	e.build()
@@ -136,6 +138,7 @@ func TestLeaseExpiresWithoutHeartbeats(t *testing.T) {
 
 // Heartbeats keep a lease past its ttl.
 func TestHeartbeatsRenewALease(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	e.cfg.Workers.LeaseTTL = 700 * time.Millisecond
 	e.build()
@@ -153,6 +156,7 @@ func TestHeartbeatsRenewALease(t *testing.T) {
 
 // A worker that dies ends the lease with worker_exited and leaves nothing behind.
 func TestLeaseEndsWhenTheWorkerDies(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	stop := e.startRunner()
 	defer stop()
@@ -180,6 +184,7 @@ func killWorker(t *testing.T, e *env) {
 // A pending lease takes the lane at the next job boundary, ahead of jobs the queue holds,
 // whatever their priority; the job that runs is left to finish.
 func TestPendingLeaseGoesAheadOfTheQueue(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	e.add("first", ram16, 9, "--spans", "2", "--sleep", "0.4")
 	e.add("high", ram16, 8, "--spans", "2")
@@ -203,6 +208,7 @@ func TestPendingLeaseGoesAheadOfTheQueue(t *testing.T) {
 
 // A lease whose head is silent while it waits is dropped at the boundary, not run.
 func TestPendingLeaseWithoutAHeadIsDropped(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	e.cfg.Workers.LeaseTTL = 200 * time.Millisecond
 	e.build()
@@ -228,6 +234,7 @@ func TestPendingLeaseWithoutAHeadIsDropped(t *testing.T) {
 
 // A reservation of another owner goes before a lease: the lease waits until it ends.
 func TestReservationGoesBeforeALease(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	e.reserve("alice", 30, nil)
 	e.addAs("alice", "mine", 1, "--spans", "1")
@@ -253,6 +260,7 @@ func TestReservationGoesBeforeALease(t *testing.T) {
 // Only a peer's daemon asks for a lease: Submit refuses the document, and a queue job cannot
 // name the worker engine.
 func TestSubmitRefusesALease(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	_, err := e.svc.Submit(context.Background(), []byte(leaseDoc("x.w", "head/x")))
 	if err == nil || !strings.Contains(err.Error(), "only a peer's daemon") {
@@ -272,6 +280,7 @@ func TestSubmitRefusesALease(t *testing.T) {
 
 // A lease request sent twice (a lost answer) is one lease.
 func TestLeaseRequestIsIdempotent(t *testing.T) {
+	t.Parallel()
 	e := leaseEnv(t)
 	e.lease("h8.w", "head/h8")
 	e.lease("h8.w", "head/h8")

@@ -145,6 +145,7 @@ func waitUntil(t *testing.T, hc *holdCluster, what string, ok func() bool) {
 // first, and every member's own new jobs wait, saying so; the job runs once every member holds,
 // then every hold is released, the members go back to their baselines and their jobs run.
 func TestClusterJobDrainsHoldsAndReleases(t *testing.T) {
+	t.Parallel()
 	hc := newHoldCluster(t)
 	m1, m2 := hc.m["m1"], hc.m["m2"]
 	busyHold, jobHold := holdFile(t, "busy"), holdFile(t, "cj")
@@ -205,6 +206,7 @@ func TestClusterJobDrainsHoldsAndReleases(t *testing.T) {
 // A drain that lasts past drain_max_min fails the job with drain_timeout, releases every hold
 // (the one granted and the one waiting), and lifts the gate.
 func TestClusterJobDrainTimeout(t *testing.T) {
+	t.Parallel()
 	hc := newHoldCluster(t)
 	hc.head.cfg.Policy.Cluster.DrainMax = 400 * time.Millisecond
 	hc.head.build()
@@ -233,6 +235,7 @@ func TestClusterJobDrainTimeout(t *testing.T) {
 // A member lost while the cluster job runs fails the job as a lost peripheral fails a
 // two-machine job (worker_unavailable), and the other member's hold is released.
 func TestClusterJobMemberLost(t *testing.T) {
+	t.Parallel()
 	hc := newHoldCluster(t)
 	jobHold := holdFile(t, "cj")
 	defer os.Remove(jobHold)
@@ -267,6 +270,7 @@ func preemptBuild(t *testing.T, preemptible bool) (*buildEnv, string) {
 // the hold takes the member, every workspace no build uses is evicted, a kept one and the
 // paused or ended build's, and the head shows it; the paused build goes on from its fetch.
 func TestClusterJobPreemption(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name                 string
 		preempt, preemptible bool
@@ -327,6 +331,7 @@ func TestClusterJobPreemption(t *testing.T) {
 // A cluster job is only for a head, for the main lane; it is quiet; a hold is refused by a
 // machine without a cluster block.
 func TestClusterJobValidation(t *testing.T) {
+	t.Parallel()
 	hc := newHoldCluster(t)
 	j := hc.head.submit(strings.Replace(hc.head.doc("cj", `"baseline"`, 0, "fake"), `{"id"`, `{"place":{"cluster":true},"id"`, 1))
 	if !j.Spec.ClusterJob || !j.Spec.Quiet || j.Spec.LaneName() != domain.LaneMain {
@@ -357,6 +362,7 @@ func gb(g float64) *float64 { return &g }
 // to the head (cluster.links: m2 at 40 Gb/s, m1 at 10): m1 keeps running its build, a job to
 // place goes to m1 while m2 is held, and the head's cluster says why m2 and shows the graph.
 func TestClusterJobHoldsOnlyTheBestLinkedMember(t *testing.T) {
+	t.Parallel()
 	be, buildHold := preemptBuild(t, true)
 	hc := newHoldCluster(t)
 	hc.m["m1"] = be.env
@@ -409,6 +415,7 @@ func (hc *holdCluster) machinesJob(id string, n int, hold string) {
 // the job waits and says why, nothing is drained and placement goes on; once m2 answers it is
 // held and the job runs.
 func TestClusterJobWaitsForLinkedMembers(t *testing.T) {
+	t.Parallel()
 	hc := newHoldCluster(t)
 	set := hc.head.cfg.Policy.Cluster
 	set.Self = "head"
@@ -443,6 +450,7 @@ func TestClusterJobWaitsForLinkedMembers(t *testing.T) {
 
 // place.machines is from 2 to the head and its members, for a cluster job only.
 func TestClusterJobMachinesValidation(t *testing.T) {
+	t.Parallel()
 	hc := newHoldCluster(t)
 	sub := func(place string) error {
 		_, err := hc.head.svc.Submit(context.Background(), []byte(strings.Replace(hc.head.doc("x", `"baseline"`, 0, "fake"), `{"id"`, `{"place":`+place+`,"id"`, 1)))

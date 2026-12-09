@@ -98,6 +98,7 @@ func (e *env) fileExists(path string) bool { _, err := os.Stat(path); return err
 // A job on the engine: the baseline server is stopped, the engine starts and answers, the
 // steps run on it, then the engine is stopped and the baseline server is back.
 func TestEngineJobFullLifecycle(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.add("llama", eng1, 5, "--spans", "3", "--sleep", "0.2")
 	var seen struct {
@@ -164,6 +165,7 @@ func TestEngineJobFullLifecycle(t *testing.T) {
 // The engine is refused where it is not configured, and nothing is touched for an image
 // that is not on the machine.
 func TestEngineJobRefusedWithoutConfigOrImage(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.cfg.Policy.Engines = nil
 	e.build()
@@ -184,6 +186,7 @@ func TestEngineJobRefusedWithoutConfigOrImage(t *testing.T) {
 // engine is stopped, the baseline server is restored, and the next job does not find the
 // engine running.
 func TestEngineStoppedAndGufoRestoredWhenAStepFails(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.add("bad", eng1, 5, "--spans", "1", "--exit", "3")
 	e.runAll()
@@ -211,6 +214,7 @@ func TestEngineStoppedAndGufoRestoredWhenAStepFails(t *testing.T) {
 // An engine that never answers: the job fails with engine_health_timeout, the engine is
 // stopped, the baseline server comes back, no step ran.
 func TestEngineHealthTimeout(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.write("engine_hang", "")
 	e.engineTimeout(600 * time.Millisecond)
@@ -229,6 +233,7 @@ func TestEngineHealthTimeout(t *testing.T) {
 
 // An engine whose unit exits during start-up: engine_exited, at once, not after the timeout.
 func TestEngineExitsDuringStartup(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.write("engine_exit", "")
 	e.add("dies", eng1, 5)
@@ -247,6 +252,7 @@ func TestEngineExitsDuringStartup(t *testing.T) {
 // A job cancelled while it waits for its engine: cancelled (not failed), no step ran, the
 // engine is stopped and the baseline server is back.
 func TestEngineCancelDuringTheHealthWait(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.write("engine_hang", "")
 	e.engineTimeout(30 * time.Second)
@@ -270,6 +276,7 @@ func TestEngineCancelDuringTheHealthWait(t *testing.T) {
 // A pause with hold keeps the engine and the lane, also across a daemon restart; resume
 // goes on with the same engine (no second start).
 func TestEnginePauseHoldKeepsTheEngine(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	ctx := context.Background()
 	e.add("h1", eng1, 5, "--spans", "12", "--sleep", "0.25", "--progress", "yes")
@@ -305,6 +312,7 @@ func TestEnginePauseHoldKeepsTheEngine(t *testing.T) {
 // A pause with yield stops the engine and brings the baseline server back for other jobs;
 // resume starts the engine again.
 func TestEnginePauseYieldStopsTheEngineAndResumeStartsItAgain(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	ctx := context.Background()
 	e.add("y1", eng1, 5, "--spans", "12", "--sleep", "0.25", "--progress", "yes")
@@ -372,6 +380,7 @@ func (e *env) persistEngineJob(id string) {
 // A daemon that restarts while an engine job's step runs takes the job over with its engine
 // kept, and stops the engine and restores the baseline server only when the job ends.
 func TestEngineTakeoverKeepsTheEngine(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.persistEngineJob("held")
 	proc := heldProc{done: make(chan struct{})}
@@ -394,6 +403,7 @@ func TestEngineTakeoverKeepsTheEngine(t *testing.T) {
 // An engine unit that no job owns is stopped when the daemon starts, with a log line, and
 // the baseline server comes back.
 func TestOrphanEngineIsStoppedAtStartup(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.write("engine.active", engUnit)
 	e.write("state", "inactive")
@@ -409,6 +419,7 @@ func TestOrphanEngineIsStoppedAtStartup(t *testing.T) {
 // The same for an engine the machine state names for a job that has ended (a crash between
 // the job's end and the stop).
 func TestEngineOfAFinishedJobIsStoppedAtStartup(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.persistEngineJob("gone")
 	e.job("gone") // stored as running; end it
@@ -440,6 +451,7 @@ func (m startFails) StartEngine(ctx context.Context, run domain.EngineRun) error
 // A fatal error while an engine runs halts the runner, and the halt stops the engine and
 // puts the baseline server back first.
 func TestHaltStopsTheEngine(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.mach = startFails{e.mach}
 	e.build()
@@ -454,6 +466,7 @@ func TestHaltStopsTheEngine(t *testing.T) {
 // A Gufo variant job right after an engine job: the engine is gone, the variant is
 // installed and answers, and the two never ran together.
 func TestGufoVariantAfterAnEngineJob(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.add("llama", eng1, 9, "--spans", "2")
 	e.add("variant", ram16, 5, "--spans", "2")
@@ -476,6 +489,7 @@ func TestGufoVariantAfterAnEngineJob(t *testing.T) {
 // An engine job after a Gufo variant job: the variant's unit is put back before the baseline
 // server is stopped, and the engine starts fresh.
 func TestEngineJobAfterAGufoVariantJob(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.add("variant", ram16, 9, "--spans", "2")
 	e.add("llama", eng1, 5, "--spans", "2")
@@ -489,6 +503,7 @@ func TestEngineJobAfterAGufoVariantJob(t *testing.T) {
 
 // Two engine jobs in a row each start their engine fresh.
 func TestEngineJobsStartFresh(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.add("a", eng1, 9)
 	e.add("b", eng1, 8)
@@ -504,6 +519,7 @@ func TestEngineJobsStartFresh(t *testing.T) {
 // An engine that does not stop halts the runner: the baseline server is never started
 // beside it.
 func TestEngineThatDoesNotStopHaltsTheRunner(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.engineTimeout(700 * time.Millisecond)
 	e.add("stuck", eng1, 5)
@@ -522,6 +538,7 @@ func TestEngineThatDoesNotStopHaltsTheRunner(t *testing.T) {
 // The server journal of an engine job is read from the engine's unit; a job on the
 // baseline server's from its own.
 func TestEngineJournalWindowReadsTheEngineUnit(t *testing.T) {
+	t.Parallel()
 	e, m := journalEnv(t)
 	e.write("images", e.read("images")+engRef+"\n")
 	e.add("llama", eng1, 9)
@@ -544,6 +561,7 @@ func TestEngineJournalWindowReadsTheEngineUnit(t *testing.T) {
 // The queue's state says which engine runs for which job, whether it is healthy, and which
 // engines the daemon is configured for; it says nothing of an engine once the job is over.
 func TestQueueShowsTheEngine(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	ctx := context.Background()
 	e.add("q1", eng1, 5, "--spans", "3", "--sleep", "0.3")
@@ -579,6 +597,7 @@ func TestQueueShowsTheEngine(t *testing.T) {
 // A job on an engine has no unit file: render says what runs instead, without a host path,
 // and the dry-run says when the image is not on the machine.
 func TestEngineRenderAndWarnings(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	ctx := context.Background()
 	r, err := e.svc.Render(ctx, []byte(e.doc("r", eng1, 0, "fake")))
@@ -608,6 +627,7 @@ func TestEngineRenderAndWarnings(t *testing.T) {
 // job; the next job's install covers only bringing up its own server. Two engine jobs back to
 // back give: step, collect, restore, install, step.
 func TestEngineStopBetweenJobsIsTheEarlierJobsRestore(t *testing.T) {
+	t.Parallel()
 	e := engineEnv(t)
 	e.add("a", eng1, 5, "--spans", "2", "--sleep", "0.1")
 	e.add("b", eng1, 4, "--spans", "2", "--sleep", "0.1")

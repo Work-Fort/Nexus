@@ -6,6 +6,7 @@ import (
 )
 
 func TestStaleList(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	got := staleList(now, []readAge{
 		{"gpu", now.Add(-9 * time.Second), gpuIdleCache},           // under the minimum: fresh

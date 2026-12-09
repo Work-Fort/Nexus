@@ -32,6 +32,7 @@ func (f *tierFix) writeManifest(root, model, text string) {
 // split set at the root. A job that needs one shard keeps the whole set; the oldest unit that no
 // job needs is retired whole, with the manifest beside it.
 func TestTierUnitRuleFilesAndSplitSets(t *testing.T) {
+	t.Parallel()
 	setup := func() *tierFix {
 		f := newTierFix(t, stepWant+90) // 120 bytes in use: 30 short
 		f.put(f.fast, "solo.gguf", 40)
@@ -85,6 +86,7 @@ func TestTierUnitRuleFilesAndSplitSets(t *testing.T) {
 // A need that names one file inside a variant directory maps to the variant; hidden entries are
 // never moved and never counted.
 func TestTierNeedInsideAVariantAndHiddenEntries(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, stepWant+90)
 	f.put(f.fast, "fam/q4/m-00001-of-00002.gguf", 20)
 	f.put(f.fast, "fam/q4/m-00002-of-00002.gguf", 20)
@@ -116,6 +118,7 @@ func TestTierNeedInsideAVariantAndHiddenEntries(t *testing.T) {
 // A unit no job has used yet is as old as the newest file inside it, not as its directory: a
 // download that finished a while ago is not retired first.
 func TestTierLastUseStartsAtTheNewestFile(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 2*time.Hour) // the newest files
 	f.setAge(f.fast, "b", 4*time.Hour) // the oldest files
@@ -136,6 +139,7 @@ func TestTierLastUseStartsAtTheNewestFile(t *testing.T) {
 // A unit with any file changed within settle_min is never retired, whatever its directory says;
 // settle_min is the configured number.
 func TestTierSettleMin(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	for _, m := range []string{"a", "b", "c"} {
 		f.setAge(f.fast, m, 5*time.Hour)
@@ -172,6 +176,7 @@ func TestTierSettleMin(t *testing.T) {
 // Cold storage that is not mounted: the step fails disk_unavailable with the reason, nothing is
 // removed from the fast disk, and nothing is mounted without a command.
 func TestTierColdAbsent(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.mach.unmounted[volCold] = true
 	code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "z"), stepDisk)
@@ -206,6 +211,7 @@ func TestTierColdAbsent(t *testing.T) {
 // again: when it is there the step goes on; when it is not the step is refused and nothing
 // was removed. Without a command nothing runs at all.
 func TestTierMountCommand(t *testing.T) {
+	t.Parallel()
 	cmd := []string{"mount", "/mnt/cold"}
 	f := threeModels(t)
 	f.pol.Disk.Tiering.MountCommand = cmd
@@ -251,6 +257,7 @@ func TestTierMountCommand(t *testing.T) {
 // The sums are made while the source is read, once: a retire of a unit that cold storage does
 // not have never reads the fast copy again, and the copy is checked by reading the copy.
 func TestTierHashesWhileCopying(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour)
 	if code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "z"), stepDisk); code != "" {
@@ -291,6 +298,7 @@ const operatorManifest = `{
 // hidden paths, the links of other units and fields that are not known stay as they were; the
 // tool says nexus afterwards.
 func TestTierManifestPartialUpdate(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, stepWant+90)
 	for _, v := range []string{"fam/q4", "fam/q8", "fam/q9"} {
 		f.put(f.fast, v+"/w.bin", 40)
@@ -366,6 +374,7 @@ func (r *recSource) Fetch(ctx context.Context, u domain.TierUnit, rels []string,
 // and checks the copy against them: a manifest that is wrong fails the stage-in, whatever the copy
 // tool did. Without a manifest the sums are made while the source is read.
 func TestTierStageTrustsTheManifest(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.cold, "m/w.bin", 30)
 	u := domain.TierUnits([]domain.TierFile{{Rel: "m/w.bin", Size: 30}})[0]
@@ -428,6 +437,7 @@ func TestTierStageTrustsTheManifest(t *testing.T) {
 // the unit is retired, and made and marked again, before any data is written, when the unit
 // is staged back.
 func TestTierNoCowRoundTrip(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, stepWant+90)
 	for _, v := range []string{"fam/q4", "fam/q8", "fam/q9"} {
 		f.put(f.fast, v+"/w.bin", 40)
@@ -489,6 +499,7 @@ func TestTierNoCowRoundTrip(t *testing.T) {
 // A disk without the attribute (the machine reports none) keeps the manifest free of the field
 // and the stage-in does not try.
 func TestTierNoCowQuietWhereUnsupported(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour)
 	if code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "z"), stepDisk); code != "" {
@@ -509,6 +520,7 @@ func TestTierNoCowQuietWhereUnsupported(t *testing.T) {
 // Paths in disk.tiering.keep (the baseline's models) are never retired, even the oldest, by the
 // same unit rule as a job's needs: one shard inside a variant keeps the variant.
 func TestTierKeepIsNeverRetired(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 9*time.Hour) // the oldest
 	f.setAge(f.fast, "b", 4*time.Hour)
@@ -524,10 +536,9 @@ func TestTierKeepIsNeverRetired(t *testing.T) {
 
 // A manifest over the cap is not written and the move says so; the unit stays on the fast disk.
 func TestTierManifestOverTheCap(t *testing.T) {
-	old := maxManifest
-	maxManifest = 100 // tiny: a manifest of one file is over it
-	defer func() { maxManifest = old }()
+	t.Parallel()
 	f := threeModels(t)
+	f.tier.maxManifest = 100 // tiny: a manifest of one file is over it
 	code, detail := f.tier.guard(f.ctx, f.job(domain.JobRunning, "z"), stepDisk)
 	if code != domain.CodeDiskLow || !strings.Contains(detail, "manifest over 16 MiB") || !f.exists(f.fast, "a/w.bin") {
 		t.Errorf("guard: %s %q", code, detail)

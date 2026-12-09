@@ -112,6 +112,7 @@ func (e *env) status() domain.ResourceStatus {
 
 // The resource is ready at once: the check runs, nothing is woken, the job runs.
 func TestResourceReadyAtOnce(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.resPut("ready", "1")
 	e.submit(e.needy("r1", "needy", 0))
@@ -137,6 +138,7 @@ func TestResourceReadyAtOnce(t *testing.T) {
 // The resource is down: it is woken once, checked every poll interval, and the step starts
 // when it answers. The wait is not running time.
 func TestResourceWakeThenReady(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.cfg.Policy.Resources["harness"].Poll = 200 * time.Millisecond
 	e.build()
@@ -179,6 +181,7 @@ func TestResourceWakeThenReady(t *testing.T) {
 // The readiness check and the wake begin when the job starts, while the server is installed:
 // the wake is run before the install ends.
 func TestResourceWaitOverlapsTheInstall(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	e.resPut("ready_after", "1")
 	e.holdInstall(true)
@@ -202,6 +205,7 @@ func TestResourceWaitOverlapsTheInstall(t *testing.T) {
 // detail names the resource and the wait, a post says so, and the queue is not halted: the
 // next job runs.
 func TestResourceReadyTimeoutFailsTheJobNotTheQueue(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.cfg.Policy.Resources["harness"].ReadyTimeout = 400 * time.Millisecond
 	e.build()
@@ -244,6 +248,7 @@ func TestResourceReadyTimeoutFailsTheJobNotTheQueue(t *testing.T) {
 // A wake that fails does not end the wait: the resource may be started by other means. The
 // job fails at the timeout and its detail says the wake failed.
 func TestResourceWakeFailsThenTimeout(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.cfg.Policy.Resources["harness"].ReadyTimeout = 300 * time.Millisecond
 	e.build()
@@ -263,6 +268,7 @@ func TestResourceWakeFailsThenTimeout(t *testing.T) {
 
 // A cancel stops the wait at once: no step runs and the job is cancelled.
 func TestResourceCancelDuringTheWait(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	e.resPut("never", "1")
 	e.submit(e.needy("c1", "needy", 0))
@@ -302,6 +308,7 @@ func TestResourceCancelDuringTheWait(t *testing.T) {
 // A paused queue stops the wait at once. The job is parked, with the server given up, and goes
 // on by itself once the queue runs again and the resource is ready.
 func TestResourceQueuePausedDuringTheWait(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	ctx := context.Background()
 	e.resPut("never", "1")
@@ -350,6 +357,7 @@ func TestResourceQueuePausedDuringTheWait(t *testing.T) {
 // is marked as waiting for the resource: the queue wakes it and puts the job back in line by
 // itself; the step runs again with the same --out.
 func TestResourceYieldWakesAndResumes(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.resPut("ready", "1")
 	e.resPut("ready_after", "3")
@@ -394,6 +402,7 @@ func TestResourceYieldWakesAndResumes(t *testing.T) {
 // While a resource has not come back, the parked job is listed as waiting for it, and the
 // resource shows as waking; when it comes back the job is back in line.
 func TestResourceYieldWaitsWhileDown(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	e.resPut("ready", "1")
 	e.submit(e.needy("y2", "needy", 0, "--exit-first", "69", "--lose", e.resPath("ready")))
@@ -423,6 +432,7 @@ func TestResourceYieldWaitsWhileDown(t *testing.T) {
 // A resource that does not come back in time leaves the yielded job paused, for a person,
 // with the reason shown and a post; the job is not failed and is not resumed by itself.
 func TestResourceYieldThenReadyTimeoutStaysPaused(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.cfg.Policy.Resources["harness"].ReadyTimeout = 300 * time.Millisecond
 	e.build()
@@ -464,6 +474,7 @@ func TestResourceYieldThenReadyTimeoutStaysPaused(t *testing.T) {
 // A tool's own yield_exits and a resource's combine: a status only the tool lists waits for
 // a person; a status the resource lists is the resource's, also when the tool lists it too.
 func TestResourceYieldExitsCombine(t *testing.T) {
+	t.Parallel()
 	p := testkit.Policy(1)
 	tool := testkit.FakeTool(true)
 	tool.Requires, tool.YieldExits = []string{"harness"}, []int{75, 69}
@@ -482,6 +493,7 @@ func TestResourceYieldExitsCombine(t *testing.T) {
 }
 
 func TestResourceOwnYieldExitWaitsForAPerson(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	e.resPut("ready", "1")
 	e.submit(e.needy("own", "needy_own", 0, "--exit-first", "75"))
@@ -508,6 +520,7 @@ func TestResourceOwnYieldExitWaitsForAPerson(t *testing.T) {
 // while one is pending or running, and stops when none is left. It does not run while the
 // queue is paused.
 func TestResourceKeepaliveCadence(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	ctx := context.Background()
 	e.resPut("ready", "1")
@@ -545,6 +558,7 @@ func TestResourceKeepaliveCadence(t *testing.T) {
 
 // A job that does not need the resource does not start the keepalive.
 func TestResourceKeepaliveOnlyForJobsThatNeedIt(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	e.resPut("ready", "1")
 	e.add("n1", base, 0, "--spans", "3", "--sleep", "0.2")
@@ -556,6 +570,7 @@ func TestResourceKeepaliveOnlyForJobsThatNeedIt(t *testing.T) {
 
 // The job format lists the resources and which tools require each, without a command.
 func TestResourceFormatListsTheRequirement(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	f := e.svc.Describe(context.Background())
 	if len(f.Resources) != 1 || f.Resources[0].Name != "harness" || strings.Join(f.Resources[0].Tools, ",") != "needy,needy_bg,needy_both,needy_own" {
@@ -580,6 +595,7 @@ func (e *env) withoutWake(timeout time.Duration) {
 // A wake command that blocks until the host answers does not hold the wait: ready is polled
 // meanwhile and the job runs as soon as it says yes, while the wake command still runs.
 func TestResourceSlowWakeDoesNotHoldTheWait(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.resPut("wake_delay", "4")
 	e.resPut("ready_after", "3")
@@ -603,6 +619,7 @@ func TestResourceSlowWakeDoesNotHoldTheWait(t *testing.T) {
 
 // A wake command that fails does not end the wait: ready says yes later and the job runs.
 func TestResourceFailedWakeAndReadyLaterSucceeds(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.resPut("wake_fails", "1")
 	e.submit(e.needy("w1", "needy", 0))
@@ -628,6 +645,7 @@ func TestResourceFailedWakeAndReadyLaterSucceeds(t *testing.T) {
 // One wake command serves every job that waits for the resource: a main job and a background
 // job wait together and the wake command is started once.
 func TestResourceOneWakeForTwoWaitingJobs(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	e.resPut("wake_delay", "1")
 	e.resPut("ready_after", "1000")
@@ -653,6 +671,7 @@ func TestResourceOneWakeForTwoWaitingJobs(t *testing.T) {
 // A resource without a wake command: the wait polls until it is ready by itself, with one post
 // that says nothing will wake it.
 func TestResourceWithoutWakeBecomesReadyByItself(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.withoutWake(0)
 	e.submit(e.needy("n1", "needy", 0))
@@ -679,6 +698,7 @@ func TestResourceWithoutWakeBecomesReadyByItself(t *testing.T) {
 // Without a wake command a host that never comes up ends the wait in resource_unavailable,
 // with exactly one post about the wait and one about the failure; the queue goes on.
 func TestResourceWithoutWakeNeverReady(t *testing.T) {
+	t.Parallel()
 	e, rec := rscEnv(t)
 	e.withoutWake(400 * time.Millisecond)
 	e.resPut("never", "1")
@@ -705,6 +725,7 @@ func TestResourceWithoutWakeNeverReady(t *testing.T) {
 // A yield of a resource without a wake command: the job is parked, the queue polls ready and
 // puts the job back in line when it is ready by itself.
 func TestResourceWithoutWakeYieldResumes(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	e.withoutWake(0)
 	e.resPut("ready", "1")
@@ -732,6 +753,7 @@ func TestResourceWithoutWakeYieldResumes(t *testing.T) {
 
 // A resource that has no wake command is reported as such in the queue's resources.
 func TestResourceStatusSaysNoWakeCommand(t *testing.T) {
+	t.Parallel()
 	e, _ := rscEnv(t)
 	if !e.status().HasWake {
 		t.Error("a resource with a wake command says it has none")

@@ -190,6 +190,7 @@ func lowPosts(e *env) []string {
 // Free space is read on the poll and cached; the status carries each volume's size, used,
 // free, minimum and status, and the queue status the compact lines.
 func TestDiskStatusFromTheCache(t *testing.T) {
+	t.Parallel()
 	e, st, _, _ := diskEnv(t)
 	if d := e.disk(); !d.Enabled || len(d.Volumes) != 2 || d.Volumes[0].Status != domain.VolumeUnknown || d.ReadAt != nil || d.Scan.At != nil {
 		t.Fatalf("before the first reading: %+v", d)
@@ -227,6 +228,7 @@ func TestDiskStatusFromTheCache(t *testing.T) {
 
 // A daemon that watches nothing says so, and refuses a rescan.
 func TestDiskOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	d, err := e.svc.Disk(context.Background())
 	if err != nil || d.Enabled || len(d.Volumes) != 0 || d.Roots == nil {
@@ -243,6 +245,7 @@ func TestDiskOff(t *testing.T) {
 // The scan runs once at the start, then every scan_minutes by the clock (not by the poll),
 // and on demand; two never run at once, and a rescan during a scan is refused.
 func TestDiskScanIntervalAndRescan(t *testing.T) {
+	t.Parallel()
 	e, st, clk, _ := diskEnv(t)
 	st.scanRes = []domain.ModelRootScan{{TotalBytes: 700 * domain.GiB, Models: []domain.ModelScan{{Name: "Qwen3.5-27B-Instruct", Bytes: 54 * domain.GiB}}}}
 	e.start()
@@ -309,6 +312,7 @@ func TestDiskScanIntervalAndRescan(t *testing.T) {
 
 // A failed scan keeps the earlier result and says why; the next one is due after the interval.
 func TestDiskScanFailureKeepsTheLastResult(t *testing.T) {
+	t.Parallel()
 	e, st, clk, _ := diskEnv(t)
 	st.scanRes = []domain.ModelRootScan{{TotalBytes: 5 * domain.GiB, Models: []domain.ModelScan{{Name: "m", Bytes: 5 * domain.GiB}}}}
 	e.start()
@@ -334,6 +338,7 @@ func TestDiskScanFailureKeepsTheLastResult(t *testing.T) {
 
 // The last scan is kept in the store: a new daemon shows it before it has scanned.
 func TestDiskScanSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	e, st, _, _ := diskEnv(t)
 	st.scanRes = []domain.ModelRootScan{{TotalBytes: 9 * domain.GiB, Models: []domain.ModelScan{{Name: "kept", Bytes: 9 * domain.GiB}}}}
 	stop := e.start()
@@ -358,6 +363,7 @@ func TestDiskScanSurvivesARestart(t *testing.T) {
 // after it has recovered to the minimum and fallen again. An unreadable reading changes
 // nothing, and a restart of the daemon does not repeat the warning.
 func TestDiskLowWarningHysteresis(t *testing.T) {
+	t.Parallel()
 	e, st, _, _ := diskEnv(t)
 	stop := e.start()
 	waitFor(t, "the warning", func() bool { return len(lowPosts(e)) == 1 })
@@ -449,6 +455,7 @@ func (e *env) diskJob(id, lane string, disks ...string) string {
 // A step that declares a disk need the volume cannot take is not started: it fails with
 // disk_low and the numbers, the later steps are skipped, the job fails, the baseline is back.
 func TestDiskGuardRefusesAStep(t *testing.T) {
+	t.Parallel()
 	e, st, _, rec := diskEnv(t)
 	st.setFree("/mnt/cold", 180) // minimum 100: 180 - 120 = 60, below it
 	e.submit(e.diskJob("big", "", `{"volume":"cold","expect_gib":120}`, ""))
@@ -482,6 +489,7 @@ func TestDiskGuardRefusesAStep(t *testing.T) {
 // With room the step runs; a step without disk is not checked, even on a low volume; a
 // step on one volume is not held back by another volume being low.
 func TestDiskGuardAllowsWhenThereIsRoom(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		free float64 // of the cold volume
@@ -515,6 +523,7 @@ func TestDiskGuardAllowsWhenThereIsRoom(t *testing.T) {
 // Only the step that declares a need is checked, when it starts: an earlier step runs, a
 // later one without disk is skipped once the guarded one is refused.
 func TestDiskGuardChecksAtTheStepsStart(t *testing.T) {
+	t.Parallel()
 	e, st, _, _ := diskEnv(t)
 	st.setFree("/mnt/cold", 150)
 	e.submit(e.diskJob("mixed", "", "", `{"volume":"cold","expect_gib":100}`, ""))
@@ -534,6 +543,7 @@ func TestDiskGuardChecksAtTheStepsStart(t *testing.T) {
 
 // A volume that cannot be read cannot vouch for the step: it is refused with its own code.
 func TestDiskGuardUnreadableVolume(t *testing.T) {
+	t.Parallel()
 	e, st, _, rec := diskEnv(t)
 	st.mu.Lock()
 	st.unreadble["/mnt/cold"] = true
@@ -551,6 +561,7 @@ func TestDiskGuardUnreadableVolume(t *testing.T) {
 
 // The background lane (model fetch and store) is guarded the same way.
 func TestDiskGuardInTheBackgroundLane(t *testing.T) {
+	t.Parallel()
 	e, st, _, rec := diskEnv(t)
 	st.setFree("/mnt/cold", 200)
 	e.submit(e.diskJob("fetch-big", "background", `{"volume":"cold","expect_gib":150}`, ""))
@@ -569,6 +580,7 @@ func TestDiskGuardInTheBackgroundLane(t *testing.T) {
 
 // A job document that names a volume the daemon does not watch is refused at submit.
 func TestDiskStepFieldIsCheckedAtSubmit(t *testing.T) {
+	t.Parallel()
 	e, _, _, _ := diskEnv(t)
 	_, err := e.svc.Submit(context.Background(), []byte(e.diskJob("bad", "", `{"volume":"scratch","expect_gib":5}`)))
 	if err == nil || !strings.Contains(err.Error(), `volume "scratch" is not configured`) {

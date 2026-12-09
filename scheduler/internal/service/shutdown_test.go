@@ -11,6 +11,7 @@ import (
 // closed. A query made after the close fails with an error; it never faults. The caller of
 // Queue sleeps between calls, so nothing here keeps a core busy.
 func TestShutdownJoinsTheStoreUsersBeforeTheStoreCloses(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	e.svc.StartReadings(ctx)

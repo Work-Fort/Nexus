@@ -52,6 +52,7 @@ func (e *env) waitState(id string, st domain.JobState) {
 // A job is paused while it installs its server. The install is finished (not stopped), the job
 // pauses before its first step, and with yield the baseline is put back. Resume runs the steps.
 func TestPauseDuringInstallWithYield(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.holdInstall(true)
@@ -99,6 +100,7 @@ func TestPauseDuringInstallWithYield(t *testing.T) {
 // The same pause with hold: the install stays, the variant stays installed, and the main lane
 // is held by the paused job.
 func TestPauseDuringInstallWithHold(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.holdInstall(true)
@@ -138,6 +140,7 @@ func TestPauseDuringInstallWithHold(t *testing.T) {
 
 // A pending job is not installing, so a pause of it is still refused.
 func TestPauseOfAPendingJobIsStillRefused(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("pp", ram16, 5, "--spans", "2")
 	if _, err := e.svc.PauseJob(context.Background(), "pp", "", ""); !errors.Is(err, domain.ErrNotRunning) {
@@ -149,6 +152,7 @@ func TestPauseOfAPendingJobIsStillRefused(t *testing.T) {
 // current one before the state is written, so a pause asked in the instant the state appears is
 // not refused as not running.
 func TestPauseAsSoonAsTheJobShowsInstalling(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.holdInstall(true)

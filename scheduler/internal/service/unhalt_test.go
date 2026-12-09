@@ -11,6 +11,7 @@ import (
 // GPU clock restore is retried first, a baseline that could not be restored is restored first,
 // and otherwise the queue goes on with its next job. The halt flag is cleared either way.
 func TestUnhaltSaysWhatTheRunnerDoesFirst(t *testing.T) {
+	t.Parallel()
 	const gpu = "the GPU clock restore is retried first; if it fails again the queue halts again"
 	const base = "the baseline unit is restored first; if it fails again the queue halts again"
 	cases := []struct {

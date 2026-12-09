@@ -81,6 +81,7 @@ func kinds(changes []domain.StateChange) string {
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func TestWithoutStatesNothingIsDifferent(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	list, err := e.svc.ListStates(ctx, 0, 0)
@@ -101,6 +102,7 @@ func TestWithoutStatesNothingIsDifferent(t *testing.T) {
 
 // When the queue's work ends the machine returns to the default state, and stays there.
 func TestQueueReturnsToTheDefaultState(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.setState("wide", wide)
@@ -169,6 +171,7 @@ func TestQueueReturnsToTheDefaultState(t *testing.T) {
 }
 
 func TestApplyAState(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.setState("wide", wide)
@@ -228,6 +231,7 @@ func TestApplyAState(t *testing.T) {
 }
 
 func TestChangedDefaultRemovalAndEdit(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.setState("wide", wide)
@@ -273,6 +277,7 @@ func TestChangedDefaultRemovalAndEdit(t *testing.T) {
 }
 
 func TestStateThatCannotBeInstalled(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.setState("ghost", `{"description":"an image that is not there","server":{"image_tag":"9.9.9"}}`)
@@ -299,6 +304,7 @@ func TestStateThatCannotBeInstalled(t *testing.T) {
 }
 
 func TestStateValidationIsTheJobsValidation(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	for what, doc := range map[string]string{
@@ -342,6 +348,7 @@ func TestStateValidationIsTheJobsValidation(t *testing.T) {
 }
 
 func TestSeedsOnlyAdd(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	seed := `{"states":[{"name":"wide","description":"eight","server":{"flags":{"--sessions":"8"}}},
@@ -414,6 +421,7 @@ func TestSeedsOnlyAdd(t *testing.T) {
 // A switch that was put off until the queue empties happens right after the last job,
 // also a cancelled one: the default is not installed first only to be replaced.
 func TestWhenIdleAfterACancelledJobRestartsOnce(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.setState("wide", wide)

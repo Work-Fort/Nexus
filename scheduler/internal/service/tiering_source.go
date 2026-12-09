@@ -9,9 +9,6 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
-// maxManifest is the largest manifest nexus writes (a variable so that a test can lower it).
-var maxManifest = domain.TierMaxManifest
-
 // tierMachine is what tiering needs of the machine: the model mover and small files.
 type tierMachine interface {
 	domain.ModelMover
@@ -49,8 +46,9 @@ type manifestStore interface {
 
 // fileManifests keeps the manifests as files <root>/<model>.sha256.json.
 type fileManifests struct {
-	m    tierMachine
-	root string
+	m        tierMachine
+	root     string
+	maxBytes int // 0 uses domain.TierMaxManifest
 }
 
 func (f fileManifests) path(model string) string {
@@ -80,7 +78,11 @@ func (f fileManifests) Write(ctx context.Context, m *domain.ModelManifest) error
 	if err != nil {
 		return err
 	}
-	if len(data) > maxManifest {
+	capBytes := f.maxBytes
+	if capBytes <= 0 {
+		capBytes = domain.TierMaxManifest
+	}
+	if len(data) > capBytes {
 		return fmt.Errorf("%s: manifest over 16 MiB (%d bytes), so it cannot be kept", domain.ManifestName(m.Model), len(data))
 	}
 	return f.m.WriteLarge(ctx, f.path(m.Model), data)
@@ -114,7 +116,7 @@ type coldPut func(ctx context.Context, u domain.TierUnit, fast map[string]domain
 type coldSide struct{ t *tierer }
 
 func (c *coldSide) manifests() manifestStore {
-	return fileManifests{m: c.t.mover, root: c.t.plan.Cold.Path}
+	return fileManifests{m: c.t.mover, root: c.t.plan.Cold.Path, maxBytes: c.t.maxManifest}
 }
 
 // Ready checks that the cold volume is mounted. When it is not and disk.tiering.mount_command

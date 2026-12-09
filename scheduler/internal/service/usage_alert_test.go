@@ -22,6 +22,7 @@ func (e *env) titleCount(sub string) int {
 
 // An empty queue posts one alert after the configured time, and one more when work comes.
 func TestIdleAlertPostsOnceAndWhenItEnds(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.cfg.Usage.IdleAlert = 400 * time.Millisecond
 	e.cfg.Usage.IdlePoll = 40 * time.Millisecond
@@ -51,6 +52,7 @@ func TestIdleAlertPostsOnceAndWhenItEnds(t *testing.T) {
 
 // A paused queue is not an idle machine: nothing is posted for it.
 func TestIdleAlertSilentWhilePausedOrHalted(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.cfg.Usage.IdleAlert = 300 * time.Millisecond
 	e.cfg.Usage.IdlePoll = 30 * time.Millisecond
@@ -66,6 +68,7 @@ func TestIdleAlertSilentWhilePausedOrHalted(t *testing.T) {
 
 // With the alert off (0) nothing is posted however long the lane is idle.
 func TestIdleAlertOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.cfg.Usage.IdleAlert = 0
 	e.cfg.Usage.IdlePoll = 30 * time.Millisecond
@@ -101,6 +104,7 @@ func (r *laneRecorder) EnergyCounted(_ string, uj uint64) {
 // Ended intervals reach the recorder with their class and kind, and the counter's changes
 // between readings reach it as energy.
 func TestLedgerFeedsTheRecorder(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	rec := &laneRecorder{}
 	e.rec = rec

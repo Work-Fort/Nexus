@@ -66,6 +66,7 @@ func (e *env) engineStarts() [][]string {
 // at the container's port. The record has the settings without any host path and the served
 // model name. The engine is stopped and the baseline server is back.
 func TestEnvEngineJobFullLifecycle(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	set := e.cfg.Policy.Engine("env-engine")
 	if strings.HasSuffix(e.cfg.Policy.ServerBaseURL, ":"+"8731") || set.ContainerPort != 8731 {
@@ -129,6 +130,7 @@ func TestEnvEngineJobFullLifecycle(t *testing.T) {
 // symbolic links followed: a missing directory, a link that leads outside the root, and a
 // missing source of an extra mount are refused; a link that stays inside is not.
 func TestEnvEngineModelsDirIsChecked(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	root := filepath.Join(e.fake, "fs", "path", "to", "models")
 	outside := t.TempDir()
@@ -173,6 +175,7 @@ func TestEnvEngineModelsDirIsChecked(t *testing.T) {
 // A directory that is gone when the job starts fails the job with engine_models_dir; the
 // engine is never started and the baseline server is not touched.
 func TestEnvEngineModelsDirVanishes(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.add("gone", env1, 0, "--spans", "1")
 	if err := os.RemoveAll(filepath.Join(e.fake, "fs", "path", "to", "models", "fam")); err != nil {
@@ -197,6 +200,7 @@ type noModels struct{ domain.ModelServer }
 func (noModels) Models(context.Context) ([]string, error) { return nil, errors.New("no such route") }
 
 func TestServedModelsFailureIsOnlyANote(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: noModels{gufo.New(e.cfg.Policy.ServerBaseURL, "/health")},
 		Notifier: e.note, Steps: steprun.Runner{}, Spans: results.Reader{}, Log: e.slog(), Recorder: e.rec})
@@ -217,6 +221,7 @@ func TestServedModelsFailureIsOnlyANote(t *testing.T) {
 // The two engines run one after the other and with a Gufo job between them; each stops
 // before the next server starts (no conflicts) and each job records its own engine.
 func TestTwoEnginesInTurn(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.add("a-llama", eng1, 9, "--spans", "1")
 	e.add("b-env", env1, 8, "--spans", "1")
@@ -238,6 +243,7 @@ func TestTwoEnginesInTurn(t *testing.T) {
 // An env engine's unit that no job owns is stopped when the daemon starts, as the other
 // engine's is.
 func TestOrphanEnvEngineIsStoppedAtStartup(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.write("engine.active", envUnit)
 	e.write("state", "inactive")
@@ -253,6 +259,7 @@ func TestOrphanEnvEngineIsStoppedAtStartup(t *testing.T) {
 // A failing step ends the env engine's job as failed, with the engine stopped and the
 // baseline server restored, as for the other engine.
 func TestEnvEngineStoppedWhenAStepFails(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	e.add("bad", env1, 5, "--spans", "1", "--exit", "3")
 	e.runAll()
@@ -267,6 +274,7 @@ func TestEnvEngineStoppedWhenAStepFails(t *testing.T) {
 
 // The forbidden variable is refused at submit with a clear error.
 func TestEnvEngineForbiddenVariableIsRefused(t *testing.T) {
+	t.Parallel()
 	e := envEngineEnv(t)
 	_, err := e.svc.Submit(context.Background(), []byte(e.doc("f", `{"engine":"env-engine","image_tag":"v1","models_dir":"fam/var","env":{"EXAMPLE_FETCH_URL":"http://example.invalid/x"}}`, 0, "fake")))
 	if err == nil || !strings.Contains(err.Error(), "EXAMPLE_FETCH_URL is forbidden on this engine") {

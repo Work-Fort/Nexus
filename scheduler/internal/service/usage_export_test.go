@@ -12,6 +12,7 @@ import (
 )
 
 func TestParseUsageTimeDatesAreMidnightInTheZone(t *testing.T) {
+	t.Parallel()
 	berlin, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {
 		t.Skip("no zone database")
@@ -40,6 +41,7 @@ func TestParseUsageTimeDatesAreMidnightInTheZone(t *testing.T) {
 }
 
 func TestUsageExportRowsCSVAndPaging(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	ctx := context.Background()

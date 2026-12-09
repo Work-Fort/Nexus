@@ -13,6 +13,7 @@ import (
 // With tiering off and both roots configured, the status previews: the units, their last use,
 // why a unit is kept and the order they would be retired in. Nothing is moved.
 func TestTierPreviewWhileOff(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour)
 	f.setAge(f.fast, "b", 4*time.Hour)
@@ -81,6 +82,7 @@ func (f *tierFix) offTierer() *tierer {
 // job (now while it runs), not the time of its files, and the order follows. A running or queued
 // job pins its unit, an absolute keep entry pins its unit, and one that matches nothing is a warning.
 func TestTierPreviewUsesJobHistory(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	for _, m := range []string{"a", "b", "c", "d", "e", "g"} {
 		f.put(f.fast, m+"/w.bin", 40)
@@ -136,6 +138,7 @@ func TestTierPreviewUsesJobHistory(t *testing.T) {
 // The same mapping serves the pin and the stage-in: a job with an inline server block that
 // names a model in cold storage has it staged, and the unit it needs is never retired for room.
 func TestTierInlineServerBlockIsStagedAndPinned(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.fast, "have/w.bin", 10)
 	f.put(f.cold, "gone/w.bin", 30)
@@ -166,6 +169,7 @@ func TestTierInlineServerBlockIsStagedAndPinned(t *testing.T) {
 // Without baseline.models_root_host the daemon cannot map an inline block's container paths: it
 // says so, once, and guesses nothing.
 func TestTierWarnsWithoutTheBaselineMount(t *testing.T) {
+	t.Parallel()
 	f := newTierFix(t, 100*domain.GiB)
 	f.put(f.fast, "a/w.bin", 10)
 	f.pol.Disk.Tiering.Enabled = false
@@ -183,6 +187,7 @@ func TestTierWarnsWithoutTheBaselineMount(t *testing.T) {
 // While tiering is on the status lists the same units, pins and retire order as the preview, with
 // a unit a peer holds shown as held, and the order is the one the retire step then follows.
 func TestTierStatusListsUnitsWhileOn(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.setAge(f.fast, "a", 5*time.Hour)
 	f.setAge(f.fast, "b", 4*time.Hour)

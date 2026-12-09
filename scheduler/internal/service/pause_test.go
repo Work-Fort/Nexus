@@ -55,6 +55,7 @@ func spanFiles(j *domain.Job, step int) map[string]time.Time {
 // A graceful pause stops the tool when it has finished the unit it is on. With "hold" the
 // variant stays installed and nothing else runs, also across a daemon restart.
 func TestPauseJobGracefulHoldAndResume(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("g1", ram16, 5, "--spans", "12", "--sleep", "0.25", "--progress", "yes")
@@ -141,6 +142,7 @@ func TestPauseJobGracefulHoldAndResume(t *testing.T) {
 
 // A tool that reports no progress is not stopped mid-step: the pause waits for the step.
 func TestPauseJobGracefulWithoutProgress(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	doc := fmt.Sprintf(`{"id":"two","owner":"tester","priority":0,"server":%s,"steps":[
@@ -205,6 +207,7 @@ func TestPauseJobGracefulWithoutProgress(t *testing.T) {
 
 // "now" stops at once; "yield" restores the baseline and lets other jobs run.
 func TestPauseJobNowYield(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("n1", ram16, 5, "--spans", "8", "--sleep", "0.3", "--progress", "yes")
@@ -247,6 +250,7 @@ func TestPauseJobNowYield(t *testing.T) {
 }
 
 func TestPauseJobToolThatCannotResume(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.submit(e.doc("p1", ram16, 0, "plain", "--spans", "4", "--sleep", "0.3"))
@@ -271,6 +275,7 @@ func TestPauseJobToolThatCannotResume(t *testing.T) {
 }
 
 func TestCancelAPausedJobAndRefusals(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("c1", ram16, 5, "--spans", "50", "--sleep", "0.3")
@@ -311,6 +316,7 @@ func TestCancelAPausedJobAndRefusals(t *testing.T) {
 // A job that yielded the server gave its turn away: on resume it waits in the order by its
 // priority. A job that holds the server runs next, whatever waits.
 func TestYieldedJobResumesInItsTurn(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("low", ram16, 0, "--spans", "30", "--sleep", "0.2", "--progress", "yes")
@@ -384,6 +390,7 @@ func TestYieldedJobResumesInItsTurn(t *testing.T) {
 
 // The reply to a pause says what will happen, also before the tool has reported anything.
 func TestPauseReplyBeforeTheFirstProgress(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("early", `"baseline"`, 0, "--spans", "12", "--sleep", "0.6", "--progress", "yes")
@@ -436,6 +443,7 @@ func TestPauseReplyBeforeTheFirstProgress(t *testing.T) {
 // A job that waits for its turn to resume is reprioritised and moved like a pending one;
 // a paused job that was not asked to resume is not.
 func TestResumingJobIsReorderedLikeAPendingOne(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.add("y", ram16, 0, "--spans", "20", "--sleep", "0.2", "--progress", "yes")

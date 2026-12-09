@@ -37,6 +37,7 @@ func gateDoc(e *env, id string, steps ...string) string {
 }
 
 func TestPassWhenTrueKeepsTheStepOK(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	e.submit(gateDoc(e, "g1", `,"pass_when":"result.spans == 2 && result.max.tokens == 43.0 && result.sum.tokens == 85.0 && result.last.case == 'w1' && step.exit_code == 0"`))
 	e.runAll()
@@ -47,6 +48,7 @@ func TestPassWhenTrueKeepsTheStepOK(t *testing.T) {
 }
 
 func TestPassWhenFalseFailsTheStepWithTheExpression(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	e.submit(gateDoc(e, "g2", `,"pass_when":"result.max.tokens > 100.0"`, ``))
 	e.runAll()
@@ -63,6 +65,7 @@ func TestPassWhenFalseFailsTheStepWithTheExpression(t *testing.T) {
 }
 
 func TestPassWhenEvaluationErrorFailsTheStep(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	e.submit(gateDoc(e, "g3", `,"pass_when":"result.max.missing > 1.0"`))
 	e.runAll()
@@ -75,6 +78,7 @@ func TestPassWhenEvaluationErrorFailsTheStep(t *testing.T) {
 }
 
 func TestSkipWhenSkipsAStepThatCountsAsPassed(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	e.submit(gateDoc(e, "g4", `,"skip_when":"machine.name == 'bench'"`, `,"skip_when":"steps['01-fake-exp1'].outcome != 'skipped'"`))
 	e.runAll()
@@ -86,6 +90,7 @@ func TestSkipWhenSkipsAStepThatCountsAsPassed(t *testing.T) {
 }
 
 func TestSkipWhenEvaluationErrorFailsTheJob(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	e.submit(gateDoc(e, "g5", `,"skip_when":"job.missing > 1"`, ``))
 	e.runAll()
@@ -96,6 +101,7 @@ func TestSkipWhenEvaluationErrorFailsTheJob(t *testing.T) {
 }
 
 func TestSubmitRefusesAGateThatDoesNotCompile(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	_, err := e.svc.Submit(context.Background(), []byte(gateDoc(e, "g6", `,"pass_when":"result.spans =="`)))
 	if err == nil || !strings.Contains(err.Error(), "pass_when") {
@@ -108,6 +114,7 @@ func TestSubmitRefusesAGateThatDoesNotCompile(t *testing.T) {
 }
 
 func TestValidationRulesRefuseAtSubmit(t *testing.T) {
+	t.Parallel()
 	e := gateEnv(t)
 	e.cfg.Policy.Rules = []domain.ValidationRule{
 		{Expr: "job.priority <= 5 || job.owner == 'admin'", Message: "only admin may use priority above 5"},

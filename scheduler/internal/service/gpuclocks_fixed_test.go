@@ -40,6 +40,7 @@ const fclkPin = `{"fclk":1600}`
 // A restore that the driver refuses for a clock (the helper exits non-zero) but that leaves the
 // device on its baseline is a restore that counted: the job finishes, nothing halts.
 func TestGPURefusedRestoreThatShowsTheBaselineDoesNotHalt(t *testing.T) {
+	t.Parallel()
 	e := gpuEnvWith(t, map[string]string{"fixed": "sclk mclk", "refuse": "sclk mclk"})
 	e.submit(e.gdoc("rr", "", gs{gpu: fclkPin}, gs{gpu: fclkPin}))
 	e.runAll()
@@ -58,6 +59,7 @@ func TestGPURefusedRestoreThatShowsTheBaselineDoesNotHalt(t *testing.T) {
 // A write refused at apply time fails its step with gpu_clocks_apply; the baseline is put back
 // (the restore is judged by the read-back) and the job goes on under the usual rules. No halt.
 func TestGPUApplyRefusedFailsTheStepWithoutHalting(t *testing.T) {
+	t.Parallel()
 	e := gpuEnvWith(t, map[string]string{"refuse": "fclk"})
 	e.submit(e.gdoc("ar", "", gs{gpu: fclkPin}, gs{}))
 	e.runAll()
@@ -80,6 +82,7 @@ func TestGPUApplyRefusedFailsTheStepWithoutHalting(t *testing.T) {
 // A pin of a fixed clock is refused when the job is submitted, with every fixed clock it names in
 // one message; a pin of the settable clock is accepted. The queue state lists the fixed clocks.
 func TestGPUFixedClocksRefusedAtSubmit(t *testing.T) {
+	t.Parallel()
 	e := gpuEnvWith(t, map[string]string{"fixed": "sclk\nmclk\n"})
 	ctx := context.Background()
 	doc := e.gdoc("fx", "", gs{gpu: `{"sclk":600,"mclk":1000}`})

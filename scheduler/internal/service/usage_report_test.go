@@ -27,6 +27,7 @@ func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 // The summary splits days exactly at local midnight, keeps up its own accounting (busy,
 // idle, down, unrecorded) and gives both utilization figures.
 func TestUsageSummaryDaysAndUtilization(t *testing.T) {
+	t.Parallel()
 	zone := time.FixedZone("Z", 12*3600)
 	e := newEnv(t)
 	now := time.Date(2026, 3, 3, 12, 0, 0, 0, zone)
@@ -118,6 +119,7 @@ func TestUsageSummaryDaysAndUtilization(t *testing.T) {
 }
 
 func TestUsageSummaryDefaultsAndLimits(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	sum, err := e.svc.UsageSummary(context.Background(), service.UsageSummaryQuery{})
@@ -135,6 +137,7 @@ func TestUsageSummaryDefaultsAndLimits(t *testing.T) {
 // Machine energy of a day is taken from the readings across the day, and is partial when an
 // edge falls between two readings.
 func TestUsageSummaryEnergyPerDay(t *testing.T) {
+	t.Parallel()
 	zone := time.UTC
 	e := newEnv(t)
 	now := time.Date(2026, 3, 3, 12, 0, 0, 0, zone)

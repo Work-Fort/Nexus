@@ -133,6 +133,7 @@ func readSamples(t *testing.T, step domain.StepResult) []sampleLine {
 // clocks are set after the server is healthy and before each step, read back, put back after
 // each step (also between two steps that ask the same), and every step records its clocks.
 func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	e.submit(e.gdoc("ab", `"gpu_clocks":`+pinned, gs{}, gs{gpu: `"auto"`}, gs{}))
 	e.runAll()
@@ -220,6 +221,7 @@ func TestGPUPinnedAndAutoStepsInOneJob(t *testing.T) {
 // A step's own setting replaces the job's; a step with none in a job that sets none anywhere
 // is not touched.
 func TestGPUStepOverridesTheJobsSetting(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	e.submit(e.gdoc("ov", `"gpu_clocks":{"sclk":600}`, gs{gpu: `{"mclk":800}`}))
 	e.runAll()
@@ -230,6 +232,7 @@ func TestGPUStepOverridesTheJobsSetting(t *testing.T) {
 // A step that cannot be set as asked does not run; the baseline is restored; the job goes on
 // with its next step under the usual rules for a failed step.
 func TestGPUMismatchAndApplyFailuresDoNotRunTheStep(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, inject, code string
 	}{
@@ -274,6 +277,7 @@ func TestGPUMismatchAndApplyFailuresDoNotRunTheStep(t *testing.T) {
 
 // A level that does not show (ignored write) is a mismatch too.
 func TestGPULevelMismatch(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	e.write("gpu/ignore", "")
 	e.submit(e.gdoc("lv", "", gs{gpu: `{"performance_level":"high"}`}))
@@ -283,6 +287,7 @@ func TestGPULevelMismatch(t *testing.T) {
 
 // Every way a step ends puts the baseline back: cancel, timeout, the memory guard, a pause.
 func TestGPURestoredWhateverEndsTheStep(t *testing.T) {
+	t.Parallel()
 	slow := gs{gpu: pinned, sleep: "0.4"}
 	t.Run("cancel", func(t *testing.T) {
 		e := gpuEnv(t)
@@ -350,6 +355,7 @@ func TestGPURestoredWhateverEndsTheStep(t *testing.T) {
 // A restore that cannot be verified is a halt with the code gpu_clocks_restore and an
 // urgent post. The clocks stay marked until the restore works; clearing the halt retries it.
 func TestGPURestoreFailureHalts(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	e.write("gpu/fail", "restore\n")
 	e.submit(e.gdoc("rf", "", gs{gpu: pinned}, gs{gpu: pinned}))
@@ -391,6 +397,7 @@ func TestGPURestoreFailureHalts(t *testing.T) {
 // A job without gpu_clocks never makes a call to the GPU helper, never marks anything, and
 // a daemon that never applied anything writes nothing at start.
 func TestGPUJobWithoutClocksTouchesNothing(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	e.add("plain", base, 0)
 	e.runAll()
@@ -417,6 +424,7 @@ func TestGPUJobWithoutClocksTouchesNothing(t *testing.T) {
 
 // With nothing marked at start, the current level is the baseline; it is what is put back.
 func TestGPUBaselineIsWhatTheDeviceHadAtStart(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	if err := gpufake.Set(e.gpuDir(), "high", gpuLevels); err != nil {
 		t.Fatal(err)
@@ -433,6 +441,7 @@ func TestGPUBaselineIsWhatTheDeviceHadAtStart(t *testing.T) {
 
 // A daemon that finds clocks marked as applied and no running step puts them back at start.
 func TestGPURestartWithMarkAndNoStepRestores(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	ctx := context.Background()
 	_ = e.store.SetSetting(ctx, "gpu_baseline", `{"level":"auto"}`)
@@ -467,6 +476,7 @@ type heldRunner struct {
 // A daemon that restarts while a pinned step still runs keeps the clocks, goes on sampling,
 // and puts the baseline back only when that step ends.
 func TestGPURestartWithARunningPinnedStepKeepsTheClocks(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	ctx := context.Background()
 	spec, err := domain.ParseJob([]byte(e.gdoc("held", "", gs{gpu: pinned})), e.cfg.Policy)
@@ -542,6 +552,7 @@ func TestGPURestartWithARunningPinnedStepKeepsTheClocks(t *testing.T) {
 
 // Validation: one place for REST, MCP and CLI. The refusals name what is wrong.
 func TestGPUValidationAtSubmit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := gpuEnv(t)
 	refuse := func(what, doc, want string) {
@@ -571,6 +582,7 @@ func TestGPUValidationAtSubmit(t *testing.T) {
 }
 
 func TestGPUDisabledAndUnavailableRefuseTheJobsButNotTheRest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("disabled", func(t *testing.T) {
 		e := newEnv(t) // the policy's gpu_clocks is off
@@ -612,6 +624,7 @@ func TestGPUDisabledAndUnavailableRefuseTheJobsButNotTheRest(t *testing.T) {
 // The queue state shows the device while idle (level and active MHz) and, while a pinned
 // step runs, that nexus has a setting applied and what the running step asked.
 func TestGPUQueueState(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	ctx := context.Background()
 	q, err := queueRead(ctx, e.svc)
@@ -644,6 +657,7 @@ func TestGPUQueueState(t *testing.T) {
 // Nothing in the service knows the clock names: a device that calls its clocks something else
 // is validated, applied, sampled and summarized the same way.
 func TestGPUOtherClockNames(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	if err := gpufake.Set(e.gpuDir(), "auto", []domain.GPUDomain{{Name: "gfx", MHz: []int{210, 900, 1410}}, {Name: "mem", MHz: []int{5001}}}); err != nil {
 		t.Fatal(err)
@@ -691,6 +705,7 @@ func (s *readStub) count() int {
 // clocks runs), reuses a reading for about two seconds, and says "clocks_unreadable" when
 // the reading fails, without level or clocks.
 func TestGPUQueueIdleRead(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	stub := &readStub{GPUClocker: e.gpu}
 	e.gpu = stub
@@ -724,6 +739,7 @@ func TestGPUQueueIdleRead(t *testing.T) {
 
 // A running job that sets no clocks does not stop the status from showing the device.
 func TestGPUQueueReadWhileJobRuns(t *testing.T) {
+	t.Parallel()
 	e := gpuEnv(t)
 	e.submit(e.gdoc("plain-run", "", gs{sleep: "0.3"}))
 	var mu sync.Mutex

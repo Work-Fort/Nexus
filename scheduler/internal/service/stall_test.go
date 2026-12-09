@@ -72,6 +72,7 @@ func (e *env) countNotes(title string) int {
 // A step whose progress stops moving is flagged once (one message, the job's step shown as
 // stalled), and when progress moves again the flag is cleared with one more message.
 func TestStallFlaggedThenResumed(t *testing.T) {
+	t.Parallel()
 	e, clk, hold := stallEnv(t)
 	e.add("stuck", base, 0, "--spans", "2", "--sleep", "0.01", "--progress", "yes", "--hold", hold)
 	phase := 0
@@ -122,6 +123,7 @@ func TestStallFlaggedThenResumed(t *testing.T) {
 
 // limits.stall_minutes 0 turns the check off: a stuck step is not flagged.
 func TestStallCheckOff(t *testing.T) {
+	t.Parallel()
 	e, clk, hold := stallEnv(t)
 	e.cfg.Policy.StallMinutes = 0
 	e.build()
@@ -150,6 +152,7 @@ func TestStallCheckOff(t *testing.T) {
 
 // A step whose tool reports nothing is never checked, however long it runs.
 func TestNoStallWithoutProgress(t *testing.T) {
+	t.Parallel()
 	e, clk, _ := stallEnv(t)
 	clk.Add(time.Hour)
 	e.add("silent", base, 0, "--spans", "3", "--sleep", "0.05")
@@ -167,6 +170,7 @@ func TestNoStallWithoutProgress(t *testing.T) {
 
 // stall_fail_min: a flagged step is stopped the way a timeout stops it, with outcome stalled.
 func TestStalledStepIsStopped(t *testing.T) {
+	t.Parallel()
 	e, clk, hold := stallEnv(t)
 	doc := strings.Replace(e.doc("stop", base, 0, "fake", "--spans", "2", "--sleep", "0.01", "--progress", "yes", "--hold", hold), `"args":`, `"stall_fail_min":2,"args":`, 1)
 	e.submit(doc)
@@ -195,6 +199,7 @@ func TestStalledStepIsStopped(t *testing.T) {
 // A background job's stall shows in the queue state, with its own progress, and the
 // background jobs waiting for a slot are listed in run order.
 func TestBackgroundStallInTheQueueState(t *testing.T) {
+	t.Parallel()
 	e, clk, hold := stallEnv(t)
 	ctx := context.Background()
 	e.submit(e.bg("bstuck", 0, "--spans", "2", "--sleep", "0.01", "--progress", "yes", "--hold", hold))
@@ -239,6 +244,7 @@ func TestBackgroundStallInTheQueueState(t *testing.T) {
 // moves 20 seconds after the flag ends a 50-second stall, which the resumed message reports as
 // 1 minute (the nearest minute, never 0 for a stall that had a length).
 func TestFractionalStallResumedReportsAtLeastOneMinute(t *testing.T) {
+	t.Parallel()
 	e, clk, hold := stallEnv(t)
 	e.cfg.Policy.StallMinutes = 0.5
 	e.build()

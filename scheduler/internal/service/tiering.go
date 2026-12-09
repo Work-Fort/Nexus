@@ -82,7 +82,8 @@ type tierer struct {
 	recoverPending bool
 
 	// mu serializes the moves: two lanes never retire or stage at once.
-	mu sync.Mutex
+	mu          sync.Mutex
+	maxManifest int // 0 uses domain.TierMaxManifest
 }
 
 func newTierer(cfg Config, d Deps, disk *diskWatch, changes *Changes) *tierer {

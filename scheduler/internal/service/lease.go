@@ -326,7 +326,7 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 	defer r.beats.forget(job.ID)
 	r.resv.jobStarted(work, job)
 	if !resumed {
-		now := time.Now().UTC()
+		now := r.now().UTC()
 		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
 		job.Run = domain.RunRecord{Results: r.jobDir(job.ID)}
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
@@ -340,7 +340,7 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 	r.setCurrent(job.ID, domain.JobInstalling.String(), "")
 	r.ledJob(job, domain.UsageWorker, -1)
 	r.log.Info("lease started", "job", job.ID, "holder", job.Spec.Lease.Holder, "resumed", resumed)
-	began := time.Now()
+	began := r.now()
 	set := r.cfg.Policy.Engine(job.Spec.Server.Engine)
 
 	final, code, detail := domain.JobState(-1), "", ""
@@ -353,7 +353,7 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 	if err == nil && isHold(job) && !resumed {
 		r.evictForHold(work, job) // the cluster job needs the memory the kept workspaces hold
 	}
-	job.Run.RanSeconds += time.Since(began).Seconds()
+	job.Run.RanSeconds += r.now().Sub(began).Seconds()
 	var failure *domain.JobFailure
 	switch {
 	case err == nil:

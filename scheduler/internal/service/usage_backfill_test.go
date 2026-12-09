@@ -46,6 +46,7 @@ func rowsOf(ivs []domain.UsageInterval, kind string) (n int, secs float64) {
 // record sits inside is cut around it; a background job gets the lowest free slot; and the
 // lane stops at its first live row.
 func TestBackfillRebuildsHistoryFromJobRecords(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
@@ -158,6 +159,7 @@ func TestBackfillRebuildsHistoryFromJobRecords(t *testing.T) {
 
 // A backfill that would leave the ledger without a clean tiling changes nothing.
 func TestBackfillRollsBackWhenTheRecordDoesNotTile(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
@@ -197,6 +199,7 @@ func TestBackfillRollsBackWhenTheRecordDoesNotTile(t *testing.T) {
 // The first start with a ledger rebuilds the history once, and the live ledger begins where
 // it ends: the whole record tiles. A second start does not run it again.
 func TestBackfillRunsOnceAtStartupAndMeetsTheLiveRecord(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ledgerMachine("box")
 	e.add("a", ram16, 5, "--spans", "1")

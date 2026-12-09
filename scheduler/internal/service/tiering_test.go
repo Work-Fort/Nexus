@@ -70,6 +70,7 @@ func (te *tierEnv) old(root, rel string) {
 // A job whose model is only in cold storage has it staged before its engine starts: the
 // record shows the move, no staging is left on it, and the engine ran.
 func TestTierJobStagesItsModel(t *testing.T) {
+	t.Parallel()
 	te := newTierEnv(t)
 	te.put(te.cold, "fam/m-Q4.gguf", 30)
 	te.add("llama", eng1, 5, "--spans", "3", "--sleep", "0.2")
@@ -99,6 +100,7 @@ func TestTierJobStagesItsModel(t *testing.T) {
 // A model on neither disk fails the job with model_missing before the baseline server is
 // touched: no engine starts and nothing is restored.
 func TestTierJobFailsWhenAModelIsNowhere(t *testing.T) {
+	t.Parallel()
 	te := newTierEnv(t)
 	te.add("llama", eng1, 5, "--spans", "3")
 	before := te.unitSHA()
@@ -123,6 +125,7 @@ func TestTierJobFailsWhenAModelIsNowhere(t *testing.T) {
 // A job whose model is there and a step that checks the disk: the least recently used model
 // that no job needs is retired to cold storage, and the step runs.
 func TestTierStepRetiresForItsDiskCheck(t *testing.T) {
+	t.Parallel()
 	te := newTierEnv(t)
 	for _, m := range []string{"fam", "idle1", "idle2"} {
 		f := "/w.bin"
@@ -156,6 +159,7 @@ func TestTierStepRetiresForItsDiskCheck(t *testing.T) {
 
 // A stop in the middle of a move is resolved when the daemon starts, before any job.
 func TestTierRecoversAtStart(t *testing.T) {
+	t.Parallel()
 	te := newTierEnv(t)
 	te.put(te.fast, "half/w.bin"+domain.TierSuffixTmp, 5)
 	te.put(te.fast, "done/w.bin"+domain.TierSuffixDel, 5)

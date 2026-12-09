@@ -32,6 +32,7 @@ func (e *env) depRan() string {
 }
 
 func TestStartAfterWaitsThenRunsOnceTheDependencyIsDone(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("fetch", ram16, 0)
 	// b has the higher priority: only its dependency keeps it behind fetch
@@ -60,6 +61,7 @@ func TestStartAfterWaitsThenRunsOnceTheDependencyIsDone(t *testing.T) {
 }
 
 func TestStartAfterWaitingJobDoesNotBlockTheJobsBehindIt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("slow", ram16, 0)
 	e.submit(withAfter(e.doc("waiter", ram16, 9, "fake"), "slow"))
@@ -69,6 +71,7 @@ func TestStartAfterWaitingJobDoesNotBlockTheJobsBehindIt(t *testing.T) {
 }
 
 func TestStartAfterFailedDependencyCancelsTheJobWithDependencyFailed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("bad", ram16, 0, "--exit", "3")
 	e.submit(withAfter(e.doc("b", ram16, 9, "fake"), "bad"))
@@ -92,6 +95,7 @@ func TestStartAfterFailedDependencyCancelsTheJobWithDependencyFailed(t *testing.
 }
 
 func TestStartAfterCancelledDependencyCancelsTheJobAndItCascades(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("a", ram16, 0)
 	e.submit(withAfter(e.doc("b", ram16, 0, "fake"), "a"))
@@ -111,6 +115,7 @@ func TestStartAfterCancelledDependencyCancelsTheJobAndItCascades(t *testing.T) {
 }
 
 func TestStartAfterFailureCascadesThroughTheQueueRun(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("bad", ram16, 0, "--exit", "3")
 	e.submit(withAfter(e.doc("b", ram16, 0, "fake"), "bad"))
@@ -124,6 +129,7 @@ func TestStartAfterFailureCascadesThroughTheQueueRun(t *testing.T) {
 }
 
 func TestStartAfterRefusesAnUnknownId(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	_, err := e.svc.Submit(context.Background(), []byte(withAfter(e.doc("b", ram16, 0, "fake"), "nope")))
 	if err == nil || !strings.Contains(err.Error(), "start_after: there is no job nope") {
@@ -132,6 +138,7 @@ func TestStartAfterRefusesAnUnknownId(t *testing.T) {
 }
 
 func TestStartAfterRefusesTheJobItself(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	_, err := e.svc.Submit(context.Background(), []byte(withAfter(e.doc("b", ram16, 0, "fake"), "b")))
 	if err == nil || !strings.Contains(err.Error(), "cannot wait for itself (b)") {
@@ -140,6 +147,7 @@ func TestStartAfterRefusesTheJobItself(t *testing.T) {
 }
 
 func TestStartAfterRefusesACycleAndNamesTheIds(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	// x was stored waiting for y, which does not exist yet; a job y that waits for x closes the loop
 	x, err := domain.ParseJob([]byte(withAfter(e.doc("x", ram16, 0, "fake"), "y")), e.cfg.Policy)
@@ -156,6 +164,7 @@ func TestStartAfterRefusesACycleAndNamesTheIds(t *testing.T) {
 }
 
 func TestStartAfterListIsChecked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("a", ram16, 0)
 	for _, ids := range [][]string{{}, {"a", "a"}, {"bad id"}} {
@@ -166,6 +175,7 @@ func TestStartAfterListIsChecked(t *testing.T) {
 }
 
 func TestStartAfterRequeuedDependencyMakesTheJobWaitAgain(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ready := filepath.Join(e.dir, "ready")
 	e.add("fetch", ram16, 0, "--needs", ready) // fails: the file is missing
@@ -188,6 +198,7 @@ func TestStartAfterRequeuedDependencyMakesTheJobWaitAgain(t *testing.T) {
 }
 
 func TestStartAfterRequeuedDependencyThatFailsAgainCancelsTheJob(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.add("bad", ram16, 0, "--exit", "3")
 	e.runAll()

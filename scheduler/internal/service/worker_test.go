@@ -163,6 +163,7 @@ func (p *pair) leaseOf(id string) *domain.Job { return p.periph.job(id + ".w") }
 // steps run, and at the end the head's engine is stopped, the lease released, the worker
 // stopped and swept, and both machines are back to their baselines.
 func TestHeadJobWithAWorkerFullLifecycle(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
 	defer stopP()
@@ -232,6 +233,7 @@ func TestHeadJobWithAWorkerFullLifecycle(t *testing.T) {
 // lane, and the head's own lane stays free for another job meanwhile. The job runs once the
 // peripheral's job is over.
 func TestWorkerLeaseQueuesBehindABusyPeripheral(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.periph.add("busy", ram16, 5, "--spans", "5", "--sleep", "1")
 	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
@@ -261,6 +263,7 @@ func TestWorkerLeaseQueuesBehindABusyPeripheral(t *testing.T) {
 // A lease that is not granted within the wait fails the job with worker_lane_timeout, and the
 // lease is withdrawn.
 func TestWorkerLaneTimeout(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Workers.GrantWait = 300 * time.Millisecond
 	p.head.build()
@@ -282,6 +285,7 @@ func TestWorkerLaneTimeout(t *testing.T) {
 // A peripheral that does not answer at the start is retried within the window, then the job
 // fails with worker_unavailable; one that comes back in time gets the lease.
 func TestWorkerPeerUnreachableAtStart(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Workers.RetryWindow = 700 * time.Millisecond
 	p.head.build()
@@ -304,6 +308,7 @@ func TestWorkerPeerUnreachableAtStart(t *testing.T) {
 // A peripheral that refuses the lease (a flag its allowlist does not have) fails the job at once
 // with worker_refused and the peripheral's words.
 func TestWorkerRefused(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
 	defer stopP()
@@ -323,6 +328,7 @@ func TestWorkerRefused(t *testing.T) {
 // The worker dies while the job runs: the lease ends, the head's job is cancelled and ends as
 // failed with worker_exited, both engines are gone and both machines are back.
 func TestWorkerDiesMidJob(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
 	defer stopP()
@@ -346,6 +352,7 @@ func TestWorkerDiesMidJob(t *testing.T) {
 // The head goes away (its daemon stops sending heartbeats): the lease expires and the
 // peripheral takes the worker down and restores its baseline by itself.
 func TestHeadDiesLeaseExpires(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.periph.cfg.Workers.LeaseTTL = 800 * time.Millisecond
 	p.head.cfg.Workers.LeaseTTL = 800 * time.Millisecond // too short to send (under 10 s): the peripheral's own applies
@@ -368,6 +375,7 @@ func TestHeadDiesLeaseExpires(t *testing.T) {
 // head cannot reach it at the link address. The job fails cleanly with worker_link_down and
 // the lease is released over the control path.
 func TestLinkDownControlUp(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Policy.Engines[headEngine].Worker.Port = testkit.FreePort(t) // nothing listens there
 	p.head.build()
@@ -398,6 +406,7 @@ func TestLinkDownControlUp(t *testing.T) {
 // A pending head job that is cancelled withdraws its lease; one that runs and is cancelled
 // releases it.
 func TestCancelReleasesTheLease(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.periph.add("busy", ram16, 5, "--spans", "5", "--sleep", "1")
 	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
@@ -415,6 +424,7 @@ func TestCancelReleasesTheLease(t *testing.T) {
 
 // A daemon with no such peer refuses a document with a worker.
 func TestWorkerJobCannotBeSubmittedWithoutAPeer(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.peers = nil
 	p.head.build()
@@ -426,6 +436,7 @@ func TestWorkerJobCannotBeSubmittedWithoutAPeer(t *testing.T) {
 // An engine state holds the worker part; a job names the state and may change the worker.
 // The render shows the worker's address placeholder and what the peer is asked to run.
 func TestEngineStateWithAWorkerAndRender(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	e := p.head
 	e.setEngineState("rpc-a", `{"description":"two machines","server":`+headOK+`}`)
@@ -456,6 +467,7 @@ func TestEngineStateWithAWorkerAndRender(t *testing.T) {
 // it, win over those of peers.list; the lease goes to the peer that matches, and its name is in
 // the record.
 func TestWorkerPeerSelector(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Policy.Engines[headEngine].Worker.Peer = ""
 	p.head.cfg.Policy.Engines[headEngine].Worker.PeerSelector = "role=peripheral,zone=lab"
@@ -476,6 +488,7 @@ func TestWorkerPeerSelector(t *testing.T) {
 // A peer that does not answer has the labels of peers.list; none matching, or several, fails the
 // job with a code of its own and says which peers there are.
 func TestWorkerPeerSelectorNoneAndSeveral(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	p.head.cfg.Policy.Engines[headEngine].Worker.Peer = ""
 	p.head.cfg.Workers.PeerNames = []string{"periph", "spare"}

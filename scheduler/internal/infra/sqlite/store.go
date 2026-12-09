@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -45,13 +46,17 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("set %s: %w", pragma, err)
 		}
 	}
-	goose.SetLogger(goose.NopLogger())
-	goose.SetBaseFS(migrations)
-	if err := goose.SetDialect("sqlite3"); err != nil {
+	fsys, err := fs.Sub(migrations, "migrations")
+	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("set dialect: %w", err)
+		return nil, fmt.Errorf("migrations fs: %w", err)
 	}
-	if err := goose.Up(db, "migrations"); err != nil {
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, fsys)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("goose provider: %w", err)
+	}
+	if _, err := provider.Up(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}

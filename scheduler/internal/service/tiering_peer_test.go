@@ -163,6 +163,7 @@ func sumOf(t *testing.T, f *tierFix, root, rel string) string {
 // here, renamed to a temporary name, checked, and put in place; the peer held the unit and let it
 // go, and nothing of the staging is left. Without a manifest the peer reads the sums.
 func TestTierStageFromAPeer(t *testing.T) {
+	t.Parallel()
 	pp := newPeerPair(t, "cold")
 	pp.src.put(pp.src.cold, "fam/q4/w.bin", 30)
 	job := pp.dst.job(domain.JobPending, "fam/q4")
@@ -206,6 +207,7 @@ func TestTierStageFromAPeer(t *testing.T) {
 
 // With a manifest on the peer whose sizes fit, its hashes are the check and the peer reads nothing.
 func TestTierStageFromAPeerWithAManifest(t *testing.T) {
+	t.Parallel()
 	pp := newPeerPair(t, "cold")
 	pp.src.put(pp.src.cold, "m/w.bin", 30)
 	good := sumOf(t, pp.src, pp.src.cold, "m/w.bin")
@@ -239,6 +241,7 @@ func TestTierStageFromAPeerWithAManifest(t *testing.T) {
 // This machine's cold storage is asked first; the peer is not touched when it has the unit. When
 // the local copy fails its check, the peer's is tried.
 func TestTierPeerIsTheNextSource(t *testing.T) {
+	t.Parallel()
 	pp := newPeerPair(t, "cold")
 	pp.src.put(pp.src.cold, "m/w.bin", 30)
 	pp.dst.put(pp.dst.cold, "m/w.bin", 30)
@@ -265,6 +268,7 @@ func TestTierPeerIsTheNextSource(t *testing.T) {
 // A peer that does not answer: when nothing else has the model the job fails disk_unavailable
 // with the peer named, never model_missing; a model that is nowhere is still model_missing.
 func TestTierPeerDown(t *testing.T) {
+	t.Parallel()
 	pp := newPeerPair(t, "cold")
 	pp.src.put(pp.src.cold, "m/w.bin", 30)
 	pp.peers.down = true
@@ -305,6 +309,7 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 // A hold that lapses on the peer (its heartbeat is answered not found) ends the copy command and
 // fails the stage; the staging is removed.
 func TestTierPeerHoldLostEndsTheCopy(t *testing.T) {
+	t.Parallel()
 	pp := newPeerPair(t, "cold")
 	pp.src.put(pp.src.cold, "m/w.bin", 30)
 	pp.dst.flag("hold.run") // the command runs until it is killed
@@ -325,6 +330,7 @@ func TestTierPeerHoldLostEndsTheCopy(t *testing.T) {
 // A copy whose staging directory stops growing for the stall time is ended. The clock is a fake
 // that moves a minute at every look, so no time passes.
 func TestTierPeerStalledCopyIsKilled(t *testing.T) {
+	t.Parallel()
 	pp := newPeerPair(t, "cold")
 	pp.src.put(pp.src.cold, "m/w.bin", 30)
 	var mu sync.Mutex
@@ -342,6 +348,7 @@ func TestTierPeerStalledCopyIsKilled(t *testing.T) {
 }
 
 func TestStallGuard(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	g := &stallGuard{after: 10 * time.Minute}
 	steps := []struct {
@@ -360,6 +367,7 @@ func TestStallGuard(t *testing.T) {
 // heartbeats (a fake clock) and shows in the status; only listed files are read; a root that is
 // not served is refused.
 func TestTierServeHoldsAndReads(t *testing.T) {
+	t.Parallel()
 	f := threeModels(t)
 	f.pol.Disk.Tiering.Serve = []string{"fast"}
 	f.rebuild()
@@ -413,6 +421,7 @@ func TestTierServeHoldsAndReads(t *testing.T) {
 // empty: a model only there fails with disk_unavailable naming the peer, never model_missing. No
 // mount command runs on the peer for a listing.
 func TestTierPeerRootNotMounted(t *testing.T) {
+	t.Parallel()
 	pp := newPeerPair(t, "cold")
 	pp.src.pol.Disk.Tiering.MountCommand = []string{"mount", "/x"}
 	pp.src.rebuild()
