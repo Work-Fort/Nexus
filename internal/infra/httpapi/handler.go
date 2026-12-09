@@ -28,15 +28,15 @@ const timeFormatJSON = "2006-01-02T15:04:05.000Z"
 
 type CreateVMInput struct {
 	Body struct {
-		Name     string         `json:"name" doc:"VM name"`
-		Tags     []string       `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
-		Image    string         `json:"image,omitempty" doc:"OCI image"`
-		Runtime  string         `json:"runtime,omitempty" doc:"Container runtime handler"`
-		DNS      *dnsConfigBody `json:"dns,omitempty" doc:"DNS configuration"`
-		RootSize        string         `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
-		RestartPolicy   string         `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
-		RestartStrategy string         `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
-		Shell           string         `json:"shell,omitempty" doc:"Default shell for console sessions"`
+		Name            string            `json:"name" doc:"VM name"`
+		Tags            []string          `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
+		Image           string            `json:"image,omitempty" doc:"OCI image"`
+		Runtime         string            `json:"runtime,omitempty" doc:"Container runtime handler"`
+		DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
+		RootSize        string            `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
+		RestartPolicy   string            `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
+		RestartStrategy string            `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
+		Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
 		Init            bool              `json:"init,omitempty" doc:"Enable init injection"`
 		Template        string            `json:"template,omitempty" doc:"Template name for provisioning"`
 		Env             map[string]string `json:"env,omitempty" doc:"Environment variables"`
@@ -241,26 +241,26 @@ type statusBody struct {
 }
 
 type vmResponse struct {
-	ID        string         `json:"id" doc:"VM ID"`
-	Name      string         `json:"name" doc:"VM name"`
-	Tags      []string       `json:"tags" doc:"VM tags"`
-	State     string         `json:"state" doc:"Current state"`
-	Image     string         `json:"image" doc:"OCI image"`
-	Runtime   string         `json:"runtime" doc:"Runtime handler"`
-	IP        string         `json:"ip,omitempty" doc:"Assigned IP address"`
-	Gateway   string         `json:"gateway,omitempty" doc:"Network gateway"`
-	DNS       *dnsConfigBody `json:"dns,omitempty" doc:"DNS configuration"`
-	RootSize        *string        `json:"root_size,omitempty" doc:"Root filesystem size limit"`
-	RestartPolicy   string         `json:"restart_policy" doc:"Restart policy"`
-	RestartStrategy string         `json:"restart_strategy" doc:"Restart strategy"`
-	Shell           string         `json:"shell,omitempty" doc:"Default shell for console sessions"`
+	ID              string            `json:"id" doc:"VM ID"`
+	Name            string            `json:"name" doc:"VM name"`
+	Tags            []string          `json:"tags" doc:"VM tags"`
+	State           string            `json:"state" doc:"Current state"`
+	Image           string            `json:"image" doc:"OCI image"`
+	Runtime         string            `json:"runtime" doc:"Runtime handler"`
+	IP              string            `json:"ip,omitempty" doc:"Assigned IP address"`
+	Gateway         string            `json:"gateway,omitempty" doc:"Network gateway"`
+	DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
+	RootSize        *string           `json:"root_size,omitempty" doc:"Root filesystem size limit"`
+	RestartPolicy   string            `json:"restart_policy" doc:"Restart policy"`
+	RestartStrategy string            `json:"restart_strategy" doc:"Restart strategy"`
+	Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
 	Init            bool              `json:"init" doc:"Whether init injection is enabled"`
 	Env             map[string]string `json:"env,omitempty" doc:"Environment variables"`
 	TemplateID      string            `json:"template_id,omitempty" doc:"Provisioning template ID"`
-	ScriptOverride  string         `json:"script_override,omitempty" doc:"Per-VM script override"`
-	CreatedAt       string         `json:"created_at" doc:"Creation timestamp"`
-	StartedAt *string        `json:"started_at,omitempty" doc:"Start timestamp"`
-	StoppedAt *string        `json:"stopped_at,omitempty" doc:"Stop timestamp"`
+	ScriptOverride  string            `json:"script_override,omitempty" doc:"Per-VM script override"`
+	CreatedAt       string            `json:"created_at" doc:"Creation timestamp"`
+	StartedAt       *string           `json:"started_at,omitempty" doc:"Start timestamp"`
+	StoppedAt       *string           `json:"stopped_at,omitempty" doc:"Stop timestamp"`
 }
 
 type driveResponse struct {

@@ -25,27 +25,27 @@ import (
 // --- Daemon ---
 
 type daemonConfig struct {
-	networkEnabled  bool
-	dnsEnabled      bool
-	runtime         string
-	drivesDir       string
-	snapshotter     string
-	baseDir         string // base for temp XDG dir (default: os default)
-	logLevel        string // daemon log level (default: disabled)
-	quotaHelperSet  bool   // true if quotaHelper was explicitly set
-	quotaHelper     string // quota helper binary (empty to disable)
-	btrfsHelperSet  bool
-	btrfsHelper     string
-	netnsHelperSet       bool
-	netnsHelper          string
-	cniExecBinSet        bool
-	cniExecBin           string
-	nodeExporterPathSet  bool
-	nodeExporterPath     string
-	dnsDomains           string // comma-separated DNS domains
-	dnsLoopback          string // loopback IP for host DNS
-	networkSubnet        string // CIDR subnet for VM bridge
-	bridgeName           string // bridge interface name
+	networkEnabled      bool
+	dnsEnabled          bool
+	runtime             string
+	drivesDir           string
+	snapshotter         string
+	baseDir             string // base for temp XDG dir (default: os default)
+	logLevel            string // daemon log level (default: disabled)
+	quotaHelperSet      bool   // true if quotaHelper was explicitly set
+	quotaHelper         string // quota helper binary (empty to disable)
+	btrfsHelperSet      bool
+	btrfsHelper         string
+	netnsHelperSet      bool
+	netnsHelper         string
+	cniExecBinSet       bool
+	cniExecBin          string
+	nodeExporterPathSet bool
+	nodeExporterPath    string
+	dnsDomains          string // comma-separated DNS domains
+	dnsLoopback         string // loopback IP for host DNS
+	networkSubnet       string // CIDR subnet for VM bridge
+	bridgeName          string // bridge interface name
 }
 
 type DaemonOption func(*daemonConfig)
@@ -537,19 +537,19 @@ func (c *Client) BaseURL() string {
 // --- Response types ---
 
 type VM struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Tags      []string `json:"tags"`
-	State     string   `json:"state"`
-	Image     string   `json:"image"`
-	Runtime   string   `json:"runtime"`
-	IP        string   `json:"ip,omitempty"`
-	Gateway   string   `json:"gateway,omitempty"`
-	CreatedAt       string  `json:"created_at"`
-	StartedAt       *string `json:"started_at,omitempty"`
-	StoppedAt       *string `json:"stopped_at,omitempty"`
-	RestartPolicy   string  `json:"restart_policy"`
-	RestartStrategy string  `json:"restart_strategy"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Tags            []string          `json:"tags"`
+	State           string            `json:"state"`
+	Image           string            `json:"image"`
+	Runtime         string            `json:"runtime"`
+	IP              string            `json:"ip,omitempty"`
+	Gateway         string            `json:"gateway,omitempty"`
+	CreatedAt       string            `json:"created_at"`
+	StartedAt       *string           `json:"started_at,omitempty"`
+	StoppedAt       *string           `json:"stopped_at,omitempty"`
+	RestartPolicy   string            `json:"restart_policy"`
+	RestartStrategy string            `json:"restart_strategy"`
 	Shell           string            `json:"shell"`
 	Env             map[string]string `json:"env,omitempty"`
 }
@@ -1240,7 +1240,7 @@ func (c *Client) MCPInitRaw() (json.RawMessage, error) {
 		"method":  "initialize",
 		"params": map[string]any{
 			"protocolVersion": "2025-03-26",
-			"capabilities":   map[string]any{},
+			"capabilities":    map[string]any{},
 			"clientInfo": map[string]any{
 				"name":    "nexus-e2e",
 				"version": "1.0.0",
@@ -1469,8 +1469,8 @@ func (c *Client) MCPListTools() (json.RawMessage, error) {
 
 // HealthReport mirrors the daemon's health response.
 type HealthReport struct {
-	Version string                    `json:"version"`
-	Status  string                    `json:"status"`
+	Version string                       `json:"version"`
+	Status  string                       `json:"status"`
 	Checks  map[string]HealthCheckResult `json:"checks"`
 }
 

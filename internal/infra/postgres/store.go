@@ -22,8 +22,8 @@ var (
 	_ domain.VMStore       = (*Store)(nil)
 	_ domain.DriveStore    = (*Store)(nil)
 	_ domain.DeviceStore   = (*Store)(nil)
-	_ domain.TemplateStore  = (*Store)(nil)
-	_ domain.SnapshotStore  = (*Store)(nil)
+	_ domain.TemplateStore = (*Store)(nil)
+	_ domain.SnapshotStore = (*Store)(nil)
 )
 
 //go:embed migrations/*.sql

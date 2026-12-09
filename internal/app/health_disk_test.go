@@ -14,8 +14,8 @@ func TestDiskCheckHealthy(t *testing.T) {
 	chk := NewDiskSpaceCheck(
 		[]string{dir},
 		30*time.Second,
-		1024,      // 1 KB warn threshold — any real disk has more
-		512,       // 512 B critical threshold
+		1024, // 1 KB warn threshold — any real disk has more
+		512,  // 512 B critical threshold
 	)
 
 	result := chk.Check(context.Background())

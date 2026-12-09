@@ -633,14 +633,14 @@ func driveFromRow(row Drive) (*domain.Drive, error) {
 // vmFromRow converts a sqlc-generated Vm row into a domain.VM.
 func vmFromRow(row Vm) (*domain.VM, error) {
 	vm := &domain.VM{
-		ID:        row.ID,
-		Name:      row.Name,
-		State:     domain.VMState(row.State),
-		Image:     row.Image,
-		Runtime:   row.Runtime,
-		IP:        row.Ip,
-		Gateway:   row.Gateway,
-		NetNSPath: row.NetnsPath,
+		ID:              row.ID,
+		Name:            row.Name,
+		State:           domain.VMState(row.State),
+		Image:           row.Image,
+		Runtime:         row.Runtime,
+		IP:              row.Ip,
+		Gateway:         row.Gateway,
+		NetNSPath:       row.NetnsPath,
 		RootSize:        row.RootSize,
 		RestartPolicy:   domain.RestartPolicy(row.RestartPolicy),
 		RestartStrategy: domain.RestartStrategy(row.RestartStrategy),

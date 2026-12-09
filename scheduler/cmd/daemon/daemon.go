@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"

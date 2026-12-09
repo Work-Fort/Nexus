@@ -10,10 +10,10 @@ import (
 
 func newExecCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "exec <vm> -- <cmd...>",
-		Short: "Execute a command in a VM",
-		Long:  "Execute a command inside a running VM. Output is streamed to the terminal as it arrives.",
-		Args:  cobra.MinimumNArgs(1),
+		Use:                   "exec <vm> -- <cmd...>",
+		Short:                 "Execute a command in a VM",
+		Long:                  "Execute a command inside a running VM. Output is streamed to the terminal as it arrives.",
+		Args:                  cobra.MinimumNArgs(1),
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			vmRef := args[0]

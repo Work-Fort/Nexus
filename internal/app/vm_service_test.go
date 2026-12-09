@@ -198,7 +198,7 @@ type mockRuntime struct {
 	lastExecCmd  []string
 	allExecCmds  [][]string
 	execSignal   chan struct{} // closed on each exec call
-	stopCalls    []string     // IDs passed to Stop
+	stopCalls    []string      // IDs passed to Stop
 }
 
 func newMockRuntime() *mockRuntime {

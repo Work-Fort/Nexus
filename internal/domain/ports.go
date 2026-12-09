@@ -52,8 +52,8 @@ type CreateConfig struct {
 	Mounts         []Mount
 	Devices        []DeviceInfo
 	ResolvConfPath string
-	RootSize       int64  // bytes, 0 = no quota
-	InitScriptPath string // host path to init bootstrap script
+	RootSize       int64    // bytes, 0 = no quota
+	InitScriptPath string   // host path to init bootstrap script
 	StopSignal     int      // signal number for stopping the container; 0 = SIGTERM
 	Env            []string // KEY=VALUE environment variables for the OCI spec
 }
@@ -268,9 +268,9 @@ type DNSManager interface {
 // when DNS is not configured.
 type NoopDNSManager struct{}
 
-func (NoopDNSManager) Start(context.Context) error                          { return nil }
-func (NoopDNSManager) Stop() error                                          { return nil }
-func (NoopDNSManager) AddRecord(context.Context, string, string) error      { return nil }
-func (NoopDNSManager) RemoveRecord(context.Context, string) error           { return nil }
+func (NoopDNSManager) Start(context.Context) error                           { return nil }
+func (NoopDNSManager) Stop() error                                           { return nil }
+func (NoopDNSManager) AddRecord(context.Context, string, string) error       { return nil }
+func (NoopDNSManager) RemoveRecord(context.Context, string) error            { return nil }
 func (NoopDNSManager) GenerateResolvConf(string, *DNSConfig) (string, error) { return "", nil }
-func (NoopDNSManager) CleanupResolvConf(string) error                       { return nil }
+func (NoopDNSManager) CleanupResolvConf(string) error                        { return nil }

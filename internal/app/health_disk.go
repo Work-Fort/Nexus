@@ -13,9 +13,9 @@ import (
 
 // DiskSpaceCheck monitors free disk space across one or more filesystem paths.
 type DiskSpaceCheck struct {
-	paths        []string
-	interval     time.Duration
-	warnBytes    uint64
+	paths         []string
+	interval      time.Duration
+	warnBytes     uint64
 	criticalBytes uint64
 }
 

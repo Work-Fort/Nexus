@@ -174,12 +174,12 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	vm := &domain.VM{
-		ID:        nxid.New(),
-		Name:      params.Name,
-		Tags:      params.Tags,
-		State:     domain.VMStateCreated,
-		Image:     params.Image,
-		Runtime:   params.Runtime,
+		ID:              nxid.New(),
+		Name:            params.Name,
+		Tags:            params.Tags,
+		State:           domain.VMStateCreated,
+		Image:           params.Image,
+		Runtime:         params.Runtime,
 		RootSize:        params.RootSize,
 		Shell:           params.Shell,
 		RestartPolicy:   params.RestartPolicy,
@@ -236,9 +236,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 		initPath, templateID, stopSignal, err := s.resolveInitScript(ctx, vm.ID, params.Image, params.TemplateName)
 		if err != nil {
-			s.dns.RemoveRecord(ctx, vm.Name)  //nolint:errcheck
-			s.dns.CleanupResolvConf(vm.ID)    //nolint:errcheck
-			s.network.Teardown(ctx, vm.ID) //nolint:errcheck
+			s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
+			s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
+			s.network.Teardown(ctx, vm.ID)   //nolint:errcheck
 			return nil, fmt.Errorf("init script: %w", err)
 		}
 		vm.Init = true
@@ -259,14 +259,14 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	vm.Env = params.Env
 
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
-		s.dns.RemoveRecord(ctx, vm.Name)  //nolint:errcheck
-		s.dns.CleanupResolvConf(vm.ID)    //nolint:errcheck
-		s.network.Teardown(ctx, vm.ID) //nolint:errcheck // best-effort rollback
+		s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
+		s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
+		s.network.Teardown(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("runtime create: %w", err)
 	}
 
 	if err := s.store.Create(ctx, vm); err != nil {
-		s.runtime.Delete(ctx, vm.ID)    //nolint:errcheck // best-effort rollback
+		s.runtime.Delete(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("store create: %w", err)
 	}
@@ -376,8 +376,8 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		log.Warn("network teardown failed", "id", vm.ID, "err", err)
 	}
 
-	s.dns.RemoveRecord(ctx, vm.Name)  //nolint:errcheck
-	s.dns.CleanupResolvConf(vm.ID)    //nolint:errcheck
+	s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
+	s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
 
 	if s.driveStore != nil {
 		if err := s.driveStore.DetachAllDrives(ctx, vm.ID); err != nil {

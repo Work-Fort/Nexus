@@ -12,9 +12,9 @@ import (
 )
 
 type stubResolvedOps struct {
-	registered bool
-	checkErr   error
-	registerErr error
+	registered     bool
+	checkErr       error
+	registerErr    error
 	registerCalled bool
 }
 

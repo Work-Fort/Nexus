@@ -20,39 +20,39 @@ type DNSConfig struct {
 
 // VM represents a virtual machine returned by the API.
 type VM struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Tags            []string   `json:"tags"`
-	State           string     `json:"state"`
-	Image           string     `json:"image"`
-	Runtime         string     `json:"runtime"`
-	IP              string     `json:"ip,omitempty"`
-	Gateway         string     `json:"gateway,omitempty"`
-	DNS             *DNSConfig `json:"dns,omitempty"`
-	RootSize        *string    `json:"root_size,omitempty"`
-	RestartPolicy   string     `json:"restart_policy"`
-	RestartStrategy string     `json:"restart_strategy"`
-	Shell           string     `json:"shell,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Tags            []string          `json:"tags"`
+	State           string            `json:"state"`
+	Image           string            `json:"image"`
+	Runtime         string            `json:"runtime"`
+	IP              string            `json:"ip,omitempty"`
+	Gateway         string            `json:"gateway,omitempty"`
+	DNS             *DNSConfig        `json:"dns,omitempty"`
+	RootSize        *string           `json:"root_size,omitempty"`
+	RestartPolicy   string            `json:"restart_policy"`
+	RestartStrategy string            `json:"restart_strategy"`
+	Shell           string            `json:"shell,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 	Init            bool              `json:"init"`
 	TemplateID      string            `json:"template_id,omitempty"`
 	ScriptOverride  string            `json:"script_override,omitempty"`
 	CreatedAt       string            `json:"created_at"`
-	StartedAt       *string    `json:"started_at,omitempty"`
-	StoppedAt       *string    `json:"stopped_at,omitempty"`
+	StartedAt       *string           `json:"started_at,omitempty"`
+	StoppedAt       *string           `json:"stopped_at,omitempty"`
 }
 
 // CreateVMParams holds parameters for creating a VM.
 type CreateVMParams struct {
-	Name            string     `json:"name"`
-	Tags            []string   `json:"tags,omitempty"`
-	Image           string     `json:"image,omitempty"`
-	Runtime         string     `json:"runtime,omitempty"`
-	DNS             *DNSConfig `json:"dns,omitempty"`
-	RootSize        string     `json:"root_size,omitempty"`
-	RestartPolicy   string     `json:"restart_policy,omitempty"`
-	RestartStrategy string     `json:"restart_strategy,omitempty"`
-	Shell           string     `json:"shell,omitempty"`
+	Name            string            `json:"name"`
+	Tags            []string          `json:"tags,omitempty"`
+	Image           string            `json:"image,omitempty"`
+	Runtime         string            `json:"runtime,omitempty"`
+	DNS             *DNSConfig        `json:"dns,omitempty"`
+	RootSize        string            `json:"root_size,omitempty"`
+	RestartPolicy   string            `json:"restart_policy,omitempty"`
+	RestartStrategy string            `json:"restart_strategy,omitempty"`
+	Shell           string            `json:"shell,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 	Init            bool              `json:"init,omitempty"`
 	Template        string            `json:"template,omitempty"`

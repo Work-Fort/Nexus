@@ -49,43 +49,43 @@ func ValidRestartStrategy(s RestartStrategy) bool {
 
 // VM represents a managed virtual machine / container.
 type VM struct {
-	ID        string
-	Name      string
-	Tags      []string
-	State     VMState
-	Image     string
-	Runtime   string
-	IP        string
-	Gateway   string
-	NetNSPath string
-	DNSConfig *DNSConfig
+	ID              string
+	Name            string
+	Tags            []string
+	State           VMState
+	Image           string
+	Runtime         string
+	IP              string
+	Gateway         string
+	NetNSPath       string
+	DNSConfig       *DNSConfig
 	RootSize        int64  // bytes, 0 = unlimited
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
-	Init           bool   // whether init injection is enabled
-	TemplateID     string // reference to provisioning template
-	ScriptOverride string            // per-VM script override, empty = use template
-	Env            map[string]string // user-settable environment variables
+	Init            bool              // whether init injection is enabled
+	TemplateID      string            // reference to provisioning template
+	ScriptOverride  string            // per-VM script override, empty = use template
+	Env             map[string]string // user-settable environment variables
 	CreatedAt       time.Time
-	StartedAt *time.Time
-	StoppedAt *time.Time
+	StartedAt       *time.Time
+	StoppedAt       *time.Time
 }
 
 // CreateVMParams holds parameters for creating a new VM.
 type CreateVMParams struct {
-	Name      string
-	Tags      []string
-	Image     string
-	Runtime   string
-	DNSConfig *DNSConfig
+	Name            string
+	Tags            []string
+	Image           string
+	Runtime         string
+	DNSConfig       *DNSConfig
 	RootSize        int64  // bytes, 0 = unlimited
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
-	Init         bool   // opt-in init injection
-	TemplateName string            // optional explicit template, empty = auto-detect
-	Env          map[string]string // user-settable environment variables
+	Init            bool              // opt-in init injection
+	TemplateName    string            // optional explicit template, empty = auto-detect
+	Env             map[string]string // user-settable environment variables
 }
 
 // ExecResult holds the output of a command executed inside a VM.

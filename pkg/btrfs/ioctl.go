@@ -32,8 +32,8 @@ const (
 
 // Quota constants.
 const (
-	quotaCtlEnable     = uint64(1)       // BTRFS_QUOTA_CTL_ENABLE
-	qgroupLimitMaxRfer = uint64(1 << 0)  // BTRFS_QGROUP_LIMIT_MAX_RFER
+	quotaCtlEnable     = uint64(1)      // BTRFS_QUOTA_CTL_ENABLE
+	qgroupLimitMaxRfer = uint64(1 << 0) // BTRFS_QGROUP_LIMIT_MAX_RFER
 )
 
 // ioctlVolArgsV2 maps to struct btrfs_ioctl_vol_args_v2 (4096 bytes).

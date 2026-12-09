@@ -146,9 +146,9 @@ func runConsole(vmID, shell string, cols, rows int) error {
 	// cross-buffer case (~ at end of one read, . at start of next).
 	go func() {
 		const (
-			escNone     = iota // normal
-			escNewline         // last byte was \n or \r
-			escTilde           // saw ~ immediately after newline
+			escNone    = iota // normal
+			escNewline        // last byte was \n or \r
+			escTilde          // saw ~ immediately after newline
 		)
 
 		buf := make([]byte, 4096)
@@ -218,7 +218,7 @@ func runConsole(vmID, shell string, cols, rows int) error {
 
 	// Restore terminal before exiting.
 	signal.Stop(sigCh)
-	close(sigCh) // unblock SIGWINCH goroutine
+	close(sigCh)               // unblock SIGWINCH goroutine
 	term.Restore(fd, oldState) //nolint:errcheck
 
 	// Always os.Exit to avoid leaking the stdin goroutine (os.Stdin.Read

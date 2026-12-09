@@ -16,8 +16,8 @@ import (
 type mockNetworkForRestart struct {
 	mu               sync.Mutex
 	configChanged    bool
-	teardownCalls    []string // VM IDs
-	setupCalls       []string // VM IDs
+	teardownCalls    []string          // VM IDs
+	setupCalls       []string          // VM IDs
 	setupPreferredIP map[string]string // VM ID → requested preferred IP
 	saveHashCalled   bool
 	resetCalled      bool

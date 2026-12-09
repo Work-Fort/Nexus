@@ -111,9 +111,9 @@ func newDeviceCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&params.ContainerPath, "container-path", "", "Path inside the VM container")
 	cmd.Flags().StringVar(&params.Permissions, "permissions", "", "Device permissions (e.g. rwm)")
 	cmd.Flags().Uint32Var(&params.GID, "gid", 0, "Group ID for the device")
-	cmd.MarkFlagRequired("host-path")       //nolint:errcheck
-	cmd.MarkFlagRequired("container-path")  //nolint:errcheck
-	cmd.MarkFlagRequired("permissions")     //nolint:errcheck
+	cmd.MarkFlagRequired("host-path")      //nolint:errcheck
+	cmd.MarkFlagRequired("container-path") //nolint:errcheck
+	cmd.MarkFlagRequired("permissions")    //nolint:errcheck
 	return cmd
 }
 

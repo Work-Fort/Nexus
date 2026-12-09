@@ -29,7 +29,7 @@ func newStubCheck(name string, interval time.Duration, status app.HealthStatus, 
 }
 
 func (s *stubCheck) Name() string            { return s.name }
-func (s *stubCheck) Interval() time.Duration  { return s.interval }
+func (s *stubCheck) Interval() time.Duration { return s.interval }
 func (s *stubCheck) Check(_ context.Context) app.CheckResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
