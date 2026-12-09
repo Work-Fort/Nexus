@@ -19,14 +19,18 @@ _projroot="${startdir}/.."
 build() {
     cd "$_projroot"
     export CGO_ENABLED=0
-    LDFLAGS="-s -w -X github.com/Work-Fort/Nexus/cmd.Version=v${pkgver}"
-    go build -ldflags "${LDFLAGS}" -o "$srcdir/nexus"
-    go build -ldflags "${LDFLAGS}" -o "$srcdir/nexusctl" ./cmd/nexusctl/
-    go build -ldflags "-s -w" -o "$srcdir/nexus-netns" ./cmd/nexus-netns/
-    go build -ldflags "-s -w" -o "$srcdir/nexus-cni-exec" ./cmd/nexus-cni-exec/
-    go build -ldflags "-s -w" -o "$srcdir/nexus-quota" ./cmd/nexus-quota/
-    go build -ldflags "-s -w" -o "$srcdir/nexus-btrfs" ./cmd/nexus-btrfs/
-    go build -ldflags "-s -w" -o "$srcdir/nexus-dns" ./cmd/nexus-dns/
+    _ver="${pkgver}-aur"
+    LDFLAGS="-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}"
+    # the scheduler's web page, embedded in nexus by -tags ui
+    (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "$srcdir/pnpm-store" && pnpm exec vite build)
+    go build -tags ui -trimpath -ldflags "${LDFLAGS}" -o "$srcdir/nexus"
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-amdgpu-clocks" ./scheduler/cmd/nexus-amdgpu-clocks/
+    go build -trimpath -ldflags "-s -w -X main.Version=${_ver}" -o "$srcdir/nexusctl" ./cmd/nexusctl/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-netns" ./cmd/nexus-netns/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-cni-exec" ./cmd/nexus-cni-exec/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-quota" ./cmd/nexus-quota/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-btrfs" ./cmd/nexus-btrfs/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-dns" ./cmd/nexus-dns/
 }
 
 package() {
@@ -37,32 +41,40 @@ package() {
     install -Dm755 "$srcdir/nexus-quota" "${pkgdir}/usr/bin/nexus-quota"
     install -Dm755 "$srcdir/nexus-btrfs" "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm755 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
+    install -Dm755 "$srcdir/nexus-amdgpu-clocks" "${pkgdir}/usr/lib/nexus/nexus-amdgpu-clocks"
     install -Dm644 "$_projroot/dist/nexus.service" "${pkgdir}/usr/lib/systemd/user/nexus.service"
+    sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
+    grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"
+    install -dm750 "${pkgdir}/etc/polkit-1/rules.d"
+    install -m644 "$_projroot/dist/49-nexus-resolved.rules" "${pkgdir}/etc/polkit-1/rules.d/49-nexus-resolved.rules"
     install -Dm755 "${srcdir}/node_exporter-${_node_exporter_ver}.linux-"*/node_exporter "${pkgdir}/usr/bin/node_exporter"
+    strip "${pkgdir}/usr/bin/node_exporter"
 
-    # Download Anvil kernel from release.
-    install -dm755 "${pkgdir}/usr/share/nexus"
-    local _kernel_url="https://github.com/Work-Fort/Anvil/releases/download/v${_anvil_kernel_ver}"
-    if [[ "$(uname -m)" == "x86_64" ]]; then
-        curl -fsSL "${_kernel_url}/vmlinux-${_anvil_kernel_ver}-x86_64.xz" | xz -d > "${pkgdir}/usr/share/nexus/vmlinux"
+    # Anvil guest kernel for Kata Containers.
+    if [[ "$CARCH" == "x86_64" ]]; then
+        install -Dm644 "${srcdir}/vmlinux-${_anvil_kernel_ver}-x86_64" "${pkgdir}/usr/share/nexus/vmlinux"
     else
-        curl -fsSL "${_kernel_url}/Image-${_anvil_kernel_ver}-aarch64.xz" | xz -d > "${pkgdir}/usr/share/nexus/vmlinux"
+        install -Dm644 "${srcdir}/Image-${_anvil_kernel_ver}-aarch64" "${pkgdir}/usr/share/nexus/vmlinux"
     fi
-    chmod 644 "${pkgdir}/usr/share/nexus/vmlinux"
     install -Dm644 "$_projroot/dist/kata-configuration.toml" "${pkgdir}/etc/kata-containers/configuration.toml"
 }
 PKGBUILD_EOF
 
-makepkg -sf --noconfirm
+makepkg -df --noconfirm
+pkgfile=$(ls nexus-virt-[0-9]*.pkg.tar.zst | head -n1)
+echo ""
+echo "Verifying packaged systemd unit:"
+tar -xOf "$pkgfile" usr/lib/systemd/user/nexus.service | grep -q '^ExecStart=/usr/bin/nexus daemon$'
+echo "✓ usr/lib/systemd/user/nexus.service ExecStart=/usr/bin/nexus daemon"
 echo ""
 echo "Package contents:"
-pacman -Qlp *.pkg.tar.zst | grep -v debug
+pacman -Qlp "$pkgfile"
 echo ""
 echo "Dependencies:"
-pacman -Qip *.pkg.tar.zst | grep "Depends On"
+pacman -Qip "$pkgfile" | grep "Depends On"
 echo ""
 echo "Install script:"
-pacman -Qip *.pkg.tar.zst | grep "Install Script"
+pacman -Qip "$pkgfile" | grep "Install Script"
 rm -f *.pkg.tar.zst
 rm -rf src/ pkg/
 echo "✓ AUR test build complete"

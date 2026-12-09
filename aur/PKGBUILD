@@ -42,7 +42,7 @@ build() {
     export CGO_ENABLED=0
     _ver="${pkgver}-aur"
     # the scheduler's web page, embedded in nexus by -tags ui
-    (cd scheduler/web && pnpm install --frozen-lockfile && pnpm exec vite build)
+    (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "${srcdir}/pnpm-store" && pnpm exec vite build)
     go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}" -o nexus
     go build -trimpath -ldflags "-s -w" -o nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
     go build -trimpath -ldflags "-s -w -X main.Version=${_ver}" -o nexusctl ./cmd/nexusctl/
@@ -67,6 +67,8 @@ package() {
     # must name this path.
     install -Dm755 nexus-amdgpu-clocks "${pkgdir}/usr/lib/nexus/nexus-amdgpu-clocks"
     install -Dm644 dist/nexus.service "${pkgdir}/usr/lib/systemd/user/nexus.service"
+    sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
+    grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     install -dm750 "${pkgdir}/etc/polkit-1/rules.d"
     install -m644 dist/49-nexus-resolved.rules "${pkgdir}/etc/polkit-1/rules.d/49-nexus-resolved.rules"
 
