@@ -23,9 +23,28 @@ func loadVM(t *testing.T, doc string) {
 	}
 }
 
+func clearEnv(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		prev, ok := os.LookupEnv(k)
+		if !ok {
+			continue
+		}
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Setenv(k, prev); err != nil {
+				t.Errorf("restore %s: %v", k, err)
+			}
+		})
+	}
+}
+
 // The scheduler: section and the NEXUS_SCHEDULER__ variables are the scheduler's: the VM
 // service's keys of the same names keep their own values.
 func TestSchedulerSectionDoesNotReachVMKeys(t *testing.T) {
+	clearEnv(t, "NEXUS_DB", "NEXUS_LISTEN", "NEXUS_VM_ENABLED", "NEXUS_METRICS__LISTEN_PORT")
 	t.Setenv("NEXUS_SCHEDULER__LISTEN", "127.0.0.1:1")
 	t.Setenv("NEXUS_SCHEDULER__DB", "/elsewhere/scheduler.db")
 	t.Setenv("NEXUS_SCHEDULER__ENABLED", "false")
@@ -46,6 +65,7 @@ func TestSchedulerSectionDoesNotReachVMKeys(t *testing.T) {
 
 // vm-enabled turns the VM service off from the file or from NEXUS_VM_ENABLED.
 func TestVMEnabled(t *testing.T) {
+	clearEnv(t, "NEXUS_VM_ENABLED")
 	loadVM(t, "vm-enabled: false\n")
 	if viper.GetBool("vm-enabled") {
 		t.Error("vm-enabled: false in the file is not read")
