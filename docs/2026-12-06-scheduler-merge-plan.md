@@ -1,6 +1,6 @@
 # Scheduler Merge and Cluster Architecture Plan
 
-Status: **draft for owner review** (2026-12-06)
+Status: **active architecture plan** (updated 2026-12-08; Phase 2 complete)
 
 ## Goal
 
@@ -93,9 +93,15 @@ Follow-ups:
 The scheduler keeps its own daemon, API, MCP server and UI in this phase. The
 VM service is unchanged.
 
-## Phase 2: One binary, one daemon, live cutover
+## Phase 2: One binary, one daemon, live cutover (done)
 
-*Estimate: about 3 hours.*
+*Code done 2026-12-06.* `nexus daemon` runs both the VM service (API on 9600,
+`vm-enabled` default `true`) and the scheduler (API, MCP, and embedded web UI on
+8377, `scheduler.enabled` default `false`), configured via
+`~/.config/nexus/config.yaml` (scheduler keys nested under `scheduler:`, env
+vars `NEXUS_SCHEDULER__*`, `nexus_` Prometheus metrics, `dist/nexus.service`,
+and AUR `nexus-virt` packaging with `-tags ui` and `nexus-amdgpu-clocks`).
+Live cutover follows via the `nexus-virt` package.
 
 The two codebases now collide on:
 - the binary name `nexus`;
@@ -135,11 +141,11 @@ Resolution:
 
 ## Phase 3: One runtime interface, enforced claims
 
-*Estimate: about 4–6 hours.*
-
 Define one runtime port for **run-to-completion** and **long-running**
-containers, with an adapter for containerd (extending today's VM runtime) and
-one for Podman (extracted from the scheduler's engine code).
+containers, backed by **Podman** (for engines and the model server) and
+**containerd** (for builds, VMs, and services — `runc` by default for shared
+devices such as GPU `/dev/kfd` + render nodes and RDMA uverbs; Kata opt-in for
+untrusted workloads that need no GPU).
 
 The port must cover:
 
@@ -149,19 +155,15 @@ The port must cover:
 - **hard memory limit = the declared claim, with swap 0**, set on the
   container's own cgroup;
 - a CPU quota and weight;
-- devices that can be **shared** between containers (GPU render nodes) as well
-  as exclusive ones;
-- **device classes as schedulable resources:** `gpu` and `npu` (the NPU on
-  Ryzen AI Max machines is `/dev/accel/*`, through the `amdxdna` driver; a
-  candidate for speech-to-text and embeddings). A job asks for a class, and
-  the machine's inventory says what it has. The NPU is never given to a
-  container implicitly;
+- devices that can be **shared** between containers (GPU render nodes, RDMA
+  uverbs) as well as exclusive ones;
+- **device classes as schedulable resources:** `gpu`, `npu` (`/dev/accel/*`
+  via `amdxdna`, never given implicitly), and `rdma`;
 - **machine capabilities** (e.g. a kernel module such as `vcan`) that a job can
   require, matched at placement;
-- logs captured to a file or stream, a persisted exit code, wait, and kill on
-  cancel;
-- teardown that is explicit and verified. Podman containers outlive their
-  systemd units, and containerd shims are expected to behave the same way.
+- logs captured to a file or stream, a persisted exit code, wait, kill on
+  cancel, and explicit verified teardown (Podman containers outlive their
+  systemd units, and containerd shims can behave similarly).
 
 This closes the gaps in today's VM runtime:
 
@@ -174,77 +176,114 @@ This closes the gaps in today's VM runtime:
 - `ExecStream` doesn't wait for IO or kill on cancel.
 
 **Memory model (unchanged from the scheduler).** Placement uses *declared*
-claims (engine, build and baseline) against `capacity - reserved`, never
+claims (engine, build, and baseline) against `capacity - reserved`, never
 measured usage. On unified memory, cgroup accounting doesn't reliably include
 GPU allocations, so the runtime enforces the claim and the scheduler never
 trusts measurements.
 
-## Phase 4: Every workload in a container
+## Phase 4: RDMA serving
 
-*Estimate: about 4 hours.*
+Support distributed tensor-parallel serving (such as TP2 across two nodes) over
+USB4 RDMA:
 
-- **Build steps** run in the build profile's image, pinned by digest. The
-  per-build RAM-disk workspace is mounted in, and memory is capped at the
-  claim. Network access is set per profile. This makes the open question about
-  a sandbox wrapper moot.
-- **Step tools** (benchmarks and similar) become tool images.
-- **Remove host execution** of steps entirely. Nothing in production uses
-  builds yet, so there is nothing to migrate.
-- **Build images per project.** Base pinned by digest, packages locked by
-  checksum, the tag derived from a hash of the toolchain definition (rebuilt
-  only when it changes), and the same in-container source and build paths on
-  every machine. Identical paths and toolchains are what make shared compiler
-  caches hit across machines.
-- **The RAM-disk workspace counts inside the memory claim.** tmpfs pages can't
-  be reclaimed; a real build peaked near 49 GB.
-- **Job groups (fan-out).** One submission becomes many independent jobs (a
-  CI gate's tasks, a board or platform matrix, test shards), placed across the
-  cluster and waited on as a group. The jobs share a read-only source checkout,
-  which is copied to each machine once, not once per job.
-- **Shared caches as a cluster service.** A network sccache store for Rust and
-  C/C++, and a `GOCACHEPROG` backend for Go. Caching plus parallel whole jobs is
-  what speeds up the target workloads. Splitting single compiles is not:
-  distributed Rust compiles measured slower than local, and Go compiles are
-  already fast.
+- **Gang-start both ranks** with their declared memory claims, each receiving
+  its rank, peer address on the best link, and the RDMA device for that link.
+- **Stable device mapping:** `uverbs` indices are unstable across
+  reloads/reboots, so map RDMA devices by NHI PCI address or node GUID.
+- **Container setup:** memlock unlimited, host networking, and images carrying
+  `rdma-core` 66 with the USB4 provider patches.
+- **Serving & restarts:** only rank 0 serves the API; restart both ranks
+  together on failure.
+- **Link health & safety:** monitor `ibv_devinfo` (`PORT_ACTIVE`), driver
+  debugfs state, and short `ib_write_bw` probes (healthy direct links ~24.8
+  Gb/s; degraded under 10 Gb/s). Never read `/sys/kernel/debug/thunderbolt/*`
+  on a node whose router stopped answering, and never unload or reload kernel
+  modules (driver updates are reboot-only).
+- **Placement:** prefer uniform high-throughput links and incorporate measured
+  link quality/throughput (identifying links by subnet or MAC rather than
+  unstable interface names).
+
+## Phase 5: Containerized builds, registry, and shared caches
+
+- **Build definitions from mise file tasks:** builds are defined in each
+  repository's **mise file tasks**, with scheduling config in
+  `#NEXUS key=value` header lines beside `#MISE` headers (`memory_gib`,
+  `artifacts`, `cache`, `devices`, `timeout`, `tolerations`, `preemptible`).
+  The task graph comes from mise (`mise tasks info --json`, `mise tasks deps`),
+  and each task becomes its own job fanned out across nodes. Remove host
+  execution, config-defined build profiles, and repo allowlists.
+- **Toolchain images:** built from the repository's `mise.toml`/`mise.lock`
+  plus an optional Containerfile, tagged by content hash, with support for
+  refresh-then-pin-by-digest workflows.
+- **RAM-disk workspace & fixed paths:** the tmpfs workspace counts inside the
+  memory claim, and every checkout mounts at fixed in-container paths so
+  shared compiler caches hit across nodes.
+- **Job groups (fan-out):** one submission fans out independent
+  tasks/matrices/shards sharing a read-only source checkout copied once per
+  machine.
+- **Downloadable artifacts:** job outputs downloadable over the API like CI
+  artifacts (and storable as OCI artifacts).
+- **Cluster registry & shared caches:** run the container registry and shared
+  caches (an `sccache` store and a Go `GOCACHEPROG` backend) as Nexus-managed
+  service containers on permanent nodes.
 
 | Build type | What parallelizes |
 |---|---|
-| Rust | shared sccache, `mold`, incremental workspaces kept on a node |
-| C / C++ (incl. Qt) | shared sccache or ccache; distributed compiles can help |
-| Zephyr | fan-out of gate tasks and board/app matrices of small pristine builds |
-| Go | shared build cache, test suites sharded across nodes, platform matrix |
+| Rust | shared `sccache` (WebDAV), `mold`, incremental workspaces kept on a node |
+| C / C++ (incl. Qt) | shared `sccache` or `ccache`, fan-out of lint/test/sanitizer jobs |
+| Zephyr / embedded | fan-out of gate tasks and board/app matrices of small pristine builds |
+| Go | shared `GOCACHEPROG` cache, test suites sharded across nodes, platform matrix |
 
-## Phase 5: Images on every machine
+## Phase 6: Elections, taints, interactive nodes, and replicated storage
 
-- A registry on the cluster, pulls by digest, and image builds as jobs.
-- This fixes "image_absent", where an image built on one machine is missing on
-  the others.
-- Image list and garbage-collection endpoints.
+- **Elected head & consensus:** replace the fixed head with leader elections
+  using embedded Raft for the small coordination core (leader, job queue,
+  job→node assignment); each node admits claims on its own resources
+  idempotently; CRDTs or gossip carry observational state (inventory, link
+  measurements, ledger counters, cache/image locations). The leader announces
+  a floating virtual IP on the shared LAN with gratuitous ARP (`kube-vip`
+  style).
+- **Witness voter:** a small separate `nexus-witness` binary and systemd service
+  running on an Ethernet LAN gateway node as a non-leading Raft voter (no
+  workloads).
+- **Taints, tolerations, cordon, and drain:** Kubernetes-style (`NoSchedule`,
+  `PreferNoSchedule`, `NoExecute`) plus `ephemeral` taints for
+  laptops/transient nodes (non-voters, never leader or VIP, never sole holder
+  of state, drained before disconnect).
+- **Scheduling policy:** maximize utilization with **no preemption of ordinary
+  jobs** and one memory capacity per node (no pools; quotas/time windows
+  deferred). Big multi-node jobs reserve their nodes, drain them, and start
+  (with anti-starvation ageing); smaller jobs fill remaining capacity beside
+  models. Benchmarks stay machine-exclusive. Jobs may opt into `preemptible` to
+  use borrowed capacity (away mode or backfill into reserved nodes) and get
+  requeued when reclaimed.
+- **Interactive nodes & away mode:** interactive workstations reserve a fixed
+  desktop share (e.g. memory and cores) while Nexus workloads run in
+  `nexus.slice` capped at the remainder and ordered first for `systemd-oomd`.
+  An away hook (`nexus node away` / `nexus node back`) uses cgroup
+  `memory.reclaim` to lend idle desktop memory exclusively to `preemptible`
+  jobs.
+- **Replicated storage & service infrastructure:** native replicated `btrfs`
+  drives on permanent nodes (periodic snapshots + incremental
+  `btrfs send/receive` over USB4; DRBD later for strict sync durability),
+  while keeping CNI networks, internal DNS, drives, and snapshots first-class
+  for long-running service containers.
 
-## Phase 6: One API, one MCP server, one UI
+## Phase 7: One API, one MCP server, one UI
 
-- The HTTP APIs, MCP servers and web UIs merge into one each. The VM features
-  join the cluster model: long-lived services and VMs, drives, snapshots and
-  Kata.
-- **No authentication, no permissions.** Nexus runs on a trusted local cluster.
-  If it is exposed beyond that, the user puts an HTTPS proxy in front of it,
-  with client-certificate authentication or whatever else they choose. Later,
-  Nexus may check parameters a proxy passes along with a connection, if that
-  becomes necessary.
+- Retire port 9600 and consolidate the HTTP API, MCP server, and web UI on port
+  8377; fold `nexusctl` into the unified `nexus` CLI.
+- Keep Postgres support alongside SQLite.
+- Upgrade the web UI to the latest Voidable theme/UI packages (keeping Solid on
+  1.x).
+- **No authentication, no permissions.** Nexus runs on a trusted local cluster;
+  external exposure is handled by the user's HTTPS reverse proxy.
 
-## Phase 7: Cluster growth
+## Phase 8: Desktop integration
 
-- Run the main engine on a node other than the head.
-- Multi-hop routing across machines.
-- Link measurements through the API instead of config. Measured bandwidth
-  changes, for example when a link comes up at a lower generation and retrains
-  later.
-- Per-link quality, not only bandwidth: some ports lose packets under heavy
-  two-way traffic, so placement must prefer other links for two-way-heavy
-  jobs. Identify links by subnet or MAC address; interface names aren't stable
-  across driver reloads.
-- Use several links at once.
-- Run the first real distributed-inference cluster job.
+- Native desktop status/control application and system bar widget talking to
+  the local Nexus API (node/cluster/link status, desktop vs. workload share,
+  GPU-work toggle, cordon/drain).
 
 ## Later: Distributed ThinLTO
 
@@ -262,22 +301,16 @@ VM hostname leak, #22 `install:local` with running VMs) are deferred and get
 re-checked against the runtime port in Phase 3. #21 may become a field of the
 port.
 
-## Open Questions for the Owner
+## Resolved Decisions (2026-12-06/07)
 
-1. ~~VM daemon on the live machines?~~ Answered 2026-12-06: no, only the
-   scheduler, so Phase 2 is a fresh install.
-2. ~~Runtime defaults~~ — decided 2026-12-06: Podman for
-   engines and the model server (that is what's deployed), and containerd for
-   builds, VMs and services.
-3. Which node is the cluster head? Today it's the node that runs the model
-   server; an earlier plan made the other node the head.
-4. The scheduler's earlier open questions are still open:
-   - serving build artifacts over the API;
-   - (the build sandbox wrapper is moot: build steps run in containers);
-   - repo allowlist vs patterns;
-   - memory pools;
-   - build preemption;
-   - quotas and time windows.
+- **Head role:** elected via embedded Raft (Phase 6), not a fixed machine.
+- **Build profiles & allowlist:** dropped; builds come from mise file tasks with
+  `#NEXUS` headers and project toolchain images.
+- **Artifacts:** downloadable over the API and storable as OCI artifacts
+  (Phase 5).
+- **Preemption & memory pools:** no preemption of ordinary jobs, except
+  `preemptible` jobs using borrowed capacity; one memory capacity per node (no
+  pools); quotas and time windows deferred.
 
 ## Testing Conventions
 
