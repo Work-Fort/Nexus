@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build all binaries (debug): nexus with the scheduler's web page embedded, nexus-amdgpu-clocks, nexusctl and the helpers"
+#MISE description="Build all binaries (debug): nexus with the scheduler's web page embedded, nexusctl and the helpers"
 #MISE depends=["build:deps", "scheduler:build:web"]
 set -euo pipefail
 
@@ -18,6 +18,4 @@ go build -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -o build/nexus-dns ./cmd/nexus-dns/
 go build -o build/nexus-witness ./cmd/nexus-witness/
 go build -o build/nexus-dtlto-distributor ./cmd/nexus-dtlto-distributor/
-# the root helper for GPU clocks is static even here: it must not depend on any shared library
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o build/nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
 echo "✓ Debug build complete"

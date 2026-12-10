@@ -7,6 +7,9 @@ on:
     paths-ignore:
       - 'desktop/**'
       - '.github/workflows/*desktop*'
+      - 'amdgpu-clocks/**'
+      - '.mise/tasks/amdgpu-clocks/**'
+      - '.github/workflows/*amdgpu-clocks*'
 
 permissions:
   contents: write
@@ -111,7 +114,6 @@ jobs:
           mkdir -p bin
           # -tags ui embeds the scheduler's web page (scheduler/web/dist)
           go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${VERSION}" -o bin/nexus .
-          go build -trimpath -ldflags "-s -w" -o bin/nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
           go build -ldflags "-s -w -X main.Version=${VERSION}" -o bin/nexusctl ./cmd/nexusctl/
           go build -ldflags "-s -w" -o bin/nexus-netns ./cmd/nexus-netns/
           go build -ldflags "-s -w" -o bin/nexus-cni-exec ./cmd/nexus-cni-exec/
@@ -124,7 +126,7 @@ jobs:
           TARGET="${{ matrix.target }}"
           mkdir "nexus-${TARGET}"
           cp bin/nexus bin/nexusctl bin/nexus-netns bin/nexus-cni-exec \
-             bin/nexus-quota bin/nexus-btrfs bin/nexus-dns bin/nexus-amdgpu-clocks "nexus-${TARGET}/"
+             bin/nexus-quota bin/nexus-btrfs bin/nexus-dns "nexus-${TARGET}/"
           cp dist/nexus.service "nexus-${TARGET}/"
           tar cf - "nexus-${TARGET}" | xz -9 > "nexus-${TARGET}.tar.xz"
           sha256sum "nexus-${TARGET}.tar.xz" > "nexus-${TARGET}.sha256"
@@ -199,13 +201,6 @@ jobs:
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-quota
           sudo setcap cap_sys_admin,cap_fowner+ep /usr/local/bin/nexus-btrfs
           sudo setcap cap_net_bind_service+ep /usr/local/bin/nexus-dns
-          \`\`\`
-
-          The scheduler's GPU clock helper (only for \`gpu_clocks.driver: amdgpu\`) goes to a
-          root-owned directory; the sudoers rule for it is yours to add (see scheduler/README.md,
-          "Installing the amdgpu helper"):
-          \`\`\`bash
-          sudo install -D -o root -g root -m 0755 nexus-amdgpu-clocks /usr/local/libexec/nexus-amdgpu-clocks
           \`\`\`
 
           ### Arch Linux (AUR)

@@ -45,18 +45,17 @@ the ones that build. From the repository's root (not `scheduler/`):
 
 ```
 mise run build                  # builds scheduler/web/dist with Vite (mise run scheduler:build:web),
-                                # then go build -tags ui: build/nexus with the page inside, and
-                                # build/nexus-amdgpu-clocks beside it (with the VM service's helpers)
+                                # then go build -tags ui: build/nexus with the page inside (and helpers)
 mise run build:release          # the same, static and stripped, with the VM service's page too
 NEXUS_VERSION=<commit sha> mise run build:release   # to stamp the version the binary reports
 ```
 
 There is one `nexus`: the root package of the repository, with the VM service and the scheduler.
-`nexus-amdgpu-clocks` is the small root helper for AMD GPU clocks (see "GPU clocks"); it is needed
-only when `gpu_clocks.driver` is `amdgpu`. A plain `go build .` at the root gives a binary without
-the page. The released `nexus` is one static file that needs nothing beside it at run time: the
-database migrations, the starter configuration and the page are built in. Do not commit binaries
-or `web/dist`.
+If you need AMD GPU clock pinning, see `amdgpu-clocks/` (or install the separate
+`nexus-amdgpu-clocks` AUR package) and configure `gpu_clocks.driver: external`. A plain `go build .`
+at the root gives a binary without the web UI. The released `nexus` is one static file that needs
+nothing beside it at run time: the database migrations, the starter configuration and the page are
+built in. Do not commit binaries or `web/dist`.
 
 ## Install
 
@@ -1821,7 +1820,9 @@ cluster:
 
 A job, or one of its steps, can pin the GPU's clocks for the run, so that two steps can be
 compared at different clocks with everything else equal. It is off by default
-(`gpu_clocks.driver: none`). The only driver today is `amdgpu`.
+(`gpu_clocks.driver: none`). To enable it, configure `gpu_clocks.driver: external` with a
+vendor-neutral helper binary implementing Nexus's 4-verb GPU clock plugin protocol (for AMD
+GPUs, install the separate `nexus-amdgpu-clocks` package under `amdgpu-clocks/`).
 
 ```json
 {
@@ -1845,7 +1846,7 @@ memory clock at 1000 MHz and the fabric clock free to use 1000 or 1600; the seco
   named stays free to run at any of its levels. An empty object is refused.
 - **What may be asked is what the device describes.** The clock names, their MHz levels and the
   performance levels come from the device, not from the daemon. A clock the device does not let
-  nexus set (listed in `gpu_clocks.amdgpu.fixed_domains`) can be read but not pinned: a submit
+  nexus set (listed in `gpu_clocks.external.fixed_domains`) can be read but not pinned: a submit
   or validate that pins one is refused, naming them all (`sclk, mclk: not settable on this machine
   (settable: fclk, socclk)`), and no write ever names a fixed clock. A submit, validate or dry run refuses
   a clock the device does not have (`gfx: this device has no such clock (offered: sclk, mclk, fclk,
@@ -1900,38 +1901,33 @@ clock per domain.
 
 ```yaml
 gpu_clocks:
-  driver: none                  # none (default) | amdgpu
+  driver: none                  # none (default) | external
   settle_seconds: 2             # 0 to 60: the wait after the clocks are set, before the first read-back
   verify_seconds: 10            # 1 to 120: how long the read-back polls (every 0.5 s) for the clocks to show
-  amdgpu:
-    helper: /usr/local/libexec/nexus-amdgpu-clocks
-    device: ""                  # PCI address; empty finds the one amdgpu device
-    sudo: sudo                  # the command that runs the helper as root
+  external:
+    helper: /usr/lib/nexus/nexus-amdgpu-clocks
+    device: ""                  # opaque device id passed to the helper as --device
+    sudo: sudo                  # "sudo", path to sudo binary, or "none" to invoke helper directly
     fixed_domains: []           # clocks the driver refuses to set, e.g. [sclk, mclk]: read only, never pinned
 ```
 
-`verify_seconds` bounds the read-back. Clocks do not jump: on an AMD APU the fabric clock steps one level
-about every 0.7 s, so a single read right after the settle wait can show a value on the way. After the
-settle wait the daemon reads the device every 0.5 s until it shows what was asked or `verify_seconds`
-have passed; a `gpu_clocks_mismatch` names the last reading. The restore's read-back and the read-back of
-an `auto` step poll the same way. A cancelled job stops the polling at once.
+`verify_seconds` bounds the read-back. Clocks do not jump: some GPUs step clocks incrementally, so
+a single read right after the settle wait can show an intermediate value. After the settle wait the
+daemon reads the device every 0.5 s until it shows what was asked or `verify_seconds` have passed; a
+`gpu_clocks_mismatch` names the last reading. The restore's read-back and the read-back of an `auto`
+step poll the same way. A cancelled job stops the polling at once.
 
-`fixed_domains` names the clocks this machine's driver will not set (on the AMD APU the helper's writes
-to `pp_dpm_sclk` and `pp_dpm_mclk` fail, even in manual mode). Each name is a short lower-case clock name
-the device lists. With `[sclk, mclk]` a job may pin `fclk` and `socclk`; a pin of `sclk` or `mclk` is
-refused at submit, and applies and read-backs skip those two. The helper's `restore` is told to skip them
-too (`restore <address> --skip sclk,mclk`), so it makes no write the driver would refuse and exits 0. The
-restore is still judged by the read-back (step 4 above). Install the new helper first, then the daemon:
-the old daemon never passes `--skip`, so the new helper works with it. A new daemon with an old helper
-(installed before `--skip` existed) fails every restore with exit status 2, because the old helper refuses
-the flag; the read-back then decides, and if the level is not `auto` the queue halts with
-`gpu_clocks_restore`. That is the safe outcome: the daemon never retries without the flag.
+`fixed_domains` names the clocks this machine's driver will not set (each name is a short lower-case
+clock name the device lists). With `[sclk, mclk]` a job may pin `fclk` and `socclk`; a pin of `sclk`
+or `mclk` is refused at submit, and applies and read-backs pass `--fixed sclk,mclk` so the helper
+skips them on apply and restore.
 
-`amdgpu` needs `machine.kind` `local` or `ssh`: the adapter runs on the machine's own command channel
-(the local shell, or ssh to the machine the jobs run on), so the GPU it sets is the one the steps use.
-(`driver: fake` exists for the tests: a directory `gpu/` under `machine.fake_root`, with `machine.kind: fake`.)
+`external` needs `machine.kind` `local` or `ssh`: the adapter runs on the machine's own command
+channel (the local shell, or ssh to the machine the jobs run on), so the GPU it sets is the one
+the steps use. (`driver: fake` exists for the tests: a directory `gpu/` under `machine.fake_root`,
+with `machine.kind: fake`.)
 
-### Ports and adapters
+### Ports, adapters, and external helper protocol
 
 The domain has a vendor-neutral port (`internal/domain/gpu.go`, the architecture is described in
 [docs/go-service-patterns.md](docs/go-service-patterns.md)):
@@ -1948,92 +1944,23 @@ type GPUClockControl interface {
 ```
 
 Errors are the sentinels `ErrGPUUnavailable`, `ErrGPUClockMismatch` and `ErrGPUApply`. The service and the
-validation use only this port. Adapters live in `internal/infra/gpu/`: `amdgpu/` (sysfs reads, writes
-through the root helper), `fake/` (tests) and `none/` (the feature off). The driver is chosen in one
-place, `cmd/daemon`. An NVIDIA adapter would implement the same two interfaces (its `Describe` lists its
-clock domains, MHz levels and the level its locking needs as `PinLevel`; `Apply` and `Restore` use its
-own privileged mechanism with its own helper), and be one new case at the composition root; no
-domain or service code changes.
+validation use only this port. Adapters live in `internal/infra/gpu/`: `external/` (delegates to any
+external helper plugin), `fake/` (tests) and `none/` (the feature off). The driver is chosen in one
+place, `cmd/daemon`.
 
-### Installing the amdgpu helper
-
-The daemon never writes to sysfs itself. The amdgpu adapter reads `/sys` without privilege (level and
-clock tables) and runs `sudo -n <helper> ...` for every write. Build `nexus-amdgpu-clocks` (see
-Build; `mise run build` and `mise run build:release` build it static), then on the machine, as root.
-No package installs the sudoers drop-in: that step is the operator's. (The Arch package installs
-the helper as `/usr/lib/nexus/nexus-amdgpu-clocks`; set `gpu_clocks.amdgpu.helper` to that path.)
-
-`/usr/local`, `/usr/local/libexec` and every other parent directory of the helper must be owned by root
-and not writable by anyone else (check with `namei -l /usr/local/libexec/nexus-amdgpu-clocks`);
-otherwise the user the daemon runs as could swap the helper for another program that sudo then runs as
-root.
+An external helper plugin implements four verbs:
 
 ```
-install -D -o root -g root -m 0755 build/nexus-amdgpu-clocks /usr/local/libexec/nexus-amdgpu-clocks
-visudo -f /etc/sudoers.d/nexus-amdgpu-clocks
-visudo -c
+<helper> describe [--device <id>] [--fixed <d1,d2>]
+<helper> read [--device <id>] [--fixed <d1,d2>]
+<helper> apply [--device <id>] [--fixed <d1,d2>] [--level <lvl>] [--clock <dom>=<m1,m2> ...]
+<helper> restore [--device <id>] [--fixed <d1,d2>] --level <lvl> [--clock <dom>=<mhz> ...]
 ```
 
-To update the helper after upgrading nexus (the `--skip` of `restore` needs the new one), run the `install`
-command again with the new build; the sudoers drop-in needs no change, because its line allows the helper's
-path with any arguments.
-
-The drop-in is created by `visudo -f` and must end up owned by `root:root` with mode `0440`
-(`ls -l /etc/sudoers.d/nexus-amdgpu-clocks`). Its content is this one line, plus an optional second
-one (replace `nexus-user` with the account the daemon runs as):
-
-```
-nexus-user ALL=(root) NOPASSWD: /usr/local/libexec/nexus-amdgpu-clocks
-Defaults!/usr/local/libexec/nexus-amdgpu-clocks !setenv, env_reset
-```
-
-The `Defaults!` line makes sudo give the helper a clean environment and refuse any variable the caller
-tries to pass in, as a second layer on top of the helper ignoring its environment itself.
-
-The helper is stdlib-only and static:
-
-```
-nexus-amdgpu-clocks set [<pci-address>] <file> <value>
-nexus-amdgpu-clocks restore [<pci-address>] [--skip <clock>[,<clock>...]]
-nexus-amdgpu-clocks show [<pci-address>]
-```
-
-- The device is the helper's own choice: it scans `/sys/bus/pci/devices` for devices driven by `amdgpu`
-  that have `pp_dpm_sclk`. An address argument may only select one of those and is refused otherwise;
-  without one, exactly one device must be found. No argument is ever a path.
-- `set` writes one of five files: `power_dpm_force_performance_level` (`auto`, `manual`, `high`, `low`,
-  `profile_peak`) or `pp_dpm_sclk`, `pp_dpm_mclk`, `pp_dpm_fclk`, `pp_dpm_socclk` (distinct level indices
-  that file lists now, 0 to 15, separated by spaces or commas). Nothing else is ever written: no power
-  limits, no `pp_od_clk_voltage`, no `pp_power_profile_mode`, no hwmon file.
-- `restore` returns the device to `auto` with every level allowed: `manual`, then the full mask to each
-  `pp_dpm_*` file, then `auto`; it reads the level back and exits 3 if it is not `auto`. The daemon uses
-  it whenever the baseline is `auto` (the normal case); a recorded `manual` baseline is put back with `set`.
-  `--skip` leaves the named clocks alone: each is one of `sclk`, `mclk`, `fclk`, `socclk` (exact names,
-  comma-separated, none twice, none empty), its table is neither read nor written, and the journal gets one
-  line per skipped clock (`restore: sclk skipped as asked`) before the first write. The level steps and the
-  read-back are unchanged; the exit status is 0 when every write made succeeded and the level reads `auto`,
-  otherwise 3. `--skip` is the only flag: it may be given once, after the address if there is one, and needs
-  its value; any other flag, or a `--skip` anywhere else, is refused with exit status 2 and writes nothing.
-  The daemon passes it with `gpu_clocks.amdgpu.fixed_domains`.
-- `show` only reads. It prints JSON: `{"device", "level", "clocks": {"sclk": [{"index", "mhz", "active"}]}}`.
-  The daemon reads sysfs itself and does not call `show` (a `sudo` call every second for sampling would
-  fill the authentication log); it is for the person installing the helper.
-- It refuses, with exit status 2: no verb or the wrong arguments; an address that is not `dddd:dd:dd.d` or
-  is not a scanned device; no device or several without an address; any other file; a value that is empty,
-  malformed, or an index the file does not list; a file whose symbolic links lead out of the device's
-  directory (`/sys/bus/pci/devices/<device>/`). A failed write exits 3.
-- It trusts nothing from its environment: the sysfs root is the constant `/sys`, `PATH` and every other
-  variable are ignored (`SUDO_USER` is read for the log line only, never for a decision), it starts no
-  other program, takes no flag but `restore`'s `--skip` and reads no configuration.
-- Every write is logged to the system journal (syslog, `/dev/log`, facility auth, the fixed tag
-  `nexus-amdgpu-clocks`, never derived from how the helper was invoked) twice: the intent before the
-  write (device, file, old value (the level, or for a table the active levels), new value, user id and
-  `SUDO_USER`) and the result after it. If the journal cannot be opened, or the intent cannot be logged,
-  `set` and `restore` write nothing and exit 3; `show` does not need the journal.
-- `restore` does not stop at a failed step: whatever fails, it still writes `auto` and reads the level
-  back, and it exits 3 if any step failed or the level is not `auto`.
-- A file must resolve to exactly the device directory's own file of that name; a link to another file
-  inside the directory is refused as well. A panic exits 3, never 2.
+`describe` and `read` run without `sudo` and emit JSON (`GPUDevice` and `GPUClockState`, or
+`{"unavailable":"<reason>"}`). `apply` and `restore` run via `<sudo> -n <helper> ...` unless
+`gpu_clocks.external.sudo` is `"none"`. For AMD GPU clock support using this interface, see
+`amdgpu-clocks/README.md` and the separate `nexus-amdgpu-clocks` AUR package.
 
 ## Commands
 
@@ -3865,7 +3792,6 @@ runs `cmd/daemon` beside the VM service in `nexus daemon`.
 cmd/                     command wiring: Mount, daemon, mcpbridge (one machine or all), client verbs
 internal/labels/         machine labels and label selectors (Kubernetes syntax, standard library only)
 internal/client/         the REST client, the name resolver, machines.yaml and the fan-out over machines
-cmd/nexus-amdgpu-clocks/ the root helper of the amdgpu adapter (its own binary, stdlib only)
 internal/config/         configuration (koanf) and XDG paths
 internal/domain/         types, job rules, unit rendering, result cleaning, ports
 internal/service/        the job service and the runner
@@ -3873,7 +3799,7 @@ internal/infra/sqlite/   the store and its migrations
 internal/infra/httpapi/  REST handlers, and the peer proxy
 internal/infra/mcp/      MCP tools
 internal/infra/machine/  the test machine: local and SSH forms of one adapter, and a fake
-internal/infra/gpu/      GPU clocks adapters: amdgpu, fake, none
+internal/infra/gpu/      GPU clocks adapters: external, fake, none
 internal/infra/gufo/     the model server's /health and /props
 internal/infra/notify/   ntfy, a file sink, and the outbox
 internal/infra/steprun/  experiment tools as subprocesses

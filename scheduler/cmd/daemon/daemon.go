@@ -33,7 +33,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gitfetch"
-	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/amdgpu"
+	gpuext "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/external"
 	gpufake "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
 	gpunone "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/none"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
@@ -213,12 +213,17 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	// The GPU clocks adapter is chosen here, once; nothing else names a driver.
 	var gpuc domain.GPUClocker = gpunone.Adapter{}
 	switch cfg.GPUClocks.Driver {
-	case "amdgpu":
+	case "external":
 		sh, ok := mach.(*machine.Shell)
 		if !ok {
-			return errors.New("config: gpu_clocks.driver amdgpu needs machine.kind local or ssh")
+			return errors.New("config: gpu_clocks.driver external needs machine.kind local or ssh")
 		}
-		gpuc = amdgpu.New(sh, amdgpu.Config{Device: cfg.GPUClocks.Amdgpu.Device, Helper: cfg.GPUClocks.Amdgpu.Helper, Sudo: cfg.GPUClocks.Amdgpu.Sudo, FixedDomains: cfg.GPUClocks.Amdgpu.FixedDomains})
+		gpuc = gpuext.New(sh, gpuext.Config{
+			Device:       cfg.GPUClocks.External.Device,
+			Helper:       cfg.GPUClocks.External.Helper,
+			Sudo:         cfg.GPUClocks.External.Sudo,
+			FixedDomains: cfg.GPUClocks.External.FixedDomains,
+		})
 	case "fake":
 		gpuc = gpufake.New(filepath.Join(cfg.Machine.FakeRoot, "gpu"))
 	}

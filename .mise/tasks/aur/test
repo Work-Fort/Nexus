@@ -24,7 +24,6 @@ build() {
     # the scheduler's web page, embedded in nexus by -tags ui
     (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "$srcdir/pnpm-store" && pnpm exec vite build)
     go build -tags ui -trimpath -ldflags "${LDFLAGS}" -o "$srcdir/nexus"
-    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-amdgpu-clocks" ./scheduler/cmd/nexus-amdgpu-clocks/
     go build -trimpath -ldflags "-s -w -X main.Version=${_ver}" -o "$srcdir/nexusctl" ./cmd/nexusctl/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-netns" ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-cni-exec" ./cmd/nexus-cni-exec/
@@ -41,7 +40,6 @@ package() {
     install -Dm755 "$srcdir/nexus-quota" "${pkgdir}/usr/bin/nexus-quota"
     install -Dm755 "$srcdir/nexus-btrfs" "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm755 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
-    install -Dm755 "$srcdir/nexus-amdgpu-clocks" "${pkgdir}/usr/lib/nexus/nexus-amdgpu-clocks"
     install -Dm644 "$_projroot/dist/nexus.service" "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"

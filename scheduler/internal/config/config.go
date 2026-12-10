@@ -473,26 +473,26 @@ type Config struct {
 		Lease             LeaseConfig  `koanf:"lease"`
 		List              []PeerConfig `koanf:"list"`
 	} `koanf:"peers"`
-	// GPUClocks lets jobs pin the GPU's clocks (see README, "GPU clocks"). Driver chooses the
-	// adapter: "none" (default: jobs that set gpu_clocks are refused), "amdgpu", or "fake" (a
-	// directory under machine.fake_root, for tests; needs machine.kind fake). SettleSeconds
-	// (default 2, 0 to 60): the wait after the clocks are set and verified, before the step
-	// starts. Amdgpu holds the settings of that adapter: Helper, the root helper that does the
-	// writes, run with Sudo ("sudo -n", default sudo); Device, the GPU's PCI address, empty to
-	// find the one amdgpu device; FixedDomains, the clocks this machine's driver refuses to set
-	// (they are only read: a job may not pin them, and no write names them).
+	// GPUClocks lets jobs pin the GPU's clocks via an external helper plugin (see README,
+	// "GPU clocks"). Driver chooses the adapter: "none" (default: jobs that set gpu_clocks are
+	// refused), "external", or "fake" (a directory under machine.fake_root, for tests; needs
+	// machine.kind fake). SettleSeconds (default 2, 0 to 60): the wait after the clocks are set
+	// and verified, before the step starts. External holds the settings of the external helper
+	// plugin: Helper, the helper binary path, run with Sudo ("sudo" default, "none" for direct
+	// execution); Device, an optional device identifier; FixedDomains, clock domains that are
+	// read only and never pinned.
 	GPUClocks struct {
 		Driver        string `koanf:"driver"`
 		SettleSeconds int    `koanf:"settle_seconds"`
 		// VerifySeconds (default 10, 1 to 120): how long the read-back polls, after the settle
 		// wait, for the device to show the clocks asked for.
 		VerifySeconds int `koanf:"verify_seconds"`
-		Amdgpu        struct {
+		External      struct {
 			Helper       string   `koanf:"helper"`
 			Device       string   `koanf:"device"`
 			Sudo         string   `koanf:"sudo"`
 			FixedDomains []string `koanf:"fixed_domains"`
-		} `koanf:"amdgpu"`
+		} `koanf:"external"`
 	} `koanf:"gpu_clocks"`
 	// Disk: the filesystems and model directories the daemon watches (see README, "Disk").
 	// Volumes: filesystems with the free space below which a step that declares a disk
@@ -1365,8 +1365,7 @@ func Load(path string) (*Config, error) {
 		c.Limits.BackgroundSlots = 1
 	}
 	def(&c.GPUClocks.Driver, "none")
-	def(&c.GPUClocks.Amdgpu.Helper, DefaultAmdgpuHelper)
-	def(&c.GPUClocks.Amdgpu.Sudo, "sudo")
+	def(&c.GPUClocks.External.Sudo, "sudo")
 	if !k.Exists("gpu_clocks.settle_seconds") {
 		c.GPUClocks.SettleSeconds = 2
 	}
@@ -1482,11 +1481,8 @@ func Load(path string) (*Config, error) {
 	return &c, nil
 }
 
-// DefaultAmdgpuHelper is where the root helper of the amdgpu adapter is installed.
-const DefaultAmdgpuHelper = "/usr/local/libexec/nexus-amdgpu-clocks"
-
 var (
-	pciAddress  = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+	gpuDeviceID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 	helperPath  = regexp.MustCompile(`^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
 	sudoCommand = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$|^[A-Za-z0-9_.-]+$`)
 	clockName   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
@@ -1870,29 +1866,32 @@ func (c *Config) Validate(path string) error {
 		return fmt.Errorf("config: gpu_clocks.verify_seconds: a number of seconds from 1 to %d", domain.GPUVerifyMax)
 	}
 	switch c.GPUClocks.Driver {
-	case "", "none", "amdgpu":
+	case "", "none", "external":
 	case "fake":
 		if c.Machine.Kind != "fake" {
 			return errors.New("config: gpu_clocks.driver fake needs machine.kind fake")
 		}
 	default:
-		return errors.New("config: gpu_clocks.driver: none, amdgpu or fake")
+		return errors.New("config: gpu_clocks.driver: none, external or fake")
 	}
-	if c.GPUClocks.Driver == "amdgpu" && c.Machine.Kind == "fake" {
-		return errors.New("config: gpu_clocks.driver amdgpu reaches the GPU through the machine's command channel; machine.kind fake has none (use the fake driver)")
+	if c.GPUClocks.Driver == "external" && c.Machine.Kind == "fake" {
+		return errors.New("config: gpu_clocks.driver external reaches the GPU through the machine's command channel; machine.kind fake has none (use the fake driver)")
 	}
-	if c.GPUClocks.Amdgpu.Device != "" && !pciAddress.MatchString(c.GPUClocks.Amdgpu.Device) {
-		return errors.New("config: gpu_clocks.amdgpu.device: a PCI address such as 0000:03:00.0 (lower-case), or empty to find the one amdgpu device")
+	if c.GPUClocks.Driver == "external" && c.GPUClocks.External.Helper == "" {
+		return errors.New("config: gpu_clocks.external.helper is required when gpu_clocks.driver is external")
 	}
-	if c.GPUClocks.Amdgpu.Helper != "" && !helperPath.MatchString(c.GPUClocks.Amdgpu.Helper) {
-		return errors.New("config: gpu_clocks.amdgpu.helper: an absolute path of letters, digits, '.', '_', '-' and '/'")
+	if c.GPUClocks.External.Device != "" && !gpuDeviceID.MatchString(c.GPUClocks.External.Device) {
+		return errors.New("config: gpu_clocks.external.device: an opaque device id (letters, digits, '.', '_', ':', '-', up to 64 chars)")
 	}
-	if c.GPUClocks.Amdgpu.Sudo != "" && !sudoCommand.MatchString(c.GPUClocks.Amdgpu.Sudo) {
-		return errors.New("config: gpu_clocks.amdgpu.sudo: a command name or an absolute path")
+	if c.GPUClocks.External.Helper != "" && !helperPath.MatchString(c.GPUClocks.External.Helper) {
+		return errors.New("config: gpu_clocks.external.helper: an absolute path of letters, digits, '.', '_', '-' and '/'")
 	}
-	for _, name := range c.GPUClocks.Amdgpu.FixedDomains {
+	if c.GPUClocks.External.Sudo != "" && c.GPUClocks.External.Sudo != "none" && !sudoCommand.MatchString(c.GPUClocks.External.Sudo) {
+		return errors.New("config: gpu_clocks.external.sudo: a command name, an absolute path, or \"none\"")
+	}
+	for _, name := range c.GPUClocks.External.FixedDomains {
 		if !clockName.MatchString(name) {
-			return errors.New("config: gpu_clocks.amdgpu.fixed_domains: a list of clock names as the device lists them, such as [sclk, mclk] (short lower-case ids)")
+			return errors.New("config: gpu_clocks.external.fixed_domains: a list of clock names as the device lists them, such as [sclk, mclk] (short lower-case ids)")
 		}
 	}
 	switch c.Runner.StepLaunch {

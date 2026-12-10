@@ -44,7 +44,6 @@ build() {
     # the scheduler's web page, embedded in nexus by -tags ui
     (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "${srcdir}/pnpm-store" && pnpm exec vite build)
     go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}" -o nexus
-    go build -trimpath -ldflags "-s -w" -o nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
     go build -trimpath -ldflags "-s -w -X main.Version=${_ver}" -o nexusctl ./cmd/nexusctl/
     go build -trimpath -ldflags "-s -w" -o nexus-netns ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o nexus-cni-exec ./cmd/nexus-cni-exec/
@@ -62,10 +61,6 @@ package() {
     install -Dm755 nexus-quota "${pkgdir}/usr/bin/nexus-quota"
     install -Dm755 nexus-btrfs "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm755 nexus-dns "${pkgdir}/usr/bin/nexus-dns"
-    # The scheduler's root helper for GPU clocks (gpu_clocks.driver: amdgpu). It runs through
-    # sudo; the sudoers rule is the operator's to add, and scheduler.gpu_clocks.amdgpu.helper
-    # must name this path.
-    install -Dm755 nexus-amdgpu-clocks "${pkgdir}/usr/lib/nexus/nexus-amdgpu-clocks"
     install -Dm644 dist/nexus.service "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"

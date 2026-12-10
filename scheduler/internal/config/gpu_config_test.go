@@ -34,11 +34,11 @@ func validGPU(c *Config) *Config {
 	return c
 }
 
-// gpu_clocks: driver none by default, the amdgpu helper in its usual place, two seconds of settling.
+// gpu_clocks: driver none by default, empty helper path, sudo default, two seconds of settling.
 func TestGPUClocksDefaults(t *testing.T) {
 	c := loadGPU(t, "")
 	g := c.GPUClocks
-	if g.Driver != "none" || g.Amdgpu.Helper != "/usr/local/libexec/nexus-amdgpu-clocks" || g.Amdgpu.Device != "" || g.SettleSeconds != 2 || g.Amdgpu.Sudo != "sudo" {
+	if g.Driver != "none" || g.External.Helper != "" || g.External.Device != "" || g.SettleSeconds != 2 || g.External.Sudo != "sudo" {
 		t.Errorf("defaults: %+v", g)
 	}
 	if c.Policy().GPUClocks {
@@ -48,9 +48,12 @@ func TestGPUClocksDefaults(t *testing.T) {
 	if c := loadGPU(t, "gpu_clocks:\n  settle_seconds: 0\n"); c.GPUClocks.SettleSeconds != 0 {
 		t.Errorf("settle 0 became %d", c.GPUClocks.SettleSeconds)
 	}
-	on := loadGPU(t, "gpu_clocks:\n  driver: amdgpu\n  amdgpu:\n    device: \"0000:03:00.0\"\n    helper: /opt/nexus/amdgpu-clocks\n")
-	if !on.Policy().GPUClocks || on.GPUClocks.Amdgpu.Device != "0000:03:00.0" || on.GPUClocks.Amdgpu.Helper != "/opt/nexus/amdgpu-clocks" || on.GPUClocks.Amdgpu.Sudo != "sudo" {
-		t.Errorf("amdgpu: %+v", on.GPUClocks)
+	on := loadGPU(t, "gpu_clocks:\n  driver: external\n  external:\n    device: \"0000:03:00.0\"\n    helper: /usr/lib/nexus/nexus-amdgpu-clocks\n    sudo: none\n")
+	if !on.Policy().GPUClocks || on.GPUClocks.External.Device != "0000:03:00.0" || on.GPUClocks.External.Helper != "/usr/lib/nexus/nexus-amdgpu-clocks" || on.GPUClocks.External.Sudo != "none" {
+		t.Errorf("external: %+v", on.GPUClocks)
+	}
+	if err := validGPU(on).Validate("x"); err != nil {
+		t.Errorf("valid external with sudo=none: %v", err)
 	}
 }
 
@@ -104,12 +107,14 @@ func TestGPUClocksRanges(t *testing.T) {
 		set   func(*Config)
 		field string
 	}{
-		{"device", func(c *Config) { c.GPUClocks.Amdgpu.Device = "0000:03:00" }, "gpu_clocks.amdgpu.device"},
-		{"helper", func(c *Config) { c.GPUClocks.Amdgpu.Helper = "relative/helper" }, "gpu_clocks.amdgpu.helper"},
-		{"sudo", func(c *Config) { c.GPUClocks.Amdgpu.Sudo = "sudo -n" }, "gpu_clocks.amdgpu.sudo"},
-		{"driver", func(c *Config) { c.GPUClocks.Driver = "nvidia" }, "gpu_clocks.driver"},
+		{"device", func(c *Config) { c.GPUClocks.External.Device = "bad device" }, "gpu_clocks.external.device"},
+		{"helper", func(c *Config) { c.GPUClocks.External.Helper = "relative/helper" }, "gpu_clocks.external.helper"},
+		{"external requires helper", func(c *Config) { c.GPUClocks.Driver = "external" }, "gpu_clocks.external.helper is required"},
+		{"sudo", func(c *Config) { c.GPUClocks.External.Sudo = "sudo -n" }, "gpu_clocks.external.sudo"},
+		{"legacy amdgpu driver rejected", func(c *Config) { c.GPUClocks.Driver = "amdgpu" }, "gpu_clocks.driver"},
+		{"unknown driver", func(c *Config) { c.GPUClocks.Driver = "nvidia" }, "gpu_clocks.driver"},
 		{"fake needs a fake machine", func(c *Config) { c.GPUClocks.Driver = "fake" }, "needs machine.kind fake"},
-		{"amdgpu needs a command channel", func(c *Config) { c.GPUClocks.Driver = "amdgpu"; c.Machine.Kind = "fake" }, "machine.kind fake has none"},
+		{"external needs a command channel", func(c *Config) { c.GPUClocks.Driver = "external"; c.Machine.Kind = "fake" }, "machine.kind fake has none"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
