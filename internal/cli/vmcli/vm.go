@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package main
+package vmcli
 
 import (
 	"fmt"
@@ -11,42 +11,41 @@ import (
 	"github.com/Work-Fort/Nexus/client"
 )
 
-func newVMCmd() *cobra.Command {
+func newVMCmd(rt *Runtime) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "vm",
 		Short: "Manage VMs",
 	}
 	cmd.AddCommand(
-		newVMListCmd(),
-		newVMGetCmd(),
-		newVMCreateCmd(),
-		newVMDeleteCmd(),
-		newVMStartCmd(),
-		newVMStopCmd(),
-		newVMExportCmd(),
-		newVMImportCmd(),
-		newVMSyncShellCmd(),
-		newUpdateImageCmd(),
-		newEnvCmd(),
-		newRestartPolicyCmd(),
-		newExecCmd(),
+		newVMListCmd(rt),
+		newVMGetCmd(rt),
+		newVMCreateCmd(rt),
+		newVMDeleteCmd(rt),
+		newVMStartCmd(rt),
+		newVMStopCmd(rt),
+		newVMExportCmd(rt),
+		newVMImportCmd(rt),
+		newVMSyncShellCmd(rt),
+		newUpdateImageCmd(rt),
+		newEnvCmd(rt),
+		newRestartPolicyCmd(rt),
+		newExecCmd(rt),
 	)
 	return cmd
 }
 
-func newVMListCmd() *cobra.Command {
+func newVMListCmd(rt *Runtime) *cobra.Command {
 	var tags []string
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List VMs",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			vms, err := apiClient.ListVMs(cmd.Context(), client.ListVMsFilter{Tags: tags})
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			vms, err := rt.client().ListVMs(cmd.Context(), client.ListVMsFilter{Tags: tags})
 			if err != nil {
 				return err
 			}
-			if jsonFlag {
-				printJSON(vms)
-				return nil
+			if rt.JSON {
+				return rt.printJSON(vms)
 			}
 			w := newTabWriter()
 			fmt.Fprintln(w, "ID\tNAME\tTAGS\tSTATE\tIP")
@@ -61,19 +60,18 @@ func newVMListCmd() *cobra.Command {
 	return cmd
 }
 
-func newVMGetCmd() *cobra.Command {
+func newVMGetCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <id>",
 		Short: "Get VM details",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vm, err := apiClient.GetVM(cmd.Context(), args[0])
+			vm, err := rt.client().GetVM(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
-			if jsonFlag {
-				printJSON(vm)
-				return nil
+			if rt.JSON {
+				return rt.printJSON(vm)
 			}
 			w := newTabWriter()
 			printVMDetail(w, vm)
@@ -83,7 +81,7 @@ func newVMGetCmd() *cobra.Command {
 	}
 }
 
-func newVMCreateCmd() *cobra.Command {
+func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var params client.CreateVMParams
 	cmd := &cobra.Command{
 		Use:   "create <name>",
@@ -91,13 +89,12 @@ func newVMCreateCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params.Name = args[0]
-			vm, err := apiClient.CreateVM(cmd.Context(), params)
+			vm, err := rt.client().CreateVM(cmd.Context(), params)
 			if err != nil {
 				return err
 			}
-			if jsonFlag {
-				printJSON(vm)
-				return nil
+			if rt.JSON {
+				return rt.printJSON(vm)
 			}
 			fmt.Printf("Created VM %s (%s)\n", vm.Name, vm.ID)
 			return nil
@@ -112,13 +109,13 @@ func newVMCreateCmd() *cobra.Command {
 	return cmd
 }
 
-func newVMDeleteCmd() *cobra.Command {
+func newVMDeleteCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <id>",
 		Short: "Delete a VM",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := apiClient.DeleteVM(cmd.Context(), args[0]); err != nil {
+			if err := rt.client().DeleteVM(cmd.Context(), args[0]); err != nil {
 				return err
 			}
 			fmt.Println("Deleted")
@@ -127,13 +124,13 @@ func newVMDeleteCmd() *cobra.Command {
 	}
 }
 
-func newVMStartCmd() *cobra.Command {
+func newVMStartCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "start <id>",
 		Short: "Start a VM",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := apiClient.StartVM(cmd.Context(), args[0]); err != nil {
+			if err := rt.client().StartVM(cmd.Context(), args[0]); err != nil {
 				return err
 			}
 			fmt.Println("Started")
@@ -142,13 +139,13 @@ func newVMStartCmd() *cobra.Command {
 	}
 }
 
-func newVMStopCmd() *cobra.Command {
+func newVMStopCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop <id>",
 		Short: "Stop a VM",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := apiClient.StopVM(cmd.Context(), args[0]); err != nil {
+			if err := rt.client().StopVM(cmd.Context(), args[0]); err != nil {
 				return err
 			}
 			fmt.Println("Stopped")
@@ -157,13 +154,13 @@ func newVMStopCmd() *cobra.Command {
 	}
 }
 
-func newVMSyncShellCmd() *cobra.Command {
+func newVMSyncShellCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "sync-shell <id>",
 		Short: "Detect and sync VM shell",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vm, err := apiClient.SyncShell(cmd.Context(), args[0])
+			vm, err := rt.client().SyncShell(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -173,19 +170,18 @@ func newVMSyncShellCmd() *cobra.Command {
 	}
 }
 
-func newUpdateImageCmd() *cobra.Command {
+func newUpdateImageCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update-image <vm> <image>",
 		Short: "Update a VM's image (requires stopped VM)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vm, err := apiClient.UpdateImage(cmd.Context(), args[0], args[1])
+			vm, err := rt.client().UpdateImage(cmd.Context(), args[0], args[1])
 			if err != nil {
 				return err
 			}
-			if jsonFlag {
-				printJSON(vm)
-				return nil
+			if rt.JSON {
+				return rt.printJSON(vm)
 			}
 			fmt.Printf("Image updated to %s\n", vm.Image)
 			return nil
@@ -193,20 +189,19 @@ func newUpdateImageCmd() *cobra.Command {
 	}
 }
 
-func newRestartPolicyCmd() *cobra.Command {
+func newRestartPolicyCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "restart-policy <vm> <policy> <strategy>",
 		Short: "Update VM restart policy",
 		Long:  "Policy: none, on-boot, always. Strategy: immediate, backoff, fixed.",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vm, err := apiClient.UpdateRestartPolicy(cmd.Context(), args[0], args[1], args[2])
+			vm, err := rt.client().UpdateRestartPolicy(cmd.Context(), args[0], args[1], args[2])
 			if err != nil {
 				return err
 			}
-			if jsonFlag {
-				printJSON(vm)
-				return nil
+			if rt.JSON {
+				return rt.printJSON(vm)
 			}
 			fmt.Printf("Restart policy updated: %s (%s)\n", vm.RestartPolicy, vm.RestartStrategy)
 			return nil

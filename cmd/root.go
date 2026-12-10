@@ -6,10 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
 
+	"github.com/Work-Fort/Nexus/internal/cli/vmcli"
 	"github.com/Work-Fort/Nexus/internal/config"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
 )
@@ -107,6 +109,34 @@ func init() {
 	rootCmd.AddCommand(newDaemonCmd())
 	for _, c := range []*cobra.Command{newExportCmd(), newImportCmd()} {
 		c.GroupID = "vm"
+		rootCmd.AddCommand(c)
+	}
+	vmRT := &vmcli.Runtime{Addr: "http://" + config.DefaultListenAddr}
+	var vmAddr string
+	var vmTimeout string
+	for _, c := range vmcli.NewCommands(vmRT) {
+		c.GroupID = "vm"
+		c.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+			if vmAddr != "" {
+				vmRT.Addr = vmAddr
+			} else if envAddr := os.Getenv("NEXUS_ADDR"); envAddr != "" {
+				vmRT.Addr = envAddr
+			} else {
+				_ = config.LoadConfig(sched.ConfigPath())
+				if listen := config.GetString("listen"); listen != "" {
+					vmRT.Addr = "http://" + listen
+				}
+			}
+			if vmTimeout != "" {
+				if d, err := time.ParseDuration(vmTimeout); err == nil {
+					vmRT.Timeout = d
+				}
+			}
+			return nil
+		}
+		c.PersistentFlags().StringVar(&vmAddr, "addr", "", "Nexus daemon HTTP URL (default http://"+config.DefaultListenAddr+")")
+		c.PersistentFlags().StringVar(&vmTimeout, "vm-timeout", "", "HTTP request timeout")
+		c.PersistentFlags().BoolVar(&vmRT.JSON, "json", false, "Output raw JSON")
 		rootCmd.AddCommand(c)
 	}
 	rootCmd.SilenceUsage = true

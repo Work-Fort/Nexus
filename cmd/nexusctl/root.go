@@ -2,7 +2,6 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,15 +14,15 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Work-Fort/Nexus/client"
+	"github.com/Work-Fort/Nexus/internal/cli/vmcli"
 )
 
 // Version is set at build time via ldflags.
 var Version string
 
 var (
-	apiClient *client.Client
-	jsonFlag  bool
-	ctlKoanf  = koanf.New(".")
+	ctlKoanf = koanf.New(".")
+	ctlRT    = &vmcli.Runtime{}
 )
 
 func loadCTLConfig() {
@@ -57,7 +56,7 @@ func loadCTLConfig() {
 
 var rootCmd = &cobra.Command{
 	Use:   "nexusctl",
-	Short: "Remote CLI for the Nexus daemon",
+	Short: "Remote CLI for the Nexus daemon (deprecated standalone binary; use 'nexus vm|drive|...')",
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 		addr := ctlKoanf.String("addr")
 		if f := cmd.Flags().Lookup("addr"); f != nil && f.Changed {
@@ -69,9 +68,8 @@ var rootCmd = &cobra.Command{
 				timeout = d
 			}
 		}
-		apiClient = client.New(addr,
-			client.WithHTTPClient(&http.Client{Timeout: timeout}),
-		)
+		c := client.New(addr, client.WithHTTPClient(&http.Client{Timeout: timeout}))
+		ctlRT.ClientFn = func() *client.Client { return c }
 		return nil
 	},
 	SilenceUsage:  true,
@@ -83,25 +81,16 @@ func init() {
 
 	rootCmd.PersistentFlags().String("addr", "", "Nexus daemon address (default http://127.0.0.1:8377)")
 	rootCmd.PersistentFlags().Duration("timeout", 0, "HTTP request timeout (default 10s)")
-	rootCmd.PersistentFlags().BoolVar(&jsonFlag, "json", false, "Output raw JSON")
+	rootCmd.PersistentFlags().BoolVar(&ctlRT.JSON, "json", false, "Output raw JSON")
 
-	rootCmd.AddCommand(newVMCmd())
-	// exec is registered under vm (nexusctl vm exec)
-	rootCmd.AddCommand(newConsoleCmd())
-	rootCmd.AddCommand(newDriveCmd())
-	rootCmd.AddCommand(newDeviceCmd())
-	rootCmd.AddCommand(newTemplateCmd())
-	rootCmd.AddCommand(newNetworkCmd())
-	rootCmd.AddCommand(newMCPBridgeCmd())
+	for _, c := range vmcli.NewCommands(ctlRT) {
+		rootCmd.AddCommand(c)
+	}
+	rootCmd.AddCommand(vmcli.NewMCPBridgeCmd(ctlRT))
 
 	if Version != "" {
 		rootCmd.Version = Version
 	} else {
 		rootCmd.Version = "dev"
 	}
-}
-
-func fatal(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "Error: "+format+"\n", args...)
-	os.Exit(1)
 }

@@ -45,7 +45,7 @@ func TestLogLevelHasNoShorthand(t *testing.T) {
 	if f := rootCmd.PersistentFlags().Lookup("log-level"); f == nil || f.Shorthand != "" {
 		t.Errorf("--log-level: %+v", f)
 	}
-	for _, name := range []string{"daemon", "export", "import", "status", "add", "config", "mcp", "step-exec"} {
+	for _, name := range []string{"daemon", "export", "import", "vm", "drive", "device", "template", "network", "console", "status", "add", "config", "mcp", "step-exec"} {
 		if c, _, err := rootCmd.Find([]string{name}); err != nil || c.Name() != name {
 			t.Errorf("nexus %s: %v", name, err)
 		}
