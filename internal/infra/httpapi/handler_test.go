@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 // --- mock VMStore ---
 
 type mockStore struct {
+	mu     sync.RWMutex
 	vms    map[string]*domain.VM
 	drives map[string]*domain.Drive
 }
@@ -32,38 +34,63 @@ func newMockStore() *mockStore {
 	}
 }
 
+func cloneMockVM(vm *domain.VM) *domain.VM {
+	if vm == nil {
+		return nil
+	}
+	cp := *vm
+	if vm.Tags != nil {
+		cp.Tags = append([]string(nil), vm.Tags...)
+	}
+	if vm.Env != nil {
+		cp.Env = make(map[string]string, len(vm.Env))
+		for k, v := range vm.Env {
+			cp.Env[k] = v
+		}
+	}
+	return &cp
+}
+
 func (m *mockStore) Create(_ context.Context, vm *domain.VM) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, ok := m.vms[vm.ID]; ok {
 		return domain.ErrAlreadyExists
 	}
-	m.vms[vm.ID] = vm
+	m.vms[vm.ID] = cloneMockVM(vm)
 	return nil
 }
 
 func (m *mockStore) Get(_ context.Context, id string) (*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	return vm, nil
+	return cloneMockVM(vm), nil
 }
 
 func (m *mockStore) GetByName(_ context.Context, name string) (*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	for _, vm := range m.vms {
 		if vm.Name == name {
-			return vm, nil
+			return cloneMockVM(vm), nil
 		}
 	}
 	return nil, domain.ErrNotFound
 }
 
 func (m *mockStore) List(_ context.Context, filter domain.VMFilter) ([]*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var result []*domain.VM
 	for _, vm := range m.vms {
 		if len(filter.Tags) > 0 && !matchTags(vm.Tags, filter.Tags) {
 			continue
 		}
-		result = append(result, vm)
+		result = append(result, cloneMockVM(vm))
 	}
 	return result, nil
 }
@@ -82,6 +109,8 @@ func matchTags(vmTags, filterTags []string) bool {
 }
 
 func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMState, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -97,6 +126,8 @@ func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMSta
 }
 
 func (m *mockStore) UpdateRootSize(_ context.Context, id string, rootSize int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -106,6 +137,8 @@ func (m *mockStore) UpdateRootSize(_ context.Context, id string, rootSize int64)
 }
 
 func (m *mockStore) UpdateRestartPolicy(_ context.Context, id string, policy domain.RestartPolicy, strategy domain.RestartStrategy) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -116,11 +149,15 @@ func (m *mockStore) UpdateRestartPolicy(_ context.Context, id string, policy dom
 }
 
 func (m *mockStore) Delete(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.vms, id)
 	return nil
 }
 
 func (m *mockStore) UpdateShell(_ context.Context, id, shell string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -130,6 +167,8 @@ func (m *mockStore) UpdateShell(_ context.Context, id, shell string) error {
 }
 
 func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -143,30 +182,40 @@ func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath 
 func (m *mockStore) UpdateImage(_ context.Context, _, _ string) error { return nil }
 
 func (m *mockStore) UpdateEnv(_ context.Context, id string, env map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.Env = env
+	cp := make(map[string]string, len(env))
+	for k, v := range env {
+		cp[k] = v
+	}
+	vm.Env = cp
 	return nil
 }
 
 func (m *mockStore) SetTags(_ context.Context, vmID string, tags []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[vmID]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.Tags = tags
+	vm.Tags = append([]string(nil), tags...)
 	return nil
 }
 
 func (m *mockStore) Resolve(_ context.Context, ref string) (*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	if vm, ok := m.vms[ref]; ok {
-		return vm, nil
+		return cloneMockVM(vm), nil
 	}
 	for _, vm := range m.vms {
 		if vm.Name == ref {
-			return vm, nil
+			return cloneMockVM(vm), nil
 		}
 	}
 	return nil, domain.ErrNotFound
