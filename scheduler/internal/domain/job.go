@@ -69,6 +69,10 @@ type Tool struct {
 	NoServer         bool   `json:"no_server,omitempty"`
 	BuildsImages     bool   `json:"builds_images,omitempty"`
 	Resumable        bool   `json:"resumable"`
+	// Reentrant marks tools whose steps are idempotent over partial state in --out (for example
+	// model_fetch downloads): graceful pause lands immediately without losing bytes, step
+	// timeouts park to paused instead of failing, and reboot recovery ignores max_resumes.
+	Reentrant bool `json:"reentrant,omitempty"`
 	// StallMinutes is the tool's stall threshold (stall_minutes in its allowlist entry). Nil:
 	// limits.stall_minutes applies. 0: the stall check is off for the tool.
 	StallMinutes *float64 `json:"stall_minutes,omitempty"`

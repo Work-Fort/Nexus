@@ -1217,9 +1217,13 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	onTimeout := func() string {
 		if byJob {
 			job.Run.ErrorDetail = clock.detail(r.now(), job.StartedAt)
-		} else {
-			job.Run.ErrorDetail = fmt.Sprintf("step time limit %g min reached", limit)
+			return domain.OutcomeTimeout
 		}
+		if tool.Reentrant {
+			job.Run.ErrorDetail = fmt.Sprintf("step time limit %g min reached; reentrant step parked — resume to continue", limit)
+			return domain.OutcomePaused
+		}
+		job.Run.ErrorDetail = fmt.Sprintf("step time limit %g min reached", limit)
 		return domain.OutcomeTimeout
 	}
 	ticker := time.NewTicker(r.cfg.GuardPoll)
@@ -1302,6 +1306,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				return domain.OutcomePaused
 			}
 			return ""
+		}
+		if tool.Reentrant {
+			return domain.OutcomePaused
 		}
 		switch p := rec.Progress; {
 		case p == nil:
@@ -2123,6 +2130,7 @@ func (r *Runner) unpause(work context.Context, job *domain.Job) error {
 		}
 	}
 	job.Run.Pause = nil
+	job.Run.ErrorDetail = ""
 	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
 	domain.SyncWaiting(job)
 	if err := r.store.UpdateJob(work, job); err != nil {
@@ -2197,6 +2205,7 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 				cur = i
 			}
 		}
+		isReentrant := cur >= 0 && cur < len(job.Spec.Steps) && r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Reentrant
 		final, code := domain.JobState(-1), ""
 		switch {
 		case job.Run.Final != "":
@@ -2207,10 +2216,10 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 			final, code = domain.JobCancelled, domain.CodeCancelled
 		case cur < 0 && len(job.Run.Steps) > 0:
 			// every step finished; runJob decides the end state without a reinstall
-		case job.Run.Resumes >= r.cfg.MaxResumes:
+		case job.Run.Resumes >= r.cfg.MaxResumes && !isReentrant:
 			final, code = domain.JobFailed, domain.CodeTooManyResumes
 		case cur >= 0 && (job.Run.Steps[cur].Outcome == domain.OutcomeRunning || job.Run.Steps[cur].Outcome == domain.OutcomeInterrupted) &&
-			!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable:
+			!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant:
 			final, code = domain.JobFailed, domain.CodeNotResumable
 		}
 		if final < 0 {

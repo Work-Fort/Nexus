@@ -408,6 +408,7 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 			cur = i
 		}
 	}
+	isReentrant := cur >= 0 && cur < len(job.Spec.Steps) && r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Reentrant
 	final, code := domain.JobState(-1), ""
 	switch {
 	case job.Run.Final != "":
@@ -417,10 +418,10 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 		final, code = domain.JobCancelled, domain.CodeCancelled
 	case cur < 0 && len(job.Run.Steps) > 0:
 		// every step finished: the end state is decided without running anything
-	case job.Run.Resumes >= r.cfg.MaxResumes:
+	case job.Run.Resumes >= r.cfg.MaxResumes && !isReentrant:
 		final, code = domain.JobFailed, domain.CodeTooManyResumes
 	case cur >= 0 && (job.Run.Steps[cur].Outcome == domain.OutcomeRunning || job.Run.Steps[cur].Outcome == domain.OutcomeInterrupted) &&
-		!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable && !job.Spec.IsBuild(): // a build's step is run again
+		!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant && !job.Spec.IsBuild(): // a build's step is run again
 		final, code = domain.JobFailed, domain.CodeNotResumable
 	}
 	if final >= 0 {
@@ -489,6 +490,7 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 		}
 	}
 	job.Run.Pause = nil
+	job.Run.ErrorDetail = ""
 	job.Run.WaitingFor, job.Run.WaitingSince = "", nil
 	domain.SyncWaiting(job)
 	if err := r.store.UpdateJob(work, job); err != nil {

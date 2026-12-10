@@ -62,6 +62,8 @@ type Tool struct {
 	PauseWait    time.Duration `koanf:"pause_wait"`
 	BuildsImages bool          `koanf:"builds_images"`
 	Resumable    bool          `koanf:"resumable"`
+	// Reentrant: opt in/out of reentrant pause, timeout-park, and reboot recovery (defaults true for model_fetch).
+	Reentrant *bool `koanf:"reentrant"`
 	// StallMinutes: this tool's stall threshold. Absent: limits.stall_minutes applies; 0: the
 	// check is off for the tool; otherwise 1 to 1440.
 	StallMinutes *float64 `koanf:"stall_minutes"`
@@ -2012,8 +2014,13 @@ func (c *Config) DiskSettings() domain.DiskSettings {
 func (c *Config) Policy() *domain.Policy {
 	tools := make(map[string]domain.Tool, len(c.Tools))
 	for name, t := range c.Tools {
+		reentrant := name == "model_fetch"
+		if t.Reentrant != nil {
+			reentrant = *t.Reentrant
+		}
+		resumable := t.Resumable || reentrant
 		tools[name] = domain.Tool{Argv: t.Argv, Cwd: Expand(t.Cwd), Env: t.Env, Subcommands: t.Subcommands, Inject: t.Inject, Forbid: t.Forbid,
-			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: t.Resumable, Flags: t.Flags, Allow: t.Allow,
+			Restrict: t.Restrict, RestrictOptional: t.RestrictOptional, Resumable: resumable, Reentrant: reentrant, Flags: t.Flags, Allow: t.Allow,
 			NoServer: t.NeedsServer != nil && !*t.NeedsServer, BuildsImages: t.BuildsImages,
 			Pause: t.Pause, PauseWaitSeconds: int(t.PauseWait / time.Second), StallMinutes: t.StallMinutes, YieldExits: t.YieldExits,
 			Requires: t.Requires}
