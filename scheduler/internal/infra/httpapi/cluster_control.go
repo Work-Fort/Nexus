@@ -155,7 +155,7 @@ func (a *clusterControlAPI) rdmaPorts(rw http.ResponseWriter, r *http.Request) {
 
 func (a *clusterControlAPI) startGang(rw http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Spec      domain.RDMAGangSpec               `json:"spec"`
+		Spec      domain.RDMAGangSpec                 `json:"spec"`
 		Inventory map[string]rootdomain.HostInventory `json:"inventory"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {

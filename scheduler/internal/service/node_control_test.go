@@ -59,12 +59,12 @@ type mockWorkloadHandle struct {
 	id string
 }
 
-func (h mockWorkloadHandle) ID() string                               { return h.id }
+func (h mockWorkloadHandle) ID() string { return h.id }
 func (mockWorkloadHandle) Wait(context.Context) (rootdomain.ExitRecord, error) {
 	return rootdomain.ExitRecord{ExitCode: 0}, nil
 }
-func (mockWorkloadHandle) Kill(context.Context, syscall.Signal) error      { return nil }
-func (mockWorkloadHandle) Stop(context.Context, time.Duration) error        { return nil }
+func (mockWorkloadHandle) Kill(context.Context, syscall.Signal) error { return nil }
+func (mockWorkloadHandle) Stop(context.Context, time.Duration) error  { return nil }
 
 type mockWorkloadRT struct {
 	mu       sync.Mutex

@@ -17,8 +17,8 @@ type routerRankHandle struct {
 	handle rootdomain.WorkloadHandle
 }
 
-func (h *routerRankHandle) Rank() int { return h.rank }
-func (h *routerRankHandle) ID() string  { return h.id }
+func (h *routerRankHandle) Rank() int  { return h.rank }
+func (h *routerRankHandle) ID() string { return h.id }
 func (h *routerRankHandle) Wait(ctx context.Context) (rootdomain.ExitRecord, error) {
 	return h.handle.Wait(ctx)
 }

@@ -30,14 +30,14 @@ type ConsensusStatusSnapshot struct {
 // NodeStatusSnapshot reports the live governance, consensus, workstation, RDMA, and gossip
 // state of this cluster node.
 type NodeStatusSnapshot struct {
-	Name        string                   `json:"name"`
-	Schedule    domain.NodeScheduleState `json:"schedule"`
-	Away        *interactive.AwayStatus  `json:"away,omitempty"`
-	Consensus   ConsensusStatusSnapshot  `json:"consensus"`
+	Name        string                    `json:"name"`
+	Schedule    domain.NodeScheduleState  `json:"schedule"`
+	Away        *interactive.AwayStatus   `json:"away,omitempty"`
+	Consensus   ConsensusStatusSnapshot   `json:"consensus"`
 	RDMAPorts   []rootdomain.RDMAPortInfo `json:"rdma_ports,omitempty"`
-	ActiveGangs []string                 `json:"active_gangs,omitempty"`
-	BuildGroups []GroupSummary           `json:"build_groups,omitempty"`
-	Gossip      consensus.GossipSnapshot `json:"gossip"`
+	ActiveGangs []string                  `json:"active_gangs,omitempty"`
+	BuildGroups []GroupSummary            `json:"build_groups,omitempty"`
+	Gossip      consensus.GossipSnapshot  `json:"gossip"`
 }
 
 // DrainPlan describes the result of cordoning and planning drainage for a node.

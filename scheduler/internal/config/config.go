@@ -671,9 +671,9 @@ type CachesConfig struct {
 
 // RDMAConfig configures hardware RDMA probing and bandwidth monitoring.
 type RDMAConfig struct {
-	Enabled        bool   `koanf:"enabled"`
-	DriverDebugfs  string `koanf:"driver_debugfs_dir"`
-	BWDurationS    int    `koanf:"bw_duration_s"`
+	Enabled       bool   `koanf:"enabled"`
+	DriverDebugfs string `koanf:"driver_debugfs_dir"`
+	BWDurationS   int    `koanf:"bw_duration_s"`
 }
 
 // ClusterConfig is the cluster block. Role is head or member. A head places the jobs of its
