@@ -188,9 +188,9 @@ func EvaluateTaints(node NodeScheduleState, tolerations []Toleration) (admitted 
 
 // DrainCandidate represents an active job on a node undergoing cordon/drain or disconnect prep.
 type DrainCandidate struct {
-	JobID       string
-	Preemptible bool
-	Tolerations []Toleration
+	JobID       string       `json:"job_id"`
+	Preemptible bool         `json:"preemptible,omitempty"`
+	Tolerations []Toleration `json:"tolerations,omitempty"`
 }
 
 // PlanNodeDrain partitions active jobs into those evicted/requeued immediately (preemptible or

@@ -18,7 +18,14 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
+	"github.com/Work-Fort/Nexus/internal/infra/caches"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
+	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/internal/infra/inventory"
+	"github.com/Work-Fort/Nexus/internal/infra/podman"
+	"github.com/Work-Fort/Nexus/internal/infra/rdma"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
@@ -249,6 +256,63 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		inv = inventory.NewHostProbe()
 	}
 
+	var ctrdRT *ctrd.Runtime
+	var ctrdAdapter *ctrd.WorkloadAdapter
+	runtimes := []rootdomain.WorkloadRuntime{podman.New()}
+	if cfg.Runner.ContainerSocket != "" || launch == "container" {
+		sock := cfg.Runner.ContainerSocket
+		if sock == "" {
+			sock = "/run/containerd/containerd.sock"
+		}
+		ns := cfg.Runner.ContainerNamespace
+		if ns == "" {
+			ns = "nexus"
+		}
+		ctrdRT, err = ctrd.New(sock, ns, cfg.Runner.ContainerSnapshotter, "")
+		if err != nil {
+			return fmt.Errorf("connect containerd runtime: %w", err)
+		}
+		defer func() { _ = ctrdRT.Close() }()
+		ctrdAdapter = ctrd.NewWorkloadAdapter(ctrdRT)
+		runtimes = append(runtimes, ctrdAdapter)
+	}
+	router := rootdomain.NewRuntimeRouter(inv, runtimes...)
+	if launch == "container" {
+		cr := steprun.NewContainerRunner(ctrdAdapter, cfg.Runner.DefaultImage)
+		cr.Inventory = inv
+		steps = cr
+	}
+
+	gossip := consensus.NewObservationalStore()
+	raftNode, vipMgr, err := initConsensus(cfg, log)
+	if err != nil {
+		return err
+	}
+	if vipMgr != nil {
+		defer func() {
+			releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = vipMgr.OnLeadershipChange(releaseCtx, false)
+		}()
+	}
+
+	awayCtrl := initInteractive(cfg)
+	rdmaMon, rdmaGang := initRDMA(cfg, inv, router)
+	goCache, checkouts, ociClient := initCaches(cfg)
+
+	var initialTaints []domain.Taint
+	var ephemeral bool
+	if cfg.Cluster != nil {
+		ephemeral = cfg.Cluster.Ephemeral
+		for _, tc := range cfg.Cluster.Taints {
+			initialTaints = append(initialTaints, domain.Taint{
+				Key:    tc.Key,
+				Value:  tc.Value,
+				Effect: domain.TaintEffect(tc.Effect),
+			})
+		}
+	}
+
 	svc, runner := service.New(service.Config{
 		UIBuild: uiBuild, Exprs: exprs,
 		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
@@ -266,12 +330,23 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg), TierPeers: tierPeerLine(cfg), Cluster: clusterLine(cfg),
-		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv})
+		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv,
+		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Away: awayCtrl, Router: router,
+		RDMAMon: rdmaMon, RDMAGang: rdmaGang, Checkouts: checkouts, OCI: ociClient,
+		InitialTaints: initialTaints, Ephemeral: ephemeral})
+	if awayCtrl != nil {
+		awayCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
+	}
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, version)
+	var goCacheHandler http.Handler
+	if goCache != nil {
+		goCacheHandler = goCache
+	}
+	httpapi.RegisterClusterControl(mux, svc, raftNode, gossip, goCacheHandler)
 	mcpHandler := mcpapi.NewHandler(svc, version)
 	peers := make([]httpapi.Peer, len(cfg.Peers.List))
 	for i, p := range cfg.Peers.List {
@@ -333,6 +408,13 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 
 	runnerCtx, runnerCancel := context.WithCancel(context.Background())
 	defer runnerCancel()
+	if raftNode != nil {
+		tickInterval := 100 * time.Millisecond
+		if cfg.Cluster != nil && cfg.Cluster.Consensus != nil && cfg.Cluster.Consensus.TickMS > 0 {
+			tickInterval = time.Duration(cfg.Cluster.Consensus.TickMS) * time.Millisecond
+		}
+		go runConsensusTick(runnerCtx, raftNode, tickInterval)
+	}
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); close(runnerDone) }()
 	svc.StartReadings(runnerCtx) // the machine reads the status shows, made in the background
@@ -354,6 +436,9 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	// 2. Close MCP sessions. 3. Stop the runner and wait for its restore.
 	// 4. Deliver what is left in the outbox. 5. The store closes via defer.
 	svc.StopWaiting()
+	gangCtx, gangCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	svc.ShutdownGangs(gangCtx)
+	gangCancel()
 	httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := srv.Shutdown(httpCtx); err != nil {
 		log.Error("http shutdown", "error", err)
@@ -530,4 +615,161 @@ func (stdResolver) Lookup(ctx context.Context, host string) ([]string, error) {
 		out = append(out, a.IP.String())
 	}
 	return out, nil
+}
+
+type checkoutFetcherAdapter struct{ fetcher gitfetch.Git }
+
+func (a checkoutFetcherAdapter) FetchCommit(ctx context.Context, repoURL, commit, destDir string) error {
+	_, err := a.fetcher.Fetch(ctx, domain.FetchRequest{
+		Dir:        destDir,
+		URL:        repoURL,
+		Ref:        commit,
+		AllowLocal: strings.HasPrefix(repoURL, "/"),
+	})
+	return err
+}
+
+func runConsensusTick(ctx context.Context, rn *consensus.RaftNode, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tickCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			rn.Tick(tickCtx)
+			cancel()
+		}
+	}
+}
+
+func initConsensus(cfg *config.Config, log *slog.Logger) (*consensus.RaftNode, *consensus.VIPManager, error) {
+	if cfg.Cluster == nil || cfg.Cluster.Consensus == nil || !cfg.Cluster.Consensus.Enabled {
+		return nil, nil, nil
+	}
+	cc := cfg.Cluster.Consensus
+	nodeID := strings.TrimSpace(cc.NodeID)
+	if nodeID == "" {
+		nodeID = cfg.Machine.Name
+	}
+	role := consensus.NodeRole(cc.Role)
+	if role == "" {
+		if cfg.Cluster.Ephemeral {
+			role = consensus.RoleNonVoter
+		} else {
+			role = consensus.RoleVoter
+		}
+	}
+	peers := make([]consensus.PeerConfig, 0, len(cc.Peers))
+	for _, p := range cc.Peers {
+		r := consensus.NodeRole(p.Role)
+		if r == "" {
+			r = consensus.RoleVoter
+		}
+		peers = append(peers, consensus.PeerConfig{
+			ID:   p.ID,
+			Role: r,
+			Addr: p.Address,
+		})
+	}
+	if len(peers) == 0 {
+		peers = append(peers, consensus.PeerConfig{ID: nodeID, Role: role})
+	}
+	statePath := ""
+	if cc.StateDir != "" {
+		statePath = filepath.Join(cc.StateDir, "raft-state.json")
+	}
+
+	var vipMgr *consensus.VIPManager
+	var onLead func(bool)
+	if cc.VIP != nil && cc.VIP.Enabled {
+		vipMgr = &consensus.VIPManager{
+			Role:      role,
+			Interface: cc.VIP.Interface,
+			CIDR:      cc.VIP.CIDR,
+		}
+		onLead = func(isLeader bool) {
+			vCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := vipMgr.OnLeadershipChange(vCtx, isLeader); err != nil {
+				log.Warn("vip transition failed", "leader", isLeader, "err", err)
+			}
+		}
+	}
+
+	rn, err := consensus.NewRaftNode(consensus.RaftConfig{
+		ID:                 nodeID,
+		Role:               role,
+		Peers:              peers,
+		StatePath:          statePath,
+		Transport:          &consensus.HTTPTransport{},
+		FSM:                consensus.NewCoordinationFSM(),
+		OnLeadershipChange: onLead,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("init consensus raft: %w", err)
+	}
+	return rn, vipMgr, nil
+}
+
+func initInteractive(cfg *config.Config) *interactive.AwayController {
+	if cfg.Interactive == nil || !cfg.Interactive.Enabled {
+		return nil
+	}
+	ic := cfg.Interactive
+	return &interactive.AwayController{
+		Config: rootdomain.InteractiveNodeConfig{
+			TotalMemoryGiB:      ic.TotalMemoryGiB,
+			DesktopReserveGiB:   ic.DesktopMemoryGiB,
+			TotalCores:          ic.TotalCores,
+			DesktopReserveCores: ic.DesktopCores,
+			AwayReclaimGiB:      ic.AwayBorrowMemoryGiB,
+		},
+		CgroupRoot:    ic.CgroupRoot,
+		DesktopCgroup: ic.DesktopCgroup,
+		SlicePath:     ic.SlicePath,
+	}
+}
+
+func initRDMA(cfg *config.Config, inv rootdomain.InventoryProvider, router *rootdomain.RuntimeRouter) (rootdomain.RDMAMonitor, *service.RDMAGangCoordinator) {
+	if cfg.RDMA == nil || !cfg.RDMA.Enabled {
+		return nil, nil
+	}
+	dur := time.Duration(cfg.RDMA.BWDurationS) * time.Second
+	mon := &rdma.Monitor{
+		Inventory:        inv,
+		DriverDebugfsDir: cfg.RDMA.DriverDebugfs,
+		BWDuration:       dur,
+	}
+	gang := &service.RDMAGangCoordinator{
+		Launcher: service.NewRouterGangRankLauncher(router, nil),
+	}
+	return mon, gang
+}
+
+func initCaches(cfg *config.Config) (*caches.GoCacheServer, *service.SharedCheckoutManager, *artifacts.OCIArtifactClient) {
+	if cfg.Caches == nil {
+		return nil, nil, nil
+	}
+	var goCache *caches.GoCacheServer
+	if cfg.Caches.GoCacheDir != "" {
+		goCache = caches.NewGoCacheServer(cfg.Caches.GoCacheDir)
+	}
+	var checkouts *service.SharedCheckoutManager
+	if cfg.Caches.SharedCheckoutDir != "" {
+		checkouts = &service.SharedCheckoutManager{
+			RootDir: cfg.Caches.SharedCheckoutDir,
+			Fetcher: checkoutFetcherAdapter{fetcher: gitfetch.Git{}},
+		}
+	}
+	var oci *artifacts.OCIArtifactClient
+	if cfg.Caches.RegistryURL != "" {
+		plain := cfg.Caches.RegistryPlainHTTP
+		oci = &artifacts.OCIArtifactClient{
+			BaseURL:   cfg.Caches.RegistryURL,
+			PlainHTTP: &plain,
+		}
+	}
+	return goCache, checkouts, oci
 }

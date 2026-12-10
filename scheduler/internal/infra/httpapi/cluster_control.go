@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: Apache-2.0
+package httpapi
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/misetasks"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
+)
+
+// RegisterClusterControl mounts Phase 6.2 node governance, consensus, gossip, scheduling
+// preview, RDMA, build-group, Go build cache, and OCI artifact routes onto mux.
+func RegisterClusterControl(
+	mux *http.ServeMux,
+	svc *service.Service,
+	raftNode *consensus.RaftNode,
+	gossip *consensus.ObservationalStore,
+	goCache http.Handler,
+) {
+	cc := &clusterControlAPI{svc: svc}
+	mux.HandleFunc("GET /v1/node/status", cc.nodeStatus)
+	mux.HandleFunc("POST /v1/node/away", cc.goAway)
+	mux.HandleFunc("POST /v1/node/back", cc.comeBack)
+	mux.HandleFunc("POST /v1/node/taints", cc.setTaints)
+	mux.HandleFunc("POST /v1/node/cordon", cc.setCordon)
+	mux.HandleFunc("POST /v1/node/drain", cc.drain)
+	mux.HandleFunc("GET /v1/cluster/consensus", cc.consensusStatus)
+	mux.HandleFunc("POST /v1/cluster/schedule-preview", cc.schedulePreview)
+	mux.HandleFunc("GET /v1/rdma/ports", cc.rdmaPorts)
+	mux.HandleFunc("POST /v1/rdma/gangs", cc.startGang)
+	mux.HandleFunc("DELETE /v1/rdma/gangs/{id}", cc.stopGang)
+	mux.HandleFunc("POST /v1/build-groups/plan", cc.planBuildGroup)
+	mux.HandleFunc("GET /v1/build-groups/{id}", cc.getBuildGroup)
+	mux.HandleFunc("POST /v1/artifacts/oci/push", cc.pushOCI)
+	mux.HandleFunc("POST /v1/artifacts/oci/pull", cc.pullOCI)
+
+	if raftNode != nil {
+		mux.Handle("/v1/raft/msg", raftNode.Handler())
+	}
+	if gossip != nil {
+		mux.Handle("/v1/gossip/", gossip.Handler())
+	}
+	if goCache != nil {
+		mux.Handle("/v1/cache/", goCache)
+	}
+}
+
+type clusterControlAPI struct{ svc *service.Service }
+
+func (a *clusterControlAPI) nodeStatus(rw http.ResponseWriter, r *http.Request) {
+	writeJSON(rw, http.StatusOK, a.svc.NodeStatus(r.Context()))
+}
+
+func (a *clusterControlAPI) goAway(rw http.ResponseWriter, r *http.Request) {
+	st, err := a.svc.GoAway(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, st)
+}
+
+func (a *clusterControlAPI) comeBack(rw http.ResponseWriter, r *http.Request) {
+	st, err := a.svc.ComeBack(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, st)
+}
+
+func (a *clusterControlAPI) setTaints(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Taints []domain.Taint `json:"taints"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid taint payload", err.Error())
+		return
+	}
+	if err := a.svc.SetNodeTaints(r.Context(), body.Taints); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, a.svc.NodeStatus(r.Context()).Schedule)
+}
+
+func (a *clusterControlAPI) setCordon(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Cordoned bool `json:"cordoned"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid cordon payload", err.Error())
+		return
+	}
+	if err := a.svc.SetNodeCordon(r.Context(), body.Cordoned); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, a.svc.NodeStatus(r.Context()).Schedule)
+}
+
+func (a *clusterControlAPI) drain(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TargetNode string                  `json:"target_node"`
+		Candidates []domain.DrainCandidate `json:"candidates"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			problem(rw, http.StatusBadRequest, "invalid drain payload", err.Error())
+			return
+		}
+	}
+	plan, err := a.svc.DrainNode(r.Context(), body.TargetNode, body.Candidates)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, plan)
+}
+
+func (a *clusterControlAPI) consensusStatus(rw http.ResponseWriter, _ *http.Request) {
+	writeJSON(rw, http.StatusOK, a.svc.ConsensusStatus())
+}
+
+func (a *clusterControlAPI) schedulePreview(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Request domain.ScheduleRequest `json:"request"`
+		Nodes   []domain.NodeCapacity  `json:"nodes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid schedule preview payload", err.Error())
+		return
+	}
+	writeJSON(rw, http.StatusOK, a.svc.SchedulePreview(body.Request, body.Nodes))
+}
+
+func (a *clusterControlAPI) rdmaPorts(rw http.ResponseWriter, r *http.Request) {
+	ports, err := a.svc.RDMAPorts(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"ports": ports})
+}
+
+func (a *clusterControlAPI) startGang(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Spec      domain.RDMAGangSpec               `json:"spec"`
+		Inventory map[string]rootdomain.HostInventory `json:"inventory"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid rdma gang payload", err.Error())
+		return
+	}
+	active, err := a.svc.StartRDMAGang(r.Context(), body.Spec, body.Inventory)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusCreated, active)
+}
+
+func (a *clusterControlAPI) stopGang(rw http.ResponseWriter, r *http.Request) {
+	if err := a.svc.StopRDMAGang(r.Context(), r.PathValue("id")); err != nil {
+		controlError(rw, err)
+		return
+	}
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+func (a *clusterControlAPI) planBuildGroup(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		GroupID        string                `json:"group_id"`
+		Owner          string                `json:"owner"`
+		RepoURL        string                `json:"repo_url"`
+		Commit         string                `json:"commit"`
+		ToolchainImage string                `json:"toolchain_image"`
+		Dir            string                `json:"dir"`
+		Tasks          []domain.MiseTaskNode `json:"tasks"`
+		TargetTasks    []string              `json:"target_tasks"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid build group payload", err.Error())
+		return
+	}
+	tasks := body.Tasks
+	if len(tasks) == 0 && strings.TrimSpace(body.Dir) != "" {
+		g, err := (&misetasks.Discoverer{}).Discover(r.Context(), body.Dir)
+		if err != nil {
+			controlError(rw, err)
+			return
+		}
+		names := make([]string, 0, len(g.Tasks))
+		for k := range g.Tasks {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		tasks = make([]domain.MiseTaskNode, 0, len(names))
+		for _, k := range names {
+			tasks = append(tasks, g.Tasks[k])
+		}
+	}
+	plan, sum, err := a.svc.PlanBuildGroup(domain.JobGroupSpec{
+		GroupID:        body.GroupID,
+		Owner:          body.Owner,
+		RepoURL:        body.RepoURL,
+		Commit:         body.Commit,
+		ToolchainImage: body.ToolchainImage,
+		Tasks:          tasks,
+		TargetTasks:    body.TargetTasks,
+	})
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusCreated, map[string]any{
+		"plan":    plan,
+		"summary": sum,
+	})
+}
+
+func (a *clusterControlAPI) getBuildGroup(rw http.ResponseWriter, r *http.Request) {
+	sum, ok := a.svc.GetBuildGroup(r.PathValue("id"))
+	if !ok {
+		problem(rw, http.StatusNotFound, "build group not found", "no build group with that id")
+		return
+	}
+	writeJSON(rw, http.StatusOK, sum)
+}
+
+func (a *clusterControlAPI) pushOCI(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Repo  string `json:"repo"`
+		Tag   string `json:"tag"`
+		Files []struct {
+			Name       string `json:"name"`
+			MediaType  string `json:"media_type"`
+			DataBase64 string `json:"data_base64"`
+			Data       string `json:"data"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid oci push payload", err.Error())
+		return
+	}
+	files := make([]artifacts.ArtifactFile, 0, len(body.Files))
+	for _, f := range body.Files {
+		var raw []byte
+		if f.DataBase64 != "" {
+			dec, err := base64.StdEncoding.DecodeString(f.DataBase64)
+			if err != nil {
+				problem(rw, http.StatusBadRequest, "invalid base64 file content", err.Error())
+				return
+			}
+			raw = dec
+		} else {
+			raw = []byte(f.Data)
+		}
+		files = append(files, artifacts.ArtifactFile{
+			Name:      f.Name,
+			MediaType: f.MediaType,
+			Data:      raw,
+		})
+	}
+	dgst, err := a.svc.PushOCIArtifact(r.Context(), body.Repo, body.Tag, files)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusCreated, map[string]string{"digest": dgst})
+}
+
+func (a *clusterControlAPI) pullOCI(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Repo string `json:"repo"`
+		Ref  string `json:"ref"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid oci pull payload", err.Error())
+		return
+	}
+	files, err := a.svc.PullOCIArtifact(r.Context(), body.Repo, body.Ref)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	type outFile struct {
+		Name       string `json:"name"`
+		MediaType  string `json:"media_type"`
+		Size       int    `json:"size"`
+		DataBase64 string `json:"data_base64"`
+	}
+	resp := make([]outFile, 0, len(files))
+	for _, f := range files {
+		resp = append(resp, outFile{
+			Name:       f.Name,
+			MediaType:  f.MediaType,
+			Size:       len(f.Data),
+			DataBase64: base64.StdEncoding.EncodeToString(f.Data),
+		})
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"files": resp})
+}
+
+func controlError(rw http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, rootdomain.ErrValidation):
+		problem(rw, http.StatusUnprocessableEntity, "validation error", err.Error())
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, rootdomain.ErrNotFound):
+		problem(rw, http.StatusNotFound, "not found", err.Error())
+	default:
+		problem(rw, http.StatusInternalServerError, "cluster control call failed", err.Error())
+	}
+}

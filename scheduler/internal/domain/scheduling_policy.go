@@ -45,14 +45,14 @@ const (
 
 // ScheduleRequest describes one scheduling request evaluated against cluster node capacities.
 type ScheduleRequest struct {
-	JobID       string
-	MemoryGiB   int
-	NodeCount   int
-	Exclusive   bool
-	Preemptible bool
-	Tolerations []Toleration
-	SubmittedAt time.Time
-	Priority    int
+	JobID       string       `json:"job_id"`
+	MemoryGiB   int          `json:"memory_gib"`
+	NodeCount   int          `json:"node_count,omitempty"`
+	Exclusive   bool         `json:"exclusive,omitempty"`
+	Preemptible bool         `json:"preemptible,omitempty"`
+	Tolerations []Toleration `json:"tolerations,omitempty"`
+	SubmittedAt time.Time    `json:"submitted_at,omitempty"`
+	Priority    int          `json:"priority,omitempty"`
 }
 
 // ScheduleDecision describes chosen nodes, any preemptible jobs to evict (never ordinary jobs),
