@@ -52,9 +52,9 @@ type Paths struct {
 var GlobalPaths *Paths
 
 var (
-	cfgMu     sync.RWMutex
-	kInst     = koanf.New(".")
-	flagSets  []*pflag.FlagSet
+	cfgMu    sync.RWMutex
+	kInst    = koanf.New(".")
+	flagSets []*pflag.FlagSet
 )
 
 func init() {
@@ -123,32 +123,32 @@ func Init() {
 
 func applyDefaultsLocked(k *koanf.Koanf) {
 	defaults := map[string]any{
-		"vm-enabled":          true,
-		"listen":              DefaultListenAddr,
-		"log-level":           "debug",
-		"containerd-socket":   DefaultSocketPath,
-		"runtime":             DefaultRuntime,
-		"namespace":           DefaultNamespace,
-		"agent-image":         DefaultAgentImage,
-		"cni-bin-dir":         DefaultCNIBinDir,
-		"network-subnet":      DefaultNetSubnet,
-		"bridge-name":         DefaultBridgeName,
-		"network-enabled":     true,
-		"netns-helper":        DefaultNetNSHelper,
-		"cni-exec-bin":        DefaultCNIExecBin,
-		"snapshotter":         DefaultSnapshotter,
-		"drives-dir":          DefaultDrivesDir,
-		"quota-helper":        DefaultQuotaHelper,
-		"btrfs-helper":        DefaultBtrfsHelper,
-		"dns-enabled":         true,
-		"coredns-bin":         DefaultCoreDNSBin,
-		"dns-helper":          DefaultDNSHelper,
-		"dns-loopback":        DefaultDNSLoopback,
-		"dns-domains":         DefaultDNSDomains,
-		"node-exporter-path":  DefaultNodeExporterPath,
-		"kata-kernel-version": DefaultKataKernelVersion,
+		"vm-enabled":           true,
+		"listen":               DefaultListenAddr,
+		"log-level":            "debug",
+		"containerd-socket":    DefaultSocketPath,
+		"runtime":              DefaultRuntime,
+		"namespace":            DefaultNamespace,
+		"agent-image":          DefaultAgentImage,
+		"cni-bin-dir":          DefaultCNIBinDir,
+		"network-subnet":       DefaultNetSubnet,
+		"bridge-name":          DefaultBridgeName,
+		"network-enabled":      true,
+		"netns-helper":         DefaultNetNSHelper,
+		"cni-exec-bin":         DefaultCNIExecBin,
+		"snapshotter":          DefaultSnapshotter,
+		"drives-dir":           DefaultDrivesDir,
+		"quota-helper":         DefaultQuotaHelper,
+		"btrfs-helper":         DefaultBtrfsHelper,
+		"dns-enabled":          true,
+		"coredns-bin":          DefaultCoreDNSBin,
+		"dns-helper":           DefaultDNSHelper,
+		"dns-loopback":         DefaultDNSLoopback,
+		"dns-domains":          DefaultDNSDomains,
+		"node-exporter-path":   DefaultNodeExporterPath,
+		"kata-kernel-version":  DefaultKataKernelVersion,
 		"network-auto-migrate": true,
-		"metrics.listen-port": DefaultMetricsPort,
+		"metrics.listen-port":  DefaultMetricsPort,
 		"metrics.collectors": []string{
 			"cpu", "meminfo", "diskstats", "filesystem", "loadavg", "netdev",
 		},
