@@ -2,22 +2,25 @@
 package config
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/env"
+	"github.com/knadh/koanf/v2"
 	"github.com/spf13/pflag"
-	"github.com/spf13/viper"
 )
 
 const (
 	EnvPrefix                = "NEXUS"
 	ConfigFileName           = "config"
 	ConfigType               = "yaml"
-	DefaultListenAddr        = "127.0.0.1:9600"
+	DefaultListenAddr        = "127.0.0.1:8377"
 	DefaultSocketPath        = "/run/containerd/containerd.sock"
 	DefaultRuntime           = "io.containerd.runc.v2"
 	DefaultNamespace         = "nexus"
@@ -48,8 +51,15 @@ type Paths struct {
 
 var GlobalPaths *Paths
 
+var (
+	cfgMu     sync.RWMutex
+	kInst     = koanf.New(".")
+	flagSets  []*pflag.FlagSet
+)
+
 func init() {
 	GlobalPaths = GetPaths()
+	Init()
 }
 
 // GetPaths returns XDG-compliant directory paths.
@@ -94,70 +104,233 @@ func InitDirs() error {
 	return nil
 }
 
-// InitViper sets up viper defaults and config file search paths.
-func InitViper() {
-	viper.SetDefault("vm-enabled", true)
-	viper.SetDefault("listen", DefaultListenAddr)
-	viper.SetDefault("log-level", "debug")
-	viper.SetDefault("containerd-socket", DefaultSocketPath)
-	viper.SetDefault("runtime", DefaultRuntime)
-	viper.SetDefault("namespace", DefaultNamespace)
-	viper.SetDefault("agent-image", DefaultAgentImage)
-	viper.SetDefault("cni-bin-dir", DefaultCNIBinDir)
-	viper.SetDefault("network-subnet", DefaultNetSubnet)
-	viper.SetDefault("bridge-name", DefaultBridgeName)
-	viper.SetDefault("network-enabled", true)
-	viper.SetDefault("netns-helper", DefaultNetNSHelper)
-	viper.SetDefault("cni-exec-bin", DefaultCNIExecBin)
-	viper.SetDefault("snapshotter", DefaultSnapshotter)
-	viper.SetDefault("drives-dir", DefaultDrivesDir)
-	viper.SetDefault("quota-helper", DefaultQuotaHelper)
-	viper.SetDefault("btrfs-helper", DefaultBtrfsHelper)
-	viper.SetDefault("dns-enabled", true)
-	viper.SetDefault("coredns-bin", DefaultCoreDNSBin)
-	viper.SetDefault("dns-helper", DefaultDNSHelper)
-	viper.SetDefault("dns-loopback", DefaultDNSLoopback)
-	viper.SetDefault("dns-domains", DefaultDNSDomains)
-	viper.SetDefault("node-exporter-path", DefaultNodeExporterPath)
-	viper.SetDefault("kata-kernel-version", DefaultKataKernelVersion)
-	viper.SetDefault("network-auto-migrate", true)
-	viper.SetDefault("metrics.listen-port", DefaultMetricsPort)
-	viper.SetDefault("metrics.collectors", []string{
-		"cpu", "meminfo", "diskstats", "filesystem", "loadavg", "netdev",
-	})
+// Reset clears loaded configuration and bound flag sets (primarily for tests).
+func Reset() {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	kInst = koanf.New(".")
+	flagSets = nil
+}
 
-	viper.SetConfigName(ConfigFileName)
-	viper.SetConfigType(ConfigType)
-	viper.AddConfigPath(GlobalPaths.ConfigDir)
+// Init initializes defaults and environment bindings via knadh/koanf/v2.
+func Init() {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	kInst = koanf.New(".")
+	applyDefaultsLocked(kInst)
+	_ = loadEnvLocked(kInst)
+}
 
-	viper.SetEnvPrefix(EnvPrefix)
-	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
-	viper.AutomaticEnv()
+func applyDefaultsLocked(k *koanf.Koanf) {
+	defaults := map[string]any{
+		"vm-enabled":          true,
+		"listen":              DefaultListenAddr,
+		"log-level":           "debug",
+		"containerd-socket":   DefaultSocketPath,
+		"runtime":             DefaultRuntime,
+		"namespace":           DefaultNamespace,
+		"agent-image":         DefaultAgentImage,
+		"cni-bin-dir":         DefaultCNIBinDir,
+		"network-subnet":      DefaultNetSubnet,
+		"bridge-name":         DefaultBridgeName,
+		"network-enabled":     true,
+		"netns-helper":        DefaultNetNSHelper,
+		"cni-exec-bin":        DefaultCNIExecBin,
+		"snapshotter":         DefaultSnapshotter,
+		"drives-dir":          DefaultDrivesDir,
+		"quota-helper":        DefaultQuotaHelper,
+		"btrfs-helper":        DefaultBtrfsHelper,
+		"dns-enabled":         true,
+		"coredns-bin":         DefaultCoreDNSBin,
+		"dns-helper":          DefaultDNSHelper,
+		"dns-loopback":        DefaultDNSLoopback,
+		"dns-domains":         DefaultDNSDomains,
+		"node-exporter-path":  DefaultNodeExporterPath,
+		"kata-kernel-version": DefaultKataKernelVersion,
+		"network-auto-migrate": true,
+		"metrics.listen-port": DefaultMetricsPort,
+		"metrics.collectors": []string{
+			"cpu", "meminfo", "diskstats", "filesystem", "loadavg", "netdev",
+		},
+	}
+	for key, val := range defaults {
+		_ = k.Set(key, val)
+	}
+}
+
+func loadEnvLocked(k *koanf.Koanf) error {
+	prefix := EnvPrefix + "_"
+	return k.Load(env.Provider(prefix, ".", func(s string) string {
+		if strings.HasPrefix(s, EnvPrefix+"_SCHEDULER__") || s == EnvPrefix+"_SCHEDULER" {
+			return ""
+		}
+		trimmed := strings.ToLower(strings.TrimPrefix(s, prefix))
+		trimmed = strings.ReplaceAll(trimmed, "__", ".")
+		trimmed = strings.ReplaceAll(trimmed, "_", "-")
+		return trimmed
+	}), nil)
+}
+
+func setNestedMap(k *koanf.Koanf, prefix string, m map[string]any) {
+	for key, val := range m {
+		full := key
+		if prefix != "" {
+			full = prefix + "." + key
+		}
+		if sub, ok := val.(map[string]any); ok {
+			setNestedMap(k, full, sub)
+			continue
+		}
+		_ = k.Set(full, val)
+	}
 }
 
 // LoadConfig reads the config file if present: path, or config.yaml in the config directory
-// when path is empty. The file's scheduler: section is the scheduler's; nothing here reads it.
+// when path is empty. The file's scheduler: section is ignored so VM keys stay isolated.
 func LoadConfig(path string) error {
-	if path != "" {
-		viper.SetConfigFile(path)
+	target := path
+	if target == "" && GlobalPaths != nil {
+		target = filepath.Join(GlobalPaths.ConfigDir, ConfigFileName+"."+ConfigType)
 	}
-	if err := viper.ReadInConfig(); err != nil {
-		var notFound viper.ConfigFileNotFoundError
-		if errors.As(err, &notFound) || errors.Is(err, fs.ErrNotExist) {
-			return nil
+
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+
+	kInst = koanf.New(".")
+	applyDefaultsLocked(kInst)
+
+	if target != "" {
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return fmt.Errorf("read config: %w", err)
+			}
+		} else {
+			parsed, err := yaml.Parser().Unmarshal(raw)
+			if err != nil {
+				return fmt.Errorf("read config: %w", err)
+			}
+			delete(parsed, "scheduler")
+			setNestedMap(kInst, "", parsed)
 		}
-		return fmt.Errorf("read config: %w", err)
+	}
+
+	if err := loadEnvLocked(kInst); err != nil {
+		return fmt.Errorf("read config env: %w", err)
 	}
 	return nil
 }
 
-// BindFlags binds cobra flags to viper.
+// BindFlags registers a cobra/pflag FlagSet so explicitly changed CLI flags override config/env.
 func BindFlags(flags *pflag.FlagSet) error {
-	flagsToBind := []string{"log-level"}
-	for _, name := range flagsToBind {
-		if err := viper.BindPFlag(name, flags.Lookup(name)); err != nil {
-			return fmt.Errorf("bind flag %s: %w", name, err)
+	if flags == nil {
+		return nil
+	}
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	for _, existing := range flagSets {
+		if existing == flags {
+			return nil
 		}
+	}
+	flagSets = append(flagSets, flags)
+	return nil
+}
+
+// BindFlag preserves single-flag binding ergonomics (equivalent to registering its FlagSet).
+func BindFlag(flag *pflag.Flag) error {
+	if flag == nil {
+		return nil
+	}
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	fs := pflag.NewFlagSet("single", pflag.ContinueOnError)
+	fs.AddFlag(flag)
+	flagSets = append(flagSets, fs)
+	return nil
+}
+
+func changedFlagLocked(key string) (*pflag.Flag, bool) {
+	for i := len(flagSets) - 1; i >= 0; i-- {
+		if f := flagSets[i].Lookup(key); f != nil && f.Changed {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+// GetString returns the effective string value for key.
+func GetString(key string) string {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if f, ok := changedFlagLocked(key); ok {
+		return f.Value.String()
+	}
+	return kInst.String(key)
+}
+
+// GetBool returns the effective bool value for key.
+func GetBool(key string) bool {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if f, ok := changedFlagLocked(key); ok {
+		v, err := strconv.ParseBool(f.Value.String())
+		if err == nil {
+			return v
+		}
+	}
+	return kInst.Bool(key)
+}
+
+// GetInt returns the effective int value for key.
+func GetInt(key string) int {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if f, ok := changedFlagLocked(key); ok {
+		v, err := strconv.Atoi(f.Value.String())
+		if err == nil {
+			return v
+		}
+	}
+	return kInst.Int(key)
+}
+
+// GetDuration returns the effective time.Duration value for key.
+func GetDuration(key string) time.Duration {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if f, ok := changedFlagLocked(key); ok {
+		if d, err := time.ParseDuration(f.Value.String()); err == nil {
+			return d
+		}
+	}
+	return kInst.Duration(key)
+}
+
+// GetStringSlice returns the effective []string value for key.
+func GetStringSlice(key string) []string {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if f, ok := changedFlagLocked(key); ok {
+		raw := strings.Trim(f.Value.String(), "[]")
+		if raw == "" {
+			return nil
+		}
+		parts := strings.Split(raw, ",")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		return parts
+	}
+	if s := kInst.Strings(key); len(s) > 0 {
+		return s
+	}
+	if raw := strings.TrimSpace(kInst.String(key)); raw != "" {
+		parts := strings.Split(raw, ",")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		return parts
 	}
 	return nil
 }

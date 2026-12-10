@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/Work-Fort/Nexus/internal/config"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 func newImportCmd() *cobra.Command {
@@ -19,7 +19,7 @@ func newImportCmd() *cobra.Command {
 		Short: "Import a VM from a backup archive",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			addr := viper.GetString("listen")
+			addr := config.GetString("listen")
 			archivePath := args[0]
 
 			f, err := os.Open(archivePath)

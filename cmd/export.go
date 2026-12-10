@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"os"
 
+	"github.com/Work-Fort/Nexus/internal/config"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 func newExportCmd() *cobra.Command {
@@ -21,7 +21,7 @@ func newExportCmd() *cobra.Command {
 		Short: "Export a VM as a backup archive",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			addr := viper.GetString("listen")
+			addr := config.GetString("listen")
 			vmRef := args[0]
 
 			u := fmt.Sprintf("http://%s/v1/vms/%s/export?include_devices=%t",

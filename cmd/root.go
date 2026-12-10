@@ -9,7 +9,6 @@ import (
 
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	"github.com/Work-Fort/Nexus/internal/config"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
@@ -33,14 +32,14 @@ var rootCmd = &cobra.Command{
 		if err := config.LoadConfig(sched.ConfigPath()); err != nil {
 			return err
 		}
-		if cmd.Name() == "daemon" && !viper.GetBool("vm-enabled") {
+		if cmd.Name() == "daemon" && !config.GetBool("vm-enabled") {
 			return nil // the VM service is off: it gets no directories and no log file
 		}
 		if err := config.InitDirs(); err != nil {
 			return err
 		}
 
-		ll := viper.GetString("log-level")
+		ll := config.GetString("log-level")
 		if ll == "disabled" {
 			log.SetOutput(io.Discard)
 			return nil
@@ -88,7 +87,7 @@ func Execute() {
 }
 
 func init() {
-	config.InitViper()
+	config.Init()
 
 	// No -l: on the scheduler's commands -l is --selector.
 	rootCmd.PersistentFlags().String("log-level", "debug", "VM service log level: disabled, debug, info, warn, error")

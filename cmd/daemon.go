@@ -33,7 +33,6 @@ import (
 	"github.com/Work-Fort/Scope/go/frontend"
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 func newDaemonCmd() *cobra.Command {
@@ -65,7 +64,7 @@ service's, except --scheduler-listen. SIGINT or SIGTERM, or "nexus daemon stop",
 // runDaemon runs the enabled halves in this process until a signal, "nexus daemon stop", or a
 // failure of either: the first half to end stops the other.
 func runDaemon(schedulerListen string) error {
-	vmOn := viper.GetBool("vm-enabled")
+	vmOn := config.GetBool("vm-enabled")
 	schedOn, err := sched.LoadDaemon(schedulerListen)
 	if err != nil {
 		return err
@@ -124,13 +123,13 @@ func runDaemon(schedulerListen string) error {
 
 // runVMService runs the VM service until ctx ends. ready is closed once it listens.
 func runVMService(ctx context.Context, ready chan<- struct{}) error {
-	addr := viper.GetString("listen")
-	dsn := viper.GetString("db")
+	addr := config.GetString("listen")
+	dsn := config.GetString("db")
 	if dsn == "" {
 		dsn = filepath.Join(config.GlobalPaths.StateDir, "nexus.db")
 	}
-	socketPath := viper.GetString("containerd-socket")
-	namespace := viper.GetString("namespace")
+	socketPath := config.GetString("containerd-socket")
+	namespace := config.GetString("namespace")
 
 	store, err := infra.Open(dsn)
 	if err != nil {
@@ -139,8 +138,8 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	}
 	defer store.Close()
 
-	snapshotter := viper.GetString("snapshotter")
-	quotaHelper := viper.GetString("quota-helper")
+	snapshotter := config.GetString("snapshotter")
+	quotaHelper := config.GetString("quota-helper")
 	if quotaHelper != "" {
 		if resolved, err := exec.LookPath(quotaHelper); err != nil {
 			log.Warn("quota helper not found, root_size quota disabled", "helper", quotaHelper)
@@ -149,7 +148,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 			quotaHelper = resolved
 		}
 	}
-	btrfsHelper := viper.GetString("btrfs-helper")
+	btrfsHelper := config.GetString("btrfs-helper")
 	if btrfsHelper != "" {
 		if resolved, err := exec.LookPath(btrfsHelper); err != nil {
 			log.Warn("btrfs helper not found, export/import will use direct btrfs calls", "helper", btrfsHelper)
@@ -167,13 +166,13 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	defer runtime.Close()
 
 	var network domain.Network
-	if viper.GetBool("network-enabled") {
+	if config.GetBool("network-enabled") {
 		cniCfg := cni.Config{
-			BinDir:     viper.GetString("cni-bin-dir"),
-			Subnet:     viper.GetString("network-subnet"),
-			BridgeName: viper.GetString("bridge-name"),
-			HelperBin:  viper.GetString("netns-helper"),
-			CNIExecBin: viper.GetString("cni-exec-bin"),
+			BinDir:     config.GetString("cni-bin-dir"),
+			Subnet:     config.GetString("network-subnet"),
+			BridgeName: config.GetString("bridge-name"),
+			HelperBin:  config.GetString("netns-helper"),
+			CNIExecBin: config.GetString("cni-exec-bin"),
 		}
 		cniNet, err := cni.New(cniCfg)
 		if err != nil {
@@ -190,8 +189,8 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	var dnsProcess *dns.Manager // non-nil when CoreDNS needs starting
 	var dnsLoopback string      // loopback IP for host DNS
 	var dnsDomains []string     // domains to register with resolved
-	if viper.GetBool("network-enabled") && viper.GetBool("dns-enabled") {
-		gatewayIP, err := cni.GatewayIP(viper.GetString("network-subnet"))
+	if config.GetBool("network-enabled") && config.GetBool("dns-enabled") {
+		gatewayIP, err := cni.GatewayIP(config.GetString("network-subnet"))
 		if err != nil {
 			return fmt.Errorf("derive gateway IP: %w", err)
 		}
@@ -201,7 +200,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 			runtimeDir = fmt.Sprintf("/tmp/nexus-dns-%d", os.Getuid())
 		}
 
-		dnsHelper := viper.GetString("dns-helper")
+		dnsHelper := config.GetString("dns-helper")
 		if dnsHelper != "" {
 			if resolved, err := exec.LookPath(dnsHelper); err != nil {
 				log.Warn("dns helper not found, CoreDNS may fail to bind port 53", "helper", dnsHelper)
@@ -212,7 +211,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		}
 
 		// Parse DNS domains — ensure "nexus" is always present.
-		for _, d := range strings.Split(viper.GetString("dns-domains"), ",") {
+		for _, d := range strings.Split(config.GetString("dns-domains"), ",") {
 			if d = strings.TrimSpace(d); d != "" {
 				dnsDomains = append(dnsDomains, d)
 			}
@@ -228,10 +227,10 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 			dnsDomains = append([]string{"nexus"}, dnsDomains...)
 		}
 
-		dnsLoopback = viper.GetString("dns-loopback")
+		dnsLoopback = config.GetString("dns-loopback")
 
 		dm, err := dns.New(dns.Config{
-			CoreDNSBin: viper.GetString("coredns-bin"),
+			CoreDNSBin: config.GetString("coredns-bin"),
 			DNSHelper:  dnsHelper,
 			GatewayIP:  gatewayIP,
 			LoopbackIP: dnsLoopback,
@@ -256,7 +255,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		defer logFile.Close()
 	}
 
-	nodeExporterPath := viper.GetString("node-exporter-path")
+	nodeExporterPath := config.GetString("node-exporter-path")
 	if nodeExporterPath != "" {
 		if resolved, err := exec.LookPath(nodeExporterPath); err != nil {
 			log.Warn("node_exporter not found, metrics disabled", "path", nodeExporterPath)
@@ -268,19 +267,19 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 
 	var svcOpts []func(*app.VMService)
 	svcOpts = append(svcOpts, app.WithConfig(app.VMServiceConfig{
-		DefaultImage:       viper.GetString("agent-image"),
-		DefaultRuntime:     viper.GetString("runtime"),
-		NetworkAutoMigrate: viper.GetBool("network-auto-migrate"),
+		DefaultImage:       config.GetString("agent-image"),
+		DefaultRuntime:     config.GetString("runtime"),
+		NetworkAutoMigrate: config.GetBool("network-auto-migrate"),
 		Metrics: app.MetricsConfig{
 			NodeExporterPath: nodeExporterPath,
-			ListenPort:       viper.GetInt("metrics.listen-port"),
-			Collectors:       viper.GetStringSlice("metrics.collectors"),
+			ListenPort:       config.GetInt("metrics.listen-port"),
+			Collectors:       config.GetStringSlice("metrics.collectors"),
 		},
 	}))
 
 	svcOpts = append(svcOpts, app.WithDNS(dnsManager))
 
-	drivesDir := viper.GetString("drives-dir")
+	drivesDir := config.GetString("drives-dir")
 	if drivesDir == "" {
 		drivesDir = filepath.Join(config.GlobalPaths.StateDir, "drives")
 	}
@@ -306,7 +305,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	svcOpts = append(svcOpts, app.WithTemplateStore(store))
 	svcOpts = append(svcOpts, app.WithSnapshotStore(store))
 
-	kataKernelVersion := viper.GetString("kata-kernel-version")
+	kataKernelVersion := config.GetString("kata-kernel-version")
 	var healthChecks []app.HealthCheck
 	healthChecks = append(healthChecks, app.NewContainerdCheck(runtime, 15*time.Second))
 	healthChecks = append(healthChecks, app.NewDiskSpaceCheck(
@@ -320,7 +319,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	}
 	if dnsLoopback != "" {
 		healthChecks = append(healthChecks, app.NewResolvedDNSCheck(
-			&resolved.Ops{Ifname: viper.GetString("bridge-name"), Loopback: dnsLoopback, Domains: dnsDomains},
+			&resolved.Ops{Ifname: config.GetString("bridge-name"), Loopback: dnsLoopback, Domains: dnsDomains},
 			30*time.Second,
 		))
 	}
@@ -350,7 +349,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		// Best-effort: register split DNS with systemd-resolved
 		// so the host can resolve *.nexus (and vanity domains).
 		if dnsLoopback != "" {
-			bridgeName := viper.GetString("bridge-name")
+			bridgeName := config.GetString("bridge-name")
 			if err := resolved.Register(bridgeName, dnsLoopback, dnsDomains); err != nil {
 				log.Warn("host dns: could not register with resolved", "err", err)
 			} else {
@@ -380,7 +379,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		WSPaths: []string{"/v1/vms/{id}/console"},
 	}
 
-	uiDir := viper.GetString("ui-dir")
+	uiDir := config.GetString("ui-dir")
 	if uiDir != "" {
 		mux.Handle("/ui/", frontend.Handler(os.DirFS(uiDir), uiManifest))
 		log.Info("ui enabled", "source", "disk", "dir", uiDir)
@@ -468,9 +467,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("network-auto-migrate", true, "Auto-rebuild network namespaces when CNI config changes")
 	cmd.Flags().String("ui-dir", "", "Serve UI from disk (dev mode)")
 
-	for _, name := range []string{"vm-enabled", "db", "listen", "containerd-socket", "namespace", "runtime", "agent-image", "cni-bin-dir", "network-subnet", "bridge-name", "network-enabled", "netns-helper", "cni-exec-bin", "snapshotter", "drives-dir", "quota-helper", "btrfs-helper", "dns-enabled", "coredns-bin", "dns-helper", "dns-loopback", "dns-domains", "node-exporter-path", "kata-kernel-version", "network-auto-migrate", "ui-dir"} {
-		if err := viper.BindPFlag(name, cmd.Flags().Lookup(name)); err != nil {
-			panic(fmt.Sprintf("bind flag %s: %v", name, err))
-		}
+	if err := config.BindFlags(cmd.Flags()); err != nil {
+		panic(fmt.Sprintf("bind vm flags: %v", err))
 	}
 }
