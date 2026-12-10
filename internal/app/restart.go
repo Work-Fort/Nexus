@@ -175,19 +175,23 @@ func (s *VMService) Shutdown(ctx context.Context) {
 		return
 	}
 
-	var stopped int
+	var stopped, failed int
 	for _, vm := range vms {
 		if vm.State != domain.VMStateRunning {
 			continue
 		}
 		if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+			failed++
 			log.Warn("shutdown: stop vm", "id", vm.ID, "name", vm.Name, "err", err)
-		} else {
-			stopped++
+			continue
+		}
+		stopped++
+		if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
+			log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
 		}
 	}
-	if stopped > 0 {
-		log.Info("shutdown: stopped running vms", "count", stopped)
+	if stopped > 0 || failed > 0 {
+		log.Info("shutdown: finished stopping running vms", "stopped", stopped, "failed", failed)
 	}
 }
 

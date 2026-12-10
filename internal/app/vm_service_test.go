@@ -21,6 +21,7 @@ import (
 // --- mock VMStore ---
 
 type mockStore struct {
+	mu  sync.RWMutex
 	vms map[string]*domain.VM
 }
 
@@ -28,52 +29,79 @@ func newMockStore() *mockStore {
 	return &mockStore{vms: make(map[string]*domain.VM)}
 }
 
+func cloneMockVM(vm *domain.VM) *domain.VM {
+	if vm == nil {
+		return nil
+	}
+	cp := *vm
+	if vm.Tags != nil {
+		cp.Tags = append([]string(nil), vm.Tags...)
+	}
+	if vm.Env != nil {
+		cp.Env = make(map[string]string, len(vm.Env))
+		for k, v := range vm.Env {
+			cp.Env[k] = v
+		}
+	}
+	return &cp
+}
+
 func (m *mockStore) Create(_ context.Context, vm *domain.VM) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, ok := m.vms[vm.ID]; ok {
 		return domain.ErrAlreadyExists
 	}
-	m.vms[vm.ID] = vm
+	m.vms[vm.ID] = cloneMockVM(vm)
 	return nil
 }
 
 func (m *mockStore) Get(_ context.Context, id string) (*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	return vm, nil
+	return cloneMockVM(vm), nil
 }
 
 func (m *mockStore) GetByName(_ context.Context, name string) (*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	for _, vm := range m.vms {
 		if vm.Name == name {
-			return vm, nil
+			return cloneMockVM(vm), nil
 		}
 	}
 	return nil, domain.ErrNotFound
 }
 
 func (m *mockStore) Resolve(_ context.Context, ref string) (*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	// Try by ID first
 	if vm, ok := m.vms[ref]; ok {
-		return vm, nil
+		return cloneMockVM(vm), nil
 	}
 	// Fall back to name
 	for _, vm := range m.vms {
 		if vm.Name == ref {
-			return vm, nil
+			return cloneMockVM(vm), nil
 		}
 	}
 	return nil, domain.ErrNotFound
 }
 
 func (m *mockStore) List(_ context.Context, filter domain.VMFilter) ([]*domain.VM, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var result []*domain.VM
 	for _, vm := range m.vms {
 		if len(filter.Tags) > 0 && !matchTags(vm.Tags, filter.Tags, filter.TagMatch) {
 			continue
 		}
-		result = append(result, vm)
+		result = append(result, cloneMockVM(vm))
 	}
 	return result, nil
 }
@@ -106,15 +134,19 @@ func matchTags(vmTags, filterTags []string, mode string) bool {
 }
 
 func (m *mockStore) SetTags(_ context.Context, vmID string, tags []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[vmID]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.Tags = tags
+	vm.Tags = append([]string(nil), tags...)
 	return nil
 }
 
 func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMState, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -130,6 +162,8 @@ func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMSta
 }
 
 func (m *mockStore) UpdateRootSize(_ context.Context, id string, rootSize int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -139,6 +173,8 @@ func (m *mockStore) UpdateRootSize(_ context.Context, id string, rootSize int64)
 }
 
 func (m *mockStore) UpdateRestartPolicy(_ context.Context, id string, policy domain.RestartPolicy, strategy domain.RestartStrategy) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -149,6 +185,8 @@ func (m *mockStore) UpdateRestartPolicy(_ context.Context, id string, policy dom
 }
 
 func (m *mockStore) UpdateShell(_ context.Context, id, shell string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -158,6 +196,8 @@ func (m *mockStore) UpdateShell(_ context.Context, id, shell string) error {
 }
 
 func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -171,15 +211,23 @@ func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath 
 func (m *mockStore) UpdateImage(_ context.Context, _, _ string) error { return nil }
 
 func (m *mockStore) UpdateEnv(_ context.Context, id string, env map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.Env = env
+	cp := make(map[string]string, len(env))
+	for k, v := range env {
+		cp[k] = v
+	}
+	vm.Env = cp
 	return nil
 }
 
 func (m *mockStore) Delete(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.vms, id)
 	return nil
 }
@@ -198,14 +246,16 @@ type mockRuntime struct {
 	execCalled   bool
 	lastExecCmd  []string
 	allExecCmds  [][]string
-	execSignal   chan struct{} // closed on each exec call
-	stopCalls    []string      // IDs passed to Stop
+	execSignal   chan struct{}    // closed on each exec call
+	stopCalls    []string         // IDs passed to Stop
+	stopErrs     map[string]error // optional per-ID error from Stop
 }
 
 func newMockRuntime() *mockRuntime {
 	return &mockRuntime{
 		containers: make(map[string]bool),
 		execResult: &domain.ExecResult{ExitCode: 0, Stdout: "ok\n"},
+		stopErrs:   make(map[string]error),
 	}
 }
 
@@ -214,6 +264,8 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	for _, opt := range opts {
 		opt(cfg)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.lastMounts = cfg.Mounts
 	m.lastHostname = cfg.Hostname
 	m.initScript = cfg.InitScriptPath
@@ -222,17 +274,26 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 }
 
 func (m *mockRuntime) Start(_ context.Context, id string, _ ...domain.CreateOpt) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.containers[id] = true
 	return nil
 }
 
 func (m *mockRuntime) Stop(_ context.Context, id string) error {
-	m.containers[id] = false
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.stopCalls = append(m.stopCalls, id)
+	if err := m.stopErrs[id]; err != nil {
+		return err
+	}
+	m.containers[id] = false
 	return nil
 }
 
 func (m *mockRuntime) Delete(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.containers, id)
 	return nil
 }
@@ -2024,8 +2085,10 @@ func TestStartVM_AutoSyncShell(t *testing.T) {
 		vm := &domain.VM{
 			ID: "vm-1", Name: "test", State: domain.VMStateStopped,
 		}
-		store.vms[vm.ID] = vm
+		_ = store.Create(context.Background(), vm)
+		rt.mu.Lock()
 		rt.containers[vm.ID] = false
+		rt.mu.Unlock()
 
 		if err := svc.StartVM(context.Background(), "vm-1"); err != nil {
 			t.Fatalf("StartVM: %v", err)
@@ -2034,7 +2097,10 @@ func TestStartVM_AutoSyncShell(t *testing.T) {
 		// Auto-sync runs in a goroutine; give it a moment.
 		time.Sleep(100 * time.Millisecond)
 
-		got := store.vms["vm-1"]
+		got, err := store.Get(context.Background(), "vm-1")
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
 		if got.Shell != "/bin/bash" {
 			t.Errorf("Shell = %q, want /bin/bash", got.Shell)
 		}
@@ -2053,8 +2119,10 @@ func TestStartVM_AutoSyncShell(t *testing.T) {
 			ID: "vm-1", Name: "test", State: domain.VMStateStopped,
 			Shell: "/bin/bash",
 		}
-		store.vms[vm.ID] = vm
+		_ = store.Create(context.Background(), vm)
+		rt.mu.Lock()
 		rt.containers[vm.ID] = false
+		rt.mu.Unlock()
 
 		if err := svc.StartVM(context.Background(), "vm-1"); err != nil {
 			t.Fatalf("StartVM: %v", err)
@@ -2062,7 +2130,10 @@ func TestStartVM_AutoSyncShell(t *testing.T) {
 
 		time.Sleep(100 * time.Millisecond)
 
-		got := store.vms["vm-1"]
+		got, err := store.Get(context.Background(), "vm-1")
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
 		if got.Shell != "/bin/bash" {
 			t.Errorf("Shell = %q, want /bin/bash (unchanged)", got.Shell)
 		}
@@ -2471,16 +2542,72 @@ func TestShutdown_StopsRunningVMs(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
+	rt.mu.Lock()
 	rt.stopCalls = nil // reset after StartVM's implicit stop
+	rt.mu.Unlock()
 
 	svc.Shutdown(ctx)
 
-	// Should have stopped the running VM only.
-	if len(rt.stopCalls) != 1 {
-		t.Fatalf("expected 1 stop call, got %d: %v", len(rt.stopCalls), rt.stopCalls)
+	// Should have stopped the running VM only and updated its persisted state.
+	rt.mu.Lock()
+	stopCalls := append([]string(nil), rt.stopCalls...)
+	rt.mu.Unlock()
+	if len(stopCalls) != 1 {
+		t.Fatalf("expected 1 stop call, got %d: %v", len(stopCalls), stopCalls)
 	}
-	if rt.stopCalls[0] != vm1.ID {
-		t.Errorf("stopped wrong VM: got %s, want %s", rt.stopCalls[0], vm1.ID)
+	if stopCalls[0] != vm1.ID {
+		t.Errorf("stopped wrong VM: got %s, want %s", stopCalls[0], vm1.ID)
+	}
+	got, err := store.Get(ctx, vm1.ID)
+	if err != nil {
+		t.Fatalf("get vm1: %v", err)
+	}
+	if got.State != domain.VMStateStopped {
+		t.Errorf("vm1 state = %s, want %s", got.State, domain.VMStateStopped)
+	}
+}
+
+func TestShutdown_ContinuesAfterStopError(t *testing.T) {
+	store := newMockStore()
+	rt := newMockRuntime()
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
+	ctx := context.Background()
+
+	vm1, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "fail-stop-vm", Tags: []string{"agent"}})
+	if err != nil {
+		t.Fatalf("create vm1: %v", err)
+	}
+	if err := svc.StartVM(ctx, vm1.ID); err != nil {
+		t.Fatalf("start vm1: %v", err)
+	}
+	vm2, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "ok-stop-vm", Tags: []string{"agent"}})
+	if err != nil {
+		t.Fatalf("create vm2: %v", err)
+	}
+	if err := svc.StartVM(ctx, vm2.ID); err != nil {
+		t.Fatalf("start vm2: %v", err)
+	}
+
+	rt.mu.Lock()
+	rt.stopCalls = nil
+	rt.stopErrs[vm1.ID] = errors.New("containerd stop failed")
+	rt.mu.Unlock()
+
+	svc.Shutdown(ctx)
+
+	rt.mu.Lock()
+	stopCalls := append([]string(nil), rt.stopCalls...)
+	rt.mu.Unlock()
+	if len(stopCalls) != 2 {
+		t.Fatalf("expected 2 stop attempts, got %d: %v", len(stopCalls), stopCalls)
+	}
+	got1, _ := store.Get(ctx, vm1.ID)
+	got2, _ := store.Get(ctx, vm2.ID)
+	if got1.State != domain.VMStateRunning {
+		t.Errorf("failed stop vm1 state = %s, want running", got1.State)
+	}
+	if got2.State != domain.VMStateStopped {
+		t.Errorf("succeeded stop vm2 state = %s, want stopped", got2.State)
 	}
 }
 
