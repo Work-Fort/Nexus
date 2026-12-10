@@ -133,3 +133,42 @@ func TestClusterLinksConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterLinksConfig_StableRDMAFieldsAndValidation(t *testing.T) {
+	extra := `
+  links:
+    - machines: [head-box, m1]
+      links:
+        - name: usb4
+          addresses: [10.0.9.1, 10.0.9.2]
+          subnet: 10.0.9.0/24
+          macs: ["02:00:00:00:00:01", "02:00:00:00:00:02"]
+          rdma_pci_addrs: ["0000:c6:00.5", "0000:c6:00.6"]
+          rdma_node_guids: ["aaaa:bbbb:cccc:dddd", "1111:2222:3333:4444"]
+          health: healthy
+          rdma_gbps: 24.8
+`
+	c := validCfg(load(t, clusterDoc+extra))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatalf("valid RDMA link config: %v", err)
+	}
+	l := c.Policy().Cluster.Links[0].Links[0]
+	if l.Subnet != "10.0.9.0/24" || l.RDMAPCIAddrs[1] != "0000:c6:00.6" || l.RDMANodeGUIDs[0] != "aaaa:bbbb:cccc:dddd" || l.Health != "healthy" {
+		t.Fatalf("unexpected parsed ClusterLink: %+v", l)
+	}
+
+	badSubnet := clusterDoc + strings.Replace(extra, "10.0.9.0/24", "not-a-cidr", 1)
+	if err := validCfg(load(t, badSubnet)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), ".subnet") {
+		t.Errorf("expected subnet validation error, got %v", err)
+	}
+
+	badHealth := clusterDoc + strings.Replace(extra, "health: healthy", "health: flaky", 1)
+	if err := validCfg(load(t, badHealth)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), ".health") {
+		t.Errorf("expected health validation error, got %v", err)
+	}
+
+	badGUIDs := clusterDoc + strings.Replace(extra, `["aaaa:bbbb:cccc:dddd", "1111:2222:3333:4444"]`, `["aaaa:bbbb:cccc:dddd"]`, 1)
+	if err := validCfg(load(t, badGUIDs)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), ".rdma_node_guids") {
+		t.Errorf("expected rdma_node_guids validation error, got %v", err)
+	}
+}

@@ -25,14 +25,33 @@ type ClusterPair struct {
 }
 
 // ClusterLink is one link of a pair: the address of each end on it (in the order of the pair's
-// machines), its rails, and what was measured on it (nil: not measured).
+// machines), optional stable fabric identifiers (subnet, MACs, RDMA PCI addresses, RDMA node
+// GUIDs), health state, its rails, and what was measured on it (nil: not measured).
 type ClusterLink struct {
-	Name       string    `json:"name,omitempty"`
-	Addresses  [2]string `json:"addresses"`
-	Rails      int       `json:"rails"`
-	RDMAGbps   *float64  `json:"rdma_gbps,omitempty"`
-	IPGbps     *float64  `json:"ip_gbps,omitempty"`
-	MeasuredAt string    `json:"measured_at,omitempty"`
+	Name          string    `json:"name,omitempty"`
+	Addresses     [2]string `json:"addresses"`
+	Subnet        string    `json:"subnet,omitempty"`
+	MACs          [2]string `json:"macs,omitempty"`
+	RDMAPCIAddrs  [2]string `json:"rdma_pci_addrs,omitempty"`
+	RDMANodeGUIDs [2]string `json:"rdma_node_guids,omitempty"`
+	Health        string    `json:"health,omitempty"`
+	Rails         int       `json:"rails"`
+	RDMAGbps      *float64  `json:"rdma_gbps,omitempty"`
+	IPGbps        *float64  `json:"ip_gbps,omitempty"`
+	MeasuredAt    string    `json:"measured_at,omitempty"`
+}
+
+// IsDown reports whether the link is marked down and unusable for traffic.
+func (l ClusterLink) IsDown() bool {
+	return strings.EqualFold(strings.TrimSpace(l.Health), "down")
+}
+
+// IsDegraded reports whether the link is explicitly marked degraded or measured under 10 Gb/s RDMA.
+func (l ClusterLink) IsDegraded() bool {
+	if strings.EqualFold(strings.TrimSpace(l.Health), "degraded") {
+		return true
+	}
+	return l.RDMAGbps != nil && *l.RDMAGbps < 10.0
 }
 
 // Rate is the figure a link is ranked by: its RDMA bandwidth when measured, else its IP
@@ -47,18 +66,29 @@ func (l ClusterLink) Rate() (gbps float64, kind string, ok bool) {
 	return 0, "", false
 }
 
-// LinkPick is the best link from one machine to another: the link, the other machine's address
-// on it, and its rate (Measured false: a link with no number, ranked below any measured one).
+// LinkPick is the best link from one machine to another: the link, both endpoints' addresses and
+// stable RDMA identities, and its rate (Measured false: a link with no number, ranked below any
+// measured one).
 type LinkPick struct {
-	Link     ClusterLink `json:"link"`
-	Address  string      `json:"address"`
-	Gbps     float64     `json:"gbps,omitempty"`
-	Kind     string      `json:"kind,omitempty"`
-	Measured bool        `json:"measured"`
+	Link          ClusterLink `json:"link"`
+	Address       string      `json:"address"`
+	LocalAddress  string      `json:"local_address,omitempty"`
+	LocalPCIAddr  string      `json:"local_pci_addr,omitempty"`
+	LocalNodeGUID string      `json:"local_node_guid,omitempty"`
+	PeerPCIAddr   string      `json:"peer_pci_addr,omitempty"`
+	PeerNodeGUID  string      `json:"peer_node_guid,omitempty"`
+	Gbps          float64     `json:"gbps,omitempty"`
+	Kind          string      `json:"kind,omitempty"`
+	Measured      bool        `json:"measured"`
+	Degraded      bool        `json:"degraded,omitempty"`
 }
 
-// better reports whether p ranks above q: measured above unmeasured, then the higher rate.
+// better reports whether p ranks above q: non-degraded above degraded, measured above unmeasured,
+// then the higher rate.
 func (p LinkPick) better(q LinkPick) bool {
+	if p.Degraded != q.Degraded {
+		return !p.Degraded
+	}
 	if p.Measured != q.Measured {
 		return p.Measured
 	}
@@ -90,17 +120,27 @@ func FmtGbps(g float64) string { return strconv.FormatFloat(math.Round(g*10)/10,
 // it has and how many of them were measured. A pair with no measured link ranks below any pair
 // with one; a pair with some links unmeasured counts the measured ones only (partly measured).
 type PairRate struct {
-	Gbps     float64 `json:"gbps"`
-	Kind     string  `json:"kind,omitempty"`
-	Links    int     `json:"links"`
-	Measured int     `json:"measured"`
+	Gbps         float64 `json:"gbps"`
+	Kind         string  `json:"kind,omitempty"`
+	Links        int     `json:"links"`
+	HealthyLinks int     `json:"healthy_links,omitempty"`
+	Measured     int     `json:"measured"`
+	Degraded     bool    `json:"degraded,omitempty"`
 }
 
-// PairRateOf is the rate of a pair's links.
+// PairRateOf is the rate of a pair's active (non-down) links.
 func PairRateOf(p ClusterPair) PairRate {
 	r := PairRate{Links: len(p.Links)}
 	rdma, ip := false, false
+	active := 0
 	for _, l := range p.Links {
+		if l.IsDown() {
+			continue
+		}
+		active++
+		if !l.IsDegraded() {
+			r.HealthyLinks++
+		}
 		g, kind, ok := l.Rate()
 		if !ok {
 			continue
@@ -108,6 +148,9 @@ func PairRateOf(p ClusterPair) PairRate {
 		r.Gbps += g
 		r.Measured++
 		rdma, ip = rdma || kind == "rdma", ip || kind == "ip"
+	}
+	if active > 0 && r.HealthyLinks == 0 {
+		r.Degraded = true
 	}
 	switch {
 	case rdma && ip:
@@ -120,8 +163,12 @@ func PairRateOf(p ClusterPair) PairRate {
 	return r
 }
 
-// better reports whether r ranks above q: measured above unmeasured, then the higher sum.
+// better reports whether r ranks above q: non-degraded above degraded, measured above
+// unmeasured, then the higher sum.
 func (r PairRate) better(q PairRate) bool {
+	if r.Degraded != q.Degraded {
+		return !r.Degraded
+	}
 	if (r.Measured > 0) != (q.Measured > 0) {
 		return r.Measured > 0
 	}
@@ -158,25 +205,42 @@ func PairOf(pairs []ClusterPair, a, b string) (ClusterPair, bool) {
 	return ClusterPair{}, false
 }
 
-// BestLink is the best link between from and to in pairs, with to's address on it; the first
-// of equal links in the configuration wins. ok is false when the two have no link.
+// BestLink is the best active (non-down) link between from and to in pairs, with both ends'
+// addresses and stable RDMA PCI/GUID identifiers; the first of equal links in the
+// configuration wins. ok is false when the two have no active link.
 func BestLink(pairs []ClusterPair, from, to string) (LinkPick, bool) {
 	var best LinkPick
 	found := false
 	for _, p := range pairs {
 		end := -1
+		localEnd := -1
 		switch {
 		case p.Machines[0] == from && p.Machines[1] == to:
-			end = 1
+			localEnd, end = 0, 1
 		case p.Machines[1] == from && p.Machines[0] == to:
-			end = 0
+			localEnd, end = 1, 0
 		}
 		if end < 0 {
 			continue
 		}
 		for _, l := range p.Links {
+			if l.IsDown() {
+				continue
+			}
 			g, kind, ok := l.Rate()
-			pick := LinkPick{Link: l, Address: l.Addresses[end], Gbps: g, Kind: kind, Measured: ok}
+			pick := LinkPick{
+				Link:          l,
+				Address:       l.Addresses[end],
+				LocalAddress:  l.Addresses[localEnd],
+				LocalPCIAddr:  l.RDMAPCIAddrs[localEnd],
+				LocalNodeGUID: l.RDMANodeGUIDs[localEnd],
+				PeerPCIAddr:   l.RDMAPCIAddrs[end],
+				PeerNodeGUID:  l.RDMANodeGUIDs[end],
+				Gbps:          g,
+				Kind:          kind,
+				Measured:      ok,
+				Degraded:      l.IsDegraded(),
+			}
 			if !found || pick.better(best) {
 				best, found = pick, true
 			}
@@ -210,12 +274,13 @@ type ClusterPick struct {
 func ChooseClusterMembers(head string, cands []MemberCandidate, pairs []ClusterPair, n int) (pick ClusterPick, waiting string) {
 	k := n - 1
 	type linked struct {
-		name string
-		rate PairRate
+		name  string
+		rate  PairRate
+		order int
 	}
 	var ok []linked
 	var why []string
-	for _, c := range cands {
+	for idx, c := range cands {
 		if c.Name == head {
 			continue
 		}
@@ -228,7 +293,7 @@ func ChooseClusterMembers(head string, cands []MemberCandidate, pairs []ClusterP
 			continue
 		}
 		if len(pairs) == 0 {
-			ok = append(ok, linked{name: c.Name})
+			ok = append(ok, linked{name: c.Name, order: idx})
 			continue
 		}
 		p, found := PairOf(pairs, head, c.Name)
@@ -236,13 +301,77 @@ func ChooseClusterMembers(head string, cands []MemberCandidate, pairs []ClusterP
 			why = append(why, c.Name+" has no link to "+head)
 			continue
 		}
-		ok = append(ok, linked{c.Name, PairRateOf(p)})
+		rate := PairRateOf(p)
+		hasActive := false
+		for _, l := range p.Links {
+			if !l.IsDown() {
+				hasActive = true
+				break
+			}
+		}
+		if !hasActive {
+			why = append(why, c.Name+" links to "+head+" are down")
+			continue
+		}
+		ok = append(ok, linked{c.Name, rate, idx})
 	}
 	if len(ok) < k {
 		return ClusterPick{}, fmt.Sprintf("no %d machines with links to %s answer now (%d of %d members can be held): %s", n, head, len(ok), k, strings.Join(why, "; "))
 	}
 	sort.SliceStable(ok, func(a, b int) bool { return ok[a].rate.better(ok[b].rate) })
-	ok = ok[:max(k, 0)]
+	chosen := ok[:max(k, 0)]
+	if k > 1 && len(ok) > k && len(pairs) > 0 {
+		bestStart := 0
+		nonDegraded := func(win []linked) int {
+			cnt := 0
+			for _, x := range win {
+				if !x.rate.Degraded {
+					cnt++
+				}
+			}
+			return cnt
+		}
+		spread := func(win []linked) float64 {
+			return win[0].rate.Gbps - win[len(win)-1].rate.Gbps
+		}
+		sumGbps := func(win []linked) float64 {
+			var s float64
+			for _, x := range win {
+				s += x.rate.Gbps
+			}
+			return s
+		}
+		bestWin := ok[0:k]
+		for start := 1; start+k <= len(ok); start++ {
+			cand := ok[start : start+k]
+			ndBest, ndCand := nonDegraded(bestWin), nonDegraded(cand)
+			if ndCand != ndBest {
+				if ndCand > ndBest {
+					bestStart, bestWin = start, cand
+				}
+				continue
+			}
+			botBest, botCand := bestWin[k-1].rate, cand[k-1].rate
+			if botCand.better(botBest) {
+				bestStart, bestWin = start, cand
+				continue
+			}
+			if botBest.better(botCand) {
+				continue
+			}
+			// Uniformity tie-breaker: equal bottleneck prefers the tightest spread (uniform links).
+			spBest, spCand := spread(bestWin), spread(cand)
+			if spCand < spBest-1e-9 {
+				bestStart, bestWin = start, cand
+				continue
+			}
+			if math.Abs(spCand-spBest) <= 1e-9 && sumGbps(cand) > sumGbps(bestWin) {
+				bestStart, bestWin = start, cand
+			}
+		}
+		chosen = ok[bestStart : bestStart+k]
+	}
+	ok = chosen
 	for _, l := range ok {
 		pick.Members = append(pick.Members, l.name)
 	}

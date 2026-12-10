@@ -176,3 +176,56 @@ func TestPairRate(t *testing.T) {
 		t.Errorf("routing: %+v", l)
 	}
 }
+
+func TestClusterLinks_HealthGatingIdentityAndUniformPlacement(t *testing.T) {
+	t.Parallel()
+	// Uniform placement: bottleneck ties at 20 Gb/s -> [20, 20] beats [50, 20].
+	pick, waiting := domain.ChooseClusterMembers("head", up("b", "c", "d"), []domain.ClusterPair{
+		{Machines: [2]string{"head", "b"}, Links: []domain.ClusterLink{link("", "10.0.1.1", "10.0.1.2", gbps(50), nil)}},
+		{Machines: [2]string{"head", "c"}, Links: []domain.ClusterLink{link("", "10.0.2.1", "10.0.2.2", gbps(20), nil)}},
+		{Machines: [2]string{"head", "d"}, Links: []domain.ClusterLink{link("", "10.0.3.1", "10.0.3.2", gbps(20), nil)}},
+	}, 3)
+	if waiting != "" || !reflect.DeepEqual(pick.Members, []string{"c", "d"}) {
+		t.Fatalf("uniform pick = (%v, %q), want [c d]", pick.Members, waiting)
+	}
+
+	// Health gating: down link is skipped, degraded < 10 Gb/s loses to healthy measured link,
+	// and stable RDMA PCI/GUID identities map accurately from either endpoint direction.
+	pairs := []domain.ClusterPair{
+		{
+			Machines: [2]string{"head", "m1"},
+			Links: []domain.ClusterLink{
+				{
+					Name:          "dead-front",
+					Addresses:     [2]string{"10.0.1.1", "10.0.1.2"},
+					Health:        "down",
+					RDMAGbps:      gbps(40),
+					RDMAPCIAddrs:  [2]string{"0000:c6:00.5", "0000:c6:00.5"},
+					RDMANodeGUIDs: [2]string{"aa:bb", "cc:dd"},
+				},
+				{
+					Name:     "slow-rear",
+					Addresses: [2]string{"10.0.2.1", "10.0.2.2"},
+					RDMAGbps: gbps(7.5),
+				},
+				{
+					Name:          "fast-side",
+					Addresses:     [2]string{"10.0.3.1", "10.0.3.2"},
+					Subnet:        "10.0.3.0/24",
+					MACs:          [2]string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
+					RDMAPCIAddrs:  [2]string{"0000:c6:00.6", "0000:c6:00.7"},
+					RDMANodeGUIDs: [2]string{"11:22", "33:44"},
+					RDMAGbps:      gbps(24.8),
+				},
+			},
+		},
+	}
+	best, ok := domain.BestLink(pairs, "head", "m1")
+	if !ok || best.Link.Name != "fast-side" || best.LocalPCIAddr != "0000:c6:00.6" || best.PeerNodeGUID != "33:44" {
+		t.Fatalf("BestLink(head->m1) = %+v, ok=%v", best, ok)
+	}
+	rev, ok := domain.BestLink(pairs, "m1", "head")
+	if !ok || rev.Address != "10.0.3.1" || rev.LocalNodeGUID != "33:44" {
+		t.Fatalf("BestLink(m1->head) = %+v, ok=%v", rev, ok)
+	}
+}

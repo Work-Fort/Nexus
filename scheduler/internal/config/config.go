@@ -636,11 +636,16 @@ type ClusterPairConfig struct {
 // ClusterLinkConfig is one link of a pair: each end's address on it (in the order of the pair's
 // machines), its rails (default 1), and what was measured on it.
 type ClusterLinkConfig struct {
-	Name      string   `koanf:"name"`
-	Addresses []string `koanf:"addresses"`
-	Rails     int      `koanf:"rails"`
-	RDMAGbps  *float64 `koanf:"rdma_gbps"`
-	IPGbps    *float64 `koanf:"ip_gbps"`
+	Name          string   `koanf:"name"`
+	Addresses     []string `koanf:"addresses"`
+	Subnet        string   `koanf:"subnet"`
+	MACs          []string `koanf:"macs"`
+	RDMAPCIAddrs  []string `koanf:"rdma_pci_addrs"`
+	RDMANodeGUIDs []string `koanf:"rdma_node_guids"`
+	Health        string   `koanf:"health"`
+	Rails         int      `koanf:"rails"`
+	RDMAGbps      *float64 `koanf:"rdma_gbps"`
+	IPGbps        *float64 `koanf:"ip_gbps"`
 	// MeasuredAt: a date or a time (YAML may read a bare date as a time).
 	MeasuredAt any `koanf:"measured_at"`
 }
@@ -690,11 +695,22 @@ func (c *Config) ClusterSettings() *domain.ClusterSettings {
 		pair := domain.ClusterPair{Machines: [2]string{pc.Machines[0], pc.Machines[1]}, Links: []domain.ClusterLink{}}
 		for _, lc := range pc.Links {
 			at, _ := lc.measuredAt()
-			l := domain.ClusterLink{Name: lc.Name, Rails: lc.Rails, RDMAGbps: lc.RDMAGbps, IPGbps: lc.IPGbps, MeasuredAt: at}
+			l := domain.ClusterLink{
+				Name:       lc.Name,
+				Subnet:     lc.Subnet,
+				Health:     lc.Health,
+				Rails:      lc.Rails,
+				RDMAGbps:   lc.RDMAGbps,
+				IPGbps:     lc.IPGbps,
+				MeasuredAt: at,
+			}
 			if l.Rails == 0 {
 				l.Rails = 1
 			}
 			copy(l.Addresses[:], lc.Addresses)
+			copy(l.MACs[:], lc.MACs)
+			copy(l.RDMAPCIAddrs[:], lc.RDMAPCIAddrs)
+			copy(l.RDMANodeGUIDs[:], lc.RDMANodeGUIDs)
 			pair.Links = append(pair.Links, l)
 		}
 		out.Links = append(out.Links, pair)
@@ -810,6 +826,25 @@ func (c *Config) validateClusterLinks() error {
 			names[l.Name] = l.Name != ""
 			if _, ok := l.measuredAt(); !ok {
 				return errors.New(lat + ".measured_at: a date (2026-12-06) or a time (2026-12-06T12:55:00Z)")
+			}
+			if l.Subnet != "" {
+				if _, _, err := net.ParseCIDR(l.Subnet); err != nil {
+					return fmt.Errorf("%s.subnet: %w", lat, err)
+				}
+			}
+			for field, pairVals := range map[string][]string{
+				"macs":            l.MACs,
+				"rdma_pci_addrs":  l.RDMAPCIAddrs,
+				"rdma_node_guids": l.RDMANodeGUIDs,
+			} {
+				if len(pairVals) > 0 && (len(pairVals) != 2 || strings.TrimSpace(pairVals[0]) == "" || strings.TrimSpace(pairVals[1]) == "") {
+					return fmt.Errorf("%s.%s: must have 2 non-empty entries (one per machine)", lat, field)
+				}
+			}
+			switch l.Health {
+			case "", "healthy", "degraded", "down":
+			default:
+				return fmt.Errorf("%s.health: must be healthy, degraded, or down", lat)
 			}
 		}
 	}
