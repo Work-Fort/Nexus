@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Command nexus-witness runs a lightweight non-leading Raft witness voter daemon on an Ethernet
+// gateway host so a two-node permanent cluster retains quorum without executing workloads.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+)
+
+func parsePeers(raw string) ([]consensus.PeerConfig, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var out []consensus.PeerConfig
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		parts := strings.Split(entry, "=")
+		if len(parts) < 2 || len(parts) > 3 {
+			return nil, fmt.Errorf("invalid peer %q (expected id=addr[=role])", entry)
+		}
+		role := consensus.RoleVoter
+		if len(parts) == 3 && parts[2] != "" {
+			role = consensus.NodeRole(parts[2])
+			switch role {
+			case consensus.RoleVoter, consensus.RoleWitness, consensus.RoleNonVoter:
+			default:
+				return nil, fmt.Errorf("invalid peer role %q for %s", role, parts[0])
+			}
+		}
+		out = append(out, consensus.PeerConfig{
+			ID:   strings.TrimSpace(parts[0]),
+			Addr: strings.TrimSpace(parts[1]),
+			Role: role,
+		})
+	}
+	return out, nil
+}
+
+func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.Handler, error) {
+	peers, err := parsePeers(peersRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	var statePath string
+	if dataDir != "" {
+		statePath = filepath.Join(dataDir, "raft-witness-state.json")
+	}
+	node, err := consensus.NewRaftNode(consensus.RaftConfig{
+		ID:        id,
+		Role:      consensus.RoleWitness,
+		Peers:     peers,
+		StatePath: statePath,
+		Transport: &consensus.HTTPTransport{},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return node, node.Handler(), nil
+}
+
+func main() {
+	id := flag.String("id", "witness", "Witness node identifier")
+	listen := flag.String("listen", "0.0.0.0:8379", "HTTP listen address")
+	dataDir := flag.String("data-dir", "/var/lib/nexus-witness", "Raft state directory")
+	peersRaw := flag.String("peers", "", "Comma-separated id=http://host:port[=role] entries")
+	flag.Parse()
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	_, handler, err := newWitnessServer(*id, *dataDir, *peersRaw)
+	if err != nil {
+		log.Error("init nexus-witness", "err", err)
+		os.Exit(1)
+	}
+
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	go func() {
+		<-ctx.Done()
+		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	log.Info("starting nexus-witness", "id", *id, "listen", *listen, "role", consensus.RoleWitness)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Error("nexus-witness server failed", "err", err)
+		os.Exit(1)
+	}
+}
