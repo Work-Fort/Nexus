@@ -23,6 +23,8 @@ import (
 	"runtime"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/caps"
 )
 
 func main() {
@@ -34,8 +36,8 @@ func main() {
 	}
 
 	// Raise caps as ambient so the exec'd btrfs binary inherits them.
-	for _, cap := range []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_FOWNER} {
-		if err := raiseAmbientCap(cap); err != nil {
+	for _, capNum := range []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_FOWNER} {
+		if err := caps.RaiseAmbient(capNum); err != nil {
 			fmt.Fprintf(os.Stderr, "nexus-btrfs: raise ambient cap: %v\n", err)
 			os.Exit(1)
 		}
@@ -82,27 +84,4 @@ func execBtrfs(args ...string) {
 		fmt.Fprintf(os.Stderr, "nexus-btrfs: exec btrfs: %v\n", err)
 		os.Exit(1)
 	}
-}
-
-func raiseAmbientCap(cap uintptr) error {
-	var hdr unix.CapUserHeader
-	hdr.Version = unix.LINUX_CAPABILITY_VERSION_3
-	var data [2]unix.CapUserData
-	if err := unix.Capget(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("capget: %w", err)
-	}
-
-	word := cap / 32
-	bit := uint32(1 << (cap % 32))
-
-	if data[word].Permitted&bit == 0 {
-		return fmt.Errorf("CAP %d not in permitted set", cap)
-	}
-
-	data[word].Inheritable |= bit
-	if err := unix.Capset(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("capset: %w", err)
-	}
-
-	return unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE, cap, 0, 0)
 }

@@ -10,6 +10,8 @@ import (
 
 	"github.com/coreos/go-iptables/iptables"
 	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/caps"
 )
 
 const (
@@ -81,13 +83,13 @@ func teardownForwarding() {
 // CAP_NET_ADMIN is required for netfilter operations.
 // CAP_NET_RAW is required for legacy iptables (raw socket access).
 func raiseForwardingCaps() {
-	if err := raiseAmbientCap(unix.CAP_NET_ADMIN); err != nil {
+	if err := caps.RaiseAmbient(unix.CAP_NET_ADMIN); err != nil {
 		fmt.Fprintf(os.Stderr, "nexus-cni-exec: raise CAP_NET_ADMIN: %v\n", err)
 		os.Exit(1)
 	}
 	// Best-effort: CAP_NET_RAW is only needed for legacy iptables.
 	// If not in the permitted set (binary lacks it), skip silently.
-	raiseAmbientCap(unix.CAP_NET_RAW) //nolint:errcheck
+	_ = caps.RaiseAmbient(unix.CAP_NET_RAW)
 }
 
 func setupChains(ipt *iptables.IPTables, bridge string) error {

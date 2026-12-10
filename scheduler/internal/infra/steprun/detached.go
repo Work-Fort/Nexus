@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/containerd/cgroups/v3/cgroup2"
+
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -224,22 +226,23 @@ func hasMemoryMax(props []string) bool {
 	return false
 }
 
-// oomKills reads the oom_kill count of a cgroup's memory.events file. With "cgroup" the file
-// is that of the process's own control group (from /proc/self/cgroup, cgroup v2).
+// oomKills reads the oom_kill count of a cgroup's memory.events file. With "cgroup" it queries
+// the process's own cgroup v2 via containerd/cgroups/v3/cgroup2.
 func oomKills(events string) int {
 	if events == "cgroup" {
-		b, err := os.ReadFile("/proc/self/cgroup")
+		cgPath, err := cgroup2.PidGroupPath(os.Getpid())
 		if err != nil {
 			return 0
 		}
-		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-			if rest, ok := strings.CutPrefix(line, "0::"); ok {
-				events = filepath.Join("/sys/fs/cgroup", rest, "memory.events")
-			}
-		}
-		if events == "cgroup" {
+		mgr, err := cgroup2.Load(cgPath)
+		if err != nil {
 			return 0
 		}
+		st, err := mgr.Stat()
+		if err != nil || st.GetMemoryEvents() == nil {
+			return 0
+		}
+		return int(st.GetMemoryEvents().GetOomKill())
 	}
 	b, err := os.ReadFile(events)
 	if err != nil {

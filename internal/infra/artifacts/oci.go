@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package artifacts pushes and pulls build output artifacts against an OCI Distribution v2 registry.
+// Package artifacts pushes and pulls build output artifacts via oras.land/oras-go/v2.
 package artifacts
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras-go/v2"
+	"oras.land/oras-go/v2/content/memory"
+	"oras.land/oras-go/v2/registry/remote"
+	"oras.land/oras-go/v2/registry/remote/auth"
 )
 
-const (
-	mediaTypeOCIManifest = "application/vnd.oci.image.manifest.v1+json"
-	mediaTypeOCIEmpty    = "application/vnd.oci.empty.v1+json"
-	annotationTitle      = "org.opencontainers.image.title"
-)
+const defaultArtifactType = "application/vnd.nexus.artifact.v1"
 
 // ArtifactFile represents a named build output stored in or pulled from an OCI artifact manifest.
 type ArtifactFile struct {
@@ -29,213 +30,125 @@ type ArtifactFile struct {
 	Data      []byte
 }
 
-type ociDescriptor struct {
-	MediaType   string            `json:"mediaType"`
-	Digest      string            `json:"digest"`
-	Size        int64             `json:"size"`
-	Annotations map[string]string `json:"annotations,omitempty"`
-}
-
-type ociManifest struct {
-	SchemaVersion int             `json:"schemaVersion"`
-	MediaType     string          `json:"mediaType"`
-	Config        ociDescriptor   `json:"config"`
-	Layers        []ociDescriptor `json:"layers"`
-}
-
-// OCIArtifactClient pushes and pulls OCI artifacts over the OCI Distribution v2 API.
+// OCIArtifactClient pushes and pulls OCI artifacts using oras.land/oras-go/v2.
 type OCIArtifactClient struct {
-	BaseURL string
-	HTTP    *http.Client
+	BaseURL   string
+	HTTP      *http.Client
+	PlainHTTP *bool
 }
 
-func (c *OCIArtifactClient) httpClient() *http.Client {
-	if c.HTTP != nil {
-		return c.HTTP
+func (c *OCIArtifactClient) remoteRepo(repo string) (*remote.Repository, error) {
+	u, err := url.Parse(strings.TrimSuffix(c.BaseURL, "/"))
+	if err != nil {
+		return nil, fmt.Errorf("parse registry base url %q: %w", c.BaseURL, err)
 	}
-	return http.DefaultClient
+	if u.Host == "" {
+		return nil, fmt.Errorf("registry base url %q missing host", c.BaseURL)
+	}
+	ref := u.Host + "/" + strings.TrimPrefix(repo, "/")
+	r, err := remote.NewRepository(ref)
+	if err != nil {
+		return nil, err
+	}
+	if c.PlainHTTP != nil {
+		r.PlainHTTP = *c.PlainHTTP
+	} else {
+		r.PlainHTTP = u.Scheme == "http"
+	}
+	httpClient := c.HTTP
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	r.Client = &auth.Client{Client: httpClient}
+	return r, nil
 }
 
-func (c *OCIArtifactClient) resolveURL(pathOrURL string) (string, error) {
-	base, err := url.Parse(strings.TrimSuffix(c.BaseURL, "/") + "/")
+// Push uploads artifact blobs and publishes an OCI 1.1 artifact manifest at tag via ORAS,
+// returning the manifest digest (`sha256:...`).
+func (c *OCIArtifactClient) Push(ctx context.Context, repoName, tag string, files []ArtifactFile) (string, error) {
+	remoteRepo, err := c.remoteRepo(repoName)
 	if err != nil {
 		return "", err
 	}
-	ref, err := url.Parse(pathOrURL)
-	if err != nil {
-		return "", err
-	}
-	return base.ResolveReference(ref).String(), nil
-}
+	mem := memory.New()
 
-func sha256Digest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-func (c *OCIArtifactClient) uploadBlob(ctx context.Context, repo string, data []byte) (string, error) {
-	digest := sha256Digest(data)
-	initURL := fmt.Sprintf("%s/v2/%s/blobs/uploads/", strings.TrimSuffix(c.BaseURL, "/"), repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, initURL, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("initiate blob upload %s: status %d", repo, resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	if loc == "" {
-		return "", fmt.Errorf("blob upload initiation missing Location header")
-	}
-	fullLoc, err := c.resolveURL(loc)
-	if err != nil {
-		return "", err
-	}
-	u, err := url.Parse(fullLoc)
-	if err != nil {
-		return "", err
-	}
-	q := u.Query()
-	q.Set("digest", digest)
-	u.RawQuery = q.Encode()
-
-	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(data))
-	if err != nil {
-		return "", err
-	}
-	putReq.Header.Set("Content-Type", "application/octet-stream")
-	putResp, err := c.httpClient().Do(putReq)
-	if err != nil {
-		return "", err
-	}
-	_ = putResp.Body.Close()
-	if putResp.StatusCode != http.StatusCreated && putResp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("upload blob %s: status %d", digest, putResp.StatusCode)
-	}
-	return digest, nil
-}
-
-// Push uploads artifact blobs and publishes an OCI manifest at tag, returning the manifest digest.
-func (c *OCIArtifactClient) Push(ctx context.Context, repo, tag string, files []ArtifactFile) (string, error) {
-	emptyCfg := []byte("{}")
-	cfgDigest, err := c.uploadBlob(ctx, repo, emptyCfg)
-	if err != nil {
-		return "", err
-	}
-
-	layers := make([]ociDescriptor, 0, len(files))
+	layers := make([]ocispec.Descriptor, 0, len(files))
 	for _, f := range files {
 		mt := f.MediaType
 		if mt == "" {
 			mt = "application/octet-stream"
 		}
-		digest, err := c.uploadBlob(ctx, repo, f.Data)
-		if err != nil {
-			return "", err
+		desc := ocispec.Descriptor{
+			MediaType: mt,
+			Digest:    digest.FromBytes(f.Data),
+			Size:      int64(len(f.Data)),
+			Annotations: map[string]string{
+				ocispec.AnnotationTitle: f.Name,
+			},
 		}
-		layers = append(layers, ociDescriptor{
-			MediaType:   mt,
-			Digest:      digest,
-			Size:        int64(len(f.Data)),
-			Annotations: map[string]string{annotationTitle: f.Name},
-		})
+		if err := mem.Push(ctx, desc, bytes.NewReader(f.Data)); err != nil {
+			return "", fmt.Errorf("stage blob %s: %w", f.Name, err)
+		}
+		layers = append(layers, desc)
 	}
 
-	manifest := ociManifest{
-		SchemaVersion: 2,
-		MediaType:     mediaTypeOCIManifest,
-		Config: ociDescriptor{
-			MediaType: mediaTypeOCIEmpty,
-			Digest:    cfgDigest,
-			Size:      int64(len(emptyCfg)),
-		},
+	manifestDesc, err := oras.PackManifest(ctx, mem, oras.PackManifestVersion1_1, defaultArtifactType, oras.PackManifestOptions{
 		Layers: layers,
-	}
-	mBytes, err := json.Marshal(manifest)
+	})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("pack oci manifest: %w", err)
 	}
-	mDigest := sha256Digest(mBytes)
+	if err := mem.Tag(ctx, manifestDesc, tag); err != nil {
+		return "", fmt.Errorf("tag local manifest %s: %w", tag, err)
+	}
 
-	mURL := fmt.Sprintf("%s/v2/%s/manifests/%s", strings.TrimSuffix(c.BaseURL, "/"), repo, tag)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, mURL, bytes.NewReader(mBytes))
-	if err != nil {
-		return "", err
+	if _, err := oras.Copy(ctx, mem, tag, remoteRepo, tag, oras.DefaultCopyOptions); err != nil {
+		return "", fmt.Errorf("push artifact %s:%s: %w", repoName, tag, err)
 	}
-	req.Header.Set("Content-Type", mediaTypeOCIManifest)
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("push manifest %s:%s: status %d", repo, tag, resp.StatusCode)
-	}
-	return mDigest, nil
+	return manifestDesc.Digest.String(), nil
 }
 
-// Pull fetches manifest ref (tag or digest), verifies digests of the manifest and all layer blobs,
-// and returns the extracted ArtifactFiles.
-func (c *OCIArtifactClient) Pull(ctx context.Context, repo, ref string) ([]ArtifactFile, error) {
-	mURL := fmt.Sprintf("%s/v2/%s/manifests/%s", strings.TrimSuffix(c.BaseURL, "/"), repo, ref)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mURL, nil)
+// Pull copies an OCI artifact manifest (by tag or digest) and all layer blobs through ORAS
+// (verifying digests while streaming) and returns the extracted ArtifactFiles.
+func (c *OCIArtifactClient) Pull(ctx context.Context, repoName, ref string) ([]ArtifactFile, error) {
+	remoteRepo, err := c.remoteRepo(repoName)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", mediaTypeOCIManifest)
-	resp, err := c.httpClient().Do(req)
+	mem := memory.New()
+	rootDesc, err := oras.Copy(ctx, remoteRepo, ref, mem, ref, oras.DefaultCopyOptions)
 	if err != nil {
-		return nil, err
-	}
-	mBytes, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("pull manifest %s@%s: status %d", repo, ref, resp.StatusCode)
-	}
-	if strings.HasPrefix(ref, "sha256:") && sha256Digest(mBytes) != ref {
-		return nil, fmt.Errorf("manifest digest mismatch for %s", ref)
+		return nil, fmt.Errorf("pull artifact %s@%s: %w", repoName, ref, err)
 	}
 
-	var manifest ociManifest
-	if err := json.Unmarshal(mBytes, &manifest); err != nil {
+	rc, err := mem.Fetch(ctx, rootDesc)
+	if err != nil {
+		return nil, fmt.Errorf("read pulled manifest %s: %w", ref, err)
+	}
+	mBytes, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
 		return nil, err
+	}
+
+	var manifest ocispec.Manifest
+	if err := json.Unmarshal(mBytes, &manifest); err != nil {
+		return nil, fmt.Errorf("decode pulled manifest: %w", err)
 	}
 
 	out := make([]ArtifactFile, 0, len(manifest.Layers))
 	for _, layer := range manifest.Layers {
-		bURL := fmt.Sprintf("%s/v2/%s/blobs/%s", strings.TrimSuffix(c.BaseURL, "/"), repo, layer.Digest)
-		bReq, err := http.NewRequestWithContext(ctx, http.MethodGet, bURL, nil)
+		lrc, err := mem.Fetch(ctx, layer)
+		if err != nil {
+			return nil, fmt.Errorf("read layer %s: %w", layer.Digest, err)
+		}
+		data, err := io.ReadAll(lrc)
+		_ = lrc.Close()
 		if err != nil {
 			return nil, err
-		}
-		bResp, err := c.httpClient().Do(bReq)
-		if err != nil {
-			return nil, err
-		}
-		data, err := io.ReadAll(bResp.Body)
-		_ = bResp.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		if bResp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("pull blob %s: status %d", layer.Digest, bResp.StatusCode)
-		}
-		if got := sha256Digest(data); got != layer.Digest {
-			return nil, fmt.Errorf("blob digest mismatch: got %s, want %s", got, layer.Digest)
-		}
-		if int64(len(data)) != layer.Size {
-			return nil, fmt.Errorf("blob size mismatch for %s: got %d, want %d", layer.Digest, len(data), layer.Size)
 		}
 		out = append(out, ArtifactFile{
-			Name:      layer.Annotations[annotationTitle],
+			Name:      layer.Annotations[ocispec.AnnotationTitle],
 			MediaType: layer.MediaType,
 			Data:      data,
 		})

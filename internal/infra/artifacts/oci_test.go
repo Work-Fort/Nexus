@@ -7,9 +7,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 type memOCI struct {
@@ -28,27 +32,56 @@ func newMemOCI() *memOCI {
 func (m *memOCI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
+	case path == "/v2/" && r.Method == http.MethodGet:
+		w.WriteHeader(http.StatusOK)
+
 	case strings.HasSuffix(path, "/blobs/uploads/") && r.Method == http.MethodPost:
+		if dg := r.URL.Query().Get("digest"); dg != "" {
+			body, _ := io.ReadAll(r.Body)
+			m.mu.Lock()
+			m.blobs[dg] = body
+			m.mu.Unlock()
+			w.Header().Set("Docker-Content-Digest", dg)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
 		w.Header().Set("Location", strings.TrimSuffix(path, "/")+"/sess1")
 		w.WriteHeader(http.StatusAccepted)
-	case strings.Contains(path, "/blobs/uploads/") && r.Method == http.MethodPut:
-		digest := r.URL.Query().Get("digest")
+
+	case strings.Contains(path, "/blobs/uploads/") && (r.Method == http.MethodPut || r.Method == http.MethodPatch):
+		dg := r.URL.Query().Get("digest")
 		body, _ := io.ReadAll(r.Body)
+		if r.Method == http.MethodPatch {
+			m.mu.Lock()
+			m.blobs["__upload_tmp"] = body
+			m.mu.Unlock()
+			w.Header().Set("Location", path)
+			w.Header().Set("Range", "0-"+strconv.Itoa(max(len(body)-1, 0)))
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		m.mu.Lock()
-		m.blobs[digest] = body
+		if len(body) == 0 {
+			body = m.blobs["__upload_tmp"]
+			delete(m.blobs, "__upload_tmp")
+		}
+		m.blobs[dg] = body
 		m.mu.Unlock()
+		w.Header().Set("Docker-Content-Digest", dg)
 		w.WriteHeader(http.StatusCreated)
+
 	case strings.Contains(path, "/manifests/") && r.Method == http.MethodPut:
-		_, tag, _ := strings.Cut(path, "/manifests/")
+		_, ref, _ := strings.Cut(path, "/manifests/")
 		body, _ := io.ReadAll(r.Body)
-		digest := sha256Digest(body)
+		dg := digest.FromBytes(body).String()
 		m.mu.Lock()
-		m.manifests[tag] = body
-		m.manifests[digest] = body
+		m.manifests[ref] = body
+		m.manifests[dg] = body
 		m.mu.Unlock()
-		w.Header().Set("Docker-Content-Digest", digest)
+		w.Header().Set("Docker-Content-Digest", dg)
 		w.WriteHeader(http.StatusCreated)
-	case strings.Contains(path, "/manifests/") && r.Method == http.MethodGet:
+
+	case strings.Contains(path, "/manifests/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		_, ref, _ := strings.Cut(path, "/manifests/")
 		m.mu.Lock()
 		data, ok := m.manifests[ref]
@@ -57,18 +90,31 @@ func (m *memOCI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", mediaTypeOCIManifest)
-		_, _ = w.Write(data)
-	case strings.Contains(path, "/blobs/") && r.Method == http.MethodGet:
-		_, digest, _ := strings.Cut(path, "/blobs/")
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Header().Set("Docker-Content-Digest", digest.FromBytes(data).String())
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+
+	case strings.Contains(path, "/blobs/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		_, dg, _ := strings.Cut(path, "/blobs/")
 		m.mu.Lock()
-		data, ok := m.blobs[digest]
+		data, ok := m.blobs[dg]
 		m.mu.Unlock()
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write(data)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Header().Set("Docker-Content-Digest", dg)
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+
 	default:
 		http.NotFound(w, r)
 	}
@@ -102,13 +148,13 @@ func TestOCIArtifactClient_PushPullAndDigestCheck(t *testing.T) {
 		t.Fatalf("unexpected pulled artifacts: %+v", got)
 	}
 
-	// Corrupt a stored blob and assert digest verification fails.
-	blobDigest := sha256Digest(wantFiles[0].Data)
+	// Corrupt a stored blob and assert ORAS digest verification fails on pull.
+	blobDigest := digest.FromBytes(wantFiles[0].Data).String()
 	reg.mu.Lock()
 	reg.blobs[blobDigest] = []byte("corrupted-bytes")
 	reg.mu.Unlock()
 
-	if _, err := client.Pull(context.Background(), "builds/app", "grp1"); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
-		t.Fatalf("expected digest mismatch on corrupted blob, got %v", err)
+	if _, err := client.Pull(context.Background(), "builds/app", "grp1"); err == nil {
+		t.Fatal("expected ORAS pull failure on corrupted blob")
 	}
 }

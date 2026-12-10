@@ -24,6 +24,8 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/caps"
 )
 
 func main() {
@@ -63,8 +65,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	for _, cap := range []uintptr{unix.CAP_NET_ADMIN, unix.CAP_SYS_ADMIN} {
-		if err := raiseAmbientCap(cap); err != nil {
+	for _, capNum := range []uintptr{unix.CAP_NET_ADMIN, unix.CAP_SYS_ADMIN} {
+		if err := caps.RaiseAmbient(capNum); err != nil {
 			fmt.Fprintf(os.Stderr, "nexus-cni-exec: %v\n", err)
 			os.Exit(1)
 		}
@@ -103,7 +105,7 @@ func deleteBridge() {
 		os.Exit(1)
 	}
 
-	if err := raiseAmbientCap(unix.CAP_NET_ADMIN); err != nil {
+	if err := caps.RaiseAmbient(unix.CAP_NET_ADMIN); err != nil {
 		fmt.Fprintf(os.Stderr, "nexus-cni-exec: %v\n", err)
 		os.Exit(1)
 	}
@@ -117,27 +119,4 @@ func deleteBridge() {
 		fmt.Fprintf(os.Stderr, "nexus-cni-exec: delete link %s: %v\n", ifName, err)
 		os.Exit(1)
 	}
-}
-
-func raiseAmbientCap(cap uintptr) error {
-	var hdr unix.CapUserHeader
-	hdr.Version = unix.LINUX_CAPABILITY_VERSION_3
-	var data [2]unix.CapUserData
-	if err := unix.Capget(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("capget: %w", err)
-	}
-
-	word := cap / 32
-	bit := uint32(1 << (cap % 32))
-
-	if data[word].Permitted&bit == 0 {
-		return fmt.Errorf("CAP %d not in permitted set", cap)
-	}
-
-	data[word].Inheritable |= bit
-	if err := unix.Capset(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("capset: %w", err)
-	}
-
-	return unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE, cap, 0, 0)
 }

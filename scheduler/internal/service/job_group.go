@@ -12,6 +12,8 @@ import (
 	"sort"
 	"sync"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -20,20 +22,13 @@ type CheckoutFetcher interface {
 	FetchCommit(ctx context.Context, repoURL, commit, destDir string) error
 }
 
-type checkoutFlight struct {
-	done chan struct{}
-	dir  string
-	err  error
-}
-
 // SharedCheckoutManager deduplicates concurrent source fetches per (repoURL, commit) on a node,
 // keeping one read-only shared checkout for fanned-out job group containers.
 type SharedCheckoutManager struct {
 	RootDir string
 	Fetcher CheckoutFetcher
 
-	mu      sync.Mutex
-	flights map[string]*checkoutFlight
+	group singleflight.Group
 }
 
 // CheckoutKey returns the deterministic content key for (repoURL, commit).
@@ -43,7 +38,7 @@ func CheckoutKey(repoURL, commit string) string {
 }
 
 // EnsureCheckout guarantees commit of repoURL exists on disk under RootDir, fetching at most
-// once across concurrent callers on the same node.
+// once across concurrent callers on the same node via singleflight.
 func (m *SharedCheckoutManager) EnsureCheckout(ctx context.Context, repoURL, commit string) (string, error) {
 	if m.Fetcher == nil {
 		return "", errors.New("checkout fetcher is required")
@@ -54,40 +49,26 @@ func (m *SharedCheckoutManager) EnsureCheckout(ctx context.Context, repoURL, com
 	key := CheckoutKey(repoURL, commit)
 	dest := filepath.Join(m.RootDir, key)
 	readyMarker := filepath.Join(dest, ".nexus-ready")
-
-	m.mu.Lock()
 	if _, err := os.Stat(readyMarker); err == nil {
-		m.mu.Unlock()
 		return dest, nil
 	}
-	if m.flights == nil {
-		m.flights = make(map[string]*checkoutFlight)
-	}
-	if f, ok := m.flights[key]; ok {
-		m.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.dir, f.err
-		case <-ctx.Done():
-			return "", ctx.Err()
+
+	ch := m.group.DoChan(key, func() (any, error) {
+		if err := m.populateCheckout(context.WithoutCancel(ctx), repoURL, commit, dest, readyMarker); err != nil {
+			return "", err
 		}
-	}
-	f := &checkoutFlight{done: make(chan struct{})}
-	m.flights[key] = f
-	m.mu.Unlock()
+		return dest, nil
+	})
 
-	err := m.populateCheckout(ctx, repoURL, commit, dest, readyMarker)
-	f.dir = dest
-	f.err = err
-	close(f.done)
-
-	m.mu.Lock()
-	delete(m.flights, key)
-	m.mu.Unlock()
-	if err != nil {
-		return "", err
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	return dest, nil
 }
 
 func (m *SharedCheckoutManager) populateCheckout(ctx context.Context, repoURL, commit, dest, readyMarker string) error {
