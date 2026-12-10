@@ -254,9 +254,17 @@ func (c *CLI) CheckDaemon() error {
 	return config.InitDirs()
 }
 
+// DaemonOptions mirrors daemon.Options for callers mounting unified routes/MCP tools.
+type DaemonOptions = daemon.Options
+
 // RunDaemon runs the scheduler until ctx ends or it is asked to stop (nexus daemon stop): then
 // it returns nil.
 func (c *CLI) RunDaemon(ctx context.Context) error { return daemon.Run(ctx, c.cfg, c.version) }
+
+// RunDaemonWithOptions runs the scheduler with additional HTTP routes and MCP tools on its listener.
+func (c *CLI) RunDaemonWithOptions(ctx context.Context, opts DaemonOptions) error {
+	return daemon.RunWithOptions(ctx, c.cfg, c.version, opts)
+}
 
 // WatchParent is ctx, cancelled when the process the test-only NEXUS_EXIT_WITH_PARENT names
 // is gone.

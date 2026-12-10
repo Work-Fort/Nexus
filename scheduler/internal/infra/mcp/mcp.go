@@ -22,6 +22,12 @@ const rules = " Rules: steps may only use the allowlisted tools (see job_format)
 // NewHandler builds the MCP server over the job service. The caller mounts it at /mcp and
 // calls Shutdown during graceful shutdown.
 func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServer {
+	return NewHandlerWithExtras(svc, version)
+}
+
+// NewHandlerWithExtras builds the MCP server over the job service and invokes any additional
+// tool registrars on the same single MCPServer instance.
+func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*server.MCPServer)) *server.StreamableHTTPServer {
 	s := server.NewMCPServer("nexus", version, server.WithToolCapabilities(false),
 		server.WithInstructions("nexus queues inference experiments for a test machine. Call job_format first to learn the job document, job_validate or job_render to check a job, job_submit to queue it (dry_run true to see where it would land), then queue_wait and job_get to follow it. One job runs at a time, highest priority first."))
 
@@ -285,6 +291,11 @@ func NewHandler(svc *service.Service, version string) *server.StreamableHTTPServ
 	addEngineStateTools(s, svc)
 	addOutputTools(s, svc)
 	addBuildTools(s, svc)
+	for _, fn := range extras {
+		if fn != nil {
+			fn(s)
+		}
+	}
 
 	return server.NewStreamableHTTPServer(s, server.WithStateLess(true))
 }

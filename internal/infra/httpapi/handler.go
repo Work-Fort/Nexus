@@ -486,6 +486,28 @@ func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 	return mux
 }
 
+// RegisterVMRoutes mounts the VM service's HTTP routes (/v1/vms*, /v1/drives*, /v1/devices*,
+// /v1/templates*, /v1/network*, /health) onto an existing shared http.ServeMux without
+// colliding with the scheduler's routes or OpenAPI root.
+func RegisterVMRoutes(mux *http.ServeMux, svc *app.VMService, health *app.HealthService) {
+	vmHandler := NewHandler(svc, health)
+	for _, pat := range []string{
+		"/v1/vms",
+		"/v1/vms/",
+		"/v1/drives",
+		"/v1/drives/",
+		"/v1/devices",
+		"/v1/devices/",
+		"/v1/templates",
+		"/v1/templates/",
+		"/v1/network",
+		"/v1/network/",
+		"/health",
+	} {
+		mux.Handle(pat, vmHandler)
+	}
+}
+
 func handleHealth(health *app.HealthService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		report := health.Status()

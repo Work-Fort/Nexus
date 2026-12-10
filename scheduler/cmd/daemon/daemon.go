@@ -51,7 +51,15 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/workspace"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 	"github.com/Work-Fort/Nexus/scheduler/web"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 )
+
+// Options lets an embedding binary mount extra HTTP routes and MCP tools onto the daemon's
+// single listener and /mcp endpoint.
+type Options struct {
+	ExtraRoutes   func(*http.ServeMux)
+	ExtraMCPTools []func(*mcpserver.MCPServer)
+}
 
 func logger(level string) *slog.Logger {
 	var lv slog.Level
@@ -132,6 +140,11 @@ func listenWith(ctx context.Context, bind func() (net.Listener, error), addr str
 // Run starts every subsystem and blocks until ctx is cancelled or the HTTP server fails.
 // Exported so tests can call it with a cancellable context.
 func Run(ctx context.Context, cfg *config.Config, version string) error {
+	return RunWithOptions(ctx, cfg, version, Options{})
+}
+
+// RunWithOptions starts every subsystem plus any unified host routes/MCP tools on the same listener.
+func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opts Options) error {
 	log := logger(cfg.LogLevel)
 	slog.SetDefault(log)
 	ctx, stopDaemon := context.WithCancel(ctx)
@@ -351,7 +364,10 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}
 	httpapi.RegisterClusterControl(mux, svc, raftNode, gossip, goCacheHandler)
 	httpapi.RegisterStorageReceive(mux, recvHandler)
-	mcpHandler := mcpapi.NewHandler(svc, version)
+	if opts.ExtraRoutes != nil {
+		opts.ExtraRoutes(mux)
+	}
+	mcpHandler := mcpapi.NewHandlerWithExtras(svc, version, opts.ExtraMCPTools...)
 	peers := make([]httpapi.Peer, len(cfg.Peers.List))
 	for i, p := range cfg.Peers.List {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}

@@ -27,7 +27,13 @@ func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 		"1.0.0",
 		server.WithToolCapabilities(true),
 	)
+	RegisterTools(s, svc, health)
+	return server.NewStreamableHTTPServer(s)
+}
 
+// RegisterTools adds the VM, backup, drive, device, template, snapshot, and health tools
+// to an existing MCPServer (allowing unified single-endpoint hosting with scheduler tools).
+func RegisterTools(s *server.MCPServer, svc *app.VMService, health *app.HealthService) {
 	registerVMLifecycleTools(s, svc)
 	registerVMExecTools(s, svc)
 	registerVMManagementTools(s, svc)
@@ -37,8 +43,6 @@ func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 	registerTemplateTools(s, svc)
 	registerSnapshotTools(s, svc)
 	registerHealthTools(s, health)
-
-	return server.NewStreamableHTTPServer(s)
 }
 
 // jsonResult marshals v as JSON and returns it as a text tool result.

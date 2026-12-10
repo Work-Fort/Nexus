@@ -32,6 +32,7 @@ import (
 	"github.com/Work-Fort/Nexus/web"
 	"github.com/Work-Fort/Scope/go/frontend"
 	"github.com/charmbracelet/log"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 )
 
@@ -40,14 +41,14 @@ func newDaemonCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Start the Nexus daemon: the VM service and the scheduler, each on its own listener",
-		Long: `Start the Nexus daemon. One process runs both halves, each on its own listener:
+		Long: `Start the Nexus daemon. When both halves are enabled, one unified HTTP server, one
+/mcp endpoint, and one UI are served on scheduler.listen (default 127.0.0.1:8377):
 
-  the VM service   on listen (default ` + config.DefaultListenAddr + `); on unless vm-enabled is false
+  the VM service   enabled unless --vm-enabled=false (listens on listen when standalone)
   the scheduler    on scheduler.listen (default 127.0.0.1:8377); off unless scheduler.enabled is true
 
-Both are configured in one file (--config, default ~/.config/nexus/config.yaml): the VM
-service's keys at the top level, the scheduler's under scheduler:. The flags below are the VM
-service's, except --scheduler-listen. SIGINT or SIGTERM, or "nexus daemon stop", stops both.`,
+Both are configured in one file (--config, default ~/.config/nexus/config.yaml). SIGINT,
+SIGTERM, or "nexus daemon stop" stops everything cleanly.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDaemon(schedulerListen)
@@ -62,7 +63,8 @@ service's, except --scheduler-listen. SIGINT or SIGTERM, or "nexus daemon stop",
 }
 
 // runDaemon runs the enabled halves in this process until a signal, "nexus daemon stop", or a
-// failure of either: the first half to end stops the other.
+// failure. When both VM and scheduler halves are enabled, they share the single unified
+// HTTP listener and /mcp endpoint on scheduler.listen (default 127.0.0.1:8377).
 func runDaemon(schedulerListen string) error {
 	vmOn := config.GetBool("vm-enabled")
 	schedOn, err := sched.LoadDaemon(schedulerListen)
@@ -84,46 +86,74 @@ func runDaemon(schedulerListen string) error {
 	ctx, cancel := context.WithCancel(schedcmd.WatchParent(ctx))
 	defer cancel()
 
-	vmDone := make(chan error, 1)
+	if schedOn && vmOn {
+		vmRT, err := setupVMRuntime()
+		if err != nil {
+			return fmt.Errorf("vm service: %w (vm-enabled: false runs the scheduler without it)", err)
+		}
+		defer vmRT.close()
+
+		opts := schedcmd.DaemonOptions{
+			ExtraRoutes: func(mux *http.ServeMux) {
+				httpapi.RegisterVMRoutes(mux, vmRT.svc, vmRT.health)
+			},
+			ExtraMCPTools: []func(*mcpserver.MCPServer){
+				func(s *mcpserver.MCPServer) {
+					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
+				},
+			},
+		}
+		err = sched.RunDaemonWithOptions(ctx, opts)
+		shutdownCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		vmRT.shutdown(shutdownCtx)
+		sCancel()
+		if err != nil {
+			return fmt.Errorf("scheduler: %w", err)
+		}
+		return nil
+	}
+
 	if vmOn {
 		ready := make(chan struct{})
-		go func() { vmDone <- runVMService(ctx, ready) }()
-		select {
-		case <-ready:
-		case err := <-vmDone:
-			if schedOn {
-				return fmt.Errorf("vm service: %w (vm-enabled: false runs the scheduler without it)", err)
-			}
-			return err
-		}
+		return runVMService(ctx, ready)
 	}
-	schedDone := make(chan error, 1)
-	if schedOn {
-		go func() { schedDone <- sched.RunDaemon(ctx) }()
+	if err := sched.RunDaemon(ctx); err != nil {
+		return fmt.Errorf("scheduler: %w", err)
 	}
-
-	var vmErr, schedErr error
-	for vmRunning, schedRunning := vmOn, schedOn; vmRunning || schedRunning; {
-		select {
-		case vmErr = <-vmDone:
-			vmRunning = false
-		case schedErr = <-schedDone:
-			schedRunning = false
-		}
-		cancel()
-	}
-	if vmErr != nil {
-		vmErr = fmt.Errorf("vm service: %w", vmErr)
-	}
-	if schedErr != nil {
-		schedErr = fmt.Errorf("scheduler: %w", schedErr)
-	}
-	return errors.Join(vmErr, schedErr)
+	return nil
 }
 
-// runVMService runs the VM service until ctx ends. ready is closed once it listens.
-func runVMService(ctx context.Context, ready chan<- struct{}) error {
-	addr := config.GetString("listen")
+type vmRuntimeHandle struct {
+	svc           *app.VMService
+	health        *app.HealthService
+	monitorCancel context.CancelFunc
+	cleanups      []func()
+}
+
+func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
+	if h.monitorCancel != nil {
+		h.monitorCancel()
+	}
+	if h.svc != nil {
+		h.svc.Shutdown(ctx)
+	}
+}
+
+func (h *vmRuntimeHandle) close() {
+	for i := len(h.cleanups) - 1; i >= 0; i-- {
+		h.cleanups[i]()
+	}
+}
+
+func setupVMRuntime() (*vmRuntimeHandle, error) {
+	h := &vmRuntimeHandle{}
+	ok := false
+	defer func() {
+		if !ok {
+			h.close()
+		}
+	}()
+
 	dsn := config.GetString("db")
 	if dsn == "" {
 		dsn = filepath.Join(config.GlobalPaths.StateDir, "nexus.db")
@@ -134,9 +164,9 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	store, err := infra.Open(dsn)
 	if err != nil {
 		log.Error("failed to open database", "dsn", dsn, "err", err)
-		return fmt.Errorf("open database: %w", err)
+		return nil, fmt.Errorf("open database: %w", err)
 	}
-	defer store.Close()
+	h.cleanups = append(h.cleanups, func() { _ = store.Close() })
 
 	snapshotter := config.GetString("snapshotter")
 	quotaHelper := config.GetString("quota-helper")
@@ -161,9 +191,9 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	runtime, err := ctrd.New(socketPath, namespace, snapshotter, quotaHelper)
 	if err != nil {
 		log.Error("failed to connect to containerd", "socket", socketPath, "namespace", namespace, "err", err)
-		return fmt.Errorf("connect to containerd: %w", err)
+		return nil, fmt.Errorf("connect to containerd: %w", err)
 	}
-	defer runtime.Close()
+	h.cleanups = append(h.cleanups, func() { _ = runtime.Close() })
 
 	var network domain.Network
 	if config.GetBool("network-enabled") {
@@ -177,29 +207,27 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		cniNet, err := cni.New(cniCfg)
 		if err != nil {
 			log.Error("failed to init CNI networking", "subnet", cniCfg.Subnet, "err", err)
-			return fmt.Errorf("init cni: %w", err)
+			return nil, fmt.Errorf("init cni: %w", err)
 		}
-		defer cniNet.Close()
+		h.cleanups = append(h.cleanups, func() { _ = cniNet.Close() })
 		network = cniNet
 	} else {
 		network = &cni.NoopNetwork{}
 	}
 
 	var dnsManager domain.DNSManager
-	var dnsProcess *dns.Manager // non-nil when CoreDNS needs starting
-	var dnsLoopback string      // loopback IP for host DNS
-	var dnsDomains []string     // domains to register with resolved
+	var dnsProcess *dns.Manager
+	var dnsLoopback string
+	var dnsDomains []string
 	if config.GetBool("network-enabled") && config.GetBool("dns-enabled") {
 		gatewayIP, err := cni.GatewayIP(config.GetString("network-subnet"))
 		if err != nil {
-			return fmt.Errorf("derive gateway IP: %w", err)
+			return nil, fmt.Errorf("derive gateway IP: %w", err)
 		}
-
 		runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
 		if runtimeDir == "" {
 			runtimeDir = fmt.Sprintf("/tmp/nexus-dns-%d", os.Getuid())
 		}
-
 		dnsHelper := config.GetString("dns-helper")
 		if dnsHelper != "" {
 			if resolved, err := exec.LookPath(dnsHelper); err != nil {
@@ -209,8 +237,6 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 				dnsHelper = resolved
 			}
 		}
-
-		// Parse DNS domains — ensure "nexus" is always present.
 		for _, d := range strings.Split(config.GetString("dns-domains"), ",") {
 			if d = strings.TrimSpace(d); d != "" {
 				dnsDomains = append(dnsDomains, d)
@@ -226,9 +252,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		if !hasNexus {
 			dnsDomains = append([]string{"nexus"}, dnsDomains...)
 		}
-
 		dnsLoopback = config.GetString("dns-loopback")
-
 		dm, err := dns.New(dns.Config{
 			CoreDNSBin: config.GetString("coredns-bin"),
 			DNSHelper:  dnsHelper,
@@ -239,9 +263,8 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 			RuntimeDir: filepath.Join(runtimeDir, "nexus", "dns"),
 		})
 		if err != nil {
-			return fmt.Errorf("init dns: %w", err)
+			return nil, fmt.Errorf("init dns: %w", err)
 		}
-
 		dnsManager = dm
 		dnsProcess = dm
 		log.Info("dns enabled", "gateway", gatewayIP)
@@ -249,10 +272,8 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		dnsManager = domain.NoopDNSManager{}
 	}
 
-	log.Info("nexus starting", "addr", addr, "db", dsn, "containerd", socketPath, "namespace", namespace)
-
 	if logFile != nil {
-		defer logFile.Close()
+		h.cleanups = append(h.cleanups, func() { _ = logFile.Close() })
 	}
 
 	nodeExporterPath := config.GetString("node-exporter-path")
@@ -276,7 +297,6 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 			Collectors:       config.GetStringSlice("metrics.collectors"),
 		},
 	}))
-
 	svcOpts = append(svcOpts, app.WithDNS(dnsManager))
 
 	drivesDir := config.GetString("drives-dir")
@@ -288,17 +308,15 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	if isBtrfs {
 		bs, err := storage.NewBtrfsWithOpts(drivesDir, quotaHelper, btrfsHelper)
 		if err != nil {
-			return fmt.Errorf("init btrfs storage: %w", err)
+			return nil, fmt.Errorf("init btrfs storage: %w", err)
 		}
 		storageBackend = bs
-		log.Info("drives enabled", "backend", "btrfs", "dir", drivesDir, "quota", quotaHelper != "", "btrfs-helper", btrfsHelper != "")
 	} else {
 		ns, err := storage.NewNoop(drivesDir)
 		if err != nil {
-			return fmt.Errorf("init noop storage: %w", err)
+			return nil, fmt.Errorf("init noop storage: %w", err)
 		}
 		storageBackend = ns
-		log.Info("drives enabled", "backend", "directory", "dir", drivesDir)
 	}
 	svcOpts = append(svcOpts, app.WithStorage(store, storageBackend))
 	svcOpts = append(svcOpts, app.WithDeviceStore(store))
@@ -326,28 +344,20 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	health := app.NewHealthService(healthChecks...)
 	health.SetVersion(Version)
 	health.Start(context.Background())
-	defer health.Stop()
-
+	h.cleanups = append(h.cleanups, health.Stop)
 	svcOpts = append(svcOpts, app.WithHealth(health))
 
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
-
 	if err := svc.SyncDNS(context.Background()); err != nil {
-		return fmt.Errorf("sync dns: %w", err)
+		return nil, fmt.Errorf("sync dns: %w", err)
 	}
-
 	svc.RestoreVMs(context.Background())
 
-	// Start CoreDNS after RestoreVMs so the bridge has its
-	// gateway IP assigned (CNI assigns it during migration).
 	if dnsProcess != nil {
 		if err := dnsProcess.Start(context.Background()); err != nil {
-			return fmt.Errorf("start dns: %w", err)
+			return nil, fmt.Errorf("start dns: %w", err)
 		}
-		defer dnsProcess.Stop()
-
-		// Best-effort: register split DNS with systemd-resolved
-		// so the host can resolve *.nexus (and vanity domains).
+		h.cleanups = append(h.cleanups, func() { _ = dnsProcess.Stop() })
 		if dnsLoopback != "" {
 			bridgeName := config.GetString("bridge-name")
 			if err := resolved.Register(bridgeName, dnsLoopback, dnsDomains); err != nil {
@@ -355,17 +365,34 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 			} else {
 				log.Info("host dns registered", "loopback", dnsLoopback, "domains", dnsDomains)
 			}
-			defer func() {
+			h.cleanups = append(h.cleanups, func() {
 				if err := resolved.Revert(bridgeName); err != nil {
 					log.Warn("host dns: could not revert resolved", "err", err)
 				}
-			}()
+			})
 		}
 	}
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
-	defer monitorCancel()
 	svc.StartCrashMonitor(monitorCtx)
+	h.monitorCancel = monitorCancel
+	h.cleanups = append(h.cleanups, monitorCancel)
+	h.svc = svc
+	h.health = health
+	ok = true
+	return h, nil
+}
+
+// runVMService runs the standalone VM service until ctx ends. ready is closed once it listens.
+func runVMService(ctx context.Context, ready chan<- struct{}) error {
+	addr := config.GetString("listen")
+	log.Info("nexus starting", "addr", addr)
+	vmRT, err := setupVMRuntime()
+	if err != nil {
+		return err
+	}
+	defer vmRT.close()
+	svc, health := vmRT.svc, vmRT.health
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", nexusmcp.NewHandler(svc, health))
@@ -426,12 +453,10 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		return err
 	}
 
-	monitorCancel()
-
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	svc.Shutdown(shutdownCtx)
+	vmRT.shutdown(shutdownCtx)
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Error("http shutdown", "err", err)
