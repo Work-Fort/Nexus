@@ -204,9 +204,9 @@ func TestClusterLinks_HealthGatingIdentityAndUniformPlacement(t *testing.T) {
 					RDMANodeGUIDs: [2]string{"aa:bb", "cc:dd"},
 				},
 				{
-					Name:     "slow-rear",
+					Name:      "slow-rear",
 					Addresses: [2]string{"10.0.2.1", "10.0.2.2"},
-					RDMAGbps: gbps(7.5),
+					RDMAGbps:  gbps(7.5),
 				},
 				{
 					Name:          "fast-side",

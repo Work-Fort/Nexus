@@ -39,13 +39,13 @@ type startedRankRecord struct {
 }
 
 type fakeGangLauncher struct {
-	mu           sync.Mutex
-	memAvail     map[string]int
-	failStartOn  map[string]error
-	starts       []startedRankRecord
-	teardowns    []string
-	active       map[string]*fakeGangHandle
-	startNotify  chan startedRankRecord
+	mu          sync.Mutex
+	memAvail    map[string]int
+	failStartOn map[string]error
+	starts      []startedRankRecord
+	teardowns   []string
+	active      map[string]*fakeGangHandle
+	startNotify chan startedRankRecord
 }
 
 func newFakeGangLauncher() *fakeGangLauncher {
