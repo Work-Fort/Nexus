@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+package domain
+
+import (
+	"fmt"
+	"strings"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+)
+
+// TaintEffect determines how a node taint constrains pod/job scheduling and execution.
+type TaintEffect string
+
+const (
+	EffectNoSchedule       TaintEffect = "NoSchedule"
+	EffectPreferNoSchedule TaintEffect = "PreferNoSchedule"
+	EffectNoExecute        TaintEffect = "NoExecute"
+)
+
+// Taint marks a node with a scheduling or eviction constraint.
+type Taint struct {
+	Key    string      `json:"key"`
+	Value  string      `json:"value,omitempty"`
+	Effect TaintEffect `json:"effect"`
+}
+
+// TaintEphemeral automatically repels untolerated jobs from transient/laptop nodes.
+var TaintEphemeral = Taint{
+	Key:    "ephemeral",
+	Value:  "true",
+	Effect: EffectNoSchedule,
+}
+
+// TolerationOperator specifies how a Toleration matches a Taint.
+type TolerationOperator string
+
+const (
+	TolerationEqual  TolerationOperator = "Equal"
+	TolerationExists TolerationOperator = "Exists"
+)
+
+// Toleration allows a job to schedule onto or remain running on a tainted node.
+type Toleration struct {
+	Key      string             `json:"key"`
+	Operator TolerationOperator `json:"operator,omitempty"`
+	Value    string             `json:"value,omitempty"`
+	Effect   TaintEffect        `json:"effect,omitempty"`
+}
+
+// Matches reports whether t tolerates target taint.
+func (t Toleration) Matches(target Taint) bool {
+	if t.Effect != "" && t.Effect != target.Effect {
+		return false
+	}
+	op := t.Operator
+	if op == "" {
+		if t.Value == "" {
+			op = TolerationExists
+		} else {
+			op = TolerationEqual
+		}
+	}
+	if op == TolerationExists && t.Key == "" {
+		return true
+	}
+	if t.Key != target.Key {
+		return false
+	}
+	if op == TolerationExists {
+		return true
+	}
+	return t.Value == target.Value
+}
+
+// ParseToleration parses `key`, `key=val`, `key:Effect`, or `key=val:Effect`.
+func ParseToleration(raw string) (Toleration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return Toleration{}, fmt.Errorf("empty toleration: %w", rootdomain.ErrValidation)
+	}
+	var effect TaintEffect
+	if mainPart, effPart, hasEffect := strings.Cut(s, ":"); hasEffect {
+		eff := TaintEffect(strings.TrimSpace(effPart))
+		switch eff {
+		case EffectNoSchedule, EffectPreferNoSchedule, EffectNoExecute:
+			effect = eff
+		default:
+			return Toleration{}, fmt.Errorf("unsupported taint effect %q: %w", effPart, rootdomain.ErrValidation)
+		}
+		s = strings.TrimSpace(mainPart)
+	}
+	if k, v, hasEq := strings.Cut(s, "="); hasEq {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return Toleration{}, fmt.Errorf("toleration key required in %q: %w", raw, rootdomain.ErrValidation)
+		}
+		return Toleration{
+			Key:      k,
+			Operator: TolerationEqual,
+			Value:    strings.TrimSpace(v),
+			Effect:   effect,
+		}, nil
+	}
+	if s == "*" {
+		return Toleration{Key: "", Operator: TolerationExists, Effect: effect}, nil
+	}
+	return Toleration{
+		Key:      s,
+		Operator: TolerationExists,
+		Effect:   effect,
+	}, nil
+}
+
+// NodeScheduleState captures cluster scheduling flags and taints for one node.
+type NodeScheduleState struct {
+	Name      string  `json:"name"`
+	Cordoned  bool    `json:"cordoned,omitempty"`
+	Draining  bool    `json:"draining,omitempty"`
+	Ephemeral bool    `json:"ephemeral,omitempty"`
+	Taints    []Taint `json:"taints,omitempty"`
+}
+
+// NodeRoleCapabilities returns whether a node may participate in Raft voting, leadership,
+// floating VIP ownership, or acting as sole holder of cluster state. Ephemeral nodes are
+// strictly disallowed from all four.
+func NodeRoleCapabilities(n NodeScheduleState) (canVote, canLead, canHoldVIP, canHoldSoleState bool) {
+	if n.Ephemeral {
+		return false, false, false, false
+	}
+	return true, true, true, true
+}
+
+// EffectiveTaints returns n.Taints plus TaintEphemeral when n.Ephemeral is true.
+func EffectiveTaints(n NodeScheduleState) []Taint {
+	out := append([]Taint(nil), n.Taints...)
+	if !n.Ephemeral {
+		return out
+	}
+	for _, t := range out {
+		if t.Key == TaintEphemeral.Key && t.Effect == TaintEphemeral.Effect {
+			return out
+		}
+	}
+	return append(out, TaintEphemeral)
+}
+
+func toleratedByAny(t Taint, tols []Toleration) bool {
+	for _, tol := range tols {
+		if tol.Matches(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// EvaluateTaints checks cordon/drain state and taints against job tolerations.
+func EvaluateTaints(node NodeScheduleState, tolerations []Toleration) (admitted bool, penalty int, evict bool, reason string) {
+	admitted = true
+	var reasons []string
+
+	if node.Cordoned {
+		admitted = false
+		reasons = append(reasons, "node cordoned")
+	}
+	if node.Draining {
+		admitted = false
+		reasons = append(reasons, "node draining")
+	}
+
+	for _, taint := range EffectiveTaints(node) {
+		if toleratedByAny(taint, tolerations) {
+			continue
+		}
+		switch taint.Effect {
+		case EffectNoExecute:
+			admitted = false
+			evict = true
+			reasons = append(reasons, fmt.Sprintf("untolerated %s (%s)", taint.Key, taint.Effect))
+		case EffectNoSchedule:
+			admitted = false
+			reasons = append(reasons, fmt.Sprintf("untolerated %s (%s)", taint.Key, taint.Effect))
+		case EffectPreferNoSchedule:
+			penalty += 10
+		}
+	}
+	return admitted, penalty, evict, strings.Join(reasons, "; ")
+}
+
+// DrainCandidate represents an active job on a node undergoing cordon/drain or disconnect prep.
+type DrainCandidate struct {
+	JobID       string
+	Preemptible bool
+	Tolerations []Toleration
+}
+
+// PlanNodeDrain partitions active jobs into those evicted/requeued immediately (preemptible or
+// failing untolerated NoExecute taints) and ordinary jobs allowed to finish gracefully.
+func PlanNodeDrain(node NodeScheduleState, running []DrainCandidate) (evictImmediate []string, waitGraceful []string) {
+	for _, job := range running {
+		_, _, evict, _ := EvaluateTaints(node, job.Tolerations)
+		if job.Preemptible || evict {
+			evictImmediate = append(evictImmediate, job.JobID)
+			continue
+		}
+		waitGraceful = append(waitGraceful, job.JobID)
+	}
+	return evictImmediate, waitGraceful
+}
