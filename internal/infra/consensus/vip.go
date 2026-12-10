@@ -5,9 +5,13 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os/exec"
+	"net/netip"
 	"strings"
 	"sync"
+
+	"github.com/mdlayher/arp"
+	"github.com/mdlayher/ethernet"
+	"github.com/vishvananda/netlink"
 )
 
 // VIPAnnouncer assigns and advertises a floating virtual IP on a LAN interface via gratuitous ARP.
@@ -17,26 +21,63 @@ type VIPAnnouncer interface {
 	Release(ctx context.Context, iface, cidr string) error
 }
 
-// LinuxVIPAnnouncer uses `ip addr` and `arping` for floating VIP management.
+// LinuxVIPAnnouncer uses vishvananda/netlink for interface address assignment and mdlayher/arp
+// for pure-Go gratuitous ARP announcements without external iproute2 or arping subprocesses.
 type LinuxVIPAnnouncer struct{}
 
-func (LinuxVIPAnnouncer) Assign(ctx context.Context, iface, cidr string) error {
-	if out, err := exec.CommandContext(ctx, "ip", "addr", "replace", cidr, "dev", iface).CombinedOutput(); err != nil {
-		return fmt.Errorf("ip addr replace %s on %s: %w: %s", cidr, iface, err, strings.TrimSpace(string(out)))
+func (LinuxVIPAnnouncer) Assign(_ context.Context, iface, cidr string) error {
+	link, err := netlink.LinkByName(iface)
+	if err != nil {
+		return fmt.Errorf("lookup link %s: %w", iface, err)
+	}
+	addr, err := netlink.ParseAddr(cidr)
+	if err != nil {
+		return fmt.Errorf("parse VIP %q: %w", cidr, err)
+	}
+	if err := netlink.AddrReplace(link, addr); err != nil {
+		return fmt.Errorf("netlink AddrReplace %s on %s: %w", cidr, iface, err)
 	}
 	return nil
 }
 
-func (LinuxVIPAnnouncer) SendGARP(ctx context.Context, iface, ip string) error {
-	if out, err := exec.CommandContext(ctx, "arping", "-U", "-c", "3", "-w", "2", "-I", iface, ip).CombinedOutput(); err != nil {
-		return fmt.Errorf("arping %s on %s: %w: %s", ip, iface, err, strings.TrimSpace(string(out)))
+func (LinuxVIPAnnouncer) SendGARP(_ context.Context, iface, ip string) error {
+	ifi, err := net.InterfaceByName(iface)
+	if err != nil {
+		return fmt.Errorf("lookup interface %s: %w", iface, err)
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return fmt.Errorf("parse IPv4 %q: %w", ip, err)
+	}
+	client, err := arp.Dial(ifi)
+	if err != nil {
+		return fmt.Errorf("arp dial %s: %w", iface, err)
+	}
+	defer func() { _ = client.Close() }()
+
+	pkt, err := arp.NewPacket(arp.OperationReply, ifi.HardwareAddr, addr, ethernet.Broadcast, addr)
+	if err != nil {
+		return fmt.Errorf("build GARP packet: %w", err)
+	}
+	for range 3 {
+		if err := client.WriteTo(pkt, ethernet.Broadcast); err != nil {
+			return fmt.Errorf("send GARP on %s: %w", iface, err)
+		}
 	}
 	return nil
 }
 
-func (LinuxVIPAnnouncer) Release(ctx context.Context, iface, cidr string) error {
-	if out, err := exec.CommandContext(ctx, "ip", "addr", "del", cidr, "dev", iface).CombinedOutput(); err != nil {
-		return fmt.Errorf("ip addr del %s on %s: %w: %s", cidr, iface, err, strings.TrimSpace(string(out)))
+func (LinuxVIPAnnouncer) Release(_ context.Context, iface, cidr string) error {
+	link, err := netlink.LinkByName(iface)
+	if err != nil {
+		return fmt.Errorf("lookup link %s: %w", iface, err)
+	}
+	addr, err := netlink.ParseAddr(cidr)
+	if err != nil {
+		return fmt.Errorf("parse VIP %q: %w", cidr, err)
+	}
+	if err := netlink.AddrDel(link, addr); err != nil {
+		return fmt.Errorf("netlink AddrDel %s on %s: %w", cidr, iface, err)
 	}
 	return nil
 }

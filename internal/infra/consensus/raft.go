@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package consensus implements embedded Raft leader election for the cluster coordination core,
-// an HTTP+LWW CRDT gossip store for observational state, floating VIP/GARP failover, and witness
-// quorum helpers.
+// Package consensus implements embedded Raft leader election via go.etcd.io/raft/v3
+// (with PreVote, CheckQuorum, witness voters, and non-voting learners), an HTTP+LWW CRDT
+// gossip store for observational state, and floating VIP/GARP failover.
 package consensus
 
 import (
@@ -15,8 +15,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"sync"
 	"time"
+
+	"go.etcd.io/raft/v3"
+	"go.etcd.io/raft/v3/raftpb"
+	"google.golang.org/protobuf/proto"
 )
 
 // NodeRole defines a member's Raft quorum and leadership eligibility.
@@ -27,23 +32,24 @@ const (
 	RoleVoter NodeRole = "voter"
 	// RoleWitness votes in Raft quorum and replicates logs but never becomes leader or runs workloads.
 	RoleWitness NodeRole = "witness"
-	// RoleNonVoter replicates committed state as an observer (e.g., ephemeral laptops) without voting or leading.
+	// RoleNonVoter replicates committed state as a Raft learner without voting or leading.
 	RoleNonVoter NodeRole = "non_voter"
 )
 
 // PeerConfig identifies a peer in the Raft consensus group.
 type PeerConfig struct {
-	ID   string   `json:"id"`
-	Addr string   `json:"addr"`
-	Role NodeRole `json:"role"`
+	ID     string   `json:"id"`
+	RaftID uint64   `json:"raft_id,omitempty"`
+	Addr   string   `json:"addr"`
+	Role   NodeRole `json:"role"`
 }
 
-// CountsInQuorum reports whether role participates in Raft majority calculations.
+// CountsInQuorum reports whether role participates in Raft voting quorum.
 func (r NodeRole) CountsInQuorum() bool {
 	return r == RoleVoter || r == RoleWitness
 }
 
-// CanLead reports whether role is eligible to become Raft leader.
+// CanLead reports whether role is eligible to campaign or become Raft leader.
 func (r NodeRole) CanLead() bool {
 	return r == RoleVoter
 }
@@ -95,6 +101,9 @@ func NewCoordinationFSM() *CoordinationFSM {
 
 // Apply decodes and applies cmdBytes to the FSM.
 func (f *CoordinationFSM) Apply(cmdBytes []byte) error {
+	if len(cmdBytes) == 0 {
+		return nil
+	}
 	var cmd CoordinationCommand
 	if err := json.Unmarshal(cmdBytes, &cmd); err != nil {
 		return err
@@ -155,47 +164,9 @@ func (f *CoordinationFSM) NodeTaints(nodeID string) []string {
 	return append([]string(nil), f.nodeTaints[nodeID]...)
 }
 
-// LogEntry represents one replicated entry in the Raft log.
-type LogEntry struct {
-	Term    uint64 `json:"term"`
-	Index   uint64 `json:"index"`
-	Command []byte `json:"command"`
-}
-
-// VoteRequest is the Raft RequestVote RPC payload.
-type VoteRequest struct {
-	Term         uint64 `json:"term"`
-	CandidateID  string `json:"candidate_id"`
-	LastLogIndex uint64 `json:"last_log_index"`
-	LastLogTerm  uint64 `json:"last_log_term"`
-}
-
-// VoteResponse is the Raft RequestVote RPC response.
-type VoteResponse struct {
-	Term        uint64 `json:"term"`
-	VoteGranted bool   `json:"vote_granted"`
-}
-
-// AppendRequest is the Raft AppendEntries RPC payload.
-type AppendRequest struct {
-	Term         uint64     `json:"term"`
-	LeaderID     string     `json:"leader_id"`
-	PrevLogIndex uint64     `json:"prev_log_index"`
-	PrevLogTerm  uint64     `json:"prev_log_term"`
-	Entries      []LogEntry `json:"entries,omitempty"`
-	LeaderCommit uint64     `json:"leader_commit"`
-}
-
-// AppendResponse is the Raft AppendEntries RPC response.
-type AppendResponse struct {
-	Term    uint64 `json:"term"`
-	Success bool   `json:"success"`
-}
-
-// RaftTransport sends Raft RPCs to peer nodes.
+// RaftTransport sends serialized go.etcd.io/raft/v3 messages to peers.
 type RaftTransport interface {
-	RequestVote(ctx context.Context, peer PeerConfig, req VoteRequest) (VoteResponse, error)
-	AppendEntries(ctx context.Context, peer PeerConfig, req AppendRequest) (AppendResponse, error)
+	Send(ctx context.Context, peer PeerConfig, msg *raftpb.Message) error
 }
 
 var (
@@ -206,14 +177,15 @@ var (
 )
 
 type persistedRaftState struct {
-	CurrentTerm uint64     `json:"current_term"`
-	VotedFor    string     `json:"voted_for"`
-	Log         []LogEntry `json:"log"`
+	HardState *raftpb.HardState  `json:"hard_state,omitempty"`
+	ConfState *raftpb.ConfState  `json:"conf_state,omitempty"`
+	Entries   []*raftpb.Entry    `json:"entries,omitempty"`
 }
 
-// RaftConfig configures a RaftNode.
+// RaftConfig configures an etcd/raft-backed RaftNode.
 type RaftConfig struct {
 	ID                 string
+	RaftID             uint64
 	Role               NodeRole
 	Peers              []PeerConfig
 	StatePath          string
@@ -223,32 +195,48 @@ type RaftConfig struct {
 	OnLeadershipChange func(isLeader bool)
 }
 
-// RaftNode implements embedded Raft consensus with voter/witness/non-voter roles.
+type discardRaftLogger struct{}
+
+func (discardRaftLogger) Debug(...any)          {}
+func (discardRaftLogger) Debugf(string, ...any) {}
+func (discardRaftLogger) Info(...any)           {}
+func (discardRaftLogger) Infof(string, ...any)  {}
+func (discardRaftLogger) Warning(...any)        {}
+func (discardRaftLogger) Warningf(string, ...any) {
+}
+func (discardRaftLogger) Error(...any)          {}
+func (discardRaftLogger) Errorf(string, ...any) {}
+func (discardRaftLogger) Fatal(...any)          {}
+func (discardRaftLogger) Fatalf(string, ...any) {}
+func (discardRaftLogger) Panic(...any)          {}
+func (discardRaftLogger) Panicf(string, ...any) {}
+
+func u64(v uint64) *uint64 { return &v }
+
+// RaftNode wraps go.etcd.io/raft/v3 RawNode with Nexus roles (voter/witness/non-voter),
+// deterministic ID mapping, persistence, and HTTP/in-memory transport support.
 type RaftNode struct {
 	mu                 sync.Mutex
 	id                 string
+	raftID             uint64
 	role               NodeRole
-	peers              []PeerConfig
+	peersByID          map[uint64]PeerConfig
+	idByName           map[string]uint64
 	statePath          string
 	rpcTimeout         time.Duration
 	transport          RaftTransport
 	fsm                *CoordinationFSM
+	storage            *raft.MemoryStorage
+	rn                 *raft.RawNode
 	onLeadershipChange func(bool)
 
-	currentTerm uint64
-	votedFor    string
-	log         []LogEntry // 1-indexed logically (slice index i corresponds to Raft index i+1)
-
-	commitIndex uint64
-	lastApplied uint64
-	isLeader    bool
-	leaderID    string
-
-	nextIndex  map[string]uint64
-	matchIndex map[string]uint64
+	lastApplied     uint64
+	wasLeader       bool
+	confState       *raftpb.ConfState
+	witnessElapsed  int
 }
 
-// NewRaftNode constructs and optionally reloads persisted state for a RaftNode.
+// NewRaftNode constructs and bootstraps or reloads an etcd/raft RawNode.
 func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 	if cfg.ID == "" {
 		return nil, errors.New("raft node id is required")
@@ -264,28 +252,134 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
+
+	peersMap, idByName, voters, learners := resolveClusterTopology(cfg)
+	selfRaftID := idByName[cfg.ID]
+
+	storage := raft.NewMemoryStorage()
 	n := &RaftNode{
 		id:                 cfg.ID,
+		raftID:             selfRaftID,
 		role:               cfg.Role,
-		peers:              append([]PeerConfig(nil), cfg.Peers...),
+		peersByID:          peersMap,
+		idByName:           idByName,
 		statePath:          cfg.StatePath,
 		rpcTimeout:         timeout,
 		transport:          cfg.Transport,
 		fsm:                fsm,
+		storage:            storage,
 		onLeadershipChange: cfg.OnLeadershipChange,
-		nextIndex:          make(map[string]uint64),
-		matchIndex:         make(map[string]uint64),
+		confState: &raftpb.ConfState{
+			Voters:   voters,
+			Learners: learners,
+		},
 	}
-	if err := n.loadState(); err != nil {
+
+	loaded, err := n.loadStateLocked()
+	if err != nil {
 		return nil, err
 	}
+	if !loaded {
+		// Initialize storage cleanly at index 1 with the full cluster ConfState (voters + witnesses as voters, non_voters as learners).
+		if err := storage.ApplySnapshot(&raftpb.Snapshot{
+			Metadata: &raftpb.SnapshotMetadata{
+				Index:     u64(1),
+				Term:      u64(1),
+				ConfState: n.confState,
+			},
+		}); err != nil {
+			return nil, fmt.Errorf("init raft storage: %w", err)
+		}
+	}
+
+	electionTick := 10
+
+	rc := &raft.Config{
+		ID:                        selfRaftID,
+		ElectionTick:              electionTick,
+		HeartbeatTick:             1,
+		Storage:                   storage,
+		MaxSizePerMsg:             1 << 20,
+		MaxInflightMsgs:           64,
+		PreVote:                   true,
+		CheckQuorum:               true,
+		DisableProposalForwarding: !cfg.Role.CanLead(),
+		StepDownOnRemoval:         true,
+		Logger:                    discardRaftLogger{},
+	}
+	if lastApplied := n.lastApplied; lastApplied > 0 {
+		rc.Applied = lastApplied
+	}
+
+	rn, err := raft.NewRawNode(rc)
+	if err != nil {
+		return nil, fmt.Errorf("create etcd/raft RawNode: %w", err)
+	}
+	n.rn = rn
 	return n, nil
 }
 
-// ID returns the node identifier.
+func resolveClusterTopology(cfg RaftConfig) (peersByID map[uint64]PeerConfig, idByName map[string]uint64, voters, learners []uint64) {
+	all := make(map[string]PeerConfig, len(cfg.Peers)+1)
+	for _, p := range cfg.Peers {
+		if p.ID != "" {
+			all[p.ID] = p
+		}
+	}
+	if _, exists := all[cfg.ID]; !exists {
+		all[cfg.ID] = PeerConfig{ID: cfg.ID, RaftID: cfg.RaftID, Role: cfg.Role}
+	}
+
+	names := make([]string, 0, len(all))
+	for name := range all {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	peersByID = make(map[uint64]PeerConfig, len(names))
+	idByName = make(map[string]uint64, len(names))
+	usedIDs := make(map[uint64]bool, len(names))
+	for _, name := range names {
+		p := all[name]
+		if p.RaftID > 0 {
+			usedIDs[p.RaftID] = true
+		}
+	}
+	nextAuto := uint64(1)
+	for _, name := range names {
+		p := all[name]
+		rid := p.RaftID
+		if rid == 0 {
+			for usedIDs[nextAuto] {
+				nextAuto++
+			}
+			rid = nextAuto
+			usedIDs[rid] = true
+		}
+		p.RaftID = rid
+		if p.Role == "" {
+			p.Role = RoleVoter
+		}
+		peersByID[rid] = p
+		idByName[name] = rid
+		if p.Role.CountsInQuorum() {
+			voters = append(voters, rid)
+		} else {
+			learners = append(learners, rid)
+		}
+	}
+	slices.Sort(voters)
+	slices.Sort(learners)
+	return peersByID, idByName, voters, learners
+}
+
+// ID returns the string identifier of the node.
 func (n *RaftNode) ID() string { return n.id }
 
-// Role returns the node's Raft role.
+// RaftID returns the numeric etcd/raft ID of the node.
+func (n *RaftNode) RaftID() uint64 { return n.raftID }
+
+// Role returns the node's Nexus consensus role.
 func (n *RaftNode) Role() NodeRole { return n.role }
 
 // FSM returns the replicated coordination state machine.
@@ -295,429 +389,244 @@ func (n *RaftNode) FSM() *CoordinationFSM { return n.fsm }
 func (n *RaftNode) Status() (term uint64, leader bool, leaderID string, commitIndex uint64) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.currentTerm, n.isLeader, n.leaderID, n.commitIndex
+	st := n.rn.Status()
+	lid := ""
+	if p, ok := n.peersByID[st.Lead]; ok {
+		lid = p.ID
+	}
+	return st.GetTerm(), st.RaftState == raft.StateLeader, lid, st.GetCommit()
 }
 
-func (n *RaftNode) lastLogInfo() (index, term uint64) {
-	if len(n.log) == 0 {
-		return 0, 0
-	}
-	last := n.log[len(n.log)-1]
-	return last.Index, last.Term
-}
-
-func (n *RaftNode) quorumSize() int {
-	voters := 0
-	if n.role.CountsInQuorum() {
-		voters++
-	}
-	for _, p := range n.peers {
-		if p.ID != n.id && p.Role.CountsInQuorum() {
-			voters++
-		}
-	}
-	return voters/2 + 1
-}
-
-func (n *RaftNode) stepDownLocked(newTerm uint64, leader string) bool {
-	changed := false
-	if newTerm > n.currentTerm {
-		n.currentTerm = newTerm
-		n.votedFor = ""
-		changed = true
-	}
-	wasLeader := n.isLeader
-	n.isLeader = false
-	n.leaderID = leader
-	if changed {
-		n.saveStateLocked()
-	}
-	return wasLeader
-}
-
-func (n *RaftNode) notifyLeadership(cb func(bool), isLeader bool) {
-	if cb != nil {
-		cb(isLeader)
-	}
-}
-
-func (n *RaftNode) applyCommittedLocked() {
-	for n.lastApplied < n.commitIndex && int(n.lastApplied) < len(n.log) {
-		entry := n.log[n.lastApplied]
-		_ = n.fsm.Apply(entry.Command)
-		n.lastApplied++
-	}
-}
-
-// StartElection starts a Raft leader election if this node is a RoleVoter and returns true
-// if it obtained a majority of votes across RoleVoter and RoleWitness members.
+// StartElection campaigns for Raft leadership if this node is a RoleVoter, processing PreVote
+// and Vote rounds until leadership is won or the election settles/fails.
 func (n *RaftNode) StartElection(ctx context.Context) (bool, error) {
 	if !n.role.CanLead() {
 		return false, fmt.Errorf("%w: role %s", ErrIneligibleLeader, n.role)
 	}
 	n.mu.Lock()
-	if n.isLeader {
+	if err := n.rn.Campaign(); err != nil {
 		n.mu.Unlock()
-		return true, nil
+		return false, err
 	}
-	n.currentTerm++
-	term := n.currentTerm
-	n.votedFor = n.id
-	lastIdx, lastTerm := n.lastLogInfo()
-	n.saveStateLocked()
-	peers := append([]PeerConfig(nil), n.peers...)
-	quorum := n.quorumSize()
-	transport := n.transport
 	n.mu.Unlock()
 
-	votes := 1
-	if votes >= quorum {
-		n.becomeLeader(term, peers)
-		return true, nil
+	if err := n.drainMessages(ctx); err != nil {
+		return false, err
 	}
-	if transport == nil {
-		return false, nil
-	}
-
-	req := VoteRequest{
-		Term:         term,
-		CandidateID:  n.id,
-		LastLogIndex: lastIdx,
-		LastLogTerm:  lastTerm,
-	}
-
-	var voters []PeerConfig
-	for _, p := range peers {
-		if p.ID != n.id && p.Role.CountsInQuorum() {
-			voters = append(voters, p)
-		}
-	}
-
-	resCh := make(chan VoteResponse, len(voters))
-	for _, peer := range voters {
-		go func(p PeerConfig) {
-			rpcCtx, cancel := context.WithTimeout(ctx, n.rpcTimeout)
-			defer cancel()
-			resp, err := transport.RequestVote(rpcCtx, p, req)
-			if err != nil {
-				resCh <- VoteResponse{}
-				return
-			}
-			resCh <- resp
-		}(peer)
-	}
-
-	for range voters {
-		resp := <-resCh
-		if resp.Term > term {
-			n.mu.Lock()
-			wasLeader := n.stepDownLocked(resp.Term, "")
-			cb := n.onLeadershipChange
-			n.mu.Unlock()
-			if wasLeader {
-				n.notifyLeadership(cb, false)
-			}
-			return false, nil
-		}
-		if resp.VoteGranted {
-			votes++
-		}
-	}
-
-	if votes >= quorum {
-		if n.becomeLeader(term, peers) {
-			_ = n.SyncFollowers(ctx)
-			return true, nil
-		}
-	}
-	return false, nil
+	_, isLeader, _, _ := n.Status()
+	return isLeader, nil
 }
 
-func (n *RaftNode) becomeLeader(expectedTerm uint64, peers []PeerConfig) bool {
+// Step feeds an incoming Raft message from a peer into etcd/raft and drains any response Ready state.
+func (n *RaftNode) Step(ctx context.Context, msg *raftpb.Message) error {
+	if msg == nil {
+		return nil
+	}
+	if !n.role.CanLead() && msg.GetType() == raftpb.MsgHup {
+		return fmt.Errorf("%w: role %s ignores MsgHup", ErrIneligibleLeader, n.role)
+	}
 	n.mu.Lock()
-	if n.currentTerm != expectedTerm || !n.role.CanLead() {
-		n.mu.Unlock()
-		return false
+	if !n.role.CanLead() && (msg.GetType() == raftpb.MsgApp || msg.GetType() == raftpb.MsgHeartbeat) {
+		n.witnessElapsed = 0
 	}
-	n.isLeader = true
-	n.leaderID = n.id
-	lastIdx, _ := n.lastLogInfo()
-	for _, p := range peers {
-		n.nextIndex[p.ID] = lastIdx + 1
-		n.matchIndex[p.ID] = 0
-	}
-	cb := n.onLeadershipChange
+	err := n.rn.Step(msg)
 	n.mu.Unlock()
-	n.notifyLeadership(cb, true)
-	return true
+	if err != nil {
+		return err
+	}
+	return n.drainMessages(ctx)
 }
 
-// StepDown voluntarily relinquishes leadership cleanly (e.g. during graceful shutdown or drain).
-func (n *RaftNode) StepDown() {
+// ForgetLeader clears the follower's cached leader so PreVote/Vote can proceed immediately.
+func (n *RaftNode) ForgetLeader() error {
 	n.mu.Lock()
-	wasLeader := n.isLeader
-	n.isLeader = false
-	if n.leaderID == n.id {
-		n.leaderID = ""
+	defer n.mu.Unlock()
+	return n.rn.ForgetLeader()
+}
+
+// Tick advances the internal etcd/raft logical clock cleanly and processes Ready work.
+// Witness and non-voter nodes track leader-lease expiry without campaigning.
+func (n *RaftNode) Tick(ctx context.Context) {
+	n.mu.Lock()
+	if !n.role.CanLead() {
+		n.witnessElapsed++
+		if n.witnessElapsed >= 10 {
+			_ = n.rn.ForgetLeader()
+		}
+		n.mu.Unlock()
+		return
 	}
-	cb := n.onLeadershipChange
+	n.rn.Tick()
+	n.mu.Unlock()
+	_ = n.drainMessages(ctx)
+}
+
+// StepDown transfers or relinquishes leadership cleanly.
+func (n *RaftNode) StepDown(ctx context.Context) {
+	n.mu.Lock()
+	st := n.rn.Status()
+	wasLeader := st.RaftState == raft.StateLeader
+	if wasLeader {
+		for rid, peer := range n.peersByID {
+			if rid != n.raftID && peer.Role.CanLead() {
+				n.rn.TransferLeader(rid)
+				break
+			}
+		}
+	}
 	n.mu.Unlock()
 	if wasLeader {
-		n.notifyLeadership(cb, false)
+		_ = n.drainMessages(ctx)
 	}
 }
 
-// HandleVote handles an incoming RequestVote RPC. Both RoleVoter and RoleWitness vote.
-func (n *RaftNode) HandleVote(req VoteRequest) VoteResponse {
-	n.mu.Lock()
-	var stepDownCB func(bool)
-	var lostLeader bool
-	if req.Term > n.currentTerm {
-		lostLeader = n.stepDownLocked(req.Term, "")
-		stepDownCB = n.onLeadershipChange
-	}
-	defer func() {
-		if lostLeader {
-			n.notifyLeadership(stepDownCB, false)
-		}
-	}()
-	defer n.mu.Unlock()
-
-	if !n.role.CountsInQuorum() || req.Term < n.currentTerm {
-		return VoteResponse{Term: n.currentTerm, VoteGranted: false}
-	}
-
-	lastIdx, lastTerm := n.lastLogInfo()
-	upToDate := req.LastLogTerm > lastTerm || (req.LastLogTerm == lastTerm && req.LastLogIndex >= lastIdx)
-	if (n.votedFor == "" || n.votedFor == req.CandidateID) && upToDate {
-		n.votedFor = req.CandidateID
-		n.saveStateLocked()
-		return VoteResponse{Term: n.currentTerm, VoteGranted: true}
-	}
-	return VoteResponse{Term: n.currentTerm, VoteGranted: false}
-}
-
-// HandleAppend handles an incoming AppendEntries RPC across voters, witnesses, and non-voters.
-func (n *RaftNode) HandleAppend(req AppendRequest) AppendResponse {
-	n.mu.Lock()
-	var lostLeader bool
-	var stepDownCB func(bool)
-	if req.Term < n.currentTerm {
-		term := n.currentTerm
-		n.mu.Unlock()
-		return AppendResponse{Term: term, Success: false}
-	}
-	if req.Term > n.currentTerm || n.isLeader {
-		lostLeader = n.stepDownLocked(req.Term, req.LeaderID)
-		stepDownCB = n.onLeadershipChange
-	} else {
-		n.leaderID = req.LeaderID
-	}
-
-	if req.PrevLogIndex > 0 {
-		if int(req.PrevLogIndex) > len(n.log) || n.log[req.PrevLogIndex-1].Term != req.PrevLogTerm {
-			term := n.currentTerm
-			n.mu.Unlock()
-			if lostLeader {
-				n.notifyLeadership(stepDownCB, false)
-			}
-			return AppendResponse{Term: term, Success: false}
-		}
-	}
-
-	modified := false
-	for i, entry := range req.Entries {
-		idx := req.PrevLogIndex + uint64(i) + 1
-		if int(idx) <= len(n.log) {
-			if n.log[idx-1].Term != entry.Term {
-				n.log = n.log[:idx-1]
-				n.log = append(n.log, entry)
-				modified = true
-			}
-		} else {
-			n.log = append(n.log, entry)
-			modified = true
-		}
-	}
-	if modified {
-		n.saveStateLocked()
-	}
-
-	if req.LeaderCommit > n.commitIndex {
-		lastIdx, _ := n.lastLogInfo()
-		n.commitIndex = min(req.LeaderCommit, lastIdx)
-		n.applyCommittedLocked()
-	}
-	term := n.currentTerm
-	n.mu.Unlock()
-	if lostLeader {
-		n.notifyLeadership(stepDownCB, false)
-	}
-	return AppendResponse{Term: term, Success: true}
-}
-
-// Propose replicates a CoordinationCommand through Raft quorum and applies it to the FSM.
+// Propose submits a CoordinationCommand on the current Raft leader, replicates it across the
+// voting quorum via etcd/raft, and returns once applied to the local FSM.
 func (n *RaftNode) Propose(ctx context.Context, cmd CoordinationCommand) (uint64, error) {
+	_, isLeader, leaderID, _ := n.Status()
+	if !isLeader || !n.role.CanLead() {
+		if leaderID != "" {
+			return 0, fmt.Errorf("%w (leader=%s)", ErrNotLeader, leaderID)
+		}
+		return 0, ErrNotLeader
+	}
+
 	cmdBytes, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err
 	}
 
 	n.mu.Lock()
-	if !n.isLeader || !n.role.CanLead() {
-		leader := n.leaderID
+	prevIdx, _ := n.storage.LastIndex()
+	if err := n.rn.Propose(cmdBytes); err != nil {
 		n.mu.Unlock()
-		if leader != "" {
-			return 0, fmt.Errorf("%w (leader=%s)", ErrNotLeader, leader)
-		}
-		return 0, ErrNotLeader
+		return 0, err
 	}
-	idx := uint64(len(n.log) + 1)
-	entry := LogEntry{Term: n.currentTerm, Index: idx, Command: cmdBytes}
-	n.log = append(n.log, entry)
-	n.saveStateLocked()
-	term := n.currentTerm
-	quorum := n.quorumSize()
 	n.mu.Unlock()
 
-	if quorum == 1 {
-		n.mu.Lock()
-		n.commitIndex = max(n.commitIndex, idx)
-		n.applyCommittedLocked()
-		n.mu.Unlock()
-		return idx, nil
-	}
-
-	if err := n.SyncFollowers(ctx); err != nil {
+	if err := n.drainMessages(ctx); err != nil {
 		return 0, err
 	}
 
 	n.mu.Lock()
-	if !n.isLeader || n.currentTerm != term {
-		n.mu.Unlock()
+	defer n.mu.Unlock()
+	if n.rn.Status().RaftState != raft.StateLeader {
 		return 0, ErrNotLeader
 	}
-	matchVotes := 1
-	for _, p := range n.peers {
-		if p.ID != n.id && p.Role.CountsInQuorum() && n.matchIndex[p.ID] >= idx {
-			matchVotes++
-		}
+	if n.lastApplied <= prevIdx {
+		return 0, fmt.Errorf("quorum not reached for proposal at index %d", prevIdx+1)
 	}
-	if matchVotes < quorum {
-		n.mu.Unlock()
-		return 0, fmt.Errorf("quorum not reached for log index %d (%d/%d)", idx, matchVotes, quorum)
-	}
-	n.commitIndex = max(n.commitIndex, idx)
-	n.applyCommittedLocked()
-	n.mu.Unlock()
-
-	// Push updated commitIndex to peers so followers apply immediately.
-	_ = n.SyncFollowers(ctx)
-	return idx, nil
+	return n.lastApplied, nil
 }
 
-// SyncFollowers replicates outstanding log entries and commitIndex to peers.
-func (n *RaftNode) SyncFollowers(ctx context.Context) error {
-	n.mu.Lock()
-	if !n.isLeader {
+func (n *RaftNode) drainMessages(ctx context.Context) error {
+	for range 8 {
+		n.mu.Lock()
+		if !n.rn.HasReady() {
+			n.mu.Unlock()
+			return nil
+		}
+		rd := n.rn.Ready()
+		if !raft.IsEmptySnap(rd.Snapshot) {
+			if err := n.storage.ApplySnapshot(rd.Snapshot); err != nil {
+				n.mu.Unlock()
+				return err
+			}
+			n.confState = rd.Snapshot.Metadata.ConfState
+		}
+		if !raft.IsEmptyHardState(rd.HardState) {
+			if err := n.storage.SetHardState(rd.HardState); err != nil {
+				n.mu.Unlock()
+				return err
+			}
+		}
+		if len(rd.Entries) > 0 {
+			if err := n.storage.Append(rd.Entries); err != nil {
+				n.mu.Unlock()
+				return err
+			}
+		}
+		for _, entry := range rd.CommittedEntries {
+			switch entry.GetType() {
+			case raftpb.EntryNormal:
+				_ = n.fsm.Apply(entry.GetData())
+			case raftpb.EntryConfChange:
+				var cc raftpb.ConfChange
+				if proto.Unmarshal(entry.GetData(), &cc) == nil {
+					n.confState = n.rn.ApplyConfChange(&cc)
+				}
+			}
+			if entry.GetIndex() > n.lastApplied {
+				n.lastApplied = entry.GetIndex()
+			}
+		}
+		n.saveStateLocked()
+
+		var notify bool
+		var nowLeader bool
+		if rd.SoftState != nil {
+			nowLeader = rd.SoftState.RaftState == raft.StateLeader
+			if nowLeader != n.wasLeader {
+				n.wasLeader = nowLeader
+				notify = true
+			}
+		}
+		cb := n.onLeadershipChange
+		msgs := make([]*raftpb.Message, 0, len(rd.Messages))
+		for _, m := range rd.Messages {
+			// Guard invariant: witness and non-voter nodes never emit election/campaign messages.
+			if !n.role.CanLead() && (m.GetType() == raftpb.MsgPreVote || m.GetType() == raftpb.MsgVote || m.GetType() == raftpb.MsgHup) {
+				continue
+			}
+			msgs = append(msgs, m)
+		}
+		n.rn.Advance(rd)
+		peersCopy := make(map[uint64]PeerConfig, len(n.peersByID))
+		for k, v := range n.peersByID {
+			peersCopy[k] = v
+		}
+		transport := n.transport
 		n.mu.Unlock()
-		return ErrNotLeader
-	}
-	term := n.currentTerm
-	peers := append([]PeerConfig(nil), n.peers...)
-	transport := n.transport
-	commit := n.commitIndex
-	logCopy := append([]LogEntry(nil), n.log...)
-	nextCopy := make(map[string]uint64, len(peers))
-	for _, p := range peers {
-		nextCopy[p.ID] = max(n.nextIndex[p.ID], 1)
-	}
-	n.mu.Unlock()
 
-	if transport == nil {
-		return nil
-	}
+		if notify && cb != nil {
+			cb(nowLeader)
+		}
 
-	var wg sync.WaitGroup
-	var stepDownTerm uint64
-	var mu sync.Mutex
-
-	for _, peer := range peers {
-		if peer.ID == n.id {
+		if len(msgs) == 0 || transport == nil {
 			continue
 		}
-		wg.Add(1)
-		go func(p PeerConfig) {
-			defer wg.Done()
-			nextIdx := nextCopy[p.ID]
-			for {
-				var prevIdx, prevTerm uint64
-				if nextIdx > 1 {
-					prevIdx = nextIdx - 1
-					if int(prevIdx) <= len(logCopy) {
-						prevTerm = logCopy[prevIdx-1].Term
-					}
-				}
-				var entries []LogEntry
-				if int(nextIdx) <= len(logCopy) {
-					entries = append(entries, logCopy[nextIdx-1:]...)
-				}
-				rpcCtx, cancel := context.WithTimeout(ctx, n.rpcTimeout)
-				resp, err := transport.AppendEntries(rpcCtx, p, AppendRequest{
-					Term:         term,
-					LeaderID:     n.id,
-					PrevLogIndex: prevIdx,
-					PrevLogTerm:  prevTerm,
-					Entries:      entries,
-					LeaderCommit: commit,
-				})
-				cancel()
-				if err != nil {
-					return
-				}
-				if resp.Term > term {
-					mu.Lock()
-					stepDownTerm = max(stepDownTerm, resp.Term)
-					mu.Unlock()
-					return
-				}
-				if resp.Success {
-					lastSent := prevIdx + uint64(len(entries))
-					n.mu.Lock()
-					n.matchIndex[p.ID] = max(n.matchIndex[p.ID], lastSent)
-					n.nextIndex[p.ID] = lastSent + 1
-					n.mu.Unlock()
-					return
-				}
-				if nextIdx <= 1 {
-					return
-				}
-				nextIdx--
-			}
-		}(peer)
-	}
-	wg.Wait()
 
-	if stepDownTerm > 0 {
-		n.mu.Lock()
-		wasLeader := n.stepDownLocked(stepDownTerm, "")
-		cb := n.onLeadershipChange
-		n.mu.Unlock()
-		if wasLeader {
-			n.notifyLeadership(cb, false)
+		var wg sync.WaitGroup
+		for _, msg := range msgs {
+			peer, ok := peersCopy[msg.GetTo()]
+			if !ok {
+				continue
+			}
+			wg.Add(1)
+			go func(p PeerConfig, m *raftpb.Message) {
+				defer wg.Done()
+				rpcCtx, cancel := context.WithTimeout(ctx, n.rpcTimeout)
+				defer cancel()
+				if err := transport.Send(rpcCtx, p, m); err != nil {
+					n.mu.Lock()
+					n.rn.ReportUnreachable(p.RaftID)
+					n.mu.Unlock()
+				}
+			}(peer, msg)
 		}
-		return ErrNotLeader
+		wg.Wait()
 	}
 	return nil
 }
 
-// Handler exposes HTTP RPC endpoints (`/v1/raft/vote`, `/v1/raft/append`, `/healthz`).
+// Handler exposes HTTP RPC endpoints (`/v1/raft/msg`, `/healthz`).
 func (n *RaftNode) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		term, isLeader, leaderID, commitIdx := n.Status()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":           n.id,
+			"raft_id":      n.raftID,
 			"role":         n.role,
 			"term":         term,
 			"leader":       isLeader,
@@ -725,52 +634,57 @@ func (n *RaftNode) Handler() http.Handler {
 			"commit_index": commitIdx,
 		})
 	})
-	mux.HandleFunc("/v1/raft/vote", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/raft/msg", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var req VoteRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var msg raftpb.Message
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(n.HandleVote(req))
-	})
-	mux.HandleFunc("/v1/raft/append", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		var req AppendRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := n.Step(r.Context(), &msg); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(n.HandleAppend(req))
+		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
 }
 
-func (n *RaftNode) loadState() error {
+func (n *RaftNode) loadStateLocked() (bool, error) {
 	if n.statePath == "" {
-		return nil
+		return false, nil
 	}
 	b, err := os.ReadFile(n.statePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	var st persistedRaftState
 	if err := json.Unmarshal(b, &st); err != nil {
-		return err
+		return false, err
 	}
-	n.currentTerm = st.CurrentTerm
-	n.votedFor = st.VotedFor
-	n.log = st.Log
-	return nil
+	if st.ConfState != nil {
+		_ = n.storage.ApplySnapshot(&raftpb.Snapshot{
+			Metadata: &raftpb.SnapshotMetadata{
+				Index:     u64(1),
+				Term:      u64(1),
+				ConfState: st.ConfState,
+			},
+		})
+		n.confState = st.ConfState
+	}
+	if st.HardState != nil {
+		_ = n.storage.SetHardState(st.HardState)
+	}
+	if len(st.Entries) > 0 {
+		_ = n.storage.Append(st.Entries)
+	}
+	return true, nil
 }
 
 func (n *RaftNode) saveStateLocked() {
@@ -778,10 +692,20 @@ func (n *RaftNode) saveStateLocked() {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(n.statePath), 0o700)
+	hs, _, err := n.storage.InitialState()
+	if err != nil {
+		return
+	}
+	first, _ := n.storage.FirstIndex()
+	last, _ := n.storage.LastIndex()
+	var entries []*raftpb.Entry
+	if last >= first {
+		entries, _ = n.storage.Entries(first, last+1, 1<<24)
+	}
 	b, err := json.Marshal(persistedRaftState{
-		CurrentTerm: n.currentTerm,
-		VotedFor:    n.votedFor,
-		Log:         n.log,
+		HardState: hs,
+		ConfState: n.confState,
+		Entries:   entries,
 	})
 	if err != nil {
 		return
@@ -803,7 +727,7 @@ func (n *RaftNode) saveStateLocked() {
 	_ = os.Rename(tmpPath, n.statePath)
 }
 
-// HTTPTransport implements RaftTransport over HTTP+JSON.
+// HTTPTransport implements RaftTransport over HTTP+JSON (`/v1/raft/msg`).
 type HTTPTransport struct {
 	Client *http.Client
 }
@@ -815,12 +739,13 @@ func (h *HTTPTransport) client() *http.Client {
 	return http.DefaultClient
 }
 
-func (h *HTTPTransport) postJSON(ctx context.Context, url string, reqBody, out any) error {
-	b, err := json.Marshal(reqBody)
+// Send delivers a Raft message to peer.Addr+"/v1/raft/msg".
+func (h *HTTPTransport) Send(ctx context.Context, peer PeerConfig, msg *raftpb.Message) error {
+	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peer.Addr+"/v1/raft/msg", bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
@@ -829,28 +754,14 @@ func (h *HTTPTransport) postJSON(ctx context.Context, url string, reqBody, out a
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("raft rpc %s: status %d", url, resp.StatusCode)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("raft msg to %s: status %d", peer.Addr, resp.StatusCode)
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return nil
 }
 
-// RequestVote sends a RequestVote RPC to peer.Addr.
-func (h *HTTPTransport) RequestVote(ctx context.Context, peer PeerConfig, req VoteRequest) (VoteResponse, error) {
-	var resp VoteResponse
-	err := h.postJSON(ctx, peer.Addr+"/v1/raft/vote", req, &resp)
-	return resp, err
-}
-
-// AppendEntries sends an AppendEntries RPC to peer.Addr.
-func (h *HTTPTransport) AppendEntries(ctx context.Context, peer PeerConfig, req AppendRequest) (AppendResponse, error) {
-	var resp AppendResponse
-	err := h.postJSON(ctx, peer.Addr+"/v1/raft/append", req, &resp)
-	return resp, err
-}
-
-// InMemNetwork provides deterministic Raft RPC routing with partition injection for tests.
+// InMemNetwork provides deterministic etcd/raft message routing with partition injection for tests.
 type InMemNetwork struct {
 	mu       sync.RWMutex
 	nodes    map[string]*RaftNode
@@ -872,7 +783,7 @@ func (n *InMemNetwork) Register(node *RaftNode) {
 	n.nodes[node.ID()] = node
 }
 
-// Isolate partitions id from sending or receiving any RPCs.
+// Isolate partitions id from sending or receiving any Raft messages.
 func (n *InMemNetwork) Isolate(id string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -886,7 +797,7 @@ func (n *InMemNetwork) Reconnect(id string) {
 	delete(n.isolated, id)
 }
 
-// TransportFor returns a RaftTransport scoped to senderID so sender isolation is enforced too.
+// TransportFor returns a RaftTransport scoped to senderID so partitions block both directions.
 func (n *InMemNetwork) TransportFor(senderID string) RaftTransport {
 	return inMemPeerTransport{net: n, sender: senderID}
 }
@@ -896,33 +807,18 @@ type inMemPeerTransport struct {
 	sender string
 }
 
-func (t inMemPeerTransport) lookup(peerID string) (*RaftNode, error) {
+func (t inMemPeerTransport) Send(ctx context.Context, peer PeerConfig, msg *raftpb.Message) error {
 	t.net.mu.RLock()
-	defer t.net.mu.RUnlock()
-	if t.net.isolated[t.sender] || t.net.isolated[peerID] {
-		return nil, fmt.Errorf("network partition between %s and %s", t.sender, peerID)
+	if t.net.isolated[t.sender] || t.net.isolated[peer.ID] {
+		t.net.mu.RUnlock()
+		return fmt.Errorf("network partition between %s and %s", t.sender, peer.ID)
 	}
-	target, ok := t.net.nodes[peerID]
+	target, ok := t.net.nodes[peer.ID]
+	t.net.mu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("peer %s not registered", peerID)
+		return fmt.Errorf("peer %s not registered", peer.ID)
 	}
-	return target, nil
-}
-
-func (t inMemPeerTransport) RequestVote(_ context.Context, peer PeerConfig, req VoteRequest) (VoteResponse, error) {
-	target, err := t.lookup(peer.ID)
-	if err != nil {
-		return VoteResponse{}, err
-	}
-	return target.HandleVote(req), nil
-}
-
-func (t inMemPeerTransport) AppendEntries(_ context.Context, peer PeerConfig, req AppendRequest) (AppendResponse, error) {
-	target, err := t.lookup(peer.ID)
-	if err != nil {
-		return AppendResponse{}, err
-	}
-	return target.HandleAppend(req), nil
+	return target.Step(ctx, msg)
 }
 
 // NonVoterAddrs filters peers returning observer addresses.

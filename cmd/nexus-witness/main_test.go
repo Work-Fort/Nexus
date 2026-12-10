@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"go.etcd.io/raft/v3/raftpb"
+
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 )
 
@@ -36,16 +38,23 @@ func TestWitnessServer_VotesAndCannotLead(t *testing.T) {
 		t.Fatalf("unexpected witness health: %+v", health)
 	}
 
-	// Vote RPC works over HTTP.
-	reqBody, _ := json.Marshal(consensus.VoteRequest{Term: 1, CandidateID: "n1"})
-	vResp, err := srv.Client().Post(srv.URL+"/v1/raft/vote", "application/json", bytes.NewReader(reqBody))
+	// Step a Raft heartbeat/Append message to witness over /v1/raft/msg cleanly.
+	msgType := raftpb.MsgHeartbeat
+	fromID := uint64(2)
+	toID := node.RaftID()
+	term := uint64(2)
+	msgBytes, _ := json.Marshal(&raftpb.Message{
+		Type: &msgType,
+		From: &fromID,
+		To:   &toID,
+		Term: &term,
+	})
+	mResp, err := srv.Client().Post(srv.URL+"/v1/raft/msg", "application/json", bytes.NewReader(msgBytes))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var vr consensus.VoteResponse
-	_ = json.NewDecoder(vResp.Body).Decode(&vr)
-	_ = vResp.Body.Close()
-	if !vr.VoteGranted || vr.Term != 1 {
-		t.Fatalf("expected witness vote granted, got %+v", vr)
+	_ = mResp.Body.Close()
+	if mResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("witness /v1/raft/msg status = %d, want 204", mResp.StatusCode)
 	}
 }

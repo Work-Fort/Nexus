@@ -19,10 +19,10 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -91,7 +91,7 @@ func validIfName(name string) bool {
 	return true
 }
 
-// deleteBridge raises CAP_NET_ADMIN and execs `ip link delete <name>`.
+// deleteBridge raises CAP_NET_ADMIN and removes interface via vishvananda/netlink.
 func deleteBridge() {
 	if len(os.Args) < 3 {
 		fmt.Fprintf(os.Stderr, "nexus-cni-exec: usage: nexus-cni-exec delete-bridge <ifname>\n")
@@ -108,14 +108,13 @@ func deleteBridge() {
 		os.Exit(1)
 	}
 
-	ipPath, err := exec.LookPath("ip")
+	link, err := netlink.LinkByName(ifName)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-cni-exec: ip not found: %v\n", err)
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: lookup link %s: %v\n", ifName, err)
 		os.Exit(1)
 	}
-
-	if err := unix.Exec(ipPath, []string{"ip", "link", "delete", ifName}, os.Environ()); err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-cni-exec: exec ip: %v\n", err)
+	if err := netlink.LinkDel(link); err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: delete link %s: %v\n", ifName, err)
 		os.Exit(1)
 	}
 }

@@ -4,6 +4,7 @@ package consensus
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -18,6 +19,7 @@ func TestRaft_ElectionFailoverWithWitnessAndLogReplication(t *testing.T) {
 		{ID: "laptop1", Role: RoleNonVoter},
 	}
 
+	tmpDir := t.TempDir()
 	var mu sync.Mutex
 	events := map[string][]bool{}
 	mkNode := func(id string, role NodeRole) *RaftNode {
@@ -25,6 +27,7 @@ func TestRaft_ElectionFailoverWithWitnessAndLogReplication(t *testing.T) {
 			ID:        id,
 			Role:      role,
 			Peers:     peers,
+			StatePath: filepath.Join(tmpDir, id+"-raft.json"),
 			Transport: net.TransportFor(id),
 			OnLeadershipChange: func(isLeader bool) {
 				mu.Lock()
@@ -54,7 +57,7 @@ func TestRaft_ElectionFailoverWithWitnessAndLogReplication(t *testing.T) {
 		t.Fatalf("non-voter StartElection err = %v, want ErrIneligibleLeader", err)
 	}
 
-	// Elect node1 cleanly across quorum (node1 + node2 + witness; non-voter excluded from quorum).
+	// Elect node1 cleanly across PreVote+Vote quorum (node1 + node2 + witness).
 	won, err := n1.StartElection(ctx)
 	if err != nil || !won {
 		t.Fatalf("node1 StartElection = (%v, %v), want true", won, err)
@@ -74,11 +77,23 @@ func TestRaft_ElectionFailoverWithWitnessAndLogReplication(t *testing.T) {
 		}
 	}
 
-	// Partition node1: node2 + witness form quorum (2 of 3 voters/witnesses).
+	// Partition node1 and advance logical election ticks so CheckQuorum leader lease expires:
+	// node2 + witness then form quorum (2 of 3 voters/witnesses) and elect node2 cleanly.
 	net.Isolate("node1")
-	won2, err := n2.StartElection(ctx)
-	if err != nil || !won2 {
-		t.Fatalf("node2 StartElection during node1 partition = (%v, %v), want true", won2, err)
+	for range 20 {
+		n2.Tick(ctx)
+		wit.Tick(ctx)
+	}
+	_, isLeader2, _, _ := n2.Status()
+	if !isLeader2 {
+		won2, err := n2.StartElection(ctx)
+		if err != nil || !won2 {
+			t.Fatalf("node2 StartElection during node1 partition = (%v, %v), want true", won2, err)
+		}
+	}
+	// Witness must never promote itself even after ticks.
+	if _, witLeader, _, _ := wit.Status(); witLeader {
+		t.Fatal("witness node must never become leader")
 	}
 	if _, err := n2.Propose(ctx, CoordinationCommand{Op: OpCompleteJob, JobID: "job-1", Status: "done"}); err != nil {
 		t.Fatalf("node2 Propose complete: %v", err)
@@ -86,6 +101,7 @@ func TestRaft_ElectionFailoverWithWitnessAndLogReplication(t *testing.T) {
 	if rec, _ := wit.FSM().Job("job-1"); rec.Status != "done" {
 		t.Errorf("witness FSM after failover = %+v, want done", rec)
 	}
+	// Partitioned node1 cannot commit without quorum.
 	if _, err := n1.Propose(ctx, CoordinationCommand{Op: OpEnqueueJob, JobID: "split-brain-job"}); err == nil {
 		t.Fatal("partitioned node1 must fail Propose without quorum")
 	}
