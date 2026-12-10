@@ -324,10 +324,11 @@ USB4 RDMA:
 - Unified HTTP API and MCP server onto port `8377` (`RegisterVMRoutes`, `RegisterTools`, `NewHandlerWithExtras`, `DaemonOptions` / `RunDaemonWithOptions`), preserving both Postgres and SQLite stores with no added authentication layer.
 - Upgraded `scheduler/web` to `@voidable/theme@0.13.1` and `@voidable/ui@0.13.1` (keeping `@voidable/ui-solid@0.1.4` and `solid-js@1.9.19`), added the live `#/cluster` ("Cluster & VMs") view with `Away`/`Back` & `Cordon`/`Uncordon` toggles, NFSv4 transport table, and microVM status table, and verified light/dark desktop (`1440x900`) and mobile (`390x844`) layouts in Playwright.
 
-## Phase 7.5: Exploratory Infrastructure (Ahead of Phase 8)
+## Phase 7.5: Exploratory Infrastructure (Ahead of Phase 8) (done)
 
-- **Distributed ThinLTO (`cmd/nexus-dtlto-distributor`):** implement LLVM 21/22+ DTLTO (`ld.lld --thinlto-distributor=<program>`) JSON job protocol using batched Phase 5 `JobGroup` toolchain container shards for Clang/LLD C/C++ builds (re-check `rustc` DTLTO readiness periodically).
-- **Optional strict-sync block replication (DRBD):** deferred pluggable backend for explicit zero-RPO workloads via Apache-2.0 `LINBIT/golinstor` or external `drbdadm` CLI (never linking GPL components).
+**Completed 2026-12-10:**
+- **Distributed ThinLTO (`cmd/nexus-dtlto-distributor`):** Added LLVM 21/22+ DTLTO JSON parsing, validation, and batched `JobGroupPlan` partitioning (`scheduler/internal/domain/dtlto.go`), `LocalShardExecutor` + `RemoteClusterExecutor` (port `8377` `/v1/jobs` submission & cancellation) + `Distributor` (`scheduler/internal/infra/dtlto/distributor.go`), the `nexus-dtlto-distributor` binary, and build task entries.
+- **Optional strict-sync block replication (DRBD):** Added `SyncBlockBackend` / `SyncBlockResource` strictly rejecting ephemeral nodes (`internal/domain/blocksync.go`) and pure Apache-2.0 external `drbdadm` CLI adapter (`internal/infra/storage/drbd.go` with zero GPL linking).
 
 ## Phase 8 (Last): Desktop integration
 
