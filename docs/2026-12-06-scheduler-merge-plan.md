@@ -292,37 +292,53 @@ USB4 RDMA:
   while keeping CNI networks, internal DNS, drives, and snapshots first-class
   for long-running service containers.
 
+## Phase 6.1: Upstream Library Consolidation & Reliability Fixes
+
+- Replace custom hand-rolled infrastructure with verified **Apache-2.0** (plus minimal MIT/BSD-3-Clause) upstream Go libraries:
+  - Consensus: `go.etcd.io/raft/v3` (Apache-2.0) with `PreVote`, `CheckQuorum`, witness non-leading voters, and non-voting learners for transient nodes.
+  - OCI artifacts: `oras.land/oras-go/v2` (Apache-2.0) for streaming push/pull and auth.
+  - Systemd & cgroups v2: `github.com/coreos/go-systemd/v22` (Apache-2.0) and `github.com/containerd/cgroups/v3` (Apache-2.0, already indirect).
+  - Netlink & GARP failover: `github.com/vishvananda/netlink` (Apache-2.0) and `github.com/mdlayher/arp` (MIT).
+  - Single-flight checkout dedup: `golang.org/x/sync/singleflight` (BSD-3-Clause, already indirect), plus shared `internal/caps` ambient capability helper.
+- Deferred reliability fixes: refresh daemon-managed mounts (`/etc/resolv.conf`, `/sbin/nexus-init`) and network namespace paths on `containerd.Runtime.Start()`, parallelize `VMService.Shutdown()`, include new helper binaries in `install:local`, and stabilize `TestKill9ThenStartNonePolicy`.
+
+## Phase 6.2: Live Daemon Wiring (Phases 3–6)
+
+- Wire unified `RuntimeRouter` (`containerd` + `podman`) and `steprun.ContainerRunner` into the unified daemon.
+- Embed `RaftNode` + `ObservationalStore` + `VIPManager`, `EvaluateTaints` + unified scheduling policy, and `AwayController` (`nexus node away|back|taint|cordon|drain`).
+- Wire `RDMAMonitor` + `RDMAGangCoordinator` (`GangRankLauncher`) and `misetasks` + `JobGroupTracker` + `SharedCheckoutManager` + managed registry/cache containers + `GOCACHEPROG` + OCI artifacts.
+
+## Phase 6.3: Live Storage, Replication, and NFSv4 Shared Mounts (RDMA & IP)
+
+- **Incremental `btrfs send/receive` replication:** add `-p <parent>` + `Context` support to `pkg/btrfs` and `cmd/nexus-btrfs`, implement `LiveBtrfsStreamRunner` streaming over high-speed links to `/v1/storage/receive`, persist incremental parent cursors, and run periodic replication across permanent nodes.
+- **Unified NFSv4 shared mounts (`rdma` and `tcp` IP):** manage NFSv4 mounts (`proto=rdma,port=20049` when `xprtrdma` + `PORT_ACTIVE` link are healthy, and `proto=tcp,port=2049` over IP on non-RDMA or transient nodes) using `github.com/moby/sys/mountinfo` (Apache-2.0) for mount verification and clean unmount on drain/undock or link down; optional `svcrdma`/NFSv4 export management on permanent primary nodes.
+
 ## Phase 7: One API, one MCP server, one UI
 
 - Retire port 9600 and consolidate the HTTP API, MCP server, and web UI on port
-  8377; fold `nexusctl` into the unified `nexus` CLI.
+  8377; fold `nexusctl` into the unified `nexus` CLI and consolidate `viper` onto `knadh/koanf/v2`.
 - Keep Postgres support alongside SQLite.
 - Upgrade the web UI to the latest Voidable theme/UI packages (keeping Solid on
   1.x).
 - **No authentication, no permissions.** Nexus runs on a trusted local cluster;
   external exposure is handled by the user's HTTPS reverse proxy.
 
-## Phase 8: Desktop integration
+## Phase 7.5: Exploratory Infrastructure (Ahead of Phase 8)
+
+- **Distributed ThinLTO (`cmd/nexus-dtlto-distributor`):** implement LLVM 21/22+ DTLTO (`ld.lld --thinlto-distributor=<program>`) JSON job protocol using batched Phase 5 `JobGroup` toolchain container shards for Clang/LLD C/C++ builds (re-check `rustc` DTLTO readiness periodically).
+- **Optional strict-sync block replication (DRBD):** deferred pluggable backend for explicit zero-RPO workloads via Apache-2.0 `LINBIT/golinstor` or external `drbdadm` CLI (never linking GPL components).
+
+## Phase 8 (Last): Desktop integration
 
 - Native desktop status/control application and system bar widget talking to
-  the local Nexus API (node/cluster/link status, desktop vs. workload share,
-  GPU-work toggle, cordon/drain).
-
-## Later: Distributed ThinLTO
-
-lld's Integrated Distributed ThinLTO (`--thinlto-distributor=<program>`) hands
-ThinLTO back-end compilations to an external distributor during the link.
-Nexus could be that distributor, placing each back end as a short container job.
-Plain linking doesn't distribute usefully. rustc doesn't support distributed
-ThinLTO yet (recheck periodically); it already applies to clang/lld C and C++
-builds. Nothing is committed here.
+  the finalized unified port 8377 API (node/cluster/link status, desktop vs.
+  workload share, away-mode & GPU-work toggles, cordon/drain).
 
 ## The Earlier Nexus Roadmap
 
 The open items from `remaining-features.md` (#20 network migration, #21 the
-VM hostname leak, #22 `install:local` with running VMs) are deferred and get
-re-checked against the runtime port in Phase 3. #21 may become a field of the
-port.
+VM hostname leak, #22 `install:local` with running VMs, stale mount/netns reuse
+on restart, and parallel `Shutdown`) are resolved across Phase 3 and Phase 6.1.
 
 ## Resolved Decisions (2026-12-06/07)
 

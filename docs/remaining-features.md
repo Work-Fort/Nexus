@@ -239,35 +239,35 @@ block Kata/Firecracker VMs but allow runc.
 - VM creation gates on runtime health before proceeding
 - AUR package ships Anvil kernel and Kata config override
 
-## 20. Network Migration on Restart
+## 20. Network Migration on Restart ✅
+
+[Design](network-migration-design.md)
 
 When Nexus restarts with network configuration changes (e.g. adding the
-loopback CNI plugin), existing VMs retain their old network namespace
-configuration. VMs created before the change are stuck without the fix
-until manually recreated.
-
-Needed behavior:
-- Gracefully shut down running VMs when Nexus stops
-- On restart, detect network config changes (CNI plugin list, subnet, etc.)
-- Rebuild network namespaces for existing VMs with the new config
-- Restart VMs that were running before shutdown
+loopback CNI plugin), `VMService.RestoreVMs` detects config drift via
+`Network.ConfigChanged()` and recreates namespaces (`migrateNetworks`), while
+`containerd.Runtime.Start()` refreshes daemon-managed mounts (`resolv.conf`, init
+script) and network namespace paths.
 
 ## Notes
 
-- `TestKill9ThenStartNonePolicy` in `tests/e2e/restart_test.go` may be flaky
-  under load. Passed 10/10 in isolation but failed once during a full suite run.
-  The test calls `StartVM` then immediately `GetVM` expecting `state=running` —
-  may need a polling loop. Needs further investigation to confirm.
+- `TestKill9ThenStartNonePolicy` in `tests/e2e/restart_test.go`: verify polling
+  behavior after `StartVM` in `feat/queue1-libs-and-fixes`.
 
-## 21. VM Hostname Leak
+## 21. VM Hostname Leak ✅
 
-All VMs inherit the host's kernel hostname — `hostname` inside any Nexus VM returns the same string (e.g. `PC-42069`) regardless of the VM's `--name`. Caused identity collisions during agent bring-up when three agents all thought they were named `PC-42069`. Fix: when creating the OCI container, set the container's hostname to the VM name in the runtime spec (runc reads `hostname` from the spec and writes it into the container's UTS namespace).
+Resolved in Phase 3 (`4ac5a43`): `domain.WithHostname(vm.Name)` is passed on all
+containerd VM creation paths and applied to `spec.Hostname`.
 
-## 22. install:local Clobbers Bind-Mounted Binaries While VMs Run
+## 22. install:local Clobbers Bind-Mounted Binaries While VMs Run ✅
 
-`mise run install:local` copies `node_exporter`, `nexus-netns`, etc. to `~/.local/bin/` without first stopping nexus. Those binaries are bind-mounted into every running VM (at `/usr/local/bin/node_exporter` etc.), so the source path is `ETXTBSY` and the install fails with "text file busy" until every VM is manually killed via `ctr -n nexus tasks kill`. Fix options, pick one or both:
-- **install:local precondition**: check `systemctl --user is-active nexus`; if active, refuse (or stop → install → start automatically).
-- **Shutdown hardening**: when `VMService.Shutdown` hits a Stop timeout on any VM, escalate to `ctr task kill -SIGKILL` + delete before returning. Currently the Shutdown loop just logs `log.Warn` and moves on, which can leave orphans even after a clean `systemctl stop nexus`.
+Resolved in Phase 3 and Phase 6.1:
+- **install:local precondition (`4ac5a43`):** `.mise/tasks/install/local` checks
+  `systemctl --user is-active nexus` and refuses while active so bind-mounted
+  binaries are never overwritten in place.
+- **Parallel Shutdown hardening (`3de5a02`, Phase 6.1):** `VMService.Shutdown`
+  stops running VMs concurrently, updates stopped states cleanly, and continues
+  stopping remaining VMs if any individual stop fails.
 
 ## Notes Follow-ups
 
