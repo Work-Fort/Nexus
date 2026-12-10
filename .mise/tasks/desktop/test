@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run desktop Qt Quick and C++ tests offscreen"
+#MISE depends=["desktop:build"]
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)/desktop"
+export QT_QPA_PLATFORM=offscreen
+export QT_FORCE_STDERR_LOGGING=1
+"$root/build/tests/nexus_desktop_tests" "$@"

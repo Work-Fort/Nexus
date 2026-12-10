@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run all desktop CI checks (lint + offscreen tests)"
+set -euo pipefail
+
+"$(dirname "$0")/lint"
+"$(dirname "$0")/test"
+

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run clang-format, qmllint, cppcheck, clang-tidy, and strict -Werror build for desktop/"
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)/desktop"
+cd "$root"
+
+echo "Checking C++ formatting..."
+mapfile -t cpp_files < <(find src tests -type f \( -name '*.h' -o -name '*.cpp' \) | sort)
+clang-format --dry-run --Werror "${cpp_files[@]}"
+
+echo "Running qmllint..."
+qmllint="$(qmake6 -query QT_INSTALL_BINS)/qmllint"
+for cmd in \
+  "$qmllint --json - --resource src/resources.qrc src/ui/Main.qml" \
+  "$qmllint --json - omarchy-plugin/Panel.qml"
+do
+  json=$(eval "$cmd" 2>/dev/null) || true
+  if ! jq -e '.files | length >= 1' <<<"$json" >/dev/null 2>&1; then
+    echo "qmllint failed to produce JSON for: $cmd" >&2
+    exit 1
+  fi
+  jq -r '.files[] | .filename as $f | .warnings[] | "\($f):\(.line):\(.column): \(.id): \(.message | split("\n")[0])"' <<<"$json" >&2
+  if [[ $(jq '[.files[].warnings[]] | length' <<<"$json") -gt 0 ]]; then
+    exit 1
+  fi
+done
+
+echo "Building compilation database and strict -Werror check..."
+compdb="$root/build/compdb"
+mkdir -p "$compdb"
+[[ -f "$compdb/version.h" ]] || echo '#define NEXUS_DESKTOP_VERSION "lint"' > "$compdb/version.h"
+(cd "$compdb" && qmake6 "$root/nexus-desktop.pro" NEXUS_DESKTOP_WERROR=1 >/dev/null &&
+  make --no-print-directory qmake_all >/dev/null &&
+  make --no-print-directory -C tests -f Makefile.nexus_desktop_tests nexus_desktop_tests.moc >/dev/null)
+touch "$compdb/core/libnexus-desktop-core.a"
+
+entries=()
+for target in "core:Makefile" "app:Makefile" "tests:Makefile.nexus_desktop_tests"; do
+  dir="$compdb/${target%%:*}"
+  while IFS= read -r line; do
+    file="${line##* }"
+    entries+=("$(jq -n --arg d "$dir" --arg c "$line" --arg f "$file" '{directory: $d, command: $c, file: $f}')")
+  done < <(
+    cd "$dir" && make -f "${target#*:}" --dry-run --always-make --no-print-directory |
+      grep -E '^g\+\+ -c ' |
+      grep -Ev ' (moc|qrc)_[^ /]*\.cpp$' |
+      sed -E 's/ -mno-direct-extern-access//'
+  )
+done
+printf '%s\n' "${entries[@]}" | jq -s . > "$compdb/compile_commands.json"
+
+echo "Running cppcheck..."
+mkdir -p "$root/build/cppcheck"
+if [[ -x /usr/bin/cppcheck ]]; then
+  cppcheck_cmd=(/usr/bin/cppcheck)
+else
+  cppcheck_cmd=(mise x conda:cppcheck@2.22.0 -- cppcheck)
+fi
+"${cppcheck_cmd[@]}" src --std=c++17 --language=c++ --library=qt \
+  -I src -I "$compdb" -DQT_CORE_LIB -DQT_GUI_LIB -DQT_QML_LIB -DQT_QUICK_LIB -DQT_NETWORK_LIB -DQT_CONCURRENT_LIB \
+  --enable=warning,style,performance,portability --inline-suppr \
+  --error-exitcode=1 --cppcheck-build-dir="$root/build/cppcheck" \
+  -j 4 --quiet
+
+echo "Running clang-tidy..."
+mapfile -t cpp_tus < <(find src tests -type f -name '*.cpp' | sort)
+clang-tidy -p "$compdb" --quiet "${cpp_tus[@]}"
+
+echo "Running strict -Werror build..."
+NEXUS_DESKTOP_WERROR=1 "$(dirname "$0")/build"

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the Qt 6 desktop client and tests (desktop/)"
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)/desktop"
+build_dir="$root/build"
+mkdir -p "$build_dir"
+
+ver="${NEXUS_DESKTOP_VERSION:-$(git -C "$root" describe --tags --match 'desktop-v*' --dirty --always 2>/dev/null || echo dev)}"
+ver="${ver#desktop-v}"
+cat > "$build_dir/version.h" <<EOF
+#pragma once
+#define NEXUS_DESKTOP_VERSION "${ver}"
+EOF
+
+qmake_args=()
+if [[ "${NEXUS_DESKTOP_WERROR:-0}" == "1" ]]; then
+  qmake_args+=("NEXUS_DESKTOP_WERROR=1")
+fi
+
+(cd "$build_dir" && qmake6 "$root/nexus-desktop.pro" "${qmake_args[@]}" && make -j"$(nproc)")

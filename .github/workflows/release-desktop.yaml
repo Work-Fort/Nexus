@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release Desktop UI
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'desktop/**'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Lint & Offscreen Tests
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install Qt 6 & linters
+        run: |
+          pacman -Syu --noconfirm base-devel qt6-base qt6-declarative qt6-tools qt6-wayland clang cppcheck jq git
+      - name: Run desktop lint and tests
+        run: |
+          git config --global --add safe.directory "$PWD"
+          ./.mise/tasks/desktop/lint
+          ./.mise/tasks/desktop/test
+
+  tag:
+    name: Create Desktop Version Tag
+    runs-on: ubuntu-latest
+    needs: test
+    outputs:
+      new_tag: ${{ steps.tag_version.outputs.new_tag }}
+      changelog: ${{ steps.tag_version.outputs.changelog }}
+      should_release: ${{ steps.check_tag.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Bump version and create tag
+        id: tag_version
+        uses: mathieudutour/github-tag-action@v7
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          default_bump: false
+          release_branches: ^master$
+          tag_prefix: desktop-v
+          path_filter: desktop
+
+      - name: Check if new tag was created
+        id: check_tag
+        run: |
+          if [ -n "${{ steps.tag_version.outputs.new_tag }}" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    strategy:
+      matrix:
+        include:
+          - target: linux-amd64
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+      - name: Install Qt 6 toolchain
+        run: |
+          pacman -Syu --noconfirm base-devel qt6-base qt6-declarative qt6-wayland tar xz
+      - name: Build release archive
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          VERSION="${TAG#desktop-v}"
+          NEXUS_DESKTOP_VERSION="$VERSION" NEXUS_DESKTOP_WERROR=1 ./.mise/tasks/desktop/build
+          pkg="nexus-virt-desktop-ui-${TARGET}"
+          mkdir -p "$pkg/omarchy-plugin/i18n"
+          cp desktop/build/app/nexus-desktop "$pkg/"
+          cp desktop/share/nexus-desktop.desktop desktop/share/nexus-desktop.svg "$pkg/"
+          cp desktop/omarchy-plugin/manifest.json desktop/omarchy-plugin/Model.js desktop/omarchy-plugin/Panel.qml "$pkg/omarchy-plugin/"
+          cp desktop/omarchy-plugin/i18n/*.json "$pkg/omarchy-plugin/i18n/"
+          tar cf - "$pkg" | xz -9 > "${pkg}.tar.xz"
+          sha256sum "${pkg}.tar.xz" > "${pkg}.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.target }}-${{ needs.tag.outputs.new_tag }}
+          path: |
+            nexus-virt-desktop-ui-${{ matrix.target }}.tar.xz
+            nexus-virt-desktop-ui-${{ matrix.target }}.sha256
+          retention-days: 7
+
+  release:
+    name: Create Desktop Release
+    runs-on: ubuntu-latest
+    needs: [tag, build]
+    if: needs.tag.outputs.should_release == 'true'
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: 'desktop-*-${{ needs.tag.outputs.new_tag }}'
+          merge-multiple: true
+      - name: Prepare checksums and release notes
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          CHANGELOG: ${{ needs.tag.outputs.changelog }}
+          REPO: ${{ github.repository }}
+        run: |
+          (cd artifacts && cat *.sha256 > SHA256SUMS && rm -f *.sha256)
+          VERSION="${TAG#desktop-v}"
+          cat > release-notes.md <<EOF
+          # Nexus Desktop UI desktop-v${VERSION}
+
+          ${CHANGELOG}
+
+          ### Arch Linux (AUR)
+          \`\`\`bash
+          yay -S nexus-virt-desktop-ui
+          nexus-desktop bar install
+          \`\`\`
+          EOF
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.tag.outputs.new_tag }}
+          name: Release ${{ needs.tag.outputs.new_tag }}
+          body_path: release-notes.md
+          files: artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  aur:
+    name: Publish nexus-virt-desktop-ui to AUR
+    runs-on: ubuntu-latest
+    needs: [tag, release]
+    if: needs.tag.outputs.should_release == 'true'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Update PKGBUILD & generate .SRCINFO
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION="${TAG#desktop-v}"
+          wget -q "https://github.com/${REPO}/archive/refs/tags/${TAG}.tar.gz" -O source.tar.gz
+          SRC_SUM=$(sha256sum source.tar.gz | cut -d' ' -f1)
+          sed -i "s/^pkgver=.*/pkgver=${VERSION}/" desktop/aur/PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('${SRC_SUM}')/" desktop/aur/PKGBUILD
+          docker run --rm -v "$PWD/desktop/aur:/pkg" archlinux:latest bash -c '
+            pacman -Sy --noconfirm base-devel >/dev/null 2>&1
+            useradd -m builder
+            chown -R builder:builder /pkg
+            su builder -c "cd /pkg && makepkg --printsrcinfo > .SRCINFO"
+          '
+      - name: Push to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "${AUR_SSH_PRIVATE_KEY}" > ~/.ssh/aur_key
+          chmod 600 ~/.ssh/aur_key
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_key"
+          git clone ssh://aur@aur.archlinux.org/nexus-virt-desktop-ui.git aur-repo
+          cp desktop/aur/PKGBUILD desktop/aur/nexus-virt-desktop-ui.install desktop/aur/.SRCINFO aur-repo/
+          cd aur-repo
+          git config user.name "Kaz Walker"
+          git config user.email "me@kazatron.com"
+          git add PKGBUILD nexus-virt-desktop-ui.install .SRCINFO
+          if ! git diff --cached --quiet; then
+            VERSION="${TAG#desktop-v}"
+            git commit -m "Update to desktop-v${VERSION}"
+            git push
+          fi

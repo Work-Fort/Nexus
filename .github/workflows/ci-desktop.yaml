@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Desktop CI
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.mise/tasks/desktop/**'
+      - '.github/workflows/*desktop*'
+  push:
+    branches-ignore: [master]
+    paths:
+      - 'desktop/**'
+      - '.mise/tasks/desktop/**'
+      - '.github/workflows/*desktop*'
+
+jobs:
+  desktop-ci:
+    name: Build, Lint, & Test (Arch Qt 6)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Qt 6 & linters
+        run: |
+          pacman -Syu --noconfirm base-devel qt6-base qt6-declarative qt6-tools qt6-wayland clang cppcheck jq git
+      - name: Build, lint, and run offscreen tests
+        run: |
+          git config --global --add safe.directory "$PWD"
+          ./.mise/tasks/desktop/lint
+          ./.mise/tasks/desktop/test

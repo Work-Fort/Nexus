@@ -4,6 +4,9 @@ name: Release
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - 'desktop/**'
+      - '.github/workflows/*desktop*'
 
 permissions:
   contents: write
@@ -58,12 +61,13 @@ jobs:
 
       - name: Bump version and create tag
         id: tag_version
-        uses: Work-Fort/github-tag-action@v6.3
+        uses: mathieudutour/github-tag-action@v7
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           default_bump: false
-          release_branches: master
+          release_branches: ^master$
           tag_prefix: v
+          path_filter: cmd,internal,pkg,client,scheduler,web,dist,main.go,go.mod,go.sum
 
       - name: Check if new tag was created
         id: check_tag
