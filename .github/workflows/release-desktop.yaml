@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - name: Install Qt 6 & linters
         run: |
-          pacman -Syu --noconfirm base-devel qt6-base qt6-declarative qt6-tools qt6-wayland clang cppcheck jq git
+          pacman -Syu --noconfirm base-devel qt6-base qt6-declarative qt6-svg qt6-tools qt6-wayland ttf-dejavu clang cppcheck jq git
       - name: Run desktop lint and tests
         run: |
           git config --global --add safe.directory "$PWD"
@@ -79,7 +79,7 @@ jobs:
           ref: ${{ needs.tag.outputs.new_tag }}
       - name: Install Qt 6 toolchain
         run: |
-          pacman -Syu --noconfirm base-devel qt6-base qt6-declarative qt6-wayland tar xz
+          pacman -Syu --noconfirm base-devel qt6-base qt6-declarative qt6-svg qt6-wayland tar xz
       - name: Build release archive
         env:
           TAG: ${{ needs.tag.outputs.new_tag }}
@@ -179,11 +179,12 @@ jobs:
           git clone ssh://aur@aur.archlinux.org/nexus-virt-desktop-ui.git aur-repo
           cp desktop/aur/PKGBUILD desktop/aur/nexus-virt-desktop-ui.install desktop/aur/.SRCINFO aur-repo/
           cd aur-repo
+          git checkout -B master
           git config user.name "Kaz Walker"
           git config user.email "me@kazatron.com"
           git add PKGBUILD nexus-virt-desktop-ui.install .SRCINFO
-          if ! git diff --cached --quiet; then
+          if [ -n "$(git status --porcelain)" ]; then
             VERSION="${TAG#desktop-v}"
             git commit -m "Update to desktop-v${VERSION}"
-            git push
+            git push -u origin master
           fi

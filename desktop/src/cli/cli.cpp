@@ -102,29 +102,82 @@ QString findPluginSource() {
     return {};
 }
 
+bool runBarCommand(const QString &program, const QStringList &args, QString *output = nullptr) {
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(program, args);
+    if (!proc.waitForStarted(3000)) {
+        if (output)
+            *output = "Failed to start " + program;
+        return false;
+    }
+    if (!proc.waitForFinished(10000)) {
+        proc.kill();
+        if (output)
+            *output = program + " timed out";
+        return false;
+    }
+    if (output)
+        *output = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+    return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+}
+
+int installBarWidget(const QString &source, const QString &linkPath) {
+    const QFileInfo existing(linkPath);
+    bool reinstall = false;
+    if (existing.isSymLink()) {
+        if (existing.symLinkTarget() != QFileInfo(source).absoluteFilePath()) {
+            writeErr(QString("%1 already links elsewhere; remove it first.").arg(linkPath));
+            return 1;
+        }
+        reinstall = true;
+    } else if (existing.exists()) {
+        writeErr(QString("%1 exists and is not a symlink; remove it first.").arg(linkPath));
+        return 1;
+    } else {
+        QDir().mkpath(existing.absolutePath());
+        if (!QFile::link(source, linkPath)) {
+            writeErr(QString("Failed to link %1 -> %2").arg(source, linkPath));
+            return 1;
+        }
+    }
+    if (reinstall)
+        runBarCommand("omarchy-restart-shell", {});
+    else
+        runBarCommand("omarchy-shell", {"shell", "rescanPlugins"});
+
+    QString out;
+    if (!runBarCommand("omarchy-plugin-enable", {"nexus.bar", "--section", "right"}, &out)) {
+        writeErr(out.isEmpty() ? QStringLiteral("Failed to enable nexus.bar on the Omarchy bar.") : out);
+        return 1;
+    }
+    writeOut("Nexus is enabled on the Omarchy bar.");
+    return 0;
+}
+
 int runBar(const QStringList &rest) {
     const QString sub = rest.isEmpty() ? "install" : rest.first();
-    const QString targetDir = QDir::homePath() + "/.config/omarchy/plugins";
-    const QString linkPath = targetDir + "/nexus.bar";
+    const QString cfgHome = qEnvironmentVariableIsEmpty("XDG_CONFIG_HOME") ? QDir::homePath() + "/.config"
+                                                                           : qEnvironmentVariable("XDG_CONFIG_HOME");
+    const QString linkPath = cfgHome + "/omarchy/plugins/nexus.bar";
     if (sub == "remove") {
-        QFile::remove(linkPath);
-        writeOut("Removed Omarchy plugin link.");
+        runBarCommand("omarchy-plugin-disable", {"nexus.bar"});
+        if (QFileInfo(linkPath).isSymLink())
+            QFile::remove(linkPath);
+        runBarCommand("omarchy-shell", {"shell", "rescanPlugins"});
+        writeOut("Removed Nexus from the Omarchy bar.");
         return 0;
+    }
+    if (sub != "install") {
+        writeErr("Usage: nexus-desktop bar <install|remove>");
+        return 1;
     }
     const QString source = findPluginSource();
     if (source.isEmpty()) {
         writeErr("Could not locate omarchy-plugin files.");
         return 1;
     }
-    QDir().mkpath(targetDir);
-    QFile::remove(linkPath);
-    if (!QFile::link(source, linkPath)) {
-        writeErr(QString("Failed to link %1 -> %2").arg(source, linkPath));
-        return 1;
-    }
-    QProcess::startDetached("omarchy", {"bar", "put", "nexus.bar", "--section", "right"});
-    writeOut(QString("Installed Omarchy plugin symlink at %1").arg(linkPath));
-    return 0;
+    return installBarWidget(source, linkPath);
 }
 
 int runGovernance(const ParsedArgs &parsed, StatusService &service) {
