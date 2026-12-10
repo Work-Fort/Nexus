@@ -316,15 +316,13 @@ USB4 RDMA:
 - Added `-p <parent>` + `SendContext`/`ReceiveContext` support to `pkg/btrfs` and `cmd/nexus-btrfs`, atomic persisted parent cursors (`StatePath`) on `BtrfsReplicator`, and streaming `LiveBtrfsStreamRunner` + path-safe `ReceiveHandler` (`POST /v1/storage/receive`) in `internal/infra/storage/live_replication.go`.
 - Added unified NFSv4 shared mount management (`proto=rdma,port=20049` when healthy and `proto=tcp,port=2049` fallback, plus `RenderNFSExportLine`) using `github.com/moby/sys/mountinfo` (Apache-2.0) in `internal/domain/nfsmount.go` and `internal/infra/storage/nfsmount.go`, wired into config, `NodeControl` (incl. auto-unmount on ephemeral drain), daemon, and `/v1/storage/nfs*` HTTP routes.
 
-## Phase 7: One API, one MCP server, one UI
+## Phase 7: One API, one MCP server, one UI (done)
 
-- Retire port 9600 and consolidate the HTTP API, MCP server, and web UI on port
-  8377; fold `nexusctl` into the unified `nexus` CLI and consolidate `viper` onto `knadh/koanf/v2`.
-- Keep Postgres support alongside SQLite.
-- Upgrade the web UI to the latest Voidable theme/UI packages (keeping Solid on
-  1.x).
-- **No authentication, no permissions.** Nexus runs on a trusted local cluster;
-  external exposure is handled by the user's HTTPS reverse proxy.
+**Completed 2026-12-10:**
+- Replaced `github.com/spf13/viper` with `github.com/knadh/koanf/v2` across `internal/config`, root CLI commands, and `cmd/nexusctl`, removing `spf13/viper` from `go.mod` and retiring standalone port `9600` (`DefaultListenAddr = "127.0.0.1:8377"`).
+- Consolidated VM CLI subcommands (`vm`, `console`, `drive`, `device`, `template`, `network`, `mcp-bridge`) into `internal/cli/vmcli` mounted directly on the root `nexus` CLI while preserving `nexusctl` wrappers.
+- Unified HTTP API and MCP server onto port `8377` (`RegisterVMRoutes`, `RegisterTools`, `NewHandlerWithExtras`, `DaemonOptions` / `RunDaemonWithOptions`), preserving both Postgres and SQLite stores with no added authentication layer.
+- Upgraded `scheduler/web` to `@voidable/theme@0.13.1` and `@voidable/ui@0.13.1` (keeping `@voidable/ui-solid@0.1.4` and `solid-js@1.9.19`), added the live `#/cluster` ("Cluster & VMs") view with `Away`/`Back` & `Cordon`/`Uncordon` toggles, NFSv4 transport table, and microVM status table, and verified light/dark desktop (`1440x900`) and mobile (`390x844`) layouts in Playwright.
 
 ## Phase 7.5: Exploratory Infrastructure (Ahead of Phase 8)
 
