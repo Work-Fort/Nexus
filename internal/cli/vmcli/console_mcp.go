@@ -2,12 +2,8 @@
 package vmcli
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -197,97 +193,4 @@ func runConsole(rt *Runtime, vmID, shell string, cols, rows int) error {
 	_ = term.Restore(fd, oldState)
 	os.Exit(exitCode)
 	return nil
-}
-
-// NewMCPBridgeCmd creates the stdio-to-HTTP proxy command for `/mcp`.
-func NewMCPBridgeCmd(rt *Runtime) *cobra.Command {
-	return &cobra.Command{
-		Use:   "mcp-bridge",
-		Short: "Transparent stdio-to-HTTP proxy for MCP JSON-RPC",
-		Long:  "Reads newline-delimited JSON-RPC from stdin, POSTs each line to the daemon's /mcp endpoint, and writes the response to stdout.",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runMCPBridge(rt)
-		},
-	}
-}
-
-func runMCPBridge(rt *Runtime) error {
-	c := rt.client()
-	endpoint := c.BaseURL() + "/mcp"
-	hc := c.HTTPClient()
-	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
-
-	var sessionID string
-	connected := false
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(line))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "mcp-bridge: request error: %v\n", err)
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if sessionID != "" {
-			req.Header.Set("Mcp-Session-Id", sessionID)
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "mcp-bridge: POST error: %v\n", err)
-			if !connected {
-				return fmt.Errorf("daemon unreachable: %w", err)
-			}
-			continue
-		}
-		connected = true
-		if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
-			sessionID = sid
-		}
-		if resp.StatusCode == http.StatusAccepted {
-			_ = resp.Body.Close()
-			continue
-		}
-		ct := resp.Header.Get("Content-Type")
-		if strings.HasPrefix(ct, "text/event-stream") {
-			sseScanner := bufio.NewScanner(resp.Body)
-			sseScanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
-			for sseScanner.Scan() {
-				sseLine := sseScanner.Text()
-				if strings.HasPrefix(sseLine, "data: ") {
-					payload := sseLine[len("data: "):]
-					if HandleStreamingNotification(payload) {
-						continue
-					}
-					_, _ = os.Stdout.WriteString(payload)
-					_, _ = os.Stdout.Write([]byte{'\n'})
-				}
-			}
-			_ = resp.Body.Close()
-		} else {
-			body, _ := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			_, _ = os.Stdout.Write(body)
-			_, _ = os.Stdout.Write([]byte{'\n'})
-		}
-	}
-	return scanner.Err()
-}
-
-// HandleStreamingNotification checks if a JSON-RPC message is a run_command stdout/stderr notification.
-func HandleStreamingNotification(payload string) bool {
-	var msg struct {
-		Method string `json:"method"`
-		Params struct {
-			Chunk string `json:"chunk"`
-		} `json:"params"`
-	}
-	if err := json.Unmarshal([]byte(payload), &msg); err != nil {
-		return false
-	}
-	switch msg.Method {
-	case "run_command.stdout", "run_command.stderr":
-		_, _ = os.Stderr.WriteString(msg.Params.Chunk)
-		return true
-	}
-	return false
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build all binaries (static release): nexus with both web pages embedded, nexusctl and the helpers"
+#MISE description="Build all binaries (static release): nexus with both web pages embedded and the helpers"
 #MISE depends=["build:deps", "scheduler:build:web"]
 set -euo pipefail
 
@@ -14,7 +14,6 @@ echo "Building the VM service's frontend..."
 
 echo "Building release binaries..."
 go build -tags ui -trimpath -ldflags="-s -w -X github.com/Work-Fort/Nexus/cmd.Version=$VERSION" -o build/nexus .
-go build -trimpath -ldflags="-s -w -X main.Version=$VERSION" -o build/nexusctl ./cmd/nexusctl/
 go build -trimpath -ldflags="-s -w" -o build/nexus-netns ./cmd/nexus-netns/
 go build -trimpath -ldflags="-s -w" -o build/nexus-cni-exec ./cmd/nexus-cni-exec/
 go build -trimpath -ldflags="-s -w" -o build/nexus-quota ./cmd/nexus-quota/

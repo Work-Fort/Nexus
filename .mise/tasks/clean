@@ -5,5 +5,5 @@ set -euo pipefail
 
 echo "Cleaning build artifacts..."
 rm -f build/nexus build/nexus-netns build/nexus-cni-exec build/nexus-quota \
-      build/nexus-btrfs build/nexus-dns build/nexus-witness build/nexus-dtlto-distributor build/nexusctl build/node_exporter
+      build/nexus-btrfs build/nexus-dns build/nexus-witness build/nexus-dtlto-distributor build/node_exporter
 echo "✓ Build artifacts cleaned"

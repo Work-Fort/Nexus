@@ -2,6 +2,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,7 +59,6 @@ func TestMain(m *testing.M) {
 		path string
 	}{
 		{"nexus", "."},
-		{"nexusctl", "./cmd/nexusctl/"},
 		{"nexus-netns", "./cmd/nexus-netns/"},
 		{"nexus-cni-exec", "./cmd/nexus-cni-exec/"},
 		{"nexus-quota", "./cmd/nexus-quota/"},
@@ -1700,13 +1700,10 @@ func TestMCPSchemaCompliance(t *testing.T) {
 	}
 }
 
-// TestMCPBridgeTimeoutWhenDaemonUnreachable verifies that the MCP bridge
-// exits with a non-zero status when the Nexus daemon is unreachable, rather
-// than hanging indefinitely waiting for stdin. MCP clients (e.g. Claude Code)
-// expect the bridge process to fail fast so they can report the error.
+// TestMCPBridgeTimeoutWhenDaemonUnreachable verifies that `nexus mcp`
+// exits promptly with a JSON-RPC error when the Nexus daemon is unreachable,
+// rather than hanging indefinitely waiting for stdin.
 func TestMCPBridgeTimeoutWhenDaemonUnreachable(t *testing.T) {
-	nexusctlBin := filepath.Join(binDir, "nexusctl")
-
 	// Get a port that nothing is listening on.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1718,16 +1715,17 @@ func TestMCPBridgeTimeoutWhenDaemonUnreachable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, nexusctlBin, "mcp-bridge", "--addr", deadAddr)
+	cmd := exec.CommandContext(ctx, nexusBin, "mcp", "--url", deadAddr)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Stdout = io.Discard
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start mcp-bridge: %v", err)
+		t.Fatalf("start nexus mcp: %v", err)
 	}
 
 	// Send an MCP initialize request — the first message any client sends.
@@ -1740,13 +1738,15 @@ func TestMCPBridgeTimeoutWhenDaemonUnreachable(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("mcp-bridge exited with status 0 — should exit non-zero when daemon is unreachable")
+		if err != nil {
+			t.Logf("nexus mcp exited with error: %v", err)
 		}
-		t.Logf("mcp-bridge exited with error (expected): %v", err)
+		if !strings.Contains(stdout.String(), `"error"`) {
+			t.Fatalf("expected JSON-RPC error response on stdout, got: %q", stdout.String())
+		}
 	case <-ctx.Done():
 		cmd.Process.Kill()
-		t.Fatal("mcp-bridge did not exit within 15 seconds when daemon is unreachable — it hung")
+		t.Fatal("nexus mcp did not exit within 15 seconds when daemon is unreachable — it hung")
 	}
 }
 

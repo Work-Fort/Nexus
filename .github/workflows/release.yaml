@@ -114,7 +114,6 @@ jobs:
           mkdir -p bin
           # -tags ui embeds the scheduler's web page (scheduler/web/dist)
           go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${VERSION}" -o bin/nexus .
-          go build -ldflags "-s -w -X main.Version=${VERSION}" -o bin/nexusctl ./cmd/nexusctl/
           go build -ldflags "-s -w" -o bin/nexus-netns ./cmd/nexus-netns/
           go build -ldflags "-s -w" -o bin/nexus-cni-exec ./cmd/nexus-cni-exec/
           go build -ldflags "-s -w" -o bin/nexus-quota ./cmd/nexus-quota/
@@ -125,7 +124,7 @@ jobs:
         run: |
           TARGET="${{ matrix.target }}"
           mkdir "nexus-${TARGET}"
-          cp bin/nexus bin/nexusctl bin/nexus-netns bin/nexus-cni-exec \
+          cp bin/nexus bin/nexus-netns bin/nexus-cni-exec \
              bin/nexus-quota bin/nexus-btrfs bin/nexus-dns "nexus-${TARGET}/"
           cp dist/nexus.service "nexus-${TARGET}/"
           tar cf - "nexus-${TARGET}" | xz -9 > "nexus-${TARGET}.tar.xz"
@@ -182,7 +181,7 @@ jobs:
           wget https://github.com/${REPO}/releases/download/${TAG}/nexus-linux-amd64.tar.xz
           tar xf nexus-linux-amd64.tar.xz
           cd nexus-linux-amd64
-          sudo cp nexus nexusctl nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
+          sudo cp nexus nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-netns
           sudo setcap cap_net_admin,cap_sys_admin+ep /usr/local/bin/nexus-cni-exec
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-quota
@@ -195,7 +194,7 @@ jobs:
           wget https://github.com/${REPO}/releases/download/${TAG}/nexus-linux-arm64.tar.xz
           tar xf nexus-linux-arm64.tar.xz
           cd nexus-linux-arm64
-          sudo cp nexus nexusctl nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
+          sudo cp nexus nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-netns
           sudo setcap cap_net_admin,cap_sys_admin+ep /usr/local/bin/nexus-cni-exec
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-quota

@@ -17,7 +17,7 @@ rm -f ~/.config/systemd/user/nexus.service
 systemctl --user daemon-reload
 
 echo "Removing binaries from ~/.local/bin/"
-rm -f ~/.local/bin/nexus ~/.local/bin/nexusctl ~/.local/bin/nexus-netns \
+rm -f ~/.local/bin/nexus ~/.local/bin/nexus-netns \
       ~/.local/bin/nexus-cni-exec ~/.local/bin/nexus-quota ~/.local/bin/nexus-btrfs \
       ~/.local/bin/nexus-dns ~/.local/bin/node_exporter
 

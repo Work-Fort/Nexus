@@ -44,7 +44,6 @@ build() {
     # the scheduler's web page, embedded in nexus by -tags ui
     (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "${srcdir}/pnpm-store" && pnpm exec vite build)
     go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}" -o nexus
-    go build -trimpath -ldflags "-s -w -X main.Version=${_ver}" -o nexusctl ./cmd/nexusctl/
     go build -trimpath -ldflags "-s -w" -o nexus-netns ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o nexus-cni-exec ./cmd/nexus-cni-exec/
     go build -trimpath -ldflags "-s -w" -o nexus-quota ./cmd/nexus-quota/
@@ -55,7 +54,6 @@ build() {
 package() {
     cd "Nexus-${pkgver}"
     install -Dm755 nexus "${pkgdir}/usr/bin/nexus"
-    install -Dm755 nexusctl "${pkgdir}/usr/bin/nexusctl"
     install -Dm755 nexus-netns "${pkgdir}/usr/bin/nexus-netns"
     install -Dm755 nexus-cni-exec "${pkgdir}/usr/bin/nexus-cni-exec"
     install -Dm755 nexus-quota "${pkgdir}/usr/bin/nexus-quota"

@@ -13,7 +13,7 @@ echo "Installing Nexus binaries to ~/.local/bin/"
 mkdir -p ~/.local/bin
 cp build/nexus build/nexus-netns build/nexus-cni-exec build/nexus-quota \
    build/nexus-btrfs build/nexus-dns build/nexus-witness \
-   build/nexusctl build/node_exporter ~/.local/bin/
+   build/node_exporter ~/.local/bin/
 
 echo "Setting capabilities (requires sudo)..."
 sudo setcap cap_sys_admin+ep ~/.local/bin/nexus-netns
