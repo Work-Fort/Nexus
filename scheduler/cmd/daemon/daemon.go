@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/inventory"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
@@ -242,6 +244,11 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	}
 	policy := cfg.Policy()
 	policy.Exprs = exprs
+	var inv rootdomain.InventoryProvider
+	if cfg.Machine.Kind != "fake" {
+		inv = inventory.NewHostProbe()
+	}
+
 	svc, runner := service.New(service.Config{
 		UIBuild: uiBuild, Exprs: exprs,
 		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
@@ -259,7 +266,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg), TierPeers: tierPeerLine(cfg), Cluster: clusterLine(cfg),
-		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}})
+		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv})
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 

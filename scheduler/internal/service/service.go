@@ -17,6 +17,7 @@ import (
 
 	"github.com/qmuntal/stateless"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -160,6 +161,9 @@ type Deps struct {
 	// Cluster: a cluster head's line to its members (needed when the policy makes this
 	// machine a head).
 	Cluster domain.ClusterPeers
+	// Inventory probes host device classes (gpu, npu, rdma) and kernel capabilities; nil
+	// disables probing (status omits host inventory and hardware-gated jobs are rejected).
+	Inventory rootdomain.InventoryProvider
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -218,6 +222,7 @@ type Service struct {
 
 	// outputs and followers: see outputs.go
 	outputs   domain.OutputStore
+	inv       rootdomain.InventoryProvider
 	followers atomic.Int32
 
 	histMu sync.Mutex
@@ -243,7 +248,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
 	r.tier = newTierer(cfg, d, r.disk, changes)
-	s := &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier, outputs: d.Outputs}
+	s := &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier, outputs: d.Outputs, inv: d.Inventory}
 	r.preempt = s.preemptFor
 	return s, r
 }
@@ -470,10 +475,84 @@ func (s *Service) parseHere(ctx context.Context, raw []byte) (*domain.JobSpec, e
 	if err := s.engineDirsValidate(ctx, spec); err != nil {
 		return nil, err
 	}
+	if err := s.inventoryValidate(ctx, spec); err != nil {
+		return nil, err
+	}
 	if err := s.checkStartAfter(ctx, spec); err != nil {
 		return nil, err
 	}
 	return spec, nil
+}
+
+func (s *Service) inventoryValidate(ctx context.Context, spec *domain.JobSpec) error {
+	if len(spec.DeviceClasses) == 0 && len(spec.Capabilities) == 0 {
+		return nil
+	}
+	if s.inv == nil {
+		return &domain.ValidationError{Problems: []string{"host inventory is unavailable to satisfy requested device_classes/capabilities"}}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	inv, err := s.inv.Probe(probeCtx)
+	if err != nil {
+		return &domain.ValidationError{Problems: []string{"host inventory probe failed: " + err.Error()}}
+	}
+	var problems []string
+	for _, cls := range spec.DeviceClasses {
+		if !inv.HasDeviceClass(cls) {
+			problems = append(problems, fmt.Sprintf("device_classes: host lacks required %s device", cls))
+		}
+	}
+	for _, capName := range spec.Capabilities {
+		if !inv.HasCapability(capName) {
+			problems = append(problems, fmt.Sprintf("capabilities: host lacks required capability %q", capName))
+		}
+	}
+	if len(problems) > 0 {
+		return &domain.ValidationError{Problems: problems}
+	}
+	return nil
+}
+
+func (s *Service) populateHostInventory(ctx context.Context, q *domain.QueueState) {
+	if s.inv == nil {
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	inv, err := s.inv.Probe(probeCtx)
+	if err != nil {
+		return
+	}
+	if len(inv.Devices) > 0 {
+		devs := make(map[rootdomain.DeviceClass][]string)
+		for cls, items := range inv.Devices {
+			if len(items) == 0 {
+				continue
+			}
+			paths := make([]string, 0, len(items))
+			for _, item := range items {
+				paths = append(paths, item.Path)
+			}
+			slices.Sort(paths)
+			devs[cls] = paths
+		}
+		if len(devs) > 0 {
+			q.HostDevices = devs
+		}
+	}
+	if len(inv.Capabilities) > 0 {
+		caps := make([]string, 0, len(inv.Capabilities))
+		for k, ok := range inv.Capabilities {
+			if ok {
+				caps = append(caps, k)
+			}
+		}
+		slices.Sort(caps)
+		if len(caps) > 0 {
+			q.HostCapabilities = caps
+		}
+	}
 }
 
 // Submit checks a job document and queues it.
@@ -890,6 +969,7 @@ func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.Seq, q.Machine = seq, s.cfg.MachineName
 	q.Labels = s.cfg.MachineLabels
+	s.populateHostInventory(ctx, &q)
 	q.OutputsEnabled = s.OutputsEnabled()
 	q.ArtifactsEnabled = s.ArtifactsEnabled()
 	q.StaleReads = s.staleReads(q.CurrentJob != "")

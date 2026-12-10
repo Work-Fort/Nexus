@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
@@ -84,9 +86,11 @@ func (c *ClusterSettings) HoldMembers() []string {
 // runs in on a member, and the job document a member is given (without place; its id is set
 // per placement).
 type PlaceSpec struct {
-	Selector string          `json:"selector,omitempty"`
-	Lane     string          `json:"lane"`
-	Doc      json.RawMessage `json:"doc"`
+	Selector      string                   `json:"selector,omitempty"`
+	Lane          string                   `json:"lane"`
+	DeviceClasses []rootdomain.DeviceClass `json:"device_classes,omitempty"`
+	Capabilities  []string                 `json:"capabilities,omitempty"`
+	Doc           json.RawMessage          `json:"doc"`
 }
 
 // PlacedBy is set on a member's job that a head placed: the head's machine name and its job.
@@ -249,10 +253,15 @@ func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
 				} else if _, err := labels.Parse(ps.Selector); err != nil {
 					errs = append(errs, "place.selector: "+err.Error())
 				}
+			case "device_classes", "capabilities":
 			default:
 				errs = append(errs, "place: unknown field "+ctrlRE.ReplaceAllString(k, "?"))
 			}
 		}
+		classes, caps, hwErrs := parseHardwareRequirements(pv, "place.")
+		errs = append(errs, hwErrs...)
+		ps.DeviceClasses = classes
+		ps.Capabilities = caps
 	}
 	spec := &JobSpec{Notify: Notify{Topic: p.DefaultTopic, Spans: true}, Place: ps}
 	if v, ok := doc["id"]; ok {
@@ -301,7 +310,7 @@ func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
 }
 
 // MemberDoc is the document a member is given for a placement: the job without place, with
-// its id.
+// its id and placement hardware requirements preserved.
 func (p *PlaceSpec) MemberDoc(id string) []byte {
 	var doc map[string]json.RawMessage
 	_ = json.Unmarshal(p.Doc, &doc)
@@ -309,8 +318,66 @@ func (p *PlaceSpec) MemberDoc(id string) []byte {
 		doc = map[string]json.RawMessage{}
 	}
 	doc["id"], _ = json.Marshal(id)
+	if len(p.DeviceClasses) > 0 {
+		doc["device_classes"], _ = json.Marshal(p.DeviceClasses)
+	}
+	if len(p.Capabilities) > 0 {
+		doc["capabilities"], _ = json.Marshal(p.Capabilities)
+	}
 	out, _ := json.Marshal(doc)
 	return out
+}
+
+var capabilityRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// parseHardwareRequirements validates and deduplicates device_classes (never adding npu or any
+// unlisted class implicitly) and host capabilities from raw JSON map fields.
+func parseHardwareRequirements(doc map[string]json.RawMessage, prefix string) ([]rootdomain.DeviceClass, []string, []string) {
+	var errs []string
+	var classes []rootdomain.DeviceClass
+	var caps []string
+
+	if raw, ok := doc["device_classes"]; ok {
+		var items []string
+		if json.Unmarshal(raw, &items) != nil || items == nil {
+			errs = append(errs, prefix+"device_classes: an array of device class names (gpu, npu, rdma)")
+		} else {
+			seen := make(map[rootdomain.DeviceClass]bool, len(items))
+			for _, item := range items {
+				cls := rootdomain.DeviceClass(item)
+				switch cls {
+				case rootdomain.DeviceClassGPU, rootdomain.DeviceClassNPU, rootdomain.DeviceClassRDMA:
+					if !seen[cls] {
+						seen[cls] = true
+						classes = append(classes, cls)
+					}
+				default:
+					errs = append(errs, prefix+"device_classes: unsupported device class "+ctrlRE.ReplaceAllString(item, "?"))
+				}
+			}
+		}
+	}
+
+	if raw, ok := doc["capabilities"]; ok {
+		var items []string
+		if json.Unmarshal(raw, &items) != nil || items == nil {
+			errs = append(errs, prefix+"capabilities: an array of capability names")
+		} else {
+			seen := make(map[string]bool, len(items))
+			for _, item := range items {
+				if !capabilityRE.MatchString(item) {
+					errs = append(errs, prefix+"capabilities: invalid capability name "+ctrlRE.ReplaceAllString(item, "?"))
+					continue
+				}
+				if !seen[item] {
+					seen[item] = true
+					caps = append(caps, item)
+				}
+			}
+		}
+	}
+
+	return classes, caps, errs
 }
 
 // ClusterState is a head's cluster as its queue answer shows it.

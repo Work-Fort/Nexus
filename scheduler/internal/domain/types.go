@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"sort"
 	"time"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // JobSpec is the job document a client submits (JSON).
@@ -71,6 +73,10 @@ type JobSpec struct {
 	// this one. See cluster.go.
 	Place    *PlaceSpec `json:"place,omitempty"`
 	PlacedBy *PlacedBy  `json:"placed_by,omitempty"`
+	// DeviceClasses and Capabilities are the hardware device classes ("gpu", "npu", "rdma")
+	// and kernel/runtime capabilities required by the job on its executing host.
+	DeviceClasses []rootdomain.DeviceClass `json:"device_classes,omitempty"`
+	Capabilities  []string                 `json:"capabilities,omitempty"`
 	// ClusterJob: on a cluster head, a job that needs every member (place: {"cluster": true}):
 	// it runs in the head's main lane once the head holds every member (README, "Cluster: a
 	// head and members"). It is quiet.
@@ -588,6 +594,10 @@ type QueueState struct {
 	Machine string `json:"machine,omitempty"`
 	// Labels is machine.labels: what clients select this machine by (key=value pairs).
 	Labels map[string]string `json:"labels,omitempty"`
+	// HostDevices and HostCapabilities report probed host hardware inventory (gpu, npu, rdma,
+	// and kernel/runtime capabilities).
+	HostDevices      map[rootdomain.DeviceClass][]string `json:"host_devices,omitempty"`
+	HostCapabilities []string                            `json:"host_capabilities,omitempty"`
 	// StaleReads: readings of the machine that the status shows from an earlier look because
 	// the machine is slow to answer (omitted while every reading is fresh). The status never
 	// waits for the machine; a background refresher reads it.

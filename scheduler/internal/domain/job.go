@@ -206,7 +206,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -254,6 +254,10 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		}
 		job.Lane = lane
 	}
+	classes, caps, hwErrs := parseHardwareRequirements(doc, "")
+	errs = append(errs, hwErrs...)
+	job.DeviceClasses = classes
+	job.Capabilities = caps
 	if _, ok := doc["build"]; ok || job.Lane == LaneBuild {
 		return parseBuildJob(doc, job, p, errs)
 	}
