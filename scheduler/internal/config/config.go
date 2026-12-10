@@ -572,9 +572,13 @@ type Config struct {
 		// running step. "detached": a process in its own session (enough where the daemon is
 		// not a systemd service). "child": a child of the daemon; a stop of the daemon stops
 		// the step. "auto" (the default): systemd when a user manager answers, else detached.
-		StepLaunch      string        `koanf:"step_launch"`
-		MaxResumes      int           `koanf:"max_resumes"`
-		ShutdownTimeout time.Duration `koanf:"shutdown_timeout"`
+		StepLaunch           string        `koanf:"step_launch"`
+		MaxResumes           int           `koanf:"max_resumes"`
+		ShutdownTimeout      time.Duration `koanf:"shutdown_timeout"`
+		ContainerSocket      string        `koanf:"container_socket"`
+		ContainerNamespace   string        `koanf:"container_namespace"`
+		ContainerSnapshotter string        `koanf:"container_snapshotter"`
+		DefaultImage         string        `koanf:"default_image"`
 	} `koanf:"runner"`
 	Guards struct {
 		MinMemAvailableGiB float64 `koanf:"min_mem_available_gib"`
@@ -602,6 +606,74 @@ type Config struct {
 	// Cluster: this machine as a cluster head or member (README, "Cluster: a head and
 	// members"). Absent: neither, as before.
 	Cluster *ClusterConfig `koanf:"cluster"`
+	// Interactive configures workstation reserve caps and away-mode memory reclamation.
+	Interactive *InteractiveConfig `koanf:"interactive"`
+	// Caches configures shared Go build cache, shared git checkouts, and OCI registry artifacts.
+	Caches *CachesConfig `koanf:"caches"`
+	// RDMA configures hardware RDMA monitoring and multi-node RDMA gang coordination.
+	RDMA *RDMAConfig `koanf:"rdma"`
+}
+
+// ConsensusPeerConfig defines one Raft peer in cluster.consensus.peers.
+type ConsensusPeerConfig struct {
+	ID      string `koanf:"id"`
+	Role    string `koanf:"role"` // voter, witness, non_voter
+	Address string `koanf:"address"`
+}
+
+// VIPConfig defines the floating cluster virtual IP announced by the elected Raft leader.
+type VIPConfig struct {
+	Enabled   bool   `koanf:"enabled"`
+	CIDR      string `koanf:"cidr"`
+	Interface string `koanf:"interface"`
+}
+
+// ConsensusConfig enables embedded etcd/raft consensus and optional VIP failover.
+type ConsensusConfig struct {
+	Enabled  bool                  `koanf:"enabled"`
+	NodeID   string                `koanf:"node_id"`
+	Role     string                `koanf:"role"` // voter, witness, non_voter
+	StateDir string                `koanf:"state_dir"`
+	TickMS   int                   `koanf:"tick_ms"`
+	Peers    []ConsensusPeerConfig `koanf:"peers"`
+	VIP      *VIPConfig            `koanf:"vip"`
+}
+
+// TaintConfig defines a Kubernetes-style node taint configured statically on startup.
+type TaintConfig struct {
+	Key    string `koanf:"key"`
+	Value  string `koanf:"value"`
+	Effect string `koanf:"effect"` // NoSchedule, PreferNoSchedule, NoExecute
+}
+
+// InteractiveConfig configures workstation resource reservations and away-mode reclamation.
+type InteractiveConfig struct {
+	Enabled             bool   `koanf:"enabled"`
+	TotalMemoryGiB      int    `koanf:"total_memory_gib"`
+	TotalCores          int    `koanf:"total_cores"`
+	DesktopMemoryGiB    int    `koanf:"desktop_memory_gib"`
+	DesktopCores        int    `koanf:"desktop_cores"`
+	AwayBorrowMemoryGiB int    `koanf:"away_borrow_memory_gib"`
+	CgroupRoot          string `koanf:"cgroup_root"`
+	DesktopCgroup       string `koanf:"desktop_cgroup"`
+	SlicePath           string `koanf:"slice_path"`
+}
+
+// CachesConfig configures shared build/source caches and OCI artifact storage.
+type CachesConfig struct {
+	GoCacheDir        string `koanf:"gocache_dir"`
+	SharedCheckoutDir string `koanf:"shared_checkout_dir"`
+	RegistryURL       string `koanf:"registry_url"`
+	RegistryUsername  string `koanf:"registry_username"`
+	RegistryPassword  string `koanf:"registry_password"`
+	RegistryPlainHTTP bool   `koanf:"registry_plain_http"`
+}
+
+// RDMAConfig configures hardware RDMA probing and bandwidth monitoring.
+type RDMAConfig struct {
+	Enabled        bool   `koanf:"enabled"`
+	DriverDebugfs  string `koanf:"driver_debugfs_dir"`
+	BWDurationS    int    `koanf:"bw_duration_s"`
 }
 
 // ClusterConfig is the cluster block. Role is head or member. A head places the jobs of its
@@ -625,6 +697,12 @@ type ClusterConfig struct {
 	// Links: the head's link graph (README, "Cluster links"): which machines (the head's
 	// machine.name and members) are linked point to point, by which links.
 	Links []ClusterPairConfig `koanf:"links"`
+	// Consensus configures embedded etcd/raft coordination and floating VIP failover.
+	Consensus *ConsensusConfig `koanf:"consensus"`
+	// Taints defines initial node taints evaluated by the cluster scheduler.
+	Taints []TaintConfig `koanf:"taints"`
+	// Ephemeral marks transient nodes (non-voters, never VIP/sole state holder, automatic taint).
+	Ephemeral bool `koanf:"ephemeral"`
 }
 
 // ClusterPairConfig is one entry of cluster.links: two machines and the links between them.
@@ -732,7 +810,9 @@ func (c *Config) validateCluster() error {
 		peers[p.Name] = true
 	}
 	switch {
-	case cl.Role != domain.ClusterHead && cl.Role != domain.ClusterMember:
+	case cl.Role == "" && (cl.Consensus == nil || !cl.Consensus.Enabled) && len(cl.Taints) == 0 && !cl.Ephemeral:
+		return errors.New("config: cluster.role: head or member")
+	case cl.Role != "" && cl.Role != domain.ClusterHead && cl.Role != domain.ClusterMember:
 		return errors.New("config: cluster.role: head or member")
 	case cl.PollS < 0 || cl.PollS > 300:
 		return errors.New("config: cluster.poll_s: seconds from 1 to 300 (default 5)")
@@ -746,12 +826,61 @@ func (c *Config) validateCluster() error {
 		return errors.New("config: cluster.aged_min: only a head places jobs")
 	case cl.Role == domain.ClusterHead && len(cl.Members) == 0:
 		return errors.New("config: cluster.members: a head names at least one member (a name of peers.list; its own entry to place on itself)")
-	case cl.Role == domain.ClusterMember && len(cl.Members) > 0:
+	case cl.Role != domain.ClusterHead && len(cl.Members) > 0:
 		return errors.New("config: cluster.members: only a head names members")
-	case cl.Role == domain.ClusterMember && cl.PlaceBuilds:
+	case cl.Role != domain.ClusterHead && cl.PlaceBuilds:
 		return errors.New("config: cluster.place_builds: only a head places jobs")
 	case cl.Role == domain.ClusterMember && len(c.Peers.AcceptWorkersFrom) == 0:
 		return errors.New("config: cluster: a member takes placements only from the addresses of peers.accept_workers_from, and it is empty")
+	}
+	for i, tc := range cl.Taints {
+		if strings.TrimSpace(tc.Key) == "" {
+			return fmt.Errorf("config: cluster.taints[%d].key is required", i)
+		}
+		switch domain.TaintEffect(tc.Effect) {
+		case domain.EffectNoSchedule, domain.EffectPreferNoSchedule, domain.EffectNoExecute:
+		default:
+			return fmt.Errorf("config: cluster.taints[%d].effect must be NoSchedule, PreferNoSchedule or NoExecute", i)
+		}
+	}
+	if cl.Consensus != nil && cl.Consensus.Enabled {
+		if strings.TrimSpace(cl.Consensus.NodeID) == "" && strings.TrimSpace(c.Machine.Name) == "" {
+			return errors.New("config: cluster.consensus.node_id (or machine.name) is required when consensus is enabled")
+		}
+		switch cl.Consensus.Role {
+		case "", "voter", "witness", "non_voter":
+		default:
+			return errors.New("config: cluster.consensus.role must be voter, witness or non_voter")
+		}
+		if cl.Ephemeral && (cl.Consensus.Role == "" || cl.Consensus.Role == "voter") {
+			return errors.New("config: ephemeral node cannot have voter consensus role; use non_voter")
+		}
+		if cl.Consensus.TickMS < 0 || cl.Consensus.TickMS > 10000 {
+			return errors.New("config: cluster.consensus.tick_ms must be between 1 and 10000")
+		}
+		for i, p := range cl.Consensus.Peers {
+			if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Address) == "" {
+				return fmt.Errorf("config: cluster.consensus.peers[%d] requires id and address", i)
+			}
+			switch p.Role {
+			case "", "voter", "witness", "non_voter":
+			default:
+				return fmt.Errorf("config: cluster.consensus.peers[%d].role must be voter, witness or non_voter", i)
+			}
+		}
+		if cl.Consensus.VIP != nil && cl.Consensus.VIP.Enabled {
+			if cl.Ephemeral || cl.Consensus.Role == "witness" || cl.Consensus.Role == "non_voter" {
+				return errors.New("config: cluster.consensus.vip cannot be enabled on ephemeral, witness, or non_voter nodes")
+			}
+			if _, _, err := net.ParseCIDR(cl.Consensus.VIP.CIDR); err != nil {
+				if net.ParseIP(strings.TrimSpace(cl.Consensus.VIP.CIDR)) == nil {
+					return errors.New("config: cluster.consensus.vip.cidr must be a valid IP or CIDR")
+				}
+			}
+			if strings.TrimSpace(cl.Consensus.VIP.Interface) == "" {
+				return errors.New("config: cluster.consensus.vip.interface is required when vip is enabled")
+			}
+		}
 	}
 	seen := map[string]bool{}
 	for _, m := range cl.Members {
@@ -1743,8 +1872,15 @@ func (c *Config) Validate(path string) error {
 	}
 	switch c.Runner.StepLaunch {
 	case "auto", "systemd", "detached", "child":
+	case "container":
+		if strings.TrimSpace(c.Runner.DefaultImage) == "" {
+			return missing("runner.default_image", path)
+		}
 	default:
-		return errors.New("config: runner.step_launch must be auto, systemd, detached or child")
+		return errors.New("config: runner.step_launch must be auto, systemd, detached, child or container")
+	}
+	if err := c.validatePhase62(); err != nil {
+		return err
 	}
 	switch c.Machine.Kind {
 	case "local":

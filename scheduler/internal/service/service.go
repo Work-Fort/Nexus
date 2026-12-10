@@ -18,6 +18,9 @@ import (
 	"github.com/qmuntal/stateless"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -164,6 +167,18 @@ type Deps struct {
 	// Inventory probes host device classes (gpu, npu, rdma) and kernel capabilities; nil
 	// disables probing (status omits host inventory and hardware-gated jobs are rejected).
 	Inventory rootdomain.InventoryProvider
+	// Phase 6.2 cluster, interactive workstation, RDMA, and build-group wiring (all optional).
+	Raft          *consensus.RaftNode
+	Gossip        *consensus.ObservationalStore
+	VIP           *consensus.VIPManager
+	Away          *interactive.AwayController
+	Router        *rootdomain.RuntimeRouter
+	RDMAMon       rootdomain.RDMAMonitor
+	RDMAGang      *RDMAGangCoordinator
+	Checkouts     *SharedCheckoutManager
+	OCI           *artifacts.OCIArtifactClient
+	InitialTaints []domain.Taint
+	Ephemeral     bool
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -224,6 +239,7 @@ type Service struct {
 	outputs   domain.OutputStore
 	inv       rootdomain.InventoryProvider
 	followers atomic.Int32
+	nodeCtrl  *NodeControl
 
 	histMu sync.Mutex
 	hist   domain.History
@@ -248,7 +264,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
 	r.tier = newTierer(cfg, d, r.disk, changes)
-	s := &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier, outputs: d.Outputs, inv: d.Inventory}
+	s := &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier, outputs: d.Outputs, inv: d.Inventory, nodeCtrl: newNodeControl(cfg, d)}
 	r.preempt = s.preemptFor
 	return s, r
 }
