@@ -309,10 +309,12 @@ USB4 RDMA:
 - Added `NodeControl` + `RouterGangRankLauncher` in `scheduler/internal/service/` exposing node status/taints/cordon/drain, `GoAway`/`ComeBack` workstation reclamation, consensus status, scheduling preview, RDMA port probing and gang start/teardown, build-group expansion/tracking, and OCI artifact push/pull.
 - Wired `RuntimeRouter` (`podman` + optional `containerd`), `steprun.ContainerRunner`, `ObservationalStore`, `RaftNode` + background tick loop + `VIPManager`, `AwayController`, `rdma.Monitor` + `RDMAGangCoordinator`, `GoCacheServer`, `SharedCheckoutManager`, and `OCIArtifactClient` into `scheduler/cmd/daemon/daemon.go`, mounted live cluster endpoints (`/v1/node/*`, `/v1/cluster/consensus`, `/v1/cluster/schedule-preview`, `/v1/rdma/*`, `/v1/build-groups/*`, `/v1/artifacts/oci/*`, `/v1/raft/msg`, `/v1/gossip/*`, `/v1/cache/*`) in `scheduler/internal/infra/httpapi/cluster_control.go`, and added `nexus node status|away|back|taint|cordon|uncordon|drain` CLI commands.
 
-## Phase 6.3: Live Storage, Replication, and NFSv4 Shared Mounts (RDMA & IP)
+## Phase 6.3: Live Storage, Replication, and NFSv4 Shared Mounts (RDMA & IP) (done)
 
-- **Incremental `btrfs send/receive` replication:** add `-p <parent>` + `Context` support to `pkg/btrfs` and `cmd/nexus-btrfs`, implement `LiveBtrfsStreamRunner` streaming over high-speed links to `/v1/storage/receive`, persist incremental parent cursors, and run periodic replication across permanent nodes.
-- **Unified NFSv4 shared mounts (`rdma` and `tcp` IP):** manage NFSv4 mounts (`proto=rdma,port=20049` when `xprtrdma` + `PORT_ACTIVE` link are healthy, and `proto=tcp,port=2049` over IP on non-RDMA or transient nodes) using `github.com/moby/sys/mountinfo` (Apache-2.0) for mount verification and clean unmount on drain/undock or link down; optional `svcrdma`/NFSv4 export management on permanent primary nodes.
+**Completed 2026-12-10:**
+- Added reentrant pause/resume, step-timeout park-to-paused, and unlimited reboot recovery for `model_fetch` (and opt-in `reentrant: true` tools) in `scheduler/internal/domain/job.go`, `scheduler/internal/config/config.go`, `scheduler/internal/service/runner.go`, and `scheduler/internal/service/background.go`.
+- Added `-p <parent>` + `SendContext`/`ReceiveContext` support to `pkg/btrfs` and `cmd/nexus-btrfs`, atomic persisted parent cursors (`StatePath`) on `BtrfsReplicator`, and streaming `LiveBtrfsStreamRunner` + path-safe `ReceiveHandler` (`POST /v1/storage/receive`) in `internal/infra/storage/live_replication.go`.
+- Added unified NFSv4 shared mount management (`proto=rdma,port=20049` when healthy and `proto=tcp,port=2049` fallback, plus `RenderNFSExportLine`) using `github.com/moby/sys/mountinfo` (Apache-2.0) in `internal/domain/nfsmount.go` and `internal/infra/storage/nfsmount.go`, wired into config, `NodeControl` (incl. auto-unmount on ephemeral drain), daemon, and `/v1/storage/nfs*` HTTP routes.
 
 ## Phase 7: One API, one MCP server, one UI
 

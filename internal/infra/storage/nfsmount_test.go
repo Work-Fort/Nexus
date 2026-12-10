@@ -37,9 +37,9 @@ func TestNFSManager_AutoRDMAThenTCPFallbackIdempotentAndUnmount(t *testing.T) {
 	var activeMounts []*mountinfo.Info
 	cmd := &fakeNFSCmd{}
 	mgr := &NFSManager{
-		Cmd:        cmd,
-		MountInfoFn: func() ([]*mountinfo.Info, error) { return activeMounts, nil },
-		MkdirAllFn:  func(string, os.FileMode) error { return nil },
+		Cmd:          cmd,
+		MountInfoFn:  func() ([]*mountinfo.Info, error) { return activeMounts, nil },
+		MkdirAllFn:   func(string, os.FileMode) error { return nil },
 		RDMAHealthFn: func(context.Context) bool { return true },
 	}
 
