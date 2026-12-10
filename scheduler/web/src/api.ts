@@ -1116,6 +1116,67 @@ export interface PeerList {
   peers: PeerRow[];
 }
 
+export interface NodeTaint {
+  key: string;
+  value?: string;
+  effect: string;
+}
+
+export interface NodeScheduleState {
+  name: string;
+  cordoned?: boolean;
+  draining?: boolean;
+  ephemeral?: boolean;
+  taints?: NodeTaint[];
+}
+
+export interface AwayStatus {
+  away: boolean;
+  reason?: string;
+  since?: string;
+}
+
+export interface ConsensusStatus {
+  enabled: boolean;
+  term?: number;
+  leader?: boolean;
+  leader_id?: string;
+  commit_index?: number;
+  holding_vip?: boolean;
+  vip_cidr?: string;
+}
+
+export interface NodeStatusSnapshot {
+  name: string;
+  schedule: NodeScheduleState;
+  away?: AwayStatus;
+  consensus: ConsensusStatus;
+  rdma_ports?: { device: string; port: number; state: string; link_layer?: string }[];
+  active_gangs?: string[];
+}
+
+export interface NFSMountStatus {
+  name: string;
+  mount_point: string;
+  mounted: boolean;
+  active_transport?: string;
+  source?: string;
+  options?: string;
+  error?: string;
+}
+
+export interface VMItem {
+  id: string;
+  name: string;
+  tags: string[];
+  state: string;
+  image: string;
+  runtime: string;
+  ip: string;
+  gateway: string;
+  created_at: string;
+}
+
 export const api = {
   peers: () => call<PeerList>("GET", "/v1/peers", undefined, undefined, true),
   ownQueue: () => call<QueueState>("GET", "/v1/queue", undefined, undefined, true),
@@ -1170,4 +1231,11 @@ export const api = {
   validate: (doc: string) => call<{ valid: boolean; warnings?: string[] }>("POST", "/v1/jobs/validate", doc),
   dryRun: (doc: string) => call<DryRun>("POST", "/v1/jobs?dry_run=true", doc),
   submit: (doc: string) => call<JobDetail>("POST", "/v1/jobs", doc),
+  nodeStatus: () => call<NodeStatusSnapshot>("GET", "/v1/node/status"),
+  nodeAway: () => call<NodeStatusSnapshot>("POST", "/v1/node/away"),
+  nodeBack: () => call<NodeStatusSnapshot>("POST", "/v1/node/back"),
+  nodeCordon: (cordoned: boolean) => call<NodeScheduleState>("POST", "/v1/node/cordon", JSON.stringify({ cordoned })),
+  consensus: () => call<ConsensusStatus>("GET", "/v1/cluster/consensus"),
+  nfsStatus: () => call<{ mounts: NFSMountStatus[] }>("GET", "/v1/storage/nfs"),
+  vms: () => call<VMItem[]>("GET", "/v1/vms"),
 };

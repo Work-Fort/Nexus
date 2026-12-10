@@ -3,6 +3,7 @@ import { useTheme } from "@voidable/ui-solid";
 import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, readOnly, reloadNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
 import { Machines } from "./Machines";
+import { ClusterVMs } from "./ClusterVMs";
 import { Main } from "./Main";
 import { JobView } from "./JobView";
 import { Submit } from "./Submit";
@@ -47,7 +48,7 @@ export function App() {
             <Icons.logo />
             <span>nexus</span>
           </a>
-          <nav class="ls-navlinks" aria-label="Screens" data-many={machines().length > 0 ? "true" : undefined}>
+          <nav class="ls-navlinks" aria-label="Screens" data-many="true">
             <a href="#/" data-action="queue" aria-current={onQueue() ? "page" : undefined}>
               Queue
             </a>
@@ -59,6 +60,9 @@ export function App() {
             </a>
             <a href="#/disk" data-action="disk" aria-current={route() === "#/disk" ? "page" : undefined}>
               Disk
+            </a>
+            <a href="#/cluster" data-action="cluster" aria-current={route() === "#/cluster" ? "page" : undefined}>
+              Cluster & VMs
             </a>
             <Show when={machines().length > 0}>
               <a href="#/machines" data-action="machines" aria-current={route() === "#/machines" ? "page" : undefined}>
@@ -183,6 +187,9 @@ export function App() {
           </Match>
           <Match when={route() === "#/machines"}>
             <Machines />
+          </Match>
+          <Match when={route() === "#/cluster"}>
+            <ClusterVMs />
           </Match>
           <Match when={route() === "#/usage"}>
             <Usage />
