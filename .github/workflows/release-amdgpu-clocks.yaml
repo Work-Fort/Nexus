@@ -91,7 +91,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           NEXUS_AMDGPU_CLOCKS_VERSION: ${{ needs.tag.outputs.new_tag }}
         run: |
-          pkg="nexus-amdgpu-clocks-${{ matrix.target }}"
+          pkg="nexus-virt-amdgpu-clocks-${{ matrix.target }}"
           mkdir -p "$pkg"
           (cd amdgpu-clocks && go build -trimpath -ldflags "-s -w -X main.Version=${NEXUS_AMDGPU_CLOCKS_VERSION}" -o "../${pkg}/nexus-amdgpu-clocks" ./cmd/nexus-amdgpu-clocks)
           tar cf - "$pkg" | xz -9 > "${pkg}.tar.xz"
@@ -100,8 +100,8 @@ jobs:
         with:
           name: amdgpu-clocks-${{ matrix.target }}-${{ needs.tag.outputs.new_tag }}
           path: |
-            nexus-amdgpu-clocks-${{ matrix.target }}.tar.xz
-            nexus-amdgpu-clocks-${{ matrix.target }}.sha256
+            nexus-virt-amdgpu-clocks-${{ matrix.target }}.tar.xz
+            nexus-virt-amdgpu-clocks-${{ matrix.target }}.sha256
           retention-days: 7
 
   release:
@@ -123,13 +123,13 @@ jobs:
           (cd artifacts && cat *.sha256 > SHA256SUMS && rm -f *.sha256)
           VERSION="${TAG#amdgpu-clocks-v}"
           cat > release-notes.md <<EOF
-          # nexus-amdgpu-clocks v${VERSION}
+          # nexus-virt-amdgpu-clocks v${VERSION}
 
           ${CHANGELOG}
 
           ### Arch Linux (AUR)
           \`\`\`bash
-          paru -S nexus-amdgpu-clocks
+          paru -S nexus-virt-amdgpu-clocks
           \`\`\`
           EOF
       - name: Create GitHub Release
@@ -143,7 +143,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   aur:
-    name: Publish nexus-amdgpu-clocks to AUR
+    name: Publish nexus-virt-amdgpu-clocks to AUR
     runs-on: ubuntu-latest
     needs: [tag, release]
     if: needs.tag.outputs.should_release == 'true'
@@ -175,7 +175,7 @@ jobs:
           chmod 600 ~/.ssh/aur_key
           ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_key"
-          git clone ssh://aur@aur.archlinux.org/nexus-amdgpu-clocks.git aur-repo
+          git clone ssh://aur@aur.archlinux.org/nexus-virt-amdgpu-clocks.git aur-repo
           cp amdgpu-clocks/aur/PKGBUILD amdgpu-clocks/aur/.SRCINFO aur-repo/
           cd aur-repo
           git checkout -B master

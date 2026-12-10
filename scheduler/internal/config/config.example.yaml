@@ -240,7 +240,7 @@ scheduler:
   # "gpu_clocks"; see the README). driver chooses the adapter: none (default; a job that sets
   # gpu_clocks is refused) or external. The external adapter delegates discovery, reads, and
   # writes to an external plugin helper binary; install a separate vendor helper (such as the
-  # optional nexus-amdgpu-clocks package) and set external.helper to its path. The daemon checks
+  # optional nexus-virt-amdgpu-clocks package) and set external.helper to its path. The daemon checks
   # the helper and device when it starts; if either is missing it logs a warning, refuses
   # gpu_clocks jobs and runs everything else as usual. external needs machine.kind local or ssh.
   gpu_clocks:

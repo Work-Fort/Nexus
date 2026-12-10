@@ -52,7 +52,7 @@ NEXUS_VERSION=<commit sha> mise run build:release   # to stamp the version the b
 
 There is one `nexus`: the root package of the repository, with the VM service and the scheduler.
 If you need AMD GPU clock pinning, see `amdgpu-clocks/` (or install the separate
-`nexus-amdgpu-clocks` AUR package) and configure `gpu_clocks.driver: external`. A plain `go build .`
+`nexus-virt-amdgpu-clocks` AUR package) and configure `gpu_clocks.driver: external`. A plain `go build .`
 at the root gives a binary without the web UI. The released `nexus` is one static file that needs
 nothing beside it at run time: the database migrations, the starter configuration and the page are
 built in. Do not commit binaries or `web/dist`.
@@ -1822,7 +1822,7 @@ A job, or one of its steps, can pin the GPU's clocks for the run, so that two st
 compared at different clocks with everything else equal. It is off by default
 (`gpu_clocks.driver: none`). To enable it, configure `gpu_clocks.driver: external` with a
 vendor-neutral helper binary implementing Nexus's 4-verb GPU clock plugin protocol (for AMD
-GPUs, install the separate `nexus-amdgpu-clocks` package under `amdgpu-clocks/`).
+GPUs, install the separate `nexus-virt-amdgpu-clocks` package under `amdgpu-clocks/`).
 
 ```json
 {
@@ -1960,7 +1960,7 @@ An external helper plugin implements four verbs:
 `describe` and `read` run without `sudo` and emit JSON (`GPUDevice` and `GPUClockState`, or
 `{"unavailable":"<reason>"}`). `apply` and `restore` run via `<sudo> -n <helper> ...` unless
 `gpu_clocks.external.sudo` is `"none"`. For AMD GPU clock support using this interface, see
-`amdgpu-clocks/README.md` and the separate `nexus-amdgpu-clocks` AUR package.
+`amdgpu-clocks/README.md` and the separate `nexus-virt-amdgpu-clocks` AUR package.
 
 ## Commands
 

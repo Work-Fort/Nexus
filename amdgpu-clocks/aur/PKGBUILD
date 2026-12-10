@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Maintainer: Kaz Walker <me@kazatron.com>
-pkgname=nexus-amdgpu-clocks
+pkgname=nexus-virt-amdgpu-clocks
 pkgver=0.0.0
 pkgrel=1
 pkgdesc='Privileged AMD GPU clock control plugin helper for Nexus'

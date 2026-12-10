@@ -1,4 +1,4 @@
-# nexus-amdgpu-clocks
+# nexus-virt-amdgpu-clocks
 
 Standalone privileged helper plugin for AMD GPU clock pinning with Nexus (`gpu_clocks.driver: external`).
 
@@ -7,7 +7,7 @@ It has zero external dependencies (Go standard library only) and compiles to a s
 ## Installation (Arch Linux AUR)
 
 ```bash
-paru -S nexus-amdgpu-clocks
+paru -S nexus-virt-amdgpu-clocks
 ```
 
 The package installs the binary to `/usr/lib/nexus/nexus-amdgpu-clocks`.
