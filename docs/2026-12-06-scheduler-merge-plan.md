@@ -1,6 +1,6 @@
 # Scheduler Merge and Cluster Architecture Plan
 
-Status: **active architecture plan** (updated 2026-12-10; Phase 3 complete)
+Status: **active architecture plan** (updated 2026-12-10; Phase 4 complete)
 
 ## Goal
 
@@ -186,7 +186,13 @@ measured usage. On unified memory, cgroup accounting doesn't reliably include
 GPU allocations, so the runtime enforces the claim and the scheduler never
 trusts measurements.
 
-## Phase 4: RDMA serving
+## Phase 4: RDMA serving (done)
+
+**Completed 2026-12-10:**
+- Stable RDMA device resolution (`ResolveRDMADevice`) matching `node_guid` / `pci_addr` / `ibdev` across unstable `uverbsN` indices (`internal/domain/workload.go`, `internal/infra/inventory`).
+- `RDMAMonitor` with `ibv_devinfo` and `ib_write_bw` parsers, 10 Gb/s degradation threshold vs 24.8 Gb/s nominal baseline, strict unresponsive-router debugfs skip guard (never reading `/sys/kernel/debug/thunderbolt/*` when dead), and zero module unloads (`internal/domain/rdma.go`, `internal/infra/rdma`).
+- Stable link identifiers (`subnet`, `macs`, `rdma_pci_addrs`, `rdma_node_guids`, `health`), down-link filtering, degraded-link demotion, and uniform high-throughput placement preference (`scheduler/internal/domain/cluster_links.go`, `scheduler/internal/config/config.go`).
+- Distributed RDMA gang builder (`BuildRDMARankWorkloadSpec` with swap=0 memory claim, unlimited memlock, host networking, `--group-add keep-groups`, rank-0 serving flags vs rank-1 bootstrap flags, `--tp-rdma-device`) and `RDMAGangCoordinator` (all-rank memory pre-check, atomic launch/rollback, coordinated restart with token rotation).
 
 Support distributed tensor-parallel serving (such as TP2 across two nodes) over
 USB4 RDMA:
