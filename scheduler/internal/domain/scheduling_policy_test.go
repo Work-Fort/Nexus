@@ -15,11 +15,11 @@ func TestPlanScheduling_UnifiedPoolNoOrdinaryPreemptAndBackfill(t *testing.T) {
 	// Ordinary job must NOT preempt another ordinary job and cannot use BorrowedAwayGiB.
 	nodes := []NodeCapacity{
 		{
-			Name:            "ws-desktop",
-			CapacityGiB:     128,
+			Name:              "ws-desktop",
+			CapacityGiB:       128,
 			ReservedSystemGiB: 64, // 64 GiB base usable
-			UsedOrdinaryGiB: 50,
-			BorrowedAwayGiB: 32, // only for preemptible jobs
+			UsedOrdinaryGiB:   50,
+			BorrowedAwayGiB:   32, // only for preemptible jobs
 		},
 	}
 	dec := PlanScheduling(now, 10*time.Minute, nodes, ScheduleRequest{

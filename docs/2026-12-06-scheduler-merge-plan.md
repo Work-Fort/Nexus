@@ -1,6 +1,6 @@
 # Scheduler Merge and Cluster Architecture Plan
 
-Status: **active architecture plan** (updated 2026-12-10; Phase 5 complete)
+Status: **active architecture plan** (updated 2026-12-10; Phase 6 complete)
 
 ## Goal
 
@@ -251,7 +251,13 @@ USB4 RDMA:
 | Zephyr / embedded | fan-out of gate tasks and board/app matrices of small pristine builds |
 | Go | shared `GOCACHEPROG` cache, test suites sharded across nodes, platform matrix |
 
-## Phase 6: Elections, taints, interactive nodes, and replicated storage
+## Phase 6: Elections, taints, interactive nodes, and replicated storage (done)
+
+**Completed 2026-12-10:**
+- Embedded Raft coordination core (`internal/infra/consensus/raft.go`) with voter, witness, and non-voter/ephemeral roles, deterministic coordination FSM (`enqueue_job`, `assign_job`, `complete_job`, `set_taints`, `set_cordon`), HTTP RPCs + partition-injectable test transport, LWW-Map + G-Counter CRDT gossip store (`gossip.go`), floating VIP + GARP failover (`vip.go`), and standalone `nexus-witness` binary + systemd service (`cmd/nexus-witness`).
+- Kubernetes-style `NoSchedule`, `PreferNoSchedule`, `NoExecute`, `ephemeral` taints, toleration parser, cordon/drain planner, and ephemeral governance exclusions (`scheduler/internal/domain/taints.go`).
+- Single unified memory capacity scheduler (`scheduler/internal/domain/scheduling_policy.go`) enforcing no preemption of ordinary jobs, multi-node/exclusive reservations with draining, anti-starvation priority ageing, and `preemptible` backfill on away-mode or reserved nodes.
+- Interactive workstation resource reservation (`nexus.slice` swap=0 caps, `systemd-oomd` kill ordering), away-mode `memory.reclaim` controller (`internal/domain/interactive.go`, `internal/infra/interactive`), and incremental `btrfs send/receive` drive replicator rejecting ephemeral primary/target holders (`internal/domain/replication.go`, `internal/infra/storage/replication.go`).
 
 - **Elected head & consensus:** replace the fixed head with leader elections
   using embedded Raft for the small coordination core (leader, job queue,

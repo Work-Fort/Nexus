@@ -58,10 +58,10 @@ type ScheduleRequest struct {
 // ScheduleDecision describes chosen nodes, any preemptible jobs to evict (never ordinary jobs),
 // or reserved nodes to hold while draining for a multi-node/exclusive request.
 type ScheduleDecision struct {
-	Action             ScheduleAction `json:"action"`
-	Nodes              []string       `json:"nodes,omitempty"`
-	EvictPreemptibleIDs []string      `json:"evict_preemptible_ids,omitempty"`
-	Reason             string         `json:"reason,omitempty"`
+	Action              ScheduleAction `json:"action"`
+	Nodes               []string       `json:"nodes,omitempty"`
+	EvictPreemptibleIDs []string       `json:"evict_preemptible_ids,omitempty"`
+	Reason              string         `json:"reason,omitempty"`
 }
 
 // EffectivePriority adds an anti-starvation boost once a queued job waits past agedAfter.

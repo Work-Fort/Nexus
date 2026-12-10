@@ -8,8 +8,8 @@ import (
 )
 
 type fakeVIPAnnouncer struct {
-	assigns []string
-	garps   []string
+	assigns  []string
+	garps    []string
 	releases []string
 }
 
