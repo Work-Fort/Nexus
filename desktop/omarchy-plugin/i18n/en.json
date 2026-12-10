@@ -1,0 +1,13 @@
+{
+  "nexus-desktop command failed": "nexus-desktop command failed",
+  "Nexus offline": "Nexus offline",
+  "%1 running": "%1 running",
+  "%1 queued": "%1 queued",
+  "%1 VMs": "%1 VMs",
+  "jobs.running": { "one": "%1 job", "other": "%1 jobs" },
+  "Away": "Away",
+  "Restore desk": "Restore desk",
+  "Cordon": "Cordon",
+  "Uncordon": "Uncordon",
+  "Open App": "Open App"
+}

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "nexus.bar",
+  "name": "Nexus",
+  "version": "0.1.0",
+  "author": "WorkFort Contributors",
+  "license": "Apache-2.0",
+  "description": "Nexus cluster status, workload share, away/cordon toggles, and VM health in the Omarchy bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Nexus",
+    "description": "Live cluster, workload, NFS, and microVM status from Nexus, with quick away and cordon controls.",
+    "category": "System",
+    "aliases": [
+      "nexus",
+      "cluster",
+      "vm"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

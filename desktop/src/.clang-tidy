@@ -1,0 +1,10 @@
+InheritParentConfig: true
+Checks: >
+  readability-function-cognitive-complexity
+CheckOptions:
+  readability-function-cognitive-complexity.Threshold: 25
+  readability-function-size.LineThreshold: 60
+  readability-function-size.StatementThreshold: 50
+  readability-function-size.BranchThreshold: 15
+  readability-function-size.NestingThreshold: 4
+  readability-function-size.ParameterThreshold: 5

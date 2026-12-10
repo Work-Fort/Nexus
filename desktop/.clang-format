@@ -1,0 +1,9 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+BreakBeforeBinaryOperators: NonAssignment
+SpacesBeforeTrailingComments: 2
+FixNamespaceComments: false
+AllowShortFunctionsOnASingleLine: All
+SortIncludes: Never
+BreakStringLiterals: false

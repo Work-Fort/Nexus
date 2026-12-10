@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nexus
+Comment=Monitor and control your Nexus cluster over local, LAN, or VPN links
+Exec=nexus-desktop
+Icon=nexus-desktop
+Terminal=false
+Categories=System;Monitor;

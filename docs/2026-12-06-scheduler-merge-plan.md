@@ -330,11 +330,11 @@ USB4 RDMA:
 - **Distributed ThinLTO (`cmd/nexus-dtlto-distributor`):** Added LLVM 21/22+ DTLTO JSON parsing, validation, and batched `JobGroupPlan` partitioning (`scheduler/internal/domain/dtlto.go`), `LocalShardExecutor` + `RemoteClusterExecutor` (port `8377` `/v1/jobs` submission & cancellation) + `Distributor` (`scheduler/internal/infra/dtlto/distributor.go`), the `nexus-dtlto-distributor` binary, and build task entries.
 - **Optional strict-sync block replication (DRBD):** Added `SyncBlockBackend` / `SyncBlockResource` strictly rejecting ephemeral nodes (`internal/domain/blocksync.go`) and pure Apache-2.0 external `drbdadm` CLI adapter (`internal/infra/storage/drbd.go` with zero GPL linking).
 
-## Phase 8 (Last): Desktop integration
+## Phase 8 (Last): Desktop integration (done)
 
-- Native desktop status/control application and system bar widget talking to
-  the finalized unified port 8377 API (node/cluster/link status, desktop vs.
-  workload share, away-mode & GPU-work toggles, cordon/drain).
+**Completed 2026-12-10:**
+- Added standalone C++17 / Qt 6 Quick client (`desktop/nexus-desktop.pro`) modeled on Allot & PiHub: hexagonal pure C++17 static core (`-fno-exceptions -fno-rtti`, `NEXUS_EXPECT`), `QNetworkAccessManager` adapter for local/LAN/VPN port `8377` endpoints, atomic `QSaveFile` endpoint profiles, live Omarchy theme & i18n, keyboard-first UI, and headless CLI (`status --json`, `away`, `back`, `toggle-away`, `cordon`, `uncordon`, `drain`, `endpoints`, `bar install`).
+- Added Omarchy Quickshell bar plugin (`desktop/omarchy-plugin/manifest.json`), offscreen Qt Quick + unit tests, `mise run desktop:ci`, AUR recipe `nexus-virt-desktop-ui` (`desktop/aur/PKGBUILD`), and dual-tag `mathieudutour/github-tag-action@v7` workflows (`v*` and `desktop-v*`).
 
 ## The Earlier Nexus Roadmap
 
