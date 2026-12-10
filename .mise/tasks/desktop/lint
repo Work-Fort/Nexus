@@ -3,7 +3,8 @@
 #MISE description="Run clang-format, qmllint, cppcheck, clang-tidy, and strict -Werror build for desktop/"
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/../../.." && pwd)/desktop"
+repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+root="$repo_root/desktop"
 cd "$root"
 
 echo "Checking C++ formatting..."
@@ -69,4 +70,4 @@ mapfile -t cpp_tus < <(find src tests -type f -name '*.cpp' | sort)
 clang-tidy -p "$compdb" --quiet "${cpp_tus[@]}"
 
 echo "Running strict -Werror build..."
-NEXUS_DESKTOP_WERROR=1 "$(dirname "$0")/build"
+NEXUS_DESKTOP_WERROR=1 "$repo_root/.mise/tasks/desktop/build"
