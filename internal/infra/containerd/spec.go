@@ -313,3 +313,82 @@ func withDevices(devices []domain.DeviceInfo, statFn deviceStatFunc) oci.SpecOpt
 		return nil
 	}
 }
+
+// refreshSpecOnStart updates daemon-managed fields (hostname, network namespace,
+// resolv.conf, init script, and explicitly configured mounts) on a reused OCI
+// spec while leaving user drive and system mounts intact.
+func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
+	if spec == nil {
+		return
+	}
+	if cfg.Hostname != "" {
+		spec.Hostname = cfg.Hostname
+	}
+	if cfg.HostNetwork {
+		if spec.Linux != nil {
+			kept := spec.Linux.Namespaces[:0]
+			for _, ns := range spec.Linux.Namespaces {
+				if ns.Type != specs.NetworkNamespace {
+					kept = append(kept, ns)
+				}
+			}
+			spec.Linux.Namespaces = kept
+		}
+	} else if cfg.NetNSPath != "" {
+		if spec.Linux == nil {
+			spec.Linux = &specs.Linux{}
+		}
+		updated := false
+		for i, ns := range spec.Linux.Namespaces {
+			if ns.Type == specs.NetworkNamespace {
+				spec.Linux.Namespaces[i].Path = cfg.NetNSPath
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			spec.Linux.Namespaces = append(spec.Linux.Namespaces, specs.LinuxNamespace{
+				Type: specs.NetworkNamespace,
+				Path: cfg.NetNSPath,
+			})
+		}
+	}
+	if cfg.ResolvConfPath != "" {
+		spec.Mounts = upsertBindMount(spec.Mounts, specs.Mount{
+			Destination: "/etc/resolv.conf",
+			Type:        "bind",
+			Source:      cfg.ResolvConfPath,
+			Options:     []string{"rbind", "ro"},
+		})
+	}
+	if cfg.InitScriptPath != "" {
+		spec.Mounts = upsertBindMount(spec.Mounts, specs.Mount{
+			Destination: "/nexus-init.sh",
+			Type:        "bind",
+			Source:      cfg.InitScriptPath,
+			Options:     []string{"rbind", "ro"},
+		})
+	}
+	for _, m := range cfg.Mounts {
+		mode := "rw"
+		if m.ReadOnly {
+			mode = "ro"
+		}
+		spec.Mounts = upsertBindMount(spec.Mounts, specs.Mount{
+			Destination: m.ContainerPath,
+			Type:        "bind",
+			Source:      m.HostPath,
+			Options:     []string{"rbind", mode},
+		})
+	}
+}
+
+func upsertBindMount(mounts []specs.Mount, m specs.Mount) []specs.Mount {
+	for i := range mounts {
+		if mounts[i].Destination == m.Destination {
+			mounts[i] = m
+			return mounts
+		}
+	}
+	return append(mounts, m)
+}

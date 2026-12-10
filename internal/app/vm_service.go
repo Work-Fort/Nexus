@@ -295,14 +295,7 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return domain.ErrInvalidState
 	}
 
-	var startOpts []domain.CreateOpt
-	if len(vm.Env) > 0 {
-		var envSlice []string
-		for k, v := range vm.Env {
-			envSlice = append(envSlice, k+"="+v)
-		}
-		startOpts = append(startOpts, domain.WithEnv(envSlice))
-	}
+	startOpts := s.buildStartOpts(ctx, vm)
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		return fmt.Errorf("runtime start: %w", err)
 	}
@@ -329,6 +322,49 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 	}
 
 	return nil
+}
+
+// buildStartOpts constructs the current daemon-managed Start options for a VM so
+// recreated containers pick up fresh resolv.conf, init scripts, netns, hostname,
+// and metrics mounts after daemon restarts or network migrations.
+func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.CreateOpt {
+	var startOpts []domain.CreateOpt
+	if vm.Name != "" {
+		startOpts = append(startOpts, domain.WithHostname(vm.Name))
+	}
+	if vm.NetNSPath != "" {
+		startOpts = append(startOpts, domain.WithNetNS(vm.NetNSPath))
+	}
+	if s.dns != nil {
+		if path, err := s.dns.GenerateResolvConf(vm.ID, vm.DNSConfig); err != nil {
+			log.Warn("start: regenerate resolv.conf", "id", vm.ID, "err", err)
+		} else if path != "" {
+			startOpts = append(startOpts, domain.WithResolvConf(path))
+		}
+	}
+	if vm.Init && s.templateStore != nil {
+		if initPath, _, _, err := s.resolveInitScript(ctx, vm.ID, vm.Image, vm.TemplateID); err != nil {
+			log.Warn("start: resolve init script", "id", vm.ID, "err", err)
+		} else if initPath != "" {
+			startOpts = append(startOpts, domain.WithInitScript(initPath))
+		}
+	}
+	if s.config.Metrics.NodeExporterPath != "" {
+		startOpts = append(startOpts, domain.WithMounts([]domain.Mount{
+			{
+				HostPath:      s.config.Metrics.NodeExporterPath,
+				ContainerPath: "/usr/local/bin/node_exporter",
+			},
+		}))
+	}
+	if len(vm.Env) > 0 {
+		envSlice := make([]string, 0, len(vm.Env))
+		for k, v := range vm.Env {
+			envSlice = append(envSlice, k+"="+v)
+		}
+		startOpts = append(startOpts, domain.WithEnv(envSlice))
+	}
+	return startOpts
 }
 
 // StopVM stops a running VM. It is idempotent: stopping an already-stopped

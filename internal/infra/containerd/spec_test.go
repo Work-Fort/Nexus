@@ -116,3 +116,83 @@ func TestBuildSpecOpts_EnforcesClaimsAndOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshSpecOnStart(t *testing.T) {
+	t.Parallel()
+
+	spec := &specs.Spec{
+		Hostname: "old-host",
+		Linux: &specs.Linux{
+			Namespaces: []specs.LinuxNamespace{
+				{Type: specs.PIDNamespace},
+				{Type: specs.NetworkNamespace, Path: "/run/netns/old"},
+			},
+		},
+		Mounts: []specs.Mount{
+			{Destination: "/etc/resolv.conf", Type: "bind", Source: "/old/resolv.conf", Options: []string{"rbind", "ro"}},
+			{Destination: "/nexus-init.sh", Type: "bind", Source: "/old/init.sh", Options: []string{"rbind", "ro"}},
+			{Destination: "/mnt/data", Type: "bind", Source: "/srv/drives/data", Options: []string{"rbind", "rw"}},
+		},
+	}
+
+	refreshSpecOnStart(spec, domain.CreateConfig{
+		Hostname:       "new-host",
+		NetNSPath:      "/run/netns/new",
+		ResolvConfPath: "/new/resolv.conf",
+		InitScriptPath: "/new/init.sh",
+		Mounts: []domain.Mount{
+			{HostPath: "/usr/bin/node_exporter", ContainerPath: "/usr/local/bin/node_exporter", ReadOnly: false},
+		},
+	})
+
+	if spec.Hostname != "new-host" {
+		t.Errorf("Hostname = %q, want new-host", spec.Hostname)
+	}
+	var gotNetNS string
+	for _, ns := range spec.Linux.Namespaces {
+		if ns.Type == specs.NetworkNamespace {
+			gotNetNS = ns.Path
+		}
+	}
+	if gotNetNS != "/run/netns/new" {
+		t.Errorf("NetNS = %q, want /run/netns/new", gotNetNS)
+	}
+
+	mountsByDest := make(map[string]specs.Mount, len(spec.Mounts))
+	for _, m := range spec.Mounts {
+		mountsByDest[m.Destination] = m
+	}
+	if got := mountsByDest["/etc/resolv.conf"].Source; got != "/new/resolv.conf" {
+		t.Errorf("resolv.conf Source = %q, want /new/resolv.conf", got)
+	}
+	if got := mountsByDest["/nexus-init.sh"].Source; got != "/new/init.sh" {
+		t.Errorf("nexus-init.sh Source = %q, want /new/init.sh", got)
+	}
+	if got := mountsByDest["/mnt/data"].Source; got != "/srv/drives/data" {
+		t.Errorf("user drive mount Source = %q, want /srv/drives/data", got)
+	}
+	if got := mountsByDest["/usr/local/bin/node_exporter"].Source; got != "/usr/bin/node_exporter" {
+		t.Errorf("node_exporter Source = %q, want /usr/bin/node_exporter", got)
+	}
+
+	// HostNetwork strips NetworkNamespace.
+	refreshSpecOnStart(spec, domain.CreateConfig{HostNetwork: true})
+	for _, ns := range spec.Linux.Namespaces {
+		if ns.Type == specs.NetworkNamespace {
+			t.Errorf("network namespace was not stripped for HostNetwork")
+		}
+	}
+
+	// Missing entries are appended cleanly.
+	bare := &specs.Spec{}
+	refreshSpecOnStart(bare, domain.CreateConfig{
+		NetNSPath:      "/run/netns/appended",
+		ResolvConfPath: "/run/nexus/resolv.conf",
+	})
+	if bare.Linux == nil || len(bare.Linux.Namespaces) != 1 || bare.Linux.Namespaces[0].Path != "/run/netns/appended" {
+		t.Errorf("appended NetNS unexpected: %+v", bare.Linux)
+	}
+	if len(bare.Mounts) != 1 || bare.Mounts[0].Destination != "/etc/resolv.conf" || bare.Mounts[0].Source != "/run/nexus/resolv.conf" {
+		t.Errorf("appended resolv.conf unexpected: %+v", bare.Mounts)
+	}
+}

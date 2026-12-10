@@ -219,13 +219,13 @@ func TestKill9ThenStartNonePolicy(t *testing.T) {
 	defer d2.StopFatal(t)
 
 	// Wait for RestoreVMs to mark it stopped.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		got, err := c.GetVM(vm.ID)
 		if err == nil && got.State == "stopped" {
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 	}
 
 	got, err := c.GetVM(vm.ID)

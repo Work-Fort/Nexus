@@ -249,11 +249,6 @@ loopback CNI plugin), `VMService.RestoreVMs` detects config drift via
 `containerd.Runtime.Start()` refreshes daemon-managed mounts (`resolv.conf`, init
 script) and network namespace paths.
 
-## Notes
-
-- `TestKill9ThenStartNonePolicy` in `tests/e2e/restart_test.go`: verify polling
-  behavior after `StartVM` in `feat/queue1-libs-and-fixes`.
-
 ## 21. VM Hostname Leak ✅
 
 Resolved in Phase 3 (`4ac5a43`): `domain.WithHostname(vm.Name)` is passed on all

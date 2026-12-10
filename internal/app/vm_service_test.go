@@ -247,8 +247,9 @@ type mockRuntime struct {
 	lastExecCmd  []string
 	allExecCmds  [][]string
 	execSignal   chan struct{}    // closed on each exec call
-	stopCalls    []string         // IDs passed to Stop
-	stopErrs     map[string]error // optional per-ID error from Stop
+	stopCalls    []string                       // IDs passed to Stop
+	stopErrs     map[string]error               // optional per-ID error from Stop
+	stopFn       func(context.Context, string) error // optional hook invoked without lock held
 }
 
 func newMockRuntime() *mockRuntime {
@@ -280,14 +281,24 @@ func (m *mockRuntime) Start(_ context.Context, id string, _ ...domain.CreateOpt)
 	return nil
 }
 
-func (m *mockRuntime) Stop(_ context.Context, id string) error {
+func (m *mockRuntime) Stop(ctx context.Context, id string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.stopCalls = append(m.stopCalls, id)
-	if err := m.stopErrs[id]; err != nil {
+	stopFn := m.stopFn
+	err := m.stopErrs[id]
+	m.mu.Unlock()
+
+	if stopFn != nil {
+		if fnErr := stopFn(ctx, id); fnErr != nil {
+			return fnErr
+		}
+	}
+	if err != nil {
 		return err
 	}
+	m.mu.Lock()
 	m.containers[id] = false
+	m.mu.Unlock()
 	return nil
 }
 
@@ -2626,4 +2637,60 @@ func TestCreateVM_SetsHostname(t *testing.T) {
 	if rt.lastHostname != vm.Name {
 		t.Errorf("hostname passed to runtime = %q, want %q", rt.lastHostname, vm.Name)
 	}
+}
+
+func TestShutdown_StopsVMsInParallel(t *testing.T) {
+	store := newMockStore()
+	rt := newMockRuntime()
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
+	ctx := context.Background()
+
+	const count = 3
+	for i := range count {
+		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
+			Name: fmt.Sprintf("parallel-vm-%d", i),
+			Tags: []string{"agent"},
+		})
+		if err != nil {
+			t.Fatalf("create vm %d: %v", i, err)
+		}
+		if err := svc.StartVM(ctx, vm.ID); err != nil {
+			t.Fatalf("start vm %d: %v", i, err)
+		}
+	}
+
+	entered := make(chan struct{}, count)
+	release := make(chan struct{})
+	rt.mu.Lock()
+	rt.stopCalls = nil
+	rt.stopFn = func(ctx context.Context, _ string) error {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	rt.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		svc.Shutdown(ctx)
+		close(done)
+	}()
+
+	// All 3 Stop calls must be in flight concurrently before any can return.
+	deadline := time.After(2 * time.Second)
+	for range count {
+		select {
+		case <-entered:
+		case <-deadline:
+			close(release)
+			<-done
+			t.Fatal("Shutdown did not execute VM stops in parallel")
+		}
+	}
+	close(release)
+	<-done
 }

@@ -3,6 +3,8 @@ package app
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -45,14 +47,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 				log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
 			}
-			var startOpts []domain.CreateOpt
-			if len(vm.Env) > 0 {
-				var envSlice []string
-				for k, v := range vm.Env {
-					envSlice = append(envSlice, k+"="+v)
-				}
-				startOpts = append(startOpts, domain.WithEnv(envSlice))
-			}
+			startOpts := s.buildStartOpts(ctx, vm)
 			if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 				log.Error("restore: start vm", "id", vm.ID, "name", vm.Name, "err", err)
 				// Mark as stopped so state is honest.
@@ -175,23 +170,29 @@ func (s *VMService) Shutdown(ctx context.Context) {
 		return
 	}
 
-	var stopped, failed int
+	var wg sync.WaitGroup
+	var stopped, failed atomic.Int32
 	for _, vm := range vms {
 		if vm.State != domain.VMStateRunning {
 			continue
 		}
-		if err := s.runtime.Stop(ctx, vm.ID); err != nil {
-			failed++
-			log.Warn("shutdown: stop vm", "id", vm.ID, "name", vm.Name, "err", err)
-			continue
-		}
-		stopped++
-		if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
-			log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
-		}
+		wg.Add(1)
+		go func(vm *domain.VM) {
+			defer wg.Done()
+			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+				failed.Add(1)
+				log.Warn("shutdown: stop vm", "id", vm.ID, "name", vm.Name, "err", err)
+				return
+			}
+			stopped.Add(1)
+			if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
+				log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
+			}
+		}(vm)
 	}
-	if stopped > 0 || failed > 0 {
-		log.Info("shutdown: finished stopping running vms", "stopped", stopped, "failed", failed)
+	wg.Wait()
+	if sCount, fCount := stopped.Load(), failed.Load(); sCount > 0 || fCount > 0 {
+		log.Info("shutdown: finished stopping running vms", "stopped", sCount, "failed", fCount)
 	}
 }
 
@@ -264,14 +265,7 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 				// No delay.
 			}
 
-			var restartOpts []domain.CreateOpt
-			if len(vm.Env) > 0 {
-				var envSlice []string
-				for k, v := range vm.Env {
-					envSlice = append(envSlice, k+"="+v)
-				}
-				restartOpts = append(restartOpts, domain.WithEnv(envSlice))
-			}
+			restartOpts := s.buildStartOpts(ctx, vm)
 			if err := s.runtime.Start(ctx, vm.ID, restartOpts...); err != nil {
 				log.Error("crash monitor: restart failed", "id", vm.ID, "name", vm.Name, "err", err)
 				return

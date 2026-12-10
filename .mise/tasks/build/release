@@ -20,11 +20,12 @@ go build -trimpath -ldflags="-s -w" -o build/nexus-cni-exec ./cmd/nexus-cni-exec
 go build -trimpath -ldflags="-s -w" -o build/nexus-quota ./cmd/nexus-quota/
 go build -trimpath -ldflags="-s -w" -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -trimpath -ldflags="-s -w" -o build/nexus-dns ./cmd/nexus-dns/
+go build -trimpath -ldflags="-s -w" -o build/nexus-witness ./cmd/nexus-witness/
 go build -trimpath -ldflags="-s -w" -o build/nexus-amdgpu-clocks ./scheduler/cmd/nexus-amdgpu-clocks/
 
 # nexus and the root helper in particular must not depend on any shared library
 if command -v file >/dev/null 2>&1; then
-  for b in build/nexus build/nexus-amdgpu-clocks; do
+  for b in build/nexus build/nexus-amdgpu-clocks build/nexus-witness; do
     file "$b" | grep -q "statically linked" || { echo "$b is not statically linked" >&2; exit 1; }
   done
 fi

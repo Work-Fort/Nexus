@@ -466,9 +466,7 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		sort.Strings(newEnv)
 		spec.Process.Env = newEnv
 	}
-	if cfg.Hostname != "" {
-		spec.Hostname = cfg.Hostname
-	}
+	refreshSpecOnStart(spec, cfg)
 
 	containerOpts := []client.NewContainerOpts{
 		client.WithImage(img),
