@@ -177,9 +177,9 @@ var (
 )
 
 type persistedRaftState struct {
-	HardState *raftpb.HardState  `json:"hard_state,omitempty"`
-	ConfState *raftpb.ConfState  `json:"conf_state,omitempty"`
-	Entries   []*raftpb.Entry    `json:"entries,omitempty"`
+	HardState *raftpb.HardState `json:"hard_state,omitempty"`
+	ConfState *raftpb.ConfState `json:"conf_state,omitempty"`
+	Entries   []*raftpb.Entry   `json:"entries,omitempty"`
 }
 
 // RaftConfig configures an etcd/raft-backed RaftNode.
@@ -230,10 +230,10 @@ type RaftNode struct {
 	rn                 *raft.RawNode
 	onLeadershipChange func(bool)
 
-	lastApplied     uint64
-	wasLeader       bool
-	confState       *raftpb.ConfState
-	witnessElapsed  int
+	lastApplied    uint64
+	wasLeader      bool
+	confState      *raftpb.ConfState
+	witnessElapsed int
 }
 
 // NewRaftNode constructs and bootstraps or reloads an etcd/raft RawNode.

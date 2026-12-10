@@ -246,9 +246,9 @@ type mockRuntime struct {
 	execCalled   bool
 	lastExecCmd  []string
 	allExecCmds  [][]string
-	execSignal   chan struct{}    // closed on each exec call
-	stopCalls    []string                       // IDs passed to Stop
-	stopErrs     map[string]error               // optional per-ID error from Stop
+	execSignal   chan struct{}                       // closed on each exec call
+	stopCalls    []string                            // IDs passed to Stop
+	stopErrs     map[string]error                    // optional per-ID error from Stop
 	stopFn       func(context.Context, string) error // optional hook invoked without lock held
 }
 
