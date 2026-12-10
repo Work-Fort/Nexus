@@ -341,8 +341,73 @@ type HostDevice struct {
 	Path     string
 	Class    DeviceClass
 	Shared   bool
+	IBDev    string
 	PCIAddr  string
 	NodeGUID string
+}
+
+// RDMADeviceSelector identifies an RDMA HCA stably across unstable uverbs indices.
+type RDMADeviceSelector struct {
+	PCIAddr  string
+	NodeGUID string
+	IBDev    string
+}
+
+func normalizeNodeGUID(guid string) string {
+	s := strings.ToLower(strings.TrimSpace(guid))
+	s = strings.NewReplacer(":", "", "-", "", " ", "").Replace(s)
+	return s
+}
+
+func isRDMAEndpoint(d HostDevice) bool {
+	return d.IBDev != "" || d.PCIAddr != "" || d.NodeGUID != "" || strings.HasPrefix(filepath.Base(d.Path), "uverbs")
+}
+
+// ResolveRDMADevice maps a stable selector (NodeGUID, PCIAddr, or IBDev) to the host's current
+// uverbs device without assuming uverbsN index stability across reloads/reboots.
+func (h HostInventory) ResolveRDMADevice(sel RDMADeviceSelector) (HostDevice, error) {
+	var hcas []HostDevice
+	for _, d := range h.Devices[DeviceClassRDMA] {
+		if isRDMAEndpoint(d) {
+			hcas = append(hcas, d)
+		}
+	}
+	if len(hcas) == 0 {
+		return HostDevice{}, fmt.Errorf("no RDMA verbs devices available on host: %w", ErrValidation)
+	}
+
+	wantGUID := normalizeNodeGUID(sel.NodeGUID)
+	wantPCI := strings.ToLower(strings.TrimSpace(sel.PCIAddr))
+	wantIB := strings.TrimSpace(sel.IBDev)
+
+	if wantGUID != "" {
+		for _, d := range hcas {
+			if normalizeNodeGUID(d.NodeGUID) == wantGUID {
+				return d, nil
+			}
+		}
+		return HostDevice{}, fmt.Errorf("no RDMA device matching node_guid %q: %w", sel.NodeGUID, ErrValidation)
+	}
+	if wantPCI != "" {
+		for _, d := range hcas {
+			if strings.ToLower(strings.TrimSpace(d.PCIAddr)) == wantPCI {
+				return d, nil
+			}
+		}
+		return HostDevice{}, fmt.Errorf("no RDMA device matching pci_addr %q: %w", sel.PCIAddr, ErrValidation)
+	}
+	if wantIB != "" {
+		for _, d := range hcas {
+			if d.IBDev == wantIB {
+				return d, nil
+			}
+		}
+		return HostDevice{}, fmt.Errorf("no RDMA device matching ibdev %q: %w", sel.IBDev, ErrValidation)
+	}
+	if len(hcas) == 1 {
+		return hcas[0], nil
+	}
+	return HostDevice{}, fmt.Errorf("multiple RDMA devices (%d) present; specify node_guid, pci_addr, or ibdev: %w", len(hcas), ErrValidation)
 }
 
 // HostInventory reports detected device classes and host capabilities.

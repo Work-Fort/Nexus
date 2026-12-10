@@ -73,8 +73,12 @@ func TestHostProbeDevicesAndCapabilities(t *testing.T) {
 		t.Fatalf("unexpected npu devices: %+v", npus)
 	}
 	rdma := inv.Devices[domain.DeviceClassRDMA]
-	if len(rdma) != 2 || rdma[1].PCIAddr != "0000:c6:00.5" || rdma[1].NodeGUID != "aaaa:bbbb:cccc:dddd" {
+	if len(rdma) != 2 || rdma[1].IBDev != "usb4_rdma0" || rdma[1].PCIAddr != "0000:c6:00.5" || rdma[1].NodeGUID != "aaaa:bbbb:cccc:dddd" {
 		t.Fatalf("unexpected rdma devices: %+v", rdma)
+	}
+	resolved, err := inv.ResolveRDMADevice(domain.RDMADeviceSelector{PCIAddr: "0000:c6:00.5"})
+	if err != nil || resolved.Path != rdma[1].Path || resolved.IBDev != "usb4_rdma0" {
+		t.Fatalf("ResolveRDMADevice = %+v, %v", resolved, err)
 	}
 	if !inv.HasCapability("vcan") || !inv.HasCapability("amdxdna") || inv.HasCapability("nonexistent") {
 		t.Fatalf("unexpected capabilities: %+v", inv.Capabilities)

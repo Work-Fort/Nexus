@@ -256,3 +256,38 @@ func TestRuntimeRouterDispatch(t *testing.T) {
 		t.Fatalf("router.List = %+v", all)
 	}
 }
+
+func TestResolveRDMADevice_StableAcrossSwappedUverbsIndices(t *testing.T) {
+	t.Parallel()
+	// Simulate uverbs index swap (PCI c6:00.5 now at uverbs1 instead of uverbs0).
+	inv := HostInventory{
+		Devices: map[DeviceClass][]HostDevice{
+			DeviceClassRDMA: {
+				{Path: "/dev/infiniband/rdma_cm", Class: DeviceClassRDMA, Shared: true},
+				{Path: "/dev/infiniband/uverbs0", Class: DeviceClassRDMA, Shared: true, IBDev: "usb4_rdma1", PCIAddr: "0000:c6:00.6", NodeGUID: "1111:2222:3333:4444"},
+				{Path: "/dev/infiniband/uverbs1", Class: DeviceClassRDMA, Shared: true, IBDev: "usb4_rdma0", PCIAddr: "0000:c6:00.5", NodeGUID: "aaaa:bbbb:cccc:dddd"},
+			},
+		},
+	}
+
+	byGUID, err := inv.ResolveRDMADevice(RDMADeviceSelector{NodeGUID: "AAAA-BBBB-CCCC-DDDD"})
+	if err != nil {
+		t.Fatalf("Resolve by GUID: %v", err)
+	}
+	if byGUID.Path != "/dev/infiniband/uverbs1" || byGUID.IBDev != "usb4_rdma0" {
+		t.Errorf("byGUID = %+v, want uverbs1 / usb4_rdma0", byGUID)
+	}
+
+	byPCI, err := inv.ResolveRDMADevice(RDMADeviceSelector{PCIAddr: "0000:C6:00.5"})
+	if err != nil {
+		t.Fatalf("Resolve by PCIAddr: %v", err)
+	}
+	if byPCI.Path != "/dev/infiniband/uverbs1" {
+		t.Errorf("byPCI = %+v, want uverbs1", byPCI)
+	}
+
+	// Empty selector when multiple HCAs exist must reject rather than pick an unstable uverbs0.
+	if _, err := inv.ResolveRDMADevice(RDMADeviceSelector{}); !errors.Is(err, ErrValidation) {
+		t.Errorf("ambiguous empty selector = %v, want ErrValidation", err)
+	}
+}

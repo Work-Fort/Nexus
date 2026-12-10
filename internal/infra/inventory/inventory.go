@@ -131,11 +131,12 @@ func (p *HostProbe) probeRDMA() []domain.HostDevice {
 			continue
 		}
 		name := filepath.Base(uv)
-		pci, guid := p.rdmaIdentity(name)
+		ibdev, pci, guid := p.rdmaIdentity(name)
 		devs = append(devs, domain.HostDevice{
 			Path:     uv,
 			Class:    domain.DeviceClassRDMA,
 			Shared:   true,
+			IBDev:    ibdev,
 			PCIAddr:  pci,
 			NodeGUID: guid,
 		})
@@ -143,20 +144,20 @@ func (p *HostProbe) probeRDMA() []domain.HostDevice {
 	return devs
 }
 
-func (p *HostProbe) rdmaIdentity(uverbsName string) (pciAddr, nodeGUID string) {
+func (p *HostProbe) rdmaIdentity(uverbsName string) (ibdev, pciAddr, nodeGUID string) {
 	verbsDir := filepath.Join(p.sysRoot(), "class", "infiniband_verbs", uverbsName)
 	if target, err := os.Readlink(filepath.Join(verbsDir, "device")); err == nil {
 		pciAddr = filepath.Base(target)
 	}
 	if ibdevBytes, err := os.ReadFile(filepath.Join(verbsDir, "ibdev")); err == nil {
-		ibdev := strings.TrimSpace(string(ibdevBytes))
+		ibdev = strings.TrimSpace(string(ibdevBytes))
 		if ibdev != "" {
 			if guidBytes, err := os.ReadFile(filepath.Join(p.sysRoot(), "class", "infiniband", ibdev, "node_guid")); err == nil {
 				nodeGUID = strings.TrimSpace(string(guidBytes))
 			}
 		}
 	}
-	return pciAddr, nodeGUID
+	return ibdev, pciAddr, nodeGUID
 }
 
 func (p *HostProbe) probeCapabilities(caps map[string]bool) {
