@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/inventory"
 	"github.com/Work-Fort/Nexus/internal/infra/podman"
 	"github.com/Work-Fort/Nexus/internal/infra/rdma"
+	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
@@ -299,6 +300,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 	awayCtrl := initInteractive(cfg)
 	rdmaMon, rdmaGang := initRDMA(cfg, inv, router)
 	goCache, checkouts, ociClient := initCaches(cfg)
+	nfsMgr, nfsSpecs, recvHandler := initStorage(cfg, rdmaMon)
 
 	var initialTaints []domain.Taint
 	var ephemeral bool
@@ -333,6 +335,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv,
 		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Away: awayCtrl, Router: router,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, Checkouts: checkouts, OCI: ociClient,
+		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral})
 	if awayCtrl != nil {
 		awayCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
@@ -347,6 +350,7 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 		goCacheHandler = goCache
 	}
 	httpapi.RegisterClusterControl(mux, svc, raftNode, gossip, goCacheHandler)
+	httpapi.RegisterStorageReceive(mux, recvHandler)
 	mcpHandler := mcpapi.NewHandler(svc, version)
 	peers := make([]httpapi.Peer, len(cfg.Peers.List))
 	for i, p := range cfg.Peers.List {
@@ -772,4 +776,14 @@ func initCaches(cfg *config.Config) (*caches.GoCacheServer, *service.SharedCheck
 		}
 	}
 	return goCache, checkouts, oci
+}
+
+func initStorage(cfg *config.Config, rdmaMon rootdomain.RDMAMonitor) (*storage.NFSManager, []rootdomain.NFSMountSpec, http.Handler) {
+	specs := cfg.NFSMountSpecs()
+	nfsMgr := &storage.NFSManager{RDMAMon: rdmaMon}
+	var recvHandler http.Handler
+	if cfg.Storage != nil && len(cfg.Storage.ReplicationReceiveRoots) > 0 {
+		recvHandler = storage.ReceiveHandler(cfg.Storage.ReplicationReceiveRoots, nil)
+	}
+	return nfsMgr, specs, recvHandler
 }

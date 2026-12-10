@@ -13,6 +13,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
+	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -67,6 +68,8 @@ type NodeControl struct {
 	rdmaGang    *RDMAGangCoordinator
 	checkouts   *SharedCheckoutManager
 	oci         *artifacts.OCIArtifactClient
+	nfsmgr      *storage.NFSManager
+	nfsSpecs    []rootdomain.NFSMountSpec
 	activeGangs map[string]*ActiveRDMAGang
 	buildGroups map[string]*JobGroupTracker
 }
@@ -98,6 +101,8 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		rdmaGang:    d.RDMAGang,
 		checkouts:   d.Checkouts,
 		oci:         d.OCI,
+		nfsmgr:      d.NFSMgr,
+		nfsSpecs:    append([]rootdomain.NFSMountSpec(nil), d.NFSSpecs...),
 		activeGangs: make(map[string]*ActiveRDMAGang),
 		buildGroups: make(map[string]*JobGroupTracker),
 	}
@@ -278,7 +283,15 @@ func (s *Service) DrainNode(ctx context.Context, targetNode string, candidates [
 
 	s.nodeCtrl.mu.RLock()
 	sched := s.nodeCtrl.scheduleStateLocked()
+	ephem := s.nodeCtrl.ephemeral
+	nfsmgr := s.nodeCtrl.nfsmgr
+	nfsSpecs := append([]rootdomain.NFSMountSpec(nil), s.nodeCtrl.nfsSpecs...)
 	s.nodeCtrl.mu.RUnlock()
+
+	if ephem && nfsmgr != nil && len(nfsSpecs) > 0 && targetNode == s.nodeCtrl.nodeName {
+		_ = nfsmgr.UnmountAll(ctx, nfsSpecs, true)
+	}
+
 	sched.Name = targetNode
 	sched.Cordoned = true
 	sched.Draining = true
@@ -504,4 +517,76 @@ func (s *Service) PullOCIArtifact(ctx context.Context, repo, ref string) ([]arti
 		return nil, fmt.Errorf("oci artifact client is not configured: %w", rootdomain.ErrValidation)
 	}
 	return s.nodeCtrl.oci.Pull(ctx, repo, ref)
+}
+
+// NFSStatus reports mountinfo status across configured shared NFSv4 mounts.
+func (s *Service) NFSStatus(ctx context.Context) ([]rootdomain.NFSMountStatus, error) {
+	nc := s.nodeCtrl
+	if nc.nfsmgr == nil {
+		return []rootdomain.NFSMountStatus{}, nil
+	}
+	nc.mu.RLock()
+	specs := append([]rootdomain.NFSMountSpec(nil), nc.nfsSpecs...)
+	nc.mu.RUnlock()
+	return nc.nfsmgr.Status(ctx, specs)
+}
+
+func (s *Service) findNFSSpec(name string) (rootdomain.NFSMountSpec, bool) {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	defer nc.mu.RUnlock()
+	for _, spec := range nc.nfsSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	return rootdomain.NFSMountSpec{}, false
+}
+
+// MountNFS reconciles a named configured NFSv4 mount (or all when name is empty).
+func (s *Service) MountNFS(ctx context.Context, name string) ([]rootdomain.NFSMountStatus, error) {
+	nc := s.nodeCtrl
+	if nc.nfsmgr == nil {
+		return nil, fmt.Errorf("nfs storage manager is not configured: %w", rootdomain.ErrValidation)
+	}
+	var specs []rootdomain.NFSMountSpec
+	if strings.TrimSpace(name) != "" {
+		spec, ok := s.findNFSSpec(name)
+		if !ok {
+			return nil, fmt.Errorf("nfs mount %q not configured: %w", name, domain.ErrNotFound)
+		}
+		specs = []rootdomain.NFSMountSpec{spec}
+	} else {
+		nc.mu.RLock()
+		specs = append([]rootdomain.NFSMountSpec(nil), nc.nfsSpecs...)
+		nc.mu.RUnlock()
+	}
+	out := make([]rootdomain.NFSMountStatus, 0, len(specs))
+	for _, sp := range specs {
+		st, err := nc.nfsmgr.EnsureMounted(ctx, sp)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// UnmountNFS cleanly unmounts a named configured NFSv4 mount (or all when name is empty).
+func (s *Service) UnmountNFS(ctx context.Context, name string, lazy bool) error {
+	nc := s.nodeCtrl
+	if nc.nfsmgr == nil {
+		return fmt.Errorf("nfs storage manager is not configured: %w", rootdomain.ErrValidation)
+	}
+	if strings.TrimSpace(name) != "" {
+		spec, ok := s.findNFSSpec(name)
+		if !ok {
+			return fmt.Errorf("nfs mount %q not configured: %w", name, domain.ErrNotFound)
+		}
+		return nc.nfsmgr.Unmount(ctx, spec.MountPoint, lazy)
+	}
+	nc.mu.RLock()
+	specs := append([]rootdomain.NFSMountSpec(nil), nc.nfsSpecs...)
+	nc.mu.RUnlock()
+	return nc.nfsmgr.UnmountAll(ctx, specs, lazy)
 }

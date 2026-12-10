@@ -19,6 +19,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/caches"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
+	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
@@ -79,6 +80,10 @@ func TestClusterControlRoutes(t *testing.T) {
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, "test")
 	httpapi.RegisterClusterControl(mux, svc, nil, gossip, goCache)
+	httpapi.RegisterStorageReceive(mux, storage.ReceiveHandler([]string{dir}, func(_ context.Context, _ string, r io.Reader) error {
+		_, err := io.ReadAll(r)
+		return err
+	}))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -151,6 +156,19 @@ func TestClusterControlRoutes(t *testing.T) {
 	resp, err = http.DefaultClient.Do(putReq)
 	if err != nil || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent) {
 		t.Fatalf("PUT /v1/cache: status=%v err=%v", respStatus(resp), err)
+	}
+	_ = resp.Body.Close()
+
+	// 7. NFS status + replication receive endpoint.
+	resp, err = http.Get(srv.URL + "/v1/storage/nfs")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/storage/nfs: status=%v err=%v", respStatus(resp), err)
+	}
+	_ = resp.Body.Close()
+
+	resp, err = http.Post(srv.URL+"/v1/storage/receive?dest="+filepath.Join(dir, "repl"), "application/octet-stream", strings.NewReader("stream"))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/storage/receive: status=%v err=%v", respStatus(resp), err)
 	}
 	_ = resp.Body.Close()
 }

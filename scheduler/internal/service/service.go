@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
+	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -177,6 +178,8 @@ type Deps struct {
 	RDMAGang      *RDMAGangCoordinator
 	Checkouts     *SharedCheckoutManager
 	OCI           *artifacts.OCIArtifactClient
+	NFSMgr        *storage.NFSManager
+	NFSSpecs      []rootdomain.NFSMountSpec
 	InitialTaints []domain.Taint
 	Ephemeral     bool
 }

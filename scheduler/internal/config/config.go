@@ -614,6 +614,8 @@ type Config struct {
 	Caches *CachesConfig `koanf:"caches"`
 	// RDMA configures hardware RDMA monitoring and multi-node RDMA gang coordination.
 	RDMA *RDMAConfig `koanf:"rdma"`
+	// Storage configures live btrfs send/receive replication and shared NFSv4 mounts.
+	Storage *StorageConfig `koanf:"storage"`
 }
 
 // ConsensusPeerConfig defines one Raft peer in cluster.consensus.peers.
@@ -676,6 +678,27 @@ type RDMAConfig struct {
 	Enabled       bool   `koanf:"enabled"`
 	DriverDebugfs string `koanf:"driver_debugfs_dir"`
 	BWDurationS   int    `koanf:"bw_duration_s"`
+}
+
+// NFSMountConfig defines a shared NFSv4 mount (auto RDMA/TCP fallback, explicit rdma, or tcp).
+type NFSMountConfig struct {
+	Name         string   `koanf:"name"`
+	Server       string   `koanf:"server"`
+	ExportPath   string   `koanf:"export_path"`
+	MountPoint   string   `koanf:"mount_point"`
+	Transport    string   `koanf:"transport"`
+	Port         int      `koanf:"port"`
+	ReadOnly     bool     `koanf:"read_only"`
+	RDMAIBDev    string   `koanf:"rdma_ibdev"`
+	ExtraOptions []string `koanf:"extra_options"`
+}
+
+// StorageConfig configures live btrfs send/receive replication and shared NFSv4 mounts.
+type StorageConfig struct {
+	BtrfsHelper             string           `koanf:"btrfs_helper"`
+	ReplicationReceiveRoots []string         `koanf:"replication_receive_roots"`
+	ReplicationStatePath    string           `koanf:"replication_state_path"`
+	NFSMounts               []NFSMountConfig `koanf:"nfs_mounts"`
 }
 
 // ClusterConfig is the cluster block. Role is head or member. A head places the jobs of its

@@ -43,6 +43,9 @@ func RegisterClusterControl(
 	mux.HandleFunc("GET /v1/build-groups/{id}", cc.getBuildGroup)
 	mux.HandleFunc("POST /v1/artifacts/oci/push", cc.pushOCI)
 	mux.HandleFunc("POST /v1/artifacts/oci/pull", cc.pullOCI)
+	mux.HandleFunc("GET /v1/storage/nfs", cc.nfsStatus)
+	mux.HandleFunc("POST /v1/storage/nfs/mount", cc.nfsMount)
+	mux.HandleFunc("POST /v1/storage/nfs/unmount", cc.nfsUnmount)
 
 	if raftNode != nil {
 		mux.Handle("/v1/raft/msg", raftNode.Handler())
@@ -310,6 +313,58 @@ func (a *clusterControlAPI) pullOCI(rw http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(rw, http.StatusOK, map[string]any{"files": resp})
+}
+
+// RegisterStorageReceive mounts the incremental `btrfs receive` handler when non-nil.
+func RegisterStorageReceive(mux *http.ServeMux, receiveHandler http.Handler) {
+	if receiveHandler != nil {
+		mux.Handle("/v1/storage/receive", receiveHandler)
+	}
+}
+
+func (a *clusterControlAPI) nfsStatus(rw http.ResponseWriter, r *http.Request) {
+	mounts, err := a.svc.NFSStatus(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"mounts": mounts})
+}
+
+func (a *clusterControlAPI) nfsMount(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			problem(rw, http.StatusBadRequest, "invalid nfs mount payload", err.Error())
+			return
+		}
+	}
+	mounts, err := a.svc.MountNFS(r.Context(), body.Name)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"mounts": mounts})
+}
+
+func (a *clusterControlAPI) nfsUnmount(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+		Lazy bool   `json:"lazy"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			problem(rw, http.StatusBadRequest, "invalid nfs unmount payload", err.Error())
+			return
+		}
+	}
+	if err := a.svc.UnmountNFS(r.Context(), body.Name, body.Lazy); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]string{"status": "unmounted"})
 }
 
 func controlError(rw http.ResponseWriter, err error) {

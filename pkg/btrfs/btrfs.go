@@ -8,6 +8,7 @@ package btrfs
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -256,13 +257,28 @@ func CreateSnapshot(source, dest string, readOnly bool) error {
 	return nil
 }
 
+// SendArgs builds the `btrfs send` argument list, inserting `-p <parentPath>` when non-empty.
+func SendArgs(path, parentPath string) []string {
+	if parentPath != "" {
+		return []string{"send", "-p", parentPath, path}
+	}
+	return []string{"send", path}
+}
+
 // Send writes a btrfs send stream for the read-only snapshot at path to w.
 // The snapshot must be read-only (use CreateSnapshot with readOnly=true).
 // Calls `btrfs send` as a subprocess — requires btrfs-progs installed.
 // Requires CAP_SYS_ADMIN (for BTRFS_IOC_SEND) and CAP_FOWNER (btrfs-progs
 // opens the mount point with O_NOATIME, which requires ownership or CAP_FOWNER).
 func Send(path string, w io.Writer) error {
-	cmd := exec.Command("btrfs", "send", path)
+	return SendContext(context.Background(), path, "", w)
+}
+
+// SendContext writes a btrfs send stream (incremental from parentPath when non-empty) for path
+// to w, honouring ctx cancellation.
+func SendContext(ctx context.Context, path, parentPath string, w io.Writer) error {
+	args := SendArgs(path, parentPath)
+	cmd := exec.CommandContext(ctx, "btrfs", args...)
 	cmd.Stdout = w
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -279,7 +295,12 @@ func Send(path string, w io.Writer) error {
 // Calls `btrfs receive` as a subprocess — requires btrfs-progs,
 // CAP_SYS_ADMIN, and CAP_FOWNER (or root).
 func Receive(destDir string, r io.Reader) error {
-	cmd := exec.Command("btrfs", "receive", destDir)
+	return ReceiveContext(context.Background(), destDir, r)
+}
+
+// ReceiveContext reads a btrfs send stream from r and applies it under destDir, honouring ctx.
+func ReceiveContext(ctx context.Context, destDir string, r io.Reader) error {
+	cmd := exec.CommandContext(ctx, "btrfs", "receive", destDir)
 	cmd.Stdin = r
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -3,7 +3,9 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -27,17 +29,78 @@ type ReplicationResult struct {
 }
 
 type targetSyncState struct {
-	lastSynced string
-	history    []string
+	LastSynced string   `json:"last_synced"`
+	History    []string `json:"history,omitempty"`
 }
 
 // BtrfsReplicator drives periodic full + incremental `btrfs send/receive` replication and
 // retains enough snapshot history to avoid breaking future incremental parents.
 type BtrfsReplicator struct {
-	Runner BtrfsStreamRunner
+	Runner    BtrfsStreamRunner
+	StatePath string
 
-	mu    sync.Mutex
-	state map[string]map[string]*targetSyncState // driveID -> targetNode -> state
+	mu     sync.Mutex
+	loaded bool
+	state  map[string]map[string]*targetSyncState // driveID -> targetNode -> state
+}
+
+func (r *BtrfsReplicator) ensureLoadedLocked() error {
+	if r.loaded {
+		return nil
+	}
+	r.loaded = true
+	if r.state == nil {
+		r.state = make(map[string]map[string]*targetSyncState)
+	}
+	if r.StatePath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(r.StatePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read replication state %s: %w", r.StatePath, err)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	var diskState map[string]map[string]*targetSyncState
+	if err := json.Unmarshal(raw, &diskState); err != nil {
+		return fmt.Errorf("parse replication state %s: %w", r.StatePath, err)
+	}
+	if diskState != nil {
+		r.state = diskState
+	}
+	return nil
+}
+
+func (r *BtrfsReplicator) persistLocked() error {
+	if r.StatePath == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(r.StatePath), 0o755); err != nil {
+		return fmt.Errorf("mkdir replication state dir: %w", err)
+	}
+	data, err := json.MarshalIndent(r.state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal replication state: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(r.StatePath), ".repl-state-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, r.StatePath)
 }
 
 // SyncDrive takes a read-only snapshot at snapDir/snapName, streams incremental deltas from
@@ -57,8 +120,9 @@ func (r *BtrfsReplicator) SyncDrive(ctx context.Context, policy domain.Replicati
 	}
 
 	r.mu.Lock()
-	if r.state == nil {
-		r.state = make(map[string]map[string]*targetSyncState)
+	if err := r.ensureLoadedLocked(); err != nil {
+		r.mu.Unlock()
+		return ReplicationResult{}, err
 	}
 	driveState := r.state[policy.DriveID]
 	if driveState == nil {
@@ -68,7 +132,7 @@ func (r *BtrfsReplicator) SyncDrive(ctx context.Context, policy domain.Replicati
 	parents := make(map[string]string, len(policy.Targets))
 	for _, tgt := range policy.Targets {
 		if ts := driveState[tgt.NodeName]; ts != nil {
-			parents[tgt.NodeName] = ts.lastSynced
+			parents[tgt.NodeName] = ts.LastSynced
 		}
 	}
 	r.mu.Unlock()
@@ -103,26 +167,30 @@ func (r *BtrfsReplicator) SyncDrive(ctx context.Context, policy domain.Replicati
 			ts = &targetSyncState{}
 			driveState[tgt.NodeName] = ts
 		}
-		ts.lastSynced = snapPath
-		ts.history = append(ts.history, snapPath)
-		activeParents[ts.lastSynced] = true
+		ts.LastSynced = snapPath
+		ts.History = append(ts.History, snapPath)
+		activeParents[ts.LastSynced] = true
 	}
 	// Candidate pruning based on the first target's snapshot history while preserving active parents.
 	primaryHist := driveState[policy.Targets[0].NodeName]
-	for len(primaryHist.history) > retain {
-		oldest := primaryHist.history[0]
+	for len(primaryHist.History) > retain {
+		oldest := primaryHist.History[0]
 		if activeParents[oldest] {
 			break
 		}
-		primaryHist.history = primaryHist.history[1:]
+		primaryHist.History = primaryHist.History[1:]
 		toPrune = append(toPrune, oldest)
 	}
+	persistErr := r.persistLocked()
 	r.mu.Unlock()
 
 	for _, old := range toPrune {
 		if err := r.Runner.DeleteSnapshot(ctx, old); err == nil {
 			res.Pruned = append(res.Pruned, old)
 		}
+	}
+	if persistErr != nil {
+		return res, persistErr
 	}
 	return res, nil
 }

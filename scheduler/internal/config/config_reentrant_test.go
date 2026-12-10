@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestModelFetchReentrantDefault(t *testing.T) {
 	doc := `
@@ -34,5 +37,28 @@ tools:
 	}
 	if oo := pol.Tools["opt_out_fetch"]; oo.Reentrant || oo.Resumable {
 		t.Fatalf("opt_out_fetch with reentrant=false should not be reentrant, got %+v", oo)
+	}
+
+	// Storage & NFSv4 validation.
+	storageDoc := doc + `
+storage:
+  replication_receive_roots: ["/srv/replicas"]
+  nfs_mounts:
+    - name: models
+      server: 10.10.0.1
+      export_path: /srv/models
+      mount_point: /mnt/nexus/models
+      transport: auto
+      read_only: true
+`
+	if err := load(t, storageDoc).Validate("config.yaml"); err != nil {
+		t.Fatalf("valid storage config failed: %v", err)
+	}
+	badRel := doc + `
+storage:
+  replication_receive_roots: ["relative/path"]
+`
+	if err := load(t, badRel).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "must be absolute") {
+		t.Fatalf("expected absolute root error, got %v", err)
 	}
 }

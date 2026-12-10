@@ -11,7 +11,7 @@
 //
 // Usage:
 //
-//	nexus-btrfs send <subvolume-path>       — write send stream to stdout
+//	nexus-btrfs send [-p <parent>] <subvolume-path> — write send stream to stdout
 //	nexus-btrfs receive <dest-dir>          — read send stream from stdin
 //	nexus-btrfs set-readonly <path> <bool>  — set/clear read-only flag
 package main
@@ -46,11 +46,15 @@ func main() {
 	subcmd := os.Args[1]
 	switch subcmd {
 	case "send":
-		if len(os.Args) != 3 {
-			fmt.Fprintf(os.Stderr, "usage: nexus-btrfs send <subvolume-path>\n")
+		switch {
+		case len(os.Args) == 3:
+			execBtrfs("send", os.Args[2])
+		case len(os.Args) == 5 && os.Args[2] == "-p":
+			execBtrfs("send", "-p", os.Args[3], os.Args[4])
+		default:
+			fmt.Fprintf(os.Stderr, "usage: nexus-btrfs send [-p <parent>] <subvolume-path>\n")
 			os.Exit(1)
 		}
-		execBtrfs("send", os.Args[2])
 
 	case "receive":
 		if len(os.Args) != 3 {
