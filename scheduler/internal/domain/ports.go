@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"time"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // JobStore keeps jobs. NextPending is the queue: one ordered query.
@@ -208,6 +210,13 @@ type StepCommand struct {
 	// them. With MemoryMax among them the launcher also records whether the step was killed
 	// for memory (see OOMReporter).
 	Properties []string
+	// Container runtime hints used by container-backed StepRunner adapters.
+	Image               string
+	RequireDigest       bool
+	MemoryBytes         int64
+	WorkspaceTmpfsBytes int64
+	DeviceClasses       []rootdomain.DeviceClass
+	Capabilities        []string
 }
 
 // OOMReporter is a StepProcess that can say, once it is done, whether the kernel killed the
