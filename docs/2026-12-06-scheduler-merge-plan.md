@@ -302,11 +302,12 @@ USB4 RDMA:
   - Single-flight checkout dedup: `golang.org/x/sync/singleflight` (BSD-3-Clause, already indirect), plus shared `internal/caps` ambient capability helper.
 - Deferred reliability fixes: refresh daemon-managed mounts (`/etc/resolv.conf`, `/sbin/nexus-init`) and network namespace paths on `containerd.Runtime.Start()`, parallelize `VMService.Shutdown()`, include new helper binaries in `install:local`, and stabilize `TestKill9ThenStartNonePolicy`.
 
-## Phase 6.2: Live Daemon Wiring (Phases 3–6)
+## Phase 6.2: Live Daemon Wiring (Phases 3–6) (done)
 
-- Wire unified `RuntimeRouter` (`containerd` + `podman`) and `steprun.ContainerRunner` into the unified daemon.
-- Embed `RaftNode` + `ObservationalStore` + `VIPManager`, `EvaluateTaints` + unified scheduling policy, and `AwayController` (`nexus node away|back|taint|cordon|drain`).
-- Wire `RDMAMonitor` + `RDMAGangCoordinator` (`GangRankLauncher`) and `misetasks` + `JobGroupTracker` + `SharedCheckoutManager` + managed registry/cache containers + `GOCACHEPROG` + OCI artifacts.
+**Completed 2026-12-10:**
+- Added opt-in backwards-compatible Phase 6.2 configuration blocks (`runner.step_launch: container`, `cluster.consensus` + `vip`, `cluster.taints`, `cluster.ephemeral`, `interactive`, `caches`, `rdma`) and validation in `scheduler/internal/config/`.
+- Added `NodeControl` + `RouterGangRankLauncher` in `scheduler/internal/service/` exposing node status/taints/cordon/drain, `GoAway`/`ComeBack` workstation reclamation, consensus status, scheduling preview, RDMA port probing and gang start/teardown, build-group expansion/tracking, and OCI artifact push/pull.
+- Wired `RuntimeRouter` (`podman` + optional `containerd`), `steprun.ContainerRunner`, `ObservationalStore`, `RaftNode` + background tick loop + `VIPManager`, `AwayController`, `rdma.Monitor` + `RDMAGangCoordinator`, `GoCacheServer`, `SharedCheckoutManager`, and `OCIArtifactClient` into `scheduler/cmd/daemon/daemon.go`, mounted live cluster endpoints (`/v1/node/*`, `/v1/cluster/consensus`, `/v1/cluster/schedule-preview`, `/v1/rdma/*`, `/v1/build-groups/*`, `/v1/artifacts/oci/*`, `/v1/raft/msg`, `/v1/gossip/*`, `/v1/cache/*`) in `scheduler/internal/infra/httpapi/cluster_control.go`, and added `nexus node status|away|back|taint|cordon|uncordon|drain` CLI commands.
 
 ## Phase 6.3: Live Storage, Replication, and NFSv4 Shared Mounts (RDMA & IP)
 
