@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+package containerd
+
+import (
+	"context"
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/oci"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/opencontainers/runtime-spec/specs-go"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+func TestBuildSpecOpts_EnforcesClaimsAndOverrides(t *testing.T) {
+	t.Parallel()
+	imgCfg := ocispec.ImageConfig{
+		Entrypoint: []string{"/bin/sh"},
+		Cmd:        []string{"-c", "sleep infinity"},
+		Env:        []string{"BASE=1"},
+		WorkingDir: "/app",
+	}
+	cfg := domain.CreateConfig{
+		Hostname:    "job-42",
+		Command:     []string{"/usr/bin/make", "-j8"},
+		WorkDir:     "/work",
+		Env:         []string{"FOO=bar"},
+		MemoryBytes: 8 << 30,
+		CPUQuota:    400000,
+		CPUPeriod:   100000,
+		CPUWeight:   250,
+		Mounts: []domain.Mount{
+			{HostPath: "/host/src", ContainerPath: "/work", ReadOnly: true},
+			{HostPath: "/host/out", ContainerPath: "/out", ReadOnly: false},
+		},
+		TmpfsMounts: []domain.TmpfsMount{
+			{ContainerPath: "/build", SizeBytes: 2 << 30},
+		},
+		Devices: []domain.DeviceInfo{
+			{HostPath: "/dev/dri/renderD128", ContainerPath: "/dev/dri/renderD128", Permissions: "rwm", GID: 44},
+		},
+		MemlockUnlimited: true,
+		HostNetwork:      true,
+	}
+
+	fakeStat := func(path string) (string, int64, int64, error) {
+		return "c", 226, 128, nil
+	}
+
+	opts, err := buildSpecOpts(imgCfg, "ghcr.io/example/build@sha256:0123", cfg, fakeStat)
+	if err != nil {
+		t.Fatalf("buildSpecOpts: %v", err)
+	}
+
+	spec := specs.Spec{}
+	ctx := namespaces.WithNamespace(context.Background(), "nexus")
+	if err := oci.ApplyOpts(ctx, nil, &containers.Container{ID: "job-42"}, &spec, opts...); err != nil {
+		t.Fatalf("ApplyOpts: %v", err)
+	}
+
+	if spec.Hostname != "job-42" {
+		t.Errorf("Hostname = %q, want job-42", spec.Hostname)
+	}
+	if !slices.Equal(spec.Process.Args, []string{"/usr/bin/make", "-j8"}) {
+		t.Errorf("Args = %v", spec.Process.Args)
+	}
+	if spec.Process.Cwd != "/work" {
+		t.Errorf("Cwd = %q, want /work", spec.Process.Cwd)
+	}
+	if spec.Linux.Resources.Memory == nil || *spec.Linux.Resources.Memory.Limit != 8<<30 || *spec.Linux.Resources.Memory.Swap != 8<<30 {
+		t.Fatalf("Memory = %+v, want Limit=Swap=8GiB (swap=0)", spec.Linux.Resources.Memory)
+	}
+	if spec.Linux.Resources.CPU == nil || *spec.Linux.Resources.CPU.Quota != 400000 || *spec.Linux.Resources.CPU.Period != 100000 {
+		t.Fatalf("CPU = %+v", spec.Linux.Resources.CPU)
+	}
+	if spec.Linux.Resources.Unified["cpu.weight"] != "250" {
+		t.Errorf("Unified cpu.weight = %q, want 250", spec.Linux.Resources.Unified["cpu.weight"])
+	}
+
+	var foundRO, foundRW, foundTmpfs bool
+	for _, m := range spec.Mounts {
+		switch m.Destination {
+		case "/work":
+			foundRO = m.Type == "bind" && slices.Contains(m.Options, "ro")
+		case "/out":
+			foundRW = m.Type == "bind" && slices.Contains(m.Options, "rw")
+		case "/build":
+			foundTmpfs = m.Type == "tmpfs" && slices.Contains(m.Options, "size=2147483648")
+		}
+	}
+	if !foundRO || !foundRW || !foundTmpfs {
+		t.Errorf("mounts missing expected ro/rw/tmpfs: ro=%v rw=%v tmpfs=%v (%+v)", foundRO, foundRW, foundTmpfs, spec.Mounts)
+	}
+
+	if len(spec.Linux.Devices) != 1 || spec.Linux.Devices[0].Major != 226 || spec.Linux.Devices[0].Minor != 128 {
+		t.Errorf("devices = %+v", spec.Linux.Devices)
+	}
+
+	foundMemlock := false
+	for _, rl := range spec.Process.Rlimits {
+		if rl.Type == "RLIMIT_MEMLOCK" && rl.Hard == math.MaxUint64 && rl.Soft == math.MaxUint64 {
+			foundMemlock = true
+		}
+	}
+	if !foundMemlock {
+		t.Errorf("RLIMIT_MEMLOCK unlimited missing: %+v", spec.Process.Rlimits)
+	}
+
+	for _, ns := range spec.Linux.Namespaces {
+		if ns.Type == specs.NetworkNamespace {
+			t.Errorf("network namespace was not stripped for HostNetwork")
+		}
+	}
+}

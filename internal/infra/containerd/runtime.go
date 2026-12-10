@@ -20,7 +20,6 @@ import (
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 	apievents "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/client"
-	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/archive"
@@ -28,13 +27,11 @@ import (
 	"github.com/containerd/containerd/v2/pkg/archive/compression"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
-	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/containerd/typeurl/v2"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/opencontainers/runtime-spec/specs-go"
-	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
@@ -138,95 +135,13 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 		opt(&createCfg)
 	}
 
-	specOpts := []oci.SpecOpts{oci.WithDefaultSpec()}
-
-	args := append(cfg.Entrypoint, cfg.Cmd...)
-	if len(args) > 0 {
-		specOpts = append(specOpts, oci.WithProcessArgs(args...))
-	}
-	if len(cfg.Env) > 0 {
-		specOpts = append(specOpts, oci.WithEnv(cfg.Env))
+	if runtimeHandler == "" {
+		runtimeHandler = "io.containerd.runc.v2"
 	}
 
-	// User-supplied env vars override image defaults on conflict.
-	if len(createCfg.Env) > 0 {
-		specOpts = append(specOpts, oci.WithEnv(createCfg.Env))
-	}
-
-	cwd := cfg.WorkingDir
-	if cwd == "" {
-		cwd = "/"
-	}
-	specOpts = append(specOpts, oci.WithProcessCwd(cwd))
-
-	if cfg.User != "" {
-		uid, gid, err := parseNumericUser(cfg.User)
-		if err != nil {
-			return fmt.Errorf("non-numeric USER %q in image %s (see README known limitations): %w", cfg.User, image, err)
-		}
-		specOpts = append(specOpts, oci.WithUIDGID(uid, gid))
-	}
-	if createCfg.NetNSPath != "" {
-		specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{
-			Type: specs.NetworkNamespace,
-			Path: createCfg.NetNSPath,
-		}))
-	}
-
-	if len(createCfg.Mounts) > 0 {
-		var ociMounts []specs.Mount
-		for _, m := range createCfg.Mounts {
-			ociMounts = append(ociMounts, specs.Mount{
-				Destination: m.ContainerPath,
-				Type:        "bind",
-				Source:      m.HostPath,
-				Options:     []string{"rbind", "rw"},
-			})
-		}
-		specOpts = append(specOpts, oci.WithMounts(ociMounts))
-	}
-
-	if len(createCfg.Devices) > 0 {
-		specOpts = append(specOpts, withDevices(createCfg.Devices))
-	}
-
-	if createCfg.ResolvConfPath != "" {
-		specOpts = append(specOpts, oci.WithMounts([]specs.Mount{{
-			Destination: "/etc/resolv.conf",
-			Type:        "bind",
-			Source:      createCfg.ResolvConfPath,
-			Options:     []string{"rbind", "ro"},
-		}}))
-	}
-
-	if createCfg.InitScriptPath != "" {
-		specOpts = append(specOpts, oci.WithMounts([]specs.Mount{
-			{
-				Destination: "/nexus-init.sh",
-				Type:        "bind",
-				Source:      createCfg.InitScriptPath,
-				Options:     []string{"rbind", "ro"},
-			},
-			{
-				// systemd requires a writable cgroup2 hierarchy.
-				// The default spec does not include a cgroup mount.
-				Destination: "/sys/fs/cgroup",
-				Type:        "cgroup2",
-				Source:      "cgroup2",
-				Options:     []string{"rw", "nosuid", "nodev", "noexec"},
-			},
-		}))
-		specOpts = append(specOpts, oci.WithProcessArgs("/bin/sh", "/nexus-init.sh"))
-		// Init systems need a writable /sys and cgroup filesystem,
-		// CAP_SYS_ADMIN (for PrivateTmp, ProtectHome, etc.) and
-		// CAP_MKNOD (for PrivateDevices), and shared mount propagation.
-		// See https://systemd.io/CONTAINER_INTERFACE/
-		specOpts = append(specOpts,
-			oci.WithWriteableSysfs,
-			oci.WithWriteableCgroupfs,
-			oci.WithAddedCapabilities([]string{"CAP_SYS_ADMIN", "CAP_MKNOD"}),
-			withSharedPropagation,
-		)
+	specOpts, err := buildSpecOpts(cfg, image, createCfg, statHostDevice)
+	if err != nil {
+		return err
 	}
 
 	containerOpts := []client.NewContainerOpts{
@@ -259,85 +174,6 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	}
 
 	return nil
-}
-
-// withSharedPropagation sets rootfs mount propagation to "shared" so that
-// init systems like systemd can manage mounts correctly.
-// See https://systemd.io/CONTAINER_INTERFACE/
-func withSharedPropagation(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
-	if s.Linux == nil {
-		s.Linux = &specs.Linux{}
-	}
-	s.Linux.RootfsPropagation = "shared"
-	return nil
-}
-
-// parseNumericUser parses "UID" or "UID:GID" strings into numeric values.
-func parseNumericUser(user string) (uint32, uint32, error) {
-	var uidStr, gidStr string
-	if i := strings.Index(user, ":"); i >= 0 {
-		uidStr, gidStr = user[:i], user[i+1:]
-	} else {
-		uidStr = user
-		gidStr = "0"
-	}
-
-	uid, err := strconv.ParseUint(uidStr, 10, 32)
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse uid %q: %w", uidStr, err)
-	}
-	gid, err := strconv.ParseUint(gidStr, 10, 32)
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse gid %q: %w", gidStr, err)
-	}
-	return uint32(uid), uint32(gid), nil
-}
-
-// withDevices returns an OCI spec option that adds device nodes and cgroup allow rules.
-func withDevices(devices []domain.DeviceInfo) oci.SpecOpts {
-	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
-		if s.Linux == nil {
-			s.Linux = &specs.Linux{}
-		}
-		if s.Linux.Resources == nil {
-			s.Linux.Resources = &specs.LinuxResources{}
-		}
-		for _, dev := range devices {
-			fi, err := os.Stat(dev.HostPath)
-			if err != nil {
-				return fmt.Errorf("stat device %s: %w", dev.HostPath, err)
-			}
-			stat, ok := fi.Sys().(*syscall.Stat_t)
-			if !ok {
-				return fmt.Errorf("cannot get device info for %s", dev.HostPath)
-			}
-
-			devType := "c"
-			if fi.Mode()&os.ModeDevice != 0 && fi.Mode()&os.ModeCharDevice == 0 {
-				devType = "b"
-			}
-			major := int64(unix.Major(stat.Rdev))
-			minor := int64(unix.Minor(stat.Rdev))
-
-			gid := dev.GID
-			s.Linux.Devices = append(s.Linux.Devices, specs.LinuxDevice{
-				Path:  dev.ContainerPath,
-				Type:  devType,
-				Major: major,
-				Minor: minor,
-				GID:   &gid,
-			})
-
-			s.Linux.Resources.Devices = append(s.Linux.Resources.Devices, specs.LinuxDeviceCgroup{
-				Allow:  true,
-				Type:   devType,
-				Major:  &major,
-				Minor:  &minor,
-				Access: dev.Permissions,
-			})
-		}
-		return nil
-	}
 }
 
 // SetSnapshotQuota sets a btrfs qgroup limit on the given snapshot.
@@ -630,6 +466,9 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		sort.Strings(newEnv)
 		spec.Process.Env = newEnv
 	}
+	if cfg.Hostname != "" {
+		spec.Hostname = cfg.Hostname
+	}
 
 	containerOpts := []client.NewContainerOpts{
 		client.WithImage(img),
@@ -692,6 +531,7 @@ func (r *Runtime) Stop(ctx context.Context, id string) error {
 		}
 	}
 
+	cleanupCtx := namespaces.WithNamespace(context.Background(), r.namespace)
 	if err := task.Kill(ctx, sig); err != nil {
 		if !errdefs.IsNotFound(err) {
 			return fmt.Errorf("kill task %s: %w", id, err)
@@ -700,13 +540,22 @@ func (r *Runtime) Stop(ctx context.Context, id string) error {
 	} else {
 		select {
 		case <-ch:
+		case <-ctx.Done():
+			task.Kill(cleanupCtx, syscall.SIGKILL) //nolint:errcheck // best-effort force kill
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+			}
 		case <-time.After(10 * time.Second):
-			task.Kill(ctx, syscall.SIGKILL) //nolint:errcheck // best-effort force kill
-			<-ch
+			task.Kill(cleanupCtx, syscall.SIGKILL) //nolint:errcheck // best-effort force kill
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+			}
 		}
 	}
 
-	if _, err := task.Delete(ctx); err != nil {
+	if _, err := task.Delete(cleanupCtx, client.WithProcessKill); err != nil {
 		if errdefs.IsNotFound(err) {
 			return nil
 		}
@@ -822,11 +671,27 @@ func (r *Runtime) ExecStream(ctx context.Context, id string, cmd []string, stdou
 	if err != nil {
 		return -1, fmt.Errorf("wait exec %s: %w", id, err)
 	}
-	status := <-ch
 
-	proc.Delete(ctx) //nolint:errcheck // best-effort cleanup
-
-	return int(status.ExitCode()), nil
+	cleanupCtx := namespaces.WithNamespace(context.Background(), r.namespace)
+	select {
+	case status := <-ch:
+		if ioHandle := proc.IO(); ioHandle != nil {
+			ioHandle.Wait()
+		}
+		proc.Delete(cleanupCtx, client.WithProcessKill) //nolint:errcheck // best-effort cleanup
+		return int(status.ExitCode()), nil
+	case <-ctx.Done():
+		proc.Kill(cleanupCtx, syscall.SIGKILL) //nolint:errcheck // best-effort kill on cancel
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+		}
+		if ioHandle := proc.IO(); ioHandle != nil {
+			ioHandle.Wait()
+		}
+		proc.Delete(cleanupCtx, client.WithProcessKill) //nolint:errcheck // best-effort cleanup
+		return -1, ctx.Err()
+	}
 }
 
 // ExecConsole creates an interactive TTY exec session and returns a handle

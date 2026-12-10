@@ -192,6 +192,7 @@ type mockRuntime struct {
 	execErr      error
 	detectDistro string
 	lastMounts   []domain.Mount
+	lastHostname string
 	initScript   string // last InitScriptPath passed to Create
 	mu           sync.Mutex
 	execCalled   bool
@@ -214,6 +215,7 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 		opt(cfg)
 	}
 	m.lastMounts = cfg.Mounts
+	m.lastHostname = cfg.Hostname
 	m.initScript = cfg.InitScriptPath
 	m.containers[id] = false
 	return nil
@@ -2479,5 +2481,22 @@ func TestShutdown_StopsRunningVMs(t *testing.T) {
 	}
 	if rt.stopCalls[0] != vm1.ID {
 		t.Errorf("stopped wrong VM: got %s, want %s", rt.stopCalls[0], vm1.ID)
+	}
+}
+
+func TestCreateVM_SetsHostname(t *testing.T) {
+	store := newMockStore()
+	rt := newMockRuntime()
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
+
+	vm, err := svc.CreateVM(context.Background(), domain.CreateVMParams{
+		Name: "worker-alpha",
+		Tags: []string{"agent"},
+	})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+	if rt.lastHostname != vm.Name {
+		t.Errorf("hostname passed to runtime = %q, want %q", rt.lastHostname, vm.Name)
 	}
 }

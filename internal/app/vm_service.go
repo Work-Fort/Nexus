@@ -208,7 +208,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, fmt.Errorf("dns resolv.conf: %w", err)
 	}
 
-	var createOpts []domain.CreateOpt
+	createOpts := []domain.CreateOpt{domain.WithHostname(vm.Name)}
 	if netInfo.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(netInfo.NetNSPath))
 	}
@@ -597,7 +597,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	}
 
 	// Build create opts from existing VM config (same as CreateVM).
-	var createOpts []domain.CreateOpt
+	createOpts := []domain.CreateOpt{domain.WithHostname(vm.Name)}
 	if vm.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(vm.NetNSPath))
 	}
@@ -1081,7 +1081,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 		log.Warn("runtime delete before recreate", "id", vm.ID, "err", err)
 	}
 
-	var createOpts []domain.CreateOpt
+	createOpts := []domain.CreateOpt{domain.WithHostname(vm.Name)}
 	if vm.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(vm.NetNSPath))
 	}

@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+package containerd
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/pkg/oci"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+type deviceStatFunc func(hostPath string) (devType string, major, minor int64, err error)
+
+func statHostDevice(hostPath string) (string, int64, int64, error) {
+	fi, err := os.Stat(hostPath)
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("stat device %s: %w", hostPath, err)
+	}
+	stat, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", 0, 0, fmt.Errorf("cannot get device info for %s", hostPath)
+	}
+	devType := "c"
+	if fi.Mode()&os.ModeDevice != 0 && fi.Mode()&os.ModeCharDevice == 0 {
+		devType = "b"
+	}
+	return devType, int64(unix.Major(stat.Rdev)), int64(unix.Minor(stat.Rdev)), nil
+}
+
+func buildSpecOpts(imgCfg ocispec.ImageConfig, image string, createCfg domain.CreateConfig, statFn deviceStatFunc) ([]oci.SpecOpts, error) {
+	if statFn == nil {
+		statFn = statHostDevice
+	}
+	specOpts := []oci.SpecOpts{oci.WithDefaultSpec()}
+
+	var args []string
+	if len(createCfg.Command) > 0 {
+		args = createCfg.Command
+	} else {
+		args = append(append([]string(nil), imgCfg.Entrypoint...), imgCfg.Cmd...)
+	}
+	if len(args) > 0 {
+		specOpts = append(specOpts, oci.WithProcessArgs(args...))
+	}
+	if len(imgCfg.Env) > 0 {
+		specOpts = append(specOpts, oci.WithEnv(imgCfg.Env))
+	}
+	if len(createCfg.Env) > 0 {
+		specOpts = append(specOpts, oci.WithEnv(createCfg.Env))
+	}
+
+	cwd := createCfg.WorkDir
+	if cwd == "" {
+		cwd = imgCfg.WorkingDir
+	}
+	if cwd == "" {
+		cwd = "/"
+	}
+	specOpts = append(specOpts, oci.WithProcessCwd(cwd))
+
+	if imgCfg.User != "" {
+		uid, gid, err := parseNumericUser(imgCfg.User)
+		if err != nil {
+			return nil, fmt.Errorf("non-numeric USER %q in image %s (see README known limitations): %w", imgCfg.User, image, err)
+		}
+		specOpts = append(specOpts, oci.WithUIDGID(uid, gid))
+	}
+
+	if createCfg.Hostname != "" {
+		specOpts = append(specOpts, oci.WithHostname(createCfg.Hostname))
+	}
+
+	if createCfg.HostNetwork {
+		specOpts = append(specOpts, withHostNetwork())
+	} else if createCfg.NetNSPath != "" {
+		specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{
+			Type: specs.NetworkNamespace,
+			Path: createCfg.NetNSPath,
+		}))
+	}
+
+	if len(createCfg.Mounts) > 0 {
+		ociMounts := make([]specs.Mount, 0, len(createCfg.Mounts))
+		for _, m := range createCfg.Mounts {
+			mode := "rw"
+			if m.ReadOnly {
+				mode = "ro"
+			}
+			ociMounts = append(ociMounts, specs.Mount{
+				Destination: m.ContainerPath,
+				Type:        "bind",
+				Source:      m.HostPath,
+				Options:     []string{"rbind", mode},
+			})
+		}
+		specOpts = append(specOpts, oci.WithMounts(ociMounts))
+	}
+
+	if len(createCfg.TmpfsMounts) > 0 {
+		tmpfsMounts := make([]specs.Mount, 0, len(createCfg.TmpfsMounts))
+		for _, tm := range createCfg.TmpfsMounts {
+			tmpfsMounts = append(tmpfsMounts, specs.Mount{
+				Destination: tm.ContainerPath,
+				Type:        "tmpfs",
+				Source:      "tmpfs",
+				Options:     []string{"nosuid", "nodev", fmt.Sprintf("size=%d", tm.SizeBytes)},
+			})
+		}
+		specOpts = append(specOpts, oci.WithMounts(tmpfsMounts))
+	}
+
+	if len(createCfg.Devices) > 0 {
+		specOpts = append(specOpts, withDevices(createCfg.Devices, statFn))
+	}
+
+	if createCfg.ResolvConfPath != "" {
+		specOpts = append(specOpts, oci.WithMounts([]specs.Mount{{
+			Destination: "/etc/resolv.conf",
+			Type:        "bind",
+			Source:      createCfg.ResolvConfPath,
+			Options:     []string{"rbind", "ro"},
+		}}))
+	}
+
+	if createCfg.InitScriptPath != "" {
+		specOpts = append(specOpts, oci.WithMounts([]specs.Mount{
+			{
+				Destination: "/nexus-init.sh",
+				Type:        "bind",
+				Source:      createCfg.InitScriptPath,
+				Options:     []string{"rbind", "ro"},
+			},
+			{
+				// systemd requires a writable cgroup2 hierarchy.
+				// The default spec does not include a cgroup mount.
+				Destination: "/sys/fs/cgroup",
+				Type:        "cgroup2",
+				Source:      "cgroup2",
+				Options:     []string{"rw", "nosuid", "nodev", "noexec"},
+			},
+		}))
+		specOpts = append(specOpts, oci.WithProcessArgs("/bin/sh", "/nexus-init.sh"))
+		// Init systems need a writable /sys and cgroup filesystem,
+		// CAP_SYS_ADMIN (for PrivateTmp, ProtectHome, etc.) and
+		// CAP_MKNOD (for PrivateDevices), and shared mount propagation.
+		// See https://systemd.io/CONTAINER_INTERFACE/
+		specOpts = append(specOpts,
+			oci.WithWriteableSysfs,
+			oci.WithWriteableCgroupfs,
+			oci.WithAddedCapabilities([]string{"CAP_SYS_ADMIN", "CAP_MKNOD"}),
+			withSharedPropagation,
+		)
+	}
+
+	if createCfg.MemoryBytes > 0 || createCfg.CPUQuota > 0 || createCfg.CPUWeight > 0 || createCfg.MemlockUnlimited {
+		specOpts = append(specOpts, withResourceLimits(createCfg))
+	}
+
+	return specOpts, nil
+}
+
+func withHostNetwork() oci.SpecOpts {
+	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+		if s.Linux == nil {
+			return nil
+		}
+		kept := s.Linux.Namespaces[:0]
+		for _, ns := range s.Linux.Namespaces {
+			if ns.Type != specs.NetworkNamespace {
+				kept = append(kept, ns)
+			}
+		}
+		s.Linux.Namespaces = kept
+		return nil
+	}
+}
+
+func withResourceLimits(cfg domain.CreateConfig) oci.SpecOpts {
+	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+		if s.Linux == nil {
+			s.Linux = &specs.Linux{}
+		}
+		if s.Linux.Resources == nil {
+			s.Linux.Resources = &specs.LinuxResources{}
+		}
+		if cfg.MemoryBytes > 0 {
+			mem := cfg.MemoryBytes
+			// Swap == Limit sets memory.swap.max = 0 in OCI/cgroup v2.
+			s.Linux.Resources.Memory = &specs.LinuxMemory{
+				Limit: &mem,
+				Swap:  &mem,
+			}
+		}
+		if cfg.CPUQuota > 0 || cfg.CPUWeight > 0 {
+			if s.Linux.Resources.CPU == nil {
+				s.Linux.Resources.CPU = &specs.LinuxCPU{}
+			}
+			if cfg.CPUQuota > 0 {
+				quota := cfg.CPUQuota
+				period := cfg.CPUPeriod
+				if period == 0 {
+					period = 100000
+				}
+				s.Linux.Resources.CPU.Quota = &quota
+				s.Linux.Resources.CPU.Period = &period
+			}
+			if cfg.CPUWeight > 0 {
+				if s.Linux.Resources.Unified == nil {
+					s.Linux.Resources.Unified = map[string]string{}
+				}
+				s.Linux.Resources.Unified["cpu.weight"] = strconv.FormatUint(cfg.CPUWeight, 10)
+				shares := max(uint64(2), cfg.CPUWeight*1024/100)
+				s.Linux.Resources.CPU.Shares = &shares
+			}
+		}
+		if cfg.MemlockUnlimited {
+			if s.Process == nil {
+				s.Process = &specs.Process{}
+			}
+			updated := false
+			for i, rl := range s.Process.Rlimits {
+				if rl.Type == "RLIMIT_MEMLOCK" {
+					s.Process.Rlimits[i].Hard = math.MaxUint64
+					s.Process.Rlimits[i].Soft = math.MaxUint64
+					updated = true
+					break
+				}
+			}
+			if !updated {
+				s.Process.Rlimits = append(s.Process.Rlimits, specs.POSIXRlimit{
+					Type: "RLIMIT_MEMLOCK",
+					Hard: math.MaxUint64,
+					Soft: math.MaxUint64,
+				})
+			}
+		}
+		return nil
+	}
+}
+
+// withSharedPropagation sets rootfs mount propagation to "shared" so that
+// init systems like systemd can manage mounts correctly.
+// See https://systemd.io/CONTAINER_INTERFACE/
+func withSharedPropagation(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+	if s.Linux == nil {
+		s.Linux = &specs.Linux{}
+	}
+	s.Linux.RootfsPropagation = "shared"
+	return nil
+}
+
+// parseNumericUser parses "UID" or "UID:GID" strings into numeric values.
+func parseNumericUser(user string) (uint32, uint32, error) {
+	var uidStr, gidStr string
+	if i := strings.Index(user, ":"); i >= 0 {
+		uidStr, gidStr = user[:i], user[i+1:]
+	} else {
+		uidStr = user
+		gidStr = "0"
+	}
+
+	uid, err := strconv.ParseUint(uidStr, 10, 32)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse uid %q: %w", uidStr, err)
+	}
+	gid, err := strconv.ParseUint(gidStr, 10, 32)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse gid %q: %w", gidStr, err)
+	}
+	return uint32(uid), uint32(gid), nil
+}
+
+// withDevices returns an OCI spec option that adds device nodes and cgroup allow rules.
+func withDevices(devices []domain.DeviceInfo, statFn deviceStatFunc) oci.SpecOpts {
+	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+		if s.Linux == nil {
+			s.Linux = &specs.Linux{}
+		}
+		if s.Linux.Resources == nil {
+			s.Linux.Resources = &specs.LinuxResources{}
+		}
+		for _, dev := range devices {
+			devType, major, minor, err := statFn(dev.HostPath)
+			if err != nil {
+				return err
+			}
+			gid := dev.GID
+			s.Linux.Devices = append(s.Linux.Devices, specs.LinuxDevice{
+				Path:  dev.ContainerPath,
+				Type:  devType,
+				Major: major,
+				Minor: minor,
+				GID:   &gid,
+			})
+			s.Linux.Resources.Devices = append(s.Linux.Resources.Devices, specs.LinuxDeviceCgroup{
+				Allow:  true,
+				Type:   devType,
+				Major:  &major,
+				Minor:  &minor,
+				Access: dev.Permissions,
+			})
+		}
+		return nil
+	}
+}

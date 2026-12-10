@@ -4,6 +4,11 @@
 #MISE depends=["build:release"]
 set -euo pipefail
 
+if systemctl --user is-active --quiet nexus 2>/dev/null; then
+  echo "ERROR: nexus.service is running; stop it first (systemctl --user stop nexus) so bind-mounted binaries are not busy." >&2
+  exit 1
+fi
+
 echo "Installing Nexus binaries to ~/.local/bin/"
 mkdir -p ~/.local/bin
 cp build/nexus build/nexus-netns build/nexus-cni-exec build/nexus-quota \

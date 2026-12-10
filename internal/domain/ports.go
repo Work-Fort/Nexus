@@ -48,14 +48,90 @@ type Runtime interface {
 
 // CreateConfig holds optional configuration for Runtime.Create.
 type CreateConfig struct {
-	NetNSPath      string
-	Mounts         []Mount
-	Devices        []DeviceInfo
-	ResolvConfPath string
-	RootSize       int64    // bytes, 0 = no quota
-	InitScriptPath string   // host path to init bootstrap script
-	StopSignal     int      // signal number for stopping the container; 0 = SIGTERM
-	Env            []string // KEY=VALUE environment variables for the OCI spec
+	NetNSPath        string
+	Mounts           []Mount
+	TmpfsMounts      []TmpfsMount
+	Devices          []DeviceInfo
+	ResolvConfPath   string
+	RootSize         int64    // bytes, 0 = no quota
+	InitScriptPath   string   // host path to init bootstrap script
+	StopSignal       int      // signal number for stopping the container; 0 = SIGTERM
+	Env              []string // KEY=VALUE environment variables for the OCI spec
+	Hostname         string
+	Command          []string
+	WorkDir          string
+	MemoryBytes      int64 // hard memory limit; swap is always 0
+	CPUQuota         int64
+	CPUPeriod        uint64
+	CPUWeight        uint64
+	MemlockUnlimited bool
+	HostNetwork      bool
+	LogPath          string
+}
+
+// WithHostname sets the container hostname in the OCI spec.
+func WithHostname(hostname string) CreateOpt {
+	return func(c *CreateConfig) {
+		c.Hostname = hostname
+	}
+}
+
+// WithCommand overrides the image's entrypoint/cmd in the OCI spec.
+func WithCommand(cmd []string) CreateOpt {
+	return func(c *CreateConfig) {
+		c.Command = append([]string(nil), cmd...)
+	}
+}
+
+// WithWorkDir overrides the working directory in the OCI spec.
+func WithWorkDir(dir string) CreateOpt {
+	return func(c *CreateConfig) {
+		c.WorkDir = dir
+	}
+}
+
+// WithMemoryLimit sets a hard cgroup memory limit (with swap = 0).
+func WithMemoryLimit(bytes int64) CreateOpt {
+	return func(c *CreateConfig) {
+		c.MemoryBytes = bytes
+	}
+}
+
+// WithCPULimit sets cgroup CPU quota, period, and weight.
+func WithCPULimit(quota int64, period, weight uint64) CreateOpt {
+	return func(c *CreateConfig) {
+		c.CPUQuota = quota
+		c.CPUPeriod = period
+		c.CPUWeight = weight
+	}
+}
+
+// WithTmpfsMounts adds tmpfs mounts to the container spec.
+func WithTmpfsMounts(mounts []TmpfsMount) CreateOpt {
+	return func(c *CreateConfig) {
+		c.TmpfsMounts = append([]TmpfsMount(nil), mounts...)
+	}
+}
+
+// WithMemlockUnlimited sets RLIMIT_MEMLOCK to unlimited.
+func WithMemlockUnlimited() CreateOpt {
+	return func(c *CreateConfig) {
+		c.MemlockUnlimited = true
+	}
+}
+
+// WithHostNetwork shares the host network namespace.
+func WithHostNetwork() CreateOpt {
+	return func(c *CreateConfig) {
+		c.HostNetwork = true
+	}
+}
+
+// WithLogPath sets the file path where main container output should be captured.
+func WithLogPath(path string) CreateOpt {
+	return func(c *CreateConfig) {
+		c.LogPath = path
+	}
 }
 
 // CreateOpt is a functional option for Runtime.Create.
@@ -124,6 +200,13 @@ var ErrSnapshotNotSupported = errors.New("snapshots require btrfs storage")
 type Mount struct {
 	HostPath      string
 	ContainerPath string
+	ReadOnly      bool
+}
+
+// TmpfsMount describes an in-memory tmpfs mount inside the container.
+type TmpfsMount struct {
+	ContainerPath string
+	SizeBytes     int64
 }
 
 // WithMounts adds bind mounts to the container spec.
