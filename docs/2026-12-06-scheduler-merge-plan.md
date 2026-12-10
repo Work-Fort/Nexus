@@ -1,6 +1,6 @@
 # Scheduler Merge and Cluster Architecture Plan
 
-Status: **active architecture plan** (updated 2026-12-08; Phase 2 complete)
+Status: **active architecture plan** (updated 2026-12-10; Phase 3 complete)
 
 ## Goal
 
@@ -139,7 +139,12 @@ Resolution:
   - cluster, peer and tiering config;
   - job history, if the database moves cheaply.
 
-## Phase 3: One runtime interface, enforced claims
+## Phase 3: One runtime interface, enforced claims (done)
+
+**Completed 2026-12-10:**
+- Unified `WorkloadRuntime`/`WorkloadSpec` and atomic `ExitRecord` persistence across `containerd` (`runc` default, `kata` opt-in, `ExecStream` IO wait/cancel, VM hostname wiring, `VMService.Shutdown` hardening) and `podman` (enforced `--memory`/`--memory-swap` claims, memlock, systemd-run exit-status capture, verified teardown).
+- Host inventory probe (`gpu`, `npu`, `rdma` via sysfs PCI addr & node GUID, capabilities; never implicitly granting `npu`) wired into `RuntimeRouter`, scheduler `QueueState`, `Submit`/`Validate`, and `PlaceSpec` placement gating.
+- Containerd-backed `steprun.ContainerRunner` (`StepRunner` + `OOMReporter`, `Attach`, verified `Teardown`) and `WorkloadSpec` builders for Podman engines and containerd steps.
 
 Define one runtime port for **run-to-completion** and **long-running**
 containers, backed by **Podman** (for engines and the model server) and
