@@ -51,10 +51,10 @@ cargo build --release
 	}
 
 	for name, bad := range map[string]string{
-		"unknown":           "#NEXUS unknown_key=1\n",
-		"oversize_tmpfs":    "#NEXUS memory_gib=2\n#NEXUS workspace_mib=3072\n",
-		"invalid_device":    "#NEXUS devices=tpu\n",
-		"bad_preemptible":   "#NEXUS preemptible=maybe\n",
+		"unknown":         "#NEXUS unknown_key=1\n",
+		"oversize_tmpfs":  "#NEXUS memory_gib=2\n#NEXUS workspace_mib=3072\n",
+		"invalid_device":  "#NEXUS devices=tpu\n",
+		"bad_preemptible": "#NEXUS preemptible=maybe\n",
 	} {
 		if _, err := ParseNexusHeaders(bad); !errors.Is(err, rootdomain.ErrValidation) {
 			t.Errorf("%s: got %v, want ErrValidation", name, err)

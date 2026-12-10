@@ -16,17 +16,17 @@ const nexusHeaderPrefix = "#NEXUS"
 // MiseTaskNexusConfig captures scheduling metadata declared in `#NEXUS key=value` comments
 // inside a repository's mise file task beside `#MISE` headers.
 type MiseTaskNexusConfig struct {
-	MemoryGiB    int                    `json:"memory_gib,omitempty"`
-	WorkspaceMiB int64                  `json:"workspace_mib,omitempty"`
-	Artifacts    []string               `json:"artifacts,omitempty"`
-	Cache        []string               `json:"cache,omitempty"`
+	MemoryGiB    int                      `json:"memory_gib,omitempty"`
+	WorkspaceMiB int64                    `json:"workspace_mib,omitempty"`
+	Artifacts    []string                 `json:"artifacts,omitempty"`
+	Cache        []string                 `json:"cache,omitempty"`
 	Devices      []rootdomain.DeviceClass `json:"devices,omitempty"`
-	Capabilities []string               `json:"capabilities,omitempty"`
-	TimeoutMin   int                    `json:"timeout_min,omitempty"`
-	Tolerations  []string               `json:"tolerations,omitempty"`
-	Preemptible  bool                   `json:"preemptible,omitempty"`
-	Shards       int                    `json:"shards,omitempty"`
-	Matrix       map[string][]string    `json:"matrix,omitempty"`
+	Capabilities []string                 `json:"capabilities,omitempty"`
+	TimeoutMin   int                      `json:"timeout_min,omitempty"`
+	Tolerations  []string                 `json:"tolerations,omitempty"`
+	Preemptible  bool                     `json:"preemptible,omitempty"`
+	Shards       int                      `json:"shards,omitempty"`
+	Matrix       map[string][]string      `json:"matrix,omitempty"`
 }
 
 // ParseNexusHeaders extracts `#NEXUS key=value` scheduling headers from a mise file task script.

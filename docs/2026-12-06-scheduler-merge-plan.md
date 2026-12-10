@@ -1,6 +1,6 @@
 # Scheduler Merge and Cluster Architecture Plan
 
-Status: **active architecture plan** (updated 2026-12-10; Phase 4 complete)
+Status: **active architecture plan** (updated 2026-12-10; Phase 5 complete)
 
 ## Goal
 
@@ -214,7 +214,13 @@ USB4 RDMA:
   link quality/throughput (identifying links by subnet or MAC rather than
   unstable interface names).
 
-## Phase 5: Containerized builds, registry, and shared caches
+## Phase 5: Containerized builds, registry, and shared caches (done)
+
+**Completed 2026-12-10:**
+- Mise file-task `#NEXUS key=value` header parser (`memory_gib`, `workspace_mib`, `artifacts`, `cache`, `devices`, `capabilities`, `timeout_min`, `tolerations`, `preemptible`, `shards`, `matrix.*`) and topological DAG level discovery (`scheduler/internal/domain/mise_task.go`, `scheduler/internal/infra/misetasks`).
+- Deterministic content-hashed toolchain image builder (`ToolchainImageHash`/`Tag`/`PinnedRef`/`RenderToolchainContainerfile`) and fixed-path containerd RAM-disk build specs (`/src` RO, `/work` tmpfs inside memory claim, `/artifacts` RW, cache env injection in `scheduler/internal/domain/{toolchain,build_container}.go`).
+- Matrix/shard job group fan-out planner (`ExpandJobGroup`), single-flight read-only shared commit checkout manager (`SharedCheckoutManager`), and cascading failure tracker (`JobGroupTracker` in `scheduler/internal/domain/job_group.go`, `scheduler/internal/service/job_group.go`).
+- Persistent containerd service specs (`RegistryServiceSpec`, `SCCacheServiceSpec`, `GoCacheServiceSpec` in `internal/domain/services.go`), shared HTTP + `GOCACHEPROG` server/client (`internal/infra/caches`), and OCI Distribution v2 artifact push/pull client with SHA-256 verification (`internal/infra/artifacts`).
 
 - **Build definitions from mise file tasks:** builds are defined in each
   repository's **mise file tasks**, with scheduling config in
