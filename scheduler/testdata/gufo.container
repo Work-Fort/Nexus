@@ -1,7 +1,7 @@
-# Gufo inference server for the ASUS ProArt PX13 (Ryzen AI Max+ 395, 128 GB), as a rootless
+# Gufo inference server for a unified-memory GPU host (128 GB), as a rootless
 # Podman Quadlet user unit. It is the file described in docs/inference/gufo-on-strix-halo.md.
 #
-# Tested on the PX13 on 2026-11-13: CachyOS, kernel 7.3.4-1-cachyos, Podman 6.2.0, crun 1.31,
+# Reference example tested 2026-11-13: kernel 7.3.4, Podman 6.2.0, crun 1.31,
 # image gufo-runtime 0.34.0. Every line below was in the unit that ran there.
 #
 # BEFORE INSTALLING: replace <private-address> (three places) with this machine's address on
@@ -33,7 +33,7 @@ DefaultDependencies=false
 [Container]
 ContainerName=gufo-inference-server
 
-# Release 0.34.0 (2026-11-11). The pulled image's digest on the PX13 was
+# Release 0.34.0 (2026-11-11). The pulled reference image digest was
 # sha256:49b1fce40cb43e33c46d91595e300cb320cdec768fcd976f8c8da24b402fc133; to pin by content
 # instead of by tag, replace ":0.34.0" with "@sha256:" and that digest.
 Image=ghcr.io/gufo-org/toolboxes/gufo-runtime:0.34.0
@@ -52,7 +52,7 @@ PublishPort=<private-address>:8080:8080
 Network=gufo-isolated.network
 
 # GPU access. /dev/kfd is the compute interface; renderD128 is the iGPU's render node
-# ("drm_render_minor 128" in the KFD topology on the PX13).
+# ("drm_render_minor 128" in the KFD topology on a single-iGPU host).
 AddDevice=/dev/kfd
 AddDevice=/dev/dri/renderD128
 # The NPU (/dev/accel/accel0) is deliberately NOT passed: NPU work together with GPU work can
