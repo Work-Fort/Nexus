@@ -489,6 +489,8 @@ func controlError(rw http.ResponseWriter, err error) {
 		problem(rw, http.StatusConflict, "not cluster leader", err.Error())
 	case errors.Is(err, rootdomain.ErrValidation):
 		problem(rw, http.StatusUnprocessableEntity, "validation error", err.Error())
+	case errors.Is(err, domain.ErrAlreadyExists), errors.Is(err, rootdomain.ErrAlreadyExists):
+		problem(rw, http.StatusConflict, "already exists", err.Error())
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, rootdomain.ErrNotFound):
 		problem(rw, http.StatusNotFound, "not found", err.Error())
 	default:

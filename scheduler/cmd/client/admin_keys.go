@@ -119,13 +119,13 @@ func adminCmd(base func() string) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "ID\tIDENTITY\tPREFIX\tEXPIRES\tREVOKED")
+			_, _ = fmt.Fprintln(tw, "ID\tIDENTITY\tPREFIX\tCREATED\tEXPIRES\tREVOKED")
 			for _, k := range resp.Keys {
 				rev := "-"
 				if k.RevokedAt != nil {
 					rev = k.RevokedAt.Format("2006-01-02T15:04:05Z")
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", k.ID, k.Identity, k.Prefix, k.ExpiresAt.Format("2006-01-02T15:04:05Z"), rev)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Identity, k.Prefix, k.CreatedAt.Format("2006-01-02T15:04:05Z"), k.ExpiresAt.Format("2006-01-02T15:04:05Z"), rev)
 			}
 			return tw.Flush()
 		},
@@ -146,7 +146,54 @@ func adminCmd(base func() string) *cobra.Command {
 		},
 	}
 
-	keyRoot.AddCommand(create, list, revoke)
+	var regIdentity, regSHA256, regTTL string
+	var regJSON bool
+	register := &cobra.Command{
+		Use:   "register --identity AGENT --sha256 HEX [--ttl DURATION] [--json]",
+		Short: "Register a client-generated API key SHA-256 fingerprint across the cluster",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(regIdentity) == "" {
+				return errors.New("--identity is required")
+			}
+			if strings.TrimSpace(regSHA256) == "" {
+				return errors.New("--sha256 (or --hash) is required")
+			}
+			reqBody, err := json.Marshal(struct {
+				Identity string `json:"identity"`
+				SHA256   string `json:"sha256"`
+				TTL      string `json:"ttl,omitempty"`
+			}{
+				Identity: strings.TrimSpace(regIdentity),
+				SHA256:   strings.TrimSpace(regSHA256),
+				TTL:      strings.TrimSpace(regTTL),
+			})
+			if err != nil {
+				return err
+			}
+			b, err := api.New(base()).Do(cmd.Context(), http.MethodPost, "/v1/admin/keys/register", reqBody)
+			if err != nil {
+				return err
+			}
+			if regJSON {
+				printJSON(cmd.OutOrStdout(), b)
+				return nil
+			}
+			var reg domain.APIKey
+			if err := json.Unmarshal(b, &reg); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "registered %s identity=%s expires=%s\n", reg.ID, reg.Identity, reg.ExpiresAt.Format("2006-01-02T15:04:05Z"))
+			return nil
+		},
+	}
+	register.Flags().StringVar(&regIdentity, "identity", "", "agent/principal identity name (required)")
+	register.Flags().StringVar(&regSHA256, "sha256", "", "SHA-256 hex fingerprint of the client-generated nxk_ key (required)")
+	register.Flags().StringVar(&regSHA256, "hash", "", "alias for --sha256")
+	register.Flags().StringVar(&regTTL, "ttl", "", "key lifetime duration (e.g. 720h; default 30d)")
+	register.Flags().BoolVar(&regJSON, "json", false, "output metadata JSON")
+
+	keyRoot.AddCommand(create, register, list, revoke)
 	root.AddCommand(keyRoot)
 	return root
 }

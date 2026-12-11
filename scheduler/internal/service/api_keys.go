@@ -19,7 +19,22 @@ import (
 
 const defaultAPIKeyTTL = 30 * 24 * time.Hour
 
-var apiKeyIdentityRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var (
+	apiKeyIdentityRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	apiKeySHA256RE   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+func normalizeSHA256Hex(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 7 && strings.EqualFold(s[:7], "sha256:") {
+		s = s[7:]
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	if !apiKeySHA256RE.MatchString(s) {
+		return "", fmt.Errorf("invalid sha256 fingerprint (expected 64 hex characters): %w", rootdomain.ErrValidation)
+	}
+	return s, nil
+}
 
 // IssuedAPIKey is returned once when an admin creates a new nxk_ API key.
 type IssuedAPIKey struct {
@@ -40,23 +55,48 @@ func (s *Service) clusterKeyFSM() (*consensus.RaftNode, *consensus.ClusterFSM) {
 
 // CreateAPIKey mints a revocable hashed nxk_ agent/service key replicated via Raft (when enabled) and stored in SQLite.
 func (s *Service) CreateAPIKey(ctx context.Context, identity string, ttl time.Duration) (IssuedAPIKey, error) {
-	rn, fsm := s.clusterKeyFSM()
-	if s.apiKeys == nil && fsm == nil {
-		return IssuedAPIKey{}, fmt.Errorf("api key store unavailable: %w", rootdomain.ErrValidation)
-	}
-	id := strings.TrimSpace(identity)
-	if !apiKeyIdentityRE.MatchString(id) {
-		return IssuedAPIKey{}, fmt.Errorf("invalid identity %q (expected alphanumeric, '.', '_', '-' up to 64 chars): %w", identity, rootdomain.ErrValidation)
-	}
-	if ttl < 0 {
-		return IssuedAPIKey{}, fmt.Errorf("ttl must be positive: %w", rootdomain.ErrValidation)
-	}
-	if ttl == 0 {
-		ttl = defaultAPIKeyTTL
-	}
 	rawToken, tokenHash, err := auth.GenerateAPIKey()
 	if err != nil {
 		return IssuedAPIKey{}, err
+	}
+	meta, err := s.persistAPIKey(ctx, identity, tokenHash, ttl)
+	if err != nil {
+		return IssuedAPIKey{}, err
+	}
+	return IssuedAPIKey{
+		ID:        meta.ID,
+		Identity:  meta.Identity,
+		Token:     rawToken,
+		Prefix:    meta.Prefix,
+		CreatedAt: meta.CreatedAt,
+		ExpiresAt: meta.ExpiresAt,
+	}, nil
+}
+
+// RegisterAPIKey stores a client-generated API key's SHA-256 fingerprint (never handling the raw secret),
+// refusing duplicates and replicating across cluster peers via Raft when enabled and saving to local SQLite.
+func (s *Service) RegisterAPIKey(ctx context.Context, identity, sha256Hex string, ttl time.Duration) (domain.APIKey, error) {
+	tokenHash, err := normalizeSHA256Hex(sha256Hex)
+	if err != nil {
+		return domain.APIKey{}, err
+	}
+	return s.persistAPIKey(ctx, identity, tokenHash, ttl)
+}
+
+func (s *Service) persistAPIKey(ctx context.Context, identity, tokenHash string, ttl time.Duration) (domain.APIKey, error) {
+	rn, fsm := s.clusterKeyFSM()
+	if s.apiKeys == nil && fsm == nil {
+		return domain.APIKey{}, fmt.Errorf("api key store unavailable: %w", rootdomain.ErrValidation)
+	}
+	id := strings.TrimSpace(identity)
+	if !apiKeyIdentityRE.MatchString(id) {
+		return domain.APIKey{}, fmt.Errorf("invalid identity %q (expected alphanumeric, '.', '_', '-' up to 64 chars): %w", identity, rootdomain.ErrValidation)
+	}
+	if ttl < 0 {
+		return domain.APIKey{}, fmt.Errorf("ttl must be positive: %w", rootdomain.ErrValidation)
+	}
+	if ttl == 0 {
+		ttl = defaultAPIKeyTTL
 	}
 	now := time.Now().UTC()
 	if s.cfg.Now != nil {
@@ -64,6 +104,20 @@ func (s *Service) CreateAPIKey(ctx context.Context, identity string, ttl time.Du
 	}
 	expiresAt := now.Add(ttl)
 	keyID := "key-" + tokenHash[:12]
+	if fsm != nil {
+		if _, found, err := fsm.GetAPIKeyByHash(tokenHash); err != nil {
+			return domain.APIKey{}, fmt.Errorf("check replicated api key fingerprint: %w", err)
+		} else if found {
+			return domain.APIKey{}, fmt.Errorf("api key fingerprint already registered: %w", rootdomain.ErrAlreadyExists)
+		}
+	}
+	if s.apiKeys != nil {
+		if _, err := s.apiKeys.GetAPIKeyByHash(ctx, tokenHash); err == nil {
+			return domain.APIKey{}, fmt.Errorf("api key fingerprint already registered: %w", rootdomain.ErrAlreadyExists)
+		} else if !errors.Is(err, domain.ErrNotFound) {
+			return domain.APIKey{}, err
+		}
+	}
 	rec := domain.APIKeyRecord{
 		APIKey: domain.APIKey{
 			ID:        keyID,
@@ -84,29 +138,22 @@ func (s *Service) CreateAPIKey(ctx context.Context, identity string, ttl time.Du
 			ExpiresAt: expiresAt.Format(time.RFC3339Nano),
 		})
 		if err != nil {
-			return IssuedAPIKey{}, err
+			return domain.APIKey{}, err
 		}
 		if _, err := rn.Propose(ctx, consensus.CoordinationCommand{
 			Op:      consensus.OpUpsertAPIKey,
 			Key:     keyID,
 			Payload: payload,
 		}); err != nil {
-			return IssuedAPIKey{}, fmt.Errorf("replicate api key via raft: %w", err)
+			return domain.APIKey{}, fmt.Errorf("replicate api key via raft: %w", err)
 		}
 	}
 	if s.apiKeys != nil {
 		if err := s.apiKeys.CreateAPIKey(ctx, rec); err != nil {
-			return IssuedAPIKey{}, err
+			return domain.APIKey{}, err
 		}
 	}
-	return IssuedAPIKey{
-		ID:        keyID,
-		Identity:  id,
-		Token:     rawToken,
-		Prefix:    auth.KeyPrefix,
-		CreatedAt: now,
-		ExpiresAt: expiresAt,
-	}, nil
+	return rec.APIKey, nil
 }
 
 // ListAPIKeys returns metadata (never hashes or raw tokens) for all replicated and local API keys.

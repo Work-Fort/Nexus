@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 )
@@ -117,6 +118,47 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("follower did not observe replicated revocation before deadline (last err=%v)", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Register a client-generated key fingerprint on leader -> replicated & validated on follower.
+	clientTok, clientHash, err := auth.GenerateAPIKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := svcA.RegisterAPIKey(ctx, "agent-client", clientHash, time.Hour)
+	if err != nil {
+		t.Fatalf("RegisterAPIKey on leader: %v", err)
+	}
+	if _, err := svcA.RegisterAPIKey(ctx, "agent-client-2", clientHash, time.Hour); !errors.Is(err, rootdomain.ErrAlreadyExists) {
+		t.Fatalf("duplicate Raft RegisterAPIKey = %v, want ErrAlreadyExists", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		p, err := svcB.ValidateAPIKey(ctx, clientTok)
+		if err == nil {
+			if p.Subject != "agent-client" {
+				t.Fatalf("client principal = %+v", p)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("follower did not validate registered fingerprint key before deadline: %v", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := svcA.RevokeAPIKey(ctx, reg.ID); err != nil {
+		t.Fatalf("RevokeAPIKey registered key: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		_, err := svcB.ValidateAPIKey(ctx, clientTok)
+		if errors.Is(err, auth.ErrInvalidAPIKey) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("follower did not observe revocation of registered key (err=%v)", err)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
