@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -111,6 +112,19 @@ type Runner struct {
 	peerLine domain.WorkerPeers
 	// deferrals: the last verdict of leaseDeferred for each pending lease (see lease.go).
 	deferrals deferralMemo
+	// rebooted is true when /proc/sys/kernel/random/boot_id changed since the previous Run.
+	rebooted bool
+}
+
+func (r *Runner) bootID() string {
+	if r.cfg.BootIDFn != nil {
+		return strings.TrimSpace(r.cfg.BootIDFn())
+	}
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // attachment is a step that an earlier daemon started and that is still running, or ended
@@ -295,6 +309,18 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.ms, err = loadMachineState(work, r.store); err != nil {
 		r.log.Error("load machine state", "error", err)
 	}
+	if curBoot := r.bootID(); curBoot != "" {
+		prevBoot, _, _ := r.store.GetSetting(work, keyBootID)
+		if prevBoot != "" && prevBoot != curBoot {
+			r.rebooted = true
+			r.log.Warn("host reboot detected; interrupted non-reentrant jobs will not auto-resume", "prev_boot", prevBoot, "cur_boot", curBoot)
+		}
+		if curBoot != prevBoot {
+			if serr := r.store.SetSetting(work, keyBootID, curBoot); serr != nil {
+				r.log.Warn("persist boot id", "error", serr)
+			}
+		}
+	}
 	if rep := usageBackfillOnce(work, r.store, r.cfg.Usage, r.cfg.MachineName, r.bgSlots(), r.now(), r.log); rep != nil {
 		r.led.adopt = rep.Open
 	}
@@ -322,8 +348,12 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	r.gpuStart(work)
 	// A step an earlier daemon left running comes first, whatever else is set: it is
-	// taken over as it is, and the model server is not touched.
-	job := r.reattach(work)
+	// taken over as it is, and the model server is not touched. After a host reboot, stale
+	// PIDs from the previous kernel never reattach.
+	var job *domain.Job
+	if !r.rebooted {
+		job = r.reattach(work)
+	}
 	// clocks still marked as applied by a daemon that ended: kept while their step runs,
 	// else put back now
 	if err := r.gpuRecover(work); err != nil {
@@ -2227,6 +2257,8 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 			code = job.Error
 		case job.CancelRequested:
 			final, code = domain.JobCancelled, domain.CodeCancelled
+		case r.rebooted && !isReentrant:
+			final, code = domain.JobFailed, domain.CodeInterruptedByReboot
 		case cur < 0 && len(job.Run.Steps) > 0:
 			// every step finished; runJob decides the end state without a reinstall
 		case job.Run.Resumes >= r.cfg.MaxResumes && !isReentrant:

@@ -416,6 +416,8 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 		code = job.Error
 	case job.CancelRequested:
 		final, code = domain.JobCancelled, domain.CodeCancelled
+	case r.rebooted && !isReentrant:
+		final, code = domain.JobFailed, domain.CodeInterruptedByReboot
 	case cur < 0 && len(job.Run.Steps) > 0:
 		// every step finished: the end state is decided without running anything
 	case job.Run.Resumes >= r.cfg.MaxResumes && !isReentrant:

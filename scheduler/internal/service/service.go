@@ -39,6 +39,7 @@ const (
 	keyJobRelease = "job_release:"
 	keyMachine    = "machine"
 	keyBaseline   = "baseline_unit"
+	keyBootID     = "boot_id"
 )
 
 // Config is the part of the configuration the service and the runner need.
@@ -87,6 +88,9 @@ type Config struct {
 	NoModelServer bool
 	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
 	Now func() time.Time
+	// BootIDFn returns an identifier for the current OS boot (tests override this to
+	// simulate a host reboot; nil reads /proc/sys/kernel/random/boot_id).
+	BootIDFn func() string
 	// GPUSettle is gpu_clocks.settle_seconds. GPUSample is the interval of the clock
 	// sampler (1 s when 0); GPUPoll the interval of the read-back (500 ms when 0).
 	GPUSettle int
