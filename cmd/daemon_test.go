@@ -35,7 +35,7 @@ func TestDaemonWithNothingToRun(t *testing.T) {
 // The scheduler's configuration is checked before either half starts.
 func TestDaemonChecksTheSchedulerFirst(t *testing.T) {
 	err := runRoot(t, "vm-enabled: false\nscheduler:\n  enabled: true\n", "daemon")
-	if err == nil || !strings.Contains(err.Error(), "server.base_url is not set") || !strings.Contains(err.Error(), "NEXUS_SCHEDULER__SERVER__BASE_URL") {
+	if err == nil || !strings.Contains(err.Error(), "results_root is not set") || !strings.Contains(err.Error(), "NEXUS_SCHEDULER__RESULTS_ROOT") {
 		t.Fatalf("got %v", err)
 	}
 }

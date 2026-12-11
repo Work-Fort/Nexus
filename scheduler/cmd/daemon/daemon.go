@@ -38,6 +38,7 @@ import (
 	gpunone "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/none"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/images"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
 	mcpapi "github.com/Work-Fort/Nexus/scheduler/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/metrics"
@@ -195,6 +196,25 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 	defer func() { _ = store.Close() }()
 
+	bootstrapCfg := *cfg
+	if cfg.Cluster != nil {
+		cl := *cfg.Cluster
+		bootstrapCfg.Cluster = &cl
+	}
+	seeded, overlaid, err := config.ReconcileDB(ctx, store, cfg, log)
+	if err != nil {
+		return fmt.Errorf("reconcile db config: %w", err)
+	}
+	if len(seeded) > 0 {
+		log.Info("seeded DB-backed config from YAML", "sections", seeded)
+	}
+	if len(overlaid) > 0 {
+		log.Info("loaded DB-backed config sections from SQLite", "sections", overlaid)
+	}
+	if err := cfg.Validate(""); err != nil {
+		return err
+	}
+
 	var mach domain.Machine
 	shell := machine.ShellConfig{Wrapper: cfg.Machine.SSHWrapper, Unit: cfg.Machine.Unit, Backup: cfg.Machine.Backup,
 		Service: cfg.Machine.Service, Timeout: cfg.Machine.CommandTimeout}
@@ -271,8 +291,10 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	policy := cfg.Policy()
 	policy.Exprs = exprs
 	var inv rootdomain.InventoryProvider
+	var imgMgr domain.ImageManager
 	if cfg.Machine.Kind != "fake" {
 		inv = inventory.NewHostProbe()
+		imgMgr = images.NewPodman("")
 	}
 
 	var ctrdRT *ctrd.Runtime
@@ -354,7 +376,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Away: awayCtrl, Router: router,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
-		InitialTaints: initialTaints, Ephemeral: ephemeral})
+		InitialTaints: initialTaints, Ephemeral: ephemeral,
+		Images: imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: api.Transport(),
+		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
+			return config.ValidateSnapshot(&bootstrapCfg, snap)
+		}})
 	if awayCtrl != nil {
 		awayCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
 	}
@@ -590,15 +616,19 @@ func workerConfig(cfg *config.Config) service.WorkerConfig {
 }
 
 // peerLine is the head's line to the peripherals' daemons, nil when none is configured.
+func peerURLsMap(cfg *config.Config) map[string]string {
+	urls := make(map[string]string, len(cfg.Peers.List))
+	for _, p := range cfg.Peers.List {
+		urls[p.Name] = p.URL
+	}
+	return urls
+}
+
 func peerLine(cfg *config.Config) domain.WorkerPeers {
 	if len(cfg.Peers.List) == 0 {
 		return nil
 	}
-	urls := map[string]string{}
-	for _, p := range cfg.Peers.List {
-		urls[p.Name] = p.URL
-	}
-	return peerclient.New(urls, api.Transport())
+	return peerclient.New(peerURLsMap(cfg), api.Transport())
 }
 
 // clusterLine is a cluster head's line to its members, nil on a machine that is not a head.
@@ -606,11 +636,7 @@ func clusterLine(cfg *config.Config) domain.ClusterPeers {
 	if !cfg.ClusterSettings().Head() {
 		return nil
 	}
-	urls := map[string]string{}
-	for _, p := range cfg.Peers.List {
-		urls[p.Name] = p.URL
-	}
-	return peerclient.New(urls, api.Transport())
+	return peerclient.New(peerURLsMap(cfg), api.Transport())
 }
 
 // tierPeerLine is the line to the peers' models: for a peer source, cold storage on a peer, and

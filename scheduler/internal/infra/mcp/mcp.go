@@ -291,6 +291,8 @@ func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*
 	addEngineStateTools(s, svc)
 	addOutputTools(s, svc)
 	addBuildTools(s, svc)
+	addImageTools(s, svc)
+	addConfigStoreTools(s, svc)
 	for _, fn := range extras {
 		if fn != nil {
 			fn(s)

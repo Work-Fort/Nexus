@@ -82,6 +82,7 @@ type Store interface {
 	StateStore
 	EngineStateStore
 	UsageStore
+	ConfigStore
 	HealthChecker
 	io.Closer
 }

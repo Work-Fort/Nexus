@@ -46,6 +46,8 @@ func RegisterClusterControl(
 	mux.HandleFunc("GET /v1/storage/nfs", cc.nfsStatus)
 	mux.HandleFunc("POST /v1/storage/nfs/mount", cc.nfsMount)
 	mux.HandleFunc("POST /v1/storage/nfs/unmount", cc.nfsUnmount)
+	RegisterImages(mux, svc)
+	RegisterConfigStore(mux, svc)
 
 	if raftNode != nil {
 		mux.Handle("/v1/raft/msg", raftNode.Handler())

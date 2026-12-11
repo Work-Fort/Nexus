@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -182,6 +183,14 @@ type Deps struct {
 	NFSSpecs      []rootdomain.NFSMountSpec
 	InitialTaints []domain.Taint
 	Ephemeral     bool
+	// Images manages host container images and peer-to-peer image sync (optional).
+	Images domain.ImageManager
+	// PeerURLs maps configured peer name -> base HTTP URL for peer transfers.
+	PeerURLs map[string]string
+	// PeerTransport is the HTTP transport used for outbound peer calls (nil uses default).
+	PeerTransport http.RoundTripper
+	// ValidateDBConfig validates a proposed DBConfigSnapshot merged over bootstrap config.
+	ValidateDBConfig func(domain.DBConfigSnapshot) error
 }
 
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
@@ -247,6 +256,16 @@ type Service struct {
 	histMu sync.Mutex
 	hist   domain.History
 	histN  int
+
+	imgMgr    domain.ImageManager
+	peerURLs  map[string]string
+	peerHTTP  *http.Client
+	imgTaskMu sync.Mutex
+	imgTasks  map[string]*domain.ImageTask
+	imgSeq    atomic.Uint64
+
+	cfgMu            sync.Mutex
+	validateDBConfig func(domain.DBConfigSnapshot) error
 }
 
 // New builds the service and its runner over the same ports.
@@ -267,7 +286,24 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
 	r.tier = newTierer(cfg, d, r.disk, changes)
-	s := &Service{cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes, log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier, outputs: d.Outputs, inv: d.Inventory, nodeCtrl: newNodeControl(cfg, d)}
+	peerRT := d.PeerTransport
+	if peerRT == nil {
+		peerRT = http.DefaultTransport
+	}
+	peerURLs := make(map[string]string, len(d.PeerURLs))
+	for name, u := range d.PeerURLs {
+		peerURLs[name] = strings.TrimRight(u, "/")
+	}
+	s := &Service{
+		cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes,
+		log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier,
+		outputs: d.Outputs, inv: d.Inventory, nodeCtrl: newNodeControl(cfg, d),
+		imgMgr:           d.Images,
+		peerURLs:         peerURLs,
+		peerHTTP:         &http.Client{Transport: peerRT},
+		imgTasks:         map[string]*domain.ImageTask{},
+		validateDBConfig: d.ValidateDBConfig,
+	}
 	r.preempt = s.preemptFor
 	return s, r
 }

@@ -161,6 +161,10 @@ func Mount(root *cobra.Command, version string) *CLI {
 				return nil
 			}},
 		checkCmd)
+	for _, sc := range client.ConfigCommands(base) {
+		c.clientCmd(sc)
+		conf.AddCommand(sc)
+	}
 	mount(conf)
 	return c
 }
@@ -248,7 +252,7 @@ func (c *CLI) LoadDaemon(listen string) (bool, error) {
 // CheckDaemon checks the configuration LoadDaemon loaded and creates the data directory: what
 // must hold before anything starts.
 func (c *CLI) CheckDaemon() error {
-	if err := c.cfg.Validate(c.ConfigPath()); err != nil {
+	if err := c.cfg.ValidateBootstrap(c.ConfigPath()); err != nil {
 		return err
 	}
 	return config.InitDirs()

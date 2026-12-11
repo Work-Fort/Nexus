@@ -45,34 +45,34 @@ var Starter []byte
 
 // Tool is one allowlist entry as written in the configuration file.
 type Tool struct {
-	Argv             []string            `koanf:"argv"`
-	Cwd              string              `koanf:"cwd"`
-	Env              map[string]string   `koanf:"env"`
-	Subcommands      []string            `koanf:"subcommands"`
-	Inject           map[string]string   `koanf:"inject"`
-	Forbid           []string            `koanf:"forbid"`
-	Restrict         map[string][]string `koanf:"restrict"`
-	RestrictOptional bool                `koanf:"restrict_optional"`
-	Flags            []string            `koanf:"flags"`
-	Allow            []string            `koanf:"allow"`
+	Argv             []string            `koanf:"argv" json:"argv"`
+	Cwd              string              `koanf:"cwd" json:"cwd,omitempty"`
+	Env              map[string]string   `koanf:"env" json:"env,omitempty"`
+	Subcommands      []string            `koanf:"subcommands" json:"subcommands,omitempty"`
+	Inject           map[string]string   `koanf:"inject" json:"inject,omitempty"`
+	Forbid           []string            `koanf:"forbid" json:"forbid,omitempty"`
+	Restrict         map[string][]string `koanf:"restrict" json:"restrict,omitempty"`
+	RestrictOptional bool                `koanf:"restrict_optional" json:"restrict_optional,omitempty"`
+	Flags            []string            `koanf:"flags" json:"flags,omitempty"`
+	Allow            []string            `koanf:"allow" json:"allow,omitempty"`
 	// NeedsServer (default true): false marks a tool that does not use the model server.
-	NeedsServer *bool `koanf:"needs_server"`
+	NeedsServer *bool `koanf:"needs_server" json:"needs_server,omitempty"`
 	// Pause: "progress" (default) or "file". PauseWait: how long a pause by file waits.
-	Pause        string        `koanf:"pause"`
-	PauseWait    time.Duration `koanf:"pause_wait"`
-	BuildsImages bool          `koanf:"builds_images"`
-	Resumable    bool          `koanf:"resumable"`
+	Pause        string        `koanf:"pause" json:"pause,omitempty"`
+	PauseWait    time.Duration `koanf:"pause_wait" json:"pause_wait,omitempty"`
+	BuildsImages bool          `koanf:"builds_images" json:"builds_images,omitempty"`
+	Resumable    bool          `koanf:"resumable" json:"resumable,omitempty"`
 	// Reentrant: opt in/out of reentrant pause, timeout-park, and reboot recovery (defaults true for model_fetch).
-	Reentrant *bool `koanf:"reentrant"`
+	Reentrant *bool `koanf:"reentrant" json:"reentrant,omitempty"`
 	// StallMinutes: this tool's stall threshold. Absent: limits.stall_minutes applies; 0: the
 	// check is off for the tool; otherwise 1 to 1440.
-	StallMinutes *float64 `koanf:"stall_minutes"`
+	StallMinutes *float64 `koanf:"stall_minutes" json:"stall_minutes,omitempty"`
 	// YieldExits: exit statuses (1 to 255, at most 8, no duplicates) with which the tool
 	// says "temporary failure, run me again": the step yields instead of failing.
-	YieldExits []int `koanf:"yield_exits"`
+	YieldExits []int `koanf:"yield_exits" json:"yield_exits,omitempty"`
 	// Requires: the names of resources (see Resources) that must be ready before a step of
 	// this tool starts.
-	Requires []string `koanf:"requires"`
+	Requires []string `koanf:"requires" json:"requires,omitempty"`
 }
 
 // ResourceConfig is one entry of the resources map: an external host a tool may require
@@ -110,11 +110,11 @@ func (r *ResourceConfig) Settings(name string) *domain.ResourceSettings {
 // of pattern (a regular expression for the whole value, starting with ^ and ending with $),
 // range ([low, high], integers) or positive_number.
 type EnvRuleConfig struct {
-	Pattern        string `koanf:"pattern"`
-	Range          []int  `koanf:"range"`
-	PositiveNumber bool   `koanf:"positive_number"`
+	Pattern        string `koanf:"pattern" json:"pattern,omitempty"`
+	Range          []int  `koanf:"range" json:"range,omitempty"`
+	PositiveNumber bool   `koanf:"positive_number" json:"positive_number,omitempty"`
 	// Enum: the values a setting may have (strings, numbers, true/false).
-	Enum []any `koanf:"enum"`
+	Enum []any `koanf:"enum" json:"enum,omitempty"`
 }
 
 func (r EnvRuleConfig) rule() domain.EnvRule {
@@ -159,10 +159,36 @@ func (r EnvRuleConfig) rule() domain.EnvRule {
 	return out
 }
 
+// BaselineConfig holds the baseline server configuration block.
+type BaselineConfig struct {
+	UnitSHA256      string `koanf:"unit_sha256" json:"unit_sha256,omitempty"`
+	Manage          *bool  `koanf:"manage" json:"manage,omitempty"`
+	TotalSlots      int    `koanf:"total_slots" json:"total_slots,omitempty"`
+	NCtx            int    `koanf:"n_ctx" json:"n_ctx,omitempty"`
+	ModelsRootHost  string `koanf:"models_root_host" json:"models_root_host,omitempty"`
+	ContainerModels string `koanf:"container_models" json:"container_models,omitempty"`
+}
+
+// GPUClocksExternalConfig holds settings for the external GPU clocks helper plugin.
+type GPUClocksExternalConfig struct {
+	Helper       string   `koanf:"helper" json:"helper,omitempty"`
+	Device       string   `koanf:"device" json:"device,omitempty"`
+	Sudo         string   `koanf:"sudo" json:"sudo,omitempty"`
+	FixedDomains []string `koanf:"fixed_domains" json:"fixed_domains,omitempty"`
+}
+
+// GPUClocksConfig holds gpu_clocks settings.
+type GPUClocksConfig struct {
+	Driver        string                  `koanf:"driver" json:"driver,omitempty"`
+	SettleSeconds int                     `koanf:"settle_seconds" json:"settle_seconds"`
+	VerifySeconds int                     `koanf:"verify_seconds" json:"verify_seconds"`
+	External      GPUClocksExternalConfig `koanf:"external" json:"external,omitempty"`
+}
+
 // ExtraMountConfig is one more read-only mount of an engine with models_mount: job_dir.
 type ExtraMountConfig struct {
-	From string `koanf:"from"`
-	To   string `koanf:"to"`
+	From string `koanf:"from" json:"from"`
+	To   string `koanf:"to" json:"to"`
 }
 
 // EngineConfig is the configuration of one engine, an entry of the engines map. The key is
@@ -170,94 +196,94 @@ type ExtraMountConfig struct {
 // "llama-server"), unless the entry has a name of its own.
 type EngineConfig struct {
 	// Name: the name a job's server.engine gives; default: the key with "_" made "-".
-	Name string `koanf:"name"`
+	Name string `koanf:"name" json:"name,omitempty"`
 	// Params: how a job's settings reach the server: "flags" (the default) or "env".
-	Params string `koanf:"params"`
+	Params string `koanf:"params" json:"params,omitempty"`
 	// Command: what the container runs after the image, {port} for container_port. Default:
 	// llama-server's command line for params flags, nothing for env.
-	Command []string `koanf:"command"`
+	Command []string `koanf:"command" json:"command,omitempty"`
 	// Unit: the name of the transient user unit the engine runs as.
-	Unit string `koanf:"unit"`
+	Unit string `koanf:"unit" json:"unit,omitempty"`
 	// ImageName: the local repository of the engine's image (a job names the tag).
-	ImageName string `koanf:"image_name"`
+	ImageName string `koanf:"image_name" json:"image_name"`
 	// ModelsRootHost: the host directory with the models (mounted read-only in the
 	// container at ContainerModels); "~/" is the home directory of the daemon's user.
-	ModelsRootHost  string `koanf:"models_root_host"`
-	ContainerModels string `koanf:"container_models"`
-	ContainerPort   int    `koanf:"container_port"`
+	ModelsRootHost  string `koanf:"models_root_host" json:"models_root_host,omitempty"`
+	ContainerModels string `koanf:"container_models" json:"container_models,omitempty"`
+	ContainerPort   int    `koanf:"container_port" json:"container_port,omitempty"`
 	// Publish: the -p arguments; Devices: the --device arguments; ExtraRunArgs: further
 	// arguments of "podman run", one word each.
-	Publish      []string `koanf:"publish"`
-	Devices      []string `koanf:"devices"`
-	ExtraRunArgs []string `koanf:"extra_run_args"`
-	HealthPath   string   `koanf:"health_path"`
+	Publish      []string `koanf:"publish" json:"publish,omitempty"`
+	Devices      []string `koanf:"devices" json:"devices,omitempty"`
+	ExtraRunArgs []string `koanf:"extra_run_args" json:"extra_run_args,omitempty"`
+	HealthPath   string   `koanf:"health_path" json:"health_path,omitempty"`
 	// HealthTimeoutMin: minutes to wait for the engine's health (1 to 120, default 20).
-	HealthTimeoutMin float64 `koanf:"health_timeout_min"`
+	HealthTimeoutMin float64 `koanf:"health_timeout_min" json:"health_timeout_min,omitempty"`
 	// StopTimeoutS: seconds the engine's container gets to stop on SIGTERM before SIGKILL
 	// (1 to 600, default 30). ContainerPrefix starts the names of its containers (default
 	// nexus-engine).
-	StopTimeoutS    int    `koanf:"stop_timeout_s"`
-	ContainerPrefix string `koanf:"container_prefix"`
+	StopTimeoutS    int    `koanf:"stop_timeout_s" json:"stop_timeout_s,omitempty"`
+	ContainerPrefix string `koanf:"container_prefix" json:"container_prefix,omitempty"`
 	// AllowedFlags: the flags a job may set. ModelFlags: those whose value is a model path
 	// relative to ModelsRootHost.
-	AllowedFlags []string `koanf:"allowed_flags"`
-	ModelFlags   []string `koanf:"model_flags"`
+	AllowedFlags []string `koanf:"allowed_flags" json:"allowed_flags,omitempty"`
+	ModelFlags   []string `koanf:"model_flags" json:"model_flags,omitempty"`
 	// FlagRanges: flag -> [low, high], the integers a job may give it (optional).
-	FlagRanges map[string][]int `koanf:"flag_ranges"`
+	FlagRanges map[string][]int `koanf:"flag_ranges" json:"flag_ranges,omitempty"`
 	// AllowedEnv (params env): the variables a job may set and the rule for each value.
 	// ForbiddenEnv: names refused whatever else says (a trailing * is a prefix). EnvPathVars:
 	// variables whose value is a path relative to the job's models dir.
-	AllowedEnv   map[string]EnvRuleConfig `koanf:"allowed_env"`
-	ForbiddenEnv []string                 `koanf:"forbidden_env"`
-	EnvPathVars  []string                 `koanf:"env_path_vars"`
+	AllowedEnv   map[string]EnvRuleConfig `koanf:"allowed_env" json:"allowed_env,omitempty"`
+	ForbiddenEnv []string                 `koanf:"forbidden_env" json:"forbidden_env,omitempty"`
+	EnvPathVars  []string                 `koanf:"env_path_vars" json:"env_path_vars,omitempty"`
 	// ConfigFile (params config_file): where the engine reads its settings in the container.
 	// ConfigBase: the operator's defaults, any keys. AllowedConfig: dotted path pattern ("*" is
 	// one segment) -> the rule of the value, as for allowed_env. ConfigPathKeys: path patterns
 	// whose value is a path relative to the job's models dir.
-	ConfigFile     *ConfigFileConfig        `koanf:"config_file"`
-	ConfigBase     map[string]any           `koanf:"config_base"`
-	AllowedConfig  map[string]EnvRuleConfig `koanf:"allowed_config"`
-	ConfigPathKeys []string                 `koanf:"config_path_keys"`
+	ConfigFile     *ConfigFileConfig        `koanf:"config_file" json:"config_file,omitempty"`
+	ConfigBase     map[string]any           `koanf:"config_base" json:"config_base,omitempty"`
+	AllowedConfig  map[string]EnvRuleConfig `koanf:"allowed_config" json:"allowed_config,omitempty"`
+	ConfigPathKeys []string                 `koanf:"config_path_keys" json:"config_path_keys,omitempty"`
 	// ModelsMount: "root" (default) mounts the models root; "job_dir" mounts the one
 	// directory the job names with models_dir. ExtraMounts (job_dir only): more read-only
 	// mounts, From relative to that directory.
-	ModelsMount string             `koanf:"models_mount"`
-	ExtraMounts []ExtraMountConfig `koanf:"extra_mounts"`
+	ModelsMount string             `koanf:"models_mount" json:"models_mount,omitempty"`
+	ExtraMounts []ExtraMountConfig `koanf:"extra_mounts" json:"extra_mounts,omitempty"`
 	// Role: "worker" for the worker part of a job that runs on two machines (it is started
 	// only by a peer's lease; health: a TCP connection to HealthPort, default container_port,
 	// unless health_path is set). Worker: on the head's engine, where its worker runs.
-	Role       string        `koanf:"role"`
-	HealthPort int           `koanf:"health_port"`
-	Worker     *WorkerConfig `koanf:"worker"`
+	Role       string        `koanf:"role" json:"role,omitempty"`
+	HealthPort int           `koanf:"health_port" json:"health_port,omitempty"`
+	Worker     *WorkerConfig `koanf:"worker" json:"worker,omitempty"`
 }
 
 // ConfigFileConfig is the config file of an engine with params config_file.
 type ConfigFileConfig struct {
-	ContainerPath string `koanf:"container_path"`
-	Format        string `koanf:"format"`
+	ContainerPath string `koanf:"container_path" json:"container_path"`
+	Format        string `koanf:"format" json:"format"`
 }
 
 // WorkerConfig says where an engine's worker runs: the peer (a name of peers.list), the
 // worker engine's name there, its port on the peer's link address, and the flag the engine
 // takes the address with (default --rpc).
 type WorkerConfig struct {
-	Peer string `koanf:"peer"`
+	Peer string `koanf:"peer" json:"peer,omitempty"`
 	// PeerSelector: instead of peer, a label selector (role=peripheral) that exactly one peer of
 	// peers.list with a link must match when a job's lease is asked for. The labels are those of
 	// peers.list entries under the peer's own machine.labels, read from its queue.
-	PeerSelector string `koanf:"peer_selector"`
-	Engine       string `koanf:"engine"`
-	Port         int    `koanf:"port"`
-	Flag         string `koanf:"flag"`
+	PeerSelector string `koanf:"peer_selector" json:"peer_selector,omitempty"`
+	Engine       string `koanf:"engine" json:"engine,omitempty"`
+	Port         int    `koanf:"port" json:"port,omitempty"`
+	Flag         string `koanf:"flag" json:"flag,omitempty"`
 	// AttachedWhen: the check that the engine took the worker, made on its log after it is healthy.
-	AttachedWhen *AttachedWhenConfig `koanf:"attached_when"`
+	AttachedWhen *AttachedWhenConfig `koanf:"attached_when" json:"attached_when,omitempty"`
 }
 
 // AttachedWhenConfig is a worker's attach check (domain.AttachCheck).
 type AttachedWhenConfig struct {
-	HeadLogNotMatches string `koanf:"head_log_not_matches"`
-	WorkerLogMatches  string `koanf:"worker_log_matches"`
-	WithinS           int    `koanf:"within_s"`
+	HeadLogNotMatches string `koanf:"head_log_not_matches" json:"head_log_not_matches,omitempty"`
+	WorkerLogMatches  string `koanf:"worker_log_matches" json:"worker_log_matches,omitempty"`
+	WithinS           int    `koanf:"within_s" json:"within_s,omitempty"`
 }
 
 // Settings is the block as the domain takes it.
@@ -331,23 +357,8 @@ type Config struct {
 		HealthTimeout time.Duration `koanf:"health_timeout"`
 		HealthPoll    time.Duration `koanf:"health_poll"`
 	} `koanf:"server"`
-	Baseline struct {
-		UnitSHA256 string `koanf:"unit_sha256"`
-		// Manage: false leaves the baseline server and its unit alone: the daemon never stops,
-		// restarts or rewrites them, and runs only jobs that name an engine (or no server
-		// change). For a second daemon on a host whose baseline another one manages (the
-		// rehearsal of a job on two machines). Default true.
-		Manage     *bool `koanf:"manage"`
-		TotalSlots int   `koanf:"total_slots"`
-		NCtx       int   `koanf:"n_ctx"`
-		// ModelsRootHost and ContainerModels: where the baseline server sees its models, the host
-		// directory mounted into its container and the path it has there (default /models; "~/" is
-		// the home directory). Optional: with them, the model paths an inline server block names
-		// are mapped to the units tiering moves; without them only host paths are.
-		ModelsRootHost  string `koanf:"models_root_host"`
-		ContainerModels string `koanf:"container_models"`
-	} `koanf:"baseline"`
-	Machine struct {
+	Baseline BaselineConfig `koanf:"baseline"`
+	Machine  struct {
 		// Name: how this machine is called on the page and in notifications. Default: the
 		// OS hostname.
 		Name string `koanf:"name"`
@@ -481,19 +492,7 @@ type Config struct {
 	// plugin: Helper, the helper binary path, run with Sudo ("sudo" default, "none" for direct
 	// execution); Device, an optional device identifier; FixedDomains, clock domains that are
 	// read only and never pinned.
-	GPUClocks struct {
-		Driver        string `koanf:"driver"`
-		SettleSeconds int    `koanf:"settle_seconds"`
-		// VerifySeconds (default 10, 1 to 120): how long the read-back polls, after the settle
-		// wait, for the device to show the clocks asked for.
-		VerifySeconds int `koanf:"verify_seconds"`
-		External      struct {
-			Helper       string   `koanf:"helper"`
-			Device       string   `koanf:"device"`
-			Sudo         string   `koanf:"sudo"`
-			FixedDomains []string `koanf:"fixed_domains"`
-		} `koanf:"external"`
-	} `koanf:"gpu_clocks"`
+	GPUClocks GPUClocksConfig `koanf:"gpu_clocks"`
 	// Disk: the filesystems and model directories the daemon watches (see README, "Disk").
 	// Volumes: filesystems with the free space below which a step that declares a disk
 	// need is refused and a warning is posted. ModelRoots: directories that hold models,
@@ -732,25 +731,25 @@ type ClusterConfig struct {
 
 // ClusterPairConfig is one entry of cluster.links: two machines and the links between them.
 type ClusterPairConfig struct {
-	Machines []string            `koanf:"machines"`
-	Links    []ClusterLinkConfig `koanf:"links"`
+	Machines []string            `koanf:"machines" json:"machines"`
+	Links    []ClusterLinkConfig `koanf:"links" json:"links"`
 }
 
 // ClusterLinkConfig is one link of a pair: each end's address on it (in the order of the pair's
 // machines), its rails (default 1), and what was measured on it.
 type ClusterLinkConfig struct {
-	Name          string   `koanf:"name"`
-	Addresses     []string `koanf:"addresses"`
-	Subnet        string   `koanf:"subnet"`
-	MACs          []string `koanf:"macs"`
-	RDMAPCIAddrs  []string `koanf:"rdma_pci_addrs"`
-	RDMANodeGUIDs []string `koanf:"rdma_node_guids"`
-	Health        string   `koanf:"health"`
-	Rails         int      `koanf:"rails"`
-	RDMAGbps      *float64 `koanf:"rdma_gbps"`
-	IPGbps        *float64 `koanf:"ip_gbps"`
+	Name          string   `koanf:"name" json:"name,omitempty"`
+	Addresses     []string `koanf:"addresses" json:"addresses"`
+	Subnet        string   `koanf:"subnet" json:"subnet,omitempty"`
+	MACs          []string `koanf:"macs" json:"macs,omitempty"`
+	RDMAPCIAddrs  []string `koanf:"rdma_pci_addrs" json:"rdma_pci_addrs,omitempty"`
+	RDMANodeGUIDs []string `koanf:"rdma_node_guids" json:"rdma_node_guids,omitempty"`
+	Health        string   `koanf:"health" json:"health,omitempty"`
+	Rails         int      `koanf:"rails" json:"rails,omitempty"`
+	RDMAGbps      *float64 `koanf:"rdma_gbps" json:"rdma_gbps,omitempty"`
+	IPGbps        *float64 `koanf:"ip_gbps" json:"ip_gbps,omitempty"`
 	// MeasuredAt: a date or a time (YAML may read a bare date as a time).
-	MeasuredAt any `koanf:"measured_at"`
+	MeasuredAt any `koanf:"measured_at" json:"measured_at,omitempty"`
 }
 
 // measuredAt is a link's measured_at as text, "" when unset; ok is false when it is neither a
@@ -1432,24 +1431,7 @@ func Load(path string) (*Config, error) {
 			e = &EngineConfig{}
 			c.Engines[key] = e
 		}
-		def(&e.Name, strings.ReplaceAll(key, "_", "-"))
-		def(&e.Unit, "nexus-"+e.Name)
-		def(&e.Params, domain.ParamsFlags)
-		def(&e.ModelsMount, domain.MountRoot)
-		def(&e.ContainerModels, "/models")
-		if e.Role != domain.EngineRoleWorker {
-			def(&e.HealthPath, "/health") // a worker's health is a TCP connection unless a path is given
-		}
-		def(&e.ContainerPrefix, domain.DefaultContainerPrefix)
-		if !k.Exists("engines." + key + ".stop_timeout_s") {
-			e.StopTimeoutS = domain.DefaultStopTimeoutS
-		}
-		if e.ContainerPort == 0 {
-			e.ContainerPort = 8080
-		}
-		if !k.Exists("engines." + key + ".health_timeout_min") {
-			e.HealthTimeoutMin = 20
-		}
+		applyEngineDefaults(key, e, k.Exists("engines."+key+".stop_timeout_s"), k.Exists("engines."+key+".health_timeout_min"))
 	}
 	for name, r := range c.Resources {
 		if r == nil {

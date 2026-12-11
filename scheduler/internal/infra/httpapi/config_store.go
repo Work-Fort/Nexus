@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/service"
+)
+
+// RegisterConfigStore mounts SQLite-backed dynamic configuration CRUD routes onto mux.
+func RegisterConfigStore(mux *http.ServeMux, svc *service.Service) {
+	ca := &configStoreAPI{svc: svc}
+	mux.HandleFunc("GET /v1/config", ca.getAll)
+	mux.HandleFunc("POST /v1/config/import", ca.importAll)
+
+	mux.HandleFunc("GET /v1/config/tools", ca.listTools)
+	mux.HandleFunc("PUT /v1/config/tools/{name}", ca.putTool)
+	mux.HandleFunc("DELETE /v1/config/tools/{name}", ca.deleteTool)
+
+	mux.HandleFunc("GET /v1/config/engines", ca.listEngines)
+	mux.HandleFunc("PUT /v1/config/engines/{name}", ca.putEngine)
+	mux.HandleFunc("DELETE /v1/config/engines/{name}", ca.deleteEngine)
+
+	mux.HandleFunc("GET /v1/config/cluster-links", ca.getSectionHandler(domain.ConfigSectionClusterLinks, json.RawMessage("[]")))
+	mux.HandleFunc("PUT /v1/config/cluster-links", ca.putSectionHandler(domain.ConfigSectionClusterLinks))
+
+	mux.HandleFunc("GET /v1/config/baseline", ca.getSectionHandler(domain.ConfigSectionBaseline, json.RawMessage("{}")))
+	mux.HandleFunc("PUT /v1/config/baseline", ca.putSectionHandler(domain.ConfigSectionBaseline))
+
+	mux.HandleFunc("GET /v1/config/gpu-clocks", ca.getSectionHandler(domain.ConfigSectionGPUClocks, json.RawMessage(`{"driver":"none"}`)))
+	mux.HandleFunc("PUT /v1/config/gpu-clocks", ca.putSectionHandler(domain.ConfigSectionGPUClocks))
+}
+
+type configStoreAPI struct{ svc *service.Service }
+
+func (a *configStoreAPI) getAll(rw http.ResponseWriter, r *http.Request) {
+	snap, err := a.svc.GetDBConfig(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, snap)
+}
+
+func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Tools        map[string]json.RawMessage `json:"tools"`
+		Engines      map[string]json.RawMessage `json:"engines"`
+		ClusterLinks json.RawMessage            `json:"cluster_links"`
+		Baseline     json.RawMessage            `json:"baseline"`
+		GPUClocks    json.RawMessage            `json:"gpu_clocks"`
+		Overwrite    bool                       `json:"overwrite"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid config import payload", err.Error())
+		return
+	}
+	snap, err := a.svc.ImportDBConfig(r.Context(), domain.DBConfigSnapshot{
+		Tools:        body.Tools,
+		Engines:      body.Engines,
+		ClusterLinks: body.ClusterLinks,
+		Baseline:     body.Baseline,
+		GPUClocks:    body.GPUClocks,
+	}, body.Overwrite)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"config": snap, "restart_required": true})
+}
+
+func (a *configStoreAPI) listTools(rw http.ResponseWriter, r *http.Request) {
+	tools, err := a.svc.ListConfigTools(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"tools": tools})
+}
+
+func (a *configStoreAPI) putTool(rw http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		problem(rw, http.StatusBadRequest, "read tool payload", err.Error())
+		return
+	}
+	if err := a.svc.PutConfigTool(r.Context(), name, json.RawMessage(raw)); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"name": name, "restart_required": true})
+}
+
+func (a *configStoreAPI) deleteTool(rw http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := a.svc.DeleteConfigTool(r.Context(), name); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"deleted": name, "restart_required": true})
+}
+
+func (a *configStoreAPI) listEngines(rw http.ResponseWriter, r *http.Request) {
+	engines, err := a.svc.ListConfigEngines(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"engines": engines})
+}
+
+func (a *configStoreAPI) putEngine(rw http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		problem(rw, http.StatusBadRequest, "read engine payload", err.Error())
+		return
+	}
+	if err := a.svc.PutConfigEngine(r.Context(), name, json.RawMessage(raw)); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"name": name, "restart_required": true})
+}
+
+func (a *configStoreAPI) deleteEngine(rw http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := a.svc.DeleteConfigEngine(r.Context(), name); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"deleted": name, "restart_required": true})
+}
+
+func (a *configStoreAPI) getSectionHandler(section string, fallback json.RawMessage) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		raw, ok, err := a.svc.GetConfigSection(r.Context(), section)
+		if err != nil {
+			controlError(rw, err)
+			return
+		}
+		if !ok {
+			raw = fallback
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusOK)
+		_, _ = rw.Write(raw)
+	}
+}
+
+func (a *configStoreAPI) putSectionHandler(section string) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			problem(rw, http.StatusBadRequest, "read section payload", err.Error())
+			return
+		}
+		if err := a.svc.PutConfigSection(r.Context(), section, json.RawMessage(raw)); err != nil {
+			controlError(rw, err)
+			return
+		}
+		writeJSON(rw, http.StatusOK, map[string]any{"section": section, "restart_required": true})
+	}
+}
