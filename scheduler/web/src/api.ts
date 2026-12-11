@@ -1262,6 +1262,33 @@ export interface ClusterNodeRecord {
   updated_at?: number;
 }
 
+export interface MemoryTelemetry {
+  total_gib: number;
+  available_gib: number;
+  used_gib: number;
+  swap_total_gib: number;
+  swap_free_gib: number;
+}
+
+export interface FilesystemTelemetry {
+  name: string;
+  path: string;
+  fstype: string;
+  total_gib: number;
+  free_gib: number;
+  avail_gib: number;
+  used_pct: number;
+}
+
+export interface HostTelemetry {
+  node: string;
+  timestamp: string;
+  uptime_seconds: number;
+  load_avg: [number, number, number];
+  memory: MemoryTelemetry;
+  filesystems: FilesystemTelemetry[];
+}
+
 export interface ClusterStateSnapshot {
   nodes?: ClusterNodeRecord[];
   vms?: { id: string; node_id: string; name: string; state: string; ip?: string; network_id?: string }[];
@@ -1272,6 +1299,12 @@ export interface ClusterStateSnapshot {
 export const api = {
   peers: () => call<PeerList>("GET", "/v1/peers", undefined, undefined, true),
   ownQueue: () => call<QueueState>("GET", "/v1/queue", undefined, undefined, true),
+  ownTelemetry: () => call<HostTelemetry>("GET", "/v1/node/telemetry", undefined, undefined, true),
+  ownVMs: () => call<VMItem[]>("GET", "/v1/vms", undefined, undefined, true),
+  peerQueue: (name: string) => call<QueueState>("GET", `/v1/peers/${encodeURIComponent(name)}/v1/queue`, undefined, undefined, true),
+  peerTelemetry: (name: string) => call<HostTelemetry>("GET", `/v1/peers/${encodeURIComponent(name)}/v1/node/telemetry`, undefined, undefined, true),
+  peerVMs: (name: string) => call<VMItem[]>("GET", `/v1/peers/${encodeURIComponent(name)}/v1/vms`, undefined, undefined, true),
+  nodeTelemetry: () => call<HostTelemetry>("GET", "/v1/node/telemetry"),
   stepLog: (id: string, step: string, tail: number) => textCall(`${job(id)}/steps/${encodeURIComponent(step)}/log?tail=${tail}`),
   followLog,
   files: (id: string, path: string) => call<OutputListing>("GET", `${job(id)}/files?path=${encodeURIComponent(path)}`),

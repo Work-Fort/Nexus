@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { readOnly } from "./store";
 import { Empty, Icons, PageHead, Panel } from "./ui";
+import { UnifiedMemoryPanel } from "./UnifiedMemory";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
@@ -228,6 +229,7 @@ export function ClusterVMs() {
 
         <void-tabs-content value="cluster">
           <div class="ls-stack">
+            <UnifiedMemoryPanel clusterState={clusterState()} />
             <Panel
               card="cluster-node"
               title="Node & Consensus"

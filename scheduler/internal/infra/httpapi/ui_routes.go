@@ -16,6 +16,7 @@ type uiManifest struct {
 	Name    string   `json:"name"`
 	Label   string   `json:"label"`
 	Route   string   `json:"route"`
+	Display string   `json:"display,omitempty"`
 	WSPaths []string `json:"ws_paths,omitempty"`
 	Status  string   `json:"status"`
 }
@@ -48,6 +49,7 @@ func RegisterUI(mux *http.ServeMux, fsys fs.FS, build string) {
 			Name:    "nexus",
 			Label:   "Nexus",
 			Route:   "/nexus",
+			Display: "menu",
 			WSPaths: []string{"/v1/vms/{id}/console"},
 			Status:  "ok",
 		}

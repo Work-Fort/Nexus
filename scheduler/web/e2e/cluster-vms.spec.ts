@@ -60,6 +60,33 @@ function startMockServer(state: MockState): Promise<{ url: string; close: () => 
             paused: false,
             steps_detached: true,
             outputs_enabled: true,
+            engine: { name: "vllm", job: "job-42", image_tag: "rocm-7.0", healthy: true },
+            memory: {
+              capacity_gib: 128,
+              reserved_gib: 16,
+              usable_gib: 112,
+              main: "job-42",
+              main_gib: 64,
+              builds: 1,
+              builds_gib: 8,
+              kept_gib: 0,
+              free_gib: 40,
+            },
+            counts: { running: 1, pending: 0, done: 12 },
+          }),
+        );
+        return;
+      }
+
+      if (path === "/v1/node/telemetry") {
+        res.end(
+          JSON.stringify({
+            node: "primary-node",
+            timestamp: "2026-12-11T17:00:00Z",
+            uptime_seconds: 86400,
+            load_avg: [1.2, 0.9, 0.7],
+            memory: { total_gib: 128, available_gib: 42, used_gib: 86, swap_total_gib: 0, swap_free_gib: 0 },
+            filesystems: [],
           }),
         );
         return;
@@ -76,7 +103,127 @@ function startMockServer(state: MockState): Promise<{ url: string; close: () => 
       }
 
       if (path === "/v1/peers") {
-        res.end(JSON.stringify({ self: "primary-node", allow_write: true, peers: [] }));
+        res.end(
+          JSON.stringify({
+            self: "primary-node",
+            allow_write: true,
+            peers: [
+              {
+                name: "peer-node",
+                health: "up",
+                machine: "peer-node",
+                queue: "running",
+                job: "job-99",
+                pending: 0,
+                builds: 0,
+                memory: {
+                  capacity_gib: 256,
+                  reserved_gib: 24,
+                  usable_gib: 232,
+                  main: "job-99",
+                  main_gib: 120,
+                  builds: 0,
+                  builds_gib: 0,
+                  kept_gib: 0,
+                  free_gib: 112,
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+
+      if (path === "/v1/peers/peer-node/v1/node/telemetry") {
+        res.end(
+          JSON.stringify({
+            node: "peer-node",
+            timestamp: "2026-12-11T17:00:00Z",
+            uptime_seconds: 86400,
+            load_avg: [2.1, 1.8, 1.5],
+            memory: { total_gib: 256, available_gib: 110, used_gib: 146, swap_total_gib: 0, swap_free_gib: 0 },
+            filesystems: [],
+          }),
+        );
+        return;
+      }
+
+      if (path === "/v1/peers/peer-node/v1/queue") {
+        res.end(
+          JSON.stringify({
+            seq: 1,
+            installed: "state",
+            installed_state: "qwen-72b",
+            machine: "peer-node",
+            paused: false,
+            engine: { name: "llamacpp", job: "job-99", image_tag: "rocm", healthy: true },
+            memory: {
+              capacity_gib: 256,
+              reserved_gib: 24,
+              usable_gib: 232,
+              main: "job-99",
+              main_gib: 120,
+              builds: 0,
+              builds_gib: 0,
+              kept_gib: 0,
+              free_gib: 112,
+            },
+            counts: { running: 1, pending: 0, done: 8 },
+          }),
+        );
+        return;
+      }
+
+      if (path === "/v1/peers/peer-node/v1/vms") {
+        res.end(
+          JSON.stringify([
+            {
+              id: "vm-03",
+              node_id: "peer-node",
+              name: "agent-sandbox",
+              tags: ["agent"],
+              state: "running",
+              image: "ghcr.io/example/agent:latest",
+              runtime: "kata-clh",
+              ip: "10.77.1.22",
+              gateway: "10.77.1.1",
+              created_at: "2026-12-10T12:00:00Z",
+            },
+          ]),
+        );
+        return;
+      }
+
+      if (path === "/v1/networks") {
+        res.end(
+          JSON.stringify([
+            {
+              id: "net-01",
+              node_id: "primary-node",
+              name: "agents-vpc",
+              cidr: "10.77.0.0/24",
+              gateway: "10.77.0.1",
+              bridge_name: "br-agents",
+              isolation: "vpc",
+              vpn_expose: true,
+              firewall_rules: [],
+              created_at: "2026-12-10T08:00:00Z",
+            },
+          ]),
+        );
+        return;
+      }
+
+      if (path === "/v1/vpn/status") {
+        res.end(
+          JSON.stringify({
+            provider: "tailscale",
+            connected: true,
+            interface: "tailscale0",
+            node_ip: "100.64.0.10",
+            advertised_routes: ["10.77.0.0/24"],
+          }),
+        );
         return;
       }
 
@@ -100,8 +247,8 @@ function startMockServer(state: MockState): Promise<{ url: string; close: () => 
           taints: state.away ? [{ key: "nexus.workfort.io/away", effect: "NoSchedule" }] : [],
         },
         away: {
-          away: state.away,
-          reason: state.away ? "interactive session active" : "",
+          mode: state.away ? "away" : "available",
+          borrowed_preemptible_gib: state.away ? 32 : 0,
         },
         consensus: {
           enabled: true,
@@ -112,7 +259,7 @@ function startMockServer(state: MockState): Promise<{ url: string; close: () => 
           holding_vip: true,
           vip_cidr: "10.88.0.10/24",
         },
-        rdma_ports: [{ device: "rocep193s0f0", port: 1, state: "ACTIVE", link_layer: "Ethernet" }],
+        rdma_ports: [{ ibdev: "rocep193s0f0", port: 1, state: "ACTIVE", link_layer: "Ethernet" }],
       });
 
       if (path === "/v1/node/status") {
@@ -234,7 +381,7 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
   const srv = await startMockServer(state);
   const viewports = [
     { name: "1440", width: 1440, height: 900 },
-    { name: "390", width: 390, height: 844 },
+    { name: "360", width: 360, height: 800 },
   ];
   const themes = ["light", "dark"] as const;
 
@@ -257,17 +404,35 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
 
         await page.goto(`${srv.url}/ui/#/`);
         await expect(page.locator("void-nav-bar")).toContainText("nexus");
-        await expect(page.locator('[data-field="machine-name"]')).toContainText("primary-node");
+        await expect(page.locator('[data-field="machine-select"]')).toContainText("primary-node");
         await page.waitForTimeout(300);
         await page.screenshot({ path: join(shotsDir, `phase7-queue-${vp.name}-${theme}.png`), fullPage: true });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 
         await page.goto(`${srv.url}/ui/#/cluster`);
+        await expect(page.locator('[data-card="unified-memory"]')).toContainText("384 GiB across 2/2 nodes");
+        await expect(page.locator('[data-card="umem-inference"]')).toContainText("184 GiB");
+        await expect(page.locator('[data-card="umem-vms"]')).toContainText("agent-sandbox");
         await expect(page.locator('[data-card="cluster-node"]')).toContainText("primary-node");
-        await expect(page.locator('[data-card="cluster-nfs"]')).toContainText("shared-datasets");
-        await expect(page.locator('[data-card="cluster-vms"]')).toContainText("ci-runner-alpha");
         await page.waitForTimeout(400);
         await page.screenshot({ path: join(shotsDir, `phase7-cluster-${vp.name}-${theme}.png`), fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+
+        // Verify Cluster tabs (MicroVMs, Drives, Storage (NFS)) do not overflow even at 360px mobile.
+        for (const tabValue of ["vms", "drives", "nfs"]) {
+          await page.locator(`void-tabs-trigger[value="${tabValue}"]`).click();
+          await page.waitForTimeout(150);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        }
+
+        await page.goto(`${srv.url}/ui/#/networks`);
+        await expect(page.locator("main")).toContainText("agents-vpc");
+        await page.waitForTimeout(250);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+
+        await page.goto(`${srv.url}/ui/#/machines`);
+        await expect(page.locator('[data-field="machines"]')).toContainText("peer-node");
+        await page.waitForTimeout(250);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 
         await ctx.close();

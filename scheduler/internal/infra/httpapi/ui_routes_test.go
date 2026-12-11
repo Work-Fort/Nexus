@@ -35,7 +35,7 @@ func TestUIRoutesServeTheEmbeddedPage(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	if resp, body := get(t, srv, "/ui/health"); resp.StatusCode != 200 || !strings.Contains(body, `"status":"ok"`) {
+	if resp, body := get(t, srv, "/ui/health"); resp.StatusCode != 200 || !strings.Contains(body, `"status":"ok"`) || !strings.Contains(body, `"display":"menu"`) {
 		t.Errorf("health: %d %s", resp.StatusCode, body)
 	}
 	if resp, _ := get(t, srv, "/"); resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/ui/" {
