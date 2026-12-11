@@ -17,7 +17,8 @@ var configKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,38}$`)
 
 func isValidConfigSection(sec string) bool {
 	switch sec {
-	case domain.ConfigSectionClusterLinks, domain.ConfigSectionBaseline, domain.ConfigSectionGPUClocks:
+	case domain.ConfigSectionClusterLinks, domain.ConfigSectionBaseline, domain.ConfigSectionGPUClocks,
+		domain.ConfigSectionCluster, domain.ConfigSectionPeers, domain.ConfigSectionListen:
 		return true
 	default:
 		return false
@@ -63,6 +64,21 @@ func (s *Service) readDBSnapshotLocked(ctx context.Context) (domain.DBConfigSnap
 		return domain.DBConfigSnapshot{}, err
 	} else if ok {
 		snap.GPUClocks = raw
+	}
+	if raw, ok, err := s.store.GetConfigSection(ctx, domain.ConfigSectionCluster); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.Cluster = raw
+	}
+	if raw, ok, err := s.store.GetConfigSection(ctx, domain.ConfigSectionPeers); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.Peers = raw
+	}
+	if raw, ok, err := s.store.GetConfigSection(ctx, domain.ConfigSectionListen); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.Listen = raw
 	}
 	return snap, nil
 }
@@ -193,7 +209,8 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 	if !isValidConfigSection(section) {
 		return fmt.Errorf("unknown config section %q: %w", section, rootdomain.ErrValidation)
 	}
-	clean, err := validateJSONPayload(payload, section == domain.ConfigSectionClusterLinks)
+	wantArray := section == domain.ConfigSectionClusterLinks || section == domain.ConfigSectionListen
+	clean, err := validateJSONPayload(payload, wantArray)
 	if err != nil {
 		return err
 	}
@@ -210,6 +227,12 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 		snap.Baseline = clean
 	case domain.ConfigSectionGPUClocks:
 		snap.GPUClocks = clean
+	case domain.ConfigSectionCluster:
+		snap.Cluster = clean
+	case domain.ConfigSectionPeers:
+		snap.Peers = clean
+	case domain.ConfigSectionListen:
+		snap.Listen = clean
 	}
 	if err := s.validateProposedSnapshot(snap); err != nil {
 		return err
@@ -248,6 +271,9 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 		ClusterLinks: cur.ClusterLinks,
 		Baseline:     cur.Baseline,
 		GPUClocks:    cur.GPUClocks,
+		Cluster:      cur.Cluster,
+		Peers:        cur.Peers,
+		Listen:       cur.Listen,
 	}
 	if !overwrite {
 		for k, v := range cur.Tools {
@@ -319,6 +345,30 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 	} else if overwrite {
 		target.GPUClocks = nil
 	}
+	for _, extra := range []struct {
+		name      string
+		inVal     json.RawMessage
+		curVal    json.RawMessage
+		wantArray bool
+		dst       *json.RawMessage
+	}{
+		{"cluster", in.Cluster, cur.Cluster, false, &target.Cluster},
+		{"peers", in.Peers, cur.Peers, false, &target.Peers},
+		{"listen", in.Listen, cur.Listen, true, &target.Listen},
+	} {
+		if len(extra.inVal) > 0 {
+			clean, err := validateJSONPayload(extra.inVal, extra.wantArray)
+			if err != nil {
+				return domain.DBConfigSnapshot{}, err
+			}
+			if len(extra.curVal) > 0 && !overwrite {
+				return domain.DBConfigSnapshot{}, fmt.Errorf("%s already set (pass overwrite=true): %w", extra.name, rootdomain.ErrValidation)
+			}
+			*extra.dst = clean
+		} else if overwrite {
+			*extra.dst = nil
+		}
+	}
 	return target, nil
 }
 
@@ -355,6 +405,9 @@ func (s *Service) applyDBSnapshot(ctx context.Context, cur, target domain.DBConf
 		{domain.ConfigSectionClusterLinks, cur.ClusterLinks, target.ClusterLinks},
 		{domain.ConfigSectionBaseline, cur.Baseline, target.Baseline},
 		{domain.ConfigSectionGPUClocks, cur.GPUClocks, target.GPUClocks},
+		{domain.ConfigSectionCluster, cur.Cluster, target.Cluster},
+		{domain.ConfigSectionPeers, cur.Peers, target.Peers},
+		{domain.ConfigSectionListen, cur.Listen, target.Listen},
 	} {
 		if len(sec.val) > 0 {
 			if err := s.store.PutConfigSection(ctx, sec.key, sec.val); err != nil {

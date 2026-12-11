@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -36,6 +37,8 @@ func RegisterClusterControl(
 	mux.HandleFunc("POST /v1/node/drain", cc.drain)
 	mux.HandleFunc("POST /v1/node/evacuate", cc.evacuate)
 	mux.HandleFunc("POST /v1/node/link-mode", cc.setLinkMode)
+	mux.HandleFunc("GET /v1/node/logs", cc.nodeLogs)
+	mux.HandleFunc("GET /v1/node/telemetry", cc.nodeTelemetry)
 	mux.HandleFunc("GET /v1/cluster/consensus", cc.consensusStatus)
 	mux.HandleFunc("GET /v1/cluster/state", cc.clusterState)
 	mux.Handle("POST /v1/cluster/members", LeaderForward(http.HandlerFunc(cc.addMember), raftNode, nil))
@@ -54,6 +57,7 @@ func RegisterClusterControl(
 	mux.HandleFunc("POST /v1/storage/nfs/unmount", cc.nfsUnmount)
 	RegisterImages(mux, svc)
 	RegisterConfigStore(mux, svc)
+	RegisterBundles(mux, svc)
 
 	if raftNode != nil {
 		mux.Handle("/v1/raft/msg", raftNode.Handler())
@@ -171,6 +175,29 @@ func (a *clusterControlAPI) setLinkMode(rw http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(rw, http.StatusOK, st)
+}
+
+func (a *clusterControlAPI) nodeLogs(rw http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	lines := 0
+	if raw := strings.TrimSpace(q.Get("lines")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			problem(rw, http.StatusBadRequest, "invalid lines parameter", "lines must be a positive integer")
+			return
+		}
+		lines = n
+	}
+	res, err := a.svc.NodeLogs(r.Context(), q.Get("source"), q.Get("unit"), q.Get("priority"), lines)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, res)
+}
+
+func (a *clusterControlAPI) nodeTelemetry(rw http.ResponseWriter, r *http.Request) {
+	writeJSON(rw, http.StatusOK, a.svc.HostTelemetry(r.Context()))
 }
 
 func (a *clusterControlAPI) consensusStatus(rw http.ResponseWriter, _ *http.Request) {

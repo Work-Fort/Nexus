@@ -62,7 +62,7 @@ SIGTERM, or "nexus daemon stop" stops everything cleanly.`,
 	cmd.Flags().Bool("vm-enabled", true, "Run the VM service (containerd, CNI, DNS, drives); false runs the scheduler alone")
 	cmd.Flags().StringVar(&schedulerListen, "scheduler-listen", "", "Scheduler listen address, host:port; replaces every address in scheduler.listen")
 	addVMFlags(cmd)
-	cmd.AddCommand(sched.DaemonStopCmd())
+	cmd.AddCommand(sched.DaemonStopCmd(), sched.DaemonRestartCmd())
 	return cmd
 }
 
@@ -118,6 +118,10 @@ func runDaemon(schedulerListen string) error {
 		shutdownCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		vmRT.shutdown(shutdownCtx)
 		sCancel()
+		if errors.Is(err, schedcmd.ErrRestartRequested) {
+			vmRT.close()
+			return reexecSelf()
+		}
 		if err != nil {
 			return fmt.Errorf("scheduler: %w", err)
 		}
@@ -128,10 +132,23 @@ func runDaemon(schedulerListen string) error {
 		ready := make(chan struct{})
 		return runVMService(ctx, ready)
 	}
-	if err := sched.RunDaemon(ctx); err != nil {
+	err = sched.RunDaemon(ctx)
+	if errors.Is(err, schedcmd.ErrRestartRequested) {
+		return reexecSelf()
+	}
+	if err != nil {
 		return fmt.Errorf("scheduler: %w", err)
 	}
 	return nil
+}
+
+func reexecSelf() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable for restart: %w", err)
+	}
+	log.Info("restarting daemon in place", "executable", exe)
+	return syscall.Exec(exe, os.Args, os.Environ())
 }
 
 type vmRuntimeHandle struct {

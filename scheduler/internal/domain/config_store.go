@@ -12,6 +12,9 @@ const (
 	ConfigSectionClusterLinks = "cluster_links"
 	ConfigSectionBaseline     = "baseline"
 	ConfigSectionGPUClocks    = "gpu_clocks"
+	ConfigSectionCluster      = "cluster"
+	ConfigSectionPeers        = "peers"
+	ConfigSectionListen       = "listen"
 )
 
 // DBConfigSnapshot captures the dynamic configuration sections stored in SQLite.
@@ -21,6 +24,9 @@ type DBConfigSnapshot struct {
 	ClusterLinks json.RawMessage            `json:"cluster_links,omitempty"`
 	Baseline     json.RawMessage            `json:"baseline,omitempty"`
 	GPUClocks    json.RawMessage            `json:"gpu_clocks,omitempty"`
+	Cluster      json.RawMessage            `json:"cluster,omitempty"`
+	Peers        json.RawMessage            `json:"peers,omitempty"`
+	Listen       json.RawMessage            `json:"listen,omitempty"`
 	UpdatedAt    *time.Time                 `json:"updated_at,omitempty"`
 }
 

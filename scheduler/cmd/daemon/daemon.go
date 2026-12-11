@@ -36,6 +36,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gitfetch"
 	gpuext "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/external"
@@ -59,6 +60,10 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/web"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
+
+// ErrRestartRequested is returned by Run/RunWithOptions when POST /v1/daemon/restart
+// triggered an orderly shutdown intended for immediate in-place re-exec.
+var ErrRestartRequested = errors.New("daemon restart requested")
 
 // Options lets an embedding binary mount extra HTTP routes, MCP tools, consensus hooks,
 // workload eviction, and multi-link failover callbacks onto the daemon.
@@ -165,6 +170,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	slog.SetDefault(log)
 	ctx, stopDaemon := context.WithCancel(ctx)
 	defer stopDaemon()
+	var restartRequested atomic.Bool
 
 	// How steps are started decides whether a restart of this daemon interrupts a job.
 	var steps domain.StepRunner = steprun.Runner{}
@@ -473,7 +479,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
 		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
-		Images: imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: api.Transport(),
+		Bundles:   bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
+		DiagPaths: []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
+		Images:    imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: api.Transport(),
 		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})
@@ -489,6 +497,10 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		svc.OnRaftLeadershipChange(isLeader)
 	}
 	svc.SetStopHook(stopDaemon)
+	svc.SetRestartHook(func() {
+		restartRequested.Store(true)
+		stopDaemon()
+	})
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 
 	mux := http.NewServeMux()
@@ -633,6 +645,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	outboxCancel()
 	<-outboxDone
 	log.Info("nexus daemon stopped")
+	if restartRequested.Load() {
+		return ErrRestartRequested
+	}
 	return nil
 }
 

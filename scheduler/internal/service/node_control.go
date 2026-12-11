@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 )
 
 // PeerStatusReader queries live peer scheduling metadata (taints, cordon, ephemeral).
@@ -107,6 +108,10 @@ type NodeControl struct {
 	peerEphemeral   map[string]bool
 	peerNames       []string
 	recentEvictions []rootdomain.MigratedWorkload
+	bundles         *bundles.Store
+	logReader       LogReader
+	serviceUnit     string
+	diagPaths       []struct{ name, path string }
 	activeGangs     map[string]*ActiveRDMAGang
 	buildGroups     map[string]*JobGroupTracker
 }
@@ -132,6 +137,12 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 	for k, v := range d.PeerEphemeral {
 		peerEphem[k] = v
 	}
+	var diagPaths []struct{ name, path string }
+	for _, dp := range d.DiagPaths {
+		if dp.Path != "" {
+			diagPaths = append(diagPaths, struct{ name, path string }{dp.Name, dp.Path})
+		}
+	}
 	return &NodeControl{
 		nodeName:      name,
 		ephemeral:     d.Ephemeral,
@@ -154,6 +165,10 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		peerStatus:    d.PeerStatusReader,
 		peerEphemeral: peerEphem,
 		peerNames:     peerNames,
+		bundles:       d.Bundles,
+		logReader:     d.LogReader,
+		serviceUnit:   cfg.ServerUnit,
+		diagPaths:     diagPaths,
 		activeGangs:   make(map[string]*ActiveRDMAGang),
 		buildGroups:   make(map[string]*JobGroupTracker),
 	}

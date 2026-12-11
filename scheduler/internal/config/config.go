@@ -482,11 +482,11 @@ type Config struct {
 	// 360), how long an unreachable peripheral is retried before the job fails (RetryWindowMin,
 	// 10) and how long the head waits for the worker's address on the link (LinkTimeoutS, 20).
 	Peers struct {
-		AllowWrite        bool         `koanf:"allow_write"`
-		AcceptWorkersFrom []string     `koanf:"accept_workers_from"`
-		Lease             LeaseConfig  `koanf:"lease"`
-		List              []PeerConfig `koanf:"list"`
-	} `koanf:"peers"`
+		AllowWrite        bool         `koanf:"allow_write" json:"allow_write,omitempty"`
+		AcceptWorkersFrom []string     `koanf:"accept_workers_from" json:"accept_workers_from,omitempty"`
+		Lease             LeaseConfig  `koanf:"lease" json:"lease,omitempty"`
+		List              []PeerConfig `koanf:"list" json:"list,omitempty"`
+	} `koanf:"peers" json:"peers,omitempty"`
 	// GPUClocks lets jobs pin the GPU's clocks via an external helper plugin (see README,
 	// "GPU clocks"). Driver chooses the adapter: "none" (default: jobs that set gpu_clocks are
 	// refused), "external", or "fake" (a directory under machine.fake_root, for tests; needs
@@ -652,46 +652,46 @@ type AuthConfig struct {
 
 // ConsensusPeerConfig defines one Raft peer in cluster.consensus.peers.
 type ConsensusPeerConfig struct {
-	ID                string   `koanf:"id"`
-	Role              string   `koanf:"role"` // voter, witness, non_voter
-	Address           string   `koanf:"address"`
-	FallbackAddresses []string `koanf:"fallback_addresses"`
+	ID                string   `koanf:"id" json:"id"`
+	Role              string   `koanf:"role" json:"role,omitempty"` // voter, witness, non_voter
+	Address           string   `koanf:"address" json:"address"`
+	FallbackAddresses []string `koanf:"fallback_addresses" json:"fallback_addresses,omitempty"`
 }
 
 // LinkFailoverConfig configures automatic primary-link carrier detection, fast failover onto
 // fallback VPN/Wi-Fi peer URLs, and undock workload evacuation for transient nodes.
 type LinkFailoverConfig struct {
-	Enabled          bool   `koanf:"enabled"`
-	PrimaryInterface string `koanf:"primary_interface"`
-	PollMS           int    `koanf:"poll_ms"`
-	ProbeTimeoutMS   int    `koanf:"probe_timeout_ms"`
-	EvacuateOnUndock *bool  `koanf:"evacuate_on_undock"`
-	UncordonOnRedock *bool  `koanf:"uncordon_on_redock"`
+	Enabled          bool   `koanf:"enabled" json:"enabled,omitempty"`
+	PrimaryInterface string `koanf:"primary_interface" json:"primary_interface,omitempty"`
+	PollMS           int    `koanf:"poll_ms" json:"poll_ms,omitempty"`
+	ProbeTimeoutMS   int    `koanf:"probe_timeout_ms" json:"probe_timeout_ms,omitempty"`
+	EvacuateOnUndock *bool  `koanf:"evacuate_on_undock" json:"evacuate_on_undock,omitempty"`
+	UncordonOnRedock *bool  `koanf:"uncordon_on_redock" json:"uncordon_on_redock,omitempty"`
 }
 
 // VIPConfig defines the floating cluster virtual IP announced by the elected Raft leader.
 type VIPConfig struct {
-	Enabled   bool   `koanf:"enabled"`
-	CIDR      string `koanf:"cidr"`
-	Interface string `koanf:"interface"`
+	Enabled   bool   `koanf:"enabled" json:"enabled,omitempty"`
+	CIDR      string `koanf:"cidr" json:"cidr,omitempty"`
+	Interface string `koanf:"interface" json:"interface,omitempty"`
 }
 
 // ConsensusConfig enables embedded etcd/raft consensus and optional VIP failover.
 type ConsensusConfig struct {
-	Enabled  bool                  `koanf:"enabled"`
-	NodeID   string                `koanf:"node_id"`
-	Role     string                `koanf:"role"` // voter, witness, non_voter
-	StateDir string                `koanf:"state_dir"`
-	TickMS   int                   `koanf:"tick_ms"`
-	Peers    []ConsensusPeerConfig `koanf:"peers"`
-	VIP      *VIPConfig            `koanf:"vip"`
+	Enabled  bool                  `koanf:"enabled" json:"enabled,omitempty"`
+	NodeID   string                `koanf:"node_id" json:"node_id,omitempty"`
+	Role     string                `koanf:"role" json:"role,omitempty"` // voter, witness, non_voter
+	StateDir string                `koanf:"state_dir" json:"state_dir,omitempty"`
+	TickMS   int                   `koanf:"tick_ms" json:"tick_ms,omitempty"`
+	Peers    []ConsensusPeerConfig `koanf:"peers" json:"peers,omitempty"`
+	VIP      *VIPConfig            `koanf:"vip" json:"vip,omitempty"`
 }
 
 // TaintConfig defines a Kubernetes-style node taint configured statically on startup.
 type TaintConfig struct {
-	Key    string `koanf:"key"`
-	Value  string `koanf:"value"`
-	Effect string `koanf:"effect"` // NoSchedule, PreferNoSchedule, NoExecute
+	Key    string `koanf:"key" json:"key"`
+	Value  string `koanf:"value" json:"value,omitempty"`
+	Effect string `koanf:"effect" json:"effect"` // NoSchedule, PreferNoSchedule, NoExecute
 }
 
 // InteractiveConfig configures workstation resource reservations and away-mode reclamation.
@@ -753,29 +753,29 @@ type StorageConfig struct {
 // wait in the member's lane, and waits there in the member's order. Any machine with the
 // block takes placements from the addresses of peers.accept_workers_from.
 type ClusterConfig struct {
-	Role        string   `koanf:"role"`
-	Members     []string `koanf:"members"`
-	PollS       int      `koanf:"poll_s"`
-	PlaceBuilds bool     `koanf:"place_builds"`
-	AgedMin     *int     `koanf:"aged_min"`
+	Role        string   `koanf:"role" json:"role,omitempty"`
+	Members     []string `koanf:"members" json:"members,omitempty"`
+	PollS       int      `koanf:"poll_s" json:"poll_s,omitempty"`
+	PlaceBuilds bool     `koanf:"place_builds" json:"place_builds,omitempty"`
+	AgedMin     *int     `koanf:"aged_min" json:"aged_min,omitempty"`
 	// DrainMaxMin: how long a cluster job waits for the members' running jobs to end before it
 	// fails with drain_timeout (default 120). PreemptBuilds: a cluster job's drain pauses the
 	// members' running builds of preemptible profiles instead of waiting for them (default off).
-	DrainMaxMin   int  `koanf:"drain_max_min"`
-	PreemptBuilds bool `koanf:"preempt_builds"`
+	DrainMaxMin   int  `koanf:"drain_max_min" json:"drain_max_min,omitempty"`
+	PreemptBuilds bool `koanf:"preempt_builds" json:"preempt_builds,omitempty"`
 	// Links: the head's link graph (README, "Cluster links"): which machines (the head's
 	// machine.name and members) are linked point to point, by which links.
-	Links []ClusterPairConfig `koanf:"links"`
+	Links []ClusterPairConfig `koanf:"links" json:"links,omitempty"`
 	// Consensus configures embedded etcd/raft coordination and floating VIP failover.
-	Consensus *ConsensusConfig `koanf:"consensus"`
+	Consensus *ConsensusConfig `koanf:"consensus" json:"consensus,omitempty"`
 	// Taints defines initial node taints evaluated by the cluster scheduler.
-	Taints []TaintConfig `koanf:"taints"`
+	Taints []TaintConfig `koanf:"taints" json:"taints,omitempty"`
 	// Ephemeral marks transient nodes (non-voters, never VIP/sole state holder, automatic taint).
-	Ephemeral bool `koanf:"ephemeral"`
+	Ephemeral bool `koanf:"ephemeral" json:"ephemeral,omitempty"`
 	// EvictContainers enables evicting untolerated/overflow containers during cluster hold drains.
-	EvictContainers bool `koanf:"evict_containers"`
+	EvictContainers bool `koanf:"evict_containers" json:"evict_containers,omitempty"`
 	// LinkFailover configures primary-link carrier monitoring and fast fallback onto peer VPN URLs.
-	LinkFailover *LinkFailoverConfig `koanf:"link_failover"`
+	LinkFailover *LinkFailoverConfig `koanf:"link_failover" json:"link_failover,omitempty"`
 }
 
 // ClusterPairConfig is one entry of cluster.links: two machines and the links between them.
@@ -1618,11 +1618,11 @@ var (
 
 // LeaseConfig is the timing of a lease on a peer's main lane (peers.lease); 0 is the default.
 type LeaseConfig struct {
-	TTLS           int     `koanf:"ttl_s"`
-	HeartbeatS     int     `koanf:"heartbeat_s"`
-	GrantWaitMin   float64 `koanf:"grant_wait_min"`
-	RetryWindowMin float64 `koanf:"retry_window_min"`
-	LinkTimeoutS   int     `koanf:"link_timeout_s"`
+	TTLS           int     `koanf:"ttl_s" json:"ttl_s,omitempty"`
+	HeartbeatS     int     `koanf:"heartbeat_s" json:"heartbeat_s,omitempty"`
+	GrantWaitMin   float64 `koanf:"grant_wait_min" json:"grant_wait_min,omitempty"`
+	RetryWindowMin float64 `koanf:"retry_window_min" json:"retry_window_min,omitempty"`
+	LinkTimeoutS   int     `koanf:"link_timeout_s" json:"link_timeout_s,omitempty"`
 }
 
 // TTL and the other durations, with their defaults.
@@ -1658,17 +1658,13 @@ func mins(n float64, def time.Duration) time.Duration {
 // control path: the proxy, a lease, its heartbeat); Link is the peer's address on the private
 // link, a host or an address without port, where a worker engine is reached (the data path).
 type PeerConfig struct {
-	Name         string   `koanf:"name"`
-	URL          string   `koanf:"url"`
-	FallbackURLs []string `koanf:"fallback_urls"`
-	Link         string   `koanf:"link"`
-	Role         string   `koanf:"role"` // optional Raft role: voter, witness, non_voter
-	// WorkerPort: where this peer's worker answers on the link, for a cluster job whose
-	// engine has a worker (0: the engine's worker.port).
-	WorkerPort int `koanf:"worker_port"`
-	// Labels: what this peer is, for a worker's peer_selector; the peer's own machine.labels,
-	// read from its queue, win key by key. Same syntax as machine.labels.
-	Labels map[string]string `koanf:"labels"`
+	Name         string            `koanf:"name" json:"name"`
+	URL          string            `koanf:"url" json:"url"`
+	FallbackURLs []string          `koanf:"fallback_urls" json:"fallback_urls,omitempty"`
+	Link         string            `koanf:"link" json:"link,omitempty"`
+	Role         string            `koanf:"role" json:"role,omitempty"` // optional Raft role: voter, witness, non_voter
+	WorkerPort   int               `koanf:"worker_port" json:"worker_port,omitempty"`
+	Labels       map[string]string `koanf:"labels" json:"labels,omitempty"`
 }
 
 var linkHostRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$|^[0-9a-fA-F:]+$`)

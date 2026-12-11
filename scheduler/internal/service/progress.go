@@ -182,6 +182,9 @@ func (s *Service) NotifyTest(ctx context.Context, cause func(error) string) doma
 // SetStopHook sets what StopDaemon calls to make the daemon shut down.
 func (s *Service) SetStopHook(stop func()) { s.stop = stop }
 
+// SetRestartHook sets what RestartDaemon calls to initiate a clean in-place restart.
+func (s *Service) SetRestartHook(restart func()) { s.restart = restart }
+
 // StopDaemon asks the daemon to shut down. Without withJob a running step is left alone
 // and the next daemon takes it over; with it the step is stopped and the baseline restored,
 // as a stop always did before steps ran outside the daemon.
@@ -190,6 +193,22 @@ func (s *Service) StopDaemon(withJob bool) {
 		s.runner.stopJob.Store(true)
 	}
 	s.log.Info("stop requested", "with_job", withJob)
+	if s.stop != nil {
+		go s.stop()
+	}
+}
+
+// RestartDaemon asks the daemon to gracefully shut down and re-exec itself in place so
+// SQLite-backed config, listeners, engines, tools, and consensus settings take effect.
+func (s *Service) RestartDaemon(withJob bool) {
+	if withJob {
+		s.runner.stopJob.Store(true)
+	}
+	s.log.Info("restart requested", "with_job", withJob)
+	if s.restart != nil {
+		go s.restart()
+		return
+	}
 	if s.stop != nil {
 		go s.stop()
 	}

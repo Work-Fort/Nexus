@@ -409,6 +409,26 @@ func registerQueueRoutes(api huma.API, svc *service.Service) {
 			out.Body.Stopping, out.Body.WithJob = true, in.WithJob
 			return out, nil
 		})
+	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/daemon/restart", OperationID: "restart-daemon",
+		Summary: "Restart the daemon in place so updated SQLite config, engines, tools, and consensus settings take effect"},
+		func(ctx context.Context, in *struct {
+			WithJob bool `query:"with_job" doc:"Also stop the running step and restore the baseline"`
+		}) (*struct {
+			Body struct {
+				Restarting bool `json:"restarting"`
+				WithJob    bool `json:"with_job"`
+			}
+		}, error) {
+			svc.RestartDaemon(in.WithJob)
+			out := &struct {
+				Body struct {
+					Restarting bool `json:"restarting"`
+					WithJob    bool `json:"with_job"`
+				}
+			}{}
+			out.Body.Restarting, out.Body.WithJob = true, in.WithJob
+			return out, nil
+		})
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/notify/test", OperationID: "notify-test",
 		Summary: "Post a test notification to the default topic now and say what happened"},
 		func(ctx context.Context, _ *struct{}) (*struct{ Body domain.NotifyTest }, error) {

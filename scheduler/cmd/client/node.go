@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -292,12 +294,118 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 	}
 	linkCmd.Flags().BoolVar(&linkJSON, "json", false, "print the answer as JSON")
 
+	var logsSource, logsPriority, logsUnit string
+	var logsLines int
+	var logsJSON bool
+	logsCmd := &cobra.Command{
+		Use:   "logs",
+		Short: "Fetch recent daemon service and kernel warning logs from the node without SSH",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			q := url.Values{}
+			if logsSource != "" {
+				q.Set("source", logsSource)
+			}
+			if logsPriority != "" {
+				q.Set("priority", logsPriority)
+			}
+			if logsUnit != "" {
+				q.Set("unit", logsUnit)
+			}
+			if logsLines > 0 {
+				q.Set("lines", strconv.Itoa(logsLines))
+			}
+			path := "/v1/node/logs"
+			if enc := q.Encode(); enc != "" {
+				path += "?" + enc
+			}
+			b, err := c().Do(cmd.Context(), http.MethodGet, path, nil)
+			if err != nil {
+				return err
+			}
+			return writeJSONOrLine(cmd, b, logsJSON, func() string {
+				var res struct {
+					Node     string   `json:"node"`
+					Unit     string   `json:"unit"`
+					Daemon   []string `json:"daemon"`
+					Kernel   []string `json:"kernel"`
+					Warnings []string `json:"warnings"`
+				}
+				if err := json.Unmarshal(b, &res); err != nil {
+					return strings.TrimSpace(string(b))
+				}
+				var sb strings.Builder
+				if len(res.Daemon) > 0 {
+					fmt.Fprintf(&sb, "=== %s daemon (%s) ===\n%s\n", res.Node, res.Unit, strings.Join(res.Daemon, "\n"))
+				}
+				if len(res.Kernel) > 0 {
+					fmt.Fprintf(&sb, "=== %s kernel ===\n%s\n", res.Node, strings.Join(res.Kernel, "\n"))
+				}
+				if len(res.Warnings) > 0 {
+					fmt.Fprintf(&sb, "=== warnings ===\n%s", strings.Join(res.Warnings, "\n"))
+				}
+				return strings.TrimSpace(sb.String())
+			})
+		},
+	}
+	logsCmd.Flags().StringVar(&logsSource, "source", "all", "log source: daemon, kernel, or all")
+	logsCmd.Flags().IntVar(&logsLines, "lines", 100, "maximum log lines per source (1-2000)")
+	logsCmd.Flags().StringVar(&logsPriority, "priority", "warning", "minimum kernel log priority (warning, err, crit, notice, info, debug)")
+	logsCmd.Flags().StringVar(&logsUnit, "unit", "", "systemd unit override (default: nexus.service)")
+	logsCmd.Flags().BoolVar(&logsJSON, "json", false, "print the answer as JSON")
+
+	var telemJSON bool
+	telemCmd := &cobra.Command{
+		Use:   "telemetry",
+		Short: "Inspect host RAM, swap, load average, uptime, and tmpfs/disk usage without SSH",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, err := c().Do(cmd.Context(), http.MethodGet, "/v1/node/telemetry", nil)
+			if err != nil {
+				return err
+			}
+			return writeJSONOrLine(cmd, b, telemJSON, func() string {
+				var t struct {
+					Node    string     `json:"node"`
+					LoadAvg [3]float64 `json:"load_avg"`
+					Memory  struct {
+						TotalGiB     float64 `json:"total_gib"`
+						AvailableGiB float64 `json:"available_gib"`
+						UsedGiB      float64 `json:"used_gib"`
+					} `json:"memory"`
+					Filesystems []struct {
+						Name     string  `json:"name"`
+						Path     string  `json:"path"`
+						FSType   string  `json:"fstype"`
+						TotalGiB float64 `json:"total_gib"`
+						AvailGiB float64 `json:"avail_gib"`
+						UsedPct  float64 `json:"used_pct"`
+					} `json:"filesystems"`
+				}
+				if err := json.Unmarshal(b, &t); err != nil {
+					return strings.TrimSpace(string(b))
+				}
+				var sb strings.Builder
+				fmt.Fprintf(&sb, "node %s: mem %.1f/%.1f GiB (avail %.1f GiB) load=%.2f %.2f %.2f",
+					t.Node, t.Memory.UsedGiB, t.Memory.TotalGiB, t.Memory.AvailableGiB, t.LoadAvg[0], t.LoadAvg[1], t.LoadAvg[2])
+				for _, fs := range t.Filesystems {
+					fmt.Fprintf(&sb, "\n  %-14s %-7s %.1f GiB free / %.1f GiB (%.1f%% used)  %s",
+						fs.Name, fs.FSType, fs.AvailGiB, fs.TotalGiB, fs.UsedPct, fs.Path)
+				}
+				return sb.String()
+			})
+		},
+	}
+	telemCmd.Flags().BoolVar(&telemJSON, "json", false, "print the answer as JSON")
+
 	root.AddCommand(status, away, back, taint,
 		cordonVerb("cordon", "Mark node unschedulable for new workloads", true),
 		cordonVerb("uncordon", "Mark node schedulable again", false),
 		drain,
 		evacuate,
 		linkCmd,
+		logsCmd,
+		telemCmd,
 	)
 	return root
 }

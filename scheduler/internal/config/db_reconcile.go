@@ -234,6 +234,20 @@ func overlayDBSections(ctx context.Context, store domain.ConfigStore, cfg *Confi
 		hasDBEngines = true
 	}
 
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionCluster); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		var cl ClusterConfig
+		if err := json.Unmarshal(raw, &cl); err != nil {
+			return nil, false, false, fmt.Errorf("config db cluster: %w", err)
+		}
+		if len(cl.Links) == 0 && cfg.Cluster != nil && len(cfg.Cluster.Links) > 0 {
+			cl.Links = cfg.Cluster.Links
+		}
+		cfg.Cluster = &cl
+		overlaid = append(overlaid, domain.ConfigSectionCluster)
+	}
+
 	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionClusterLinks); err != nil {
 		return nil, false, false, err
 	} else if ok {
@@ -269,6 +283,28 @@ func overlayDBSections(ctx context.Context, store domain.ConfigStore, cfg *Confi
 		}
 		cfg.GPUClocks = gpuCfg
 		overlaid = append(overlaid, domain.ConfigSectionGPUClocks)
+	}
+
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionPeers); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		if err := json.Unmarshal(raw, &cfg.Peers); err != nil {
+			return nil, false, false, fmt.Errorf("config db peers: %w", err)
+		}
+		overlaid = append(overlaid, domain.ConfigSectionPeers)
+	}
+
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionListen); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		var listen []string
+		if err := json.Unmarshal(raw, &listen); err != nil {
+			return nil, false, false, fmt.Errorf("config db listen: %w", err)
+		}
+		if len(listen) > 0 {
+			cfg.Listen = listen
+		}
+		overlaid = append(overlaid, domain.ConfigSectionListen)
 	}
 
 	return overlaid, hasDBTools, hasDBEngines, nil
@@ -396,6 +432,16 @@ func ValidateSnapshot(bootstrap *Config, snap domain.DBConfigSnapshot) error {
 		}
 		copyCfg.Engines[k] = e
 	}
+	if len(snap.Cluster) > 0 {
+		var cl ClusterConfig
+		if err := json.Unmarshal(snap.Cluster, &cl); err != nil {
+			return fmt.Errorf("cluster: %w", err)
+		}
+		if len(cl.Links) == 0 && copyCfg.Cluster != nil && len(copyCfg.Cluster.Links) > 0 {
+			cl.Links = copyCfg.Cluster.Links
+		}
+		copyCfg.Cluster = &cl
+	}
 	if len(snap.ClusterLinks) > 0 {
 		var links []ClusterPairConfig
 		if err := json.Unmarshal(snap.ClusterLinks, &links); err != nil {
@@ -420,6 +466,20 @@ func ValidateSnapshot(bootstrap *Config, snap domain.DBConfigSnapshot) error {
 			return fmt.Errorf("gpu_clocks: %w", err)
 		}
 		copyCfg.GPUClocks = g
+	}
+	if len(snap.Peers) > 0 {
+		if err := json.Unmarshal(snap.Peers, &copyCfg.Peers); err != nil {
+			return fmt.Errorf("peers: %w", err)
+		}
+	}
+	if len(snap.Listen) > 0 {
+		var listen []string
+		if err := json.Unmarshal(snap.Listen, &listen); err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		if len(listen) > 0 {
+			copyCfg.Listen = listen
+		}
 	}
 	if copyCfg.Baseline.Manage == nil && copyCfg.Baseline.UnitSHA256 == "" && copyCfg.Server.BaseURL == "" {
 		managed := false
@@ -467,12 +527,35 @@ func SnapshotFromYAML(data []byte) (domain.DBConfigSnapshot, error) {
 		}
 		snap.Engines[key] = b
 	}
-	if loaded.Cluster != nil && len(loaded.Cluster.Links) > 0 {
-		b, err := json.Marshal(loaded.Cluster.Links)
+	if loaded.Cluster != nil {
+		if len(loaded.Cluster.Links) > 0 {
+			b, err := json.Marshal(loaded.Cluster.Links)
+			if err != nil {
+				return domain.DBConfigSnapshot{}, err
+			}
+			snap.ClusterLinks = b
+		}
+		if loaded.Cluster.Role != "" || loaded.Cluster.Consensus != nil || len(loaded.Cluster.Members) > 0 || loaded.Cluster.Ephemeral || len(loaded.Cluster.Taints) > 0 || loaded.Cluster.LinkFailover != nil {
+			b, err := json.Marshal(loaded.Cluster)
+			if err != nil {
+				return domain.DBConfigSnapshot{}, err
+			}
+			snap.Cluster = b
+		}
+	}
+	if len(loaded.Peers.List) > 0 || len(loaded.Peers.AcceptWorkersFrom) > 0 || loaded.Peers.AllowWrite {
+		b, err := json.Marshal(loaded.Peers)
 		if err != nil {
 			return domain.DBConfigSnapshot{}, err
 		}
-		snap.ClusterLinks = b
+		snap.Peers = b
+	}
+	if len(loaded.Listen) > 0 && k.Exists("listen") {
+		b, err := json.Marshal(loaded.Listen)
+		if err != nil {
+			return domain.DBConfigSnapshot{}, err
+		}
+		snap.Listen = b
 	}
 	if hasNonEmptyBaseline(loaded.Baseline) {
 		b, err := json.Marshal(loaded.Baseline)

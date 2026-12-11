@@ -235,6 +235,9 @@ func (c *CLI) ConfigPath() string {
 	return config.Path()
 }
 
+// ErrRestartRequested signals that "nexus daemon restart" requested an in-place re-exec.
+var ErrRestartRequested = daemon.ErrRestartRequested
+
 // DaemonStopCmd is "nexus daemon stop": it asks the running daemon to shut down.
 func (c *CLI) DaemonStopCmd() *cobra.Command {
 	var withJob bool
@@ -253,6 +256,22 @@ func (c *CLI) DaemonStopCmd() *cobra.Command {
 	stopCmd.Flags().BoolVar(&withJob, "with-job", false, "also stop the running step and restore the baseline (the job is resumed by the next daemon)")
 	c.clientCmd(stopCmd)
 	return stopCmd
+}
+
+// DaemonRestartCmd is "nexus daemon restart": it asks the running daemon to reload in place.
+func (c *CLI) DaemonRestartCmd() *cobra.Command {
+	var withJob bool
+	restartCmd := &cobra.Command{Use: "restart", Short: "Restart the running daemon in place so updated DB config, engines, tools, and consensus take effect", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := apiclient.New(c.base()).JSON(cmd.Context(), http.MethodPost, fmt.Sprintf("/v1/daemon/restart?with_job=%t", withJob), nil, nil); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "restarting daemon in place")
+			return nil
+		}}
+	restartCmd.Flags().BoolVar(&withJob, "with-job", false, "also stop any running step and restore the baseline before restarting")
+	c.clientCmd(restartCmd)
+	return restartCmd
 }
 
 // LoadDaemon loads the scheduler's configuration for "nexus daemon". listen, when not empty,

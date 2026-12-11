@@ -99,9 +99,11 @@ func TestPeerProxyWritesWhenAllowed(t *testing.T) {
 	if last := (*seen)[len(*seen)-1]; !strings.HasPrefix(last, "POST /v1/jobs/j1/cancel") {
 		t.Errorf("the peer saw %q", last)
 	}
-	// stopping a peer's daemon stays a local act even with writes on
-	if code, _ := get(t, "POST", front.URL+"/v1/peers/periph/v1/daemon/stop", nil); code != 403 {
-		t.Errorf("daemon stop: %d", code)
+	// stopping or restarting a peer's daemon stays a local act even with writes on
+	for _, dp := range []string{"/v1/peers/periph/v1/daemon/stop", "/v1/peers/periph/v1/daemon/restart"} {
+		if code, _ := get(t, "POST", front.URL+dp, nil); code != 403 {
+			t.Errorf("%s: %d, want 403", dp, code)
+		}
 	}
 }
 

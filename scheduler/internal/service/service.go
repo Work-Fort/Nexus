@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 )
 
 // Setting keys.
@@ -197,6 +198,12 @@ type Deps struct {
 	LinkMonitor *transport.LinkMonitor
 	// PeerStatusReader queries live peer node scheduling state (taints/cordon/ephemeral).
 	PeerStatusReader PeerStatusReader
+	// Bundles stages remote tool scripts and input archives for zero-SSH cluster workflows.
+	Bundles *bundles.Store
+	// LogReader optionally overrides journalctl/dmesg execution in tests.
+	LogReader LogReader
+	// DiagPaths lists additional host paths to surface in HostTelemetry (e.g. db dir).
+	DiagPaths []struct{ Name, Path string }
 	// Images manages host container images and peer-to-peer image sync (optional).
 	Images domain.ImageManager
 	// PeerURLs maps configured peer name -> base HTTP URL for peer transfers.
@@ -252,6 +259,7 @@ type Service struct {
 	disk    *diskWatch
 	tier    *tierer
 	stop    func()
+	restart func()
 
 	imgMu   sync.Mutex
 	imgSeen map[string]imageSeen

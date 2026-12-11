@@ -32,6 +32,15 @@ func RegisterConfigStore(mux *http.ServeMux, svc *service.Service) {
 
 	mux.HandleFunc("GET /v1/config/gpu-clocks", ca.getSectionHandler(domain.ConfigSectionGPUClocks, json.RawMessage(`{"driver":"none"}`)))
 	mux.HandleFunc("PUT /v1/config/gpu-clocks", ca.putSectionHandler(domain.ConfigSectionGPUClocks))
+
+	mux.HandleFunc("GET /v1/config/cluster", ca.getSectionHandler(domain.ConfigSectionCluster, json.RawMessage("{}")))
+	mux.HandleFunc("PUT /v1/config/cluster", ca.putSectionHandler(domain.ConfigSectionCluster))
+
+	mux.HandleFunc("GET /v1/config/peers", ca.getSectionHandler(domain.ConfigSectionPeers, json.RawMessage("{}")))
+	mux.HandleFunc("PUT /v1/config/peers", ca.putSectionHandler(domain.ConfigSectionPeers))
+
+	mux.HandleFunc("GET /v1/config/listen", ca.getSectionHandler(domain.ConfigSectionListen, json.RawMessage("[]")))
+	mux.HandleFunc("PUT /v1/config/listen", ca.putSectionHandler(domain.ConfigSectionListen))
 }
 
 type configStoreAPI struct{ svc *service.Service }
@@ -52,6 +61,9 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		ClusterLinks json.RawMessage            `json:"cluster_links"`
 		Baseline     json.RawMessage            `json:"baseline"`
 		GPUClocks    json.RawMessage            `json:"gpu_clocks"`
+		Cluster      json.RawMessage            `json:"cluster"`
+		Peers        json.RawMessage            `json:"peers"`
+		Listen       json.RawMessage            `json:"listen"`
 		Overwrite    bool                       `json:"overwrite"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
@@ -64,6 +76,9 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		ClusterLinks: body.ClusterLinks,
 		Baseline:     body.Baseline,
 		GPUClocks:    body.GPUClocks,
+		Cluster:      body.Cluster,
+		Peers:        body.Peers,
+		Listen:       body.Listen,
 	}, body.Overwrite)
 	if err != nil {
 		controlError(rw, err)
