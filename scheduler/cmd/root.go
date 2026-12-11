@@ -220,8 +220,8 @@ func (c *CLI) preRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if c.urlFlag == "" && c.machineFlag == "" && os.Getenv("NEXUS_SCHEDULER__URL") == "" && creds.DaemonURL != "" {
-		c.cfg.URL = creds.DaemonURL
+	if c.urlFlag == "" && c.machineFlag == "" && c.selectorFlag == "" && os.Getenv("NEXUS_SCHEDULER__URL") == "" && len(creds.DaemonURLs) > 0 {
+		c.cfg.URL = rootconfig.SelectHealthyDaemon(cmd.Context(), creds.DaemonURLs, rootconfig.DefaultDaemonProbeTimeout)
 	}
 	if err := selectMachines(cmd, args, c.cfg, c.cfgPath, c.urlFlag, c.machineFlag, c.selectorFlag, &c.machines, &c.target, &c.fleet); err != nil {
 		return err

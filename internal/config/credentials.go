@@ -2,20 +2,29 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
+
+// DefaultDaemonProbeTimeout bounds health-probing when selecting a live daemon from a failover list.
+const DefaultDaemonProbeTimeout = 1500 * time.Millisecond
 
 // ClientConfig holds discovered client connection settings from .nexus/config.yaml
 // or $XDG_CONFIG_HOME/nexus/config.yaml.
 type ClientConfig struct {
 	Daemon   string
+	Daemons  []string
 	URL      string
 	Identity string
 	Dir      string
@@ -28,11 +37,12 @@ type DiscoveryOptions struct {
 	StartDir        string
 }
 
-// ResolvedClient holds the discovered bearer token, resolved path, and default daemon URL.
+// ResolvedClient holds the discovered bearer token, resolved path, and default daemon URLs.
 type ResolvedClient struct {
 	Token           string
 	CredentialsPath string
 	DaemonURL       string
+	DaemonURLs      []string
 	Identity        string
 }
 
@@ -87,18 +97,21 @@ func ResolveClientCredentials(opts DiscoveryOptions) (ResolvedClient, error) {
 	var out ResolvedClient
 	dirs := ConfigSearchDirs(opts.StartDir)
 
-	// Pick default daemon URL from the highest-priority config.yaml that specifies daemon or url.
+	// Pick default daemon failover list from NEXUS_DAEMONS or highest-priority config.yaml.
+	if envDaemons := strings.TrimSpace(os.Getenv("NEXUS_DAEMONS")); envDaemons != "" {
+		if urls := normalizeDaemonURLs("", strings.Split(envDaemons, ","), "", nil); len(urls) > 0 {
+			out.DaemonURLs = urls
+			out.DaemonURL = urls[0]
+		}
+	}
 	for _, dir := range dirs {
 		cc, err := readClientConfigYAML(filepath.Join(dir, "config.yaml"))
 		if err != nil {
 			return out, err
 		}
-		if out.DaemonURL == "" {
-			if cc.Daemon != "" {
-				out.DaemonURL = cc.Daemon
-			} else if cc.URL != "" {
-				out.DaemonURL = cc.URL
-			}
+		if len(out.DaemonURLs) == 0 && len(cc.Daemons) > 0 {
+			out.DaemonURLs = cc.Daemons
+			out.DaemonURL = cc.Daemons[0]
 		}
 	}
 
@@ -236,19 +249,116 @@ func readClientConfigYAML(cfgPath string) (ClientConfig, error) {
 		return ClientConfig{}, fmt.Errorf("read config %s: %w", cfgPath, err)
 	}
 	var parsed struct {
-		Daemon   string `yaml:"daemon"`
-		URL      string `yaml:"url"`
-		Identity string `yaml:"identity"`
+		Daemon   string   `yaml:"daemon"`
+		Daemons  []string `yaml:"daemons"`
+		URL      string   `yaml:"url"`
+		URLs     []string `yaml:"urls"`
+		Identity string   `yaml:"identity"`
 	}
 	if err := yaml.Unmarshal(raw, &parsed); err != nil {
 		return ClientConfig{}, fmt.Errorf("parse config %s: %w", cfgPath, err)
 	}
 	return ClientConfig{
 		Daemon:   strings.TrimRight(strings.TrimSpace(parsed.Daemon), "/"),
+		Daemons:  normalizeDaemonURLs(parsed.Daemon, parsed.Daemons, parsed.URL, parsed.URLs),
 		URL:      strings.TrimRight(strings.TrimSpace(parsed.URL), "/"),
 		Identity: strings.TrimSpace(parsed.Identity),
 		Dir:      filepath.Dir(cfgPath),
 	}, nil
+}
+
+func normalizeDaemonURLs(daemon string, daemons []string, singleURL string, urls []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(raw string) {
+		norm := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if norm == "" || seen[norm] {
+			return
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	add(daemon)
+	for _, d := range daemons {
+		add(d)
+	}
+	add(singleURL)
+	for _, u := range urls {
+		add(u)
+	}
+	return out
+}
+
+// SelectHealthyDaemon probes candidate URLs concurrently and returns the first healthy URL
+// in priority order. Single-URL slices return immediately without probing, and if every
+// candidate is unreachable or unhealthy it falls back to urls[0].
+func SelectHealthyDaemon(ctx context.Context, urls []string, probeTimeout time.Duration) string {
+	if len(urls) == 0 {
+		return ""
+	}
+	if len(urls) == 1 {
+		return urls[0]
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if probeTimeout <= 0 {
+		probeTimeout = DefaultDaemonProbeTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+
+	hc := &http.Client{
+		Transport: &http.Transport{
+			DialContext:         (&net.Dialer{Timeout: probeTimeout}).DialContext,
+			TLSHandshakeTimeout: probeTimeout,
+			DisableKeepAlives:   true,
+		},
+	}
+
+	results := make([]chan bool, len(urls))
+	for i, u := range urls {
+		ch := make(chan bool, 1)
+		results[i] = ch
+		go func(baseURL string, out chan<- bool) {
+			out <- probeDaemonHealth(probeCtx, hc, baseURL)
+		}(u, ch)
+	}
+
+	for i := range urls {
+		if <-results[i] {
+			cancel()
+			return urls[i]
+		}
+	}
+	return urls[0]
+}
+
+func probeDaemonHealth(ctx context.Context, hc *http.Client, baseURL string) bool {
+	base := strings.TrimRight(baseURL, "/")
+	code, ok := probeHealthEndpoint(ctx, hc, base+"/v1/health")
+	if ok {
+		return true
+	}
+	if code == http.StatusNotFound {
+		_, fallbackOK := probeHealthEndpoint(ctx, hc, base+"/health")
+		return fallbackOK
+	}
+	return false
+}
+
+func probeHealthEndpoint(ctx context.Context, hc *http.Client, url string) (int, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, false
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, false
+	}
+	_, _ = io.CopyN(io.Discard, resp.Body, 4096)
+	_ = resp.Body.Close()
+	return resp.StatusCode, resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
 func listIdentityNames(idDir string) ([]string, bool) {

@@ -128,8 +128,8 @@ func init() {
 				vmRT.Addr = vmAddr
 			} else if envAddr := os.Getenv("NEXUS_ADDR"); envAddr != "" {
 				vmRT.Addr = envAddr
-			} else if creds.DaemonURL != "" {
-				vmRT.Addr = creds.DaemonURL
+			} else if len(creds.DaemonURLs) > 0 {
+				vmRT.Addr = config.SelectHealthyDaemon(cmd.Context(), creds.DaemonURLs, config.DefaultDaemonProbeTimeout)
 			} else {
 				_ = config.LoadConfig(sched.ConfigPath())
 				if listen := config.GetString("listen"); listen != "" {
