@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 )
 
 // A configuration that passes "config check", with db left empty.
@@ -129,5 +132,73 @@ func TestListenFlagReplacesTheList(t *testing.T) {
 	useListenFlag(cfg, "127.0.0.1:9000")
 	if strings.Join(cfg.Listen, " ") != "127.0.0.1:9000" || cfg.PrimaryListen() != "127.0.0.1:9000" {
 		t.Errorf("listen = %v", cfg.Listen)
+	}
+}
+
+func TestConfigCheckOverlaysSQLiteDBConfig(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "nexus.db")
+	st, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	sha := strings.Repeat("a", 64)
+	if err := st.PutConfigSection(ctx, domain.ConfigSectionBaseline, json.RawMessage(`{"unit_sha256":"`+sha+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutConfigTool(ctx, "echo", json.RawMessage(`{"argv":["/bin/echo"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutConfigEngine(ctx, "vllm", json.RawMessage(`{"image_name":"localhost/vllm-image","container_port":8000,"models_root_host":"/var/lib/models","publish":["127.0.0.1:8000:8000"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	// Keep st open to verify concurrent read-only access under WAL while daemon runs.
+	defer func() { _ = st.Close() }()
+
+	doc := "server: {base_url: \"http://127.0.0.1:8080\"}\n" +
+		"results_root: /var/tmp/nexus-results\n" +
+		"db: " + dbPath + "\n"
+
+	out, err := runCheck(t, doc)
+	if err != nil {
+		t.Fatalf("config check with SQLite overlay failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ok: 1 tools allowlisted") {
+		t.Errorf("expected overlaid tool count in output:\n%s", out)
+	}
+	if !strings.Contains(out, "loaded DB-backed config sections from SQLite:") {
+		t.Errorf("expected SQLite overlay info line in output:\n%s", out)
+	}
+
+	jsonOut, err := runCheck(t, doc, "--json")
+	if err != nil {
+		t.Fatalf("config check --json with SQLite overlay failed: %v\n%s", err, jsonOut)
+	}
+	var got struct {
+		OK   bool     `json:"ok"`
+		Info []string `json:"info"`
+	}
+	if err := json.Unmarshal([]byte(jsonOut), &got); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, jsonOut)
+	}
+	if !got.OK {
+		t.Fatalf("expected ok=true, got %+v", got)
+	}
+	joined := strings.Join(got.Info, "\n")
+	for _, want := range []string{"tools", "engines", "baseline"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected info to mention %q: %v", want, got.Info)
+		}
+	}
+}
+
+func TestConfigCheckStillFailsWithoutDBOrBaseline(t *testing.T) {
+	doc := "server: {base_url: \"http://127.0.0.1:8080\"}\n" +
+		"results_root: /var/tmp/nexus-results\n" +
+		"db: \"\"\n"
+	_, err := runCheck(t, doc)
+	if err == nil || !strings.Contains(err.Error(), "baseline.unit_sha256 is not set") {
+		t.Fatalf("expected missing baseline.unit_sha256 error, got %v", err)
 	}
 }

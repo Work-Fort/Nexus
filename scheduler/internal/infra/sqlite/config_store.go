@@ -7,14 +7,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
+func isNoSuchTable(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no such table")
+}
+
 func (s *Store) listNamedJSON(ctx context.Context, table string) (map[string]json.RawMessage, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT name, payload FROM "+table+" ORDER BY name")
 	if err != nil {
+		if isNoSuchTable(err) {
+			return map[string]json.RawMessage{}, nil
+		}
 		return nil, fmt.Errorf("list %s: %w", table, err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -77,7 +85,7 @@ func (s *Store) DeleteConfigEngine(ctx context.Context, name string) error {
 func (s *Store) GetConfigSection(ctx context.Context, section string) (json.RawMessage, bool, error) {
 	var payload string
 	err := s.db.QueryRowContext(ctx, "SELECT payload FROM config_sections WHERE section = ?", section).Scan(&payload)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || isNoSuchTable(err) {
 		return nil, false, nil
 	}
 	if err != nil {

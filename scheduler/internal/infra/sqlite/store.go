@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"strings"
 	"time"
 
@@ -59,6 +60,26 @@ func Open(path string) (*Store, error) {
 	if _, err := provider.Up(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("run migrations: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// OpenReadOnly opens an existing SQLite database in read-only mode without creating it or
+// running schema migrations.
+func OpenReadOnly(path string) (*Store, error) {
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     path,
+		RawQuery: "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)",
+	}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	return &Store{db: db}, nil
 }

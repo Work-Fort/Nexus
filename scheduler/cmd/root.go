@@ -23,6 +23,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 )
 
@@ -105,6 +106,20 @@ func Mount(root *cobra.Command, version string) *CLI {
 	checkCmd := &cobra.Command{Use: "check", Short: "Check that the scheduler: section has everything the daemon needs", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := c.cfg
+			var dbOverlaid []string
+			if cfg.DB != "" {
+				if st, statErr := os.Stat(cfg.DB); statErr == nil && !st.IsDir() {
+					dbStore, err := sqlite.OpenReadOnly(cfg.DB)
+					if err != nil {
+						return fmt.Errorf("open config db %s: %w", cfg.DB, err)
+					}
+					defer func() { _ = dbStore.Close() }()
+					dbOverlaid, err = config.OverlayDB(cmd.Context(), dbStore, cfg)
+					if err != nil {
+						return fmt.Errorf("load db config: %w", err)
+					}
+				}
+			}
 			if err := cfg.Validate(c.ConfigPath()); err != nil {
 				return err
 			}
@@ -125,6 +140,9 @@ func Mount(root *cobra.Command, version string) *CLI {
 			warnings = append(warnings, buildWarnings(cfg)...)
 			paths := cfg.ResolvedPaths()
 			info := cfg.BothRolesInfo()
+			if len(dbOverlaid) > 0 {
+				info = append(info, fmt.Sprintf("loaded DB-backed config sections from SQLite: %s", strings.Join(dbOverlaid, ", ")))
+			}
 			if cfg.NoModelServer() {
 				info = append(info, "no model server: baseline.manage is false and no engine is configured, so this machine takes builds, leases, holds and tiering moves; a job with steps needs a tool of its own")
 			}

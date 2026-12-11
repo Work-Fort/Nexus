@@ -184,6 +184,96 @@ func hasNonEmptyBaseline(b BaselineConfig) bool {
 		(b.ContainerModels != "" && b.ContainerModels != "/models")
 }
 
+// OverlayDB reads dynamic configuration sections already present in store and overlays them
+// onto cfg without creating or mutating any database entries.
+func OverlayDB(ctx context.Context, store domain.ConfigStore, cfg *Config) (overlaid []string, err error) {
+	if store == nil || cfg == nil {
+		return nil, nil
+	}
+	overlaid, _, _, err = overlayDBSections(ctx, store, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Baseline.Manage == nil && cfg.Baseline.UnitSHA256 == "" && cfg.Server.BaseURL == "" {
+		managed := false
+		cfg.Baseline.Manage = &managed
+	}
+	return overlaid, nil
+}
+
+func overlayDBSections(ctx context.Context, store domain.ConfigStore, cfg *Config) (overlaid []string, hasDBTools, hasDBEngines bool, err error) {
+	if dbTools, err := store.ListConfigTools(ctx); err != nil {
+		return nil, false, false, err
+	} else if len(dbTools) > 0 {
+		tools := make(map[string]Tool, len(dbTools))
+		for name, raw := range dbTools {
+			t, err := ParseToolJSON(raw)
+			if err != nil {
+				return nil, false, false, fmt.Errorf("config db tool %s: %w", name, err)
+			}
+			tools[name] = t
+		}
+		cfg.Tools = tools
+		overlaid = append(overlaid, "tools")
+		hasDBTools = true
+	}
+
+	if dbEngines, err := store.ListConfigEngines(ctx); err != nil {
+		return nil, false, false, err
+	} else if len(dbEngines) > 0 {
+		engines := make(map[string]*EngineConfig, len(dbEngines))
+		for key, raw := range dbEngines {
+			e, err := ParseEngineJSON(key, raw)
+			if err != nil {
+				return nil, false, false, fmt.Errorf("config db engine %s: %w", key, err)
+			}
+			engines[key] = e
+		}
+		cfg.Engines = engines
+		overlaid = append(overlaid, "engines")
+		hasDBEngines = true
+	}
+
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionClusterLinks); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		var links []ClusterPairConfig
+		if err := json.Unmarshal(raw, &links); err != nil {
+			return nil, false, false, fmt.Errorf("config db cluster_links: %w", err)
+		}
+		if cfg.Cluster == nil {
+			cfg.Cluster = &ClusterConfig{}
+		}
+		cfg.Cluster.Links = links
+		overlaid = append(overlaid, domain.ConfigSectionClusterLinks)
+	}
+
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionBaseline); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		var base BaselineConfig
+		if err := json.Unmarshal(raw, &base); err != nil {
+			return nil, false, false, fmt.Errorf("config db baseline: %w", err)
+		}
+		applyBaselineDefaults(&base)
+		cfg.Baseline = base
+		overlaid = append(overlaid, domain.ConfigSectionBaseline)
+	}
+
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionGPUClocks); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		gpuCfg, err := ParseGPUClocksJSON(raw)
+		if err != nil {
+			return nil, false, false, fmt.Errorf("config db gpu_clocks: %w", err)
+		}
+		cfg.GPUClocks = gpuCfg
+		overlaid = append(overlaid, domain.ConfigSectionGPUClocks)
+	}
+
+	return overlaid, hasDBTools, hasDBEngines, nil
+}
+
 // ReconcileDB reconciles config.yaml with SQLite-backed dynamic configuration:
 // DB entries win on restart when present, while YAML entries seed empty DB tables
 // automatically on first boot so existing configs migrate seamlessly.
@@ -192,20 +282,12 @@ func ReconcileDB(ctx context.Context, store domain.ConfigStore, cfg *Config, log
 		return nil, nil, nil
 	}
 
-	if dbTools, err := store.ListConfigTools(ctx); err != nil {
+	overlaid, hasDBTools, hasDBEngines, err := overlayDBSections(ctx, store, cfg)
+	if err != nil {
 		return nil, nil, err
-	} else if len(dbTools) > 0 {
-		tools := make(map[string]Tool, len(dbTools))
-		for name, raw := range dbTools {
-			t, err := ParseToolJSON(raw)
-			if err != nil {
-				return nil, nil, fmt.Errorf("config db tool %s: %w", name, err)
-			}
-			tools[name] = t
-		}
-		cfg.Tools = tools
-		overlaid = append(overlaid, "tools")
-	} else if len(cfg.Tools) > 0 {
+	}
+
+	if !hasDBTools && len(cfg.Tools) > 0 {
 		for name, t := range cfg.Tools {
 			raw, err := json.Marshal(t)
 			if err != nil {
@@ -218,20 +300,7 @@ func ReconcileDB(ctx context.Context, store domain.ConfigStore, cfg *Config, log
 		seeded = append(seeded, "tools")
 	}
 
-	if dbEngines, err := store.ListConfigEngines(ctx); err != nil {
-		return nil, nil, err
-	} else if len(dbEngines) > 0 {
-		engines := make(map[string]*EngineConfig, len(dbEngines))
-		for key, raw := range dbEngines {
-			e, err := ParseEngineJSON(key, raw)
-			if err != nil {
-				return nil, nil, fmt.Errorf("config db engine %s: %w", key, err)
-			}
-			engines[key] = e
-		}
-		cfg.Engines = engines
-		overlaid = append(overlaid, "engines")
-	} else if len(cfg.Engines) > 0 {
+	if !hasDBEngines && len(cfg.Engines) > 0 {
 		for key, e := range cfg.Engines {
 			raw, err := json.Marshal(e)
 			if err != nil {
@@ -244,19 +313,21 @@ func ReconcileDB(ctx context.Context, store domain.ConfigStore, cfg *Config, log
 		seeded = append(seeded, "engines")
 	}
 
-	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionClusterLinks); err != nil {
-		return nil, nil, err
-	} else if ok {
-		var links []ClusterPairConfig
-		if err := json.Unmarshal(raw, &links); err != nil {
-			return nil, nil, fmt.Errorf("config db cluster_links: %w", err)
+	hasDBLinks := false
+	hasDBBaseline := false
+	hasDBGpu := false
+	for _, s := range overlaid {
+		switch s {
+		case domain.ConfigSectionClusterLinks:
+			hasDBLinks = true
+		case domain.ConfigSectionBaseline:
+			hasDBBaseline = true
+		case domain.ConfigSectionGPUClocks:
+			hasDBGpu = true
 		}
-		if cfg.Cluster == nil {
-			cfg.Cluster = &ClusterConfig{}
-		}
-		cfg.Cluster.Links = links
-		overlaid = append(overlaid, domain.ConfigSectionClusterLinks)
-	} else if cfg.Cluster != nil && len(cfg.Cluster.Links) > 0 {
+	}
+
+	if !hasDBLinks && cfg.Cluster != nil && len(cfg.Cluster.Links) > 0 {
 		b, err := json.Marshal(cfg.Cluster.Links)
 		if err != nil {
 			return nil, nil, err
@@ -267,17 +338,7 @@ func ReconcileDB(ctx context.Context, store domain.ConfigStore, cfg *Config, log
 		seeded = append(seeded, domain.ConfigSectionClusterLinks)
 	}
 
-	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionBaseline); err != nil {
-		return nil, nil, err
-	} else if ok {
-		var base BaselineConfig
-		if err := json.Unmarshal(raw, &base); err != nil {
-			return nil, nil, fmt.Errorf("config db baseline: %w", err)
-		}
-		applyBaselineDefaults(&base)
-		cfg.Baseline = base
-		overlaid = append(overlaid, domain.ConfigSectionBaseline)
-	} else if hasNonEmptyBaseline(cfg.Baseline) {
+	if !hasDBBaseline && hasNonEmptyBaseline(cfg.Baseline) {
 		b, err := json.Marshal(cfg.Baseline)
 		if err != nil {
 			return nil, nil, err
@@ -288,16 +349,7 @@ func ReconcileDB(ctx context.Context, store domain.ConfigStore, cfg *Config, log
 		seeded = append(seeded, domain.ConfigSectionBaseline)
 	}
 
-	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionGPUClocks); err != nil {
-		return nil, nil, err
-	} else if ok {
-		gpuCfg, err := ParseGPUClocksJSON(raw)
-		if err != nil {
-			return nil, nil, fmt.Errorf("config db gpu_clocks: %w", err)
-		}
-		cfg.GPUClocks = gpuCfg
-		overlaid = append(overlaid, domain.ConfigSectionGPUClocks)
-	} else if cfg.GPUClocks.Driver != "" && cfg.GPUClocks.Driver != "none" {
+	if !hasDBGpu && cfg.GPUClocks.Driver != "" && cfg.GPUClocks.Driver != "none" {
 		b, err := json.Marshal(cfg.GPUClocks)
 		if err != nil {
 			return nil, nil, err
