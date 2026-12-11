@@ -1,0 +1,870 @@
+// SPDX-License-Identifier: Apache-2.0
+package consensus
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ClusterNodeRecord holds replicated cluster membership and scheduling state for one node.
+type ClusterNodeRecord struct {
+	ID        string            `json:"id"`
+	RaftID    uint64            `json:"raft_id,omitempty"`
+	Addr      string            `json:"addr,omitempty"`
+	Role      NodeRole          `json:"role"`
+	Ephemeral bool              `json:"ephemeral,omitempty"`
+	Labels    map[string]string `json:"labels,omitempty"`
+	Taints    []string          `json:"taints,omitempty"`
+	Cordoned  bool              `json:"cordoned,omitempty"`
+	Draining  bool              `json:"draining,omitempty"`
+	UpdatedAt int64             `json:"updated_at,omitempty"`
+}
+
+// ClusterVMRecord holds replicated cluster-wide VM placement and lifecycle metadata.
+type ClusterVMRecord struct {
+	ID        string          `json:"id"`
+	NodeID    string          `json:"node_id"`
+	Name      string          `json:"name"`
+	State     string          `json:"state"`
+	Image     string          `json:"image,omitempty"`
+	Runtime   string          `json:"runtime,omitempty"`
+	IP        string          `json:"ip,omitempty"`
+	NetworkID string          `json:"network_id,omitempty"`
+	Meta      json.RawMessage `json:"meta,omitempty"`
+	UpdatedAt int64           `json:"updated_at,omitempty"`
+}
+
+// ClusterDriveRecord holds replicated cluster-wide drive ownership and attachment metadata.
+type ClusterDriveRecord struct {
+	ID        string `json:"id"`
+	NodeID    string `json:"node_id"`
+	Name      string `json:"name"`
+	SizeBytes uint64 `json:"size_bytes"`
+	MountPath string `json:"mount_path,omitempty"`
+	VMID      string `json:"vm_id,omitempty"`
+	UpdatedAt int64  `json:"updated_at,omitempty"`
+}
+
+// ClusterConfigRecord holds a replicated cluster configuration section.
+type ClusterConfigRecord struct {
+	Section   string          `json:"section"`
+	Body      json.RawMessage `json:"body"`
+	UpdatedAt int64           `json:"updated_at,omitempty"`
+}
+
+// ClusterJobRecord holds a replicated cluster job coordination record.
+type ClusterJobRecord struct {
+	JobID        string          `json:"job_id"`
+	Status       string          `json:"status"`
+	AssignedNode string          `json:"assigned_node,omitempty"`
+	Payload      json.RawMessage `json:"payload,omitempty"`
+	UpdatedAt    int64           `json:"updated_at,omitempty"`
+}
+
+// ClusterKVRecord holds an arbitrary replicated key/value entry for cluster state (leases, epoch, etc.).
+type ClusterKVRecord struct {
+	Key       string          `json:"key"`
+	Value     json.RawMessage `json:"value"`
+	UpdatedAt int64           `json:"updated_at,omitempty"`
+}
+
+// ClusterStateSnapshot is the deterministic serializable snapshot of all ClusterFSM tables.
+type ClusterStateSnapshot struct {
+	Nodes  []ClusterNodeRecord   `json:"nodes,omitempty"`
+	Jobs   []ClusterJobRecord    `json:"jobs,omitempty"`
+	VMs    []ClusterVMRecord     `json:"vms,omitempty"`
+	Drives []ClusterDriveRecord  `json:"drives,omitempty"`
+	Config []ClusterConfigRecord `json:"config,omitempty"`
+	KV     []ClusterKVRecord     `json:"kv,omitempty"`
+}
+
+// ClusterFSM applies committed Raft coordination commands deterministically to SQLite tables.
+type ClusterFSM struct {
+	mu     sync.RWMutex
+	db     *sql.DB
+	ownsDB bool
+}
+
+const clusterFSMSchema = `
+CREATE TABLE IF NOT EXISTS cluster_nodes (
+	id          TEXT PRIMARY KEY,
+	raft_id     INTEGER NOT NULL DEFAULT 0,
+	addr        TEXT NOT NULL DEFAULT '',
+	role        TEXT NOT NULL DEFAULT 'voter',
+	ephemeral   INTEGER NOT NULL DEFAULT 0,
+	labels_json TEXT NOT NULL DEFAULT '{}',
+	taints_json TEXT NOT NULL DEFAULT '[]',
+	cordoned    INTEGER NOT NULL DEFAULT 0,
+	draining    INTEGER NOT NULL DEFAULT 0,
+	updated_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cluster_jobs (
+	job_id        TEXT PRIMARY KEY,
+	status        TEXT NOT NULL,
+	assigned_node TEXT NOT NULL DEFAULT '',
+	payload_json  TEXT NOT NULL DEFAULT '{}',
+	updated_at    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cluster_vms (
+	id         TEXT PRIMARY KEY,
+	node_id    TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	state      TEXT NOT NULL DEFAULT 'created',
+	image      TEXT NOT NULL DEFAULT '',
+	runtime    TEXT NOT NULL DEFAULT '',
+	ip         TEXT NOT NULL DEFAULT '',
+	network_id TEXT NOT NULL DEFAULT '',
+	meta_json  TEXT NOT NULL DEFAULT '{}',
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cluster_drives (
+	id         TEXT PRIMARY KEY,
+	node_id    TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	mount_path TEXT NOT NULL DEFAULT '',
+	vm_id      TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cluster_config (
+	section    TEXT PRIMARY KEY,
+	body_json  TEXT NOT NULL,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cluster_kv (
+	key        TEXT PRIMARY KEY,
+	value_json TEXT NOT NULL,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);`
+
+// NewClusterFSM initializes ClusterFSM tables on db (opening a private :memory: SQLite DB if nil).
+func NewClusterFSM(db *sql.DB) (*ClusterFSM, error) {
+	owns := false
+	if db == nil {
+		opened, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			return nil, fmt.Errorf("open in-memory cluster fsm sqlite: %w", err)
+		}
+		opened.SetMaxOpenConns(1)
+		db = opened
+		owns = true
+	}
+	if _, err := db.Exec(clusterFSMSchema); err != nil {
+		if owns {
+			_ = db.Close()
+		}
+		return nil, fmt.Errorf("init cluster fsm schema: %w", err)
+	}
+	return &ClusterFSM{db: db, ownsDB: owns}, nil
+}
+
+// Close closes the underlying SQLite connection if owned by this ClusterFSM.
+func (f *ClusterFSM) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ownsDB && f.db != nil {
+		err := f.db.Close()
+		f.db = nil
+		return err
+	}
+	return nil
+}
+
+func nowMillis() int64 { return time.Now().UTC().UnixMilli() }
+
+func rawOrDefault(raw json.RawMessage, def string) string {
+	if len(raw) == 0 {
+		return def
+	}
+	return string(raw)
+}
+
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// Apply decodes cmdBytes deterministically and mutates the replicated SQLite tables.
+func (f *ClusterFSM) Apply(cmdBytes []byte) error {
+	if len(cmdBytes) == 0 {
+		return nil
+	}
+	var cmd CoordinationCommand
+	if err := json.Unmarshal(cmdBytes, &cmd); err != nil {
+		return err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	ts := nowMillis()
+	switch cmd.Op {
+	case OpEnqueueJob:
+		st := cmd.Status
+		if st == "" {
+			st = "pending"
+		}
+		payload := rawOrDefault(cmd.Payload, "{}")
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_jobs(job_id, status, assigned_node, payload_json, updated_at)
+			 VALUES (?, ?, '', ?, ?)
+			 ON CONFLICT(job_id) DO UPDATE SET status=excluded.status, payload_json=excluded.payload_json, updated_at=excluded.updated_at`,
+			cmd.JobID, st, payload, ts,
+		)
+		return err
+
+	case OpAssignJob:
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_jobs(job_id, status, assigned_node, payload_json, updated_at)
+			 VALUES (?, 'assigned', ?, ?, ?)
+			 ON CONFLICT(job_id) DO UPDATE SET
+			   status='assigned',
+			   assigned_node=excluded.assigned_node,
+			   payload_json=CASE WHEN length(?) > 0 THEN ? ELSE cluster_jobs.payload_json END,
+			   updated_at=excluded.updated_at`,
+			cmd.JobID, cmd.NodeID, rawOrDefault(cmd.Payload, "{}"), ts,
+			string(cmd.Payload), string(cmd.Payload),
+		)
+		return err
+
+	case OpCompleteJob:
+		st := cmd.Status
+		if st == "" {
+			st = "done"
+		}
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_jobs(job_id, status, assigned_node, payload_json, updated_at)
+			 VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT(job_id) DO UPDATE SET
+			   status=excluded.status,
+			   assigned_node=CASE WHEN excluded.assigned_node != '' THEN excluded.assigned_node ELSE cluster_jobs.assigned_node END,
+			   payload_json=CASE WHEN length(?) > 0 THEN ? ELSE cluster_jobs.payload_json END,
+			   updated_at=excluded.updated_at`,
+			cmd.JobID, st, cmd.NodeID, rawOrDefault(cmd.Payload, "{}"), ts,
+			string(cmd.Payload), string(cmd.Payload),
+		)
+		return err
+
+	case OpSetTaints:
+		b, err := json.Marshal(cmd.Taints)
+		if err != nil {
+			return err
+		}
+		_, err = f.db.Exec(
+			`INSERT INTO cluster_nodes(id, taints_json, updated_at)
+			 VALUES (?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET taints_json=excluded.taints_json, updated_at=excluded.updated_at`,
+			cmd.NodeID, string(b), ts,
+		)
+		return err
+
+	case OpSetCordon:
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_nodes(id, cordoned, updated_at)
+			 VALUES (?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET cordoned=excluded.cordoned, updated_at=excluded.updated_at`,
+			cmd.NodeID, boolInt(cmd.Cordoned), ts,
+		)
+		return err
+
+	case OpUpsertNode:
+		var rec ClusterNodeRecord
+		if len(cmd.Payload) > 0 {
+			if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
+				return fmt.Errorf("decode node payload: %w", err)
+			}
+		}
+		if rec.ID == "" {
+			rec.ID = cmd.NodeID
+		}
+		if rec.Role == "" {
+			rec.Role = RoleVoter
+		}
+		labelsJSON := "{}"
+		if len(rec.Labels) > 0 {
+			if b, err := json.Marshal(rec.Labels); err == nil {
+				labelsJSON = string(b)
+			}
+		}
+		taintsJSON := "[]"
+		if len(rec.Taints) > 0 {
+			if b, err := json.Marshal(rec.Taints); err == nil {
+				taintsJSON = string(b)
+			}
+		}
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_nodes(id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET
+			   raft_id=excluded.raft_id,
+			   addr=excluded.addr,
+			   role=excluded.role,
+			   ephemeral=excluded.ephemeral,
+			   labels_json=excluded.labels_json,
+			   taints_json=excluded.taints_json,
+			   cordoned=excluded.cordoned,
+			   draining=excluded.draining,
+			   updated_at=excluded.updated_at`,
+			rec.ID, rec.RaftID, rec.Addr, string(rec.Role), boolInt(rec.Ephemeral),
+			labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), ts,
+		)
+		return err
+
+	case OpDeleteNode:
+		id := cmd.NodeID
+		if id == "" {
+			id = cmd.Key
+		}
+		_, err := f.db.Exec("DELETE FROM cluster_nodes WHERE id = ?", id)
+		return err
+
+	case OpUpsertVM:
+		var rec ClusterVMRecord
+		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
+			return fmt.Errorf("decode vm payload: %w", err)
+		}
+		if rec.ID == "" {
+			rec.ID = cmd.Key
+		}
+		if rec.NodeID == "" {
+			rec.NodeID = cmd.NodeID
+		}
+		if rec.State == "" {
+			rec.State = "created"
+		}
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_vms(id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET
+			   node_id=excluded.node_id,
+			   name=excluded.name,
+			   state=excluded.state,
+			   image=excluded.image,
+			   runtime=excluded.runtime,
+			   ip=excluded.ip,
+			   network_id=excluded.network_id,
+			   meta_json=excluded.meta_json,
+			   updated_at=excluded.updated_at`,
+			rec.ID, rec.NodeID, rec.Name, rec.State, rec.Image, rec.Runtime, rec.IP, rec.NetworkID, rawOrDefault(rec.Meta, "{}"), ts,
+		)
+		return err
+
+	case OpDeleteVM:
+		id := cmd.Key
+		if id == "" {
+			id = cmd.JobID
+		}
+		_, err := f.db.Exec("DELETE FROM cluster_vms WHERE id = ?", id)
+		return err
+
+	case OpUpsertDrive:
+		var rec ClusterDriveRecord
+		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
+			return fmt.Errorf("decode drive payload: %w", err)
+		}
+		if rec.ID == "" {
+			rec.ID = cmd.Key
+		}
+		if rec.NodeID == "" {
+			rec.NodeID = cmd.NodeID
+		}
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_drives(id, node_id, name, size_bytes, mount_path, vm_id, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET
+			   node_id=excluded.node_id,
+			   name=excluded.name,
+			   size_bytes=excluded.size_bytes,
+			   mount_path=excluded.mount_path,
+			   vm_id=excluded.vm_id,
+			   updated_at=excluded.updated_at`,
+			rec.ID, rec.NodeID, rec.Name, rec.SizeBytes, rec.MountPath, rec.VMID, ts,
+		)
+		return err
+
+	case OpDeleteDrive:
+		_, err := f.db.Exec("DELETE FROM cluster_drives WHERE id = ?", cmd.Key)
+		return err
+
+	case OpSetConfig:
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_config(section, body_json, updated_at)
+			 VALUES (?, ?, ?)
+			 ON CONFLICT(section) DO UPDATE SET body_json=excluded.body_json, updated_at=excluded.updated_at`,
+			cmd.Key, rawOrDefault(cmd.Payload, "{}"), ts,
+		)
+		return err
+
+	case OpSetKV:
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_kv(key, value_json, updated_at)
+			 VALUES (?, ?, ?)
+			 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
+			cmd.Key, rawOrDefault(cmd.Payload, "null"), ts,
+		)
+		return err
+
+	case OpDeleteKV:
+		_, err := f.db.Exec("DELETE FROM cluster_kv WHERE key = ?", cmd.Key)
+		return err
+
+	default:
+		return fmt.Errorf("unknown coordination op %q", cmd.Op)
+	}
+}
+
+// Snapshot serializes all ClusterFSM SQLite tables deterministically as JSON.
+func (f *ClusterFSM) Snapshot() ([]byte, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	snap, err := f.snapshotLocked()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(snap)
+}
+
+// SnapshotState returns the structured ClusterStateSnapshot for inspection or API handlers.
+func (f *ClusterFSM) SnapshotState() (ClusterStateSnapshot, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.snapshotLocked()
+}
+
+func (f *ClusterFSM) snapshotLocked() (ClusterStateSnapshot, error) {
+	var snap ClusterStateSnapshot
+	var err error
+	if snap.Nodes, err = f.nodesLocked(); err != nil {
+		return snap, err
+	}
+	if snap.Jobs, err = f.jobsLocked(); err != nil {
+		return snap, err
+	}
+	if snap.VMs, err = f.vmsLocked(""); err != nil {
+		return snap, err
+	}
+	if snap.Drives, err = f.drivesLocked(""); err != nil {
+		return snap, err
+	}
+	if snap.Config, err = f.allConfigLocked(); err != nil {
+		return snap, err
+	}
+	if snap.KV, err = f.allKVLocked(); err != nil {
+		return snap, err
+	}
+	return snap, nil
+}
+
+// Restore replaces all ClusterFSM SQLite tables atomically from a serialized ClusterStateSnapshot.
+func (f *ClusterFSM) Restore(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	var snap ClusterStateSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return fmt.Errorf("decode cluster snapshot: %w", err)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	tx, err := f.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_config", "cluster_kv"} {
+		if _, err := tx.Exec("DELETE FROM " + tbl); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.Nodes {
+		labelsJSON := "{}"
+		if len(rec.Labels) > 0 {
+			b, _ := json.Marshal(rec.Labels)
+			labelsJSON = string(b)
+		}
+		taintsJSON := "[]"
+		if len(rec.Taints) > 0 {
+			b, _ := json.Marshal(rec.Taints)
+			taintsJSON = string(b)
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_nodes(id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rec.ID, rec.RaftID, rec.Addr, string(rec.Role), boolInt(rec.Ephemeral),
+			labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.Jobs {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_jobs(job_id, status, assigned_node, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			rec.JobID, rec.Status, rec.AssignedNode, rawOrDefault(rec.Payload, "{}"), rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.VMs {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_vms(id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rec.ID, rec.NodeID, rec.Name, rec.State, rec.Image, rec.Runtime, rec.IP, rec.NetworkID, rawOrDefault(rec.Meta, "{}"), rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.Drives {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_drives(id, node_id, name, size_bytes, mount_path, vm_id, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			rec.ID, rec.NodeID, rec.Name, rec.SizeBytes, rec.MountPath, rec.VMID, rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.Config {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_config(section, body_json, updated_at) VALUES (?, ?, ?)`,
+			rec.Section, rawOrDefault(rec.Body, "{}"), rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.KV {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_kv(key, value_json, updated_at) VALUES (?, ?, ?)`,
+			rec.Key, rawOrDefault(rec.Value, "null"), rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// Nodes returns all registered cluster nodes sorted by id.
+func (f *ClusterFSM) Nodes() ([]ClusterNodeRecord, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.nodesLocked()
+}
+
+func (f *ClusterFSM) nodesLocked() ([]ClusterNodeRecord, error) {
+	rows, err := f.db.Query(
+		`SELECT id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at
+		 FROM cluster_nodes ORDER BY id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterNodeRecord
+	for rows.Next() {
+		rec, err := scanClusterNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// Node returns one node record by id.
+func (f *ClusterFSM) Node(id string) (ClusterNodeRecord, bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	row := f.db.QueryRow(
+		`SELECT id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at
+		 FROM cluster_nodes WHERE id = ?`,
+		id,
+	)
+	rec, err := scanClusterNode(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClusterNodeRecord{}, false, nil
+	}
+	if err != nil {
+		return ClusterNodeRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+func scanClusterNode(sc interface{ Scan(...any) error }) (ClusterNodeRecord, error) {
+	var rec ClusterNodeRecord
+	var ephem, cordoned, draining int64
+	var roleStr, labelsStr, taintsStr string
+	if err := sc.Scan(&rec.ID, &rec.RaftID, &rec.Addr, &roleStr, &ephem, &labelsStr, &taintsStr, &cordoned, &draining, &rec.UpdatedAt); err != nil {
+		return ClusterNodeRecord{}, err
+	}
+	rec.Role = NodeRole(roleStr)
+	rec.Ephemeral = ephem != 0
+	rec.Cordoned = cordoned != 0
+	rec.Draining = draining != 0
+	if labelsStr != "" && labelsStr != "{}" {
+		_ = json.Unmarshal([]byte(labelsStr), &rec.Labels)
+	}
+	if taintsStr != "" && taintsStr != "[]" {
+		_ = json.Unmarshal([]byte(taintsStr), &rec.Taints)
+	}
+	return rec, nil
+}
+
+// IsCordoned reports whether nodeID is marked cordoned in cluster_nodes.
+func (f *ClusterFSM) IsCordoned(nodeID string) bool {
+	rec, ok, err := f.Node(nodeID)
+	return err == nil && ok && rec.Cordoned
+}
+
+// NodeTaints returns replicated taints for nodeID.
+func (f *ClusterFSM) NodeTaints(nodeID string) []string {
+	rec, ok, err := f.Node(nodeID)
+	if err != nil || !ok {
+		return nil
+	}
+	return append([]string(nil), rec.Taints...)
+}
+
+// Jobs returns all replicated job coordination records ordered by job_id.
+func (f *ClusterFSM) Jobs() ([]ClusterJobRecord, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.jobsLocked()
+}
+
+func (f *ClusterFSM) jobsLocked() ([]ClusterJobRecord, error) {
+	rows, err := f.db.Query(
+		`SELECT job_id, status, assigned_node, payload_json, updated_at FROM cluster_jobs ORDER BY job_id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterJobRecord
+	for rows.Next() {
+		var rec ClusterJobRecord
+		var payload string
+		if err := rows.Scan(&rec.JobID, &rec.Status, &rec.AssignedNode, &payload, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if payload != "" {
+			rec.Payload = json.RawMessage(payload)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// Job returns a single replicated job coordination record.
+func (f *ClusterFSM) Job(jobID string) (JobCoordRecord, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var rec JobCoordRecord
+	err := f.db.QueryRow(`SELECT job_id, status, assigned_node FROM cluster_jobs WHERE job_id = ?`, jobID).
+		Scan(&rec.JobID, &rec.Status, &rec.AssignedNode)
+	if err != nil {
+		return JobCoordRecord{}, false
+	}
+	return rec, true
+}
+
+// VMs returns replicated VMs (filtered by nodeID when non-empty).
+func (f *ClusterFSM) VMs(nodeID string) ([]ClusterVMRecord, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.vmsLocked(nodeID)
+}
+
+func (f *ClusterFSM) vmsLocked(nodeID string) ([]ClusterVMRecord, error) {
+	query := `SELECT id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at FROM cluster_vms`
+	var args []any
+	if nodeID != "" {
+		query += ` WHERE node_id = ?`
+		args = append(args, nodeID)
+	}
+	query += ` ORDER BY id ASC`
+	rows, err := f.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterVMRecord
+	for rows.Next() {
+		var rec ClusterVMRecord
+		var meta string
+		if err := rows.Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.State, &rec.Image, &rec.Runtime, &rec.IP, &rec.NetworkID, &meta, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if meta != "" {
+			rec.Meta = json.RawMessage(meta)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// VM returns one replicated VM record by id.
+func (f *ClusterFSM) VM(id string) (ClusterVMRecord, bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var rec ClusterVMRecord
+	var meta string
+	err := f.db.QueryRow(
+		`SELECT id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at FROM cluster_vms WHERE id = ?`,
+		id,
+	).Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.State, &rec.Image, &rec.Runtime, &rec.IP, &rec.NetworkID, &meta, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClusterVMRecord{}, false, nil
+	}
+	if err != nil {
+		return ClusterVMRecord{}, false, err
+	}
+	if meta != "" {
+		rec.Meta = json.RawMessage(meta)
+	}
+	return rec, true, nil
+}
+
+// Drives returns replicated drives (filtered by nodeID when non-empty).
+func (f *ClusterFSM) Drives(nodeID string) ([]ClusterDriveRecord, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.drivesLocked(nodeID)
+}
+
+func (f *ClusterFSM) drivesLocked(nodeID string) ([]ClusterDriveRecord, error) {
+	query := `SELECT id, node_id, name, size_bytes, mount_path, vm_id, updated_at FROM cluster_drives`
+	var args []any
+	if nodeID != "" {
+		query += ` WHERE node_id = ?`
+		args = append(args, nodeID)
+	}
+	query += ` ORDER BY id ASC`
+	rows, err := f.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterDriveRecord
+	for rows.Next() {
+		var rec ClusterDriveRecord
+		if err := rows.Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.SizeBytes, &rec.MountPath, &rec.VMID, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// Drive returns one replicated drive record by id.
+func (f *ClusterFSM) Drive(id string) (ClusterDriveRecord, bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var rec ClusterDriveRecord
+	err := f.db.QueryRow(
+		`SELECT id, node_id, name, size_bytes, mount_path, vm_id, updated_at FROM cluster_drives WHERE id = ?`,
+		id,
+	).Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.SizeBytes, &rec.MountPath, &rec.VMID, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClusterDriveRecord{}, false, nil
+	}
+	if err != nil {
+		return ClusterDriveRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+// ConfigSection returns one replicated configuration section.
+func (f *ClusterFSM) ConfigSection(section string) (ClusterConfigRecord, bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var rec ClusterConfigRecord
+	var body string
+	err := f.db.QueryRow(`SELECT section, body_json, updated_at FROM cluster_config WHERE section = ?`, section).
+		Scan(&rec.Section, &body, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClusterConfigRecord{}, false, nil
+	}
+	if err != nil {
+		return ClusterConfigRecord{}, false, err
+	}
+	rec.Body = json.RawMessage(body)
+	return rec, true, nil
+}
+
+// AllConfig returns all replicated configuration sections ordered by section name.
+func (f *ClusterFSM) AllConfig() ([]ClusterConfigRecord, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.allConfigLocked()
+}
+
+func (f *ClusterFSM) allConfigLocked() ([]ClusterConfigRecord, error) {
+	rows, err := f.db.Query(`SELECT section, body_json, updated_at FROM cluster_config ORDER BY section ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterConfigRecord
+	for rows.Next() {
+		var rec ClusterConfigRecord
+		var body string
+		if err := rows.Scan(&rec.Section, &body, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		rec.Body = json.RawMessage(body)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// KV returns one replicated key/value entry.
+func (f *ClusterFSM) KV(key string) (json.RawMessage, bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var raw string
+	err := f.db.QueryRow(`SELECT value_json FROM cluster_kv WHERE key = ?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return json.RawMessage(raw), true, nil
+}
+
+func (f *ClusterFSM) allKVLocked() ([]ClusterKVRecord, error) {
+	rows, err := f.db.Query(`SELECT key, value_json, updated_at FROM cluster_kv ORDER BY key ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterKVRecord
+	for rows.Next() {
+		var rec ClusterKVRecord
+		var raw string
+		if err := rows.Scan(&rec.Key, &raw, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		rec.Value = json.RawMessage(raw)
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, rows.Err()
+}

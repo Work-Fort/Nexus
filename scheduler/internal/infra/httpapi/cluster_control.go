@@ -35,6 +35,9 @@ func RegisterClusterControl(
 	mux.HandleFunc("POST /v1/node/cordon", cc.setCordon)
 	mux.HandleFunc("POST /v1/node/drain", cc.drain)
 	mux.HandleFunc("GET /v1/cluster/consensus", cc.consensusStatus)
+	mux.HandleFunc("GET /v1/cluster/state", cc.clusterState)
+	mux.HandleFunc("POST /v1/cluster/members", cc.addMember)
+	mux.HandleFunc("DELETE /v1/cluster/members/{id}", cc.removeMember)
 	mux.HandleFunc("POST /v1/cluster/schedule-preview", cc.schedulePreview)
 	mux.HandleFunc("GET /v1/rdma/ports", cc.rdmaPorts)
 	mux.HandleFunc("POST /v1/rdma/gangs", cc.startGang)
@@ -135,6 +138,38 @@ func (a *clusterControlAPI) drain(rw http.ResponseWriter, r *http.Request) {
 
 func (a *clusterControlAPI) consensusStatus(rw http.ResponseWriter, _ *http.Request) {
 	writeJSON(rw, http.StatusOK, a.svc.ConsensusStatus())
+}
+
+func (a *clusterControlAPI) clusterState(rw http.ResponseWriter, _ *http.Request) {
+	snap, err := a.svc.ClusterState()
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, snap)
+}
+
+func (a *clusterControlAPI) addMember(rw http.ResponseWriter, r *http.Request) {
+	var body consensus.PeerConfig
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid cluster member payload", err.Error())
+		return
+	}
+	peers, err := a.svc.AddClusterMember(r.Context(), body)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"members": peers})
+}
+
+func (a *clusterControlAPI) removeMember(rw http.ResponseWriter, r *http.Request) {
+	peers, err := a.svc.RemoveClusterMember(r.Context(), r.PathValue("id"))
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"members": peers})
 }
 
 func (a *clusterControlAPI) schedulePreview(rw http.ResponseWriter, r *http.Request) {
@@ -371,6 +406,8 @@ func (a *clusterControlAPI) nfsUnmount(rw http.ResponseWriter, r *http.Request) 
 
 func controlError(rw http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, consensus.ErrNotLeader):
+		problem(rw, http.StatusConflict, "not cluster leader", err.Error())
 	case errors.Is(err, rootdomain.ErrValidation):
 		problem(rw, http.StatusUnprocessableEntity, "validation error", err.Error())
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, rootdomain.ErrNotFound):

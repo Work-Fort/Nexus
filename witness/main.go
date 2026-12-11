@@ -81,18 +81,19 @@ func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.H
 	if err != nil {
 		return nil, nil, err
 	}
-	var statePath string
+	var dbPath string
 	if dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return nil, nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
 		}
-		statePath = filepath.Join(dataDir, "raft-witness-state.json")
+		dbPath = filepath.Join(dataDir, "raft-witness.db")
 	}
 	node, err := consensus.NewRaftNode(consensus.RaftConfig{
-		ID:        id,
-		Role:      consensus.RoleWitness,
-		Peers:     peers,
-		StatePath: statePath,
+		ID:            id,
+		Role:          consensus.RoleWitness,
+		Peers:         peers,
+		DBPath:        dbPath,
+		UseClusterFSM: true,
 		Transport: &consensus.HTTPTransport{
 			Client: &http.Client{
 				Timeout:   5 * time.Second,
@@ -129,6 +130,7 @@ func main() {
 		log.Error("init nexus-witness", "err", err)
 		os.Exit(1)
 	}
+	defer func() { _ = node.Close() }()
 
 	srv := &http.Server{
 		Addr:              *listen,

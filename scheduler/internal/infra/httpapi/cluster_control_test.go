@@ -179,3 +179,96 @@ func respStatus(r *http.Response) int {
 	}
 	return r.StatusCode
 }
+
+func TestClusterStateAndMembersEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	base, sha := testkit.Baseline(t)
+	if err := os.WriteFile(filepath.Join(dir, "gufo.container"), []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mach, err := machine.NewFake(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rn, err := consensus.NewRaftNode(consensus.RaftConfig{
+		ID:            "lead",
+		Role:          consensus.RoleVoter,
+		Peers:         []consensus.PeerConfig{{ID: "lead", Addr: "http://127.0.0.1:8377", Role: consensus.RoleVoter}},
+		DBPath:        filepath.Join(dir, "raft.db"),
+		UseClusterFSM: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rn.Close() })
+
+	svc, _ := service.New(service.Config{
+		MachineName:   "lead",
+		Policy:        testkit.Policy(1),
+		BaselineSHA:   sha,
+		BaselineSlots: 4,
+		BaselineNCtx:  204800,
+		ResultsRoot:   dir,
+		IdlePoll:      time.Second,
+	}, service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler), Raft: rn})
+
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControl(mux, svc, rn, nil, nil)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Calling add member before election returns 409 Conflict (not cluster leader).
+	resp, err := http.Post(srv.URL+"/v1/cluster/members", "application/json", strings.NewReader(`{"id":"n2","addr":"http://127.0.0.1:8388","role":"non_voter"}`))
+	if err != nil || resp.StatusCode != http.StatusConflict {
+		t.Fatalf("POST /v1/cluster/members before election: status=%v err=%v", respStatus(resp), err)
+	}
+	_ = resp.Body.Close()
+
+	// Elect lead and add/remove a learner through the HTTP API.
+	won, err := rn.StartElection(context.Background())
+	if err != nil || !won {
+		t.Fatalf("StartElection = (%v, %v)", won, err)
+	}
+	if _, err := rn.Propose(context.Background(), consensus.CoordinationCommand{Op: consensus.OpSetCordon, NodeID: "lead", Cordoned: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err = http.Get(srv.URL + "/v1/cluster/state")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/cluster/state: status=%v err=%v", respStatus(resp), err)
+	}
+	var state consensus.ClusterStateSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if len(state.Nodes) != 1 || state.Nodes[0].ID != "lead" || !state.Nodes[0].Cordoned {
+		t.Fatalf("unexpected /v1/cluster/state: %+v", state)
+	}
+
+	resp, err = http.Post(srv.URL+"/v1/cluster/members", "application/json", strings.NewReader(`{"id":"n2","addr":"http://127.0.0.1:8388","role":"non_voter"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/cluster/members on leader: status=%v err=%v", respStatus(resp), err)
+	}
+	_ = resp.Body.Close()
+	if len(rn.Peers()) != 2 {
+		t.Fatalf("expected 2 peers after POST /v1/cluster/members, got %+v", rn.Peers())
+	}
+
+	delReq, _ := http.NewRequestWithContext(context.Background(), http.MethodDelete, srv.URL+"/v1/cluster/members/n2", nil)
+	resp, err = http.DefaultClient.Do(delReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /v1/cluster/members/n2: status=%v err=%v", respStatus(resp), err)
+	}
+	_ = resp.Body.Close()
+	if len(rn.Peers()) != 1 {
+		t.Fatalf("expected 1 peer after DELETE /v1/cluster/members/n2, got %+v", rn.Peers())
+	}
+}

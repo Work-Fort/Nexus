@@ -329,6 +329,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil {
 		return err
 	}
+	if raftNode != nil {
+		defer func() { _ = raftNode.Close() }()
+	}
 	if vipMgr != nil {
 		defer func() {
 			releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -727,9 +730,9 @@ func initConsensus(cfg *config.Config, log *slog.Logger) (*consensus.RaftNode, *
 	if len(peers) == 0 {
 		peers = append(peers, consensus.PeerConfig{ID: nodeID, Role: role})
 	}
-	statePath := ""
+	dbPath := ""
 	if cc.StateDir != "" {
-		statePath = filepath.Join(cc.StateDir, "raft-state.json")
+		dbPath = filepath.Join(cc.StateDir, "raft.db")
 	}
 
 	var vipMgr *consensus.VIPManager
@@ -753,9 +756,9 @@ func initConsensus(cfg *config.Config, log *slog.Logger) (*consensus.RaftNode, *
 		ID:                 nodeID,
 		Role:               role,
 		Peers:              peers,
-		StatePath:          statePath,
+		DBPath:             dbPath,
 		Transport:          &consensus.HTTPTransport{},
-		FSM:                consensus.NewCoordinationFSM(),
+		UseClusterFSM:      true,
 		OnLeadershipChange: onLead,
 	})
 	if err != nil {

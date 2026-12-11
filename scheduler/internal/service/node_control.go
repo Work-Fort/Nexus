@@ -590,3 +590,68 @@ func (s *Service) UnmountNFS(ctx context.Context, name string, lazy bool) error 
 	nc.mu.RUnlock()
 	return nc.nfsmgr.UnmountAll(ctx, specs, lazy)
 }
+
+// ClusterState returns the replicated ClusterFSM SQLite snapshot when Raft consensus is enabled.
+func (s *Service) ClusterState() (consensus.ClusterStateSnapshot, error) {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	raftNode := nc.raft
+	nc.mu.RUnlock()
+	if raftNode == nil || raftNode.ClusterFSM() == nil {
+		return consensus.ClusterStateSnapshot{}, nil
+	}
+	return raftNode.ClusterFSM().SnapshotState()
+}
+
+// AddClusterMember dynamically adds or promotes a Raft member on the current cluster leader.
+func (s *Service) AddClusterMember(ctx context.Context, peer consensus.PeerConfig) ([]consensus.PeerConfig, error) {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	raftNode := nc.raft
+	nc.mu.RUnlock()
+	if raftNode == nil {
+		return nil, fmt.Errorf("consensus is not enabled: %w", rootdomain.ErrValidation)
+	}
+	peer.ID = strings.TrimSpace(peer.ID)
+	peer.Addr = strings.TrimRight(strings.TrimSpace(peer.Addr), "/")
+	if peer.ID == "" || peer.Addr == "" {
+		return nil, fmt.Errorf("id and addr are required: %w", rootdomain.ErrValidation)
+	}
+	if peer.Role == "" {
+		peer.Role = consensus.RoleVoter
+	}
+	switch peer.Role {
+	case consensus.RoleVoter, consensus.RoleWitness, consensus.RoleNonVoter:
+	default:
+		return nil, fmt.Errorf("invalid role %q: %w", peer.Role, rootdomain.ErrValidation)
+	}
+	var err error
+	if peer.Role == consensus.RoleNonVoter {
+		err = raftNode.AddLearner(ctx, peer)
+	} else {
+		err = raftNode.AddVoter(ctx, peer)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return raftNode.Peers(), nil
+}
+
+// RemoveClusterMember dynamically removes a Raft member on the current cluster leader.
+func (s *Service) RemoveClusterMember(ctx context.Context, id string) ([]consensus.PeerConfig, error) {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	raftNode := nc.raft
+	nc.mu.RUnlock()
+	if raftNode == nil {
+		return nil, fmt.Errorf("consensus is not enabled: %w", rootdomain.ErrValidation)
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("member id is required: %w", rootdomain.ErrValidation)
+	}
+	if err := raftNode.RemoveNode(ctx, id); err != nil {
+		return nil, err
+	}
+	return raftNode.Peers(), nil
+}
