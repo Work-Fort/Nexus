@@ -10,6 +10,8 @@ on:
       - 'amdgpu-clocks/**'
       - '.mise/tasks/amdgpu-clocks/**'
       - '.github/workflows/*amdgpu-clocks*'
+      - 'witness/**'
+      - '.github/workflows/*witness*'
 
 permissions:
   contents: write

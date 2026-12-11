@@ -15,6 +15,6 @@ go build -o build/nexus-cni-exec ./cmd/nexus-cni-exec/
 go build -o build/nexus-quota ./cmd/nexus-quota/
 go build -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -o build/nexus-dns ./cmd/nexus-dns/
-go build -o build/nexus-witness ./cmd/nexus-witness/
+go build -o build/nexus-witness ./witness
 go build -o build/nexus-dtlto-distributor ./cmd/nexus-dtlto-distributor/
 echo "✓ Debug build complete"

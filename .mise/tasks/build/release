@@ -19,7 +19,7 @@ go build -trimpath -ldflags="-s -w" -o build/nexus-cni-exec ./cmd/nexus-cni-exec
 go build -trimpath -ldflags="-s -w" -o build/nexus-quota ./cmd/nexus-quota/
 go build -trimpath -ldflags="-s -w" -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -trimpath -ldflags="-s -w" -o build/nexus-dns ./cmd/nexus-dns/
-go build -trimpath -ldflags="-s -w" -o build/nexus-witness ./cmd/nexus-witness/
+go build -trimpath -ldflags="-s -w" -o build/nexus-witness ./witness
 go build -trimpath -ldflags="-s -w" -o build/nexus-dtlto-distributor ./cmd/nexus-dtlto-distributor/
 
 # nexus and nexus-witness must not depend on any shared library
