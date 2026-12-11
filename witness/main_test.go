@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"go.etcd.io/raft/v3/raftpb"
@@ -56,5 +57,36 @@ func TestWitnessServer_VotesAndCannotLead(t *testing.T) {
 	_ = mResp.Body.Close()
 	if mResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("witness /v1/raft/msg status = %d, want 204", mResp.StatusCode)
+	}
+}
+
+func TestWitnessEnvAndParsePeers(t *testing.T) {
+	t.Setenv("NEXUS_WITNESS_ID", "w-env")
+	t.Setenv("NEXUS_WITNESS_TICK_MS", "250")
+	if got := envOr("NEXUS_WITNESS_ID", "witness"); got != "w-env" {
+		t.Fatalf("envOr = %q, want w-env", got)
+	}
+	if got := envOr("NEXUS_WITNESS_MISSING", "fallback"); got != "fallback" {
+		t.Fatalf("envOr fallback = %q, want fallback", got)
+	}
+	if got := envIntOr("NEXUS_WITNESS_TICK_MS", 100); got != 250 {
+		t.Fatalf("envIntOr = %d, want 250", got)
+	}
+	t.Setenv("NEXUS_WITNESS_TICK_MS", "-5")
+	if got := envIntOr("NEXUS_WITNESS_TICK_MS", 100); got != 100 {
+		t.Fatalf("envIntOr negative = %d, want 100", got)
+	}
+
+	peers, err := parsePeers("n1=http://10.0.0.1:8377/=voter,n2=http://10.0.0.2:8377")
+	if err != nil {
+		t.Fatalf("parsePeers: %v", err)
+	}
+	if len(peers) != 2 || peers[0].Addr != "http://10.0.0.1:8377" || peers[1].Role != consensus.RoleVoter {
+		t.Fatalf("unexpected peers: %+v", peers)
+	}
+
+	nestedDir := filepath.Join(t.TempDir(), "sub", "witness")
+	if _, _, err := newWitnessServer("w-dir", nestedDir, "n1=http://10.0.0.1:8377=voter"); err != nil {
+		t.Fatalf("newWitnessServer nested dir: %v", err)
 	}
 }

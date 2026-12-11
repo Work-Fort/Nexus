@@ -14,12 +14,35 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 )
+
+// Version is overridden at link time via -ldflags "-X main.Version=...".
+var Version = "dev"
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
 
 func parsePeers(raw string) ([]consensus.PeerConfig, error) {
 	if strings.TrimSpace(raw) == "" {
@@ -46,7 +69,7 @@ func parsePeers(raw string) ([]consensus.PeerConfig, error) {
 		}
 		out = append(out, consensus.PeerConfig{
 			ID:   strings.TrimSpace(parts[0]),
-			Addr: strings.TrimSpace(parts[1]),
+			Addr: strings.TrimRight(strings.TrimSpace(parts[1]), "/"),
 			Role: role,
 		})
 	}
@@ -60,6 +83,9 @@ func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.H
 	}
 	var statePath string
 	if dataDir != "" {
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			return nil, nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
+		}
 		statePath = filepath.Join(dataDir, "raft-witness-state.json")
 	}
 	node, err := consensus.NewRaftNode(consensus.RaftConfig{
@@ -67,7 +93,12 @@ func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.H
 		Role:      consensus.RoleWitness,
 		Peers:     peers,
 		StatePath: statePath,
-		Transport: &consensus.HTTPTransport{},
+		Transport: &consensus.HTTPTransport{
+			Client: &http.Client{
+				Timeout:   5 * time.Second,
+				Transport: &http.Transport{},
+			},
+		},
 	})
 	if err != nil {
 		return nil, nil, err
@@ -76,11 +107,21 @@ func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.H
 }
 
 func main() {
-	id := flag.String("id", "witness", "Witness node identifier")
-	listen := flag.String("listen", "0.0.0.0:8379", "HTTP listen address")
-	dataDir := flag.String("data-dir", "/var/lib/nexus-witness", "Raft state directory")
-	peersRaw := flag.String("peers", "", "Comma-separated id=http://host:port[=role] entries")
+	id := flag.String("id", envOr("NEXUS_WITNESS_ID", "witness"), "Witness node identifier (env: NEXUS_WITNESS_ID)")
+	listen := flag.String("listen", envOr("NEXUS_WITNESS_LISTEN", "0.0.0.0:8379"), "HTTP listen address (env: NEXUS_WITNESS_LISTEN)")
+	dataDir := flag.String("data-dir", envOr("NEXUS_WITNESS_DATA_DIR", "/var/lib/nexus-witness"), "Raft state directory (env: NEXUS_WITNESS_DATA_DIR)")
+	peersRaw := flag.String("peers", envOr("NEXUS_WITNESS_PEERS", ""), "Comma-separated id=http://host:port[=role] entries (env: NEXUS_WITNESS_PEERS)")
+	tickMS := flag.Int("tick-ms", envIntOr("NEXUS_WITNESS_TICK_MS", 100), "Raft tick interval in milliseconds (env: NEXUS_WITNESS_TICK_MS)")
+	showVersion := flag.Bool("version", false, "Print nexus-witness version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("nexus-witness %s\n", Version)
+		return
+	}
+	if *tickMS <= 0 {
+		*tickMS = 100
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	node, handler, err := newWitnessServer(*id, *dataDir, *peersRaw)
@@ -99,7 +140,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond)
+		ticker := time.NewTicker(time.Duration(*tickMS) * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
@@ -118,7 +159,7 @@ func main() {
 		_ = srv.Shutdown(shCtx)
 	}()
 
-	log.Info("starting nexus-witness", "id", *id, "listen", *listen, "role", consensus.RoleWitness)
+	log.Info("starting nexus-witness", "version", Version, "id", *id, "listen", *listen, "role", consensus.RoleWitness, "tick_ms", *tickMS)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("nexus-witness server failed", "err", err)
 		os.Exit(1)

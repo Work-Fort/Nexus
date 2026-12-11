@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release Witness
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'witness/**'
+      - 'internal/infra/consensus/**'
+      - '.github/workflows/release-witness.yaml'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  test:
+    name: Vet & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@v4
+      - run: |
+          go vet ./witness/... ./internal/infra/consensus/...
+          go test -race -count=1 ./witness/... ./internal/infra/consensus/...
+
+  tag:
+    name: Create Witness Version Tag
+    runs-on: ubuntu-latest
+    needs: test
+    outputs:
+      new_tag: ${{ steps.tag_version.outputs.new_tag }}
+      changelog: ${{ steps.tag_version.outputs.changelog }}
+      should_release: ${{ steps.check_tag.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Resolve baseline tag
+        id: baseline
+        run: |
+          if [ -z "$(git tag -l 'witness-v*')" ]; then
+            echo "previous_tag=v0.12.0" >> "$GITHUB_OUTPUT"
+            echo "previous_version=0.0.0" >> "$GITHUB_OUTPUT"
+          else
+            echo "previous_tag=" >> "$GITHUB_OUTPUT"
+            echo "previous_version=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bump version and create tag
+        id: tag_version
+        uses: mathieudutour/github-tag-action@v7
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          default_bump: false
+          release_branches: ^master$
+          tag_prefix: witness-v
+          path_filter: witness,internal/infra/consensus
+          previous_tag: ${{ steps.baseline.outputs.previous_tag }}
+          previous_version: ${{ steps.baseline.outputs.previous_version }}
+
+      - name: Check if new tag was created
+        id: check_tag
+        run: |
+          if [ -n "${{ steps.tag_version.outputs.new_tag }}" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-publish:
+    name: Build Binaries, GHCR Image & Release
+    runs-on: ubuntu-latest
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+
+      - uses: jdx/mise-action@v4
+
+      - name: Build static multi-arch binaries and release archives
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          CGO_ENABLED: '0'
+          GOOS: linux
+        run: |
+          mkdir -p artifacts
+          for arch in amd64 arm64; do
+            dir="build/witness/linux-${arch}"
+            pkg="nexus-witness-linux-${arch}"
+            mkdir -p "$dir" "$pkg"
+            GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.Version=${TAG}" -o "${dir}/nexus-witness" ./witness
+            cp "${dir}/nexus-witness" "${pkg}/nexus-witness"
+            tar cf - "$pkg" | xz -9 > "artifacts/${pkg}.tar.xz"
+            (cd artifacts && sha256sum "${pkg}.tar.xz" >> SHA256SUMS)
+            rm -rf "$pkg"
+          done
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image metadata
+        id: meta
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          VERSION="${TAG#witness-v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push multi-arch GHCR image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: build/witness
+          file: witness/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/work-fort/nexus-witness:${{ steps.meta.outputs.version }}
+            ghcr.io/work-fort/nexus-witness:v${{ steps.meta.outputs.version }}
+            ghcr.io/work-fort/nexus-witness:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/Work-Fort/Nexus
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+
+      - name: Prepare release notes
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          CHANGELOG: ${{ needs.tag.outputs.changelog }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          VERSION="${TAG#witness-v}"
+          cat > release-notes.md <<EOF
+          # nexus-witness v${VERSION}
+
+          ${CHANGELOG}
+
+          ### Container Image (GHCR)
+          \`\`\`bash
+          docker pull ghcr.io/work-fort/nexus-witness:${VERSION}
+          docker pull ghcr.io/work-fort/nexus-witness:latest
+          \`\`\`
+          Digest: \`${DIGEST}\`
+
+          \`\`\`bash
+          docker run -d --name nexus-witness --restart unless-stopped \\
+            -p 8379:8379 \\
+            -v nexus-witness-data:/var/lib/nexus-witness \\
+            -e NEXUS_WITNESS_ID=witness \\
+            -e NEXUS_WITNESS_PEERS="node1=http://10.0.0.1:8377=voter,node2=http://10.0.0.2:8377=voter" \\
+            ghcr.io/work-fort/nexus-witness:${VERSION}
+          \`\`\`
+          EOF
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.tag.outputs.new_tag }}
+          name: Release ${{ needs.tag.outputs.new_tag }}
+          body_path: release-notes.md
+          files: artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
