@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
@@ -169,6 +170,9 @@ func ReceiveHandler(allowedRoots []string, recvFn func(ctx context.Context, dest
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
 		if err := recvFn(r.Context(), cleanDest, r.Body); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

@@ -83,7 +83,7 @@ func main() {
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	_, handler, err := newWitnessServer(*id, *dataDir, *peersRaw)
+	node, handler, err := newWitnessServer(*id, *dataDir, *peersRaw)
 	if err != nil {
 		log.Error("init nexus-witness", "err", err)
 		os.Exit(1)
@@ -97,6 +97,19 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				node.Tick(ctx)
+			}
+		}
+	}()
 
 	go func() {
 		<-ctx.Done()
