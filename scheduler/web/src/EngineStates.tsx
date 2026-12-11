@@ -245,70 +245,77 @@ export function EngineStates() {
       </Show>
 
       <Show when={ask()}>
-        <void-dialog open heading="Remove the engine state" size="sm" on:void-close={() => setAsk(null)}>
-          <div class="ls-stack" data-card="engine-state-confirm">
-            <div class="ls-state-about">
-              <span class="ls-mono ls-state-about-name">{ask()!.name}</span>
-              <p class="ls-state-about-desc">{ask()!.description || <span class="ls-muted">No description.</span>}</p>
+        <void-dialog open size="sm" data-card="engine-state-confirm" on:void-close={() => setAsk(null)}>
+          <void-dialog-title>Remove the engine state</void-dialog-title>
+          <void-dialog-body>
+            <div class="ls-stack">
+              <div class="ls-state-about">
+                <span class="ls-mono ls-state-about-name">{ask()!.name}</span>
+                <p class="ls-state-about-desc">{ask()!.description || <span class="ls-muted">No description.</span>}</p>
+              </div>
+              <p data-field="consequence">{consequence(ask()!)}</p>
             </div>
-            <p data-field="consequence">{consequence(ask()!)}</p>
-            <div class="ls-row">
-              <span class="ls-grow" />
-              <void-button data-action="keep-it" size="sm" on:void-click={() => setAsk(null)}>
-                Keep it
-              </void-button>
-              <void-button data-action="confirm" size="sm" variant="filled" color="error" on:void-click={remove}>
-                Remove
-              </void-button>
-            </div>
-          </div>
+          </void-dialog-body>
+          <void-dialog-actions>
+            <void-button data-action="keep-it" size="sm" on:void-click={() => setAsk(null)}>
+              Keep it
+            </void-button>
+            <void-button data-action="confirm" size="sm" variant="filled" color="error" on:void-click={remove}>
+              Remove
+            </void-button>
+          </void-dialog-actions>
         </void-dialog>
       </Show>
       <Show when={form()}>
-        <void-dialog open heading={form()!.fresh ? "New engine state" : `Edit ${form()!.name}`} size="md" on:void-close={() => setForm(null)}>
-          <div class="ls-stack" data-card="engine-state-form">
-            <Show when={form()!.fresh}>
-              <void-input
-                label="Name"
-                aria-label="Name"
-                data-field="name"
-                placeholder="letters, digits, dot, dash, underscore"
-                value={form()!.name}
-                on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value })}
-              />
-            </Show>
-            <void-input
-              label="Description"
-              aria-label="Description"
-              data-field="description"
-              placeholder="one line: what the state is for"
-              value={form()!.description}
-              on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value })}
-            />
-            <span class="ls-label">Settings (JSON: engine, image_tag, and the flags or env, models_dir and memory_gib that engine takes)</span>
-            <void-textarea
-              rows={9}
-              resize="vertical"
-              class="ls-mono"
-              data-field="server"
-              aria-label="Engine settings"
-              value={form()!.server}
-              on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value })}
-            />
-            <p class="ls-muted ls-small">
-              The settings are checked by the rules of a job's engine block. Saving starts a check against the test machine (the image, the directories); nothing
-              restarts. Jobs already made from this state keep the settings they were given.
-            </p>
-            <div class="ls-row">
-              <span class="ls-grow" />
-              <void-button data-action="keep-it" size="sm" on:void-click={() => setForm(null)}>
-                Keep it
-              </void-button>
-              <void-button data-action="save-engine-state" size="sm" variant="filled" color="info" on:void-click={save}>
-                Save
-              </void-button>
+        <void-dialog open size="md" data-card="engine-state-form" on:void-close={() => setForm(null)}>
+          <void-dialog-title>{form()!.fresh ? "New engine state" : `Edit ${form()!.name}`}</void-dialog-title>
+          <void-dialog-body>
+            <div class="ls-stack">
+              <Show when={form()!.fresh}>
+                <void-field label="Name">
+                  <void-input
+                    aria-label="Name"
+                    data-field="name"
+                    placeholder="letters, digits, dot, dash, underscore"
+                    value={form()!.name}
+                    on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value })}
+                  />
+                </void-field>
+              </Show>
+              <void-field label="Description">
+                <void-input
+                  aria-label="Description"
+                  data-field="description"
+                  placeholder="one line: what the state is for"
+                  value={form()!.description}
+                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value })}
+                />
+              </void-field>
+              <void-field label="Settings (JSON: engine, image_tag, and the flags or env, models_dir and memory_gib that engine takes)">
+                <void-textarea
+                  rows={9}
+                  resize="vertical"
+                  class="ls-mono"
+                  data-field="server"
+                  aria-label="Engine settings"
+                  value={form()!.server}
+                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value })}
+                />
+              </void-field>
+              <p class="ls-muted ls-small">
+                The settings are checked by the rules of a job's engine block. Saving starts a check against the test machine (the image, the directories); nothing
+                restarts. Jobs already made from this state keep the settings they were given.
+              </p>
             </div>
-          </div>
+          </void-dialog-body>
+          <void-dialog-actions>
+            <void-button data-action="keep-it" size="sm" on:void-click={() => setForm(null)}>
+              Keep it
+            </void-button>
+            <void-button data-action="save-engine-state" size="sm" variant="filled" color="info" on:void-click={save}>
+              Save
+            </void-button>
+          </void-dialog-actions>
         </void-dialog>
       </Show>
     </Panel>

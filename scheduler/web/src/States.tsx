@@ -371,91 +371,95 @@ export function States() {
 
       {/* A new dialog for every opening: void-dialog keeps its content only until it is first closed. */}
       <Show when={ask()}>
-        <void-dialog
-          open
-          heading={ask()!.kind === "apply" ? "Apply" : ask()!.kind === "default" ? "Change the default" : "Remove the state"}
-          size="sm"
-          on:void-close={() => setAsk(null)}
-        >
-          <div class="ls-stack" data-card="state-confirm">
-            <Show when={ask()!.state}>
-              {(st) => (
-                <div class="ls-state-about" data-field="state-about">
-                  <span class="ls-mono ls-state-about-name">{st().name}</span>
-                  <p class="ls-state-about-desc" data-field="state-description">
-                    {st().description || <span class="ls-muted">No description.</span>}
-                  </p>
-                  <p class="ls-muted ls-small" data-field="state-sizes">
-                    {st().slots ? `${st().slots} ${st().slots === 1 ? "slot" : "slots"}` : "slots not set"} · {st().context ? `context ${st().context!.toLocaleString("en-CA")}` : "context not set"}
-                  </p>
-                </div>
-              )}
-            </Show>
-            <p data-field="consequence">{consequence()}</p>
-            <div class="ls-row">
-              <span class="ls-grow" />
-              <void-button data-action="keep-it" size="sm" on:void-click={() => setAsk(null)}>
-                Keep it
-              </void-button>
-              <void-button data-action="confirm" size="sm" variant="filled" color={ask()!.kind === "remove" ? "error" : "info"} on:void-click={confirm}>
-                {ask()!.kind === "apply" ? (busy() ? "Apply when idle" : "Apply") : ask()!.kind === "default" ? "Change the default" : "Remove"}
-              </void-button>
+        <void-dialog open size="sm" data-card="state-confirm" on:void-close={() => setAsk(null)}>
+          <void-dialog-title>
+            {ask()!.kind === "apply" ? "Apply" : ask()!.kind === "default" ? "Change the default" : "Remove the state"}
+          </void-dialog-title>
+          <void-dialog-body>
+            <div class="ls-stack">
+              <Show when={ask()!.state}>
+                {(st) => (
+                  <div class="ls-state-about" data-field="state-about">
+                    <span class="ls-mono ls-state-about-name">{st().name}</span>
+                    <p class="ls-state-about-desc" data-field="state-description">
+                      {st().description || <span class="ls-muted">No description.</span>}
+                    </p>
+                    <p class="ls-muted ls-small" data-field="state-sizes">
+                      {st().slots ? `${st().slots} ${st().slots === 1 ? "slot" : "slots"}` : "slots not set"} · {st().context ? `context ${st().context!.toLocaleString("en-CA")}` : "context not set"}
+                    </p>
+                  </div>
+                )}
+              </Show>
+              <p data-field="consequence">{consequence()}</p>
             </div>
-          </div>
+          </void-dialog-body>
+          <void-dialog-actions>
+            <void-button data-action="keep-it" size="sm" on:void-click={() => setAsk(null)}>
+              Keep it
+            </void-button>
+            <void-button data-action="confirm" size="sm" variant="filled" color={ask()!.kind === "remove" ? "error" : "info"} on:void-click={confirm}>
+              {ask()!.kind === "apply" ? (busy() ? "Apply when idle" : "Apply") : ask()!.kind === "default" ? "Change the default" : "Remove"}
+            </void-button>
+          </void-dialog-actions>
         </void-dialog>
       </Show>
       <Show when={form()}>
-        <void-dialog open heading={form()!.fresh ? "New state" : `Edit ${form()!.name}`} size="md" on:void-close={() => setForm(null)}>
-          <div class="ls-stack" data-card="state-form">
-            <Show when={form()!.fresh}>
-              <void-input
-                label="Name"
-                aria-label="Name"
-                data-field="name"
-                placeholder="letters, digits, dot, dash, underscore"
-                value={form()!.name}
-                on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value })}
-              />
-            </Show>
-            <void-input
-              label="Description"
-              aria-label="Description"
-              data-field="description"
-              placeholder="one line: what the state is for"
-              value={form()!.description}
-              on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value })}
-            />
-            <span class="ls-label">Edits to the baseline unit (JSON: image_tag, flags, volumes, service, companions)</span>
-            <void-textarea
-              rows={8}
-              resize="vertical"
-              class="ls-mono"
-              data-field="server"
-              placeholder='{"flags": {"--sessions": "8"}}'
-              aria-label="Edits to the baseline unit"
-              value={form()!.server}
-              on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value })}
-            />
-            <p class="ls-muted ls-small">
-              The edits are checked by the rules of a job's <span class="ls-mono">server</span> block. Changing the installed state restarts Gufo with the new unit.
-            </p>
-            <Show when={form()!.sure}>
-              <void-alert color="warning" data-field="restart-warning">
-                <span>
-                  {form()!.name} is installed: if the edits change its unit, Gufo restarts now with the changed unit. {cutOff()}
-                </span>
-              </void-alert>
-            </Show>
-            <div class="ls-row">
-              <span class="ls-grow" />
-              <void-button data-action="keep-it" size="sm" on:void-click={() => setForm(null)}>
-                Keep it
-              </void-button>
-              <void-button data-action="save-state" size="sm" variant="filled" color={form()!.sure ? "error" : "info"} on:void-click={save}>
-                {form()!.sure ? "Save and restart Gufo" : "Save"}
-              </void-button>
+        <void-dialog open size="md" data-card="state-form" on:void-close={() => setForm(null)}>
+          <void-dialog-title>{form()!.fresh ? "New state" : `Edit ${form()!.name}`}</void-dialog-title>
+          <void-dialog-body>
+            <div class="ls-stack">
+              <Show when={form()!.fresh}>
+                <void-field label="Name">
+                  <void-input
+                    aria-label="Name"
+                    data-field="name"
+                    placeholder="letters, digits, dot, dash, underscore"
+                    value={form()!.name}
+                    on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value })}
+                  />
+                </void-field>
+              </Show>
+              <void-field label="Description">
+                <void-input
+                  aria-label="Description"
+                  data-field="description"
+                  placeholder="one line: what the state is for"
+                  value={form()!.description}
+                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value })}
+                />
+              </void-field>
+              <void-field label="Edits to the baseline unit (JSON: image_tag, flags, volumes, service, companions)">
+                <void-textarea
+                  rows={8}
+                  resize="vertical"
+                  class="ls-mono"
+                  data-field="server"
+                  placeholder='{"flags": {"--sessions": "8"}}'
+                  aria-label="Edits to the baseline unit"
+                  value={form()!.server}
+                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value })}
+                />
+              </void-field>
+              <p class="ls-muted ls-small">
+                The edits are checked by the rules of a job's <span class="ls-mono">server</span> block. Changing the installed state restarts Gufo with the new unit.
+              </p>
+              <Show when={form()!.sure}>
+                <void-alert color="warning" data-field="restart-warning">
+                  <void-alert-description>
+                    {form()!.name} is installed: if the edits change its unit, Gufo restarts now with the changed unit. {cutOff()}
+                  </void-alert-description>
+                </void-alert>
+              </Show>
             </div>
-          </div>
+          </void-dialog-body>
+          <void-dialog-actions>
+            <void-button data-action="keep-it" size="sm" on:void-click={() => setForm(null)}>
+              Keep it
+            </void-button>
+            <void-button data-action="save-state" size="sm" variant="filled" color={form()!.sure ? "error" : "info"} on:void-click={save}>
+              {form()!.sure ? "Save and restart Gufo" : "Save"}
+            </void-button>
+          </void-dialog-actions>
         </void-dialog>
       </Show>
     </>

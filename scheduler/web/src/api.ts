@@ -1,5 +1,5 @@
 // Calls to the daemon's REST API. The page holds no rules of its own.
-import { at } from "./machine";
+import { apiHref, at } from "./machine";
 
 export type ServerSpec = "baseline" | "stopped" | { engine?: string; memory_gib?: number; env?: Record<string, string | number>; config?: Record<string, unknown>; models_dir?: string; image_name?: string; image_tag?: string; flags?: Record<string, string | true | null>; worker?: { image_tag?: string; flags?: Record<string, string | true | null> }; volumes?: Record<string, string>; service?: Record<string, string>; companions?: Record<string, string> };
 
@@ -919,7 +919,7 @@ export class ApiError extends Error {
 async function call<T>(method: string, path: string, body?: string, signal?: AbortSignal, own = false): Promise<T> {
   let resp: Response;
   try {
-    resp = await fetch(own ? path : at(path), { method, body, signal, headers: body === undefined ? {} : { "Content-Type": "application/json" } });
+    resp = await fetch(own ? apiHref(path) : at(path), { method, body, signal, headers: body === undefined ? {} : { "Content-Type": "application/json" } });
   } catch {
     throw new ApiError("The daemon cannot be reached.");
   }
@@ -1131,9 +1131,11 @@ export interface NodeScheduleState {
 }
 
 export interface AwayStatus {
-  away: boolean;
-  reason?: string;
-  since?: string;
+  mode: string;
+  nexus_memory_gib?: number;
+  nexus_cores?: number;
+  borrowed_preemptible_gib?: number;
+  evicted_job_ids?: string[];
 }
 
 export interface ConsensusStatus {
@@ -1151,7 +1153,7 @@ export interface NodeStatusSnapshot {
   schedule: NodeScheduleState;
   away?: AwayStatus;
   consensus: ConsensusStatus;
-  rdma_ports?: { device: string; port: number; state: string; link_layer?: string }[];
+  rdma_ports?: { ibdev: string; port: number; state: string; link_layer?: string }[];
   active_gangs?: string[];
 }
 

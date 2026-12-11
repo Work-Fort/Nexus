@@ -15,8 +15,4 @@
 /nexus-dns
 /nexus-amdgpu-clocks
 
-# Frontend build artifacts
-/web/dist/*
-!/web/dist/.gitkeep
-/web/node_modules/
 /desktop/build/

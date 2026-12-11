@@ -1176,43 +1176,47 @@ function Pending() {
                           </td>
                         </Show>
                         <td class="ls-right ls-col-menu">
-                          <void-dropdown-menu position="bottom-end">
-                            <void-button
-                              data-action="menu"
-                              size="sm"
-                              aria-label={`Actions for ${job.id}`}
-                              aria-haspopup="menu"
-                              title="Move, change priority or cancel"
-                              onKeyDown={(e: KeyboardEvent) => {
-                                // void-button answers Enter and Space with void-click only; the menu opens on a click
-                                if (e.key === "Enter" || e.key === " ") (e.currentTarget as HTMLElement).click();
-                              }}
-                            >
-                              <Icons.dots />
-                            </void-button>
-                            <void-dropdown-menu-item data-action="top" disabled={!neighbour(i(), -1)} on:void-select={(e: Event) => choose(e, () => move(job.id, "top"))}>
-                              Move to the top
-                            </void-dropdown-menu-item>
-                            <void-dropdown-menu-item
-                              data-action="up"
-                              disabled={!neighbour(i(), -1)}
-                              on:void-select={(e: Event) => choose(e, () => move(job.id, "before", neighbour(i(), -1)))}
-                            >
-                              Move up
-                            </void-dropdown-menu-item>
-                            <void-dropdown-menu-item
-                              data-action="down"
-                              disabled={!neighbour(i(), 1)}
-                              on:void-select={(e: Event) => choose(e, () => move(job.id, "after", neighbour(i(), 1)))}
-                            >
-                              Move down
-                            </void-dropdown-menu-item>
-                            <void-dropdown-menu-item data-action="bottom" disabled={!neighbour(i(), 1)} on:void-select={(e: Event) => choose(e, () => move(job.id, "bottom"))}>
-                              Move to the bottom
-                            </void-dropdown-menu-item>
-                            <void-dropdown-menu-item data-action="cancel" destructive on:void-select={(e: Event) => choose(e, () => act("Cancel", () => api.cancel(job.id)))}>
-                              Cancel the job
-                            </void-dropdown-menu-item>
+                          <void-dropdown-menu side="bottom" align="end">
+                            <void-dropdown-menu-trigger>
+                              <void-button
+                                data-action="menu"
+                                size="sm"
+                                aria-label={`Actions for ${job.id}`}
+                                aria-haspopup="menu"
+                                title="Move, change priority or cancel"
+                                onKeyDown={(e: KeyboardEvent) => {
+                                  // void-button answers Enter and Space with void-click only; the menu opens on a click
+                                  if (e.key === "Enter" || e.key === " ") (e.currentTarget as HTMLElement).click();
+                                }}
+                              >
+                                <Icons.dots />
+                              </void-button>
+                            </void-dropdown-menu-trigger>
+                            <void-dropdown-menu-content>
+                              <void-dropdown-menu-item data-action="top" disabled={!neighbour(i(), -1)} on:void-select={(e: Event) => choose(e, () => move(job.id, "top"))}>
+                                Move to the top
+                              </void-dropdown-menu-item>
+                              <void-dropdown-menu-item
+                                data-action="up"
+                                disabled={!neighbour(i(), -1)}
+                                on:void-select={(e: Event) => choose(e, () => move(job.id, "before", neighbour(i(), -1)))}
+                              >
+                                Move up
+                              </void-dropdown-menu-item>
+                              <void-dropdown-menu-item
+                                data-action="down"
+                                disabled={!neighbour(i(), 1)}
+                                on:void-select={(e: Event) => choose(e, () => move(job.id, "after", neighbour(i(), 1)))}
+                              >
+                                Move down
+                              </void-dropdown-menu-item>
+                              <void-dropdown-menu-item data-action="bottom" disabled={!neighbour(i(), 1)} on:void-select={(e: Event) => choose(e, () => move(job.id, "bottom"))}>
+                                Move to the bottom
+                              </void-dropdown-menu-item>
+                              <void-dropdown-menu-item data-action="cancel" destructive on:void-select={(e: Event) => choose(e, () => act("Cancel", () => api.cancel(job.id)))}>
+                                Cancel the job
+                              </void-dropdown-menu-item>
+                            </void-dropdown-menu-content>
                           </void-dropdown-menu>
                         </td>
                       </tr>
@@ -1286,29 +1290,34 @@ function Pending() {
       </Show>
       {/* A new dialog for every opening: void-dialog 0.6.1 keeps its content only until it is first closed. */}
       <Show when={editing()}>
-        <void-dialog open heading="Change priority" size="sm" on:void-close={() => setEditing(null)}>
-          <div class="ls-stack">
-            <p>
-              Priority of <span class="ls-mono">{editing()?.id}</span>, from -100 to 100. Higher runs first. A new priority forgets any move.
-            </p>
-            <void-number-input
-              label="Priority"
-              min={-100}
-              max={100}
-              step={1}
-              value={priority()}
-              on:void-change={(e: CustomEvent<{ value: number }>) => setPriority(Math.round(Number(e.detail.value)))}
-            />
-            <div class="ls-row">
-              <span class="ls-grow" />
-              <void-button data-action="keep-it" size="sm" on:void-click={() => setEditing(null)}>
-                Keep it
-              </void-button>
-              <void-button data-action="change-priority" size="sm" variant="filled" color="info" on:void-click={save}>
-                Change priority
-              </void-button>
+        <void-dialog open size="sm" on:void-close={() => setEditing(null)}>
+          <void-dialog-title>Change priority</void-dialog-title>
+          <void-dialog-body>
+            <div class="ls-stack">
+              <p>
+                Priority of <span class="ls-mono">{editing()?.id}</span>, from -100 to 100. Higher runs first. A new priority forgets any move.
+              </p>
+              <void-field label="Priority">
+                <void-number-input
+                  min={-100}
+                  max={100}
+                  step={1}
+                  value={priority()}
+                  on:void-change={(e: CustomEvent<{ value: number | null }>) => {
+                    if (e.detail.value !== null) setPriority(Math.round(Number(e.detail.value)));
+                  }}
+                />
+              </void-field>
             </div>
-          </div>
+          </void-dialog-body>
+          <void-dialog-actions>
+            <void-button data-action="keep-it" size="sm" on:void-click={() => setEditing(null)}>
+              Keep it
+            </void-button>
+            <void-button data-action="change-priority" size="sm" variant="filled" color="info" on:void-click={save}>
+              Change priority
+            </void-button>
+          </void-dialog-actions>
         </void-dialog>
       </Show>
     </Panel>

@@ -178,7 +178,7 @@ export function ConfigDisclosure(props: { spec: ServerSpec | undefined; what?: s
 // FixedBadge marks a GPU clock the machine's driver does not allow setting.
 export function FixedBadge() {
   return (
-    <void-badge color="neutral" variant="outline" data-field="gpu-fixed" title="this machine's driver does not allow setting this clock">
+    <void-badge color="default" variant="outline" data-field="gpu-fixed" title="this machine's driver does not allow setting this clock">
       fixed
     </void-badge>
   );

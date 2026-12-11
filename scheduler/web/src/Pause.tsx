@@ -32,32 +32,34 @@ export function ReleaseServer(props: { job: PausedJob }) {
       </void-button>
       {/* A new dialog for every opening: void-dialog keeps its content only until it is first closed. */}
       <Show when={releasing() === props.job.id}>
-        <void-dialog open heading="Release the server" size="sm" on:void-close={() => setReleasing("")}>
-          <div class="ls-stack" data-card="release-confirm" style={{ "white-space": "normal", "text-align": "left" }}>
-            <p>
-              <span class="ls-mono">{props.job.id}</span> is paused and holds the server, so no other job runs. Releasing it stops the engine or server and restores the baseline, and
-              other jobs run. The job stays paused. Resume starts its server again (the variant is installed once more) and the job waits for its turn by priority.
-            </p>
-            <div class="ls-row">
-              <span class="ls-grow" />
-              <void-button data-action="keep-server" size="sm" on:void-click={() => setReleasing("")}>
-                Keep it
-              </void-button>
-              <void-button
-                data-action="confirm-release-server"
-                size="sm"
-                variant="filled"
-                color="info"
-                on:void-click={() => {
-                  const id = props.job.id;
-                  setReleasing("");
-                  void releaseServer(id);
-                }}
-              >
-                Release the server
-              </void-button>
+        <void-dialog open size="sm" data-card="release-confirm" on:void-close={() => setReleasing("")}>
+          <void-dialog-title>Release the server</void-dialog-title>
+          <void-dialog-body>
+            <div class="ls-stack" style={{ "white-space": "normal", "text-align": "left" }}>
+              <p>
+                <span class="ls-mono">{props.job.id}</span> is paused and holds the server, so no other job runs. Releasing it stops the engine or server and restores the baseline, and
+                other jobs run. The job stays paused. Resume starts its server again (the variant is installed once more) and the job waits for its turn by priority.
+              </p>
             </div>
-          </div>
+          </void-dialog-body>
+          <void-dialog-actions>
+            <void-button data-action="keep-server" size="sm" on:void-click={() => setReleasing("")}>
+              Keep it
+            </void-button>
+            <void-button
+              data-action="confirm-release-server"
+              size="sm"
+              variant="filled"
+              color="info"
+              on:void-click={() => {
+                const id = props.job.id;
+                setReleasing("");
+                void releaseServer(id);
+              }}
+            >
+              Release the server
+            </void-button>
+          </void-dialog-actions>
         </void-dialog>
       </Show>
     </Show>
@@ -104,30 +106,34 @@ export function PauseControls(props: { job: string }) {
         </void-button>
       </Show>
       <Show when={current() && !q()?.pausing && q()?.current_state === "running"}>
-        <void-dropdown-menu position="bottom-end">
-          <void-button
-            data-action="pause-job"
-            size="sm"
-            aria-haspopup="menu"
-            title="Pause this job and keep its results"
-            onKeyDown={(e: KeyboardEvent) => {
-              if (e.key === "Enter" || e.key === " ") (e.currentTarget as HTMLElement).click();
-            }}
-          >
-            Pause job
-          </void-button>
-          <void-dropdown-menu-item data-action="pause-unit-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, false, "hold"))}>
-            After the current unit · keep the variant, nothing else runs
-          </void-dropdown-menu-item>
-          <void-dropdown-menu-item data-action="pause-unit-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, false, "yield"))}>
-            After the current unit · restore the baseline, other jobs run
-          </void-dropdown-menu-item>
-          <void-dropdown-menu-item data-action="pause-now-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, true, "hold"))}>
-            Now, losing the unit in flight · keep the variant
-          </void-dropdown-menu-item>
-          <void-dropdown-menu-item data-action="pause-now-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, true, "yield"))}>
-            Now, losing the unit in flight · restore the baseline
-          </void-dropdown-menu-item>
+        <void-dropdown-menu side="bottom" align="end">
+          <void-dropdown-menu-trigger>
+            <void-button
+              data-action="pause-job"
+              size="sm"
+              aria-haspopup="menu"
+              title="Pause this job and keep its results"
+              onKeyDown={(e: KeyboardEvent) => {
+                if (e.key === "Enter" || e.key === " ") (e.currentTarget as HTMLElement).click();
+              }}
+            >
+              Pause job
+            </void-button>
+          </void-dropdown-menu-trigger>
+          <void-dropdown-menu-content>
+            <void-dropdown-menu-item data-action="pause-unit-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, false, "hold"))}>
+              After the current unit · keep the variant, nothing else runs
+            </void-dropdown-menu-item>
+            <void-dropdown-menu-item data-action="pause-unit-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, false, "yield"))}>
+              After the current unit · restore the baseline, other jobs run
+            </void-dropdown-menu-item>
+            <void-dropdown-menu-item data-action="pause-now-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, true, "hold"))}>
+              Now, losing the unit in flight · keep the variant
+            </void-dropdown-menu-item>
+            <void-dropdown-menu-item data-action="pause-now-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, true, "yield"))}>
+              Now, losing the unit in flight · restore the baseline
+            </void-dropdown-menu-item>
+          </void-dropdown-menu-content>
         </void-dropdown-menu>
       </Show>
       <Show when={paused()}>

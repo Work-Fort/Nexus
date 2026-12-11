@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import { api, ApiError, type DryRun, type EngineInfo, type EngineStateResolved, type EngineStateView } from "./api";
 import { queue, refresh, seq, toast } from "./store";
+import { apiHref } from "./machine";
 import { Config, PageHead, Panel } from "./ui";
 
 const example = `{
@@ -296,11 +297,11 @@ export function Submit() {
         <div class="ls-stack">
           <p class="ls-muted">
             Paste a job document. Steps may only use the approved tools, and the Gufo variant is a set of edits to the
-            baseline unit. The format is described at <a href="/v1/job-format">/v1/job-format</a>.
+            baseline unit. The format is described at <a href={apiHref("/v1/job-format")}>/v1/job-format</a>.
           </p>
           <Show when={queue()?.no_model_server}>
             <void-alert color="info" data-field="no-model-server">
-              <span>This machine runs no model server (baseline.manage is false and no engine is configured): it takes builds and leases; a job with steps needs a tool in its allowlist.</span>
+              <void-alert-description>This machine runs no model server (baseline.manage is false and no engine is configured): it takes builds and leases; a job with steps needs a tool in its allowlist.</void-alert-description>
             </void-alert>
           </Show>
           <Show when={needs().length > 0}>
@@ -570,7 +571,7 @@ export function Submit() {
               </p>
               <Show when={d().id_taken}>
                 <void-alert color="warning">
-                  <span>A job with this id already exists. Ids are never reused, so a real submit would be refused.</span>
+                  <void-alert-description>A job with this id already exists. Ids are never reused, so a real submit would be refused.</void-alert-description>
                 </void-alert>
               </Show>
               <Show

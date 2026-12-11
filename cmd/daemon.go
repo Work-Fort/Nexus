@@ -29,7 +29,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
-	"github.com/Work-Fort/Nexus/web"
+	schedweb "github.com/Work-Fort/Nexus/scheduler/web"
 	"github.com/Work-Fort/Scope/go/frontend"
 	"github.com/charmbracelet/log"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -411,9 +411,13 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		mux.Handle("/ui/", frontend.Handler(os.DirFS(uiDir), uiManifest))
 		log.Info("ui enabled", "source", "disk", "dir", uiDir)
 	} else {
-		distFS, err := fs.Sub(web.Dist, "dist")
-		if err != nil {
-			return fmt.Errorf("ui embed: %w", err)
+		var distFS fs.FS = schedweb.Dist
+		if _, err := schedweb.Dist.ReadDir("dist"); err == nil {
+			sub, err := fs.Sub(schedweb.Dist, "dist")
+			if err != nil {
+				return fmt.Errorf("ui embed: %w", err)
+			}
+			distFS = sub
 		}
 		mux.Handle("/ui/", frontend.Handler(distFS, uiManifest))
 		log.Info("ui enabled", "source", "embed")

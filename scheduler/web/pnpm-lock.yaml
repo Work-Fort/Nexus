@@ -20,9 +20,6 @@ importers:
       '@voidable/ui':
         specifier: 0.13.1
         version: 0.13.1(lit@3.3.3)(solid-js@1.9.19)
-      '@voidable/ui-solid':
-        specifier: 0.1.4
-        version: 0.1.4(@voidable/ui@0.13.1(lit@3.3.3)(solid-js@1.9.19))(solid-js@1.9.19)
       solid-js:
         specifier: 1.9.19
         version: 1.9.19
@@ -30,6 +27,9 @@ importers:
       '@axe-core/playwright':
         specifier: 4.14.0
         version: 4.14.0(playwright-core@1.65.1)
+      '@module-federation/vite':
+        specifier: ^1.26.0
+        version: 1.26.0(typescript@7.0.2)(vite@8.3.8(@types/node@26.6.6))
       '@playwright/test':
         specifier: 1.65.1
         version: 1.65.1
@@ -171,6 +171,39 @@ packages:
 
   '@lit/reactive-element@2.1.2':
     resolution: {integrity: sha512-pbCDiVMnne1lYUIaYNN5wrwQXDtHaYtg7YEFPeW+hws6U47WeFvISGUWekPGKWOP1ygrs0ef0o1VJMk1exos5A==}
+
+  '@module-federation/dts-plugin@2.9.7':
+    resolution: {integrity: sha512-TgiTYOz7Koxat4egesgHH3OuvTUp884PgycOZmNkr8QhDxyRcVjZ7AD6vPSLOZ4aqnxi2itwR1TKvtoLpLU+yQ==}
+    peerDependencies:
+      typescript: ^4.9.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
+      vue-tsc: '>=1.0.24'
+    peerDependenciesMeta:
+      vue-tsc:
+        optional: true
+
+  '@module-federation/error-codes@2.9.7':
+    resolution: {integrity: sha512-QCJzoKmS88GW18hEhNDwpAy07LIZ9QJsBJ2l+Pjv/ly/eIXofOTPO0nEFl839VUM66Hbk0JXmH42/qS1/Ll5DA==}
+
+  '@module-federation/managers@2.9.7':
+    resolution: {integrity: sha512-5XAbSWtoCyIil5Gzccl+d2Ezn0qm7ohO1fYGmTnXxse+1F/aDr2jwV6RxIvI25+KdgChL77KPHZx90ARMGl1jA==}
+
+  '@module-federation/runtime-core@2.9.7':
+    resolution: {integrity: sha512-TlJmEnxrCOHXjdzGT8DSeTEyqhua0itFpB/R/mol73uTthFGhcwcS+V2TIs+x8LU1X1DJfGfWmcRcf3Xee3HMA==}
+
+  '@module-federation/runtime@2.9.7':
+    resolution: {integrity: sha512-o88m1WnpX77Cw496EssBoi9kW9tUjc5JKaBE1w2TDgluCjmvktP+ZgUMuQZycLj8n6KxuKtCAzlmIkcSa7Z6jg==}
+
+  '@module-federation/sdk@2.9.7':
+    resolution: {integrity: sha512-Geygwct9L/j2Q9lCeMA52wLDorE2VlWL6mOZ1SQ7wvcfi8Q6Hl8+QU/oiGB0qvMkGnW4iHtKoYLvl8lrQRIbew==}
+
+  '@module-federation/third-party-dts-extractor@2.9.7':
+    resolution: {integrity: sha512-nXDXT1tx79L7c9aGdgAxbEJfYd641NiuZGkolzNvx/skKUra2K0ISjxfPfQkdNYkEtPsSpTSxTHc+qHF8wDDcQ==}
+
+  '@module-federation/vite@1.26.0':
+    resolution: {integrity: sha512-MoAEuT9I0ynMR38nGr9JFVP3JQ7X4K+VlOD0+JKYXCJhAYfoF7wel1SGfmOA1llMhDe2IxyBhchLiRnR3zP/nA==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    peerDependencies:
+      vite: ^5.1.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
 
   '@napi-rs/wasm-runtime@1.2.6':
     resolution: {integrity: sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw==}
@@ -435,12 +468,6 @@ packages:
   '@voidable/theme@0.13.1':
     resolution: {integrity: sha512-pRPlsx0eLLHp/qwvvJOdPg2tNN8Aq8a6A5mrHsmJyl1PrrWsWdSqhP6jjvFo2NrCGGB2+Lbu39NN8t1KkcIT+w==}
 
-  '@voidable/ui-solid@0.1.4':
-    resolution: {integrity: sha512-L/bc2VXp77LnAXj9+trfVDAUqAxOsN79JmBvI8y6ZmpfGIii3KIuW7PkljHpaKAbVtHzWYuaQyELZ7wmJFJHOw==}
-    peerDependencies:
-      '@voidable/ui': ^0.6.0
-      solid-js: ^1.8.0
-
   '@voidable/ui@0.13.1':
     resolution: {integrity: sha512-XRUTbjz3WYztoxY4chS71M+ZvmFWiU+kcfCMevGWYm+kCbmCIc5V90vY69kecahEir2eG2DIhSa/1cF2q20bIA==}
     peerDependencies:
@@ -464,6 +491,10 @@ packages:
         optional: true
       vue:
         optional: true
+
+  adm-zip@0.6.1:
+    resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+    engines: {node: '>=14.0'}
 
   axe-core@4.14.1:
     resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
@@ -550,6 +581,11 @@ packages:
   is-what@4.1.16:
     resolution: {integrity: sha512-ZhMwEosbFJkA0YhFnNDgTM4ZxDRsS6HqTo7qsZM08fehyRYIYa0yHu5R6mgo1n/8MgaPBXiPimPD77baVFYg+A==}
     engines: {node: '>=12.13'}
+
+  isomorphic-ws@5.0.0:
+    resolution: {integrity: sha512-muId7Zzn9ywDsyXgTIafTry2sV3nySZeUDe6YedVd1Hvuuep5AsIlqK+XefWpYTyJG5e503F2xIuT2lcU6rCSw==}
+    peerDependencies:
+      ws: '*'
 
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
@@ -736,6 +772,10 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
+  undici@7.30.1:
+    resolution: {integrity: sha512-03KrMbjIFDWQR5RNPrSw3bd1r12JpyFQl9/yxjUbJtqkjmllqC5lFjZh6ujeuJCKr8EOQvRW872Oy/az+nLYxg==}
+    engines: {node: '>=20.18.1'}
+
   update-browserslist-db@1.4.0:
     resolution: {integrity: sha512-WPJuOnjI9FWDct4fB+ej4Mz8opLaw5CDcZ2t44tFZ0vIQVYWzBhWR3mkixuUj/A7+vY4V9+ApOZ2YYLwdgq46w==}
     hasBin: true
@@ -801,6 +841,18 @@ packages:
       vite: ^3.0.0 || ^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
     peerDependenciesMeta:
       vite:
+        optional: true
+
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
         optional: true
 
   yallist@3.1.1:
@@ -969,6 +1021,54 @@ snapshots:
     dependencies:
       '@lit-labs/ssr-dom-shim': 1.6.0
 
+  '@module-federation/dts-plugin@2.9.7(typescript@7.0.2)':
+    dependencies:
+      '@module-federation/error-codes': 2.9.7
+      '@module-federation/managers': 2.9.7
+      '@module-federation/sdk': 2.9.7
+      '@module-federation/third-party-dts-extractor': 2.9.7
+      adm-zip: 0.6.1
+      isomorphic-ws: 5.0.0(ws@8.23.1)
+      typescript: 7.0.2
+      undici: 7.30.1
+      ws: 8.23.1
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+
+  '@module-federation/error-codes@2.9.7': {}
+
+  '@module-federation/managers@2.9.7':
+    dependencies:
+      '@module-federation/sdk': 2.9.7
+
+  '@module-federation/runtime-core@2.9.7':
+    dependencies:
+      '@module-federation/error-codes': 2.9.7
+      '@module-federation/sdk': 2.9.7
+
+  '@module-federation/runtime@2.9.7':
+    dependencies:
+      '@module-federation/error-codes': 2.9.7
+      '@module-federation/runtime-core': 2.9.7
+      '@module-federation/sdk': 2.9.7
+
+  '@module-federation/sdk@2.9.7': {}
+
+  '@module-federation/third-party-dts-extractor@2.9.7': {}
+
+  '@module-federation/vite@1.26.0(typescript@7.0.2)(vite@8.3.8(@types/node@26.6.6))':
+    dependencies:
+      '@module-federation/dts-plugin': 2.9.7(typescript@7.0.2)
+      '@module-federation/runtime': 2.9.7
+      '@module-federation/sdk': 2.9.7
+      vite: 8.3.8(@types/node@26.6.6)
+    transitivePeerDependencies:
+      - bufferutil
+      - typescript
+      - utf-8-validate
+      - vue-tsc
+
   '@napi-rs/wasm-runtime@1.2.6(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)':
     dependencies:
       '@emnapi/core': 2.0.0-beta.2
@@ -1130,16 +1230,13 @@ snapshots:
 
   '@voidable/theme@0.13.1': {}
 
-  '@voidable/ui-solid@0.1.4(@voidable/ui@0.13.1(lit@3.3.3)(solid-js@1.9.19))(solid-js@1.9.19)':
-    dependencies:
-      '@voidable/ui': 0.13.1(lit@3.3.3)(solid-js@1.9.19)
-      solid-js: 1.9.19
-
   '@voidable/ui@0.13.1(lit@3.3.3)(solid-js@1.9.19)':
     dependencies:
       lit: 3.3.3
     optionalDependencies:
       solid-js: 1.9.19
+
+  adm-zip@0.6.1: {}
 
   axe-core@4.14.1: {}
 
@@ -1199,6 +1296,10 @@ snapshots:
   html-entities@2.3.3: {}
 
   is-what@4.1.16: {}
+
+  isomorphic-ws@5.0.0(ws@8.23.1):
+    dependencies:
+      ws: 8.23.1
 
   js-tokens@4.0.0: {}
 
@@ -1385,6 +1486,8 @@ snapshots:
 
   undici-types@8.9.0: {}
 
+  undici@7.30.1: {}
+
   update-browserslist-db@1.4.0(browserslist@4.29.6):
     dependencies:
       browserslist: 4.29.6
@@ -1418,5 +1521,7 @@ snapshots:
   vitefu@1.1.4(vite@8.3.8(@types/node@26.6.6)):
     optionalDependencies:
       vite: 8.3.8(@types/node@26.6.6)
+
+  ws@8.23.1: {}
 
   yallist@3.1.1: {}

@@ -89,7 +89,9 @@ export function ReserveForm() {
             max={1440}
             step={1}
             value={minutes()}
-            on:void-change={(e: CustomEvent<{ value: number }>) => setMinutes(Math.round(Number(e.detail.value)))}
+            on:void-change={(e: CustomEvent<{ value: number | null }>) => {
+              if (e.detail.value !== null) setMinutes(Math.round(Number(e.detail.value)));
+            }}
           />
         </div>
         <div class="ls-reserve-field">
@@ -101,7 +103,9 @@ export function ReserveForm() {
             max={120}
             step={1}
             value={grace()}
-            on:void-change={(e: CustomEvent<{ value: number }>) => setGrace(Math.round(Number(e.detail.value)))}
+            on:void-change={(e: CustomEvent<{ value: number | null }>) => {
+              if (e.detail.value !== null) setGrace(Math.round(Number(e.detail.value)));
+            }}
           />
         </div>
         <div class="ls-reserve-field ls-wide">
@@ -185,31 +189,33 @@ export function ReservationBanner() {
             </void-button>
             {/* A new dialog for every opening: void-dialog keeps its content only until it is first closed. */}
             <Show when={confirming()}>
-              <void-dialog open heading="Cancel the reservation" size="sm" on:void-close={() => setConfirming(false)}>
-                <div class="ls-stack">
-                  <p>
-                    End the reservation for <span class="ls-mono">{r().owner}</span> now? The main-lane jobs of other owners start at once.
-                  </p>
-                  <div class="ls-row">
-                    <span class="ls-grow" />
-                    <void-button data-action="keep-reservation" size="sm" on:void-click={() => setConfirming(false)}>
-                      Keep it
-                    </void-button>
-                    <void-button
-                      data-action="confirm-cancel-reservation"
-                      size="sm"
-                      variant="filled"
-                      color="error"
-                      on:void-click={async () => {
-                        const who = r().owner; // read before the banner goes: the accessor is stale after that
-                        setConfirming(false);
-                        if (await act("Cancel the reservation", api.unreserve)) toast(`Reservation for ${who} cancelled`, "success");
-                      }}
-                    >
-                      Cancel reservation
-                    </void-button>
+              <void-dialog open size="sm" on:void-close={() => setConfirming(false)}>
+                <void-dialog-title>Cancel the reservation</void-dialog-title>
+                <void-dialog-body>
+                  <div class="ls-stack">
+                    <p>
+                      End the reservation for <span class="ls-mono">{r().owner}</span> now? The main-lane jobs of other owners start at once.
+                    </p>
                   </div>
-                </div>
+                </void-dialog-body>
+                <void-dialog-actions>
+                  <void-button data-action="keep-reservation" size="sm" on:void-click={() => setConfirming(false)}>
+                    Keep it
+                  </void-button>
+                  <void-button
+                    data-action="confirm-cancel-reservation"
+                    size="sm"
+                    variant="filled"
+                    color="error"
+                    on:void-click={async () => {
+                      const who = r().owner; // read before the banner goes: the accessor is stale after that
+                      setConfirming(false);
+                      if (await act("Cancel the reservation", api.unreserve)) toast(`Reservation for ${who} cancelled`, "success");
+                    }}
+                  >
+                    Cancel reservation
+                  </void-button>
+                </void-dialog-actions>
               </void-dialog>
             </Show>
           </section>

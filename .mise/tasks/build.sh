@@ -7,8 +7,7 @@ set -euo pipefail
 GIT_SHORT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
 echo "Building debug binaries..."
-# -tags ui embeds both web pages: the scheduler's (scheduler:build:web) and the VM
-# service's (web/dist; built only by build:release, empty here).
+# -tags ui embeds the unified scheduler/web Vite build (built by scheduler:build:web).
 go build -tags ui -ldflags="-X github.com/Work-Fort/Nexus/cmd.Version=dev-$GIT_SHORT_SHA" -o build/nexus .
 go build -o build/nexus-netns ./cmd/nexus-netns/
 go build -o build/nexus-cni-exec ./cmd/nexus-cni-exec/

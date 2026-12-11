@@ -4,4 +4,4 @@
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT}/scheduler"
 
-rm -rf web/dist/assets web/dist/index.html web/node_modules
+rm -rf web/dist/assets web/dist/index.html web/dist/remoteEntry.js web/dist/@mf-types* web/node_modules

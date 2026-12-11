@@ -74,7 +74,7 @@ export function ClusterVMs() {
     }
   };
 
-  const awayActive = () => Boolean(node()?.away?.away);
+  const awayActive = () => node()?.away?.mode === "away";
   const cordoned = () => Boolean(node()?.schedule?.cordoned);
 
   return (
@@ -164,7 +164,7 @@ export function ClusterVMs() {
               <dt>Scheduling</dt>
               <dd>{n().schedule.cordoned ? (n().schedule.draining ? "cordoned · draining" : "cordoned") : "schedulable"}</dd>
               <dt>Workstation mode</dt>
-              <dd>{n().away?.away ? `away (${n().away?.reason || "workstation reclaimed"})` : "available for cluster work"}</dd>
+              <dd>{n().away?.mode === "away" ? `away (${n().away?.borrowed_preemptible_gib ?? 0} GiB preemptible)` : "available for cluster work"}</dd>
               <dt>Consensus</dt>
               <dd class="ls-mono ls-small">
                 <Show when={consensus()?.enabled} fallback={<span class="ls-muted">single-node (Raft off)</span>}>
@@ -183,7 +183,7 @@ export function ClusterVMs() {
               <Show when={(n().rdma_ports ?? []).length > 0}>
                 <dt>RDMA links</dt>
                 <dd class="ls-mono ls-small">
-                  {n().rdma_ports!.map((p) => `${p.device}:${p.port} (${p.state}${p.link_layer ? `, ${p.link_layer}` : ""})`).join(", ")}
+                  {n().rdma_ports!.map((p) => `${p.ibdev}:${p.port} (${p.state}${p.link_layer ? `, ${p.link_layer}` : ""})`).join(", ")}
                 </dd>
               </Show>
             </dl>

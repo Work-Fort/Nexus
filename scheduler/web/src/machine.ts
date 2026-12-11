@@ -13,11 +13,35 @@ function chosen(): string {
 // "" is this daemon's own machine.
 export const viewing = chosen();
 
-// at puts the peer's prefix in front of a daemon path. The peers list itself and anything that
-// is not an API path stay as they are.
+let customPrefix = "";
+
+// setApiPrefix overrides the URL prefix used for daemon API requests (used by the Scope host).
+export function setApiPrefix(prefix: string) {
+  customPrefix = prefix.replace(/\/+$/, "");
+}
+
+// apiPrefix returns the path prefix for Nexus API requests (/forts/<fort>/api/nexus when mounted
+// under Scope, or "" when served standalone).
+export function apiPrefix(): string {
+  if (customPrefix) return customPrefix;
+  const match = location.pathname.match(/^\/forts\/([^/]+)/);
+  if (match) return `/forts/${match[1]}/api/nexus`;
+  return "";
+}
+
+// apiHref prepends the active API prefix for host-relative paths that bypass peer forwarding.
+export function apiHref(path: string): string {
+  if (!path.startsWith("/v1/")) return path;
+  return `${apiPrefix()}${path}`;
+}
+
+// at puts the API prefix and (when viewing a peer) the peer's prefix in front of a daemon path.
+// The peers list itself and anything that is not an API path stay without the peer prefix.
 export function at(path: string): string {
-  if (!viewing || !path.startsWith("/v1/") || path.startsWith("/v1/peers")) return path;
-  return `/v1/peers/${encodeURIComponent(viewing)}${path}`;
+  if (!path.startsWith("/v1/")) return path;
+  const prefix = apiPrefix();
+  if (!viewing || path.startsWith("/v1/peers")) return `${prefix}${path}`;
+  return `${prefix}/v1/peers/${encodeURIComponent(viewing)}${path}`;
 }
 
 // switchMachine shows another machine: "" for this one. The hash (the screen) stays, except a

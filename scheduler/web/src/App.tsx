@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
-import { useTheme } from "@voidable/ui-solid";
+import type {} from "@voidable/ui/types/solid";
+import { useTheme } from "./theme";
 import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, readOnly, reloadNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
 import { Machines } from "./Machines";
@@ -24,7 +25,7 @@ function setTheme(theme: "dark" | "light") {
 const staleWhat: Record<string, string> = { unit: "the unit file check", engine: "the engine's health", gpu: "the GPU clocks" };
 const ageWords = (s: number) => (s < 120 ? `${s} s` : `${Math.round(s / 60)} min`);
 
-export function App() {
+export function App(props: { embedded?: boolean } = {}) {
   const theme = useTheme();
   onMount(() => {
     onCleanup(follow());
@@ -42,7 +43,7 @@ export function App() {
 
   return (
     <div class="ls-app">
-      <void-nav-bar sticky bordered>
+      <void-nav-bar sticky>
         <div class="ls-nav">
           <a class="ls-brand" href="#/" aria-label="Nexus, the queue">
             <Icons.logo />
@@ -104,62 +105,66 @@ export function App() {
               {location.host}
             </span>
           </span>
-          <void-button
-            data-action="theme"
-            size="sm"
-            aria-label={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
-            title={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
-            aria-pressed={theme() === "light"}
-            on:void-click={() => setTheme(theme() === "light" ? "dark" : "light")}
-          >
-            <Show when={theme() === "light"} fallback={<Icons.sun />}>
-              <Icons.moon />
-            </Show>
-          </void-button>
+          <Show when={!props.embedded}>
+            <void-button
+              data-action="theme"
+              size="sm"
+              aria-label={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
+              title={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
+              aria-pressed={theme() === "light"}
+              on:void-click={() => setTheme(theme() === "light" ? "dark" : "light")}
+            >
+              <Show when={theme() === "light"} fallback={<Icons.sun />}>
+                <Icons.moon />
+              </Show>
+            </void-button>
+          </Show>
         </div>
       </void-nav-bar>
 
       <main class="ls-main">
         {/* Notes appear in a strip of their own above the page's head, so they cover nothing that is read. */}
-        <void-toast-container position="top-right" class="ls-notes" />
+        <void-toast-container placement="top-right" class="ls-notes" />
         <Show when={viewing !== ""}>
           <void-alert color={peers()?.allow_write ? "info" : "warning"} data-card="viewing-peer">
-            <span>
+            <void-alert-description>
               Showing <strong class="ls-mono">{viewing}</strong>, read through <span class="ls-mono">{peers()?.self || location.host}</span>.{" "}
               {peers()?.allow_write ? "Changes made here go to that machine." : "This view is read-only: open the page of that machine to cancel, submit or reserve."}
               <Show when={peerDown()}> It does not answer now.</Show>
-            </span>
+            </void-alert-description>
           </void-alert>
         </Show>
         <Show when={!online()}>
           <void-alert color="error">
-            <span>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</span>
+            <void-alert-description>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</void-alert-description>
           </void-alert>
         </Show>
         <Show when={queue()?.stale_reads?.length}>
           <void-alert color="warning" data-card="stale-reads">
-            <span data-field="stale-reads">
+            <void-alert-description data-field="stale-reads">
               The machine is slow to answer, so these are from an earlier look:{" "}
               {queue()!
                 .stale_reads!.map((r) => `${staleWhat[r.name] ?? r.name} (${ageWords(r.age_seconds)} old)`)
                 .join(", ")}
               .
-            </span>
+            </void-alert-description>
           </void-alert>
         </Show>
         <Show when={newBuild()}>
           <void-alert color="info" data-card="new-version">
-            <span class="ls-row">
-              <span>
-                {newBuild() === "busy"
-                  ? "New version available. The page reloads by itself when the dialog or the text you are typing is closed."
-                  : "New version available, but this page still runs the old one after a reload. Reload again, or clear the browser's cache for this page."}
+            <void-alert-description>
+              <span class="ls-row">
+                <span>
+                  {newBuild() === "busy"
+                    ? "New version available. The page reloads by itself when the dialog or the text you are typing is closed."
+                    : "New version available, but this page still runs the old one after a reload. Reload again, or clear the browser's cache for this page."}
+                </span>
+                <span class="ls-grow" />
+                <void-button data-action="reload" size="sm" on:void-click={reloadNow}>
+                  Reload
+                </void-button>
               </span>
-              <span class="ls-grow" />
-              <void-button data-action="reload" size="sm" on:void-click={reloadNow}>
-                Reload
-              </void-button>
-            </span>
+            </void-alert-description>
           </void-alert>
         </Show>
 

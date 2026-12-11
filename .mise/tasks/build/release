@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build all binaries (static release): nexus with both web pages embedded and the helpers"
+#MISE description="Build all binaries (static release): nexus with the unified web UI embedded and the helpers"
 #MISE depends=["build:deps", "scheduler:build:web"]
 set -euo pipefail
 
@@ -8,9 +8,6 @@ GIT_SHORT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 # NEXUS_VERSION stamps the version the binaries report
 VERSION="${NEXUS_VERSION:-dev-$GIT_SHORT_SHA}"
 export CGO_ENABLED=0
-
-echo "Building the VM service's frontend..."
-(cd web && npm ci --legacy-peer-deps && npm run build)
 
 echo "Building release binaries..."
 go build -tags ui -trimpath -ldflags="-s -w -X github.com/Work-Fort/Nexus/cmd.Version=$VERSION" -o build/nexus .

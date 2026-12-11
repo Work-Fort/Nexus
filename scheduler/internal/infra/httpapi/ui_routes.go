@@ -13,10 +13,11 @@ import (
 
 // uiManifest is the answer of /ui/health.
 type uiManifest struct {
-	Name   string `json:"name"`
-	Label  string `json:"label"`
-	Route  string `json:"route"`
-	Status string `json:"status"`
+	Name    string   `json:"name"`
+	Label   string   `json:"label"`
+	Route   string   `json:"route"`
+	WSPaths []string `json:"ws_paths,omitempty"`
+	Status  string   `json:"status"`
 }
 
 const noUI = `<!doctype html><meta charset="utf-8"><title>nexus</title>
@@ -43,7 +44,13 @@ func RegisterUI(mux *http.ServeMux, fsys fs.FS, build string) {
 	}
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		m := uiManifest{Name: "nexus", Label: "Nexus", Route: "/ui/", Status: "ok"}
+		m := uiManifest{
+			Name:    "nexus",
+			Label:   "Nexus",
+			Route:   "/nexus",
+			WSPaths: []string{"/v1/vms/{id}/console"},
+			Status:  "ok",
+		}
 		if !built {
 			m.Status = "unavailable"
 			w.WriteHeader(http.StatusServiceUnavailable)
