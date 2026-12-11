@@ -38,6 +38,8 @@ type CreateVMInput struct {
 		RootSize        string            `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
 		Cores           int               `json:"cores,omitempty" doc:"CPU core limit (cgroup quota)"`
 		MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+		IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Auto-reap VM after this many idle seconds (0 = policy default/disabled)"`
+		MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
 		RestartPolicy   string            `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
 		RestartStrategy string            `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
 		Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
@@ -81,6 +83,7 @@ type ExecVMInput struct {
 
 type CreateDriveInput struct {
 	Body struct {
+		Owner     string `json:"owner,omitempty" doc:"Owning principal identity"`
 		Name      string `json:"name" doc:"Drive name"`
 		Size      string `json:"size" doc:"Size (e.g. 1G, 500Mi)"`
 		MountPath string `json:"mount_path" doc:"Mount path inside VM"`
@@ -261,6 +264,8 @@ type vmResponse struct {
 	RootSize        *string           `json:"root_size,omitempty" doc:"Root filesystem size limit"`
 	Cores           int               `json:"cores,omitempty" doc:"CPU core limit"`
 	MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Idle timeout before reaping in seconds"`
+	MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
 	RestartPolicy   string            `json:"restart_policy" doc:"Restart policy"`
 	RestartStrategy string            `json:"restart_strategy" doc:"Restart strategy"`
 	Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
@@ -276,6 +281,7 @@ type vmResponse struct {
 type driveResponse struct {
 	ID        string  `json:"id" doc:"Drive ID"`
 	NodeID    string  `json:"node_id,omitempty" doc:"Owning cluster node ID"`
+	Owner     string  `json:"owner,omitempty" doc:"Owning principal identity"`
 	Name      string  `json:"name" doc:"Drive name"`
 	SizeBytes uint64  `json:"size_bytes" doc:"Size in bytes"`
 	MountPath string  `json:"mount_path" doc:"Mount path"`
@@ -366,20 +372,22 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		tags = []string{}
 	}
 	r := vmResponse{
-		ID:        vm.ID,
-		NodeID:    vm.NodeID,
-		Owner:     vm.Owner,
-		Name:      vm.Name,
-		Tags:      tags,
-		State:     string(vm.State),
-		Image:     vm.Image,
-		Runtime:   vm.Runtime,
-		IP:        vm.IP,
-		Gateway:   vm.Gateway,
-		NetworkID: vm.NetworkID,
-		Cores:     vm.Cores,
-		MemoryGiB: vm.MemoryGiB,
-		CreatedAt: vm.CreatedAt.UTC().Format(timeFormatJSON),
+		ID:             vm.ID,
+		NodeID:         vm.NodeID,
+		Owner:          vm.Owner,
+		Name:           vm.Name,
+		Tags:           tags,
+		State:          string(vm.State),
+		Image:          vm.Image,
+		Runtime:        vm.Runtime,
+		IP:             vm.IP,
+		Gateway:        vm.Gateway,
+		NetworkID:      vm.NetworkID,
+		Cores:          vm.Cores,
+		MemoryGiB:      vm.MemoryGiB,
+		IdleTimeoutSec: vm.IdleTimeoutSec,
+		MaxDurationSec: vm.MaxDurationSec,
+		CreatedAt:      vm.CreatedAt.UTC().Format(timeFormatJSON),
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
 	r.RestartStrategy = string(vm.RestartStrategy)
@@ -413,6 +421,7 @@ func driveToResponse(d *domain.Drive) driveResponse {
 	r := driveResponse{
 		ID:        d.ID,
 		NodeID:    d.NodeID,
+		Owner:     d.Owner,
 		Name:      d.Name,
 		SizeBytes: d.SizeBytes,
 		MountPath: d.MountPath,
@@ -589,6 +598,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			RootSize:        rootSize,
 			Cores:           input.Body.Cores,
 			MemoryGiB:       input.Body.MemoryGiB,
+			IdleTimeoutSec:  input.Body.IdleTimeoutSec,
+			MaxDurationSec:  input.Body.MaxDurationSec,
 			RestartPolicy:   domain.RestartPolicy(input.Body.RestartPolicy),
 			RestartStrategy: domain.RestartStrategy(input.Body.RestartStrategy),
 			Shell:           input.Body.Shell,
@@ -856,6 +867,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		Tags:          []string{"Drives"},
 	}, func(ctx context.Context, input *CreateDriveInput) (*DriveOutput, error) {
 		d, err := svc.CreateDrive(ctx, domain.CreateDriveParams{
+			Owner:     input.Body.Owner,
 			Name:      input.Body.Name,
 			Size:      input.Body.Size,
 			MountPath: input.Body.MountPath,

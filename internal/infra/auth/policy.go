@@ -23,11 +23,13 @@ type ACLRule struct {
 // NexusPolicyLimits defines resource caps enforced per principal when launching VMs/containers.
 // A zero limit means unlimited (except GPU, which is an explicit boolean gate).
 type NexusPolicyLimits struct {
-	MaxVMs        int  `json:"max_vms"`
-	MaxCores      int  `json:"max_cores"`
-	MaxMemoryGiB  int  `json:"max_memory_gib"`
-	MaxStorageGiB int  `json:"max_storage_gib"`
-	GPU           bool `json:"gpu"`
+	MaxVMs             int  `json:"max_vms"`
+	MaxCores           int  `json:"max_cores"`
+	MaxMemoryGiB       int  `json:"max_memory_gib"`
+	MaxStorageGiB      int  `json:"max_storage_gib"`
+	MaxIdleMinutes     int  `json:"max_idle_minutes,omitempty"`
+	MaxDurationMinutes int  `json:"max_duration_minutes,omitempty"`
+	GPU                bool `json:"gpu"`
 }
 
 // NexusPolicyRule defines capability and resource-quota rules in the "nexus" section of a
@@ -119,7 +121,7 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		if len(rule.Capabilities) == 0 {
 			return nil, fmt.Errorf("nexus[%d].capabilities must not be empty", i)
 		}
-		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 {
+		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 || rule.Limits.MaxIdleMinutes < 0 || rule.Limits.MaxDurationMinutes < 0 {
 			return nil, fmt.Errorf("nexus[%d].limits values must be >= 0", i)
 		}
 		nexusRules[i] = NexusPolicyRule{
@@ -230,12 +232,14 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 	}
 	identities := e.expandIdentities(p)
 	var (
-		matched  bool
-		merged   NexusPolicyLimits
-		unlimVM  bool
-		unlimCPU bool
-		unlimMem bool
-		unlimStg bool
+		matched   bool
+		merged    NexusPolicyLimits
+		unlimVM   bool
+		unlimCPU  bool
+		unlimMem  bool
+		unlimStg  bool
+		unlimIdle bool
+		unlimDur  bool
 	)
 	for _, rule := range e.nexusRules {
 		if !matchSrc(rule.Principals, identities) {
@@ -248,6 +252,8 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 			unlimCPU = rule.Limits.MaxCores == 0
 			unlimMem = rule.Limits.MaxMemoryGiB == 0
 			unlimStg = rule.Limits.MaxStorageGiB == 0
+			unlimIdle = rule.Limits.MaxIdleMinutes == 0
+			unlimDur = rule.Limits.MaxDurationMinutes == 0
 			continue
 		}
 		if rule.Limits.GPU {
@@ -277,13 +283,25 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 		} else if rule.Limits.MaxStorageGiB > merged.MaxStorageGiB {
 			merged.MaxStorageGiB = rule.Limits.MaxStorageGiB
 		}
+		if unlimIdle || rule.Limits.MaxIdleMinutes == 0 {
+			unlimIdle = true
+			merged.MaxIdleMinutes = 0
+		} else if rule.Limits.MaxIdleMinutes > merged.MaxIdleMinutes {
+			merged.MaxIdleMinutes = rule.Limits.MaxIdleMinutes
+		}
+		if unlimDur || rule.Limits.MaxDurationMinutes == 0 {
+			unlimDur = true
+			merged.MaxDurationMinutes = 0
+		} else if rule.Limits.MaxDurationMinutes > merged.MaxDurationMinutes {
+			merged.MaxDurationMinutes = rule.Limits.MaxDurationMinutes
+		}
 	}
 	return merged, matched
 }
 
 func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bool) {
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
-		return []string{"key:admin"}, false
+		return []string{"key:admin", "admin:keys"}, false
 	}
 	if strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/console") {
 		return []string{"vm:exec"}, false

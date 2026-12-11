@@ -438,6 +438,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	svc.StartCrashMonitor(monitorCtx)
+	svc.StartReaper(monitorCtx, 30*time.Second)
 	h.monitorCancel = monitorCancel
 	h.cleanups = append(h.cleanups, monitorCancel)
 	h.svc = svc

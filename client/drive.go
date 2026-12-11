@@ -12,6 +12,7 @@ import (
 // Drive represents a persistent data volume.
 type Drive struct {
 	ID        string  `json:"id"`
+	Owner     string  `json:"owner,omitempty"`
 	Name      string  `json:"name"`
 	SizeBytes uint64  `json:"size_bytes"`
 	MountPath string  `json:"mount_path"`
@@ -21,6 +22,7 @@ type Drive struct {
 
 // CreateDriveParams holds parameters for creating a drive.
 type CreateDriveParams struct {
+	Owner     string `json:"owner,omitempty"`
 	Name      string `json:"name"`
 	Size      string `json:"size"`
 	MountPath string `json:"mount_path"`

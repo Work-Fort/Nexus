@@ -147,3 +147,93 @@ func TestHelperEnforcerInvokesHelper(t *testing.T) {
 		t.Fatalf("unexpected helper log:\n%s", got)
 	}
 }
+
+func TestBuildPlan_SandboxEgressOnly(t *testing.T) {
+	t.Parallel()
+
+	plan, err := BuildPlan(PolicySpec{
+		VPNInterfaces: []string{"tailscale0"},
+		Networks: []NetworkPolicy{
+			{
+				ID:         "net-sandbox",
+				Name:       "build-sandbox",
+				CIDR:       "10.89.99.0/24",
+				BridgeName: "nxbr_sbx",
+				Isolation:  domain.NetworkIsolationSandbox,
+				VPNExpose:  true, // must be ignored for sandbox
+			},
+			{
+				ID:         "net-vpc",
+				Name:       "internal-vpc",
+				CIDR:       "10.89.1.0/24",
+				BridgeName: "nxbr_vpc",
+				Isolation:  domain.NetworkIsolationVPC,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan failed: %v", err)
+	}
+
+	// Input chain: established + UDP 53 + TCP 53 + UDP 67 + final drop on nxbr_sbx.
+	if len(plan.InputRules) != 5 {
+		t.Fatalf("InputRules count = %d, want 5: %+v", len(plan.InputRules), plan.InputRules)
+	}
+	if !plan.InputRules[0].Established || plan.InputRules[0].Verdict != VerdictAccept {
+		t.Fatalf("expected input[0] established accept, got %+v", plan.InputRules[0])
+	}
+	if plan.InputRules[1].Protocol != "udp" || plan.InputRules[1].Port != 53 || plan.InputRules[1].Verdict != VerdictAccept {
+		t.Fatalf("expected input[1] DNS UDP 53 accept, got %+v", plan.InputRules[1])
+	}
+	if plan.InputRules[2].Protocol != "tcp" || plan.InputRules[2].Port != 53 || plan.InputRules[2].Verdict != VerdictAccept {
+		t.Fatalf("expected input[2] DNS TCP 53 accept, got %+v", plan.InputRules[2])
+	}
+	if plan.InputRules[3].Protocol != "udp" || plan.InputRules[3].Port != 67 || plan.InputRules[3].Verdict != VerdictAccept {
+		t.Fatalf("expected input[3] DHCP UDP 67 accept, got %+v", plan.InputRules[3])
+	}
+	if plan.InputRules[4].InIface != "nxbr_sbx" || plan.InputRules[4].Verdict != VerdictDrop {
+		t.Fatalf("expected input[4] drop remaining host input, got %+v", plan.InputRules[4])
+	}
+
+	// Forward chain: blocks all private/CGNAT/link-local/loopback CIDRs, blocks other VPC CIDRs (10.89.1.0/24),
+	// ignores VPNExpose, allows public internet egress, drops unsolicited ingress.
+	droppedCIDRs := map[string]bool{}
+	allowedInternet := false
+	deniedIngress := false
+	for _, r := range plan.ForwardRules {
+		if r.OutIface == "tailscale0" || r.InIface == "tailscale0" {
+			t.Fatalf("unexpected VPN rule on sandbox/vpc test: %+v", r)
+		}
+		if r.InIface == "nxbr_sbx" && r.DstCIDR != "" && r.Verdict == VerdictDrop {
+			droppedCIDRs[r.DstCIDR] = true
+		}
+		if r.InIface == "nxbr_sbx" && r.OutIface == "" && r.DstCIDR == "" && r.Verdict == VerdictAccept {
+			allowedInternet = true
+		}
+		if r.OutIface == "nxbr_sbx" && r.InIface == "" && r.Verdict == VerdictDrop {
+			deniedIngress = true
+		}
+	}
+	for _, wantDrop := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "10.89.1.0/24"} {
+		if !droppedCIDRs[wantDrop] {
+			t.Fatalf("expected sandbox drop rule for %s", wantDrop)
+		}
+	}
+	if !allowedInternet {
+		t.Fatal("expected sandbox public internet egress accept rule")
+	}
+	if !deniedIngress {
+		t.Fatal("expected sandbox unsolicited ingress drop rule")
+	}
+
+	// Postrouting: masquerade present for sandbox CIDR.
+	hasMasq := false
+	for _, r := range plan.PostroutingRules {
+		if r.SrcCIDR == "10.89.99.0/24" && r.Verdict == VerdictMasquerade {
+			hasMasq = true
+		}
+	}
+	if !hasMasq {
+		t.Fatal("expected masquerade rule for 10.89.99.0/24")
+	}
+}

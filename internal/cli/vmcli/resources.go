@@ -361,7 +361,7 @@ func newNetworkCreateCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&params.CIDR, "cidr", "", "IPv4 CIDR block (required)")
 	cmd.Flags().StringVar(&params.BridgeName, "bridge", "", "Optional bridge interface name")
-	cmd.Flags().StringVar(&params.Isolation, "isolation", "vpc", "Isolation mode (none, vpc, strict)")
+	cmd.Flags().StringVar(&params.Isolation, "isolation", "vpc", "Isolation mode (none, vpc, strict, sandbox)")
 	cmd.Flags().BoolVar(&params.VPNExpose, "vpn-expose", false, "Expose network CIDR via configured VPN provider")
 	cmd.Flags().StringVar(&rulesJSON, "rules", "", "Firewall rules JSON array")
 	_ = cmd.MarkFlagRequired("cidr")
@@ -392,7 +392,7 @@ func newNetworkPolicyCmd(rt *Runtime) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&params.Isolation, "isolation", "", "Isolation mode (none, vpc, strict)")
+	cmd.Flags().StringVar(&params.Isolation, "isolation", "", "Isolation mode (none, vpc, strict, sandbox)")
 	cmd.Flags().BoolVar(&params.VPNExpose, "vpn-expose", false, "Expose network CIDR via configured VPN provider")
 	cmd.Flags().StringVar(&rulesJSON, "rules", "", "Firewall rules JSON array")
 	return cmd

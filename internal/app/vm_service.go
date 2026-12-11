@@ -71,6 +71,8 @@ type VMService struct {
 	peerHTTP       *http.Client
 	policyMu       sync.RWMutex
 	policyProvider func() *auth.PolicyEngine
+	activityMu     sync.Mutex
+	lastActivity   map[string]time.Time
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
@@ -93,10 +95,11 @@ func (s *VMService) currentPolicy() *auth.PolicyEngine {
 // NewVMService creates a VMService with the given ports and config.
 func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.Network, opts ...func(*VMService)) *VMService {
 	svc := &VMService{
-		store:   store,
-		runtime: runtime,
-		network: network,
-		dns:     domain.NoopDNSManager{},
+		store:        store,
+		runtime:      runtime,
+		network:      network,
+		dns:          domain.NoopDNSManager{},
+		lastActivity: make(map[string]time.Time),
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
 			DefaultRuntime: "io.containerd.runc.v2",
@@ -310,15 +313,37 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if params.MemoryGiB < 0 {
 		return nil, fmt.Errorf("memory_gib must be non-negative: %w", domain.ErrValidation)
 	}
+	if params.IdleTimeoutSec < 0 {
+		return nil, fmt.Errorf("idle_timeout_sec must be non-negative: %w", domain.ErrValidation)
+	}
+	if params.MaxDurationSec < 0 {
+		return nil, fmt.Errorf("max_duration_sec must be non-negative: %w", domain.ErrValidation)
+	}
 
 	owner := strings.TrimSpace(params.Owner)
 	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
-	if owner == "" && hasPrincipal && principal.Subject != "" && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback") {
+	isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
+	if owner == "" && isNonLoopback && principal.Subject != "" {
 		owner = principal.Subject
 	}
-	if pe := s.currentPolicy(); pe != nil && hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback") {
-		if err := s.enforceVMPolicyQuotas(ctx, pe, principal, params); err != nil {
+	idleTimeoutSec := params.IdleTimeoutSec
+	maxDurationSec := params.MaxDurationSec
+	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+		limits, err := s.enforceVMPolicyQuotas(ctx, pe, principal, params)
+		if err != nil {
 			return nil, err
+		}
+		if limits.MaxIdleMinutes > 0 {
+			capSec := limits.MaxIdleMinutes * 60
+			if idleTimeoutSec == 0 || idleTimeoutSec > capSec {
+				idleTimeoutSec = capSec
+			}
+		}
+		if limits.MaxDurationMinutes > 0 {
+			capSec := limits.MaxDurationMinutes * 60
+			if maxDurationSec == 0 || maxDurationSec > capSec {
+				maxDurationSec = capSec
+			}
 		}
 	}
 
@@ -347,6 +372,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		RootSize:        params.RootSize,
 		Cores:           params.Cores,
 		MemoryGiB:       params.MemoryGiB,
+		IdleTimeoutSec:  idleTimeoutSec,
+		MaxDurationSec:  maxDurationSec,
 		Shell:           params.Shell,
 		RestartPolicy:   params.RestartPolicy,
 		RestartStrategy: params.RestartStrategy,
@@ -456,6 +483,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, fmt.Errorf("store create: %w", err)
 	}
 
+	s.touchActivity(vm.ID)
 	s.syncVM(ctx, vm)
 	if vm.NetworkID != "" {
 		if err := s.reconcileNetworking(ctx); err != nil {
@@ -495,6 +523,7 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return fmt.Errorf("store update: %w", err)
 	}
 	vm.State = domain.VMStateRunning
+	s.touchActivity(vm.ID)
 	s.syncVM(ctx, vm)
 
 	log.Info("vm started", "id", vm.ID)
@@ -637,6 +666,7 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	if err := s.store.Delete(ctx, vm.ID); err != nil {
 		return fmt.Errorf("store delete: %w", err)
 	}
+	s.clearActivity(vm.ID)
 	s.syncVMDeleted(ctx, vm.ID)
 	if vm.NetworkID != "" {
 		if err := s.reconcileNetworking(ctx); err != nil {
@@ -662,6 +692,7 @@ func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*doma
 		return nil, domain.ErrInvalidState
 	}
 
+	s.touchActivity(vm.ID)
 	return s.runtime.Exec(ctx, vm.ID, cmd)
 }
 
@@ -680,6 +711,7 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 		return -1, domain.ErrInvalidState
 	}
 
+	s.touchActivity(vm.ID)
 	return s.runtime.ExecStream(ctx, vm.ID, cmd, stdout, stderr)
 }
 
@@ -702,6 +734,7 @@ func (s *VMService) ExecConsoleVM(ctx context.Context, ref string, cmd []string,
 		cmd = []string{shell}
 	}
 
+	s.touchActivity(vm.ID)
 	return s.runtime.ExecConsole(ctx, vm.ID, cmd, cols, rows)
 }
 
@@ -964,9 +997,22 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		return nil, fmt.Errorf("%v: %w", err, domain.ErrValidation)
 	}
 
+	owner := strings.TrimSpace(params.Owner)
+	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+	isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
+	if owner == "" && isNonLoopback && principal.Subject != "" {
+		owner = principal.Subject
+	}
+	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+		if err := s.enforceDrivePolicyQuotas(ctx, pe, principal, sizeBytes); err != nil {
+			return nil, err
+		}
+	}
+
 	d := &domain.Drive{
 		ID:        nxid.New(),
 		NodeID:    s.nodeID(),
+		Owner:     owner,
 		Name:      params.Name,
 		SizeBytes: sizeBytes,
 		MountPath: params.MountPath,
@@ -1726,16 +1772,16 @@ func (s *VMService) execStartMetrics(vmID string) {
 }
 
 // enforceVMPolicyQuotas checks the principal's Nexus policy limits against existing owned VMs
-// and the requested VM creation parameters, returning domain.ErrForbidden when a cap is exceeded.
-func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, params domain.CreateVMParams) error {
+// and drives, returning domain.ErrForbidden when any cap is exceeded.
+func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, params domain.CreateVMParams) (auth.NexusPolicyLimits, error) {
 	limits, matched := pe.EffectiveLimits(p)
 	if !matched {
-		return fmt.Errorf("policy denies VM creation for %q: %w", p.Subject, domain.ErrForbidden)
+		return limits, fmt.Errorf("policy denies VM creation for %q: %w", p.Subject, domain.ErrForbidden)
 	}
 
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
-		return fmt.Errorf("list VMs for quota check: %w", err)
+		return limits, fmt.Errorf("list VMs for quota check: %w", err)
 	}
 
 	var count, usedCores, usedMemGiB int
@@ -1749,23 +1795,184 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 		usedMemGiB += vm.MemoryGiB
 		usedStorageBytes += vm.RootSize
 	}
+	if limits.MaxStorageGiB > 0 {
+		driveBytes, err := s.usedDriveBytesForOwner(ctx, p.Subject)
+		if err != nil {
+			return limits, err
+		}
+		usedStorageBytes += driveBytes
+	}
 
 	if limits.MaxVMs > 0 && count+1 > limits.MaxVMs {
-		return fmt.Errorf("vm count quota exceeded (%d > %d): %w", count+1, limits.MaxVMs, domain.ErrForbidden)
+		return limits, fmt.Errorf("vm count quota exceeded (%d > %d): %w", count+1, limits.MaxVMs, domain.ErrForbidden)
 	}
 	if limits.MaxCores > 0 && usedCores+params.Cores > limits.MaxCores {
-		return fmt.Errorf("cpu cores quota exceeded (%d > %d): %w", usedCores+params.Cores, limits.MaxCores, domain.ErrForbidden)
+		return limits, fmt.Errorf("cpu cores quota exceeded (%d > %d): %w", usedCores+params.Cores, limits.MaxCores, domain.ErrForbidden)
 	}
 	if limits.MaxMemoryGiB > 0 && usedMemGiB+params.MemoryGiB > limits.MaxMemoryGiB {
-		return fmt.Errorf("memory quota exceeded (%d GiB > %d GiB): %w", usedMemGiB+params.MemoryGiB, limits.MaxMemoryGiB, domain.ErrForbidden)
+		return limits, fmt.Errorf("memory quota exceeded (%d GiB > %d GiB): %w", usedMemGiB+params.MemoryGiB, limits.MaxMemoryGiB, domain.ErrForbidden)
 	}
 	if limits.MaxStorageGiB > 0 {
 		maxBytes := int64(limits.MaxStorageGiB) << 30
 		if usedStorageBytes+params.RootSize > maxBytes {
-			return fmt.Errorf("storage quota exceeded (%d > %d bytes): %w", usedStorageBytes+params.RootSize, maxBytes, domain.ErrForbidden)
+			return limits, fmt.Errorf("storage quota exceeded (%d > %d bytes): %w", usedStorageBytes+params.RootSize, maxBytes, domain.ErrForbidden)
 		}
 	}
+	return limits, nil
+}
+
+func (s *VMService) enforceDrivePolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, addBytes uint64) error {
+	limits, matched := pe.EffectiveLimits(p)
+	if !matched {
+		return fmt.Errorf("policy denies drive creation for %q: %w", p.Subject, domain.ErrForbidden)
+	}
+	if limits.MaxStorageGiB <= 0 {
+		return nil
+	}
+	usedStorageBytes, err := s.usedStorageBytesForOwner(ctx, p.Subject)
+	if err != nil {
+		return err
+	}
+	maxBytes := int64(limits.MaxStorageGiB) << 30
+	if usedStorageBytes+int64(addBytes) > maxBytes {
+		return fmt.Errorf("storage quota exceeded (%d > %d bytes): %w", usedStorageBytes+int64(addBytes), maxBytes, domain.ErrForbidden)
+	}
 	return nil
+}
+
+func (s *VMService) usedStorageBytesForOwner(ctx context.Context, owner string) (int64, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return 0, nil
+	}
+	var total int64
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return 0, fmt.Errorf("list VMs for storage quota check: %w", err)
+	}
+	for _, vm := range vms {
+		if strings.TrimSpace(vm.Owner) == owner {
+			total += vm.RootSize
+		}
+	}
+	driveBytes, err := s.usedDriveBytesForOwner(ctx, owner)
+	if err != nil {
+		return 0, err
+	}
+	return total + driveBytes, nil
+}
+
+func (s *VMService) usedDriveBytesForOwner(ctx context.Context, owner string) (int64, error) {
+	if s.driveStore == nil {
+		return 0, nil
+	}
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return 0, nil
+	}
+	drives, err := s.driveStore.ListDrives(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list drives for storage quota check: %w", err)
+	}
+	var total int64
+	for _, d := range drives {
+		if strings.TrimSpace(d.Owner) == owner {
+			total += int64(d.SizeBytes)
+		}
+	}
+	return total, nil
+}
+
+func (s *VMService) touchActivity(vmID string) {
+	s.activityMu.Lock()
+	if s.lastActivity == nil {
+		s.lastActivity = make(map[string]time.Time)
+	}
+	s.lastActivity[vmID] = time.Now().UTC()
+	s.activityMu.Unlock()
+}
+
+func (s *VMService) clearActivity(vmID string) {
+	s.activityMu.Lock()
+	delete(s.lastActivity, vmID)
+	s.activityMu.Unlock()
+}
+
+func (s *VMService) getLastActivity(vmID string) (time.Time, bool) {
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	if s.lastActivity == nil {
+		return time.Time{}, false
+	}
+	t, ok := s.lastActivity[vmID]
+	return t, ok
+}
+
+// ReapExpiredVMs stops and deletes running VMs whose idle timeout or max duration has elapsed.
+// Persistent drives attached to reaped VMs are detached, not deleted.
+func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		log.Warn("vm reaper: list failed", "err", err)
+		return 0
+	}
+	reaped := 0
+	for _, vm := range vms {
+		if vm.State != domain.VMStateRunning {
+			continue
+		}
+		if vm.IdleTimeoutSec <= 0 && vm.MaxDurationSec <= 0 {
+			continue
+		}
+		startTime := vm.CreatedAt
+		if vm.StartedAt != nil && !vm.StartedAt.IsZero() {
+			startTime = *vm.StartedAt
+		}
+		var reason string
+		if vm.MaxDurationSec > 0 && now.Sub(startTime) >= time.Duration(vm.MaxDurationSec)*time.Second {
+			reason = "max_duration"
+		} else if vm.IdleTimeoutSec > 0 {
+			lastAct, ok := s.getLastActivity(vm.ID)
+			if !ok {
+				lastAct = startTime
+			}
+			if now.Sub(lastAct) >= time.Duration(vm.IdleTimeoutSec)*time.Second {
+				reason = "idle_timeout"
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		log.Warn("reaping expired VM", "id", vm.ID, "name", vm.Name, "owner", vm.Owner, "reason", reason)
+		if err := s.DeleteVM(ctx, vm.ID); err != nil {
+			log.Warn("vm reaper: delete failed", "id", vm.ID, "err", err)
+			continue
+		}
+		reaped++
+	}
+	return reaped
+}
+
+// StartReaper starts a background loop that reaps idle and max-duration VMs at the given interval.
+func (s *VMService) StartReaper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.ReapExpiredVMs(ctx, time.Now().UTC())
+			}
+		}
+	}()
 }
 
 func isGPUDevicePath(hostPath string) bool {

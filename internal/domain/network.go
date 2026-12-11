@@ -23,11 +23,14 @@ const (
 	// NetworkIsolationStrict blocks all forwarded ingress and egress except intra-VPC
 	// and explicitly allowed FirewallRules.
 	NetworkIsolationStrict NetworkIsolationMode = "strict"
+	// NetworkIsolationSandbox allows DNS/DHCP to the host and outbound public internet NAT
+	// while dropping host service access, VPN interfaces, RFC1918/CGNAT/link-local CIDRs, and unsolicited ingress.
+	NetworkIsolationSandbox NetworkIsolationMode = "sandbox"
 )
 
 // ValidNetworkIsolationMode reports whether m is a recognized network isolation mode.
 func ValidNetworkIsolationMode(m NetworkIsolationMode) bool {
-	return m == NetworkIsolationNone || m == NetworkIsolationVPC || m == NetworkIsolationStrict
+	return m == NetworkIsolationNone || m == NetworkIsolationVPC || m == NetworkIsolationStrict || m == NetworkIsolationSandbox
 }
 
 // FirewallDirection specifies traffic direction relative to a managed virtual network.

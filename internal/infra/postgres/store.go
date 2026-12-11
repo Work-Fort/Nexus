@@ -116,12 +116,12 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
-			dns_servers, dns_search, root_size, cores, memory_gib, restart_policy, restart_strategy, shell,
+			dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec, restart_policy, restart_strategy, shell,
 			init, template_id, script_override, env)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
 		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
-		vm.Cores, vm.MemoryGiB,
+		vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
 		vm.Init, templateID, scriptOverride, envJSON,
 	)
@@ -286,8 +286,8 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		vmID = sql.NullString{String: d.VMID, Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		d.ID, d.NodeID, d.Name, int64(d.SizeBytes), d.MountPath, vmID, d.CreatedAt.UTC())
+		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, vmID, d.CreatedAt.UTC())
 	return err
 }
 
@@ -500,14 +500,14 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 // --- Column lists ---
 
 const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, started_at, stopped_at,
-	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib,
+	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
-	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib,
+	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib, v.idle_timeout_sec, v.max_duration_sec,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env`
 
-const driveCols = `id, node_id, name, size_bytes, mount_path, vm_id, created_at`
+const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -544,7 +544,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	err := s.Scan(
 		&vm.ID, &vm.NodeID, &vm.Owner, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
 		&startedAt, &stoppedAt, &vm.IP, &vm.Gateway, &vm.NetNSPath, &vm.NetworkID,
-		&dnsServers, &dnsSearch, &vm.RootSize, &vm.Cores, &vm.MemoryGiB,
+		&dnsServers, &dnsSearch, &vm.RootSize, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON,
 	)
@@ -633,7 +633,7 @@ func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var vmID sql.NullString
 	var createdAt time.Time
 
-	if err := s.Scan(&d.ID, &d.NodeID, &d.Name, &sizeBytes, &d.MountPath, &vmID, &createdAt); err != nil {
+	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &vmID, &createdAt); err != nil {
 		return nil, err
 	}
 	d.SizeBytes = uint64(sizeBytes)

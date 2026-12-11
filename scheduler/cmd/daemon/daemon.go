@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -346,9 +348,13 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		steps = cr
 	}
 
-	var apiKeys auth.APIKeyValidator
+	var (
+		apiKeys auth.APIKeyValidator
+		keyVal  *storeAPIKeyValidator
+	)
 	if store != nil {
-		apiKeys = newStoreAPIKeyValidator(store)
+		keyVal = newStoreAPIKeyValidator(store)
+		apiKeys = keyVal
 	}
 	authMW, srvTLS, cliTLS, policyFn, err := initAuth(ctx, cfg, apiKeys, log)
 	if err != nil {
@@ -379,6 +385,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 	if raftNode != nil {
 		defer func() { _ = raftNode.Close() }()
+		if keyVal != nil && raftNode.ClusterFSM() != nil {
+			keyVal.SetClusterFSM(raftNode.ClusterFSM())
+		}
 		if opts.OnConsensusReady != nil {
 			opts.OnConsensusReady(raftNode.ID(), raftNode)
 		}
@@ -824,24 +833,56 @@ func runConsensusTick(ctx context.Context, rn *consensus.RaftNode, interval time
 	}
 }
 
-type storeAPIKeyValidator struct{ store domain.APIKeyStore }
+type storeAPIKeyValidator struct {
+	store domain.APIKeyStore
+	fsm   atomic.Pointer[consensus.ClusterFSM]
+}
 
-func newStoreAPIKeyValidator(store domain.APIKeyStore) auth.APIKeyValidator {
+func newStoreAPIKeyValidator(store domain.APIKeyStore) *storeAPIKeyValidator {
 	if store == nil {
 		return nil
 	}
-	return storeAPIKeyValidator{store: store}
+	return &storeAPIKeyValidator{store: store}
 }
 
-func (v storeAPIKeyValidator) ValidateAPIKey(ctx context.Context, rawToken string) (auth.Principal, error) {
-	if v.store == nil || !strings.HasPrefix(rawToken, auth.KeyPrefix) || len(rawToken) <= len(auth.KeyPrefix) {
-		return auth.Principal{}, auth.ErrInvalidAPIKey
+func (v *storeAPIKeyValidator) SetClusterFSM(fsm *consensus.ClusterFSM) {
+	if v == nil || fsm == nil {
+		return
 	}
-	rec, err := v.store.GetAPIKeyByHash(ctx, auth.HashAPIKey(rawToken))
-	if err != nil {
+	v.fsm.Store(fsm)
+}
+
+func (v *storeAPIKeyValidator) ValidateAPIKey(ctx context.Context, rawToken string) (auth.Principal, error) {
+	if v == nil || !strings.HasPrefix(rawToken, auth.KeyPrefix) || len(rawToken) <= len(auth.KeyPrefix) {
 		return auth.Principal{}, auth.ErrInvalidAPIKey
 	}
 	now := time.Now().UTC()
+	hash := auth.HashAPIKey(rawToken)
+	if fsm := v.fsm.Load(); fsm != nil {
+		if cr, found, err := fsm.GetAPIKeyByHash(hash); err == nil && found {
+			if strings.TrimSpace(cr.RevokedAt) != "" {
+				return auth.Principal{}, auth.ErrInvalidAPIKey
+			}
+			expiresAt, err := time.Parse(time.RFC3339Nano, cr.ExpiresAt)
+			if err != nil {
+				expiresAt, err = time.Parse(time.RFC3339, cr.ExpiresAt)
+			}
+			if err != nil || !now.Before(expiresAt) {
+				return auth.Principal{}, auth.ErrInvalidAPIKey
+			}
+			return auth.Principal{
+				Subject:    cr.Identity,
+				AuthMethod: "apikey",
+			}, nil
+		}
+	}
+	if v.store == nil {
+		return auth.Principal{}, auth.ErrInvalidAPIKey
+	}
+	rec, err := v.store.GetAPIKeyByHash(ctx, hash)
+	if err != nil {
+		return auth.Principal{}, auth.ErrInvalidAPIKey
+	}
 	if rec.RevokedAt != nil || !now.Before(rec.ExpiresAt) {
 		return auth.Principal{}, auth.ErrInvalidAPIKey
 	}
@@ -928,18 +969,106 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 		}
 		policyFn = holder.Engine
 	}
+	trustedPeers := buildTrustedPeerCheck(cfg, log)
 	mwCfg := auth.MiddlewareConfig{
-		OIDC:           oidcVerifier,
-		MTLS:           mtlsCfg,
-		APIKeys:        apiKeys,
-		PolicyProvider: policyFn,
-		AllowLoopback:  allowLoopback,
-		RequireAuth:    cfg.Auth.RequireAuth,
-		ExemptPaths:    cfg.Auth.ExemptPaths,
+		OIDC:             oidcVerifier,
+		MTLS:             mtlsCfg,
+		APIKeys:          apiKeys,
+		PolicyProvider:   policyFn,
+		TrustedPeerCheck: trustedPeers,
+		AllowLoopback:    allowLoopback,
+		RequireAuth:      cfg.Auth.RequireAuth,
+		ExemptPaths:      cfg.Auth.ExemptPaths,
 	}
 	return func(next http.Handler) http.Handler {
 		return auth.Middleware(mwCfg, next)
 	}, srvTLS, cliTLS, policyFn, nil
+}
+
+func buildTrustedPeerCheck(cfg *config.Config, log *slog.Logger) func(string) bool {
+	if cfg == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var entries []string
+	addRaw := func(raw string) {
+		host := extractHostEntry(raw)
+		if host == "" {
+			return
+		}
+		key, err := domain.AllowKey(host)
+		if err != nil {
+			if log != nil {
+				log.Warn("ignoring invalid trusted peer entry", "entry", raw, "err", err)
+			}
+			return
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		entries = append(entries, host)
+	}
+
+	for _, p := range cfg.EffectiveConsensusPeers() {
+		addRaw(p.Address)
+		for _, fb := range p.FallbackAddresses {
+			addRaw(fb)
+		}
+	}
+	for _, p := range cfg.Peers.List {
+		addRaw(p.URL)
+	}
+	for _, w := range cfg.Peers.AcceptWorkersFrom {
+		addRaw(w)
+	}
+	for _, a := range cfg.DiskSettings().Tiering.AcceptInto {
+		for _, from := range a.From {
+			addRaw(from)
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	allow, err := domain.NewAllowlist(entries, stdResolver{}, nil, func(name string, err error) {
+		if log != nil {
+			log.Warn("trusted peer name lookup failed", "name", name, "err", err)
+		}
+	})
+	if err != nil || allow == nil || allow.Empty() {
+		if err != nil && log != nil {
+			log.Warn("build trusted peer allowlist failed", "err", err)
+		}
+		return nil
+	}
+	return func(remoteAddr string) bool {
+		host := strings.TrimSpace(remoteAddr)
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil {
+			return false
+		}
+		ok, _ := allow.Allowed(context.Background(), addr)
+		return ok
+	}
+}
+
+func extractHostEntry(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
+		return h
+	}
+	return strings.Trim(s, "[]")
 }
 
 func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, peerPool *transport.EndpointPool, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {

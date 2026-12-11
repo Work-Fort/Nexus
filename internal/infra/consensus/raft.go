@@ -78,6 +78,8 @@ const (
 	OpSetConfig     CoordinationOp = "set_config"
 	OpSetKV         CoordinationOp = "set_kv"
 	OpDeleteKV      CoordinationOp = "delete_kv"
+	OpUpsertAPIKey  CoordinationOp = "upsert_api_key"
+	OpRevokeAPIKey  CoordinationOp = "revoke_api_key"
 )
 
 // CoordinationCommand is a serialized state-machine command replicated via Raft.

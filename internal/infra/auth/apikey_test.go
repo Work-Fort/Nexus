@@ -109,3 +109,90 @@ func TestMiddleware_AdminRoutesRequireLoopbackWithoutPolicy(t *testing.T) {
 		t.Fatalf("remote GET /v1/status status = %d, want 200", remoteStatusRW.Code)
 	}
 }
+
+func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
+	t.Parallel()
+
+	raw, hash, err := auth.GenerateAPIKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	val := fakeKeyValidator{
+		hash: {Subject: "agent-limited", AuthMethod: "apikey"},
+	}
+	pe, err := auth.ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["agent-limited"], "capabilities": ["vm:launch"], "limits": {"max_vms": 1}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := auth.Middleware(auth.MiddlewareConfig{
+		APIKeys: val,
+		Policy:  pe,
+		TrustedPeerCheck: func(remoteAddr string) bool {
+			return strings.HasPrefix(remoteAddr, "100.64.0.2:")
+		},
+		AllowLoopback: true,
+	}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 1. Trusted peer IP without Authorization succeeds on internal cluster paths + forwarded admin key calls.
+	for _, tc := range []struct {
+		method string
+		path   string
+		header map[string]string
+	}{
+		{method: http.MethodPost, path: "/v1/raft/msg"},
+		{method: http.MethodPost, path: "/v1/worker/leases"},
+		{method: http.MethodGet, path: "/v1/status"},
+		{method: http.MethodPost, path: "/v1/admin/keys", header: map[string]string{"X-Nexus-Forwarded-By": "node-2"}},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.RemoteAddr = "100.64.0.2:41234"
+		for k, v := range tc.header {
+			req.Header.Set(k, v)
+		}
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		if rw.Code != http.StatusOK {
+			t.Fatalf("trusted peer %s %s status = %d, want 200", tc.method, tc.path, rw.Code)
+		}
+	}
+
+	// 2. Trusted peer IP without Authorization is rejected (401) on public non-internal mutation routes.
+	reqVM := httptest.NewRequest(http.MethodPost, "/v1/vms", nil)
+	reqVM.RemoteAddr = "100.64.0.2:41234"
+	rwVM := httptest.NewRecorder()
+	h.ServeHTTP(rwVM, reqVM)
+	if rwVM.Code != http.StatusUnauthorized {
+		t.Fatalf("trusted peer unauthed POST /v1/vms status = %d, want 401", rwVM.Code)
+	}
+
+	// 3. Untrusted remote IP without Authorization is rejected (401) on internal cluster paths.
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/raft/msg"},
+		{http.MethodGet, "/v1/status"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.RemoteAddr = "203.0.113.99:41234"
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		if rw.Code != http.StatusUnauthorized {
+			t.Fatalf("untrusted %s %s status = %d, want 401", tc.method, tc.path, rw.Code)
+		}
+	}
+
+	// 4. Trusted peer IP WITH restricted Bearer nxk_ is still checked against policy -> 403 on admin keys.
+	reqAuth := httptest.NewRequest(http.MethodPost, "/v1/admin/keys", nil)
+	reqAuth.RemoteAddr = "100.64.0.2:41234"
+	reqAuth.Header.Set("Authorization", "Bearer "+raw)
+	rwAuth := httptest.NewRecorder()
+	h.ServeHTTP(rwAuth, reqAuth)
+	if rwAuth.Code != http.StatusForbidden {
+		t.Fatalf("trusted peer with limited key POST /v1/admin/keys status = %d, want 403", rwAuth.Code)
+	}
+}

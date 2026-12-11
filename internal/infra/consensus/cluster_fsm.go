@@ -75,6 +75,22 @@ type ClusterKVRecord struct {
 	UpdatedAt int64           `json:"updated_at,omitempty"`
 }
 
+// ClusterAPIKeyRecord holds a replicated hashed API key (never raw nxk_ tokens).
+type ClusterAPIKeyRecord struct {
+	ID        string `json:"id"`
+	Identity  string `json:"identity"`
+	Prefix    string `json:"prefix"`
+	TokenHash string `json:"token_hash"`
+	CreatedAt string `json:"created_at"`
+	ExpiresAt string `json:"expires_at"`
+	RevokedAt string `json:"revoked_at,omitempty"`
+}
+
+type raftSnapshotData struct {
+	ClusterStateSnapshot
+	APIKeys []ClusterAPIKeyRecord `json:"api_keys,omitempty"`
+}
+
 // ClusterNetworkRecord holds replicated cluster-wide virtual network/VPC definitions and policies.
 type ClusterNetworkRecord struct {
 	ID            string          `json:"id"`
@@ -169,7 +185,17 @@ CREATE TABLE IF NOT EXISTS cluster_kv (
 	key        TEXT PRIMARY KEY,
 	value_json TEXT NOT NULL,
 	updated_at INTEGER NOT NULL DEFAULT 0
-);`
+);
+CREATE TABLE IF NOT EXISTS cluster_api_keys (
+	id         TEXT PRIMARY KEY,
+	identity   TEXT NOT NULL,
+	prefix     TEXT NOT NULL,
+	token_hash TEXT NOT NULL UNIQUE,
+	created_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL,
+	revoked_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_cluster_api_keys_hash ON cluster_api_keys(token_hash);`
 
 // NewClusterFSM initializes ClusterFSM tables on db (opening a private :memory: SQLite DB if nil).
 func NewClusterFSM(db *sql.DB) (*ClusterFSM, error) {
@@ -477,12 +503,43 @@ func (f *ClusterFSM) Apply(cmdBytes []byte) error {
 		_, err := f.db.Exec("DELETE FROM cluster_kv WHERE key = ?", cmd.Key)
 		return err
 
+	case OpUpsertAPIKey:
+		var rec ClusterAPIKeyRecord
+		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
+			return err
+		}
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_api_keys(id, identity, prefix, token_hash, created_at, expires_at, revoked_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET
+			   identity=excluded.identity, prefix=excluded.prefix, token_hash=excluded.token_hash,
+			   created_at=excluded.created_at, expires_at=excluded.expires_at, revoked_at=excluded.revoked_at`,
+			rec.ID, rec.Identity, rec.Prefix, rec.TokenHash, rec.CreatedAt, rec.ExpiresAt, rec.RevokedAt,
+		)
+		return err
+
+	case OpRevokeAPIKey:
+		var body struct {
+			RevokedAt string `json:"revoked_at"`
+		}
+		revokedAt := ""
+		if len(cmd.Payload) > 0 {
+			if json.Unmarshal(cmd.Payload, &body) == nil && body.RevokedAt != "" {
+				revokedAt = body.RevokedAt
+			}
+		}
+		if revokedAt == "" {
+			revokedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		_, err := f.db.Exec("UPDATE cluster_api_keys SET revoked_at = ? WHERE id = ?", revokedAt, cmd.Key)
+		return err
+
 	default:
 		return fmt.Errorf("unknown coordination op %q", cmd.Op)
 	}
 }
 
-// Snapshot serializes all ClusterFSM SQLite tables deterministically as JSON.
+// Snapshot serializes all ClusterFSM SQLite tables (including cluster_api_keys) deterministically as JSON.
 func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -490,7 +547,14 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(snap)
+	keys, err := f.apiKeysLocked()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(raftSnapshotData{
+		ClusterStateSnapshot: snap,
+		APIKeys:              keys,
+	})
 }
 
 // SnapshotState returns the structured ClusterStateSnapshot for inspection or API handlers.
@@ -532,7 +596,7 @@ func (f *ClusterFSM) Restore(data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	var snap ClusterStateSnapshot
+	var snap raftSnapshotData
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return fmt.Errorf("decode cluster snapshot: %w", err)
 	}
@@ -546,7 +610,7 @@ func (f *ClusterFSM) Restore(data []byte) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv"} {
+	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys"} {
 		if _, err := tx.Exec("DELETE FROM " + tbl); err != nil {
 			return err
 		}
@@ -626,6 +690,16 @@ func (f *ClusterFSM) Restore(data []byte) error {
 		if _, err := tx.Exec(
 			`INSERT INTO cluster_kv(key, value_json, updated_at) VALUES (?, ?, ?)`,
 			rec.Key, rawOrDefault(rec.Value, "null"), rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.APIKeys {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_api_keys(id, identity, prefix, token_hash, created_at, expires_at, revoked_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			rec.ID, rec.Identity, rec.Prefix, rec.TokenHash, rec.CreatedAt, rec.ExpiresAt, rec.RevokedAt,
 		); err != nil {
 			return err
 		}
@@ -995,4 +1069,50 @@ func (f *ClusterFSM) GetNetwork(id string) (ClusterNetworkRecord, bool, error) {
 	rec.VPNExpose = vpnExpose != 0
 	rec.FirewallRules = json.RawMessage(rules)
 	return rec, true, nil
+}
+
+// GetAPIKeyByHash looks up a replicated API key record by SHA-256 hex digest.
+func (f *ClusterFSM) GetAPIKeyByHash(hash string) (ClusterAPIKeyRecord, bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var rec ClusterAPIKeyRecord
+	err := f.db.QueryRow(
+		`SELECT id, identity, prefix, token_hash, created_at, expires_at, revoked_at
+		 FROM cluster_api_keys WHERE token_hash = ?`,
+		hash,
+	).Scan(&rec.ID, &rec.Identity, &rec.Prefix, &rec.TokenHash, &rec.CreatedAt, &rec.ExpiresAt, &rec.RevokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClusterAPIKeyRecord{}, false, nil
+	}
+	if err != nil {
+		return ClusterAPIKeyRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+// ListAPIKeys returns all replicated API key records sorted by id ascending.
+func (f *ClusterFSM) ListAPIKeys() ([]ClusterAPIKeyRecord, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.apiKeysLocked()
+}
+
+func (f *ClusterFSM) apiKeysLocked() ([]ClusterAPIKeyRecord, error) {
+	rows, err := f.db.Query(
+		`SELECT id, identity, prefix, token_hash, created_at, expires_at, revoked_at
+		 FROM cluster_api_keys ORDER BY id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterAPIKeyRecord
+	for rows.Next() {
+		var rec ClusterAPIKeyRecord
+		if err := rows.Scan(&rec.ID, &rec.Identity, &rec.Prefix, &rec.TokenHash, &rec.CreatedAt, &rec.ExpiresAt, &rec.RevokedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }

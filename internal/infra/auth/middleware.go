@@ -10,14 +10,15 @@ import (
 
 // MiddlewareConfig configures authentication and HuJSON policy enforcement for HTTP servers.
 type MiddlewareConfig struct {
-	OIDC           *OIDCVerifier
-	MTLS           MTLSConfig
-	APIKeys        APIKeyValidator
-	Policy         *PolicyEngine
-	PolicyProvider func() *PolicyEngine
-	AllowLoopback  bool
-	RequireAuth    bool
-	ExemptPaths    []string
+	OIDC             *OIDCVerifier
+	MTLS             MTLSConfig
+	APIKeys          APIKeyValidator
+	Policy           *PolicyEngine
+	PolicyProvider   func() *PolicyEngine
+	TrustedPeerCheck func(remoteAddr string) bool
+	AllowLoopback    bool
+	RequireAuth      bool
+	ExemptPaths      []string
 }
 
 var defaultExemptPaths = []string{"/healthz", "/v1/health", "/ui/", "/ui/*"}
@@ -69,6 +70,22 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 			}
 			next.ServeHTTP(rw, r)
 			return
+		}
+
+		if policy != nil && strings.TrimSpace(r.Header.Get("Authorization")) == "" &&
+			cfg.TrustedPeerCheck != nil && cfg.TrustedPeerCheck(r.RemoteAddr) {
+			peerHost := remoteHost(r.RemoteAddr)
+			if isClusterInternalPath(r.Method, r.URL.Path) ||
+				(strings.TrimSpace(r.Header.Get("X-Nexus-Forwarded-By")) != "" &&
+					(r.URL.Path == "/v1/admin/keys" || strings.HasPrefix(r.URL.Path, "/v1/admin/keys/"))) {
+				peerP := Principal{
+					Subject:    "peer:" + peerHost,
+					AuthMethod: "peer",
+					Groups:     []string{"system:peer"},
+				}
+				next.ServeHTTP(rw, r.WithContext(WithPrincipal(r.Context(), peerP)))
+				return
+			}
 		}
 
 		p, ok, errMsg := authenticateRequest(cfg, r)
@@ -128,13 +145,39 @@ func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool
 	return Principal{}, false, "valid authentication credentials required"
 }
 
-func isLoopbackRemote(remoteAddr string) bool {
+func remoteHost(remoteAddr string) string {
 	host := strings.TrimSpace(remoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	ip := net.ParseIP(host)
+	return host
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	ip := net.ParseIP(remoteHost(remoteAddr))
 	return ip != nil && ip.IsLoopback()
+}
+
+func isClusterInternalPath(method, reqPath string) bool {
+	switch {
+	case reqPath == "/v1/raft" || strings.HasPrefix(reqPath, "/v1/raft/"),
+		reqPath == "/v1/gossip" || strings.HasPrefix(reqPath, "/v1/gossip/"),
+		reqPath == "/v1/worker" || strings.HasPrefix(reqPath, "/v1/worker/"),
+		reqPath == "/v1/tier" || strings.HasPrefix(reqPath, "/v1/tier/"),
+		reqPath == "/v1/storage/receive" || strings.HasPrefix(reqPath, "/v1/storage/receive/"),
+		reqPath == "/v1/cache" || strings.HasPrefix(reqPath, "/v1/cache/"),
+		reqPath == "/v1/cluster/placements" || reqPath == "/v1/cluster/placed" || strings.HasPrefix(reqPath, "/v1/cluster/placed/"),
+		reqPath == "/v1/cluster/sync" || reqPath == "/v1/cluster/state" || reqPath == "/v1/cluster/consensus",
+		reqPath == "/v1/cluster/members" || strings.HasPrefix(reqPath, "/v1/cluster/members/"):
+		return true
+	}
+	if method == http.MethodGet || method == http.MethodHead {
+		switch reqPath {
+		case "/v1/status", "/v1/queue", "/v1/images", "/v1/node/status", "/v1/node/telemetry", "/v1/peers":
+			return true
+		}
+	}
+	return false
 }
 
 func writeAuthError(rw http.ResponseWriter, status int, title, detail string) {

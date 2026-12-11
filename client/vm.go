@@ -35,6 +35,8 @@ type VM struct {
 	RootSize        *string           `json:"root_size,omitempty"`
 	Cores           int               `json:"cores,omitempty"`
 	MemoryGiB       int               `json:"memory_gib,omitempty"`
+	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
+	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
 	RestartPolicy   string            `json:"restart_policy"`
 	RestartStrategy string            `json:"restart_strategy"`
 	Shell           string            `json:"shell,omitempty"`
@@ -59,6 +61,8 @@ type CreateVMParams struct {
 	RootSize        string            `json:"root_size,omitempty"`
 	Cores           int               `json:"cores,omitempty"`
 	MemoryGiB       int               `json:"memory_gib,omitempty"`
+	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
+	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
 	Shell           string            `json:"shell,omitempty"`

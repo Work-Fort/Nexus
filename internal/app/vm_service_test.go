@@ -2848,3 +2848,145 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 		t.Fatalf("expected gpu agent to attach /dev/kfd, got %v", err)
 	}
 }
+
+func TestVMService_AggregateDriveStorageQuota(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["agent-disk"], "capabilities": ["vm:launch", "drive:create"], "limits": {"max_storage_gib": 10}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc, _, _, _, _, _, _ := newSvcFull()
+	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject:    "agent-disk",
+		AuthMethod: "apikey",
+	})
+
+	// Create 6 GiB drive -> succeeds and stamps owner.
+	d1, err := svc.CreateDrive(ctx, domain.CreateDriveParams{
+		Name:      "cache-1",
+		Size:      "6G",
+		MountPath: "/cache",
+	})
+	if err != nil {
+		t.Fatalf("CreateDrive cache-1: %v", err)
+	}
+	if d1.Owner != "agent-disk" {
+		t.Fatalf("drive owner = %q, want agent-disk", d1.Owner)
+	}
+
+	// 6G drive + 5G VM root = 11G > 10G -> ErrForbidden.
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-too-big", RootSize: 5 << 30}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden when drive+VM > 10G, got %v", err)
+	}
+
+	// 6G drive + 3G VM root = 9G <= 10G -> succeeds.
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-fits", RootSize: 3 << 30}); err != nil {
+		t.Fatalf("CreateVM vm-fits: %v", err)
+	}
+
+	// 9G used + 2G drive = 11G > 10G -> ErrForbidden.
+	if _, err := svc.CreateDrive(ctx, domain.CreateDriveParams{
+		Name:      "cache-too-big",
+		Size:      "2G",
+		MountPath: "/cache2",
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden when aggregate drive exceeds quota, got %v", err)
+	}
+}
+
+func TestVMService_PolicyTimeoutsAndReaper(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["agent-reap"], "capabilities": ["vm:launch", "vm:exec", "drive:create"], "limits": {"max_idle_minutes": 1, "max_duration_minutes": 5}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc, store, _, ds, _, _, _ := newSvcFull()
+	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject:    "agent-reap",
+		AuthMethod: "apikey",
+	})
+
+	// 1. Omitted or overly large timeouts are clamped to policy caps (60s / 300s).
+	vmDefault, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-default"})
+	if err != nil {
+		t.Fatalf("CreateVM vm-default: %v", err)
+	}
+	if vmDefault.IdleTimeoutSec != 60 || vmDefault.MaxDurationSec != 300 {
+		t.Fatalf("clamped default timeouts = (%d, %d), want (60, 300)", vmDefault.IdleTimeoutSec, vmDefault.MaxDurationSec)
+	}
+	vmOver, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-over", IdleTimeoutSec: 999, MaxDurationSec: 999})
+	if err != nil {
+		t.Fatalf("CreateVM vm-over: %v", err)
+	}
+	if vmOver.IdleTimeoutSec != 60 || vmOver.MaxDurationSec != 300 {
+		t.Fatalf("clamped large timeouts = (%d, %d), want (60, 300)", vmOver.IdleTimeoutSec, vmOver.MaxDurationSec)
+	}
+
+	// 2. Idle reaper vs active ExecVM + drive detachment (drive preserved, not deleted).
+	vmIdle, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-idle", IdleTimeoutSec: 2, MaxDurationSec: 300})
+	if err != nil {
+		t.Fatalf("CreateVM vm-idle: %v", err)
+	}
+	vmActive, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-active", IdleTimeoutSec: 2, MaxDurationSec: 5})
+	if err != nil {
+		t.Fatalf("CreateVM vm-active: %v", err)
+	}
+	drv, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "persist-cache", Size: "1G", MountPath: "/cache"})
+	if err != nil {
+		t.Fatalf("CreateDrive persist-cache: %v", err)
+	}
+	if err := svc.AttachDrive(ctx, drv.ID, vmIdle.ID); err != nil {
+		t.Fatalf("AttachDrive: %v", err)
+	}
+	if err := svc.StartVM(ctx, vmIdle.ID); err != nil {
+		t.Fatalf("StartVM vmIdle: %v", err)
+	}
+	if err := svc.StartVM(ctx, vmActive.ID); err != nil {
+		t.Fatalf("StartVM vmActive: %v", err)
+	}
+
+	idleStartedAt := time.Now().UTC()
+	time.Sleep(25 * time.Millisecond)
+	if _, err := svc.ExecVM(ctx, vmActive.ID, []string{"true"}); err != nil {
+		t.Fatalf("ExecVM vmActive: %v", err)
+	}
+
+	// At idleStartedAt + 2005ms: vmIdle is >= 2s idle (reaped), vmActive had ExecVM 25ms later (1980ms idle < 2s, kept alive).
+	if reaped := svc.ReapExpiredVMs(context.Background(), idleStartedAt.Add(2005*time.Millisecond)); reaped != 1 {
+		t.Fatalf("reaped idle count = %d, want 1", reaped)
+	}
+	if _, err := store.Get(context.Background(), vmIdle.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected vmIdle deleted, err=%v", err)
+	}
+	if _, err := store.Get(context.Background(), vmActive.ID); err != nil {
+		t.Fatalf("expected vmActive preserved after ExecVM, err=%v", err)
+	}
+	// Attached persistent drive must still exist and be detached.
+	gotDrive, err := ds.GetDrive(context.Background(), drv.ID)
+	if err != nil {
+		t.Fatalf("expected persistent drive preserved after reap, err=%v", err)
+	}
+	if gotDrive.VMID != "" {
+		t.Fatalf("expected persistent drive detached, still attached to %q", gotDrive.VMID)
+	}
+
+	// 3. MaxDurationSec reaps vmActive even with recent activity.
+	if reaped := svc.ReapExpiredVMs(context.Background(), idleStartedAt.Add(6*time.Second)); reaped != 1 {
+		t.Fatalf("reaped max_duration count = %d, want 1", reaped)
+	}
+	if _, err := store.Get(context.Background(), vmActive.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected vmActive reaped after max_duration, err=%v", err)
+	}
+}

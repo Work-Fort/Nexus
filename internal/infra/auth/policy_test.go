@@ -108,3 +108,45 @@ func TestPolicyEngine_EffectiveLimitsMerge(t *testing.T) {
 		t.Fatalf("merged limits = %+v, want max_vms=3 max_cores=0 max_memory_gib=16 max_storage_gib=50 gpu=true", lim)
 	}
 }
+
+func TestPolicyEngine_TimeoutsAndAdminKeysAlias(t *testing.T) {
+	t.Parallel()
+
+	if _, err := ParsePolicy([]byte(`{"nexus":[{"principals":["a"],"capabilities":["vm:launch"],"limits":{"max_idle_minutes":-1}}]}`)); err == nil {
+		t.Fatal("expected error for negative max_idle_minutes")
+	}
+	if _, err := ParsePolicy([]byte(`{"nexus":[{"principals":["a"],"capabilities":["vm:launch"],"limits":{"max_duration_minutes":-5}}]}`)); err == nil {
+		t.Fatal("expected error for negative max_duration_minutes")
+	}
+
+	pe, err := ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["key-issuer"], "capabilities": ["admin:keys"], "limits": {"max_vms": 0}},
+			{"principals": ["agent-x"], "capabilities": ["vm:launch"], "limits": {"max_idle_minutes": 15, "max_duration_minutes": 60}},
+			{"principals": ["group:long-jobs"], "capabilities": ["build:submit"], "limits": {"max_idle_minutes": 45, "max_duration_minutes": 0}}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v", err)
+	}
+
+	issuer := Principal{Subject: "key-issuer", AuthMethod: "apikey"}
+	if ok, _ := pe.Evaluate(issuer, "POST", "/v1/admin/keys"); !ok {
+		t.Fatal("expected admin:keys to allow POST /v1/admin/keys")
+	}
+	if ok, _ := pe.Evaluate(issuer, "DELETE", "/v1/admin/keys/k1"); !ok {
+		t.Fatal("expected admin:keys to allow DELETE /v1/admin/keys/k1")
+	}
+	if ok, _ := pe.Evaluate(issuer, "POST", "/v1/vms"); ok {
+		t.Fatal("expected admin:keys-only principal denied POST /v1/vms")
+	}
+
+	mergedP := Principal{Subject: "agent-x", Groups: []string{"long-jobs"}}
+	lim, matched := pe.EffectiveLimits(mergedP)
+	if !matched {
+		t.Fatal("expected matched=true")
+	}
+	if lim.MaxIdleMinutes != 45 || lim.MaxDurationMinutes != 0 {
+		t.Fatalf("merged timeout limits = %+v, want max_idle_minutes=45 max_duration_minutes=0", lim)
+	}
+}

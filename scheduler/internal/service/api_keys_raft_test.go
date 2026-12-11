@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+package service
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+)
+
+func TestServiceAPIKeys_RaftReplication(t *testing.T) {
+	tmp := t.TempDir()
+	net := consensus.NewInMemNetwork()
+	peers := []consensus.PeerConfig{
+		{ID: "node-a", Role: consensus.RoleVoter},
+		{ID: "node-b", Role: consensus.RoleVoter},
+	}
+
+	rnA, err := consensus.NewRaftNode(consensus.RaftConfig{
+		ID:            "node-a",
+		Role:          consensus.RoleVoter,
+		Peers:         peers,
+		DBPath:        filepath.Join(tmp, "raft-a.db"),
+		Transport:     net.TransportFor("node-a"),
+		UseClusterFSM: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRaftNode node-a: %v", err)
+	}
+	defer func() { _ = rnA.Close() }()
+
+	rnB, err := consensus.NewRaftNode(consensus.RaftConfig{
+		ID:            "node-b",
+		Role:          consensus.RoleVoter,
+		Peers:         peers,
+		DBPath:        filepath.Join(tmp, "raft-b.db"),
+		Transport:     net.TransportFor("node-b"),
+		UseClusterFSM: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRaftNode node-b: %v", err)
+	}
+	defer func() { _ = rnB.Close() }()
+
+	net.Register(rnA)
+	net.Register(rnB)
+
+	// Drive Raft ticks so replication completes across the 2-node cluster.
+	tickCtx, cancelTicks := context.WithCancel(context.Background())
+	defer cancelTicks()
+	go func() {
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-tickCtx.Done():
+				return
+			case <-ticker.C:
+				c, cancel := context.WithTimeout(tickCtx, time.Second)
+				rnA.Tick(c)
+				rnB.Tick(c)
+				cancel()
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	won, err := rnA.StartElection(ctx)
+	if err != nil || !won {
+		t.Fatalf("node-a StartElection: won=%v err=%v", won, err)
+	}
+
+	svcA := newTestServicePhase62(t, func(d *Deps) { d.Raft = rnA })
+	svcB := newTestServicePhase62(t, func(d *Deps) { d.Raft = rnB })
+
+	// Mint key on leader node-a -> replicated to node-b's ClusterFSM.
+	issued, err := svcA.CreateAPIKey(ctx, "agent-build", time.Hour)
+	if err != nil {
+		t.Fatalf("CreateAPIKey on leader: %v", err)
+	}
+
+	// Poll briefly for follower apply, then verify node-b validates & lists the key.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		p, err := svcB.ValidateAPIKey(ctx, issued.Token)
+		if err == nil {
+			if p.Subject != "agent-build" || p.AuthMethod != "apikey" {
+				t.Fatalf("peer principal = %+v", p)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("follower failed to validate replicated key before deadline: %v", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	peerKeys, err := svcB.ListAPIKeys(ctx)
+	if err != nil || len(peerKeys) != 1 || peerKeys[0].ID != issued.ID {
+		t.Fatalf("follower ListAPIKeys = (%+v, %v)", peerKeys, err)
+	}
+
+	// Revoke on leader -> replicated revocation rejects key on follower.
+	if err := svcA.RevokeAPIKey(ctx, issued.ID); err != nil {
+		t.Fatalf("RevokeAPIKey on leader: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		_, err := svcB.ValidateAPIKey(ctx, issued.Token)
+		if errors.Is(err, auth.ErrInvalidAPIKey) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("follower did not observe replicated revocation before deadline (last err=%v)", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}

@@ -8,15 +8,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
-// RegisterAdminKeys mounts admin API key management routes onto mux.
-func RegisterAdminKeys(mux *http.ServeMux, svc *service.Service) {
+// RegisterAdminKeys mounts admin API key management routes onto mux, forwarding mutating requests to
+// the Raft leader when raftNode is configured.
+func RegisterAdminKeys(mux *http.ServeMux, svc *service.Service, raftNode *consensus.RaftNode) {
 	ak := &adminKeysAPI{svc: svc}
-	mux.HandleFunc("POST /v1/admin/keys", ak.create)
+	mux.Handle("POST /v1/admin/keys", LeaderForward(http.HandlerFunc(ak.create), raftNode, nil))
 	mux.HandleFunc("GET /v1/admin/keys", ak.list)
-	mux.HandleFunc("DELETE /v1/admin/keys/{id}", ak.revoke)
+	mux.Handle("DELETE /v1/admin/keys/{id}", LeaderForward(http.HandlerFunc(ak.revoke), raftNode, nil))
 }
 
 type adminKeysAPI struct{ svc *service.Service }

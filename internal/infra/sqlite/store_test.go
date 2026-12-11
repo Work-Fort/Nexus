@@ -299,3 +299,82 @@ func TestStoreVirtualNetworksAndVMNetworkID(t *testing.T) {
 		t.Fatalf("after DeleteNetwork err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	vm := &domain.VM{
+		ID:              "vm-res-1",
+		NodeID:          "node-1",
+		Owner:           "agent-builder",
+		Name:            "builder-1",
+		State:           domain.VMStateCreated,
+		Image:           "alpine:latest",
+		Runtime:         "runc",
+		RootSize:        4 << 30,
+		Cores:           8,
+		MemoryGiB:       16,
+		IdleTimeoutSec:  900,
+		MaxDurationSec:  3600,
+		RestartPolicy:   domain.RestartPolicyNone,
+		RestartStrategy: domain.RestartStrategyBackoff,
+		CreatedAt:       now,
+	}
+	if err := store.Create(ctx, vm); err != nil {
+		t.Fatalf("Create VM: %v", err)
+	}
+
+	gotVM, err := store.Get(ctx, vm.ID)
+	if err != nil {
+		t.Fatalf("Get VM: %v", err)
+	}
+	if gotVM.Owner != "agent-builder" || gotVM.Cores != 8 || gotVM.MemoryGiB != 16 || gotVM.IdleTimeoutSec != 900 || gotVM.MaxDurationSec != 3600 {
+		t.Fatalf("Get VM resource fields = %+v", gotVM)
+	}
+
+	listedVMs, err := store.List(ctx, domain.VMFilter{})
+	if err != nil || len(listedVMs) != 1 {
+		t.Fatalf("List VMs = (%d, %v)", len(listedVMs), err)
+	}
+	if listedVMs[0].Owner != "agent-builder" || listedVMs[0].IdleTimeoutSec != 900 || listedVMs[0].MaxDurationSec != 3600 {
+		t.Fatalf("List VM resource fields = %+v", listedVMs[0])
+	}
+
+	d := &domain.Drive{
+		ID:        "drv-1",
+		NodeID:    "node-1",
+		Owner:     "agent-builder",
+		Name:      "cache-vol",
+		SizeBytes: 6 << 30,
+		MountPath: "/cache",
+		CreatedAt: now,
+	}
+	if err := store.CreateDrive(ctx, d); err != nil {
+		t.Fatalf("CreateDrive: %v", err)
+	}
+	if err := store.AttachDrive(ctx, d.ID, vm.ID); err != nil {
+		t.Fatalf("AttachDrive: %v", err)
+	}
+
+	for _, fn := range []func() (*domain.Drive, error){
+		func() (*domain.Drive, error) { return store.GetDrive(ctx, d.ID) },
+		func() (*domain.Drive, error) { return store.GetDriveByName(ctx, d.Name) },
+		func() (*domain.Drive, error) { return store.ResolveDrive(ctx, d.Name) },
+	} {
+		gotD, err := fn()
+		if err != nil || gotD.Owner != "agent-builder" {
+			t.Fatalf("drive lookup = (%+v, %v), want owner=agent-builder", gotD, err)
+		}
+	}
+
+	allDrives, err := store.ListDrives(ctx)
+	if err != nil || len(allDrives) != 1 || allDrives[0].Owner != "agent-builder" {
+		t.Fatalf("ListDrives = (%+v, %v)", allDrives, err)
+	}
+	vmDrives, err := store.GetDrivesByVM(ctx, vm.ID)
+	if err != nil || len(vmDrives) != 1 || vmDrives[0].Owner != "agent-builder" {
+		t.Fatalf("GetDrivesByVM = (%+v, %v)", vmDrives, err)
+	}
+}

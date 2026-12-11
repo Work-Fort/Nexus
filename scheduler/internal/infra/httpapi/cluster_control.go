@@ -58,7 +58,7 @@ func RegisterClusterControl(
 	RegisterImages(mux, svc)
 	RegisterConfigStore(mux, svc)
 	RegisterBundles(mux, svc)
-	RegisterAdminKeys(mux, svc)
+	RegisterAdminKeys(mux, svc, raftNode)
 
 	if raftNode != nil {
 		mux.Handle("/v1/raft/msg", raftNode.Handler())

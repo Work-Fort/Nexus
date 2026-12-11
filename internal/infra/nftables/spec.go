@@ -42,7 +42,7 @@ type NetworkPolicy struct {
 
 // CompiledRule represents a single ordered rule within an inet nexus chain.
 type CompiledRule struct {
-	Chain       string  `json:"chain"` // "forward" or "postrouting"
+	Chain       string  `json:"chain"` // "input", "forward", or "postrouting"
 	Comment     string  `json:"comment,omitempty"`
 	Established bool    `json:"established,omitempty"`
 	InIface     string  `json:"in_iface,omitempty"`
@@ -58,8 +58,18 @@ type CompiledRule struct {
 
 // RulePlan is the deterministic, validated set of nftables rules for `inet nexus`.
 type RulePlan struct {
+	InputRules       []CompiledRule `json:"input_rules,omitempty"`
 	ForwardRules     []CompiledRule `json:"forward_rules"`
 	PostroutingRules []CompiledRule `json:"postrouting_rules"`
+}
+
+var sandboxBlockedCIDRs = []string{
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"100.64.0.0/10",
+	"169.254.0.0/16",
+	"127.0.0.0/8",
 }
 
 // BuildPlan validates spec and compiles deterministic `inet nexus` forward and NAT rules.
@@ -123,6 +133,7 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 	if len(nets) == 0 {
 		return plan, nil
 	}
+	addedInputEstab := false
 
 	// Always allow established/related conntrack state first in forward.
 	plan.ForwardRules = append(plan.ForwardRules, CompiledRule{
@@ -169,8 +180,8 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 				plan.ForwardRules = append(plan.ForwardRules, compiled)
 			}
 
-			// Optional VPN reachability for Tailscale/Headscale or other overlay interfaces.
-			if np.VPNExpose {
+			// Optional VPN reachability for Tailscale/Headscale or other overlay interfaces (not permitted for sandbox).
+			if np.VPNExpose && mode != domain.NetworkIsolationSandbox {
 				for _, vpnIf := range vpnIfaces {
 					plan.ForwardRules = append(plan.ForwardRules,
 						CompiledRule{
@@ -191,7 +202,57 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 				}
 			}
 
-			if mode == domain.NetworkIsolationVPC {
+			switch mode {
+			case domain.NetworkIsolationSandbox:
+				if !addedInputEstab {
+					addedInputEstab = true
+					plan.InputRules = append(plan.InputRules, CompiledRule{
+						Chain:       "input",
+						Comment:     "allow-input-established-related",
+						Established: true,
+						Verdict:     VerdictAccept,
+					})
+				}
+				plan.InputRules = append(plan.InputRules,
+					CompiledRule{Chain: "input", Comment: "sandbox-dns-udp:" + np.ID, InIface: np.BridgeName, Protocol: "udp", Port: 53, Verdict: VerdictAccept},
+					CompiledRule{Chain: "input", Comment: "sandbox-dns-tcp:" + np.ID, InIface: np.BridgeName, Protocol: "tcp", Port: 53, Verdict: VerdictAccept},
+					CompiledRule{Chain: "input", Comment: "sandbox-dhcp:" + np.ID, InIface: np.BridgeName, Protocol: "udp", Port: 67, Verdict: VerdictAccept},
+					CompiledRule{Chain: "input", Comment: "sandbox-deny-host-input:" + np.ID, InIface: np.BridgeName, Verdict: VerdictDrop},
+				)
+
+				blockedSeen := make(map[string]struct{}, len(sandboxBlockedCIDRs)+len(nets))
+				for _, cidr := range sandboxBlockedCIDRs {
+					blockedSeen[cidr] = struct{}{}
+					plan.ForwardRules = append(plan.ForwardRules, CompiledRule{
+						Chain:   "forward",
+						Comment: "sandbox-deny-private:" + np.ID + ":" + cidr,
+						InIface: np.BridgeName,
+						DstCIDR: cidr,
+						Verdict: VerdictDrop,
+					})
+				}
+				for _, other := range nets {
+					if other.ID == np.ID {
+						continue
+					}
+					if _, dup := blockedSeen[other.CIDR]; dup {
+						continue
+					}
+					blockedSeen[other.CIDR] = struct{}{}
+					plan.ForwardRules = append(plan.ForwardRules, CompiledRule{
+						Chain:   "forward",
+						Comment: "sandbox-deny-vpc:" + np.ID + "->" + other.ID,
+						InIface: np.BridgeName,
+						DstCIDR: other.CIDR,
+						Verdict: VerdictDrop,
+					})
+				}
+				plan.ForwardRules = append(plan.ForwardRules,
+					CompiledRule{Chain: "forward", Comment: "sandbox-allow-internet:" + np.ID, InIface: np.BridgeName, Verdict: VerdictAccept},
+					CompiledRule{Chain: "forward", Comment: "sandbox-deny-ingress:" + np.ID, OutIface: np.BridgeName, Verdict: VerdictDrop},
+				)
+
+			case domain.NetworkIsolationVPC:
 				// Block implicit cross-VPC traffic to/from every other managed network CIDR.
 				for _, other := range nets {
 					if other.ID == np.ID {
@@ -221,7 +282,7 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 					InIface: np.BridgeName,
 					Verdict: VerdictAccept,
 				})
-			} else {
+			default:
 				// Strict isolation: default-deny all remaining forwarded ingress/egress.
 				plan.ForwardRules = append(plan.ForwardRules,
 					CompiledRule{Chain: "forward", Comment: "strict-deny-egress:" + np.ID, InIface: np.BridgeName, Verdict: VerdictDrop},
@@ -232,7 +293,14 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 
 		// NAT postrouting: avoid masquerading traffic exiting over VPN interfaces or
 		// staying between managed VPC CIDRs (so source IPs remain preserved across tailnets/VPCs).
-		if mode != domain.NetworkIsolationStrict {
+		if mode == domain.NetworkIsolationSandbox {
+			plan.PostroutingRules = append(plan.PostroutingRules, CompiledRule{
+				Chain:   "postrouting",
+				Comment: "nat-masquerade:" + np.ID,
+				SrcCIDR: np.CIDR,
+				Verdict: VerdictMasquerade,
+			})
+		} else if mode != domain.NetworkIsolationStrict {
 			for _, other := range nets {
 				plan.PostroutingRules = append(plan.PostroutingRules, CompiledRule{
 					Chain:   "postrouting",

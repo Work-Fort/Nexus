@@ -30,7 +30,7 @@ func ApplyNetlink(plan *RulePlan) error {
 		return err
 	}
 
-	if len(plan.ForwardRules) == 0 && len(plan.PostroutingRules) == 0 {
+	if len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.PostroutingRules) == 0 {
 		return nil
 	}
 
@@ -40,6 +40,28 @@ func ApplyNetlink(plan *RulePlan) error {
 	})
 
 	acceptPolicy := nftables.ChainPolicyAccept
+	if len(plan.InputRules) > 0 {
+		inChain := conn.AddChain(&nftables.Chain{
+			Name:     "input",
+			Table:    tbl,
+			Type:     nftables.ChainTypeFilter,
+			Hooknum:  nftables.ChainHookInput,
+			Priority: nftables.ChainPriorityFilter,
+			Policy:   &acceptPolicy,
+		})
+		for _, cr := range plan.InputRules {
+			exprs, err := compileExprs(cr)
+			if err != nil {
+				return fmt.Errorf("compile input rule %q: %w", cr.Comment, err)
+			}
+			conn.AddRule(&nftables.Rule{
+				Table: tbl,
+				Chain: inChain,
+				Exprs: exprs,
+			})
+		}
+	}
+
 	fwdChain := conn.AddChain(&nftables.Chain{
 		Name:     "forward",
 		Table:    tbl,

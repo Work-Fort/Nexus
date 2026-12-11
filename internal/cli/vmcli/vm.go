@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -83,12 +84,27 @@ func newVMGetCmd(rt *Runtime) *cobra.Command {
 
 func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var params client.CreateVMParams
+	var idleTimeoutStr, maxDurationStr string
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a VM",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params.Name = args[0]
+			if strings.TrimSpace(idleTimeoutStr) != "" {
+				d, err := time.ParseDuration(strings.TrimSpace(idleTimeoutStr))
+				if err != nil {
+					return fmt.Errorf("invalid --idle-timeout %q: %w", idleTimeoutStr, err)
+				}
+				params.IdleTimeoutSec = int(d / time.Second)
+			}
+			if strings.TrimSpace(maxDurationStr) != "" {
+				d, err := time.ParseDuration(strings.TrimSpace(maxDurationStr))
+				if err != nil {
+					return fmt.Errorf("invalid --max-duration %q: %w", maxDurationStr, err)
+				}
+				params.MaxDurationSec = int(d / time.Second)
+			}
 			vm, err := rt.client().CreateVM(cmd.Context(), params)
 			if err != nil {
 				return err
@@ -106,6 +122,8 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&params.RootSize, "root-size", "", "Root filesystem size limit")
 	cmd.Flags().IntVar(&params.Cores, "cores", 0, "CPU core limit (cgroup quota)")
 	cmd.Flags().IntVar(&params.MemoryGiB, "memory", 0, "Memory limit in GiB")
+	cmd.Flags().StringVar(&idleTimeoutStr, "idle-timeout", "", "Idle timeout before automatic reaping (e.g. 15m, 1h)")
+	cmd.Flags().StringVar(&maxDurationStr, "max-duration", "", "Max runtime duration before automatic reaping (e.g. 2h)")
 	cmd.Flags().StringVar(&params.RestartPolicy, "restart-policy", "", "Restart policy")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")

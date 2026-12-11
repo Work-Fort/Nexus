@@ -65,6 +65,8 @@ type VM struct {
 	RootSize        int64 // bytes, 0 = unlimited
 	Cores           int
 	MemoryGiB       int
+	IdleTimeoutSec  int    // 0 = disabled
+	MaxDurationSec  int    // 0 = disabled
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
@@ -89,6 +91,8 @@ type CreateVMParams struct {
 	RootSize        int64 // bytes, 0 = unlimited
 	Cores           int
 	MemoryGiB       int
+	IdleTimeoutSec  int
+	MaxDurationSec  int
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy

@@ -17,7 +17,7 @@ type CreateNetworkInput struct {
 		Name          string                `json:"name" minLength:"1" doc:"Virtual network name"`
 		CIDR          string                `json:"cidr" minLength:"1" doc:"IPv4 CIDR block (e.g. 10.89.1.0/24)"`
 		BridgeName    string                `json:"bridge_name,omitempty" doc:"Optional Linux bridge name (<= 15 chars)"`
-		Isolation     string                `json:"isolation,omitempty" doc:"Isolation mode (none, vpc, strict)" default:"vpc"`
+		Isolation     string                `json:"isolation,omitempty" doc:"Isolation mode (none, vpc, strict, sandbox)" default:"vpc"`
 		VPNExpose     bool                  `json:"vpn_expose,omitempty" doc:"Expose network CIDR over configured VPN"`
 		FirewallRules []domain.FirewallRule `json:"firewall_rules,omitempty" doc:"Ordered firewall allow/deny policy rules"`
 	}
@@ -30,7 +30,7 @@ type NetworkPathInput struct {
 type UpdateNetworkPolicyInput struct {
 	ID   string `path:"id" doc:"Virtual network ID or name"`
 	Body struct {
-		Isolation     string                `json:"isolation,omitempty" doc:"Isolation mode (none, vpc, strict)"`
+		Isolation     string                `json:"isolation,omitempty" doc:"Isolation mode (none, vpc, strict, sandbox)"`
 		VPNExpose     bool                  `json:"vpn_expose,omitempty" doc:"Expose network CIDR over configured VPN"`
 		FirewallRules []domain.FirewallRule `json:"firewall_rules,omitempty" doc:"Firewall allow/deny policy rules"`
 	}

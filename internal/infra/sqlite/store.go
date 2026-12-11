@@ -149,10 +149,10 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	}); err != nil {
 		return err
 	}
-	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 {
+	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 {
 		if _, err := s.db.ExecContext(ctx,
-			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ? WHERE id = ?`,
-			vm.Owner, vm.Cores, vm.MemoryGiB, vm.ID); err != nil {
+			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ?, idle_timeout_sec = ?, max_duration_sec = ? WHERE id = ?`,
+			vm.Owner, vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec, vm.ID); err != nil {
 			return fmt.Errorf("update vm resource metadata: %w", err)
 		}
 	}
@@ -419,7 +419,7 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 	if d.VMID != "" {
 		vmID = sql.NullString{String: d.VMID, Valid: true}
 	}
-	return s.q.InsertDrive(ctx, InsertDriveParams{
+	if err := s.q.InsertDrive(ctx, InsertDriveParams{
 		ID:        d.ID,
 		NodeID:    d.NodeID,
 		Name:      d.Name,
@@ -427,7 +427,15 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		MountPath: d.MountPath,
 		VmID:      vmID,
 		CreatedAt: d.CreatedAt.UTC().Format(timeFormat),
-	})
+	}); err != nil {
+		return err
+	}
+	if d.Owner != "" {
+		if _, err := s.db.ExecContext(ctx, `UPDATE drives SET owner = ? WHERE id = ?`, d.Owner, d.ID); err != nil {
+			return fmt.Errorf("update drive owner: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) GetDrive(ctx context.Context, id string) (*domain.Drive, error) {
@@ -438,7 +446,12 @@ func (s *Store) GetDrive(ctx context.Context, id string) (*domain.Drive, error) 
 		}
 		return nil, fmt.Errorf("get drive: %w", err)
 	}
-	return driveFromRow(row)
+	d, err := driveFromRow(row)
+	if err != nil {
+		return nil, err
+	}
+	s.loadDriveOwner(ctx, d)
+	return d, nil
 }
 
 func (s *Store) GetDriveByName(ctx context.Context, name string) (*domain.Drive, error) {
@@ -449,7 +462,12 @@ func (s *Store) GetDriveByName(ctx context.Context, name string) (*domain.Drive,
 		}
 		return nil, fmt.Errorf("get drive by name: %w", err)
 	}
-	return driveFromRow(row)
+	d, err := driveFromRow(row)
+	if err != nil {
+		return nil, err
+	}
+	s.loadDriveOwner(ctx, d)
+	return d, nil
 }
 
 func (s *Store) ListDrives(ctx context.Context) ([]*domain.Drive, error) {
@@ -463,6 +481,7 @@ func (s *Store) ListDrives(ctx context.Context) ([]*domain.Drive, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.loadDriveOwner(ctx, d)
 		drives[i] = d
 	}
 	return drives, nil
@@ -494,6 +513,7 @@ func (s *Store) GetDrivesByVM(ctx context.Context, vmID string) ([]*domain.Drive
 		if err != nil {
 			return nil, err
 		}
+		s.loadDriveOwner(ctx, d)
 		drives[i] = d
 	}
 	return drives, nil
@@ -618,8 +638,13 @@ func (s *Store) Resolve(ctx context.Context, ref string) (*domain.VM, error) {
 }
 
 func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
-	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib FROM vms WHERE id = ?`, vm.ID).
-		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB)
+	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec FROM vms WHERE id = ?`, vm.ID).
+		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec)
+}
+
+func (s *Store) loadDriveOwner(ctx context.Context, d *domain.Drive) {
+	_ = s.db.QueryRowContext(ctx, `SELECT owner FROM drives WHERE id = ?`, d.ID).
+		Scan(&d.Owner)
 }
 
 func (s *Store) ResolveDrive(ctx context.Context, ref string) (*domain.Drive, error) {
@@ -630,7 +655,12 @@ func (s *Store) ResolveDrive(ctx context.Context, ref string) (*domain.Drive, er
 		}
 		return nil, fmt.Errorf("resolve drive: %w", err)
 	}
-	return driveFromRow(row)
+	d, err := driveFromRow(row)
+	if err != nil {
+		return nil, err
+	}
+	s.loadDriveOwner(ctx, d)
+	return d, nil
 }
 
 func (s *Store) ResolveDevice(ctx context.Context, ref string) (*domain.Device, error) {
