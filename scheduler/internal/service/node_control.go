@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,8 +15,14 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
+
+// PeerStatusReader queries live peer scheduling metadata (taints, cordon, ephemeral).
+type PeerStatusReader interface {
+	NodeSchedule(ctx context.Context, peer string) (domain.NodeScheduleState, error)
+}
 
 // ConsensusStatusSnapshot summarizes local embedded Raft state when consensus is enabled.
 type ConsensusStatusSnapshot struct {
@@ -31,47 +38,77 @@ type ConsensusStatusSnapshot struct {
 // NodeStatusSnapshot reports the live governance, consensus, workstation, RDMA, and gossip
 // state of this cluster node.
 type NodeStatusSnapshot struct {
-	Name        string                    `json:"name"`
-	Schedule    domain.NodeScheduleState  `json:"schedule"`
-	Away        *interactive.AwayStatus   `json:"away,omitempty"`
-	Consensus   ConsensusStatusSnapshot   `json:"consensus"`
-	RDMAPorts   []rootdomain.RDMAPortInfo `json:"rdma_ports,omitempty"`
-	ActiveGangs []string                  `json:"active_gangs,omitempty"`
-	BuildGroups []GroupSummary            `json:"build_groups,omitempty"`
-	Gossip      consensus.GossipSnapshot  `json:"gossip"`
+	Name            string                        `json:"name"`
+	Schedule        domain.NodeScheduleState      `json:"schedule"`
+	Away            *interactive.AwayStatus       `json:"away,omitempty"`
+	Consensus       ConsensusStatusSnapshot       `json:"consensus"`
+	Link            *transport.LinkStatus         `json:"link,omitempty"`
+	RecentEvictions []rootdomain.MigratedWorkload `json:"recent_evictions,omitempty"`
+	RDMAPorts       []rootdomain.RDMAPortInfo     `json:"rdma_ports,omitempty"`
+	ActiveGangs     []string                      `json:"active_gangs,omitempty"`
+	BuildGroups     []GroupSummary                `json:"build_groups,omitempty"`
+	Gossip          consensus.GossipSnapshot      `json:"gossip"`
 }
 
 // DrainPlan describes the result of cordoning and planning drainage for a node.
 type DrainPlan struct {
-	Node           string   `json:"node"`
-	Cordoned       bool     `json:"cordoned"`
-	EvictImmediate []string `json:"evict_immediate,omitempty"`
-	WaitGraceful   []string `json:"wait_graceful,omitempty"`
+	Node           string                        `json:"node"`
+	Cordoned       bool                          `json:"cordoned"`
+	EvictImmediate []string                      `json:"evict_immediate,omitempty"`
+	WaitGraceful   []string                      `json:"wait_graceful,omitempty"`
+	MigratedVMs    []rootdomain.MigratedWorkload `json:"migrated_vms,omitempty"`
+}
+
+// EvacuateRequest configures active node evacuation (shunting containers and preemptible jobs
+// onto eligible cluster peers).
+type EvacuateRequest struct {
+	TargetNode      string `json:"target_node,omitempty"`
+	PreferredTarget string `json:"preferred_target,omitempty"`
+	PreferPermanent bool   `json:"prefer_permanent,omitempty"`
+	IncludeJobs     *bool  `json:"include_jobs,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+}
+
+// EvacuationResult reports the outcome of draining and migrating workloads off a node.
+type EvacuationResult struct {
+	Node         string                        `json:"node"`
+	Cordoned     bool                          `json:"cordoned"`
+	MigratedVMs  []rootdomain.MigratedWorkload `json:"migrated_vms,omitempty"`
+	EvictedJobs  []string                      `json:"evicted_jobs,omitempty"`
+	WaitGraceful []string                      `json:"wait_graceful,omitempty"`
 }
 
 // NodeControl holds Phase 6.2 live governance, consensus, workstation, RDMA, and build-group
 // state wired on Service.
 type NodeControl struct {
-	mu          sync.RWMutex
-	nodeName    string
-	ephemeral   bool
-	cordoned    bool
-	taints      []domain.Taint
-	awayStatus  *interactive.AwayStatus
-	agedAfter   time.Duration
-	raft        *consensus.RaftNode
-	gossip      *consensus.ObservationalStore
-	vip         *consensus.VIPManager
-	away        *interactive.AwayController
-	router      *rootdomain.RuntimeRouter
-	rdmaMon     rootdomain.RDMAMonitor
-	rdmaGang    *RDMAGangCoordinator
-	checkouts   *SharedCheckoutManager
-	oci         *artifacts.OCIArtifactClient
-	nfsmgr      *storage.NFSManager
-	nfsSpecs    []rootdomain.NFSMountSpec
-	activeGangs map[string]*ActiveRDMAGang
-	buildGroups map[string]*JobGroupTracker
+	mu              sync.RWMutex
+	nodeName        string
+	ephemeral       bool
+	cordoned        bool
+	autoCordoned    bool
+	taints          []domain.Taint
+	awayStatus      *interactive.AwayStatus
+	agedAfter       time.Duration
+	raft            *consensus.RaftNode
+	gossip          *consensus.ObservationalStore
+	vip             *consensus.VIPManager
+	away            *interactive.AwayController
+	router          *rootdomain.RuntimeRouter
+	rdmaMon         rootdomain.RDMAMonitor
+	rdmaGang        *RDMAGangCoordinator
+	checkouts       *SharedCheckoutManager
+	oci             *artifacts.OCIArtifactClient
+	nfsmgr          *storage.NFSManager
+	nfsSpecs        []rootdomain.NFSMountSpec
+	evictor         rootdomain.WorkloadEvictor
+	peerPool        *transport.EndpointPool
+	linkMon         *transport.LinkMonitor
+	peerStatus      PeerStatusReader
+	peerEphemeral   map[string]bool
+	peerNames       []string
+	recentEvictions []rootdomain.MigratedWorkload
+	activeGangs     map[string]*ActiveRDMAGang
+	buildGroups     map[string]*JobGroupTracker
 }
 
 func newNodeControl(cfg Config, d Deps) *NodeControl {
@@ -87,24 +124,38 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 	if name == "" {
 		name = "local"
 	}
+	peerNames := make([]string, 0, len(d.PeerURLs))
+	for pn := range d.PeerURLs {
+		peerNames = append(peerNames, pn)
+	}
+	peerEphem := make(map[string]bool, len(d.PeerEphemeral))
+	for k, v := range d.PeerEphemeral {
+		peerEphem[k] = v
+	}
 	return &NodeControl{
-		nodeName:    name,
-		ephemeral:   d.Ephemeral,
-		taints:      append([]domain.Taint(nil), d.InitialTaints...),
-		agedAfter:   aged,
-		raft:        d.Raft,
-		gossip:      gossip,
-		vip:         d.VIP,
-		away:        d.Away,
-		router:      d.Router,
-		rdmaMon:     d.RDMAMon,
-		rdmaGang:    d.RDMAGang,
-		checkouts:   d.Checkouts,
-		oci:         d.OCI,
-		nfsmgr:      d.NFSMgr,
-		nfsSpecs:    append([]rootdomain.NFSMountSpec(nil), d.NFSSpecs...),
-		activeGangs: make(map[string]*ActiveRDMAGang),
-		buildGroups: make(map[string]*JobGroupTracker),
+		nodeName:      name,
+		ephemeral:     d.Ephemeral,
+		taints:        append([]domain.Taint(nil), d.InitialTaints...),
+		agedAfter:     aged,
+		raft:          d.Raft,
+		gossip:        gossip,
+		vip:           d.VIP,
+		away:          d.Away,
+		router:        d.Router,
+		rdmaMon:       d.RDMAMon,
+		rdmaGang:      d.RDMAGang,
+		checkouts:     d.Checkouts,
+		oci:           d.OCI,
+		nfsmgr:        d.NFSMgr,
+		nfsSpecs:      append([]rootdomain.NFSMountSpec(nil), d.NFSSpecs...),
+		evictor:       d.Evictor,
+		peerPool:      d.PeerPool,
+		linkMon:       d.LinkMonitor,
+		peerStatus:    d.PeerStatusReader,
+		peerEphemeral: peerEphem,
+		peerNames:     peerNames,
+		activeGangs:   make(map[string]*ActiveRDMAGang),
+		buildGroups:   make(map[string]*JobGroupTracker),
 	}
 }
 
@@ -166,7 +217,27 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	vipMgr := nc.vip
 	rdmaMon := nc.rdmaMon
 	gossip := nc.gossip
+	linkMon := nc.linkMon
+	peerPool := nc.peerPool
+	recentEvicts := append([]rootdomain.MigratedWorkload(nil), nc.recentEvictions...)
 	nc.mu.RUnlock()
+
+	var linkStatus *transport.LinkStatus
+	if linkMon != nil {
+		st := linkMon.Status()
+		linkStatus = &st
+	} else if peerPool != nil {
+		mode := "primary"
+		forced := peerPool.ForcedFallback()
+		if forced {
+			mode = "fallback"
+		}
+		linkStatus = &transport.LinkStatus{
+			Enabled:        false,
+			Mode:           mode,
+			ForcedFallback: forced,
+		}
+	}
 
 	cons := ConsensusStatusSnapshot{Enabled: raftNode != nil}
 	if raftNode != nil {
@@ -189,14 +260,16 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	}
 
 	return NodeStatusSnapshot{
-		Name:        name,
-		Schedule:    sched,
-		Away:        awayCopy,
-		Consensus:   cons,
-		RDMAPorts:   ports,
-		ActiveGangs: gangIDs,
-		BuildGroups: groups,
-		Gossip:      gossip.Snapshot(),
+		Name:            name,
+		Schedule:        sched,
+		Away:            awayCopy,
+		Consensus:       cons,
+		Link:            linkStatus,
+		RecentEvictions: recentEvicts,
+		RDMAPorts:       ports,
+		ActiveGangs:     gangIDs,
+		BuildGroups:     groups,
+		Gossip:          gossip.Snapshot(),
 	}
 }
 
@@ -227,6 +300,12 @@ func (s *Service) SetNodeTaints(ctx context.Context, taints []domain.Taint) erro
 		}
 	}
 	_ = gossip.Set("node."+nodeName+".taints", formatted, time.Now().UTC().UnixMilli(), nodeName)
+	for _, t := range taints {
+		if t.Effect == domain.EffectNoExecute {
+			s.enforceNoExecuteTaints(ctx, taints)
+			break
+		}
+	}
 	return nil
 }
 
@@ -258,6 +337,28 @@ func (s *Service) SetNodeCordon(ctx context.Context, cordoned bool) error {
 // DrainNode cordons the node and partitions running candidates into immediate evictions vs
 // graceful wait using domain.PlanNodeDrain.
 func (s *Service) DrainNode(ctx context.Context, targetNode string, candidates []domain.DrainCandidate) (DrainPlan, error) {
+	return s.DrainNodeWithOptions(ctx, targetNode, candidates, false, "")
+}
+
+// DrainNodeWithOptions optionally executes container migration and job eviction when execute is true.
+func (s *Service) DrainNodeWithOptions(ctx context.Context, targetNode string, candidates []domain.DrainCandidate, execute bool, preferredTarget string) (DrainPlan, error) {
+	if execute {
+		res, err := s.EvacuateNode(ctx, EvacuateRequest{
+			TargetNode:      targetNode,
+			PreferredTarget: preferredTarget,
+			Reason:          "node drain",
+		})
+		if err != nil {
+			return DrainPlan{}, err
+		}
+		return DrainPlan{
+			Node:           res.Node,
+			Cordoned:       res.Cordoned,
+			EvictImmediate: res.EvictedJobs,
+			WaitGraceful:   res.WaitGraceful,
+			MigratedVMs:    res.MigratedVMs,
+		}, nil
+	}
 	if strings.TrimSpace(targetNode) == "" {
 		targetNode = s.nodeCtrl.nodeName
 	}
@@ -675,4 +776,259 @@ func (s *Service) ProposeClusterSync(ctx context.Context, cmd consensus.Coordina
 		return 0, fmt.Errorf("unsupported cluster sync op %q: %w", cmd.Op, rootdomain.ErrValidation)
 	}
 	return raftNode.Propose(ctx, cmd)
+}
+
+func (n *NodeControl) recordEvictions(list []rootdomain.MigratedWorkload) {
+	if len(list) == 0 {
+		return
+	}
+	n.mu.Lock()
+	n.recentEvictions = append(n.recentEvictions, list...)
+	if len(n.recentEvictions) > 50 {
+		n.recentEvictions = append([]rootdomain.MigratedWorkload(nil), n.recentEvictions[len(n.recentEvictions)-50:]...)
+	}
+	n.mu.Unlock()
+}
+
+func toEvictionTaints(taints []domain.Taint) []rootdomain.EvictionTaint {
+	out := make([]rootdomain.EvictionTaint, 0, len(taints))
+	for _, t := range taints {
+		out = append(out, rootdomain.EvictionTaint{
+			Key:    t.Key,
+			Value:  t.Value,
+			Effect: string(t.Effect),
+		})
+	}
+	return out
+}
+
+func (s *Service) collectEvictionPeers(ctx context.Context) []rootdomain.EvictionPeer {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	nodeName := nc.nodeName
+	names := append([]string(nil), nc.peerNames...)
+	reader := nc.peerStatus
+	ephemMap := nc.peerEphemeral
+	nc.mu.RUnlock()
+
+	slices.Sort(names)
+	peers := make([]rootdomain.EvictionPeer, 0, len(names))
+	for _, name := range names {
+		if name == "" || name == nodeName {
+			continue
+		}
+		ep := rootdomain.EvictionPeer{
+			Name:      name,
+			Ephemeral: ephemMap[name],
+		}
+		if reader != nil {
+			qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			st, err := reader.NodeSchedule(qCtx, name)
+			cancel()
+			if err == nil {
+				ep.Ephemeral = st.Ephemeral
+				ep.Cordoned = st.Cordoned
+				ep.Draining = st.Draining
+				ep.Taints = toEvictionTaints(st.Taints)
+			}
+		}
+		peers = append(peers, ep)
+	}
+	return peers
+}
+
+func (s *Service) enforceNoExecuteTaints(ctx context.Context, taints []domain.Taint) {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	evictor := nc.evictor
+	nodeName := nc.nodeName
+	sched := nc.scheduleStateLocked()
+	nc.mu.RUnlock()
+
+	if evictor != nil {
+		migrated, err := evictor.EvictWorkloads(ctx, rootdomain.EvictionRequest{
+			Reason:       "NoExecute taint",
+			SourceNode:   nodeName,
+			SourceTaints: toEvictionTaints(taints),
+			Candidates:   s.collectEvictionPeers(ctx),
+		})
+		if err != nil {
+			s.log.Warn("NoExecute VM eviction failed", "node", nodeName, "error", errText(err))
+		} else if len(migrated) > 0 {
+			nc.recordEvictions(migrated)
+		}
+	}
+
+	if s.store != nil {
+		jobs, _, err := s.store.ListJobs(ctx, domain.JobFilter{})
+		if err == nil {
+			for _, j := range jobs {
+				if !j.State.Active() {
+					continue
+				}
+				_, _, evict, _ := domain.EvaluateTaints(sched, j.Spec.Tolerations)
+				if evict && s.isPreemptibleJob(j) {
+					_, _ = s.Cancel(ctx, j.ID)
+				}
+			}
+		}
+	}
+}
+
+// EvacuateNode cordons the node, migrates running non-pinned VMs/containers to eligible peers,
+// and optionally evicts immediate jobs (preemptible or untolerated NoExecute).
+func (s *Service) EvacuateNode(ctx context.Context, req EvacuateRequest) (EvacuationResult, error) {
+	nc := s.nodeCtrl
+	targetNode := strings.TrimSpace(req.TargetNode)
+	if targetNode == "" {
+		targetNode = nc.nodeName
+	}
+	if targetNode == nc.nodeName {
+		if err := s.SetNodeCordon(ctx, true); err != nil {
+			return EvacuationResult{}, err
+		}
+	}
+
+	nc.mu.RLock()
+	sched := nc.scheduleStateLocked()
+	ephem := nc.ephemeral
+	nfsmgr := nc.nfsmgr
+	nfsSpecs := append([]rootdomain.NFSMountSpec(nil), nc.nfsSpecs...)
+	evictor := nc.evictor
+	nc.mu.RUnlock()
+
+	if ephem && nfsmgr != nil && len(nfsSpecs) > 0 && targetNode == nc.nodeName {
+		_ = nfsmgr.UnmountAll(ctx, nfsSpecs, true)
+	}
+
+	var migrated []rootdomain.MigratedWorkload
+	if evictor != nil {
+		res, err := evictor.EvictWorkloads(ctx, rootdomain.EvictionRequest{
+			Reason:          req.Reason,
+			SourceNode:      targetNode,
+			PreferredTarget: req.PreferredTarget,
+			PreferPermanent: req.PreferPermanent,
+			Candidates:      s.collectEvictionPeers(ctx),
+		})
+		if err != nil {
+			return EvacuationResult{}, err
+		}
+		migrated = res
+		nc.recordEvictions(migrated)
+	}
+
+	includeJobs := true
+	if req.IncludeJobs != nil {
+		includeJobs = *req.IncludeJobs
+	}
+
+	var evictedJobs, waitGraceful []string
+	if includeJobs && s.store != nil {
+		sched.Name = targetNode
+		sched.Cordoned = true
+		sched.Draining = true
+
+		jobs, _, err := s.store.ListJobs(ctx, domain.JobFilter{})
+		if err != nil {
+			return EvacuationResult{}, err
+		}
+		var cands []domain.DrainCandidate
+		for _, j := range jobs {
+			if j.State == domain.JobRunning || j.State == domain.JobPaused {
+				cands = append(cands, domain.DrainCandidate{
+					JobID:       j.ID,
+					Preemptible: s.isPreemptibleJob(j),
+					Tolerations: j.Spec.Tolerations,
+				})
+			}
+		}
+		evictIDs, waitIDs := domain.PlanNodeDrain(sched, cands)
+		for _, id := range evictIDs {
+			if _, err := s.Cancel(ctx, id); err == nil || errors.Is(err, domain.ErrAlreadyFinished) {
+				evictedJobs = append(evictedJobs, id)
+			}
+		}
+		waitGraceful = waitIDs
+	}
+
+	return EvacuationResult{
+		Node:         targetNode,
+		Cordoned:     true,
+		MigratedVMs:  migrated,
+		EvictedJobs:  evictedJobs,
+		WaitGraceful: waitGraceful,
+	}, nil
+}
+
+// SetLinkMode switches peer routing between automatic carrier tracking ("auto") or pinned
+// "primary" / "fallback" modes.
+func (s *Service) SetLinkMode(mode string) (transport.LinkStatus, error) {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	linkMon := nc.linkMon
+	peerPool := nc.peerPool
+	nc.mu.RUnlock()
+
+	if linkMon != nil {
+		return linkMon.SetManualMode(mode)
+	}
+	if peerPool == nil {
+		return transport.LinkStatus{}, fmt.Errorf("link failover is not configured: %w", rootdomain.ErrValidation)
+	}
+	norm := strings.ToLower(strings.TrimSpace(mode))
+	switch norm {
+	case "auto", "primary":
+		peerPool.ForceFallback(false)
+	case "fallback":
+		peerPool.ForceFallback(true)
+	default:
+		return transport.LinkStatus{}, fmt.Errorf("invalid link mode %q: expected auto, primary, or fallback: %w", mode, rootdomain.ErrValidation)
+	}
+	forced := peerPool.ForcedFallback()
+	resMode := "primary"
+	if forced {
+		resMode = "fallback"
+	}
+	return transport.LinkStatus{
+		Enabled:        false,
+		Mode:           resMode,
+		OverrideMode:   norm,
+		ForcedFallback: forced,
+	}, nil
+}
+
+// HandleUndock cordons this node and evacuates running workloads back onto permanent peers over
+// any configured fallback links.
+func (s *Service) HandleUndock(ctx context.Context) {
+	nc := s.nodeCtrl
+	nc.mu.Lock()
+	nc.autoCordoned = true
+	nc.mu.Unlock()
+	res, err := s.EvacuateNode(ctx, EvacuateRequest{
+		PreferPermanent: true,
+		Reason:          "primary link down",
+	})
+	if err != nil {
+		s.log.Warn("undock evacuation failed", "node", nc.nodeName, "error", errText(err))
+		return
+	}
+	s.log.Info("completed undock evacuation", "node", res.Node, "migrated_vms", len(res.MigratedVMs), "evicted_jobs", len(res.EvictedJobs))
+}
+
+// HandleRedock optionally uncordons the node when the primary dock link recovers after an
+// automatic undock cordon.
+func (s *Service) HandleRedock(ctx context.Context, uncordon bool) {
+	if !uncordon {
+		return
+	}
+	nc := s.nodeCtrl
+	nc.mu.Lock()
+	wasAuto := nc.autoCordoned
+	nc.autoCordoned = false
+	nc.mu.Unlock()
+	if wasAuto {
+		if err := s.SetNodeCordon(ctx, false); err != nil {
+			s.log.Warn("redock uncordon failed", "node", nc.nodeName, "error", errText(err))
+		}
+	}
 }

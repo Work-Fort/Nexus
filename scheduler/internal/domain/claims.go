@@ -34,6 +34,8 @@ type ClaimsView struct {
 	Held   string `json:"held,omitempty"`
 	Paused bool   `json:"paused"`
 	Halted string `json:"halted,omitempty"`
+	// Schedule carries this node's cordon/drain/ephemeral/taints state for taint-aware placement.
+	Schedule *NodeScheduleState `json:"schedule,omitempty"`
 	// Job: for POST /v1/claims, what the job given would claim here (after the machine's own
 	// check of it: its profile, its engine or state, its baseline).
 	Job *JobClaim `json:"job,omitempty"`
@@ -58,8 +60,9 @@ type JobClaim struct {
 	// that no build uses (the build would be incremental there). Retries: for a build, how
 	// often a cluster head places it again after it failed for the machine's sake (the
 	// profile's retries).
-	KeptWorkspace bool `json:"kept_workspace,omitempty"`
-	Retries       int  `json:"retries,omitempty"`
+	KeptWorkspace bool         `json:"kept_workspace,omitempty"`
+	Retries       int          `json:"retries,omitempty"`
+	Tolerations   []Toleration `json:"tolerations,omitempty"`
 }
 
 // ModelsRoom is the room for one more main-lane job: the usable memory less what the builds

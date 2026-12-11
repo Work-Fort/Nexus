@@ -77,6 +77,7 @@ type JobSpec struct {
 	// and kernel/runtime capabilities required by the job on its executing host.
 	DeviceClasses []rootdomain.DeviceClass `json:"device_classes,omitempty"`
 	Capabilities  []string                 `json:"capabilities,omitempty"`
+	Tolerations   []Toleration             `json:"tolerations,omitempty"`
 	// ClusterJob: on a cluster head, a job that needs every member (place: {"cluster": true}):
 	// it runs in the head's main lane once the head holds every member (README, "Cluster: a
 	// head and members"). It is quiet.

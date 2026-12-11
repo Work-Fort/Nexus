@@ -72,6 +72,11 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 						LeaderID string `json:"leader_id"`
 						Term     uint64 `json:"term"`
 					} `json:"consensus"`
+					Link *struct {
+						Enabled        bool   `json:"enabled"`
+						Mode           string `json:"mode"`
+						ForcedFallback bool   `json:"forced_fallback"`
+					} `json:"link"`
 					Away *struct {
 						Mode                   string `json:"mode"`
 						BorrowedPreemptibleGiB int    `json:"borrowed_preemptible_gib"`
@@ -83,6 +88,9 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 				line := fmt.Sprintf("node %s: cordoned=%t ephemeral=%t taints=%d", snap.Name, snap.Schedule.Cordoned, snap.Schedule.Ephemeral, len(snap.Schedule.Taints))
 				if snap.Consensus.Enabled {
 					line += fmt.Sprintf(" raft_term=%d leader=%t (%s)", snap.Consensus.Term, snap.Consensus.Leader, snap.Consensus.LeaderID)
+				}
+				if snap.Link != nil && (snap.Link.Enabled || snap.Link.ForcedFallback) {
+					line += fmt.Sprintf(" link=%s", snap.Link.Mode)
 				}
 				if snap.Away != nil {
 					line += fmt.Sprintf(" mode=%s borrowed=%dGiB", snap.Away.Mode, snap.Away.BorrowedPreemptibleGiB)
@@ -190,14 +198,18 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 		return cmd
 	}
 
-	var drainTarget string
-	var drainJSON bool
+	var drainTarget, drainPreferred string
+	var drainExecute, drainJSON bool
 	drain := &cobra.Command{
 		Use:   "drain",
-		Short: "Cordon node and plan eviction/graceful drain of active jobs",
+		Short: "Cordon node and plan eviction/graceful drain of active jobs (use --evict to migrate containers immediately)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			payload, _ := json.Marshal(map[string]string{"target_node": drainTarget})
+			payload, _ := json.Marshal(map[string]any{
+				"target_node":      drainTarget,
+				"preferred_target": drainPreferred,
+				"execute":          drainExecute,
+			})
 			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/node/drain", payload)
 			if err != nil {
 				return err
@@ -208,21 +220,84 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 					Cordoned       bool     `json:"cordoned"`
 					EvictImmediate []string `json:"evict_immediate"`
 					WaitGraceful   []string `json:"wait_graceful"`
+					MigratedVMs    []any    `json:"migrated_vms"`
 				}
 				if err := json.Unmarshal(b, &plan); err != nil {
 					return strings.TrimSpace(string(b))
 				}
-				return fmt.Sprintf("drain %s: cordoned=%t evict_immediate=%v wait_graceful=%v", plan.Node, plan.Cordoned, plan.EvictImmediate, plan.WaitGraceful)
+				return fmt.Sprintf("drain %s: cordoned=%t evict_immediate=%v wait_graceful=%v migrated_vms=%d", plan.Node, plan.Cordoned, plan.EvictImmediate, plan.WaitGraceful, len(plan.MigratedVMs))
 			})
 		},
 	}
 	drain.Flags().StringVar(&drainTarget, "target", "", "node name to drain (defaults to local node)")
+	drain.Flags().StringVar(&drainPreferred, "to", "", "preferred destination peer name when --evict is set")
+	drain.Flags().BoolVar(&drainExecute, "evict", false, "immediately evict and migrate running containers and preemptible jobs")
 	drain.Flags().BoolVar(&drainJSON, "json", false, "print the answer as JSON")
+
+	var evacTo string
+	var evacPreferPerm, evacJSON bool
+	evacuate := &cobra.Command{
+		Use:   "evacuate",
+		Short: "Cordon node and migrate running containers and preemptible jobs onto eligible peers",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			payload, _ := json.Marshal(map[string]any{
+				"preferred_target": evacTo,
+				"prefer_permanent": evacPreferPerm,
+			})
+			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/node/evacuate", payload)
+			if err != nil {
+				return err
+			}
+			return writeJSONOrLine(cmd, b, evacJSON, func() string {
+				var res struct {
+					Node        string   `json:"node"`
+					Cordoned    bool     `json:"cordoned"`
+					MigratedVMs []any    `json:"migrated_vms"`
+					EvictedJobs []string `json:"evicted_jobs"`
+				}
+				if err := json.Unmarshal(b, &res); err != nil {
+					return strings.TrimSpace(string(b))
+				}
+				return fmt.Sprintf("evacuated %s: cordoned=%t migrated_vms=%d evicted_jobs=%d", res.Node, res.Cordoned, len(res.MigratedVMs), len(res.EvictedJobs))
+			})
+		},
+	}
+	evacuate.Flags().StringVar(&evacTo, "to", "", "preferred destination peer name")
+	evacuate.Flags().BoolVar(&evacPreferPerm, "prefer-permanent", false, "prefer permanent nodes over ephemeral nodes")
+	evacuate.Flags().BoolVar(&evacJSON, "json", false, "print the answer as JSON")
+
+	var linkJSON bool
+	linkCmd := &cobra.Command{
+		Use:   "link <auto|primary|fallback>",
+		Short: "Switch cluster peer link routing between automatic carrier failover, primary, or fallback VPN URLs",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			payload, _ := json.Marshal(map[string]string{"mode": args[0]})
+			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/node/link-mode", payload)
+			if err != nil {
+				return err
+			}
+			return writeJSONOrLine(cmd, b, linkJSON, func() string {
+				var st struct {
+					Mode           string `json:"mode"`
+					ForcedFallback bool   `json:"forced_fallback"`
+				}
+				if err := json.Unmarshal(b, &st); err != nil {
+					return strings.TrimSpace(string(b))
+				}
+				return fmt.Sprintf("link mode: %s (forced_fallback=%t)", st.Mode, st.ForcedFallback)
+			})
+		},
+	}
+	linkCmd.Flags().BoolVar(&linkJSON, "json", false, "print the answer as JSON")
 
 	root.AddCommand(status, away, back, taint,
 		cordonVerb("cordon", "Mark node unschedulable for new workloads", true),
 		cordonVerb("uncordon", "Mark node schedulable again", false),
 		drain,
+		evacuate,
+		linkCmd,
 	)
 	return root
 }

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"go.etcd.io/raft/v3"
 	"go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/protobuf/proto"
@@ -39,10 +40,11 @@ const (
 
 // PeerConfig identifies a peer in the Raft consensus group.
 type PeerConfig struct {
-	ID     string   `json:"id"`
-	RaftID uint64   `json:"raft_id,omitempty"`
-	Addr   string   `json:"addr"`
-	Role   NodeRole `json:"role"`
+	ID            string   `json:"id"`
+	RaftID        uint64   `json:"raft_id,omitempty"`
+	Addr          string   `json:"addr"`
+	FallbackAddrs []string `json:"fallback_addrs,omitempty"`
+	Role          NodeRole `json:"role"`
 }
 
 // CountsInQuorum reports whether role participates in Raft voting quorum.
@@ -1163,9 +1165,11 @@ func (n *RaftNode) Handler() http.Handler {
 	return mux
 }
 
-// HTTPTransport implements RaftTransport over HTTP+JSON (`/v1/raft/msg`).
+// HTTPTransport implements RaftTransport over HTTP+JSON (`/v1/raft/msg`), with
+// optional EndpointPool failover across primary and fallback peer URLs.
 type HTTPTransport struct {
 	Client *http.Client
+	Pool   *transport.EndpointPool
 }
 
 func (h *HTTPTransport) client() *http.Client {
@@ -1175,29 +1179,56 @@ func (h *HTTPTransport) client() *http.Client {
 	return http.DefaultClient
 }
 
-// Send delivers a Raft message to peer.Addr+"/v1/raft/msg".
+// Send delivers a Raft message to peer.Addr+"/v1/raft/msg" (or via Pool / FallbackAddrs).
 func (h *HTTPTransport) Send(ctx context.Context, peer PeerConfig, msg *raftpb.Message) error {
-	if strings.TrimSpace(peer.Addr) == "" {
-		return fmt.Errorf("peer %s has empty address", peer.ID)
-	}
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(peer.Addr, "/")+"/v1/raft/msg", bytes.NewReader(b))
-	if err != nil {
-		return err
+	if h.Pool != nil && h.Pool.Known(peer.ID) {
+		resp, chosen, err := h.Pool.Do(ctx, h.client(), peer.ID, http.MethodPost, "/v1/raft/msg", b, "application/json")
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("raft msg to %s: status %d", chosen, resp.StatusCode)
+		}
+		return nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := h.client().Do(req)
-	if err != nil {
-		return err
+
+	addrs := make([]string, 0, 1+len(peer.FallbackAddrs))
+	if u := strings.TrimRight(strings.TrimSpace(peer.Addr), "/"); u != "" {
+		addrs = append(addrs, u)
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("raft msg to %s: status %d", peer.Addr, resp.StatusCode)
+	for _, fb := range peer.FallbackAddrs {
+		if u := strings.TrimRight(strings.TrimSpace(fb), "/"); u != "" {
+			addrs = append(addrs, u)
+		}
 	}
-	return nil
+	if len(addrs) == 0 {
+		return fmt.Errorf("peer %s has empty address", peer.ID)
+	}
+
+	var lastErr error
+	for _, base := range addrs {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/raft/msg", bytes.NewReader(b))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := h.client().Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("raft msg to %s: status %d", base, resp.StatusCode)
+		}
+		return nil
+	}
+	return lastErr
 }
 
 // InMemNetwork provides deterministic etcd/raft message routing with partition injection for tests.

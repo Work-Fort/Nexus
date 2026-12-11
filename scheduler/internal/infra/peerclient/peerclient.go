@@ -4,7 +4,6 @@
 package peerclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,12 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
-// Client implements domain.WorkerPeers.
+// Client implements domain.WorkerPeers and domain.ClusterPeers using an EndpointPool so
+// calls automatically fail over to configured fallback URLs when primary links drop.
 type Client struct {
-	urls map[string]string
+	pool *transport.EndpointPool
 	http *http.Client
 	// long is for the calls that read big files on the peer (sums): the caller's context is the limit.
 	long *http.Client
@@ -32,42 +33,54 @@ var _ domain.TierPeers = (*Client)(nil)
 // New returns a client for the peers: name -> the base URL of its daemon. A nil transport is
 // the default one without a proxy.
 func New(peers map[string]string, rt http.RoundTripper) *Client {
+	endpoints := make(map[string][]string, len(peers))
+	for n, u := range peers {
+		endpoints[n] = []string{u}
+	}
+	return NewWithPool(transport.NewEndpointPool(endpoints), rt)
+}
+
+// NewWithPool returns a peer client backed by an existing multi-endpoint EndpointPool.
+func NewWithPool(pool *transport.EndpointPool, rt http.RoundTripper) *Client {
+	if pool == nil {
+		pool = transport.NewEndpointPool(nil)
+	}
 	if rt == nil {
 		rt = &http.Transport{Proxy: nil, MaxIdleConns: 2, IdleConnTimeout: 30 * time.Second}
 	}
-	urls := make(map[string]string, len(peers))
-	for n, u := range peers {
-		urls[n] = strings.TrimRight(u, "/")
-	}
-	return &Client{urls: urls, http: &http.Client{Transport: rt, Timeout: 15 * time.Second}, long: &http.Client{Transport: rt}}
+	return &Client{pool: pool, http: &http.Client{Transport: rt, Timeout: 15 * time.Second}, long: &http.Client{Transport: rt}}
 }
 
 // Known reports whether the name is a peer.
-func (c *Client) Known(peer string) bool { _, ok := c.urls[peer]; return ok }
+func (c *Client) Known(peer string) bool { return c != nil && c.pool.Known(peer) }
+
+// Pool returns the underlying endpoint pool.
+func (c *Client) Pool() *transport.EndpointPool {
+	if c == nil {
+		return nil
+	}
+	return c.pool
+}
 
 func (c *Client) do(ctx context.Context, peer, method, path string, body []byte) ([]byte, int, error) {
 	return c.doWith(c.http, ctx, peer, method, path, body, 2<<20)
 }
 
 func (c *Client) doWith(hc *http.Client, ctx context.Context, peer, method, path string, body []byte, limit int64) ([]byte, int, error) {
-	base, ok := c.urls[peer]
-	if !ok {
+	if c == nil || !c.pool.Known(peer) {
 		return nil, 0, fmt.Errorf("%w: %q is not a peer of the configuration", domain.ErrPeerRefused, peer)
 	}
-	var rd io.Reader
+	ct := ""
 	if body != nil {
-		rd = bytes.NewReader(body)
+		ct = "application/json"
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, rd)
+	resp, _, err := c.pool.Do(ctx, hc, peer, method, path, body, ct)
 	if err != nil {
-		return nil, 0, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", domain.ErrPeerUnreachable, errors.Unwrap(err))
+		unwrapped := errors.Unwrap(err)
+		if unwrapped == nil {
+			unwrapped = err
+		}
+		return nil, 0, fmt.Errorf("%w: %v", domain.ErrPeerUnreachable, unwrapped)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))

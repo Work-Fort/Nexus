@@ -30,6 +30,7 @@ type PlaceChoice struct {
 	Affinity bool
 	Reason   string
 	tier     int
+	penalty  int
 	free     float64
 	pending  int
 }
@@ -77,6 +78,8 @@ func RankPlacement(cands []PlaceCandidate, mode PlaceMode) (ranked []PlaceChoice
 		switch {
 		case x.tier != y.tier:
 			return x.tier < y.tier
+		case x.penalty != y.penalty:
+			return x.penalty < y.penalty
 		case x.Affinity != y.Affinity:
 			return x.Affinity
 		case x.free != y.free:
@@ -146,6 +149,15 @@ func rate(i int, v *ClaimsView, mode PlaceMode) PlaceChoice {
 	}
 	if v.Halted != "" {
 		waits = append(waits, "queue halted ("+v.Halted+")")
+	}
+	if v.Schedule != nil {
+		admitted, penalty, _, taintReason := EvaluateTaints(*v.Schedule, j.Tolerations)
+		s.penalty = penalty
+		if !admitted && taintReason != "" {
+			waits = append(waits, taintReason)
+		} else if penalty > 0 {
+			parts = append(parts, fmt.Sprintf("taint penalty %d", penalty))
+		}
 	}
 	if len(waits) > 0 {
 		s.tier = 2

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/pkg/bytesize"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
@@ -62,7 +64,10 @@ type VMService struct {
 	config        VMServiceConfig
 	health        *HealthService
 	syncMu        sync.RWMutex
+	evictMu       sync.Mutex
 	clusterSync   ClusterStateSyncer
+	peerPool      *transport.EndpointPool
+	peerHTTP      *http.Client
 }
 
 // NewVMService creates a VMService with the given ports and config.

@@ -238,7 +238,7 @@ func (r *Runner) holdRequest(ctx context.Context, j *domain.Job, member string) 
 		ttlS = 0
 	}
 	id := domain.HoldLeaseID(j.ID)
-	doc, err := domain.HoldDoc(link, j.Spec.Server.Worker, id, "lease-"+r.wk.machinePart(), r.wk.holder(j.ID), ttlS, r.head.set.PreemptBuilds, "")
+	doc, err := domain.HoldDocWithOptions(link, j.Spec.Server.Worker, id, "lease-"+r.wk.machinePart(), r.wk.holder(j.ID), ttlS, r.head.set.PreemptBuilds, r.head.set.EvictContainers, "")
 	if err != nil {
 		return domain.LeaseStatus{}, id, err
 	}

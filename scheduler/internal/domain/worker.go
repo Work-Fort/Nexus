@@ -79,8 +79,9 @@ type LeaseSpec struct {
 	// background job starts while it waits or runs), and it is taken only when none runs (the
 	// drain). Its server is a worker engine or "stopped". PreemptBuilds: the running builds of
 	// preemptible profiles are paused when it arrives and resumed when it ends.
-	Hold          bool `json:"hold,omitempty"`
-	PreemptBuilds bool `json:"preempt_builds,omitempty"`
+	Hold            bool `json:"hold,omitempty"`
+	PreemptBuilds   bool `json:"preempt_builds,omitempty"`
+	EvictContainers bool `json:"evict_containers,omitempty"`
 }
 
 var holderRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}/[A-Za-z0-9._-]{1,48}$`)
@@ -467,15 +468,18 @@ func parseLease(raw json.RawMessage) (*LeaseSpec, []string) {
 				errs = append(errs, "lease.transitions: a number from 0 to 1000")
 			}
 			l.Transitions = n
-		case "hold", "preempt_builds":
+		case "hold", "preempt_builds", "evict_containers":
 			s := string(bytes.TrimSpace(v))
 			if s != "true" && s != "false" {
 				errs = append(errs, "lease."+k+": true or false")
 			}
-			if k == "hold" {
+			switch k {
+			case "hold":
 				l.Hold = s == "true"
-			} else {
+			case "preempt_builds":
 				l.PreemptBuilds = s == "true"
+			case "evict_containers":
+				l.EvictContainers = s == "true"
 			}
 		case "ttl_s":
 			n, ok := strictInt(v)

@@ -16,6 +16,7 @@ import (
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
@@ -257,5 +258,148 @@ func TestNodeControl_TaintsCordonDrainAwayAndConsensus(t *testing.T) {
 	})
 	if dec.Action != domain.ActionWait {
 		t.Fatalf("expected cordoned node-a to yield ActionWait, got %+v", dec)
+	}
+}
+
+type spyEvictor struct {
+	mu       sync.Mutex
+	requests []rootdomain.EvictionRequest
+	result   []rootdomain.MigratedWorkload
+}
+
+func (s *spyEvictor) EvictWorkloads(_ context.Context, req rootdomain.EvictionRequest) ([]rootdomain.MigratedWorkload, error) {
+	s.mu.Lock()
+	s.requests = append(s.requests, req)
+	res := append([]rootdomain.MigratedWorkload(nil), s.result...)
+	s.mu.Unlock()
+	return res, nil
+}
+
+type fakePeerStatusReader struct {
+	states map[string]domain.NodeScheduleState
+}
+
+func (f fakePeerStatusReader) NodeSchedule(_ context.Context, peer string) (domain.NodeScheduleState, error) {
+	if st, ok := f.states[peer]; ok {
+		return st, nil
+	}
+	return domain.NodeScheduleState{Name: peer}, nil
+}
+
+func TestNodeControl_NoExecuteEvictionEvacuateLinkModeAndHold(t *testing.T) {
+	ctx := context.Background()
+	evictor := &spyEvictor{
+		result: []rootdomain.MigratedWorkload{{
+			ID:         "vm-1",
+			Name:       "bg-worker",
+			FromNode:   "node-a",
+			ToNode:     "node-b",
+			WasRunning: true,
+		}},
+	}
+	pool := transport.NewEndpointPool(map[string][]string{
+		"node-b": {"http://192.0.2.2:8377", "http://100.64.0.2:8377"},
+	})
+	linkMon := transport.NewLinkMonitor(pool, transport.LinkMonitorConfig{
+		Interface: "usb0",
+		CheckFunc: func(string) (bool, error) { return true, nil },
+	})
+	linkMon.Step(ctx)
+
+	svc := newTestServicePhase62(t, func(d *Deps) {
+		d.Evictor = evictor
+		d.PeerPool = pool
+		d.LinkMonitor = linkMon
+		d.PeerURLs = map[string]string{"node-b": "http://192.0.2.2:8377"}
+		d.PeerStatusReader = fakePeerStatusReader{
+			states: map[string]domain.NodeScheduleState{
+				"node-b": {Name: "node-b", Ephemeral: true},
+			},
+		}
+	})
+
+	// 1. Applying a NoExecute taint invokes Evictor with live peer metadata and records eviction history.
+	if err := svc.SetNodeTaints(ctx, []domain.Taint{{Key: "workload", Value: "inference", Effect: domain.EffectNoExecute}}); err != nil {
+		t.Fatalf("SetNodeTaints NoExecute: %v", err)
+	}
+	if len(evictor.requests) != 1 || len(evictor.requests[0].Candidates) != 1 || !evictor.requests[0].Candidates[0].Ephemeral {
+		t.Fatalf("unexpected evictor call on NoExecute taint: %+v", evictor.requests)
+	}
+	st := svc.NodeStatus(ctx)
+	if len(st.RecentEvictions) != 1 || st.RecentEvictions[0].Name != "bg-worker" {
+		t.Fatalf("expected RecentEvictions recorded in NodeStatus, got %+v", st.RecentEvictions)
+	}
+
+	// 2. Manual link mode toggles EndpointPool fallback routing cleanly.
+	linkSt, err := svc.SetLinkMode("fallback")
+	if err != nil || !linkSt.ForcedFallback || linkSt.Mode != "fallback" {
+		t.Fatalf("SetLinkMode fallback = %+v, %v", linkSt, err)
+	}
+	st = svc.NodeStatus(ctx)
+	if st.Link == nil || st.Link.Mode != "fallback" {
+		t.Fatalf("expected fallback in NodeStatus.Link, got %+v", st.Link)
+	}
+	if _, err := svc.SetLinkMode("auto"); err != nil {
+		t.Fatalf("SetLinkMode auto: %v", err)
+	}
+
+	// 3. EvacuateNode cordons and passes PreferPermanent when requested.
+	res, err := svc.EvacuateNode(ctx, EvacuateRequest{PreferPermanent: true, Reason: "manual evacuate"})
+	if err != nil {
+		t.Fatalf("EvacuateNode: %v", err)
+	}
+	if !res.Cordoned || len(res.MigratedVMs) != 1 {
+		t.Fatalf("unexpected EvacuateNode result: %+v", res)
+	}
+	if len(evictor.requests) != 2 || !evictor.requests[1].PreferPermanent {
+		t.Fatalf("expected PreferPermanent passed on EvacuateNode, got %+v", evictor.requests)
+	}
+
+	// 4. HandleUndock cordons + evacuates, and HandleRedock uncordons auto-cordoned node.
+	if err := svc.SetNodeCordon(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	svc.HandleUndock(ctx)
+	if !svc.NodeStatus(ctx).Schedule.Cordoned {
+		t.Fatal("expected HandleUndock to cordon node")
+	}
+	svc.HandleRedock(ctx, true)
+	if svc.NodeStatus(ctx).Schedule.Cordoned {
+		t.Fatal("expected HandleRedock(true) to uncordon auto-cordoned node")
+	}
+
+	// 5. Cluster hold with EvictContainers triggers evictor once per hold.
+	hold := &domain.Job{
+		ID: "hold-1",
+		Spec: domain.JobSpec{
+			Lease: &domain.LeaseSpec{Holder: "head/j1", Hold: true, EvictContainers: true},
+		},
+	}
+	beforeCalls := len(evictor.requests)
+	svc.preemptFor(ctx, hold)
+	svc.preemptFor(ctx, hold) // second call must be deduplicated
+	if len(evictor.requests) != beforeCalls+1 {
+		t.Fatalf("expected exactly 1 hold eviction call, got %d", len(evictor.requests)-beforeCalls)
+	}
+
+	// 6. Placement respects taints & ephemeral flag while admitting matching tolerations.
+	ephemView := &domain.ClaimsView{
+		Machine:  "node-ephem",
+		Schedule: &domain.NodeScheduleState{Name: "node-ephem", Ephemeral: true},
+		Pending:  map[string]int{domain.LaneMain: 0},
+		Job:      &domain.JobClaim{Lane: domain.LaneMain},
+	}
+	permView := &domain.ClaimsView{
+		Machine:  "node-perm",
+		Schedule: &domain.NodeScheduleState{Name: "node-perm", Ephemeral: false},
+		Pending:  map[string]int{domain.LaneMain: 0},
+		Job:      &domain.JobClaim{Lane: domain.LaneMain},
+	}
+	ranked, _ := domain.RankPlacement([]domain.PlaceCandidate{
+		{Name: "node-ephem", View: ephemView},
+		{Name: "node-perm", View: permView},
+	}, domain.PlaceNow)
+	if !ranked[0].FitsNow || ranked[0].Index != 1 || ranked[1].FitsNow {
+		t.Fatalf("expected untolerated ephemeral node rejected and permanent node picked: %+v", ranked)
 	}
 }

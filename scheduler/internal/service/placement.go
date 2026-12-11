@@ -27,6 +27,12 @@ func (s *Service) Claims(ctx context.Context, raw []byte) (*domain.ClaimsView, e
 func (s *Service) claimsView(ctx context.Context, spec *domain.JobSpec) *domain.ClaimsView {
 	r := s.runner
 	v := &domain.ClaimsView{Machine: s.cfg.MachineName, Labels: s.cfg.MachineLabels, Pending: map[string]int{}}
+	if s.nodeCtrl != nil {
+		s.nodeCtrl.mu.RLock()
+		sched := s.nodeCtrl.scheduleStateLocked()
+		s.nodeCtrl.mu.RUnlock()
+		v.Schedule = &sched
+	}
 	if hold := r.clusterHoldOf(ctx); hold != nil {
 		v.Held = holdWords(hold)
 	}
@@ -108,7 +114,10 @@ func (s *Service) claimsView(ctx context.Context, spec *domain.JobSpec) *domain.
 // jobClaim is what a job of spec would claim here: a build its profile's claim in the builds
 // pool, a main-lane job its server's in the models pool, a background job nothing.
 func (r *Runner) jobClaim(spec *domain.JobSpec) *domain.JobClaim {
-	c := &domain.JobClaim{Lane: spec.LaneName()}
+	c := &domain.JobClaim{
+		Lane:        spec.LaneName(),
+		Tolerations: append([]domain.Toleration(nil), spec.Tolerations...),
+	}
 	switch {
 	case spec.IsBuild():
 		c.Pool = "builds"

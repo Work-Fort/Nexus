@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -120,8 +121,13 @@ func (r *Runner) holdBlocks(ctx context.Context, j *domain.Job) bool {
 }
 
 // preemptFor pauses, when a hold that asks for it arrives, the running builds whose profile is
-// preemptible; each is resumed when the hold is over (resumePreempted). The others are waited for.
+// preemptible; each is resumed when the hold is over (resumePreempted). When container
+// eviction is enabled by the hold or cluster policy, running non-pinned workloads are shunted
+// to eligible peer nodes once per hold.
 func (s *Service) preemptFor(ctx context.Context, hold *domain.Job) {
+	if hold.Spec.Lease.EvictContainers || (s.cfg.Policy != nil && s.cfg.Policy.Cluster != nil && s.cfg.Policy.Cluster.EvictContainers) {
+		s.evictContainersForHold(ctx, hold)
+	}
 	r := s.runner
 	if !hold.Spec.Lease.PreemptBuilds || r.bl == nil || s.cfg.Policy.Builds == nil {
 		return
@@ -150,6 +156,39 @@ func (s *Service) preemptFor(ctx context.Context, hold *domain.Job) {
 
 // keyPreempted marks a build paused for a hold: the value is the hold's id.
 const keyPreempted = "preempted:"
+
+const keyEvictedHoldContainers = "evicted_hold_containers:"
+
+func (s *Service) evictContainersForHold(ctx context.Context, hold *domain.Job) {
+	if s.nodeCtrl == nil || s.nodeCtrl.evictor == nil || hold == nil {
+		return
+	}
+	if _, done, _ := s.store.GetSetting(ctx, keyEvictedHoldContainers+hold.ID); done {
+		return
+	}
+	_ = s.store.SetSetting(ctx, keyEvictedHoldContainers+hold.ID, time.Now().UTC().Format(time.RFC3339))
+
+	s.nodeCtrl.mu.RLock()
+	evictor := s.nodeCtrl.evictor
+	nodeName := s.nodeCtrl.nodeName
+	s.nodeCtrl.mu.RUnlock()
+
+	candidates := s.collectEvictionPeers(ctx)
+	migrated, err := evictor.EvictWorkloads(ctx, rootdomain.EvictionRequest{
+		Reason:       "cluster hold " + hold.Spec.Lease.Holder,
+		SourceNode:   nodeName,
+		SourceTaints: []rootdomain.EvictionTaint{{Key: "cluster-hold", Value: "true", Effect: "NoExecute"}},
+		Candidates:   candidates,
+	})
+	if err != nil {
+		s.log.Warn("container eviction for cluster hold failed", "hold", hold.ID, "error", errText(err))
+		return
+	}
+	if len(migrated) > 0 {
+		s.nodeCtrl.recordEvictions(migrated)
+		s.log.Info("shunted containers off node for cluster hold", "hold", hold.ID, "holder", hold.Spec.Lease.Holder, "count", len(migrated))
+	}
+}
 
 // resumePreempted asks the builds that a hold paused to go on, once that hold is over.
 func (r *Runner) resumePreempted(ctx context.Context) {

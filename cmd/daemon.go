@@ -29,6 +29,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/internal/infra/vpn"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
@@ -107,6 +108,10 @@ func runDaemon(schedulerListen string) error {
 			},
 			OnConsensusReady: func(nodeID string, rn *consensus.RaftNode) {
 				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn), nodeID)
+			},
+			WorkloadEvictor: vmRT.svc,
+			OnPeerPoolReady: func(pool *transport.EndpointPool) {
+				vmRT.svc.SetPeerTransport(pool, nil)
 			},
 		}
 		err = sched.RunDaemonWithOptions(ctx, opts)

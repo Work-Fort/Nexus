@@ -56,8 +56,9 @@ type ClusterSettings struct {
 	AgedAfter time.Duration
 	// DrainMax: how long a cluster job's drain may last (cluster.drain_max_min).
 	// PreemptBuilds: the drain pauses the members' preemptible builds (cluster.preempt_builds).
-	DrainMax      time.Duration
-	PreemptBuilds bool
+	DrainMax        time.Duration
+	PreemptBuilds   bool
+	EvictContainers bool
 	// Self is this machine's name (machine.name); Links is the head's link graph
 	// (cluster.links, README "Cluster links"): empty, every member is reached at its
 	// peers.list link and a cluster job's members are taken in their order.
@@ -96,6 +97,7 @@ type PlaceSpec struct {
 	Lane          string                   `json:"lane"`
 	DeviceClasses []rootdomain.DeviceClass `json:"device_classes,omitempty"`
 	Capabilities  []string                 `json:"capabilities,omitempty"`
+	Tolerations   []Toleration             `json:"tolerations,omitempty"`
 	Doc           json.RawMessage          `json:"doc"`
 }
 
@@ -259,7 +261,7 @@ func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
 				} else if _, err := labels.Parse(ps.Selector); err != nil {
 					errs = append(errs, "place.selector: "+err.Error())
 				}
-			case "device_classes", "capabilities":
+			case "device_classes", "capabilities", "tolerations":
 			default:
 				errs = append(errs, "place: unknown field "+ctrlRE.ReplaceAllString(k, "?"))
 			}
@@ -268,8 +270,20 @@ func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
 		errs = append(errs, hwErrs...)
 		ps.DeviceClasses = classes
 		ps.Capabilities = caps
+		if tv, ok := pv["tolerations"]; ok {
+			tols, tolErrs := parseTolerations(tv, "place.")
+			errs = append(errs, tolErrs...)
+			ps.Tolerations = tols
+		}
 	}
 	spec := &JobSpec{Notify: Notify{Topic: p.DefaultTopic, Spans: true}, Place: ps}
+	if len(ps.Tolerations) == 0 {
+		if tv, ok := doc["tolerations"]; ok {
+			tols, tolErrs := parseTolerations(tv, "")
+			errs = append(errs, tolErrs...)
+			ps.Tolerations = tols
+		}
+	}
 	if v, ok := doc["id"]; ok {
 		if json.Unmarshal(v, &spec.ID) != nil || !ValidID(spec.ID) || len(spec.ID) > 44 {
 			errs = append(errs, "id: letters, digits, '.', '_' and '-' only, at most 44 for a job to place (its placements add .pN), not starting with '.' or '-'")
@@ -329,6 +343,9 @@ func (p *PlaceSpec) MemberDoc(id string) []byte {
 	}
 	if len(p.Capabilities) > 0 {
 		doc["capabilities"], _ = json.Marshal(p.Capabilities)
+	}
+	if len(p.Tolerations) > 0 {
+		doc["tolerations"], _ = json.Marshal(p.Tolerations)
 	}
 	out, _ := json.Marshal(doc)
 	return out
@@ -570,6 +587,12 @@ func HoldLeaseID(job string) string {
 // member's lanes, with the worker engine of the link when the job's engine has one (w its
 // block), else with the model server stopped.
 func HoldDoc(link *WorkerLink, w *WorkerSpec, leaseID, owner, holder string, ttlS int, preempt bool, topic string) ([]byte, error) {
+	return HoldDocWithOptions(link, w, leaseID, owner, holder, ttlS, preempt, false, topic)
+}
+
+// HoldDocWithOptions builds a cluster hold lease document with optional build preemption
+// and container eviction flags.
+func HoldDocWithOptions(link *WorkerLink, w *WorkerSpec, leaseID, owner, holder string, ttlS int, preempt, evictContainers bool, topic string) ([]byte, error) {
 	server := any("stopped")
 	if link != nil && w != nil {
 		s := map[string]any{"engine": link.Engine, "image_tag": w.ImageTag}
@@ -584,6 +607,9 @@ func HoldDoc(link *WorkerLink, w *WorkerSpec, leaseID, owner, holder string, ttl
 	}
 	if preempt {
 		lease["preempt_builds"] = true
+	}
+	if evictContainers {
+		lease["evict_containers"] = true
 	}
 	doc := map[string]any{"id": leaseID, "owner": owner, "server": server, "steps": []any{}, "lease": lease}
 	if topic != "" {

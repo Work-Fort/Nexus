@@ -2,6 +2,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -205,4 +206,42 @@ func PlanNodeDrain(node NodeScheduleState, running []DrainCandidate) (evictImmed
 		waitGraceful = append(waitGraceful, job.JobID)
 	}
 	return evictImmediate, waitGraceful
+}
+
+// parseTolerations parses a JSON array of toleration strings (`key[=val][:Effect]`) or
+// Toleration objects for jobs and placed requests.
+func parseTolerations(raw json.RawMessage, prefix string) ([]Toleration, []string) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, []string{prefix + "tolerations: an array of toleration strings or objects"}
+	}
+	var out []Toleration
+	var errs []string
+	for i, item := range items {
+		var str string
+		if json.Unmarshal(item, &str) == nil {
+			tol, err := ParseToleration(str)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%stolerations[%d]: %v", prefix, i, err))
+				continue
+			}
+			out = append(out, tol)
+			continue
+		}
+		var tol Toleration
+		if err := json.Unmarshal(item, &tol); err != nil {
+			errs = append(errs, fmt.Sprintf("%stolerations[%d]: invalid toleration", prefix, i))
+			continue
+		}
+		if tol.Effect != "" && tol.Effect != EffectNoSchedule && tol.Effect != EffectPreferNoSchedule && tol.Effect != EffectNoExecute {
+			errs = append(errs, fmt.Sprintf("%stolerations[%d]: unsupported effect %q", prefix, i, tol.Effect))
+			continue
+		}
+		if tol.Operator != "" && tol.Operator != TolerationEqual && tol.Operator != TolerationExists {
+			errs = append(errs, fmt.Sprintf("%stolerations[%d]: unsupported operator %q", prefix, i, tol.Operator))
+			continue
+		}
+		out = append(out, tol)
+	}
+	return out, errs
 }

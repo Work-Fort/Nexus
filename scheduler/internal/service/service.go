@@ -23,6 +23,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -187,6 +188,15 @@ type Deps struct {
 	NFSSpecs      []rootdomain.NFSMountSpec
 	InitialTaints []domain.Taint
 	Ephemeral     bool
+	// PeerEphemeral records known ephemeral flags by peer name for eviction placement.
+	PeerEphemeral map[string]bool
+	// Evictor shunts running containers/VMs to eligible peer nodes during NoExecute taints or evacuation.
+	Evictor rootdomain.WorkloadEvictor
+	// PeerPool and LinkMonitor enable multi-link failover and carrier-triggered undock evacuation.
+	PeerPool    *transport.EndpointPool
+	LinkMonitor *transport.LinkMonitor
+	// PeerStatusReader queries live peer node scheduling state (taints/cordon/ephemeral).
+	PeerStatusReader PeerStatusReader
 	// Images manages host container images and peer-to-peer image sync (optional).
 	Images domain.ImageManager
 	// PeerURLs maps configured peer name -> base HTTP URL for peer transfers.

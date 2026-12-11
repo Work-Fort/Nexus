@@ -1186,6 +1186,7 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 		Tags:          []string{"Backup"},
 	}, func(ctx context.Context, input *struct {
 		StrictDevices bool `query:"strict_devices" default:"false" doc:"Error on missing devices"`
+		Start         bool `query:"start" default:"false" doc:"Start the VM immediately after import"`
 		RawBody       []byte
 	}) (*struct {
 		Body struct {
@@ -1196,6 +1197,14 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 		result, err := svc.ImportVM(ctx, bytes.NewReader(input.RawBody), input.StrictDevices)
 		if err != nil {
 			return nil, mapDomainError(err)
+		}
+		if input.Start {
+			if err := svc.StartVM(ctx, result.VM.ID); err != nil {
+				return nil, mapDomainError(err)
+			}
+			if refreshed, err := svc.GetVM(ctx, result.VM.ID); err == nil {
+				result.VM = refreshed
+			}
 		}
 
 		return &struct {
@@ -1212,6 +1221,31 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 				Warnings: result.Warnings,
 			},
 		}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "migrate-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/migrate",
+		Summary:     "Migrate a VM/container to a cluster peer",
+		Tags:        []string{"Backup"},
+	}, func(ctx context.Context, input *struct {
+		ID   string `path:"id" doc:"VM ID or name"`
+		Body struct {
+			TargetNode string `json:"target_node,omitempty" doc:"Configured cluster peer name"`
+			TargetURL  string `json:"target_url,omitempty" doc:"Explicit destination daemon base URL"`
+			Start      *bool  `json:"start,omitempty" doc:"Restart on destination if VM was running (default true)"`
+		}
+	}) (*struct{ Body domain.MigratedWorkload }, error) {
+		wantStart := true
+		if input.Body.Start != nil {
+			wantStart = *input.Body.Start
+		}
+		res, err := svc.MigrateVM(ctx, input.ID, input.Body.TargetNode, input.Body.TargetURL, wantStart)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &struct{ Body domain.MigratedWorkload }{Body: *res}, nil
 	})
 }
 

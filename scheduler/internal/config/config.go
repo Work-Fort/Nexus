@@ -652,9 +652,21 @@ type AuthConfig struct {
 
 // ConsensusPeerConfig defines one Raft peer in cluster.consensus.peers.
 type ConsensusPeerConfig struct {
-	ID      string `koanf:"id"`
-	Role    string `koanf:"role"` // voter, witness, non_voter
-	Address string `koanf:"address"`
+	ID                string   `koanf:"id"`
+	Role              string   `koanf:"role"` // voter, witness, non_voter
+	Address           string   `koanf:"address"`
+	FallbackAddresses []string `koanf:"fallback_addresses"`
+}
+
+// LinkFailoverConfig configures automatic primary-link carrier detection, fast failover onto
+// fallback VPN/Wi-Fi peer URLs, and undock workload evacuation for transient nodes.
+type LinkFailoverConfig struct {
+	Enabled          bool   `koanf:"enabled"`
+	PrimaryInterface string `koanf:"primary_interface"`
+	PollMS           int    `koanf:"poll_ms"`
+	ProbeTimeoutMS   int    `koanf:"probe_timeout_ms"`
+	EvacuateOnUndock *bool  `koanf:"evacuate_on_undock"`
+	UncordonOnRedock *bool  `koanf:"uncordon_on_redock"`
 }
 
 // VIPConfig defines the floating cluster virtual IP announced by the elected Raft leader.
@@ -760,6 +772,10 @@ type ClusterConfig struct {
 	Taints []TaintConfig `koanf:"taints"`
 	// Ephemeral marks transient nodes (non-voters, never VIP/sole state holder, automatic taint).
 	Ephemeral bool `koanf:"ephemeral"`
+	// EvictContainers enables evicting untolerated/overflow containers during cluster hold drains.
+	EvictContainers bool `koanf:"evict_containers"`
+	// LinkFailover configures primary-link carrier monitoring and fast fallback onto peer VPN URLs.
+	LinkFailover *LinkFailoverConfig `koanf:"link_failover"`
 }
 
 // ClusterPairConfig is one entry of cluster.links: two machines and the links between them.
@@ -834,6 +850,7 @@ func (c *Config) ClusterSettings() *domain.ClusterSettings {
 		out.DrainMax = time.Duration(cl.DrainMaxMin) * time.Minute
 	}
 	out.PreemptBuilds = cl.PreemptBuilds
+	out.EvictContainers = cl.EvictContainers
 	out.Self = c.Machine.Name
 	for _, pc := range cl.Links {
 		if len(pc.Machines) != 2 {
@@ -904,9 +921,10 @@ func (c *Config) EffectiveConsensusPeers() []ConsensusPeerConfig {
 			seenSelf = true
 		}
 		out = append(out, ConsensusPeerConfig{
-			ID:      p.Name,
-			Address: strings.TrimRight(p.URL, "/"),
-			Role:    role,
+			ID:                p.Name,
+			Address:           strings.TrimRight(p.URL, "/"),
+			FallbackAddresses: append([]string(nil), p.FallbackURLs...),
+			Role:              role,
 		})
 	}
 	if !seenSelf && selfID != "" {
@@ -989,6 +1007,11 @@ func (c *Config) validateCluster() error {
 			if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Address) == "" {
 				return fmt.Errorf("config: cluster.consensus.peers[%d] requires id and address", i)
 			}
+			for j, fb := range p.FallbackAddresses {
+				if strings.TrimSpace(fb) == "" {
+					return fmt.Errorf("config: cluster.consensus.peers[%d].fallback_addresses[%d] cannot be empty", i, j)
+				}
+			}
 			switch p.Role {
 			case "", "voter", "witness", "non_voter":
 			default:
@@ -1007,6 +1030,14 @@ func (c *Config) validateCluster() error {
 			if strings.TrimSpace(cl.Consensus.VIP.Interface) == "" {
 				return errors.New("config: cluster.consensus.vip.interface is required when vip is enabled")
 			}
+		}
+	}
+	if cl.LinkFailover != nil && cl.LinkFailover.Enabled {
+		if cl.LinkFailover.PollMS != 0 && (cl.LinkFailover.PollMS < 100 || cl.LinkFailover.PollMS > 30000) {
+			return errors.New("config: cluster.link_failover.poll_ms must be between 100 and 30000")
+		}
+		if cl.LinkFailover.ProbeTimeoutMS != 0 && (cl.LinkFailover.ProbeTimeoutMS < 100 || cl.LinkFailover.ProbeTimeoutMS > 15000) {
+			return errors.New("config: cluster.link_failover.probe_timeout_ms must be between 100 and 15000")
 		}
 	}
 	seen := map[string]bool{}
@@ -1627,10 +1658,11 @@ func mins(n float64, def time.Duration) time.Duration {
 // control path: the proxy, a lease, its heartbeat); Link is the peer's address on the private
 // link, a host or an address without port, where a worker engine is reached (the data path).
 type PeerConfig struct {
-	Name string `koanf:"name"`
-	URL  string `koanf:"url"`
-	Link string `koanf:"link"`
-	Role string `koanf:"role"` // optional Raft role: voter, witness, non_voter
+	Name         string   `koanf:"name"`
+	URL          string   `koanf:"url"`
+	FallbackURLs []string `koanf:"fallback_urls"`
+	Link         string   `koanf:"link"`
+	Role         string   `koanf:"role"` // optional Raft role: voter, witness, non_voter
 	// WorkerPort: where this peer's worker answers on the link, for a cluster job whose
 	// engine has a worker (0: the engine's worker.port).
 	WorkerPort int `koanf:"worker_port"`
@@ -1656,6 +1688,14 @@ func (c *Config) validatePeers() error {
 			return fmt.Errorf("config: peers.list: %q is listed twice", p.Name)
 		case !baseURLRE.MatchString(p.URL):
 			return fmt.Errorf("config: peers.list[%d].url must look like http://host:port", i)
+		}
+		for j := range p.FallbackURLs {
+			p.FallbackURLs[j] = strings.TrimRight(strings.TrimSpace(p.FallbackURLs[j]), "/")
+			if !baseURLRE.MatchString(p.FallbackURLs[j]) {
+				return fmt.Errorf("config: peers.list[%d].fallback_urls[%d] must look like http://host:port", i, j)
+			}
+		}
+		switch {
 		case p.Link != "" && !linkHostRE.MatchString(p.Link):
 			return fmt.Errorf("config: peers.list[%d].link must be a host or an address, without a port", i)
 		case p.WorkerPort < 0 || p.WorkerPort > 65535:

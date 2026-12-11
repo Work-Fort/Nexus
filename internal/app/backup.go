@@ -31,14 +31,18 @@ type ExportManifest struct {
 }
 
 type ManifestVM struct {
-	Name            string       `json:"name"`
-	Tags            []string     `json:"tags,omitempty"`
-	Image           string       `json:"image"`
-	Runtime         string       `json:"runtime"`
-	RootSize        string       `json:"root_size,omitempty"`
-	RestartPolicy   string       `json:"restart_policy,omitempty"`
-	RestartStrategy string       `json:"restart_strategy,omitempty"`
-	DNS             *ManifestDNS `json:"dns,omitempty"`
+	Name            string            `json:"name"`
+	Tags            []string          `json:"tags,omitempty"`
+	Image           string            `json:"image"`
+	Runtime         string            `json:"runtime"`
+	RootSize        string            `json:"root_size,omitempty"`
+	Shell           string            `json:"shell,omitempty"`
+	Init            bool              `json:"init,omitempty"`
+	NetworkID       string            `json:"network_id,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	RestartPolicy   string            `json:"restart_policy,omitempty"`
+	RestartStrategy string            `json:"restart_strategy,omitempty"`
+	DNS             *ManifestDNS      `json:"dns,omitempty"`
 }
 
 type ManifestDNS struct {
@@ -81,9 +85,6 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 	if err != nil {
 		return err
 	}
-	if s.storage == nil {
-		return fmt.Errorf("storage backend not configured: %w", domain.ErrValidation)
-	}
 
 	// If VM is running, use a temporary snapshot for consistent export.
 	if vm.State == domain.VMStateRunning {
@@ -107,6 +108,10 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 			Tags:            vm.Tags,
 			Image:           vm.Image,
 			Runtime:         vm.Runtime,
+			Shell:           vm.Shell,
+			Init:            vm.Init,
+			NetworkID:       vm.NetworkID,
+			Env:             vm.Env,
 			RestartPolicy:   string(vm.RestartPolicy),
 			RestartStrategy: string(vm.RestartStrategy),
 		},
@@ -126,6 +131,9 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 		drives, err := s.driveStore.GetDrivesByVM(ctx, vm.ID)
 		if err != nil {
 			return fmt.Errorf("get drives: %w", err)
+		}
+		if len(drives) > 0 && s.storage == nil {
+			return fmt.Errorf("storage backend not configured: %w", domain.ErrValidation)
 		}
 		for _, d := range drives {
 			manifest.Drives = append(manifest.Drives, ManifestDrive{
@@ -224,6 +232,10 @@ func (s *VMService) exportFromSnapshot(ctx context.Context, vm *domain.VM, snap 
 			Tags:            vm.Tags,
 			Image:           vm.Image,
 			Runtime:         vm.Runtime,
+			Shell:           vm.Shell,
+			Init:            vm.Init,
+			NetworkID:       vm.NetworkID,
+			Env:             vm.Env,
 			RestartPolicy:   string(vm.RestartPolicy),
 			RestartStrategy: string(vm.RestartStrategy),
 		},
@@ -337,10 +349,6 @@ type ImportResult struct {
 // ImportVM reads a tar.zst archive from r and recreates the VM, drives, and
 // optionally devices. Returns the new VM (state=created, ready to start).
 func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices bool) (*ImportResult, error) {
-	if s.storage == nil {
-		return nil, fmt.Errorf("storage backend not configured: %w", domain.ErrValidation)
-	}
-
 	zr, err := zstd.NewReader(r)
 	if err != nil {
 		return nil, fmt.Errorf("open zstd reader: %w", err)
@@ -419,6 +427,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	// Receive drives.
+	if len(manifest.Drives) > 0 && s.storage == nil {
+		return nil, fmt.Errorf("storage backend not configured for archive drives: %w", domain.ErrValidation)
+	}
 	for _, d := range manifest.Drives {
 		stream, ok := driveStreams[d.Name]
 		if !ok {
@@ -463,12 +474,17 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 	vm := &domain.VM{
 		ID:              nxid.New(),
+		NodeID:          s.nodeID(),
 		Name:            manifest.VM.Name,
 		Tags:            manifest.VM.Tags,
 		State:           domain.VMStateCreated,
 		Image:           manifest.VM.Image,
 		Runtime:         manifest.VM.Runtime,
 		RootSize:        rootSize,
+		Shell:           manifest.VM.Shell,
+		Init:            manifest.VM.Init,
+		NetworkID:       manifest.VM.NetworkID,
+		Env:             manifest.VM.Env,
 		RestartPolicy:   restartPolicy,
 		RestartStrategy: restartStrategy,
 		CreatedAt:       time.Now().UTC(),
@@ -481,7 +497,14 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	// Network setup.
-	netInfo, err := s.network.Setup(ctx, vm.ID)
+	var netSetupOpts []domain.SetupOpt
+	if vm.NetworkID != "" && s.netStore != nil {
+		if targetNet, err := s.netStore.ResolveNetwork(ctx, vm.NetworkID); err == nil {
+			vm.NetworkID = targetNet.ID
+			netSetupOpts = append(netSetupOpts, domain.WithNetwork(targetNet.ID, targetNet.BridgeName, targetNet.CIDR))
+		}
+	}
+	netInfo, err := s.network.Setup(ctx, vm.ID, netSetupOpts...)
 	if err != nil {
 		cleanup()
 		return nil, fmt.Errorf("network setup: %w", err)
@@ -601,12 +624,21 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		s.dns.AddRecord(ctx, vm.Name, vm.IP) //nolint:errcheck
 	}
 
+	if len(vm.Env) > 0 {
+		envSlice := make([]string, 0, len(vm.Env))
+		for k, v := range vm.Env {
+			envSlice = append(envSlice, k+"="+v)
+		}
+		createOpts = append(createOpts, domain.WithEnv(envSlice))
+	}
+
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.store.Delete(ctx, vm.ID)     //nolint:errcheck
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck
 		cleanup()
 		return nil, fmt.Errorf("create container: %w", err)
 	}
+	s.syncVM(ctx, vm)
 
 	return result, nil
 }

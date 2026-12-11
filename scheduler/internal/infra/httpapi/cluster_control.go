@@ -34,6 +34,8 @@ func RegisterClusterControl(
 	mux.HandleFunc("POST /v1/node/taints", cc.setTaints)
 	mux.HandleFunc("POST /v1/node/cordon", cc.setCordon)
 	mux.HandleFunc("POST /v1/node/drain", cc.drain)
+	mux.HandleFunc("POST /v1/node/evacuate", cc.evacuate)
+	mux.HandleFunc("POST /v1/node/link-mode", cc.setLinkMode)
 	mux.HandleFunc("GET /v1/cluster/consensus", cc.consensusStatus)
 	mux.HandleFunc("GET /v1/cluster/state", cc.clusterState)
 	mux.Handle("POST /v1/cluster/members", LeaderForward(http.HandlerFunc(cc.addMember), raftNode, nil))
@@ -120,8 +122,10 @@ func (a *clusterControlAPI) setCordon(rw http.ResponseWriter, r *http.Request) {
 
 func (a *clusterControlAPI) drain(rw http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TargetNode string                  `json:"target_node"`
-		Candidates []domain.DrainCandidate `json:"candidates"`
+		TargetNode      string                  `json:"target_node"`
+		PreferredTarget string                  `json:"preferred_target"`
+		Execute         bool                    `json:"execute"`
+		Candidates      []domain.DrainCandidate `json:"candidates"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -129,12 +133,44 @@ func (a *clusterControlAPI) drain(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	plan, err := a.svc.DrainNode(r.Context(), body.TargetNode, body.Candidates)
+	plan, err := a.svc.DrainNodeWithOptions(r.Context(), body.TargetNode, body.Candidates, body.Execute, body.PreferredTarget)
 	if err != nil {
 		controlError(rw, err)
 		return
 	}
 	writeJSON(rw, http.StatusOK, plan)
+}
+
+func (a *clusterControlAPI) evacuate(rw http.ResponseWriter, r *http.Request) {
+	var body service.EvacuateRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			problem(rw, http.StatusBadRequest, "invalid evacuate payload", err.Error())
+			return
+		}
+	}
+	res, err := a.svc.EvacuateNode(r.Context(), body)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, res)
+}
+
+func (a *clusterControlAPI) setLinkMode(rw http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid link-mode payload", err.Error())
+		return
+	}
+	st, err := a.svc.SetLinkMode(body.Mode)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, st)
 }
 
 func (a *clusterControlAPI) consensusStatus(rw http.ResponseWriter, _ *http.Request) {

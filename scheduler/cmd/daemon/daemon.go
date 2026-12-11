@@ -16,6 +16,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/podman"
 	"github.com/Work-Fort/Nexus/internal/infra/rdma"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
@@ -58,12 +60,14 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
 
-// Options lets an embedding binary mount extra HTTP routes, MCP tools, and consensus hooks
-// onto the daemon's single listener and /mcp endpoint.
+// Options lets an embedding binary mount extra HTTP routes, MCP tools, consensus hooks,
+// workload eviction, and multi-link failover callbacks onto the daemon.
 type Options struct {
 	ExtraRoutes      func(*http.ServeMux)
 	ExtraMCPTools    []func(*mcpserver.MCPServer)
 	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
+	WorkloadEvictor  rootdomain.WorkloadEvictor
+	OnPeerPoolReady  func(pool *transport.EndpointPool)
 }
 
 func logger(level string) *slog.Logger {
@@ -340,10 +344,15 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		return err
 	}
 
+	peerPool := buildEndpointPool(cfg)
+	if opts.OnPeerPoolReady != nil {
+		opts.OnPeerPoolReady(peerPool)
+	}
+
 	var onLeadMu sync.RWMutex
 	var onLeadSvc func(bool)
 	gossip := consensus.NewObservationalStore()
-	raftNode, vipMgr, err := initConsensus(cfg, log, cliTLS, func(isLeader bool) {
+	raftNode, vipMgr, err := initConsensus(cfg, log, cliTLS, peerPool, func(isLeader bool) {
 		onLeadMu.RLock()
 		fn := onLeadSvc
 		onLeadMu.RUnlock()
@@ -386,6 +395,61 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		}
 	}
 
+	var sharedPeerClient *peerclient.Client
+	if len(cfg.Peers.List) > 0 {
+		sharedPeerClient = peerclient.NewWithPool(peerPool, api.Transport())
+	}
+	var workerPeers domain.WorkerPeers
+	var clusterPeers domain.ClusterPeers
+	var tierPeers domain.TierPeers
+	if sharedPeerClient != nil {
+		workerPeers = sharedPeerClient
+		if cfg.ClusterSettings().CanLeadHead() {
+			clusterPeers = sharedPeerClient
+		}
+		if t := cfg.Disk.Tiering; len(t.Sources) > 0 || t.Cold.Peer != "" || len(t.AcceptInto) > 0 {
+			tierPeers = sharedPeerClient
+		}
+	}
+
+	peerEphem := make(map[string]bool, len(cfg.Peers.List))
+	for _, p := range cfg.Peers.List {
+		if p.Role == "non_voter" {
+			peerEphem[p.Name] = true
+		}
+	}
+
+	var linkSvc atomic.Pointer[service.Service]
+	var linkMon *transport.LinkMonitor
+	if cfg.Cluster != nil && cfg.Cluster.LinkFailover != nil && cfg.Cluster.LinkFailover.Enabled {
+		lf := cfg.Cluster.LinkFailover
+		poll := time.Duration(lf.PollMS) * time.Millisecond
+		evacOnUndock := cfg.Cluster.Ephemeral
+		if lf.EvacuateOnUndock != nil {
+			evacOnUndock = *lf.EvacuateOnUndock
+		}
+		uncordonOnRedock := true
+		if lf.UncordonOnRedock != nil {
+			uncordonOnRedock = *lf.UncordonOnRedock
+		}
+		linkMon = transport.NewLinkMonitor(peerPool, transport.LinkMonitorConfig{
+			Interface:    lf.PrimaryInterface,
+			PollInterval: poll,
+			OnDown: func(mCtx context.Context) {
+				if evacOnUndock {
+					if s := linkSvc.Load(); s != nil {
+						s.HandleUndock(mCtx)
+					}
+				}
+			},
+			OnUp: func(mCtx context.Context) {
+				if s := linkSvc.Load(); s != nil {
+					s.HandleRedock(mCtx, uncordonOnRedock)
+				}
+			},
+		})
+	}
+
 	svc, runner := service.New(service.Config{
 		UIBuild: uiBuild, Exprs: exprs,
 		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
@@ -402,16 +466,18 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
 	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: peerLine(cfg), TierPeers: tierPeerLine(cfg), Cluster: clusterLine(cfg),
+		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv,
 		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Away: awayCtrl, Router: router,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
+		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
 		Images: imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: api.Transport(),
 		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})
+	linkSvc.Store(svc)
 	if awayCtrl != nil {
 		awayCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
 	}
@@ -508,6 +574,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			tickInterval = time.Duration(cfg.Cluster.Consensus.TickMS) * time.Millisecond
 		}
 		go runConsensusTick(runnerCtx, raftNode, tickInterval)
+	}
+	if linkMon != nil {
+		go linkMon.Run(runnerCtx)
 	}
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); close(runnerDone) }()
@@ -667,33 +736,27 @@ func peerURLsMap(cfg *config.Config) map[string]string {
 	return urls
 }
 
-func peerLine(cfg *config.Config) domain.WorkerPeers {
-	if len(cfg.Peers.List) == 0 {
-		return nil
-	}
-	return peerclient.New(peerURLsMap(cfg), api.Transport())
-}
-
-// clusterLine is a cluster head's line to its members, nil on a machine that cannot lead a head.
-func clusterLine(cfg *config.Config) domain.ClusterPeers {
-	if !cfg.ClusterSettings().CanLeadHead() {
-		return nil
-	}
-	return peerclient.New(peerURLsMap(cfg), api.Transport())
-}
-
-// tierPeerLine is the line to the peers' models: for a peer source, cold storage on a peer, and
-// the peers whose retires this machine takes (it copies from them); nil when none is configured.
-func tierPeerLine(cfg *config.Config) domain.TierPeers {
-	t := cfg.Disk.Tiering
-	if len(t.Sources) == 0 && t.Cold.Peer == "" && len(t.AcceptInto) == 0 {
-		return nil
-	}
-	urls := map[string]string{}
+func buildEndpointPool(cfg *config.Config) *transport.EndpointPool {
+	endpoints := make(map[string][]string, len(cfg.Peers.List))
 	for _, p := range cfg.Peers.List {
-		urls[p.Name] = p.URL
+		list := make([]string, 0, 1+len(p.FallbackURLs))
+		list = append(list, p.URL)
+		list = append(list, p.FallbackURLs...)
+		endpoints[p.Name] = list
 	}
-	return peerclient.New(urls, api.Transport())
+	for _, cp := range cfg.EffectiveConsensusPeers() {
+		if _, exists := endpoints[cp.ID]; !exists && cp.Address != "" {
+			list := make([]string, 0, 1+len(cp.FallbackAddresses))
+			list = append(list, cp.Address)
+			list = append(list, cp.FallbackAddresses...)
+			endpoints[cp.ID] = list
+		}
+	}
+	var opts []transport.PoolOption
+	if cfg.Cluster != nil && cfg.Cluster.LinkFailover != nil && cfg.Cluster.LinkFailover.ProbeTimeoutMS > 0 {
+		opts = append(opts, transport.WithProbeTimeout(time.Duration(cfg.Cluster.LinkFailover.ProbeTimeoutMS)*time.Millisecond))
+	}
+	return transport.NewEndpointPool(endpoints, opts...)
 }
 
 // stdResolver looks host names up with Go's standard resolver.
@@ -802,7 +865,7 @@ func initAuth(ctx context.Context, cfg *config.Config) (
 	}, srvTLS, cliTLS, nil
 }
 
-func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {
+func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, peerPool *transport.EndpointPool, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {
 	if cfg.Cluster == nil || cfg.Cluster.Consensus == nil || !cfg.Cluster.Consensus.Enabled {
 		return nil, nil, nil
 	}
@@ -827,9 +890,10 @@ func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, 
 			r = consensus.RoleVoter
 		}
 		peers = append(peers, consensus.PeerConfig{
-			ID:   p.ID,
-			Role: r,
-			Addr: p.Address,
+			ID:            p.ID,
+			Role:          r,
+			Addr:          p.Address,
+			FallbackAddrs: append([]string(nil), p.FallbackAddresses...),
 		})
 	}
 	if len(peers) == 0 {
@@ -864,9 +928,10 @@ func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, 
 		}
 	}
 
-	var raftTransport consensus.RaftTransport = &consensus.HTTPTransport{}
+	var raftTransport consensus.RaftTransport = &consensus.HTTPTransport{Pool: peerPool}
 	if clientTLS != nil {
 		raftTransport = &consensus.HTTPTransport{
+			Pool: peerPool,
 			Client: &http.Client{
 				Timeout: 5 * time.Second,
 				Transport: &http.Transport{

@@ -64,6 +64,18 @@ func (c *Client) CancelPlaced(ctx context.Context, member, head, id string) erro
 	return c.clusterJSON(ctx, member, http.MethodPost, "/v1/cluster/placed/"+url.PathEscape(id)+"/cancel?head="+url.QueryEscape(head), nil, nil)
 }
 
+// NodeSchedule reads a peer's live node scheduling state (taints, cordon, ephemeral) via /v1/node/status.
+func (c *Client) NodeSchedule(ctx context.Context, peer string) (domain.NodeScheduleState, error) {
+	var snap struct {
+		Schedule domain.NodeScheduleState `json:"schedule"`
+	}
+	err := c.clusterJSON(ctx, peer, http.MethodGet, "/v1/node/status", nil, &snap)
+	if snap.Schedule.Name == "" {
+		snap.Schedule.Name = peer
+	}
+	return snap.Schedule, err
+}
+
 func (c *Client) clusterJSON(ctx context.Context, member, method, path string, body []byte, out any) error {
 	b, code, err := c.do(ctx, member, method, path, body)
 	if err != nil {
