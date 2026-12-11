@@ -115,3 +115,25 @@ func TestMemoryWarnings(t *testing.T) {
 		t.Errorf("a baseline within the models pool: %q", w)
 	}
 }
+
+func TestBuildsValidate_SandboxAndAllow(t *testing.T) {
+	validSandbox := strings.Replace(buildDoc, "memory_gib: 24",
+		"memory_gib: 24\n      image: localhost/android-builder:1\n      runtime: podman\n      isolation: sandbox\n      allow: [\"192.168.241.2:8781\"]", 1)
+	if err := validCfg(load(t, validSandbox)).Validate("config.yaml"); err != nil {
+		t.Fatalf("valid sandbox profile rejected: %v", err)
+	}
+
+	cases := map[string]struct{ from, to, want string }{
+		"bad isolation":         {"isolation: sandbox", "isolation: magic", "must be none or sandbox"},
+		"sandbox needs image":   {"image: localhost/android-builder:1\n      runtime: podman\n      ", "", "sandbox requires image"},
+		"sandbox no hostname":   {`allow: ["192.168.241.2:8781"]`, `allow: ["cache.internal:8781"]`, "hostnames disallowed"},
+		"sandbox wrong runtime": {"runtime: podman", "runtime: kata", "supported only with podman"},
+	}
+	for name, tc := range cases {
+		doc := strings.Replace(validSandbox, tc.from, tc.to, 1)
+		err := validCfg(load(t, doc)).Validate("config.yaml")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got err=%v want substring %q", name, err, tc.want)
+		}
+	}
+}

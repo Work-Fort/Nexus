@@ -225,9 +225,10 @@ func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) b
 			inContainer = true
 		}
 		if !inContainer && (prof.Runtime == "" || strings.EqualFold(prof.Runtime, "podman")) {
-			argv = append(argv, "podman", "run", "--rm", "-i", "-v", ws+":"+ws, "-w", ws)
+			podArgs := make([]string, 0, 12+len(vols)*2+len(env)*2+len(stepArgv))
+			podArgs = append(podArgs, "podman", "run", "--rm", "-i", "-v", ws+":"+ws, "-w", ws)
 			for _, v := range vols {
-				argv = append(argv, "-v", v)
+				podArgs = append(podArgs, "-v", v)
 			}
 			envKeys := make([]string, 0, len(env))
 			for k := range env {
@@ -235,11 +236,28 @@ func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) b
 			}
 			sort.Strings(envKeys)
 			for _, k := range envKeys {
-				argv = append(argv, "-e", k+"="+env[k])
+				podArgs = append(podArgs, "-e", k+"="+env[k])
 			}
-			argv = append(argv, prof.Image)
+			podArgs = append(podArgs, prof.Image)
+			podArgs = append(podArgs, stepArgv...)
+			if strings.EqualFold(prof.Isolation, "sandbox") {
+				selfExe, exeErr := os.Executable()
+				if exeErr != nil || selfExe == "" {
+					selfExe = "nexus"
+				}
+				argv = append(argv, selfExe, "_podman-sandbox")
+				for _, a := range prof.Allow {
+					expanded := strings.TrimSpace(domain.ExpandBuild(a, vals))
+					if expanded != "" {
+						argv = append(argv, "--allow", expanded)
+					}
+				}
+				argv = append(argv, "--")
+			}
+			argv = append(argv, podArgs...)
+		} else {
+			argv = append(argv, stepArgv...)
 		}
-		argv = append(argv, stepArgv...)
 	} else {
 		argv = append(argv, stepArgv...)
 	}

@@ -106,7 +106,7 @@ func init() {
 	sched = schedcmd.Mount(rootCmd, Version)
 
 	rootCmd.AddGroup(&cobra.Group{ID: "vm", Title: "VM commands:"})
-	rootCmd.AddCommand(newDaemonCmd(), newPolicyCmd(), newKeyCmd())
+	rootCmd.AddCommand(newDaemonCmd(), newPolicyCmd(), newKeyCmd(), newPodmanSandboxCmd(), newPodmanSandboxHoldCmd())
 	for _, c := range []*cobra.Command{newExportCmd(), newImportCmd()} {
 		c.GroupID = "vm"
 		rootCmd.AddCommand(c)

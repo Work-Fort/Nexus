@@ -139,7 +139,7 @@ func TestPutConfigEngineHostNetworkAndTCPHealth(t *testing.T) {
 	if memRW.Code != http.StatusOK {
 		t.Fatalf("PUT /v1/config/memory = %d: %s", memRW.Code, memRW.Body.String())
 	}
-	buildsBody := `{"workspace_root":"/dev/shm/nexus-builds","slots":2,"serve_artifacts":true,"profiles":{"rust-build":{"repos":{"app":"https://example.com/repo.git"},"refs":["^main$"],"image":"localhost/rust-builder:1","runtime":"podman","volumes":["/srv/ram:/srv/ram","{workspace}:{workspace}"],"steps":[{"name":"build","argv":["cargo","build"]}],"artifacts":["target/*"],"memory_gib":8}}}`
+	buildsBody := `{"workspace_root":"/dev/shm/nexus-builds","slots":2,"serve_artifacts":true,"profiles":{"rust-build":{"repos":{"app":"https://example.com/repo.git"},"refs":["^main$"],"image":"localhost/rust-builder:1","runtime":"podman","isolation":"sandbox","allow":["192.168.241.2:8781"],"volumes":["/srv/ram:/srv/ram","{workspace}:{workspace}"],"steps":[{"name":"build","argv":["cargo","build"]}],"artifacts":["target/*"],"memory_gib":8}}}`
 	buildsRW := httptest.NewRecorder()
 	mux.ServeHTTP(buildsRW, httptest.NewRequest(http.MethodPut, "/v1/config/builds", strings.NewReader(buildsBody)))
 	if buildsRW.Code != http.StatusOK {
@@ -147,7 +147,9 @@ func TestPutConfigEngineHostNetworkAndTCPHealth(t *testing.T) {
 	}
 	getBuilds := httptest.NewRecorder()
 	mux.ServeHTTP(getBuilds, httptest.NewRequest(http.MethodGet, "/v1/config/builds", nil))
-	if getBuilds.Code != http.StatusOK || !strings.Contains(getBuilds.Body.String(), "rust-builder:1") {
+	if getBuilds.Code != http.StatusOK || !strings.Contains(getBuilds.Body.String(), "rust-builder:1") ||
+		!strings.Contains(getBuilds.Body.String(), `"isolation":"sandbox"`) ||
+		!strings.Contains(getBuilds.Body.String(), `"192.168.241.2:8781"`) {
 		t.Fatalf("GET /v1/config/builds = %d: %s", getBuilds.Code, getBuilds.Body.String())
 	}
 }

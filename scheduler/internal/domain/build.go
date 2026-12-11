@@ -97,6 +97,8 @@ type BuildProfile struct {
 	Image        string                `json:"image,omitempty"`
 	Runtime      string                `json:"runtime,omitempty"`
 	Volumes      []string              `json:"volumes,omitempty"`
+	Isolation    string                `json:"isolation,omitempty"`
+	Allow        []string              `json:"allow,omitempty"`
 	Env          map[string]string     `json:"-"`
 	Wrapper      []string              `json:"-"`
 	Artifacts    []string              `json:"artifacts"`

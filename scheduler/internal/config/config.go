@@ -24,6 +24,7 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/sandbox"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
@@ -1189,6 +1190,8 @@ type BuildProfileConfig struct {
 	Image              string                      `koanf:"image" json:"image,omitempty"`
 	Runtime            string                      `koanf:"runtime" json:"runtime,omitempty"`
 	Volumes            []string                    `koanf:"volumes" json:"volumes,omitempty"`
+	Isolation          string                      `koanf:"isolation" json:"isolation,omitempty"`
+	Allow              []string                    `koanf:"allow" json:"allow,omitempty"`
 	Env                map[string]string           `koanf:"env" json:"env,omitempty"`
 	Wrapper            []string                    `koanf:"wrapper" json:"wrapper,omitempty"`
 	Artifacts          []string                    `koanf:"artifacts" json:"artifacts"`
@@ -1242,7 +1245,7 @@ func (c *Config) BuildSettings() *domain.BuildSettings {
 		if pc == nil {
 			pc = &BuildProfileConfig{}
 		}
-		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Image: pc.Image, Runtime: pc.Runtime, Volumes: append([]string(nil), pc.Volumes...), Env: pc.Env, Wrapper: pc.Wrapper,
+		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Image: pc.Image, Runtime: pc.Runtime, Volumes: append([]string(nil), pc.Volumes...), Isolation: strings.ToLower(strings.TrimSpace(pc.Isolation)), Allow: append([]string(nil), pc.Allow...), Env: pc.Env, Wrapper: pc.Wrapper,
 			Artifacts: pc.Artifacts, MaxArtifactMiB: pc.MaxArtifactMiB, MaxJobArtifactsMiB: pc.MaxJobArtifactsMiB, MemoryGiB: pc.MemoryGiB,
 			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight, Retries: 1}
 		p.Preemptible = pc.Preemptible
@@ -1360,6 +1363,28 @@ func (c *Config) validateBuilds() error {
 		}
 		if m := c.MemorySettings(); float64(set.Profiles[n].MemoryGiB) > m.Usable() || (m.BuildsPool > 0 && float64(set.Profiles[n].MemoryGiB) > m.BuildsPool) {
 			return errors.New("config: builds.profiles." + n + ".memory_gib: more than the memory a build may claim here (memory.capacity_gib less reserved_gib, and pools.builds)")
+		}
+		iso := set.Profiles[n].Isolation
+		switch iso {
+		case "", "none", "sandbox":
+		default:
+			return errors.New("config: builds.profiles." + n + ".isolation: must be none or sandbox")
+		}
+		if iso == "sandbox" {
+			if strings.TrimSpace(set.Profiles[n].Image) == "" {
+				return errors.New("config: builds.profiles." + n + ".isolation: sandbox requires image")
+			}
+			if len(set.Profiles[n].Wrapper) > 0 {
+				return errors.New("config: builds.profiles." + n + ".isolation: sandbox is not supported with wrapper")
+			}
+			if rt := strings.TrimSpace(set.Profiles[n].Runtime); rt != "" && !strings.EqualFold(rt, "podman") {
+				return errors.New("config: builds.profiles." + n + ".isolation: sandbox is supported only with podman runtime")
+			}
+		}
+		for _, a := range set.Profiles[n].Allow {
+			if _, err := sandbox.ParseAllowEntry(a); err != nil {
+				return fmt.Errorf("config: builds.profiles.%s.allow: %w", n, err)
+			}
 		}
 	}
 	return nil

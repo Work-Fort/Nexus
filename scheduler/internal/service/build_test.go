@@ -391,3 +391,54 @@ func TestBuildProfileContainerImageSynthesizesPodmanArgs(t *testing.T) {
 		}
 	}
 }
+
+type noopStepProc struct{ ch chan struct{} }
+
+func (p noopStepProc) PID() int                  { return 42 }
+func (p noopStepProc) Handle() domain.StepHandle { return domain.StepHandle{} }
+func (p noopStepProc) Done() <-chan struct{}     { return p.ch }
+func (p noopStepProc) ExitCode() int             { return 0 }
+func (p noopStepProc) Stop(context.Context)      {}
+func (p noopStepProc) OOMKilled() bool           { return false }
+
+type captureStepRunner struct {
+	domain.StepRunner
+}
+
+func (captureStepRunner) Start(_ context.Context, cmd domain.StepCommand) (domain.StepProcess, error) {
+	_ = os.WriteFile(filepath.Join(cmd.Dir, "out.bin"), []byte("1234567890123456"), 0o644)
+	ch := make(chan struct{})
+	close(ch)
+	return noopStepProc{ch: ch}, nil
+}
+
+func TestBuildProfileSandboxWrapsPodmanArgs(t *testing.T) {
+	be := newBuildEnv(t, 4)
+	be.cmds.StepRunner = captureStepRunner{StepRunner: be.cmds.StepRunner}
+	be.prof.Wrapper = nil
+	be.prof.Image = "localhost/android-builder:1"
+	be.prof.Runtime = "podman"
+	be.prof.Isolation = "sandbox"
+	be.prof.Allow = []string{"192.168.241.2:8781"}
+	be.prof.Steps = []domain.BuildStep{{Name: "compile", Argv: []string{"gradle", "assemble"}}}
+	be.prof.Artifacts = []string{"out.bin"}
+
+	ctx := context.Background()
+	if _, err := be.svc.Submit(ctx, []byte(be.buildDoc("b-sbx", "main"))); err != nil {
+		t.Fatal(err)
+	}
+	be.run(be.is("b-sbx", domain.JobDone), nil)
+	cmds := be.cmds.all()
+	if len(cmds) != 1 {
+		t.Fatalf("commands = %d, want 1", len(cmds))
+	}
+	joined := strings.Join(cmds[0].Argv, " ")
+	for _, want := range []string{
+		"_podman-sandbox --allow 192.168.241.2:8781 -- podman run --rm -i",
+		"localhost/android-builder:1 gradle assemble",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("sandboxed argv %q missing %q", joined, want)
+		}
+	}
+}
