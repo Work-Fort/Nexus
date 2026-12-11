@@ -173,9 +173,12 @@ func isClusterInternalPath(method, reqPath string) bool {
 	}
 	if method == http.MethodGet || method == http.MethodHead {
 		switch reqPath {
-		case "/v1/status", "/v1/queue", "/v1/images", "/v1/node/status", "/v1/node/telemetry", "/v1/peers":
+		case "/v1/status", "/v1/queue", "/v1/images", "/v1/images/export", "/v1/claims", "/v1/node/status", "/v1/node/telemetry", "/v1/peers":
 			return true
 		}
+	}
+	if method == http.MethodPost && reqPath == "/v1/claims" {
+		return true
 	}
 	return false
 }

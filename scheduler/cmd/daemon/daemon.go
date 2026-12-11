@@ -1027,6 +1027,15 @@ func buildTrustedPeerCheck(cfg *config.Config, log *slog.Logger) func(string) bo
 			addRaw(from)
 		}
 	}
+	if cl := cfg.ClusterSettings(); cl != nil {
+		for _, pair := range cl.Links {
+			for _, link := range pair.Links {
+				for _, addr := range link.Addresses {
+					addRaw(addr)
+				}
+			}
+		}
+	}
 	if len(entries) == 0 {
 		return nil
 	}

@@ -149,6 +149,9 @@ func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
 		{method: http.MethodPost, path: "/v1/raft/msg"},
 		{method: http.MethodPost, path: "/v1/worker/leases"},
 		{method: http.MethodGet, path: "/v1/status"},
+		{method: http.MethodGet, path: "/v1/images/export"},
+		{method: http.MethodGet, path: "/v1/claims"},
+		{method: http.MethodPost, path: "/v1/claims"},
 		{method: http.MethodPost, path: "/v1/admin/keys", header: map[string]string{"X-Nexus-Forwarded-By": "node-2"}},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -164,18 +167,25 @@ func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
 	}
 
 	// 2. Trusted peer IP without Authorization is rejected (401) on public non-internal mutation routes.
-	reqVM := httptest.NewRequest(http.MethodPost, "/v1/vms", nil)
-	reqVM.RemoteAddr = "100.64.0.2:41234"
-	rwVM := httptest.NewRecorder()
-	h.ServeHTTP(rwVM, reqVM)
-	if rwVM.Code != http.StatusUnauthorized {
-		t.Fatalf("trusted peer unauthed POST /v1/vms status = %d, want 401", rwVM.Code)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/vms"},
+		{http.MethodPost, "/v1/images/import"},
+	} {
+		reqVM := httptest.NewRequest(tc.method, tc.path, nil)
+		reqVM.RemoteAddr = "100.64.0.2:41234"
+		rwVM := httptest.NewRecorder()
+		h.ServeHTTP(rwVM, reqVM)
+		if rwVM.Code != http.StatusUnauthorized {
+			t.Fatalf("trusted peer unauthed %s %s status = %d, want 401", tc.method, tc.path, rwVM.Code)
+		}
 	}
 
 	// 3. Untrusted remote IP without Authorization is rejected (401) on internal cluster paths.
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/v1/raft/msg"},
 		{http.MethodGet, "/v1/status"},
+		{http.MethodGet, "/v1/images/export"},
+		{http.MethodPost, "/v1/claims"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.RemoteAddr = "203.0.113.99:41234"
