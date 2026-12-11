@@ -112,11 +112,11 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		envJSON = string(b)
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO vms (id, name, image, runtime, state, created_at, ip, gateway, netns_path,
+		INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path,
 			dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell,
 			init, template_id, script_override, env)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-		vm.ID, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+		vm.ID, vm.NodeID, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, dnsServers, dnsSearch, vm.RootSize,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
 		vm.Init, templateID, scriptOverride, envJSON,
@@ -148,9 +148,15 @@ func (s *Store) Resolve(ctx context.Context, ref string) (*domain.VM, error) {
 
 func (s *Store) List(ctx context.Context, filter domain.VMFilter) ([]*domain.VM, error) {
 	if len(filter.Tags) > 0 {
-		return s.listByTags(ctx, filter.Tags, filter.TagMatch)
+		return s.listByTags(ctx, filter.Tags, filter.TagMatch, filter.NodeID)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+vmCols+` FROM vms ORDER BY created_at DESC`)
+	var rows *sql.Rows
+	var err error
+	if filter.NodeID != "" {
+		rows, err = s.db.QueryContext(ctx, `SELECT `+vmCols+` FROM vms WHERE node_id = $1 ORDER BY created_at DESC`, filter.NodeID)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `SELECT `+vmCols+` FROM vms ORDER BY created_at DESC`)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list vms: %w", err)
 	}
@@ -158,7 +164,7 @@ func (s *Store) List(ctx context.Context, filter domain.VMFilter) ([]*domain.VM,
 	return s.collectVMs(ctx, rows)
 }
 
-func (s *Store) listByTags(ctx context.Context, tags []string, matchMode string) ([]*domain.VM, error) {
+func (s *Store) listByTags(ctx context.Context, tags []string, matchMode, nodeID string) ([]*domain.VM, error) {
 	placeholders := make([]string, len(tags))
 	args := make([]any, len(tags))
 	for i, t := range tags {
@@ -166,17 +172,22 @@ func (s *Store) listByTags(ctx context.Context, tags []string, matchMode string)
 		args[i] = t
 	}
 	inClause := strings.Join(placeholders, ",")
+	nodeClause := ""
+	if nodeID != "" {
+		args = append(args, nodeID)
+		nodeClause = fmt.Sprintf(" AND v.node_id = $%d", len(args))
+	}
 
 	var query string
 	if matchMode == "any" {
-		query = `SELECT DISTINCT ` + vmCols + ` FROM vms v JOIN vm_tags t ON v.id = t.vm_id
-			WHERE t.tag IN (` + inClause + `) ORDER BY v.created_at DESC`
+		query = `SELECT DISTINCT ` + vmColsPrefixed + ` FROM vms v JOIN vm_tags t ON v.id = t.vm_id
+			WHERE t.tag IN (` + inClause + `)` + nodeClause + ` ORDER BY v.created_at DESC`
 	} else {
-		query = `SELECT ` + vmCols + ` FROM vms v JOIN vm_tags t ON v.id = t.vm_id
-			WHERE t.tag IN (` + inClause + `)
-			GROUP BY ` + vmColsPrefixed + ` HAVING COUNT(DISTINCT t.tag) = $` + fmt.Sprintf("%d", len(tags)+1) + `
-			ORDER BY v.created_at DESC`
 		args = append(args, len(tags))
+		query = `SELECT ` + vmColsPrefixed + ` FROM vms v JOIN vm_tags t ON v.id = t.vm_id
+			WHERE t.tag IN (` + inClause + `)` + nodeClause + `
+			GROUP BY ` + vmColsPrefixed + ` HAVING COUNT(DISTINCT t.tag) = $` + fmt.Sprintf("%d", len(args)) + `
+			ORDER BY v.created_at DESC`
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -271,8 +282,8 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		vmID = sql.NullString{String: d.VMID, Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO drives (id, name, size_bytes, mount_path, vm_id, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-		d.ID, d.Name, int64(d.SizeBytes), d.MountPath, vmID, d.CreatedAt.UTC())
+		`INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		d.ID, d.NodeID, d.Name, int64(d.SizeBytes), d.MountPath, vmID, d.CreatedAt.UTC())
 	return err
 }
 
@@ -484,15 +495,15 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 
 // --- Column lists ---
 
-const vmCols = `id, name, image, runtime, state, created_at, started_at, stopped_at,
+const vmCols = `id, node_id, name, image, runtime, state, created_at, started_at, stopped_at,
 	ip, gateway, netns_path, dns_servers, dns_search, root_size,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env`
 
-const vmColsPrefixed = `v.id, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
+const vmColsPrefixed = `v.id, v.node_id, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.dns_servers, v.dns_search, v.root_size,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env`
 
-const driveCols = `id, name, size_bytes, mount_path, vm_id, created_at`
+const driveCols = `id, node_id, name, size_bytes, mount_path, vm_id, created_at`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -527,7 +538,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	var envJSON string
 
 	err := s.Scan(
-		&vm.ID, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
+		&vm.ID, &vm.NodeID, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
 		&startedAt, &stoppedAt, &vm.IP, &vm.Gateway, &vm.NetNSPath,
 		&dnsServers, &dnsSearch, &vm.RootSize,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
@@ -618,7 +629,7 @@ func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var vmID sql.NullString
 	var createdAt time.Time
 
-	if err := s.Scan(&d.ID, &d.Name, &sizeBytes, &d.MountPath, &vmID, &createdAt); err != nil {
+	if err := s.Scan(&d.ID, &d.NodeID, &d.Name, &sizeBytes, &d.MountPath, &vmID, &createdAt); err != nil {
 		return nil, err
 	}
 	d.SizeBytes = uint64(sizeBytes)

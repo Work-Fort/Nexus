@@ -172,3 +172,44 @@ func TestClusterLinksConfig_StableRDMAFieldsAndValidation(t *testing.T) {
 		t.Errorf("expected rdma_node_guids validation error, got %v", err)
 	}
 }
+
+func TestUnifiedPeerRegistryAndDynamicHeadAutoConfig(t *testing.T) {
+	doc := `
+machine:
+  name: n1
+tools:
+  some_tool:
+    argv: [python3]
+peers:
+  list:
+    - {name: n1, url: "http://n1:8377", role: voter}
+    - {name: n2, url: "http://n2:8377", role: voter}
+    - {name: wit, url: "http://wit:8379", role: witness}
+cluster:
+  role: auto
+  place_builds: true
+  consensus:
+    enabled: true
+`
+	c := validCfg(load(t, doc))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatalf("valid unified peer registry with cluster.role auto: %v", err)
+	}
+	cl := c.Policy().Cluster
+	if cl == nil || cl.Role != "auto" || !cl.CanLeadHead() || cl.Head() {
+		t.Fatalf("unexpected ClusterSettings: %+v", cl)
+	}
+	// Witness peers must be excluded from placement Members while voters remain.
+	if len(cl.Members) != 2 || cl.Members[0] != "n1" || cl.Members[1] != "n2" {
+		t.Fatalf("synthesized Members = %v, want [n1 n2]", cl.Members)
+	}
+	cp := c.EffectiveConsensusPeers()
+	if len(cp) != 3 || cp[2].ID != "wit" || cp[2].Role != "witness" || cp[0].Address != "http://n1:8377" {
+		t.Fatalf("EffectiveConsensusPeers = %+v", cp)
+	}
+
+	badPeerRole := strings.Replace(doc, "role: witness", "role: observer", 1)
+	if err := validCfg(load(t, badPeerRole)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "peers.list[2].role") {
+		t.Fatalf("expected peers.list[2].role error, got %v", err)
+	}
+}

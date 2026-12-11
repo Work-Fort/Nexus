@@ -36,8 +36,9 @@ func RegisterClusterControl(
 	mux.HandleFunc("POST /v1/node/drain", cc.drain)
 	mux.HandleFunc("GET /v1/cluster/consensus", cc.consensusStatus)
 	mux.HandleFunc("GET /v1/cluster/state", cc.clusterState)
-	mux.HandleFunc("POST /v1/cluster/members", cc.addMember)
-	mux.HandleFunc("DELETE /v1/cluster/members/{id}", cc.removeMember)
+	mux.Handle("POST /v1/cluster/members", LeaderForward(http.HandlerFunc(cc.addMember), raftNode, nil))
+	mux.Handle("DELETE /v1/cluster/members/{id}", LeaderForward(http.HandlerFunc(cc.removeMember), raftNode, nil))
+	mux.Handle("POST /v1/cluster/sync", LeaderForward(http.HandlerFunc(cc.syncState), raftNode, nil))
 	mux.HandleFunc("POST /v1/cluster/schedule-preview", cc.schedulePreview)
 	mux.HandleFunc("GET /v1/rdma/ports", cc.rdmaPorts)
 	mux.HandleFunc("POST /v1/rdma/gangs", cc.startGang)
@@ -170,6 +171,20 @@ func (a *clusterControlAPI) removeMember(rw http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(rw, http.StatusOK, map[string]any{"members": peers})
+}
+
+func (a *clusterControlAPI) syncState(rw http.ResponseWriter, r *http.Request) {
+	var cmd consensus.CoordinationCommand
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&cmd); err != nil {
+		problem(rw, http.StatusBadRequest, "invalid cluster sync payload", err.Error())
+		return
+	}
+	idx, err := a.svc.ProposeClusterSync(r.Context(), cmd)
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"commit_index": idx})
 }
 
 func (a *clusterControlAPI) schedulePreview(rw http.ResponseWriter, r *http.Request) {

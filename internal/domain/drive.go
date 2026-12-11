@@ -6,6 +6,7 @@ import "time"
 // Drive represents a persistent data volume backed by a btrfs subvolume.
 type Drive struct {
 	ID        string
+	NodeID    string
 	Name      string
 	SizeBytes uint64
 	MountPath string // where it mounts inside the VM

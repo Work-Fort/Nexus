@@ -272,3 +272,110 @@ func TestClusterStateAndMembersEndpoints(t *testing.T) {
 		t.Fatalf("expected 1 peer after DELETE /v1/cluster/members/n2, got %+v", rn.Peers())
 	}
 }
+
+func TestLeaderForward_FollowerToLeader(t *testing.T) {
+	dir := t.TempDir()
+
+	muxLead := http.NewServeMux()
+	srvLead := httptest.NewServer(muxLead)
+	defer srvLead.Close()
+
+	muxFol := http.NewServeMux()
+	srvFol := httptest.NewServer(muxFol)
+	defer srvFol.Close()
+
+	peers := []consensus.PeerConfig{
+		{ID: "lead", Addr: srvLead.URL, Role: consensus.RoleVoter},
+		{ID: "fol", Addr: srvFol.URL, Role: consensus.RoleVoter},
+	}
+
+	mkNode := func(id string, mux *http.ServeMux) *consensus.RaftNode {
+		rn, err := consensus.NewRaftNode(consensus.RaftConfig{
+			ID:            id,
+			Role:          consensus.RoleVoter,
+			Peers:         peers,
+			DBPath:        filepath.Join(dir, id+".db"),
+			UseClusterFSM: true,
+			Transport:     &consensus.HTTPTransport{Client: &http.Client{Timeout: 3 * time.Second}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = rn.Close() })
+
+		store, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+
+		subDir := t.TempDir()
+		base, sha := testkit.Baseline(t)
+		_ = os.WriteFile(filepath.Join(subDir, "gufo.container"), []byte(base), 0o600)
+		mach, _ := machine.NewFake(subDir)
+		svc, _ := service.New(service.Config{
+			MachineName: id, Policy: testkit.Policy(1), BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800,
+			ResultsRoot: subDir, IdlePoll: time.Second,
+		}, service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler), Raft: rn})
+		httpapi.RegisterClusterControl(mux, svc, rn, nil, nil)
+		return rn
+	}
+
+	rnLead := mkNode("lead", muxLead)
+	rnFol := mkNode("fol", muxFol)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() {
+		t := time.NewTicker(40 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				rnLead.Tick(ctx)
+				rnFol.Tick(ctx)
+			}
+		}
+	}()
+
+	won, err := rnLead.StartElection(ctx)
+	if err != nil || !won {
+		t.Fatalf("rnLead StartElection = (%v, %v)", won, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, addr, _ := rnFol.LeaderAddr()
+		if addr == srvLead.URL || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// POST /v1/cluster/sync to follower forwards to leader and commits to ClusterFSM.
+	syncBody := `{"op":"set_kv","key":"leader-fwd","payload":{"ok":true}}`
+	resp, err := http.Post(srvFol.URL+"/v1/cluster/sync", "application/json", strings.NewReader(syncBody))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("forwarded POST /v1/cluster/sync: status=%v err=%v", respStatus(resp), err)
+	}
+	if got := resp.Header.Get(httpapi.HeaderForwardedTo); got != srvLead.URL {
+		t.Fatalf("X-Nexus-Forwarded-To = %q, want %q", got, srvLead.URL)
+	}
+	_ = resp.Body.Close()
+
+	val, ok, err := rnLead.ClusterFSM().KV("leader-fwd")
+	if err != nil || !ok || len(val) == 0 {
+		t.Fatalf("leader FSM KV(leader-fwd) = (%s, %v, %v)", val, ok, err)
+	}
+
+	// Pre-set HeaderForwardedBy simulates already-forwarded hop and must return 409 instead of looping.
+	loopReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srvFol.URL+"/v1/cluster/sync", strings.NewReader(syncBody))
+	loopReq.Header.Set("Content-Type", "application/json")
+	loopReq.Header.Set(httpapi.HeaderForwardedBy, "other-node")
+	resp, err = http.DefaultClient.Do(loopReq)
+	if err != nil || resp.StatusCode != http.StatusConflict {
+		t.Fatalf("loop-guarded follower sync: status=%v err=%v", respStatus(resp), err)
+	}
+	_ = resp.Body.Close()
+}

@@ -39,6 +39,7 @@ type ClusterPeers interface {
 const (
 	ClusterHead   = "head"
 	ClusterMember = "member"
+	ClusterAuto   = "auto"
 	// LaneCluster is the lane of a head's job that is placed on members: no lane of the head
 	// runs it.
 	LaneCluster = "cluster"
@@ -64,8 +65,13 @@ type ClusterSettings struct {
 	Links []ClusterPair
 }
 
-// Head reports whether the settings make this machine a head.
+// Head reports whether the settings make this machine a static head.
 func (c *ClusterSettings) Head() bool { return c != nil && c.Role == ClusterHead }
+
+// CanLeadHead reports whether this machine may act as cluster head (static "head" or dynamic "auto").
+func (c *ClusterSettings) CanLeadHead() bool {
+	return c != nil && (c.Role == ClusterHead || c.Role == ClusterAuto)
+}
 
 // HoldMembers are the members a cluster job may hold: every member but the head itself, which
 // runs the job in its own main lane.

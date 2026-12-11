@@ -124,6 +124,7 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	}
 	if err := s.q.InsertVM(ctx, InsertVMParams{
 		ID:              vm.ID,
+		NodeID:          vm.NodeID,
 		Name:            vm.Name,
 		Image:           vm.Image,
 		Runtime:         vm.Runtime,
@@ -193,9 +194,15 @@ func (s *Store) GetByName(ctx context.Context, name string) (*domain.VM, error) 
 
 func (s *Store) List(ctx context.Context, filter domain.VMFilter) ([]*domain.VM, error) {
 	if len(filter.Tags) > 0 {
-		return s.listByTags(ctx, filter.Tags, filter.TagMatch)
+		return s.listByTags(ctx, filter.Tags, filter.TagMatch, filter.NodeID)
 	}
-	rows, err := s.q.ListVMs(ctx)
+	var rows []Vm
+	var err error
+	if filter.NodeID != "" {
+		rows, err = s.listByNode(ctx, filter.NodeID)
+	} else {
+		rows, err = s.q.ListVMs(ctx)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list vms: %w", err)
 	}
@@ -214,7 +221,30 @@ func (s *Store) List(ctx context.Context, filter domain.VMFilter) ([]*domain.VM,
 	return vms, nil
 }
 
-func (s *Store) listByTags(ctx context.Context, tags []string, matchMode string) ([]*domain.VM, error) {
+func (s *Store) listByNode(ctx context.Context, nodeID string) ([]Vm, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+		 FROM vms WHERE node_id = ? ORDER BY created_at DESC`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Vm
+	for rows.Next() {
+		var row Vm
+		if err := rows.Scan(&row.ID, &row.NodeID, &row.Name, &row.Image, &row.Runtime,
+			&row.State, &row.CreatedAt, &row.StartedAt, &row.StoppedAt,
+			&row.Ip, &row.Gateway, &row.NetnsPath, &row.DnsServers,
+			&row.DnsSearch, &row.RootSize, &row.RestartPolicy, &row.RestartStrategy, &row.Shell,
+			&row.Init, &row.TemplateID, &row.ScriptOverride, &row.Env); err != nil {
+			return nil, err
+		}
+		items = append(items, row)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) listByTags(ctx context.Context, tags []string, matchMode, nodeID string) ([]*domain.VM, error) {
 	placeholders := make([]string, len(tags))
 	args := make([]any, len(tags))
 	for i, t := range tags {
@@ -222,22 +252,27 @@ func (s *Store) listByTags(ctx context.Context, tags []string, matchMode string)
 		args[i] = t
 	}
 	inClause := strings.Join(placeholders, ",")
+	nodeClause := ""
+	if nodeID != "" {
+		nodeClause = " AND v.node_id = ?"
+		args = append(args, nodeID)
+	}
 
 	var query string
 	if matchMode == "any" {
-		query = `SELECT DISTINCT v.id, v.name, v.image, v.runtime, v.state,
+		query = `SELECT DISTINCT v.id, v.node_id, v.name, v.image, v.runtime, v.state,
 			v.created_at, v.started_at, v.stopped_at, v.ip, v.gateway, v.netns_path,
 			v.dns_servers, v.dns_search, v.root_size, v.restart_policy, v.restart_strategy, v.shell,
 			v.init, v.template_id, v.script_override, v.env
 			FROM vms v JOIN vm_tags t ON v.id = t.vm_id
-			WHERE t.tag IN (` + inClause + `) ORDER BY v.created_at DESC`
+			WHERE t.tag IN (` + inClause + `)` + nodeClause + ` ORDER BY v.created_at DESC`
 	} else {
-		query = `SELECT v.id, v.name, v.image, v.runtime, v.state,
+		query = `SELECT v.id, v.node_id, v.name, v.image, v.runtime, v.state,
 			v.created_at, v.started_at, v.stopped_at, v.ip, v.gateway, v.netns_path,
 			v.dns_servers, v.dns_search, v.root_size, v.restart_policy, v.restart_strategy, v.shell,
 			v.init, v.template_id, v.script_override, v.env
 			FROM vms v JOIN vm_tags t ON v.id = t.vm_id
-			WHERE t.tag IN (` + inClause + `)
+			WHERE t.tag IN (` + inClause + `)` + nodeClause + `
 			GROUP BY v.id HAVING COUNT(DISTINCT t.tag) = ?
 			ORDER BY v.created_at DESC`
 		args = append(args, len(tags))
@@ -254,7 +289,7 @@ func (s *Store) listByTags(ctx context.Context, tags []string, matchMode string)
 	var scanned []Vm
 	for rows.Next() {
 		var row Vm
-		if err := rows.Scan(&row.ID, &row.Name, &row.Image, &row.Runtime,
+		if err := rows.Scan(&row.ID, &row.NodeID, &row.Name, &row.Image, &row.Runtime,
 			&row.State, &row.CreatedAt, &row.StartedAt, &row.StoppedAt,
 			&row.Ip, &row.Gateway, &row.NetnsPath, &row.DnsServers,
 			&row.DnsSearch, &row.RootSize, &row.RestartPolicy, &row.RestartStrategy, &row.Shell,
@@ -372,6 +407,7 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 	}
 	return s.q.InsertDrive(ctx, InsertDriveParams{
 		ID:        d.ID,
+		NodeID:    d.NodeID,
 		Name:      d.Name,
 		SizeBytes: int64(d.SizeBytes),
 		MountPath: d.MountPath,
@@ -615,6 +651,7 @@ func deviceFromRow(row Device) (*domain.Device, error) {
 func driveFromRow(row Drive) (*domain.Drive, error) {
 	d := &domain.Drive{
 		ID:        row.ID,
+		NodeID:    row.NodeID,
 		Name:      row.Name,
 		SizeBytes: uint64(row.SizeBytes),
 		MountPath: row.MountPath,
@@ -634,6 +671,7 @@ func driveFromRow(row Drive) (*domain.Drive, error) {
 func vmFromRow(row Vm) (*domain.VM, error) {
 	vm := &domain.VM{
 		ID:              row.ID,
+		NodeID:          row.NodeID,
 		Name:            row.Name,
 		State:           domain.VMState(row.State),
 		Image:           row.Image,

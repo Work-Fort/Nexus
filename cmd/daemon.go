@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/dns"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
@@ -101,6 +102,9 @@ func runDaemon(schedulerListen string) error {
 				func(s *mcpserver.MCPServer) {
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
 				},
+			},
+			OnConsensusReady: func(nodeID string, rn *consensus.RaftNode) {
+				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn), nodeID)
 			},
 		}
 		err = sched.RunDaemonWithOptions(ctx, opts)

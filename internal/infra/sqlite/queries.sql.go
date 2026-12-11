@@ -241,7 +241,7 @@ func (q *Queries) GetDevicesByVM(ctx context.Context, vmID sql.NullString) ([]De
 }
 
 const getDrive = `-- name: GetDrive :one
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE id = ?
 `
 
@@ -250,6 +250,7 @@ func (q *Queries) GetDrive(ctx context.Context, id string) (Drive, error) {
 	var i Drive
 	err := row.Scan(
 		&i.ID,
+		&i.NodeID,
 		&i.Name,
 		&i.SizeBytes,
 		&i.MountPath,
@@ -260,7 +261,7 @@ func (q *Queries) GetDrive(ctx context.Context, id string) (Drive, error) {
 }
 
 const getDriveByName = `-- name: GetDriveByName :one
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE name = ?
 `
 
@@ -269,6 +270,7 @@ func (q *Queries) GetDriveByName(ctx context.Context, name string) (Drive, error
 	var i Drive
 	err := row.Scan(
 		&i.ID,
+		&i.NodeID,
 		&i.Name,
 		&i.SizeBytes,
 		&i.MountPath,
@@ -279,7 +281,7 @@ func (q *Queries) GetDriveByName(ctx context.Context, name string) (Drive, error
 }
 
 const getDrivesByVM = `-- name: GetDrivesByVM :many
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE vm_id = ? ORDER BY name
 `
 
@@ -294,6 +296,7 @@ func (q *Queries) GetDrivesByVM(ctx context.Context, vmID sql.NullString) ([]Dri
 		var i Drive
 		if err := rows.Scan(
 			&i.ID,
+			&i.NodeID,
 			&i.Name,
 			&i.SizeBytes,
 			&i.MountPath,
@@ -435,7 +438,7 @@ func (q *Queries) GetTemplateByName(ctx context.Context, name string) (Template,
 }
 
 const getVM = `-- name: GetVM :one
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE id = ?
 `
 
@@ -444,6 +447,7 @@ func (q *Queries) GetVM(ctx context.Context, id string) (Vm, error) {
 	var i Vm
 	err := row.Scan(
 		&i.ID,
+		&i.NodeID,
 		&i.Name,
 		&i.Image,
 		&i.Runtime,
@@ -469,7 +473,7 @@ func (q *Queries) GetVM(ctx context.Context, id string) (Vm, error) {
 }
 
 const getVMByName = `-- name: GetVMByName :one
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE name = ?
 `
 
@@ -478,6 +482,7 @@ func (q *Queries) GetVMByName(ctx context.Context, name string) (Vm, error) {
 	var i Vm
 	err := row.Scan(
 		&i.ID,
+		&i.NodeID,
 		&i.Name,
 		&i.Image,
 		&i.Runtime,
@@ -533,12 +538,13 @@ func (q *Queries) InsertDevice(ctx context.Context, arg InsertDeviceParams) erro
 }
 
 const insertDrive = `-- name: InsertDrive :exec
-INSERT INTO drives (id, name, size_bytes, mount_path, vm_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertDriveParams struct {
 	ID        string         `json:"id"`
+	NodeID    string         `json:"node_id"`
 	Name      string         `json:"name"`
 	SizeBytes int64          `json:"size_bytes"`
 	MountPath string         `json:"mount_path"`
@@ -549,6 +555,7 @@ type InsertDriveParams struct {
 func (q *Queries) InsertDrive(ctx context.Context, arg InsertDriveParams) error {
 	_, err := q.db.ExecContext(ctx, insertDrive,
 		arg.ID,
+		arg.NodeID,
 		arg.Name,
 		arg.SizeBytes,
 		arg.MountPath,
@@ -623,12 +630,13 @@ func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) 
 
 const insertVM = `-- name: InsertVM :exec
 
-INSERT INTO vms (id, name, image, runtime, state, created_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertVMParams struct {
 	ID              string         `json:"id"`
+	NodeID          string         `json:"node_id"`
 	Name            string         `json:"name"`
 	Image           string         `json:"image"`
 	Runtime         string         `json:"runtime"`
@@ -653,6 +661,7 @@ type InsertVMParams struct {
 func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) error {
 	_, err := q.db.ExecContext(ctx, insertVM,
 		arg.ID,
+		arg.NodeID,
 		arg.Name,
 		arg.Image,
 		arg.Runtime,
@@ -713,7 +722,7 @@ func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
 }
 
 const listDrives = `-- name: ListDrives :many
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives ORDER BY created_at DESC
 `
 
@@ -728,6 +737,7 @@ func (q *Queries) ListDrives(ctx context.Context) ([]Drive, error) {
 		var i Drive
 		if err := rows.Scan(
 			&i.ID,
+			&i.NodeID,
 			&i.Name,
 			&i.SizeBytes,
 			&i.MountPath,
@@ -815,7 +825,7 @@ func (q *Queries) ListTemplates(ctx context.Context) ([]Template, error) {
 }
 
 const listVMs = `-- name: ListVMs :many
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms ORDER BY created_at DESC
 `
 
@@ -830,6 +840,7 @@ func (q *Queries) ListVMs(ctx context.Context) ([]Vm, error) {
 		var i Vm
 		if err := rows.Scan(
 			&i.ID,
+			&i.NodeID,
 			&i.Name,
 			&i.Image,
 			&i.Runtime,
@@ -891,7 +902,7 @@ func (q *Queries) ResolveDevice(ctx context.Context, arg ResolveDeviceParams) (D
 }
 
 const resolveDrive = `-- name: ResolveDrive :one
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE id = ? OR name = ?
 `
 
@@ -905,6 +916,7 @@ func (q *Queries) ResolveDrive(ctx context.Context, arg ResolveDriveParams) (Dri
 	var i Drive
 	err := row.Scan(
 		&i.ID,
+		&i.NodeID,
 		&i.Name,
 		&i.SizeBytes,
 		&i.MountPath,
@@ -939,7 +951,7 @@ func (q *Queries) ResolveTemplate(ctx context.Context, arg ResolveTemplateParams
 }
 
 const resolveVM = `-- name: ResolveVM :one
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE id = ? OR name = ?
 `
 
@@ -953,6 +965,7 @@ func (q *Queries) ResolveVM(ctx context.Context, arg ResolveVMParams) (Vm, error
 	var i Vm
 	err := row.Scan(
 		&i.ID,
+		&i.NodeID,
 		&i.Name,
 		&i.Image,
 		&i.Runtime,

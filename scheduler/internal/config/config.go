@@ -780,7 +780,19 @@ func (c *Config) ClusterSettings() *domain.ClusterSettings {
 	if cl == nil {
 		return nil
 	}
-	out := &domain.ClusterSettings{Role: cl.Role, Members: cl.Members, Poll: time.Duration(cl.PollS) * time.Second, PlaceBuilds: cl.PlaceBuilds}
+	role := cl.Role
+	if role == "" && cl.Consensus != nil && cl.Consensus.Enabled {
+		role = domain.ClusterAuto
+	}
+	members := append([]string(nil), cl.Members...)
+	if len(members) == 0 && (role == domain.ClusterAuto || role == domain.ClusterHead) {
+		for _, p := range c.Peers.List {
+			if p.Role != "witness" {
+				members = append(members, p.Name)
+			}
+		}
+	}
+	out := &domain.ClusterSettings{Role: role, Members: members, Poll: time.Duration(cl.PollS) * time.Second, PlaceBuilds: cl.PlaceBuilds}
 	if out.Poll == 0 {
 		out.Poll = 5 * time.Second
 	}
@@ -824,38 +836,96 @@ func (c *Config) ClusterSettings() *domain.ClusterSettings {
 	return out
 }
 
+// EffectiveConsensusPeers returns explicit cluster.consensus.peers when configured, or derives
+// Raft peer entries from the unified peers.list registry (plus self when omitted).
+func (c *Config) EffectiveConsensusPeers() []ConsensusPeerConfig {
+	if c == nil || c.Cluster == nil || c.Cluster.Consensus == nil {
+		return nil
+	}
+	cc := c.Cluster.Consensus
+	if len(cc.Peers) > 0 {
+		out := make([]ConsensusPeerConfig, len(cc.Peers))
+		copy(out, cc.Peers)
+		return out
+	}
+	selfID := strings.TrimSpace(cc.NodeID)
+	if selfID == "" {
+		selfID = strings.TrimSpace(c.Machine.Name)
+	}
+	selfRole := strings.TrimSpace(cc.Role)
+	if selfRole == "" {
+		if c.Cluster.Ephemeral {
+			selfRole = "non_voter"
+		} else {
+			selfRole = "voter"
+		}
+	}
+	out := make([]ConsensusPeerConfig, 0, len(c.Peers.List)+1)
+	seenSelf := false
+	for _, p := range c.Peers.List {
+		role := strings.TrimSpace(p.Role)
+		if role == "" {
+			role = "voter"
+		}
+		if p.Name == selfID {
+			seenSelf = true
+		}
+		out = append(out, ConsensusPeerConfig{
+			ID:      p.Name,
+			Address: strings.TrimRight(p.URL, "/"),
+			Role:    role,
+		})
+	}
+	if !seenSelf && selfID != "" {
+		out = append(out, ConsensusPeerConfig{ID: selfID, Role: selfRole})
+	}
+	return out
+}
+
 func (c *Config) validateCluster() error {
 	cl := c.Cluster
 	if cl == nil {
 		return nil
 	}
 	peers := map[string]bool{}
+	nonWitnessPeers := 0
 	for _, p := range c.Peers.List {
 		peers[p.Name] = true
+		if p.Role != "witness" {
+			nonWitnessPeers++
+		}
 	}
+	consensusOn := cl.Consensus != nil && cl.Consensus.Enabled
+	effRole := cl.Role
+	if effRole == "" && consensusOn {
+		effRole = domain.ClusterAuto
+	}
+	canHead := effRole == domain.ClusterHead || effRole == domain.ClusterAuto
 	switch {
-	case cl.Role == "" && (cl.Consensus == nil || !cl.Consensus.Enabled) && len(cl.Taints) == 0 && !cl.Ephemeral:
-		return errors.New("config: cluster.role: head or member")
-	case cl.Role != "" && cl.Role != domain.ClusterHead && cl.Role != domain.ClusterMember:
-		return errors.New("config: cluster.role: head or member")
+	case cl.Role == "" && !consensusOn && len(cl.Taints) == 0 && !cl.Ephemeral:
+		return errors.New("config: cluster.role: head, member or auto")
+	case cl.Role != "" && cl.Role != domain.ClusterHead && cl.Role != domain.ClusterMember && cl.Role != domain.ClusterAuto:
+		return errors.New("config: cluster.role: head, member or auto")
 	case cl.PollS < 0 || cl.PollS > 300:
 		return errors.New("config: cluster.poll_s: seconds from 1 to 300 (default 5)")
 	case cl.AgedMin != nil && (*cl.AgedMin < 0 || *cl.AgedMin > 1440):
 		return errors.New("config: cluster.aged_min: minutes from 0 (never) to 1440 (default 10)")
 	case cl.DrainMaxMin < 0 || cl.DrainMaxMin > 10080:
 		return errors.New("config: cluster.drain_max_min: minutes from 1 to 10080 (default 120)")
-	case cl.Role == domain.ClusterMember && (cl.DrainMaxMin != 0 || cl.PreemptBuilds):
+	case !canHead && (cl.DrainMaxMin != 0 || cl.PreemptBuilds):
 		return errors.New("config: cluster.drain_max_min and preempt_builds: only a head runs cluster jobs")
-	case cl.Role == domain.ClusterMember && cl.AgedMin != nil:
+	case !canHead && cl.AgedMin != nil:
 		return errors.New("config: cluster.aged_min: only a head places jobs")
-	case cl.Role == domain.ClusterHead && len(cl.Members) == 0:
+	case effRole == domain.ClusterHead && !consensusOn && len(cl.Members) == 0:
 		return errors.New("config: cluster.members: a head names at least one member (a name of peers.list; its own entry to place on itself)")
-	case cl.Role != domain.ClusterHead && len(cl.Members) > 0:
+	case !canHead && len(cl.Members) > 0:
 		return errors.New("config: cluster.members: only a head names members")
-	case cl.Role != domain.ClusterHead && cl.PlaceBuilds:
+	case !canHead && cl.PlaceBuilds:
 		return errors.New("config: cluster.place_builds: only a head places jobs")
-	case cl.Role == domain.ClusterMember && len(c.Peers.AcceptWorkersFrom) == 0:
+	case effRole == domain.ClusterMember && len(c.Peers.AcceptWorkersFrom) == 0:
 		return errors.New("config: cluster: a member takes placements only from the addresses of peers.accept_workers_from, and it is empty")
+	case canHead && consensusOn && len(cl.Members) == 0 && nonWitnessPeers == 0 && len(cl.Consensus.Peers) == 0:
+		// Allowed during single-node bootstrap; no placement members yet.
 	}
 	for i, tc := range cl.Taints {
 		if strings.TrimSpace(tc.Key) == "" {
@@ -929,11 +999,23 @@ func (c *Config) validateClusterLinks() error {
 	if len(cl.Links) == 0 {
 		return nil
 	}
-	if cl.Role != domain.ClusterHead {
+	effRole := cl.Role
+	if effRole == "" && cl.Consensus != nil && cl.Consensus.Enabled {
+		effRole = domain.ClusterAuto
+	}
+	if effRole != domain.ClusterHead && effRole != domain.ClusterAuto {
 		return errors.New("config: cluster.links: only a head places cluster jobs by their links")
 	}
 	known := map[string]bool{c.Machine.Name: true}
-	for _, m := range cl.Members {
+	members := cl.Members
+	if len(members) == 0 {
+		for _, p := range c.Peers.List {
+			if p.Role != "witness" {
+				members = append(members, p.Name)
+			}
+		}
+	}
+	for _, m := range members {
 		known[m] = true
 	}
 	pairs := map[[2]string]bool{}
@@ -1515,6 +1597,7 @@ type PeerConfig struct {
 	Name string `koanf:"name"`
 	URL  string `koanf:"url"`
 	Link string `koanf:"link"`
+	Role string `koanf:"role"` // optional Raft role: voter, witness, non_voter
 	// WorkerPort: where this peer's worker answers on the link, for a cluster job whose
 	// engine has a worker (0: the engine's worker.port).
 	WorkerPort int `koanf:"worker_port"`
@@ -1544,6 +1627,8 @@ func (c *Config) validatePeers() error {
 			return fmt.Errorf("config: peers.list[%d].link must be a host or an address, without a port", i)
 		case p.WorkerPort < 0 || p.WorkerPort > 65535:
 			return fmt.Errorf("config: peers.list[%d].worker_port: a port from 1 to 65535", i)
+		case p.Role != "" && p.Role != "voter" && p.Role != "witness" && p.Role != "non_voter":
+			return fmt.Errorf("config: peers.list[%d].role must be voter, witness or non_voter", i)
 		}
 		if err := labels.Set(p.Labels).Validate(); err != nil {
 			return fmt.Errorf("config: peers.list[%d].labels: %w", i, err)

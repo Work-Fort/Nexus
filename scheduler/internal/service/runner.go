@@ -193,6 +193,14 @@ func (r *Runner) wake() {
 	r.bl.wakeLoop()
 }
 
+// SetClusterHeadActive toggles active placement/mirroring on a dynamic cluster head.
+func (r *Runner) SetClusterHeadActive(on bool) {
+	if r == nil || r.head == nil {
+		return
+	}
+	r.head.setActive(on)
+}
+
 func (r *Runner) pauseWake() {
 	select {
 	case r.pauseCh <- struct{}{}:

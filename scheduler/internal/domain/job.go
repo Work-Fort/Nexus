@@ -226,7 +226,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		switch {
 		case !IsClusterPlace(v):
 			errs = append(errs, "place: this machine is not a cluster head (give the job to the head, or let the client choose with --place)")
-		case !p.Cluster.Head():
+		case !p.Cluster.CanLeadHead():
 			errs = append(errs, `place: {"cluster": true} is for a cluster head: this machine is not one`)
 		default:
 			job.ClusterJob = true

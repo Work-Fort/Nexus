@@ -655,3 +655,24 @@ func (s *Service) RemoveClusterMember(ctx context.Context, id string) ([]consens
 	}
 	return raftNode.Peers(), nil
 }
+
+// ProposeClusterSync proposes a cluster-state replication mutation (nodes/VMs/drives/config/KV)
+// through the Raft leader into ClusterFSM.
+func (s *Service) ProposeClusterSync(ctx context.Context, cmd consensus.CoordinationCommand) (uint64, error) {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	raftNode := nc.raft
+	nc.mu.RUnlock()
+	if raftNode == nil {
+		return 0, fmt.Errorf("consensus is not enabled: %w", rootdomain.ErrValidation)
+	}
+	switch cmd.Op {
+	case consensus.OpUpsertNode, consensus.OpDeleteNode,
+		consensus.OpUpsertVM, consensus.OpDeleteVM,
+		consensus.OpUpsertDrive, consensus.OpDeleteDrive,
+		consensus.OpSetConfig, consensus.OpSetKV, consensus.OpDeleteKV:
+	default:
+		return 0, fmt.Errorf("unsupported cluster sync op %q: %w", cmd.Op, rootdomain.ErrValidation)
+	}
+	return raftNode.Propose(ctx, cmd)
+}

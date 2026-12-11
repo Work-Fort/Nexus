@@ -2694,3 +2694,63 @@ func TestShutdown_StopsVMsInParallel(t *testing.T) {
 	close(release)
 	<-done
 }
+
+type fakeClusterSyncer struct {
+	syncedVMs    []string
+	deletedVMs   []string
+	syncedDrives []string
+}
+
+func (f *fakeClusterSyncer) SyncVM(_ context.Context, vm *domain.VM) error {
+	f.syncedVMs = append(f.syncedVMs, vm.NodeID+":"+vm.ID+":"+string(vm.State))
+	return nil
+}
+
+func (f *fakeClusterSyncer) DeleteVM(_ context.Context, id string) error {
+	f.deletedVMs = append(f.deletedVMs, id)
+	return nil
+}
+
+func (f *fakeClusterSyncer) SyncDrive(_ context.Context, d *domain.Drive) error {
+	f.syncedDrives = append(f.syncedDrives, d.NodeID+":"+d.ID)
+	return nil
+}
+
+func (f *fakeClusterSyncer) DeleteDrive(_ context.Context, _ string) error { return nil }
+
+func TestVMService_ClusterSyncHooks(t *testing.T) {
+	store := newMockStore()
+	rt := newMockRuntime()
+	syncer := &fakeClusterSyncer{}
+
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
+	svc.SetClusterSync(syncer, "node-a")
+
+	ctx := context.Background()
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "synced-vm"})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+	if vm.NodeID != "node-a" {
+		t.Fatalf("vm.NodeID = %q, want node-a", vm.NodeID)
+	}
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatalf("StartVM: %v", err)
+	}
+	if err := svc.StopVM(ctx, vm.ID); err != nil {
+		t.Fatalf("StopVM: %v", err)
+	}
+	if err := svc.DeleteVM(ctx, vm.ID); err != nil {
+		t.Fatalf("DeleteVM: %v", err)
+	}
+
+	if len(syncer.syncedVMs) != 3 ||
+		syncer.syncedVMs[0] != "node-a:"+vm.ID+":created" ||
+		syncer.syncedVMs[1] != "node-a:"+vm.ID+":running" ||
+		syncer.syncedVMs[2] != "node-a:"+vm.ID+":stopped" {
+		t.Fatalf("syncedVMs = %v", syncer.syncedVMs)
+	}
+	if len(syncer.deletedVMs) != 1 || syncer.deletedVMs[0] != vm.ID {
+		t.Fatalf("deletedVMs = %v", syncer.deletedVMs)
+	}
+}

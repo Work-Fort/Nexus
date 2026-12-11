@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -25,16 +26,28 @@ import (
 type clusterHead struct {
 	peers   domain.ClusterPeers
 	set     *domain.ClusterSettings
+	active  atomic.Bool
 	wake    chan struct{}
 	mu      sync.Mutex
 	members map[string]domain.MemberStatus // as the last pass read them
 }
 
 func newClusterHead(set *domain.ClusterSettings, peers domain.ClusterPeers) *clusterHead {
-	if !set.Head() || peers == nil {
+	if !set.CanLeadHead() || peers == nil {
 		return nil
 	}
-	return &clusterHead{peers: peers, set: set, wake: make(chan struct{}, 1), members: map[string]domain.MemberStatus{}}
+	h := &clusterHead{peers: peers, set: set, wake: make(chan struct{}, 1), members: map[string]domain.MemberStatus{}}
+	// Static "head" starts active right away; dynamic "auto" activates only when Raft leader.
+	h.active.Store(set.Role == domain.ClusterHead)
+	return h
+}
+
+func (h *clusterHead) setActive(on bool) {
+	if h == nil {
+		return
+	}
+	h.active.Store(on)
+	h.poke()
 }
 
 func (h *clusterHead) poke() {
@@ -47,14 +60,28 @@ func (h *clusterHead) poke() {
 	}
 }
 
-// clusterRun is the head's loop: it finds its placements again, then places, mirrors and
-// cancels every cluster.poll_s seconds and whenever a job arrives.
+// clusterRun is the head's loop: it reconciles once upon activation, then places, mirrors and
+// cancels every cluster.poll_s seconds and whenever a job arrives. Standby auto-heads sleep
+// until Raft leadership activates them.
 func (r *Runner) clusterRun(ctx, work context.Context) {
 	h := r.head
-	r.clusterReconcile(work)
 	t := time.NewTicker(h.set.Poll)
 	defer t.Stop()
+	wasActive := false
 	for {
+		if !h.active.Load() {
+			wasActive = false
+			select {
+			case <-ctx.Done():
+				return
+			case <-h.wake:
+				continue
+			}
+		}
+		if !wasActive {
+			wasActive = true
+			r.clusterReconcile(work)
+		}
 		r.clusterPass(work)
 		select {
 		case <-ctx.Done():

@@ -539,3 +539,41 @@ func TestClusterLostAdmissionAnswer(t *testing.T) {
 	f3.mu.Unlock()
 	eq(t, "the orphan cancelled on m1", cancelled, "b.p1")
 }
+
+func TestDynamicHeadAutoFollowsRaftLeadership(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	f := newFakeMembers("m1")
+	e.cluster = f
+	e.cfg.MachineName = "head"
+	e.cfg.Policy.Cluster = &domain.ClusterSettings{Role: domain.ClusterAuto, Members: []string{"m1"}, Poll: 25 * time.Millisecond}
+	e.build()
+
+	f.set("m1", func(m *fakeMember) { m.free = 30 })
+	e.submit(placedBuild)
+
+	// Start runner without activating Raft leadership; nothing should be placed while standby.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		e.runner.Run(ctx)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if got := f.admitted(); got != "" {
+		t.Fatalf("standby auto-head placed job before leadership: %q", got)
+	}
+
+	// Acquire Raft leadership: dynamic head activates and places the queued build.
+	e.svc.OnRaftLeadershipChange(true)
+	deadline := time.Now().Add(3 * time.Second)
+	for e.job("b").State != domain.JobRunning && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if e.job("b").State != domain.JobRunning {
+		t.Fatalf("dynamic head did not place job after OnRaftLeadershipChange(true); state=%s", e.job("b").State)
+	}
+	cancel()
+	<-stopped
+}

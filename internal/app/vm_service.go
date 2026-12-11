@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -20,10 +21,19 @@ import (
 
 // VMServiceConfig holds configurable defaults for the VM service.
 type VMServiceConfig struct {
+	NodeID             string
 	DefaultImage       string
 	DefaultRuntime     string
 	NetworkAutoMigrate bool
 	Metrics            MetricsConfig
+}
+
+// ClusterStateSyncer replicates VM and drive metadata into ClusterFSM across the cluster.
+type ClusterStateSyncer interface {
+	SyncVM(ctx context.Context, vm *domain.VM) error
+	DeleteVM(ctx context.Context, id string) error
+	SyncDrive(ctx context.Context, d *domain.Drive) error
+	DeleteDrive(ctx context.Context, id string) error
 }
 
 // MetricsConfig controls in-VM node_exporter provisioning.
@@ -46,6 +56,8 @@ type VMService struct {
 	snapshotStore domain.SnapshotStore
 	config        VMServiceConfig
 	health        *HealthService
+	syncMu        sync.RWMutex
+	clusterSync   ClusterStateSyncer
 }
 
 // NewVMService creates a VMService with the given ports and config.
@@ -116,6 +128,87 @@ func WithHealth(h *HealthService) func(*VMService) {
 	}
 }
 
+// WithClusterSync enables cluster-wide replication of VM and drive records.
+func WithClusterSync(cs ClusterStateSyncer) func(*VMService) {
+	return func(s *VMService) {
+		s.clusterSync = cs
+	}
+}
+
+// SetClusterSync configures cluster sync and stamps NodeID once consensus initializes.
+func (s *VMService) SetClusterSync(cs ClusterStateSyncer, nodeID string) {
+	s.syncMu.Lock()
+	s.clusterSync = cs
+	if nodeID != "" {
+		s.config.NodeID = nodeID
+	}
+	s.syncMu.Unlock()
+}
+
+func (s *VMService) nodeID() string {
+	s.syncMu.RLock()
+	defer s.syncMu.RUnlock()
+	return s.config.NodeID
+}
+
+func (s *VMService) syncVM(ctx context.Context, vm *domain.VM) {
+	s.syncMu.RLock()
+	cs := s.clusterSync
+	nid := s.config.NodeID
+	s.syncMu.RUnlock()
+	if cs == nil || vm == nil {
+		return
+	}
+	cp := *vm
+	if cp.NodeID == "" {
+		cp.NodeID = nid
+	}
+	if err := cs.SyncVM(ctx, &cp); err != nil {
+		log.Warn("cluster vm sync failed", "vm", cp.ID, "err", err)
+	}
+}
+
+func (s *VMService) syncVMDeleted(ctx context.Context, id string) {
+	s.syncMu.RLock()
+	cs := s.clusterSync
+	s.syncMu.RUnlock()
+	if cs == nil {
+		return
+	}
+	if err := cs.DeleteVM(ctx, id); err != nil {
+		log.Warn("cluster vm delete sync failed", "vm", id, "err", err)
+	}
+}
+
+func (s *VMService) syncDrive(ctx context.Context, d *domain.Drive) {
+	s.syncMu.RLock()
+	cs := s.clusterSync
+	nid := s.config.NodeID
+	s.syncMu.RUnlock()
+	if cs == nil || d == nil {
+		return
+	}
+	cp := *d
+	if cp.NodeID == "" {
+		cp.NodeID = nid
+	}
+	if err := cs.SyncDrive(ctx, &cp); err != nil {
+		log.Warn("cluster drive sync failed", "drive", cp.ID, "err", err)
+	}
+}
+
+func (s *VMService) syncDriveDeleted(ctx context.Context, id string) {
+	s.syncMu.RLock()
+	cs := s.clusterSync
+	s.syncMu.RUnlock()
+	if cs == nil {
+		return
+	}
+	if err := cs.DeleteDrive(ctx, id); err != nil {
+		log.Warn("cluster drive delete sync failed", "drive", id, "err", err)
+	}
+}
+
 // MetricsPort returns the configured node_exporter listen port.
 func (s *VMService) MetricsPort() int {
 	if s.config.Metrics.ListenPort == 0 {
@@ -175,6 +268,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 
 	vm := &domain.VM{
 		ID:              nxid.New(),
+		NodeID:          s.nodeID(),
 		Name:            params.Name,
 		Tags:            params.Tags,
 		State:           domain.VMStateCreated,
@@ -271,6 +365,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, fmt.Errorf("store create: %w", err)
 	}
 
+	s.syncVM(ctx, vm)
 	log.Info("vm created", "id", vm.ID, "name", vm.Name, "tags", vm.Tags, "ip", vm.IP)
 	return vm, nil
 }
@@ -303,6 +398,8 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
 		return fmt.Errorf("store update: %w", err)
 	}
+	vm.State = domain.VMStateRunning
+	s.syncVM(ctx, vm)
 
 	log.Info("vm started", "id", vm.ID)
 
@@ -388,6 +485,8 @@ func (s *VMService) StopVM(ctx context.Context, ref string) error {
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
 		return fmt.Errorf("store update: %w", err)
 	}
+	vm.State = domain.VMStateStopped
+	s.syncVM(ctx, vm)
 
 	log.Info("vm stopped", "id", vm.ID)
 	return nil
@@ -442,6 +541,7 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	if err := s.store.Delete(ctx, vm.ID); err != nil {
 		return fmt.Errorf("store delete: %w", err)
 	}
+	s.syncVMDeleted(ctx, vm.ID)
 
 	log.Info("vm deleted", "id", vm.ID)
 	return nil
@@ -759,6 +859,7 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 
 	d := &domain.Drive{
 		ID:        nxid.New(),
+		NodeID:    s.nodeID(),
 		Name:      params.Name,
 		SizeBytes: sizeBytes,
 		MountPath: params.MountPath,
@@ -774,6 +875,7 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		return nil, fmt.Errorf("store create drive: %w", err)
 	}
 
+	s.syncDrive(ctx, d)
 	log.Info("drive created", "id", d.ID, "name", d.Name, "size", d.SizeBytes)
 	return d, nil
 }
@@ -804,6 +906,7 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 	if err := s.driveStore.DeleteDrive(ctx, d.ID); err != nil {
 		return fmt.Errorf("store delete drive: %w", err)
 	}
+	s.syncDriveDeleted(ctx, d.ID)
 
 	log.Info("drive deleted", "id", d.ID, "name", d.Name)
 	return nil
@@ -836,6 +939,8 @@ func (s *VMService) AttachDrive(ctx context.Context, driveRef, vmRef string) err
 		s.driveStore.DetachDrive(ctx, d.ID) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
+	d.VMID = vm.ID
+	s.syncDrive(ctx, d)
 
 	log.Info("drive attached", "drive", d.Name, "vm", vm.Name)
 	return nil
@@ -867,6 +972,8 @@ func (s *VMService) DetachDrive(ctx context.Context, driveRef string) error {
 	if err := s.recreateContainer(ctx, vm); err != nil {
 		return fmt.Errorf("recreate container: %w", err)
 	}
+	d.VMID = ""
+	s.syncDrive(ctx, d)
 
 	log.Info("drive detached", "drive", d.Name, "vm", vm.Name)
 	return nil

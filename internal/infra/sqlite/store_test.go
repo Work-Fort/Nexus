@@ -176,3 +176,43 @@ func TestStoreDelete(t *testing.T) {
 		t.Errorf("after delete: err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestStoreNodeIDScopingAndDrivePersistence(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	if err := store.Create(ctx, &domain.VM{
+		ID: "vm-n1", NodeID: "node-1", Name: "one", Tags: []string{"prod"},
+		State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Create(ctx, &domain.VM{
+		ID: "vm-n2", NodeID: "node-2", Name: "two", Tags: []string{"prod"},
+		State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	vms, err := store.List(ctx, domain.VMFilter{NodeID: "node-1"})
+	if err != nil || len(vms) != 1 || vms[0].ID != "vm-n1" || vms[0].NodeID != "node-1" {
+		t.Fatalf("List(NodeID=node-1) = (%+v, %v)", vms, err)
+	}
+	tagged, err := store.List(ctx, domain.VMFilter{NodeID: "node-2", Tags: []string{"prod"}})
+	if err != nil || len(tagged) != 1 || tagged[0].ID != "vm-n2" {
+		t.Fatalf("List(NodeID=node-2, Tags=[prod]) = (%+v, %v)", tagged, err)
+	}
+
+	if err := store.CreateDrive(ctx, &domain.Drive{
+		ID: "drv-n1", NodeID: "node-1", Name: "vol-1", SizeBytes: 1 << 30, MountPath: "/data", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotDrv, err := store.GetDrive(ctx, "drv-n1")
+	if err != nil || gotDrv.NodeID != "node-1" {
+		t.Fatalf("GetDrive = (%+v, %v), want NodeID=node-1", gotDrv, err)
+	}
+}

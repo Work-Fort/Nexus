@@ -21,6 +21,7 @@ type Device struct {
 
 type Drive struct {
 	ID        string         `json:"id"`
+	NodeID    string         `json:"node_id"`
 	Name      string         `json:"name"`
 	SizeBytes int64          `json:"size_bytes"`
 	MountPath string         `json:"mount_path"`
@@ -46,6 +47,7 @@ type Template struct {
 
 type Vm struct {
 	ID              string         `json:"id"`
+	NodeID          string         `json:"node_id"`
 	Name            string         `json:"name"`
 	Image           string         `json:"image"`
 	Runtime         string         `json:"runtime"`

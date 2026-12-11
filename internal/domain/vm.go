@@ -50,6 +50,7 @@ func ValidRestartStrategy(s RestartStrategy) bool {
 // VM represents a managed virtual machine / container.
 type VM struct {
 	ID              string
+	NodeID          string
 	Name            string
 	Tags            []string
 	State           VMState
@@ -97,6 +98,7 @@ type ExecResult struct {
 
 // VMFilter constrains VM list queries.
 type VMFilter struct {
+	NodeID   string   // owning cluster node id
 	Tags     []string // tags to match
 	TagMatch string   // "all" (default, AND) or "any" (OR)
 }

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -55,11 +56,12 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
 
-// Options lets an embedding binary mount extra HTTP routes and MCP tools onto the daemon's
-// single listener and /mcp endpoint.
+// Options lets an embedding binary mount extra HTTP routes, MCP tools, and consensus hooks
+// onto the daemon's single listener and /mcp endpoint.
 type Options struct {
-	ExtraRoutes   func(*http.ServeMux)
-	ExtraMCPTools []func(*mcpserver.MCPServer)
+	ExtraRoutes      func(*http.ServeMux)
+	ExtraMCPTools    []func(*mcpserver.MCPServer)
+	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
 }
 
 func logger(level string) *slog.Logger {
@@ -324,13 +326,25 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		steps = cr
 	}
 
+	var onLeadMu sync.RWMutex
+	var onLeadSvc func(bool)
 	gossip := consensus.NewObservationalStore()
-	raftNode, vipMgr, err := initConsensus(cfg, log)
+	raftNode, vipMgr, err := initConsensus(cfg, log, func(isLeader bool) {
+		onLeadMu.RLock()
+		fn := onLeadSvc
+		onLeadMu.RUnlock()
+		if fn != nil {
+			fn(isLeader)
+		}
+	})
 	if err != nil {
 		return err
 	}
 	if raftNode != nil {
 		defer func() { _ = raftNode.Close() }()
+		if opts.OnConsensusReady != nil {
+			opts.OnConsensusReady(raftNode.ID(), raftNode)
+		}
 	}
 	if vipMgr != nil {
 		defer func() {
@@ -386,6 +400,13 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		}})
 	if awayCtrl != nil {
 		awayCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
+	}
+	if raftNode != nil {
+		onLeadMu.Lock()
+		onLeadSvc = svc.OnRaftLeadershipChange
+		onLeadMu.Unlock()
+		_, isLeader, _, _ := raftNode.Status()
+		svc.OnRaftLeadershipChange(isLeader)
 	}
 	svc.SetStopHook(stopDaemon)
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
@@ -634,9 +655,9 @@ func peerLine(cfg *config.Config) domain.WorkerPeers {
 	return peerclient.New(peerURLsMap(cfg), api.Transport())
 }
 
-// clusterLine is a cluster head's line to its members, nil on a machine that is not a head.
+// clusterLine is a cluster head's line to its members, nil on a machine that cannot lead a head.
 func clusterLine(cfg *config.Config) domain.ClusterPeers {
-	if !cfg.ClusterSettings().Head() {
+	if !cfg.ClusterSettings().CanLeadHead() {
 		return nil
 	}
 	return peerclient.New(peerURLsMap(cfg), api.Transport())
@@ -698,7 +719,7 @@ func runConsensusTick(ctx context.Context, rn *consensus.RaftNode, interval time
 	}
 }
 
-func initConsensus(cfg *config.Config, log *slog.Logger) (*consensus.RaftNode, *consensus.VIPManager, error) {
+func initConsensus(cfg *config.Config, log *slog.Logger, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {
 	if cfg.Cluster == nil || cfg.Cluster.Consensus == nil || !cfg.Cluster.Consensus.Enabled {
 		return nil, nil, nil
 	}
@@ -715,8 +736,9 @@ func initConsensus(cfg *config.Config, log *slog.Logger) (*consensus.RaftNode, *
 			role = consensus.RoleVoter
 		}
 	}
-	peers := make([]consensus.PeerConfig, 0, len(cc.Peers))
-	for _, p := range cc.Peers {
+	effectivePeers := cfg.EffectiveConsensusPeers()
+	peers := make([]consensus.PeerConfig, 0, len(effectivePeers))
+	for _, p := range effectivePeers {
 		r := consensus.NodeRole(p.Role)
 		if r == "" {
 			r = consensus.RoleVoter
@@ -736,18 +758,25 @@ func initConsensus(cfg *config.Config, log *slog.Logger) (*consensus.RaftNode, *
 	}
 
 	var vipMgr *consensus.VIPManager
-	var onLead func(bool)
 	if cc.VIP != nil && cc.VIP.Enabled {
 		vipMgr = &consensus.VIPManager{
 			Role:      role,
 			Interface: cc.VIP.Interface,
 			CIDR:      cc.VIP.CIDR,
 		}
+	}
+	var onLead func(bool)
+	if vipMgr != nil || extraOnLead != nil {
 		onLead = func(isLeader bool) {
-			vCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := vipMgr.OnLeadershipChange(vCtx, isLeader); err != nil {
-				log.Warn("vip transition failed", "leader", isLeader, "err", err)
+			if vipMgr != nil {
+				vCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if err := vipMgr.OnLeadershipChange(vCtx, isLeader); err != nil {
+					log.Warn("vip transition failed", "leader", isLeader, "err", err)
+				}
+				cancel()
+			}
+			if extraOnLead != nil {
+				extraOnLead(isLeader)
 			}
 		}
 	}

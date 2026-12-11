@@ -44,6 +44,7 @@ type CreateVMInput struct {
 }
 
 type ListVMsInput struct {
+	NodeID   string   `query:"node_id" doc:"Filter by owning cluster node id"`
 	Tag      []string `query:"tag" doc:"Filter by tag (AND by default)"`
 	TagMatch string   `query:"tag_match" doc:"Tag match mode: all (default) or any"`
 }
@@ -242,6 +243,7 @@ type statusBody struct {
 
 type vmResponse struct {
 	ID              string            `json:"id" doc:"VM ID"`
+	NodeID          string            `json:"node_id,omitempty" doc:"Owning cluster node ID"`
 	Name            string            `json:"name" doc:"VM name"`
 	Tags            []string          `json:"tags" doc:"VM tags"`
 	State           string            `json:"state" doc:"Current state"`
@@ -265,6 +267,7 @@ type vmResponse struct {
 
 type driveResponse struct {
 	ID        string  `json:"id" doc:"Drive ID"`
+	NodeID    string  `json:"node_id,omitempty" doc:"Owning cluster node ID"`
 	Name      string  `json:"name" doc:"Drive name"`
 	SizeBytes uint64  `json:"size_bytes" doc:"Size in bytes"`
 	MountPath string  `json:"mount_path" doc:"Mount path"`
@@ -356,6 +359,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	}
 	r := vmResponse{
 		ID:        vm.ID,
+		NodeID:    vm.NodeID,
 		Name:      vm.Name,
 		Tags:      tags,
 		State:     string(vm.State),
@@ -396,6 +400,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 func driveToResponse(d *domain.Drive) driveResponse {
 	r := driveResponse{
 		ID:        d.ID,
+		NodeID:    d.NodeID,
 		Name:      d.Name,
 		SizeBytes: d.SizeBytes,
 		MountPath: d.MountPath,
@@ -585,6 +590,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *ListVMsInput) (*VMListOutput, error) {
 		filter := domain.VMFilter{
+			NodeID:   input.NodeID,
 			Tags:     input.Tag,
 			TagMatch: input.TagMatch,
 		}

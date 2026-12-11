@@ -1,19 +1,19 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- name: InsertVM :exec
-INSERT INTO vms (id, name, image, runtime, state, created_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetVM :one
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE id = ?;
 
 -- name: GetVMByName :one
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE name = ?;
 
 -- name: ListVMs :many
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms ORDER BY created_at DESC;
 
 -- name: UpdateVMStateCreated :exec
@@ -47,19 +47,19 @@ DELETE FROM vm_tags WHERE vm_id = ?;
 SELECT tag FROM vm_tags WHERE vm_id = ? ORDER BY tag;
 
 -- name: InsertDrive :exec
-INSERT INTO drives (id, name, size_bytes, mount_path, vm_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetDrive :one
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE id = ?;
 
 -- name: GetDriveByName :one
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE name = ?;
 
 -- name: ListDrives :many
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives ORDER BY created_at DESC;
 
 -- name: AttachDrive :exec
@@ -72,7 +72,7 @@ UPDATE drives SET vm_id = NULL WHERE id = ?;
 UPDATE drives SET vm_id = NULL WHERE vm_id = ?;
 
 -- name: GetDrivesByVM :many
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE vm_id = ? ORDER BY name;
 
 -- name: DeleteDrive :exec
@@ -111,14 +111,14 @@ FROM devices WHERE vm_id = ? ORDER BY host_path;
 DELETE FROM devices WHERE id = ?;
 
 -- name: ResolveVM :one
-SELECT id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE id = ? OR name = ?;
 
 -- name: UpdateVMRestartPolicy :exec
 UPDATE vms SET restart_policy = ?, restart_strategy = ? WHERE id = ?;
 
 -- name: ResolveDrive :one
-SELECT id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
 FROM drives WHERE id = ? OR name = ?;
 
 -- name: ResolveDevice :one

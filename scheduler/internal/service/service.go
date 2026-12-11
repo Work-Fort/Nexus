@@ -197,6 +197,14 @@ type Deps struct {
 	ValidateDBConfig func(domain.DBConfigSnapshot) error
 }
 
+// OnRaftLeadershipChange updates dynamic cluster head placement loop activity on leadership transitions.
+func (s *Service) OnRaftLeadershipChange(isLeader bool) {
+	if s == nil || s.runner == nil {
+		return
+	}
+	s.runner.SetClusterHeadActive(isLeader)
+}
+
 // transitions fires job state machine triggers one at a time, so a cancel from the API and
 // a start from the runner cannot both win.
 type transitions struct {
@@ -495,7 +503,7 @@ func (s *Service) Validate(ctx context.Context, raw []byte) (*domain.JobSpec, er
 // parse is the one check of a job document: its syntax and the policy (domain.ParseJob),
 // then, for a job that sets GPU clocks, the device (clocks it offers, feature usable).
 func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
-	if cl := s.cfg.Policy.Cluster; cl.Head() {
+	if cl := s.cfg.Policy.Cluster; cl.CanLeadHead() {
 		spec, err := domain.ParsePlaced(raw, s.cfg.Policy, cl.PlaceBuilds)
 		if err != nil {
 			return nil, err
