@@ -2,11 +2,14 @@
 package vmcli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/Work-Fort/Nexus/client"
 )
 
 func newDriveCmd(rt *Runtime) *cobra.Command {
@@ -242,19 +245,156 @@ func newTemplateCmd(rt *Runtime) *cobra.Command {
 func newNetworkCmd(rt *Runtime) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "network",
-		Short: "Manage networking",
+		Short: "Manage virtual networks, isolation policies, and VPN status",
 	}
-	cmd.AddCommand(&cobra.Command{
-		Use:   "reset",
-		Short: "Reset network bridge and CNI state",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := rt.client().ResetNetwork(cmd.Context()); err != nil {
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "reset",
+			Short: "Reset network bridge and CNI state",
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				if err := rt.client().ResetNetwork(cmd.Context()); err != nil {
+					return err
+				}
+				fmt.Println("Network reset")
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "list",
+			Short: "List virtual networks",
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				nets, err := rt.client().ListNetworks(cmd.Context())
+				if err != nil {
+					return err
+				}
+				if rt.JSON {
+					return rt.printJSON(nets)
+				}
+				w := newTabWriter()
+				fmt.Fprintln(w, "ID\tNAME\tCIDR\tBRIDGE\tISOLATION\tVPN")
+				for _, n := range nets {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%v\n", n.ID, n.Name, n.CIDR, n.BridgeName, n.Isolation, n.VPNExpose)
+				}
+				flushTabWriter(w)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "get <id>",
+			Short: "Get virtual network details",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				n, err := rt.client().GetNetwork(cmd.Context(), args[0])
+				if err != nil {
+					return err
+				}
+				if rt.JSON {
+					return rt.printJSON(n)
+				}
+				w := newTabWriter()
+				fmt.Fprintf(w, "ID:\t%s\nName:\t%s\nCIDR:\t%s\nGateway:\t%s\nBridge:\t%s\nIsolation:\t%s\nVPN Expose:\t%v\nRules:\t%d\n",
+					n.ID, n.Name, n.CIDR, n.Gateway, n.BridgeName, n.Isolation, n.VPNExpose, len(n.FirewallRules))
+				flushTabWriter(w)
+				return nil
+			},
+		},
+		newNetworkCreateCmd(rt),
+		newNetworkPolicyCmd(rt),
+		&cobra.Command{
+			Use:   "delete <id>",
+			Short: "Delete a virtual network",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := rt.client().DeleteNetwork(cmd.Context(), args[0]); err != nil {
+					return err
+				}
+				fmt.Println("Deleted")
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "vpn-status",
+			Short: "Show VPN provider status and advertised routes",
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				st, err := rt.client().VPNStatus(cmd.Context())
+				if err != nil {
+					return err
+				}
+				if rt.JSON {
+					return rt.printJSON(st)
+				}
+				w := newTabWriter()
+				fmt.Fprintf(w, "Provider:\t%s\nConnected:\t%v\nInterface:\t%s\nNode IP:\t%s\nRoutes:\t%s\nDetail:\t%s\n",
+					st.Provider, st.Connected, st.Interface, st.NodeIP, strings.Join(st.AdvertisedRoutes, ","), st.Detail)
+				flushTabWriter(w)
+				return nil
+			},
+		},
+	)
+	return cmd
+}
+
+func newNetworkCreateCmd(rt *Runtime) *cobra.Command {
+	var params client.CreateNetworkParams
+	var rulesJSON string
+	cmd := &cobra.Command{
+		Use:   "create <name>",
+		Short: "Create a virtual network / VPC",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			params.Name = args[0]
+			if rulesJSON != "" {
+				if err := json.Unmarshal([]byte(rulesJSON), &params.FirewallRules); err != nil {
+					return fmt.Errorf("parse --rules JSON: %w", err)
+				}
+			}
+			n, err := rt.client().CreateNetwork(cmd.Context(), params)
+			if err != nil {
 				return err
 			}
-			fmt.Println("Network reset")
+			if rt.JSON {
+				return rt.printJSON(n)
+			}
+			fmt.Printf("Created network %s (%s, %s)\n", n.Name, n.ID, n.CIDR)
 			return nil
 		},
-	})
+	}
+	cmd.Flags().StringVar(&params.CIDR, "cidr", "", "IPv4 CIDR block (required)")
+	cmd.Flags().StringVar(&params.BridgeName, "bridge", "", "Optional bridge interface name")
+	cmd.Flags().StringVar(&params.Isolation, "isolation", "vpc", "Isolation mode (none, vpc, strict)")
+	cmd.Flags().BoolVar(&params.VPNExpose, "vpn-expose", false, "Expose network CIDR via configured VPN provider")
+	cmd.Flags().StringVar(&rulesJSON, "rules", "", "Firewall rules JSON array")
+	_ = cmd.MarkFlagRequired("cidr")
+	return cmd
+}
+
+func newNetworkPolicyCmd(rt *Runtime) *cobra.Command {
+	var params client.UpdateNetworkPolicyParams
+	var rulesJSON string
+	cmd := &cobra.Command{
+		Use:   "policy <id>",
+		Short: "Update isolation, VPN exposure, and firewall rules for a network",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if rulesJSON != "" {
+				if err := json.Unmarshal([]byte(rulesJSON), &params.FirewallRules); err != nil {
+					return fmt.Errorf("parse --rules JSON: %w", err)
+				}
+			}
+			n, err := rt.client().UpdateNetworkPolicy(cmd.Context(), args[0], params)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(n)
+			}
+			fmt.Printf("Updated network %s (%s, vpn=%v, rules=%d)\n", n.Name, n.Isolation, n.VPNExpose, len(n.FirewallRules))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&params.Isolation, "isolation", "", "Isolation mode (none, vpc, strict)")
+	cmd.Flags().BoolVar(&params.VPNExpose, "vpn-expose", false, "Expose network CIDR via configured VPN provider")
+	cmd.Flags().StringVar(&rulesJSON, "rules", "", "Firewall rules JSON array")
 	return cmd
 }
 

@@ -58,6 +58,7 @@ type Vm struct {
 	Ip              string         `json:"ip"`
 	Gateway         string         `json:"gateway"`
 	NetnsPath       string         `json:"netns_path"`
+	NetworkID       string         `json:"network_id"`
 	DnsServers      sql.NullString `json:"dns_servers"`
 	DnsSearch       sql.NullString `json:"dns_search"`
 	RootSize        int64          `json:"root_size"`

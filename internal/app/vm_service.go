@@ -28,12 +28,14 @@ type VMServiceConfig struct {
 	Metrics            MetricsConfig
 }
 
-// ClusterStateSyncer replicates VM and drive metadata into ClusterFSM across the cluster.
+// ClusterStateSyncer replicates VM, drive, and virtual network metadata into ClusterFSM across the cluster.
 type ClusterStateSyncer interface {
 	SyncVM(ctx context.Context, vm *domain.VM) error
 	DeleteVM(ctx context.Context, id string) error
 	SyncDrive(ctx context.Context, d *domain.Drive) error
 	DeleteDrive(ctx context.Context, id string) error
+	SyncNetwork(ctx context.Context, n *domain.VirtualNetwork) error
+	DeleteNetwork(ctx context.Context, id string) error
 }
 
 // MetricsConfig controls in-VM node_exporter provisioning.
@@ -54,6 +56,9 @@ type VMService struct {
 	dns           domain.DNSManager
 	templateStore domain.TemplateStore
 	snapshotStore domain.SnapshotStore
+	netStore      domain.VirtualNetworkStore
+	firewall      domain.FirewallEnforcer
+	vpn           domain.VPNProvider
 	config        VMServiceConfig
 	health        *HealthService
 	syncMu        sync.RWMutex
@@ -118,6 +123,27 @@ func WithDNS(dns domain.DNSManager) func(*VMService) {
 func WithSnapshotStore(ss domain.SnapshotStore) func(*VMService) {
 	return func(s *VMService) {
 		s.snapshotStore = ss
+	}
+}
+
+// WithNetworkStore enables virtual network / VPC management.
+func WithNetworkStore(ns domain.VirtualNetworkStore) func(*VMService) {
+	return func(s *VMService) {
+		s.netStore = ns
+	}
+}
+
+// WithFirewall configures host firewall policy enforcement for virtual networks.
+func WithFirewall(fw domain.FirewallEnforcer) func(*VMService) {
+	return func(s *VMService) {
+		s.firewall = fw
+	}
+}
+
+// WithVPN configures external VPN route advertisement and status reporting.
+func WithVPN(vpn domain.VPNProvider) func(*VMService) {
+	return func(s *VMService) {
+		s.vpn = vpn
 	}
 }
 
@@ -281,7 +307,20 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		CreatedAt:       time.Now().UTC(),
 	}
 
-	netInfo, err := s.network.Setup(ctx, vm.ID)
+	var netSetupOpts []domain.SetupOpt
+	if strings.TrimSpace(params.NetworkID) != "" {
+		if s.netStore == nil {
+			return nil, fmt.Errorf("virtual networks not enabled: %w", domain.ErrValidation)
+		}
+		targetNet, err := s.netStore.ResolveNetwork(ctx, strings.TrimSpace(params.NetworkID))
+		if err != nil {
+			return nil, fmt.Errorf("resolve network %q: %w", params.NetworkID, err)
+		}
+		vm.NetworkID = targetNet.ID
+		netSetupOpts = append(netSetupOpts, domain.WithNetwork(targetNet.ID, targetNet.BridgeName, targetNet.CIDR))
+	}
+
+	netInfo, err := s.network.Setup(ctx, vm.ID, netSetupOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("network setup: %w", err)
 	}
@@ -366,6 +405,11 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	s.syncVM(ctx, vm)
+	if vm.NetworkID != "" {
+		if err := s.reconcileNetworking(ctx); err != nil {
+			log.Warn("firewall reconcile after create failed", "vm", vm.ID, "err", err)
+		}
+	}
 	log.Info("vm created", "id", vm.ID, "name", vm.Name, "tags", vm.Tags, "ip", vm.IP)
 	return vm, nil
 }
@@ -542,6 +586,11 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		return fmt.Errorf("store delete: %w", err)
 	}
 	s.syncVMDeleted(ctx, vm.ID)
+	if vm.NetworkID != "" {
+		if err := s.reconcileNetworking(ctx); err != nil {
+			log.Warn("firewall reconcile after delete failed", "vm", vm.ID, "err", err)
+		}
+	}
 
 	log.Info("vm deleted", "id", vm.ID)
 	return nil

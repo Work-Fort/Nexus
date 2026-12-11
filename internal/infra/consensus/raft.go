@@ -65,15 +65,17 @@ const (
 	OpSetTaints   CoordinationOp = "set_taints"
 	OpSetCordon   CoordinationOp = "set_cordon"
 
-	OpUpsertNode  CoordinationOp = "upsert_node"
-	OpDeleteNode  CoordinationOp = "delete_node"
-	OpUpsertVM    CoordinationOp = "upsert_vm"
-	OpDeleteVM    CoordinationOp = "delete_vm"
-	OpUpsertDrive CoordinationOp = "upsert_drive"
-	OpDeleteDrive CoordinationOp = "delete_drive"
-	OpSetConfig   CoordinationOp = "set_config"
-	OpSetKV       CoordinationOp = "set_kv"
-	OpDeleteKV    CoordinationOp = "delete_kv"
+	OpUpsertNode    CoordinationOp = "upsert_node"
+	OpDeleteNode    CoordinationOp = "delete_node"
+	OpUpsertVM      CoordinationOp = "upsert_vm"
+	OpDeleteVM      CoordinationOp = "delete_vm"
+	OpUpsertDrive   CoordinationOp = "upsert_drive"
+	OpDeleteDrive   CoordinationOp = "delete_drive"
+	OpUpsertNetwork CoordinationOp = "upsert_network"
+	OpDeleteNetwork CoordinationOp = "delete_network"
+	OpSetConfig     CoordinationOp = "set_config"
+	OpSetKV         CoordinationOp = "set_kv"
+	OpDeleteKV      CoordinationOp = "delete_kv"
 )
 
 // CoordinationCommand is a serialized state-machine command replicated via Raft.

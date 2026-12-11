@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package nftables compiles VirtualNetwork isolation policies into an isolated
+// `inet nexus` nftables rule plan and applies them via netlink (or the privileged
+// nexus-nft helper binary).
+package nftables
+
+import (
+	"fmt"
+	"net/netip"
+	"sort"
+	"strings"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+// Verdict specifies the rule action in the compiled nftables plan.
+type Verdict string
+
+const (
+	VerdictAccept     Verdict = "accept"
+	VerdictDrop       Verdict = "drop"
+	VerdictMasquerade Verdict = "masquerade"
+)
+
+// PolicySpec is the JSON payload passed between nexus and nexus-nft.
+type PolicySpec struct {
+	Networks      []NetworkPolicy `json:"networks"`
+	VPNInterfaces []string        `json:"vpn_interfaces,omitempty"`
+}
+
+// NetworkPolicy describes one managed VirtualNetwork's desired firewall state.
+type NetworkPolicy struct {
+	ID            string                      `json:"id"`
+	Name          string                      `json:"name"`
+	CIDR          string                      `json:"cidr"`
+	BridgeName    string                      `json:"bridge_name"`
+	Isolation     domain.NetworkIsolationMode `json:"isolation"`
+	VPNExpose     bool                        `json:"vpn_expose,omitempty"`
+	FirewallRules []domain.FirewallRule       `json:"firewall_rules,omitempty"`
+}
+
+// CompiledRule represents a single ordered rule within an inet nexus chain.
+type CompiledRule struct {
+	Chain       string  `json:"chain"` // "forward" or "postrouting"
+	Comment     string  `json:"comment,omitempty"`
+	Established bool    `json:"established,omitempty"`
+	InIface     string  `json:"in_iface,omitempty"`
+	OutIface    string  `json:"out_iface,omitempty"`
+	SrcCIDR     string  `json:"src_cidr,omitempty"`
+	DstCIDR     string  `json:"dst_cidr,omitempty"`
+	NotOutIface string  `json:"not_out_iface,omitempty"`
+	Protocol    string  `json:"protocol,omitempty"` // "", "tcp", "udp", "icmp"
+	Port        int     `json:"port,omitempty"`
+	PortEnd     int     `json:"port_end,omitempty"`
+	Verdict     Verdict `json:"verdict"`
+}
+
+// RulePlan is the deterministic, validated set of nftables rules for `inet nexus`.
+type RulePlan struct {
+	ForwardRules     []CompiledRule `json:"forward_rules"`
+	PostroutingRules []CompiledRule `json:"postrouting_rules"`
+}
+
+// BuildPlan validates spec and compiles deterministic `inet nexus` forward and NAT rules.
+// Host traffic on unmanaged interfaces is left untouched because the forward chain uses
+// an accept base policy.
+func BuildPlan(spec PolicySpec) (*RulePlan, error) {
+	byID := make(map[string]NetworkPolicy, len(spec.Networks))
+	byName := make(map[string]NetworkPolicy, len(spec.Networks))
+
+	nets := make([]NetworkPolicy, len(spec.Networks))
+	copy(nets, spec.Networks)
+	sort.Slice(nets, func(i, j int) bool {
+		if nets[i].ID != nets[j].ID {
+			return nets[i].ID < nets[j].ID
+		}
+		return nets[i].Name < nets[j].Name
+	})
+
+	for _, np := range nets {
+		if np.ID == "" {
+			return nil, fmt.Errorf("network id is required")
+		}
+		if err := domain.ValidateBridgeName(np.BridgeName); err != nil {
+			return nil, err
+		}
+		p, err := netip.ParsePrefix(strings.TrimSpace(np.CIDR))
+		if err != nil || !p.Addr().Is4() {
+			return nil, fmt.Errorf("invalid IPv4 cidr %q for network %s", np.CIDR, np.ID)
+		}
+		mode := np.Isolation
+		if mode == "" {
+			mode = domain.NetworkIsolationVPC
+		}
+		if !domain.ValidNetworkIsolationMode(mode) {
+			return nil, fmt.Errorf("invalid isolation mode %q for network %s", np.Isolation, np.ID)
+		}
+		byID[np.ID] = np
+		if np.Name != "" {
+			byName[np.Name] = np
+		}
+	}
+
+	vpnIfaces := make([]string, 0, len(spec.VPNInterfaces))
+	seenVPN := make(map[string]struct{}, len(spec.VPNInterfaces))
+	for _, iface := range spec.VPNInterfaces {
+		iface = strings.TrimSpace(iface)
+		if iface == "" {
+			continue
+		}
+		if err := domain.ValidateBridgeName(iface); err != nil {
+			return nil, fmt.Errorf("invalid vpn interface %q: %w", iface, err)
+		}
+		if _, ok := seenVPN[iface]; !ok {
+			seenVPN[iface] = struct{}{}
+			vpnIfaces = append(vpnIfaces, iface)
+		}
+	}
+	sort.Strings(vpnIfaces)
+
+	plan := &RulePlan{}
+	if len(nets) == 0 {
+		return plan, nil
+	}
+
+	// Always allow established/related conntrack state first in forward.
+	plan.ForwardRules = append(plan.ForwardRules, CompiledRule{
+		Chain:       "forward",
+		Comment:     "allow-established-related",
+		Established: true,
+		Verdict:     VerdictAccept,
+	})
+
+	for _, np := range nets {
+		mode := np.Isolation
+		if mode == "" {
+			mode = domain.NetworkIsolationVPC
+		}
+
+		if mode == domain.NetworkIsolationNone {
+			plan.ForwardRules = append(plan.ForwardRules,
+				CompiledRule{Chain: "forward", Comment: "none-in:" + np.BridgeName, InIface: np.BridgeName, Verdict: VerdictAccept},
+				CompiledRule{Chain: "forward", Comment: "none-out:" + np.BridgeName, OutIface: np.BridgeName, Verdict: VerdictAccept},
+			)
+		} else {
+			// Intra-VPC traffic within the same bridge is always allowed.
+			plan.ForwardRules = append(plan.ForwardRules, CompiledRule{
+				Chain:    "forward",
+				Comment:  "intra-vpc:" + np.ID,
+				InIface:  np.BridgeName,
+				OutIface: np.BridgeName,
+				Verdict:  VerdictAccept,
+			})
+
+			// Explicit firewall rules evaluated in priority order before isolation defaults.
+			rules := append([]domain.FirewallRule(nil), np.FirewallRules...)
+			sort.Slice(rules, func(i, j int) bool {
+				if rules[i].Priority != rules[j].Priority {
+					return rules[i].Priority < rules[j].Priority
+				}
+				return rules[i].ID < rules[j].ID
+			})
+			for _, r := range rules {
+				compiled, err := compileFirewallRule(np, r, byID, byName)
+				if err != nil {
+					return nil, err
+				}
+				plan.ForwardRules = append(plan.ForwardRules, compiled)
+			}
+
+			// Optional VPN reachability for Tailscale/Headscale or other overlay interfaces.
+			if np.VPNExpose {
+				for _, vpnIf := range vpnIfaces {
+					plan.ForwardRules = append(plan.ForwardRules,
+						CompiledRule{
+							Chain:    "forward",
+							Comment:  "vpn-ingress:" + np.ID + ":" + vpnIf,
+							InIface:  vpnIf,
+							OutIface: np.BridgeName,
+							Verdict:  VerdictAccept,
+						},
+						CompiledRule{
+							Chain:    "forward",
+							Comment:  "vpn-egress:" + np.ID + ":" + vpnIf,
+							InIface:  np.BridgeName,
+							OutIface: vpnIf,
+							Verdict:  VerdictAccept,
+						},
+					)
+				}
+			}
+
+			if mode == domain.NetworkIsolationVPC {
+				// Block implicit cross-VPC traffic to/from every other managed network CIDR.
+				for _, other := range nets {
+					if other.ID == np.ID {
+						continue
+					}
+					plan.ForwardRules = append(plan.ForwardRules,
+						CompiledRule{
+							Chain:   "forward",
+							Comment: "vpc-isolate-egress:" + np.ID + "->" + other.ID,
+							InIface: np.BridgeName,
+							DstCIDR: other.CIDR,
+							Verdict: VerdictDrop,
+						},
+						CompiledRule{
+							Chain:    "forward",
+							Comment:  "vpc-isolate-ingress:" + other.ID + "->" + np.ID,
+							SrcCIDR:  other.CIDR,
+							OutIface: np.BridgeName,
+							Verdict:  VerdictDrop,
+						},
+					)
+				}
+				// Non-managed outbound destinations remain reachable for VPC workloads.
+				plan.ForwardRules = append(plan.ForwardRules, CompiledRule{
+					Chain:   "forward",
+					Comment: "vpc-default-egress:" + np.ID,
+					InIface: np.BridgeName,
+					Verdict: VerdictAccept,
+				})
+			} else {
+				// Strict isolation: default-deny all remaining forwarded ingress/egress.
+				plan.ForwardRules = append(plan.ForwardRules,
+					CompiledRule{Chain: "forward", Comment: "strict-deny-egress:" + np.ID, InIface: np.BridgeName, Verdict: VerdictDrop},
+					CompiledRule{Chain: "forward", Comment: "strict-deny-ingress:" + np.ID, OutIface: np.BridgeName, Verdict: VerdictDrop},
+				)
+			}
+		}
+
+		// NAT postrouting: avoid masquerading traffic exiting over VPN interfaces or
+		// staying between managed VPC CIDRs (so source IPs remain preserved across tailnets/VPCs).
+		if mode != domain.NetworkIsolationStrict {
+			for _, other := range nets {
+				plan.PostroutingRules = append(plan.PostroutingRules, CompiledRule{
+					Chain:   "postrouting",
+					Comment: "no-nat-vpc:" + np.ID + "->" + other.ID,
+					SrcCIDR: np.CIDR,
+					DstCIDR: other.CIDR,
+					Verdict: VerdictAccept,
+				})
+			}
+			for _, vpnIf := range vpnIfaces {
+				plan.PostroutingRules = append(plan.PostroutingRules, CompiledRule{
+					Chain:    "postrouting",
+					Comment:  "no-nat-vpn:" + np.ID + ":" + vpnIf,
+					SrcCIDR:  np.CIDR,
+					OutIface: vpnIf,
+					Verdict:  VerdictAccept,
+				})
+			}
+			plan.PostroutingRules = append(plan.PostroutingRules, CompiledRule{
+				Chain:   "postrouting",
+				Comment: "nat-masquerade:" + np.ID,
+				SrcCIDR: np.CIDR,
+				Verdict: VerdictMasquerade,
+			})
+		}
+	}
+
+	return plan, nil
+}
+
+func compileFirewallRule(np NetworkPolicy, r domain.FirewallRule, byID, byName map[string]NetworkPolicy) (CompiledRule, error) {
+	if err := domain.ValidateFirewallRule(r); err != nil {
+		return CompiledRule{}, err
+	}
+	cidr := strings.TrimSpace(r.CIDR)
+	if cidr == "" && strings.TrimSpace(r.TargetNetID) != "" {
+		targetRef := strings.TrimSpace(r.TargetNetID)
+		if target, ok := byID[targetRef]; ok {
+			cidr = target.CIDR
+		} else if target, ok := byName[targetRef]; ok {
+			cidr = target.CIDR
+		} else {
+			return CompiledRule{}, fmt.Errorf("firewall rule %q references unknown target network %q", r.ID, r.TargetNetID)
+		}
+	}
+
+	verdict := VerdictAccept
+	if r.Action == domain.FirewallActionDeny {
+		verdict = VerdictDrop
+	}
+	proto := string(r.Protocol)
+	if proto == string(domain.FirewallProtocolAny) {
+		proto = ""
+	}
+
+	cr := CompiledRule{
+		Chain:    "forward",
+		Comment:  fmt.Sprintf("rule:%s:%s", np.ID, r.ID),
+		Protocol: proto,
+		Port:     r.Port,
+		PortEnd:  r.PortEnd,
+		Verdict:  verdict,
+	}
+	if r.Direction == domain.FirewallDirectionIngress {
+		cr.OutIface = np.BridgeName
+		cr.SrcCIDR = cidr
+	} else {
+		cr.InIface = np.BridgeName
+		cr.DstCIDR = cidr
+	}
+	return cr, nil
+}

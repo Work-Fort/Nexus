@@ -59,6 +59,7 @@ type VM struct {
 	IP              string
 	Gateway         string
 	NetNSPath       string
+	NetworkID       string
 	DNSConfig       *DNSConfig
 	RootSize        int64  // bytes, 0 = unlimited
 	Shell           string // default shell for console, empty = /bin/sh
@@ -79,6 +80,7 @@ type CreateVMParams struct {
 	Tags            []string
 	Image           string
 	Runtime         string
+	NetworkID       string
 	DNSConfig       *DNSConfig
 	RootSize        int64  // bytes, 0 = unlimited
 	Shell           string // default shell for console, empty = /bin/sh

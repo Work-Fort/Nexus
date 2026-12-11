@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+name: VPN Tailscale CI
+
+on:
+  pull_request:
+    paths:
+      - 'vpn-tailscale/**'
+      - '.mise/tasks/vpn-tailscale/**'
+      - '.github/workflows/*vpn-tailscale*'
+  push:
+    branches-ignore: [master]
+    paths:
+      - 'vpn-tailscale/**'
+      - '.mise/tasks/vpn-tailscale/**'
+      - '.github/workflows/*vpn-tailscale*'
+
+jobs:
+  vpn-tailscale-ci:
+    name: Lint, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@v4
+      - run: ./.mise/tasks/vpn-tailscale/ci

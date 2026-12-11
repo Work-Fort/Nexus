@@ -17,6 +17,7 @@ type Store interface {
 	domain.DeviceStore
 	domain.TemplateStore
 	domain.SnapshotStore
+	domain.VirtualNetworkStore
 	io.Closer
 }
 

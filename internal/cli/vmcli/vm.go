@@ -102,6 +102,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringSliceVar(&params.Tags, "tag", nil, "VM tag (can be repeated)")
 	cmd.Flags().StringVar(&params.Image, "image", "", "OCI image")
+	cmd.Flags().StringVar(&params.NetworkID, "network", "", "Virtual network ID or name")
 	cmd.Flags().StringVar(&params.RootSize, "root-size", "", "Root filesystem size limit")
 	cmd.Flags().StringVar(&params.RestartPolicy, "restart-policy", "", "Restart policy")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")

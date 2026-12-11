@@ -31,13 +31,14 @@ func (s *raftClusterSyncer) SyncVM(ctx context.Context, vm *domain.VM) error {
 		return nil
 	}
 	payload, err := json.Marshal(consensus.ClusterVMRecord{
-		ID:      vm.ID,
-		NodeID:  vm.NodeID,
-		Name:    vm.Name,
-		State:   string(vm.State),
-		Image:   vm.Image,
-		Runtime: vm.Runtime,
-		IP:      vm.IP,
+		ID:        vm.ID,
+		NodeID:    vm.NodeID,
+		Name:      vm.Name,
+		State:     string(vm.State),
+		Image:     vm.Image,
+		Runtime:   vm.Runtime,
+		IP:        vm.IP,
+		NetworkID: vm.NetworkID,
 	})
 	if err != nil {
 		return err
@@ -89,6 +90,46 @@ func (s *raftClusterSyncer) DeleteDrive(ctx context.Context, id string) error {
 	}
 	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
 		Op:  consensus.OpDeleteDrive,
+		Key: id,
+	})
+}
+
+func (s *raftClusterSyncer) SyncNetwork(ctx context.Context, n *domain.VirtualNetwork) error {
+	if s.rn == nil || n == nil {
+		return nil
+	}
+	rulesRaw, err := json.Marshal(n.FirewallRules)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(consensus.ClusterNetworkRecord{
+		ID:            n.ID,
+		NodeID:        n.NodeID,
+		Name:          n.Name,
+		CIDR:          n.CIDR,
+		Gateway:       n.Gateway,
+		BridgeName:    n.BridgeName,
+		Isolation:     string(n.Isolation),
+		VPNExpose:     n.VPNExpose,
+		FirewallRules: rulesRaw,
+	})
+	if err != nil {
+		return err
+	}
+	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
+		Op:      consensus.OpUpsertNetwork,
+		Key:     n.ID,
+		NodeID:  n.NodeID,
+		Payload: payload,
+	})
+}
+
+func (s *raftClusterSyncer) DeleteNetwork(ctx context.Context, id string) error {
+	if s.rn == nil {
+		return nil
+	}
+	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
+		Op:  consensus.OpDeleteNetwork,
 		Key: id,
 	})
 }

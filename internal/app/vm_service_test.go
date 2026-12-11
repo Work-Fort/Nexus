@@ -2717,6 +2717,10 @@ func (f *fakeClusterSyncer) SyncDrive(_ context.Context, d *domain.Drive) error 
 }
 
 func (f *fakeClusterSyncer) DeleteDrive(_ context.Context, _ string) error { return nil }
+func (f *fakeClusterSyncer) SyncNetwork(_ context.Context, _ *domain.VirtualNetwork) error {
+	return nil
+}
+func (f *fakeClusterSyncer) DeleteNetwork(_ context.Context, _ string) error { return nil }
 
 func TestVMService_ClusterSyncHooks(t *testing.T) {
 	store := newMockStore()

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/containernetworking/cni/libcni"
@@ -39,18 +40,22 @@ func netnsDir() string {
 
 // Network implements domain.Network using CNI plugins.
 type Network struct {
-	cni         *libcni.CNIConfig
-	confList    *libcni.NetworkConfigList
-	confDir     string // temp dir where we write the CNI config
-	wrapperDir  string // temp dir with symlinks to nexus-cni-exec
-	netnsDir    string
-	helperBin   string
-	bridgeName  string // name of the bridge interface (e.g. "nexus0")
-	cniExecBin  string // resolved path to the nexus-cni-exec binary
-	ipamDataDir string // host-local IPAM allocation directory
-	cacheDir    string // CNI result cache directory
-	confHash    string // SHA-256 of the conflist JSON
-	hashFile    string // path to the stored config hash
+	cni           *libcni.CNIConfig
+	confList      *libcni.NetworkConfigList
+	confDir       string // temp dir where we write the CNI config
+	wrapperDir    string // temp dir with symlinks to nexus-cni-exec
+	netnsDir      string
+	helperBin     string
+	bridgeName    string // default bridge interface name (e.g. "nexus0")
+	defaultSubnet string // default bridge subnet CIDR (e.g. "10.88.0.0/16")
+	cniExecBin    string // resolved path to the nexus-cni-exec binary
+	ipamDataDir   string // host-local IPAM allocation directory
+	cacheDir      string // CNI result cache directory
+	confHash      string // SHA-256 of the conflist JSON
+	hashFile      string // path to the stored config hash
+
+	mu           sync.Mutex
+	netConfLists map[string]*libcni.NetworkConfigList
 }
 
 // New creates a CNI-backed Network adapter. It creates a wrapper directory
@@ -126,28 +131,7 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("create ipam data dir: %w", err)
 	}
 
-	confJSON := fmt.Sprintf(`{
-  "cniVersion": "1.0.0",
-  "name": "nexus",
-  "plugins": [
-    {
-      "type": "loopback"
-    },
-    {
-      "type": "bridge",
-      "bridge": %q,
-      "isGateway": true,
-      "ipMasq": true,
-      "ipam": {
-        "type": "host-local",
-        "subnet": %q,
-        "dataDir": %q,
-        "routes": [{"dst": "0.0.0.0/0"}],
-        "capabilities": {"ips": true}
-      }
-    }
-  ]
-}`, cfg.BridgeName, cfg.Subnet, ipamDataDir)
+	confJSON := buildBridgeConfJSON("nexus", cfg.BridgeName, cfg.Subnet, ipamDataDir)
 
 	confHashVal := configHash(confJSON)
 	hashFilePath := filepath.Join(nsDir, ".cni-config-hash")
@@ -197,19 +181,89 @@ func New(cfg Config) (*Network, error) {
 	}
 
 	return &Network{
-		cni:         cniConfig,
-		confList:    confList,
-		confDir:     confDir,
-		wrapperDir:  wrapperDir,
-		netnsDir:    nsDir,
-		helperBin:   cfg.HelperBin,
-		bridgeName:  cfg.BridgeName,
-		cniExecBin:  cniExecAbs,
-		ipamDataDir: ipamDataDir,
-		cacheDir:    cacheDir,
-		confHash:    confHashVal,
-		hashFile:    hashFilePath,
+		cni:           cniConfig,
+		confList:      confList,
+		confDir:       confDir,
+		wrapperDir:    wrapperDir,
+		netnsDir:      nsDir,
+		helperBin:     cfg.HelperBin,
+		bridgeName:    cfg.BridgeName,
+		defaultSubnet: cfg.Subnet,
+		cniExecBin:    cniExecAbs,
+		ipamDataDir:   ipamDataDir,
+		cacheDir:      cacheDir,
+		confHash:      confHashVal,
+		hashFile:      hashFilePath,
+		netConfLists:  make(map[string]*libcni.NetworkConfigList),
 	}, nil
+}
+
+func buildBridgeConfJSON(cniName, bridgeName, subnet, ipamDataDir string) string {
+	return fmt.Sprintf(`{
+  "cniVersion": "1.0.0",
+  "name": %q,
+  "plugins": [
+    {
+      "type": "loopback"
+    },
+    {
+      "type": "bridge",
+      "bridge": %q,
+      "isGateway": true,
+      "ipMasq": true,
+      "ipam": {
+        "type": "host-local",
+        "subnet": %q,
+        "dataDir": %q,
+        "routes": [{"dst": "0.0.0.0/0"}],
+        "capabilities": {"ips": true}
+      }
+    }
+  ]
+}`, cniName, bridgeName, subnet, ipamDataDir)
+}
+
+func (n *Network) getOrCreateConfList(bridgeName, subnet string) (*libcni.NetworkConfigList, error) {
+	if bridgeName == "" || subnet == "" || (bridgeName == n.bridgeName && subnet == n.defaultSubnet) {
+		return n.confList, nil
+	}
+	if err := domain.ValidateBridgeName(bridgeName); err != nil {
+		return nil, err
+	}
+
+	key := bridgeName + "|" + subnet
+	n.mu.Lock()
+	if cached, ok := n.netConfLists[key]; ok {
+		n.mu.Unlock()
+		return cached, nil
+	}
+	n.mu.Unlock()
+
+	perBridgeIPAM := filepath.Join(n.ipamDataDir, bridgeName)
+	if err := os.MkdirAll(perBridgeIPAM, 0700); err != nil {
+		return nil, fmt.Errorf("create ipam data dir for %s: %w", bridgeName, err)
+	}
+
+	confJSON := buildBridgeConfJSON("nexus-"+bridgeName, bridgeName, subnet, perBridgeIPAM)
+	confList, err := libcni.ConfListFromBytes([]byte(confJSON))
+	if err != nil {
+		return nil, fmt.Errorf("parse cni config for %s: %w", bridgeName, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	out, err := exec.CommandContext(ctx, n.cniExecBin, "setup-forwarding", bridgeName).CombinedOutput()
+	cancel()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nexus: warning: setup forwarding (%s): %v: %s\n", bridgeName, err, out)
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if existing, ok := n.netConfLists[key]; ok {
+		return existing, nil
+	}
+	n.netConfLists[key] = confList
+	return confList, nil
 }
 
 // Close removes firewall rules and temporary directories.
@@ -249,10 +303,23 @@ func (n *Network) Setup(ctx context.Context, id string, opts ...domain.SetupOpt)
 		}
 	}
 
-	result, err := n.cni.AddNetworkList(ctx, n.confList, rt)
+	confList, err := n.getOrCreateConfList(cfg.BridgeName, cfg.Subnet)
+	if err != nil {
+		exec.CommandContext(ctx, n.helperBin, "delete", nsPath).Run() //nolint:errcheck
+		return nil, err
+	}
+
+	result, err := n.cni.AddNetworkList(ctx, confList, rt)
 	if err != nil {
 		exec.CommandContext(ctx, n.helperBin, "delete", nsPath).Run() //nolint:errcheck
 		return nil, fmt.Errorf("cni setup %s: %w", id, err)
+	}
+	if cfg.BridgeName != "" && cfg.Subnet != "" && (cfg.BridgeName != n.bridgeName || cfg.Subnet != n.defaultSubnet) {
+		if err := os.WriteFile(nsPath+".net", []byte(cfg.BridgeName+"\n"+cfg.Subnet+"\n"), 0600); err != nil {
+			n.cni.DelNetworkList(ctx, confList, rt)                       //nolint:errcheck
+			exec.CommandContext(ctx, n.helperBin, "delete", nsPath).Run() //nolint:errcheck
+			return nil, fmt.Errorf("write net metadata %s: %w", id, err)
+		}
 	}
 
 	info := &domain.NetworkInfo{NetNSPath: nsPath}
@@ -275,7 +342,17 @@ func (n *Network) Teardown(ctx context.Context, id string) error {
 		IfName:      "eth0",
 	}
 
-	if err := n.cni.DelNetworkList(ctx, n.confList, rt); err != nil {
+	confList := n.confList
+	metaPath := nsPath + ".net"
+	if metaBytes, err := os.ReadFile(metaPath); err == nil {
+		if bridgeName, subnet, ok := parseNetMeta(string(metaBytes)); ok {
+			if cl, clErr := n.getOrCreateConfList(bridgeName, subnet); clErr == nil {
+				confList = cl
+			}
+		}
+	}
+
+	if err := n.cni.DelNetworkList(ctx, confList, rt); err != nil {
 		return fmt.Errorf("cni remove %s: %w", id, err)
 	}
 
@@ -283,8 +360,22 @@ func (n *Network) Teardown(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("delete netns %s: %w: %s", id, err, out)
 	}
+	_ = os.Remove(metaPath)
 
 	return nil
+}
+
+func parseNetMeta(raw string) (bridgeName, subnet string, ok bool) {
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	if len(lines) < 2 {
+		return "", "", false
+	}
+	b := strings.TrimSpace(lines[0])
+	s := strings.TrimSpace(lines[1])
+	if b == "" || s == "" {
+		return "", "", false
+	}
+	return b, s, true
 }
 
 // ResetNetwork deletes the bridge interface and clears IPAM/cache state.

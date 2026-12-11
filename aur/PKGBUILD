@@ -55,6 +55,7 @@ build() {
     go build -trimpath -ldflags "-s -w" -o nexus-quota ./cmd/nexus-quota/
     go build -trimpath -ldflags "-s -w" -o nexus-btrfs ./cmd/nexus-btrfs/
     go build -trimpath -ldflags "-s -w" -o nexus-dns ./cmd/nexus-dns/
+    go build -trimpath -ldflags "-s -w" -o nexus-nft ./cmd/nexus-nft/
 }
 
 package() {
@@ -65,6 +66,7 @@ package() {
     install -Dm755 nexus-quota "${pkgdir}/usr/bin/nexus-quota"
     install -Dm755 nexus-btrfs "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm755 nexus-dns "${pkgdir}/usr/bin/nexus-dns"
+    install -Dm755 nexus-nft "${pkgdir}/usr/bin/nexus-nft"
     install -Dm644 dist/nexus.service "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"

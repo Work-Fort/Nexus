@@ -75,14 +75,29 @@ type ClusterKVRecord struct {
 	UpdatedAt int64           `json:"updated_at,omitempty"`
 }
 
+// ClusterNetworkRecord holds replicated cluster-wide virtual network/VPC definitions and policies.
+type ClusterNetworkRecord struct {
+	ID            string          `json:"id"`
+	NodeID        string          `json:"node_id"`
+	Name          string          `json:"name"`
+	CIDR          string          `json:"cidr"`
+	Gateway       string          `json:"gateway"`
+	BridgeName    string          `json:"bridge_name"`
+	Isolation     string          `json:"isolation"`
+	VPNExpose     bool            `json:"vpn_expose,omitempty"`
+	FirewallRules json.RawMessage `json:"firewall_rules,omitempty"`
+	UpdatedAt     int64           `json:"updated_at,omitempty"`
+}
+
 // ClusterStateSnapshot is the deterministic serializable snapshot of all ClusterFSM tables.
 type ClusterStateSnapshot struct {
-	Nodes  []ClusterNodeRecord   `json:"nodes,omitempty"`
-	Jobs   []ClusterJobRecord    `json:"jobs,omitempty"`
-	VMs    []ClusterVMRecord     `json:"vms,omitempty"`
-	Drives []ClusterDriveRecord  `json:"drives,omitempty"`
-	Config []ClusterConfigRecord `json:"config,omitempty"`
-	KV     []ClusterKVRecord     `json:"kv,omitempty"`
+	Nodes    []ClusterNodeRecord    `json:"nodes,omitempty"`
+	Jobs     []ClusterJobRecord     `json:"jobs,omitempty"`
+	VMs      []ClusterVMRecord      `json:"vms,omitempty"`
+	Drives   []ClusterDriveRecord   `json:"drives,omitempty"`
+	Networks []ClusterNetworkRecord `json:"networks,omitempty"`
+	Config   []ClusterConfigRecord  `json:"config,omitempty"`
+	KV       []ClusterKVRecord      `json:"kv,omitempty"`
 }
 
 // ClusterFSM applies committed Raft coordination commands deterministically to SQLite tables.
@@ -132,6 +147,18 @@ CREATE TABLE IF NOT EXISTS cluster_drives (
 	mount_path TEXT NOT NULL DEFAULT '',
 	vm_id      TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cluster_networks (
+	id             TEXT PRIMARY KEY,
+	node_id        TEXT NOT NULL DEFAULT '',
+	name           TEXT NOT NULL,
+	cidr           TEXT NOT NULL,
+	gateway        TEXT NOT NULL,
+	bridge_name    TEXT NOT NULL,
+	isolation      TEXT NOT NULL DEFAULT 'vpc',
+	vpn_expose     INTEGER NOT NULL DEFAULT 0,
+	firewall_rules TEXT NOT NULL DEFAULT '[]',
+	updated_at     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cluster_config (
 	section    TEXT PRIMARY KEY,
@@ -395,6 +422,39 @@ func (f *ClusterFSM) Apply(cmdBytes []byte) error {
 		_, err := f.db.Exec("DELETE FROM cluster_drives WHERE id = ?", cmd.Key)
 		return err
 
+	case OpUpsertNetwork:
+		var rec ClusterNetworkRecord
+		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
+			return fmt.Errorf("decode network payload: %w", err)
+		}
+		if rec.ID == "" {
+			rec.ID = cmd.Key
+		}
+		if rec.NodeID == "" {
+			rec.NodeID = cmd.NodeID
+		}
+		_, err := f.db.Exec(
+			`INSERT INTO cluster_networks(id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET
+			   node_id=excluded.node_id,
+			   name=excluded.name,
+			   cidr=excluded.cidr,
+			   gateway=excluded.gateway,
+			   bridge_name=excluded.bridge_name,
+			   isolation=excluded.isolation,
+			   vpn_expose=excluded.vpn_expose,
+			   firewall_rules=excluded.firewall_rules,
+			   updated_at=excluded.updated_at`,
+			rec.ID, rec.NodeID, rec.Name, rec.CIDR, rec.Gateway, rec.BridgeName,
+			rec.Isolation, boolInt(rec.VPNExpose), rawOrDefault(rec.FirewallRules, "[]"), ts,
+		)
+		return err
+
+	case OpDeleteNetwork:
+		_, err := f.db.Exec("DELETE FROM cluster_networks WHERE id = ?", cmd.Key)
+		return err
+
 	case OpSetConfig:
 		_, err := f.db.Exec(
 			`INSERT INTO cluster_config(section, body_json, updated_at)
@@ -455,6 +515,9 @@ func (f *ClusterFSM) snapshotLocked() (ClusterStateSnapshot, error) {
 	if snap.Drives, err = f.drivesLocked(""); err != nil {
 		return snap, err
 	}
+	if snap.Networks, err = f.networksLocked(); err != nil {
+		return snap, err
+	}
 	if snap.Config, err = f.allConfigLocked(); err != nil {
 		return snap, err
 	}
@@ -483,7 +546,7 @@ func (f *ClusterFSM) Restore(data []byte) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_config", "cluster_kv"} {
+	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv"} {
 		if _, err := tx.Exec("DELETE FROM " + tbl); err != nil {
 			return err
 		}
@@ -534,6 +597,17 @@ func (f *ClusterFSM) Restore(data []byte) error {
 			`INSERT INTO cluster_drives(id, node_id, name, size_bytes, mount_path, vm_id, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			rec.ID, rec.NodeID, rec.Name, rec.SizeBytes, rec.MountPath, rec.VMID, rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.Networks {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_networks(id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rec.ID, rec.NodeID, rec.Name, rec.CIDR, rec.Gateway, rec.BridgeName,
+			rec.Isolation, boolInt(rec.VPNExpose), rawOrDefault(rec.FirewallRules, "[]"), rec.UpdatedAt,
 		); err != nil {
 			return err
 		}
@@ -867,4 +941,58 @@ func (f *ClusterFSM) allKVLocked() ([]ClusterKVRecord, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, rows.Err()
+}
+
+// ListNetworks returns all replicated virtual networks sorted by id.
+func (f *ClusterFSM) ListNetworks() ([]ClusterNetworkRecord, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.networksLocked()
+}
+
+func (f *ClusterFSM) networksLocked() ([]ClusterNetworkRecord, error) {
+	rows, err := f.db.Query(
+		`SELECT id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, updated_at
+		 FROM cluster_networks ORDER BY id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClusterNetworkRecord
+	for rows.Next() {
+		var rec ClusterNetworkRecord
+		var vpnExpose int64
+		var rules string
+		if err := rows.Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.CIDR, &rec.Gateway, &rec.BridgeName, &rec.Isolation, &vpnExpose, &rules, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		rec.VPNExpose = vpnExpose != 0
+		rec.FirewallRules = json.RawMessage(rules)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// GetNetwork returns one replicated virtual network record by id.
+func (f *ClusterFSM) GetNetwork(id string) (ClusterNetworkRecord, bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var rec ClusterNetworkRecord
+	var vpnExpose int64
+	var rules string
+	err := f.db.QueryRow(
+		`SELECT id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, updated_at
+		 FROM cluster_networks WHERE id = ?`,
+		id,
+	).Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.CIDR, &rec.Gateway, &rec.BridgeName, &rec.Isolation, &vpnExpose, &rules, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClusterNetworkRecord{}, false, nil
+	}
+	if err != nil {
+		return ClusterNetworkRecord{}, false, err
+	}
+	rec.VPNExpose = vpnExpose != 0
+	rec.FirewallRules = json.RawMessage(rules)
+	return rec, true, nil
 }

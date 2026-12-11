@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release VPN Tailscale
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'vpn-tailscale/**'
+      - '.mise/tasks/vpn-tailscale/**'
+      - '.github/workflows/*vpn-tailscale*'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@v4
+      - run: ./.mise/tasks/vpn-tailscale/ci
+
+  tag:
+    name: Create VPN Tailscale Version Tag
+    runs-on: ubuntu-latest
+    needs: test
+    outputs:
+      new_tag: ${{ steps.tag_version.outputs.new_tag }}
+      changelog: ${{ steps.tag_version.outputs.changelog }}
+      should_release: ${{ steps.check_tag.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Resolve baseline tag
+        id: baseline
+        run: |
+          if [ -z "$(git tag -l 'vpn-tailscale-v*')" ]; then
+            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo v0.14.0)"
+            echo "previous_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+            echo "previous_version=0.0.0" >> "$GITHUB_OUTPUT"
+          else
+            echo "previous_tag=" >> "$GITHUB_OUTPUT"
+            echo "previous_version=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bump version and create tag
+        id: tag_version
+        uses: mathieudutour/github-tag-action@v7
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          default_bump: false
+          release_branches: ^master$
+          tag_prefix: vpn-tailscale-v
+          path_filter: vpn-tailscale
+          previous_tag: ${{ steps.baseline.outputs.previous_tag }}
+          previous_version: ${{ steps.baseline.outputs.previous_version }}
+
+      - name: Check if new tag was created
+        id: check_tag
+        run: |
+          if [ -n "${{ steps.tag_version.outputs.new_tag }}" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    strategy:
+      matrix:
+        include:
+          - goarch: amd64
+            target: linux-amd64
+          - goarch: arm64
+            target: linux-arm64
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+      - uses: jdx/mise-action@v4
+      - name: Build static binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          NEXUS_VPN_TAILSCALE_VERSION: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          pkg="nexus-virt-tailscale-${{ matrix.target }}"
+          mkdir -p "$pkg"
+          (cd vpn-tailscale && go build -trimpath -ldflags "-s -w -X main.Version=${NEXUS_VPN_TAILSCALE_VERSION}" -o "../${pkg}/nexus-vpn-tailscale" ./cmd/nexus-vpn-tailscale)
+          tar cf - "$pkg" | xz -9 > "${pkg}.tar.xz"
+          sha256sum "${pkg}.tar.xz" > "${pkg}.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vpn-tailscale-${{ matrix.target }}-${{ needs.tag.outputs.new_tag }}
+          path: |
+            nexus-virt-tailscale-${{ matrix.target }}.tar.xz
+            nexus-virt-tailscale-${{ matrix.target }}.sha256
+          retention-days: 7
+
+  release:
+    name: Create VPN Tailscale Release
+    runs-on: ubuntu-latest
+    needs: [tag, build]
+    if: needs.tag.outputs.should_release == 'true'
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: 'vpn-tailscale-*-${{ needs.tag.outputs.new_tag }}'
+          merge-multiple: true
+      - name: Prepare checksums and release notes
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          CHANGELOG: ${{ needs.tag.outputs.changelog }}
+        run: |
+          (cd artifacts && cat *.sha256 > SHA256SUMS && rm -f *.sha256)
+          VERSION="${TAG#vpn-tailscale-v}"
+          cat > release-notes.md <<EOF
+          # nexus-virt-tailscale v${VERSION}
+
+          ${CHANGELOG}
+
+          ### Arch Linux (AUR)
+          \`\`\`bash
+          paru -S nexus-virt-tailscale
+          \`\`\`
+          EOF
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.tag.outputs.new_tag }}
+          name: Release ${{ needs.tag.outputs.new_tag }}
+          body_path: release-notes.md
+          files: artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  aur:
+    name: Publish nexus-virt-tailscale to AUR
+    runs-on: ubuntu-latest
+    needs: [tag, release]
+    if: needs.tag.outputs.should_release == 'true'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Update PKGBUILD & generate .SRCINFO
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION="${TAG#vpn-tailscale-v}"
+          wget -q "https://github.com/${REPO}/archive/refs/tags/${TAG}.tar.gz" -O source.tar.gz
+          SRC_SUM=$(sha256sum source.tar.gz | cut -d' ' -f1)
+          sed -i "s/^pkgver=.*/pkgver=${VERSION}/" vpn-tailscale/aur/PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('${SRC_SUM}')/" vpn-tailscale/aur/PKGBUILD
+          docker run --rm -v "$PWD/vpn-tailscale/aur:/pkg" archlinux:latest bash -c '
+            pacman -Sy --noconfirm base-devel >/dev/null 2>&1
+            useradd -m builder
+            chown -R builder:builder /pkg
+            su builder -c "cd /pkg && makepkg --printsrcinfo > .SRCINFO"
+          '
+      - name: Push to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "${AUR_SSH_PRIVATE_KEY}" > ~/.ssh/aur_key
+          chmod 600 ~/.ssh/aur_key
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_key"
+          git clone ssh://aur@aur.archlinux.org/nexus-virt-tailscale.git aur-repo
+          cp vpn-tailscale/aur/PKGBUILD vpn-tailscale/aur/.SRCINFO aur-repo/
+          cd aur-repo
+          git checkout -B master
+          git config user.name "Kaz Walker"
+          git config user.email "me@kazatron.com"
+          git add PKGBUILD .SRCINFO
+          if [ -n "$(git status --porcelain)" ]; then
+            VERSION="${TAG#vpn-tailscale-v}"
+            git commit -m "Update to vpn-tailscale-v${VERSION}"
+            git push -u origin master
+          fi

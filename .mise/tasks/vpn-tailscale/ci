@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run lint, test, and build for vpn-tailscale"
+set -euo pipefail
+
+task_dir="$(cd "$(dirname "$0")" && pwd)"
+"$task_dir/lint"
+"$task_dir/test"
+"$task_dir/build"

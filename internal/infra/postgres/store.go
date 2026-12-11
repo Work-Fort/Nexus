@@ -6,11 +6,13 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
@@ -19,11 +21,12 @@ import (
 
 // Compile-time interface checks.
 var (
-	_ domain.VMStore       = (*Store)(nil)
-	_ domain.DriveStore    = (*Store)(nil)
-	_ domain.DeviceStore   = (*Store)(nil)
-	_ domain.TemplateStore = (*Store)(nil)
-	_ domain.SnapshotStore = (*Store)(nil)
+	_ domain.VMStore             = (*Store)(nil)
+	_ domain.DriveStore          = (*Store)(nil)
+	_ domain.DeviceStore         = (*Store)(nil)
+	_ domain.TemplateStore       = (*Store)(nil)
+	_ domain.SnapshotStore       = (*Store)(nil)
+	_ domain.VirtualNetworkStore = (*Store)(nil)
 )
 
 //go:embed migrations/*.sql
@@ -112,12 +115,12 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		envJSON = string(b)
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path,
+		INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
 			dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell,
 			init, template_id, script_override, env)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
 		vm.ID, vm.NodeID, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
-		vm.IP, vm.Gateway, vm.NetNSPath, dnsServers, dnsSearch, vm.RootSize,
+		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
 		vm.Init, templateID, scriptOverride, envJSON,
 	)
@@ -496,11 +499,11 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 // --- Column lists ---
 
 const vmCols = `id, node_id, name, image, runtime, state, created_at, started_at, stopped_at,
-	ip, gateway, netns_path, dns_servers, dns_search, root_size,
+	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env`
 
 const vmColsPrefixed = `v.id, v.node_id, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
-	v.ip, v.gateway, v.netns_path, v.dns_servers, v.dns_search, v.root_size,
+	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env`
 
 const driveCols = `id, node_id, name, size_bytes, mount_path, vm_id, created_at`
@@ -539,7 +542,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 
 	err := s.Scan(
 		&vm.ID, &vm.NodeID, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
-		&startedAt, &stoppedAt, &vm.IP, &vm.Gateway, &vm.NetNSPath,
+		&startedAt, &stoppedAt, &vm.IP, &vm.Gateway, &vm.NetNSPath, &vm.NetworkID,
 		&dnsServers, &dnsSearch, &vm.RootSize,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON,
@@ -746,4 +749,138 @@ func scanSnapshotRow(s scanner) (*domain.Snapshot, error) {
 	}
 	snap.CreatedAt = createdAt
 	return &snap, nil
+}
+
+// --- domain.VirtualNetworkStore ---
+
+const networkCols = `id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, created_at`
+
+func (s *Store) CreateNetwork(ctx context.Context, n *domain.VirtualNetwork) error {
+	rulesJSON := "[]"
+	if len(n.FirewallRules) > 0 {
+		b, err := json.Marshal(n.FirewallRules)
+		if err != nil {
+			return fmt.Errorf("marshal firewall rules: %w", err)
+		}
+		rulesJSON = string(b)
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO networks (`+networkCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)`,
+		n.ID, n.NodeID, n.Name, n.CIDR, n.Gateway, n.BridgeName,
+		string(n.Isolation), n.VPNExpose, rulesJSON, n.CreatedAt.UTC(),
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if (errors.As(err, &pgErr) && pgErr.Code == "23505") || strings.Contains(err.Error(), "23505") {
+			return domain.ErrAlreadyExists
+		}
+		return fmt.Errorf("insert network: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetNetwork(ctx context.Context, id string) (*domain.VirtualNetwork, error) {
+	return s.scanNetwork(ctx, `SELECT `+networkCols+` FROM networks WHERE id = $1`, id)
+}
+
+func (s *Store) GetNetworkByName(ctx context.Context, name string) (*domain.VirtualNetwork, error) {
+	return s.scanNetwork(ctx, `SELECT `+networkCols+` FROM networks WHERE name = $1`, name)
+}
+
+func (s *Store) ResolveNetwork(ctx context.Context, ref string) (*domain.VirtualNetwork, error) {
+	return s.scanNetwork(ctx, `SELECT `+networkCols+` FROM networks WHERE id = $1 OR name = $2`, ref, ref)
+}
+
+func (s *Store) ListNetworks(ctx context.Context) ([]*domain.VirtualNetwork, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+networkCols+` FROM networks ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list networks: %w", err)
+	}
+	defer rows.Close()
+	var out []*domain.VirtualNetwork
+	for rows.Next() {
+		n, err := scanNetworkRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateNetworkPolicy(ctx context.Context, id string, isolation domain.NetworkIsolationMode, vpnExpose bool, rules []domain.FirewallRule) error {
+	rulesJSON := "[]"
+	if len(rules) > 0 {
+		b, err := json.Marshal(rules)
+		if err != nil {
+			return fmt.Errorf("marshal firewall rules: %w", err)
+		}
+		rulesJSON = string(b)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE networks SET isolation = $1, vpn_expose = $2, firewall_rules = $3::jsonb WHERE id = $4`,
+		string(isolation), vpnExpose, rulesJSON, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update network policy: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteNetwork(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM networks WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete network: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CountVMsInNetwork(ctx context.Context, networkID string) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE network_id = $1`, networkID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count vms in network: %w", err)
+	}
+	return count, nil
+}
+
+func (s *Store) scanNetwork(ctx context.Context, query string, args ...any) (*domain.VirtualNetwork, error) {
+	row := s.db.QueryRowContext(ctx, query, args...)
+	n, err := scanNetworkRow(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, domain.ErrNotFound
+		}
+		return nil, err
+	}
+	return n, nil
+}
+
+func scanNetworkRow(s scanner) (*domain.VirtualNetwork, error) {
+	var n domain.VirtualNetwork
+	var isolation string
+	var rulesRaw []byte
+	var createdAt time.Time
+	if err := s.Scan(
+		&n.ID, &n.NodeID, &n.Name, &n.CIDR, &n.Gateway, &n.BridgeName,
+		&isolation, &n.VPNExpose, &rulesRaw, &createdAt,
+	); err != nil {
+		return nil, err
+	}
+	n.Isolation = domain.NetworkIsolationMode(isolation)
+	if len(rulesRaw) > 0 && string(rulesRaw) != "[]" {
+		if err := json.Unmarshal(rulesRaw, &n.FirewallRules); err != nil {
+			return nil, fmt.Errorf("unmarshal firewall rules for %s: %w", n.ID, err)
+		}
+	}
+	if n.FirewallRules == nil {
+		n.FirewallRules = []domain.FirewallRule{}
+	}
+	n.CreatedAt = createdAt
+	return &n, nil
 }

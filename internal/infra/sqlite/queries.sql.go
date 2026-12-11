@@ -438,7 +438,7 @@ func (q *Queries) GetTemplateByName(ctx context.Context, name string) (Template,
 }
 
 const getVM = `-- name: GetVM :one
-SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE id = ?
 `
 
@@ -458,6 +458,7 @@ func (q *Queries) GetVM(ctx context.Context, id string) (Vm, error) {
 		&i.Ip,
 		&i.Gateway,
 		&i.NetnsPath,
+		&i.NetworkID,
 		&i.DnsServers,
 		&i.DnsSearch,
 		&i.RootSize,
@@ -473,7 +474,7 @@ func (q *Queries) GetVM(ctx context.Context, id string) (Vm, error) {
 }
 
 const getVMByName = `-- name: GetVMByName :one
-SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE name = ?
 `
 
@@ -493,6 +494,7 @@ func (q *Queries) GetVMByName(ctx context.Context, name string) (Vm, error) {
 		&i.Ip,
 		&i.Gateway,
 		&i.NetnsPath,
+		&i.NetworkID,
 		&i.DnsServers,
 		&i.DnsSearch,
 		&i.RootSize,
@@ -630,8 +632,8 @@ func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) 
 
 const insertVM = `-- name: InsertVM :exec
 
-INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertVMParams struct {
@@ -645,6 +647,7 @@ type InsertVMParams struct {
 	Ip              string         `json:"ip"`
 	Gateway         string         `json:"gateway"`
 	NetnsPath       string         `json:"netns_path"`
+	NetworkID       string         `json:"network_id"`
 	DnsServers      sql.NullString `json:"dns_servers"`
 	DnsSearch       sql.NullString `json:"dns_search"`
 	RootSize        int64          `json:"root_size"`
@@ -670,6 +673,7 @@ func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) error {
 		arg.Ip,
 		arg.Gateway,
 		arg.NetnsPath,
+		arg.NetworkID,
 		arg.DnsServers,
 		arg.DnsSearch,
 		arg.RootSize,
@@ -825,7 +829,7 @@ func (q *Queries) ListTemplates(ctx context.Context) ([]Template, error) {
 }
 
 const listVMs = `-- name: ListVMs :many
-SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms ORDER BY created_at DESC
 `
 
@@ -851,6 +855,7 @@ func (q *Queries) ListVMs(ctx context.Context) ([]Vm, error) {
 			&i.Ip,
 			&i.Gateway,
 			&i.NetnsPath,
+			&i.NetworkID,
 			&i.DnsServers,
 			&i.DnsSearch,
 			&i.RootSize,
@@ -951,7 +956,7 @@ func (q *Queries) ResolveTemplate(ctx context.Context, arg ResolveTemplateParams
 }
 
 const resolveVM = `-- name: ResolveVM :one
-SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
+SELECT id, node_id, name, image, runtime, state, created_at, started_at, stopped_at, ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell, init, template_id, script_override, env
 FROM vms WHERE id = ? OR name = ?
 `
 
@@ -976,6 +981,7 @@ func (q *Queries) ResolveVM(ctx context.Context, arg ResolveVMParams) (Vm, error
 		&i.Ip,
 		&i.Gateway,
 		&i.NetnsPath,
+		&i.NetworkID,
 		&i.DnsServers,
 		&i.DnsSearch,
 		&i.RootSize,

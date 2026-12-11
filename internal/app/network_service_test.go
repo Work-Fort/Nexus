@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package app_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+type fakeNetStore struct {
+	mu   sync.Mutex
+	nets map[string]*domain.VirtualNetwork
+	vms  *mockStore
+}
+
+func newFakeNetStore(vms *mockStore) *fakeNetStore {
+	return &fakeNetStore{
+		nets: make(map[string]*domain.VirtualNetwork),
+		vms:  vms,
+	}
+}
+
+func (f *fakeNetStore) CreateNetwork(_ context.Context, n *domain.VirtualNetwork) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ex := range f.nets {
+		if ex.Name == n.Name {
+			return domain.ErrAlreadyExists
+		}
+	}
+	cp := *n
+	f.nets[n.ID] = &cp
+	return nil
+}
+
+func (f *fakeNetStore) GetNetwork(_ context.Context, id string) (*domain.VirtualNetwork, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.nets[id]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	cp := *n
+	return &cp, nil
+}
+
+func (f *fakeNetStore) GetNetworkByName(_ context.Context, name string) (*domain.VirtualNetwork, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, n := range f.nets {
+		if n.Name == name {
+			cp := *n
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (f *fakeNetStore) ResolveNetwork(_ context.Context, ref string) (*domain.VirtualNetwork, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n, ok := f.nets[ref]; ok {
+		cp := *n
+		return &cp, nil
+	}
+	for _, n := range f.nets {
+		if n.Name == ref {
+			cp := *n
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (f *fakeNetStore) ListNetworks(_ context.Context) ([]*domain.VirtualNetwork, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]*domain.VirtualNetwork, 0, len(f.nets))
+	for _, n := range f.nets {
+		cp := *n
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (f *fakeNetStore) UpdateNetworkPolicy(_ context.Context, id string, iso domain.NetworkIsolationMode, vpnExpose bool, rules []domain.FirewallRule) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.nets[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	n.Isolation = iso
+	n.VPNExpose = vpnExpose
+	n.FirewallRules = append([]domain.FirewallRule(nil), rules...)
+	return nil
+}
+
+func (f *fakeNetStore) DeleteNetwork(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.nets[id]; !ok {
+		return domain.ErrNotFound
+	}
+	delete(f.nets, id)
+	return nil
+}
+
+func (f *fakeNetStore) CountVMsInNetwork(ctx context.Context, networkID string) (int, error) {
+	vms, err := f.vms.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, vm := range vms {
+		if vm.NetworkID == networkID {
+			count++
+		}
+	}
+	return count, nil
+}
+
+type fakeNetworkDriver struct {
+	mu       sync.Mutex
+	lastCfg  domain.SetupConfig
+	teardown []string
+}
+
+func (d *fakeNetworkDriver) Setup(_ context.Context, id string, opts ...domain.SetupOpt) (*domain.NetworkInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var cfg domain.SetupConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
+	d.lastCfg = cfg
+	return &domain.NetworkInfo{IP: "10.89.1.10", Gateway: "10.89.1.1", NetNSPath: "/tmp/netns/" + id}, nil
+}
+func (d *fakeNetworkDriver) Teardown(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.teardown = append(d.teardown, id)
+	return nil
+}
+func (d *fakeNetworkDriver) ResetNetwork(context.Context) error { return nil }
+func (d *fakeNetworkDriver) ConfigChanged() bool                { return false }
+func (d *fakeNetworkDriver) SaveConfigHash() error              { return nil }
+
+type fakeFirewall struct {
+	syncCalls int
+	lastNets  int
+	lastVPNs  []string
+}
+
+func (f *fakeFirewall) SyncNetworks(_ context.Context, nets []*domain.VirtualNetwork, _ []*domain.VM, vpns []string) error {
+	f.syncCalls++
+	f.lastNets = len(nets)
+	f.lastVPNs = append([]string(nil), vpns...)
+	return nil
+}
+func (f *fakeFirewall) Teardown(context.Context) error { return nil }
+
+type fakeVPN struct {
+	advertised []string
+	withdrawn  []string
+}
+
+func (v *fakeVPN) Name() string { return "tailscale" }
+func (v *fakeVPN) Status(context.Context) (*domain.VPNStatus, error) {
+	return &domain.VPNStatus{Provider: "tailscale", Connected: true, Interface: "tailscale0", NodeIP: "100.64.0.1"}, nil
+}
+func (v *fakeVPN) AdvertiseRoutes(_ context.Context, cidrs []string) error {
+	v.advertised = append(v.advertised, cidrs...)
+	return nil
+}
+func (v *fakeVPN) WithdrawRoutes(_ context.Context, cidrs []string) error {
+	v.withdrawn = append(v.withdrawn, cidrs...)
+	return nil
+}
+func (v *fakeVPN) Interfaces(context.Context) ([]string, error) {
+	return []string{"tailscale0"}, nil
+}
+
+func TestVMService_VirtualNetworksAndVPN(t *testing.T) {
+	ctx := context.Background()
+	vmStore := newMockStore()
+	netStore := newFakeNetStore(vmStore)
+	netDriver := &fakeNetworkDriver{}
+	fw := &fakeFirewall{}
+	vpnProv := &fakeVPN{}
+
+	svc := app.NewVMService(vmStore, newMockRuntime(), netDriver,
+		app.WithNetworkStore(netStore),
+		app.WithFirewall(fw),
+		app.WithVPN(vpnProv),
+	)
+
+	n1, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name:      "alpha",
+		CIDR:      "10.89.1.0/24",
+		VPNExpose: true,
+		FirewallRules: []domain.FirewallRule{
+			{Direction: domain.FirewallDirectionIngress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolTCP, Port: 443, CIDR: "100.64.0.0/10", Priority: 10},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateNetwork(alpha): %v", err)
+	}
+	if n1.Gateway != "10.89.1.1" || n1.Isolation != domain.NetworkIsolationVPC {
+		t.Fatalf("unexpected network: %+v", n1)
+	}
+	if !slices.Equal(vpnProv.advertised, []string{"10.89.1.0/24"}) {
+		t.Fatalf("advertised routes = %v", vpnProv.advertised)
+	}
+	if fw.syncCalls != 1 || fw.lastNets != 1 || !slices.Equal(fw.lastVPNs, []string{"tailscale0"}) {
+		t.Fatalf("unexpected firewall state: %+v", fw)
+	}
+
+	// Overlapping CIDR must be rejected.
+	if _, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name: "overlap",
+		CIDR: "10.89.1.128/25",
+	}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("overlapping CIDR err = %v, want ErrValidation", err)
+	}
+
+	// Create VM attached to network alpha by name.
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:      "app-1",
+		NetworkID: "alpha",
+	})
+	if err != nil {
+		t.Fatalf("CreateVM in VPC: %v", err)
+	}
+	if vm.NetworkID != n1.ID {
+		t.Fatalf("vm.NetworkID = %q, want %q", vm.NetworkID, n1.ID)
+	}
+	if netDriver.lastCfg.BridgeName != n1.BridgeName || netDriver.lastCfg.Subnet != n1.CIDR {
+		t.Fatalf("Setup opts = %+v, want bridge=%s subnet=%s", netDriver.lastCfg, n1.BridgeName, n1.CIDR)
+	}
+
+	// Deleting a network with attached VM must return ErrNetworkInUse.
+	if err := svc.DeleteNetwork(ctx, n1.ID); !errors.Is(err, domain.ErrNetworkInUse) {
+		t.Fatalf("DeleteNetwork while in use err = %v, want ErrNetworkInUse", err)
+	}
+
+	// Flipping VPNExpose off should withdraw routes and reconcile firewall.
+	updated, err := svc.UpdateNetworkPolicy(ctx, "alpha", domain.UpdateNetworkPolicyParams{
+		Isolation: domain.NetworkIsolationStrict,
+		VPNExpose: false,
+	})
+	if err != nil {
+		t.Fatalf("UpdateNetworkPolicy: %v", err)
+	}
+	if updated.Isolation != domain.NetworkIsolationStrict || updated.VPNExpose {
+		t.Fatalf("unexpected updated policy: %+v", updated)
+	}
+	if !slices.Equal(vpnProv.withdrawn, []string{"10.89.1.0/24"}) {
+		t.Fatalf("withdrawn routes = %v", vpnProv.withdrawn)
+	}
+
+	// Check VPNStatus delegation.
+	st, err := svc.VPNStatus(ctx)
+	if err != nil || !st.Connected || st.Provider != "tailscale" {
+		t.Fatalf("VPNStatus = (%+v, %v)", st, err)
+	}
+
+	// Delete VM then delete network.
+	if err := svc.DeleteVM(ctx, vm.ID); err != nil {
+		t.Fatalf("DeleteVM: %v", err)
+	}
+	if err := svc.DeleteNetwork(ctx, n1.ID); err != nil {
+		t.Fatalf("DeleteNetwork: %v", err)
+	}
+}

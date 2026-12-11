@@ -333,4 +333,51 @@ func TestRaft_DynamicMembershipAndHTTPAsyncCluster(t *testing.T) {
 	if len(nodes["v1"].node.Peers()) != 3 {
 		t.Fatalf("expected 3 peers after RemoveNode(l1), got %+v", nodes["v1"].node.Peers())
 	}
+
+	netPayload, _ := json.Marshal(ClusterNetworkRecord{
+		ID:            "net-cluster-1",
+		NodeID:        "v1",
+		Name:          "vpc-prod",
+		CIDR:          "10.90.0.0/24",
+		Gateway:       "10.90.0.1",
+		BridgeName:    "nxv-netcl1",
+		Isolation:     "vpc",
+		VPNExpose:     true,
+		FirewallRules: json.RawMessage(`[{"id":"r1","direction":"ingress","action":"allow","protocol":"tcp","port":443,"priority":10}]`),
+	})
+	if _, err := nodes["v1"].node.Propose(ctx, CoordinationCommand{
+		Op:      OpUpsertNetwork,
+		Key:     "net-cluster-1",
+		NodeID:  "v1",
+		Payload: netPayload,
+	}); err != nil {
+		t.Fatalf("Propose OpUpsertNetwork: %v", err)
+	}
+	deadlineNet := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadlineNet) {
+		if rec, ok, err := nodes["v2"].node.ClusterFSM().GetNetwork("net-cluster-1"); err == nil && ok && rec.Name == "vpc-prod" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	rec, ok, err := nodes["v2"].node.ClusterFSM().GetNetwork("net-cluster-1")
+	if err != nil || !ok || !rec.VPNExpose || rec.CIDR != "10.90.0.0/24" {
+		t.Fatalf("v2 GetNetwork = (%+v, %v, %v)", rec, ok, err)
+	}
+	snapBytes, err := nodes["v2"].node.ClusterFSM().Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	restoredFSM, err := NewClusterFSM(nil)
+	if err != nil {
+		t.Fatalf("NewClusterFSM: %v", err)
+	}
+	defer restoredFSM.Close()
+	if err := restoredFSM.Restore(snapBytes); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	nets, err := restoredFSM.ListNetworks()
+	if err != nil || len(nets) != 1 || nets[0].ID != "net-cluster-1" {
+		t.Fatalf("restored ListNetworks = (%+v, %v)", nets, err)
+	}
 }

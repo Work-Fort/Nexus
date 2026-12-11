@@ -42,6 +42,7 @@ func RegisterTools(s *server.MCPServer, svc *app.VMService, health *app.HealthSe
 	registerDeviceTools(s, svc)
 	registerTemplateTools(s, svc)
 	registerSnapshotTools(s, svc)
+	registerNetworkTools(s, svc)
 	registerHealthTools(s, health)
 }
 
@@ -78,6 +79,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("name", mcp.Description("VM name"), mcp.Required()),
 		mcp.WithString("image", mcp.Description("OCI image")),
 		mcp.WithString("runtime", mcp.Description("Container runtime handler")),
+		mcp.WithString("network_id", mcp.Description("Virtual network ID or name (optional)")),
 		mcp.WithString("root_size", mcp.Description("Root filesystem size limit (e.g. 1G, 500M)")),
 		mcp.WithString("restart_policy", mcp.Description("Restart policy (none, on-boot, always)")),
 		mcp.WithString("restart_strategy", mcp.Description("Restart strategy (immediate, backoff, fixed)")),
@@ -95,6 +97,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			Name:            name,
 			Image:           mcp.ParseString(req, "image", ""),
 			Runtime:         mcp.ParseString(req, "runtime", ""),
+			NetworkID:       mcp.ParseString(req, "network_id", ""),
 			Shell:           mcp.ParseString(req, "shell", ""),
 			RestartPolicy:   domain.RestartPolicy(mcp.ParseString(req, "restart_policy", "")),
 			RestartStrategy: domain.RestartStrategy(mcp.ParseString(req, "restart_strategy", "")),
@@ -917,5 +920,121 @@ func registerHealthTools(s *server.MCPServer, health *app.HealthService) {
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		report := health.Status()
 		return jsonResult(report)
+	})
+}
+
+func registerNetworkTools(s *server.MCPServer, svc *app.VMService) {
+	s.AddTool(mcp.NewTool("network_list",
+		mcp.WithDescription("List virtual networks / VPCs"),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		nets, err := svc.ListNetworks(ctx)
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(nets)
+	})
+
+	s.AddTool(mcp.NewTool("network_get",
+		mcp.WithDescription("Get a virtual network by ID or name"),
+		mcp.WithString("id", mcp.Description("Network ID or name"), mcp.Required()),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		n, err := svc.GetNetwork(ctx, id)
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(n)
+	})
+
+	s.AddTool(mcp.NewTool("network_create",
+		mcp.WithDescription("Create a virtual network / VPC"),
+		mcp.WithString("name", mcp.Description("Network name"), mcp.Required()),
+		mcp.WithString("cidr", mcp.Description("IPv4 CIDR block (e.g. 10.89.1.0/24)"), mcp.Required()),
+		mcp.WithString("bridge_name", mcp.Description("Optional Linux bridge name (<= 15 chars)")),
+		mcp.WithString("isolation", mcp.Description("Isolation mode: none, vpc (default), or strict")),
+		mcp.WithBoolean("vpn_expose", mcp.Description("Expose CIDR via configured VPN provider")),
+		mcp.WithString("firewall_rules", mcp.Description("Optional JSON array of FirewallRule objects")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name, errRes := requireString(req, "name")
+		if errRes != nil {
+			return errRes, nil
+		}
+		cidr, errRes := requireString(req, "cidr")
+		if errRes != nil {
+			return errRes, nil
+		}
+		var rules []domain.FirewallRule
+		if rulesRaw := mcp.ParseString(req, "firewall_rules", ""); rulesRaw != "" {
+			if err := json.Unmarshal([]byte(rulesRaw), &rules); err != nil {
+				return errResult(fmt.Errorf("firewall_rules must be a JSON array: %w", err))
+			}
+		}
+		n, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+			Name:          name,
+			CIDR:          cidr,
+			BridgeName:    mcp.ParseString(req, "bridge_name", ""),
+			Isolation:     domain.NetworkIsolationMode(mcp.ParseString(req, "isolation", "")),
+			VPNExpose:     mcp.ParseBoolean(req, "vpn_expose", false),
+			FirewallRules: rules,
+		})
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(n)
+	})
+
+	s.AddTool(mcp.NewTool("network_update_policy",
+		mcp.WithDescription("Update isolation mode, VPN exposure, and firewall rules for a virtual network"),
+		mcp.WithString("id", mcp.Description("Network ID or name"), mcp.Required()),
+		mcp.WithString("isolation", mcp.Description("Isolation mode: none, vpc, or strict")),
+		mcp.WithBoolean("vpn_expose", mcp.Description("Expose CIDR via configured VPN provider")),
+		mcp.WithString("firewall_rules", mcp.Description("Optional JSON array of FirewallRule objects")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		var rules []domain.FirewallRule
+		if rulesRaw := mcp.ParseString(req, "firewall_rules", ""); rulesRaw != "" {
+			if err := json.Unmarshal([]byte(rulesRaw), &rules); err != nil {
+				return errResult(fmt.Errorf("firewall_rules must be a JSON array: %w", err))
+			}
+		}
+		n, err := svc.UpdateNetworkPolicy(ctx, id, domain.UpdateNetworkPolicyParams{
+			Isolation:     domain.NetworkIsolationMode(mcp.ParseString(req, "isolation", "")),
+			VPNExpose:     mcp.ParseBoolean(req, "vpn_expose", false),
+			FirewallRules: rules,
+		})
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(n)
+	})
+
+	s.AddTool(mcp.NewTool("network_delete",
+		mcp.WithDescription("Delete a virtual network"),
+		mcp.WithString("id", mcp.Description("Network ID or name"), mcp.Required()),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		if err := svc.DeleteNetwork(ctx, id); err != nil {
+			return errResult(err)
+		}
+		return jsonResult(map[string]string{"status": "deleted"})
+	})
+
+	s.AddTool(mcp.NewTool("vpn_status",
+		mcp.WithDescription("Get configured VPN provider status and advertised routes"),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := svc.VPNStatus(ctx)
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(st)
 	})
 }

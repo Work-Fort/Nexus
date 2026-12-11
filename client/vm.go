@@ -28,6 +28,7 @@ type VM struct {
 	Runtime         string            `json:"runtime"`
 	IP              string            `json:"ip,omitempty"`
 	Gateway         string            `json:"gateway,omitempty"`
+	NetworkID       string            `json:"network_id,omitempty"`
 	DNS             *DNSConfig        `json:"dns,omitempty"`
 	RootSize        *string           `json:"root_size,omitempty"`
 	RestartPolicy   string            `json:"restart_policy"`
@@ -48,6 +49,7 @@ type CreateVMParams struct {
 	Tags            []string          `json:"tags,omitempty"`
 	Image           string            `json:"image,omitempty"`
 	Runtime         string            `json:"runtime,omitempty"`
+	NetworkID       string            `json:"network_id,omitempty"`
 	DNS             *DNSConfig        `json:"dns,omitempty"`
 	RootSize        string            `json:"root_size,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`

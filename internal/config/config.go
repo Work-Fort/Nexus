@@ -36,6 +36,7 @@ const (
 	DefaultSnapshotter       = "" // empty = containerd default (overlayfs)
 	DefaultCoreDNSBin        = "coredns"
 	DefaultDNSHelper         = "nexus-dns"
+	DefaultNFTHelper         = "nexus-nft"
 	DefaultDNSLoopback       = "127.0.0.100"
 	DefaultDNSDomains        = "nexus"
 	DefaultNodeExporterPath  = "node_exporter" // resolved via PATH; install:local puts it in ~/.local/bin
@@ -143,6 +144,12 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"dns-enabled":          true,
 		"coredns-bin":          DefaultCoreDNSBin,
 		"dns-helper":           DefaultDNSHelper,
+		"nft-helper":           DefaultNFTHelper,
+		"vpn-provider":         "",
+		"vpn-helper":           "",
+		"vpn-socket":           "",
+		"vpn-interface":        "",
+		"vpn-control-url":      "",
 		"dns-loopback":         DefaultDNSLoopback,
 		"dns-domains":          DefaultDNSDomains,
 		"node-exporter-path":   DefaultNodeExporterPath,

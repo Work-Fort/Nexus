@@ -32,6 +32,7 @@ type CreateVMInput struct {
 		Tags            []string          `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
 		Image           string            `json:"image,omitempty" doc:"OCI image"`
 		Runtime         string            `json:"runtime,omitempty" doc:"Container runtime handler"`
+		NetworkID       string            `json:"network_id,omitempty" doc:"Virtual network ID or name (empty = default bridge)"`
 		DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
 		RootSize        string            `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
 		RestartPolicy   string            `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
@@ -251,6 +252,7 @@ type vmResponse struct {
 	Runtime         string            `json:"runtime" doc:"Runtime handler"`
 	IP              string            `json:"ip,omitempty" doc:"Assigned IP address"`
 	Gateway         string            `json:"gateway,omitempty" doc:"Network gateway"`
+	NetworkID       string            `json:"network_id,omitempty" doc:"Virtual network ID"`
 	DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
 	RootSize        *string           `json:"root_size,omitempty" doc:"Root filesystem size limit"`
 	RestartPolicy   string            `json:"restart_policy" doc:"Restart policy"`
@@ -367,6 +369,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		Runtime:   vm.Runtime,
 		IP:        vm.IP,
 		Gateway:   vm.Gateway,
+		NetworkID: vm.NetworkID,
 		CreatedAt: vm.CreatedAt.UTC().Format(timeFormatJSON),
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
@@ -507,6 +510,9 @@ func RegisterVMRoutes(mux *http.ServeMux, svc *app.VMService, health *app.Health
 		"/v1/templates/",
 		"/v1/network",
 		"/v1/network/",
+		"/v1/networks",
+		"/v1/networks/",
+		"/v1/vpn/",
 		"/health",
 	} {
 		mux.Handle(pat, vmHandler)
@@ -566,6 +572,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Tags:            input.Body.Tags,
 			Image:           input.Body.Image,
 			Runtime:         input.Body.Runtime,
+			NetworkID:       input.Body.NetworkID,
 			DNSConfig:       dnsCfg,
 			RootSize:        rootSize,
 			RestartPolicy:   domain.RestartPolicy(input.Body.RestartPolicy),
@@ -1223,6 +1230,7 @@ func registerNetworkRoutes(api huma.API, svc *app.VMService) {
 		}
 		return &StatusOutput{Body: statusBody{Status: "ok"}}, nil
 	})
+	registerVirtualNetworkRoutes(api, svc)
 }
 
 // --- Prometheus routes ---

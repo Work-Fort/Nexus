@@ -26,8 +26,10 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/dns"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
+	"github.com/Work-Fort/Nexus/internal/infra/nftables"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
+	"github.com/Work-Fort/Nexus/internal/infra/vpn"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
 	schedweb "github.com/Work-Fort/Nexus/scheduler/web"
@@ -326,6 +328,37 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithDeviceStore(store))
 	svcOpts = append(svcOpts, app.WithTemplateStore(store))
 	svcOpts = append(svcOpts, app.WithSnapshotStore(store))
+	svcOpts = append(svcOpts, app.WithNetworkStore(store))
+
+	var fw domain.FirewallEnforcer = nftables.NoopEnforcer{}
+	if nftHelper := config.GetString("nft-helper"); nftHelper != "" {
+		if resolved, err := exec.LookPath(nftHelper); err != nil {
+			log.Warn("nft helper not found, VPC firewall enforcement disabled", "helper", nftHelper)
+		} else {
+			he := nftables.NewHelperEnforcer(resolved)
+			fw = he
+			h.cleanups = append(h.cleanups, func() {
+				tCtx, tCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer tCancel()
+				if err := he.Teardown(tCtx); err != nil {
+					log.Warn("nft teardown failed", "err", err)
+				}
+			})
+		}
+	}
+	svcOpts = append(svcOpts, app.WithFirewall(fw))
+
+	vpnProv, err := vpn.New(vpn.Config{
+		Provider:   config.GetString("vpn-provider"),
+		HelperBin:  config.GetString("vpn-helper"),
+		SocketPath: config.GetString("vpn-socket"),
+		Interface:  config.GetString("vpn-interface"),
+		ControlURL: config.GetString("vpn-control-url"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init vpn provider: %w", err)
+	}
+	svcOpts = append(svcOpts, app.WithVPN(vpnProv))
 
 	kataKernelVersion := config.GetString("kata-kernel-version")
 	var healthChecks []app.HealthCheck
@@ -490,6 +523,12 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("drives-dir", config.DefaultDrivesDir, "Directory for drive volumes (default: $XDG_STATE_HOME/nexus/drives)")
 	cmd.Flags().String("quota-helper", config.DefaultQuotaHelper, "Path to nexus-quota helper binary (empty to disable)")
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
+	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
+	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
+	cmd.Flags().String("vpn-helper", "", "Override path to nexus-vpn-<provider> plugin binary")
+	cmd.Flags().String("vpn-socket", "", "Override VPN daemon Unix socket path")
+	cmd.Flags().String("vpn-interface", "", "Override VPN tunnel interface name")
+	cmd.Flags().String("vpn-control-url", "", "Override VPN control plane URL")
 	cmd.Flags().Bool("dns-enabled", true, "Enable internal DNS for VM name resolution")
 	cmd.Flags().String("coredns-bin", config.DefaultCoreDNSBin, "Path to CoreDNS binary")
 	cmd.Flags().String("dns-helper", config.DefaultDNSHelper, "Path to nexus-dns helper binary (cap_net_bind_service)")

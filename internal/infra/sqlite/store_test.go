@@ -216,3 +216,86 @@ func TestStoreNodeIDScopingAndDrivePersistence(t *testing.T) {
 		t.Fatalf("GetDrive = (%+v, %v), want NodeID=node-1", gotDrv, err)
 	}
 }
+
+func TestStoreVirtualNetworksAndVMNetworkID(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	net1 := &domain.VirtualNetwork{
+		ID:         "net-1",
+		NodeID:     "node-1",
+		Name:       "team-alpha",
+		CIDR:       "10.89.1.0/24",
+		Gateway:    "10.89.1.1",
+		BridgeName: "nxv-net1",
+		Isolation:  domain.NetworkIsolationVPC,
+		VPNExpose:  true,
+		FirewallRules: []domain.FirewallRule{
+			{
+				ID:        "r-https",
+				Direction: domain.FirewallDirectionIngress,
+				Action:    domain.FirewallActionAllow,
+				Protocol:  domain.FirewallProtocolTCP,
+				Port:      443,
+				CIDR:      "100.64.0.0/10",
+				Priority:  10,
+			},
+		},
+		CreatedAt: now,
+	}
+	if err := store.CreateNetwork(ctx, net1); err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+	if err := store.CreateNetwork(ctx, net1); err != domain.ErrAlreadyExists {
+		t.Fatalf("duplicate CreateNetwork = %v, want ErrAlreadyExists", err)
+	}
+
+	got, err := store.ResolveNetwork(ctx, "team-alpha")
+	if err != nil {
+		t.Fatalf("ResolveNetwork: %v", err)
+	}
+	if got.ID != "net-1" || !got.VPNExpose || len(got.FirewallRules) != 1 || got.FirewallRules[0].Port != 443 {
+		t.Fatalf("unexpected resolved network: %+v", got)
+	}
+
+	listed, err := store.ListNetworks(ctx)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("ListNetworks = (%+v, %v)", listed, err)
+	}
+
+	if err := store.Create(ctx, &domain.VM{
+		ID: "vm-vpc-1", NodeID: "node-1", Name: "alpha-1", NetworkID: "net-1",
+		State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("Create VM with NetworkID: %v", err)
+	}
+
+	gotVM, err := store.Get(ctx, "vm-vpc-1")
+	if err != nil || gotVM.NetworkID != "net-1" {
+		t.Fatalf("Get VM = (%+v, %v), want NetworkID=net-1", gotVM, err)
+	}
+	count, err := store.CountVMsInNetwork(ctx, "net-1")
+	if err != nil || count != 1 {
+		t.Fatalf("CountVMsInNetwork = (%d, %v), want 1", count, err)
+	}
+
+	if err := store.UpdateNetworkPolicy(ctx, "net-1", domain.NetworkIsolationStrict, false, nil); err != nil {
+		t.Fatalf("UpdateNetworkPolicy: %v", err)
+	}
+	updated, err := store.GetNetwork(ctx, "net-1")
+	if err != nil {
+		t.Fatalf("GetNetwork after policy update: %v", err)
+	}
+	if updated.Isolation != domain.NetworkIsolationStrict || updated.VPNExpose || len(updated.FirewallRules) != 0 {
+		t.Fatalf("unexpected updated network: %+v", updated)
+	}
+
+	if err := store.DeleteNetwork(ctx, "net-1"); err != nil {
+		t.Fatalf("DeleteNetwork: %v", err)
+	}
+	if _, err := store.GetNetwork(ctx, "net-1"); err != domain.ErrNotFound {
+		t.Fatalf("after DeleteNetwork err = %v, want ErrNotFound", err)
+	}
+}

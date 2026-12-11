@@ -161,6 +161,9 @@ type NetworkInfo struct {
 // SetupConfig holds optional parameters for network setup.
 type SetupConfig struct {
 	PreferredIP string
+	NetworkID   string
+	BridgeName  string
+	Subnet      string
 }
 
 // SetupOpt configures optional network setup behavior.
@@ -169,6 +172,15 @@ type SetupOpt func(*SetupConfig)
 // WithPreferredIP requests a specific IP from IPAM (best-effort).
 func WithPreferredIP(ip string) SetupOpt {
 	return func(c *SetupConfig) { c.PreferredIP = ip }
+}
+
+// WithNetwork targets a specific bridge and subnet for VM network setup.
+func WithNetwork(networkID, bridgeName, subnet string) SetupOpt {
+	return func(c *SetupConfig) {
+		c.NetworkID = networkID
+		c.BridgeName = bridgeName
+		c.Subnet = subnet
+	}
 }
 
 // Network manages network namespaces and CNI for VMs.
