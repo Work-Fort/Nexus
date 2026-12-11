@@ -230,7 +230,7 @@ func (r *Runner) setCurrent(job, state, step string) {
 // rules about a unit someone else changed are applied where they always were, when a job
 // is about to run.
 func (r *Runner) observeUnit(ctx context.Context) {
-	if r.cfg.UnitCheck <= 0 {
+	if r.cfg.UnitCheck <= 0 || r.cfg.BaselineUnmanaged {
 		return
 	}
 	r.mu.Lock()
@@ -634,6 +634,14 @@ func (r *Runner) install(ctx, work context.Context, job *domain.Job) error {
 	// an engine left by an earlier job is gone before anything starts the baseline server
 	if err := r.stopEngine(work); err != nil {
 		return err
+	}
+	if r.cfg.BaselineUnmanaged {
+		if job.Spec.Server.Stopped {
+			job.Run.ServerFlags = "stopped"
+		} else {
+			job.Run.ServerFlags = "unmanaged"
+		}
+		return r.stopForJob(work, job)
 	}
 	base, err := r.baselineText(work)
 	if err != nil {
@@ -1655,10 +1663,15 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 			}
 			_ = r.store.UpdateJob(work, job)
 			server := "baseline"
-			if job.Run.Engine != "" {
+			switch {
+			case job.Run.Engine != "":
 				server = job.Run.Engine // the tag is in "engine_image"
-			} else if job.Run.ServerSHA != r.cfg.BaselineSHA {
-				server = job.Run.ServerSHA[:12]
+			case job.Spec.Server.Stopped:
+				server = "stopped"
+			case r.cfg.BaselineUnmanaged:
+				server = "unmanaged"
+			case job.Run.ServerSHA != r.cfg.BaselineSHA:
+				server = short(job.Run.ServerSHA)
 			}
 			body := map[string]any{"job": job.ID, "owner": job.Owner, "priority": job.Priority, "steps": len(job.Spec.Steps),
 				"server": server, "restarted": job.Run.Restarted, "resumed": resumed}

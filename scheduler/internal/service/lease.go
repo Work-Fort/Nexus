@@ -480,7 +480,7 @@ func (s *Service) unmanagedValidate(spec *domain.JobSpec) error {
 		return nil
 	}
 	sv := spec.Server
-	if sv.Stopped && s.cfg.NoModelServer {
+	if sv.Stopped {
 		return nil // nothing runs to be stopped
 	}
 	if sv.Engine == "" && !sv.Baseline && !sv.Any {
