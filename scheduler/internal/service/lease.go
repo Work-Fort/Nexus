@@ -89,23 +89,29 @@ func (r *Runner) leaseSeen(job *domain.Job, since time.Time) time.Time {
 	return since
 }
 
-// engineUp reports whether an engine answers: an engine of the queue's jobs at its health
-// path, a worker engine at its port (a TCP connection, or the HTTP path when it has one).
+// engineUp reports whether an engine answers: TCP-checked engines dial their health port,
+// workers and host-networked engines probe 127.0.0.1:<health_port>, and standard bridged
+// engines ask the configured server client at HealthPath.
 func (r *Runner) engineUp(ctx context.Context, set *domain.EngineSettings) bool {
-	if !set.IsWorker() {
-		return r.srv.HealthyAt(ctx, set.HealthPath)
+	if set.UsesTCPHealth() {
+		if r.probe == nil {
+			return false
+		}
+		addr := net.JoinHostPort(r.probeHost(), strconv.Itoa(set.EffectiveHealthPort()))
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return r.probe.TCPOpen(c, addr)
 	}
-	if r.probe == nil {
-		return false
-	}
-	host := r.probeHost()
-	addr := net.JoinHostPort(host, strconv.Itoa(set.WorkerPort()))
-	c, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if set.HealthPath != "" {
+	if set.IsWorker() || (set.UsesHostNetwork() && r.probe != nil) {
+		if r.probe == nil {
+			return false
+		}
+		addr := net.JoinHostPort(r.probeHost(), strconv.Itoa(set.EffectiveHealthPort()))
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
 		return r.probe.HTTPOK(c, "http://"+addr+set.HealthPath)
 	}
-	return r.probe.TCPOpen(c, addr)
+	return r.srv.HealthyAt(ctx, set.HealthPath)
 }
 
 // probeHost is the host of this machine's engines: the one of the model server's address.

@@ -23,14 +23,19 @@ func defStr(s *string, v string) {
 	}
 }
 
-func applyEngineDefaults(key string, e *EngineConfig, explicitStop, explicitHealth bool) {
+func applyEngineDefaults(key string, e *EngineConfig, explicitStop, explicitHealth, explicitHealthPath bool) {
 	defStr(&e.Name, strings.ReplaceAll(key, "_", "-"))
 	defStr(&e.Unit, "nexus-"+e.Name)
 	defStr(&e.Params, domain.ParamsFlags)
 	defStr(&e.ModelsMount, domain.MountRoot)
 	defStr(&e.ContainerModels, "/models")
 	if e.Role != domain.EngineRoleWorker {
-		defStr(&e.HealthPath, "/health") // a worker's health is a TCP connection unless a path is given
+		if explicitHealthPath && e.HealthPath == "" && e.HealthCheck == "" {
+			e.HealthCheck = domain.HealthCheckTCP
+		}
+		if !explicitHealthPath && e.HealthCheck != domain.HealthCheckTCP {
+			defStr(&e.HealthPath, "/health")
+		}
 	}
 	defStr(&e.ContainerPrefix, domain.DefaultContainerPrefix)
 	if !explicitStop && e.StopTimeoutS == 0 {
@@ -142,7 +147,8 @@ func ParseEngineJSON(key string, raw json.RawMessage) (*EngineConfig, error) {
 	}
 	_, hasStop := rawMap["stop_timeout_s"]
 	_, hasHealth := rawMap["health_timeout_min"]
-	applyEngineDefaults(key, &e, hasStop, hasHealth)
+	_, hasHealthPath := rawMap["health_path"]
+	applyEngineDefaults(key, &e, hasStop, hasHealth, hasHealthPath)
 	return &e, nil
 }
 

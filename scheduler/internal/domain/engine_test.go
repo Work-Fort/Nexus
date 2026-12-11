@@ -3,6 +3,7 @@ package domain_test
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -250,4 +251,78 @@ func TestEngineJobIsMainLaneOnly(t *testing.T) {
 	if err == nil {
 		t.Error("a background job asked for an engine")
 	}
+}
+
+func TestEngineHostNetworkAndTCPHealth(t *testing.T) {
+	t.Run("network host without publish", func(t *testing.T) {
+		e := testkit.Engine()
+		e.Network = "host"
+		e.Publish = nil
+		if err := e.Validate(); err != nil {
+			t.Fatalf("expected valid host network engine: %v", err)
+		}
+		if !e.UsesHostNetwork() {
+			t.Fatal("expected UsesHostNetwork() == true")
+		}
+		argv, err := domain.BuildEngineArgv(e, domain.ServerSpec{Engine: e.Name, ImageTag: "v1"}, "job-1")
+		if err != nil {
+			t.Fatalf("BuildEngineArgv: %v", err)
+		}
+		joined := strings.Join(argv, " ")
+		if !strings.Contains(joined, "--network host") {
+			t.Fatalf("expected --network host in argv: %v", argv)
+		}
+		if slices.Contains(argv, "-p") {
+			t.Fatalf("expected no -p flag in host network argv: %v", argv)
+		}
+	})
+
+	t.Run("extra_run_args --network=host and --network host", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--network=host"},
+			{"--network", "host"},
+			{"--net=host"},
+			{"--net", "host"},
+		} {
+			e := testkit.Engine()
+			e.ExtraRunArgs = args
+			e.Publish = nil
+			if err := e.Validate(); err != nil {
+				t.Fatalf("%v: Validate failed: %v", args, err)
+			}
+			argv, err := domain.BuildEngineArgv(e, domain.ServerSpec{Engine: e.Name, ImageTag: "v1"}, "job-2")
+			if err != nil {
+				t.Fatalf("%v: BuildEngineArgv failed: %v", args, err)
+			}
+			if slices.Contains(argv, "-p") {
+				t.Fatalf("%v: expected no -p flag in argv: %v", args, argv)
+			}
+		}
+	})
+
+	t.Run("host network rejects non-empty publish", func(t *testing.T) {
+		e := testkit.Engine()
+		e.Network = "host"
+		if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "publish") {
+			t.Fatalf("expected publish error on host network, got %v", err)
+		}
+	})
+
+	t.Run("health_check tcp on ordinary engine", func(t *testing.T) {
+		e := testkit.Engine()
+		e.HealthCheck = domain.HealthCheckTCP
+		e.HealthPath = ""
+		e.HealthPort = 50052
+		if err := e.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		if !e.UsesTCPHealth() || e.EffectiveHealthPort() != 50052 {
+			t.Fatalf("UsesTCPHealth=%v port=%d", e.UsesTCPHealth(), e.EffectiveHealthPort())
+		}
+
+		e.HealthPath = "/health"
+		if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "health_path") {
+			t.Fatalf("expected health_path error with health_check tcp, got %v", err)
+		}
+	})
 }

@@ -146,3 +146,52 @@ func TestBothRolesInfo(t *testing.T) {
 		}
 	}
 }
+
+func TestHostNetworkAndTCPHealthConfig(t *testing.T) {
+	yamlDoc := `engines:
+  rdma_vllm:
+    models_root_host: /models
+    image_name: localhost/vllm
+    container_port: 8000
+    network: host
+    publish: []
+    devices: ["/dev/infiniband"]
+  rpc_tp2:
+    models_root_host: /models
+    image_name: localhost/rpc
+    container_port: 50052
+    extra_run_args: ["--network=host"]
+    publish: []
+    health_path: ""
+`
+	c := load(t, yamlDoc)
+	cfg := yieldCfg(nil, 3)
+	cfg.Engines = c.Engines
+	if err := cfg.Validate("config.yaml"); err != nil {
+		t.Fatalf("YAML validate failed: %v", err)
+	}
+	vllm := c.Policy().Engine("rdma-vllm")
+	if vllm == nil || !vllm.UsesHostNetwork() || vllm.HealthPath != "/health" || vllm.UsesTCPHealth() {
+		t.Fatalf("unexpected rdma-vllm settings: %+v", vllm)
+	}
+	rpc := c.Policy().Engine("rpc-tp2")
+	if rpc == nil || !rpc.UsesHostNetwork() || rpc.HealthPath != "" || !rpc.UsesTCPHealth() {
+		t.Fatalf("unexpected rpc-tp2 settings: %+v", rpc)
+	}
+
+	// Verify ParseEngineJSON handles PUT /v1/config/engines payloads consistently.
+	for _, raw := range []string{
+		`{"image_name":"localhost/vllm","models_root_host":"/models","container_port":8000,"network":"host","publish":[]}`,
+		`{"image_name":"localhost/vllm","models_root_host":"/models","container_port":8000,"extra_run_args":["--network=host"],"publish":[]}`,
+		`{"image_name":"localhost/rpc","models_root_host":"/models","container_port":50052,"network":"host","publish":[],"health_path":""}`,
+		`{"image_name":"localhost/rpc","models_root_host":"/models","container_port":50052,"network":"host","health_check":"tcp"}`,
+	} {
+		e, err := ParseEngineJSON("eng", []byte(raw))
+		if err != nil {
+			t.Fatalf("ParseEngineJSON(%s): %v", raw, err)
+		}
+		if err := e.Settings().Validate(); err != nil {
+			t.Fatalf("Settings.Validate(%s): %v", raw, err)
+		}
+	}
+}

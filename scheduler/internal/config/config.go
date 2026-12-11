@@ -214,9 +214,11 @@ type EngineConfig struct {
 	ContainerPort   int    `koanf:"container_port" json:"container_port,omitempty"`
 	// Publish: the -p arguments; Devices: the --device arguments; ExtraRunArgs: further
 	// arguments of "podman run", one word each.
+	Network      string   `koanf:"network" json:"network,omitempty"`
 	Publish      []string `koanf:"publish" json:"publish,omitempty"`
 	Devices      []string `koanf:"devices" json:"devices,omitempty"`
 	ExtraRunArgs []string `koanf:"extra_run_args" json:"extra_run_args,omitempty"`
+	HealthCheck  string   `koanf:"health_check" json:"health_check,omitempty"`
 	HealthPath   string   `koanf:"health_path" json:"health_path,omitempty"`
 	// HealthTimeoutMin: minutes to wait for the engine's health (1 to 120, default 20).
 	HealthTimeoutMin float64 `koanf:"health_timeout_min" json:"health_timeout_min,omitempty"`
@@ -311,8 +313,8 @@ func (e *EngineConfig) Settings() *domain.EngineSettings {
 		ConfigFile: cfgFile, ConfigBase: base, AllowedConfig: cfgRules, ConfigPathKeys: e.ConfigPathKeys,
 		ModelsMount: e.ModelsMount, ExtraMounts: mounts, Role: e.Role, HealthPort: e.HealthPort, Worker: e.Worker.link(),
 		Unit: e.Unit, ImageName: e.ImageName, ModelsRootHost: Expand(e.ModelsRootHost), ContainerModels: e.ContainerModels,
-		ContainerPort: e.ContainerPort, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
-		HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
+		ContainerPort: e.ContainerPort, Network: e.Network, Publish: e.Publish, Devices: e.Devices, ExtraRunArgs: e.ExtraRunArgs,
+		HealthCheck: e.HealthCheck, HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
 		StopTimeoutS: e.StopTimeoutS, ContainerPrefix: e.ContainerPrefix,
 		AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.ranges(),
 	}
@@ -1544,7 +1546,7 @@ func Load(path string) (*Config, error) {
 			e = &EngineConfig{}
 			c.Engines[key] = e
 		}
-		applyEngineDefaults(key, e, k.Exists("engines."+key+".stop_timeout_s"), k.Exists("engines."+key+".health_timeout_min"))
+		applyEngineDefaults(key, e, k.Exists("engines."+key+".stop_timeout_s"), k.Exists("engines."+key+".health_timeout_min"), k.Exists("engines."+key+".health_path"))
 	}
 	for name, r := range c.Resources {
 		if r == nil {

@@ -64,6 +64,14 @@ func EngineWorkloadSpec(
 		stopTimeout = time.Duration(set.StopTimeoutS) * time.Second
 	}
 
+	var netMode rootdomain.NetworkMode
+	var publish []string
+	if set.UsesHostNetwork() {
+		netMode = rootdomain.NetworkHost
+	} else {
+		publish = append([]string(nil), set.Publish...)
+	}
+
 	spec := rootdomain.WorkloadSpec{
 		ID:        id,
 		Runtime:   rootdomain.RuntimePodman,
@@ -77,7 +85,8 @@ func EngineWorkloadSpec(
 			MemoryBytes: int64(memoryClaimGiB) << 30,
 		},
 		Network: rootdomain.NetworkSpec{
-			Publish: append([]string(nil), set.Publish...),
+			Mode:    netMode,
+			Publish: publish,
 		},
 		Labels:      map[string]string{LabelEngine: set.Name},
 		StopTimeout: stopTimeout,

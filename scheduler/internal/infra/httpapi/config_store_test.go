@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
@@ -84,5 +85,51 @@ func TestConfigStoreHTTPRoutes(t *testing.T) {
 	mux.ServeHTTP(rw, httptest.NewRequest(http.MethodDelete, "/v1/config/tools/missing", nil))
 	if rw.Code != http.StatusNotFound {
 		t.Fatalf("delete missing = %d: %s", rw.Code, rw.Body.String())
+	}
+}
+
+func TestPutConfigEngineHostNetworkAndTCPHealth(t *testing.T) {
+	st, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	svc, _ := service.New(service.Config{Policy: &domain.Policy{}}, service.Deps{
+		Store: st,
+		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
+			for k, raw := range snap.Engines {
+				e, err := config.ParseEngineJSON(k, raw)
+				if err != nil {
+					return err
+				}
+				if err := e.Settings().Validate(); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControl(mux, svc, nil, nil, nil)
+
+	for name, body := range map[string]string{
+		"rdma-http":     `{"image_name":"localhost/vllm","models_root_host":"/models","container_port":8000,"network":"host","publish":[],"devices":["/dev/infiniband"]}`,
+		"rdma-flag":     `{"image_name":"localhost/vllm","models_root_host":"/models","container_port":8000,"extra_run_args":["--network=host"],"publish":[]}`,
+		"tp2-empty":     `{"image_name":"localhost/rpc","models_root_host":"/models","container_port":50052,"network":"host","publish":[],"health_path":""}`,
+		"tp2-tcp-check": `{"image_name":"localhost/rpc","models_root_host":"/models","container_port":50052,"network":"host","health_check":"tcp"}`,
+	} {
+		rw := httptest.NewRecorder()
+		mux.ServeHTTP(rw, httptest.NewRequest(http.MethodPut, "/v1/config/engines/"+name, strings.NewReader(body)))
+		if rw.Code != http.StatusOK {
+			t.Fatalf("PUT /v1/config/engines/%s = %d: %s", name, rw.Code, rw.Body.String())
+		}
+	}
+
+	// Bridged engine without publish still fails validation (422).
+	rw := httptest.NewRecorder()
+	mux.ServeHTTP(rw, httptest.NewRequest(http.MethodPut, "/v1/config/engines/bad-bridge", strings.NewReader(`{"image_name":"localhost/vllm","models_root_host":"/models","container_port":8000,"publish":[]}`)))
+	if rw.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("bridged without publish = %d, want 422: %s", rw.Code, rw.Body.String())
 	}
 }

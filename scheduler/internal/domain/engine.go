@@ -22,6 +22,13 @@ import (
 // configuration names another (see DefaultEngineCommand).
 const EngineLlamaServer = "llama-server"
 
+const (
+	// HealthCheckHTTP polls an HTTP endpoint on the engine for 200 OK readiness.
+	HealthCheckHTTP = "http"
+	// HealthCheckTCP dials a TCP socket on the engine port for readiness.
+	HealthCheckTCP = "tcp"
+)
+
 // DefaultEngineCommand is the command an engine with params "flags" runs after the image
 // unless the configuration says otherwise; {port} is the container port.
 var DefaultEngineCommand = []string{"llama-server", "--host", "0.0.0.0", "--port", "{port}", "--no-webui"}
@@ -48,12 +55,17 @@ type EngineSettings struct {
 	ModelsRootHost  string
 	ContainerModels string
 	ContainerPort   int
-	// Publish: the -p arguments (host:container port mappings), Devices: the --device
-	// arguments, ExtraRunArgs: further arguments of "podman run", each one a word.
+	// Network: optional Podman --network value (e.g. "host" for RDMA/RoCEv2 engines).
+	// Publish: the -p arguments (host:container port mappings; must be empty when using
+	// host network), Devices: the --device arguments, ExtraRunArgs: further arguments of
+	// "podman run", each one a word.
+	Network      string
 	Publish      []string
 	Devices      []string
 	ExtraRunArgs []string
+	// HealthCheck is "" (auto: HTTP unless role worker), "http", or "tcp".
 	// HealthPath is the path that answers 200 when the engine is ready (503 while it loads).
+	HealthCheck   string
 	HealthPath    string
 	HealthTimeout time.Duration
 	// StopTimeoutS: seconds a container gets to stop on SIGTERM before SIGKILL (default 30,
@@ -250,14 +262,22 @@ func (e *EngineSettings) Validate() error {
 		return fmt.Errorf("container_models: an absolute path in the container")
 	case e.ContainerPort < 1 || e.ContainerPort > 65535:
 		return fmt.Errorf("container_port: a port from 1 to 65535")
-	case e.HealthPath == "" && e.IsWorker():
-		// a worker answers a TCP connection
+	case strings.ContainsAny(e.Network, " \t\r\n\x00"):
+		return fmt.Errorf("network: a Podman network name or host without whitespace")
+	case e.HealthCheck != "" && e.HealthCheck != HealthCheckHTTP && e.HealthCheck != HealthCheckTCP:
+		return fmt.Errorf("health_check: leave out, http, or tcp")
+	case e.HealthCheck == HealthCheckTCP && e.HealthPath != "":
+		return fmt.Errorf("health_path: leave empty when health_check is tcp")
+	case e.HealthPath == "" && (e.IsWorker() || e.HealthCheck == HealthCheckTCP):
+		// a worker or tcp-checked engine answers a TCP connection
 	case !strings.HasPrefix(e.HealthPath, "/") || strings.ContainsAny(e.HealthPath, " \x00\n?#"):
 		return fmt.Errorf("health_path: a path that starts with /")
 	case e.HealthTimeout <= 0:
 		return fmt.Errorf("health_timeout_min: a positive number of minutes")
-	case len(e.Publish) == 0:
+	case !e.UsesHostNetwork() && len(e.Publish) == 0:
 		return fmt.Errorf("publish: at least one port mapping such as 127.0.0.1:8080:8080")
+	case e.UsesHostNetwork() && len(e.Publish) > 0:
+		return fmt.Errorf("publish: must be empty when using host network (--network=host)")
 	}
 	for _, list := range [][]string{e.Publish, e.Devices, e.ExtraRunArgs} {
 		for _, w := range list {
@@ -271,8 +291,8 @@ func (e *EngineSettings) Validate() error {
 		return fmt.Errorf("role: left out, or worker")
 	case e.HealthPort < 0 || e.HealthPort > 65535:
 		return fmt.Errorf("health_port: a port from 1 to 65535")
-	case e.HealthPort > 0 && !e.IsWorker():
-		return fmt.Errorf("health_port: only for an engine with role worker")
+	case e.HealthPort > 0 && !e.IsWorker() && !e.UsesTCPHealth() && !e.UsesHostNetwork():
+		return fmt.Errorf("health_port: only for an engine with role worker, health_check tcp, or host network")
 	case e.Worker != nil && e.IsWorker():
 		return fmt.Errorf("worker: an engine with role worker has no worker of its own")
 	}
@@ -407,6 +427,9 @@ func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost stri
 	for _, d := range e.Devices {
 		argv = append(argv, "--device", d)
 	}
+	if netName := strings.TrimSpace(e.Network); netName != "" && !hasPodmanFlag(e.ExtraRunArgs, "--network") && !hasPodmanFlag(e.ExtraRunArgs, "--net") {
+		argv = append(argv, "--network", netName)
+	}
 	argv = append(argv, e.ExtraRunArgs...)
 	if !hasPodmanFlag(e.ExtraRunArgs, "--oom-score-adj") {
 		argv = append(argv, "--oom-score-adj", "500")
@@ -426,8 +449,10 @@ func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost stri
 		}
 		argv = append(argv, "-v", configHost+":"+e.ConfigFile.ContainerPath+":ro")
 	}
-	for _, p := range e.Publish {
-		argv = append(argv, "-p", p)
+	if !e.UsesHostNetwork() {
+		for _, p := range e.Publish {
+			argv = append(argv, "-p", p)
+		}
 	}
 	argv = append(argv, e.ImageName+":"+s.ImageTag)
 	return append(argv, EngineCommand(e, s)...), nil
@@ -460,6 +485,49 @@ func hasPodmanFlag(args []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// UsesHostNetwork reports whether the engine runs on the host network namespace.
+func (e *EngineSettings) UsesHostNetwork() bool {
+	if e == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(e.Network), "host") {
+		return true
+	}
+	return extraRunArgsHasHostNetwork(e.ExtraRunArgs)
+}
+
+func extraRunArgsHasHostNetwork(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--network=host" || a == "--net=host" {
+			return true
+		}
+		if (a == "--network" || a == "--net") && i+1 < len(args) && args[i+1] == "host" {
+			return true
+		}
+	}
+	return false
+}
+
+// UsesTCPHealth reports whether engine readiness is probed with a TCP dial instead of HTTP GET.
+func (e *EngineSettings) UsesTCPHealth() bool {
+	if e == nil {
+		return false
+	}
+	return e.HealthCheck == HealthCheckTCP || (e.IsWorker() && e.HealthPath == "")
+}
+
+// EffectiveHealthPort returns the port used for engine health checks (HealthPort, or ContainerPort).
+func (e *EngineSettings) EffectiveHealthPort() int {
+	if e == nil {
+		return 0
+	}
+	if e.HealthPort > 0 {
+		return e.HealthPort
+	}
+	return e.ContainerPort
 }
 
 // parseEngineServer reads a server block that names an engine. With a nil policy only the
