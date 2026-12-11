@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -211,5 +213,41 @@ cluster:
 	badPeerRole := strings.Replace(doc, "role: witness", "role: observer", 1)
 	if err := validCfg(load(t, badPeerRole)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "peers.list[2].role") {
 		t.Fatalf("expected peers.list[2].role error, got %v", err)
+	}
+}
+
+func TestAuthConfigValidation(t *testing.T) {
+	polPath := filepath.Join(t.TempDir(), "policy.hujson")
+	if err := os.WriteFile(polPath, []byte(`{"acls":[{"action":"allow","src":["*"],"methods":["GET"],"paths":["*"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := `
+machine:
+  name: auth-box
+tools:
+  some_tool:
+    argv: [python3]
+auth:
+  oidc:
+    enabled: true
+    issuer_url: "https://idp.example.com"
+    audience: "nexus"
+  mtls:
+    enabled: true
+    ca_file: "/tmp/ca.pem"
+    cert_file: "/tmp/cert.pem"
+    key_file: "/tmp/key.pem"
+  policy_file: "` + polPath + `"
+`
+	if err := validCfg(load(t, doc)).Validate("config.yaml"); err != nil {
+		t.Fatalf("valid auth config: %v", err)
+	}
+	badOIDC := strings.Replace(doc, `audience: "nexus"`, `audience: ""`, 1)
+	if err := validCfg(load(t, badOIDC)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "auth.oidc.audience") {
+		t.Fatalf("expected auth.oidc.audience error, got %v", err)
+	}
+	badMTLS := strings.Replace(doc, `ca_file: "/tmp/ca.pem"`, `ca_file: ""`, 1)
+	if err := validCfg(load(t, badMTLS)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "auth.mtls") {
+		t.Fatalf("expected auth.mtls error, got %v", err)
 	}
 }

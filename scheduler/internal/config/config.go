@@ -23,6 +23,7 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
@@ -615,6 +616,36 @@ type Config struct {
 	RDMA *RDMAConfig `koanf:"rdma"`
 	// Storage configures live btrfs send/receive replication and shared NFSv4 mounts.
 	Storage *StorageConfig `koanf:"storage"`
+	// Auth configures generic OIDC bearer auth, mTLS peer auth, and HuJSON ACL policy.
+	Auth *AuthConfig `koanf:"auth"`
+}
+
+// AuthOIDCConfig configures OpenID Connect JWT verification for API callers.
+type AuthOIDCConfig struct {
+	Enabled      bool   `koanf:"enabled"`
+	IssuerURL    string `koanf:"issuer_url"`
+	Audience     string `koanf:"audience"`
+	GroupsClaim  string `koanf:"groups_claim"`
+	SubjectClaim string `koanf:"subject_claim"`
+}
+
+// AuthMTLSConfig configures TLS 1.3 mutual authentication for peers and clients.
+type AuthMTLSConfig struct {
+	Enabled           bool     `koanf:"enabled"`
+	CAFile            string   `koanf:"ca_file"`
+	CertFile          string   `koanf:"cert_file"`
+	KeyFile           string   `koanf:"key_file"`
+	RequireClientCert bool     `koanf:"require_client_cert"`
+	AllowedPeers      []string `koanf:"allowed_peers"`
+}
+
+// AuthConfig configures API and cluster peer authentication and HuJSON ACL policy.
+type AuthConfig struct {
+	OIDC          *AuthOIDCConfig `koanf:"oidc"`
+	MTLS          *AuthMTLSConfig `koanf:"mtls"`
+	PolicyFile    string          `koanf:"policy_file"`
+	AllowLoopback *bool           `koanf:"allow_loopback"`
+	ExemptPaths   []string        `koanf:"exempt_paths"`
 }
 
 // ConsensusPeerConfig defines one Raft peer in cluster.consensus.peers.
@@ -1899,6 +1930,9 @@ func (c *Config) Validate(path string) error {
 	if err := c.validatePeers(); err != nil {
 		return err
 	}
+	if err := c.validateAuth(); err != nil {
+		return err
+	}
 	for _, pat := range c.Limits.EnvironmentNames {
 		if !domain.ValidEnvironmentPattern(pat) {
 			return errors.New("config: limits.environment_names: each must be a regular expression (it is anchored with ^(?: and )$)")
@@ -2471,6 +2505,31 @@ func (c *Config) validateOutputs() error {
 		return errors.New("config: outputs.max_followers: a number from 1 to 32")
 	case o.FollowIdleSeconds < 0 || (o.FollowIdleSeconds != 0 && o.FollowIdleSeconds < 5) || o.FollowIdleSeconds > 3600:
 		return errors.New("config: outputs.follow_idle_seconds: a number from 5 to 3600")
+	}
+	return nil
+}
+
+func (c *Config) validateAuth() error {
+	if c.Auth == nil {
+		return nil
+	}
+	if c.Auth.OIDC != nil && c.Auth.OIDC.Enabled {
+		if strings.TrimSpace(c.Auth.OIDC.IssuerURL) == "" {
+			return errors.New("config: auth.oidc.issuer_url is required when oidc is enabled")
+		}
+		if strings.TrimSpace(c.Auth.OIDC.Audience) == "" {
+			return errors.New("config: auth.oidc.audience is required when oidc is enabled")
+		}
+	}
+	if c.Auth.MTLS != nil && c.Auth.MTLS.Enabled {
+		if strings.TrimSpace(c.Auth.MTLS.CAFile) == "" || strings.TrimSpace(c.Auth.MTLS.CertFile) == "" || strings.TrimSpace(c.Auth.MTLS.KeyFile) == "" {
+			return errors.New("config: auth.mtls requires ca_file, cert_file, and key_file")
+		}
+	}
+	if strings.TrimSpace(c.Auth.PolicyFile) != "" {
+		if _, err := auth.LoadPolicyFile(c.Auth.PolicyFile); err != nil {
+			return fmt.Errorf("config: auth.policy_file: %w", err)
+		}
 	}
 	return nil
 }

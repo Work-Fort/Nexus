@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 )
 
@@ -77,17 +79,38 @@ func parsePeers(raw string) ([]consensus.PeerConfig, error) {
 }
 
 func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.Handler, error) {
+	node, handler, _, err := newWitnessServerWithTLS(id, dataDir, peersRaw, auth.MTLSConfig{})
+	return node, handler, err
+}
+
+func newWitnessServerWithTLS(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfig) (*consensus.RaftNode, http.Handler, *tls.Config, error) {
 	peers, err := parsePeers(peersRaw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var dbPath string
 	if dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
-			return nil, nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
+			return nil, nil, nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
 		}
 		dbPath = filepath.Join(dataDir, "raft-witness.db")
 	}
+
+	var serverTLS *tls.Config
+	httpTr := &http.Transport{}
+	if tlsCfg.Enabled {
+		st, err := auth.ServerTLSConfig(tlsCfg)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("init witness server tls: %w", err)
+		}
+		ct, err := auth.ClientTLSConfig(tlsCfg)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("init witness client tls: %w", err)
+		}
+		serverTLS = st
+		httpTr.TLSClientConfig = ct
+	}
+
 	node, err := consensus.NewRaftNode(consensus.RaftConfig{
 		ID:            id,
 		Role:          consensus.RoleWitness,
@@ -97,14 +120,14 @@ func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.H
 		Transport: &consensus.HTTPTransport{
 			Client: &http.Client{
 				Timeout:   5 * time.Second,
-				Transport: &http.Transport{},
+				Transport: httpTr,
 			},
 		},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return node, node.Handler(), nil
+	return node, node.Handler(), serverTLS, nil
 }
 
 func main() {
@@ -113,6 +136,9 @@ func main() {
 	dataDir := flag.String("data-dir", envOr("NEXUS_WITNESS_DATA_DIR", "/var/lib/nexus-witness"), "Raft state directory (env: NEXUS_WITNESS_DATA_DIR)")
 	peersRaw := flag.String("peers", envOr("NEXUS_WITNESS_PEERS", ""), "Comma-separated id=http://host:port[=role] entries (env: NEXUS_WITNESS_PEERS)")
 	tickMS := flag.Int("tick-ms", envIntOr("NEXUS_WITNESS_TICK_MS", 100), "Raft tick interval in milliseconds (env: NEXUS_WITNESS_TICK_MS)")
+	tlsCA := flag.String("tls-ca", envOr("NEXUS_WITNESS_TLS_CA", ""), "mTLS CA certificate path (env: NEXUS_WITNESS_TLS_CA)")
+	tlsCert := flag.String("tls-cert", envOr("NEXUS_WITNESS_TLS_CERT", ""), "mTLS server/client certificate path (env: NEXUS_WITNESS_TLS_CERT)")
+	tlsKey := flag.String("tls-key", envOr("NEXUS_WITNESS_TLS_KEY", ""), "mTLS private key path (env: NEXUS_WITNESS_TLS_KEY)")
 	showVersion := flag.Bool("version", false, "Print nexus-witness version and exit")
 	flag.Parse()
 
@@ -124,8 +150,19 @@ func main() {
 		*tickMS = 100
 	}
 
+	var tlsCfg auth.MTLSConfig
+	if *tlsCA != "" || *tlsCert != "" || *tlsKey != "" {
+		tlsCfg = auth.MTLSConfig{
+			Enabled:           true,
+			CAFile:            *tlsCA,
+			CertFile:          *tlsCert,
+			KeyFile:           *tlsKey,
+			RequireClientCert: true,
+		}
+	}
+
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	node, handler, err := newWitnessServer(*id, *dataDir, *peersRaw)
+	node, handler, serverTLS, err := newWitnessServerWithTLS(*id, *dataDir, *peersRaw, tlsCfg)
 	if err != nil {
 		log.Error("init nexus-witness", "err", err)
 		os.Exit(1)
@@ -135,6 +172,7 @@ func main() {
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           handler,
+		TLSConfig:         serverTLS,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -161,9 +199,15 @@ func main() {
 		_ = srv.Shutdown(shCtx)
 	}()
 
-	log.Info("starting nexus-witness", "version", Version, "id", *id, "listen", *listen, "role", consensus.RoleWitness, "tick_ms", *tickMS)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Error("nexus-witness server failed", "err", err)
+	log.Info("starting nexus-witness", "version", Version, "id", *id, "listen", *listen, "role", consensus.RoleWitness, "tick_ms", *tickMS, "mtls", tlsCfg.Enabled)
+	var listenErr error
+	if serverTLS != nil {
+		listenErr = srv.ListenAndServeTLS("", "")
+	} else {
+		listenErr = srv.ListenAndServe()
+	}
+	if listenErr != nil && !errors.Is(listenErr, http.ErrServerClosed) {
+		log.Error("nexus-witness server failed", "err", listenErr)
 		os.Exit(1)
 	}
 }

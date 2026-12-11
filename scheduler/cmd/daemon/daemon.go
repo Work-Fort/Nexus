@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,6 +21,7 @@ import (
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/caches"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
@@ -112,8 +114,15 @@ func bindTCP(addr string) (net.Listener, error) { return net.Listen("tcp", addr)
 // serveAll serves srv on every listener. The channel receives each Serve's return.
 func serveAll(srv *http.Server, lns []net.Listener) <-chan error {
 	errs := make(chan error, len(lns))
+	useTLS := srv.TLSConfig != nil
 	for _, ln := range lns {
-		go func() { errs <- srv.Serve(ln) }()
+		go func(l net.Listener) {
+			if useTLS {
+				errs <- srv.ServeTLS(l, "", "")
+			} else {
+				errs <- srv.Serve(l)
+			}
+		}(ln)
 	}
 	return errs
 }
@@ -326,10 +335,15 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		steps = cr
 	}
 
+	authMW, srvTLS, cliTLS, err := initAuth(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
 	var onLeadMu sync.RWMutex
 	var onLeadSvc func(bool)
 	gossip := consensus.NewObservationalStore()
-	raftNode, vipMgr, err := initConsensus(cfg, log, func(isLeader bool) {
+	raftNode, vipMgr, err := initConsensus(cfg, log, cliTLS, func(isLeader bool) {
 		onLeadMu.RLock()
 		fn := onLeadSvc
 		onLeadMu.RUnlock()
@@ -461,8 +475,13 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil {
 		return err
 	}
+	handler := httpapi.ClusterReads(mux, svc)
+	if authMW != nil {
+		handler = authMW(handler)
+	}
 	srv := &http.Server{
-		Handler:           httpapi.WithMiddleware(httpapi.ClusterReads(mux, svc), log),
+		Handler:           httpapi.WithMiddleware(handler, log),
+		TLSConfig:         srvTLS,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -719,7 +738,71 @@ func runConsensusTick(ctx context.Context, rn *consensus.RaftNode, interval time
 	}
 }
 
-func initConsensus(cfg *config.Config, log *slog.Logger, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {
+func initAuth(ctx context.Context, cfg *config.Config) (
+	mw func(http.Handler) http.Handler,
+	srvTLS *tls.Config,
+	cliTLS *tls.Config,
+	err error,
+) {
+	if cfg.Auth == nil {
+		return nil, nil, nil, nil
+	}
+	allowLoopback := true
+	if cfg.Auth.AllowLoopback != nil {
+		allowLoopback = *cfg.Auth.AllowLoopback
+	}
+	var oidcVerifier *auth.OIDCVerifier
+	if cfg.Auth.OIDC != nil && cfg.Auth.OIDC.Enabled {
+		oidcVerifier, err = auth.NewOIDCVerifier(ctx, auth.OIDCConfig{
+			Enabled:      true,
+			IssuerURL:    cfg.Auth.OIDC.IssuerURL,
+			Audience:     cfg.Auth.OIDC.Audience,
+			GroupsClaim:  cfg.Auth.OIDC.GroupsClaim,
+			SubjectClaim: cfg.Auth.OIDC.SubjectClaim,
+		})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("init auth oidc: %w", err)
+		}
+	}
+	var mtlsCfg auth.MTLSConfig
+	if cfg.Auth.MTLS != nil && cfg.Auth.MTLS.Enabled {
+		mtlsCfg = auth.MTLSConfig{
+			Enabled:           true,
+			CAFile:            cfg.Auth.MTLS.CAFile,
+			CertFile:          cfg.Auth.MTLS.CertFile,
+			KeyFile:           cfg.Auth.MTLS.KeyFile,
+			RequireClientCert: cfg.Auth.MTLS.RequireClientCert,
+			AllowedPeers:      append([]string(nil), cfg.Auth.MTLS.AllowedPeers...),
+		}
+		srvTLS, err = auth.ServerTLSConfig(mtlsCfg)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("init auth server tls: %w", err)
+		}
+		cliTLS, err = auth.ClientTLSConfig(mtlsCfg)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("init auth client tls: %w", err)
+		}
+	}
+	var policyEngine *auth.PolicyEngine
+	if strings.TrimSpace(cfg.Auth.PolicyFile) != "" {
+		policyEngine, err = auth.LoadPolicyFile(cfg.Auth.PolicyFile)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("init auth policy: %w", err)
+		}
+	}
+	mwCfg := auth.MiddlewareConfig{
+		OIDC:          oidcVerifier,
+		MTLS:          mtlsCfg,
+		Policy:        policyEngine,
+		AllowLoopback: allowLoopback,
+		ExemptPaths:   cfg.Auth.ExemptPaths,
+	}
+	return func(next http.Handler) http.Handler {
+		return auth.Middleware(mwCfg, next)
+	}, srvTLS, cliTLS, nil
+}
+
+func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {
 	if cfg.Cluster == nil || cfg.Cluster.Consensus == nil || !cfg.Cluster.Consensus.Enabled {
 		return nil, nil, nil
 	}
@@ -781,12 +864,24 @@ func initConsensus(cfg *config.Config, log *slog.Logger, extraOnLead func(bool))
 		}
 	}
 
+	var raftTransport consensus.RaftTransport = &consensus.HTTPTransport{}
+	if clientTLS != nil {
+		raftTransport = &consensus.HTTPTransport{
+			Client: &http.Client{
+				Timeout: 5 * time.Second,
+				Transport: &http.Transport{
+					TLSClientConfig: clientTLS,
+				},
+			},
+		}
+	}
+
 	rn, err := consensus.NewRaftNode(consensus.RaftConfig{
 		ID:                 nodeID,
 		Role:               role,
 		Peers:              peers,
 		DBPath:             dbPath,
-		Transport:          &consensus.HTTPTransport{},
+		Transport:          raftTransport,
 		UseClusterFSM:      true,
 		OnLeadershipChange: onLead,
 	})
