@@ -13,6 +13,8 @@
 /nexus-cni-exec
 /nexus-quota
 /nexus-dns
+/nexus-nft
+/nexus-btrfs
 /nexus-amdgpu-clocks
 
 /desktop/build/
