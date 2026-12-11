@@ -5,6 +5,7 @@ import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, readOnly, 
 import { switchMachine, viewing } from "./machine";
 import { Machines } from "./Machines";
 import { ClusterVMs } from "./ClusterVMs";
+import { Networks } from "./Networks";
 import { Main } from "./Main";
 import { JobView } from "./JobView";
 import { Submit } from "./Submit";
@@ -64,6 +65,9 @@ export function App(props: { embedded?: boolean } = {}) {
             </a>
             <a href="#/cluster" data-action="cluster" aria-current={route() === "#/cluster" ? "page" : undefined}>
               Cluster & VMs
+            </a>
+            <a href="#/networks" data-action="networks" aria-current={route() === "#/networks" ? "page" : undefined}>
+              Networks
             </a>
             <Show when={machines().length > 0}>
               <a href="#/machines" data-action="machines" aria-current={route() === "#/machines" ? "page" : undefined}>
@@ -195,6 +199,9 @@ export function App(props: { embedded?: boolean } = {}) {
           </Match>
           <Match when={route() === "#/cluster"}>
             <ClusterVMs />
+          </Match>
+          <Match when={route() === "#/networks"}>
+            <Networks />
           </Match>
           <Match when={route() === "#/usage"}>
             <Usage />

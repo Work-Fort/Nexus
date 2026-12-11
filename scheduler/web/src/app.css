@@ -2244,3 +2244,45 @@ void-textarea,
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
 }
+
+/* ---------- forms & interactive subpanels ---------- */
+
+.ls-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: var(--void-space-3);
+  align-items: end;
+}
+
+.ls-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-form-field input,
+.ls-form-field select,
+.ls-actions-inline input,
+.ls-actions-inline select {
+  font: inherit;
+  font-size: var(--void-text-sm);
+  padding: var(--void-space-1) var(--void-space-2);
+  color: var(--void-color-text);
+  background: var(--void-color-bg);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-sm, 4px);
+}
+
+.ls-subpanel {
+  padding: var(--void-space-3);
+  border-top: 1px solid var(--void-color-border);
+  border-bottom: 1px solid var(--void-color-border);
+  background: var(--void-color-surface-subtle, transparent);
+}
+
+.ls-actions-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+}

@@ -1169,6 +1169,7 @@ export interface NFSMountStatus {
 
 export interface VMItem {
   id: string;
+  node_id?: string;
   name: string;
   tags: string[];
   state: string;
@@ -1176,7 +1177,96 @@ export interface VMItem {
   runtime: string;
   ip: string;
   gateway: string;
+  network_id?: string;
+  root_size?: string;
+  restart_policy?: string;
+  restart_strategy?: string;
+  init?: boolean;
   created_at: string;
+}
+
+export interface CreateVMInput {
+  name: string;
+  image?: string;
+  runtime?: string;
+  network_id?: string;
+  root_size?: string;
+  restart_policy?: string;
+  restart_strategy?: string;
+  init?: boolean;
+  tags?: string[];
+}
+
+export interface VMSnapshotItem {
+  id: string;
+  vm_id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface DriveItem {
+  id: string;
+  node_id?: string;
+  name: string;
+  size_bytes: number;
+  mount_path: string;
+  vm_id?: string;
+  created_at: string;
+}
+
+export interface FirewallRuleItem {
+  id?: string;
+  direction: "ingress" | "egress";
+  action: "allow" | "deny";
+  protocol: "any" | "tcp" | "udp" | "icmp";
+  port?: number;
+  port_end?: number;
+  cidr?: string;
+  target_net_id?: string;
+  priority?: number;
+  description?: string;
+}
+
+export interface VirtualNetworkItem {
+  id: string;
+  node_id?: string;
+  name: string;
+  cidr: string;
+  gateway: string;
+  bridge_name: string;
+  isolation: "none" | "vpc" | "strict";
+  vpn_expose: boolean;
+  firewall_rules: FirewallRuleItem[];
+  created_at: string;
+}
+
+export interface VPNStatusItem {
+  provider: string;
+  connected: boolean;
+  interface?: string;
+  node_ip?: string;
+  advertised_routes?: string[];
+  detail?: string;
+}
+
+export interface ClusterNodeRecord {
+  id: string;
+  raft_id?: number;
+  addr?: string;
+  role: "voter" | "witness" | "non_voter";
+  ephemeral?: boolean;
+  labels?: Record<string, string>;
+  taints?: string[];
+  cordoned?: boolean;
+  draining?: boolean;
+  updated_at?: number;
+}
+
+export interface ClusterStateSnapshot {
+  nodes?: ClusterNodeRecord[];
+  vms?: { id: string; node_id: string; name: string; state: string; ip?: string; network_id?: string }[];
+  drives?: { id: string; node_id: string; name: string; size_bytes: number; mount_path?: string; vm_id?: string }[];
+  networks?: { id: string; node_id: string; name: string; cidr: string; bridge_name: string; isolation: string; vpn_expose?: boolean }[];
 }
 
 export const api = {
@@ -1237,7 +1327,43 @@ export const api = {
   nodeAway: () => call<NodeStatusSnapshot>("POST", "/v1/node/away"),
   nodeBack: () => call<NodeStatusSnapshot>("POST", "/v1/node/back"),
   nodeCordon: (cordoned: boolean) => call<NodeScheduleState>("POST", "/v1/node/cordon", JSON.stringify({ cordoned })),
+  nodeDrain: () => call<unknown>("POST", "/v1/node/drain", "{}"),
   consensus: () => call<ConsensusStatus>("GET", "/v1/cluster/consensus"),
+  clusterState: () => call<ClusterStateSnapshot>("GET", "/v1/cluster/state"),
+  addClusterMember: (req: { id: string; addr: string; role: string }) =>
+    call<{ members: unknown[] }>("POST", "/v1/cluster/members", JSON.stringify(req)),
+  removeClusterMember: (id: string) =>
+    call<{ members: unknown[] }>("DELETE", `/v1/cluster/members/${encodeURIComponent(id)}`),
   nfsStatus: () => call<{ mounts: NFSMountStatus[] }>("GET", "/v1/storage/nfs"),
+  nfsMount: (name: string) => call<{ mounts: NFSMountStatus[] }>("POST", "/v1/storage/nfs/mount", JSON.stringify({ name })),
+  nfsUnmount: (name: string) => call<unknown>("POST", "/v1/storage/nfs/unmount", JSON.stringify({ name })),
   vms: () => call<VMItem[]>("GET", "/v1/vms"),
+  createVM: (req: CreateVMInput) => call<VMItem>("POST", "/v1/vms", JSON.stringify(req)),
+  startVM: (id: string) => call<unknown>("POST", `/v1/vms/${encodeURIComponent(id)}/start`),
+  stopVM: (id: string) => call<unknown>("POST", `/v1/vms/${encodeURIComponent(id)}/stop`),
+  deleteVM: (id: string) => call<unknown>("DELETE", `/v1/vms/${encodeURIComponent(id)}`),
+  vmSnapshots: (vmId: string) => call<VMSnapshotItem[]>("GET", `/v1/vms/${encodeURIComponent(vmId)}/snapshots`),
+  createVMSnapshot: (vmId: string, name: string) =>
+    call<VMSnapshotItem>("POST", `/v1/vms/${encodeURIComponent(vmId)}/snapshots`, JSON.stringify({ name })),
+  restoreVMSnapshot: (vmId: string, snap: string) =>
+    call<unknown>("POST", `/v1/vms/${encodeURIComponent(vmId)}/snapshots/${encodeURIComponent(snap)}/restore`),
+  deleteVMSnapshot: (vmId: string, snap: string) =>
+    call<unknown>("DELETE", `/v1/vms/${encodeURIComponent(vmId)}/snapshots/${encodeURIComponent(snap)}`),
+  drives: () => call<DriveItem[]>("GET", "/v1/drives"),
+  createDrive: (req: { name: string; size: string; mount_path: string }) =>
+    call<DriveItem>("POST", "/v1/drives", JSON.stringify(req)),
+  deleteDrive: (id: string) => call<unknown>("DELETE", `/v1/drives/${encodeURIComponent(id)}`),
+  attachDrive: (id: string, vmId: string) =>
+    call<unknown>("POST", `/v1/drives/${encodeURIComponent(id)}/attach`, JSON.stringify({ vm_id: vmId })),
+  detachDrive: (id: string) => call<unknown>("POST", `/v1/drives/${encodeURIComponent(id)}/detach`),
+  cloneDrive: (req: { source_volume_ref: string; name: string; mount_path?: string }) =>
+    call<DriveItem>("POST", "/v1/drives/clone", JSON.stringify(req)),
+  networks: () => call<VirtualNetworkItem[]>("GET", "/v1/networks"),
+  createNetwork: (req: { name: string; cidr: string; bridge_name?: string; isolation?: string; vpn_expose?: boolean }) =>
+    call<VirtualNetworkItem>("POST", "/v1/networks", JSON.stringify(req)),
+  updateNetworkPolicy: (id: string, req: { isolation: string; vpn_expose: boolean; firewall_rules: FirewallRuleItem[] }) =>
+    call<VirtualNetworkItem>("PUT", `/v1/networks/${encodeURIComponent(id)}/policy`, JSON.stringify(req)),
+  deleteNetwork: (id: string) => call<unknown>("DELETE", `/v1/networks/${encodeURIComponent(id)}`),
+  resetNetwork: () => call<unknown>("POST", "/v1/network/reset"),
+  vpnStatus: () => call<VPNStatusItem>("GET", "/v1/vpn/status"),
 };
