@@ -7,7 +7,13 @@ pkgdesc='VM lifecycle daemon for containerd and Kata Containers, and a cluster j
 arch=('x86_64' 'aarch64')
 url='https://github.com/Work-Fort/Nexus'
 license=('Apache-2.0')
-depends=('containerd' 'cni-plugins-bin' 'coredns' 'kata-all-bin')
+depends=()
+optdepends=(
+  'containerd: required when vm-enabled is true'
+  'cni-plugins-bin: required for VM networking when vm-enabled is true'
+  'coredns: required for VM DNS when vm-enabled is true'
+  'kata-all-bin: required for Kata microVMs when vm-enabled is true'
+)
 makedepends=('go' 'nodejs' 'pnpm')
 install=nexus-virt.install
 backup=('etc/kata-containers/configuration.toml')
