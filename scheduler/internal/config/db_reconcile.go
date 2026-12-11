@@ -307,6 +307,28 @@ func overlayDBSections(ctx context.Context, store domain.ConfigStore, cfg *Confi
 		overlaid = append(overlaid, domain.ConfigSectionListen)
 	}
 
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionMemory); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		var mem MemoryConfig
+		if err := json.Unmarshal(raw, &mem); err != nil {
+			return nil, false, false, fmt.Errorf("config db memory: %w", err)
+		}
+		cfg.Memory = &mem
+		overlaid = append(overlaid, domain.ConfigSectionMemory)
+	}
+
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionBuilds); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		var builds BuildsConfig
+		if err := json.Unmarshal(raw, &builds); err != nil {
+			return nil, false, false, fmt.Errorf("config db builds: %w", err)
+		}
+		cfg.Builds = &builds
+		overlaid = append(overlaid, domain.ConfigSectionBuilds)
+	}
+
 	return overlaid, hasDBTools, hasDBEngines, nil
 }
 
@@ -352,6 +374,8 @@ func ReconcileDB(ctx context.Context, store domain.ConfigStore, cfg *Config, log
 	hasDBLinks := false
 	hasDBBaseline := false
 	hasDBGpu := false
+	hasDBMemory := false
+	hasDBBuilds := false
 	for _, s := range overlaid {
 		switch s {
 		case domain.ConfigSectionClusterLinks:
@@ -360,7 +384,33 @@ func ReconcileDB(ctx context.Context, store domain.ConfigStore, cfg *Config, log
 			hasDBBaseline = true
 		case domain.ConfigSectionGPUClocks:
 			hasDBGpu = true
+		case domain.ConfigSectionMemory:
+			hasDBMemory = true
+		case domain.ConfigSectionBuilds:
+			hasDBBuilds = true
 		}
+	}
+
+	if !hasDBMemory && cfg.Memory != nil {
+		b, err := json.Marshal(cfg.Memory)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := store.PutConfigSection(ctx, domain.ConfigSectionMemory, b); err != nil {
+			return nil, nil, err
+		}
+		seeded = append(seeded, domain.ConfigSectionMemory)
+	}
+
+	if !hasDBBuilds && cfg.Builds != nil {
+		b, err := json.Marshal(cfg.Builds)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := store.PutConfigSection(ctx, domain.ConfigSectionBuilds, b); err != nil {
+			return nil, nil, err
+		}
+		seeded = append(seeded, domain.ConfigSectionBuilds)
 	}
 
 	if !hasDBLinks && cfg.Cluster != nil && len(cfg.Cluster.Links) > 0 {
@@ -481,6 +531,20 @@ func ValidateSnapshot(bootstrap *Config, snap domain.DBConfigSnapshot) error {
 			copyCfg.Listen = listen
 		}
 	}
+	if len(snap.Memory) > 0 {
+		var mem MemoryConfig
+		if err := json.Unmarshal(snap.Memory, &mem); err != nil {
+			return fmt.Errorf("memory: %w", err)
+		}
+		copyCfg.Memory = &mem
+	}
+	if len(snap.Builds) > 0 {
+		var builds BuildsConfig
+		if err := json.Unmarshal(snap.Builds, &builds); err != nil {
+			return fmt.Errorf("builds: %w", err)
+		}
+		copyCfg.Builds = &builds
+	}
 	if copyCfg.Baseline.Manage == nil && copyCfg.Baseline.UnitSHA256 == "" && copyCfg.Server.BaseURL == "" {
 		managed := false
 		copyCfg.Baseline.Manage = &managed
@@ -571,6 +635,20 @@ func SnapshotFromYAML(data []byte) (domain.DBConfigSnapshot, error) {
 			return domain.DBConfigSnapshot{}, err
 		}
 		snap.GPUClocks = b
+	}
+	if loaded.Memory != nil {
+		b, err := json.Marshal(loaded.Memory)
+		if err != nil {
+			return domain.DBConfigSnapshot{}, err
+		}
+		snap.Memory = b
+	}
+	if loaded.Builds != nil {
+		b, err := json.Marshal(loaded.Builds)
+		if err != nil {
+			return domain.DBConfigSnapshot{}, err
+		}
+		snap.Builds = b
 	}
 	return snap, nil
 }

@@ -115,12 +115,13 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		envJSON = string(b)
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO vms (id, node_id, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
-			dns_servers, dns_search, root_size, restart_policy, restart_strategy, shell,
+		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
+			dns_servers, dns_search, root_size, cores, memory_gib, restart_policy, restart_strategy, shell,
 			init, template_id, script_override, env)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
-		vm.ID, vm.NodeID, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
+		vm.Cores, vm.MemoryGiB,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
 		vm.Init, templateID, scriptOverride, envJSON,
 	)
@@ -498,12 +499,12 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 
 // --- Column lists ---
 
-const vmCols = `id, node_id, name, image, runtime, state, created_at, started_at, stopped_at,
-	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size,
+const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, started_at, stopped_at,
+	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env`
 
-const vmColsPrefixed = `v.id, v.node_id, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
-	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size,
+const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
+	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env`
 
 const driveCols = `id, node_id, name, size_bytes, mount_path, vm_id, created_at`
@@ -541,9 +542,9 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	var envJSON string
 
 	err := s.Scan(
-		&vm.ID, &vm.NodeID, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
+		&vm.ID, &vm.NodeID, &vm.Owner, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
 		&startedAt, &stoppedAt, &vm.IP, &vm.Gateway, &vm.NetNSPath, &vm.NetworkID,
-		&dnsServers, &dnsSearch, &vm.RootSize,
+		&dnsServers, &dnsSearch, &vm.RootSize, &vm.Cores, &vm.MemoryGiB,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON,
 	)

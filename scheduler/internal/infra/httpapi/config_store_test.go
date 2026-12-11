@@ -132,4 +132,22 @@ func TestPutConfigEngineHostNetworkAndTCPHealth(t *testing.T) {
 	if rw.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("bridged without publish = %d, want 422: %s", rw.Code, rw.Body.String())
 	}
+
+	// Put memory + builds sections with container profile fields (image, runtime, volumes).
+	memRW := httptest.NewRecorder()
+	mux.ServeHTTP(memRW, httptest.NewRequest(http.MethodPut, "/v1/config/memory", strings.NewReader(`{"capacity_gib":128,"reserved_gib":16,"pools":{"builds":48}}`)))
+	if memRW.Code != http.StatusOK {
+		t.Fatalf("PUT /v1/config/memory = %d: %s", memRW.Code, memRW.Body.String())
+	}
+	buildsBody := `{"workspace_root":"/dev/shm/nexus-builds","slots":2,"serve_artifacts":true,"profiles":{"rust-build":{"repos":{"app":"https://example.com/repo.git"},"refs":["^main$"],"image":"localhost/rust-builder:1","runtime":"podman","volumes":["/srv/ram:/srv/ram","{workspace}:{workspace}"],"steps":[{"name":"build","argv":["cargo","build"]}],"artifacts":["target/*"],"memory_gib":8}}}`
+	buildsRW := httptest.NewRecorder()
+	mux.ServeHTTP(buildsRW, httptest.NewRequest(http.MethodPut, "/v1/config/builds", strings.NewReader(buildsBody)))
+	if buildsRW.Code != http.StatusOK {
+		t.Fatalf("PUT /v1/config/builds = %d: %s", buildsRW.Code, buildsRW.Body.String())
+	}
+	getBuilds := httptest.NewRecorder()
+	mux.ServeHTTP(getBuilds, httptest.NewRequest(http.MethodGet, "/v1/config/builds", nil))
+	if getBuilds.Code != http.StatusOK || !strings.Contains(getBuilds.Body.String(), "rust-builder:1") {
+		t.Fatalf("GET /v1/config/builds = %d: %s", getBuilds.Code, getBuilds.Body.String())
+	}
 }

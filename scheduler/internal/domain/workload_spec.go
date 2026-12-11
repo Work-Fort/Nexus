@@ -99,7 +99,7 @@ func EngineWorkloadSpec(
 }
 
 // ContainerStepWorkloadSpec constructs a run-to-completion containerd WorkloadSpec
-// with enforced memory claims (swap 0), optional tmpfs workspace, and device/capability requirements.
+// with enforced memory claims (swap 0), optional tmpfs workspace, bind mounts, and device/capability requirements.
 func ContainerStepWorkloadSpec(
 	id, image string,
 	requireDigest bool,
@@ -111,6 +111,7 @@ func ContainerStepWorkloadSpec(
 	logPath, statusPath string,
 	deviceClasses []rootdomain.DeviceClass,
 	capabilities []string,
+	volumes ...string,
 ) (rootdomain.WorkloadSpec, error) {
 	if memoryClaimGiB < 0 {
 		return rootdomain.WorkloadSpec{}, fmt.Errorf("memory claim cannot be negative: %w", rootdomain.ErrValidation)
@@ -126,6 +127,13 @@ func ContainerStepWorkloadSpec(
 			Target:    target,
 			SizeBytes: workspaceTmpfsBytes,
 		})
+	}
+	for _, rawVol := range volumes {
+		m, ok := parseBindMount(rawVol)
+		if !ok {
+			return rootdomain.WorkloadSpec{}, fmt.Errorf("invalid volume mount %q: %w", rawVol, rootdomain.ErrValidation)
+		}
+		mounts = append(mounts, m)
 	}
 	spec := rootdomain.WorkloadSpec{
 		ID:                   id,
@@ -167,4 +175,27 @@ func parseEngineDevice(raw string) rootdomain.WorkloadDevice {
 		Permissions:   perms,
 		Shared:        true,
 	}
+}
+
+func parseBindMount(raw string) (rootdomain.WorkloadMount, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) < 2 || len(parts) > 3 || parts[0] == "" || parts[1] == "" {
+		return rootdomain.WorkloadMount{}, false
+	}
+	ro := false
+	if len(parts) == 3 {
+		switch parts[2] {
+		case "ro":
+			ro = true
+		case "rw":
+		default:
+			return rootdomain.WorkloadMount{}, false
+		}
+	}
+	return rootdomain.WorkloadMount{
+		Type:     rootdomain.MountBind,
+		Source:   parts[0],
+		Target:   parts[1],
+		ReadOnly: ro,
+	}, true
 }

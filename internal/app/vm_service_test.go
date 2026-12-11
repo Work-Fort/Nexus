@@ -15,6 +15,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 )
 
@@ -235,21 +236,24 @@ func (m *mockStore) Delete(_ context.Context, id string) error {
 // --- mock Runtime ---
 
 type mockRuntime struct {
-	containers   map[string]bool // id -> running
-	execResult   *domain.ExecResult
-	execErr      error
-	detectDistro string
-	lastMounts   []domain.Mount
-	lastHostname string
-	initScript   string // last InitScriptPath passed to Create
-	mu           sync.Mutex
-	execCalled   bool
-	lastExecCmd  []string
-	allExecCmds  [][]string
-	execSignal   chan struct{}                       // closed on each exec call
-	stopCalls    []string                            // IDs passed to Stop
-	stopErrs     map[string]error                    // optional per-ID error from Stop
-	stopFn       func(context.Context, string) error // optional hook invoked without lock held
+	containers      map[string]bool // id -> running
+	execResult      *domain.ExecResult
+	execErr         error
+	detectDistro    string
+	lastMounts      []domain.Mount
+	lastHostname    string
+	initScript      string // last InitScriptPath passed to Create
+	lastMemoryBytes int64
+	lastCPUQuota    int64
+	lastCPUPeriod   uint64
+	mu              sync.Mutex
+	execCalled      bool
+	lastExecCmd     []string
+	allExecCmds     [][]string
+	execSignal      chan struct{}                       // closed on each exec call
+	stopCalls       []string                            // IDs passed to Stop
+	stopErrs        map[string]error                    // optional per-ID error from Stop
+	stopFn          func(context.Context, string) error // optional hook invoked without lock held
 }
 
 func newMockRuntime() *mockRuntime {
@@ -270,6 +274,9 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	m.lastMounts = cfg.Mounts
 	m.lastHostname = cfg.Hostname
 	m.initScript = cfg.InitScriptPath
+	m.lastMemoryBytes = cfg.MemoryBytes
+	m.lastCPUQuota = cfg.CPUQuota
+	m.lastCPUPeriod = cfg.CPUPeriod
 	m.containers[id] = false
 	return nil
 }
@@ -2756,5 +2763,88 @@ func TestVMService_ClusterSyncHooks(t *testing.T) {
 	}
 	if len(syncer.deletedVMs) != 1 || syncer.deletedVMs[0] != vm.ID {
 		t.Fatalf("deletedVMs = %v", syncer.deletedVMs)
+	}
+}
+
+func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["agent-build"], "capabilities": ["vm:launch", "device:attach"], "limits": {"max_vms": 2, "max_cores": 6, "max_memory_gib": 16, "max_storage_gib": 10, "gpu": false}},
+			{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "device:attach"], "limits": {"max_vms": 2, "max_cores": 0, "max_memory_gib": 0, "max_storage_gib": 0, "gpu": true}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc, _, rt, devStore := newSvcWithDevices()
+	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject:    "agent-build",
+		AuthMethod: "apikey",
+	})
+
+	// 1. Within quota: 4 cores, 8 GiB, 4 GiB root size -> succeeds and passes OCI resource limits.
+	vm1, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:      "build-1",
+		Cores:     4,
+		MemoryGiB: 8,
+		RootSize:  4 << 30,
+	})
+	if err != nil {
+		t.Fatalf("CreateVM build-1: %v", err)
+	}
+	if vm1.Owner != "agent-build" || vm1.Cores != 4 || vm1.MemoryGiB != 8 {
+		t.Fatalf("unexpected vm1 fields: %+v", vm1)
+	}
+	if rt.lastMemoryBytes != 8<<30 || rt.lastCPUQuota != 400000 || rt.lastCPUPeriod != 100000 {
+		t.Fatalf("runtime resource limits = mem:%d quota:%d period:%d", rt.lastMemoryBytes, rt.lastCPUQuota, rt.lastCPUPeriod)
+	}
+
+	// 2. Exceeds max_cores (4 + 4 > 6) -> ErrForbidden.
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-cpu", Cores: 4, MemoryGiB: 4}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden on cores overflow, got %v", err)
+	}
+
+	// 3. Exceeds max_memory_gib (8 + 10 > 16) -> ErrForbidden.
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-mem", Cores: 1, MemoryGiB: 10}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden on memory overflow, got %v", err)
+	}
+
+	// 4. Exceeds max_storage_gib (4 + 8 > 10 GiB) -> ErrForbidden.
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-disk", RootSize: 8 << 30}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden on storage overflow, got %v", err)
+	}
+
+	// 5. Second VM within all resource limits -> succeeds, then 3rd VM blocked by max_vms=2.
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-2", Cores: 2, MemoryGiB: 4, RootSize: 2 << 30}); err != nil {
+		t.Fatalf("CreateVM build-2: %v", err)
+	}
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-3"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden on max_vms overflow, got %v", err)
+	}
+
+	// 6. GPU attachment denied for agent-build (gpu=false) and allowed for non-GPU device.
+	devStore.devices["kfd-dev"] = &domain.Device{ID: "kfd-dev", Name: "kfd-dev", HostPath: "/dev/kfd"}
+	devStore.devices["dri-dev"] = &domain.Device{ID: "dri-dev", Name: "dri-dev", HostPath: "/dev/dri/renderD128"}
+	if err := svc.AttachDevice(ctx, "kfd-dev", vm1.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden attaching /dev/kfd, got %v", err)
+	}
+	if err := svc.AttachDevice(ctx, "dri-dev", vm1.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden attaching /dev/dri/renderD128, got %v", err)
+	}
+
+	// 7. agent-gpu can attach GPU devices.
+	gpuCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		Subject:    "agent-gpu",
+		AuthMethod: "apikey",
+	})
+	gpuVM, err := svc.CreateVM(gpuCtx, domain.CreateVMParams{Name: "gpu-vm"})
+	if err != nil {
+		t.Fatalf("CreateVM gpu-vm: %v", err)
+	}
+	if err := svc.AttachDevice(gpuCtx, "kfd-dev", gpuVM.ID); err != nil {
+		t.Fatalf("expected gpu agent to attach /dev/kfd, got %v", err)
 	}
 }

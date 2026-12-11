@@ -8,13 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
 // Client is a typed HTTP client for the Nexus daemon API.
 type Client struct {
-	base string
-	http *http.Client
+	base        string
+	bearerToken string
+	http        *http.Client
 }
 
 // Option configures a Client.
@@ -23,6 +25,11 @@ type Option func(*Client)
 // WithHTTPClient sets a custom *http.Client for the Nexus client.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) { c.http = hc }
+}
+
+// WithBearerToken configures a Bearer authorization token sent on every request.
+func WithBearerToken(token string) Option {
+	return func(c *Client) { c.bearerToken = strings.TrimSpace(token) }
 }
 
 // New creates a new Nexus API client. addr is the daemon address,
@@ -48,6 +55,9 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
 		return nil, err
+	}
+	if c.bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
 	}
 	return c.http.Do(req)
 }
@@ -78,6 +88,9 @@ func (c *Client) del(ctx context.Context, path string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
+	}
 	return c.http.Do(req)
 }
 
@@ -93,6 +106,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any) (*ht
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, r)
 	if err != nil {
 		return nil, err
+	}
+	if c.bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

@@ -643,11 +643,15 @@ type AuthMTLSConfig struct {
 
 // AuthConfig configures API and cluster peer authentication and HuJSON ACL policy.
 type AuthConfig struct {
-	OIDC          *AuthOIDCConfig `koanf:"oidc"`
-	MTLS          *AuthMTLSConfig `koanf:"mtls"`
-	PolicyFile    string          `koanf:"policy_file"`
-	AllowLoopback *bool           `koanf:"allow_loopback"`
-	ExemptPaths   []string        `koanf:"exempt_paths"`
+	OIDC              *AuthOIDCConfig `koanf:"oidc"`
+	MTLS              *AuthMTLSConfig `koanf:"mtls"`
+	PolicyFile        string          `koanf:"policy_file"`
+	PolicyURL         string          `koanf:"policy_url"`
+	PolicyPollSeconds int             `koanf:"policy_poll_seconds"`
+	PolicyCacheFile   string          `koanf:"policy_cache_file"`
+	AllowLoopback     *bool           `koanf:"allow_loopback"`
+	RequireAuth       bool            `koanf:"require_auth"`
+	ExemptPaths       []string        `koanf:"exempt_paths"`
 }
 
 // ConsensusPeerConfig defines one Raft peer in cluster.consensus.peers.
@@ -1152,56 +1156,68 @@ func (c *Config) validateClusterLinks() error {
 
 // BuildsConfig is the builds block.
 type BuildsConfig struct {
-	WorkspaceRoot   string                         `koanf:"workspace_root"`
-	Slots           int                            `koanf:"slots"`
-	KeepWorkspaces  *bool                          `koanf:"keep_workspaces"`
-	RetentionDays   int                            `koanf:"retention_days"`
-	MaxArtifactsGiB float64                        `koanf:"max_artifacts_gib"`
-	ServeArtifacts  bool                           `koanf:"serve_artifacts"`
-	QuietLanes      []string                       `koanf:"quiet_lanes"`
-	Profiles        map[string]*BuildProfileConfig `koanf:"profiles"`
+	WorkspaceRoot   string                         `koanf:"workspace_root" json:"workspace_root,omitempty"`
+	Slots           int                            `koanf:"slots" json:"slots,omitempty"`
+	KeepWorkspaces  *bool                          `koanf:"keep_workspaces" json:"keep_workspaces,omitempty"`
+	RetentionDays   int                            `koanf:"retention_days" json:"retention_days,omitempty"`
+	MaxArtifactsGiB float64                        `koanf:"max_artifacts_gib" json:"max_artifacts_gib,omitempty"`
+	ServeArtifacts  bool                           `koanf:"serve_artifacts" json:"serve_artifacts,omitempty"`
+	QuietLanes      []string                       `koanf:"quiet_lanes" json:"quiet_lanes,omitempty"`
+	Profiles        map[string]*BuildProfileConfig `koanf:"profiles" json:"profiles,omitempty"`
+}
+
+// BuildParamConfig is one entry of builds.profiles.<name>.params.
+type BuildParamConfig struct {
+	Pattern string   `koanf:"pattern" json:"pattern,omitempty"`
+	Values  []string `koanf:"values" json:"values,omitempty"`
+	Default *string  `koanf:"default" json:"default,omitempty"`
+}
+
+// BuildStepConfig is one entry of builds.profiles.<name>.steps.
+type BuildStepConfig struct {
+	Name string   `koanf:"name" json:"name"`
+	Argv []string `koanf:"argv" json:"argv"`
 }
 
 // BuildProfileConfig is one entry of builds.profiles.
 type BuildProfileConfig struct {
-	Repos        map[string]string `koanf:"repos"`
-	RepoPatterns []string          `koanf:"repo_patterns"`
-	Refs         []string          `koanf:"refs"`
-	Params       map[string]struct {
-		Pattern string   `koanf:"pattern"`
-		Values  []string `koanf:"values"`
-		Default *string  `koanf:"default"`
-	} `koanf:"params"`
-	Steps []struct {
-		Name string   `koanf:"name"`
-		Argv []string `koanf:"argv"`
-	} `koanf:"steps"`
-	Env                map[string]string `koanf:"env"`
-	Wrapper            []string          `koanf:"wrapper"`
-	Artifacts          []string          `koanf:"artifacts"`
-	MaxArtifactMiB     int               `koanf:"max_artifact_mib"`
-	MaxJobArtifactsMiB int               `koanf:"max_job_artifacts_mib"`
-	MemoryGiB          int               `koanf:"memory_gib"`
-	TimeoutMin         int               `koanf:"timeout_min"`
+	Repos              map[string]string           `koanf:"repos" json:"repos,omitempty"`
+	RepoPatterns       []string                    `koanf:"repo_patterns" json:"repo_patterns,omitempty"`
+	Refs               []string                    `koanf:"refs" json:"refs,omitempty"`
+	Params             map[string]BuildParamConfig `koanf:"params" json:"params,omitempty"`
+	Steps              []BuildStepConfig           `koanf:"steps" json:"steps"`
+	Image              string                      `koanf:"image" json:"image,omitempty"`
+	Runtime            string                      `koanf:"runtime" json:"runtime,omitempty"`
+	Volumes            []string                    `koanf:"volumes" json:"volumes,omitempty"`
+	Env                map[string]string           `koanf:"env" json:"env,omitempty"`
+	Wrapper            []string                    `koanf:"wrapper" json:"wrapper,omitempty"`
+	Artifacts          []string                    `koanf:"artifacts" json:"artifacts"`
+	MaxArtifactMiB     int                         `koanf:"max_artifact_mib" json:"max_artifact_mib,omitempty"`
+	MaxJobArtifactsMiB int                         `koanf:"max_job_artifacts_mib" json:"max_job_artifacts_mib,omitempty"`
+	MemoryGiB          int                         `koanf:"memory_gib" json:"memory_gib,omitempty"`
+	TimeoutMin         int                         `koanf:"timeout_min" json:"timeout_min,omitempty"`
 	// Retries: how often a cluster head places a build of the profile again after it failed
 	// for its machine's sake (default 1; 0 to 5, 0 for none).
-	Retries *int `koanf:"retries"`
+	Retries *int `koanf:"retries" json:"retries,omitempty"`
 	// Preemptible: a cluster job's drain may pause a running build of the profile (with the
 	// head's cluster.preempt_builds) and resume it after the job.
-	Preemptible bool   `koanf:"preemptible"`
-	CPUWeight   string `koanf:"cpu_weight"`
-	IOWeight    int    `koanf:"io_weight"`
+	Preemptible bool   `koanf:"preemptible" json:"preemptible,omitempty"`
+	CPUWeight   string `koanf:"cpu_weight" json:"cpu_weight,omitempty"`
+	IOWeight    int    `koanf:"io_weight" json:"io_weight,omitempty"`
+}
+
+// MemoryPoolsConfig holds optional pool caps under memory.pools.
+type MemoryPoolsConfig struct {
+	Models float64 `koanf:"models" json:"models,omitempty"`
+	Builds float64 `koanf:"builds" json:"builds,omitempty"`
 }
 
 // MemoryConfig is the memory block.
 type MemoryConfig struct {
-	CapacityGiB float64 `koanf:"capacity_gib"`
-	ReservedGiB float64 `koanf:"reserved_gib"`
-	BaselineGiB float64 `koanf:"baseline_gib"`
-	Pools       struct {
-		Models float64 `koanf:"models"`
-		Builds float64 `koanf:"builds"`
-	} `koanf:"pools"`
+	CapacityGiB float64           `koanf:"capacity_gib" json:"capacity_gib"`
+	ReservedGiB float64           `koanf:"reserved_gib" json:"reserved_gib,omitempty"`
+	BaselineGiB float64           `koanf:"baseline_gib" json:"baseline_gib,omitempty"`
+	Pools       MemoryPoolsConfig `koanf:"pools" json:"pools,omitempty"`
 }
 
 // BuildSettings is the builds block with its defaults, nil when builds are off.
@@ -1226,7 +1242,7 @@ func (c *Config) BuildSettings() *domain.BuildSettings {
 		if pc == nil {
 			pc = &BuildProfileConfig{}
 		}
-		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Env: pc.Env, Wrapper: pc.Wrapper,
+		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Image: pc.Image, Runtime: pc.Runtime, Volumes: append([]string(nil), pc.Volumes...), Env: pc.Env, Wrapper: pc.Wrapper,
 			Artifacts: pc.Artifacts, MaxArtifactMiB: pc.MaxArtifactMiB, MaxJobArtifactsMiB: pc.MaxJobArtifactsMiB, MemoryGiB: pc.MemoryGiB,
 			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight, Retries: 1}
 		p.Preemptible = pc.Preemptible

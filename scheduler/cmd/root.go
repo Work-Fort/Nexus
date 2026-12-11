@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	rootconfig "github.com/Work-Fort/Nexus/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/cmd/client"
 	"github.com/Work-Fort/Nexus/scheduler/cmd/daemon"
 	"github.com/Work-Fort/Nexus/scheduler/cmd/mcpbridge"
@@ -32,13 +33,13 @@ const GroupID = "scheduler"
 
 // CLI holds the scheduler's flags and the configuration its commands share.
 type CLI struct {
-	version                                     string
-	cfgPath, urlFlag, machineFlag, selectorFlag string
-	timeoutFlag                                 time.Duration
-	cfg                                         *config.Config
-	machines                                    *apiclient.Machines
-	target                                      apiclient.Machine
-	fleet                                       []apiclient.Machine
+	version                                                       string
+	cfgPath, urlFlag, machineFlag, selectorFlag, idFlag, credFlag string
+	timeoutFlag                                                   time.Duration
+	cfg                                                           *config.Config
+	machines                                                      *apiclient.Machines
+	target                                                        apiclient.Machine
+	fleet                                                         []apiclient.Machine
 }
 
 // Mount adds the scheduler's commands to root (the nexus command) and its --config flag,
@@ -196,6 +197,8 @@ func (c *CLI) clientCmd(cmd *cobra.Command) {
 	f.DurationVar(&c.timeoutFlag, "timeout", 0, "how long a write waits for the daemon's answer (default 60s, or write_timeout in machines.yaml); reads keep their own limits")
 	f.StringVar(&c.machineFlag, "machine", "", "the machine to talk to: a name from machines.yaml next to the configuration file, or \"all\" for list, status, usage and resources (default: the file's default, NEXUS_SCHEDULER__URL, or the configuration's scheduler.url)")
 	f.StringVarP(&c.selectorFlag, "selector", "l", "", "the machines to talk to, by their labels (Kubernetes label selector syntax: role=head, role!=head, role in (a,b), role notin (a,b), role, !role; comma for AND), instead of --machine; list, status, usage and resources take every machine that matches, the other verbs need exactly one")
+	f.StringVar(&c.idFlag, "identity", "", "client identity name under .nexus/identities/<name> or $XDG_CONFIG_HOME/nexus/identities/<name>")
+	f.StringVar(&c.credFlag, "credentials-file", "", "path to Bearer token/nxk_ key file")
 }
 
 // preRun loads the scheduler's configuration and machines.yaml and resolves the daemon a verb
@@ -204,10 +207,21 @@ func (c *CLI) preRun(cmd *cobra.Command, args []string) error {
 	if cmd.Name() == "init" || cmd.Name() == "path" {
 		return nil
 	}
-	var err error
+	creds, err := rootconfig.ResolveClientCredentials(rootconfig.DiscoveryOptions{
+		CredentialsFile: c.credFlag,
+		Identity:        c.idFlag,
+	})
+	if err != nil {
+		return err
+	}
+	apiclient.SetBearerToken(creds.Token)
+
 	c.cfg, err = config.Load(c.cfgPath)
 	if err != nil {
 		return err
+	}
+	if c.urlFlag == "" && c.machineFlag == "" && os.Getenv("NEXUS_SCHEDULER__URL") == "" && creds.DaemonURL != "" {
+		c.cfg.URL = creds.DaemonURL
 	}
 	if err := selectMachines(cmd, args, c.cfg, c.cfgPath, c.urlFlag, c.machineFlag, c.selectorFlag, &c.machines, &c.target, &c.fleet); err != nil {
 		return err

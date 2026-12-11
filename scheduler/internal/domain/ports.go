@@ -213,6 +213,8 @@ type StepCommand struct {
 	Properties []string
 	// Container runtime hints used by container-backed StepRunner adapters.
 	Image               string
+	Runtime             string
+	Volumes             []string
 	RequireDigest       bool
 	MemoryBytes         int64
 	WorkspaceTmpfsBytes int64

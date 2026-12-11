@@ -47,6 +47,10 @@ func NewContainerRunner(rt rootdomain.WorkloadRuntime, defaultImage string) *Con
 // Detached is true: workload containers outlive a daemon restart.
 func (*ContainerRunner) Detached() bool { return true }
 
+// RunsStepInContainer reports true so buildCommand keeps raw step argv and delegates
+// container image execution, bind mounts, and runtime selection to ContainerRunner.
+func (*ContainerRunner) RunsStepInContainer() bool { return true }
+
 // Start launches a container workload for step command c and watches for its completion.
 func (r *ContainerRunner) Start(ctx context.Context, c domain.StepCommand) (domain.StepProcess, error) {
 	if r.Runtime == nil {
@@ -136,6 +140,10 @@ func (*ContainerRunner) KillOrphan(ctx context.Context, pid int, marker string) 
 
 func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, image string) (rootdomain.WorkloadSpec, error) {
 	requireDigest := c.RequireDigest || r.RequireDigest
+	vols := append([]string(nil), c.Volumes...)
+	if c.Dir != "" && c.WorkspaceTmpfsBytes <= 0 {
+		vols = append([]string{c.Dir + ":" + c.Dir}, vols...)
+	}
 	spec, err := domain.ContainerStepWorkloadSpec(
 		c.Name,
 		image,
@@ -149,9 +157,13 @@ func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, i
 		c.StatusPath,
 		c.DeviceClasses,
 		c.Capabilities,
+		vols...,
 	)
 	if err != nil {
 		return rootdomain.WorkloadSpec{}, err
+	}
+	if strings.EqualFold(c.Runtime, "kata") {
+		spec.Isolation = rootdomain.IsolationKata
 	}
 
 	memBytes, cpuWeight := parseContainerProperties(c.Properties)

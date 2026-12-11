@@ -106,21 +106,30 @@ func init() {
 	sched = schedcmd.Mount(rootCmd, Version)
 
 	rootCmd.AddGroup(&cobra.Group{ID: "vm", Title: "VM commands:"})
-	rootCmd.AddCommand(newDaemonCmd())
+	rootCmd.AddCommand(newDaemonCmd(), newPolicyCmd())
 	for _, c := range []*cobra.Command{newExportCmd(), newImportCmd()} {
 		c.GroupID = "vm"
 		rootCmd.AddCommand(c)
 	}
 	vmRT := &vmcli.Runtime{Addr: "http://" + config.DefaultListenAddr}
-	var vmAddr string
-	var vmTimeout string
+	var vmAddr, vmTimeout, vmIdentity, vmCredsFile string
 	for _, c := range vmcli.NewCommands(vmRT) {
 		c.GroupID = "vm"
 		c.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+			creds, err := config.ResolveClientCredentials(config.DiscoveryOptions{
+				CredentialsFile: vmCredsFile,
+				Identity:        vmIdentity,
+			})
+			if err != nil {
+				return err
+			}
+			vmRT.Token = creds.Token
 			if vmAddr != "" {
 				vmRT.Addr = vmAddr
 			} else if envAddr := os.Getenv("NEXUS_ADDR"); envAddr != "" {
 				vmRT.Addr = envAddr
+			} else if creds.DaemonURL != "" {
+				vmRT.Addr = creds.DaemonURL
 			} else {
 				_ = config.LoadConfig(sched.ConfigPath())
 				if listen := config.GetString("listen"); listen != "" {
@@ -137,6 +146,8 @@ func init() {
 		c.PersistentFlags().StringVar(&vmAddr, "addr", "", "Nexus daemon HTTP URL (default http://"+config.DefaultListenAddr+")")
 		c.PersistentFlags().StringVar(&vmTimeout, "vm-timeout", "", "HTTP request timeout")
 		c.PersistentFlags().BoolVar(&vmRT.JSON, "json", false, "Output raw JSON")
+		c.PersistentFlags().StringVar(&vmIdentity, "identity", "", "client identity name under .nexus/identities/<name> or $XDG_CONFIG_HOME/nexus/identities/<name>")
+		c.PersistentFlags().StringVar(&vmCredsFile, "credentials-file", "", "path to Bearer token/nxk_ key file")
 		rootCmd.AddCommand(c)
 	}
 	rootCmd.SilenceUsage = true

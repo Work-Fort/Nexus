@@ -51,6 +51,7 @@ func ValidRestartStrategy(s RestartStrategy) bool {
 type VM struct {
 	ID              string
 	NodeID          string
+	Owner           string
 	Name            string
 	Tags            []string
 	State           VMState
@@ -61,7 +62,9 @@ type VM struct {
 	NetNSPath       string
 	NetworkID       string
 	DNSConfig       *DNSConfig
-	RootSize        int64  // bytes, 0 = unlimited
+	RootSize        int64 // bytes, 0 = unlimited
+	Cores           int
+	MemoryGiB       int
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
@@ -76,13 +79,16 @@ type VM struct {
 
 // CreateVMParams holds parameters for creating a new VM.
 type CreateVMParams struct {
+	Owner           string
 	Name            string
 	Tags            []string
 	Image           string
 	Runtime         string
 	NetworkID       string
 	DNSConfig       *DNSConfig
-	RootSize        int64  // bytes, 0 = unlimited
+	RootSize        int64 // bytes, 0 = unlimited
+	Cores           int
+	MemoryGiB       int
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
@@ -111,5 +117,6 @@ var (
 	ErrAlreadyExists = errors.New("already exists")
 	ErrInvalidState  = errors.New("invalid state transition")
 	ErrValidation    = errors.New("validation error")
+	ErrForbidden     = errors.New("forbidden")
 	ErrUnavailable   = errors.New("service unavailable")
 )

@@ -124,8 +124,8 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rest := r.PathValue("rest")
-	if !strings.HasPrefix(rest, "v1/") || strings.HasPrefix(rest, "v1/peers") || strings.HasPrefix(rest, "v1/daemon") || strings.Contains(rest, "..") {
-		problem(w, http.StatusForbidden, "not forwarded", "only the peer's /v1/ API is forwarded, and not its daemon or peers routes")
+	if !strings.HasPrefix(rest, "v1/") || strings.HasPrefix(rest, "v1/peers") || strings.HasPrefix(rest, "v1/daemon") || strings.HasPrefix(rest, "v1/admin") || strings.Contains(rest, "..") {
+		problem(w, http.StatusForbidden, "not forwarded", "only the peer's /v1/ API is forwarded, and not its daemon, admin, or peers routes")
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !p.allowWrite {

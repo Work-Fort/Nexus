@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/config"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
@@ -112,6 +113,9 @@ func runDaemon(schedulerListen string) error {
 			WorkloadEvictor: vmRT.svc,
 			OnPeerPoolReady: func(pool *transport.EndpointPool) {
 				vmRT.svc.SetPeerTransport(pool, nil)
+			},
+			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
+				vmRT.svc.SetPolicyProvider(fn)
 			},
 		}
 		err = sched.RunDaemonWithOptions(ctx, opts)

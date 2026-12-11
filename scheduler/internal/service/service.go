@@ -200,6 +200,8 @@ type Deps struct {
 	PeerStatusReader PeerStatusReader
 	// Bundles stages remote tool scripts and input archives for zero-SSH cluster workflows.
 	Bundles *bundles.Store
+	// APIKeys stores revocable hashed nxk_ agent/service keys (defaults to Store if Store implements APIKeyStore).
+	APIKeys domain.APIKeyStore
 	// LogReader optionally overrides journalctl/dmesg execution in tests.
 	LogReader LogReader
 	// DiagPaths lists additional host paths to surface in HostTelemetry (e.g. db dir).
@@ -296,10 +298,17 @@ type Service struct {
 
 	cfgMu            sync.Mutex
 	validateDBConfig func(domain.DBConfigSnapshot) error
+	apiKeys          domain.APIKeyStore
 }
 
 // New builds the service and its runner over the same ports.
 func New(cfg Config, d Deps) (*Service, *Runner) {
+	apiKeyStore := d.APIKeys
+	if apiKeyStore == nil {
+		if ks, ok := d.Store.(domain.APIKeyStore); ok {
+			apiKeyStore = ks
+		}
+	}
 	changes := newChanges()
 	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
@@ -333,6 +342,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		peerHTTP:         &http.Client{Transport: peerRT},
 		imgTasks:         map[string]*domain.ImageTask{},
 		validateDBConfig: d.ValidateDBConfig,
+		apiKeys:          apiKeyStore,
 	}
 	r.preempt = s.preemptFor
 	return s, r

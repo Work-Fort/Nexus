@@ -68,11 +68,12 @@ var ErrRestartRequested = errors.New("daemon restart requested")
 // Options lets an embedding binary mount extra HTTP routes, MCP tools, consensus hooks,
 // workload eviction, and multi-link failover callbacks onto the daemon.
 type Options struct {
-	ExtraRoutes      func(*http.ServeMux)
-	ExtraMCPTools    []func(*mcpserver.MCPServer)
-	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
-	WorkloadEvictor  rootdomain.WorkloadEvictor
-	OnPeerPoolReady  func(pool *transport.EndpointPool)
+	ExtraRoutes           func(*http.ServeMux)
+	ExtraMCPTools         []func(*mcpserver.MCPServer)
+	OnConsensusReady      func(nodeID string, rn *consensus.RaftNode)
+	WorkloadEvictor       rootdomain.WorkloadEvictor
+	OnPeerPoolReady       func(pool *transport.EndpointPool)
+	OnPolicyProviderReady func(func() *auth.PolicyEngine)
 }
 
 func logger(level string) *slog.Logger {
@@ -345,9 +346,16 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		steps = cr
 	}
 
-	authMW, srvTLS, cliTLS, err := initAuth(ctx, cfg)
+	var apiKeys auth.APIKeyValidator
+	if store != nil {
+		apiKeys = newStoreAPIKeyValidator(store)
+	}
+	authMW, srvTLS, cliTLS, policyFn, err := initAuth(ctx, cfg, apiKeys, log)
 	if err != nil {
 		return err
+	}
+	if opts.OnPolicyProviderReady != nil && policyFn != nil {
+		opts.OnPolicyProviderReady(policyFn)
 	}
 
 	peerPool := buildEndpointPool(cfg)
@@ -816,14 +824,51 @@ func runConsensusTick(ctx context.Context, rn *consensus.RaftNode, interval time
 	}
 }
 
-func initAuth(ctx context.Context, cfg *config.Config) (
+type storeAPIKeyValidator struct{ store domain.APIKeyStore }
+
+func newStoreAPIKeyValidator(store domain.APIKeyStore) auth.APIKeyValidator {
+	if store == nil {
+		return nil
+	}
+	return storeAPIKeyValidator{store: store}
+}
+
+func (v storeAPIKeyValidator) ValidateAPIKey(ctx context.Context, rawToken string) (auth.Principal, error) {
+	if v.store == nil || !strings.HasPrefix(rawToken, auth.KeyPrefix) || len(rawToken) <= len(auth.KeyPrefix) {
+		return auth.Principal{}, auth.ErrInvalidAPIKey
+	}
+	rec, err := v.store.GetAPIKeyByHash(ctx, auth.HashAPIKey(rawToken))
+	if err != nil {
+		return auth.Principal{}, auth.ErrInvalidAPIKey
+	}
+	now := time.Now().UTC()
+	if rec.RevokedAt != nil || !now.Before(rec.ExpiresAt) {
+		return auth.Principal{}, auth.ErrInvalidAPIKey
+	}
+	return auth.Principal{
+		Subject:    rec.Identity,
+		AuthMethod: "apikey",
+	}, nil
+}
+
+func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValidator, log *slog.Logger) (
 	mw func(http.Handler) http.Handler,
 	srvTLS *tls.Config,
 	cliTLS *tls.Config,
+	policyFn func() *auth.PolicyEngine,
 	err error,
 ) {
 	if cfg.Auth == nil {
-		return nil, nil, nil, nil
+		if apiKeys == nil {
+			return nil, nil, nil, nil, nil
+		}
+		mwCfg := auth.MiddlewareConfig{
+			APIKeys:       apiKeys,
+			AllowLoopback: true,
+		}
+		return func(next http.Handler) http.Handler {
+			return auth.Middleware(mwCfg, next)
+		}, nil, nil, nil, nil
 	}
 	allowLoopback := true
 	if cfg.Auth.AllowLoopback != nil {
@@ -839,7 +884,7 @@ func initAuth(ctx context.Context, cfg *config.Config) (
 			SubjectClaim: cfg.Auth.OIDC.SubjectClaim,
 		})
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("init auth oidc: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("init auth oidc: %w", err)
 		}
 	}
 	var mtlsCfg auth.MTLSConfig
@@ -854,30 +899,47 @@ func initAuth(ctx context.Context, cfg *config.Config) (
 		}
 		srvTLS, err = auth.ServerTLSConfig(mtlsCfg)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("init auth server tls: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("init auth server tls: %w", err)
 		}
 		cliTLS, err = auth.ClientTLSConfig(mtlsCfg)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("init auth client tls: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("init auth client tls: %w", err)
 		}
 	}
-	var policyEngine *auth.PolicyEngine
-	if strings.TrimSpace(cfg.Auth.PolicyFile) != "" {
-		policyEngine, err = auth.LoadPolicyFile(cfg.Auth.PolicyFile)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("init auth policy: %w", err)
+	var holder *auth.PolicyHolder
+	if strings.TrimSpace(cfg.Auth.PolicyURL) != "" || strings.TrimSpace(cfg.Auth.PolicyFile) != "" {
+		cacheFile := strings.TrimSpace(cfg.Auth.PolicyCacheFile)
+		if cacheFile == "" && strings.TrimSpace(cfg.Auth.PolicyURL) != "" && cfg.DB != "" {
+			cacheFile = filepath.Join(filepath.Dir(cfg.DB), "policy-cache.hujson")
 		}
+		pollInterval := time.Duration(cfg.Auth.PolicyPollSeconds) * time.Second
+		holder, err = auth.NewPolicyHolder(ctx, auth.PolicyLoaderConfig{
+			PolicyURL:    cfg.Auth.PolicyURL,
+			PolicyFile:   cfg.Auth.PolicyFile,
+			CacheFile:    cacheFile,
+			PollInterval: pollInterval,
+			Logger:       log,
+		})
+		if err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("init auth policy: %w", err)
+		}
+		if strings.TrimSpace(cfg.Auth.PolicyURL) != "" {
+			go holder.Start(ctx)
+		}
+		policyFn = holder.Engine
 	}
 	mwCfg := auth.MiddlewareConfig{
-		OIDC:          oidcVerifier,
-		MTLS:          mtlsCfg,
-		Policy:        policyEngine,
-		AllowLoopback: allowLoopback,
-		ExemptPaths:   cfg.Auth.ExemptPaths,
+		OIDC:           oidcVerifier,
+		MTLS:           mtlsCfg,
+		APIKeys:        apiKeys,
+		PolicyProvider: policyFn,
+		AllowLoopback:  allowLoopback,
+		RequireAuth:    cfg.Auth.RequireAuth,
+		ExemptPaths:    cfg.Auth.ExemptPaths,
 	}
 	return func(next http.Handler) http.Handler {
 		return auth.Middleware(mwCfg, next)
-	}, srvTLS, cliTLS, nil
+	}, srvTLS, cliTLS, policyFn, nil
 }
 
 func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, peerPool *transport.EndpointPool, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {

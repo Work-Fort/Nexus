@@ -353,3 +353,41 @@ func TestBuildPauseStopsItsStep(t *testing.T) {
 	eq(t, "the compile step's resumes", j.Run.Steps[1].Resumes, 1)
 	eq(t, "same workspace", j.Run.Build.Workspace, "app--demo")
 }
+
+func TestBuildProfileContainerImageSynthesizesPodmanArgs(t *testing.T) {
+	be := newBuildEnv(t, 4)
+	script := filepath.Join(be.dir, "fake-podman")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ran \"$@\"\ntouch out.bin\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	be.prof.Wrapper = nil
+	be.prof.Image = "localhost/rust-builder:1"
+	be.prof.Volumes = []string{"/srv/ram:/srv/ram"}
+	be.prof.Env = map[string]string{"SCCACHE_DIR": "/srv/ram/sccache"}
+	be.prof.Steps = []domain.BuildStep{{Name: "compile", Argv: []string{"cargo", "build"}}}
+	be.prof.Artifacts = []string{"out.bin"}
+
+	// Intercept cmdLog.Start before Podman runs if podman isn't invoked, or inspect captured command via wrapper-like check:
+	// Since podman binary on host may not be our fake script, just inspect buildCommand directly using a failing start or PATH.
+	t.Setenv("PATH", be.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Rename fake-podman to podman so Runner's real StepRunner invokes our fake podman script cleanly.
+	if err := os.Rename(script, filepath.Join(be.dir, "podman")); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if _, err := be.svc.Submit(ctx, []byte(be.buildDoc("b-img", "main"))); err != nil {
+		t.Fatal(err)
+	}
+	be.run(be.is("b-img", domain.JobDone), nil)
+	cmds := be.cmds.all()
+	if len(cmds) != 1 {
+		t.Fatalf("commands = %d, want 1", len(cmds))
+	}
+	joined := strings.Join(cmds[0].Argv, " ")
+	for _, want := range []string{"podman run --rm -i", "-v /srv/ram:/srv/ram", "-e SCCACHE_DIR=/srv/ram/sccache", "localhost/rust-builder:1", "cargo build"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q missing %q", joined, want)
+		}
+	}
+}

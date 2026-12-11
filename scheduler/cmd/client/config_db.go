@@ -97,8 +97,10 @@ func ConfigCommands(base func() string) []*cobra.Command {
 	clusterCmd := sectionDBConfigCmd(base, "cluster", "Get or set cluster configuration in SQLite config", "/v1/config/cluster")
 	peersCmd := sectionDBConfigCmd(base, "peers", "Get or set peers configuration in SQLite config", "/v1/config/peers")
 	listenCmd := sectionDBConfigCmd(base, "listen", "Get or set listener addresses in SQLite config", "/v1/config/listen")
+	buildsCmd := sectionDBConfigCmd(base, "builds", "Get or set builds profiles & settings in SQLite config", "/v1/config/builds")
+	memoryCmd := sectionDBConfigCmd(base, "memory", "Get or set memory capacity & pools in SQLite config", "/v1/config/memory")
 
-	return []*cobra.Command{show, importCmd, toolCmd, engineCmd, linksCmd, baseCmd, gpuCmd, clusterCmd, peersCmd, listenCmd}
+	return []*cobra.Command{show, importCmd, toolCmd, engineCmd, linksCmd, baseCmd, gpuCmd, clusterCmd, peersCmd, listenCmd, buildsCmd, memoryCmd}
 }
 
 func namedDBConfigCmd(base func() string, use, short, apiPath, listField string) *cobra.Command {

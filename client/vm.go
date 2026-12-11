@@ -21,6 +21,8 @@ type DNSConfig struct {
 // VM represents a virtual machine returned by the API.
 type VM struct {
 	ID              string            `json:"id"`
+	NodeID          string            `json:"node_id,omitempty"`
+	Owner           string            `json:"owner,omitempty"`
 	Name            string            `json:"name"`
 	Tags            []string          `json:"tags"`
 	State           string            `json:"state"`
@@ -31,6 +33,8 @@ type VM struct {
 	NetworkID       string            `json:"network_id,omitempty"`
 	DNS             *DNSConfig        `json:"dns,omitempty"`
 	RootSize        *string           `json:"root_size,omitempty"`
+	Cores           int               `json:"cores,omitempty"`
+	MemoryGiB       int               `json:"memory_gib,omitempty"`
 	RestartPolicy   string            `json:"restart_policy"`
 	RestartStrategy string            `json:"restart_strategy"`
 	Shell           string            `json:"shell,omitempty"`
@@ -45,6 +49,7 @@ type VM struct {
 
 // CreateVMParams holds parameters for creating a VM.
 type CreateVMParams struct {
+	Owner           string            `json:"owner,omitempty"`
 	Name            string            `json:"name"`
 	Tags            []string          `json:"tags,omitempty"`
 	Image           string            `json:"image,omitempty"`
@@ -52,6 +57,8 @@ type CreateVMParams struct {
 	NetworkID       string            `json:"network_id,omitempty"`
 	DNS             *DNSConfig        `json:"dns,omitempty"`
 	RootSize        string            `json:"root_size,omitempty"`
+	Cores           int               `json:"cores,omitempty"`
+	MemoryGiB       int               `json:"memory_gib,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
 	Shell           string            `json:"shell,omitempty"`

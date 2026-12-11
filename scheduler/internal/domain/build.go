@@ -94,6 +94,9 @@ type BuildProfile struct {
 	Refs         []string              `json:"refs,omitempty"`
 	Params       map[string]BuildParam `json:"params,omitempty"`
 	Steps        []BuildStep           `json:"steps"`
+	Image        string                `json:"image,omitempty"`
+	Runtime      string                `json:"runtime,omitempty"`
+	Volumes      []string              `json:"volumes,omitempty"`
 	Env          map[string]string     `json:"-"`
 	Wrapper      []string              `json:"-"`
 	Artifacts    []string              `json:"artifacts"`
@@ -362,6 +365,28 @@ func (p *BuildProfile) Check() error {
 	if len(p.Wrapper) > 0 && !strings.HasPrefix(p.Wrapper[0], "/") {
 		return fmt.Errorf("wrapper: the first word is an absolute path")
 	}
+	switch p.Runtime {
+	case "", "podman", "containerd", "kata":
+	default:
+		return fmt.Errorf("runtime: must be one of podman, containerd, kata (got %q)", p.Runtime)
+	}
+	if p.Image != "" && len(p.Wrapper) > 0 {
+		return fmt.Errorf("image and wrapper cannot both be set")
+	}
+	if (p.Runtime != "" || len(p.Volumes) > 0) && p.Image == "" {
+		return fmt.Errorf("image is required when runtime or volumes is set")
+	}
+	if p.Image != "" && strings.ContainsAny(p.Image, " \t\r\n\x00") {
+		return fmt.Errorf("image %q contains invalid whitespace", p.Image)
+	}
+	for i, v := range p.Volumes {
+		if err := placeholders(fmt.Sprintf("volumes[%d]", i), v); err != nil {
+			return err
+		}
+		if !validBuildVolume(v) {
+			return fmt.Errorf("volumes[%d]: %q must be HOST:CONTAINER[:ro|rw]", i, v)
+		}
+	}
 	if len(p.Artifacts) == 0 {
 		return fmt.Errorf("artifacts: at least one glob, relative to the workspace")
 	}
@@ -399,6 +424,23 @@ func validArtifactGlob(g string) bool {
 	}
 	_, err := path.Match(g, "")
 	return err == nil
+}
+
+func validBuildVolume(spec string) bool {
+	if spec == "" || strings.ContainsAny(spec, " \t\r\n\x00") {
+		return false
+	}
+	parts := strings.Split(spec, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return false
+	}
+	if parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	if len(parts) == 3 && parts[2] != "ro" && parts[2] != "rw" {
+		return false
+	}
+	return true
 }
 
 // parseBuild reads a job's build block against the policy.

@@ -583,8 +583,12 @@ the mark "resumes".`,
 
 	var since int64
 	var seconds int
-	wait := &cobra.Command{Use: "wait", Short: "Wait until the queue changes, or for --seconds; prints the change counter", Args: cobra.NoArgs,
+	var waitJob string
+	wait := &cobra.Command{Use: "wait", Short: "Wait until the queue changes, or until --job reaches a terminal state; prints JSON", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if waitJob != "" {
+				return runWaitJob(cmd.Context(), cmd.OutOrStdout(), call, waitJob, seconds)
+			}
 			b, err := call(cmd.Context(), http.MethodGet, fmt.Sprintf("/v1/changes?since=%d&wait=%d", since, seconds), nil)
 			if err != nil {
 				return err
@@ -593,7 +597,8 @@ the mark "resumes".`,
 			return nil
 		}}
 	wait.Flags().Int64Var(&since, "since", 0, "the counter value last seen (0 answers at once)")
-	wait.Flags().IntVar(&seconds, "seconds", 25, "longest wait, 0 to 60")
+	wait.Flags().IntVar(&seconds, "seconds", 25, "longest wait (0..60 for queue wait, or total timeout with --job)")
+	wait.Flags().StringVar(&waitJob, "job", "", "wait until this job reaches a terminal state (done, failed, cancelled)")
 
 	queueVerb := func(use, short, path, said string) *cobra.Command {
 		return &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs,
@@ -795,7 +800,7 @@ The sizes of the model roots are as of the last scan (every disk.scan_minutes). 
 		}}
 	resourcesCmd.Flags().BoolVar(&res.asJSON, "json", false, "print the answer as JSON")
 
-	return append(append(outputCommands(base), buildCommands(base, fleet)...), []*cobra.Command{machinesCmd(listed, base), nodeCmd(c), bundleCmd(c), diskCmd, resourcesCmd, usageCmd(c, fleet), stateCmd(c), engineStateCmd(c), imageCmd(base), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
+	return append(append(outputCommands(base), buildCommands(base, fleet)...), []*cobra.Command{machinesCmd(listed, base), adminCmd(base), nodeCmd(c), bundleCmd(c), diskCmd, resourcesCmd, usageCmd(c, fleet), stateCmd(c), engineStateCmd(c), imageCmd(base), notifyCmd, add, validate, render, list, status, cancel, pauseJob, resumeJob, reprioritize, move, requeue, order, wait, format, reserve,
 		queueVerb("pause", "Pause the queue: the runner finishes the current job, restores the baseline and waits", "/v1/queue/pause",
 			"paused: the runner finishes the current job, restores the baseline and waits"),
 		queueVerb("resume", "Resume a paused queue", "/v1/queue/resume", "resumed"),
@@ -1280,4 +1285,54 @@ func printClusterList(w io.Writer, b []byte) error {
 		_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", state, j.Priority, j.ID, j.Owner, c.Lane, member, mj, there, j.Error)
 	}
 	return tw.Flush()
+}
+
+func isTerminalJobState(state string) bool {
+	return state == "done" || state == "failed" || state == "cancelled"
+}
+
+func runWaitJob(ctx context.Context, out io.Writer, call func(context.Context, string, string, []byte) ([]byte, error), jobID string, totalSeconds int) error {
+	if totalSeconds <= 0 {
+		totalSeconds = 25
+	}
+	if totalSeconds > 86400 {
+		totalSeconds = 86400
+	}
+	deadline := time.Now().Add(time.Duration(totalSeconds) * time.Second)
+	for {
+		jb, err := call(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(jobID), nil)
+		if err != nil {
+			return err
+		}
+		var jobDoc struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(jb, &jobDoc); err == nil && isTerminalJobState(jobDoc.State) {
+			printJSON(out, jb)
+			return nil
+		}
+		rem := int(time.Until(deadline).Seconds())
+		if rem <= 0 {
+			printJSON(out, jb)
+			return nil
+		}
+		stepWait := rem
+		if stepWait > 60 {
+			stepWait = 60
+		}
+		qb, err := call(ctx, http.MethodGet, "/v1/queue", nil)
+		if err != nil {
+			return err
+		}
+		var q struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(qb, &q); err != nil {
+			return err
+		}
+		_, err = call(ctx, http.MethodGet, fmt.Sprintf("/v1/changes?since=%d&wait=%d", q.Seq, stepWait), nil)
+		if err != nil {
+			return err
+		}
+	}
 }

@@ -302,3 +302,43 @@ func TestContainerRunner_AttachFinishedRunningAndGone(t *testing.T) {
 		t.Errorf("Teardown calls = %v, want [run-step]", teardowns)
 	}
 }
+
+func TestContainerRunner_PassesVolumesAndKataRuntime(t *testing.T) {
+	rt := newFakeWorkloadRuntime()
+	r := steprun.NewContainerRunner(rt, "ghcr.io/example/default:latest")
+
+	dir := t.TempDir()
+	proc, err := r.Start(context.Background(), domain.StepCommand{
+		Name:       "nexus-step-kata-vol",
+		Image:      "ghcr.io/example/builder:1",
+		Runtime:    "kata",
+		Argv:       []string{"cargo", "build"},
+		Dir:        "/workspace/demo",
+		Volumes:    []string{"/srv/ram:/srv/ram", "/mnt/cache:/cache:ro"},
+		StatusPath: filepath.Join(dir, "kata.status.json"),
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rt.handles["nexus-step-kata-vol"].waitCh <- rootdomain.ExitRecord{ExitCode: 0}
+	<-proc.Done()
+
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.runSpecs) != 1 {
+		t.Fatalf("expected 1 runSpec, got %d", len(rt.runSpecs))
+	}
+	sp := rt.runSpecs[0]
+	if sp.Isolation != rootdomain.IsolationKata {
+		t.Errorf("Isolation = %q, want %q", sp.Isolation, rootdomain.IsolationKata)
+	}
+	if len(sp.Mounts) != 3 {
+		t.Fatalf("Mounts = %+v, want 3 bind mounts (workdir + 2 volumes)", sp.Mounts)
+	}
+	if sp.Mounts[1].Source != "/srv/ram" || sp.Mounts[1].ReadOnly {
+		t.Errorf("Mount[1] = %+v, want /srv/ram rw", sp.Mounts[1])
+	}
+	if sp.Mounts[2].Source != "/mnt/cache" || !sp.Mounts[2].ReadOnly {
+		t.Errorf("Mount[2] = %+v, want /mnt/cache ro", sp.Mounts[2])
+	}
+}

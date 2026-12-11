@@ -28,6 +28,7 @@ const timeFormatJSON = "2006-01-02T15:04:05.000Z"
 
 type CreateVMInput struct {
 	Body struct {
+		Owner           string            `json:"owner,omitempty" doc:"Explicit owner principal (defaults to authenticated caller)"`
 		Name            string            `json:"name" doc:"VM name"`
 		Tags            []string          `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
 		Image           string            `json:"image,omitempty" doc:"OCI image"`
@@ -35,6 +36,8 @@ type CreateVMInput struct {
 		NetworkID       string            `json:"network_id,omitempty" doc:"Virtual network ID or name (empty = default bridge)"`
 		DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
 		RootSize        string            `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
+		Cores           int               `json:"cores,omitempty" doc:"CPU core limit (cgroup quota)"`
+		MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
 		RestartPolicy   string            `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
 		RestartStrategy string            `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
 		Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
@@ -245,6 +248,7 @@ type statusBody struct {
 type vmResponse struct {
 	ID              string            `json:"id" doc:"VM ID"`
 	NodeID          string            `json:"node_id,omitempty" doc:"Owning cluster node ID"`
+	Owner           string            `json:"owner,omitempty" doc:"Owning principal identity"`
 	Name            string            `json:"name" doc:"VM name"`
 	Tags            []string          `json:"tags" doc:"VM tags"`
 	State           string            `json:"state" doc:"Current state"`
@@ -255,6 +259,8 @@ type vmResponse struct {
 	NetworkID       string            `json:"network_id,omitempty" doc:"Virtual network ID"`
 	DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
 	RootSize        *string           `json:"root_size,omitempty" doc:"Root filesystem size limit"`
+	Cores           int               `json:"cores,omitempty" doc:"CPU core limit"`
+	MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
 	RestartPolicy   string            `json:"restart_policy" doc:"Restart policy"`
 	RestartStrategy string            `json:"restart_strategy" doc:"Restart strategy"`
 	Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
@@ -362,6 +368,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	r := vmResponse{
 		ID:        vm.ID,
 		NodeID:    vm.NodeID,
+		Owner:     vm.Owner,
 		Name:      vm.Name,
 		Tags:      tags,
 		State:     string(vm.State),
@@ -370,6 +377,8 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		IP:        vm.IP,
 		Gateway:   vm.Gateway,
 		NetworkID: vm.NetworkID,
+		Cores:     vm.Cores,
+		MemoryGiB: vm.MemoryGiB,
 		CreatedAt: vm.CreatedAt.UTC().Format(timeFormatJSON),
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
@@ -458,6 +467,8 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrValidation):
 		return huma.NewError(http.StatusBadRequest, err.Error())
+	case errors.Is(err, domain.ErrForbidden):
+		return huma.NewError(http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrUnavailable):
 		return huma.NewError(http.StatusServiceUnavailable, err.Error())
 	default:
@@ -568,6 +579,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		}
 
 		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
+			Owner:           input.Body.Owner,
 			Name:            input.Body.Name,
 			Tags:            input.Body.Tags,
 			Image:           input.Body.Image,
@@ -575,6 +587,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			NetworkID:       input.Body.NetworkID,
 			DNSConfig:       dnsCfg,
 			RootSize:        rootSize,
+			Cores:           input.Body.Cores,
+			MemoryGiB:       input.Body.MemoryGiB,
 			RestartPolicy:   domain.RestartPolicy(input.Body.RestartPolicy),
 			RestartStrategy: domain.RestartStrategy(input.Body.RestartStrategy),
 			Shell:           input.Body.Shell,

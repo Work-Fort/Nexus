@@ -19,6 +19,7 @@ type Runtime struct {
 	ClientFn func() *client.Client
 	JSON     bool
 	Addr     string
+	Token    string
 	Timeout  time.Duration
 }
 
@@ -34,7 +35,11 @@ func (rt *Runtime) client() *client.Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	return client.New(addr, client.WithHTTPClient(&http.Client{Timeout: timeout}))
+	opts := []client.Option{client.WithHTTPClient(&http.Client{Timeout: timeout})}
+	if rt.Token != "" {
+		opts = append(opts, client.WithBearerToken(rt.Token))
+	}
+	return client.New(addr, opts...)
 }
 
 func (rt *Runtime) printJSON(v any) error {

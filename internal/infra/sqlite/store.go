@@ -149,6 +149,13 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	}); err != nil {
 		return err
 	}
+	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ? WHERE id = ?`,
+			vm.Owner, vm.Cores, vm.MemoryGiB, vm.ID); err != nil {
+			return fmt.Errorf("update vm resource metadata: %w", err)
+		}
+	}
 	for _, tag := range vm.Tags {
 		if err := s.q.InsertTag(ctx, InsertTagParams{VmID: vm.ID, Tag: tag}); err != nil {
 			return fmt.Errorf("insert tag %q: %w", tag, err)
@@ -173,6 +180,7 @@ func (s *Store) Get(ctx context.Context, id string) (*domain.VM, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load tags: %w", err)
 	}
+	s.loadVMResourceFields(ctx, vm)
 	return vm, nil
 }
 
@@ -192,6 +200,7 @@ func (s *Store) GetByName(ctx context.Context, name string) (*domain.VM, error) 
 	if err != nil {
 		return nil, fmt.Errorf("load tags: %w", err)
 	}
+	s.loadVMResourceFields(ctx, vm)
 	return vm, nil
 }
 
@@ -219,6 +228,7 @@ func (s *Store) List(ctx context.Context, filter domain.VMFilter) ([]*domain.VM,
 		if err != nil {
 			return nil, fmt.Errorf("load tags: %w", err)
 		}
+		s.loadVMResourceFields(ctx, vm)
 		vms[i] = vm
 	}
 	return vms, nil
@@ -315,6 +325,7 @@ func (s *Store) listByTags(ctx context.Context, tags []string, matchMode, nodeID
 		if err != nil {
 			return nil, fmt.Errorf("load tags: %w", err)
 		}
+		s.loadVMResourceFields(ctx, vm)
 		vms = append(vms, vm)
 	}
 	return vms, nil
@@ -602,7 +613,13 @@ func (s *Store) Resolve(ctx context.Context, ref string) (*domain.VM, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load tags: %w", err)
 	}
+	s.loadVMResourceFields(ctx, vm)
 	return vm, nil
+}
+
+func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
+	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib FROM vms WHERE id = ?`, vm.ID).
+		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB)
 }
 
 func (s *Store) ResolveDrive(ctx context.Context, ref string) (*domain.Drive, error) {

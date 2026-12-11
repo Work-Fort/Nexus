@@ -15,6 +15,8 @@ const (
 	ConfigSectionCluster      = "cluster"
 	ConfigSectionPeers        = "peers"
 	ConfigSectionListen       = "listen"
+	ConfigSectionBuilds       = "builds"
+	ConfigSectionMemory       = "memory"
 )
 
 // DBConfigSnapshot captures the dynamic configuration sections stored in SQLite.
@@ -27,6 +29,8 @@ type DBConfigSnapshot struct {
 	Cluster      json.RawMessage            `json:"cluster,omitempty"`
 	Peers        json.RawMessage            `json:"peers,omitempty"`
 	Listen       json.RawMessage            `json:"listen,omitempty"`
+	Builds       json.RawMessage            `json:"builds,omitempty"`
+	Memory       json.RawMessage            `json:"memory,omitempty"`
 	UpdatedAt    *time.Time                 `json:"updated_at,omitempty"`
 }
 

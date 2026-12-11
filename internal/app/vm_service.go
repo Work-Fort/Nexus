@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/pkg/bytesize"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
@@ -49,25 +50,44 @@ type MetricsConfig struct {
 
 // VMService orchestrates VM lifecycle operations.
 type VMService struct {
-	store         domain.VMStore
-	runtime       domain.Runtime
-	network       domain.Network
-	driveStore    domain.DriveStore
-	storage       domain.Storage
-	deviceStore   domain.DeviceStore
-	dns           domain.DNSManager
-	templateStore domain.TemplateStore
-	snapshotStore domain.SnapshotStore
-	netStore      domain.VirtualNetworkStore
-	firewall      domain.FirewallEnforcer
-	vpn           domain.VPNProvider
-	config        VMServiceConfig
-	health        *HealthService
-	syncMu        sync.RWMutex
-	evictMu       sync.Mutex
-	clusterSync   ClusterStateSyncer
-	peerPool      *transport.EndpointPool
-	peerHTTP      *http.Client
+	store          domain.VMStore
+	runtime        domain.Runtime
+	network        domain.Network
+	driveStore     domain.DriveStore
+	storage        domain.Storage
+	deviceStore    domain.DeviceStore
+	dns            domain.DNSManager
+	templateStore  domain.TemplateStore
+	snapshotStore  domain.SnapshotStore
+	netStore       domain.VirtualNetworkStore
+	firewall       domain.FirewallEnforcer
+	vpn            domain.VPNProvider
+	config         VMServiceConfig
+	health         *HealthService
+	syncMu         sync.RWMutex
+	evictMu        sync.Mutex
+	clusterSync    ClusterStateSyncer
+	peerPool       *transport.EndpointPool
+	peerHTTP       *http.Client
+	policyMu       sync.RWMutex
+	policyProvider func() *auth.PolicyEngine
+}
+
+// SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
+func (s *VMService) SetPolicyProvider(fn func() *auth.PolicyEngine) {
+	s.policyMu.Lock()
+	s.policyProvider = fn
+	s.policyMu.Unlock()
+}
+
+func (s *VMService) currentPolicy() *auth.PolicyEngine {
+	s.policyMu.RLock()
+	fn := s.policyProvider
+	s.policyMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
 }
 
 // NewVMService creates a VMService with the given ports and config.
@@ -284,6 +304,24 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if params.RootSize > 0 && params.RootSize < minRootSize {
 		return nil, fmt.Errorf("root_size minimum is 64M: %w", domain.ErrValidation)
 	}
+	if params.Cores < 0 {
+		return nil, fmt.Errorf("cores must be non-negative: %w", domain.ErrValidation)
+	}
+	if params.MemoryGiB < 0 {
+		return nil, fmt.Errorf("memory_gib must be non-negative: %w", domain.ErrValidation)
+	}
+
+	owner := strings.TrimSpace(params.Owner)
+	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+	if owner == "" && hasPrincipal && principal.Subject != "" && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback") {
+		owner = principal.Subject
+	}
+	if pe := s.currentPolicy(); pe != nil && hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback") {
+		if err := s.enforceVMPolicyQuotas(ctx, pe, principal, params); err != nil {
+			return nil, err
+		}
+	}
+
 	if params.RestartPolicy == "" {
 		params.RestartPolicy = domain.RestartPolicyNone
 	}
@@ -300,12 +338,15 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	vm := &domain.VM{
 		ID:              nxid.New(),
 		NodeID:          s.nodeID(),
+		Owner:           owner,
 		Name:            params.Name,
 		Tags:            params.Tags,
 		State:           domain.VMStateCreated,
 		Image:           params.Image,
 		Runtime:         params.Runtime,
 		RootSize:        params.RootSize,
+		Cores:           params.Cores,
+		MemoryGiB:       params.MemoryGiB,
 		Shell:           params.Shell,
 		RestartPolicy:   params.RestartPolicy,
 		RestartStrategy: params.RestartStrategy,
@@ -355,6 +396,12 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 	if params.RootSize > 0 {
 		createOpts = append(createOpts, domain.WithRootSize(params.RootSize))
+	}
+	if vm.MemoryGiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	}
+	if vm.Cores > 0 {
+		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
 
 	// Bind-mount node_exporter when metrics are configured.
@@ -798,6 +845,12 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	if vm.RootSize > 0 {
 		createOpts = append(createOpts, domain.WithRootSize(vm.RootSize))
 	}
+	if vm.MemoryGiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	}
+	if vm.Cores > 0 {
+		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
+	}
 	if len(vm.Env) > 0 {
 		var envSlice []string
 		for k, v := range vm.Env {
@@ -1161,6 +1214,15 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	if d.VMID != "" {
 		return fmt.Errorf("device already attached to VM %s: %w", d.VMID, domain.ErrDeviceAttached)
 	}
+	if pe := s.currentPolicy(); pe != nil {
+		if p, ok := auth.PrincipalFromContext(ctx); ok && !(p.AuthMethod == "loopback" && p.Subject == "loopback") {
+			if limits, matched := pe.EffectiveLimits(p); matched && !limits.GPU && isGPUDevicePath(d.HostPath) {
+				return fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
+			} else if !matched {
+				return fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
+			}
+		}
+	}
 
 	if err := s.deviceStore.AttachDevice(ctx, d.ID, vm.ID); err != nil {
 		return fmt.Errorf("store attach: %w", err)
@@ -1293,6 +1355,12 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 	}
 	if vm.RootSize > 0 {
 		createOpts = append(createOpts, domain.WithRootSize(vm.RootSize))
+	}
+	if vm.MemoryGiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	}
+	if vm.Cores > 0 {
+		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
 	if vm.Init {
 		script := vm.ScriptOverride
@@ -1655,4 +1723,52 @@ func (s *VMService) execStartMetrics(vmID string) {
 			log.Warn("metrics exec failed", "vm", vmID, "err", err)
 		}
 	}()
+}
+
+// enforceVMPolicyQuotas checks the principal's Nexus policy limits against existing owned VMs
+// and the requested VM creation parameters, returning domain.ErrForbidden when a cap is exceeded.
+func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, params domain.CreateVMParams) error {
+	limits, matched := pe.EffectiveLimits(p)
+	if !matched {
+		return fmt.Errorf("policy denies VM creation for %q: %w", p.Subject, domain.ErrForbidden)
+	}
+
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return fmt.Errorf("list VMs for quota check: %w", err)
+	}
+
+	var count, usedCores, usedMemGiB int
+	var usedStorageBytes int64
+	for _, vm := range vms {
+		if strings.TrimSpace(vm.Owner) != p.Subject {
+			continue
+		}
+		count++
+		usedCores += vm.Cores
+		usedMemGiB += vm.MemoryGiB
+		usedStorageBytes += vm.RootSize
+	}
+
+	if limits.MaxVMs > 0 && count+1 > limits.MaxVMs {
+		return fmt.Errorf("vm count quota exceeded (%d > %d): %w", count+1, limits.MaxVMs, domain.ErrForbidden)
+	}
+	if limits.MaxCores > 0 && usedCores+params.Cores > limits.MaxCores {
+		return fmt.Errorf("cpu cores quota exceeded (%d > %d): %w", usedCores+params.Cores, limits.MaxCores, domain.ErrForbidden)
+	}
+	if limits.MaxMemoryGiB > 0 && usedMemGiB+params.MemoryGiB > limits.MaxMemoryGiB {
+		return fmt.Errorf("memory quota exceeded (%d GiB > %d GiB): %w", usedMemGiB+params.MemoryGiB, limits.MaxMemoryGiB, domain.ErrForbidden)
+	}
+	if limits.MaxStorageGiB > 0 {
+		maxBytes := int64(limits.MaxStorageGiB) << 30
+		if usedStorageBytes+params.RootSize > maxBytes {
+			return fmt.Errorf("storage quota exceeded (%d > %d bytes): %w", usedStorageBytes+params.RootSize, maxBytes, domain.ErrForbidden)
+		}
+	}
+	return nil
+}
+
+func isGPUDevicePath(hostPath string) bool {
+	clean := strings.TrimSpace(hostPath)
+	return strings.HasPrefix(clean, "/dev/kfd") || strings.HasPrefix(clean, "/dev/dri")
 }

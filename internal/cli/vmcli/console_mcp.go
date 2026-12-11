@@ -4,6 +4,7 @@ package vmcli
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -70,7 +71,11 @@ func runConsole(rt *Runtime, vmID, shell string, cols, rows int) error {
 	}
 	wsURL := wsBase + "/v1/vms/" + url.PathEscape(vmID) + "/console?" + q.Encode()
 
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	var hdr http.Header
+	if rt.Token != "" {
+		hdr = http.Header{"Authorization": []string{"Bearer " + rt.Token}}
+	}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
 	if err != nil {
 		return fmt.Errorf("websocket dial: %w", err)
 	}

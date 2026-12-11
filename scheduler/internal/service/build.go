@@ -175,9 +175,13 @@ func (r *Runner) buildProfile(job *domain.Job) *domain.BuildProfile {
 	return r.cfg.Policy.Builds.Profiles[job.Spec.Build.Profile]
 }
 
-// buildCommand fills in a build step's command: the profile's argv (behind its wrapper) with
-// the placeholders replaced, the workspace as its directory, the profile's environment, and the
-// claim and the weights as the unit's properties. False when the profile or the step is gone.
+type containerStepRunner interface {
+	RunsStepInContainer() bool
+}
+
+// buildCommand fills in a build step's command: the profile's argv (behind its wrapper or
+// container image), the workspace as its directory, the profile's environment, and the claim
+// and the weights as the unit's properties. False when the profile or the step is gone.
 func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) bool {
 	prof := r.buildProfile(job)
 	name := domain.BuildStepName(&job.Spec, i)
@@ -195,14 +199,51 @@ func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) b
 	}
 	ws := r.builds.ws.Path(job.Run.Build.Workspace)
 	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir))
-	argv := append([]string{}, prof.Wrapper...)
+	stepArgv := make([]string, 0, len(step.Argv))
 	for _, a := range step.Argv {
-		argv = append(argv, domain.ExpandBuild(a, vals))
+		stepArgv = append(stepArgv, domain.ExpandBuild(a, vals))
 	}
 	env := map[string]string{}
 	for k, v := range prof.Env {
 		env[k] = domain.ExpandBuild(v, vals)
 	}
+	vols := make([]string, 0, len(prof.Volumes))
+	for _, v := range prof.Volumes {
+		vols = append(vols, domain.ExpandBuild(v, vals))
+	}
+
+	argv := make([]string, 0, len(prof.Wrapper)+len(stepArgv))
+	if len(prof.Wrapper) > 0 {
+		argv = append(argv, prof.Wrapper...)
+		argv = append(argv, stepArgv...)
+	} else if prof.Image != "" {
+		cmd.Image = prof.Image
+		cmd.Runtime = prof.Runtime
+		cmd.Volumes = vols
+		inContainer := false
+		if csr, ok := r.steps.(containerStepRunner); ok && csr.RunsStepInContainer() {
+			inContainer = true
+		}
+		if !inContainer && (prof.Runtime == "" || strings.EqualFold(prof.Runtime, "podman")) {
+			argv = append(argv, "podman", "run", "--rm", "-i", "-v", ws+":"+ws, "-w", ws)
+			for _, v := range vols {
+				argv = append(argv, "-v", v)
+			}
+			envKeys := make([]string, 0, len(env))
+			for k := range env {
+				envKeys = append(envKeys, k)
+			}
+			sort.Strings(envKeys)
+			for _, k := range envKeys {
+				argv = append(argv, "-e", k+"="+env[k])
+			}
+			argv = append(argv, prof.Image)
+		}
+		argv = append(argv, stepArgv...)
+	} else {
+		argv = append(argv, stepArgv...)
+	}
+
 	cmd.Argv, cmd.Dir, cmd.Env = argv, ws, env
 	cmd.Properties = []string{
 		fmt.Sprintf("MemoryMax=%dG", job.Spec.Build.MemoryGiB), "MemorySwapMax=0",

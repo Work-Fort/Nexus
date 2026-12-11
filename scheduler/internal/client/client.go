@@ -76,6 +76,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, write
 	if err != nil {
 		return nil, err
 	}
+	if tok := BearerToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -118,6 +121,19 @@ const DefaultWriteTimeout = 60 * time.Second
 // SetWriteTimeout sets the time a write may take; zero or less restores the default.
 func SetWriteTimeout(d time.Duration) { writeTimeout.Store(int64(d)) }
 
+var bearerToken atomic.Value // string
+
+// SetBearerToken sets a process-wide Bearer token attached to subsequent client calls.
+func SetBearerToken(token string) {
+	bearerToken.Store(strings.TrimSpace(token))
+}
+
+// BearerToken returns the configured process-wide Bearer token, or "".
+func BearerToken() string {
+	v, _ := bearerToken.Load().(string)
+	return v
+}
+
 // WriteTimeout is the time a write may take.
 func WriteTimeout() time.Duration {
 	if d := time.Duration(writeTimeout.Load()); d > 0 {
@@ -153,6 +169,9 @@ func (c *Client) Stream(ctx context.Context, path string, w io.Writer) (http.Hea
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
 		return nil, err
+	}
+	if tok := BearerToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

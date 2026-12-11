@@ -41,6 +41,12 @@ func RegisterConfigStore(mux *http.ServeMux, svc *service.Service) {
 
 	mux.HandleFunc("GET /v1/config/listen", ca.getSectionHandler(domain.ConfigSectionListen, json.RawMessage("[]")))
 	mux.HandleFunc("PUT /v1/config/listen", ca.putSectionHandler(domain.ConfigSectionListen))
+
+	mux.HandleFunc("GET /v1/config/builds", ca.getSectionHandler(domain.ConfigSectionBuilds, json.RawMessage("{}")))
+	mux.HandleFunc("PUT /v1/config/builds", ca.putSectionHandler(domain.ConfigSectionBuilds))
+
+	mux.HandleFunc("GET /v1/config/memory", ca.getSectionHandler(domain.ConfigSectionMemory, json.RawMessage("{}")))
+	mux.HandleFunc("PUT /v1/config/memory", ca.putSectionHandler(domain.ConfigSectionMemory))
 }
 
 type configStoreAPI struct{ svc *service.Service }
@@ -64,6 +70,8 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		Cluster      json.RawMessage            `json:"cluster"`
 		Peers        json.RawMessage            `json:"peers"`
 		Listen       json.RawMessage            `json:"listen"`
+		Builds       json.RawMessage            `json:"builds"`
+		Memory       json.RawMessage            `json:"memory"`
 		Overwrite    bool                       `json:"overwrite"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
@@ -79,6 +87,8 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		Cluster:      body.Cluster,
 		Peers:        body.Peers,
 		Listen:       body.Listen,
+		Builds:       body.Builds,
+		Memory:       body.Memory,
 	}, body.Overwrite)
 	if err != nil {
 		controlError(rw, err)

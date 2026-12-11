@@ -4,6 +4,7 @@ package auth
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path"
 	"strings"
@@ -19,17 +20,39 @@ type ACLRule struct {
 	Paths   []string `json:"paths"`
 }
 
-// PolicyDocument is the JSON/HuJSON authorization policy configuration.
-type PolicyDocument struct {
-	Groups map[string][]string `json:"groups,omitempty"`
-	ACLs   []ACLRule           `json:"acls"`
+// NexusPolicyLimits defines resource caps enforced per principal when launching VMs/containers.
+// A zero limit means unlimited (except GPU, which is an explicit boolean gate).
+type NexusPolicyLimits struct {
+	MaxVMs        int  `json:"max_vms"`
+	MaxCores      int  `json:"max_cores"`
+	MaxMemoryGiB  int  `json:"max_memory_gib"`
+	MaxStorageGiB int  `json:"max_storage_gib"`
+	GPU           bool `json:"gpu"`
 }
 
-// PolicyEngine evaluates Principals and HTTP requests against an ordered HuJSON ACL table.
+// NexusPolicyRule defines capability and resource-quota rules in the "nexus" section of a
+// shared permissions.hujson document.
+type NexusPolicyRule struct {
+	Principals   []string          `json:"principals"`
+	Capabilities []string          `json:"capabilities"`
+	Limits       NexusPolicyLimits `json:"limits"`
+}
+
+// PolicyDocument is the JSON/HuJSON authorization policy configuration.
+// Extra top-level keys from shared policy files (e.g., "channels", "hive") are ignored.
+type PolicyDocument struct {
+	Groups map[string][]string `json:"groups,omitempty"`
+	ACLs   []ACLRule           `json:"acls,omitempty"`
+	Nexus  []NexusPolicyRule   `json:"nexus,omitempty"`
+}
+
+// PolicyEngine evaluates Principals and HTTP requests against an ordered HuJSON ACL table
+// and/or shared permissions.hujson "nexus" capability+limit rules.
 type PolicyEngine struct {
 	groups       map[string]map[string]bool
 	memberGroups map[string][]string
 	rules        []ACLRule
+	nexusRules   []NexusPolicyRule
 }
 
 // ParsePolicy parses a HuJSON (comments + trailing commas) policy document into a PolicyEngine.
@@ -42,8 +65,8 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 	if err := json.Unmarshal(std, &doc); err != nil {
 		return nil, fmt.Errorf("decode policy document: %w", err)
 	}
-	if len(doc.ACLs) == 0 {
-		return nil, fmt.Errorf("policy document must define at least one acl rule")
+	if len(doc.ACLs) == 0 && len(doc.Nexus) == 0 {
+		return nil, fmt.Errorf("policy document must define at least one acl rule or nexus rule")
 	}
 
 	groups := make(map[string]map[string]bool, len(doc.Groups))
@@ -88,10 +111,29 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		}
 	}
 
+	nexusRules := make([]NexusPolicyRule, len(doc.Nexus))
+	for i, rule := range doc.Nexus {
+		if len(rule.Principals) == 0 {
+			return nil, fmt.Errorf("nexus[%d].principals must not be empty", i)
+		}
+		if len(rule.Capabilities) == 0 {
+			return nil, fmt.Errorf("nexus[%d].capabilities must not be empty", i)
+		}
+		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 {
+			return nil, fmt.Errorf("nexus[%d].limits values must be >= 0", i)
+		}
+		nexusRules[i] = NexusPolicyRule{
+			Principals:   append([]string(nil), rule.Principals...),
+			Capabilities: append([]string(nil), rule.Capabilities...),
+			Limits:       rule.Limits,
+		}
+	}
+
 	return &PolicyEngine{
 		groups:       groups,
 		memberGroups: memberGroups,
 		rules:        rules,
+		nexusRules:   nexusRules,
 	}, nil
 }
 
@@ -116,22 +158,157 @@ func (e *PolicyEngine) Evaluate(p Principal, method, reqPath string) (allowed bo
 		cleanPath = "/"
 	}
 
-	for i, rule := range e.rules {
-		if !matchSrc(rule.Src, identities) {
-			continue
+	if len(e.rules) > 0 {
+		for i, rule := range e.rules {
+			if !matchSrc(rule.Src, identities) {
+				continue
+			}
+			if !matchMethod(rule.Methods, upperMethod) {
+				continue
+			}
+			if !matchPaths(rule.Paths, cleanPath) {
+				continue
+			}
+			if rule.Action == "allow" {
+				return true, fmt.Sprintf("matched acls[%d] allow", i)
+			}
+			return false, fmt.Sprintf("matched acls[%d] deny", i)
 		}
-		if !matchMethod(rule.Methods, upperMethod) {
-			continue
+		if len(e.nexusRules) == 0 {
+			return false, "default deny: no matching acl rule"
 		}
-		if !matchPaths(rule.Paths, cleanPath) {
-			continue
-		}
-		if rule.Action == "allow" {
-			return true, fmt.Sprintf("matched acls[%d] allow", i)
-		}
-		return false, fmt.Sprintf("matched acls[%d] deny", i)
 	}
-	return false, "default deny: no matching acl rule"
+
+	if p.AuthMethod == "loopback" && p.Subject == "loopback" {
+		return true, "loopback principal allowed"
+	}
+
+	caps, allowAnyMatching := capabilitiesForHTTP(upperMethod, cleanPath)
+	if allowAnyMatching {
+		for i, rule := range e.nexusRules {
+			if matchSrc(rule.Principals, identities) && len(rule.Capabilities) > 0 {
+				return true, fmt.Sprintf("matched nexus[%d] read", i)
+			}
+		}
+		return false, "default deny: principal matches no nexus rule"
+	}
+	for _, capName := range caps {
+		if ok, why := e.CheckCapability(p, capName); ok {
+			return true, why
+		}
+	}
+	return false, fmt.Sprintf("default deny: missing capability %s", strings.Join(caps, " or "))
+}
+
+// CheckCapability reports whether p is granted capability by the shared "nexus" policy section
+// (or by an admin acl rule when only acls are configured).
+func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, string) {
+	if e == nil {
+		return true, "no policy configured"
+	}
+	identities := e.expandIdentities(p)
+	want := strings.TrimSpace(capability)
+	for i, rule := range e.nexusRules {
+		if !matchSrc(rule.Principals, identities) {
+			continue
+		}
+		for _, c := range rule.Capabilities {
+			if c == "*" || c == want {
+				return true, fmt.Sprintf("matched nexus[%d] capability %q", i, want)
+			}
+		}
+	}
+	return false, fmt.Sprintf("default deny: capability %q not granted", want)
+}
+
+// EffectiveLimits returns the merged NexusPolicyLimits across all matching "nexus" rules for p.
+// When multiple rules match p, 0 on a numeric limit wins as unlimited; otherwise the maximum limit
+// applies, and GPU is OR'd across matching rules.
+func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
+	if e == nil || len(e.nexusRules) == 0 {
+		return NexusPolicyLimits{GPU: true}, false
+	}
+	identities := e.expandIdentities(p)
+	var (
+		matched  bool
+		merged   NexusPolicyLimits
+		unlimVM  bool
+		unlimCPU bool
+		unlimMem bool
+		unlimStg bool
+	)
+	for _, rule := range e.nexusRules {
+		if !matchSrc(rule.Principals, identities) {
+			continue
+		}
+		if !matched {
+			matched = true
+			merged = rule.Limits
+			unlimVM = rule.Limits.MaxVMs == 0
+			unlimCPU = rule.Limits.MaxCores == 0
+			unlimMem = rule.Limits.MaxMemoryGiB == 0
+			unlimStg = rule.Limits.MaxStorageGiB == 0
+			continue
+		}
+		if rule.Limits.GPU {
+			merged.GPU = true
+		}
+		if unlimVM || rule.Limits.MaxVMs == 0 {
+			unlimVM = true
+			merged.MaxVMs = 0
+		} else if rule.Limits.MaxVMs > merged.MaxVMs {
+			merged.MaxVMs = rule.Limits.MaxVMs
+		}
+		if unlimCPU || rule.Limits.MaxCores == 0 {
+			unlimCPU = true
+			merged.MaxCores = 0
+		} else if rule.Limits.MaxCores > merged.MaxCores {
+			merged.MaxCores = rule.Limits.MaxCores
+		}
+		if unlimMem || rule.Limits.MaxMemoryGiB == 0 {
+			unlimMem = true
+			merged.MaxMemoryGiB = 0
+		} else if rule.Limits.MaxMemoryGiB > merged.MaxMemoryGiB {
+			merged.MaxMemoryGiB = rule.Limits.MaxMemoryGiB
+		}
+		if unlimStg || rule.Limits.MaxStorageGiB == 0 {
+			unlimStg = true
+			merged.MaxStorageGiB = 0
+		} else if rule.Limits.MaxStorageGiB > merged.MaxStorageGiB {
+			merged.MaxStorageGiB = rule.Limits.MaxStorageGiB
+		}
+	}
+	return merged, matched
+}
+
+func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bool) {
+	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
+		return []string{"key:admin"}, false
+	}
+	if strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/console") {
+		return []string{"vm:exec"}, false
+	}
+	if method == http.MethodGet || method == http.MethodHead {
+		return nil, true
+	}
+	switch {
+	case strings.HasPrefix(reqPath, "/v1/vms/") && (strings.HasSuffix(reqPath, "/exec") || strings.HasSuffix(reqPath, "/exec-stream")):
+		return []string{"vm:exec"}, false
+	case method == http.MethodDelete && (strings.HasPrefix(reqPath, "/v1/vms/") || reqPath == "/v1/vms"):
+		return []string{"vm:delete"}, false
+	case reqPath == "/v1/vms" || strings.HasPrefix(reqPath, "/v1/vms/"):
+		return []string{"vm:launch"}, false
+	case reqPath == "/v1/drives" || strings.HasPrefix(reqPath, "/v1/drives/"):
+		return []string{"drive:create"}, false
+	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):
+		return []string{"device:attach"}, false
+	case reqPath == "/v1/jobs" || strings.HasPrefix(reqPath, "/v1/jobs/") || strings.HasPrefix(reqPath, "/v1/bundles"):
+		return []string{"build:submit"}, false
+	case reqPath == "/v1/templates" || strings.HasPrefix(reqPath, "/v1/templates/") || reqPath == "/v1/networks" || strings.HasPrefix(reqPath, "/v1/networks/"):
+		return []string{"vm:launch", "node:admin"}, false
+	default:
+		return []string{"node:admin"}, false
+	}
 }
 
 func (e *PolicyEngine) expandIdentities(p Principal) map[string]bool {
@@ -147,22 +324,33 @@ func (e *PolicyEngine) expandIdentities(p Principal) map[string]bool {
 		add(p.PeerID)
 		add("peer:" + p.PeerID)
 	}
-	for _, g := range p.Groups {
-		add(g)
+	// Expand policy groups matching any known identity (supporting both "admin" and "group:admin").
+	addGroup := func(gName string) {
+		gName = strings.TrimSpace(gName)
+		if gName == "" {
+			return
+		}
+		add(gName)
+		if strings.HasPrefix(gName, "group:") {
+			add(strings.TrimPrefix(gName, "group:"))
+		} else {
+			add("group:" + gName)
+		}
 	}
-
-	// Expand policy groups matching any known identity (including one pass of nested groups).
+	for _, g := range p.Groups {
+		addGroup(g)
+	}
 	for gName, members := range e.groups {
 		for id := range ids {
 			if members[id] {
-				add(gName)
+				addGroup(gName)
 				break
 			}
 		}
 	}
 	for id := range ids {
 		for _, gName := range e.memberGroups[id] {
-			add(gName)
+			addGroup(gName)
 		}
 	}
 	return ids

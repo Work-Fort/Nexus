@@ -10,19 +10,32 @@ import (
 
 // MiddlewareConfig configures authentication and HuJSON policy enforcement for HTTP servers.
 type MiddlewareConfig struct {
-	OIDC          *OIDCVerifier
-	MTLS          MTLSConfig
-	Policy        *PolicyEngine
-	AllowLoopback bool
-	ExemptPaths   []string
+	OIDC           *OIDCVerifier
+	MTLS           MTLSConfig
+	APIKeys        APIKeyValidator
+	Policy         *PolicyEngine
+	PolicyProvider func() *PolicyEngine
+	AllowLoopback  bool
+	RequireAuth    bool
+	ExemptPaths    []string
 }
 
 var defaultExemptPaths = []string{"/healthz", "/v1/health", "/ui/", "/ui/*"}
 
-// Middleware wraps next with mTLS/OIDC/loopback authentication and HuJSON policy enforcement.
-// When OIDC == nil, !MTLS.Enabled, and Policy == nil, it is a zero-overhead passthrough.
+func (cfg MiddlewareConfig) effectivePolicy() *PolicyEngine {
+	if cfg.PolicyProvider != nil {
+		if p := cfg.PolicyProvider(); p != nil {
+			return p
+		}
+	}
+	return cfg.Policy
+}
+
+// Middleware wraps next with mTLS/API-key/OIDC/loopback authentication and HuJSON policy enforcement.
+// When OIDC == nil, !MTLS.Enabled, !RequireAuth, and no Policy/PolicyProvider is configured:
+// requests without nxk_ bearer keys pass through directly, while nxk_ keys are validated when sent.
 func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
-	if cfg.OIDC == nil && !cfg.MTLS.Enabled && cfg.Policy == nil {
+	if cfg.OIDC == nil && !cfg.MTLS.Enabled && cfg.Policy == nil && cfg.PolicyProvider == nil && !cfg.RequireAuth && cfg.APIKeys == nil {
 		return next
 	}
 	exempt := cfg.ExemptPaths
@@ -35,6 +48,29 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 			return
 		}
 
+		policy := cfg.effectivePolicy()
+		enforceAuth := cfg.OIDC != nil || cfg.MTLS.Enabled || policy != nil || cfg.RequireAuth
+		if !enforceAuth {
+			if (r.URL.Path == "/v1/admin" || strings.HasPrefix(r.URL.Path, "/v1/admin/")) && !isLoopbackRemote(r.RemoteAddr) {
+				writeAuthError(rw, http.StatusForbidden, "forbidden", "admin endpoints require loopback or configured auth policy")
+				return
+			}
+			if cfg.APIKeys != nil {
+				if rawKey, hasKey := ExtractBearerAPIKey(r); hasKey {
+					p, err := cfg.APIKeys.ValidateAPIKey(r.Context(), rawKey)
+					if err != nil {
+						rw.Header().Set("WWW-Authenticate", `Bearer realm="nexus"`)
+						writeAuthError(rw, http.StatusUnauthorized, "unauthorized", err.Error())
+						return
+					}
+					next.ServeHTTP(rw, r.WithContext(WithPrincipal(r.Context(), p)))
+					return
+				}
+			}
+			next.ServeHTTP(rw, r)
+			return
+		}
+
 		p, ok, errMsg := authenticateRequest(cfg, r)
 		if !ok {
 			rw.Header().Set("WWW-Authenticate", `Bearer realm="nexus"`)
@@ -42,8 +78,8 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 			return
 		}
 
-		if cfg.Policy != nil {
-			allowed, reason := cfg.Policy.Evaluate(p, r.Method, r.URL.Path)
+		if policy != nil {
+			allowed, reason := policy.Evaluate(p, r.Method, r.URL.Path)
 			if !allowed {
 				writeAuthError(rw, http.StatusForbidden, "forbidden", reason)
 				return
@@ -57,6 +93,16 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool, string) {
 	if cfg.MTLS.Enabled {
 		if p, ok := ExtractMTLSPrincipal(r, cfg.MTLS.AllowedPeers); ok {
+			return p, true, ""
+		}
+	}
+
+	if cfg.APIKeys != nil {
+		if rawKey, hasKey := ExtractBearerAPIKey(r); hasKey {
+			p, err := cfg.APIKeys.ValidateAPIKey(r.Context(), rawKey)
+			if err != nil {
+				return Principal{}, false, err.Error()
+			}
 			return p, true, ""
 		}
 	}
