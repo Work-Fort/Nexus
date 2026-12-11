@@ -149,7 +149,7 @@ func TestBuildEngineArgv(t *testing.T) {
 	want := []string{"podman", "run", "--rm", "--name", "nexus-engine-job1", "--label", "nexus.engine=llama-server", "--label", "nexus.job=job1",
 		"--device", "/dev/kfd", "--device", "/dev/dri/renderD128",
 		"--group-add", "keep-groups", "--ulimit", "memlock=-1:-1", "--tmpfs", "/root/.cache", "--tmpfs", "/tmp", "--init",
-		"--memory", "100g", "-v", "/path/to/models:/models:ro", "-p", "127.0.0.1:8080:8080",
+		"--oom-score-adj", "500", "--memory", "100g", "--memory-swap", "100g", "-v", "/path/to/models:/models:ro", "-p", "127.0.0.1:8080:8080",
 		"localhost/llamacpp-test:12d47ba-r2",
 		"llama-server", "--host", "0.0.0.0", "--port", "8080", "--no-webui",
 		"--alias", "inkling-2-mini", "--ctx-size", "131072", "--flash-attn", "on", "--model", "/models/inkling-2-mini/Inkling-2-Mini-Q4_K_M.gguf",
@@ -167,8 +167,22 @@ func TestBuildEngineArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(got, " "), "--memory") || strings.Join(got[len(got)-7:], " ") != "llama-server --host 0.0.0.0 --port 8080 --no-webui --jinja" {
+	if strings.Contains(strings.Join(got, " "), "--memory") || !strings.Contains(strings.Join(got, " "), "--oom-score-adj 500") || strings.Join(got[len(got)-7:], " ") != "llama-server --host 0.0.0.0 --port 8080 --no-webui --jinja" {
 		t.Errorf("argv: %q", got)
+	}
+	// ExtraRunArgs overrides for --oom-score-adj and --memory-swap are not duplicated.
+	ovSet := *p.Engine(domain.EngineLlamaServer)
+	ovSet.ExtraRunArgs = append(append([]string{}, ovSet.ExtraRunArgs...), "--oom-score-adj=250", "--memory-swap", "120g")
+	ovGot, err := domain.BuildEngineArgv(&ovSet, job.Server, "job1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ovJoined := strings.Join(ovGot, " ")
+	if strings.Contains(ovJoined, "--oom-score-adj 500") || strings.Contains(ovJoined, "--memory-swap 100g") {
+		t.Errorf("override duplicated default flags: %q", ovGot)
+	}
+	if !strings.Contains(ovJoined, "--oom-score-adj=250") || !strings.Contains(ovJoined, "--memory-swap 120g") {
+		t.Errorf("override missing custom flags: %q", ovGot)
 	}
 	// not an engine spec
 	if _, err := domain.BuildEngineArgv(p.Engine(domain.EngineLlamaServer), domain.ServerSpec{Baseline: true}, "job1"); err == nil {

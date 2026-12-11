@@ -90,7 +90,7 @@ func TestEnvEngineJobFullLifecycle(t *testing.T) {
 	got := strings.Join(starts[0], " ")
 	for _, want := range []string{
 		"-v /path/to/models/fam/var:/models:ro", "-v /path/to/models/fam/var/tokenizer:/tokenizer:ro",
-		"-e EXAMPLE_CTX=4096", "-e EXAMPLE_MODEL_FILE=/models/w/m.bin", "-p 127.0.0.1:8080:8731", "--memory 8g", envRef,
+		"-e EXAMPLE_CTX=4096", "-e EXAMPLE_MODEL_FILE=/models/w/m.bin", "-p 127.0.0.1:8080:8731", "--oom-score-adj 500", "--memory 8g", "--memory-swap 8g", envRef,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the argv lacks %q:\n%s", want, got)

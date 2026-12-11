@@ -348,7 +348,14 @@ func testShellEngine(t *testing.T, m domain.Machine, home string) {
 		t.Fatal("systemd-run was not called: ", err)
 	}
 	got := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	want := append([]string{"--user", "--quiet", "--unit=nexus-llama-server", "--collect", "--property=TimeoutStopSec=120", "--property=Description=nexus engine", "--"}, argv...)
+	want := append([]string{
+		"--user", "--quiet", "--unit=nexus-llama-server", "--collect",
+		"--property=TimeoutStopSec=120",
+		"--property=MemorySwapMax=0",
+		"--property=OOMScoreAdjust=500",
+		"--property=ManagedOOMMemoryPressure=kill",
+		"--property=Description=nexus engine", "--",
+	}, argv...)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("systemd-run arguments:\n got %q\nwant %q", got, want)
 	}
@@ -418,13 +425,23 @@ func testShellEngineContainer(t *testing.T, m domain.Machine, home string) {
 		t.Fatal(err)
 	}
 	got := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	want := append([]string{"--user", "--quiet", "--unit=nexus-env-engine", "--collect", "--property=TimeoutStopSec=30",
-		"--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 nexus-engine-j1", "--property=Description=nexus engine", "--"}, argv...)
+	want := append([]string{
+		"--user", "--quiet", "--unit=nexus-env-engine", "--collect",
+		"--property=TimeoutStopSec=30",
+		"--property=MemorySwapMax=0",
+		"--property=OOMScoreAdjust=500",
+		"--property=ManagedOOMMemoryPressure=kill",
+		"--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 nexus-engine-j1",
+		"--property=Description=nexus engine", "--",
+	}, argv...)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("systemd-run arguments:\n got %q\nwant %q", got, want)
 	}
 	if err := m.StartEngine(ctx, domain.EngineRun{Unit: unit, Argv: argv, Container: "bad name; touch x"}); err == nil {
 		t.Error("a container name with a command in it was accepted")
+	}
+	if err := m.StartEngine(ctx, domain.EngineRun{Unit: unit, Argv: argv, Properties: []string{"MemoryMax=64G; touch x"}}); !errors.Is(err, domain.ErrMachine) {
+		t.Errorf("bad property accepted: %v", err)
 	}
 
 	list := "nexus-engine-j1\tlocalhost/img:t1\trunning\tenv-engine\tj1\nother\talpine\texited\t\t\n"

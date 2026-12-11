@@ -261,6 +261,14 @@ func engineUnit(unit string) error {
 	return nil
 }
 
+var enginePropRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*=[A-Za-z0-9_.:%+/-]+$`)
+
+var defaultEngineProperties = []struct{ key, val string }{
+	{"MemorySwapMax", "0"},
+	{"OOMScoreAdjust", "500"},
+	{"ManagedOOMMemoryPressure", "kill"},
+}
+
 // engineStartScript is the command that starts the engine's transient unit: systemd-run
 // with the command line as separate, quoted words. reset-failed first clears a failed unit
 // of the same name that an earlier run left (--collect removes it from now on).
@@ -280,8 +288,37 @@ func engineStartScript(run domain.EngineRun) string {
 		stopSec = t
 		post = ` --property=` + quote("ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 "+run.Container)
 	}
+	overrides := make(map[string]string, len(run.Properties))
+	var overrideOrder []string
+	for _, prop := range run.Properties {
+		k, v, ok := strings.Cut(prop, "=")
+		if !ok {
+			continue
+		}
+		if _, seen := overrides[k]; !seen {
+			overrideOrder = append(overrideOrder, k)
+		}
+		overrides[k] = v
+	}
+	var propArgs strings.Builder
+	defaultKeys := make(map[string]bool, len(defaultEngineProperties))
+	for _, d := range defaultEngineProperties {
+		defaultKeys[d.key] = true
+		val := d.val
+		if ov, ok := overrides[d.key]; ok {
+			val = ov
+		}
+		propArgs.WriteString(` --property=`)
+		propArgs.WriteString(quote(d.key + "=" + val))
+	}
+	for _, k := range overrideOrder {
+		if !defaultKeys[k] {
+			propArgs.WriteString(` --property=`)
+			propArgs.WriteString(quote(k + "=" + overrides[k]))
+		}
+	}
 	return `systemctl --user reset-failed ` + run.Unit + ` 2>/dev/null; systemd-run --user --quiet --unit=` + quote(strings.TrimSuffix(run.Unit, ".service")) +
-		` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
+		` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + propArgs.String() + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
 }
 
 // StartEngine runs the command line as a transient user unit and returns without waiting
@@ -300,6 +337,11 @@ func (m *Shell) StartEngine(ctx context.Context, run domain.EngineRun) error {
 	}
 	if run.Container != "" && !domain.ValidContainerName(run.Container) {
 		return fmt.Errorf("%w (bad container name)", domain.ErrMachine)
+	}
+	for _, p := range run.Properties {
+		if !enginePropRE.MatchString(p) {
+			return fmt.Errorf("%w (bad engine unit property)", domain.ErrMachine)
+		}
 	}
 	_, err := m.run(ctx, engineStartScript(run), max(2*time.Minute, m.cfg.Timeout))
 	return err

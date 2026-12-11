@@ -283,6 +283,7 @@ func TestBuildConfigEngineArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"podman", "run", "--rm", "--name", "nexus-engine-job1", "--label", "nexus.engine=config-engine", "--label", "nexus.job=job1",
+		"--oom-score-adj", "500",
 		"-v", "/path/to/models:/models:ro", "-v", "/results/job1/engine-config.yaml:/etc/engine/config.yaml:ro",
 		"-p", "127.0.0.1:8080:8731", "localhost/example-config-engine:v1", "server", "--config", "/etc/engine/config.yaml"}
 	if !reflect.DeepEqual(got, want) {

@@ -139,7 +139,7 @@ func TestBuildEnvEngineArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"podman", "run", "--rm", "--name", "nexus-engine-job1", "--label", "nexus.engine=env-engine", "--label", "nexus.job=job1", "--device", "/dev/example", "--init", "--memory", "64g",
+	want := []string{"podman", "run", "--rm", "--name", "nexus-engine-job1", "--label", "nexus.engine=env-engine", "--label", "nexus.job=job1", "--device", "/dev/example", "--init", "--oom-score-adj", "500", "--memory", "64g", "--memory-swap", "64g",
 		"-v", "/path/to/models/family/variant:/models:ro",
 		"-v", "/path/to/models/family/variant/tokenizer:/tokenizer:ro",
 		"-e", "EXAMPLE_CTX=65536", "-e", "EXAMPLE_MODE=fast", "-e", "EXAMPLE_MODEL_FILE=/models/weights/model.bin", "-e", "EXAMPLE_TEMP=0.7",

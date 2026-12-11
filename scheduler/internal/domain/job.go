@@ -715,15 +715,19 @@ type serviceRule struct {
 }
 
 var (
-	sizeRE     = regexp.MustCompile(`^(infinity|[0-9]{1,15}[KMGT]?|(100|[0-9]{1,2})%)$`)
-	durationRE = regexp.MustCompile(`^(infinity|[0-9]{1,6}(s|min|h)?)$`)
+	sizeRE       = regexp.MustCompile(`^(infinity|[0-9]{1,15}[KMGT]?|(100|[0-9]{1,2})%)$`)
+	durationRE   = regexp.MustCompile(`^(infinity|[0-9]{1,6}(s|min|h)?)$`)
+	oomScoreRE   = regexp.MustCompile(`^-?(1000|[0-9]{1,3})$`)
+	managedOOMRE = regexp.MustCompile(`^(auto|kill)$`)
 	// serviceRules are the [Service] settings this program knows how to check. A setting
 	// can be allowed by configuration only if it has a rule here.
 	serviceRules = map[string]serviceRule{
-		"MemorySwapMax":   {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
-		"MemoryHigh":      {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
-		"MemoryMax":       {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
-		"TimeoutStartSec": {durationRE, "a time in seconds (optionally with s, min or h), or infinity"},
+		"MemorySwapMax":            {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
+		"MemoryHigh":               {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
+		"MemoryMax":                {sizeRE, "a size in bytes (optionally with K, M, G or T), a percentage, or infinity"},
+		"TimeoutStartSec":          {durationRE, "a time in seconds (optionally with s, min or h), or infinity"},
+		"OOMScoreAdjust":           {oomScoreRE, "an integer from -1000 to 1000"},
+		"ManagedOOMMemoryPressure": {managedOOMRE, "auto or kill"},
 	}
 )
 

@@ -140,6 +140,9 @@ type EngineRun struct {
 	// ends, however it ends.
 	Container    string
 	StopTimeoutS int
+	// Properties adds or overrides systemd unit properties on the transient engine service
+	// (e.g. MemorySwapMax=0, OOMScoreAdjust=500, ManagedOOMMemoryPressure=kill).
+	Properties []string
 }
 
 // DirCheck is what the machine says of a directory under a root: whether it exists as a
@@ -405,8 +408,15 @@ func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost stri
 		argv = append(argv, "--device", d)
 	}
 	argv = append(argv, e.ExtraRunArgs...)
+	if !hasPodmanFlag(e.ExtraRunArgs, "--oom-score-adj") {
+		argv = append(argv, "--oom-score-adj", "500")
+	}
 	if s.MemoryGiB > 0 {
-		argv = append(argv, "--memory", strconv.Itoa(s.MemoryGiB)+"g")
+		mem := strconv.Itoa(s.MemoryGiB) + "g"
+		argv = append(argv, "--memory", mem)
+		if !hasPodmanFlag(e.ExtraRunArgs, "--memory-swap") {
+			argv = append(argv, "--memory-swap", mem)
+		}
 	}
 	argv = append(argv, "-v", e.ModelsSource(s)+":"+e.ContainerModels+":ro")
 	argv = append(argv, engineMountAndEnvArgs(e, s)...)
@@ -442,6 +452,15 @@ func EngineRunCommand(e *EngineSettings, s ServerSpec, jobID string) ([]string, 
 
 // EngineImageRef is the image a spec names, "name:tag".
 func EngineImageRef(e *EngineSettings, s ServerSpec) string { return e.ImageName + ":" + s.ImageTag }
+
+func hasPodmanFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name || strings.HasPrefix(a, name+"=") {
+			return true
+		}
+	}
+	return false
+}
 
 // parseEngineServer reads a server block that names an engine. With a nil policy only the
 // syntax rules apply (a stored block).

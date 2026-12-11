@@ -24,4 +24,17 @@ func TestEngineStartScriptStopTimeIsNotDoubled(t *testing.T) {
 	if got := engineStartScript(domain.EngineRun{Unit: "eng.service", Argv: []string{"x"}}); !strings.Contains(got, "TimeoutStopSec=120") {
 		t.Errorf("a unit without a container keeps its 120 s: %s", got)
 	}
+	overridden := engineStartScript(domain.EngineRun{
+		Unit:       "eng.service",
+		Argv:       []string{"x"},
+		Properties: []string{"MemorySwapMax=4G", "MemoryMax=64G"},
+	})
+	for _, want := range []string{"MemorySwapMax=4G", "OOMScoreAdjust=500", "ManagedOOMMemoryPressure=kill", "MemoryMax=64G"} {
+		if !strings.Contains(overridden, want) {
+			t.Errorf("override script missing %q: %s", want, overridden)
+		}
+	}
+	if strings.Contains(overridden, "MemorySwapMax=0") {
+		t.Errorf("default MemorySwapMax=0 should be overridden: %s", overridden)
+	}
 }
