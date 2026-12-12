@@ -79,11 +79,15 @@ func parsePeers(raw string) ([]consensus.PeerConfig, error) {
 }
 
 func newWitnessServer(id, dataDir, peersRaw string) (*consensus.RaftNode, http.Handler, error) {
-	node, handler, _, err := newWitnessServerWithTLS(id, dataDir, peersRaw, auth.MTLSConfig{})
+	node, handler, _, err := newWitnessServerWithAuth(id, dataDir, peersRaw, auth.MTLSConfig{}, "")
 	return node, handler, err
 }
 
 func newWitnessServerWithTLS(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfig) (*consensus.RaftNode, http.Handler, *tls.Config, error) {
+	return newWitnessServerWithAuth(id, dataDir, peersRaw, tlsCfg, "")
+}
+
+func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfig, peerToken string) (*consensus.RaftNode, http.Handler, *tls.Config, error) {
 	peers, err := parsePeers(peersRaw)
 	if err != nil {
 		return nil, nil, nil, err
@@ -111,6 +115,10 @@ func newWitnessServerWithTLS(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfi
 		httpTr.TLSClientConfig = ct
 	}
 
+	var outRT http.RoundTripper = httpTr
+	peerTok := strings.TrimSpace(peerToken)
+	outRT = auth.NewPeerTokenTransport(outRT, peerTok)
+
 	node, err := consensus.NewRaftNode(consensus.RaftConfig{
 		ID:            id,
 		Role:          consensus.RoleWitness,
@@ -120,14 +128,22 @@ func newWitnessServerWithTLS(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfi
 		Transport: &consensus.HTTPTransport{
 			Client: &http.Client{
 				Timeout:   5 * time.Second,
-				Transport: httpTr,
+				Transport: outRT,
 			},
 		},
 	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return node, node.Handler(), serverTLS, nil
+	handler := node.Handler()
+	if peerTok != "" || tlsCfg.Enabled {
+		handler = auth.Middleware(auth.MiddlewareConfig{
+			MTLS:        tlsCfg,
+			PeerToken:   peerTok,
+			RequireAuth: true,
+		}, handler)
+	}
+	return node, handler, serverTLS, nil
 }
 
 func main() {
@@ -139,6 +155,8 @@ func main() {
 	tlsCA := flag.String("tls-ca", envOr("NEXUS_WITNESS_TLS_CA", ""), "mTLS CA certificate path (env: NEXUS_WITNESS_TLS_CA)")
 	tlsCert := flag.String("tls-cert", envOr("NEXUS_WITNESS_TLS_CERT", ""), "mTLS server/client certificate path (env: NEXUS_WITNESS_TLS_CERT)")
 	tlsKey := flag.String("tls-key", envOr("NEXUS_WITNESS_TLS_KEY", ""), "mTLS private key path (env: NEXUS_WITNESS_TLS_KEY)")
+	peerToken := flag.String("peer-token", envOr("NEXUS_WITNESS_PEER_TOKEN", ""), "Shared peer bearer token (env: NEXUS_WITNESS_PEER_TOKEN)")
+	peerTokenFile := flag.String("peer-token-file", envOr("NEXUS_WITNESS_PEER_TOKEN_FILE", ""), "Path to file containing shared peer token (env: NEXUS_WITNESS_PEER_TOKEN_FILE)")
 	showVersion := flag.Bool("version", false, "Print nexus-witness version and exit")
 	flag.Parse()
 
@@ -162,7 +180,17 @@ func main() {
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	node, handler, serverTLS, err := newWitnessServerWithTLS(*id, *dataDir, *peersRaw, tlsCfg)
+	resolvedPeerToken := strings.TrimSpace(*peerToken)
+	if f := strings.TrimSpace(*peerTokenFile); f != "" {
+		tok, err := auth.LoadPeerTokenFile(f)
+		if err != nil {
+			log.Error("load nexus-witness peer token", "err", err)
+			os.Exit(1)
+		}
+		resolvedPeerToken = tok
+	}
+
+	node, handler, serverTLS, err := newWitnessServerWithAuth(*id, *dataDir, *peersRaw, tlsCfg, resolvedPeerToken)
 	if err != nil {
 		log.Error("init nexus-witness", "err", err)
 		os.Exit(1)
@@ -199,7 +227,7 @@ func main() {
 		_ = srv.Shutdown(shCtx)
 	}()
 
-	log.Info("starting nexus-witness", "version", Version, "id", *id, "listen", *listen, "role", consensus.RoleWitness, "tick_ms", *tickMS, "mtls", tlsCfg.Enabled)
+	log.Info("starting nexus-witness", "version", Version, "id", *id, "listen", *listen, "role", consensus.RoleWitness, "tick_ms", *tickMS, "mtls", tlsCfg.Enabled, "peer_token", resolvedPeerToken != "")
 	var listenErr error
 	if serverTLS != nil {
 		listenErr = srv.ListenAndServeTLS("", "")

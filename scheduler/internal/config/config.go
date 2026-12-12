@@ -650,6 +650,8 @@ type AuthConfig struct {
 	PolicyURL         string          `koanf:"policy_url"`
 	PolicyPollSeconds int             `koanf:"policy_poll_seconds"`
 	PolicyCacheFile   string          `koanf:"policy_cache_file"`
+	PeerToken         string          `koanf:"peer_token"`
+	PeerTokenFile     string          `koanf:"peer_token_file"`
 	AllowLoopback     *bool           `koanf:"allow_loopback"`
 	RequireAuth       bool            `koanf:"require_auth"`
 	ExemptPaths       []string        `koanf:"exempt_paths"`
@@ -2610,5 +2612,27 @@ func (c *Config) validateAuth() error {
 			return fmt.Errorf("config: auth.policy_file: %w", err)
 		}
 	}
+	if strings.TrimSpace(c.Auth.PeerTokenFile) != "" {
+		if _, err := c.ResolvePeerToken(); err != nil {
+			return fmt.Errorf("config: auth.peer_token_file: %w", err)
+		}
+	}
 	return nil
+}
+
+// ResolvePeerToken returns the shared daemon-to-daemon peer token from auth.peer_token_file,
+// auth.peer_token, or the NEXUS_PEER_TOKEN environment variable.
+func (c *Config) ResolvePeerToken() (string, error) {
+	if c != nil && c.Auth != nil {
+		if f := strings.TrimSpace(c.Auth.PeerTokenFile); f != "" {
+			return auth.LoadPeerTokenFile(Expand(f))
+		}
+		if t := strings.TrimSpace(c.Auth.PeerToken); t != "" {
+			return t, nil
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("NEXUS_PEER_TOKEN")); env != "" {
+		return env, nil
+	}
+	return "", nil
 }

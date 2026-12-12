@@ -23,7 +23,15 @@ type Client struct {
 
 // New returns a client for the daemon at base (for example http://<test-machine>:8377).
 func New(base string) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Transport: Transport()}}
+	return NewWithTransport(base, nil)
+}
+
+// NewWithTransport returns a client for the daemon at base using rt (or Transport() when nil).
+func NewWithTransport(base string, rt http.RoundTripper) *Client {
+	if rt == nil {
+		rt = Transport()
+	}
+	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Transport: rt}}
 }
 
 // APIError is an error answer from the daemon.

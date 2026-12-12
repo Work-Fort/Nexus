@@ -15,11 +15,17 @@ import (
 // RegisterAdminKeys mounts admin API key management routes onto mux, forwarding mutating requests to
 // the Raft leader when raftNode is configured.
 func RegisterAdminKeys(mux *http.ServeMux, svc *service.Service, raftNode *consensus.RaftNode) {
+	RegisterAdminKeysWithTransport(mux, svc, raftNode, nil)
+}
+
+// RegisterAdminKeysWithTransport mounts admin API key management routes onto mux using peerTransport
+// when forwarding mutating requests to the Raft leader.
+func RegisterAdminKeysWithTransport(mux *http.ServeMux, svc *service.Service, raftNode *consensus.RaftNode, peerTransport http.RoundTripper) {
 	ak := &adminKeysAPI{svc: svc}
-	mux.Handle("POST /v1/admin/keys", LeaderForward(http.HandlerFunc(ak.create), raftNode, nil))
-	mux.Handle("POST /v1/admin/keys/register", LeaderForward(http.HandlerFunc(ak.register), raftNode, nil))
+	mux.Handle("POST /v1/admin/keys", LeaderForward(http.HandlerFunc(ak.create), raftNode, peerTransport))
+	mux.Handle("POST /v1/admin/keys/register", LeaderForward(http.HandlerFunc(ak.register), raftNode, peerTransport))
 	mux.HandleFunc("GET /v1/admin/keys", ak.list)
-	mux.Handle("DELETE /v1/admin/keys/{id}", LeaderForward(http.HandlerFunc(ak.revoke), raftNode, nil))
+	mux.Handle("DELETE /v1/admin/keys/{id}", LeaderForward(http.HandlerFunc(ak.revoke), raftNode, peerTransport))
 }
 
 type adminKeysAPI struct{ svc *service.Service }

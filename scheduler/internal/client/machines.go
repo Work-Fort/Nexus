@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -215,6 +216,11 @@ type Result struct {
 // FanOut runs the same GET against every machine in parallel. A machine that fails gives a
 // Result with Err; the others still answer. Results keep the order of ms.
 func FanOut(ctx context.Context, ms []Machine, path string, each time.Duration) []Result {
+	return FanOutWithTransport(ctx, ms, path, each, nil)
+}
+
+// FanOutWithTransport runs FanOut using rt (or the default Transport when rt is nil).
+func FanOutWithTransport(ctx context.Context, ms []Machine, path string, each time.Duration, rt http.RoundTripper) []Result {
 	out := make([]Result, len(ms))
 	var wg sync.WaitGroup
 	for i, mc := range ms {
@@ -223,7 +229,7 @@ func FanOut(ctx context.Context, ms []Machine, path string, each time.Duration) 
 			defer wg.Done()
 			cctx, cancel := context.WithTimeout(ctx, each)
 			defer cancel()
-			b, err := New(mc.URL).Do(cctx, "GET", path, nil)
+			b, err := NewWithTransport(mc.URL, rt).Do(cctx, "GET", path, nil)
 			out[i] = Result{Machine: mc, Body: b, Err: err}
 		}()
 	}

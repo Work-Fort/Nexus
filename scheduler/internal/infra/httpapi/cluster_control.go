@@ -28,6 +28,19 @@ func RegisterClusterControl(
 	gossip *consensus.ObservationalStore,
 	goCache http.Handler,
 ) {
+	RegisterClusterControlWithTransport(mux, svc, raftNode, gossip, goCache, nil)
+}
+
+// RegisterClusterControlWithTransport mounts Phase 6.2 cluster routes using peerTransport when
+// forwarding mutating cluster/admin routes to the Raft leader.
+func RegisterClusterControlWithTransport(
+	mux *http.ServeMux,
+	svc *service.Service,
+	raftNode *consensus.RaftNode,
+	gossip *consensus.ObservationalStore,
+	goCache http.Handler,
+	peerTransport http.RoundTripper,
+) {
 	cc := &clusterControlAPI{svc: svc}
 	mux.HandleFunc("GET /v1/node/status", cc.nodeStatus)
 	mux.HandleFunc("POST /v1/node/away", cc.goAway)
@@ -41,9 +54,9 @@ func RegisterClusterControl(
 	mux.HandleFunc("GET /v1/node/telemetry", cc.nodeTelemetry)
 	mux.HandleFunc("GET /v1/cluster/consensus", cc.consensusStatus)
 	mux.HandleFunc("GET /v1/cluster/state", cc.clusterState)
-	mux.Handle("POST /v1/cluster/members", LeaderForward(http.HandlerFunc(cc.addMember), raftNode, nil))
-	mux.Handle("DELETE /v1/cluster/members/{id}", LeaderForward(http.HandlerFunc(cc.removeMember), raftNode, nil))
-	mux.Handle("POST /v1/cluster/sync", LeaderForward(http.HandlerFunc(cc.syncState), raftNode, nil))
+	mux.Handle("POST /v1/cluster/members", LeaderForward(http.HandlerFunc(cc.addMember), raftNode, peerTransport))
+	mux.Handle("DELETE /v1/cluster/members/{id}", LeaderForward(http.HandlerFunc(cc.removeMember), raftNode, peerTransport))
+	mux.Handle("POST /v1/cluster/sync", LeaderForward(http.HandlerFunc(cc.syncState), raftNode, peerTransport))
 	mux.HandleFunc("POST /v1/cluster/schedule-preview", cc.schedulePreview)
 	mux.HandleFunc("GET /v1/rdma/ports", cc.rdmaPorts)
 	mux.HandleFunc("POST /v1/rdma/gangs", cc.startGang)
@@ -58,7 +71,7 @@ func RegisterClusterControl(
 	RegisterImages(mux, svc)
 	RegisterConfigStore(mux, svc)
 	RegisterBundles(mux, svc)
-	RegisterAdminKeys(mux, svc, raftNode)
+	RegisterAdminKeysWithTransport(mux, svc, raftNode, peerTransport)
 
 	if raftNode != nil {
 		mux.Handle("/v1/raft/msg", raftNode.Handler())

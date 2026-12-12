@@ -110,7 +110,7 @@ func TestMiddleware_AdminRoutesRequireLoopbackWithoutPolicy(t *testing.T) {
 	}
 }
 
-func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
+func TestMiddleware_PeerTokenAndNoSourceIPBypass(t *testing.T) {
 	t.Parallel()
 
 	raw, hash, err := auth.GenerateAPIKey()
@@ -129,29 +129,36 @@ func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	const peerSecret = "test-cluster-peer-secret-value"
 	h := auth.Middleware(auth.MiddlewareConfig{
-		APIKeys: val,
-		Policy:  pe,
-		TrustedPeerCheck: func(remoteAddr string) bool {
-			return strings.HasPrefix(remoteAddr, "100.64.0.2:")
-		},
+		APIKeys:       val,
+		Policy:        pe,
+		PeerToken:     peerSecret,
 		AllowLoopback: true,
-	}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := auth.PrincipalFromContext(r.Context()); ok {
+			w.Header().Set("X-Test-AuthMethod", p.AuthMethod)
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	// 1. Trusted peer IP without Authorization succeeds on internal cluster paths + forwarded admin key calls.
+	// 1. Unauthenticated requests from peer IPs return 401 across all cluster/read/admin routes,
+	// including with forged X-Nexus-Forwarded-By headers.
 	for _, tc := range []struct {
 		method string
 		path   string
 		header map[string]string
 	}{
-		{method: http.MethodPost, path: "/v1/raft/msg"},
-		{method: http.MethodPost, path: "/v1/worker/leases"},
+		{method: http.MethodGet, path: "/v1/queue"},
+		{method: http.MethodGet, path: "/v1/peers"},
 		{method: http.MethodGet, path: "/v1/status"},
+		{method: http.MethodGet, path: "/v1/images"},
 		{method: http.MethodGet, path: "/v1/images/export"},
 		{method: http.MethodGet, path: "/v1/claims"},
 		{method: http.MethodPost, path: "/v1/claims"},
+		{method: http.MethodPost, path: "/v1/raft/msg"},
+		{method: http.MethodPost, path: "/v1/worker/leases"},
+		{method: http.MethodPost, path: "/v1/cluster/sync"},
 		{method: http.MethodPost, path: "/v1/admin/keys", header: map[string]string{"X-Nexus-Forwarded-By": "node-2"}},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -161,56 +168,138 @@ func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
 		}
 		rw := httptest.NewRecorder()
 		h.ServeHTTP(rw, req)
+		if rw.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated peer IP %s %s status = %d, want 401", tc.method, tc.path, rw.Code)
+		}
+	}
+
+	// 2. Exempt health routes stay 200 without authentication.
+	for _, path := range []string{"/v1/health", "/v1/health/leader"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "100.64.0.2:41234"
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
 		if rw.Code != http.StatusOK {
-			t.Fatalf("trusted peer %s %s status = %d, want 200", tc.method, tc.path, rw.Code)
+			t.Fatalf("exempt %s status = %d, want 200", path, rw.Code)
 		}
 	}
 
-	// 2. Trusted peer IP without Authorization is rejected (401) on public non-internal mutation routes.
-	for _, tc := range []struct{ method, path string }{
-		{http.MethodPost, "/v1/vms"},
-		{http.MethodPost, "/v1/images/import"},
+	// 3. Loopback requests carrying proxy forwarding headers are rejected (401), while direct loopback passes.
+	for _, hdr := range []struct{ k, v string }{
+		{"X-Forwarded-For", "100.64.0.9"},
+		{"Forwarded", "for=100.64.0.9"},
+		{"X-Real-IP", "100.64.0.9"},
+		{"X-Forwarded-Host", "nexus.example"},
+		{"X-Forwarded-Proto", "https"},
 	} {
-		reqVM := httptest.NewRequest(tc.method, tc.path, nil)
-		reqVM.RemoteAddr = "100.64.0.2:41234"
-		rwVM := httptest.NewRecorder()
-		h.ServeHTTP(rwVM, reqVM)
-		if rwVM.Code != http.StatusUnauthorized {
-			t.Fatalf("trusted peer unauthed %s %s status = %d, want 401", tc.method, tc.path, rwVM.Code)
-		}
-	}
-
-	// 3. Untrusted remote IP without Authorization is rejected (401) on internal cluster paths,
-	// while exempt /v1/health/leader stays unauthenticated (200).
-	for _, tc := range []struct{ method, path string }{
-		{http.MethodPost, "/v1/raft/msg"},
-		{http.MethodGet, "/v1/status"},
-		{http.MethodGet, "/v1/images/export"},
-		{http.MethodPost, "/v1/claims"},
-	} {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.RemoteAddr = "203.0.113.99:41234"
+		req := httptest.NewRequest(http.MethodGet, "/v1/queue", nil)
+		req.RemoteAddr = "127.0.0.1:41234"
+		req.Header.Set(hdr.k, hdr.v)
 		rw := httptest.NewRecorder()
 		h.ServeHTTP(rw, req)
 		if rw.Code != http.StatusUnauthorized {
-			t.Fatalf("untrusted %s %s status = %d, want 401", tc.method, tc.path, rw.Code)
+			t.Fatalf("proxied loopback with %s status = %d, want 401", hdr.k, rw.Code)
 		}
 	}
-	healthLeadReq := httptest.NewRequest(http.MethodGet, "/v1/health/leader", nil)
-	healthLeadReq.RemoteAddr = "203.0.113.99:41234"
-	healthLeadRW := httptest.NewRecorder()
-	h.ServeHTTP(healthLeadRW, healthLeadReq)
-	if healthLeadRW.Code != http.StatusOK {
-		t.Fatalf("untrusted GET /v1/health/leader status = %d, want 200", healthLeadRW.Code)
+	directLoopReq := httptest.NewRequest(http.MethodGet, "/v1/queue", nil)
+	directLoopReq.RemoteAddr = "127.0.0.1:41234"
+	directLoopRW := httptest.NewRecorder()
+	h.ServeHTTP(directLoopRW, directLoopReq)
+	if directLoopRW.Code != http.StatusOK {
+		t.Fatalf("direct loopback GET /v1/queue status = %d, want 200", directLoopRW.Code)
 	}
 
-	// 4. Trusted peer IP WITH restricted Bearer nxk_ is still checked against policy -> 403 on admin keys.
+	// 4. Valid Bearer peer token and valid X-Nexus-Peer-Token succeed across internal and read routes.
+	for _, hdrName := range []string{"Authorization", auth.HeaderPeerToken} {
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodGet, "/v1/queue"},
+			{http.MethodGet, "/v1/peers"},
+			{http.MethodPost, "/v1/raft/msg"},
+			{http.MethodPost, "/v1/claims"},
+			{http.MethodPost, "/v1/admin/keys"},
+		} {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.RemoteAddr = "100.64.0.2:41234"
+			if hdrName == "Authorization" {
+				req.Header.Set("Authorization", "Bearer "+peerSecret)
+			} else {
+				req.Header.Set(auth.HeaderPeerToken, peerSecret)
+			}
+			rw := httptest.NewRecorder()
+			h.ServeHTTP(rw, req)
+			if rw.Code != http.StatusOK {
+				t.Fatalf("%s peer token %s %s status = %d, want 200", hdrName, tc.method, tc.path, rw.Code)
+			}
+		}
+	}
+
+	// 5. Wrong X-Nexus-Peer-Token fails with 401 even on loopback and never echoes secret.
+	badPeerHdrSecret := "wrong-peer-secret-value"
+	badPeerReq := httptest.NewRequest(http.MethodGet, "/v1/queue", nil)
+	badPeerReq.RemoteAddr = "127.0.0.1:41234"
+	badPeerReq.Header.Set(auth.HeaderPeerToken, badPeerHdrSecret)
+	badPeerRW := httptest.NewRecorder()
+	h.ServeHTTP(badPeerRW, badPeerReq)
+	if badPeerRW.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong peer header on loopback status = %d, want 401", badPeerRW.Code)
+	}
+	if strings.Contains(badPeerRW.Body.String(), badPeerHdrSecret) {
+		t.Fatalf("401 response echoed wrong peer token")
+	}
+
+	// 6. Limited Bearer nxk_ is denied on POST /v1/admin/keys -> 403, and sending both limited Authorization
+	// and X-Nexus-Peer-Token is rejected (401), never elevated.
 	reqAuth := httptest.NewRequest(http.MethodPost, "/v1/admin/keys", nil)
 	reqAuth.RemoteAddr = "100.64.0.2:41234"
 	reqAuth.Header.Set("Authorization", "Bearer "+raw)
 	rwAuth := httptest.NewRecorder()
 	h.ServeHTTP(rwAuth, reqAuth)
 	if rwAuth.Code != http.StatusForbidden {
-		t.Fatalf("trusted peer with limited key POST /v1/admin/keys status = %d, want 403", rwAuth.Code)
+		t.Fatalf("limited key POST /v1/admin/keys status = %d, want 403", rwAuth.Code)
+	}
+
+	mixedReq := httptest.NewRequest(http.MethodPost, "/v1/admin/keys", nil)
+	mixedReq.RemoteAddr = "100.64.0.2:41234"
+	mixedReq.Header.Set("Authorization", "Bearer "+raw)
+	mixedReq.Header.Set(auth.HeaderPeerToken, peerSecret)
+	mixedRW := httptest.NewRecorder()
+	h.ServeHTTP(mixedRW, mixedReq)
+	if mixedRW.Code != http.StatusUnauthorized {
+		t.Fatalf("mixed Authorization + X-Nexus-Peer-Token status = %d, want 401", mixedRW.Code)
+	}
+}
+
+func TestNewPeerTokenTransport(t *testing.T) {
+	t.Parallel()
+
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	hc := &http.Client{Transport: auth.NewPeerTokenTransport(srv.Client().Transport, "  secret-peer-tok  ")}
+
+	req1, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/queue", nil)
+	resp1, err := hc.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp1.Body.Close()
+	if got := req1.Header.Get("Authorization"); got != "" {
+		t.Fatalf("caller request header mutated: got %q, want empty", got)
+	}
+
+	req2, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/queue", nil)
+	req2.Header.Set("Authorization", "Bearer caller-oidc-jwt")
+	resp2, err := hc.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+
+	if len(seen) != 2 || seen[0] != "Bearer secret-peer-tok" || seen[1] != "Bearer caller-oidc-jwt" {
+		t.Fatalf("seen headers = %v, want [Bearer secret-peer-tok, Bearer caller-oidc-jwt]", seen)
 	}
 }

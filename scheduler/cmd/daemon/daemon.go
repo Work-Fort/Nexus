@@ -11,8 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -75,6 +73,7 @@ type Options struct {
 	OnConsensusReady      func(nodeID string, rn *consensus.RaftNode)
 	WorkloadEvictor       rootdomain.WorkloadEvictor
 	OnPeerPoolReady       func(pool *transport.EndpointPool)
+	OnPeerTransportReady  func(rt http.RoundTripper)
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
 }
 
@@ -356,12 +355,22 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		keyVal = newStoreAPIKeyValidator(store)
 		apiKeys = keyVal
 	}
-	authMW, srvTLS, cliTLS, policyFn, err := initAuth(ctx, cfg, apiKeys, log)
+	authMW, srvTLS, cliTLS, policyFn, peerToken, err := initAuth(ctx, cfg, apiKeys, log)
 	if err != nil {
 		return err
 	}
 	if opts.OnPolicyProviderReady != nil && policyFn != nil {
 		opts.OnPolicyProviderReady(policyFn)
+	}
+
+	basePeerTr := api.Transport()
+	if cliTLS != nil {
+		basePeerTr.TLSClientConfig = cliTLS
+	}
+	var basePeerRT http.RoundTripper = basePeerTr
+	peerRT := auth.NewPeerTokenTransport(basePeerRT, peerToken)
+	if opts.OnPeerTransportReady != nil {
+		opts.OnPeerTransportReady(peerRT)
 	}
 
 	peerPool := buildEndpointPool(cfg)
@@ -372,7 +381,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	var onLeadMu sync.RWMutex
 	var onLeadSvc func(bool)
 	gossip := consensus.NewObservationalStore()
-	raftNode, vipMgr, err := initConsensus(cfg, log, cliTLS, peerPool, func(isLeader bool) {
+	raftNode, vipMgr, err := initConsensus(cfg, log, peerRT, peerPool, func(isLeader bool) {
 		onLeadMu.RLock()
 		fn := onLeadSvc
 		onLeadMu.RUnlock()
@@ -420,7 +429,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 
 	var sharedPeerClient *peerclient.Client
 	if len(cfg.Peers.List) > 0 {
-		sharedPeerClient = peerclient.NewWithPool(peerPool, api.Transport())
+		sharedPeerClient = peerclient.NewWithPool(peerPool, peerRT)
 	}
 	var workerPeers domain.WorkerPeers
 	var clusterPeers domain.ClusterPeers
@@ -498,7 +507,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
 		Bundles:   bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
 		DiagPaths: []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
-		Images:    imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: api.Transport(),
+		Images:    imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
 		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})
@@ -526,7 +535,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if goCache != nil {
 		goCacheHandler = goCache
 	}
-	httpapi.RegisterClusterControl(mux, svc, raftNode, gossip, goCacheHandler)
+	httpapi.RegisterClusterControlWithTransport(mux, svc, raftNode, gossip, goCacheHandler, peerRT)
 	httpapi.RegisterStorageReceive(mux, recvHandler)
 	if opts.ExtraRoutes != nil {
 		opts.ExtraRoutes(mux)
@@ -536,7 +545,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	for i, p := range cfg.Peers.List {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
 	}
-	httpapi.RegisterPeers(mux, peers, cfg.Peers.AllowWrite, api.Transport(), cfg.Machine.Name)
+	httpapi.RegisterPeersWithHealthTransport(mux, peers, cfg.Peers.AllowWrite, basePeerRT, peerRT, cfg.Machine.Name)
 	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, stdResolver{}, nil, func(name string, err error) {
 		log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
 	})
@@ -897,19 +906,25 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 	srvTLS *tls.Config,
 	cliTLS *tls.Config,
 	policyFn func() *auth.PolicyEngine,
+	peerToken string,
 	err error,
 ) {
+	peerToken, err = cfg.ResolvePeerToken()
+	if err != nil {
+		return nil, nil, nil, nil, "", fmt.Errorf("init auth peer token: %w", err)
+	}
 	if cfg.Auth == nil {
-		if apiKeys == nil {
-			return nil, nil, nil, nil, nil
+		if apiKeys == nil && peerToken == "" {
+			return nil, nil, nil, nil, "", nil
 		}
 		mwCfg := auth.MiddlewareConfig{
 			APIKeys:       apiKeys,
+			PeerToken:     peerToken,
 			AllowLoopback: true,
 		}
 		return func(next http.Handler) http.Handler {
 			return auth.Middleware(mwCfg, next)
-		}, nil, nil, nil, nil
+		}, nil, nil, nil, peerToken, nil
 	}
 	allowLoopback := true
 	if cfg.Auth.AllowLoopback != nil {
@@ -925,7 +940,7 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 			SubjectClaim: cfg.Auth.OIDC.SubjectClaim,
 		})
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("init auth oidc: %w", err)
+			return nil, nil, nil, nil, "", fmt.Errorf("init auth oidc: %w", err)
 		}
 	}
 	var mtlsCfg auth.MTLSConfig
@@ -940,11 +955,11 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 		}
 		srvTLS, err = auth.ServerTLSConfig(mtlsCfg)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("init auth server tls: %w", err)
+			return nil, nil, nil, nil, "", fmt.Errorf("init auth server tls: %w", err)
 		}
 		cliTLS, err = auth.ClientTLSConfig(mtlsCfg)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("init auth client tls: %w", err)
+			return nil, nil, nil, nil, "", fmt.Errorf("init auth client tls: %w", err)
 		}
 	}
 	var holder *auth.PolicyHolder
@@ -962,125 +977,32 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 			Logger:       log,
 		})
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("init auth policy: %w", err)
+			return nil, nil, nil, nil, "", fmt.Errorf("init auth policy: %w", err)
 		}
 		if strings.TrimSpace(cfg.Auth.PolicyURL) != "" {
 			go holder.Start(ctx)
 		}
 		policyFn = holder.Engine
 	}
-	trustedPeers := buildTrustedPeerCheck(cfg, log)
+	if policyFn != nil && peerToken == "" && log != nil && (len(cfg.Peers.List) > 0 || len(cfg.EffectiveConsensusPeers()) > 0) {
+		log.Warn("auth policy enabled with configured cluster peers, but no auth.peer_token_file / peer_token / NEXUS_PEER_TOKEN is set; peer calls will require mTLS or fail with 401")
+	}
 	mwCfg := auth.MiddlewareConfig{
-		OIDC:             oidcVerifier,
-		MTLS:             mtlsCfg,
-		APIKeys:          apiKeys,
-		PolicyProvider:   policyFn,
-		TrustedPeerCheck: trustedPeers,
-		AllowLoopback:    allowLoopback,
-		RequireAuth:      cfg.Auth.RequireAuth,
-		ExemptPaths:      cfg.Auth.ExemptPaths,
+		OIDC:           oidcVerifier,
+		MTLS:           mtlsCfg,
+		APIKeys:        apiKeys,
+		PolicyProvider: policyFn,
+		PeerToken:      peerToken,
+		AllowLoopback:  allowLoopback,
+		RequireAuth:    cfg.Auth.RequireAuth,
+		ExemptPaths:    cfg.Auth.ExemptPaths,
 	}
 	return func(next http.Handler) http.Handler {
 		return auth.Middleware(mwCfg, next)
-	}, srvTLS, cliTLS, policyFn, nil
+	}, srvTLS, cliTLS, policyFn, peerToken, nil
 }
 
-func buildTrustedPeerCheck(cfg *config.Config, log *slog.Logger) func(string) bool {
-	if cfg == nil {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	var entries []string
-	addRaw := func(raw string) {
-		host := extractHostEntry(raw)
-		if host == "" {
-			return
-		}
-		key, err := domain.AllowKey(host)
-		if err != nil {
-			if log != nil {
-				log.Warn("ignoring invalid trusted peer entry", "entry", raw, "err", err)
-			}
-			return
-		}
-		if _, dup := seen[key]; dup {
-			return
-		}
-		seen[key] = struct{}{}
-		entries = append(entries, host)
-	}
-
-	for _, p := range cfg.EffectiveConsensusPeers() {
-		addRaw(p.Address)
-		for _, fb := range p.FallbackAddresses {
-			addRaw(fb)
-		}
-	}
-	for _, p := range cfg.Peers.List {
-		addRaw(p.URL)
-	}
-	for _, w := range cfg.Peers.AcceptWorkersFrom {
-		addRaw(w)
-	}
-	for _, a := range cfg.DiskSettings().Tiering.AcceptInto {
-		for _, from := range a.From {
-			addRaw(from)
-		}
-	}
-	if cl := cfg.ClusterSettings(); cl != nil {
-		for _, pair := range cl.Links {
-			for _, link := range pair.Links {
-				for _, addr := range link.Addresses {
-					addRaw(addr)
-				}
-			}
-		}
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	allow, err := domain.NewAllowlist(entries, stdResolver{}, nil, func(name string, err error) {
-		if log != nil {
-			log.Warn("trusted peer name lookup failed", "name", name, "err", err)
-		}
-	})
-	if err != nil || allow == nil || allow.Empty() {
-		if err != nil && log != nil {
-			log.Warn("build trusted peer allowlist failed", "err", err)
-		}
-		return nil
-	}
-	return func(remoteAddr string) bool {
-		host := strings.TrimSpace(remoteAddr)
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		addr, err := netip.ParseAddr(host)
-		if err != nil {
-			return false
-		}
-		ok, _ := allow.Allowed(context.Background(), addr)
-		return ok
-	}
-}
-
-func extractHostEntry(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-			return u.Hostname()
-		}
-	}
-	if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
-		return h
-	}
-	return strings.Trim(s, "[]")
-}
-
-func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, peerPool *transport.EndpointPool, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {
+func initConsensus(cfg *config.Config, log *slog.Logger, peerRT http.RoundTripper, peerPool *transport.EndpointPool, extraOnLead func(bool)) (*consensus.RaftNode, *consensus.VIPManager, error) {
 	if cfg.Cluster == nil || cfg.Cluster.Consensus == nil || !cfg.Cluster.Consensus.Enabled {
 		return nil, nil, nil
 	}
@@ -1143,17 +1065,12 @@ func initConsensus(cfg *config.Config, log *slog.Logger, clientTLS *tls.Config, 
 		}
 	}
 
-	var raftTransport consensus.RaftTransport = &consensus.HTTPTransport{Pool: peerPool}
-	if clientTLS != nil {
-		raftTransport = &consensus.HTTPTransport{
-			Pool: peerPool,
-			Client: &http.Client{
-				Timeout: 5 * time.Second,
-				Transport: &http.Transport{
-					TLSClientConfig: clientTLS,
-				},
-			},
-		}
+	var raftTransport consensus.RaftTransport = &consensus.HTTPTransport{
+		Pool: peerPool,
+		Client: &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: peerRT,
+		},
 	}
 
 	rn, err := consensus.NewRaftNode(consensus.RaftConfig{

@@ -37,14 +37,27 @@ const viaHeader = "X-Nexus-Via"
 // authentication of their own: the proxy forwards to the addresses in the configuration,
 // never to one taken from a request. own is this daemon's machine name.
 func RegisterPeers(mux *http.ServeMux, peers []Peer, allowWrite bool, transport http.RoundTripper, own string) {
-	p := &peerProxy{byName: map[string]*httputil.ReverseProxy{}, order: peers, allowWrite: allowWrite, own: own, transport: transport}
+	RegisterPeersWithHealthTransport(mux, peers, allowWrite, transport, transport, own)
+}
+
+// RegisterPeersWithHealthTransport mounts the peer proxy using forwardTransport for client-forwarded
+// requests (/v1/peers/NAME/v1/...) and healthTransport for daemon-to-peer /v1/queue health probes.
+func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWrite bool, forwardTransport, healthTransport http.RoundTripper, own string) {
+	p := &peerProxy{
+		byName:          map[string]*httputil.ReverseProxy{},
+		order:           peers,
+		allowWrite:      allowWrite,
+		own:             own,
+		transport:       forwardTransport,
+		healthTransport: healthTransport,
+	}
 	for _, peer := range peers {
 		target, err := url.Parse(peer.URL)
 		if err != nil {
 			continue
 		}
 		p.byName[peer.Name] = &httputil.ReverseProxy{
-			Transport:     transport,
+			Transport:     forwardTransport,
 			FlushInterval: -1, // a followed log is streamed as it arrives
 			Rewrite: func(r *httputil.ProxyRequest) {
 				r.SetURL(target)
@@ -64,11 +77,12 @@ func RegisterPeers(mux *http.ServeMux, peers []Peer, allowWrite bool, transport 
 }
 
 type peerProxy struct {
-	byName     map[string]*httputil.ReverseProxy
-	order      []Peer
-	allowWrite bool
-	own        string
-	transport  http.RoundTripper
+	byName          map[string]*httputil.ReverseProxy
+	order           []Peer
+	allowWrite      bool
+	own             string
+	transport       http.RoundTripper
+	healthTransport http.RoundTripper
 
 	mu     sync.Mutex
 	cached []api.HealthRow
@@ -92,7 +106,7 @@ func (p *peerProxy) health(r *http.Request) []api.HealthRow {
 	for i, peer := range p.order {
 		ms[i] = api.Machine{Name: peer.Name, URL: peer.URL, Labels: peer.Labels}
 	}
-	rows := api.Health(r.Context(), ms, "")
+	rows := api.HealthWithTransport(r.Context(), ms, "", p.healthTransport)
 	for i := range rows {
 		rows[i].URL = "" // the page needs the name and the state, not the address
 	}

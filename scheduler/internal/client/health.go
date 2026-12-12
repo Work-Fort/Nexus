@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -57,7 +58,12 @@ func QueueSummary(q domain.QueueState) (state, now string) {
 // Health asks every machine for its queue, in parallel. A machine that does not answer is a
 // row that says down, never an error.
 func Health(ctx context.Context, ms []Machine, def string) []HealthRow {
-	res := FanOut(ctx, ms, "/v1/queue", 5*time.Second)
+	return HealthWithTransport(ctx, ms, def, nil)
+}
+
+// HealthWithTransport runs Health using rt (or the default Transport when rt is nil).
+func HealthWithTransport(ctx context.Context, ms []Machine, def string, rt http.RoundTripper) []HealthRow {
+	res := FanOutWithTransport(ctx, ms, "/v1/queue", 5*time.Second, rt)
 	rows := make([]HealthRow, len(res))
 	for i, r := range res {
 		row := HealthRow{Name: r.Machine.Name, URL: r.Machine.URL, Default: r.Machine.Name == def, Head: r.Machine.Head, Labels: r.Machine.Labels}

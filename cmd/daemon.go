@@ -98,6 +98,7 @@ func runDaemon(schedulerListen string) error {
 		}
 		defer vmRT.close()
 
+		var peerRT http.RoundTripper
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutes(mux, vmRT.svc, vmRT.health)
@@ -107,12 +108,19 @@ func runDaemon(schedulerListen string) error {
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
 				},
 			},
+			OnPeerTransportReady: func(rt http.RoundTripper) {
+				peerRT = rt
+			},
 			OnConsensusReady: func(nodeID string, rn *consensus.RaftNode) {
-				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn), nodeID)
+				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn, peerRT), nodeID)
 			},
 			WorkloadEvictor: vmRT.svc,
 			OnPeerPoolReady: func(pool *transport.EndpointPool) {
-				vmRT.svc.SetPeerTransport(pool, nil)
+				var hc *http.Client
+				if peerRT != nil {
+					hc = &http.Client{Transport: peerRT}
+				}
+				vmRT.svc.SetPeerTransport(pool, hc)
 			},
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
 				vmRT.svc.SetPolicyProvider(fn)

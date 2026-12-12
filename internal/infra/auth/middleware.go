@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -10,15 +11,15 @@ import (
 
 // MiddlewareConfig configures authentication and HuJSON policy enforcement for HTTP servers.
 type MiddlewareConfig struct {
-	OIDC             *OIDCVerifier
-	MTLS             MTLSConfig
-	APIKeys          APIKeyValidator
-	Policy           *PolicyEngine
-	PolicyProvider   func() *PolicyEngine
-	TrustedPeerCheck func(remoteAddr string) bool
-	AllowLoopback    bool
-	RequireAuth      bool
-	ExemptPaths      []string
+	OIDC           *OIDCVerifier
+	MTLS           MTLSConfig
+	APIKeys        APIKeyValidator
+	Policy         *PolicyEngine
+	PolicyProvider func() *PolicyEngine
+	PeerToken      string
+	AllowLoopback  bool
+	RequireAuth    bool
+	ExemptPaths    []string
 }
 
 var defaultExemptPaths = []string{"/healthz", "/v1/health", "/v1/health/leader", "/ui/", "/ui/*"}
@@ -36,7 +37,7 @@ func (cfg MiddlewareConfig) effectivePolicy() *PolicyEngine {
 // When OIDC == nil, !MTLS.Enabled, !RequireAuth, and no Policy/PolicyProvider is configured:
 // requests without nxk_ bearer keys pass through directly, while nxk_ keys are validated when sent.
 func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
-	if cfg.OIDC == nil && !cfg.MTLS.Enabled && cfg.Policy == nil && cfg.PolicyProvider == nil && !cfg.RequireAuth && cfg.APIKeys == nil {
+	if cfg.OIDC == nil && !cfg.MTLS.Enabled && cfg.Policy == nil && cfg.PolicyProvider == nil && !cfg.RequireAuth && cfg.APIKeys == nil && strings.TrimSpace(cfg.PeerToken) == "" {
 		return next
 	}
 	exempt := cfg.ExemptPaths
@@ -52,9 +53,27 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 		policy := cfg.effectivePolicy()
 		enforceAuth := cfg.OIDC != nil || cfg.MTLS.Enabled || policy != nil || cfg.RequireAuth
 		if !enforceAuth {
-			if (r.URL.Path == "/v1/admin" || strings.HasPrefix(r.URL.Path, "/v1/admin/")) && !isLoopbackRemote(r.RemoteAddr) {
+			if (r.URL.Path == "/v1/admin" || strings.HasPrefix(r.URL.Path, "/v1/admin/")) && (!isLoopbackRemote(r.RemoteAddr) || hasProxyForwardHeaders(r)) {
 				writeAuthError(rw, http.StatusForbidden, "forbidden", "admin endpoints require loopback or configured auth policy")
 				return
+			}
+			if peerHdr := strings.TrimSpace(r.Header.Get(HeaderPeerToken)); peerHdr != "" {
+				peerTok := strings.TrimSpace(cfg.PeerToken)
+				if strings.TrimSpace(r.Header.Get("Authorization")) == "" &&
+					peerTok != "" &&
+					subtle.ConstantTimeCompare([]byte(peerHdr), []byte(peerTok)) == 1 {
+					next.ServeHTTP(rw, r.WithContext(WithPrincipal(r.Context(), peerTokenPrincipal(r.RemoteAddr))))
+					return
+				}
+				rw.Header().Set("WWW-Authenticate", `Bearer realm="nexus"`)
+				writeAuthError(rw, http.StatusUnauthorized, "unauthorized", "invalid peer token")
+				return
+			}
+			if peerTok := strings.TrimSpace(cfg.PeerToken); peerTok != "" {
+				if tok, ok := extractBearerToken(r); ok && subtle.ConstantTimeCompare([]byte(tok), []byte(peerTok)) == 1 {
+					next.ServeHTTP(rw, r.WithContext(WithPrincipal(r.Context(), peerTokenPrincipal(r.RemoteAddr))))
+					return
+				}
 			}
 			if cfg.APIKeys != nil {
 				if rawKey, hasKey := ExtractBearerAPIKey(r); hasKey {
@@ -70,22 +89,6 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 			}
 			next.ServeHTTP(rw, r)
 			return
-		}
-
-		if policy != nil && strings.TrimSpace(r.Header.Get("Authorization")) == "" &&
-			cfg.TrustedPeerCheck != nil && cfg.TrustedPeerCheck(r.RemoteAddr) {
-			peerHost := remoteHost(r.RemoteAddr)
-			if isClusterInternalPath(r.Method, r.URL.Path) ||
-				(strings.TrimSpace(r.Header.Get("X-Nexus-Forwarded-By")) != "" &&
-					(r.URL.Path == "/v1/admin/keys" || strings.HasPrefix(r.URL.Path, "/v1/admin/keys/"))) {
-				peerP := Principal{
-					Subject:    "peer:" + peerHost,
-					AuthMethod: "peer",
-					Groups:     []string{"system:peer"},
-				}
-				next.ServeHTTP(rw, r.WithContext(WithPrincipal(r.Context(), peerP)))
-				return
-			}
 		}
 
 		p, ok, errMsg := authenticateRequest(cfg, r)
@@ -114,6 +117,22 @@ func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool
 		}
 	}
 
+	if peerHdr := strings.TrimSpace(r.Header.Get(HeaderPeerToken)); peerHdr != "" {
+		peerTok := strings.TrimSpace(cfg.PeerToken)
+		if strings.TrimSpace(r.Header.Get("Authorization")) == "" &&
+			peerTok != "" &&
+			subtle.ConstantTimeCompare([]byte(peerHdr), []byte(peerTok)) == 1 {
+			return peerTokenPrincipal(r.RemoteAddr), true, ""
+		}
+		return Principal{}, false, "invalid peer token"
+	}
+
+	if peerTok := strings.TrimSpace(cfg.PeerToken); peerTok != "" {
+		if tok, ok := extractBearerToken(r); ok && subtle.ConstantTimeCompare([]byte(tok), []byte(peerTok)) == 1 {
+			return peerTokenPrincipal(r.RemoteAddr), true, ""
+		}
+	}
+
 	if cfg.APIKeys != nil {
 		if rawKey, hasKey := ExtractBearerAPIKey(r); hasKey {
 			p, err := cfg.APIKeys.ValidateAPIKey(r.Context(), rawKey)
@@ -134,7 +153,7 @@ func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool
 		}
 	}
 
-	if cfg.AllowLoopback && isLoopbackRemote(r.RemoteAddr) {
+	if cfg.AllowLoopback && isLoopbackRemote(r.RemoteAddr) && !hasProxyForwardHeaders(r) {
 		return Principal{
 			Subject:    "loopback",
 			AuthMethod: "loopback",
@@ -143,6 +162,29 @@ func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool
 	}
 
 	return Principal{}, false, "valid authentication credentials required"
+}
+
+func peerTokenPrincipal(remoteAddr string) Principal {
+	return Principal{
+		Subject:    "peer:" + remoteHost(remoteAddr),
+		AuthMethod: "peer_token",
+		Groups:     []string{"system:peer"},
+	}
+}
+
+func extractBearerToken(r *http.Request) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(hdr) < 8 || !strings.EqualFold(hdr[:7], "Bearer ") {
+		return "", false
+	}
+	tok := strings.TrimSpace(hdr[7:])
+	if tok == "" {
+		return "", false
+	}
+	return tok, true
 }
 
 func remoteHost(remoteAddr string) string {
@@ -158,27 +200,20 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func isClusterInternalPath(method, reqPath string) bool {
-	switch {
-	case reqPath == "/v1/raft" || strings.HasPrefix(reqPath, "/v1/raft/"),
-		reqPath == "/v1/gossip" || strings.HasPrefix(reqPath, "/v1/gossip/"),
-		reqPath == "/v1/worker" || strings.HasPrefix(reqPath, "/v1/worker/"),
-		reqPath == "/v1/tier" || strings.HasPrefix(reqPath, "/v1/tier/"),
-		reqPath == "/v1/storage/receive" || strings.HasPrefix(reqPath, "/v1/storage/receive/"),
-		reqPath == "/v1/cache" || strings.HasPrefix(reqPath, "/v1/cache/"),
-		reqPath == "/v1/cluster/placements" || reqPath == "/v1/cluster/placed" || strings.HasPrefix(reqPath, "/v1/cluster/placed/"),
-		reqPath == "/v1/cluster/sync" || reqPath == "/v1/cluster/state" || reqPath == "/v1/cluster/consensus",
-		reqPath == "/v1/cluster/members" || strings.HasPrefix(reqPath, "/v1/cluster/members/"):
-		return true
+func hasProxyForwardHeaders(r *http.Request) bool {
+	if r == nil {
+		return false
 	}
-	if method == http.MethodGet || method == http.MethodHead {
-		switch reqPath {
-		case "/v1/status", "/v1/queue", "/v1/images", "/v1/images/export", "/v1/claims", "/v1/node/status", "/v1/node/telemetry", "/v1/peers":
+	for _, h := range []string{
+		"X-Forwarded-For",
+		"Forwarded",
+		"X-Real-IP",
+		"X-Forwarded-Host",
+		"X-Forwarded-Proto",
+	} {
+		if strings.TrimSpace(r.Header.Get(h)) != "" {
 			return true
 		}
-	}
-	if method == http.MethodPost && reqPath == "/v1/claims" {
-		return true
 	}
 	return false
 }

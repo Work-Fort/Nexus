@@ -184,6 +184,9 @@ func (e *PolicyEngine) Evaluate(p Principal, method, reqPath string) (allowed bo
 	if p.AuthMethod == "loopback" && p.Subject == "loopback" {
 		return true, "loopback principal allowed"
 	}
+	if p.AuthMethod == "peer_token" {
+		return true, "peer token principal allowed"
+	}
 
 	caps, allowAnyMatching := capabilitiesForHTTP(upperMethod, cleanPath)
 	if allowAnyMatching {

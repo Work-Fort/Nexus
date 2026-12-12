@@ -19,10 +19,10 @@ type raftClusterSyncer struct {
 	client *http.Client
 }
 
-func newRaftClusterSyncer(rn *consensus.RaftNode) *raftClusterSyncer {
+func newRaftClusterSyncer(rn *consensus.RaftNode, rt http.RoundTripper) *raftClusterSyncer {
 	return &raftClusterSyncer{
 		rn:     rn,
-		client: &http.Client{Timeout: 3 * time.Second},
+		client: &http.Client{Timeout: 3 * time.Second, Transport: rt},
 	}
 }
 
