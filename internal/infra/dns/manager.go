@@ -223,6 +223,31 @@ func (m *Manager) EnsureGateway(ctx context.Context, gatewayIP string) error {
 	return m.reconcileProcessLocked(ctx, canon)
 }
 
+// RemoveGateway deregisters a deleted network's gateway IP and reconciles CoreDNS.
+func (m *Manager) RemoveGateway(ctx context.Context, gatewayIP string) error {
+	trimmed := strings.TrimSpace(gatewayIP)
+	if trimmed == "" {
+		return nil
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid dns gateway %q: %w", gatewayIP, err)
+	}
+	canon := addr.String()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	delete(m.gateways, canon)
+	if !m.started {
+		return nil
+	}
+	return m.reconcileProcessLocked(ctx, "")
+}
+
 // Stop gracefully shuts down CoreDNS.
 func (m *Manager) Stop() error {
 	m.lifecycleMu.Lock()

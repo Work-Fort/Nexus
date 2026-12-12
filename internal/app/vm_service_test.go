@@ -630,6 +630,7 @@ type mockDNS struct {
 	resolvConfs     map[string]string // vmID → path
 	resolvGateways  map[string]string // vmID → gatewayIP
 	ensuredGateways []string
+	removedGateways []string
 }
 
 func newMockDNS() *mockDNS {
@@ -644,6 +645,11 @@ func (m *mockDNS) Start(context.Context) error { return nil }
 func (m *mockDNS) Stop() error                 { return nil }
 func (m *mockDNS) EnsureGateway(_ context.Context, gatewayIP string) error {
 	m.ensuredGateways = append(m.ensuredGateways, gatewayIP)
+	return nil
+}
+
+func (m *mockDNS) RemoveGateway(_ context.Context, gatewayIP string) error {
+	m.removedGateways = append(m.removedGateways, gatewayIP)
 	return nil
 }
 

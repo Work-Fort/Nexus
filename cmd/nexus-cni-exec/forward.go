@@ -79,6 +79,34 @@ func teardownForwarding() {
 	}
 }
 
+// removeForwarding deletes forwarding and input rules for a single bridge without
+// disturbing rules for other active bridges.
+func removeForwarding() {
+	if len(os.Args) < 3 {
+		fmt.Fprintf(os.Stderr, "usage: nexus-cni-exec remove-forwarding <bridge>\n")
+		os.Exit(1)
+	}
+	bridge := os.Args[2]
+	if !validIfName(bridge) {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: invalid bridge name %q\n", bridge)
+		os.Exit(1)
+	}
+
+	raiseForwardingCaps()
+	ensureXtablesLock()
+
+	ipt, err := newIPTables()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: init iptables: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := removeBridgeRules(ipt, bridge); err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: remove forwarding: %v\n", err)
+		os.Exit(1)
+	}
+}
+
 // raiseForwardingCaps raises capabilities needed for iptables.
 // CAP_NET_ADMIN is required for netfilter operations.
 // CAP_NET_RAW is required for legacy iptables (raw socket access).
@@ -95,9 +123,8 @@ func raiseForwardingCaps() {
 func setupChains(ipt *iptables.IPTables, bridge string) error {
 	// --- FORWARD chain: VM ↔ internet ---
 
-	// ClearChain creates the chain if it doesn't exist, then flushes it.
-	if err := ipt.ClearChain("filter", nexusForwardChain); err != nil {
-		return fmt.Errorf("clear forward chain: %w", err)
+	if err := ensureChain(ipt, "filter", nexusForwardChain); err != nil {
+		return fmt.Errorf("ensure forward chain: %w", err)
 	}
 
 	// Accept all traffic coming FROM the bridge (VM → internet).
@@ -119,8 +146,8 @@ func setupChains(ipt *iptables.IPTables, bridge string) error {
 
 	// --- INPUT chain: VM → host services (DNS, API) ---
 
-	if err := ipt.ClearChain("filter", nexusInputChain); err != nil {
-		return fmt.Errorf("clear input chain: %w", err)
+	if err := ensureChain(ipt, "filter", nexusInputChain); err != nil {
+		return fmt.Errorf("ensure input chain: %w", err)
 	}
 
 	// Accept all traffic from VMs to the host via the bridge.
@@ -133,6 +160,35 @@ func setupChains(ipt *iptables.IPTables, bridge string) error {
 		return err
 	}
 
+	return nil
+}
+
+func ensureChain(ipt *iptables.IPTables, table, chain string) error {
+	exists, err := ipt.ChainExists(table, chain)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ipt.NewChain(table, chain)
+	}
+	return nil
+}
+
+func removeBridgeRules(ipt *iptables.IPTables, bridge string) error {
+	if exists, err := ipt.ChainExists("filter", nexusForwardChain); err == nil && exists {
+		if err := ipt.DeleteIfExists("filter", nexusForwardChain, "-i", bridge, "-j", "ACCEPT"); err != nil {
+			return fmt.Errorf("remove forward-in rule: %w", err)
+		}
+		if err := ipt.DeleteIfExists("filter", nexusForwardChain,
+			"-o", bridge, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"); err != nil {
+			return fmt.Errorf("remove forward-out rule: %w", err)
+		}
+	}
+	if exists, err := ipt.ChainExists("filter", nexusInputChain); err == nil && exists {
+		if err := ipt.DeleteIfExists("filter", nexusInputChain, "-i", bridge, "-j", "ACCEPT"); err != nil {
+			return fmt.Errorf("remove input rule: %w", err)
+		}
+	}
 	return nil
 }
 

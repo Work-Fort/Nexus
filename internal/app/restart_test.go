@@ -52,6 +52,10 @@ func (m *mockNetworkForRestart) Teardown(_ context.Context, id string) error {
 	return nil
 }
 
+func (m *mockNetworkForRestart) DeleteBridge(_ context.Context, _, _ string) error {
+	return nil
+}
+
 func (m *mockNetworkForRestart) ResetNetwork(_ context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

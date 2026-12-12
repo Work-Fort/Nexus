@@ -378,12 +378,61 @@ func parseNetMeta(raw string) (bridgeName, subnet string, ok bool) {
 	return b, s, true
 }
 
+func isLinkNotFoundOutput(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "link not found") || strings.Contains(lower, "cannot find device")
+}
+
+// DeleteBridge deletes a custom VirtualNetwork bridge interface, removes its
+// forwarding rules, evicts cached CNI conflists, and clears its per-bridge IPAM directory.
+// Idempotent when the bridge does not exist.
+func (n *Network) DeleteBridge(ctx context.Context, bridgeName, subnet string) error {
+	bridgeName = strings.TrimSpace(bridgeName)
+	if bridgeName == "" {
+		return nil
+	}
+	if err := domain.ValidateBridgeName(bridgeName); err != nil {
+		return err
+	}
+	if bridgeName == n.bridgeName {
+		return fmt.Errorf("refusing to delete default bridge %q", bridgeName)
+	}
+
+	n.mu.Lock()
+	if subnet != "" {
+		delete(n.netConfLists, bridgeName+"|"+subnet)
+	}
+	prefix := bridgeName + "|"
+	for k := range n.netConfLists {
+		if strings.HasPrefix(k, prefix) {
+			delete(n.netConfLists, k)
+		}
+	}
+	n.mu.Unlock()
+
+	out, err := exec.CommandContext(ctx, n.cniExecBin, "delete-bridge", bridgeName).CombinedOutput()
+	if err != nil && !isLinkNotFoundOutput(string(out)) {
+		return fmt.Errorf("delete bridge %s: %w: %s", bridgeName, err, out)
+	}
+
+	if fwdOut, fwdErr := exec.CommandContext(ctx, n.cniExecBin, "remove-forwarding", bridgeName).CombinedOutput(); fwdErr != nil {
+		fmt.Fprintf(os.Stderr, "nexus: warning: remove forwarding (%s): %v: %s\n", bridgeName, fwdErr, fwdOut)
+	}
+
+	if n.ipamDataDir != "" {
+		if err := os.RemoveAll(filepath.Join(n.ipamDataDir, bridgeName)); err != nil {
+			return fmt.Errorf("clear bridge ipam data (%s): %w", bridgeName, err)
+		}
+	}
+	return nil
+}
+
 // ResetNetwork deletes the bridge interface and clears IPAM/cache state.
 // Idempotent: succeeds if the bridge doesn't exist.
 func (n *Network) ResetNetwork(ctx context.Context) error {
 	out, err := exec.CommandContext(ctx, n.cniExecBin, "delete-bridge", n.bridgeName).CombinedOutput()
 	if err != nil {
-		if strings.Contains(string(out), "Cannot find device") {
+		if isLinkNotFoundOutput(string(out)) {
 			// Bridge already gone — idempotent success.
 		} else {
 			return fmt.Errorf("delete bridge %s: %w: %s", n.bridgeName, err, out)

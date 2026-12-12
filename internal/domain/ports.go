@@ -187,6 +187,7 @@ func WithNetwork(networkID, bridgeName, subnet string) SetupOpt {
 type Network interface {
 	Setup(ctx context.Context, id string, opts ...SetupOpt) (*NetworkInfo, error)
 	Teardown(ctx context.Context, id string) error
+	DeleteBridge(ctx context.Context, bridgeName, subnet string) error
 	ResetNetwork(ctx context.Context) error
 	ConfigChanged() bool
 	SaveConfigHash() error
@@ -356,6 +357,7 @@ type DNSManager interface {
 	Start(ctx context.Context) error
 	Stop() error
 	EnsureGateway(ctx context.Context, gatewayIP string) error
+	RemoveGateway(ctx context.Context, gatewayIP string) error
 	AddRecord(ctx context.Context, name, ip string) error
 	RemoveRecord(ctx context.Context, name string) error
 	GenerateResolvConf(vmID string, gatewayIP string, cfg *DNSConfig) (path string, err error)
@@ -369,6 +371,7 @@ type NoopDNSManager struct{}
 func (NoopDNSManager) Start(context.Context) error                                   { return nil }
 func (NoopDNSManager) Stop() error                                                   { return nil }
 func (NoopDNSManager) EnsureGateway(context.Context, string) error                   { return nil }
+func (NoopDNSManager) RemoveGateway(context.Context, string) error                   { return nil }
 func (NoopDNSManager) AddRecord(context.Context, string, string) error               { return nil }
 func (NoopDNSManager) RemoveRecord(context.Context, string) error                    { return nil }
 func (NoopDNSManager) GenerateResolvConf(string, string, *DNSConfig) (string, error) { return "", nil }

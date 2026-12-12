@@ -127,9 +127,10 @@ func (f *fakeNetStore) CountVMsInNetwork(ctx context.Context, networkID string) 
 }
 
 type fakeNetworkDriver struct {
-	mu       sync.Mutex
-	lastCfg  domain.SetupConfig
-	teardown []string
+	mu             sync.Mutex
+	lastCfg        domain.SetupConfig
+	teardown       []string
+	deletedBridges []string
 }
 
 func (d *fakeNetworkDriver) Setup(_ context.Context, id string, opts ...domain.SetupOpt) (*domain.NetworkInfo, error) {
@@ -146,6 +147,12 @@ func (d *fakeNetworkDriver) Teardown(_ context.Context, id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.teardown = append(d.teardown, id)
+	return nil
+}
+func (d *fakeNetworkDriver) DeleteBridge(_ context.Context, bridgeName, subnet string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.deletedBridges = append(d.deletedBridges, bridgeName+"|"+subnet)
 	return nil
 }
 func (d *fakeNetworkDriver) ResetNetwork(context.Context) error { return nil }
@@ -194,11 +201,13 @@ func TestVMService_VirtualNetworksAndVPN(t *testing.T) {
 	netDriver := &fakeNetworkDriver{}
 	fw := &fakeFirewall{}
 	vpnProv := &fakeVPN{}
+	dnsMgr := newMockDNS()
 
 	svc := app.NewVMService(vmStore, newMockRuntime(), netDriver,
 		app.WithNetworkStore(netStore),
 		app.WithFirewall(fw),
 		app.WithVPN(vpnProv),
+		app.WithDNS(dnsMgr),
 	)
 
 	n1, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
@@ -277,5 +286,11 @@ func TestVMService_VirtualNetworksAndVPN(t *testing.T) {
 	}
 	if err := svc.DeleteNetwork(ctx, n1.ID); err != nil {
 		t.Fatalf("DeleteNetwork: %v", err)
+	}
+	if want := []string{n1.BridgeName + "|" + n1.CIDR}; !slices.Equal(netDriver.deletedBridges, want) {
+		t.Fatalf("deletedBridges = %v, want %v", netDriver.deletedBridges, want)
+	}
+	if want := []string{n1.Gateway}; !slices.Equal(dnsMgr.removedGateways, want) {
+		t.Fatalf("removedGateways = %v, want %v", dnsMgr.removedGateways, want)
 	}
 }

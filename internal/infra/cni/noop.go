@@ -21,6 +21,10 @@ func (n *NoopNetwork) Teardown(_ context.Context, _ string) error {
 	return nil
 }
 
+func (n *NoopNetwork) DeleteBridge(_ context.Context, _, _ string) error {
+	return nil
+}
+
 func (n *NoopNetwork) ResetNetwork(_ context.Context) error {
 	return nil
 }

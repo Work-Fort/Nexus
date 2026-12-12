@@ -217,10 +217,20 @@ func (s *VMService) DeleteNetwork(ctx context.Context, ref string) error {
 	if count > 0 {
 		return fmt.Errorf("%d VM(s) attached to network %q: %w", count, netRec.Name, domain.ErrNetworkInUse)
 	}
+	if s.network != nil && netRec.BridgeName != "" {
+		if err := s.network.DeleteBridge(ctx, netRec.BridgeName, netRec.CIDR); err != nil {
+			return fmt.Errorf("delete network bridge %s: %w", netRec.BridgeName, err)
+		}
+	}
 	if err := s.netStore.DeleteNetwork(ctx, netRec.ID); err != nil {
 		return err
 	}
 
+	if s.dns != nil && netRec.Gateway != "" {
+		if err := s.dns.RemoveGateway(ctx, netRec.Gateway); err != nil {
+			log.Warn("dns remove gateway after network delete failed", "network", netRec.ID, "gateway", netRec.Gateway, "err", err)
+		}
+	}
 	if netRec.VPNExpose && s.vpn != nil {
 		if err := s.vpn.WithdrawRoutes(ctx, []string{netRec.CIDR}); err != nil {
 			log.Warn("vpn withdraw route failed", "network", netRec.ID, "cidr", netRec.CIDR, "err", err)

@@ -490,6 +490,21 @@ func TestManagerLifecycleDeferredAndSplitDNS(t *testing.T) {
 	if !strings.Contains(string(dynCorefile2), "bind 172.16.0.1 172.20.0.1") {
 		t.Errorf("expected both gateways bound in Corefile:\n%s", string(dynCorefile2))
 	}
+
+	// Removing deleted network gateway drops it from Corefile and reconciles cleanly.
+	mu.Lock()
+	localIPs["172.20.0.1"] = false
+	mu.Unlock()
+	if err := mDyn.RemoveGateway(context.Background(), "172.20.0.1"); err != nil {
+		t.Fatalf("RemoveGateway(172.20.0.1): %v", err)
+	}
+	dynCorefile3, _ := os.ReadFile(filepath.Join(stateDyn, "Corefile"))
+	if strings.Contains(string(dynCorefile3), "172.20.0.1") {
+		t.Errorf("did not expect removed gateway 172.20.0.1 in Corefile:\n%s", string(dynCorefile3))
+	}
+	if !strings.Contains(string(dynCorefile3), "bind 172.16.0.1\n") {
+		t.Errorf("expected remaining gateway 172.16.0.1 in Corefile:\n%s", string(dynCorefile3))
+	}
 }
 
 func TestNewValidationErrors(t *testing.T) {

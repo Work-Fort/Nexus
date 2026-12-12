@@ -17,6 +17,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,8 @@ func main() {
 			deleteBridge()
 		case "setup-forwarding":
 			setupForwarding()
+		case "remove-forwarding":
+			removeForwarding()
 		case "teardown-forwarding":
 			teardownForwarding()
 		default:
@@ -112,6 +115,10 @@ func deleteBridge() {
 
 	link, err := netlink.LinkByName(ifName)
 	if err != nil {
+		var notFound netlink.LinkNotFoundError
+		if errors.As(err, &notFound) {
+			return
+		}
 		fmt.Fprintf(os.Stderr, "nexus-cni-exec: lookup link %s: %v\n", ifName, err)
 		os.Exit(1)
 	}
