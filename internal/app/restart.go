@@ -140,8 +140,13 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM) {
 		m.vm.NetNSPath = info.NetNSPath
 
 		// Update DNS record and regenerate resolv.conf (also on tmpfs).
+		if m.vm.Gateway != "" {
+			if err := s.dns.EnsureGateway(ctx, m.vm.Gateway); err != nil {
+				log.Warn("migrate: ensure dns gateway", "id", m.vm.ID, "gateway", m.vm.Gateway, "err", err)
+			}
+		}
 		s.dns.AddRecord(ctx, m.vm.Name, info.IP) //nolint:errcheck
-		if _, err := s.dns.GenerateResolvConf(m.vm.ID, m.vm.DNSConfig); err != nil {
+		if _, err := s.dns.GenerateResolvConf(m.vm.ID, m.vm.Gateway, m.vm.DNSConfig); err != nil {
 			log.Warn("migrate: regenerate resolv.conf", "id", m.vm.ID, "err", err)
 		}
 

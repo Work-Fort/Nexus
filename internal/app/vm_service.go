@@ -412,11 +412,18 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 
 	vm.DNSConfig = params.DNSConfig
 
+	if vm.Gateway != "" {
+		if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
+			s.network.Teardown(ctx, vm.ID) //nolint:errcheck
+			return nil, fmt.Errorf("dns gateway: %w", err)
+		}
+	}
+
 	if err := s.dns.AddRecord(ctx, vm.Name, vm.IP); err != nil {
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck
 		return nil, fmt.Errorf("dns add record: %w", err)
 	}
-	resolvConfPath, err := s.dns.GenerateResolvConf(vm.ID, vm.DNSConfig)
+	resolvConfPath, err := s.dns.GenerateResolvConf(vm.ID, vm.Gateway, vm.DNSConfig)
 	if err != nil {
 		s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
 		s.network.Teardown(ctx, vm.ID)   //nolint:errcheck
@@ -570,7 +577,12 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 		startOpts = append(startOpts, domain.WithNetNS(vm.NetNSPath))
 	}
 	if s.dns != nil {
-		if path, err := s.dns.GenerateResolvConf(vm.ID, vm.DNSConfig); err != nil {
+		if vm.Gateway != "" {
+			if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
+				log.Warn("start: ensure dns gateway", "id", vm.ID, "gateway", vm.Gateway, "err", err)
+			}
+		}
+		if path, err := s.dns.GenerateResolvConf(vm.ID, vm.Gateway, vm.DNSConfig); err != nil {
 			log.Warn("start: regenerate resolv.conf", "id", vm.ID, "err", err)
 		} else if path != "" {
 			startOpts = append(startOpts, domain.WithResolvConf(path))
@@ -886,7 +898,12 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	if vm.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(vm.NetNSPath))
 	}
-	resolvConfPath, err := s.dns.GenerateResolvConf(vm.ID, vm.DNSConfig)
+	if vm.Gateway != "" {
+		if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
+			log.Warn("update image: ensure dns gateway", "id", vm.ID, "gateway", vm.Gateway, "err", err)
+		}
+	}
+	resolvConfPath, err := s.dns.GenerateResolvConf(vm.ID, vm.Gateway, vm.DNSConfig)
 	if err == nil && resolvConfPath != "" {
 		createOpts = append(createOpts, domain.WithResolvConf(resolvConfPath))
 	}
@@ -1338,12 +1355,30 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 // SyncDNS loads all existing VM records into the DNS manager.
 // Called once at startup to populate the hosts file.
 func (s *VMService) SyncDNS(ctx context.Context) error {
+	if s.netStore != nil {
+		nets, err := s.netStore.ListNetworks(ctx)
+		if err != nil {
+			return fmt.Errorf("list networks for dns sync: %w", err)
+		}
+		for _, n := range nets {
+			if n.Gateway != "" {
+				if err := s.dns.EnsureGateway(ctx, n.Gateway); err != nil {
+					log.Warn("dns sync: ensure network gateway", "network", n.ID, "gateway", n.Gateway, "err", err)
+				}
+			}
+		}
+	}
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		return fmt.Errorf("list vms for dns sync: %w", err)
 	}
 	var count int
 	for _, vm := range vms {
+		if vm.Gateway != "" {
+			if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
+				log.Warn("dns sync: ensure vm gateway", "id", vm.ID, "gateway", vm.Gateway, "err", err)
+			}
+		}
 		if vm.IP != "" {
 			if err := s.dns.AddRecord(ctx, vm.Name, vm.IP); err != nil {
 				return fmt.Errorf("dns sync %s: %w", vm.Name, err)
@@ -1396,7 +1431,13 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 		}
 	}
 
-	resolvConfPath, err := s.dns.GenerateResolvConf(vm.ID, vm.DNSConfig)
+	if vm.Gateway != "" {
+		if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
+			log.Warn("recreate: ensure dns gateway", "id", vm.ID, "gateway", vm.Gateway, "err", err)
+		}
+	}
+
+	resolvConfPath, err := s.dns.GenerateResolvConf(vm.ID, vm.Gateway, vm.DNSConfig)
 	if err != nil {
 		return fmt.Errorf("dns resolv.conf: %w", err)
 	}

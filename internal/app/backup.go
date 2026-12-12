@@ -621,7 +621,12 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	// DNS resolv.conf.
-	resolvPath, err := s.dns.GenerateResolvConf(vm.ID, vm.DNSConfig)
+	if vm.Gateway != "" {
+		if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
+			log.Warn("ensure dns gateway for import", "gateway", vm.Gateway, "err", err)
+		}
+	}
+	resolvPath, err := s.dns.GenerateResolvConf(vm.ID, vm.Gateway, vm.DNSConfig)
 	if err != nil {
 		log.Warn("generate resolv.conf for import", "err", err)
 	} else {

@@ -355,9 +355,10 @@ type DNSConfig struct {
 type DNSManager interface {
 	Start(ctx context.Context) error
 	Stop() error
+	EnsureGateway(ctx context.Context, gatewayIP string) error
 	AddRecord(ctx context.Context, name, ip string) error
 	RemoveRecord(ctx context.Context, name string) error
-	GenerateResolvConf(vmID string, cfg *DNSConfig) (path string, err error)
+	GenerateResolvConf(vmID string, gatewayIP string, cfg *DNSConfig) (path string, err error)
 	CleanupResolvConf(vmID string) error
 }
 
@@ -365,9 +366,10 @@ type DNSManager interface {
 // when DNS is not configured.
 type NoopDNSManager struct{}
 
-func (NoopDNSManager) Start(context.Context) error                           { return nil }
-func (NoopDNSManager) Stop() error                                           { return nil }
-func (NoopDNSManager) AddRecord(context.Context, string, string) error       { return nil }
-func (NoopDNSManager) RemoveRecord(context.Context, string) error            { return nil }
-func (NoopDNSManager) GenerateResolvConf(string, *DNSConfig) (string, error) { return "", nil }
-func (NoopDNSManager) CleanupResolvConf(string) error                        { return nil }
+func (NoopDNSManager) Start(context.Context) error                                   { return nil }
+func (NoopDNSManager) Stop() error                                                   { return nil }
+func (NoopDNSManager) EnsureGateway(context.Context, string) error                   { return nil }
+func (NoopDNSManager) AddRecord(context.Context, string, string) error               { return nil }
+func (NoopDNSManager) RemoveRecord(context.Context, string) error                    { return nil }
+func (NoopDNSManager) GenerateResolvConf(string, string, *DNSConfig) (string, error) { return "", nil }
+func (NoopDNSManager) CleanupResolvConf(string) error                                { return nil }

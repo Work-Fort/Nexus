@@ -120,3 +120,77 @@ host_shares:
 		t.Fatal("expected error for malformed host_shares")
 	}
 }
+
+func TestGetDNSUpstreamsAndForwards(t *testing.T) {
+	clearEnv(t)
+	loadVM(t, `
+dns:
+  upstreams:
+    - " 198.51.100.53 "
+    - 203.0.113.53
+    - 198.51.100.53
+  forwards:
+    - domain: example.internal
+      servers:
+        - 192.0.2.53
+    - domain: lab.example
+      upstreams: "192.0.2.54, 192.0.2.55"
+`)
+	upstreams, err := GetDNSUpstreams()
+	if err != nil {
+		t.Fatalf("GetDNSUpstreams: %v", err)
+	}
+	if len(upstreams) != 2 || upstreams[0] != "198.51.100.53" || upstreams[1] != "203.0.113.53" {
+		t.Fatalf("upstreams = %v, want [198.51.100.53 203.0.113.53]", upstreams)
+	}
+
+	forwards, err := GetDNSForwards()
+	if err != nil {
+		t.Fatalf("GetDNSForwards: %v", err)
+	}
+	if len(forwards) != 2 {
+		t.Fatalf("len(forwards) = %d, want 2", len(forwards))
+	}
+	if forwards[0].Domain != "example.internal" || len(forwards[0].Servers) != 1 || forwards[0].Servers[0] != "192.0.2.53" {
+		t.Errorf("unexpected forwards[0]: %+v", forwards[0])
+	}
+	if forwards[1].Domain != "lab.example" || len(forwards[1].Servers) != 2 || forwards[1].Servers[0] != "192.0.2.54" || forwards[1].Servers[1] != "192.0.2.55" {
+		t.Errorf("unexpected forwards[1]: %+v", forwards[1])
+	}
+
+	clearEnv(t)
+	loadVM(t, `
+dns_upstreams:
+  - 198.51.100.1
+dns-forwards:
+  - domain: corp.example
+    servers:
+      - 192.0.2.10
+`)
+	aliasUp, err := GetDNSUpstreams()
+	if err != nil {
+		t.Fatalf("alias GetDNSUpstreams: %v", err)
+	}
+	if len(aliasUp) != 1 || aliasUp[0] != "198.51.100.1" {
+		t.Fatalf("alias upstreams = %v, want [198.51.100.1]", aliasUp)
+	}
+	aliasFw, err := GetDNSForwards()
+	if err != nil {
+		t.Fatalf("alias GetDNSForwards: %v", err)
+	}
+	if len(aliasFw) != 1 || aliasFw[0].Domain != "corp.example" || len(aliasFw[0].Servers) != 1 || aliasFw[0].Servers[0] != "192.0.2.10" {
+		t.Fatalf("unexpected alias forwards: %+v", aliasFw)
+	}
+
+	clearEnv(t)
+	loadVM(t, "dns:\n  upstreams:\n    - 12345\n")
+	if _, err := GetDNSUpstreams(); err == nil {
+		t.Fatal("expected error for non-string dns.upstreams element")
+	}
+
+	clearEnv(t)
+	loadVM(t, "dns:\n  forwards: invalid\n")
+	if _, err := GetDNSForwards(); err == nil {
+		t.Fatal("expected error for malformed dns.forwards")
+	}
+}

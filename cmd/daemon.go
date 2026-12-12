@@ -293,6 +293,21 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 			dnsDomains = append([]string{"nexus"}, dnsDomains...)
 		}
 		dnsLoopback = config.GetString("dns-loopback")
+		dnsUpstreams, err := config.GetDNSUpstreams()
+		if err != nil {
+			return nil, fmt.Errorf("invalid dns.upstreams config: %w", err)
+		}
+		rawForwards, err := config.GetDNSForwards()
+		if err != nil {
+			return nil, fmt.Errorf("invalid dns.forwards config: %w", err)
+		}
+		dnsForwards := make([]dns.ForwardRule, 0, len(rawForwards))
+		for _, fw := range rawForwards {
+			dnsForwards = append(dnsForwards, dns.ForwardRule{
+				Domain:  fw.Domain,
+				Servers: fw.Servers,
+			})
+		}
 		dm, err := dns.New(dns.Config{
 			CoreDNSBin: config.GetString("coredns-bin"),
 			DNSHelper:  dnsHelper,
@@ -301,6 +316,8 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 			Domains:    dnsDomains,
 			StateDir:   filepath.Join(config.GlobalPaths.StateDir, "dns"),
 			RuntimeDir: filepath.Join(runtimeDir, "nexus", "dns"),
+			Upstreams:  dnsUpstreams,
+			Forwards:   dnsForwards,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("init dns: %w", err)
@@ -596,6 +613,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("dns-helper", config.DefaultDNSHelper, "Path to nexus-dns helper binary (cap_net_bind_service)")
 	cmd.Flags().String("dns-loopback", config.DefaultDNSLoopback, "Loopback IP for host DNS resolution (empty to disable)")
 	cmd.Flags().String("dns-domains", config.DefaultDNSDomains, "Comma-separated DNS domains (nexus is always included)")
+	cmd.Flags().StringSlice("dns-upstreams", nil, "Comma-separated upstream DNS servers (empty to auto-detect)")
 	cmd.Flags().String("node-exporter-path", config.DefaultNodeExporterPath, "Path to node_exporter binary for in-VM metrics (empty to disable)")
 	cmd.Flags().String("kata-kernel-version", "", "Expected Anvil kernel version for Kata health check (empty to skip)")
 	cmd.Flags().Bool("network-auto-migrate", true, "Auto-rebuild network namespaces when CNI config changes")

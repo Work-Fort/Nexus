@@ -350,6 +350,147 @@ type HostShareConfig struct {
 	AutoAttach    bool
 }
 
+// DNSForwardConfig declares a split-DNS domain forwarding rule for CoreDNS.
+type DNSForwardConfig struct {
+	Domain  string
+	Servers []string
+}
+
+// GetDNSUpstreams returns configured fallback upstream resolvers from dns.upstreams,
+// dns_upstreams, dns-upstreams, or the --dns-upstreams CLI flag.
+func GetDNSUpstreams() ([]string, error) {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+
+	var rawValues []string
+	seen := make(map[string]struct{})
+	appendNormalized := func(items []string) {
+		for _, item := range items {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			rawValues = append(rawValues, trimmed)
+		}
+	}
+
+	if f, ok := changedFlagLocked("dns-upstreams"); ok {
+		raw := strings.TrimSpace(strings.Trim(f.Value.String(), "[]"))
+		if raw != "" {
+			appendNormalized(strings.Split(raw, ","))
+		}
+		return rawValues, nil
+	}
+
+	for _, key := range []string{"dns.upstreams", "dns_upstreams", "dns-upstreams"} {
+		if !kInst.Exists(key) {
+			continue
+		}
+		parsed, err := decodeStringList(key, kInst.Get(key))
+		if err != nil {
+			return nil, err
+		}
+		appendNormalized(parsed)
+	}
+	return rawValues, nil
+}
+
+// GetDNSForwards returns split-DNS forwarding rules from dns.forwards, dns_forwards, or dns-forwards.
+func GetDNSForwards() ([]DNSForwardConfig, error) {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+
+	var out []DNSForwardConfig
+	for _, key := range []string{"dns.forwards", "dns_forwards", "dns-forwards"} {
+		if !kInst.Exists(key) {
+			continue
+		}
+		parsed, err := decodeDNSForwards(key, kInst.Get(key))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, parsed...)
+	}
+	return out, nil
+}
+
+func decodeStringList(key string, raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, len(v))
+		copy(out, v)
+		return out, nil
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return nil, nil
+		}
+		return strings.Split(trimmed, ","), nil
+	case []any:
+		out := make([]string, 0, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("config %s[%d] must be a string", key, i)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("config %s must be a list of strings", key)
+	}
+}
+
+func decodeDNSForwards(key string, raw any) ([]DNSForwardConfig, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if typed, ok := raw.([]DNSForwardConfig); ok {
+		return append([]DNSForwardConfig(nil), typed...), nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("config %s must be a list of mappings", key)
+	}
+	out := make([]DNSForwardConfig, 0, len(items))
+	for i, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("config %s[%d] must be a mapping", key, i)
+		}
+		var fw DNSForwardConfig
+		if err := assignShareString(m, "domain", &fw.Domain, key, i); err != nil {
+			return nil, err
+		}
+		field := ""
+		if _, exists := m["servers"]; exists {
+			field = "servers"
+		} else if _, exists := m["upstreams"]; exists {
+			field = "upstreams"
+		}
+		if field != "" {
+			servers, err := decodeStringList(fmt.Sprintf("%s[%d].%s", key, i, field), m[field])
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range servers {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					fw.Servers = append(fw.Servers, trimmed)
+				}
+			}
+		}
+		out = append(out, fw)
+	}
+	return out, nil
+}
+
 // GetHostShares returns all configured operator-allowlisted host shares from host_shares / host-shares.
 func GetHostShares() ([]HostShareConfig, error) {
 	cfgMu.RLock()

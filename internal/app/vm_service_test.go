@@ -626,19 +626,26 @@ func (m *mockDeviceStore) DeleteDevice(_ context.Context, id string) error {
 // --- mock DNSManager ---
 
 type mockDNS struct {
-	records     map[string]string // name → IP
-	resolvConfs map[string]string // vmID → path
+	records         map[string]string // name → IP
+	resolvConfs     map[string]string // vmID → path
+	resolvGateways  map[string]string // vmID → gatewayIP
+	ensuredGateways []string
 }
 
 func newMockDNS() *mockDNS {
 	return &mockDNS{
-		records:     make(map[string]string),
-		resolvConfs: make(map[string]string),
+		records:        make(map[string]string),
+		resolvConfs:    make(map[string]string),
+		resolvGateways: make(map[string]string),
 	}
 }
 
 func (m *mockDNS) Start(context.Context) error { return nil }
 func (m *mockDNS) Stop() error                 { return nil }
+func (m *mockDNS) EnsureGateway(_ context.Context, gatewayIP string) error {
+	m.ensuredGateways = append(m.ensuredGateways, gatewayIP)
+	return nil
+}
 
 func (m *mockDNS) AddRecord(_ context.Context, name, ip string) error {
 	m.records[name] = ip
@@ -650,9 +657,10 @@ func (m *mockDNS) RemoveRecord(_ context.Context, name string) error {
 	return nil
 }
 
-func (m *mockDNS) GenerateResolvConf(vmID string, _ *domain.DNSConfig) (string, error) {
+func (m *mockDNS) GenerateResolvConf(vmID string, gatewayIP string, _ *domain.DNSConfig) (string, error) {
 	path := "/mock/dns/" + vmID + ".resolv.conf"
 	m.resolvConfs[vmID] = path
+	m.resolvGateways[vmID] = gatewayIP
 	return path, nil
 }
 
@@ -3088,5 +3096,48 @@ func TestVMService_HostSharesAllowlistAndAutoAttach(t *testing.T) {
 	// 4. ContainerPath collision must fail validation.
 	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-dup", Shares: []string{"workfort-tools", "dup-dest"}}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("CreateVM(colliding shares) err = %v, want ErrValidation", err)
+	}
+}
+
+func TestCreateVM_NonDefaultNetworkPassesGatewayToDNS(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store := newMockStore()
+	netStore := newFakeNetStore(store)
+	rt := newMockRuntime()
+	dns := newMockDNS()
+	netDrv := &fakeNetworkDriver{}
+
+	svc := app.NewVMService(store, rt, netDrv,
+		app.WithDNS(dns),
+		app.WithNetworkStore(netStore),
+	)
+
+	netRec, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name:      "custom-sbx",
+		CIDR:      "10.89.1.0/24",
+		Isolation: domain.NetworkIsolationSandbox,
+	})
+	if err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:      "vm-custom-net",
+		NetworkID: netRec.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+
+	if vm.Gateway != "10.89.1.1" {
+		t.Fatalf("vm.Gateway = %q, want 10.89.1.1", vm.Gateway)
+	}
+	if len(dns.ensuredGateways) != 1 || dns.ensuredGateways[0] != "10.89.1.1" {
+		t.Fatalf("ensuredGateways = %v, want [10.89.1.1]", dns.ensuredGateways)
+	}
+	if got := dns.resolvGateways[vm.ID]; got != "10.89.1.1" {
+		t.Fatalf("resolvGateways[%q] = %q, want 10.89.1.1", vm.ID, got)
 	}
 }

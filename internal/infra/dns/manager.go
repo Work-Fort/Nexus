@@ -8,11 +8,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,24 +26,47 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
+// ForwardRule configures split-DNS forwarding for a domain suffix.
+type ForwardRule struct {
+	Domain  string
+	Servers []string
+}
+
 // Config holds DNS manager configuration.
 type Config struct {
-	CoreDNSBin string   // path to coredns binary
-	DNSHelper  string   // path to nexus-dns helper (raises cap_net_bind_service)
-	GatewayIP  string   // bridge gateway IP (e.g. "172.16.0.1")
-	LoopbackIP string   // loopback IP for host DNS resolution (e.g. "127.0.0.100")
-	Domains    []string // DNS domains (default: ["nexus"])
-	StateDir   string   // persistent dir for Corefile + hosts
-	RuntimeDir string   // runtime dir for per-VM resolv.conf files
-	Upstreams  []string // upstream DNS servers (nil = auto-detect)
+	CoreDNSBin string        // path to coredns binary
+	DNSHelper  string        // path to nexus-dns helper (raises cap_net_bind_service)
+	GatewayIP  string        // default bridge gateway IP (e.g. "172.16.0.1")
+	LoopbackIP string        // loopback IP for host DNS resolution (e.g. "127.0.0.100")
+	Domains    []string      // DNS domains (default: ["nexus"])
+	StateDir   string        // persistent dir for Corefile + hosts
+	RuntimeDir string        // runtime dir for per-VM resolv.conf files
+	Upstreams  []string      // upstream DNS servers (nil/empty = auto-detect)
+	Forwards   []ForwardRule // split-DNS domain forwarding rules
+}
+
+type managedProc struct {
+	cmd      *exec.Cmd
+	done     chan struct{}
+	stopping atomic.Bool
+	exited   atomic.Bool
+	errMu    sync.Mutex
+	exitErr  error
 }
 
 // Manager manages CoreDNS and the hosts file for internal DNS.
 type Manager struct {
-	cfg     Config
-	cmd     *exec.Cmd
-	mu      sync.Mutex
-	records map[string]string // name -> IP
+	cfg           Config
+	recordsMu     sync.Mutex
+	records       map[string]string // name -> IP
+	lifecycleMu   sync.Mutex
+	started       bool
+	baseCtx       context.Context
+	gateways      map[string]struct{}
+	boundGateways []string
+	proc          *managedProc
+	hasLocalIP    func(string) bool
+	waitReady     func(ctx context.Context, proc *managedProc, gatewayIP string) error
 }
 
 // New creates a DNS manager. Call Start() to launch CoreDNS.
@@ -61,80 +89,274 @@ func New(cfg Config) (*Manager, error) {
 	if err := os.MkdirAll(cfg.RuntimeDir, 0755); err != nil {
 		return nil, fmt.Errorf("create dns runtime dir: %w", err)
 	}
+
 	if len(cfg.Upstreams) == 0 {
 		cfg.Upstreams = parseUpstreams()
+	} else {
+		validatedUpstreams := make([]string, 0, len(cfg.Upstreams))
+		for _, srv := range cfg.Upstreams {
+			canon, err := validateDNSServer(srv)
+			if err != nil {
+				return nil, fmt.Errorf("invalid dns upstream %q: %w", srv, err)
+			}
+			validatedUpstreams = append(validatedUpstreams, canon)
+		}
+		cfg.Upstreams = validatedUpstreams
 	}
+
 	if len(cfg.Domains) == 0 {
 		cfg.Domains = []string{"nexus"}
+	} else {
+		cfg.Domains = append([]string(nil), cfg.Domains...)
 	}
+
+	internalDomains := make(map[string]struct{}, len(cfg.Domains))
+	for _, d := range cfg.Domains {
+		norm := strings.ToLower(strings.Trim(strings.TrimSpace(d), "."))
+		if norm != "" {
+			internalDomains[norm] = struct{}{}
+		}
+	}
+
+	seenForwards := make(map[string]struct{}, len(cfg.Forwards))
+	validatedForwards := make([]ForwardRule, 0, len(cfg.Forwards))
+	for i, fw := range cfg.Forwards {
+		normDomain, err := normalizeForwardDomain(fw.Domain)
+		if err != nil {
+			return nil, fmt.Errorf("dns forwards[%d]: %w", i, err)
+		}
+		if _, dup := seenForwards[normDomain]; dup {
+			return nil, fmt.Errorf("dns forwards[%d]: duplicate domain %q", i, normDomain)
+		}
+		if _, collides := internalDomains[normDomain]; collides {
+			return nil, fmt.Errorf("dns forwards[%d]: domain %q conflicts with internal dns domain", i, normDomain)
+		}
+		if len(fw.Servers) == 0 {
+			return nil, fmt.Errorf("dns forwards[%d] (%s): at least one server is required", i, normDomain)
+		}
+		servers := make([]string, 0, len(fw.Servers))
+		for _, srv := range fw.Servers {
+			canon, err := validateDNSServer(srv)
+			if err != nil {
+				return nil, fmt.Errorf("dns forwards[%d] (%s): invalid server %q: %w", i, normDomain, srv, err)
+			}
+			servers = append(servers, canon)
+		}
+		seenForwards[normDomain] = struct{}{}
+		validatedForwards = append(validatedForwards, ForwardRule{
+			Domain:  normDomain,
+			Servers: servers,
+		})
+	}
+	cfg.Forwards = validatedForwards
+
+	gateways := make(map[string]struct{})
+	if gw := strings.TrimSpace(cfg.GatewayIP); gw != "" {
+		addr, err := netip.ParseAddr(gw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dns gateway %q: %w", cfg.GatewayIP, err)
+		}
+		cfg.GatewayIP = addr.String()
+		gateways[cfg.GatewayIP] = struct{}{}
+	}
+
 	return &Manager{
-		cfg:     cfg,
-		records: make(map[string]string),
+		cfg:        cfg,
+		records:    make(map[string]string),
+		gateways:   gateways,
+		hasLocalIP: isLocalIP,
+		waitReady:  waitForGatewayDNS,
 	}, nil
 }
 
-// Start writes the Corefile and launches the CoreDNS process.
+// Start writes the hosts file and reconciles the CoreDNS process for active local gateways.
 func (m *Manager) Start(ctx context.Context) error {
-	if err := m.writeCorefile(); err != nil {
-		return fmt.Errorf("write corefile: %w", err)
-	}
-	if err := m.writeHostsFile(); err != nil {
+	m.recordsMu.Lock()
+	err := m.writeHostsFile()
+	m.recordsMu.Unlock()
+	if err != nil {
 		return fmt.Errorf("write initial hosts: %w", err)
 	}
 
-	if m.cfg.CoreDNSBin == "" {
-		return nil // no binary configured, skip process start
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	corefilePath := filepath.Join(m.cfg.StateDir, "Corefile")
-	corednsArgs := []string{"-conf", corefilePath, "-dns.port", "53"}
-	if m.cfg.DNSHelper != "" {
-		// nexus-dns <coredns-binary> [args...]
-		args := append([]string{m.cfg.CoreDNSBin}, corednsArgs...)
-		m.cmd = exec.CommandContext(ctx, m.cfg.DNSHelper, args...)
-	} else {
-		m.cmd = exec.CommandContext(ctx, m.cfg.CoreDNSBin, corednsArgs...)
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.gateways == nil {
+		m.gateways = make(map[string]struct{})
 	}
-	m.cmd.Stdout = os.Stderr // CoreDNS logs to stdout
-	m.cmd.Stderr = os.Stderr
+	if gw := strings.TrimSpace(m.cfg.GatewayIP); gw != "" {
+		m.gateways[gw] = struct{}{}
+	}
+	m.started = true
+	m.baseCtx = ctx
+	return m.reconcileProcessLocked(ctx, "")
+}
 
-	if err := m.cmd.Start(); err != nil {
-		return fmt.Errorf("start coredns: %w", err)
+// EnsureGateway registers a gateway IP and starts or reloads CoreDNS once that IP exists locally.
+func (m *Manager) EnsureGateway(ctx context.Context, gatewayIP string) error {
+	trimmed := strings.TrimSpace(gatewayIP)
+	if trimmed == "" {
+		return nil
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid dns gateway %q: %w", gatewayIP, err)
+	}
+	canon := addr.String()
+
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	// Monitor in background.
-	go func() {
-		if err := m.cmd.Wait(); err != nil {
-			log.Warn("coredns exited", "err", err)
-		}
-	}()
-
-	log.Info("coredns started", "pid", m.cmd.Process.Pid, "gateway", m.cfg.GatewayIP)
-	return nil
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.gateways == nil {
+		m.gateways = make(map[string]struct{})
+	}
+	m.gateways[canon] = struct{}{}
+	if !m.started {
+		return nil
+	}
+	return m.reconcileProcessLocked(ctx, canon)
 }
 
 // Stop gracefully shuts down CoreDNS.
 func (m *Manager) Stop() error {
-	if m.cmd == nil || m.cmd.Process == nil {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	m.started = false
+	m.stopLocked()
+	return nil
+}
+
+func (m *Manager) stopLocked() {
+	proc := m.proc
+	m.proc = nil
+	m.boundGateways = nil
+	if proc == nil || proc.cmd == nil || proc.cmd.Process == nil {
+		return
+	}
+	proc.stopping.Store(true)
+	if err := proc.cmd.Process.Signal(syscall.SIGTERM); err == nil {
+		select {
+		case <-proc.done:
+		case <-time.After(5 * time.Second):
+			_ = proc.cmd.Process.Kill()
+			<-proc.done
+		}
+	} else {
+		select {
+		case <-proc.done:
+		default:
+		}
+	}
+}
+
+func (m *Manager) reconcileProcessLocked(waitCtx context.Context, waitGateway string) error {
+	active := m.activeGatewaysLocked()
+	hasBind := m.cfg.LoopbackIP != "" || len(active) > 0
+	alive := m.proc != nil && !m.proc.exited.Load()
+
+	if !hasBind {
+		if m.proc != nil {
+			m.stopLocked()
+		}
+		if err := m.writeCorefileForGateways(nil); err != nil {
+			return fmt.Errorf("write corefile: %w", err)
+		}
+		m.boundGateways = nil
+		log.Info("coredns deferred: no active bind address yet")
 		return nil
 	}
-	if err := m.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		return nil // already exited
+
+	if alive && slices.Equal(m.boundGateways, active) {
+		return nil
 	}
 
-	done := make(chan struct{})
+	if err := m.writeCorefileForGateways(active); err != nil {
+		return fmt.Errorf("write corefile: %w", err)
+	}
+
+	if m.cfg.CoreDNSBin == "" {
+		m.boundGateways = append([]string(nil), active...)
+		return nil
+	}
+
+	if m.proc != nil {
+		m.stopLocked()
+	}
+
+	corefilePath := filepath.Join(m.cfg.StateDir, "Corefile")
+	corednsArgs := []string{"-conf", corefilePath, "-dns.port", "53"}
+	runCtx := m.baseCtx
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	var cmd *exec.Cmd
+	if m.cfg.DNSHelper != "" {
+		// nexus-dns <coredns-binary> [args...]
+		args := append([]string{m.cfg.CoreDNSBin}, corednsArgs...)
+		cmd = exec.CommandContext(runCtx, m.cfg.DNSHelper, args...)
+	} else {
+		cmd = exec.CommandContext(runCtx, m.cfg.CoreDNSBin, corednsArgs...)
+	}
+	cmd.Stdout = os.Stderr // CoreDNS logs to stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start coredns: %w", err)
+	}
+
+	proc := &managedProc{
+		cmd:  cmd,
+		done: make(chan struct{}),
+	}
 	go func() {
-		m.cmd.Process.Wait()
-		close(done)
+		waitErr := proc.cmd.Wait()
+		proc.errMu.Lock()
+		proc.exitErr = waitErr
+		proc.errMu.Unlock()
+		proc.exited.Store(true)
+		if waitErr != nil && !proc.stopping.Load() {
+			log.Warn("coredns exited", "err", waitErr)
+		}
+		close(proc.done)
 	}()
 
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		m.cmd.Process.Kill()
-		<-done
+	m.proc = proc
+	m.boundGateways = append([]string(nil), active...)
+
+	if waitGateway != "" && slices.Contains(active, waitGateway) && m.waitReady != nil {
+		if err := m.waitReady(waitCtx, proc, waitGateway); err != nil {
+			return err
+		}
 	}
+
+	log.Info("coredns started", "pid", cmd.Process.Pid, "loopback", m.cfg.LoopbackIP, "gateways", active)
 	return nil
+}
+
+func (m *Manager) activeGatewaysLocked() []string {
+	candidates := make(map[string]struct{}, len(m.gateways)+1)
+	for gw := range m.gateways {
+		if gw != "" {
+			candidates[gw] = struct{}{}
+		}
+	}
+	if gw := strings.TrimSpace(m.cfg.GatewayIP); gw != "" {
+		candidates[gw] = struct{}{}
+	}
+	var active []string
+	for gw := range candidates {
+		if m.hasLocalIP == nil || m.hasLocalIP(gw) {
+			active = append(active, gw)
+		}
+	}
+	sort.Strings(active)
+	return active
 }
 
 // AddRecord registers a VM name->IP mapping in the hosts file.
@@ -143,8 +365,8 @@ func (m *Manager) AddRecord(_ context.Context, name, ip string) error {
 }
 
 func (m *Manager) addRecord(name, ip string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.recordsMu.Lock()
+	defer m.recordsMu.Unlock()
 	m.records[name] = ip
 	return m.writeHostsFile()
 }
@@ -155,15 +377,22 @@ func (m *Manager) RemoveRecord(_ context.Context, name string) error {
 }
 
 func (m *Manager) removeRecord(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.recordsMu.Lock()
+	defer m.recordsMu.Unlock()
 	delete(m.records, name)
 	return m.writeHostsFile()
 }
 
 // GenerateResolvConf creates a resolv.conf file for a VM and returns its path.
-func (m *Manager) GenerateResolvConf(vmID string, cfg *domain.DNSConfig) (string, error) {
-	servers := []string{m.cfg.GatewayIP}
+func (m *Manager) GenerateResolvConf(vmID string, gatewayIP string, cfg *domain.DNSConfig) (string, error) {
+	defaultServer := strings.TrimSpace(gatewayIP)
+	if defaultServer == "" {
+		defaultServer = m.cfg.GatewayIP
+	}
+	var servers []string
+	if defaultServer != "" {
+		servers = []string{defaultServer}
+	}
 	search := m.cfg.Domains
 	if cfg != nil {
 		if len(cfg.Servers) > 0 {
@@ -198,7 +427,7 @@ func (m *Manager) CleanupResolvConf(vmID string) error {
 }
 
 // writeHostsFile atomically writes all records to the hosts file.
-// Must be called with m.mu held.
+// Must be called with m.recordsMu held.
 func (m *Manager) writeHostsFile() error {
 	var buf bytes.Buffer
 	for name, ip := range m.records {
@@ -216,18 +445,29 @@ func (m *Manager) writeHostsFile() error {
 	return os.Rename(tmp, hostsPath)
 }
 
-// writeCorefile generates the CoreDNS configuration file.
+// writeCorefile generates the CoreDNS configuration file for currently active gateways.
 func (m *Manager) writeCorefile() error {
+	return m.writeCorefileForGateways(m.activeGatewaysLocked())
+}
+
+// writeCorefileForGateways atomically writes Corefile for loopback + activeGateways.
+func (m *Manager) writeCorefileForGateways(activeGateways []string) error {
 	hostsPath := filepath.Join(m.cfg.StateDir, "hosts")
 	upstreams := strings.Join(m.cfg.Upstreams, " ")
 	zones := strings.Join(m.cfg.Domains, " ")
 
-	zoneBind := m.cfg.GatewayIP
-	if m.cfg.LoopbackIP != "" {
-		zoneBind = m.cfg.LoopbackIP + " " + m.cfg.GatewayIP
-	}
+	var buf bytes.Buffer
+	if m.cfg.LoopbackIP == "" && len(activeGateways) == 0 {
+		buf.WriteString("# waiting for active gateway interface\n")
+	} else {
+		var bindTargets []string
+		if m.cfg.LoopbackIP != "" {
+			bindTargets = append(bindTargets, m.cfg.LoopbackIP)
+		}
+		bindTargets = append(bindTargets, activeGateways...)
+		zoneBind := strings.Join(bindTargets, " ")
 
-	corefile := fmt.Sprintf(`%s {
+		fmt.Fprintf(&buf, `%s {
     bind %s
     hosts %s {
         reload 2s
@@ -235,16 +475,140 @@ func (m *Manager) writeCorefile() error {
     }
     log
 }
+`, zones, zoneBind, hostsPath)
 
+		if len(activeGateways) > 0 {
+			gwBind := strings.Join(activeGateways, " ")
+			for _, fw := range m.cfg.Forwards {
+				fmt.Fprintf(&buf, `
+%s {
+    bind %s
+    forward . %s
+    log
+}
+`, fw.Domain, gwBind, strings.Join(fw.Servers, " "))
+			}
+
+			fmt.Fprintf(&buf, `
 . {
     bind %s
     forward . %s
     log
 }
-`, zones, zoneBind, hostsPath, m.cfg.GatewayIP, upstreams)
+`, gwBind, upstreams)
+		}
+	}
 
 	path := filepath.Join(m.cfg.StateDir, "Corefile")
-	return os.WriteFile(path, []byte(corefile), 0644)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0644); err != nil {
+		return fmt.Errorf("write corefile tmp: %w", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+func validateDNSServer(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty server address")
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		return addr.String(), nil
+	}
+	if ap, err := netip.ParseAddrPort(trimmed); err == nil {
+		return ap.String(), nil
+	}
+	return "", fmt.Errorf("must be an IP address or IP:port")
+}
+
+func normalizeForwardDomain(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "*.")
+	s = strings.Trim(s, ".")
+	if s == "" || strings.Contains(s, "..") {
+		return "", fmt.Errorf("domain must be a non-empty valid domain name")
+	}
+	labels := strings.Split(s, ".")
+	for _, label := range labels {
+		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", fmt.Errorf("invalid domain label %q in %q", label, raw)
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return "", fmt.Errorf("invalid character %q in domain %q", c, raw)
+			}
+		}
+	}
+	return s, nil
+}
+
+func isLocalIP(target string) bool {
+	want, err := netip.ParseAddr(strings.TrimSpace(target))
+	if err != nil {
+		return false
+	}
+	want = want.Unmap()
+	if want.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil {
+			continue
+		}
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok {
+			continue
+		}
+		if addr.Unmap() == want {
+			return true
+		}
+	}
+	return false
+}
+
+func waitForGatewayDNS(ctx context.Context, proc *managedProc, gatewayIP string) error {
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	target := net.JoinHostPort(gatewayIP, "53")
+	for {
+		select {
+		case <-proc.done:
+			proc.errMu.Lock()
+			err := proc.exitErr
+			proc.errMu.Unlock()
+			return fmt.Errorf("coredns exited before ready on %s: %w", target, err)
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", target, 50*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-proc.done:
+			proc.errMu.Lock()
+			waitErr := proc.exitErr
+			proc.errMu.Unlock()
+			return fmt.Errorf("coredns exited before ready on %s: %w", target, waitErr)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 }
 
 // parseUpstreams reads nameservers from /etc/resolv.conf.
