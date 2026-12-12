@@ -180,7 +180,8 @@ func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
 		}
 	}
 
-	// 3. Untrusted remote IP without Authorization is rejected (401) on internal cluster paths.
+	// 3. Untrusted remote IP without Authorization is rejected (401) on internal cluster paths,
+	// while exempt /v1/health/leader stays unauthenticated (200).
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/v1/raft/msg"},
 		{http.MethodGet, "/v1/status"},
@@ -194,6 +195,13 @@ func TestMiddleware_TrustedPeerClusterInternalPaths(t *testing.T) {
 		if rw.Code != http.StatusUnauthorized {
 			t.Fatalf("untrusted %s %s status = %d, want 401", tc.method, tc.path, rw.Code)
 		}
+	}
+	healthLeadReq := httptest.NewRequest(http.MethodGet, "/v1/health/leader", nil)
+	healthLeadReq.RemoteAddr = "203.0.113.99:41234"
+	healthLeadRW := httptest.NewRecorder()
+	h.ServeHTTP(healthLeadRW, healthLeadReq)
+	if healthLeadRW.Code != http.StatusOK {
+		t.Fatalf("untrusted GET /v1/health/leader status = %d, want 200", healthLeadRW.Code)
 	}
 
 	// 4. Trusted peer IP WITH restricted Bearer nxk_ is still checked against policy -> 403 on admin keys.

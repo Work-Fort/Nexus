@@ -21,7 +21,7 @@ type MiddlewareConfig struct {
 	ExemptPaths      []string
 }
 
-var defaultExemptPaths = []string{"/healthz", "/v1/health", "/ui/", "/ui/*"}
+var defaultExemptPaths = []string{"/healthz", "/v1/health", "/v1/health/leader", "/ui/", "/ui/*"}
 
 func (cfg MiddlewareConfig) effectivePolicy() *PolicyEngine {
 	if cfg.PolicyProvider != nil {

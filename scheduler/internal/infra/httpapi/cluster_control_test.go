@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -378,4 +379,169 @@ func TestLeaderForward_FollowerToLeader(t *testing.T) {
 		t.Fatalf("loop-guarded follower sync: status=%v err=%v", respStatus(resp), err)
 	}
 	_ = resp.Body.Close()
+}
+
+type stubHealthChecker struct{ err error }
+
+func (s stubHealthChecker) Ping(context.Context) error { return s.err }
+
+func TestHandleLeaderHealth_StandaloneAndUnhealthy(t *testing.T) {
+	subDir := t.TempDir()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	base, sha := testkit.Baseline(t)
+	_ = os.WriteFile(filepath.Join(subDir, "gufo.container"), []byte(base), 0o600)
+	mach, _ := machine.NewFake(subDir)
+	svc, _ := service.New(service.Config{
+		MachineName: "standalone", Policy: testkit.Policy(1), BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800,
+		ResultsRoot: subDir, IdlePoll: time.Second,
+	}, service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler)})
+
+	mux := http.NewServeMux()
+	httpapi.Register(mux, svc, store, "test")
+
+	rw := httptest.NewRecorder()
+	mux.ServeHTTP(rw, httptest.NewRequest(http.MethodGet, "/v1/health/leader", nil))
+	if rw.Code != http.StatusOK {
+		t.Fatalf("standalone GET /v1/health/leader status = %d, want 200", rw.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rw.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["status"] != "standalone" || body["leader"] != true {
+		t.Fatalf("standalone body = %+v", body)
+	}
+
+	unhealthyMux := http.NewServeMux()
+	httpapi.Register(unhealthyMux, svc, stubHealthChecker{err: errors.New("db down")}, "test")
+	rwFail := httptest.NewRecorder()
+	unhealthyMux.ServeHTTP(rwFail, httptest.NewRequest(http.MethodGet, "/v1/health/leader", nil))
+	if rwFail.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unhealthy GET /v1/health/leader status = %d, want 503", rwFail.Code)
+	}
+}
+
+func TestHandleLeaderHealth_RaftLeaderVsFollower(t *testing.T) {
+	dir := t.TempDir()
+
+	muxLead := http.NewServeMux()
+	srvLead := httptest.NewServer(muxLead)
+	defer srvLead.Close()
+
+	muxFol := http.NewServeMux()
+	srvFol := httptest.NewServer(muxFol)
+	defer srvFol.Close()
+
+	peers := []consensus.PeerConfig{
+		{ID: "lead", Addr: srvLead.URL, Role: consensus.RoleVoter},
+		{ID: "fol", Addr: srvFol.URL, Role: consensus.RoleVoter},
+	}
+
+	mkNode := func(id string, mux *http.ServeMux) *consensus.RaftNode {
+		rn, err := consensus.NewRaftNode(consensus.RaftConfig{
+			ID:            id,
+			Role:          consensus.RoleVoter,
+			Peers:         peers,
+			DBPath:        filepath.Join(dir, id+".db"),
+			UseClusterFSM: true,
+			Transport:     &consensus.HTTPTransport{Client: &http.Client{Timeout: 3 * time.Second}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = rn.Close() })
+
+		store, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+
+		subDir := t.TempDir()
+		base, sha := testkit.Baseline(t)
+		_ = os.WriteFile(filepath.Join(subDir, "gufo.container"), []byte(base), 0o600)
+		mach, _ := machine.NewFake(subDir)
+		svc, _ := service.New(service.Config{
+			MachineName: id, Policy: testkit.Policy(1), BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800,
+			ResultsRoot: subDir, IdlePoll: time.Second,
+		}, service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler), Raft: rn})
+		httpapi.Register(mux, svc, store, "test")
+		httpapi.RegisterClusterControl(mux, svc, rn, nil, nil)
+		return rn
+	}
+
+	rnLead := mkNode("lead", muxLead)
+	rnFol := mkNode("fol", muxFol)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() {
+		tick := time.NewTicker(40 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				rnLead.Tick(ctx)
+				rnFol.Tick(ctx)
+			}
+		}
+	}()
+
+	won, err := rnLead.StartElection(ctx)
+	if err != nil || !won {
+		t.Fatalf("rnLead StartElection = (%v, %v)", won, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, addr, _ := rnFol.LeaderAddr()
+		if addr == srvLead.URL || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Leader returns 200 on GET and HEAD.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req, _ := http.NewRequestWithContext(ctx, method, srvLead.URL+"/v1/health/leader", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("leader %s /v1/health/leader: status=%v err=%v", method, respStatus(resp), err)
+		}
+		if method == http.MethodGet {
+			var body map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["status"] != "leader" || body["leader"] != true {
+				t.Fatalf("leader body = %+v", body)
+			}
+		}
+		_ = resp.Body.Close()
+	}
+
+	// Follower returns 503 on GET and HEAD.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req, _ := http.NewRequestWithContext(ctx, method, srvFol.URL+"/v1/health/leader", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("follower %s /v1/health/leader: status=%v err=%v", method, respStatus(resp), err)
+		}
+		if method == http.MethodGet {
+			var body map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["status"] != "standby" || body["leader"] != false {
+				t.Fatalf("follower body = %+v", body)
+			}
+		}
+		_ = resp.Body.Close()
+	}
 }

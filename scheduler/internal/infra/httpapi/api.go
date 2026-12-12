@@ -24,6 +24,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	cfg.Info.Description = "Experiment queue for an inference test machine. There is no authentication: the API is open to anything that can reach the listen address."
 	api := humago.New(mux, cfg)
 	mux.HandleFunc("GET /v1/health", HandleHealth(checker))
+	mux.HandleFunc("GET /v1/health/leader", HandleLeaderHealth(svc, checker))
 	registerJobRoutes(api, svc)
 	registerQueueRoutes(api, svc)
 	registerStateRoutes(api, svc)
@@ -45,6 +46,65 @@ func HandleHealth(checker domain.HealthChecker) http.HandlerFunc {
 		w.WriteHeader(code)
 		//nolint:errcheck // response write errors are unactionable after WriteHeader
 		json.NewEncoder(w).Encode(map[string]string{"status": status})
+	}
+}
+
+// HandleLeaderHealth answers 200 OK only when the store is healthy and this node is the
+// elected Raft leader (or running standalone with Raft consensus disabled). Followers,
+// candidates without leadership, and unhealthy nodes answer 503 Service Unavailable so
+// reverse-proxy active health checks route traffic exclusively to the active leader.
+func HandleLeaderHealth(svc *service.Service, checker domain.HealthChecker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if checker != nil {
+			if err := checker.Ping(r.Context()); err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				//nolint:errcheck // response write errors are unactionable after WriteHeader
+				json.NewEncoder(w).Encode(map[string]any{
+					"status": "unhealthy",
+					"leader": false,
+				})
+				return
+			}
+		}
+		if svc == nil {
+			w.WriteHeader(http.StatusOK)
+			//nolint:errcheck // response write errors are unactionable after WriteHeader
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "standalone",
+				"leader": true,
+			})
+			return
+		}
+		cs := svc.ConsensusStatus()
+		if !cs.Enabled {
+			w.WriteHeader(http.StatusOK)
+			//nolint:errcheck // response write errors are unactionable after WriteHeader
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "standalone",
+				"leader": true,
+			})
+			return
+		}
+		if cs.Leader {
+			w.WriteHeader(http.StatusOK)
+			//nolint:errcheck // response write errors are unactionable after WriteHeader
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":    "leader",
+				"leader":    true,
+				"leader_id": cs.LeaderID,
+				"term":      cs.Term,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		//nolint:errcheck // response write errors are unactionable after WriteHeader
+		json.NewEncoder(w).Encode(map[string]any{
+			"status":    "standby",
+			"leader":    false,
+			"leader_id": cs.LeaderID,
+			"term":      cs.Term,
+		})
 	}
 }
 
