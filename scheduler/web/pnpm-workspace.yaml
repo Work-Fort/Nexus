@@ -1,0 +1,3 @@
+minimumReleaseAgeExclude:
+  - '@voidable/theme@0.15.0'
+  - '@voidable/ui@0.15.0'
