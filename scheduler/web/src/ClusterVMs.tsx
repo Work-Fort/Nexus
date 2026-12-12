@@ -19,6 +19,13 @@ function isOptionalEndpointMissing(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
 }
 
+function formatLoadError(err: unknown): string {
+  if (err instanceof ApiError) {
+    return err.status ? `HTTP ${err.status}: ${err.message}` : err.message;
+  }
+  return err instanceof Error && err.message ? err.message : "Failed to load cluster status.";
+}
+
 function formatGiB(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
   const gib = 1024 * 1024 * 1024;
@@ -39,6 +46,7 @@ export function ClusterVMs() {
   const [vmsDisabled, setVmsDisabled] = createSignal(false);
   const [busyAction, setBusyAction] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<{ kind: "info" | "error"; text: string } | null>(null);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
 
   // Add cluster member form state.
   const [memberID, setMemberID] = createSignal("");
@@ -90,6 +98,20 @@ export function ClusterVMs() {
 
     if (stateRes.status === "fulfilled") {
       setClusterState(stateRes.value);
+    }
+
+    if (nodeRes.status === "fulfilled" || stateRes.status === "fulfilled" || vmsRes.status === "fulfilled") {
+      setLoadError(null);
+    } else {
+      const firstErr =
+        nodeRes.status === "rejected" && !isOptionalEndpointMissing(nodeRes.reason)
+          ? nodeRes.reason
+          : stateRes.status === "rejected"
+            ? stateRes.reason
+            : vmsRes.status === "rejected"
+              ? vmsRes.reason
+              : null;
+      if (firstErr) setLoadError(formatLoadError(firstErr));
     }
 
     if (nfsRes.status === "fulfilled") {
@@ -207,6 +229,22 @@ export function ClusterVMs() {
           </void-button>
         </Show>
       </PageHead>
+
+      <Show when={loadError()}>
+        {(msg) => (
+          <void-alert color="error" data-card="cluster-load-error">
+            <void-alert-description>
+              <span class="ls-row">
+                <span>{msg()}</span>
+                <span class="ls-grow" />
+                <void-button size="sm" data-action="retry-cluster" on:void-click={() => void load()}>
+                  Retry
+                </void-button>
+              </span>
+            </void-alert-description>
+          </void-alert>
+        )}
+      </Show>
 
       <Show when={notice()}>
         {(n) => (

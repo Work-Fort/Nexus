@@ -5,7 +5,7 @@ import { PauseControls, ReleaseServer, resumePaused } from "./Pause";
 import { DiskLine } from "./Disk";
 import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from "./Reserve";
 import { Resources } from "./Resources";
-import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, now, order, queue, readOnly, seq, setHistoryShown, toast, waitOf } from "./store";
+import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, navigate, now, order, peers, queue, queueError, readOnly, retryNow, seq, setHistoryShown, toast, waitOf } from "./store";
 import { about, claimedFraction, clock, duration, gibWords, heldWords, memoryWords, engineStopWords, gpuWords, pausePendingWords, progressWords, relative, resourceYieldWords, startWaitWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
 
@@ -1543,10 +1543,16 @@ function Finished() {
   );
 }
 
-export function Main() {
+export function Main(props: { embedded?: boolean } = {}) {
+  const title = () => {
+    if (viewing) return queue()?.machine || viewing;
+    if (queue()?.machine) return queue()!.machine;
+    if (peers()?.self) return peers()!.self;
+    return props.embedded ? "Nexus Cluster" : location.hostname;
+  };
   return (
     <>
-      <PageHead crumb="Queue" title={viewing ? (queue()?.machine || viewing) : location.hostname}>
+      <PageHead crumb="Queue" title={title()}>
         <Show when={(queue()?.notifications_waiting ?? 0) > 0}>
           <span class="ls-state ls-small ls-muted" data-state="cancelled" data-card="notifications" title="Posts to ntfy that are kept and tried again">
             <i class="ls-dot" />
@@ -1559,11 +1565,35 @@ export function Main() {
             </span>
           </span>
         </Show>
-        <void-button data-action="new-job" variant="filled" size="sm" on:void-click={() => (location.hash = "#/submit")}>
+        <void-button data-action="new-job" variant="filled" size="sm" on:void-click={() => navigate("#/submit")}>
           Submit a job
         </void-button>
       </PageHead>
-      <Show when={queue()} fallback={<void-spinner label="Loading the queue" />}>
+      <Show
+        when={queue()}
+        fallback={
+          <Show when={queueError()} fallback={<void-spinner label="Loading the queue" />}>
+            {(err) => (
+              <Panel
+                card="queue-error"
+                title={err().status === 401 ? "Authentication required" : err().status === 403 ? "Access denied" : "Daemon unreachable"}
+              >
+                <div class="ls-stack ls-pad">
+                  <p class="ls-muted" data-field="queue-error-detail">
+                    {err().status ? `HTTP ${err().status}: ` : ""}
+                    {err().message}
+                  </p>
+                  <div>
+                    <void-button size="sm" variant="filled" data-action="retry-queue" on:void-click={() => void retryNow()}>
+                      Retry
+                    </void-button>
+                  </div>
+                </div>
+              </Panel>
+            )}
+          </Show>
+        }
+      >
         <Now />
         <Resources />
         <PausedJobs />

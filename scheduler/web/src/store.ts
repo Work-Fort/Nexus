@@ -35,6 +35,20 @@ export function setHistoryShown(n: number) {
   void refresh().catch(() => undefined);
 }
 export const [online, setOnline] = createSignal(true);
+export interface QueueError {
+  status?: number;
+  message: string;
+}
+export const [queueError, setQueueError] = createSignal<QueueError | null>(null);
+
+function recordQueueError(e: unknown) {
+  setOnline(false);
+  if (e instanceof ApiError) {
+    setQueueError({ status: e.status, message: e.message });
+    return;
+  }
+  setQueueError({ message: e instanceof Error && e.message ? e.message : "The daemon cannot be reached." });
+}
 // The peers of the daemon that serves this page (empty when it has none), read from that
 // daemon whichever machine is shown. The selector and the Machines screen show them.
 export const [peers, setPeers] = createSignal<PeerList | null>(null);
@@ -54,6 +68,14 @@ export async function loadPeers() {
 export const [seq, setSeq] = createSignal(0);
 export const [now, setNow] = createSignal(Date.now());
 export const [route, setRoute] = createSignal(location.hash);
+
+export function navigate(hash: string) {
+  const next = hash.startsWith("#") ? hash : `#${hash}`;
+  if (location.hash !== next) {
+    history.pushState(null, "", `${location.pathname}${location.search}${next}`);
+  }
+  setRoute(next);
+}
 
 export function toast(message: string, color: "success" | "error" | "info" = "info") {
   const container = customElements.get("void-toast-container") as any;
@@ -175,6 +197,7 @@ export async function refresh() {
     if (!viewing) checkBuild(q.ui_build);
     setQueue(q);
     setSeq(q.seq);
+    setQueueError(null);
     setOnline(true);
   }
   const [o, f] = await Promise.all([ordered, done]);
@@ -188,6 +211,15 @@ export async function refresh() {
   return Math.max(q.seq, newest);
 }
 
+export async function retryNow(): Promise<void> {
+  try {
+    await refresh();
+    void loadPeers();
+  } catch (e) {
+    recordQueueError(e);
+  }
+}
+
 // follow keeps the page current: load everything, then wait on the change endpoint. The wait
 // is a long poll that holds one connection (a browser allows six to one address, shared by
 // all its tabs). A tab that is not shown therefore lets go of it, and loads everything again
@@ -195,6 +227,7 @@ export async function refresh() {
 export function follow() {
   const stop = new AbortController();
   let poll: AbortController | null = null;
+  setRoute(location.hash);
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const shown = () =>
     new Promise<void>((done) => {
@@ -224,10 +257,10 @@ export function follow() {
         } finally {
           stop.signal.removeEventListener("abort", cancel);
         }
-      } catch {
+      } catch (e) {
         if (stop.signal.aborted) return;
         if (poll?.signal.aborted) continue; // the tab was hidden: wait until it is shown
-        setOnline(false);
+        recordQueueError(e);
         await sleep(3000);
       }
     }
@@ -235,10 +268,12 @@ export function follow() {
   const tick = setInterval(() => setNow(Date.now()), 1000);
   const onHash = () => setRoute(location.hash);
   window.addEventListener("hashchange", onHash);
+  window.addEventListener("popstate", onHash);
   return () => {
     stop.abort();
     clearInterval(tick);
     window.removeEventListener("hashchange", onHash);
+    window.removeEventListener("popstate", onHash);
     document.removeEventListener("visibilitychange", onVisibility);
   };
 }

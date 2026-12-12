@@ -1,7 +1,7 @@
-import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
+import { ErrorBoundary, For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
 import type {} from "@voidable/ui/types/solid";
 import { useTheme } from "./theme";
-import { follow, loadPeers, newBuild, online, ownBuild, peers, queue, readOnly, reloadNow, route } from "./store";
+import { follow, loadPeers, navigate, newBuild, online, ownBuild, peers, queue, queueError, readOnly, reloadNow, retryNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
 import { Machines } from "./Machines";
 import { ClusterVMs } from "./ClusterVMs";
@@ -41,44 +41,58 @@ export function App(props: { embedded?: boolean } = {}) {
   const peerDown = () => viewing !== "" && (peers()?.peers.find((p) => p.name === viewing)?.health ?? "up") !== "up";
   const jobID = () => (route().startsWith("#/job/") ? decodeURIComponent(route().slice(6)) : "");
   const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
+  const onAppClick = (e: MouseEvent) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const anchor = (e.target as Element | null)?.closest?.("a[href]");
+    if (!anchor) return;
+    const href = anchor.getAttribute("href");
+    if (!href || !href.startsWith("#/")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    navigate(href);
+  };
 
   return (
-    <div class="ls-app">
+    <div class="ls-app" data-embedded={props.embedded ? "true" : undefined} onClick={onAppClick}>
       <void-nav-bar sticky>
         <div class="ls-nav">
-          <a class="ls-brand" href="#/" aria-label="Nexus, the queue">
-            <Icons.logo />
-            <span>nexus</span>
-          </a>
+          <Show when={!props.embedded}>
+            <a class="ls-brand" href="#/" aria-label="Nexus, the queue">
+              <Icons.logo />
+              <span>nexus</span>
+            </a>
+          </Show>
           <nav class="ls-navlinks" aria-label="Screens" data-many="true">
             <a href="#/" data-action="queue" aria-current={onQueue() ? "page" : undefined}>
               Queue
             </a>
-            <a href="#/submit" data-action="submit-a-job" aria-current={route() === "#/submit" ? "page" : undefined}>
-              Submit a job
-            </a>
-            <a href="#/states" data-action="states" aria-current={route() === "#/states" ? "page" : undefined}>
-              States
-            </a>
-            <a href="#/disk" data-action="disk" aria-current={route() === "#/disk" ? "page" : undefined}>
-              Disk
-            </a>
             <a href="#/cluster" data-action="cluster" aria-current={route() === "#/cluster" ? "page" : undefined}>
-              Cluster & VMs
+              Cluster &amp; VMs
             </a>
-            <a href="#/networks" data-action="networks" aria-current={route() === "#/networks" ? "page" : undefined}>
-              Networks
+            <a href="#/submit" data-action="submit-a-job" aria-current={route() === "#/submit" ? "page" : undefined}>
+              {props.embedded ? "Submit" : "Submit a job"}
             </a>
             <Show when={machines().length > 0}>
               <a href="#/machines" data-action="machines" aria-current={route() === "#/machines" ? "page" : undefined}>
                 Machines
               </a>
             </Show>
+            <a href="#/states" data-action="states" aria-current={route() === "#/states" ? "page" : undefined}>
+              States
+            </a>
+            <a href="#/disk" data-action="disk" aria-current={route() === "#/disk" ? "page" : undefined}>
+              Disk
+            </a>
+            <a href="#/networks" data-action="networks" aria-current={route() === "#/networks" ? "page" : undefined}>
+              Networks
+            </a>
             <a href="#/usage" data-action="usage" aria-current={route() === "#/usage" ? "page" : undefined}>
               Usage
             </a>
           </nav>
-          <span class="ls-grow" />
+          <Show when={!props.embedded}>
+            <span class="ls-grow" />
+          </Show>
           <span class="ls-host">
             <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
             <Show when={machines().length > 0}>
@@ -105,9 +119,11 @@ export function App(props: { embedded?: boolean } = {}) {
                 </span>
               </Show>
             </Show>
-            <span class="ls-hostaddr" title="The daemon this page talks to">
-              {location.host}
-            </span>
+            <Show when={!props.embedded}>
+              <span class="ls-hostaddr" title="The daemon this page talks to">
+                {location.host}
+              </span>
+            </Show>
           </span>
           <Show when={!props.embedded}>
             <void-button
@@ -139,8 +155,22 @@ export function App(props: { embedded?: boolean } = {}) {
           </void-alert>
         </Show>
         <Show when={!online()}>
-          <void-alert color="error">
-            <void-alert-description>The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date.</void-alert-description>
+          <void-alert color="error" data-card="connection-error">
+            <void-alert-description>
+              <span class="ls-row">
+                <span>
+                  {queueError()?.status === 401
+                    ? `Authentication required (HTTP 401): ${queueError()!.message}`
+                    : queueError()?.status === 403
+                      ? `Access denied (HTTP 403): ${queueError()!.message}`
+                      : "The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date."}
+                </span>
+                <span class="ls-grow" />
+                <void-button size="sm" data-action="retry-banner" on:void-click={() => void retryNow()}>
+                  Retry
+                </void-button>
+              </span>
+            </void-alert-description>
           </void-alert>
         </Show>
         <Show when={queue()?.stale_reads?.length}>
@@ -172,65 +202,91 @@ export function App(props: { embedded?: boolean } = {}) {
           </void-alert>
         </Show>
 
-        <Switch fallback={<Main />}>
-          <Match when={jobID()}>
-            <JobView id={jobID()} />
-          </Match>
-          <Match when={route() === "#/submit"}>
-            <Show
-              when={!readOnly()}
-              fallback={
-                <void-alert color="warning" data-field="submit-read-only">
-                  <span>This view of {viewing} is read-only, so nothing can be submitted to it from here. Open that machine's own page to submit a job.</span>
-                </void-alert>
-              }
-            >
-              <Submit />
-            </Show>
-          </Match>
-          <Match when={route() === "#/states"}>
-            <States />
-          </Match>
-          <Match when={route() === "#/disk"}>
-            <Disk />
-          </Match>
-          <Match when={route() === "#/machines"}>
-            <Machines />
-          </Match>
-          <Match when={route() === "#/cluster"}>
-            <ClusterVMs />
-          </Match>
-          <Match when={route() === "#/networks"}>
-            <Networks />
-          </Match>
-          <Match when={route() === "#/usage"}>
-            <Usage />
-          </Match>
-        </Switch>
+        <ErrorBoundary
+          fallback={(err, reset) => (
+            <void-alert color="error" data-card="render-error">
+              <void-alert-description>
+                <span class="ls-row">
+                  <span>View error: {err instanceof Error ? err.message : String(err)}</span>
+                  <span class="ls-grow" />
+                  <void-button
+                    size="sm"
+                    on:void-click={() => {
+                      navigate("#/");
+                      reset();
+                    }}
+                  >
+                    Back to Queue
+                  </void-button>
+                </span>
+              </void-alert-description>
+            </void-alert>
+          )}
+        >
+          <Switch fallback={<Main embedded={props.embedded} />}>
+            <Match when={jobID()}>
+              <JobView id={jobID()} />
+            </Match>
+            <Match when={route() === "#/submit"}>
+              <Show
+                when={!readOnly()}
+                fallback={
+                  <void-alert color="warning" data-field="submit-read-only">
+                    <span>This view of {viewing} is read-only, so nothing can be submitted to it from here. Open that machine's own page to submit a job.</span>
+                  </void-alert>
+                }
+              >
+                <Submit />
+              </Show>
+            </Match>
+            <Match when={route() === "#/states"}>
+              <States />
+            </Match>
+            <Match when={route() === "#/disk"}>
+              <Disk />
+            </Match>
+            <Match when={route() === "#/machines"}>
+              <Machines />
+            </Match>
+            <Match when={route() === "#/cluster"}>
+              <ClusterVMs />
+            </Match>
+            <Match when={route() === "#/networks"}>
+              <Networks />
+            </Match>
+            <Match when={route() === "#/usage"}>
+              <Usage />
+            </Match>
+          </Switch>
+        </ErrorBoundary>
 
-        <p class="ls-foot">
-          <Show
-            when={queue()?.outputs_enabled}
-            fallback={<>This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on the test machine.</>}
-          >
-            <span data-field="outputs-note">
-              This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address. The results tables show numbers, booleans and short ids only.
-            </span>
-          </Show>
-          <Show when={queue()?.version}>
-            {" "}
-            <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
-              nexus {queue()?.version}
-            </span>
-            <Show when={ownBuild}>
-              {" "}
-              <span class="ls-mono" data-field="ui-build" title="The build of this page">
-                page {ownBuild}
-              </span>
+        <Show when={!props.embedded || queue()?.version}>
+          <p class="ls-foot">
+            <Show when={!props.embedded && queueError()?.status !== 401 && queueError()?.status !== 403}>
+              <Show
+                when={queue()?.outputs_enabled}
+                fallback={<>This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on the test machine.</>}
+              >
+                <span data-field="outputs-note">
+                  This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address. The results tables show numbers, booleans and short ids only.
+                </span>
+              </Show>
             </Show>
-            {queue()?.steps_detached ? " · a restart of the daemon leaves a running job alone" : " · a restart of the daemon interrupts a running job"}
-          </Show>
-        </p>
+            <Show when={queue()?.version}>
+              {!props.embedded && queueError()?.status !== 401 && queueError()?.status !== 403 ? " " : ""}
+              <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
+                nexus {queue()?.version}
+              </span>
+              <Show when={ownBuild}>
+                {" "}
+                <span class="ls-mono" data-field="ui-build" title="The build of this page">
+                  page {ownBuild}
+                </span>
+              </Show>
+              {queue()?.steps_detached ? " · a restart of the daemon leaves a running job alone" : " · a restart of the daemon interrupts a running job"}
+            </Show>
+          </p>
+        </Show>
       </main>
     </div>
   );

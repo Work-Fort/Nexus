@@ -18,13 +18,48 @@ const mimeTypes: Record<string, string> = {
 interface MockState {
   away: boolean;
   cordoned: boolean;
+  unauthorized?: boolean;
 }
 
 function startMockServer(state: MockState): Promise<{ url: string; close: () => Promise<void> }> {
   return new Promise((resolvePromise, reject) => {
     const server: Server = createServer((req, res) => {
       const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      const path = reqUrl.pathname;
+      let path = reqUrl.pathname;
+
+      if (path === "/host-embedded.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body { margin: 0; height: 100%; }
+    .shell { display: flex; flex-direction: column; height: 640px; }
+    .shell-bar { height: 48px; flex: 0 0 auto; }
+    .shell-content { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="shell-bar">WorkFort</div>
+    <div class="shell-content" id="mount-root"></div>
+  </div>
+  <script type="module">
+    const remote = await import("/ui/remoteEntry.js");
+    await remote.init({});
+    const mod = await (await remote.get("./index"))();
+    mod.mount(document.getElementById("mount-root"), { fort: "default" });
+  </script>
+</body>
+</html>`);
+        return;
+      }
+
+      if (path.startsWith("/forts/default/api/nexus/")) {
+        path = path.slice("/forts/default/api/nexus".length);
+      }
 
       if (path.startsWith("/ui")) {
         let rel = path.slice(3);
@@ -47,7 +82,26 @@ function startMockServer(state: MockState): Promise<{ url: string; close: () => 
         }
       }
 
+      if (state.unauthorized && path.startsWith("/v1/")) {
+        res.writeHead(401, { "Content-Type": "application/problem+json" }).end(
+          JSON.stringify({
+            status: 401,
+            title: "unauthorized",
+            detail: "valid authentication credentials required",
+          }),
+        );
+        return;
+      }
+
       res.setHeader("Content-Type", "application/json");
+
+      if (path === "/v1/changes") {
+        // Hold long-poll open cleanly until aborted.
+        req.on("close", () => {
+          if (!res.writableEnded) res.end();
+        });
+        return;
+      }
 
       if (path === "/v1/queue") {
         res.end(
@@ -447,6 +501,76 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
     await page.locator('[data-action="toggle-away"]').click();
     await expect(page.locator('[data-field="badge-away"]')).toContainText("away");
     await expect(page.locator('[data-action="toggle-away"]')).toContainText("Come back");
+    await ctx.close();
+  } finally {
+    await srv.close();
+  }
+});
+
+test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and scroll contract", async ({ browser }) => {
+  const state: MockState = { away: false, cordoned: false, unauthorized: true };
+  const srv = await startMockServer(state);
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 393, height: 851 }, colorScheme: "dark" });
+    const page = await ctx.newPage();
+
+    await page.goto(`${srv.url}/forts/default/nexus`.replace("/forts/default/nexus", "/host-embedded.html"));
+
+    // 1. Embedded mode hides standalone brand & host address and keeps nav on a single row at 393px.
+    await expect(page.locator(".ls-app[data-embedded='true']")).toBeVisible();
+    await expect(page.locator(".ls-brand")).toHaveCount(0);
+    await expect(page.locator(".ls-hostaddr")).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText("This page has no login");
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Nexus Cluster");
+
+    const navMetrics = await page.evaluate(() => {
+      const nav = document.querySelector("void-nav-bar");
+      const app = document.querySelector(".ls-app");
+      const cs = app ? getComputedStyle(app) : null;
+      return {
+        navHeight: nav?.getBoundingClientRect().height ?? 999,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        overflowY: cs?.overflowY ?? "",
+        flexGrow: cs?.flexGrow ?? "",
+      };
+    });
+    expect(navMetrics.navHeight).toBeLessThanOrEqual(56);
+    expect(navMetrics.scrollWidth).toBeLessThanOrEqual(navMetrics.innerWidth + 1);
+    expect(navMetrics.overflowY).toBe("auto");
+    expect(navMetrics.flexGrow).toBe("1");
+
+    // 2. HTTP 401 shows explicit authentication error state + Retry instead of spinning forever.
+    await expect(page.locator('[data-card="connection-error"]')).toContainText("HTTP 401");
+    await expect(page.locator('[data-card="queue-error"]')).toContainText("valid authentication credentials required");
+    await expect(page.locator('void-spinner[label="Loading the queue"]')).toHaveCount(0);
+
+    // 3. Tapping Cluster & VMs switches view even under 401 errors.
+    await page.locator('a[data-action="cluster"]').click();
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator('[data-card="cluster-load-error"]')).toContainText("HTTP 401");
+    await expect(page.locator('[data-field="umem-error"]')).toContainText("HTTP 401");
+
+    // 4. Switching back to Queue & recovering to 200 shows real machine title (primary-node).
+    await page.locator('a[data-action="queue"]').click();
+    state.unauthorized = false;
+    await page.locator('[data-action="retry-queue"]').click();
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("primary-node");
+    await expect(page.locator('[data-card="queue-error"]')).toHaveCount(0);
+
+    // 5. Even when a host listener calls history.pushState on link click, Cluster & VMs switches cleanly.
+    await page.evaluate(() => {
+      document.addEventListener("click", (e) => {
+        const a = (e.target as Element | null)?.closest?.("a[href]");
+        if (a && e.defaultPrevented) {
+          history.pushState(null, "", a.getAttribute("href") ?? "#/");
+        }
+      });
+    });
+    await page.locator('a[data-action="cluster"]').click();
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator('[data-card="unified-memory"]')).toContainText("384 GiB across 2/2 nodes");
+
     await ctx.close();
   } finally {
     await srv.close();

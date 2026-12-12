@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import {
+  ApiError,
   api,
   type ClusterStateSnapshot,
   type HostTelemetry,
@@ -144,6 +145,7 @@ function buildNodeSnapshot(
 export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot | null }) {
   const [nodes, setNodes] = createSignal<NodeMemorySnapshot[]>([]);
   const [loaded, setLoaded] = createSignal(false);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
 
   const load = async () => {
     const [peersRes, selfTelemRes, selfQueueRes, selfVMsRes] = await Promise.allSettled([
@@ -152,6 +154,27 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
       api.ownQueue(),
       api.ownVMs(),
     ]);
+
+    if (
+      peersRes.status === "rejected" &&
+      selfTelemRes.status === "rejected" &&
+      selfQueueRes.status === "rejected" &&
+      selfVMsRes.status === "rejected"
+    ) {
+      const reason = selfQueueRes.reason ?? peersRes.reason ?? selfTelemRes.reason;
+      const msg =
+        reason instanceof ApiError
+          ? reason.status
+            ? `HTTP ${reason.status}: ${reason.message}`
+            : reason.message
+          : reason instanceof Error && reason.message
+            ? reason.message
+            : "Failed to load unified memory telemetry.";
+      setLoadError(msg);
+      setLoaded(true);
+      return;
+    }
+    setLoadError(null);
 
     const peerList = peersRes.status === "fulfilled" ? peersRes.value : null;
     const selfQueue = selfQueueRes.status === "fulfilled" ? selfQueueRes.value : undefined;
@@ -273,6 +296,14 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
         when={loaded()}
         fallback={<p class="ls-muted">Collecting host telemetry and scheduler allocations…</p>}
       >
+        <Show
+          when={!loadError()}
+          fallback={
+            <p class="ls-muted ls-pad" data-field="umem-error">
+              {loadError()}
+            </p>
+          }
+        >
         <div class="ls-stack">
           <div class="ls-umem-bar" data-field="cluster-memory-bar" aria-label="Cluster unified memory distribution">
             <span
@@ -441,6 +472,7 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
             </For>
           </div>
         </div>
+        </Show>
       </Show>
     </Panel>
   );

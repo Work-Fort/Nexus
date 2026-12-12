@@ -1147,14 +1147,52 @@ void-button[data-action="priority"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     width: 100%;
   }
+
+  .ls-brand span {
+    display: none;
+  }
+
+  void-tabs-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  void-tabs-list::-webkit-scrollbar {
+    display: none;
+  }
+
+  void-tabs-trigger {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 760px) {
   .ls-nav {
     gap: var(--void-space-2);
+    flex-wrap: nowrap;
+    min-height: 2.75rem;
+  }
+
+  .ls-navlinks {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .ls-navlinks::-webkit-scrollbar {
+    display: none;
   }
 
   .ls-navlinks a {
+    flex: 0 0 auto;
     padding: var(--void-space-1) var(--void-space-2);
     white-space: nowrap;
   }
@@ -1163,23 +1201,9 @@ void-button[data-action="priority"] {
     justify-self: start;
   }
 
-  /* the machine's name gets a row of its own under the menu, so nothing is pushed off the side */
-  .ls-nav {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  /* with the Machines link there are six screens: the menu takes a row of its own */
-  .ls-navlinks[data-many="true"] {
-    order: 5;
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-  }
-
   .ls-host {
-    order: 9;
-    flex: 1 0 100%;
-    padding-bottom: var(--void-space-2);
+    flex: 0 0 auto;
+    padding-bottom: 0;
   }
 
   .ls-hostaddr {
@@ -1187,7 +1211,7 @@ void-button[data-action="priority"] {
   }
 
   .ls-machine {
-    max-width: 100%;
+    max-width: 8.5rem;
   }
 
   .ls-headline,
@@ -2291,13 +2315,35 @@ void-textarea,
 
 html,
 body,
+.ls-app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.ls-app[data-embedded="true"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
 .ls-app,
+.ls-nav,
 .ls-main,
 .ls-panel,
 .ls-panel-body,
 .ls-stack {
   max-width: 100%;
   min-width: 0;
+  box-sizing: border-box;
+}
+
+.ls-main {
+  width: 100%;
 }
 
 void-tabs {
