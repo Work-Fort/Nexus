@@ -15,11 +15,11 @@ importers:
         specifier: 5.3.0
         version: 5.3.0
       '@voidable/theme':
-        specifier: 0.20.0
-        version: 0.20.0
+        specifier: 0.21.0
+        version: 0.21.0
       '@voidable/ui':
-        specifier: 0.20.0
-        version: 0.20.0(lit@3.3.3)(solid-js@1.9.19)
+        specifier: 0.21.0
+        version: 0.21.0(lit@3.3.3)(solid-js@1.9.19)
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -471,11 +471,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@voidable/theme@0.20.0':
-    resolution: {integrity: sha512-NSn9Wj8OE5oCJgqx3zGY8tSEOOlrXCS3EseXsQPvl0C2PRX718i5i6+SKL8JFNvUUT+z98a3KP9kpO54AVfsWw==}
+  '@voidable/theme@0.21.0':
+    resolution: {integrity: sha512-6Sh4X2c1qenhCq7b30J2wTynZ1WqMxJV9YP8dtsey/i2+UYokJOHHz/GrNUdvVz3Y9Q2B3xtH+iW2NJI9vVPbQ==}
 
-  '@voidable/ui@0.20.0':
-    resolution: {integrity: sha512-ejD+EGUAd+6+0Oz25FA9qLcmkha4ElWzdq8OxX+Sxu/LXUPZpw3EKEcr5SHtfzHq7dWSMN+pw0g+ASmbdx9Zgw==}
+  '@voidable/ui@0.21.0':
+    resolution: {integrity: sha512-NfdG1dBO2zAnycnMzTHmzWVOqUhWRDLA1cblywwckm+gY54O5GFi24bWdpsESvT5/+zZLczSzQWEoR7bEK1LCg==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
@@ -1240,9 +1240,9 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@voidable/theme@0.20.0': {}
+  '@voidable/theme@0.21.0': {}
 
-  '@voidable/ui@0.20.0(lit@3.3.3)(solid-js@1.9.19)':
+  '@voidable/ui@0.21.0(lit@3.3.3)(solid-js@1.9.19)':
     dependencies:
       lit: 3.3.3
     optionalDependencies:
