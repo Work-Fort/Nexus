@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"go.etcd.io/raft/v3/raftpb"
 )
 
 func TestRaft_SQLitePersistenceAndRestartRecovery(t *testing.T) {
@@ -379,5 +382,185 @@ func TestRaft_DynamicMembershipAndHTTPAsyncCluster(t *testing.T) {
 	nets, err := restoredFSM.ListNetworks()
 	if err != nil || len(nets) != 1 || nets[0].ID != "net-cluster-1" {
 		t.Fatalf("restored ListNetworks = (%+v, %v)", nets, err)
+	}
+}
+
+func makeLegacyWitnessJSON(t *testing.T) []byte {
+	t.Helper()
+	entries := make([]*raftpb.Entry, 0, 44)
+	entryType := raftpb.EntryNormal
+	for idx := uint64(2); idx <= 45; idx++ {
+		i := idx
+		term := uint64(32)
+		entries = append(entries, &raftpb.Entry{
+			Term:  &term,
+			Index: &i,
+			Type:  &entryType,
+		})
+	}
+	b, err := json.Marshal(legacyPersistedRaftState{
+		HardState: &raftpb.HardState{
+			Term:   u64(32),
+			Vote:   u64(1),
+			Commit: u64(45),
+		},
+		ConfState: &raftpb.ConfState{
+			Voters: []uint64{1, 2, 3},
+		},
+		Entries: entries,
+	})
+	if err != nil {
+		t.Fatalf("marshal legacy witness state: %v", err)
+	}
+	return b
+}
+
+func TestRaftNode_LegacyJSONMigrationAndRestart(t *testing.T) {
+	t.Parallel()
+
+	peers := []PeerConfig{
+		{ID: "n1", RaftID: 1, Addr: "http://127.0.0.1:18377", Role: RoleVoter},
+		{ID: "n2", RaftID: 2, Addr: "http://127.0.0.1:18378", Role: RoleVoter},
+		{ID: "witness", RaftID: 3, Addr: "http://127.0.0.1:18379", Role: RoleWitness},
+	}
+
+	for _, tc := range []struct {
+		name               string
+		preBootstrapSQLite bool
+	}{
+		{name: "fresh_db", preBootstrapSQLite: false},
+		{name: "existing_untouched_bootstrap_db", preBootstrapSQLite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, "raft-witness.db")
+			legacyPath := filepath.Join(dir, "raft-witness-state.json")
+
+			if tc.preBootstrapSQLite {
+				// Simulate a failed pre-migration boot that left an untouched index=1 SQLite DB behind.
+				stale, err := NewRaftNode(RaftConfig{
+					ID:            "witness",
+					Role:          RoleWitness,
+					Peers:         peers,
+					DBPath:        dbPath,
+					UseClusterFSM: true,
+				})
+				if err != nil {
+					t.Fatalf("seed bootstrap sqlite: %v", err)
+				}
+				if err := stale.Close(); err != nil {
+					t.Fatalf("close bootstrap sqlite: %v", err)
+				}
+			}
+
+			if err := os.WriteFile(legacyPath, makeLegacyWitnessJSON(t), 0o600); err != nil {
+				t.Fatalf("write legacy state: %v", err)
+			}
+
+			rn, err := NewRaftNode(RaftConfig{
+				ID:            "witness",
+				Role:          RoleWitness,
+				Peers:         peers,
+				DBPath:        dbPath,
+				UseClusterFSM: true,
+			})
+			if err != nil {
+				t.Fatalf("NewRaftNode after legacy migration: %v", err)
+			}
+
+			term, isLeader, _, commitIdx := rn.Status()
+			if term != 32 || isLeader || commitIdx != 45 {
+				_ = rn.Close()
+				t.Fatalf("migrated Status = (term=%d, leader=%v, commit=%d), want (32, false, 45)", term, isLeader, commitIdx)
+			}
+
+			msgType := raftpb.MsgHeartbeat
+			if err := rn.Step(context.Background(), &raftpb.Message{
+				Type:   &msgType,
+				From:   u64(1),
+				To:     u64(3),
+				Term:   u64(32),
+				Commit: u64(45),
+			}); err != nil {
+				_ = rn.Close()
+				t.Fatalf("Step(MsgHeartbeat): %v", err)
+			}
+
+			srv := httptest.NewServer(rn.Handler())
+			resp, err := srv.Client().Get(srv.URL + "/healthz")
+			if err != nil {
+				srv.Close()
+				_ = rn.Close()
+				t.Fatalf("GET /healthz: %v", err)
+			}
+			_ = resp.Body.Close()
+			srv.Close()
+			if resp.StatusCode != http.StatusOK {
+				_ = rn.Close()
+				t.Fatalf("/healthz status = %d, want 200", resp.StatusCode)
+			}
+			if err := rn.Close(); err != nil {
+				t.Fatalf("close migrated node: %v", err)
+			}
+
+			// Verify legacy JSON remains untouched and subsequent restart reloads cleanly from SQLite.
+			if _, err := os.Stat(legacyPath); err != nil {
+				t.Fatalf("legacy json should be preserved: %v", err)
+			}
+			rn2, err := NewRaftNode(RaftConfig{
+				ID:            "witness",
+				Role:          RoleWitness,
+				Peers:         peers,
+				DBPath:        dbPath,
+				UseClusterFSM: true,
+			})
+			if err != nil {
+				t.Fatalf("reopen migrated sqlite: %v", err)
+			}
+			defer func() { _ = rn2.Close() }()
+			term2, isLeader2, _, commitIdx2 := rn2.Status()
+			if term2 != 32 || isLeader2 || commitIdx2 != 45 {
+				t.Fatalf("reopened Status = (term=%d, leader=%v, commit=%d), want (32, false, 45)", term2, isLeader2, commitIdx2)
+			}
+		})
+	}
+}
+
+func TestRaftNode_HeartbeatCommitExceedingLocalLogDoesNotPanicOrDeadlock(t *testing.T) {
+	t.Parallel()
+
+	peers := []PeerConfig{
+		{ID: "n1", RaftID: 1, Addr: "http://127.0.0.1:18377", Role: RoleVoter},
+		{ID: "n2", RaftID: 2, Addr: "http://127.0.0.1:18378", Role: RoleVoter},
+		{ID: "witness", RaftID: 3, Addr: "http://127.0.0.1:18379", Role: RoleWitness},
+	}
+
+	rn, err := NewRaftNode(RaftConfig{
+		ID:            "witness",
+		Role:          RoleWitness,
+		Peers:         peers,
+		DBPath:        filepath.Join(t.TempDir(), "raft-witness.db"),
+		UseClusterFSM: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRaftNode: %v", err)
+	}
+	defer func() { _ = rn.Close() }()
+
+	msgType := raftpb.MsgHeartbeat
+	if err := rn.Step(context.Background(), &raftpb.Message{
+		Type:   &msgType,
+		From:   u64(1),
+		To:     u64(3),
+		Term:   u64(32),
+		Commit: u64(45),
+	}); err != nil {
+		t.Fatalf("Step(MsgHeartbeat ahead of local log): %v", err)
+	}
+
+	term, isLeader, _, commitIdx := rn.Status()
+	if term != 32 || isLeader || commitIdx != 1 {
+		t.Fatalf("Status = (term=%d, leader=%v, commit=%d), want (32, false, 1)", term, isLeader, commitIdx)
 	}
 }

@@ -87,6 +87,13 @@ func (s *SQLiteRaftStorage) DB() *sql.DB { return s.db }
 // Mem exposes the wrapped raft.MemoryStorage required by raft.Config.Storage.
 func (s *SQLiteRaftStorage) Mem() *raft.MemoryStorage { return s.mem }
 
+// ResetMem clears the in-memory MemoryStorage view before reloading or migrating state.
+func (s *SQLiteRaftStorage) ResetMem() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mem = raft.NewMemoryStorage()
+}
+
 // Close closes the underlying SQLite database.
 func (s *SQLiteRaftStorage) Close() error {
 	s.mu.Lock()
@@ -153,9 +160,6 @@ func (s *SQLiteRaftStorage) Load() (
 		if err := proto.Unmarshal(hsBytes, &hs); err != nil {
 			return false, nil, nil, nil, 0, nil, fmt.Errorf("decode raft hard_state: %w", err)
 		}
-		if err := s.mem.SetHardState(&hs); err != nil {
-			return false, nil, nil, nil, 0, nil, fmt.Errorf("restore hard_state: %w", err)
-		}
 		hasHS = true
 		loaded = true
 	}
@@ -207,12 +211,26 @@ func (s *SQLiteRaftStorage) Load() (
 			return false, nil, nil, nil, 0, nil, fmt.Errorf("replay raft entries into memory storage: %w", err)
 		}
 		loaded = true
-		if hasHS {
-			commitIdx := hs.GetCommit()
-			for _, e := range entries {
-				if e.GetIndex() > snapIdx && e.GetIndex() <= commitIdx {
-					replay = append(replay, e)
-				}
+	}
+
+	if hasHS {
+		lastIdx, _ := s.mem.LastIndex()
+		if lastIdx < snapIdx {
+			lastIdx = snapIdx
+		}
+		commitIdx := hs.GetCommit()
+		if commitIdx > lastIdx {
+			hs.Commit = u64(lastIdx)
+		} else if commitIdx < snapIdx {
+			hs.Commit = u64(snapIdx)
+		}
+		if err := s.mem.SetHardState(&hs); err != nil {
+			return false, nil, nil, nil, 0, nil, fmt.Errorf("restore hard_state: %w", err)
+		}
+		commitIdx = hs.GetCommit()
+		for _, e := range entries {
+			if e.GetIndex() > snapIdx && e.GetIndex() <= commitIdx {
+				replay = append(replay, e)
 			}
 		}
 	}

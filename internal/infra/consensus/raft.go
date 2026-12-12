@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -276,10 +277,30 @@ func (discardRaftLogger) Warningf(string, ...any) {
 }
 func (discardRaftLogger) Error(...any)          {}
 func (discardRaftLogger) Errorf(string, ...any) {}
-func (discardRaftLogger) Fatal(...any)          {}
-func (discardRaftLogger) Fatalf(string, ...any) {}
-func (discardRaftLogger) Panic(...any)          {}
-func (discardRaftLogger) Panicf(string, ...any) {}
+func (discardRaftLogger) Fatal(v ...any)        { panic(fmt.Sprint(v...)) }
+func (discardRaftLogger) Fatalf(f string, v ...any) {
+	panic(fmt.Sprintf(f, v...))
+}
+func (discardRaftLogger) Panic(v ...any) { panic(fmt.Sprint(v...)) }
+func (discardRaftLogger) Panicf(f string, v ...any) {
+	panic(fmt.Sprintf(f, v...))
+}
+
+type legacyPersistedRaftState struct {
+	HardState *raftpb.HardState `json:"hard_state,omitempty"`
+	ConfState *raftpb.ConfState `json:"conf_state,omitempty"`
+	Entries   []*raftpb.Entry   `json:"entries,omitempty"`
+}
+
+func legacyJSONStatePath(cfg RaftConfig, dbPath string) string {
+	if sp := strings.TrimSpace(cfg.StatePath); sp != "" && strings.HasSuffix(strings.ToLower(sp), ".json") {
+		return sp
+	}
+	if dbPath == "" || dbPath == ":memory:" {
+		return ""
+	}
+	return strings.TrimSuffix(dbPath, filepath.Ext(dbPath)) + "-state.json"
+}
 
 func u64(v uint64) *uint64 { return &v }
 
@@ -404,6 +425,116 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		return nil, err
 	}
 
+	var (
+		migratedLegacy  bool
+		migratedHS      *raftpb.HardState
+		migratedEntries []*raftpb.Entry
+	)
+	curHS, _, _ := sqlStore.Mem().InitialState()
+	curLastIdx, _ := sqlStore.Mem().LastIndex()
+	curSnapIdx := snap.GetMetadata().GetIndex()
+	isUntouchedBootstrap := !loaded || (curSnapIdx <= 1 && curLastIdx <= 1 && curHS.GetTerm() == 0 && curHS.GetCommit() <= 1)
+	if isUntouchedBootstrap {
+		if legacyPath := legacyJSONStatePath(cfg, dbPath); legacyPath != "" {
+			if raw, readErr := os.ReadFile(legacyPath); readErr == nil {
+				var legacy legacyPersistedRaftState
+				if uErr := json.Unmarshal(raw, &legacy); uErr != nil {
+					_ = sqlStore.Close()
+					return nil, fmt.Errorf("decode legacy raft state %q: %w", legacyPath, uErr)
+				}
+				if legacy.HardState.GetTerm() > curHS.GetTerm() || legacy.HardState.GetCommit() > curLastIdx || len(legacy.Entries) > 0 {
+					var sortedEntries []*raftpb.Entry
+					for _, e := range legacy.Entries {
+						if e != nil {
+							sortedEntries = append(sortedEntries, e)
+						}
+					}
+					sort.Slice(sortedEntries, func(i, j int) bool {
+						return sortedEntries[i].GetIndex() < sortedEntries[j].GetIndex()
+					})
+					initSnapIdx := uint64(1)
+					initSnapTerm := uint64(1)
+					if len(sortedEntries) > 0 && sortedEntries[0].GetIndex() > 1 {
+						initSnapIdx = sortedEntries[0].GetIndex() - 1
+						if initSnapIdx > 1 && sortedEntries[0].GetTerm() > 0 {
+							initSnapTerm = sortedEntries[0].GetTerm()
+						}
+					} else if len(sortedEntries) == 0 && legacy.HardState.GetCommit() > 1 {
+						initSnapIdx = legacy.HardState.GetCommit()
+						if legacy.HardState.GetTerm() > 0 {
+							initSnapTerm = legacy.HardState.GetTerm()
+						}
+					}
+					var validEntries []*raftpb.Entry
+					for _, e := range sortedEntries {
+						if e.GetIndex() > initSnapIdx {
+							validEntries = append(validEntries, e)
+						}
+					}
+					cs := legacy.ConfState
+					if cs == nil {
+						cs = n.confState
+					}
+					initSnap := &raftpb.Snapshot{
+						Metadata: &raftpb.SnapshotMetadata{
+							Index:     u64(initSnapIdx),
+							Term:      u64(initSnapTerm),
+							ConfState: cs,
+						},
+					}
+					sqlStore.ResetMem()
+					if err := sqlStore.Mem().ApplySnapshot(initSnap); err != nil {
+						_ = sqlStore.Close()
+						return nil, fmt.Errorf("migrate legacy raft snapshot: %w", err)
+					}
+					if len(validEntries) > 0 {
+						if err := sqlStore.Mem().Append(validEntries); err != nil {
+							_ = sqlStore.Close()
+							return nil, fmt.Errorf("migrate legacy raft entries: %w", err)
+						}
+					}
+					lastIdx, _ := sqlStore.Mem().LastIndex()
+					if lastIdx < initSnapIdx {
+						lastIdx = initSnapIdx
+					}
+					hs := &raftpb.HardState{}
+					if legacy.HardState != nil {
+						if cloned, ok := proto.Clone(legacy.HardState).(*raftpb.HardState); ok && cloned != nil {
+							hs = cloned
+						}
+					}
+					if hs.GetCommit() > lastIdx {
+						hs.Commit = u64(lastIdx)
+					} else if hs.GetCommit() < initSnapIdx {
+						hs.Commit = u64(initSnapIdx)
+					}
+					if err := sqlStore.Mem().SetHardState(hs); err != nil {
+						_ = sqlStore.Close()
+						return nil, fmt.Errorf("migrate legacy raft hard_state: %w", err)
+					}
+					replay = nil
+					commitIdx := hs.GetCommit()
+					for _, e := range validEntries {
+						if e.GetIndex() <= commitIdx {
+							replay = append(replay, e)
+						}
+					}
+					loaded = true
+					snap = initSnap
+					loadedCS = cs
+					loadedPeers = nil
+					loadedApplied = initSnapIdx
+					migratedLegacy = true
+					migratedHS = hs
+					migratedEntries = validEntries
+				}
+			} else if !errors.Is(readErr, os.ErrNotExist) {
+				_ = sqlStore.Close()
+				return nil, fmt.Errorf("read legacy raft state %q: %w", legacyPath, readErr)
+			}
+		}
+	}
+
 	if loaded {
 		if len(loadedPeers) > 0 {
 			n.applyPeersLocked(loadedPeers)
@@ -446,6 +577,12 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 				n.lastApplied = entry.GetIndex()
 			}
 		}
+		if migratedLegacy {
+			if err := sqlStore.PersistBatch(snap, migratedHS, n.confState, n.peersSliceLocked(), migratedEntries, n.lastApplied); err != nil {
+				_ = sqlStore.Close()
+				return nil, fmt.Errorf("persist migrated legacy raft state: %w", err)
+			}
+		}
 	} else {
 		// Initialize storage cleanly at index 1 with initial cluster ConfState.
 		initSnap := &raftpb.Snapshot{
@@ -479,6 +616,19 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		DisableProposalForwarding: !cfg.Role.CanLead(),
 		StepDownOnRemoval:         true,
 		Logger:                    discardRaftLogger{},
+	}
+	memHS, _, _ := sqlStore.Mem().InitialState()
+	firstIdx, _ := sqlStore.Mem().FirstIndex()
+	minApplied := uint64(0)
+	if firstIdx > 1 {
+		minApplied = firstIdx - 1
+	}
+	maxApplied := max(minApplied, memHS.GetCommit())
+	if n.lastApplied < minApplied {
+		n.lastApplied = minApplied
+	}
+	if n.lastApplied > maxApplied {
+		n.lastApplied = maxApplied
 	}
 	if n.lastApplied > 0 {
 		rc.Applied = n.lastApplied
@@ -666,12 +816,13 @@ func (n *RaftNode) StartElection(ctx context.Context) (bool, error) {
 	if !n.role.CanLead() {
 		return false, fmt.Errorf("%w: role %s", ErrIneligibleLeader, n.role)
 	}
-	n.mu.Lock()
-	if err := n.rn.Campaign(); err != nil {
-		n.mu.Unlock()
+	if err := func() error {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return n.rn.Campaign()
+	}(); err != nil {
 		return false, err
 	}
-	n.mu.Unlock()
 
 	if err := n.drainMessages(ctx); err != nil {
 		return false, err
@@ -688,17 +839,27 @@ func (n *RaftNode) Step(ctx context.Context, msg *raftpb.Message) error {
 	if !n.role.CanLead() && msg.GetType() == raftpb.MsgHup {
 		return fmt.Errorf("%w: role %s ignores MsgHup", ErrIneligibleLeader, n.role)
 	}
-	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
-		return nil
-	}
-	if !n.role.CanLead() && (msg.GetType() == raftpb.MsgApp || msg.GetType() == raftpb.MsgHeartbeat) {
-		n.witnessElapsed = 0
-	}
-	err := n.rn.Step(msg)
-	n.mu.Unlock()
-	if err != nil {
+	closed, err := func() (bool, error) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.closed {
+			return true, nil
+		}
+		if !n.role.CanLead() && (msg.GetType() == raftpb.MsgApp || msg.GetType() == raftpb.MsgHeartbeat) {
+			n.witnessElapsed = 0
+		}
+		stepMsg := msg
+		if msg.GetType() == raftpb.MsgHeartbeat {
+			if lastIdx, idxErr := n.sqlStore.Mem().LastIndex(); idxErr == nil && msg.GetCommit() > lastIdx {
+				if cloned, ok := proto.Clone(msg).(*raftpb.Message); ok && cloned != nil {
+					cloned.Commit = u64(lastIdx)
+					stepMsg = cloned
+				}
+			}
+		}
+		return false, n.rn.Step(stepMsg)
+	}()
+	if closed || err != nil {
 		return err
 	}
 	return n.drainMessages(ctx)
@@ -714,38 +875,44 @@ func (n *RaftNode) ForgetLeader() error {
 // Tick advances the internal etcd/raft logical clock cleanly and processes Ready work.
 // Witness and non-voter nodes track leader-lease expiry without campaigning.
 func (n *RaftNode) Tick(ctx context.Context) {
-	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
-		return
-	}
-	if !n.role.CanLead() {
-		n.witnessElapsed++
-		if n.witnessElapsed >= 10 {
-			_ = n.rn.ForgetLeader()
+	shouldDrain := func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.closed {
+			return false
 		}
-		n.mu.Unlock()
-		return
+		if !n.role.CanLead() {
+			n.witnessElapsed++
+			if n.witnessElapsed >= 10 {
+				_ = n.rn.ForgetLeader()
+			}
+			return false
+		}
+		n.rn.Tick()
+		return true
+	}()
+	if shouldDrain {
+		_ = n.drainMessages(ctx)
 	}
-	n.rn.Tick()
-	n.mu.Unlock()
-	_ = n.drainMessages(ctx)
 }
 
 // StepDown transfers or relinquishes leadership cleanly.
 func (n *RaftNode) StepDown(ctx context.Context) {
-	n.mu.Lock()
-	st := n.rn.Status()
-	wasLeader := st.RaftState == raft.StateLeader
-	if wasLeader {
+	wasLeader := func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		st := n.rn.Status()
+		if st.RaftState != raft.StateLeader {
+			return false
+		}
 		for rid, peer := range n.peersByID {
 			if rid != n.raftID && peer.Role.CanLead() {
 				n.rn.TransferLeader(rid)
 				break
 			}
 		}
-	}
-	n.mu.Unlock()
+		return true
+	}()
 	if wasLeader {
 		_ = n.drainMessages(ctx)
 	}
@@ -779,44 +946,48 @@ func (n *RaftNode) Propose(ctx context.Context, cmd CoordinationCommand) (uint64
 
 func (n *RaftNode) proposeAndWait(ctx context.Context, submit func() error) (uint64, error) {
 	n.proposeMu.Lock()
-	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
-		n.proposeMu.Unlock()
-		return 0, ErrNotLeader
-	}
-	st := n.rn.Status()
-	if st.RaftState != raft.StateLeader || !n.role.CanLead() {
-		lid := ""
-		if p, ok := n.peersByID[st.Lead]; ok {
-			lid = p.ID
+	defer n.proposeMu.Unlock()
+
+	prevLast, err := func() (uint64, error) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.closed {
+			return 0, ErrNotLeader
 		}
-		n.mu.Unlock()
-		n.proposeMu.Unlock()
-		if lid != "" {
-			return 0, fmt.Errorf("%w (leader=%s)", ErrNotLeader, lid)
+		st := n.rn.Status()
+		if st.RaftState != raft.StateLeader || !n.role.CanLead() {
+			lid := ""
+			if p, ok := n.peersByID[st.Lead]; ok {
+				lid = p.ID
+			}
+			if lid != "" {
+				return 0, fmt.Errorf("%w (leader=%s)", ErrNotLeader, lid)
+			}
+			return 0, ErrNotLeader
 		}
-		return 0, ErrNotLeader
-	}
-	prevLast, _ := n.sqlStore.Mem().LastIndex()
-	if err := submit(); err != nil {
-		n.mu.Unlock()
-		n.proposeMu.Unlock()
+		prev, _ := n.sqlStore.Mem().LastIndex()
+		if err := submit(); err != nil {
+			return 0, err
+		}
+		return prev, nil
+	}()
+	if err != nil {
 		return 0, err
 	}
-	n.mu.Unlock()
 
 	if err := n.drainMessages(ctx); err != nil {
-		n.proposeMu.Unlock()
 		return 0, err
 	}
 
-	n.mu.Lock()
-	newLast, _ := n.sqlStore.Mem().LastIndex()
-	applied := n.lastApplied
-	stillLeader := n.rn.Status().RaftState == raft.StateLeader
-	n.mu.Unlock()
-	n.proposeMu.Unlock()
+	var newLast, applied uint64
+	var stillLeader bool
+	func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		newLast, _ = n.sqlStore.Mem().LastIndex()
+		applied = n.lastApplied
+		stillLeader = n.rn.Status().RaftState == raft.StateLeader
+	}()
 
 	if newLast <= prevLast {
 		return 0, ErrNotLeader
@@ -976,124 +1147,152 @@ func (n *RaftNode) CompactNow() error {
 	return nil
 }
 
+type drainStepResult struct {
+	msgs        []*raftpb.Message
+	peersCopy   map[uint64]PeerConfig
+	transport   RaftTransport
+	notify      bool
+	nowLeader   bool
+	cb          func(bool)
+	needCompact bool
+	compactIdx  uint64
+	compactCS   *raftpb.ConfState
+	done        bool
+}
+
+func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.closed || !n.rn.HasReady() {
+		return drainStepResult{done: true}, nil
+	}
+	rd := n.rn.Ready()
+
+	var batchSnap *raftpb.Snapshot
+	if !raft.IsEmptySnap(rd.Snapshot) {
+		if err := n.sqlStore.Mem().ApplySnapshot(rd.Snapshot); err != nil {
+			return drainStepResult{}, err
+		}
+		if len(rd.Snapshot.Data) > 0 && n.stateMachine != nil {
+			if err := n.stateMachine.Restore(rd.Snapshot.Data); err != nil {
+				return drainStepResult{}, err
+			}
+		}
+		n.confState = rd.Snapshot.Metadata.ConfState
+		snapIdx := rd.Snapshot.Metadata.GetIndex()
+		if snapIdx > n.lastApplied {
+			n.lastApplied = snapIdx
+		}
+		if snapIdx > n.lastSnapshotIdx {
+			n.lastSnapshotIdx = snapIdx
+		}
+		batchSnap = rd.Snapshot
+	}
+
+	var batchHS *raftpb.HardState
+	if !raft.IsEmptyHardState(rd.HardState) {
+		if err := n.sqlStore.Mem().SetHardState(rd.HardState); err != nil {
+			return drainStepResult{}, err
+		}
+		batchHS = rd.HardState
+	}
+
+	var batchEntries []*raftpb.Entry
+	if len(rd.Entries) > 0 {
+		if err := n.sqlStore.Mem().Append(rd.Entries); err != nil {
+			return drainStepResult{}, err
+		}
+		batchEntries = rd.Entries
+	}
+
+	confChanged := false
+	for _, entry := range rd.CommittedEntries {
+		switch entry.GetType() {
+		case raftpb.EntryNormal:
+			if n.stateMachine != nil {
+				_ = n.stateMachine.Apply(entry.GetData())
+			}
+		case raftpb.EntryConfChange:
+			var cc raftpb.ConfChange
+			if proto.Unmarshal(entry.GetData(), &cc) == nil {
+				n.confState = n.rn.ApplyConfChange(&cc)
+				n.applyConfChangeMetadataLocked(&cc)
+				confChanged = true
+			}
+		}
+		if entry.GetIndex() > n.lastApplied {
+			n.lastApplied = entry.GetIndex()
+		}
+	}
+
+	var persistCS *raftpb.ConfState
+	var persistPeers []PeerConfig
+	if confChanged || batchSnap != nil {
+		persistCS = n.confState
+		persistPeers = n.peersSliceLocked()
+	}
+	if batchSnap != nil || batchHS != nil || len(batchEntries) > 0 || persistCS != nil || len(rd.CommittedEntries) > 0 {
+		_ = n.sqlStore.PersistBatch(batchSnap, batchHS, persistCS, persistPeers, batchEntries, n.lastApplied)
+	}
+
+	var notify bool
+	var nowLeader bool
+	if rd.SoftState != nil {
+		nowLeader = rd.SoftState.RaftState == raft.StateLeader
+		if nowLeader != n.wasLeader {
+			n.wasLeader = nowLeader
+			notify = true
+		}
+	}
+	msgs := make([]*raftpb.Message, 0, len(rd.Messages))
+	for _, m := range rd.Messages {
+		// Guard invariant: witness and non-voter nodes never emit election/campaign messages.
+		if !n.role.CanLead() && (m.GetType() == raftpb.MsgPreVote || m.GetType() == raftpb.MsgVote || m.GetType() == raftpb.MsgHup) {
+			continue
+		}
+		msgs = append(msgs, m)
+	}
+	n.rn.Advance(rd)
+
+	needCompact := n.snapshotInterval > 0 && n.stateMachine != nil &&
+		n.lastApplied > n.lastSnapshotIdx && (n.lastApplied-n.lastSnapshotIdx) >= n.snapshotInterval
+	compactIdx := n.lastApplied
+	compactCS := n.confState
+
+	peersCopy := make(map[uint64]PeerConfig, len(n.peersByID))
+	for k, v := range n.peersByID {
+		peersCopy[k] = v
+	}
+	return drainStepResult{
+		msgs:        msgs,
+		peersCopy:   peersCopy,
+		transport:   n.transport,
+		notify:      notify,
+		nowLeader:   nowLeader,
+		cb:          n.onLeadershipChange,
+		needCompact: needCompact,
+		compactIdx:  compactIdx,
+		compactCS:   compactCS,
+	}, nil
+}
+
 func (n *RaftNode) drainMessages(ctx context.Context) error {
 	for range 8 {
-		n.mu.Lock()
-		if n.closed || !n.rn.HasReady() {
-			n.mu.Unlock()
+		res, err := n.drainStepLocked()
+		if err != nil {
+			return err
+		}
+		if res.done {
 			return nil
 		}
-		rd := n.rn.Ready()
 
-		var batchSnap *raftpb.Snapshot
-		if !raft.IsEmptySnap(rd.Snapshot) {
-			if err := n.sqlStore.Mem().ApplySnapshot(rd.Snapshot); err != nil {
-				n.mu.Unlock()
-				return err
-			}
-			if len(rd.Snapshot.Data) > 0 && n.stateMachine != nil {
-				if err := n.stateMachine.Restore(rd.Snapshot.Data); err != nil {
-					n.mu.Unlock()
-					return err
-				}
-			}
-			n.confState = rd.Snapshot.Metadata.ConfState
-			snapIdx := rd.Snapshot.Metadata.GetIndex()
-			if snapIdx > n.lastApplied {
-				n.lastApplied = snapIdx
-			}
-			if snapIdx > n.lastSnapshotIdx {
-				n.lastSnapshotIdx = snapIdx
-			}
-			batchSnap = rd.Snapshot
-		}
-
-		var batchHS *raftpb.HardState
-		if !raft.IsEmptyHardState(rd.HardState) {
-			if err := n.sqlStore.Mem().SetHardState(rd.HardState); err != nil {
-				n.mu.Unlock()
-				return err
-			}
-			batchHS = rd.HardState
-		}
-
-		var batchEntries []*raftpb.Entry
-		if len(rd.Entries) > 0 {
-			if err := n.sqlStore.Mem().Append(rd.Entries); err != nil {
-				n.mu.Unlock()
-				return err
-			}
-			batchEntries = rd.Entries
-		}
-
-		confChanged := false
-		for _, entry := range rd.CommittedEntries {
-			switch entry.GetType() {
-			case raftpb.EntryNormal:
-				if n.stateMachine != nil {
-					_ = n.stateMachine.Apply(entry.GetData())
-				}
-			case raftpb.EntryConfChange:
-				var cc raftpb.ConfChange
-				if proto.Unmarshal(entry.GetData(), &cc) == nil {
-					n.confState = n.rn.ApplyConfChange(&cc)
-					n.applyConfChangeMetadataLocked(&cc)
-					confChanged = true
-				}
-			}
-			if entry.GetIndex() > n.lastApplied {
-				n.lastApplied = entry.GetIndex()
-			}
-		}
-
-		var persistCS *raftpb.ConfState
-		var persistPeers []PeerConfig
-		if confChanged || batchSnap != nil {
-			persistCS = n.confState
-			persistPeers = n.peersSliceLocked()
-		}
-		if batchSnap != nil || batchHS != nil || len(batchEntries) > 0 || persistCS != nil || len(rd.CommittedEntries) > 0 {
-			_ = n.sqlStore.PersistBatch(batchSnap, batchHS, persistCS, persistPeers, batchEntries, n.lastApplied)
-		}
-
-		var notify bool
-		var nowLeader bool
-		if rd.SoftState != nil {
-			nowLeader = rd.SoftState.RaftState == raft.StateLeader
-			if nowLeader != n.wasLeader {
-				n.wasLeader = nowLeader
-				notify = true
-			}
-		}
-		cb := n.onLeadershipChange
-		msgs := make([]*raftpb.Message, 0, len(rd.Messages))
-		for _, m := range rd.Messages {
-			// Guard invariant: witness and non-voter nodes never emit election/campaign messages.
-			if !n.role.CanLead() && (m.GetType() == raftpb.MsgPreVote || m.GetType() == raftpb.MsgVote || m.GetType() == raftpb.MsgHup) {
-				continue
-			}
-			msgs = append(msgs, m)
-		}
-		n.rn.Advance(rd)
-
-		needCompact := n.snapshotInterval > 0 && n.stateMachine != nil &&
-			n.lastApplied > n.lastSnapshotIdx && (n.lastApplied-n.lastSnapshotIdx) >= n.snapshotInterval
-		compactIdx := n.lastApplied
-		compactCS := n.confState
-
-		peersCopy := make(map[uint64]PeerConfig, len(n.peersByID))
-		for k, v := range n.peersByID {
-			peersCopy[k] = v
-		}
-		transport := n.transport
-		n.mu.Unlock()
-
-		if needCompact {
+		if res.needCompact {
 			if snapData, err := n.stateMachine.Snapshot(); err == nil {
-				if err := n.sqlStore.Compact(compactIdx, compactCS, snapData); err == nil {
+				if err := n.sqlStore.Compact(res.compactIdx, res.compactCS, snapData); err == nil {
 					n.mu.Lock()
-					if compactIdx > n.lastSnapshotIdx {
-						n.lastSnapshotIdx = compactIdx
+					if res.compactIdx > n.lastSnapshotIdx {
+						n.lastSnapshotIdx = res.compactIdx
 					}
 					n.mu.Unlock()
 				}
@@ -1102,14 +1301,14 @@ func (n *RaftNode) drainMessages(ctx context.Context) error {
 
 		n.broadcastNotify()
 
-		if notify && cb != nil {
-			cb(nowLeader)
+		if res.notify && res.cb != nil {
+			res.cb(res.nowLeader)
 		}
 
-		if len(msgs) > 0 && transport != nil {
+		if len(res.msgs) > 0 && res.transport != nil {
 			var wg sync.WaitGroup
-			for _, msg := range msgs {
-				peer, ok := peersCopy[msg.GetTo()]
+			for _, msg := range res.msgs {
+				peer, ok := res.peersCopy[msg.GetTo()]
 				if !ok {
 					continue
 				}
@@ -1118,7 +1317,7 @@ func (n *RaftNode) drainMessages(ctx context.Context) error {
 					defer wg.Done()
 					rpcCtx, cancel := context.WithTimeout(ctx, n.rpcTimeout)
 					defer cancel()
-					if err := transport.Send(rpcCtx, p, m); err != nil {
+					if err := res.transport.Send(rpcCtx, p, m); err != nil {
 						n.mu.Lock()
 						if !n.closed {
 							n.rn.ReportUnreachable(p.RaftID)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -166,5 +167,88 @@ func TestWitnessPeerTokenAuth(t *testing.T) {
 	_ = goodResp.Body.Close()
 	if goodResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("valid token /v1/raft/msg status = %d, want 204", goodResp.StatusCode)
+	}
+}
+
+func TestWitnessUpgradeFromLegacyV010JSON(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	peersRaw := "n1=http://10.0.0.1:8377=voter,n2=http://10.0.0.2:8377=voter,witness=http://10.0.0.3:8379=witness"
+
+	// Simulate an untouched bootstrap raft-witness.db created by 0.6.0 before rollback.
+	staleNode, _, _, err := newWitnessServerWithAuth("witness", dir, peersRaw, auth.MTLSConfig{}, "")
+	if err != nil {
+		t.Fatalf("seed bootstrap witness: %v", err)
+	}
+	if err := staleNode.Close(); err != nil {
+		t.Fatalf("close bootstrap witness: %v", err)
+	}
+
+	entries := make([]*raftpb.Entry, 0, 44)
+	entryType := raftpb.EntryNormal
+	for idx := uint64(2); idx <= 45; idx++ {
+		i := idx
+		term := uint64(32)
+		entries = append(entries, &raftpb.Entry{
+			Term:  &term,
+			Index: &i,
+			Type:  &entryType,
+		})
+	}
+	legacyBytes, err := json.Marshal(map[string]any{
+		"hard_state": map[string]any{"term": 32, "vote": 1, "commit": 45},
+		"conf_state": map[string]any{"voters": []uint64{1, 2, 3}},
+		"entries":    entries,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "raft-witness-state.json"), legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	node, handler, _, err := newWitnessServerWithAuth("witness", dir, peersRaw, auth.MTLSConfig{}, "upgrade-secret")
+	if err != nil {
+		t.Fatalf("newWitnessServerWithAuth after legacy state: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	msgType := raftpb.MsgHeartbeat
+	fromID := uint64(1)
+	toID := node.RaftID()
+	term := uint64(32)
+	commit := uint64(45)
+	msgBytes, _ := json.Marshal(&raftpb.Message{
+		Type:   &msgType,
+		From:   &fromID,
+		To:     &toID,
+		Term:   &term,
+		Commit: &commit,
+	})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/raft/msg", bytes.NewReader(msgBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer upgrade-secret")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("/v1/raft/msg status = %d, want 204", resp.StatusCode)
+	}
+
+	hResp, err := srv.Client().Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var health map[string]any
+	_ = json.NewDecoder(hResp.Body).Decode(&health)
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK || health["term"] != float64(32) || health["commit_index"] != float64(45) {
+		t.Fatalf("unexpected /healthz: status=%d body=%+v", hResp.StatusCode, health)
 	}
 }
