@@ -99,9 +99,10 @@ func runDaemon(schedulerListen string) error {
 		defer vmRT.close()
 
 		var peerRT http.RoundTripper
+		vmForwarder := newClusterVMForwarder()
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
-				httpapi.RegisterVMRoutes(mux, vmRT.svc, vmRT.health)
+				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
 			},
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
@@ -110,9 +111,11 @@ func runDaemon(schedulerListen string) error {
 			},
 			OnPeerTransportReady: func(rt http.RoundTripper) {
 				peerRT = rt
+				vmForwarder.SetTransport(rt)
 			},
 			OnConsensusReady: func(nodeID string, rn *consensus.RaftNode) {
 				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn, peerRT), nodeID)
+				vmForwarder.SetConsensus(nodeID, rn)
 			},
 			WorkloadEvictor: vmRT.svc,
 			OnPeerPoolReady: func(pool *transport.EndpointPool) {
@@ -121,6 +124,7 @@ func runDaemon(schedulerListen string) error {
 					hc = &http.Client{Transport: peerRT}
 				}
 				vmRT.svc.SetPeerTransport(pool, hc)
+				vmForwarder.SetPool(pool)
 			},
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
 				vmRT.svc.SetPolicyProvider(fn)
@@ -237,6 +241,8 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	}
 	h.cleanups = append(h.cleanups, func() { _ = runtime.Close() })
 
+	detachVMs := config.GetBool("vm-detach-on-shutdown")
+
 	var network domain.Network
 	if config.GetBool("network-enabled") {
 		cniCfg := cni.Config{
@@ -251,6 +257,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 			log.Error("failed to init CNI networking", "subnet", cniCfg.Subnet, "err", err)
 			return nil, fmt.Errorf("init cni: %w", err)
 		}
+		cniNet.SetPreserveOnClose(detachVMs)
 		h.cleanups = append(h.cleanups, func() { _ = cniNet.Close() })
 		network = cniNet
 	} else {
@@ -357,6 +364,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 			HostPath:      strings.TrimSpace(rs.HostPath),
 			ContainerPath: strings.TrimSpace(rs.ContainerPath),
 			AutoAttach:    rs.AutoAttach,
+			Writable:      rs.ReadOnly != nil && !*rs.ReadOnly,
 		}
 		if err := domain.ValidateHostShare(sh); err != nil {
 			return nil, fmt.Errorf("config host_shares: %w", err)
@@ -376,6 +384,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		DefaultImage:       config.GetString("agent-image"),
 		DefaultRuntime:     config.GetString("runtime"),
 		NetworkAutoMigrate: config.GetBool("network-auto-migrate"),
+		DetachOnShutdown:   detachVMs,
 		HostShares:         hostShares,
 		Metrics: app.MetricsConfig{
 			NodeExporterPath: nodeExporterPath,
@@ -417,13 +426,15 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		} else {
 			he := nftables.NewHelperEnforcer(resolved)
 			fw = he
-			h.cleanups = append(h.cleanups, func() {
-				tCtx, tCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer tCancel()
-				if err := he.Teardown(tCtx); err != nil {
-					log.Warn("nft teardown failed", "err", err)
-				}
-			})
+			if !detachVMs {
+				h.cleanups = append(h.cleanups, func() {
+					tCtx, tCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer tCancel()
+					if err := he.Teardown(tCtx); err != nil {
+						log.Warn("nft teardown failed", "err", err)
+					}
+				})
+			}
 		}
 	}
 	svcOpts = append(svcOpts, app.WithFirewall(fw))
@@ -620,6 +631,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("node-exporter-path", config.DefaultNodeExporterPath, "Path to node_exporter binary for in-VM metrics (empty to disable)")
 	cmd.Flags().String("kata-kernel-version", "", "Expected Anvil kernel version for Kata health check (empty to skip)")
 	cmd.Flags().Bool("network-auto-migrate", true, "Auto-rebuild network namespaces when CNI config changes")
+	cmd.Flags().Bool("vm-detach-on-shutdown", true, "Keep running VMs detached across daemon shutdown/restart and reconnect on boot")
 	cmd.Flags().String("ui-dir", "", "Serve UI from disk (dev mode)")
 
 	if err := config.BindFlags(cmd.Flags()); err != nil {

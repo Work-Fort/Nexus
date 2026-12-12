@@ -155,9 +155,10 @@ func (d *fakeNetworkDriver) DeleteBridge(_ context.Context, bridgeName, subnet s
 	d.deletedBridges = append(d.deletedBridges, bridgeName+"|"+subnet)
 	return nil
 }
-func (d *fakeNetworkDriver) ResetNetwork(context.Context) error { return nil }
-func (d *fakeNetworkDriver) ConfigChanged() bool                { return false }
-func (d *fakeNetworkDriver) SaveConfigHash() error              { return nil }
+func (d *fakeNetworkDriver) ResetNetwork(context.Context) error                 { return nil }
+func (d *fakeNetworkDriver) EnsureForwarding(_ context.Context, _ string) error { return nil }
+func (d *fakeNetworkDriver) ConfigChanged() bool                                { return false }
+func (d *fakeNetworkDriver) SaveConfigHash() error                              { return nil }
 
 type fakeFirewall struct {
 	syncCalls int

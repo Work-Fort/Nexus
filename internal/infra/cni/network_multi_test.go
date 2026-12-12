@@ -190,3 +190,50 @@ func TestResetNetworkClearsConfListCache(t *testing.T) {
 		t.Fatalf("expected netConfLists cleared after ResetNetwork, got %v", net.netConfLists)
 	}
 }
+
+func TestEnsureForwardingAndPreserveOnClose(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "cni-exec.log")
+	fakeExec := filepath.Join(dir, "fake-cni-exec")
+	script := `#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> "` + logPath + `"
+exit 0
+`
+	if err := os.WriteFile(fakeExec, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	net := &Network{
+		bridgeName: "nexus0",
+		cniExecBin: fakeExec,
+	}
+
+	if err := net.EnsureForwarding(context.Background(), "nxv-custom1"); err != nil {
+		t.Fatalf("EnsureForwarding: %v", err)
+	}
+	if err := net.EnsureForwarding(context.Background(), "../bad"); err == nil {
+		t.Fatal("expected validation error for invalid bridge name")
+	}
+
+	// PreserveOnClose skips teardown-forwarding during Close().
+	net.SetPreserveOnClose(true)
+	if err := net.Close(); err != nil {
+		t.Fatalf("Close preserved: %v", err)
+	}
+
+	// Without preserveOnClose, Close invokes teardown-forwarding.
+	net.SetPreserveOnClose(false)
+	if err := net.Close(); err != nil {
+		t.Fatalf("Close normal: %v", err)
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.TrimSpace(string(raw))
+	want := "setup-forwarding nxv-custom1\nteardown-forwarding nexus0"
+	if lines != want {
+		t.Fatalf("cni-exec log = %q, want %q", lines, want)
+	}
+}

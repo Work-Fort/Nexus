@@ -16,8 +16,9 @@ import (
 type mockNetworkForRestart struct {
 	mu               sync.Mutex
 	configChanged    bool
-	teardownCalls    []string          // VM IDs
-	setupCalls       []string          // VM IDs
+	teardownCalls    []string // VM IDs
+	setupCalls       []string // VM IDs
+	forwardedBridges []string
 	setupPreferredIP map[string]string // VM ID → requested preferred IP
 	setupConfigs     map[string]domain.SetupConfig
 	saveHashCalled   bool
@@ -68,6 +69,13 @@ func (m *mockNetworkForRestart) ResetNetwork(_ context.Context) error {
 	return nil
 }
 
+func (m *mockNetworkForRestart) EnsureForwarding(_ context.Context, bridgeName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forwardedBridges = append(m.forwardedBridges, bridgeName)
+	return nil
+}
+
 func (m *mockNetworkForRestart) ConfigChanged() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -88,6 +96,7 @@ type mockRuntimeForRestart struct {
 	stopCalls      []string
 	startCalls     []string
 	lastStartNetNS string
+	running        map[string]bool
 	watchExitsFn   func(context.Context, func(string, uint32)) error
 }
 
@@ -163,6 +172,12 @@ func (m *mockRuntimeForRestart) RestoreRootfs(_ context.Context, _, _ string) er
 
 func (m *mockRuntimeForRestart) DeleteRootfsSnapshot(_ context.Context, _ string) error {
 	return nil
+}
+
+func (m *mockRuntimeForRestart) TaskRunning(_ context.Context, id string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.running[id], nil
 }
 
 func TestRestoreVMsWithNetworkMigration(t *testing.T) {
@@ -514,5 +529,138 @@ func TestCrashMonitor_ReapsExitedTask(t *testing.T) {
 	}
 	if got.State != domain.VMStateStopped {
 		t.Fatalf("vm state = %q, want stopped", got.State)
+	}
+}
+
+func TestRestoreVMs_ReconnectsRunningVMsAndPreservesAcrossMigration(t *testing.T) {
+	store := newMockStore()
+	dns := newMockDNS()
+	rt := &mockRuntimeForRestart{
+		running: map[string]bool{
+			"vm-live-none":   true,
+			"vm-live-onboot": true,
+		},
+	}
+	net := &mockNetworkForRestart{
+		configChanged: true,
+		setupResult: &domain.NetworkInfo{
+			IP:        "172.16.0.60",
+			Gateway:   "172.16.0.1",
+			NetNSPath: "/run/netns/migrated-stopped",
+		},
+	}
+
+	svc := app.NewVMService(store, rt, net,
+		app.WithDNS(dns),
+		app.WithConfig(app.VMServiceConfig{
+			DefaultImage:       "alpine:latest",
+			DefaultRuntime:     "io.containerd.kata.v2",
+			NetworkAutoMigrate: true,
+		}),
+	)
+
+	ctx := context.Background()
+	store.Create(ctx, &domain.VM{
+		ID:            "vm-live-none",
+		Name:          "live-none",
+		Runtime:       "io.containerd.kata.v2",
+		State:         domain.VMStateRunning,
+		IP:            "172.16.0.10",
+		Gateway:       "172.16.0.1",
+		NetNSPath:     "/run/netns/live-none",
+		RestartPolicy: domain.RestartPolicyNone,
+	}) //nolint:errcheck
+	store.Create(ctx, &domain.VM{
+		ID:            "vm-live-onboot",
+		Name:          "live-onboot",
+		Runtime:       "io.containerd.kata.v2",
+		State:         domain.VMStateStopped,
+		IP:            "172.16.0.11",
+		Gateway:       "172.16.0.1",
+		NetNSPath:     "/run/netns/live-onboot",
+		RestartPolicy: domain.RestartPolicyOnBoot,
+	}) //nolint:errcheck
+	store.Create(ctx, &domain.VM{
+		ID:            "vm-stopped-onboot",
+		Name:          "stopped-onboot",
+		Runtime:       "io.containerd.kata.v2",
+		State:         domain.VMStateStopped,
+		IP:            "172.16.0.12",
+		Gateway:       "172.16.0.1",
+		NetNSPath:     "/run/netns/stopped-onboot",
+		RestartPolicy: domain.RestartPolicyOnBoot,
+	}) //nolint:errcheck
+
+	svc.RestoreVMs(ctx)
+
+	// Surviving live tasks must NOT be stopped or restarted, and must NOT have
+	// their netns torn down or the shared bridge reset.
+	rt.mu.Lock()
+	stops := append([]string(nil), rt.stopCalls...)
+	starts := append([]string(nil), rt.startCalls...)
+	rt.mu.Unlock()
+
+	if len(stops) != 1 || stops[0] != "vm-stopped-onboot" {
+		t.Fatalf("stopCalls = %v, want [vm-stopped-onboot]", stops)
+	}
+	if len(starts) != 1 || starts[0] != "vm-stopped-onboot" {
+		t.Fatalf("startCalls = %v, want [vm-stopped-onboot]", starts)
+	}
+
+	net.mu.Lock()
+	teardowns := append([]string(nil), net.teardownCalls...)
+	resetCalled := net.resetCalled
+	net.mu.Unlock()
+	if len(teardowns) != 1 || teardowns[0] != "vm-stopped-onboot" {
+		t.Fatalf("teardownCalls = %v, want [vm-stopped-onboot]", teardowns)
+	}
+	if resetCalled {
+		t.Fatal("ResetNetwork must not run when live VMs remain attached")
+	}
+
+	gotLiveNone, _ := store.Get(ctx, "vm-live-none")
+	gotLiveOnBoot, _ := store.Get(ctx, "vm-live-onboot")
+	if gotLiveNone.State != domain.VMStateRunning || gotLiveOnBoot.State != domain.VMStateRunning {
+		t.Fatalf("live VM states = (%s, %s), want both running", gotLiveNone.State, gotLiveOnBoot.State)
+	}
+	if dns.records["live-none"] != "172.16.0.10" || dns.records["live-onboot"] != "172.16.0.11" {
+		t.Fatalf("reconnected DNS records = %v", dns.records)
+	}
+}
+
+func TestRestoreVMs_RestoresCustomBridgeForwardingAndFirewall(t *testing.T) {
+	store := newMockStore()
+	netStore := newFakeNetStore(store)
+	fw := &fakeFirewall{}
+	rt := &mockRuntimeForRestart{}
+	net := &mockNetworkForRestart{}
+
+	ctx := context.Background()
+	if err := netStore.CreateNetwork(ctx, &domain.VirtualNetwork{
+		ID:         "net-sr",
+		Name:       "showrunner",
+		BridgeName: "nxv-showrun",
+		CIDR:       "172.22.0.0/24",
+		Gateway:    "172.22.0.1",
+		Isolation:  domain.NetworkIsolationSandbox,
+	}); err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+
+	svc := app.NewVMService(store, rt, net,
+		app.WithNetworkStore(netStore),
+		app.WithFirewall(fw),
+	)
+
+	svc.RestoreVMs(ctx)
+
+	net.mu.Lock()
+	bridges := append([]string(nil), net.forwardedBridges...)
+	net.mu.Unlock()
+	if len(bridges) != 1 || bridges[0] != "nxv-showrun" {
+		t.Fatalf("EnsureForwarding calls = %v, want [nxv-showrun]", bridges)
+	}
+	if fw.syncCalls != 1 || fw.lastNets != 1 {
+		t.Fatalf("firewall sync = (calls=%d, nets=%d), want (1, 1)", fw.syncCalls, fw.lastNets)
 	}
 }

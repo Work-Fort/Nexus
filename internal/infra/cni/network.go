@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/containernetworking/cni/libcni"
@@ -54,8 +55,9 @@ type Network struct {
 	confHash      string // SHA-256 of the conflist JSON
 	hashFile      string // path to the stored config hash
 
-	mu           sync.Mutex
-	netConfLists map[string]*libcni.NetworkConfigList
+	mu              sync.Mutex
+	netConfLists    map[string]*libcni.NetworkConfigList
+	preserveOnClose atomic.Bool
 }
 
 // New creates a CNI-backed Network adapter. It creates a wrapper directory
@@ -266,12 +268,40 @@ func (n *Network) getOrCreateConfList(bridgeName, subnet string) (*libcni.Networ
 	return confList, nil
 }
 
-// Close removes firewall rules and temporary directories.
+// SetPreserveOnClose controls whether Close skips tearing down host bridge
+// forwarding rules (used when running VMs stay detached across daemon restarts).
+func (n *Network) SetPreserveOnClose(preserve bool) {
+	n.preserveOnClose.Store(preserve)
+}
+
+// EnsureForwarding ensures host forwarding and input accept rules exist for bridgeName.
+func (n *Network) EnsureForwarding(ctx context.Context, bridgeName string) error {
+	bridgeName = strings.TrimSpace(bridgeName)
+	if bridgeName == "" {
+		return nil
+	}
+	if err := domain.ValidateBridgeName(bridgeName); err != nil {
+		return err
+	}
+	if n.cniExecBin == "" {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, n.cniExecBin, "setup-forwarding", bridgeName).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("setup forwarding %s: %w: %s", bridgeName, err, out)
+	}
+	return nil
+}
+
+// Close removes temporary directories and (unless preserved for detached VMs)
+// host bridge firewall rules.
 func (n *Network) Close() error {
-	// Best-effort firewall cleanup.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	exec.CommandContext(ctx, n.cniExecBin, "teardown-forwarding", n.bridgeName).CombinedOutput() //nolint:errcheck
-	cancel()
+	if !n.preserveOnClose.Load() && n.cniExecBin != "" {
+		// Best-effort firewall cleanup.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		exec.CommandContext(ctx, n.cniExecBin, "teardown-forwarding", n.bridgeName).CombinedOutput() //nolint:errcheck
+		cancel()
+	}
 
 	os.RemoveAll(n.wrapperDir)
 	return os.RemoveAll(n.confDir)

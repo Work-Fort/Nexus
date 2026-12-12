@@ -12,21 +12,51 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
-// RestoreVMs handles boot recovery. For each VM:
-//   - policy=none + state=running → mark as stopped (daemon crashed)
-//   - policy=on-boot or always → restart regardless of previous state
+// RestoreVMs handles boot recovery:
+//   - restores host forwarding rules and nftables firewall state for existing networks
+//   - reconnects VMs whose containerd tasks survived a daemon restart
+//   - policy=none + stale state=running (no live task) → mark as stopped
+//   - policy=on-boot or always (no live task) → restart cleanly
 func (s *VMService) RestoreVMs(ctx context.Context) {
+	if s.netStore != nil {
+		nets, netErr := s.netStore.ListNetworks(ctx)
+		if netErr != nil {
+			log.Warn("restore: list networks", "err", netErr)
+		} else {
+			for _, n := range nets {
+				if n.BridgeName == "" {
+					continue
+				}
+				if err := s.network.EnsureForwarding(ctx, n.BridgeName); err != nil {
+					log.Warn("restore: ensure network forwarding", "network", n.ID, "bridge", n.BridgeName, "err", err)
+				}
+			}
+		}
+	}
+
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		log.Error("restore: list vms", "err", err)
 		return
 	}
 
-	// Network migration: detect CNI config drift and rebuild namespaces.
+	liveTasks := make(map[string]bool)
+	for _, vm := range vms {
+		running, runErr := s.runtime.TaskRunning(ctx, vm.ID)
+		if runErr != nil {
+			log.Debug("restore: inspect task", "id", vm.ID, "err", runErr)
+			continue
+		}
+		if running {
+			liveTasks[vm.ID] = true
+		}
+	}
+
+	// Network migration: detect CNI config drift and rebuild stopped namespaces.
 	migrated := false
 	if s.network.ConfigChanged() {
 		if s.config.NetworkAutoMigrate {
-			s.migrateNetworks(ctx, vms)
+			s.migrateNetworks(ctx, vms, liveTasks)
 			migrated = true
 		} else {
 			log.Warn("network config changed but auto-migrate is disabled")
@@ -41,11 +71,38 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 		}
 	}
 
-	var restored, cleaned int
+	var reconnected, restored, cleaned int
 	for _, vm := range vms {
+		if liveTasks[vm.ID] {
+			if s.dns != nil {
+				if vm.Gateway != "" {
+					if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
+						log.Warn("reconnect: ensure dns gateway", "id", vm.ID, "gateway", vm.Gateway, "err", err)
+					}
+				}
+				if vm.IP != "" {
+					if err := s.dns.AddRecord(ctx, vm.Name, vm.IP); err != nil {
+						log.Warn("reconnect: add dns record", "id", vm.ID, "name", vm.Name, "err", err)
+					}
+				}
+			}
+			s.touchActivity(vm.ID)
+			if vm.State != domain.VMStateRunning {
+				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
+					log.Error("reconnect: update state", "id", vm.ID, "err", err)
+					continue
+				}
+				vm.State = domain.VMStateRunning
+				s.syncVM(ctx, vm)
+			}
+			reconnected++
+			log.Info("reconnected running vm", "id", vm.ID, "name", vm.Name)
+			continue
+		}
+
 		switch vm.RestartPolicy {
 		case domain.RestartPolicyOnBoot, domain.RestartPolicyAlways:
-			// Best-effort stop stale task (may still be alive in containerd).
+			// Best-effort stop stale task (may still be exited in containerd).
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 				log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
 			}
@@ -67,6 +124,8 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				log.Error("restore: update state", "id", vm.ID, "err", err)
 				continue
 			}
+			vm.State = domain.VMStateRunning
+			s.syncVM(ctx, vm)
 			restored++
 			log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)
 
@@ -81,28 +140,36 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 					log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
 				}
+				vm.State = domain.VMStateStopped
+				s.syncVM(ctx, vm)
 				cleaned++
 				log.Info("vm marked stopped", "id", vm.ID, "name", vm.Name)
 			}
 		}
 	}
 
-	if restored > 0 || cleaned > 0 {
-		log.Info("boot recovery complete", "restored", restored, "cleaned", cleaned)
+	if s.netStore != nil {
+		if err := s.reconcileNetworking(ctx); err != nil {
+			log.Warn("restore: reconcile firewall", "err", err)
+		}
+	}
+
+	if reconnected > 0 || restored > 0 || cleaned > 0 {
+		log.Info("boot recovery complete", "reconnected", reconnected, "restored", restored, "cleaned", cleaned)
 	}
 }
 
-// migrateNetworks tears down and rebuilds network namespaces for all VMs
-// when the CNI config has changed.
-func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM) {
-	// Phase 1: Tear down all existing network namespaces.
+// migrateNetworks tears down and rebuilds network namespaces for stopped VMs
+// when the CNI config has changed, skipping any VM IDs currently running.
+func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM, skipIDs map[string]bool) {
+	// Phase 1: Tear down all existing network namespaces for non-running VMs.
 	type migrationVM struct {
 		vm     *domain.VM
 		prevIP string
 	}
 	var toMigrate []migrationVM
 	for _, vm := range vms {
-		if vm.NetNSPath == "" {
+		if vm.NetNSPath == "" || skipIDs[vm.ID] {
 			continue
 		}
 		toMigrate = append(toMigrate, migrationVM{vm: vm, prevIP: vm.IP})
@@ -112,9 +179,8 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM) {
 		}
 	}
 
-	// Phase 2: Reset the bridge and IPAM state so the new config can
-	// create a fresh bridge with the correct subnet/gateway address.
-	if len(toMigrate) > 0 {
+	// Phase 2: Reset the bridge and IPAM state only when no live VMs share them.
+	if len(toMigrate) > 0 && len(skipIDs) == 0 {
 		if err := s.network.ResetNetwork(ctx); err != nil {
 			log.Warn("migrate: reset network", "err", err)
 		}
@@ -190,12 +256,25 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM) {
 	log.Info("network migration complete", "migrated", migrated, "failed", failed)
 }
 
-// Shutdown gracefully stops all running VMs so containerd tasks are cleaned up.
-// Called during daemon shutdown to prevent orphaned tasks.
+// Shutdown either leaves running VMs detached across daemon restarts (when
+// DetachOnShutdown is set) or gracefully stops all running VMs.
 func (s *VMService) Shutdown(ctx context.Context) {
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		log.Error("shutdown: list vms", "err", err)
+		return
+	}
+
+	if s.config.DetachOnShutdown {
+		var running int
+		for _, vm := range vms {
+			if vm.State == domain.VMStateRunning {
+				running++
+			}
+		}
+		if running > 0 {
+			log.Info("shutdown: leaving running vms detached", "count", running)
+		}
 		return
 	}
 

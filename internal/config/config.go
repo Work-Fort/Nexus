@@ -124,38 +124,39 @@ func Init() {
 
 func applyDefaultsLocked(k *koanf.Koanf) {
 	defaults := map[string]any{
-		"vm-enabled":           true,
-		"listen":               DefaultListenAddr,
-		"log-level":            "debug",
-		"containerd-socket":    DefaultSocketPath,
-		"runtime":              DefaultRuntime,
-		"namespace":            DefaultNamespace,
-		"agent-image":          DefaultAgentImage,
-		"cni-bin-dir":          DefaultCNIBinDir,
-		"network-subnet":       DefaultNetSubnet,
-		"bridge-name":          DefaultBridgeName,
-		"network-enabled":      true,
-		"netns-helper":         DefaultNetNSHelper,
-		"cni-exec-bin":         DefaultCNIExecBin,
-		"snapshotter":          DefaultSnapshotter,
-		"drives-dir":           DefaultDrivesDir,
-		"quota-helper":         DefaultQuotaHelper,
-		"btrfs-helper":         DefaultBtrfsHelper,
-		"dns-enabled":          true,
-		"coredns-bin":          DefaultCoreDNSBin,
-		"dns-helper":           DefaultDNSHelper,
-		"nft-helper":           DefaultNFTHelper,
-		"vpn-provider":         "",
-		"vpn-helper":           "",
-		"vpn-socket":           "",
-		"vpn-interface":        "",
-		"vpn-control-url":      "",
-		"dns-loopback":         DefaultDNSLoopback,
-		"dns-domains":          DefaultDNSDomains,
-		"node-exporter-path":   DefaultNodeExporterPath,
-		"kata-kernel-version":  DefaultKataKernelVersion,
-		"network-auto-migrate": true,
-		"metrics.listen-port":  DefaultMetricsPort,
+		"vm-enabled":            true,
+		"listen":                DefaultListenAddr,
+		"log-level":             "debug",
+		"containerd-socket":     DefaultSocketPath,
+		"runtime":               DefaultRuntime,
+		"namespace":             DefaultNamespace,
+		"agent-image":           DefaultAgentImage,
+		"cni-bin-dir":           DefaultCNIBinDir,
+		"network-subnet":        DefaultNetSubnet,
+		"bridge-name":           DefaultBridgeName,
+		"network-enabled":       true,
+		"netns-helper":          DefaultNetNSHelper,
+		"cni-exec-bin":          DefaultCNIExecBin,
+		"snapshotter":           DefaultSnapshotter,
+		"drives-dir":            DefaultDrivesDir,
+		"quota-helper":          DefaultQuotaHelper,
+		"btrfs-helper":          DefaultBtrfsHelper,
+		"dns-enabled":           true,
+		"coredns-bin":           DefaultCoreDNSBin,
+		"dns-helper":            DefaultDNSHelper,
+		"nft-helper":            DefaultNFTHelper,
+		"vpn-provider":          "",
+		"vpn-helper":            "",
+		"vpn-socket":            "",
+		"vpn-interface":         "",
+		"vpn-control-url":       "",
+		"dns-loopback":          DefaultDNSLoopback,
+		"dns-domains":           DefaultDNSDomains,
+		"node-exporter-path":    DefaultNodeExporterPath,
+		"kata-kernel-version":   DefaultKataKernelVersion,
+		"network-auto-migrate":  true,
+		"vm-detach-on-shutdown": true,
+		"metrics.listen-port":   DefaultMetricsPort,
 		"metrics.collectors": []string{
 			"cpu", "meminfo", "diskstats", "filesystem", "loadavg", "netdev",
 		},
@@ -342,12 +343,14 @@ func GetStringSlice(key string) []string {
 	return nil
 }
 
-// HostShareConfig declares an operator-allowlisted read-only host path exposed to VMs.
+// HostShareConfig declares an operator-allowlisted host path exposed to VMs.
+// ReadOnly defaults to true when nil; set read_only: false to allow rw sharing.
 type HostShareConfig struct {
 	Name          string
 	HostPath      string
 	ContainerPath string
 	AutoAttach    bool
+	ReadOnly      *bool
 }
 
 // DNSForwardConfig declares a split-DNS domain forwarding rule for CoreDNS.
@@ -540,6 +543,9 @@ func decodeHostShares(key string, raw any) ([]HostShareConfig, error) {
 		if err := assignShareBoolAlias(m, "auto_attach", "auto-attach", &sh.AutoAttach, key, i); err != nil {
 			return nil, err
 		}
+		if err := assignShareBoolPtrAlias(m, "read_only", "read-only", &sh.ReadOnly, key, i); err != nil {
+			return nil, err
+		}
 		out = append(out, sh)
 	}
 	return out, nil
@@ -576,6 +582,22 @@ func assignShareBoolAlias(m map[string]any, snake, kebab string, dst *bool, root
 			return fmt.Errorf("config %s[%d].%s must be a boolean", root, idx, field)
 		}
 		*dst = b
+	}
+	return nil
+}
+
+func assignShareBoolPtrAlias(m map[string]any, snake, kebab string, dst **bool, root string, idx int) error {
+	for _, field := range []string{snake, kebab} {
+		val, exists := m[field]
+		if !exists || val == nil {
+			continue
+		}
+		b, ok := val.(bool)
+		if !ok {
+			return fmt.Errorf("config %s[%d].%s must be a boolean", root, idx, field)
+		}
+		v := b
+		*dst = &v
 	}
 	return nil
 }

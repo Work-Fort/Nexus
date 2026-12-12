@@ -435,6 +435,12 @@ func (m *mockRuntime) DeleteRootfsSnapshot(_ context.Context, _ string) error {
 	return nil
 }
 
+func (m *mockRuntime) TaskRunning(_ context.Context, id string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.containers[id], nil
+}
+
 // --- mock DriveStore ---
 
 type mockDriveStore struct {
@@ -3192,10 +3198,11 @@ func (n *recordingNetwork) Teardown(_ context.Context, id string) error {
 	return nil
 }
 
-func (n *recordingNetwork) DeleteBridge(_ context.Context, _, _ string) error { return nil }
-func (n *recordingNetwork) ResetNetwork(_ context.Context) error              { return nil }
-func (n *recordingNetwork) ConfigChanged() bool                               { return false }
-func (n *recordingNetwork) SaveConfigHash() error                             { return nil }
+func (n *recordingNetwork) DeleteBridge(_ context.Context, _, _ string) error  { return nil }
+func (n *recordingNetwork) ResetNetwork(_ context.Context) error               { return nil }
+func (n *recordingNetwork) EnsureForwarding(_ context.Context, _ string) error { return nil }
+func (n *recordingNetwork) ConfigChanged() bool                                { return false }
+func (n *recordingNetwork) SaveConfigHash() error                              { return nil }
 
 func TestStartVM_KataRebuildsNetNSOnRestart(t *testing.T) {
 	t.Parallel()
@@ -3390,4 +3397,100 @@ func TestDetachDrive_StopsLingeringTaskAndRollsBackOnError(t *testing.T) {
 	if gotDrive.VMID != vm.ID {
 		t.Fatalf("drive VMID after rollback = %q, want %q", gotDrive.VMID, vm.ID)
 	}
+}
+
+func TestShutdown_DetachOnShutdownLeavesVMsRunning(t *testing.T) {
+	store := newMockStore()
+	rt := newMockRuntime()
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{}, app.WithConfig(app.VMServiceConfig{
+		DetachOnShutdown: true,
+	}))
+	ctx := context.Background()
+
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "detached-vm"})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatalf("StartVM: %v", err)
+	}
+
+	rt.mu.Lock()
+	rt.stopCalls = nil
+	rt.mu.Unlock()
+
+	svc.Shutdown(ctx)
+
+	rt.mu.Lock()
+	stops := append([]string(nil), rt.stopCalls...)
+	stillRunning := rt.containers[vm.ID]
+	rt.mu.Unlock()
+	if len(stops) != 0 {
+		t.Fatalf("expected 0 stop calls with DetachOnShutdown=true, got %v", stops)
+	}
+	if !stillRunning {
+		t.Fatal("expected mock container task to remain running")
+	}
+	got, err := store.Get(ctx, vm.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.State != domain.VMStateRunning {
+		t.Fatalf("vm state = %q, want running", got.State)
+	}
+}
+
+func TestVMService_HostSharesWritableOptIn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store := newMockStore()
+	rt := newMockRuntime()
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{},
+		app.WithConfig(app.VMServiceConfig{
+			HostShares: []domain.HostShare{
+				{
+					Name:          "ro-takes",
+					HostPath:      "/srv/media/takes",
+					ContainerPath: "/media/takes",
+				},
+				{
+					Name:          "rw-tts",
+					HostPath:      "/srv/media/audio/tts",
+					ContainerPath: "/media/tts",
+					Writable:      true,
+				},
+			},
+		}),
+	)
+
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:   "media-vm",
+		Shares: []string{"ro-takes", "rw-tts"},
+	})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+
+	checkMounts := func(stage string, mounts []domain.Mount) {
+		t.Helper()
+		var gotRO, gotRW bool
+		for _, m := range mounts {
+			switch m.ContainerPath {
+			case "/media/takes":
+				gotRO = m.ReadOnly && m.NoSuid && m.NoDev
+			case "/media/tts":
+				gotRW = !m.ReadOnly && m.NoSuid && m.NoDev
+			}
+		}
+		if !gotRO || !gotRW {
+			t.Fatalf("%s mounts = %+v, want ro-takes(ro,nosuid,nodev) and rw-tts(rw,nosuid,nodev)", stage, mounts)
+		}
+	}
+	checkMounts("CreateVM", rt.lastMounts)
+
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatalf("StartVM: %v", err)
+	}
+	checkMounts("StartVM", rt.lastStartMounts)
 }

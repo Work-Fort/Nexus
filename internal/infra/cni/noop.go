@@ -29,6 +29,10 @@ func (n *NoopNetwork) ResetNetwork(_ context.Context) error {
 	return nil
 }
 
+func (n *NoopNetwork) EnsureForwarding(_ context.Context, _ string) error {
+	return nil
+}
+
 func (n *NoopNetwork) ConfigChanged() bool {
 	return false
 }

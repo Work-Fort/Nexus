@@ -30,6 +30,7 @@ type VMServiceConfig struct {
 	DefaultImage       string
 	DefaultRuntime     string
 	NetworkAutoMigrate bool
+	DetachOnShutdown   bool
 	Metrics            MetricsConfig
 	HostShares         []domain.HostShare
 }
@@ -2123,9 +2124,20 @@ func (s *VMService) hostShareAllowlist() map[string]domain.HostShare {
 			HostPath:      filepath.Clean(strings.TrimSpace(raw.HostPath)),
 			ContainerPath: filepath.Clean(strings.TrimSpace(raw.ContainerPath)),
 			AutoAttach:    raw.AutoAttach,
+			Writable:      raw.Writable,
 		}
 	}
 	return byName
+}
+
+func hostShareToMount(sh domain.HostShare) domain.Mount {
+	return domain.Mount{
+		HostPath:      sh.HostPath,
+		ContainerPath: sh.ContainerPath,
+		ReadOnly:      !sh.Writable,
+		NoSuid:        true,
+		NoDev:         true,
+	}
 }
 
 func (s *VMService) resolveHostShareMounts(requested []string) ([]string, []domain.Mount, error) {
@@ -2166,13 +2178,7 @@ func (s *VMService) resolveHostShareMounts(requested []string) ([]string, []doma
 			return nil, nil, fmt.Errorf("host shares %q and %q share container_path %q: %w", prev, sh.Name, sh.ContainerPath, domain.ErrValidation)
 		}
 		byDest[sh.ContainerPath] = sh.Name
-		mounts = append(mounts, domain.Mount{
-			HostPath:      sh.HostPath,
-			ContainerPath: sh.ContainerPath,
-			ReadOnly:      true,
-			NoSuid:        true,
-			NoDev:         true,
-		})
+		mounts = append(mounts, hostShareToMount(sh))
 	}
 	return names, mounts, nil
 }
@@ -2195,13 +2201,7 @@ func (s *VMService) hostShareMountsForVM(vm *domain.VM) []domain.Mount {
 			log.Warn("configured host share not found for vm", "vm", vm.ID, "share", name)
 			continue
 		}
-		mounts = append(mounts, domain.Mount{
-			HostPath:      sh.HostPath,
-			ContainerPath: sh.ContainerPath,
-			ReadOnly:      true,
-			NoSuid:        true,
-			NoDev:         true,
-		})
+		mounts = append(mounts, hostShareToMount(sh))
 	}
 	return mounts
 }

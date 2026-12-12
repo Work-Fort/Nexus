@@ -16,12 +16,15 @@ import (
 
 var hostShareNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-// HostShare configures an operator-allowlisted read-only host path exposed to VMs by name.
+// HostShare configures an operator-allowlisted host path exposed to VMs by name.
+// By default mounts are read-only (Writable == false) with nosuid,nodev; setting
+// Writable to true opts into read-write sharing across VMs while keeping nosuid,nodev.
 type HostShare struct {
 	Name          string `json:"name"`
 	HostPath      string `json:"host_path"`
 	ContainerPath string `json:"container_path"`
 	AutoAttach    bool   `json:"auto_attach,omitempty"`
+	Writable      bool   `json:"writable,omitempty"`
 }
 
 // ValidateHostShare checks that a configured HostShare has a safe name and clean absolute paths.

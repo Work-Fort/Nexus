@@ -889,6 +889,32 @@ func (f *ClusterFSM) VM(id string) (ClusterVMRecord, bool, error) {
 	return rec, true, nil
 }
 
+// ResolveVM looks up a replicated VM record by ID first, then by name (newest update wins).
+func (f *ClusterFSM) ResolveVM(ref string) (ClusterVMRecord, bool, error) {
+	if rec, ok, err := f.VM(ref); err != nil || ok {
+		return rec, ok, err
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var rec ClusterVMRecord
+	var meta string
+	err := f.db.QueryRow(
+		`SELECT id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at
+		   FROM cluster_vms WHERE name = ? ORDER BY updated_at DESC LIMIT 1`,
+		ref,
+	).Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.State, &rec.Image, &rec.Runtime, &rec.IP, &rec.NetworkID, &meta, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClusterVMRecord{}, false, nil
+	}
+	if err != nil {
+		return ClusterVMRecord{}, false, err
+	}
+	if meta != "" {
+		rec.Meta = json.RawMessage(meta)
+	}
+	return rec, true, nil
+}
+
 // Drives returns replicated drives (filtered by nodeID when non-empty).
 func (f *ClusterFSM) Drives(nodeID string) ([]ClusterDriveRecord, error) {
 	f.mu.RLock()

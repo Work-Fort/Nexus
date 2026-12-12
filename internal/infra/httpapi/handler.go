@@ -521,10 +521,18 @@ func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 // /v1/templates*, /v1/network*, /health) onto an existing shared http.ServeMux without
 // colliding with the scheduler's routes or OpenAPI root.
 func RegisterVMRoutes(mux *http.ServeMux, svc *app.VMService, health *app.HealthService) {
+	RegisterVMRoutesWithForwarder(mux, svc, health, nil)
+}
+
+// RegisterVMRoutesWithForwarder mounts the VM service's HTTP routes onto mux and,
+// when fwd is non-nil, transparently proxies non-local /v1/vms/{ref}... requests
+// (HTTP, SSE, and WebSocket console) to the owning cluster node.
+func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, health *app.HealthService, fwd VMPeerResolver) {
 	vmHandler := NewHandler(svc, health)
+	vmRefHandler := vmPeerForwardMiddleware(vmHandler, svc, fwd)
+	mux.Handle("/v1/vms", vmHandler)
+	mux.Handle("/v1/vms/", vmRefHandler)
 	for _, pat := range []string{
-		"/v1/vms",
-		"/v1/vms/",
 		"/v1/drives",
 		"/v1/drives/",
 		"/v1/devices",

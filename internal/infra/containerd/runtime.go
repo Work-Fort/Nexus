@@ -971,3 +971,31 @@ func (r *Runtime) WatchExits(ctx context.Context, onExit func(containerID string
 		}
 	}
 }
+
+// TaskRunning reports whether container id currently has a running containerd task.
+// Missing containers or tasks return (false, nil).
+func (r *Runtime) TaskRunning(ctx context.Context, id string) (bool, error) {
+	ctx = r.nsCtx(ctx)
+	container, err := r.client.LoadContainer(ctx, id)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("load container %s: %w", id, err)
+	}
+	task, err := container.Task(ctx, nil)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get task %s: %w", id, err)
+	}
+	status, err := task.Status(ctx)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("task status %s: %w", id, err)
+	}
+	return status.Status == client.Running, nil
+}

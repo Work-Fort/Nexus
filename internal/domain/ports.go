@@ -44,6 +44,7 @@ type Runtime interface {
 	SnapshotRootfs(ctx context.Context, containerID, snapshotName string) error
 	RestoreRootfs(ctx context.Context, snapshotName, containerID string) error
 	DeleteRootfsSnapshot(ctx context.Context, snapshotName string) error
+	TaskRunning(ctx context.Context, id string) (bool, error)
 }
 
 // CreateConfig holds optional configuration for Runtime.Create.
@@ -189,6 +190,7 @@ type Network interface {
 	Teardown(ctx context.Context, id string) error
 	DeleteBridge(ctx context.Context, bridgeName, subnet string) error
 	ResetNetwork(ctx context.Context) error
+	EnsureForwarding(ctx context.Context, bridgeName string) error
 	ConfigChanged() bool
 	SaveConfigHash() error
 }

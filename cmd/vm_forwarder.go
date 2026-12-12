@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
+)
+
+const (
+	vmDialProbeTimeout = 500 * time.Millisecond
+	vmPeerProbeTimeout = 2 * time.Second
+)
+
+type clusterVMForwarder struct {
+	mu     sync.RWMutex
+	selfID string
+	fsm    *consensus.ClusterFSM
+	pool   *transport.EndpointPool
+	rt     http.RoundTripper
+}
+
+func newClusterVMForwarder() *clusterVMForwarder {
+	return &clusterVMForwarder{}
+}
+
+func (f *clusterVMForwarder) SetTransport(rt http.RoundTripper) {
+	f.mu.Lock()
+	f.rt = rt
+	f.mu.Unlock()
+}
+
+func (f *clusterVMForwarder) SetPool(pool *transport.EndpointPool) {
+	f.mu.Lock()
+	f.pool = pool
+	f.mu.Unlock()
+}
+
+func (f *clusterVMForwarder) SetConsensus(nodeID string, rn *consensus.RaftNode) {
+	f.mu.Lock()
+	f.selfID = nodeID
+	if rn != nil {
+		f.fsm = rn.ClusterFSM()
+	} else {
+		f.fsm = nil
+	}
+	f.mu.Unlock()
+}
+
+func (f *clusterVMForwarder) SetFSMForTest(selfID string, fsm *consensus.ClusterFSM) {
+	f.mu.Lock()
+	f.selfID = selfID
+	f.fsm = fsm
+	f.mu.Unlock()
+}
+
+func (f *clusterVMForwarder) SelfID() string {
+	f.mu.RLock()
+	id := f.selfID
+	f.mu.RUnlock()
+	return id
+}
+
+func (f *clusterVMForwarder) PeerTransport() http.RoundTripper {
+	f.mu.RLock()
+	rt := f.rt
+	f.mu.RUnlock()
+	return rt
+}
+
+func (f *clusterVMForwarder) ResolveVMPeerURL(ctx context.Context, vmRef string) (string, error) {
+	f.mu.RLock()
+	selfID := f.selfID
+	fsm := f.fsm
+	pool := f.pool
+	rt := f.rt
+	f.mu.RUnlock()
+
+	if fsm != nil {
+		if rec, ok, err := fsm.ResolveVM(vmRef); err == nil && ok && rec.NodeID != "" {
+			if rec.NodeID == selfID {
+				return "", nil
+			}
+			urls := pool.URLs(rec.NodeID)
+			if len(urls) == 0 {
+				return "", fmt.Errorf("owner node %q has no configured endpoint", rec.NodeID)
+			}
+			return pickReachableBaseURL(ctx, urls), nil
+		}
+	}
+
+	if pool == nil {
+		return "", nil
+	}
+	var candidates []string
+	for _, peer := range pool.Peers() {
+		if peer == "" || peer == selfID {
+			continue
+		}
+		candidates = append(candidates, peer)
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, vmPeerProbeTimeout)
+	defer cancel()
+
+	client := &http.Client{
+		Transport: &forwardedByTransport{base: rt, from: selfID},
+		Timeout:   vmPeerProbeTimeout,
+	}
+	path := "/v1/vms/" + url.PathEscape(vmRef)
+
+	type probeHit struct {
+		baseURL string
+	}
+	hits := make(chan probeHit, len(candidates))
+	var wg sync.WaitGroup
+	for _, peer := range candidates {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			resp, baseURL, err := pool.Do(probeCtx, client, p, http.MethodGet, path, nil, "")
+			if err != nil {
+				return
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK && baseURL != "" {
+				hits <- probeHit{baseURL: baseURL}
+			}
+		}(peer)
+	}
+	go func() {
+		wg.Wait()
+		close(hits)
+	}()
+
+	for hit := range hits {
+		return hit.baseURL, nil
+	}
+	return "", nil
+}
+
+func pickReachableBaseURL(ctx context.Context, urls []string) string {
+	if len(urls) == 1 {
+		return urls[0]
+	}
+	for _, raw := range urls {
+		addr := hostPortForURL(raw)
+		if addr == "" {
+			continue
+		}
+		dCtx, cancel := context.WithTimeout(ctx, vmDialProbeTimeout)
+		var d net.Dialer
+		conn, err := d.DialContext(dCtx, "tcp", addr)
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+			return raw
+		}
+	}
+	return urls[0]
+}
+
+func hostPortForURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if strings.Contains(u.Host, ":") {
+		return u.Host
+	}
+	if u.Scheme == "https" {
+		return net.JoinHostPort(u.Host, "443")
+	}
+	return net.JoinHostPort(u.Host, "80")
+}
+
+type forwardedByTransport struct {
+	base http.RoundTripper
+	from string
+}
+
+func (t *forwardedByTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	from := strings.TrimSpace(t.from)
+	if from == "" {
+		from = "nexus"
+	}
+	clone := req.Clone(req.Context())
+	clone.Header.Set(httpapi.HeaderForwardedBy, from)
+	return base.RoundTrip(clone)
+}

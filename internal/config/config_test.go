@@ -100,19 +100,44 @@ host_shares:
     host-path: /srv/workfort-tools
     container-path: /srv/workfort-tools
     auto-attach: false
+  - name: showrunner-tts
+    host_path: /srv/media/showrunner/audio/tts
+    container_path: /media/tts
+    read_only: false
+  - name: showrunner-takes
+    host-path: /srv/media/showrunner/takes
+    container-path: /media/takes
+    read-only: true
 `)
 	shares, err := GetHostShares()
 	if err != nil {
 		t.Fatalf("GetHostShares: %v", err)
 	}
-	if len(shares) != 2 {
-		t.Fatalf("len(shares) = %d, want 2", len(shares))
+	if len(shares) != 4 {
+		t.Fatalf("len(shares) = %d, want 4", len(shares))
 	}
-	if shares[0].Name != "ca-bundle" || shares[0].HostPath != "/etc/ssl/certs/custom-root-ca.crt" || !shares[0].AutoAttach {
+	if shares[0].Name != "ca-bundle" || shares[0].HostPath != "/etc/ssl/certs/custom-root-ca.crt" || !shares[0].AutoAttach || shares[0].ReadOnly != nil {
 		t.Errorf("unexpected shares[0]: %+v", shares[0])
 	}
-	if shares[1].Name != "workfort-tools" || shares[1].ContainerPath != "/srv/workfort-tools" || shares[1].AutoAttach {
+	if shares[1].Name != "workfort-tools" || shares[1].ContainerPath != "/srv/workfort-tools" || shares[1].AutoAttach || shares[1].ReadOnly != nil {
 		t.Errorf("unexpected shares[1]: %+v", shares[1])
+	}
+	if shares[2].ReadOnly == nil || *shares[2].ReadOnly {
+		t.Errorf("expected shares[2].ReadOnly == false, got %v", shares[2].ReadOnly)
+	}
+	if shares[3].ReadOnly == nil || !*shares[3].ReadOnly {
+		t.Errorf("expected shares[3].ReadOnly == true, got %v", shares[3].ReadOnly)
+	}
+
+	loadVM(t, `
+host_shares:
+  - name: bad-ro
+    host_path: /srv/a
+    container_path: /a
+    read_only: "yes"
+`)
+	if _, err := GetHostShares(); err == nil {
+		t.Fatal("expected error for non-boolean read_only")
 	}
 
 	loadVM(t, "host_shares: invalid-string\n")

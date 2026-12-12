@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -122,6 +123,21 @@ func (p *EndpointPool) Known(peer string) bool {
 	_, ok := p.endpoints[peer]
 	p.mu.RUnlock()
 	return ok
+}
+
+// Peers returns sorted peer names currently registered in the pool.
+func (p *EndpointPool) Peers() []string {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	out := make([]string, 0, len(p.endpoints))
+	for name := range p.endpoints {
+		out = append(out, name)
+	}
+	p.mu.RUnlock()
+	sort.Strings(out)
+	return out
 }
 
 // ForceFallback toggles explicit fallback routing (for example when a dock link is lost).
