@@ -500,8 +500,8 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 
 	// Clean up any stale task left behind by a previous daemon lifecycle.
 	if oldTask, err := container.Task(ctx, nil); err == nil {
-		oldTask.Kill(ctx, syscall.SIGKILL) //nolint:errcheck // best-effort
-		oldTask.Delete(ctx)                //nolint:errcheck // best-effort
+		oldTask.Kill(ctx, syscall.SIGKILL)          //nolint:errcheck // best-effort
+		oldTask.Delete(ctx, client.WithProcessKill) //nolint:errcheck // best-effort
 	}
 
 	// Read existing container state before deletion.
@@ -660,13 +660,24 @@ func (r *Runtime) Stop(ctx context.Context, id string) error {
 	return nil
 }
 
-// Delete removes the container and its associated snapshot.
+// Delete removes the container and its associated snapshot, reaping any
+// remaining task first. Idempotent when the container does not exist.
 func (r *Runtime) Delete(ctx context.Context, id string) error {
 	ctx = r.nsCtx(ctx)
 
 	container, err := r.client.LoadContainer(ctx, id)
 	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("load container %s: %w", id, err)
+	}
+
+	if task, err := container.Task(ctx, nil); err == nil {
+		task.Kill(ctx, syscall.SIGKILL) //nolint:errcheck // best-effort force kill
+		if _, delErr := task.Delete(ctx, client.WithProcessKill); delErr != nil && !errdefs.IsNotFound(delErr) {
+			return fmt.Errorf("delete task %s: %w", id, delErr)
+		}
 	}
 
 	return container.Delete(ctx, client.WithSnapshotCleanup)

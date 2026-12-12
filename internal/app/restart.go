@@ -23,9 +23,11 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 	}
 
 	// Network migration: detect CNI config drift and rebuild namespaces.
+	migrated := false
 	if s.network.ConfigChanged() {
 		if s.config.NetworkAutoMigrate {
 			s.migrateNetworks(ctx, vms)
+			migrated = true
 		} else {
 			log.Warn("network config changed but auto-migrate is disabled")
 			if err := s.network.SaveConfigHash(); err != nil {
@@ -46,6 +48,13 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			// Best-effort stop stale task (may still be alive in containerd).
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 				log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
+			}
+			if !migrated {
+				if err := s.refreshNetworkForStart(ctx, vm); err != nil {
+					log.Error("restore: refresh network", "id", vm.ID, "name", vm.Name, "err", err)
+					s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+					continue
+				}
 			}
 			startOpts := s.buildStartOpts(ctx, vm)
 			if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
@@ -113,10 +122,13 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM) {
 
 	// Phase 3: Set up new namespaces with the current config.
 	var migrated, failed int
+	var hasCustomNetwork bool
 	for _, m := range toMigrate {
-		var opts []domain.SetupOpt
-		if m.prevIP != "" {
-			opts = append(opts, domain.WithPreferredIP(m.prevIP))
+		opts, optErr := s.netSetupOptsForVM(ctx, m.vm, m.prevIP)
+		if optErr != nil {
+			log.Error("migrate: resolve network", "id", m.vm.ID, "name", m.vm.Name, "err", optErr)
+			failed++
+			continue
 		}
 		info, err := s.network.Setup(ctx, m.vm.ID, opts...)
 		if err != nil {
@@ -138,16 +150,22 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM) {
 		m.vm.IP = info.IP
 		m.vm.Gateway = info.Gateway
 		m.vm.NetNSPath = info.NetNSPath
+		if m.vm.NetworkID != "" {
+			hasCustomNetwork = true
+		}
+		s.syncVM(ctx, m.vm)
 
 		// Update DNS record and regenerate resolv.conf (also on tmpfs).
-		if m.vm.Gateway != "" {
+		if m.vm.Gateway != "" && s.dns != nil {
 			if err := s.dns.EnsureGateway(ctx, m.vm.Gateway); err != nil {
 				log.Warn("migrate: ensure dns gateway", "id", m.vm.ID, "gateway", m.vm.Gateway, "err", err)
 			}
 		}
-		s.dns.AddRecord(ctx, m.vm.Name, info.IP) //nolint:errcheck
-		if _, err := s.dns.GenerateResolvConf(m.vm.ID, m.vm.Gateway, m.vm.DNSConfig); err != nil {
-			log.Warn("migrate: regenerate resolv.conf", "id", m.vm.ID, "err", err)
+		if s.dns != nil {
+			s.dns.AddRecord(ctx, m.vm.Name, info.IP) //nolint:errcheck
+			if _, err := s.dns.GenerateResolvConf(m.vm.ID, m.vm.Gateway, m.vm.DNSConfig); err != nil {
+				log.Warn("migrate: regenerate resolv.conf", "id", m.vm.ID, "err", err)
+			}
 		}
 
 		migrated++
@@ -155,6 +173,12 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM) {
 			log.Info("vm network migrated", "id", m.vm.ID, "name", m.vm.Name, "old_ip", m.prevIP, "new_ip", info.IP)
 		} else {
 			log.Info("vm network migrated", "id", m.vm.ID, "name", m.vm.Name, "ip", info.IP)
+		}
+	}
+
+	if hasCustomNetwork {
+		if err := s.reconcileNetworking(ctx); err != nil {
+			log.Warn("migrate: reconcile firewall", "err", err)
 		}
 	}
 
@@ -228,8 +252,15 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 				return
 			}
 			if vm.RestartPolicy != domain.RestartPolicyAlways {
+				// Reap the exited containerd task so subsequent start/detach calls
+				// don't hit lingering task state.
+				if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+					log.Debug("crash monitor: cleanup exited task", "id", vm.ID, "err", err)
+				}
 				// Not auto-restart — just mark as stopped.
 				s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+				vm.State = domain.VMStateStopped
+				s.syncVM(ctx, vm)
 				log.Info("vm exited", "id", vm.ID, "name", vm.Name, "exit_code", exitCode)
 				return
 			}
@@ -268,6 +299,15 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 
 			case domain.RestartStrategyImmediate:
 				// No delay.
+			}
+
+			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+				log.Debug("crash monitor: cleanup exited task before restart", "id", vm.ID, "err", err)
+			}
+			if err := s.refreshNetworkForStart(ctx, vm); err != nil {
+				log.Error("crash monitor: refresh network failed", "id", vm.ID, "name", vm.Name, "err", err)
+				s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+				return
 			}
 
 			restartOpts := s.buildStartOpts(ctx, vm)

@@ -533,6 +533,10 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return domain.ErrInvalidState
 	}
 
+	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
+		return err
+	}
+
 	startOpts := s.buildStartOpts(ctx, vm)
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		return fmt.Errorf("runtime start: %w", err)
@@ -614,6 +618,68 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 		startOpts = append(startOpts, domain.WithEnv(envSlice))
 	}
 	return startOpts
+}
+
+func isKataRuntime(runtime string) bool {
+	return strings.Contains(strings.ToLower(runtime), "kata")
+}
+
+func (s *VMService) netSetupOptsForVM(ctx context.Context, vm *domain.VM, preferredIP string) ([]domain.SetupOpt, error) {
+	var opts []domain.SetupOpt
+	if vm.NetworkID != "" {
+		if s.netStore == nil {
+			return nil, fmt.Errorf("virtual networks not enabled: %w", domain.ErrValidation)
+		}
+		targetNet, err := s.netStore.ResolveNetwork(ctx, vm.NetworkID)
+		if err != nil {
+			return nil, fmt.Errorf("resolve network %q: %w", vm.NetworkID, err)
+		}
+		opts = append(opts, domain.WithNetwork(targetNet.ID, targetNet.BridgeName, targetNet.CIDR))
+	}
+	if preferredIP != "" {
+		opts = append(opts, domain.WithPreferredIP(preferredIP))
+	}
+	return opts, nil
+}
+
+// refreshNetworkForStart tears down and recreates a Kata VM's CNI network
+// namespace before starting so Kata's tc/tap state does not collide with
+// leftover kernel rules in a persisted netns.
+func (s *VMService) refreshNetworkForStart(ctx context.Context, vm *domain.VM) error {
+	if s.network == nil || vm.NetNSPath == "" || !isKataRuntime(vm.Runtime) {
+		return nil
+	}
+	opts, err := s.netSetupOptsForVM(ctx, vm, vm.IP)
+	if err != nil {
+		return fmt.Errorf("network opts before start: %w", err)
+	}
+	if err := s.network.Teardown(ctx, vm.ID); err != nil {
+		return fmt.Errorf("network teardown before start: %w", err)
+	}
+	netInfo, err := s.network.Setup(ctx, vm.ID, opts...)
+	if err != nil {
+		return fmt.Errorf("network setup before start: %w", err)
+	}
+	if netInfo.IP != vm.IP || netInfo.Gateway != vm.Gateway || netInfo.NetNSPath != vm.NetNSPath {
+		if err := s.store.UpdateNetwork(ctx, vm.ID, netInfo.IP, netInfo.Gateway, netInfo.NetNSPath); err != nil {
+			return fmt.Errorf("store update network: %w", err)
+		}
+		vm.IP = netInfo.IP
+		vm.Gateway = netInfo.Gateway
+		vm.NetNSPath = netInfo.NetNSPath
+		if s.dns != nil && vm.IP != "" {
+			if err := s.dns.AddRecord(ctx, vm.Name, vm.IP); err != nil {
+				log.Warn("start: update dns record after network rebuild failed", "id", vm.ID, "err", err)
+			}
+		}
+		if vm.NetworkID != "" {
+			if err := s.reconcileNetworking(ctx); err != nil {
+				log.Warn("firewall reconcile after network rebuild failed", "vm", vm.ID, "err", err)
+			}
+		}
+		s.syncVM(ctx, vm)
+	}
+	return nil
 }
 
 // StopVM stops a running VM. It is idempotent: stopping an already-stopped
@@ -1158,6 +1224,7 @@ func (s *VMService) DetachDrive(ctx context.Context, driveRef string) error {
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
+		s.driveStore.AttachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
 	d.VMID = ""
@@ -1345,6 +1412,7 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
+		s.driveStore.AttachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
 
@@ -1442,6 +1510,9 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 		return fmt.Errorf("dns resolv.conf: %w", err)
 	}
 
+	if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+		log.Debug("runtime stop before recreate", "id", vm.ID, "err", err)
+	}
 	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
 		log.Warn("runtime delete before recreate", "id", vm.ID, "err", err)
 	}

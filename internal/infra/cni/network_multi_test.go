@@ -22,6 +22,9 @@ func TestBuildBridgeConfJSONAndNetMeta(t *testing.T) {
 	if cl.Name != "nexus-nxv1" || len(cl.Plugins) != 2 {
 		t.Fatalf("unexpected conflist: name=%q plugins=%d", cl.Name, len(cl.Plugins))
 	}
+	if !cl.Plugins[1].Network.Capabilities["ips"] {
+		t.Fatalf("bridge plugin capabilities[ips] = false, want true (capabilities=%v)", cl.Plugins[1].Network.Capabilities)
+	}
 
 	b, s, ok := parseNetMeta("nxv1\n10.89.1.0/24\n")
 	if !ok || b != "nxv1" || s != "10.89.1.0/24" {
@@ -148,5 +151,42 @@ exit 0
 	}
 	if err := net.DeleteBridge(context.Background(), "nxv-team1", "10.89.2.0/24"); err != nil {
 		t.Fatalf("idempotent DeleteBridge on missing link: %v", err)
+	}
+}
+
+func TestResetNetworkClearsConfListCache(t *testing.T) {
+	dir := t.TempDir()
+	fakeExec := filepath.Join(dir, "fake-cni-exec")
+	if err := os.WriteFile(fakeExec, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	ipamDir := filepath.Join(dir, "ipam")
+	cacheDir := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(ipamDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cl, err := libcni.ConfListFromBytes([]byte(buildBridgeConfJSON("nexus-nxv-team1", "nxv-team1", "10.89.2.0/24", ipamDir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	net := &Network{
+		bridgeName:    "nexus0",
+		defaultSubnet: "10.88.0.0/16",
+		cniExecBin:    fakeExec,
+		ipamDataDir:   ipamDir,
+		cacheDir:      cacheDir,
+		netConfLists: map[string]*libcni.NetworkConfigList{
+			"nxv-team1|10.89.2.0/24": cl,
+		},
+	}
+
+	if err := net.ResetNetwork(context.Background()); err != nil {
+		t.Fatalf("ResetNetwork: %v", err)
+	}
+	if len(net.netConfLists) != 0 {
+		t.Fatalf("expected netConfLists cleared after ResetNetwork, got %v", net.netConfLists)
 	}
 }

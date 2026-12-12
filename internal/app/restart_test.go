@@ -19,6 +19,7 @@ type mockNetworkForRestart struct {
 	teardownCalls    []string          // VM IDs
 	setupCalls       []string          // VM IDs
 	setupPreferredIP map[string]string // VM ID → requested preferred IP
+	setupConfigs     map[string]domain.SetupConfig
 	saveHashCalled   bool
 	resetCalled      bool
 	setupResult      *domain.NetworkInfo
@@ -33,6 +34,10 @@ func (m *mockNetworkForRestart) Setup(_ context.Context, id string, opts ...doma
 	for _, o := range opts {
 		o(&cfg)
 	}
+	if m.setupConfigs == nil {
+		m.setupConfigs = make(map[string]domain.SetupConfig)
+	}
+	m.setupConfigs[id] = cfg
 	if cfg.PreferredIP != "" {
 		if m.setupPreferredIP == nil {
 			m.setupPreferredIP = make(map[string]string)
@@ -79,19 +84,26 @@ func (m *mockNetworkForRestart) SaveConfigHash() error {
 // --- mock runtime for restart tests ---
 
 type mockRuntimeForRestart struct {
-	mu         sync.Mutex
-	stopCalls  []string
-	startCalls []string
+	mu             sync.Mutex
+	stopCalls      []string
+	startCalls     []string
+	lastStartNetNS string
+	watchExitsFn   func(context.Context, func(string, uint32)) error
 }
 
 func (m *mockRuntimeForRestart) Create(_ context.Context, _, _, _ string, _ ...domain.CreateOpt) error {
 	return nil
 }
 
-func (m *mockRuntimeForRestart) Start(_ context.Context, id string, _ ...domain.CreateOpt) error {
+func (m *mockRuntimeForRestart) Start(_ context.Context, id string, opts ...domain.CreateOpt) error {
+	var cfg domain.CreateConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.startCalls = append(m.startCalls, id)
+	m.lastStartNetNS = cfg.NetNSPath
 	return nil
 }
 
@@ -134,7 +146,10 @@ func (m *mockRuntimeForRestart) ImportImage(_ context.Context, _ io.Reader) (str
 	return "", nil
 }
 
-func (m *mockRuntimeForRestart) WatchExits(_ context.Context, _ func(string, uint32)) error {
+func (m *mockRuntimeForRestart) WatchExits(ctx context.Context, cb func(string, uint32)) error {
+	if m.watchExitsFn != nil {
+		return m.watchExitsFn(ctx, cb)
+	}
 	return nil
 }
 
@@ -337,5 +352,167 @@ func TestRestoreVMsMigrationDisabled(t *testing.T) {
 	got, _ := store.Get(ctx, "vm-001")
 	if got.IP != "172.16.0.10" {
 		t.Errorf("vm IP should be unchanged: got %q, want %q", got.IP, "172.16.0.10")
+	}
+}
+
+func TestRestoreVMsWithNetworkMigration_PreservesCustomNetwork(t *testing.T) {
+	store := newMockStore()
+	netStore := newFakeNetStore(store)
+	rt := &mockRuntimeForRestart{}
+	net := &mockNetworkForRestart{
+		configChanged: true,
+		setupResult: &domain.NetworkInfo{
+			IP:        "10.89.9.20",
+			Gateway:   "10.89.9.1",
+			NetNSPath: "/run/netns/migrated-custom",
+		},
+	}
+
+	ctx := context.Background()
+	customNet := &domain.VirtualNetwork{
+		ID:         "net-custom-1",
+		Name:       "custom-sbx",
+		BridgeName: "nxv-cust1",
+		CIDR:       "10.89.9.0/24",
+		Gateway:    "10.89.9.1",
+		Isolation:  domain.NetworkIsolationSandbox,
+	}
+	if err := netStore.CreateNetwork(ctx, customNet); err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+
+	svc := app.NewVMService(store, rt, net,
+		app.WithNetworkStore(netStore),
+		app.WithConfig(app.VMServiceConfig{
+			DefaultImage:       "alpine:latest",
+			DefaultRuntime:     "io.containerd.kata.v2",
+			NetworkAutoMigrate: true,
+		}),
+	)
+
+	vm := &domain.VM{
+		ID:            "vm-cust",
+		Name:          "custom-kata",
+		Runtime:       "io.containerd.kata.v2",
+		State:         domain.VMStateStopped,
+		NetworkID:     customNet.ID,
+		IP:            "10.89.9.20",
+		Gateway:       "10.89.9.1",
+		NetNSPath:     "/run/netns/old-cust",
+		RestartPolicy: domain.RestartPolicyOnBoot,
+	}
+	store.Create(ctx, vm) //nolint:errcheck
+
+	svc.RestoreVMs(ctx)
+
+	net.mu.Lock()
+	cfg := net.setupConfigs["vm-cust"]
+	teardowns := len(net.teardownCalls)
+	setups := len(net.setupCalls)
+	net.mu.Unlock()
+
+	if teardowns != 1 || setups != 1 {
+		t.Fatalf("expected 1 teardown + 1 setup during migration (no duplicate refresh), got teardown=%d setup=%d", teardowns, setups)
+	}
+	if cfg.NetworkID != customNet.ID || cfg.BridgeName != customNet.BridgeName || cfg.Subnet != customNet.CIDR {
+		t.Fatalf("migrate setup cfg = %+v, want custom net (%s, %s, %s)", cfg, customNet.ID, customNet.BridgeName, customNet.CIDR)
+	}
+	if cfg.PreferredIP != "10.89.9.20" {
+		t.Fatalf("migrate PreferredIP = %q, want 10.89.9.20", cfg.PreferredIP)
+	}
+	if rt.lastStartNetNS != "/run/netns/migrated-custom" {
+		t.Fatalf("runtime Start NetNS = %q, want /run/netns/migrated-custom", rt.lastStartNetNS)
+	}
+}
+
+func TestRestoreVMs_KataRefreshesNetNS(t *testing.T) {
+	store := newMockStore()
+	rt := &mockRuntimeForRestart{}
+	net := &mockNetworkForRestart{
+		configChanged: false,
+		setupResult: &domain.NetworkInfo{
+			IP:        "172.16.0.42",
+			Gateway:   "172.16.0.1",
+			NetNSPath: "/run/netns/refreshed-kata",
+		},
+	}
+
+	svc := app.NewVMService(store, rt, net, app.WithConfig(app.VMServiceConfig{
+		DefaultImage:   "alpine:latest",
+		DefaultRuntime: "io.containerd.kata.v2",
+	}))
+
+	ctx := context.Background()
+	vm := &domain.VM{
+		ID:            "vm-kata-boot",
+		Name:          "kata-boot",
+		Runtime:       "io.containerd.kata.v2",
+		State:         domain.VMStateStopped,
+		IP:            "172.16.0.42",
+		Gateway:       "172.16.0.1",
+		NetNSPath:     "/run/netns/old-kata",
+		RestartPolicy: domain.RestartPolicyOnBoot,
+	}
+	store.Create(ctx, vm) //nolint:errcheck
+
+	svc.RestoreVMs(ctx)
+
+	net.mu.Lock()
+	teardowns := append([]string(nil), net.teardownCalls...)
+	setups := append([]string(nil), net.setupCalls...)
+	prefIP := net.setupPreferredIP["vm-kata-boot"]
+	net.mu.Unlock()
+
+	if len(teardowns) != 1 || len(setups) != 1 || teardowns[0] != "vm-kata-boot" || setups[0] != "vm-kata-boot" {
+		t.Fatalf("expected Kata RestoreVMs netns refresh, got teardowns=%v setups=%v", teardowns, setups)
+	}
+	if prefIP != "172.16.0.42" {
+		t.Fatalf("preferredIP = %q, want 172.16.0.42", prefIP)
+	}
+	if rt.lastStartNetNS != "/run/netns/refreshed-kata" {
+		t.Fatalf("runtime Start NetNS = %q, want /run/netns/refreshed-kata", rt.lastStartNetNS)
+	}
+}
+
+func TestCrashMonitor_ReapsExitedTask(t *testing.T) {
+	store := newMockStore()
+	reaped := make(chan string, 1)
+	rt := &mockRuntimeForRestart{
+		watchExitsFn: func(ctx context.Context, cb func(string, uint32)) error {
+			cb("vm-exit-1", 1)
+			select {
+			case reaped <- "done":
+			default:
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+
+	svc := app.NewVMService(store, rt, &mockNetworkForRestart{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	vm := &domain.VM{
+		ID:            "vm-exit-1",
+		Name:          "one-shot",
+		Runtime:       "io.containerd.kata.v2",
+		State:         domain.VMStateRunning,
+		RestartPolicy: domain.RestartPolicyNone,
+	}
+	store.Create(ctx, vm) //nolint:errcheck
+
+	svc.StartCrashMonitor(ctx)
+	<-reaped
+
+	rt.mu.Lock()
+	stopCalls := append([]string(nil), rt.stopCalls...)
+	rt.mu.Unlock()
+	got, _ := store.Get(ctx, "vm-exit-1")
+	if len(stopCalls) != 1 || stopCalls[0] != "vm-exit-1" {
+		t.Fatalf("crash monitor stopCalls = %v, want [vm-exit-1]", stopCalls)
+	}
+	if got.State != domain.VMStateStopped {
+		t.Fatalf("vm state = %q, want stopped", got.State)
 	}
 }

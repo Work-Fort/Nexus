@@ -211,12 +211,12 @@ func buildBridgeConfJSON(cniName, bridgeName, subnet, ipamDataDir string) string
       "bridge": %q,
       "isGateway": true,
       "ipMasq": true,
+      "capabilities": {"ips": true},
       "ipam": {
         "type": "host-local",
         "subnet": %q,
         "dataDir": %q,
-        "routes": [{"dst": "0.0.0.0/0"}],
-        "capabilities": {"ips": true}
+        "routes": [{"dst": "0.0.0.0/0"}]
       }
     }
   ]
@@ -310,6 +310,13 @@ func (n *Network) Setup(ctx context.Context, id string, opts ...domain.SetupOpt)
 	}
 
 	result, err := n.cni.AddNetworkList(ctx, confList, rt)
+	if err != nil && cfg.PreferredIP != "" {
+		// Preferred IP may be unavailable (e.g., outside a migrated subnet or held in race);
+		// clean up any partial CNI state and retry with automatic IPAM allocation.
+		n.cni.DelNetworkList(ctx, confList, rt) //nolint:errcheck
+		rt.CapabilityArgs = nil
+		result, err = n.cni.AddNetworkList(ctx, confList, rt)
+	}
 	if err != nil {
 		exec.CommandContext(ctx, n.helperBin, "delete", nsPath).Run() //nolint:errcheck
 		return nil, fmt.Errorf("cni setup %s: %w", id, err)
@@ -445,6 +452,10 @@ func (n *Network) ResetNetwork(ctx context.Context) error {
 	if err := clearDir(n.cacheDir); err != nil {
 		return fmt.Errorf("clear cni cache: %w", err)
 	}
+
+	n.mu.Lock()
+	clear(n.netConfLists)
+	n.mu.Unlock()
 
 	return nil
 }

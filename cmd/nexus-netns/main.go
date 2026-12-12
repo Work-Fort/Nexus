@@ -11,6 +11,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -79,7 +80,7 @@ func createNetNS(nsPath string) error {
 
 func deleteNetNS(nsPath string) error {
 	if err := unix.Unmount(nsPath, unix.MNT_DETACH); err != nil {
-		if !os.IsNotExist(err) {
+		if !os.IsNotExist(err) && !errors.Is(err, unix.EINVAL) {
 			return fmt.Errorf("unmount: %w", err)
 		}
 	}

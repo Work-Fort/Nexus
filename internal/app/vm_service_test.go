@@ -242,6 +242,7 @@ type mockRuntime struct {
 	detectDistro    string
 	lastMounts      []domain.Mount
 	lastStartMounts []domain.Mount
+	lastStartNetNS  string
 	lastHostname    string
 	initScript      string // last InitScriptPath passed to Create
 	lastMemoryBytes int64
@@ -253,6 +254,8 @@ type mockRuntime struct {
 	allExecCmds     [][]string
 	execSignal      chan struct{}                       // closed on each exec call
 	stopCalls       []string                            // IDs passed to Stop
+	opOrder         []string                            // ordered lifecycle ops ("stop", "delete", "create", "start")
+	createErr       error                               // optional error from Create
 	stopErrs        map[string]error                    // optional per-ID error from Stop
 	stopFn          func(context.Context, string) error // optional hook invoked without lock held
 }
@@ -272,6 +275,10 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.opOrder = append(m.opOrder, "create")
+	if m.createErr != nil {
+		return m.createErr
+	}
 	m.lastMounts = cfg.Mounts
 	m.lastHostname = cfg.Hostname
 	m.initScript = cfg.InitScriptPath
@@ -289,7 +296,9 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.opOrder = append(m.opOrder, "start")
 	m.lastStartMounts = cfg.Mounts
+	m.lastStartNetNS = cfg.NetNSPath
 	m.containers[id] = true
 	return nil
 }
@@ -297,6 +306,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 func (m *mockRuntime) Stop(ctx context.Context, id string) error {
 	m.mu.Lock()
 	m.stopCalls = append(m.stopCalls, id)
+	m.opOrder = append(m.opOrder, "stop")
 	stopFn := m.stopFn
 	err := m.stopErrs[id]
 	m.mu.Unlock()
@@ -318,6 +328,7 @@ func (m *mockRuntime) Stop(ctx context.Context, id string) error {
 func (m *mockRuntime) Delete(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.opOrder = append(m.opOrder, "delete")
 	delete(m.containers, id)
 	return nil
 }
@@ -3145,5 +3156,238 @@ func TestCreateVM_NonDefaultNetworkPassesGatewayToDNS(t *testing.T) {
 	}
 	if got := dns.resolvGateways[vm.ID]; got != "10.89.1.1" {
 		t.Fatalf("resolvGateways[%q] = %q, want 10.89.1.1", vm.ID, got)
+	}
+}
+
+type recordingNetwork struct {
+	mu           sync.Mutex
+	setupConfigs []domain.SetupConfig
+	teardowns    []string
+	setupFn      func(id string, seq int, cfg domain.SetupConfig) *domain.NetworkInfo
+}
+
+func (n *recordingNetwork) Setup(_ context.Context, id string, opts ...domain.SetupOpt) (*domain.NetworkInfo, error) {
+	var cfg domain.SetupConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	seq := len(n.setupConfigs)
+	n.setupConfigs = append(n.setupConfigs, cfg)
+	if n.setupFn != nil {
+		return n.setupFn(id, seq, cfg), nil
+	}
+	return &domain.NetworkInfo{
+		IP:        "10.89.1.10",
+		Gateway:   "10.89.1.1",
+		NetNSPath: fmt.Sprintf("/tmp/netns/%s-%d", id, seq),
+	}, nil
+}
+
+func (n *recordingNetwork) Teardown(_ context.Context, id string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.teardowns = append(n.teardowns, id)
+	return nil
+}
+
+func (n *recordingNetwork) DeleteBridge(_ context.Context, _, _ string) error { return nil }
+func (n *recordingNetwork) ResetNetwork(_ context.Context) error              { return nil }
+func (n *recordingNetwork) ConfigChanged() bool                               { return false }
+func (n *recordingNetwork) SaveConfigHash() error                             { return nil }
+
+func TestStartVM_KataRebuildsNetNSOnRestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store := newMockStore()
+	netStore := newFakeNetStore(store)
+	rt := newMockRuntime()
+	dns := newMockDNS()
+	netDrv := &recordingNetwork{}
+
+	svc := app.NewVMService(store, rt, netDrv,
+		app.WithDNS(dns),
+		app.WithNetworkStore(netStore),
+	)
+
+	customNet, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name:      "kata-vpc",
+		CIDR:      "10.89.5.0/24",
+		Isolation: domain.NetworkIsolationSandbox,
+	})
+	if err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+
+	kataVM, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:      "kata-worker",
+		Runtime:   "io.containerd.kata.v2",
+		NetworkID: customNet.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateVM kata: %v", err)
+	}
+
+	if err := svc.StartVM(ctx, kataVM.ID); err != nil {
+		t.Fatalf("first StartVM kata: %v", err)
+	}
+	if err := svc.StopVM(ctx, kataVM.ID); err != nil {
+		t.Fatalf("StopVM kata: %v", err)
+	}
+	if err := svc.StartVM(ctx, kataVM.ID); err != nil {
+		t.Fatalf("second StartVM kata: %v", err)
+	}
+
+	netDrv.mu.Lock()
+	if len(netDrv.teardowns) != 2 || netDrv.teardowns[0] != kataVM.ID || netDrv.teardowns[1] != kataVM.ID {
+		netDrv.mu.Unlock()
+		t.Fatalf("kata teardowns = %v, want [%s %s]", netDrv.teardowns, kataVM.ID, kataVM.ID)
+	}
+	if len(netDrv.setupConfigs) != 3 {
+		netDrv.mu.Unlock()
+		t.Fatalf("kata setups = %d, want 3 (create + 2 starts)", len(netDrv.setupConfigs))
+	}
+	restartCfg := netDrv.setupConfigs[2]
+	netDrv.mu.Unlock()
+
+	if restartCfg.NetworkID != customNet.ID || restartCfg.BridgeName != customNet.BridgeName || restartCfg.Subnet != customNet.CIDR {
+		t.Fatalf("restart setup cfg = %+v, want network (%s, %s, %s)", restartCfg, customNet.ID, customNet.BridgeName, customNet.CIDR)
+	}
+	if restartCfg.PreferredIP != "10.89.1.10" {
+		t.Fatalf("restart PreferredIP = %q, want 10.89.1.10", restartCfg.PreferredIP)
+	}
+	if wantNetNS := fmt.Sprintf("/tmp/netns/%s-2", kataVM.ID); rt.lastStartNetNS != wantNetNS {
+		t.Fatalf("runtime.Start NetNS = %q, want %q", rt.lastStartNetNS, wantNetNS)
+	}
+
+	// Non-Kata (runc) VMs must not tear down or rebuild netns on StartVM.
+	runcVM, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:    "runc-worker",
+		Runtime: "io.containerd.runc.v2",
+	})
+	if err != nil {
+		t.Fatalf("CreateVM runc: %v", err)
+	}
+	if err := svc.StartVM(ctx, runcVM.ID); err != nil {
+		t.Fatalf("StartVM runc: %v", err)
+	}
+	netDrv.mu.Lock()
+	teardownsAfterRunc := len(netDrv.teardowns)
+	netDrv.mu.Unlock()
+	if teardownsAfterRunc != 2 {
+		t.Fatalf("runc StartVM triggered netns teardown (%d != 2)", teardownsAfterRunc)
+	}
+}
+
+func TestStartVM_KataNetNSRebuildUpdatesIPAndDNS(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store := newMockStore()
+	rt := newMockRuntime()
+	dns := newMockDNS()
+	netDrv := &recordingNetwork{
+		setupFn: func(id string, seq int, _ domain.SetupConfig) *domain.NetworkInfo {
+			return &domain.NetworkInfo{
+				IP:        fmt.Sprintf("10.88.0.%d", 10+seq),
+				Gateway:   "10.88.0.1",
+				NetNSPath: fmt.Sprintf("/tmp/netns/%s-%d", id, seq),
+			}
+		},
+	}
+
+	svc := app.NewVMService(store, rt, netDrv, app.WithDNS(dns))
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:    "kata-ip-change",
+		Runtime: "io.containerd.kata.v2",
+	})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+	if vm.IP != "10.88.0.10" {
+		t.Fatalf("initial IP = %q, want 10.88.0.10", vm.IP)
+	}
+
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatalf("StartVM: %v", err)
+	}
+
+	got, err := store.Get(ctx, vm.ID)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if got.IP != "10.88.0.11" {
+		t.Fatalf("updated store IP = %q, want 10.88.0.11", got.IP)
+	}
+	if wantNetNS := fmt.Sprintf("/tmp/netns/%s-1", vm.ID); got.NetNSPath != wantNetNS {
+		t.Fatalf("updated store NetNSPath = %q, want %q", got.NetNSPath, wantNetNS)
+	}
+	if dns.records[vm.Name] != "10.88.0.11" {
+		t.Fatalf("dns record = %q, want 10.88.0.11", dns.records[vm.Name])
+	}
+}
+
+func TestDetachDrive_StopsLingeringTaskAndRollsBackOnError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store := newMockStore()
+	driveStore := newMockDriveStore()
+	storage := newMockStorage()
+	rt := newMockRuntime()
+
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{},
+		app.WithStorage(driveStore, storage),
+	)
+
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "detach-vm"})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+	d, err := svc.CreateDrive(ctx, domain.CreateDriveParams{
+		Name:      "data-vol",
+		Size:      "1G",
+		MountPath: "/data",
+	})
+	if err != nil {
+		t.Fatalf("CreateDrive: %v", err)
+	}
+	if err := svc.AttachDrive(ctx, d.ID, vm.ID); err != nil {
+		t.Fatalf("AttachDrive: %v", err)
+	}
+
+	rt.mu.Lock()
+	rt.opOrder = nil
+	rt.mu.Unlock()
+
+	if err := svc.DetachDrive(ctx, d.ID); err != nil {
+		t.Fatalf("DetachDrive: %v", err)
+	}
+	rt.mu.Lock()
+	ops := append([]string(nil), rt.opOrder...)
+	rt.mu.Unlock()
+	if len(ops) != 3 || ops[0] != "stop" || ops[1] != "delete" || ops[2] != "create" {
+		t.Fatalf("DetachDrive lifecycle order = %v, want [stop delete create]", ops)
+	}
+
+	// Re-attach and verify DetachDrive rolls back AttachDrive if recreateContainer fails.
+	if err := svc.AttachDrive(ctx, d.ID, vm.ID); err != nil {
+		t.Fatalf("re-AttachDrive: %v", err)
+	}
+	rt.mu.Lock()
+	rt.createErr = errors.New("boom create")
+	rt.mu.Unlock()
+
+	if err := svc.DetachDrive(ctx, d.ID); err == nil {
+		t.Fatal("expected DetachDrive error when recreate fails")
+	}
+	gotDrive, err := driveStore.GetDrive(ctx, d.ID)
+	if err != nil {
+		t.Fatalf("GetDrive: %v", err)
+	}
+	if gotDrive.VMID != vm.ID {
+		t.Fatalf("drive VMID after rollback = %q, want %q", gotDrive.VMID, vm.ID)
 	}
 }
