@@ -540,6 +540,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, version)
+	httpapi.RegisterAuthInfo(mux, policyFn)
 	var goCacheHandler http.Handler
 	if goCache != nil {
 		goCacheHandler = goCache

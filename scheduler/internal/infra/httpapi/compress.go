@@ -91,7 +91,7 @@ func serveGzipped(w http.ResponseWriter, r *http.Request, name string, z []byte)
 // (/v1/changes), a forwarded peer answer (the peer compresses its own), a followed log (a follow query) and everything outside /v1/ is left alone.
 func gzipJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1/changes" || strings.HasPrefix(r.URL.Path, "/v1/peers/") || r.URL.Query().Has("follow") || !acceptsGzip(r) {
+		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1/changes" || strings.HasPrefix(r.URL.Path, "/v1/peers/") || r.URL.Query().Has("follow") || r.Header.Get("Upgrade") != "" || !acceptsGzip(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

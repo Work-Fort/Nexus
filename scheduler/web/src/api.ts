@@ -1289,6 +1289,14 @@ export interface HostTelemetry {
   filesystems: FilesystemTelemetry[];
 }
 
+export interface AuthMe {
+  authenticated: boolean;
+  subject?: string;
+  email?: string;
+  can_console: boolean;
+  is_admin: boolean;
+}
+
 export interface ClusterStateSnapshot {
   nodes?: ClusterNodeRecord[];
   vms?: { id: string; node_id: string; name: string; state: string; ip?: string; network_id?: string }[];
@@ -1399,4 +1407,5 @@ export const api = {
   deleteNetwork: (id: string) => call<unknown>("DELETE", `/v1/networks/${encodeURIComponent(id)}`),
   resetNetwork: () => call<unknown>("POST", "/v1/network/reset"),
   vpnStatus: () => call<VPNStatusItem>("GET", "/v1/vpn/status"),
+  authMe: () => call<AuthMe>("GET", "/v1/auth/me", undefined, undefined, true),
 };

@@ -14,6 +14,7 @@ import {
 import { readOnly } from "./store";
 import { Empty, Icons, PageHead, Panel } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
+import { VMConsoleModal } from "./VMConsoleModal";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
@@ -44,6 +45,8 @@ export function ClusterVMs() {
   const [drives, setDrives] = createSignal<DriveItem[] | null>(null);
   const [networks, setNetworks] = createSignal<VirtualNetworkItem[]>([]);
   const [vmsDisabled, setVmsDisabled] = createSignal(false);
+  const [canConsole, setCanConsole] = createSignal(false);
+  const [consoleVM, setConsoleVM] = createSignal<VMItem | null>(null);
   const [busyAction, setBusyAction] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<{ kind: "info" | "error"; text: string } | null>(null);
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -80,7 +83,7 @@ export function ClusterVMs() {
 
   let vmEndpointsMissing = false;
   const load = async () => {
-    const [nodeRes, consRes, stateRes, nfsRes, vmsRes, drivesRes, netsRes] = await Promise.allSettled([
+    const [nodeRes, consRes, stateRes, nfsRes, vmsRes, drivesRes, netsRes, authRes] = await Promise.allSettled([
       api.nodeStatus(),
       api.consensus(),
       api.clusterState(),
@@ -88,6 +91,7 @@ export function ClusterVMs() {
       vmEndpointsMissing ? Promise.resolve([] as VMItem[]) : api.vms(),
       vmEndpointsMissing ? Promise.resolve([] as DriveItem[]) : api.drives(),
       vmEndpointsMissing ? Promise.resolve([] as VirtualNetworkItem[]) : api.networks(),
+      api.authMe(),
     ]);
 
     if (
@@ -147,6 +151,16 @@ export function ClusterVMs() {
 
     if (netsRes.status === "fulfilled") {
       setNetworks(netsRes.value ?? []);
+    }
+
+    if (authRes.status === "fulfilled") {
+      setCanConsole(Boolean(authRes.value?.can_console));
+    } else if (authRes.reason instanceof ApiError) {
+      if (authRes.reason.status === 404 || authRes.reason.status === 501) {
+        setCanConsole(true);
+      } else if (authRes.reason.status === 401 || authRes.reason.status === 403) {
+        setCanConsole(false);
+      }
     }
 
     if (snapVMID()) {
@@ -624,6 +638,16 @@ export function ClusterVMs() {
                                     >
                                       Stop
                                     </void-button>
+                                    <Show when={!readOnly() && canConsole()}>
+                                      <void-button
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={busyAction() !== null}
+                                        on:void-click={() => setConsoleVM(vm)}
+                                      >
+                                        Console
+                                      </void-button>
+                                    </Show>
                                   </Show>
                                   <void-button size="sm" on:void-click={() => void openSnapshots(vm.id)}>
                                     Snapshots
@@ -989,6 +1013,10 @@ export function ClusterVMs() {
           </Panel>
         </void-tabs-content>
       </void-tabs>
+
+      <Show when={consoleVM()}>
+        {(vm) => <VMConsoleModal vm={vm()} onClose={() => setConsoleVM(null)} />}
+      </Show>
     </>
   );
 }
