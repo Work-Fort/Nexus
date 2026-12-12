@@ -147,13 +147,22 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
   const [loaded, setLoaded] = createSignal(false);
   const [loadError, setLoadError] = createSignal<string | null>(null);
 
+  let vmEndpointMissing = false;
   const load = async () => {
     const [peersRes, selfTelemRes, selfQueueRes, selfVMsRes] = await Promise.allSettled([
       api.peers(),
       api.ownTelemetry(),
       api.ownQueue(),
-      api.ownVMs(),
+      vmEndpointMissing ? Promise.resolve([] as VMItem[]) : api.ownVMs(),
     ]);
+    if (
+      !vmEndpointMissing &&
+      selfVMsRes.status === "rejected" &&
+      selfVMsRes.reason instanceof ApiError &&
+      (selfVMsRes.reason.status === 404 || selfVMsRes.reason.status === 501)
+    ) {
+      vmEndpointMissing = true;
+    }
 
     if (
       peersRes.status === "rejected" &&
@@ -220,7 +229,7 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
           const [tRes, qRes, vRes] = await Promise.allSettled([
             api.peerTelemetry(p.name),
             api.peerQueue(p.name),
-            api.peerVMs(p.name),
+            vmEndpointMissing ? Promise.resolve([] as VMItem[]) : api.peerVMs(p.name),
           ]);
           return buildNodeSnapshot(
             p.name,

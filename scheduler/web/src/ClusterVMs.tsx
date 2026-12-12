@@ -78,16 +78,27 @@ export function ClusterVMs() {
   const [cloneSource, setCloneSource] = createSignal<string | null>(null);
   const [cloneName, setCloneName] = createSignal("");
 
+  let vmEndpointsMissing = false;
   const load = async () => {
     const [nodeRes, consRes, stateRes, nfsRes, vmsRes, drivesRes, netsRes] = await Promise.allSettled([
       api.nodeStatus(),
       api.consensus(),
       api.clusterState(),
       api.nfsStatus(),
-      api.vms(),
-      api.drives(),
-      api.networks(),
+      vmEndpointsMissing ? Promise.resolve([] as VMItem[]) : api.vms(),
+      vmEndpointsMissing ? Promise.resolve([] as DriveItem[]) : api.drives(),
+      vmEndpointsMissing ? Promise.resolve([] as VirtualNetworkItem[]) : api.networks(),
     ]);
+
+    if (
+      !vmEndpointsMissing &&
+      vmsRes.status === "rejected" &&
+      isOptionalEndpointMissing(vmsRes.reason) &&
+      drivesRes.status === "rejected" &&
+      isOptionalEndpointMissing(drivesRes.reason)
+    ) {
+      vmEndpointsMissing = true;
+    }
 
     if (nodeRes.status === "fulfilled") {
       setNode(nodeRes.value);

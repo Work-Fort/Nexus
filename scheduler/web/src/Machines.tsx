@@ -82,7 +82,7 @@ export function Machines() {
     <>
       <PageHead crumb="Machines" title="Machines">
         <span class="ls-muted ls-small" data-field="machines-note">
-          Read through this daemon: <span class="ls-mono">{location.host}</span>
+          Read through this daemon: <span class="ls-mono">{peers()?.self || location.host}</span>
         </span>
       </PageHead>
       <Show

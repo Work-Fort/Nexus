@@ -571,6 +571,22 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
     await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
     await expect(page.locator('[data-card="unified-memory"]')).toContainText("384 GiB across 2/2 nodes");
 
+    // 6. Cluster sub-tabs stay on a single horizontally scrollable row at 393px and Machines shows peer self name.
+    const tabsMetrics = await page.evaluate(() => {
+      const list = document.querySelector("void-tabs-list");
+      return {
+        height: list?.getBoundingClientRect().height ?? 999,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      };
+    });
+    expect(tabsMetrics.height).toBeLessThanOrEqual(52);
+    expect(tabsMetrics.scrollWidth).toBeLessThanOrEqual(tabsMetrics.innerWidth + 1);
+
+    await page.locator('a[data-action="machines"]').click();
+    await expect(page.locator('[data-field="machines-note"]')).toContainText("primary-node");
+    await expect(page.locator('[data-field="machines-note"]')).not.toContainText("127.0.0.1");
+
     await ctx.close();
   } finally {
     await srv.close();

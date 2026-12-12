@@ -1151,23 +1151,6 @@ void-button[data-action="priority"] {
   .ls-brand span {
     display: none;
   }
-
-  void-tabs-list {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-
-  void-tabs-list::-webkit-scrollbar {
-    display: none;
-  }
-
-  void-tabs-trigger {
-    flex: 0 0 auto;
-    white-space: nowrap;
-  }
 }
 
 @media (max-width: 760px) {
@@ -2357,6 +2340,25 @@ void-tabs-list {
   flex-wrap: wrap;
   gap: var(--void-space-1);
   max-width: 100%;
+}
+
+@media (max-width: 760px) {
+  void-tabs-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  void-tabs-list::-webkit-scrollbar {
+    display: none;
+  }
+
+  void-tabs-trigger {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
 }
 
 void-table.ls-scroll {
