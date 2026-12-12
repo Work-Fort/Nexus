@@ -125,6 +125,7 @@ func runDaemon(schedulerListen string) error {
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
 				vmRT.svc.SetPolicyProvider(fn)
 			},
+			ContainerdRuntime: vmRT.runtime,
 		}
 		err = sched.RunDaemonWithOptions(ctx, opts)
 		shutdownCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -166,6 +167,7 @@ func reexecSelf() error {
 type vmRuntimeHandle struct {
 	svc           *app.VMService
 	health        *app.HealthService
+	runtime       *ctrd.Runtime
 	monitorCancel context.CancelFunc
 	cleanups      []func()
 }
@@ -495,6 +497,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	h.cleanups = append(h.cleanups, monitorCancel)
 	h.svc = svc
 	h.health = health
+	h.runtime = runtime
 	ok = true
 	return h, nil
 }

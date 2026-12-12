@@ -88,20 +88,118 @@ func (r *Runtime) nsCtx(ctx context.Context) context.Context {
 	return namespaces.WithNamespace(ctx, r.namespace)
 }
 
+// ImageRecord describes an image stored in containerd's configured namespace.
+type ImageRecord struct {
+	Ref       string
+	ID        string
+	SizeBytes int64
+	CreatedAt time.Time
+}
+
+func classifyPullError(namespace, image string, err error) error {
+	if err == nil {
+		return nil
+	}
+	lower := strings.ToLower(err.Error())
+	if errdefs.IsNotFound(err) ||
+		errdefs.IsInvalidArgument(err) ||
+		errdefs.IsFailedPrecondition(err) ||
+		strings.HasPrefix(image, "localhost/") ||
+		strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "manifest unknown") ||
+		strings.Contains(lower, "name unknown") ||
+		strings.Contains(lower, "invalid reference") ||
+		strings.Contains(lower, "pull access denied") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "401") ||
+		strings.Contains(lower, "403") ||
+		strings.Contains(lower, "404") {
+		return fmt.Errorf("pull image %s (not present in containerd namespace %q): %v: %w", image, namespace, err, domain.ErrValidation)
+	}
+	return fmt.Errorf("pull image %s: %v: %w", image, err, domain.ErrUnavailable)
+}
+
+func imageRecordFromClient(ctx context.Context, img client.Image) ImageRecord {
+	size, _ := img.Size(ctx)
+	var id string
+	if d := img.Target().Digest; d != "" {
+		id = d.String()
+	}
+	var createdAt time.Time
+	if meta := img.Metadata(); !meta.CreatedAt.IsZero() {
+		createdAt = meta.CreatedAt.UTC()
+	}
+	return ImageRecord{
+		Ref:       img.Name(),
+		ID:        id,
+		SizeBytes: size,
+		CreatedAt: createdAt,
+	}
+}
+
 // pullImage ensures the image is available and unpacked locally. It checks the
-// local content store first (fast path for images already pulled by
-// DetectDistro), and falls back to a full Pull if the image is missing or not
-// yet unpacked into the snapshotter (e.g. after ImportImage).
+// local content store first (fast path for images already pulled or imported),
+// unpacks if needed, and falls back to a full Pull if the image is absent.
 func (r *Runtime) pullImage(ctx context.Context, image string) (client.Image, error) {
 	if img, err := r.client.GetImage(ctx, image); err == nil {
 		if ok, _ := img.IsUnpacked(ctx, r.snapshotter); ok {
 			return img, nil
 		}
+		if err := img.Unpack(ctx, r.snapshotter); err == nil {
+			return img, nil
+		}
 	}
-	return r.client.Pull(ctx, image,
+	img, err := r.client.Pull(ctx, image,
 		client.WithPullUnpack,
 		client.WithPullSnapshotter(r.snapshotter),
 	)
+	if err != nil {
+		return nil, classifyPullError(r.namespace, image, err)
+	}
+	return img, nil
+}
+
+// ListImages returns all images present in containerd's configured namespace, sorted by ref.
+func (r *Runtime) ListImages(ctx context.Context) ([]ImageRecord, error) {
+	ctx = r.nsCtx(ctx)
+	imgs, err := r.client.ListImages(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list images: %w", err)
+	}
+	out := make([]ImageRecord, 0, len(imgs))
+	for _, img := range imgs {
+		out = append(out, imageRecordFromClient(ctx, img))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Ref < out[j].Ref
+	})
+	return out, nil
+}
+
+// InspectImage looks up ref in containerd's configured namespace.
+func (r *Runtime) InspectImage(ctx context.Context, ref string) (ImageRecord, bool, error) {
+	ctx = r.nsCtx(ctx)
+	img, err := r.client.GetImage(ctx, ref)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return ImageRecord{}, false, nil
+		}
+		return ImageRecord{}, false, fmt.Errorf("inspect image %s: %w", ref, err)
+	}
+	return imageRecordFromClient(ctx, img), true, nil
+}
+
+// PullImage pulls and unpacks ref into containerd's configured namespace.
+func (r *Runtime) PullImage(ctx context.Context, ref string) (ImageRecord, error) {
+	ctx = r.nsCtx(ctx)
+	img, err := r.client.Pull(ctx, ref,
+		client.WithPullUnpack,
+		client.WithPullSnapshotter(r.snapshotter),
+	)
+	if err != nil {
+		return ImageRecord{}, classifyPullError(r.namespace, ref, err)
+	}
+	return imageRecordFromClient(ctx, img), nil
 }
 
 // Create pulls the given image (if not already present) and creates a
@@ -121,7 +219,7 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 
 	img, err := r.pullImage(ctx, image)
 	if err != nil {
-		return fmt.Errorf("pull image %s: %w", image, err)
+		return err
 	}
 
 	imgSpec, err := img.Spec(ctx)
@@ -783,6 +881,9 @@ func (r *Runtime) ExportImage(ctx context.Context, imageRef string, w io.Writer)
 	imgSvc := r.client.ImageService()
 	img, err := r.client.GetImage(ctx, imageRef)
 	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return fmt.Errorf("image %s: %w", imageRef, domain.ErrNotFound)
+		}
 		return fmt.Errorf("get image %s: %w", imageRef, err)
 	}
 

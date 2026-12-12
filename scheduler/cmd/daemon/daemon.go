@@ -75,6 +75,7 @@ type Options struct {
 	OnPeerPoolReady       func(pool *transport.EndpointPool)
 	OnPeerTransportReady  func(rt http.RoundTripper)
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
+	ContainerdRuntime     *ctrd.Runtime
 }
 
 func logger(level string) *slog.Logger {
@@ -317,13 +318,18 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	var imgMgr domain.ImageManager
 	if cfg.Machine.Kind != "fake" {
 		inv = inventory.NewHostProbe()
-		imgMgr = images.NewPodman("")
 	}
 
 	var ctrdRT *ctrd.Runtime
 	var ctrdAdapter *ctrd.WorkloadAdapter
 	runtimes := []rootdomain.WorkloadRuntime{podman.New()}
-	if cfg.Runner.ContainerSocket != "" || launch == "container" {
+	switch {
+	case opts.ContainerdRuntime != nil:
+		ctrdRT = opts.ContainerdRuntime
+		ctrdAdapter = ctrd.NewWorkloadAdapter(ctrdRT)
+		runtimes = append(runtimes, ctrdAdapter)
+		imgMgr = images.NewContainerd(ctrdRT)
+	case cfg.Runner.ContainerSocket != "" || launch == "container":
 		sock := cfg.Runner.ContainerSocket
 		if sock == "" {
 			sock = "/run/containerd/containerd.sock"
@@ -339,6 +345,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		defer func() { _ = ctrdRT.Close() }()
 		ctrdAdapter = ctrd.NewWorkloadAdapter(ctrdRT)
 		runtimes = append(runtimes, ctrdAdapter)
+		imgMgr = images.NewContainerd(ctrdRT)
+	case cfg.Machine.Kind != "fake":
+		imgMgr = images.NewPodman("")
 	}
 	router := rootdomain.NewRuntimeRouter(inv, runtimes...)
 	if launch == "container" {

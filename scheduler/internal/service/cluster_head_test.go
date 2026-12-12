@@ -564,6 +564,13 @@ func TestDynamicHeadAutoFollowsRaftLeadership(t *testing.T) {
 	if got := f.admitted(); got != "" {
 		t.Fatalf("standby auto-head placed job before leadership: %q", got)
 	}
+	q, err := e.svc.Queue(ctx)
+	if err != nil {
+		t.Fatalf("Queue while standby: %v", err)
+	}
+	if q.Cluster == nil || len(q.Cluster.Members) != 1 || q.Cluster.Members[0].Name != "m1" || !q.Cluster.Members[0].Up {
+		t.Fatalf("expected standby auto-head to poll m1 up=true, got %+v", q.Cluster)
+	}
 
 	// Acquire Raft leadership: dynamic head activates and places the queued build.
 	e.svc.OnRaftLeadershipChange(true)

@@ -71,9 +71,12 @@ func (r *Runner) clusterRun(ctx, work context.Context) {
 	for {
 		if !h.active.Load() {
 			wasActive = false
+			r.clusterLook(ctx)
 			select {
 			case <-ctx.Done():
 				return
+			case <-t.C:
+				continue
 			case <-h.wake:
 				continue
 			}

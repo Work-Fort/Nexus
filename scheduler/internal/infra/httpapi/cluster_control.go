@@ -506,6 +506,8 @@ func controlError(rw http.ResponseWriter, err error) {
 		problem(rw, http.StatusConflict, "already exists", err.Error())
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, rootdomain.ErrNotFound):
 		problem(rw, http.StatusNotFound, "not found", err.Error())
+	case errors.Is(err, rootdomain.ErrUnavailable):
+		problem(rw, http.StatusServiceUnavailable, "service unavailable", err.Error())
 	default:
 		problem(rw, http.StatusInternalServerError, "cluster control call failed", err.Error())
 	}
