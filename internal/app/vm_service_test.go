@@ -241,6 +241,7 @@ type mockRuntime struct {
 	execErr         error
 	detectDistro    string
 	lastMounts      []domain.Mount
+	lastStartMounts []domain.Mount
 	lastHostname    string
 	initScript      string // last InitScriptPath passed to Create
 	lastMemoryBytes int64
@@ -281,9 +282,14 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	return nil
 }
 
-func (m *mockRuntime) Start(_ context.Context, id string, _ ...domain.CreateOpt) error {
+func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateOpt) error {
+	cfg := &domain.CreateConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastStartMounts = cfg.Mounts
 	m.containers[id] = true
 	return nil
 }
@@ -2988,5 +2994,99 @@ func TestVMService_PolicyTimeoutsAndReaper(t *testing.T) {
 	}
 	if _, err := store.Get(context.Background(), vmActive.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("expected vmActive reaped after max_duration, err=%v", err)
+	}
+}
+
+func TestVMService_HostSharesAllowlistAndAutoAttach(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store := newMockStore()
+	rt := newMockRuntime()
+	dns := newMockDNS()
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{},
+		app.WithDNS(dns),
+		app.WithConfig(app.VMServiceConfig{
+			Metrics: app.MetricsConfig{
+				NodeExporterPath: "/usr/bin/node_exporter",
+			},
+			HostShares: []domain.HostShare{
+				{
+					Name:          "ca-bundle",
+					HostPath:      "/etc/ssl/certs/ca-certificates.crt",
+					ContainerPath: "/etc/ssl/certs/ca-certificates.crt",
+					AutoAttach:    true,
+				},
+				{
+					Name:          "workfort-tools",
+					HostPath:      "/srv/workfort-tools",
+					ContainerPath: "/srv/workfort-tools",
+					AutoAttach:    false,
+				},
+				{
+					Name:          "dup-dest",
+					HostPath:      "/srv/other-tools",
+					ContainerPath: "/srv/workfort-tools",
+					AutoAttach:    false,
+				},
+			},
+		}),
+	)
+
+	// 1. Default CreateVM auto-attaches ca-bundle without clobbering node_exporter.
+	vmAuto, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-auto"})
+	if err != nil {
+		t.Fatalf("CreateVM vm-auto: %v", err)
+	}
+	if len(vmAuto.Shares) != 1 || vmAuto.Shares[0] != "ca-bundle" {
+		t.Fatalf("vmAuto.Shares = %v, want [ca-bundle]", vmAuto.Shares)
+	}
+	var gotExporter, gotCA bool
+	for _, m := range rt.lastMounts {
+		switch m.ContainerPath {
+		case "/usr/local/bin/node_exporter":
+			gotExporter = true
+		case "/etc/ssl/certs/ca-certificates.crt":
+			gotCA = m.ReadOnly && m.NoSuid && m.NoDev && m.HostPath == "/etc/ssl/certs/ca-certificates.crt"
+		}
+	}
+	if !gotExporter || !gotCA {
+		t.Fatalf("expected node_exporter (%v) + ro/nosuid/nodev ca-bundle (%v), got mounts: %+v", gotExporter, gotCA, rt.lastMounts)
+	}
+
+	// 2. Explicit share attaches alongside auto_attach and re-attaches on StartVM.
+	vmBoth, err := svc.CreateVM(ctx, domain.CreateVMParams{
+		Name:   "vm-both",
+		Shares: []string{"workfort-tools", "workfort-tools"},
+	})
+	if err != nil {
+		t.Fatalf("CreateVM vm-both: %v", err)
+	}
+	if len(vmBoth.Shares) != 2 || vmBoth.Shares[0] != "ca-bundle" || vmBoth.Shares[1] != "workfort-tools" {
+		t.Fatalf("vmBoth.Shares = %v, want [ca-bundle workfort-tools]", vmBoth.Shares)
+	}
+	if err := svc.StartVM(ctx, vmBoth.ID); err != nil {
+		t.Fatalf("StartVM vmBoth: %v", err)
+	}
+	var startedTools bool
+	for _, m := range rt.lastStartMounts {
+		if m.ContainerPath == "/srv/workfort-tools" && m.HostPath == "/srv/workfort-tools" && m.ReadOnly && m.NoSuid && m.NoDev {
+			startedTools = true
+		}
+	}
+	if !startedTools {
+		t.Fatalf("StartVM missing ro/nosuid/nodev workfort-tools mount: %+v", rt.lastStartMounts)
+	}
+
+	// 3. Unknown share name or raw host path must fail validation.
+	for _, bad := range []string{"unknown-share", "/etc/shadow"} {
+		if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-bad", Shares: []string{bad}}); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("CreateVM(share=%q) err = %v, want ErrValidation", bad, err)
+		}
+	}
+
+	// 4. ContainerPath collision must fail validation.
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm-dup", Shares: []string{"workfort-tools", "dup-dest"}}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("CreateVM(colliding shares) err = %v, want ErrValidation", err)
 	}
 }

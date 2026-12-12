@@ -213,6 +213,8 @@ type Mount struct {
 	HostPath      string
 	ContainerPath string
 	ReadOnly      bool
+	NoSuid        bool
+	NoDev         bool
 }
 
 // TmpfsMount describes an in-memory tmpfs mount inside the container.
@@ -221,10 +223,10 @@ type TmpfsMount struct {
 	SizeBytes     int64
 }
 
-// WithMounts adds bind mounts to the container spec.
+// WithMounts appends bind mounts to the container spec.
 func WithMounts(mounts []Mount) CreateOpt {
 	return func(c *CreateConfig) {
-		c.Mounts = mounts
+		c.Mounts = append(c.Mounts, mounts...)
 	}
 }
 

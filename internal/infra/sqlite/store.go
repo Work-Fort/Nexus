@@ -149,10 +149,15 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	}); err != nil {
 		return err
 	}
-	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 {
+	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 || len(vm.Shares) > 0 {
+		sharesJSON := ""
+		if len(vm.Shares) > 0 {
+			b, _ := json.Marshal(vm.Shares)
+			sharesJSON = string(b)
+		}
 		if _, err := s.db.ExecContext(ctx,
-			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ?, idle_timeout_sec = ?, max_duration_sec = ? WHERE id = ?`,
-			vm.Owner, vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec, vm.ID); err != nil {
+			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ?, idle_timeout_sec = ?, max_duration_sec = ?, shares = ? WHERE id = ?`,
+			vm.Owner, vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec, sharesJSON, vm.ID); err != nil {
 			return fmt.Errorf("update vm resource metadata: %w", err)
 		}
 	}
@@ -638,8 +643,12 @@ func (s *Store) Resolve(ctx context.Context, ref string) (*domain.VM, error) {
 }
 
 func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
-	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec FROM vms WHERE id = ?`, vm.ID).
-		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec)
+	var sharesJSON string
+	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec, shares FROM vms WHERE id = ?`, vm.ID).
+		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &sharesJSON)
+	if sharesJSON != "" && sharesJSON != "[]" {
+		_ = json.Unmarshal([]byte(sharesJSON), &vm.Shares)
+	}
 }
 
 func (s *Store) loadDriveOwner(ctx context.Context, d *domain.Drive) {

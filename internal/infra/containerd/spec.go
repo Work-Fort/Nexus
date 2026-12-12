@@ -92,15 +92,11 @@ func buildSpecOpts(imgCfg ocispec.ImageConfig, image string, createCfg domain.Cr
 	if len(createCfg.Mounts) > 0 {
 		ociMounts := make([]specs.Mount, 0, len(createCfg.Mounts))
 		for _, m := range createCfg.Mounts {
-			mode := "rw"
-			if m.ReadOnly {
-				mode = "ro"
-			}
 			ociMounts = append(ociMounts, specs.Mount{
 				Destination: m.ContainerPath,
 				Type:        "bind",
 				Source:      m.HostPath,
-				Options:     []string{"rbind", mode},
+				Options:     bindMountOptions(m),
 			})
 		}
 		specOpts = append(specOpts, oci.WithMounts(ociMounts))
@@ -370,17 +366,28 @@ func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 		})
 	}
 	for _, m := range cfg.Mounts {
-		mode := "rw"
-		if m.ReadOnly {
-			mode = "ro"
-		}
 		spec.Mounts = upsertBindMount(spec.Mounts, specs.Mount{
 			Destination: m.ContainerPath,
 			Type:        "bind",
 			Source:      m.HostPath,
-			Options:     []string{"rbind", mode},
+			Options:     bindMountOptions(m),
 		})
 	}
+}
+
+func bindMountOptions(m domain.Mount) []string {
+	mode := "rw"
+	if m.ReadOnly {
+		mode = "ro"
+	}
+	opts := []string{"rbind", mode}
+	if m.NoSuid {
+		opts = append(opts, "nosuid")
+	}
+	if m.NoDev {
+		opts = append(opts, "nodev")
+	}
+	return opts
 }
 
 func upsertBindMount(mounts []specs.Mount, m specs.Mount) []specs.Mount {

@@ -172,11 +172,13 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 				}
 				return rules[i].ID < rules[j].ID
 			})
-			for _, r := range rules {
+			compiledRules := make([]CompiledRule, len(rules))
+			for i, r := range rules {
 				compiled, err := compileFirewallRule(np, r, byID, byName)
 				if err != nil {
 					return nil, err
 				}
+				compiledRules[i] = compiled
 				plan.ForwardRules = append(plan.ForwardRules, compiled)
 			}
 
@@ -217,6 +219,34 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 					CompiledRule{Chain: "input", Comment: "sandbox-dns-udp:" + np.ID, InIface: np.BridgeName, Protocol: "udp", Port: 53, Verdict: VerdictAccept},
 					CompiledRule{Chain: "input", Comment: "sandbox-dns-tcp:" + np.ID, InIface: np.BridgeName, Protocol: "tcp", Port: 53, Verdict: VerdictAccept},
 					CompiledRule{Chain: "input", Comment: "sandbox-dhcp:" + np.ID, InIface: np.BridgeName, Protocol: "udp", Port: 67, Verdict: VerdictAccept},
+				)
+				// Project explicit non-wildcard IPv4 egress rules onto the host input chain so
+				// sandboxed VMs can reach explicitly allowlisted same-host endpoints (e.g. inference).
+				for i, r := range rules {
+					if r.Direction != domain.FirewallDirectionEgress || strings.TrimSpace(r.TargetNetID) != "" {
+						continue
+					}
+					rawCIDR := strings.TrimSpace(r.CIDR)
+					if rawCIDR == "" {
+						continue
+					}
+					p, err := netip.ParsePrefix(rawCIDR)
+					if err != nil || !p.Addr().Is4() || p.Bits() == 0 {
+						continue
+					}
+					compiled := compiledRules[i]
+					plan.InputRules = append(plan.InputRules, CompiledRule{
+						Chain:    "input",
+						Comment:  fmt.Sprintf("sandbox-host-rule:%s:%s", np.ID, r.ID),
+						InIface:  np.BridgeName,
+						DstCIDR:  compiled.DstCIDR,
+						Protocol: compiled.Protocol,
+						Port:     compiled.Port,
+						PortEnd:  compiled.PortEnd,
+						Verdict:  compiled.Verdict,
+					})
+				}
+				plan.InputRules = append(plan.InputRules,
 					CompiledRule{Chain: "input", Comment: "sandbox-deny-host-input:" + np.ID, InIface: np.BridgeName, Verdict: VerdictDrop},
 				)
 

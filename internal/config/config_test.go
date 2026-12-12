@@ -87,3 +87,36 @@ func TestLoadConfigMissingFile(t *testing.T) {
 		t.Errorf("DefaultListenAddr = %q, want 127.0.0.1:8377", got)
 	}
 }
+
+func TestGetHostShares(t *testing.T) {
+	clearEnv(t)
+	loadVM(t, `
+host_shares:
+  - name: ca-bundle
+    host_path: /etc/ssl/certs/custom-root-ca.crt
+    container_path: /etc/ssl/certs/custom-root-ca.crt
+    auto_attach: true
+  - name: workfort-tools
+    host-path: /srv/workfort-tools
+    container-path: /srv/workfort-tools
+    auto-attach: false
+`)
+	shares, err := GetHostShares()
+	if err != nil {
+		t.Fatalf("GetHostShares: %v", err)
+	}
+	if len(shares) != 2 {
+		t.Fatalf("len(shares) = %d, want 2", len(shares))
+	}
+	if shares[0].Name != "ca-bundle" || shares[0].HostPath != "/etc/ssl/certs/custom-root-ca.crt" || !shares[0].AutoAttach {
+		t.Errorf("unexpected shares[0]: %+v", shares[0])
+	}
+	if shares[1].Name != "workfort-tools" || shares[1].ContainerPath != "/srv/workfort-tools" || shares[1].AutoAttach {
+		t.Errorf("unexpected shares[1]: %+v", shares[1])
+	}
+
+	loadVM(t, "host_shares: invalid-string\n")
+	if _, err := GetHostShares(); err == nil {
+		t.Fatal("expected error for malformed host_shares")
+	}
+}

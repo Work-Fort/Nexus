@@ -7,8 +7,55 @@ package domain
 
 import (
 	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 )
+
+var hostShareNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// HostShare configures an operator-allowlisted read-only host path exposed to VMs by name.
+type HostShare struct {
+	Name          string `json:"name"`
+	HostPath      string `json:"host_path"`
+	ContainerPath string `json:"container_path"`
+	AutoAttach    bool   `json:"auto_attach,omitempty"`
+}
+
+// ValidateHostShare checks that a configured HostShare has a safe name and clean absolute paths.
+func ValidateHostShare(s HostShare) error {
+	name := strings.TrimSpace(s.Name)
+	if !hostShareNameRe.MatchString(name) {
+		return fmt.Errorf("host share name %q must match %s: %w", s.Name, hostShareNameRe.String(), ErrValidation)
+	}
+	if err := validateSharePath("host_path", s.HostPath); err != nil {
+		return err
+	}
+	if err := validateSharePath("container_path", s.ContainerPath); err != nil {
+		return err
+	}
+	cleaned := filepath.Clean(strings.TrimSpace(s.ContainerPath))
+	switch cleaned {
+	case "/", "/etc/resolv.conf", "/nexus-init.sh", "/sys/fs/cgroup":
+		return fmt.Errorf("host share %q container_path %q collides with reserved path: %w", name, cleaned, ErrValidation)
+	}
+	return nil
+}
+
+func validateSharePath(field, raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" || !filepath.IsAbs(p) {
+		return fmt.Errorf("host share %s %q must be an absolute path: %w", field, raw, ErrValidation)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return fmt.Errorf("host share %s %q must not contain '..': %w", field, raw, ErrValidation)
+		}
+	}
+	return nil
+}
 
 // VMState represents the lifecycle state of a VM.
 type VMState string
@@ -74,6 +121,7 @@ type VM struct {
 	TemplateID      string            // reference to provisioning template
 	ScriptOverride  string            // per-VM script override, empty = use template
 	Env             map[string]string // user-settable environment variables
+	Shares          []string          // allowlisted read-only host share names attached to this VM
 	CreatedAt       time.Time
 	StartedAt       *time.Time
 	StoppedAt       *time.Time
@@ -99,6 +147,7 @@ type CreateVMParams struct {
 	Init            bool              // opt-in init injection
 	TemplateName    string            // optional explicit template, empty = auto-detect
 	Env             map[string]string // user-settable environment variables
+	Shares          []string          // allowlisted read-only host share names to attach
 }
 
 // ExecResult holds the output of a command executed inside a VM.

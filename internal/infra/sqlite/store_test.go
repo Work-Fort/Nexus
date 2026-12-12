@@ -318,6 +318,7 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 		MemoryGiB:       16,
 		IdleTimeoutSec:  900,
 		MaxDurationSec:  3600,
+		Shares:          []string{"ca-bundle", "workfort-tools"},
 		RestartPolicy:   domain.RestartPolicyNone,
 		RestartStrategy: domain.RestartStrategyBackoff,
 		CreatedAt:       now,
@@ -330,7 +331,7 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get VM: %v", err)
 	}
-	if gotVM.Owner != "agent-builder" || gotVM.Cores != 8 || gotVM.MemoryGiB != 16 || gotVM.IdleTimeoutSec != 900 || gotVM.MaxDurationSec != 3600 {
+	if gotVM.Owner != "agent-builder" || gotVM.Cores != 8 || gotVM.MemoryGiB != 16 || gotVM.IdleTimeoutSec != 900 || gotVM.MaxDurationSec != 3600 || len(gotVM.Shares) != 2 || gotVM.Shares[0] != "ca-bundle" || gotVM.Shares[1] != "workfort-tools" {
 		t.Fatalf("Get VM resource fields = %+v", gotVM)
 	}
 

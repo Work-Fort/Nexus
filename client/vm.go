@@ -41,6 +41,7 @@ type VM struct {
 	RestartStrategy string            `json:"restart_strategy"`
 	Shell           string            `json:"shell,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
+	Shares          []string          `json:"shares,omitempty"`
 	Init            bool              `json:"init"`
 	TemplateID      string            `json:"template_id,omitempty"`
 	ScriptOverride  string            `json:"script_override,omitempty"`
@@ -67,6 +68,7 @@ type CreateVMParams struct {
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
 	Shell           string            `json:"shell,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
+	Shares          []string          `json:"shares,omitempty"`
 	Init            bool              `json:"init,omitempty"`
 	Template        string            `json:"template,omitempty"`
 }

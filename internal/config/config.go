@@ -341,3 +341,100 @@ func GetStringSlice(key string) []string {
 	}
 	return nil
 }
+
+// HostShareConfig declares an operator-allowlisted read-only host path exposed to VMs.
+type HostShareConfig struct {
+	Name          string
+	HostPath      string
+	ContainerPath string
+	AutoAttach    bool
+}
+
+// GetHostShares returns all configured operator-allowlisted host shares from host_shares / host-shares.
+func GetHostShares() ([]HostShareConfig, error) {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+
+	var out []HostShareConfig
+	for _, key := range []string{"host_shares", "host-shares"} {
+		if !kInst.Exists(key) {
+			continue
+		}
+		parsed, err := decodeHostShares(key, kInst.Get(key))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, parsed...)
+	}
+	return out, nil
+}
+
+func decodeHostShares(key string, raw any) ([]HostShareConfig, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if typed, ok := raw.([]HostShareConfig); ok {
+		return append([]HostShareConfig(nil), typed...), nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("config %s must be a list of mappings", key)
+	}
+	out := make([]HostShareConfig, 0, len(items))
+	for i, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("config %s[%d] must be a mapping", key, i)
+		}
+		var sh HostShareConfig
+		if err := assignShareString(m, "name", &sh.Name, key, i); err != nil {
+			return nil, err
+		}
+		if err := assignShareStringAlias(m, "host_path", "host-path", &sh.HostPath, key, i); err != nil {
+			return nil, err
+		}
+		if err := assignShareStringAlias(m, "container_path", "container-path", &sh.ContainerPath, key, i); err != nil {
+			return nil, err
+		}
+		if err := assignShareBoolAlias(m, "auto_attach", "auto-attach", &sh.AutoAttach, key, i); err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	return out, nil
+}
+
+func assignShareString(m map[string]any, field string, dst *string, root string, idx int) error {
+	val, exists := m[field]
+	if !exists || val == nil {
+		return nil
+	}
+	s, ok := val.(string)
+	if !ok {
+		return fmt.Errorf("config %s[%d].%s must be a string", root, idx, field)
+	}
+	*dst = s
+	return nil
+}
+
+func assignShareStringAlias(m map[string]any, snake, kebab string, dst *string, root string, idx int) error {
+	if err := assignShareString(m, snake, dst, root, idx); err != nil {
+		return err
+	}
+	return assignShareString(m, kebab, dst, root, idx)
+}
+
+func assignShareBoolAlias(m map[string]any, snake, kebab string, dst *bool, root string, idx int) error {
+	for _, field := range []string{snake, kebab} {
+		val, exists := m[field]
+		if !exists || val == nil {
+			continue
+		}
+		b, ok := val.(bool)
+		if !ok {
+			return fmt.Errorf("config %s[%d].%s must be a boolean", root, idx, field)
+		}
+		*dst = b
+	}
+	return nil
+}

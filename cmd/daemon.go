@@ -326,11 +326,38 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		}
 	}
 
+	rawShares, err := config.GetHostShares()
+	if err != nil {
+		return nil, fmt.Errorf("load host_shares: %w", err)
+	}
+	hostShares := make([]domain.HostShare, 0, len(rawShares))
+	seenShares := make(map[string]bool, len(rawShares))
+	for _, rs := range rawShares {
+		sh := domain.HostShare{
+			Name:          strings.TrimSpace(rs.Name),
+			HostPath:      strings.TrimSpace(rs.HostPath),
+			ContainerPath: strings.TrimSpace(rs.ContainerPath),
+			AutoAttach:    rs.AutoAttach,
+		}
+		if err := domain.ValidateHostShare(sh); err != nil {
+			return nil, fmt.Errorf("config host_shares: %w", err)
+		}
+		if seenShares[sh.Name] {
+			return nil, fmt.Errorf("config host_shares: duplicate share name %q", sh.Name)
+		}
+		seenShares[sh.Name] = true
+		if _, statErr := os.Stat(sh.HostPath); statErr != nil {
+			log.Warn("host share source path not currently accessible", "share", sh.Name, "host_path", sh.HostPath, "err", statErr)
+		}
+		hostShares = append(hostShares, sh)
+	}
+
 	var svcOpts []func(*app.VMService)
 	svcOpts = append(svcOpts, app.WithConfig(app.VMServiceConfig{
 		DefaultImage:       config.GetString("agent-image"),
 		DefaultRuntime:     config.GetString("runtime"),
 		NetworkAutoMigrate: config.GetBool("network-auto-migrate"),
+		HostShares:         hostShares,
 		Metrics: app.MetricsConfig{
 			NodeExporterPath: nodeExporterPath,
 			ListenPort:       config.GetInt("metrics.listen-port"),

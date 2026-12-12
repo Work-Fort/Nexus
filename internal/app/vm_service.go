@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,7 @@ type VMServiceConfig struct {
 	DefaultRuntime     string
 	NetworkAutoMigrate bool
 	Metrics            MetricsConfig
+	HostShares         []domain.HostShare
 }
 
 // ClusterStateSyncer replicates VM, drive, and virtual network metadata into ClusterFSM across the cluster.
@@ -381,6 +384,12 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	var netSetupOpts []domain.SetupOpt
+	shareNames, shareMounts, err := s.resolveHostShareMounts(params.Shares)
+	if err != nil {
+		return nil, err
+	}
+	vm.Shares = shareNames
+
 	if strings.TrimSpace(params.NetworkID) != "" {
 		if s.netStore == nil {
 			return nil, fmt.Errorf("virtual networks not enabled: %w", domain.ErrValidation)
@@ -439,6 +448,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 				ContainerPath: "/usr/local/bin/node_exporter",
 			},
 		}))
+	}
+	if len(shareMounts) > 0 {
+		createOpts = append(createOpts, domain.WithMounts(shareMounts))
 	}
 
 	// Init injection: detect distro, resolve template, write init script.
@@ -578,6 +590,9 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 				ContainerPath: "/usr/local/bin/node_exporter",
 			},
 		}))
+	}
+	if shareMounts := s.hostShareMountsForVM(vm); len(shareMounts) > 0 {
+		startOpts = append(startOpts, domain.WithMounts(shareMounts))
 	}
 	if len(vm.Env) > 0 {
 		envSlice := make([]string, 0, len(vm.Env))
@@ -897,6 +912,9 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		createOpts = append(createOpts, domain.WithMounts([]domain.Mount{
 			{HostPath: s.config.Metrics.NodeExporterPath, ContainerPath: "/usr/local/bin/node_exporter"},
 		}))
+	}
+	if shareMounts := s.hostShareMountsForVM(vm); len(shareMounts) > 0 {
+		createOpts = append(createOpts, domain.WithMounts(shareMounts))
 	}
 
 	// Init injection — re-resolve for the new image.
@@ -1360,6 +1378,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 			ContainerPath: "/usr/local/bin/node_exporter",
 		})
 	}
+	mounts = append(mounts, s.hostShareMountsForVM(vm)...)
 
 	var deviceInfos []domain.DeviceInfo
 	if s.deviceStore != nil {
@@ -1978,4 +1997,99 @@ func (s *VMService) StartReaper(ctx context.Context, interval time.Duration) {
 func isGPUDevicePath(hostPath string) bool {
 	clean := strings.TrimSpace(hostPath)
 	return strings.HasPrefix(clean, "/dev/kfd") || strings.HasPrefix(clean, "/dev/dri")
+}
+
+func (s *VMService) hostShareAllowlist() map[string]domain.HostShare {
+	byName := make(map[string]domain.HostShare, len(s.config.HostShares))
+	for _, raw := range s.config.HostShares {
+		name := strings.TrimSpace(raw.Name)
+		if name == "" {
+			continue
+		}
+		byName[name] = domain.HostShare{
+			Name:          name,
+			HostPath:      filepath.Clean(strings.TrimSpace(raw.HostPath)),
+			ContainerPath: filepath.Clean(strings.TrimSpace(raw.ContainerPath)),
+			AutoAttach:    raw.AutoAttach,
+		}
+	}
+	return byName
+}
+
+func (s *VMService) resolveHostShareMounts(requested []string) ([]string, []domain.Mount, error) {
+	byName := s.hostShareAllowlist()
+	selected := make(map[string]domain.HostShare)
+
+	for _, sh := range byName {
+		if sh.AutoAttach {
+			selected[sh.Name] = sh
+		}
+	}
+	for _, req := range requested {
+		name := strings.TrimSpace(req)
+		if name == "" {
+			continue
+		}
+		sh, ok := byName[name]
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown host share %q: %w", req, domain.ErrValidation)
+		}
+		selected[sh.Name] = sh
+	}
+	if len(selected) == 0 {
+		return nil, nil, nil
+	}
+
+	names := make([]string, 0, len(selected))
+	for name := range selected {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	byDest := make(map[string]string, len(names))
+	mounts := make([]domain.Mount, 0, len(names))
+	for _, name := range names {
+		sh := selected[name]
+		if prev, dup := byDest[sh.ContainerPath]; dup {
+			return nil, nil, fmt.Errorf("host shares %q and %q share container_path %q: %w", prev, sh.Name, sh.ContainerPath, domain.ErrValidation)
+		}
+		byDest[sh.ContainerPath] = sh.Name
+		mounts = append(mounts, domain.Mount{
+			HostPath:      sh.HostPath,
+			ContainerPath: sh.ContainerPath,
+			ReadOnly:      true,
+			NoSuid:        true,
+			NoDev:         true,
+		})
+	}
+	return names, mounts, nil
+}
+
+func (s *VMService) hostShareMountsForVM(vm *domain.VM) []domain.Mount {
+	if vm == nil || len(vm.Shares) == 0 {
+		return nil
+	}
+	byName := s.hostShareAllowlist()
+	seen := make(map[string]bool, len(vm.Shares))
+	var mounts []domain.Mount
+	for _, raw := range vm.Shares {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		sh, ok := byName[name]
+		if !ok {
+			log.Warn("configured host share not found for vm", "vm", vm.ID, "share", name)
+			continue
+		}
+		mounts = append(mounts, domain.Mount{
+			HostPath:      sh.HostPath,
+			ContainerPath: sh.ContainerPath,
+			ReadOnly:      true,
+			NoSuid:        true,
+			NoDev:         true,
+		})
+	}
+	return mounts
 }

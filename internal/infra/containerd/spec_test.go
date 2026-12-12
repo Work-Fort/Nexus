@@ -34,7 +34,7 @@ func TestBuildSpecOpts_EnforcesClaimsAndOverrides(t *testing.T) {
 		CPUPeriod:   100000,
 		CPUWeight:   250,
 		Mounts: []domain.Mount{
-			{HostPath: "/host/src", ContainerPath: "/work", ReadOnly: true},
+			{HostPath: "/host/src", ContainerPath: "/work", ReadOnly: true, NoSuid: true, NoDev: true},
 			{HostPath: "/host/out", ContainerPath: "/out", ReadOnly: false},
 		},
 		TmpfsMounts: []domain.TmpfsMount{
@@ -85,9 +85,9 @@ func TestBuildSpecOpts_EnforcesClaimsAndOverrides(t *testing.T) {
 	for _, m := range spec.Mounts {
 		switch m.Destination {
 		case "/work":
-			foundRO = m.Type == "bind" && slices.Contains(m.Options, "ro")
+			foundRO = m.Type == "bind" && slices.Equal(m.Options, []string{"rbind", "ro", "nosuid", "nodev"})
 		case "/out":
-			foundRW = m.Type == "bind" && slices.Contains(m.Options, "rw")
+			foundRW = m.Type == "bind" && slices.Equal(m.Options, []string{"rbind", "rw"})
 		case "/build":
 			foundTmpfs = m.Type == "tmpfs" && slices.Contains(m.Options, "size=2147483648")
 		}
@@ -142,6 +142,7 @@ func TestRefreshSpecOnStart(t *testing.T) {
 		InitScriptPath: "/new/init.sh",
 		Mounts: []domain.Mount{
 			{HostPath: "/usr/bin/node_exporter", ContainerPath: "/usr/local/bin/node_exporter", ReadOnly: false},
+			{HostPath: "/etc/ssl/ca.crt", ContainerPath: "/etc/ssl/certs/ca.crt", ReadOnly: true, NoSuid: true, NoDev: true},
 		},
 	})
 
@@ -173,6 +174,9 @@ func TestRefreshSpecOnStart(t *testing.T) {
 	}
 	if got := mountsByDest["/usr/local/bin/node_exporter"].Source; got != "/usr/bin/node_exporter" {
 		t.Errorf("node_exporter Source = %q, want /usr/bin/node_exporter", got)
+	}
+	if ca := mountsByDest["/etc/ssl/certs/ca.crt"]; ca.Source != "/etc/ssl/ca.crt" || !slices.Equal(ca.Options, []string{"rbind", "ro", "nosuid", "nodev"}) {
+		t.Errorf("ca share mount = %+v, want rbind+ro+nosuid+nodev", ca)
 	}
 
 	// HostNetwork strips NetworkNamespace.

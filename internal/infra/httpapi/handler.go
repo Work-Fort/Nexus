@@ -46,6 +46,7 @@ type CreateVMInput struct {
 		Init            bool              `json:"init,omitempty" doc:"Enable init injection"`
 		Template        string            `json:"template,omitempty" doc:"Template name for provisioning"`
 		Env             map[string]string `json:"env,omitempty" doc:"Environment variables"`
+		Shares          []string          `json:"shares,omitempty" doc:"Allowlisted read-only host share names to attach"`
 	}
 }
 
@@ -271,6 +272,7 @@ type vmResponse struct {
 	Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
 	Init            bool              `json:"init" doc:"Whether init injection is enabled"`
 	Env             map[string]string `json:"env,omitempty" doc:"Environment variables"`
+	Shares          []string          `json:"shares,omitempty" doc:"Allowlisted read-only host shares attached"`
 	TemplateID      string            `json:"template_id,omitempty" doc:"Provisioning template ID"`
 	ScriptOverride  string            `json:"script_override,omitempty" doc:"Per-VM script override"`
 	CreatedAt       string            `json:"created_at" doc:"Creation timestamp"`
@@ -394,6 +396,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	r.Shell = vm.Shell
 	r.Init = vm.Init
 	r.Env = vm.Env
+	r.Shares = vm.Shares
 	r.TemplateID = vm.TemplateID
 	r.ScriptOverride = vm.ScriptOverride
 	if vm.DNSConfig != nil {
@@ -606,6 +609,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Init:            input.Body.Init,
 			TemplateName:    input.Body.Template,
 			Env:             input.Body.Env,
+			Shares:          input.Body.Shares,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)

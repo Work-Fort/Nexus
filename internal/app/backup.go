@@ -40,6 +40,7 @@ type ManifestVM struct {
 	Init            bool              `json:"init,omitempty"`
 	NetworkID       string            `json:"network_id,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
+	Shares          []string          `json:"shares,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
 	DNS             *ManifestDNS      `json:"dns,omitempty"`
@@ -112,6 +113,7 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 			Init:            vm.Init,
 			NetworkID:       vm.NetworkID,
 			Env:             vm.Env,
+			Shares:          vm.Shares,
 			RestartPolicy:   string(vm.RestartPolicy),
 			RestartStrategy: string(vm.RestartStrategy),
 		},
@@ -236,6 +238,7 @@ func (s *VMService) exportFromSnapshot(ctx context.Context, vm *domain.VM, snap 
 			Init:            vm.Init,
 			NetworkID:       vm.NetworkID,
 			Env:             vm.Env,
+			Shares:          vm.Shares,
 			RestartPolicy:   string(vm.RestartPolicy),
 			RestartStrategy: string(vm.RestartStrategy),
 		},
@@ -485,6 +488,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Init:            manifest.VM.Init,
 		NetworkID:       manifest.VM.NetworkID,
 		Env:             manifest.VM.Env,
+		Shares:          manifest.VM.Shares,
 		RestartPolicy:   restartPolicy,
 		RestartStrategy: restartStrategy,
 		CreatedAt:       time.Now().UTC(),
@@ -594,6 +598,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		if len(mounts) > 0 {
 			createOpts = append(createOpts, domain.WithMounts(mounts))
 		}
+	}
+	if shareMounts := s.hostShareMountsForVM(vm); len(shareMounts) > 0 {
+		createOpts = append(createOpts, domain.WithMounts(shareMounts))
 	}
 
 	// Wire up devices.

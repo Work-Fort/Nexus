@@ -237,3 +237,83 @@ func TestBuildPlan_SandboxEgressOnly(t *testing.T) {
 		t.Fatal("expected masquerade rule for 10.89.99.0/24")
 	}
 }
+
+func TestBuildPlan_SandboxExplicitHostInputAllowance(t *testing.T) {
+	t.Parallel()
+
+	plan, err := BuildPlan(PolicySpec{
+		Networks: []NetworkPolicy{
+			{
+				ID:         "net-sbx",
+				Name:       "sbx",
+				CIDR:       "10.89.99.0/24",
+				BridgeName: "nxbr_sbx",
+				Isolation:  domain.NetworkIsolationSandbox,
+				FirewallRules: []domain.FirewallRule{
+					{
+						ID:        "allow-infer",
+						Direction: domain.FirewallDirectionEgress,
+						Action:    domain.FirewallActionAllow,
+						Protocol:  domain.FirewallProtocolTCP,
+						Port:      8080,
+						CIDR:      "192.168.241.1/32",
+						Priority:  10,
+					},
+					{
+						ID:        "deny-daemon",
+						Direction: domain.FirewallDirectionEgress,
+						Action:    domain.FirewallActionDeny,
+						Protocol:  domain.FirewallProtocolTCP,
+						Port:      8377,
+						CIDR:      "100.64.0.6/32",
+						Priority:  5,
+					},
+					{
+						ID:        "allow-wildcard-empty",
+						Direction: domain.FirewallDirectionEgress,
+						Action:    domain.FirewallActionAllow,
+						Protocol:  domain.FirewallProtocolTCP,
+						Port:      443,
+						Priority:  1,
+					},
+					{
+						ID:        "allow-wildcard-zero",
+						Direction: domain.FirewallDirectionEgress,
+						Action:    domain.FirewallActionAllow,
+						Protocol:  domain.FirewallProtocolTCP,
+						Port:      443,
+						CIDR:      "0.0.0.0/0",
+						Priority:  2,
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+
+	// Expect: established, dns-udp, dns-tcp, dhcp, deny-daemon (prio 5), allow-infer (prio 10), sandbox-deny-host-input.
+	if len(plan.InputRules) != 7 {
+		t.Fatalf("InputRules len = %d, want 7: %+v", len(plan.InputRules), plan.InputRules)
+	}
+	denyRule := plan.InputRules[4]
+	allowRule := plan.InputRules[5]
+	defaultDrop := plan.InputRules[6]
+
+	if denyRule.Comment != "sandbox-host-rule:net-sbx:deny-daemon" || denyRule.DstCIDR != "100.64.0.6/32" || denyRule.Port != 8377 || denyRule.Verdict != VerdictDrop {
+		t.Fatalf("input[4] unexpected: %+v", denyRule)
+	}
+	if allowRule.Comment != "sandbox-host-rule:net-sbx:allow-infer" || allowRule.DstCIDR != "192.168.241.1/32" || allowRule.Port != 8080 || allowRule.Verdict != VerdictAccept {
+		t.Fatalf("input[5] unexpected: %+v", allowRule)
+	}
+	if defaultDrop.Comment != "sandbox-deny-host-input:net-sbx" || defaultDrop.Verdict != VerdictDrop {
+		t.Fatalf("input[6] unexpected: %+v", defaultDrop)
+	}
+
+	for _, r := range plan.InputRules {
+		if _, err := compileExprs(r); err != nil {
+			t.Fatalf("compileExprs(%q): %v", r.Comment, err)
+		}
+	}
+}

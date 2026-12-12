@@ -114,16 +114,21 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		b, _ := json.Marshal(vm.Env)
 		envJSON = string(b)
 	}
+	sharesJSON := ""
+	if len(vm.Shares) > 0 {
+		b, _ := json.Marshal(vm.Shares)
+		sharesJSON = string(b)
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
 			dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec, restart_policy, restart_strategy, shell,
-			init, template_id, script_override, env)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
+			init, template_id, script_override, env, shares)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
 		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
 		vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
-		vm.Init, templateID, scriptOverride, envJSON,
+		vm.Init, templateID, scriptOverride, envJSON, sharesJSON,
 	)
 	if err != nil {
 		return err
@@ -501,11 +506,11 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 
 const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, started_at, stopped_at,
 	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec,
-	restart_policy, restart_strategy, shell, init, template_id, script_override, env`
+	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib, v.idle_timeout_sec, v.max_duration_sec,
-	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env`
+	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares`
 
 const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
@@ -539,14 +544,14 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	var createdAt time.Time
 	var startedAt, stoppedAt sql.NullTime
 	var dnsServers, dnsSearch, templateID, scriptOverride sql.NullString
-	var envJSON string
+	var envJSON, sharesJSON string
 
 	err := s.Scan(
 		&vm.ID, &vm.NodeID, &vm.Owner, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
 		&startedAt, &stoppedAt, &vm.IP, &vm.Gateway, &vm.NetNSPath, &vm.NetworkID,
 		&dnsServers, &dnsSearch, &vm.RootSize, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
-		&templateID, &scriptOverride, &envJSON,
+		&templateID, &scriptOverride, &envJSON, &sharesJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -578,6 +583,9 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	}
 	if envJSON != "" && envJSON != "{}" {
 		json.Unmarshal([]byte(envJSON), &vm.Env)
+	}
+	if sharesJSON != "" && sharesJSON != "[]" {
+		json.Unmarshal([]byte(sharesJSON), &vm.Shares)
 	}
 	return &vm, nil
 }

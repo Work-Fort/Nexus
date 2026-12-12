@@ -127,6 +127,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&params.RestartPolicy, "restart-policy", "", "Restart policy")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
+	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Allowlisted read-only host share names to attach")
 	return cmd
 }
 
