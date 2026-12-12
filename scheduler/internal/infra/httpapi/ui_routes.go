@@ -18,6 +18,8 @@ type uiManifest struct {
 	Route   string   `json:"route"`
 	Display string   `json:"display,omitempty"`
 	WSPaths []string `json:"ws_paths,omitempty"`
+	Version string   `json:"version,omitempty"`
+	UIHash  string   `json:"ui_hash,omitempty"`
 	Status  string   `json:"status"`
 }
 
@@ -30,27 +32,41 @@ const noUI = `<!doctype html><meta charset="utf-8"><title>nexus</title>
 // rooted at the Vite output directory, and sends / to the page. When fsys has no
 // index.html (a binary built without the ui tag), /ui/health answers 503 and /ui/ says how
 // to build the page.
+func RegisterUI(mux *http.ServeMux, fsys fs.FS, build string) {
+	RegisterUIWithVersion(mux, fsys, build, "")
+}
+
+// RegisterUIWithVersion mounts /ui/health (including version and deterministic ui_hash) and
+// the static file server at /ui/ over fsys.
 //
 // build is the id of this build of the page (see UIBuild). It is written into index.html
 // as <meta name="nexus-ui-build">, so a page knows which build it is, and the queue
 // state carries the same id, so an open page learns when the daemon serves a newer one.
-// index.html is served with "no-cache" (always asked for again) and the files under
-// assets/, whose names carry a hash of their content, as immutable: a reload after a
-// deploy always gets the new bundle.
-func RegisterUI(mux *http.ServeMux, fsys fs.FS, build string) {
+// index.html and unhashed entrypoints (such as remoteEntry.js) are served with "no-cache"
+// (always asked for again) and the files under assets/, whose names carry a hash of their
+// content, as immutable: a reload after a deploy always gets the new bundle.
+func RegisterUIWithVersion(mux *http.ServeMux, fsys fs.FS, build, version string) {
 	built := false
 	if f, err := fsys.Open("index.html"); err == nil {
 		_ = f.Close()
 		built = true
 	}
+	var uiHash string
+	if built {
+		uiHash = UIHash(fsys)
+	}
+	normVersion := strings.TrimSpace(version)
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-cache")
 		m := uiManifest{
 			Name:    "nexus",
 			Label:   "Nexus",
 			Route:   "/nexus",
 			Display: "menu",
 			WSPaths: []string{"/v1/vms/{id}/console"},
+			Version: normVersion,
+			UIHash:  uiHash,
 			Status:  "ok",
 		}
 		if !built {
@@ -100,9 +116,7 @@ func RegisterUI(mux *http.ServeMux, fsys fs.FS, build string) {
 
 var uiBuildRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
 
-// UIBuild is the id of the page's build: the start of a sha256 over the names and the
-// contents of every file under fsys. It is "" when the page is not built in.
-func UIBuild(fsys fs.FS) string {
+func uiContentDigestHex(fsys fs.FS) string {
 	if _, err := fs.Stat(fsys, "index.html"); err != nil {
 		return ""
 	}
@@ -122,7 +136,27 @@ func UIBuild(fsys fs.FS) string {
 	if err != nil {
 		return ""
 	}
-	return hex.EncodeToString(h.Sum(nil))[:12]
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// UIBuild is the id of the page's build: the start of a sha256 over the names and the
+// contents of every file under fsys. It is "" when the page is not built in.
+func UIBuild(fsys fs.FS) string {
+	digest := uiContentDigestHex(fsys)
+	if len(digest) < 12 {
+		return ""
+	}
+	return digest[:12]
+}
+
+// UIHash returns a deterministic 16-hex SHA-256 content digest over built UI files
+// under fsys for Scope / Pylon /ui/health cache-busting and auto-refresh detection.
+func UIHash(fsys fs.FS) string {
+	digest := uiContentDigestHex(fsys)
+	if len(digest) < 16 {
+		return ""
+	}
+	return digest[:16]
 }
 
 // ValidUIBuild reports whether s can be a build id of the page.

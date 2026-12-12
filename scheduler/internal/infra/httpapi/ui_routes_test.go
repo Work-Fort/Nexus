@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -166,5 +167,56 @@ func TestAPIJSONIsGzippedWhenLarge(t *testing.T) {
 		if resp, raw := get(p); resp.Header.Get("Content-Encoding") != "" || len(raw) == 0 {
 			t.Errorf("%s must be sent as it is: %q", p, resp.Header.Get("Content-Encoding"))
 		}
+	}
+}
+
+func TestUIHealthVersionAndHash(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html":     {Data: []byte("<html><head></head>page</html>")},
+		"remoteEntry.js": {Data: []byte("export const x = 1;")},
+		"assets/app.js":  {Data: []byte("console.log('hi')")},
+	}
+	wantHash := httpapi.UIHash(fsys)
+	if len(wantHash) != 16 {
+		t.Fatalf("UIHash len = %d (%q), want 16", len(wantHash), wantHash)
+	}
+
+	mux := http.NewServeMux()
+	httpapi.RegisterUIWithVersion(mux, fsys, httpapi.UIBuild(fsys), "v0.30.6")
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, body := get(t, srv, "/ui/health")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("GET /ui/health status=%d cache-control=%q body=%s", resp.StatusCode, resp.Header.Get("Cache-Control"), body)
+	}
+	var manifest struct {
+		Version string `json:"version"`
+		UIHash  string `json:"ui_hash"`
+		Status  string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(body), &manifest); err != nil {
+		t.Fatalf("decode /ui/health: %v", err)
+	}
+	if manifest.Version != "v0.30.6" || manifest.UIHash != wantHash || manifest.Status != "ok" {
+		t.Fatalf("unexpected /ui/health manifest: %+v (want ui_hash=%q)", manifest, wantHash)
+	}
+
+	reResp, _ := get(t, srv, "/ui/remoteEntry.js")
+	if reResp.StatusCode != http.StatusOK || reResp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("GET /ui/remoteEntry.js status=%d cache-control=%q", reResp.StatusCode, reResp.Header.Get("Cache-Control"))
+	}
+
+	unbuiltMux := http.NewServeMux()
+	httpapi.RegisterUIWithVersion(unbuiltMux, fstest.MapFS{".gitkeep": {}}, "", "v0.30.6")
+	unbuiltSrv := httptest.NewServer(unbuiltMux)
+	defer unbuiltSrv.Close()
+
+	uResp, uBody := get(t, unbuiltSrv, "/ui/health")
+	if uResp.StatusCode != http.StatusServiceUnavailable || uResp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("unbuilt GET /ui/health status=%d cache-control=%q", uResp.StatusCode, uResp.Header.Get("Cache-Control"))
+	}
+	if !strings.Contains(uBody, `"version":"v0.30.6"`) || strings.Contains(uBody, `"ui_hash"`) {
+		t.Fatalf("unexpected unbuilt /ui/health body: %s", uBody)
 	}
 }

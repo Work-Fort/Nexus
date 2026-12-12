@@ -580,9 +580,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		mux.Handle("GET /metrics", meter.Handler(svc))
 	}
 	if uiFS != nil {
-		httpapi.RegisterUI(mux, uiFS, uiBuild)
+		httpapi.RegisterUIWithVersion(mux, uiFS, uiBuild, version)
 	} else {
-		httpapi.RegisterUI(mux, web.Dist, "") // built without the page
+		httpapi.RegisterUIWithVersion(mux, web.Dist, "", version) // built without the page
 	}
 
 	lns, err := listenAll(ctx, cfg.Listen, bindTCP, cfg.ListenWait, time.Second, log)
