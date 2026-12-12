@@ -25,7 +25,7 @@ export default defineConfig({
         },
         "@voidable/ui": {
           singleton: true,
-          requiredVersion: "^0.15.0",
+          requiredVersion: "^0.18.0",
         },
         "@workfort/auth": {
           singleton: true,
