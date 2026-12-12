@@ -69,6 +69,44 @@ export const [seq, setSeq] = createSignal(0);
 export const [now, setNow] = createSignal(Date.now());
 export const [route, setRoute] = createSignal(location.hash);
 
+export interface DeepLinkDetail {
+  rawRoute?: string;
+  serviceRoute?: string;
+  path?: string;
+  search?: string;
+  hash?: string;
+}
+
+function extractSubRoute(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const hashIdx = trimmed.indexOf("#");
+  if (hashIdx >= 0) {
+    return trimmed.slice(hashIdx + 1).split("?")[0];
+  }
+  let p = trimmed.split("?")[0];
+  p = p.replace(/^\/forts\/[^/]+/, "");
+  p = p.replace(/^\/nexus(?=\/|$)/, "");
+  return p;
+}
+
+// normalizeDeepLinkRoute maps Scope's mount options.route or workfort:deep-link event detail
+// (e.g. "/nexus", "/nexus#/jobs", "/nexus/cluster", "#/job/<id>") to a Nexus hash route.
+export function normalizeDeepLinkRoute(input?: DeepLinkDetail | string): string {
+  if (!input) return "#/";
+  let candidate = "";
+  if (typeof input === "string") {
+    candidate = extractSubRoute(input);
+  } else {
+    candidate = extractSubRoute(input.hash || input.serviceRoute || input.path || input.rawRoute || "");
+  }
+  const clean = candidate.replace(/^#+/, "");
+  const sub = clean === "" || clean === "/" ? "" : clean.startsWith("/") ? clean : `/${clean}`;
+  if (sub === "" || sub === "/jobs" || sub === "/queue") return "#/";
+  if (sub.startsWith("/jobs/")) return `#/job/${sub.slice("/jobs/".length)}`;
+  return `#${sub}`;
+}
+
 export function navigate(hash: string) {
   const next = hash.startsWith("#") ? hash : `#${hash}`;
   if (location.hash !== next) {
@@ -224,10 +262,14 @@ export async function retryNow(): Promise<void> {
 // is a long poll that holds one connection (a browser allows six to one address, shared by
 // all its tabs). A tab that is not shown therefore lets go of it, and loads everything again
 // when it is shown, so tabs left open in the background do not use the connections up.
-export function follow() {
+export function follow(initialRoute?: string) {
   const stop = new AbortController();
   let poll: AbortController | null = null;
-  setRoute(location.hash);
+  if (initialRoute) {
+    setRoute(normalizeDeepLinkRoute(initialRoute));
+  } else if (location.hash) {
+    setRoute(location.hash);
+  }
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const shown = () =>
     new Promise<void>((done) => {
@@ -267,13 +309,21 @@ export function follow() {
   })();
   const tick = setInterval(() => setNow(Date.now()), 1000);
   const onHash = () => setRoute(location.hash);
+  const onDeepLink = (e: Event) => {
+    const detail = (e as CustomEvent<DeepLinkDetail | string | undefined>).detail;
+    if (detail !== undefined) {
+      setRoute(normalizeDeepLinkRoute(detail));
+    }
+  };
   window.addEventListener("hashchange", onHash);
   window.addEventListener("popstate", onHash);
+  window.addEventListener("workfort:deep-link", onDeepLink);
   return () => {
     stop.abort();
     clearInterval(tick);
     window.removeEventListener("hashchange", onHash);
     window.removeEventListener("popstate", onHash);
+    window.removeEventListener("workfort:deep-link", onDeepLink);
     document.removeEventListener("visibilitychange", onVisibility);
   };
 }

@@ -3,11 +3,13 @@ import "@voidable/ui";
 import "./app.css";
 import { App } from "./App";
 import { setApiPrefix } from "./machine";
+import { normalizeDeepLinkRoute } from "./store";
 
 export interface MountProps {
   fort?: string;
   apiBase?: string;
   connected?: boolean;
+  route?: string;
 }
 
 const disposers = new WeakMap<HTMLElement, () => void>();
@@ -22,7 +24,8 @@ export function mount(el: HTMLElement, props?: MountProps) {
   } else {
     setApiPrefix("");
   }
-  const dispose = render(() => <App embedded />, el);
+  const initialRoute = props?.route ? normalizeDeepLinkRoute(props.route) : undefined;
+  const dispose = render(() => <App embedded initialRoute={initialRoute} />, el);
   disposers.set(el, dispose);
 }
 

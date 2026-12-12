@@ -50,7 +50,9 @@ function startMockServer(state: MockState): Promise<{ url: string; close: () => 
     const remote = await import("/ui/remoteEntry.js");
     await remote.init({});
     const mod = await (await remote.get("./index"))();
-    mod.mount(document.getElementById("mount-root"), { fort: "default" });
+    const mountOpts = new URLSearchParams(location.search);
+    const route = mountOpts.get("route") ?? undefined;
+    mod.mount(document.getElementById("mount-root"), { fort: "default", ...(route ? { route } : {}) });
   </script>
 </body>
 </html>`);
@@ -586,6 +588,32 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
     await page.locator('a[data-action="machines"]').click();
     await expect(page.locator('[data-field="machines-note"]')).toContainText("primary-node");
     await expect(page.locator('[data-field="machines-note"]')).not.toContainText("127.0.0.1");
+
+    // 7. Scope workfort:deep-link event switches active view without requiring location.hash change,
+    //    and options.route on mount() selects the target view on initial render.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("workfort:deep-link", {
+          detail: { rawRoute: "/nexus#/cluster", serviceRoute: "#/cluster", hash: "#/cluster", path: "/forts/default/nexus" },
+        }),
+      );
+    });
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("workfort:deep-link", {
+          detail: { serviceRoute: "/networks" },
+        }),
+      );
+    });
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Networks & VPN");
+
+    await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus#/cluster")}`);
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+
+    await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus#/jobs")}`);
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("primary-node");
 
     await ctx.close();
   } finally {

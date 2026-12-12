@@ -26,10 +26,10 @@ function setTheme(theme: "dark" | "light") {
 const staleWhat: Record<string, string> = { unit: "the unit file check", engine: "the engine's health", gpu: "the GPU clocks" };
 const ageWords = (s: number) => (s < 120 ? `${s} s` : `${Math.round(s / 60)} min`);
 
-export function App(props: { embedded?: boolean } = {}) {
+export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
   const theme = useTheme();
   onMount(() => {
-    onCleanup(follow());
+    onCleanup(follow(props.initialRoute));
     void loadPeers();
     const t = setInterval(() => void loadPeers(), 15000);
     onCleanup(() => clearInterval(t));
