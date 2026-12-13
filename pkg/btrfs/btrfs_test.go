@@ -232,6 +232,19 @@ func TestDeleteSubvolume(t *testing.T) {
 	}
 }
 
+func TestDeleteSubvolumeTrailingSlash(t *testing.T) {
+	path := filepath.Join(testDir(t), "@slash")
+	if err := CreateSubvolume(path); err != nil {
+		t.Fatalf("CreateSubvolume: %v", err)
+	}
+	if err := DeleteSubvolume(path + "/"); err != nil {
+		t.Fatalf("DeleteSubvolume: %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("subvolume still exists: %v", err)
+	}
+}
+
 func TestDeleteReadOnlySubvolume(t *testing.T) {
 	dir := testDir(t)
 	path := filepath.Join(dir, "@test-delete-ro")
