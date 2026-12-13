@@ -13,7 +13,7 @@ func TestEngineWorkloadSpec(t *testing.T) {
 	set := &EngineSettings{
 		Name:            "llama-server",
 		ContainerModels: "/models",
-		Devices:         []string{"/dev/kfd", "/dev/dri/renderD128:/dev/dri/renderD128:rw"},
+		Devices:         []string{"/dev/kfd", "/dev/dri/renderD128:/dev/dri/renderD128:rw", "nvidia.com/gpu=all"},
 		Publish:         []string{"127.0.0.1:8080:8080"},
 		StopTimeoutS:    30,
 	}
@@ -42,8 +42,11 @@ func TestEngineWorkloadSpec(t *testing.T) {
 	if spec.Mounts[1].Source != "/srv/models/qwen/mmproj.gguf" || spec.Mounts[1].Target != "/extra/mmproj.gguf" {
 		t.Errorf("unexpected extra mount: %+v", spec.Mounts[1])
 	}
-	if len(spec.Devices) != 2 || spec.Devices[1].Permissions != "rw" || !spec.Devices[0].Shared {
-		t.Errorf("unexpected devices: %+v", spec.Devices)
+	if len(spec.Devices) != 3 || spec.Devices[1].Permissions != "rw" || !spec.Devices[0].Shared {
+		t.Fatalf("unexpected devices: %+v", spec.Devices)
+	}
+	if spec.Devices[2].HostPath != "nvidia.com/gpu=all" || spec.Devices[2].ContainerPath != "" || spec.Devices[2].Permissions != "" {
+		t.Errorf("CDI device should not be mangled into container/perms: %+v", spec.Devices[2])
 	}
 }
 

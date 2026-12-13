@@ -56,6 +56,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/workspace"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 	"github.com/Work-Fort/Nexus/scheduler/web"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -491,12 +492,21 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		})
 	}
 
+	machineLabels := cfg.Machine.Labels
+	if inv != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if startupInv, pErr := inv.Probe(probeCtx); pErr == nil && len(startupInv.Labels) > 0 {
+			machineLabels = labels.Merge(startupInv.Labels, cfg.Machine.Labels)
+		}
+		cancel()
+	}
+
 	svc, runner := service.New(service.Config{
 		UIBuild: uiBuild, Exprs: exprs,
 		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
 		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
-		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, MachineName: cfg.Machine.Name, MachineLabels: cfg.Machine.Labels, NoAdoptUnlabeled: !cfg.AdoptsUnlabeled(), BaselineUnmanaged: !cfg.ManagesBaseline(), NoModelServer: cfg.NoModelServer(),
+		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, MachineName: cfg.Machine.Name, MachineLabels: machineLabels, NoAdoptUnlabeled: !cfg.AdoptsUnlabeled(), BaselineUnmanaged: !cfg.ManagesBaseline(), NoModelServer: cfg.NoModelServer(),
 		GPUSettle: cfg.GPUClocks.SettleSeconds,
 		GPUVerify: time.Duration(cfg.GPUClocks.VerifySeconds) * time.Second,
 		Usage: service.UsageConfig{Kinds: cfg.UsageToolKinds(), Location: usageZone(cfg.Usage.Timezone),

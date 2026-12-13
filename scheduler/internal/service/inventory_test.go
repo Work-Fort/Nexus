@@ -12,6 +12,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
@@ -117,5 +118,46 @@ func TestQueueAndSubmit_HostInventory(t *testing.T) {
 	errInvSvc := buildServiceWithInventory(e, fakeInventory{err: errors.New("sysfs read failed")})
 	if _, err := errInvSvc.Validate(ctx, []byte(okJob)); err == nil || !strings.Contains(err.Error(), "host inventory probe failed") {
 		t.Fatalf("expected probe failure error, got %v", err)
+	}
+}
+
+func TestQueueAndClaims_AutoLabelsAndOverride(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.cfg.MachineLabels = map[string]string{
+		"role":       "worker",
+		"gpu.vendor": "custom-nvidia",
+	}
+	ctx := context.Background()
+
+	svc := buildServiceWithInventory(e, fakeInventory{
+		inv: rootdomain.HostInventory{
+			Labels: map[string]string{
+				"gpu":        "true",
+				"gpu.vendor": "nvidia",
+				"gpu.nvidia": "true",
+				"gpu.cuda":   "true",
+				"cdi":        "true",
+			},
+		},
+	})
+
+	q, err := svc.Queue(ctx)
+	if err != nil {
+		t.Fatalf("Queue: %v", err)
+	}
+	if q.Labels["role"] != "worker" || q.Labels["gpu.cuda"] != "true" || q.Labels["gpu.vendor"] != "custom-nvidia" {
+		t.Errorf("unexpected merged Queue labels: %+v", q.Labels)
+	}
+
+	claims, err := svc.Claims(ctx, nil)
+	if err != nil {
+		t.Fatalf("Claims: %v", err)
+	}
+	if claims.Labels["role"] != "worker" || claims.Labels["gpu.cuda"] != "true" || claims.Labels["gpu.vendor"] != "custom-nvidia" {
+		t.Errorf("unexpected merged Claims labels: %+v", claims.Labels)
+	}
+	if err := labels.Set(q.Labels).Validate(); err != nil {
+		t.Fatalf("invalid merged Queue labels: %v", err)
 	}
 }

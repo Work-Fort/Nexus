@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -102,5 +103,120 @@ func TestHostProbeEmptyHost(t *testing.T) {
 	}
 	if len(inv.Capabilities) != 0 {
 		t.Fatalf("expected empty capabilities, got %+v", inv.Capabilities)
+	}
+	if len(inv.Labels) != 0 {
+		t.Fatalf("expected empty labels, got %+v", inv.Labels)
+	}
+}
+
+func TestHostProbeHybridIntelAndNvidiaCDI(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	devRoot := filepath.Join(root, "dev")
+	sysRoot := filepath.Join(root, "sys")
+	cdiDir := filepath.Join(root, "etc", "cdi")
+
+	touchFile(t, filepath.Join(devRoot, "dri", "renderD128"), "")
+	touchFile(t, filepath.Join(devRoot, "nvidiactl"), "")
+	touchFile(t, filepath.Join(devRoot, "nvidia0"), "")
+	touchFile(t, filepath.Join(sysRoot, "class", "drm", "card0", "device", "vendor"), "0x8086\n")
+	touchFile(t, filepath.Join(sysRoot, "class", "drm", "card1", "device", "vendor"), "0x10de\n")
+	touchFile(t, filepath.Join(cdiDir, "nvidia.yaml"), `
+cdiVersion: 0.6.0
+kind: nvidia.com/gpu
+devices:
+  - name: "0"
+  - name: all
+`)
+
+	probe := &HostProbe{
+		DevRoot:     devRoot,
+		SysRoot:     sysRoot,
+		ProcModules: filepath.Join(root, "proc", "modules"),
+		CDIDirs:     []string{cdiDir},
+	}
+	inv, err := probe.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+
+	if inv.Labels["gpu"] != "true" || inv.Labels["gpu.vendor"] != "nvidia" {
+		t.Errorf("unexpected gpu/vendor labels: %+v", inv.Labels)
+	}
+	if inv.Labels["gpu.nvidia"] != "true" || inv.Labels["gpu.cuda"] != "true" || inv.Labels["gpu.nvenc"] != "true" || inv.Labels["gpu.intel"] != "true" {
+		t.Errorf("missing hybrid nvidia/intel labels: %+v", inv.Labels)
+	}
+	if inv.Labels["cdi"] != "true" || inv.Labels["gpu.cdi"] != "true" {
+		t.Errorf("missing cdi labels: %+v", inv.Labels)
+	}
+	if !inv.HasCapability("cdi:nvidia.com/gpu") || !inv.HasCapability("cuda") || !inv.HasCapability("nvenc") {
+		t.Errorf("missing nvidia/cdi capabilities: %+v", inv.Capabilities)
+	}
+
+	var gpuPaths []string
+	for _, d := range inv.Devices[domain.DeviceClassGPU] {
+		gpuPaths = append(gpuPaths, d.Path)
+	}
+	if !slices.Contains(gpuPaths, "nvidia.com/gpu=all") {
+		t.Errorf("expected nvidia.com/gpu=all in %v", gpuPaths)
+	}
+	if slices.Contains(gpuPaths, "nvidia.com/gpu=0") || slices.Contains(gpuPaths, filepath.Join(devRoot, "nvidia0")) {
+		t.Errorf("when CDI =all is present, duplicate nvidia entries should be omitted: %v", gpuPaths)
+	}
+}
+
+func TestHostProbeRawNvidiaWithoutCDI(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	devRoot := filepath.Join(root, "dev")
+	touchFile(t, filepath.Join(devRoot, "nvidiactl"), "")
+	touchFile(t, filepath.Join(devRoot, "nvidia-uvm"), "")
+	touchFile(t, filepath.Join(devRoot, "nvidia0"), "")
+	if err := os.MkdirAll(filepath.Join(devRoot, "nvidia-caps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &HostProbe{
+		DevRoot:     devRoot,
+		SysRoot:     filepath.Join(root, "sys"),
+		ProcModules: filepath.Join(root, "proc", "modules"),
+		CDIDirs:     []string{},
+	}
+	inv, err := probe.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	var gpuPaths []string
+	for _, d := range inv.Devices[domain.DeviceClassGPU] {
+		gpuPaths = append(gpuPaths, d.Path)
+	}
+	if len(gpuPaths) != 3 {
+		t.Fatalf("expected 3 raw nvidia devices (ignoring nvidia-caps dir), got %v", gpuPaths)
+	}
+	if inv.Labels["gpu.vendor"] != "nvidia" || inv.Labels["cdi"] != "" {
+		t.Errorf("unexpected labels: %+v", inv.Labels)
+	}
+}
+
+func TestHostProbeAMDKFDLabels(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	devRoot := filepath.Join(root, "dev")
+	sysRoot := filepath.Join(root, "sys")
+	touchFile(t, filepath.Join(devRoot, "kfd"), "")
+	touchFile(t, filepath.Join(sysRoot, "class", "drm", "card0", "device", "vendor"), "0x1002\n")
+
+	probe := &HostProbe{
+		DevRoot:     devRoot,
+		SysRoot:     sysRoot,
+		ProcModules: filepath.Join(root, "proc", "modules"),
+		CDIDirs:     []string{},
+	}
+	inv, err := probe.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if inv.Labels["gpu"] != "true" || inv.Labels["gpu.vendor"] != "amd" || inv.Labels["gpu.amd"] != "true" || inv.Labels["gpu.rocm"] != "true" {
+		t.Errorf("unexpected AMD labels: %+v", inv.Labels)
 	}
 }

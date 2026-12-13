@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
+	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
 // Setting keys.
@@ -648,6 +649,22 @@ func (s *Service) populateHostInventory(ctx context.Context, q *domain.QueueStat
 			q.HostCapabilities = caps
 		}
 	}
+	if len(inv.Labels) > 0 {
+		q.Labels = labels.Merge(inv.Labels, s.cfg.MachineLabels)
+	}
+}
+
+func (s *Service) effectiveMachineLabels(ctx context.Context) map[string]string {
+	if s.inv == nil {
+		return s.cfg.MachineLabels
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	inv, err := s.inv.Probe(probeCtx)
+	if err != nil || len(inv.Labels) == 0 {
+		return s.cfg.MachineLabels
+	}
+	return labels.Merge(inv.Labels, s.cfg.MachineLabels)
 }
 
 // Submit checks a job document and queues it.

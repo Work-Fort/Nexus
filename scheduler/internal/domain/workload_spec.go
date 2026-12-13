@@ -159,7 +159,14 @@ func ContainerStepWorkloadSpec(
 }
 
 func parseEngineDevice(raw string) rootdomain.WorkloadDevice {
-	parts := strings.Split(strings.TrimSpace(raw), ":")
+	trimmed := strings.TrimSpace(raw)
+	if rootdomain.IsCDIDevice(trimmed) {
+		return rootdomain.WorkloadDevice{
+			HostPath: trimmed,
+			Shared:   true,
+		}
+	}
+	parts := strings.Split(trimmed, ":")
 	host := parts[0]
 	container := host
 	perms := "rwm"

@@ -1409,6 +1409,21 @@ func TestCreateDevice(t *testing.T) {
 	}
 }
 
+func TestCreateDevice_CDI(t *testing.T) {
+	svc, _, _, _ := newSvcWithDevices()
+
+	d, err := svc.CreateDevice(context.Background(), domain.CreateDeviceParams{
+		Name:     "nvidia-all",
+		HostPath: "nvidia.com/gpu=all",
+	})
+	if err != nil {
+		t.Fatalf("CreateDevice CDI: %v", err)
+	}
+	if d.HostPath != "nvidia.com/gpu=all" || d.ContainerPath != "nvidia.com/gpu=all" || d.Permissions != "rwm" {
+		t.Errorf("unexpected CDI device defaults: %+v", d)
+	}
+}
+
 func TestCreateDeviceValidation(t *testing.T) {
 	svc, _, _, _ := newSvcWithDevices()
 

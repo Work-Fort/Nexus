@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/cdi"
 )
 
 type deviceStatFunc func(hostPath string) (devType string, major, minor int64, err error)
@@ -38,6 +39,10 @@ func statHostDevice(hostPath string) (string, int64, int64, error) {
 }
 
 func buildSpecOpts(imgCfg ocispec.ImageConfig, image string, createCfg domain.CreateConfig, statFn deviceStatFunc) ([]oci.SpecOpts, error) {
+	return buildSpecOptsWithCDI(imgCfg, image, createCfg, statFn, cdi.DefaultDirs)
+}
+
+func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg domain.CreateConfig, statFn deviceStatFunc, cdiDirs []string) ([]oci.SpecOpts, error) {
 	if statFn == nil {
 		statFn = statHostDevice
 	}
@@ -116,7 +121,7 @@ func buildSpecOpts(imgCfg ocispec.ImageConfig, image string, createCfg domain.Cr
 	}
 
 	if len(createCfg.Devices) > 0 {
-		specOpts = append(specOpts, withDevices(createCfg.Devices, statFn))
+		specOpts = append(specOpts, withDevices(createCfg.Devices, statFn, cdiDirs))
 	}
 
 	if createCfg.ResolvConfPath != "" {
@@ -276,8 +281,8 @@ func parseNumericUser(user string) (uint32, uint32, error) {
 	return uint32(uid), uint32(gid), nil
 }
 
-// withDevices returns an OCI spec option that adds device nodes and cgroup allow rules.
-func withDevices(devices []domain.DeviceInfo, statFn deviceStatFunc) oci.SpecOpts {
+// withDevices returns an OCI spec option that injects CDI specs and raw device nodes/cgroup rules.
+func withDevices(devices []domain.DeviceInfo, statFn deviceStatFunc, cdiDirs []string) oci.SpecOpts {
 	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
 		if s.Linux == nil {
 			s.Linux = &specs.Linux{}
@@ -286,24 +291,53 @@ func withDevices(devices []domain.DeviceInfo, statFn deviceStatFunc) oci.SpecOpt
 			s.Linux.Resources = &specs.LinuxResources{}
 		}
 		for _, dev := range devices {
+			if domain.IsCDIDevice(dev.HostPath) {
+				sp, cdiDev, err := cdi.Resolve(cdiDirs, dev.HostPath)
+				if err != nil {
+					return err
+				}
+				if err := cdi.InjectOCI(s, sp, cdiDev, cdi.DeviceStatFunc(statFn)); err != nil {
+					return err
+				}
+				continue
+			}
 			devType, major, minor, err := statFn(dev.HostPath)
 			if err != nil {
 				return err
 			}
 			gid := dev.GID
-			s.Linux.Devices = append(s.Linux.Devices, specs.LinuxDevice{
-				Path:  dev.ContainerPath,
+			cPath := dev.ContainerPath
+			if cPath == "" {
+				cPath = dev.HostPath
+			}
+			perms := dev.Permissions
+			if perms == "" {
+				perms = "rwm"
+			}
+			linuxDev := specs.LinuxDevice{
+				Path:  cPath,
 				Type:  devType,
 				Major: major,
 				Minor: minor,
 				GID:   &gid,
-			})
+			}
+			replaced := false
+			for i := range s.Linux.Devices {
+				if s.Linux.Devices[i].Path == linuxDev.Path {
+					s.Linux.Devices[i] = linuxDev
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				s.Linux.Devices = append(s.Linux.Devices, linuxDev)
+			}
 			s.Linux.Resources.Devices = append(s.Linux.Resources.Devices, specs.LinuxDeviceCgroup{
 				Allow:  true,
 				Type:   devType,
 				Major:  &major,
 				Minor:  &minor,
-				Access: dev.Permissions,
+				Access: perms,
 			})
 		}
 		return nil

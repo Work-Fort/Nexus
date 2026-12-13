@@ -3,7 +3,10 @@ package containerd
 
 import (
 	"context"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -198,5 +201,91 @@ func TestRefreshSpecOnStart(t *testing.T) {
 	}
 	if len(bare.Mounts) != 1 || bare.Mounts[0].Destination != "/etc/resolv.conf" || bare.Mounts[0].Source != "/run/nexus/resolv.conf" {
 		t.Errorf("appended resolv.conf unexpected: %+v", bare.Mounts)
+	}
+}
+
+func TestBuildSpecOpts_CDIDeviceInjection(t *testing.T) {
+	t.Parallel()
+	cdiDir := t.TempDir()
+	specContent := `cdiVersion: 0.6.0
+kind: nvidia.com/gpu
+containerEdits:
+  env:
+    - NVIDIA_VISIBLE_DEVICES=void
+  deviceNodes:
+    - path: /dev/nvidiactl
+      type: c
+      major: 195
+      minor: 255
+  mounts:
+    - hostPath: /usr/lib/libcuda.so.1
+      containerPath: /usr/lib/libcuda.so.1
+      options: [ro, nosuid, nodev, bind]
+  hooks:
+    - hookName: createContainer
+      path: /usr/bin/nvidia-cdi-hook
+devices:
+  - name: all
+    containerEdits:
+      env:
+        - NVIDIA_VISIBLE_DEVICES=all
+      deviceNodes:
+        - path: /dev/nvidia0
+`
+	if err := os.WriteFile(filepath.Join(cdiDir, "nvidia.yaml"), []byte(specContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeStat := func(path string) (string, int64, int64, error) {
+		switch path {
+		case "/dev/nvidia0":
+			return "c", 195, 0, nil
+		case "/dev/dri/renderD128":
+			return "c", 226, 128, nil
+		default:
+			return "", 0, 0, os.ErrNotExist
+		}
+	}
+
+	cfg := domain.CreateConfig{
+		Devices: []domain.DeviceInfo{
+			{HostPath: "nvidia.com/gpu=all"},
+			{HostPath: "/dev/dri/renderD128", ContainerPath: "/dev/dri/renderD128", Permissions: "rwm", GID: 44},
+		},
+	}
+	opts, err := buildSpecOptsWithCDI(ocispec.ImageConfig{}, "img", cfg, fakeStat, []string{cdiDir})
+	if err != nil {
+		t.Fatalf("buildSpecOptsWithCDI: %v", err)
+	}
+	var spec specs.Spec
+	ctx := namespaces.WithNamespace(context.Background(), "nexus")
+	if err := oci.ApplyOpts(ctx, nil, &containers.Container{ID: "gpu-c1"}, &spec, opts...); err != nil {
+		t.Fatalf("ApplyOpts: %v", err)
+	}
+	if !slices.Contains(spec.Process.Env, "NVIDIA_VISIBLE_DEVICES=all") {
+		t.Errorf("missing NVIDIA_VISIBLE_DEVICES=all in %v", spec.Process.Env)
+	}
+	if len(spec.Linux.Devices) != 3 {
+		t.Fatalf("expected 3 devices (/dev/nvidiactl, /dev/nvidia0, /dev/dri/renderD128), got %+v", spec.Linux.Devices)
+	}
+	if !slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool {
+		return m.Destination == "/usr/lib/libcuda.so.1" && m.Source == "/usr/lib/libcuda.so.1"
+	}) {
+		t.Errorf("missing CDI bind mount /usr/lib/libcuda.so.1 in %+v", spec.Mounts)
+	}
+	if spec.Hooks == nil || len(spec.Hooks.CreateContainer) != 1 {
+		t.Errorf("unexpected hooks: %+v", spec.Hooks)
+	}
+
+	badCfg := domain.CreateConfig{
+		Devices: []domain.DeviceInfo{{HostPath: "nvidia.com/gpu=missing"}},
+	}
+	badOpts, err := buildSpecOptsWithCDI(ocispec.ImageConfig{}, "img", badCfg, fakeStat, []string{cdiDir})
+	if err != nil {
+		t.Fatalf("buildSpecOptsWithCDI badCfg: %v", err)
+	}
+	var badSpec specs.Spec
+	if err := oci.ApplyOpts(ctx, nil, &containers.Container{ID: "gpu-bad"}, &badSpec, badOpts...); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("expected ErrValidation for missing CDI device, got %v", err)
 	}
 }

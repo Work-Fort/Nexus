@@ -236,6 +236,13 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	if runtimeHandler == "" {
 		runtimeHandler = "io.containerd.runc.v2"
 	}
+	if strings.Contains(runtimeHandler, "kata") {
+		for _, dev := range createCfg.Devices {
+			if domain.IsCDIDevice(dev.HostPath) {
+				return fmt.Errorf("kata runtime does not support CDI device %q: %w", dev.HostPath, domain.ErrValidation)
+			}
+		}
+	}
 
 	specOpts, err := buildSpecOpts(cfg, image, createCfg, statHostDevice)
 	if err != nil {

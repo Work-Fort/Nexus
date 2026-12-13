@@ -91,6 +91,33 @@ func TestBuildRunArgs(t *testing.T) {
 	}
 }
 
+func TestBuildRunArgs_CDIDevices(t *testing.T) {
+	t.Parallel()
+	spec := domain.WorkloadSpec{
+		ID:      "cuda-job-1",
+		Runtime: domain.RuntimePodman,
+		Image:   "localhost/cuda-worker:latest",
+		Devices: []domain.WorkloadDevice{
+			{HostPath: "nvidia.com/gpu=all", Shared: true},
+			{HostPath: "/dev/dri/renderD128", ContainerPath: "/dev/dri/renderD128", Permissions: "rwm", Shared: true},
+		},
+	}
+	args, err := BuildRunArgs(spec)
+	if err != nil {
+		t.Fatalf("BuildRunArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--device nvidia.com/gpu=all") {
+		t.Errorf("missing unmangled CDI device in %q", joined)
+	}
+	if strings.Contains(joined, "nvidia.com/gpu=all:") {
+		t.Errorf("CDI device was mangled with :dst:perms in %q", joined)
+	}
+	if !strings.Contains(joined, "--device /dev/dri/renderD128:/dev/dri/renderD128:rwm") {
+		t.Errorf("missing raw device in %q", joined)
+	}
+}
+
 func TestSystemdRunArgs_IncludesExecStopPost(t *testing.T) {
 	t.Parallel()
 	args := SystemdRunArgs("nexus-engine", "c-1", 45*time.Second, []string{"podman", "run", "img"})

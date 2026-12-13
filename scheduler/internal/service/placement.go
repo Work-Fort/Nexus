@@ -26,7 +26,7 @@ func (s *Service) Claims(ctx context.Context, raw []byte) (*domain.ClaimsView, e
 // claimsView is the claims answer, with spec's claim when spec is not nil.
 func (s *Service) claimsView(ctx context.Context, spec *domain.JobSpec) *domain.ClaimsView {
 	r := s.runner
-	v := &domain.ClaimsView{Machine: s.cfg.MachineName, Labels: s.cfg.MachineLabels, Pending: map[string]int{}}
+	v := &domain.ClaimsView{Machine: s.cfg.MachineName, Labels: s.effectiveMachineLabels(ctx), Pending: map[string]int{}}
 	if s.nodeCtrl != nil {
 		s.nodeCtrl.mu.RLock()
 		sched := s.nodeCtrl.scheduleStateLocked()

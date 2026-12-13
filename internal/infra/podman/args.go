@@ -69,8 +69,13 @@ func BuildRunArgs(spec domain.WorkloadSpec) ([]string, error) {
 	}
 
 	if len(spec.Devices) > 0 {
-		args = append(args, "--group-add", "keep-groups")
+		hasRawDevice := false
 		for _, d := range spec.Devices {
+			if domain.IsCDIDevice(d.HostPath) {
+				args = append(args, "--device", d.HostPath)
+				continue
+			}
+			hasRawDevice = true
 			perms := d.Permissions
 			if perms == "" {
 				perms = "rwm"
@@ -80,6 +85,9 @@ func BuildRunArgs(spec domain.WorkloadSpec) ([]string, error) {
 				dst = d.HostPath
 			}
 			args = append(args, "--device", fmt.Sprintf("%s:%s:%s", d.HostPath, dst, perms))
+		}
+		if hasRawDevice {
+			args = append(args, "--group-add", "keep-groups")
 		}
 	}
 

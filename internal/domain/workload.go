@@ -202,6 +202,9 @@ func (s WorkloadSpec) Validate() error {
 			}
 		}
 		for _, dev := range s.Devices {
+			if IsCDIDevice(dev.HostPath) {
+				return fmt.Errorf("kata isolation does not support CDI device %q: %w", dev.HostPath, ErrValidation)
+			}
 			if dev.Shared {
 				return fmt.Errorf("kata isolation does not allow shared device %q: %w", dev.HostPath, ErrValidation)
 			}
@@ -410,10 +413,12 @@ func (h HostInventory) ResolveRDMADevice(sel RDMADeviceSelector) (HostDevice, er
 	return HostDevice{}, fmt.Errorf("multiple RDMA devices (%d) present; specify node_guid, pci_addr, or ibdev: %w", len(hcas), ErrValidation)
 }
 
-// HostInventory reports detected device classes and host capabilities.
+// HostInventory reports detected device classes, CDI devices, host capabilities, and derived labels.
 type HostInventory struct {
 	Devices      map[DeviceClass][]HostDevice
+	CDIDevices   []string
 	Capabilities map[string]bool
+	Labels       map[string]string
 }
 
 // HasDeviceClass reports whether at least one device of class is available on the host.
@@ -453,6 +458,13 @@ func (h HostInventory) ResolveSpec(spec WorkloadSpec) (WorkloadSpec, error) {
 				continue
 			}
 			seen[hd.Path] = true
+			if IsCDIDevice(hd.Path) {
+				devices = append(devices, WorkloadDevice{
+					HostPath: hd.Path,
+					Shared:   hd.Shared,
+				})
+				continue
+			}
 			devices = append(devices, WorkloadDevice{
 				HostPath:      hd.Path,
 				ContainerPath: hd.Path,
