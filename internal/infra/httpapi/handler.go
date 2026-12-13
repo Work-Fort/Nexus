@@ -530,7 +530,7 @@ func RegisterVMRoutes(mux *http.ServeMux, svc *app.VMService, health *app.Health
 func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, health *app.HealthService, fwd VMPeerResolver) {
 	vmHandler := NewHandler(svc, health)
 	vmRefHandler := vmPeerForwardMiddleware(vmHandler, svc, fwd)
-	mux.Handle("/v1/vms", vmHandler)
+	mux.Handle("/v1/vms", vmListAggregateMiddleware(vmHandler, svc, fwd))
 	mux.Handle("/v1/vms/", vmRefHandler)
 	for _, pat := range []string{
 		"/v1/drives",

@@ -92,3 +92,36 @@ func TestClusterVMForwarder_FSMAndProbeFallback(t *testing.T) {
 		t.Fatalf("ResolveVMPeerURL(nonexistent) = (%q, %v), want (\"\", nil)", got, err)
 	}
 }
+
+func TestClusterVMForwarder_FetchPeerVMs(t *testing.T) {
+	t.Parallel()
+
+	var gotForwardedBy, gotQuery string
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotForwardedBy = r.Header.Get(httpapi.HeaderForwardedBy)
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"vm-peer-1","name":"peer-vm"}]`))
+	}))
+	defer peerSrv.Close()
+
+	fwd := newClusterVMForwarder()
+	fwd.SetFSMForTest("node-a", nil)
+	fwd.SetPool(transport.NewEndpointPool(map[string][]string{"node-b": {peerSrv.URL}}))
+
+	peers := fwd.Peers()
+	if len(peers) != 1 || peers[0] != "node-b" {
+		t.Fatalf("Peers() = %v, want [node-b]", peers)
+	}
+
+	body, status, err := fwd.FetchPeerVMs(context.Background(), "node-b", "tag=prod")
+	if err != nil {
+		t.Fatalf("FetchPeerVMs: %v", err)
+	}
+	if status != http.StatusOK || gotForwardedBy != "node-a" || gotQuery != "tag=prod" {
+		t.Fatalf("unexpected response/headers: status=%d fwdBy=%q query=%q body=%s", status, gotForwardedBy, gotQuery, string(body))
+	}
+	if string(body) != `[{"id":"vm-peer-1","name":"peer-vm"}]` {
+		t.Errorf("body = %s", string(body))
+	}
+}

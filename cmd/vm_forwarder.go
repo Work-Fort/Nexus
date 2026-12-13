@@ -4,6 +4,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 const (
 	vmDialProbeTimeout = 500 * time.Millisecond
 	vmPeerProbeTimeout = 2 * time.Second
+	maxPeerVMListBytes = 16 << 20
 )
 
 type clusterVMForwarder struct {
@@ -75,6 +77,47 @@ func (f *clusterVMForwarder) PeerTransport() http.RoundTripper {
 	rt := f.rt
 	f.mu.RUnlock()
 	return rt
+}
+
+func (f *clusterVMForwarder) Peers() []string {
+	f.mu.RLock()
+	pool := f.pool
+	f.mu.RUnlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.Peers()
+}
+
+func (f *clusterVMForwarder) FetchPeerVMs(ctx context.Context, peer, rawQuery string) ([]byte, int, error) {
+	f.mu.RLock()
+	selfID := f.selfID
+	pool := f.pool
+	rt := f.rt
+	f.mu.RUnlock()
+	if pool == nil {
+		return nil, 0, fmt.Errorf("peer pool not initialized")
+	}
+
+	path := "/v1/vms"
+	if rawQuery != "" {
+		path += "?" + rawQuery
+	}
+	client := &http.Client{
+		Transport: &forwardedByTransport{base: rt, from: selfID},
+		Timeout:   vmPeerProbeTimeout,
+	}
+	resp, _, err := pool.Do(ctx, client, peer, http.MethodGet, path, nil, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPeerVMListBytes))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return body, resp.StatusCode, nil
 }
 
 func (f *clusterVMForwarder) ResolveVMPeerURL(ctx context.Context, vmRef string) (string, error) {

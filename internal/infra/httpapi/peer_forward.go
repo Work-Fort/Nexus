@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -19,6 +22,10 @@ const (
 	HeaderForwardedBy = "X-Nexus-Forwarded-By"
 	// HeaderForwardedTo records the owning peer URL when a /v1/vms/{ref} call was forwarded.
 	HeaderForwardedTo = "X-Nexus-Forwarded-To"
+	// HeaderVia mirrors the scheduler peer-proxy loop-guard header so peer proxying never recurses.
+	HeaderVia = "X-Nexus-Via"
+
+	vmPeerListTimeout = 2 * time.Second
 )
 
 // VMPeerResolver resolves a non-local VM reference (ID or name) to its owning
@@ -29,12 +36,19 @@ type VMPeerResolver interface {
 	PeerTransport() http.RoundTripper
 }
 
+// VMPeerLister is an optional extension of VMPeerResolver that enumerates known
+// peers and fetches their raw GET /v1/vms JSON response for cluster list aggregation.
+type VMPeerLister interface {
+	Peers() []string
+	FetchPeerVMs(ctx context.Context, peer, rawQuery string) ([]byte, int, error)
+}
+
 func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerResolver) http.Handler {
 	if fwd == nil {
 		return local
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(HeaderForwardedBy) != "" {
+		if r.Header.Get(HeaderForwardedBy) != "" || r.Header.Get(HeaderVia) != "" {
 			local.ServeHTTP(w, r)
 			return
 		}
@@ -94,6 +108,164 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 		}
 		proxy.ServeHTTP(w, r)
 	})
+}
+
+func vmListAggregateMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerResolver) http.Handler {
+	if fwd == nil {
+		return local
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/vms" {
+			local.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get(HeaderForwardedBy) != "" || r.Header.Get(HeaderVia) != "" {
+			local.ServeHTTP(w, r)
+			return
+		}
+		lister, ok := fwd.(VMPeerLister)
+		if !ok {
+			local.ServeHTTP(w, r)
+			return
+		}
+
+		q := r.URL.Query()
+		wantNodeID := strings.TrimSpace(q.Get("node_id"))
+		selfID := strings.TrimSpace(fwd.SelfID())
+		if wantNodeID != "" && selfID != "" && wantNodeID == selfID {
+			local.ServeHTTP(w, r)
+			return
+		}
+
+		peers := lister.Peers()
+		targetPeers := make([]string, 0, len(peers))
+		seenPeers := make(map[string]bool, len(peers))
+		for _, peer := range peers {
+			peer = strings.TrimSpace(peer)
+			if peer == "" || peer == selfID || seenPeers[peer] {
+				continue
+			}
+			if wantNodeID != "" && peer != wantNodeID {
+				continue
+			}
+			seenPeers[peer] = true
+			targetPeers = append(targetPeers, peer)
+		}
+		if len(targetPeers) == 0 {
+			local.ServeHTTP(w, r)
+			return
+		}
+		sort.Strings(targetPeers)
+
+		localVMs, err := svc.ListVMs(r.Context(), domain.VMFilter{
+			NodeID:   wantNodeID,
+			Tags:     q["tag"],
+			TagMatch: q.Get("tag_match"),
+		})
+		if err != nil {
+			local.ServeHTTP(w, r)
+			return
+		}
+
+		peerQueryValues := cloneQueryWithoutNodeID(q)
+		peerQuery := peerQueryValues.Encode()
+
+		peerCtx, cancel := context.WithTimeout(r.Context(), vmPeerListTimeout)
+		defer cancel()
+
+		peerResults := make([][]vmResponse, len(targetPeers))
+		var wg sync.WaitGroup
+		for i, peer := range targetPeers {
+			wg.Add(1)
+			go func(idx int, p string) {
+				defer wg.Done()
+				body, status, fetchErr := lister.FetchPeerVMs(peerCtx, p, peerQuery)
+				if fetchErr != nil || status != http.StatusOK || len(body) == 0 {
+					return
+				}
+				var items []vmResponse
+				if err := json.Unmarshal(body, &items); err != nil {
+					return
+				}
+				peerResults[idx] = items
+			}(i, peer)
+		}
+		wg.Wait()
+
+		merged := make([]vmResponse, 0, len(localVMs))
+		seenID := make(map[string]bool, len(localVMs))
+		for _, vm := range localVMs {
+			item := vmToResponse(vm)
+			if item.NodeID == "" && selfID != "" {
+				item.NodeID = selfID
+			}
+			if wantNodeID != "" && item.NodeID != wantNodeID {
+				continue
+			}
+			seenID[item.ID] = true
+			merged = append(merged, item)
+		}
+		for i, peer := range targetPeers {
+			for _, item := range peerResults[i] {
+				if item.NodeID == "" {
+					item.NodeID = peer
+				}
+				if wantNodeID != "" && item.NodeID != wantNodeID {
+					continue
+				}
+				if item.ID != "" && seenID[item.ID] {
+					continue
+				}
+				if item.ID != "" {
+					seenID[item.ID] = true
+				}
+				merged = append(merged, item)
+			}
+		}
+
+		sort.SliceStable(merged, func(i, j int) bool {
+			ti, okI := parseVMTimestamp(merged[i].CreatedAt)
+			tj, okJ := parseVMTimestamp(merged[j].CreatedAt)
+			switch {
+			case okI && okJ && !ti.Equal(tj):
+				return ti.After(tj)
+			case merged[i].CreatedAt != merged[j].CreatedAt:
+				return merged[i].CreatedAt > merged[j].CreatedAt
+			default:
+				return merged[i].ID < merged[j].ID
+			}
+		})
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(merged)
+	})
+}
+
+func cloneQueryWithoutNodeID(q url.Values) url.Values {
+	out := make(url.Values, len(q))
+	for k, vals := range q {
+		if k == "node_id" {
+			continue
+		}
+		cp := make([]string, len(vals))
+		copy(cp, vals)
+		out[k] = cp
+	}
+	return out
+}
+
+func parseVMTimestamp(raw string) (time.Time, bool) {
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
 }
 
 func writeForwardError(w http.ResponseWriter, status int, title, detail string) {
