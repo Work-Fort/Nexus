@@ -581,6 +581,10 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 	if vm.Name != "" {
 		startOpts = append(startOpts, domain.WithHostname(vm.Name))
 	}
+	// Re-applied on every start, so a rootfs that lost its limit gets it back.
+	if vm.RootSize > 0 {
+		startOpts = append(startOpts, domain.WithRootSize(vm.RootSize))
+	}
 	if vm.NetNSPath != "" {
 		startOpts = append(startOpts, domain.WithNetNS(vm.NetNSPath))
 	}

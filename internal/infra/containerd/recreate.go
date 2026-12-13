@@ -180,7 +180,7 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 		return fmt.Errorf("build spec %s: %w", id, err)
 	}
 	if cfg.RootSize > 0 && hold.present {
-		if err := r.setSnapshotQuota(ctx, snapKey, cfg.RootSize); err != nil {
+		if err := r.setSnapshotQuota(ctx, snapshotter, snapKey, cfg.RootSize); err != nil {
 			return fmt.Errorf("set root size quota: %w", err)
 		}
 	}
@@ -209,23 +209,33 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 	if old != nil {
 		killStaleTask(ctx, old)
 	}
-	created, err := r.replace(ctx, hold, id, old, containerOpts)
-	if err != nil {
+	if _, err := r.replace(ctx, hold, id, old, containerOpts); err != nil {
 		return err
 	}
 
 	if cfg.RootSize > 0 && !hold.present {
-		if err := r.setSnapshotQuota(ctx, snapKey, cfg.RootSize); err != nil {
-			// As in Create, don't leave a container that can run without its
-			// quota. The snapshot is fresh, so nothing is lost.
-			// The caller giving up may be why the quota failed.
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
-			defer cancel()
-			created.Delete(cleanupCtx, client.WithSnapshotCleanup) //nolint:errcheck // best-effort cleanup
-			return fmt.Errorf("set root size quota: %w", err)
-		}
+		return r.limitFreshSnapshot(ctx, snapshotter, snapKey, cfg.RootSize)
 	}
 	return nil
+}
+
+// limitFreshSnapshot applies the root quota to a snapshot just built from the
+// image, even if the caller has given up. If that fails the snapshot is removed:
+// it holds nothing yet, it must not be run unlimited, and the next start or
+// recreate builds it again. The container is kept so that they can.
+func (r *Runtime) limitFreshSnapshot(ctx context.Context, snapshotter, snapKey string, size int64) error {
+	quotaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+	defer cancel()
+	err := r.setSnapshotQuota(quotaCtx, snapshotter, snapKey, size)
+	if err == nil {
+		return nil
+	}
+	removeCtx, cancelRemove := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+	defer cancelRemove()
+	if rerr := r.client.SnapshotService(snapshotter).Remove(removeCtx, snapKey); rerr != nil {
+		log.Error("remove snapshot left without its quota", "snapshot", snapKey, "err", rerr)
+	}
+	return fmt.Errorf("set root size quota: %w", err)
 }
 
 // checkRuntimeDevices rejects devices the runtime handler can't take.

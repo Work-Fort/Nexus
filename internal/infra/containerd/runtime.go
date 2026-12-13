@@ -265,7 +265,7 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	}
 
 	if createCfg.RootSize > 0 {
-		if err := r.setSnapshotQuota(ctx, id+"-snap", createCfg.RootSize); err != nil {
+		if err := r.setSnapshotQuota(ctx, r.snapshotter, id+"-snap", createCfg.RootSize); err != nil {
 			// Clean up the container we just created.
 			container, _ := r.client.LoadContainer(ctx, id)
 			if container != nil {
@@ -281,7 +281,7 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 // SetSnapshotQuota sets a btrfs qgroup limit on the given snapshot.
 // Exposed for use by the expand endpoint.
 func (r *Runtime) SetSnapshotQuota(ctx context.Context, snapName string, sizeBytes int64) error {
-	return r.setSnapshotQuota(r.nsCtx(ctx), snapName, sizeBytes)
+	return r.setSnapshotQuota(r.nsCtx(ctx), r.snapshotter, snapName, sizeBytes)
 }
 
 // DetectDistro reads /etc/os-release from the image's layer tarballs and
@@ -384,13 +384,12 @@ func parseOSReleaseID(content string) string {
 }
 
 // setSnapshotQuota sets a btrfs qgroup limit on the snapshot's subvolume.
-func (r *Runtime) setSnapshotQuota(ctx context.Context, snapName string, sizeBytes int64) error {
+func (r *Runtime) setSnapshotQuota(ctx context.Context, snapshotter, snapName string, sizeBytes int64) error {
 	if r.quotaHelper == "" {
 		return fmt.Errorf("quota helper not configured")
 	}
 
-	snapshotter := r.client.SnapshotService(r.snapshotter)
-	mounts, err := snapshotter.Mounts(ctx, snapName)
+	mounts, err := r.client.SnapshotService(snapshotter).Mounts(ctx, snapName)
 	if err != nil {
 		return fmt.Errorf("get snapshot mounts %s: %w", snapName, err)
 	}
@@ -557,6 +556,12 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	}
 	refreshSpecOnStart(spec, cfg)
 
+	// Setting the limit again is harmless, and restores one that was lost.
+	if cfg.RootSize > 0 && hold.present {
+		if err := r.setSnapshotQuota(ctx, snapshotter, snapKey, cfg.RootSize); err != nil {
+			return fmt.Errorf("set root size quota: %w", err)
+		}
+	}
 	snapshotOpt, err := hold.snapshotOpt(ctx, id, snapshotter, snapKey, img)
 	if err != nil {
 		return err
@@ -575,6 +580,13 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	newContainer, err := r.replace(ctx, hold, id, container, containerOpts)
 	if err != nil {
 		return err
+	}
+
+	// A fresh snapshot can only be limited once it exists.
+	if cfg.RootSize > 0 && !hold.present {
+		if err := r.limitFreshSnapshot(ctx, snapshotter, snapKey, cfg.RootSize); err != nil {
+			return err
+		}
 	}
 
 	task, err := newContainer.NewTask(ctx, cio.NullIO)
