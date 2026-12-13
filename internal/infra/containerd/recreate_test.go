@@ -55,7 +55,10 @@ func (f *fakeContainers) Get(context.Context, string) (containers.Container, err
 	return *f.record, nil
 }
 
-func (f *fakeContainers) Delete(context.Context, string) error {
+func (f *fakeContainers) Delete(ctx context.Context, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.record, f.deleted = nil, true
 	if f.onDelete != nil {
 		f.onDelete()
@@ -138,6 +141,12 @@ type fakeSnapshotter struct {
 	stats    []string
 	missing  map[string]bool // keys that don't exist until prepared
 	prepared []string
+	removed  []string
+}
+
+func (f *fakeSnapshotter) Remove(_ context.Context, key string) error {
+	f.removed = append(f.removed, key)
+	return nil
 }
 
 func (f *fakeSnapshotter) Prepare(_ context.Context, key, _ string, _ ...snapshots.Opt) ([]mount.Mount, error) {

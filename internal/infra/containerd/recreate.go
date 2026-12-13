@@ -209,7 +209,8 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 	if old != nil {
 		killStaleTask(ctx, old)
 	}
-	if _, err := r.replace(ctx, hold, id, old, containerOpts); err != nil {
+	created, err := r.replace(ctx, hold, id, old, containerOpts)
+	if err != nil {
 		return err
 	}
 
@@ -217,9 +218,10 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 		if err := r.setSnapshotQuota(ctx, snapKey, cfg.RootSize); err != nil {
 			// As in Create, don't leave a container that can run without its
 			// quota. The snapshot is fresh, so nothing is lost.
-			if c, lerr := r.client.LoadContainer(ctx, id); lerr == nil {
-				c.Delete(context.WithoutCancel(ctx), client.WithSnapshotCleanup) //nolint:errcheck // best-effort cleanup
-			}
+			// The caller giving up may be why the quota failed.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+			defer cancel()
+			created.Delete(cleanupCtx, client.WithSnapshotCleanup) //nolint:errcheck // best-effort cleanup
 			return fmt.Errorf("set root size quota: %w", err)
 		}
 	}

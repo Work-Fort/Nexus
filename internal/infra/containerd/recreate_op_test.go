@@ -27,7 +27,6 @@ func (e recreateEnv) recreate(opts ...domain.CreateOpt) error {
 	return e.runtime.Recreate(context.Background(), "vm1", "img", "", opts...)
 }
 
-// The fake snapshotter has no Remove, so destroying the rootfs panics.
 func TestRecreateKeepsSnapshotAndRebuildsSpec(t *testing.T) {
 	e := newRecreateEnv(t)
 	e.containers.record.Labels = map[string]string{"other": "kept"}
@@ -38,6 +37,9 @@ func TestRecreateKeepsSnapshotAndRebuildsSpec(t *testing.T) {
 	rec := e.containers.record
 	if rec.SnapshotKey != "custom-key" || len(e.snapshots.prepared) != 0 {
 		t.Errorf("snapshot key = %q, prepared %v; want the existing snapshot", rec.SnapshotKey, e.snapshots.prepared)
+	}
+	if len(e.snapshots.removed) != 0 {
+		t.Errorf("removed snapshots %v", e.snapshots.removed)
 	}
 	if !slices.Equal(e.leases.resources, []string{"custom-key"}) || !e.leases.deleted {
 		t.Errorf("leased %v, released %v; want custom-key leased then released", e.leases.resources, e.leases.deleted)
@@ -127,5 +129,23 @@ func TestRecreateCreateFailureKeepsLease(t *testing.T) {
 	}
 	if e.leases.deleted {
 		t.Error("lease deleted, leaving the snapshot unprotected")
+	}
+}
+
+// With no snapshot left the quota can only be set after the create. If that
+// fails, even because the caller gave up, no unlimited container may remain.
+func TestRecreateQuotaFailureAfterCreateRollsBack(t *testing.T) {
+	e := newRecreateEnv(t)
+	e.snapshots.missing = map[string]bool{"custom-key": true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.containers.onDelete = cancel
+
+	// There is no quota helper, so setting the quota fails.
+	if err := e.runtime.Recreate(ctx, "vm1", "img", "", domain.WithRootSize(1<<20)); err == nil {
+		t.Fatal("Recreate succeeded, want the quota error")
+	}
+	if e.containers.record != nil {
+		t.Error("container left without its root quota")
 	}
 }
