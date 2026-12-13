@@ -112,7 +112,7 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 
 func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool, string) {
 	if cfg.MTLS.Enabled {
-		if p, ok := ExtractMTLSPrincipal(r, cfg.MTLS.AllowedPeers); ok {
+		if p, ok := ExtractMTLSPrincipalWithConfig(r, cfg.MTLS); ok {
 			return p, true, ""
 		}
 	}

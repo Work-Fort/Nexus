@@ -113,9 +113,16 @@ func init() {
 	}
 	vmRT := &vmcli.Runtime{Addr: "http://" + config.DefaultListenAddr}
 	var vmAddr, vmTimeout, vmIdentity, vmCredsFile string
+	var vmTLS config.ClientTLSOptions
 	for _, c := range vmcli.NewCommands(vmRT) {
 		c.GroupID = "vm"
 		c.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+			tlsCfg, err := config.ResolveClientTLS(vmTLS)
+			if err != nil {
+				return err
+			}
+			vmRT.TLS = tlsCfg
+			config.SetClientTLS(tlsCfg)
 			creds, err := config.ResolveClientCredentials(config.DiscoveryOptions{
 				CredentialsFile: vmCredsFile,
 				Identity:        vmIdentity,
@@ -148,6 +155,9 @@ func init() {
 		c.PersistentFlags().BoolVar(&vmRT.JSON, "json", false, "Output raw JSON")
 		c.PersistentFlags().StringVar(&vmIdentity, "identity", "", "client identity name under .nexus/identities/<name> or $XDG_CONFIG_HOME/nexus/identities/<name>")
 		c.PersistentFlags().StringVar(&vmCredsFile, "credentials-file", "", "path to Bearer token/nxk_ key file")
+		c.PersistentFlags().StringVar(&vmTLS.CertFile, "client-cert", "", "mutual-TLS client certificate PEM (env "+config.EnvClientCert+")")
+		c.PersistentFlags().StringVar(&vmTLS.KeyFile, "client-key", "", "mutual-TLS client private key PEM (env "+config.EnvClientKey+")")
+		c.PersistentFlags().StringVar(&vmTLS.CAFile, "ca-cert", "", "CA certificate PEM that signed the daemon's certificate (env "+config.EnvCACert+")")
 		rootCmd.AddCommand(c)
 	}
 	rootCmd.SilenceUsage = true

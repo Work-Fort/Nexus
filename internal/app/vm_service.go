@@ -337,6 +337,11 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		if err != nil {
 			return nil, err
 		}
+		if domain.HasTag(params.Tags, domain.TagDoNotReap) {
+			if err := s.enforcePersistentPolicy(ctx, limits, principal.Subject, "", params.Cores, params.MemoryGiB); err != nil {
+				return nil, err
+			}
+		}
 		if limits.MaxIdleMinutes > 0 {
 			capSec := limits.MaxIdleMinutes * 60
 			if idleTimeoutSec == 0 || idleTimeoutSec > capSec {
@@ -922,6 +927,23 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 	vm, err := s.store.Resolve(ctx, ref)
 	if err != nil {
 		return nil, err
+	}
+
+	// Adding do-not-reap after creation must pass the same persistent
+	// sub-ceiling as CreateVM, so an ephemeral worker can't opt out of
+	// reaping later.
+	if domain.HasTag(tags, domain.TagDoNotReap) && !domain.HasTag(vm.Tags, domain.TagDoNotReap) {
+		principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+		isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
+		if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+			limits, matched := pe.EffectiveLimits(principal)
+			if !matched {
+				return nil, fmt.Errorf("policy denies tag %q for %q: %w", domain.TagDoNotReap, principal.Subject, domain.ErrForbidden)
+			}
+			if err := s.enforcePersistentPolicy(ctx, limits, principal.Subject, vm.ID, vm.Cores, vm.MemoryGiB); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	if err := s.store.SetTags(ctx, vm.ID, tags); err != nil {
@@ -1971,6 +1993,38 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 	return limits, nil
 }
 
+// enforcePersistentPolicy checks the do-not-reap persistent sub-ceiling for
+// owner: the policy must allow the tag, and owner's existing do-not-reap VMs
+// (excluding excludeID) plus the new cores/memory must fit max_persistent_*.
+func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.NexusPolicyLimits, owner, excludeID string, cores, memGiB int) error {
+	if !limits.AllowDoNotReap {
+		return fmt.Errorf("policy does not allow tag %q for %q: %w", domain.TagDoNotReap, owner, domain.ErrForbidden)
+	}
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return fmt.Errorf("list VMs for persistent quota check: %w", err)
+	}
+	count, usedCores, usedMem := 1, cores, memGiB
+	for _, vm := range vms {
+		if vm.ID == excludeID || strings.TrimSpace(vm.Owner) != owner || !domain.HasTag(vm.Tags, domain.TagDoNotReap) {
+			continue
+		}
+		count++
+		usedCores += vm.Cores
+		usedMem += vm.MemoryGiB
+	}
+	if limits.MaxPersistentVMs > 0 && count > limits.MaxPersistentVMs {
+		return fmt.Errorf("persistent vm quota exceeded (%d > %d): %w", count, limits.MaxPersistentVMs, domain.ErrForbidden)
+	}
+	if limits.MaxPersistentCores > 0 && usedCores > limits.MaxPersistentCores {
+		return fmt.Errorf("persistent cpu cores quota exceeded (%d > %d): %w", usedCores, limits.MaxPersistentCores, domain.ErrForbidden)
+	}
+	if limits.MaxPersistentMemoryGiB > 0 && usedMem > limits.MaxPersistentMemoryGiB {
+		return fmt.Errorf("persistent memory quota exceeded (%d GiB > %d GiB): %w", usedMem, limits.MaxPersistentMemoryGiB, domain.ErrForbidden)
+	}
+	return nil
+}
+
 func (s *VMService) enforceDrivePolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, addBytes uint64) error {
 	limits, matched := pe.EffectiveLimits(p)
 	if !matched {
@@ -2075,6 +2129,11 @@ func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
 			continue
 		}
 		if vm.IdleTimeoutSec <= 0 && vm.MaxDurationSec <= 0 {
+			continue
+		}
+		// Persistent VMs were admitted within the policy's do-not-reap
+		// sub-ceiling (CreateVM/SetTags); ephemeral VMs keep their caps.
+		if domain.HasTag(vm.Tags, domain.TagDoNotReap) {
 			continue
 		}
 		startTime := vm.CreatedAt

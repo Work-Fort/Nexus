@@ -20,6 +20,11 @@ type MTLSConfig struct {
 	KeyFile           string
 	RequireClientCert bool
 	AllowedPeers      []string
+	// SANSuffix, when set (e.g. "agents.example.net"), marks agent/service
+	// client certificates: a verified DNS SAN or CN ending in "."+SANSuffix
+	// yields Subject "<principal>" (suffix stripped) without the
+	// cluster:peers group. Certificates without the suffix stay node peers.
+	SANSuffix string
 }
 
 func loadCAAndCert(cfg MTLSConfig) (*x509.CertPool, tls.Certificate, error) {
@@ -74,10 +79,64 @@ func ClientTLSConfig(cfg MTLSConfig) (*tls.Config, error) {
 
 // ExtractMTLSPrincipal inspects a verified TLS client certificate chain on r and checks allowedPeers.
 func ExtractMTLSPrincipal(r *http.Request, allowedPeers []string) (Principal, bool) {
+	return ExtractMTLSPrincipalWithConfig(r, MTLSConfig{AllowedPeers: allowedPeers})
+}
+
+// normalizeSANSuffix returns suffix with exactly one leading dot, or "" when unset.
+func normalizeSANSuffix(suffix string) string {
+	suffix = strings.ToLower(strings.Trim(strings.TrimSpace(suffix), "."))
+	if suffix == "" {
+		return ""
+	}
+	return "." + suffix
+}
+
+// agentPrincipalName reports whether name ends in suffix (with a leading dot) and, if so,
+// the principal before it: "" when that part is empty or has further labels.
+func agentPrincipalName(name, suffix string) (string, bool) {
+	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	if suffix == "" {
+		return "", false
+	}
+	if name == suffix[1:] {
+		return "", true // the bare suffix names no principal
+	}
+	if !strings.HasSuffix(name, suffix) {
+		return "", false
+	}
+	p := strings.TrimSuffix(name, suffix)
+	if p == "" || strings.Contains(p, ".") {
+		return "", true
+	}
+	return p, true
+}
+
+// ExtractMTLSPrincipalWithConfig inspects a verified TLS client certificate chain on r.
+// With cfg.SANSuffix set, a DNS SAN (checked first) or CN ending in the suffix yields an
+// agent principal named without the suffix and without the cluster:peers group; AllowedPeers
+// does not apply to those (policy governs agents). A suffixed name with an empty or
+// multi-label principal is rejected, never treated as a peer. Any other certificate is a node peer:
+// Subject = CN (or first DNS SAN), group cluster:peers, checked against AllowedPeers.
+func ExtractMTLSPrincipalWithConfig(r *http.Request, cfg MTLSConfig) (Principal, bool) {
 	if r == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
 		return Principal{}, false
 	}
 	leaf := r.TLS.VerifiedChains[0][0]
+	if suffix := normalizeSANSuffix(cfg.SANSuffix); suffix != "" {
+		// A certificate naming the agent suffix anywhere is never a node peer: it
+		// authenticates as that agent, or not at all when the name is malformed.
+		agentCert := false
+		for _, name := range append(append([]string(nil), leaf.DNSNames...), leaf.Subject.CommonName) {
+			p, matched := agentPrincipalName(name, suffix)
+			if p != "" {
+				return Principal{Subject: p, AuthMethod: "mtls"}, true
+			}
+			agentCert = agentCert || matched
+		}
+		if agentCert {
+			return Principal{}, false
+		}
+	}
 	peerID := strings.TrimSpace(leaf.Subject.CommonName)
 	if peerID == "" && len(leaf.DNSNames) > 0 {
 		peerID = strings.TrimSpace(leaf.DNSNames[0])
@@ -85,7 +144,7 @@ func ExtractMTLSPrincipal(r *http.Request, allowedPeers []string) (Principal, bo
 	if peerID == "" {
 		return Principal{}, false
 	}
-	if len(allowedPeers) > 0 && !slices.Contains(allowedPeers, peerID) {
+	if len(cfg.AllowedPeers) > 0 && !slices.Contains(cfg.AllowedPeers, peerID) {
 		return Principal{}, false
 	}
 	return Principal{

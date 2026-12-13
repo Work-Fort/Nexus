@@ -352,7 +352,12 @@ type Config struct {
 	Enabled bool `koanf:"enabled"`
 	// Listen is where the daemon serves: one host:port, or a list of them. The first is the
 	// primary address (url defaults from it); every address serves the same API.
-	Listen     []string      `koanf:"listen"`
+	Listen []string `koanf:"listen"`
+	// MTLSListen adds dedicated TLS 1.3 mutual-auth listeners (host:port) beside the plain
+	// HTTP Listen addresses, serving the same API with auth.mtls's certificates. Needs
+	// auth.mtls enabled. Empty keeps the previous behaviour: when auth.mtls is enabled,
+	// every Listen address serves TLS.
+	MTLSListen []string      `koanf:"mtls_listen"`
 	ListenWait time.Duration `koanf:"listen_wait"`
 	URL        string        `koanf:"url"` // where clients reach the daemon
 	Server     struct {
@@ -640,6 +645,10 @@ type AuthMTLSConfig struct {
 	KeyFile           string   `koanf:"key_file"`
 	RequireClientCert bool     `koanf:"require_client_cert"`
 	AllowedPeers      []string `koanf:"allowed_peers"`
+	// SANSuffix marks agent/service client certificates (DNS SAN or CN
+	// "<principal>.<san_suffix>"): their principal is the name without the suffix
+	// and they do not join cluster:peers. Empty: every client certificate is a peer.
+	SANSuffix string `koanf:"san_suffix"`
 }
 
 // AuthConfig configures API and cluster peer authentication and HuJSON ACL policy.
@@ -1838,6 +1847,18 @@ func (c *Config) ValidateListen() error {
 		}
 		if seen[a] {
 			return fmt.Errorf("config: listen names %s twice", a)
+		}
+		seen[a] = true
+	}
+	if len(c.MTLSListen) > 0 && (c.Auth == nil || c.Auth.MTLS == nil || !c.Auth.MTLS.Enabled) {
+		return errors.New("config: mtls_listen needs auth.mtls enabled with ca_file, cert_file, and key_file")
+	}
+	for _, a := range c.MTLSListen {
+		if _, _, err := net.SplitHostPort(a); err != nil {
+			return fmt.Errorf("config: mtls_listen %q must be host:port: %w", a, err)
+		}
+		if seen[a] {
+			return fmt.Errorf("config: listen and mtls_listen name %s twice", a)
 		}
 		seen[a] = true
 	}

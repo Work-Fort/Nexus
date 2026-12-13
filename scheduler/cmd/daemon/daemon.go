@@ -124,6 +124,31 @@ func buildWorkspaces(cfg *config.Config) domain.BuildWorkspaces {
 
 func bindTCP(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
 
+// newAPIServer is the daemon's HTTP server for one set of listeners; tlsCfg nil serves plain HTTP.
+func newAPIServer(h http.Handler, tlsCfg *tls.Config) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		TLSConfig:         tlsCfg,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+}
+
+// mergeErrs forwards both channels' values into one.
+func mergeErrs(a, b <-chan error) <-chan error {
+	out := make(chan error, cap(a)+cap(b))
+	for _, ch := range []<-chan error{a, b} {
+		go func(c <-chan error) {
+			for err := range c {
+				out <- err
+			}
+		}(ch)
+	}
+	return out
+}
+
 // serveAll serves srv on every listener. The channel receives each Serve's return.
 func serveAll(srv *http.Server, lns []net.Listener) <-chan error {
 	errs := make(chan error, len(lns))
@@ -603,15 +628,32 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if authMW != nil {
 		handler = authMW(handler)
 	}
-	srv := &http.Server{
-		Handler:           httpapi.WithMiddleware(handler, log),
-		TLSConfig:         srvTLS,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		ReadHeaderTimeout: 5 * time.Second,
+	// With dedicated mtls_listen addresses, listen stays plain HTTP and the mTLS
+	// listeners serve TLS; without them, auth.mtls turns every listen address TLS.
+	plainTLS := srvTLS
+	if len(cfg.MTLSListen) > 0 {
+		plainTLS = nil
 	}
+	srv := newAPIServer(httpapi.WithMiddleware(handler, log), plainTLS)
 	srvErr := serveAll(srv, lns)
+	var mtlsSrv *http.Server
+	if len(cfg.MTLSListen) > 0 {
+		if srvTLS == nil {
+			return errors.New("mtls_listen needs auth.mtls enabled")
+		}
+		mtlsLns, err := listenAll(ctx, cfg.MTLSListen, bindTCP, cfg.ListenWait, time.Second, log)
+		if err != nil {
+			_ = srv.Close()
+			return err
+		}
+		mtlsSrv = newAPIServer(srv.Handler, srvTLS)
+		srvErr = mergeErrs(srvErr, serveAll(mtlsSrv, mtlsLns))
+		mtlsBound := make([]string, len(mtlsLns))
+		for i, ln := range mtlsLns {
+			mtlsBound[i] = ln.Addr().String()
+		}
+		log.Info("mtls listener started", "mtls_listen", strings.Join(mtlsBound, ","))
+	}
 	bound := make([]string, len(lns))
 	for i, ln := range lns {
 		bound[i] = ln.Addr().String()
@@ -663,6 +705,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := srv.Shutdown(httpCtx); err != nil {
 		log.Error("http shutdown", "error", err)
+	}
+	if mtlsSrv != nil {
+		if err := mtlsSrv.Shutdown(httpCtx); err != nil {
+			log.Error("mtls http shutdown", "error", err)
+		}
 	}
 	if err := mcpHandler.Shutdown(httpCtx); err != nil {
 		log.Error("mcp shutdown", "error", err)
@@ -972,6 +1019,7 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 			KeyFile:           cfg.Auth.MTLS.KeyFile,
 			RequireClientCert: cfg.Auth.MTLS.RequireClientCert,
 			AllowedPeers:      append([]string(nil), cfg.Auth.MTLS.AllowedPeers...),
+			SANSuffix:         cfg.Auth.MTLS.SANSuffix,
 		}
 		srvTLS, err = auth.ServerTLSConfig(mtlsCfg)
 		if err != nil {

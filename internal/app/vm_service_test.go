@@ -3509,3 +3509,88 @@ func TestVMService_HostSharesWritableOptIn(t *testing.T) {
 	}
 	checkMounts("StartVM", rt.lastStartMounts)
 }
+
+func TestVMService_DoNotReapPersistentSubCeiling(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["agent-lead"], "capabilities": ["vm:launch", "vm:exec"], "limits": {
+				"max_cores": 8, "max_memory_gib": 8, "max_idle_minutes": 30, "max_duration_minutes": 1440,
+				"allow_do_not_reap": true, "max_persistent_vms": 1, "max_persistent_cores": 2, "max_persistent_memory_gib": 2
+			}},
+			{"principals": ["agent-worker"], "capabilities": ["vm:launch", "vm:exec"], "limits": {"max_idle_minutes": 30, "max_duration_minutes": 1440}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, store, _, _, _, _, _ := newSvcFull()
+	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	lead := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-lead", AuthMethod: "apikey"})
+	worker := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-worker", AuthMethod: "apikey"})
+	tag := []string{domain.TagDoNotReap}
+
+	// Over the persistent per-aggregate size: refused on create.
+	if _, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "big-persist", Tags: tag, Cores: 4, MemoryGiB: 4}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("4c/4GiB do-not-reap create: want ErrForbidden, got %v", err)
+	}
+	// Within the sub-ceiling: allowed, timeouts still clamped to policy caps.
+	persist, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "persist", Tags: tag, Cores: 2, MemoryGiB: 2})
+	if err != nil {
+		t.Fatalf("2c/2GiB do-not-reap create: %v", err)
+	}
+	if persist.IdleTimeoutSec != 1800 || persist.MaxDurationSec != 86400 {
+		t.Fatalf("persistent timeouts = (%d, %d), want (1800, 86400)", persist.IdleTimeoutSec, persist.MaxDurationSec)
+	}
+	// Second persistent VM exceeds max_persistent_vms.
+	if _, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "persist2", Tags: tag, Cores: 1, MemoryGiB: 1}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("second do-not-reap create: want ErrForbidden, got %v", err)
+	}
+
+	// An ephemeral 4c/4GiB worker can't opt out of reaping after creation.
+	eph, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "eph", Cores: 4, MemoryGiB: 4})
+	if err != nil {
+		t.Fatalf("ephemeral create: %v", err)
+	}
+	if _, err := svc.SetTags(lead, eph.ID, []string{"x", domain.TagDoNotReap}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("SetTags do-not-reap on 4c/4GiB: want ErrForbidden, got %v", err)
+	}
+	// Re-setting tags on the already-persistent VM is fine.
+	if _, err := svc.SetTags(lead, persist.ID, []string{domain.TagDoNotReap, "lead"}); err != nil {
+		t.Fatalf("SetTags on existing persistent VM: %v", err)
+	}
+	// A principal whose policy doesn't allow do-not-reap is refused on both paths.
+	if _, err := svc.CreateVM(worker, domain.CreateVMParams{Name: "w-persist", Tags: tag}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("worker do-not-reap create: want ErrForbidden, got %v", err)
+	}
+	wvm, err := svc.CreateVM(worker, domain.CreateVMParams{Name: "w-eph"})
+	if err != nil {
+		t.Fatalf("worker ephemeral create: %v", err)
+	}
+	if _, err := svc.SetTags(worker, wvm.ID, tag); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("worker SetTags do-not-reap: want ErrForbidden, got %v", err)
+	}
+	// Loopback (trusted local admin) bypasses the policy.
+	loop := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "loopback", AuthMethod: "loopback"})
+	if _, err := svc.SetTags(loop, wvm.ID, tag); err != nil {
+		t.Fatalf("loopback SetTags do-not-reap: %v", err)
+	}
+	if _, err := svc.SetTags(loop, wvm.ID, nil); err != nil {
+		t.Fatalf("loopback clear tags: %v", err)
+	}
+
+	// Reaper: persistent VM survives past idle and max-duration; ephemeral does not.
+	for _, id := range []string{persist.ID, eph.ID} {
+		if err := svc.StartVM(lead, id); err != nil {
+			t.Fatalf("StartVM %s: %v", id, err)
+		}
+	}
+	if reaped := svc.ReapExpiredVMs(context.Background(), time.Now().UTC().Add(25*time.Hour)); reaped != 1 {
+		t.Fatalf("reaped = %d, want 1 (ephemeral only)", reaped)
+	}
+	if _, err := store.Get(context.Background(), persist.ID); err != nil {
+		t.Fatalf("persistent VM reaped: %v", err)
+	}
+	if _, err := store.Get(context.Background(), eph.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("ephemeral VM not reaped, err=%v", err)
+	}
+}

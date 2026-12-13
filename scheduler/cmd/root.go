@@ -35,6 +35,7 @@ const GroupID = "scheduler"
 type CLI struct {
 	version                                                       string
 	cfgPath, urlFlag, machineFlag, selectorFlag, idFlag, credFlag string
+	tlsFlags                                                      rootconfig.ClientTLSOptions
 	timeoutFlag                                                   time.Duration
 	cfg                                                           *config.Config
 	machines                                                      *apiclient.Machines
@@ -199,6 +200,9 @@ func (c *CLI) clientCmd(cmd *cobra.Command) {
 	f.StringVarP(&c.selectorFlag, "selector", "l", "", "the machines to talk to, by their labels (Kubernetes label selector syntax: role=head, role!=head, role in (a,b), role notin (a,b), role, !role; comma for AND), instead of --machine; list, status, usage and resources take every machine that matches, the other verbs need exactly one")
 	f.StringVar(&c.idFlag, "identity", "", "client identity name under .nexus/identities/<name> or $XDG_CONFIG_HOME/nexus/identities/<name>")
 	f.StringVar(&c.credFlag, "credentials-file", "", "path to Bearer token/nxk_ key file")
+	f.StringVar(&c.tlsFlags.CertFile, "client-cert", "", "mutual-TLS client certificate PEM (env "+rootconfig.EnvClientCert+")")
+	f.StringVar(&c.tlsFlags.KeyFile, "client-key", "", "mutual-TLS client private key PEM (env "+rootconfig.EnvClientKey+")")
+	f.StringVar(&c.tlsFlags.CAFile, "ca-cert", "", "CA certificate PEM that signed the daemon's certificate (env "+rootconfig.EnvCACert+")")
 }
 
 // preRun loads the scheduler's configuration and machines.yaml and resolves the daemon a verb
@@ -207,6 +211,12 @@ func (c *CLI) preRun(cmd *cobra.Command, args []string) error {
 	if cmd.Name() == "init" || cmd.Name() == "path" {
 		return nil
 	}
+	tlsCfg, err := rootconfig.ResolveClientTLS(c.tlsFlags)
+	if err != nil {
+		return err
+	}
+	apiclient.SetTLSConfig(tlsCfg)
+	rootconfig.SetClientTLS(tlsCfg)
 	creds, err := rootconfig.ResolveClientCredentials(rootconfig.DiscoveryOptions{
 		CredentialsFile: c.credFlag,
 		Identity:        c.idFlag,
@@ -324,6 +334,27 @@ func (c *CLI) RunDaemonWithOptions(ctx context.Context, opts DaemonOptions) erro
 // WatchParent is ctx, cancelled when the process the test-only NEXUS_EXIT_WITH_PARENT names
 // is gone.
 func WatchParent(ctx context.Context) context.Context { return daemon.WatchParentFromEnv(ctx) }
+
+// UseMTLSFlags applies daemon --mtls-listen and --mtls-san-suffix after LoadDaemon. Non-empty
+// addrs replace scheduler.mtls_listen (dedicated mutual-TLS listeners beside listen); a
+// non-empty sanSuffix replaces scheduler.auth.mtls.san_suffix.
+func (c *CLI) UseMTLSFlags(addrs []string, sanSuffix string) {
+	if c.cfg == nil {
+		return
+	}
+	if len(addrs) > 0 {
+		c.cfg.MTLSListen = append([]string(nil), addrs...)
+	}
+	if strings.TrimSpace(sanSuffix) != "" {
+		if c.cfg.Auth == nil {
+			c.cfg.Auth = &config.AuthConfig{}
+		}
+		if c.cfg.Auth.MTLS == nil {
+			c.cfg.Auth.MTLS = &config.AuthMTLSConfig{}
+		}
+		c.cfg.Auth.MTLS.SANSuffix = strings.TrimSpace(sanSuffix)
+	}
+}
 
 // useListenFlag applies daemon --scheduler-listen: one address, in place of every address in listen.
 func useListenFlag(cfg *config.Config, flag string) {

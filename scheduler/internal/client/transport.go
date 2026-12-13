@@ -2,10 +2,12 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -17,8 +19,18 @@ const ConnectTimeout = 5 * time.Second
 // ConnectTimeout. Host names are resolved by Go's standard resolver.
 func Transport() *http.Transport {
 	d := net.Dialer{Timeout: ConnectTimeout}
-	return &http.Transport{Proxy: nil, MaxIdleConns: 2, DialContext: d.DialContext}
+	t := &http.Transport{Proxy: nil, MaxIdleConns: 2, DialContext: d.DialContext}
+	if c := tlsConfig.Load(); c != nil {
+		t.TLSClientConfig = c.Clone()
+	}
+	return t
 }
+
+var tlsConfig atomic.Pointer[tls.Config]
+
+// SetTLSConfig sets the client TLS config (mutual-TLS certificate, CA) every
+// Transport uses from then on; nil restores the defaults.
+func SetTLSConfig(c *tls.Config) { tlsConfig.Store(c) }
 
 // Explain says in plain words why the daemon at base could not be reached.
 func Explain(base string, err error) error {

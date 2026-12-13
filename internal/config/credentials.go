@@ -312,6 +312,7 @@ func SelectHealthyDaemon(ctx context.Context, urls []string, probeTimeout time.D
 		Transport: &http.Transport{
 			DialContext:         (&net.Dialer{Timeout: probeTimeout}).DialContext,
 			TLSHandshakeTimeout: probeTimeout,
+			TLSClientConfig:     ClientTLS(),
 			DisableKeepAlives:   true,
 		},
 	}

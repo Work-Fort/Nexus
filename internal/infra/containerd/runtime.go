@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/pkg/nxid"
+	"github.com/charmbracelet/log"
 	apievents "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
@@ -528,20 +529,56 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		o(&cfg)
 	}
 
-	// Delete container but keep the snapshot intact.
-	if err := container.Delete(ctx); err != nil {
-		return fmt.Errorf("delete container %s: %w", id, err)
-	}
-
-	// Recreate container with updated spec, reusing existing snapshot.
 	snapshotter := info.Snapshotter
 	if snapshotter == "" {
 		snapshotter = r.snapshotter
 	}
+	snapKey := id + "-snap"
 
+	// Hold a short GC lease across delete+recreate. Once the container is
+	// deleted its snapshot has no owner until NewContainer references it
+	// again, so containerd's garbage collector may remove it in between
+	// ("snapshot <id>-snap does not exist"). The lease references the
+	// snapshot explicitly, and everything created below is leased too.
+	ls := r.client.LeasesService()
+	lease, err := ls.Create(ctx, leases.WithRandomID(), leases.WithExpiration(5*time.Minute))
+	if err != nil {
+		return fmt.Errorf("create recreate lease %s: %w", id, err)
+	}
+	defer ls.Delete(context.WithoutCancel(ctx), lease) //nolint:errcheck // best-effort; lease also expires
+	ctx = leases.WithLease(ctx, lease.ID)
+
+	snapshotPresent := true
+	if err := ls.AddResource(ctx, lease, leases.Resource{
+		ID:   snapKey,
+		Type: "snapshots/" + snapshotter,
+	}); err != nil {
+		if !errdefs.IsNotFound(err) {
+			return fmt.Errorf("lease snapshot %s: %w", snapKey, err)
+		}
+		snapshotPresent = false
+	}
+
+	// Load the image before deleting the container so a missing image
+	// fails without destroying the existing container record.
 	img, err := r.client.GetImage(ctx, info.Image)
 	if err != nil {
 		return fmt.Errorf("get image %s: %w", info.Image, err)
+	}
+
+	// Delete container but keep the snapshot intact (protected by the lease).
+	if err := container.Delete(ctx); err != nil {
+		return fmt.Errorf("delete container %s: %w", id, err)
+	}
+
+	// Recreate container with updated spec, reusing the existing snapshot.
+	if snapshotPresent {
+		if _, err := r.client.SnapshotService(snapshotter).Stat(ctx, snapKey); err != nil {
+			if !errdefs.IsNotFound(err) {
+				return fmt.Errorf("stat snapshot %s: %w", snapKey, err)
+			}
+			snapshotPresent = false
+		}
 	}
 
 	// Replace env vars: start from image defaults, then overlay user env.
@@ -576,10 +613,23 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	containerOpts := []client.NewContainerOpts{
 		client.WithImage(img),
 		client.WithSnapshotter(snapshotter),
-		client.WithSnapshot(id + "-snap"),
+	}
+	if snapshotPresent {
+		containerOpts = append(containerOpts, client.WithSnapshot(snapKey))
+	} else {
+		// The writable layer is gone (collected before this fix, or removed
+		// out of band). Recreate a fresh one from the image so the VM can
+		// start; prior rootfs changes outside attached drives are lost.
+		log.Warn("container snapshot missing, recreating from image", "id", id, "snapshot", snapKey, "image", info.Image)
+		if err := img.Unpack(ctx, snapshotter); err != nil {
+			return fmt.Errorf("unpack image %s for snapshot %s: %w", info.Image, snapKey, err)
+		}
+		containerOpts = append(containerOpts, client.WithNewSnapshot(snapKey, img))
+	}
+	containerOpts = append(containerOpts,
 		client.WithRuntime(info.Runtime.Name, nil),
 		client.WithSpec(spec),
-	}
+	)
 	if len(labels) > 0 {
 		containerOpts = append(containerOpts, client.WithAdditionalContainerLabels(labels))
 	}
