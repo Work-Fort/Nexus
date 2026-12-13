@@ -581,7 +581,7 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 	if vm.Name != "" {
 		startOpts = append(startOpts, domain.WithHostname(vm.Name))
 	}
-	// Applied only if the rootfs has to be rebuilt from the image.
+	// Re-applied on every start, so a rootfs that lost its limit gets it back.
 	if vm.RootSize > 0 {
 		startOpts = append(startOpts, domain.WithRootSize(vm.RootSize))
 	}

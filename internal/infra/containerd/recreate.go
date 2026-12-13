@@ -180,7 +180,7 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 		return fmt.Errorf("build spec %s: %w", id, err)
 	}
 	if cfg.RootSize > 0 && hold.present {
-		if err := r.setSnapshotQuota(ctx, snapKey, cfg.RootSize); err != nil {
+		if err := r.setSnapshotQuota(ctx, snapshotter, snapKey, cfg.RootSize); err != nil {
 			return fmt.Errorf("set root size quota: %w", err)
 		}
 	}
@@ -226,7 +226,7 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 func (r *Runtime) limitFreshSnapshot(ctx context.Context, snapshotter, snapKey string, size int64) error {
 	quotaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
 	defer cancel()
-	err := r.setSnapshotQuota(quotaCtx, snapKey, size)
+	err := r.setSnapshotQuota(quotaCtx, snapshotter, snapKey, size)
 	if err == nil {
 		return nil
 	}

@@ -135,6 +135,16 @@ func TestRecreateCreateFailureKeepsLease(t *testing.T) {
 	}
 }
 
+// fakeQuotaHelper stands in for nexus-quota with a shell script.
+func fakeQuotaHelper(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "nexus-quota")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // With no snapshot left, the rootfs is rebuilt from the image and limited
 // afterwards. If that fails, even because the caller gave up, the unlimited
 // snapshot must go, and the container stay so a later attempt can rebuild it.
@@ -172,11 +182,7 @@ func TestFreshSnapshotQuota(t *testing.T) {
 			e.snapshots.missing = map[string]bool{"custom-key": true}
 			e.snapshots.mounts = []mount.Mount{{Source: "/subvol"}}
 			args := filepath.Join(t.TempDir(), "args")
-			helper := filepath.Join(t.TempDir(), "nexus-quota")
-			if err := os.WriteFile(helper, []byte("#!/bin/sh\necho \"$@\" >> "+args+"\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			e.runtime.quotaHelper = helper
+			e.runtime.quotaHelper = fakeQuotaHelper(t, `echo "$@" >> `+args)
 
 			if err := run(context.Background(), e.runtime); err != nil {
 				t.Fatal(err)
@@ -192,10 +198,34 @@ func TestFreshSnapshotQuota(t *testing.T) {
 	}
 }
 
-// A surviving snapshot keeps its quota, so Start needs no helper for it.
-func TestStartKeepsSurvivingSnapshotQuota(t *testing.T) {
+func TestStartLimitsSurvivingSnapshot(t *testing.T) {
 	e := newRecreateEnv(t)
+	e.snapshots.mounts = []mount.Mount{{Source: "/subvol"}}
+	args := filepath.Join(t.TempDir(), "args")
+	e.runtime.quotaHelper = fakeQuotaHelper(t, `echo "$@" >> `+args)
+
 	if err := e.runtime.Start(context.Background(), "vm1", domain.WithRootSize(1<<20)); err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+	got, err := os.ReadFile(args)
+	if err != nil || string(got) != "set-limit /subvol 1048576\n" {
+		t.Errorf("helper args = %q, %v", got, err)
+	}
+	if !e.tasks.created {
+		t.Error("no task created")
+	}
+}
+
+func TestStartQuotaFailureKeepsContainer(t *testing.T) {
+	e := newRecreateEnv(t)
+	e.snapshots.mounts = []mount.Mount{{Source: "/subvol"}}
+	e.runtime.quotaHelper = fakeQuotaHelper(t, "exit 1")
+
+	if err := e.runtime.Start(context.Background(), "vm1", domain.WithRootSize(1<<20)); err == nil {
+		t.Fatal("Start succeeded, want the quota error")
+	}
+	if e.containers.deleted || e.tasks.created || len(e.snapshots.removed) != 0 {
+		t.Errorf("container deleted = %v, task created = %v, removed %v",
+			e.containers.deleted, e.tasks.created, e.snapshots.removed)
 	}
 }
