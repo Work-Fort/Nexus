@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/pkg/bytesize"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
@@ -407,6 +407,13 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		return nil, fmt.Errorf("archive missing image.tar")
 	}
 
+	// Authorize and validate the devices before anything is created.
+	principal, remote, pe := s.policyCaller(ctx)
+	devices, deviceWarnings, err := s.checkImportDevices(pe, principal, manifest.Devices, strictDevices)
+	if err != nil {
+		return nil, err
+	}
+
 	// Check name conflicts.
 	if _, err := s.store.GetByName(ctx, manifest.VM.Name); err == nil {
 		return nil, fmt.Errorf("VM name %q already exists: %w", manifest.VM.Name, domain.ErrAlreadyExists)
@@ -432,7 +439,6 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		rootSize = int64(rs)
 	}
 
-	principal, remote, pe := s.policyCaller(ctx)
 	var owner string
 	if remote {
 		owner = principal.Subject
@@ -461,16 +467,6 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		driveBytes += int64(size)
 		if driveBytes > maxSizeBytes {
 			return nil, fmt.Errorf("drives are too large in total: %w", domain.ErrValidation)
-		}
-	}
-
-	if pe != nil {
-		if limits, _ := pe.EffectiveLimits(principal); !limits.GPU {
-			for _, d := range manifest.Devices {
-				if isGPUDevicePath(d.HostPath) {
-					return nil, fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
-				}
-			}
 		}
 	}
 
@@ -611,21 +607,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	// Handle devices.
-	result := &ImportResult{VM: vm}
+	result := &ImportResult{VM: vm, Warnings: deviceWarnings}
 	if s.deviceStore != nil {
-		for _, d := range manifest.Devices {
-			if _, err := os.Stat(d.HostPath); err != nil {
-				msg := fmt.Sprintf("device %s: host_path %s not found", d.Name, d.HostPath)
-				if strictDevices {
-					removeRecords()
-					s.network.Teardown(ctx, vm.ID) //nolint:errcheck
-					cleanup()
-					return nil, fmt.Errorf("%s: %w", msg, domain.ErrValidation)
-				}
-				result.Warnings = append(result.Warnings, msg)
-				continue
-			}
-
+		for _, d := range devices {
 			device := &domain.Device{
 				ID:            nxid.New(),
 				Name:          d.Name,
@@ -722,4 +706,63 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	s.syncVM(ctx, vm)
 
 	return result, nil
+}
+
+// checkImportDevices authorizes and validates the manifest's devices. It returns
+// the ones present on this host, with a warning for each missing one; a missing
+// device is an error when strict.
+func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, devices []ManifestDevice, strict bool) ([]domain.CreateDeviceParams, []string, error) {
+	if len(devices) == 0 {
+		return nil, nil, nil
+	}
+	if pe != nil {
+		if ok, _ := pe.CheckCapability(p, "device:attach"); !ok {
+			return nil, nil, fmt.Errorf("importing devices needs device:attach: %w", domain.ErrForbidden)
+		}
+	}
+
+	all := make([]domain.CreateDeviceParams, 0, len(devices))
+	for _, d := range devices {
+		params, err := normalizeDevice(domain.CreateDeviceParams{
+			Name: d.Name, HostPath: d.HostPath, ContainerPath: d.ContainerPath,
+			Permissions: d.Permissions, GID: d.GID,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("device %q: %w", d.Name, err)
+		}
+		all = append(all, params)
+	}
+
+	if pe != nil {
+		limits, matched := pe.EffectiveLimits(p)
+		for _, d := range all {
+			if !matched || (!limits.GPU && isGPUDevicePath(d.HostPath)) {
+				return nil, nil, fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
+			}
+		}
+	}
+
+	var present []domain.CreateDeviceParams
+	var warnings []string
+	for _, d := range all {
+		var found bool
+		if domain.IsCDIDevice(d.HostPath) {
+			found = s.cdiPresent(d.HostPath)
+		} else {
+			var err error
+			if found, err = statDevice(d.HostPath); found && err != nil {
+				return nil, nil, fmt.Errorf("device %q: %w", d.Name, err)
+			}
+		}
+		if found {
+			present = append(present, d)
+			continue
+		}
+		msg := fmt.Sprintf("device %s: host_path %s not found", d.Name, d.HostPath)
+		if strict {
+			return nil, nil, fmt.Errorf("%s: %w", msg, domain.ErrValidation)
+		}
+		warnings = append(warnings, msg)
+	}
+	return present, warnings, nil
 }

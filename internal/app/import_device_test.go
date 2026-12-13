@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+package app_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+)
+
+const devicePolicy = `{
+	"nexus": [
+		{"principals": ["agent-launch"], "capabilities": ["vm:launch"], "limits": {}},
+		{"principals": ["agent-dev"], "capabilities": ["vm:launch", "device:attach"], "limits": {}},
+		{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "device:attach"], "limits": {"gpu": true}}
+	]
+}`
+
+// newDeviceEnv is a quota env under devicePolicy, with one CDI device defined.
+func newDeviceEnv(t *testing.T) quotaEnv {
+	t.Helper()
+	dir := t.TempDir()
+	spec := `{"cdiVersion":"0.6.0","kind":"vendor.example/npu","devices":[{"name":"0","containerEdits":{}}]}`
+	if err := os.WriteFile(filepath.Join(dir, "npu.json"), []byte(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gpu := `{"cdiVersion":"0.6.0","kind":"vendor.example/gpu","devices":[{"name":"0","containerEdits":{}}]}`
+	if err := os.WriteFile(filepath.Join(dir, "gpu.json"), []byte(gpu), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := newQuotaEnv(t, 9)
+	e.openGate()
+	app.WithConfig(app.VMServiceConfig{CDIDirs: []string{dir}})(e.svc)
+	pe, err := auth.ParsePolicy([]byte(devicePolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	return e
+}
+
+func as(subject string) context.Context {
+	return auth.WithPrincipal(context.Background(), auth.Principal{Subject: subject, AuthMethod: "apikey"})
+}
+
+func dev(hostPath string) app.ManifestDevice {
+	return app.ManifestDevice{Name: "dev0", HostPath: hostPath, ContainerPath: "/dev/x", Permissions: "rw"}
+}
+
+func (e quotaEnv) importDevices(t *testing.T, ctx context.Context, strict bool, devices ...app.ManifestDevice) (*app.ImportResult, error) {
+	t.Helper()
+	return e.svc.ImportVM(ctx, archive(t, app.ExportManifest{
+		Devices: devices,
+		Drives:  []app.ManifestDrive{drive("data", "1Mi")},
+	}, 16), strict)
+}
+
+func (e quotaEnv) devices(t *testing.T) []*domain.Device {
+	t.Helper()
+	devices, err := e.store.ListDevices(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return devices
+}
+
+func TestImportDevicesRejected(t *testing.T) {
+	plain := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(plain, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	with := func(edit func(*app.ManifestDevice)) app.ManifestDevice {
+		d := dev("/dev/null")
+		edit(&d)
+		return d
+	}
+	tests := []struct {
+		name    string
+		subject string
+		strict  bool
+		device  app.ManifestDevice
+		want    error
+	}{
+		{"no device:attach", "agent-launch", false, dev("/dev/null"), domain.ErrForbidden},
+		{"no device:attach for a missing device", "agent-launch", false, dev("/dev/nope"), domain.ErrForbidden},
+		{"unknown principal", "stranger", false, dev("/dev/null"), domain.ErrForbidden},
+		{"gpu without the gpu limit", "agent-dev", false, dev("/dev/dri/renderD128"), domain.ErrForbidden},
+		{"CDI gpu without the gpu limit", "agent-dev", false, dev("vendor.example/gpu=0"), domain.ErrForbidden},
+		{"bad name", "agent-dev", false, with(func(d *app.ManifestDevice) { d.Name = "../x" }), domain.ErrValidation},
+		{"no host path", "agent-dev", false, dev(""), domain.ErrValidation},
+		{"relative host path", "agent-dev", false, dev("dev/dri/renderD128"), domain.ErrValidation},
+		{"bad permissions", "agent-dev", false, with(func(d *app.ManifestDevice) { d.Permissions = "rx" }), domain.ErrValidation},
+		{"relative container path", "agent-dev", false, with(func(d *app.ManifestDevice) { d.ContainerPath = "x" }), domain.ErrValidation},
+		{"not a device file", "agent-dev", false, dev(plain), domain.ErrValidation},
+		{"missing device when strict", "agent-dev", true, dev("/dev/nope"), domain.ErrValidation},
+		{"unknown CDI device when strict", "agent-dev", true, dev("vendor.example/npu=9"), domain.ErrValidation},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newDeviceEnv(t)
+			_, err := e.importDevices(t, as(tt.subject), tt.strict, tt.device)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			vms, drives := e.counts(t)
+			if vms != 0 || drives != 0 || len(e.devices(t)) != 0 {
+				t.Fatalf("left %d VMs, %d drives, %d devices", vms, drives, len(e.devices(t)))
+			}
+		})
+	}
+}
+
+func TestImportDevicesAllowed(t *testing.T) {
+	tests := []struct {
+		name          string
+		ctx           context.Context
+		device        app.ManifestDevice
+		containerPath string
+		perms         string
+	}{
+		{"device:attach", as("agent-dev"), dev("/dev/null"), "/dev/x", "rw"},
+		{"gpu device with the gpu limit", as("agent-gpu"), app.ManifestDevice{Name: "gpu", HostPath: "vendor.example/gpu=0"}, "vendor.example/gpu=0", "rwm"},
+		{"loopback", context.Background(), dev("/dev/null"), "/dev/x", "rw"},
+		{"CDI defaults", as("agent-dev"), app.ManifestDevice{Name: "npu", HostPath: "vendor.example/npu=0"}, "vendor.example/npu=0", "rwm"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newDeviceEnv(t)
+			res, err := e.importDevices(t, tt.ctx, true, tt.device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := e.devices(t)
+			if len(got) != 1 || len(res.Warnings) != 0 {
+				t.Fatalf("devices = %d, warnings = %v", len(got), res.Warnings)
+			}
+			if got[0].VMID != res.VM.ID || got[0].ContainerPath != tt.containerPath || got[0].Permissions != tt.perms {
+				t.Fatalf("device = %+v", got[0])
+			}
+		})
+	}
+}
+
+func TestImportMissingDeviceWarns(t *testing.T) {
+	for _, hostPath := range []string{"/dev/nope", "vendor.example/npu=9"} {
+		t.Run(hostPath, func(t *testing.T) {
+			e := newDeviceEnv(t)
+			res, err := e.importDevices(t, as("agent-dev"), false, dev(hostPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Warnings) != 1 || len(e.devices(t)) != 0 {
+				t.Fatalf("warnings = %v, devices = %d", res.Warnings, len(e.devices(t)))
+			}
+		})
+	}
+}
