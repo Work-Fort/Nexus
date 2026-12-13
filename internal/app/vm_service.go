@@ -1601,7 +1601,7 @@ func (s *VMService) SyncDNS(ctx context.Context) error {
 	return nil
 }
 
-// recreateContainer deletes and recreates the containerd container for a VM,
+// recreateContainer replaces the containerd container for a VM, keeping its rootfs,
 // applying the current set of attached drives as mounts and devices.
 func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error {
 	var mounts []domain.Mount
@@ -1657,10 +1657,6 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 	if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 		log.Debug("runtime stop before recreate", "id", vm.ID, "err", err)
 	}
-	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
-		log.Warn("runtime delete before recreate", "id", vm.ID, "err", err)
-	}
-
 	createOpts := []domain.CreateOpt{domain.WithHostname(vm.Name)}
 	if vm.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(vm.NetNSPath))
@@ -1717,8 +1713,9 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
 
-	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
-		return fmt.Errorf("runtime create: %w", err)
+	// Not Delete and Create: that would discard the VM's rootfs.
+	if err := s.runtime.Recreate(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
+		return fmt.Errorf("runtime recreate: %w", err)
 	}
 	return nil
 }

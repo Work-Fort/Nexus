@@ -123,6 +123,10 @@ func (m *mockRuntimeForRestart) Stop(_ context.Context, id string) error {
 	return nil
 }
 
+func (m *mockRuntimeForRestart) Recreate(ctx context.Context, id, image, runtime string, opts ...domain.CreateOpt) error {
+	return m.Create(ctx, id, image, runtime, opts...)
+}
+
 func (m *mockRuntimeForRestart) Delete(_ context.Context, _ string) error {
 	return nil
 }
