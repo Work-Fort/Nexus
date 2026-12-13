@@ -2,6 +2,7 @@
 package vmcli
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +22,8 @@ type Runtime struct {
 	Addr     string
 	Token    string
 	Timeout  time.Duration
+	// TLS, when set, is the mutual-TLS client config (--client-cert/--client-key/--ca-cert).
+	TLS *tls.Config
 }
 
 func (rt *Runtime) client() *client.Client {
@@ -35,7 +38,13 @@ func (rt *Runtime) client() *client.Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	opts := []client.Option{client.WithHTTPClient(&http.Client{Timeout: timeout})}
+	hc := &http.Client{Timeout: timeout}
+	if rt.TLS != nil {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = rt.TLS.Clone()
+		hc.Transport = tr
+	}
+	opts := []client.Option{client.WithHTTPClient(hc)}
 	if rt.Token != "" {
 		opts = append(opts, client.WithBearerToken(rt.Token))
 	}
