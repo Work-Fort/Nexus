@@ -14,6 +14,7 @@ const (
 	iocSubvolGetflags = 0x80089419 // _IOR(0x94, 25, uint64)
 	iocSubvolSetflags = 0x4008941a // _IOW(0x94, 26, uint64)
 	iocFsInfo         = 0x8400941F // _IOR(0x94, 31, btrfs_ioctl_fs_info_args)
+	iocSnapDestroy    = 0x5000940f // _IOW(0x94, 15, btrfs_ioctl_vol_args)
 )
 
 // Quota ioctl numbers. All require CAP_SYS_ADMIN.
@@ -35,6 +36,12 @@ const (
 	quotaCtlEnable     = uint64(1)      // BTRFS_QUOTA_CTL_ENABLE
 	qgroupLimitMaxRfer = uint64(1 << 0) // BTRFS_QGROUP_LIMIT_MAX_RFER
 )
+
+// ioctlVolArgs maps to struct btrfs_ioctl_vol_args (4096 bytes).
+type ioctlVolArgs struct {
+	Fd   int64
+	Name [4088]byte // BTRFS_PATH_NAME_MAX + 1
+}
 
 // ioctlVolArgsV2 maps to struct btrfs_ioctl_vol_args_v2 (4096 bytes).
 // All fields are naturally aligned -- no packing issues in Go.
@@ -93,6 +100,7 @@ type ioctlInoLookupArgs struct {
 
 // Compile-time size assertions: kernel requires exact sizes.
 var _ [1024]byte = [unsafe.Sizeof(ioctlFsInfoArgs{})]byte{}
+var _ [4096]byte = [unsafe.Sizeof(ioctlVolArgs{})]byte{}
 var _ [4096]byte = [unsafe.Sizeof(ioctlVolArgsV2{})]byte{}
 var _ [16]byte = [unsafe.Sizeof(ioctlQuotaCtlArgs{})]byte{}
 var _ [48]byte = [unsafe.Sizeof(ioctlQgroupLimitArgs{})]byte{}

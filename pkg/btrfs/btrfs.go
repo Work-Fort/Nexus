@@ -174,38 +174,134 @@ func SetReadOnly(path string, readOnly bool) error {
 	return nil
 }
 
-// DeleteSubvolume removes a btrfs subvolume at path using VFS operations.
-// If the subvolume is read-only, the flag is cleared first.
-// This avoids BTRFS_IOC_SNAP_DESTROY (which requires CAP_SYS_ADMIN).
-// VFS rmdir on an empty subvolume works unprivileged since kernel 4.18.
+// DeleteSubvolume removes the btrfs subvolume (or snapshot) at path.
+//
+// It asks the kernel to destroy the subvolume, which is atomic and also removes
+// files owned by other users. Unprivileged callers may do so on filesystems
+// mounted with user_subvol_rm_allowed, given write and search permission on the
+// subvolume root and its parent.
+//
+// If the kernel does not allow or support that (EPERM, ENOTTY, EOPNOTSUPP), the
+// contents are removed file by file and the empty subvolume with rmdir
+// (unprivileged since kernel 4.18). That can fail part way through on files the
+// caller may not remove. Any other failure, such as a busy or nested subvolume
+// or a subvolume root the caller may not write (EACCES), leaves the contents
+// untouched.
 //
 // Nested subvolumes are not supported — the caller must delete inner
 // subvolumes before deleting an outer one.
 func DeleteSubvolume(path string) error {
+	return deleteSubvolume(path, deleteOps{
+		isSubvolume: IsSubvolume,
+		snapDestroy: snapDestroy,
+		getReadOnly: GetReadOnly,
+		setReadOnly: SetReadOnly,
+	})
+}
+
+// deleteOps are the kernel operations of deleteSubvolume, replaceable in tests.
+type deleteOps struct {
+	isSubvolume func(path string) (bool, error)
+	snapDestroy func(parent, name string) error
+	getReadOnly func(path string) (bool, error)
+	setReadOnly func(path string, readOnly bool) error
+}
+
+func deleteSubvolume(path string, ops deleteOps) error {
+	path = filepath.Clean(path)
 	if _, err := os.Lstat(path); err != nil {
 		return fmt.Errorf("btrfs: delete %s: %w", path, err)
 	}
 
-	ro, err := GetReadOnly(path)
-	if err == nil && ro {
-		if err := SetReadOnly(path, false); err != nil {
-			return fmt.Errorf("btrfs: delete %s: cannot clear read-only: %w", path, err)
+	subvol, err := ops.isSubvolume(path)
+	if err != nil {
+		return fmt.Errorf("btrfs: delete %s: %w", path, err)
+	}
+	if !subvol {
+		if err := removeTree(path, ops); err != nil {
+			return fmt.Errorf("btrfs: delete %s: %w", path, err)
+		}
+		return nil
+	}
+
+	parent, name := filepath.Dir(path), filepath.Base(path)
+	destroyErr := ops.snapDestroy(parent, name)
+
+	// An unprivileged caller can't destroy a read-only subvolume: the kernel
+	// wants write permission on its root. Clear the flag and ask again.
+	clearedReadOnly := false
+	// Otherwise EROFS is about the mount, and there is no flag to clear.
+	if errors.Is(destroyErr, unix.EROFS) {
+		if ro, err := ops.getReadOnly(path); err == nil && ro {
+			if err := ops.setReadOnly(path, false); err != nil {
+				return fmt.Errorf("btrfs: delete %s: snap destroy: %w; cannot clear read-only: %w", path, destroyErr, err)
+			}
+			clearedReadOnly = true
+			destroyErr = ops.snapDestroy(parent, name)
+		}
+	}
+
+	switch {
+	case destroyErr == nil:
+		return nil
+	// Not EACCES: the subvolume root itself is not writable, so removing file
+	// by file could empty part of it and then fail.
+	case errors.Is(destroyErr, unix.EPERM), errors.Is(destroyErr, unix.ENOTTY),
+		errors.Is(destroyErr, unix.EOPNOTSUPP):
+		if err := removeTree(path, ops); err != nil {
+			return fmt.Errorf("btrfs: delete %s: snap destroy: %w; remove: %w", path, destroyErr, err)
+		}
+		return nil
+	default:
+		if clearedReadOnly {
+			ops.setReadOnly(path, true) //nolint:errcheck // best-effort; the destroy error matters more
+		}
+		return fmt.Errorf("btrfs: delete %s: snap destroy: %w", path, destroyErr)
+	}
+}
+
+// snapDestroy destroys the subvolume name in the directory parent.
+func snapDestroy(parent, name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
+		return fmt.Errorf("invalid subvolume name %q: %w", name, unix.EINVAL)
+	}
+	var args ioctlVolArgs
+	if len(name) > len(args.Name)-1 {
+		return ErrNameTooLong
+	}
+	copy(args.Name[:], name)
+
+	fd, err := unix.Open(parent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open parent %s: %w", parent, err)
+	}
+	defer unix.Close(fd)
+
+	return ioctl(uintptr(fd), iocSnapDestroy, uintptr(unsafe.Pointer(&args)))
+}
+
+// removeTree removes the directory at path and its contents through the VFS.
+// A read-only subvolume has its flag cleared first.
+func removeTree(path string, ops deleteOps) error {
+	if ro, err := ops.getReadOnly(path); err == nil && ro {
+		if err := ops.setReadOnly(path, false); err != nil {
+			return fmt.Errorf("cannot clear read-only: %w", err)
 		}
 	}
 
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return fmt.Errorf("btrfs: delete %s: read dir: %w", path, err)
+		return fmt.Errorf("read dir: %w", err)
 	}
 	for _, entry := range entries {
 		p := filepath.Join(path, entry.Name())
 		if err := os.RemoveAll(p); err != nil {
-			return fmt.Errorf("btrfs: delete %s: remove %s: %w", path, p, err)
+			return fmt.Errorf("remove %s: %w", p, err)
 		}
 	}
 
 	if err := os.Remove(path); err != nil {
-		return fmt.Errorf("btrfs: delete %s: rmdir: %w", path, err)
+		return fmt.Errorf("rmdir: %w", err)
 	}
 	return nil
 }

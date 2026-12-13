@@ -232,6 +232,87 @@ func TestDeleteSubvolume(t *testing.T) {
 	}
 }
 
+func TestDeleteReadOnlySnapshot(t *testing.T) {
+	dir := testDir(t)
+	src, snap := filepath.Join(dir, "@src"), filepath.Join(dir, "@snap")
+	if err := CreateSubvolume(src); err != nil {
+		t.Fatalf("CreateSubvolume: %v", err)
+	}
+	t.Cleanup(func() { DeleteSubvolume(src) })
+	if err := os.WriteFile(filepath.Join(src, "file"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateSnapshot(src, snap, true); err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	if err := DeleteSubvolume(snap); err != nil {
+		t.Fatalf("DeleteSubvolume: %v", err)
+	}
+	if _, err := os.Lstat(snap); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("snapshot still exists: %v", err)
+	}
+}
+
+// requireUserSubvolRm skips unless the kernel lets this unprivileged user
+// destroy subvolumes, as with the user_subvol_rm_allowed mount option.
+func requireUserSubvolRm(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	probe := filepath.Join(dir, "@probe")
+	if err := CreateSubvolume(probe); err != nil {
+		t.Fatalf("CreateSubvolume: %v", err)
+	}
+	if err := snapDestroy(dir, "@probe"); err != nil {
+		DeleteSubvolume(probe) //nolint:errcheck // best-effort cleanup
+		t.Skipf("unprivileged subvolume destroy not allowed: %v", err)
+	}
+}
+
+func TestDeleteSubvolumeUnwritableRootKeepsContents(t *testing.T) {
+	dir := testDir(t)
+	requireUserSubvolRm(t, dir)
+	path := filepath.Join(dir, "@locked")
+	if err := CreateSubvolume(path); err != nil {
+		t.Fatalf("CreateSubvolume: %v", err)
+	}
+	file := filepath.Join(path, "child", "file")
+	if err := os.Mkdir(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		os.Chmod(path, 0o755) //nolint:errcheck // best-effort cleanup
+		DeleteSubvolume(path) //nolint:errcheck // best-effort cleanup
+	})
+
+	if err := DeleteSubvolume(path); !errors.Is(err, unix.EACCES) {
+		t.Fatalf("err = %v, want EACCES", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("child file: %v", err)
+	}
+}
+
+func TestDeleteSubvolumeTrailingSlash(t *testing.T) {
+	path := filepath.Join(testDir(t), "@slash")
+	if err := CreateSubvolume(path); err != nil {
+		t.Fatalf("CreateSubvolume: %v", err)
+	}
+	if err := DeleteSubvolume(path + "/"); err != nil {
+		t.Fatalf("DeleteSubvolume: %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("subvolume still exists: %v", err)
+	}
+}
+
 func TestDeleteReadOnlySubvolume(t *testing.T) {
 	dir := testDir(t)
 	path := filepath.Join(dir, "@test-delete-ro")
