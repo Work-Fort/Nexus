@@ -4,6 +4,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -44,6 +45,13 @@ func (s *fakeStorage) CreateVolume(_ context.Context, name string, _ uint64) (st
 func (s *fakeStorage) DeleteVolume(_ context.Context, name string) error {
 	s.calls = append(s.calls, "DeleteVolume:"+name)
 	delete(s.volumes, name)
+	return nil
+}
+func (s *fakeStorage) SetVolumeQuota(_ context.Context, name string, size uint64) error {
+	s.calls = append(s.calls, fmt.Sprintf("SetVolumeQuota:%s=%d", name, size))
+	if s.failOn == "SetVolumeQuota" {
+		return errors.New("synthetic failure")
+	}
 	return nil
 }
 func (s *fakeStorage) VolumePath(name string) string                          { return "/fake/" + name }
@@ -133,10 +141,11 @@ func TestCloneDrive_HappyPath(t *testing.T) {
 	// Storage call sequence after seed:
 	// SnapshotVolume(src->ephemeral) -> CloneVolume(ephemeral->dst) -> DeleteVolumeSnapshot(ephemeral).
 	tail := fs.calls[1:] // skip the initial CreateVolume from seed
-	if len(tail) != 3 ||
+	if len(tail) != 4 ||
 		!strings.HasPrefix(tail[0], "SnapshotVolume:project-master->") ||
 		!strings.HasPrefix(tail[1], "CloneVolume:") ||
-		!strings.HasPrefix(tail[2], "DeleteVolumeSnapshot:") {
+		tail[2] != fmt.Sprintf("SetVolumeQuota:work-item-w1=%d", src.SizeBytes) ||
+		!strings.HasPrefix(tail[3], "DeleteVolumeSnapshot:") {
 		t.Errorf("clone call sequence wrong: %v", tail)
 	}
 

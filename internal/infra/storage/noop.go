@@ -38,6 +38,10 @@ func (s *NoopStorage) DeleteVolume(_ context.Context, name string) error {
 	return os.RemoveAll(path)
 }
 
+func (s *NoopStorage) SetVolumeQuota(context.Context, string, uint64) error {
+	return nil
+}
+
 func (s *NoopStorage) VolumePath(name string) string {
 	return filepath.Join(s.basePath, name)
 }

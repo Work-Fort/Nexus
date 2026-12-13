@@ -29,7 +29,7 @@ func NewBtrfs(basePath string) (*BtrfsStorage, error) {
 }
 
 // NewBtrfsWithQuota creates a BtrfsStorage with optional quota enforcement.
-// If quotaHelper is non-empty, CreateVolume calls it to set quota limits.
+// If quotaHelper is non-empty, it is called to set quota limits.
 func NewBtrfsWithQuota(basePath, quotaHelper string) (*BtrfsStorage, error) {
 	return NewBtrfsWithOpts(basePath, quotaHelper, "")
 }
@@ -55,16 +55,25 @@ func (s *BtrfsStorage) CreateVolume(ctx context.Context, name string, sizeBytes 
 		return "", fmt.Errorf("create volume %s: %w", name, err)
 	}
 
-	if s.quotaHelper != "" && sizeBytes > 0 {
-		out, err := exec.CommandContext(ctx, s.quotaHelper, "set-limit", path,
-			strconv.FormatUint(sizeBytes, 10)).CombinedOutput()
-		if err != nil {
-			btrfs.DeleteSubvolume(path) //nolint:errcheck // rollback best-effort
-			return "", fmt.Errorf("set quota on %s: %w: %s", name, err, out)
-		}
+	if err := s.SetVolumeQuota(ctx, name, sizeBytes); err != nil {
+		btrfs.DeleteSubvolume(path) //nolint:errcheck // rollback best-effort
+		return "", err
 	}
 
 	return path, nil
+}
+
+// SetVolumeQuota limits the named volume through the quota helper.
+func (s *BtrfsStorage) SetVolumeQuota(ctx context.Context, name string, sizeBytes uint64) error {
+	if s.quotaHelper == "" || sizeBytes == 0 {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, s.quotaHelper, "set-limit", filepath.Join(s.basePath, name),
+		strconv.FormatUint(sizeBytes, 10)).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("set quota on %s: %w: %s", name, err, out)
+	}
+	return nil
 }
 
 func (s *BtrfsStorage) DeleteVolume(_ context.Context, name string) error {

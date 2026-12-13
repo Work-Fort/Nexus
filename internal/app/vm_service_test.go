@@ -727,6 +727,10 @@ func (m *mockStorage) DeleteVolume(_ context.Context, name string) error {
 	return nil
 }
 
+func (m *mockStorage) SetVolumeQuota(context.Context, string, uint64) error {
+	return nil
+}
+
 func (m *mockStorage) VolumePath(name string) string {
 	return "/mock/drives/" + name
 }

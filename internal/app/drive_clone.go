@@ -131,6 +131,13 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		return nil, fmt.Errorf("clone into %s: %w", params.Name, err)
 	}
 
+	if err := s.storage.SetVolumeQuota(ctx, params.Name, src.SizeBytes); err != nil {
+		cleanupCtx := context.WithoutCancel(ctx)
+		_ = s.storage.DeleteVolume(cleanupCtx, params.Name)
+		_ = s.storage.DeleteVolumeSnapshot(cleanupCtx, snapName)
+		return nil, fmt.Errorf("limit cloned drive %s: %w", params.Name, err)
+	}
+
 	d := &domain.Drive{
 		ID:        nxid.New(),
 		NodeID:    s.nodeID(),

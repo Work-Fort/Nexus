@@ -11,6 +11,9 @@ import (
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
+// quotaTimeout bounds applying a quota that must outlive the request.
+const quotaTimeout = 30 * time.Second
+
 // CreateSnapshot creates a point-in-time snapshot of the VM's rootfs and all
 // attached drives. The VM may be running (crash-consistent) or stopped.
 func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*domain.Snapshot, error) {
@@ -137,6 +140,14 @@ func (s *VMService) RestoreSnapshot(ctx context.Context, vmRef, snapRef string) 
 			if err := s.storage.RestoreVolume(ctx, driveSnapName, d.Name); err != nil {
 				return fmt.Errorf("restore drive %s: %w", d.Name, err)
 			}
+			// The old volume is already gone, so there is nothing to roll back
+			// to, and a caller giving up must not leave the new one unlimited.
+			quotaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaTimeout)
+			err := s.storage.SetVolumeQuota(quotaCtx, d.Name, d.SizeBytes)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("limit restored drive %s: %w", d.Name, err)
+			}
 		}
 	}
 
@@ -239,7 +250,9 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	}
 	for _, d := range srcDrives {
 		newDriveName := newName + "-" + d.Name
-		if err := s.storage.RestoreVolume(ctx, d.Name+"@"+snap.Name, newDriveName); err != nil {
+		// CloneVolume, not RestoreVolume: the volume is new, and an existing
+		// one of that name must not be replaced.
+		if err := s.storage.CloneVolume(ctx, d.Name+"@"+snap.Name, newDriveName); err != nil {
 			removeVolumes()
 			s.runtime.Delete(ctx, newID)   //nolint:errcheck
 			s.network.Teardown(ctx, newID) //nolint:errcheck
@@ -256,6 +269,12 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 			ReadOnly:  d.ReadOnly,
 			CreatedAt: time.Now().UTC(),
 		})
+		if err := s.storage.SetVolumeQuota(ctx, newDriveName, d.SizeBytes); err != nil {
+			removeVolumes()
+			s.runtime.Delete(ctx, newID)   //nolint:errcheck
+			s.network.Teardown(ctx, newID) //nolint:errcheck
+			return nil, fmt.Errorf("limit cloned drive %s: %w", newDriveName, err)
+		}
 	}
 
 	// Create VM record.

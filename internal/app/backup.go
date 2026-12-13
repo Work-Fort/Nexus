@@ -486,7 +486,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	var createdDrives []string
 	cleanup := func() {
 		for _, name := range createdDrives {
-			s.storage.DeleteVolume(ctx, name) //nolint:errcheck
+			s.storage.DeleteVolume(context.WithoutCancel(ctx), name) //nolint:errcheck // best-effort rollback
 		}
 	}
 
@@ -505,6 +505,10 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			return nil, fmt.Errorf("receive drive %s: %w", d.Name, err)
 		}
 		createdDrives = append(createdDrives, d.Name)
+		if err := s.storage.SetVolumeQuota(ctx, d.Name, driveSizes[d.Name]); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("limit drive %s: %w", d.Name, err)
+		}
 	}
 
 	// Create VM record.
