@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: Apache-2.0
+package postgres_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
+)
+
+// testDSN returns a DSN whose search_path is a fresh schema that is dropped
+// when the test ends. It skips when NEXUS_DB is not a PostgreSQL URL, unless
+// REQUIRE_POSTGRES is set, in which case it fails.
+func testDSN(t *testing.T) string {
+	t.Helper()
+	base := os.Getenv("NEXUS_DB")
+	if !strings.HasPrefix(base, "postgres://") && !strings.HasPrefix(base, "postgresql://") {
+		if os.Getenv("REQUIRE_POSTGRES") != "" {
+			t.Fatal("REQUIRE_POSTGRES is set but NEXUS_DB is not a postgres:// URL")
+		}
+		t.Skip("NEXUS_DB is not a postgres:// URL")
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal("NEXUS_DB is not a valid URL") // the error would include the password
+	}
+
+	admin, err := sql.Open("pgx", base)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	schema := "nexus_test_" + strings.ToLower(nxid.New())
+	if _, err := admin.Exec(`CREATE SCHEMA "` + schema + `"`); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`DROP SCHEMA "` + schema + `" CASCADE`); err != nil {
+			t.Errorf("drop schema: %v", err)
+		}
+	})
+
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func open(t *testing.T, dsn string) infra.Store {
+	t.Helper()
+	s, err := infra.Open(dsn)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func openTestStore(t *testing.T) infra.Store {
+	t.Helper()
+	return open(t, testDSN(t))
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantNotFound(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+var now = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func testVM(id, name string, tags ...string) *domain.VM {
+	return &domain.VM{
+		ID: id, Name: name, Tags: tags, NodeID: "node-a", Owner: "owner-a",
+		State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "io.containerd.runc.v2",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff,
+		CreatedAt: now,
+	}
+}
+
+func ids(vms []*domain.VM) []string {
+	out := []string{}
+	for _, vm := range vms {
+		out = append(out, vm.ID)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestMigrationsAreRepeatable(t *testing.T) {
+	dsn := testDSN(t)
+	first := open(t, dsn)
+	seeded, err := first.ListTemplates(context.Background())
+	must(t, err)
+	if len(seeded) == 0 {
+		t.Fatal("no templates seeded")
+	}
+	again, err := open(t, dsn).ListTemplates(context.Background())
+	must(t, err)
+	if len(again) != len(seeded) {
+		t.Fatalf("templates after reopen = %d, want %d", len(again), len(seeded))
+	}
+}
+
+func TestVMStore(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	vm := testVM("vm-1", "one", "agent", "blue")
+	vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID = "10.0.0.2", "10.0.0.1", "/run/netns/one", "net-1"
+	vm.DNSConfig = &domain.DNSConfig{Servers: []string{"10.0.0.1"}, Search: []string{"nexus"}}
+	vm.RootSize, vm.Cores, vm.MemoryGiB = 1<<30, 2, 4
+	vm.IdleTimeoutSec, vm.MaxDurationSec = 60, 120
+	vm.Shell, vm.Init, vm.TemplateID, vm.ScriptOverride = "/bin/bash", true, "tpl-1", "exec init"
+	vm.Env = map[string]string{"A": "1"}
+	vm.Shares = []string{"src"}
+	must(t, s.CreateTemplate(ctx, &domain.Template{
+		ID: "tpl-1", Name: "custom", Distro: "custom-os", Script: "true", CreatedAt: now, UpdatedAt: now,
+	}))
+	must(t, s.Create(ctx, vm))
+
+	for name, get := range map[string]func() (*domain.VM, error){
+		"Get":          func() (*domain.VM, error) { return s.Get(ctx, "vm-1") },
+		"GetByName":    func() (*domain.VM, error) { return s.GetByName(ctx, "one") },
+		"Resolve id":   func() (*domain.VM, error) { return s.Resolve(ctx, "vm-1") },
+		"Resolve name": func() (*domain.VM, error) { return s.Resolve(ctx, "one") },
+	} {
+		got, err := get()
+		must(t, err)
+		if !got.CreatedAt.Equal(vm.CreatedAt) {
+			t.Errorf("%s: created_at = %v", name, got.CreatedAt)
+		}
+		got.CreatedAt = vm.CreatedAt // same instant, possibly another zone
+		if !reflect.DeepEqual(got, vm) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, vm)
+		}
+	}
+	if got, err := s.CountTemplateRefs(ctx, "tpl-1"); err != nil || got != 1 {
+		t.Fatalf("CountTemplateRefs = %d, %v", got, err)
+	}
+	if got, err := s.CountVMsInNetwork(ctx, "net-1"); err != nil || got != 1 {
+		t.Fatalf("CountVMsInNetwork = %d, %v", got, err)
+	}
+
+	get := func() *domain.VM {
+		t.Helper()
+		got, err := s.Get(ctx, "vm-1")
+		must(t, err)
+		return got
+	}
+	must(t, s.UpdateState(ctx, "vm-1", domain.VMStateRunning, now))
+	if got := get(); got.State != domain.VMStateRunning || got.StartedAt == nil || !got.StartedAt.Equal(now) {
+		t.Fatalf("running: %+v", got)
+	}
+	must(t, s.UpdateState(ctx, "vm-1", domain.VMStateStopped, now))
+	if got := get(); got.State != domain.VMStateStopped || got.StoppedAt == nil {
+		t.Fatalf("stopped: %+v", got)
+	}
+	must(t, s.UpdateState(ctx, "vm-1", domain.VMStateCreated, now))
+	if got := get(); got.StartedAt != nil || got.StoppedAt != nil {
+		t.Fatalf("created: %+v", got)
+	}
+
+	must(t, s.UpdateRootSize(ctx, "vm-1", 7))
+	must(t, s.UpdateRestartPolicy(ctx, "vm-1", domain.RestartPolicyAlways, domain.RestartStrategyImmediate))
+	must(t, s.UpdateShell(ctx, "vm-1", "/bin/ash"))
+	must(t, s.UpdateNetwork(ctx, "vm-1", "10.0.0.3", "10.0.0.9", "/run/netns/two"))
+	must(t, s.UpdateEnv(ctx, "vm-1", nil))
+	must(t, s.UpdateImage(ctx, "vm-1", "alpine:edge"))
+	must(t, s.SetTags(ctx, "vm-1", []string{"red"}))
+	got := get()
+	if got.RootSize != 7 || got.RestartPolicy != domain.RestartPolicyAlways ||
+		got.RestartStrategy != domain.RestartStrategyImmediate || got.Shell != "/bin/ash" ||
+		got.IP != "10.0.0.3" || got.Gateway != "10.0.0.9" || got.NetNSPath != "/run/netns/two" ||
+		len(got.Env) != 0 || got.Image != "alpine:edge" || !slices.Equal(got.Tags, []string{"red"}) {
+		t.Fatalf("after updates: %+v", got)
+	}
+
+	must(t, s.Delete(ctx, "vm-1"))
+	_, err := s.Get(ctx, "vm-1")
+	wantNotFound(t, err)
+}
+
+func TestVMListFilters(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	other := testVM("vm-c", "c", "blue")
+	other.NodeID = "node-b"
+	for _, vm := range []*domain.VM{testVM("vm-a", "a", "agent", "blue"), testVM("vm-b", "b", "agent"), other} {
+		must(t, s.Create(ctx, vm))
+	}
+	tests := []struct {
+		name   string
+		filter domain.VMFilter
+		want   []string
+	}{
+		{"all", domain.VMFilter{}, []string{"vm-a", "vm-b", "vm-c"}},
+		{"node", domain.VMFilter{NodeID: "node-b"}, []string{"vm-c"}},
+		{"every tag", domain.VMFilter{Tags: []string{"agent", "blue"}}, []string{"vm-a"}},
+		{"any tag", domain.VMFilter{Tags: []string{"agent", "blue"}, TagMatch: "any"}, []string{"vm-a", "vm-b", "vm-c"}},
+		{"every tag on node", domain.VMFilter{Tags: []string{"blue"}, NodeID: "node-a"}, []string{"vm-a"}},
+		{"any tag on node", domain.VMFilter{Tags: []string{"blue"}, TagMatch: "any", NodeID: "node-b"}, []string{"vm-c"}},
+	}
+	for _, tt := range tests {
+		got, err := s.List(ctx, tt.filter)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		if !slices.Equal(ids(got), tt.want) {
+			t.Errorf("%s: got %v, want %v", tt.name, ids(got), tt.want)
+		}
+	}
+}
+
+func TestDriveStore(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	must(t, s.Create(ctx, testVM("vm-1", "one")))
+	d := &domain.Drive{
+		ID: "drv-1", NodeID: "node-a", Owner: "owner-a", Name: "secrets",
+		SizeBytes: 1 << 20, MountPath: "/run/secrets", CreatedAt: now,
+	}
+	must(t, s.CreateDrive(ctx, d))
+
+	for name, get := range map[string]func() (*domain.Drive, error){
+		"GetDrive":       func() (*domain.Drive, error) { return s.GetDrive(ctx, "drv-1") },
+		"GetDriveByName": func() (*domain.Drive, error) { return s.GetDriveByName(ctx, "secrets") },
+		"ResolveDrive":   func() (*domain.Drive, error) { return s.ResolveDrive(ctx, "secrets") },
+	} {
+		got, err := get()
+		must(t, err)
+		got.CreatedAt = got.CreatedAt.UTC()
+		if !reflect.DeepEqual(got, d) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, d)
+		}
+	}
+
+	assertAttachment := func(vmID string, readOnly bool) {
+		t.Helper()
+		got, err := s.GetDrive(ctx, "drv-1")
+		must(t, err)
+		if got.VMID != vmID || got.ReadOnly != readOnly {
+			t.Fatalf("drive = (vm %q, ro %v), want (vm %q, ro %v)", got.VMID, got.ReadOnly, vmID, readOnly)
+		}
+	}
+	for _, detach := range []func() error{
+		func() error { return s.DetachDrive(ctx, "drv-1") },
+		func() error { return s.DetachAllDrives(ctx, "vm-1") },
+	} {
+		must(t, s.AttachDrive(ctx, "drv-1", "vm-1", true))
+		assertAttachment("vm-1", true)
+		byVM, err := s.GetDrivesByVM(ctx, "vm-1")
+		must(t, err)
+		if len(byVM) != 1 || !byVM[0].ReadOnly {
+			t.Fatalf("GetDrivesByVM = %+v", byVM)
+		}
+		must(t, detach())
+		assertAttachment("", false)
+	}
+	must(t, s.AttachDrive(ctx, "drv-1", "vm-1", false))
+	assertAttachment("vm-1", false)
+
+	all, err := s.ListDrives(ctx)
+	must(t, err)
+	if len(all) != 1 {
+		t.Fatalf("ListDrives = %+v", all)
+	}
+	must(t, s.DeleteDrive(ctx, "drv-1"))
+	_, err = s.GetDrive(ctx, "drv-1")
+	wantNotFound(t, err)
+}
+
+func TestDeviceStore(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	must(t, s.Create(ctx, testVM("vm-1", "one")))
+	d := &domain.Device{
+		ID: "dev-1", Name: "gpu", HostPath: "/dev/dri/renderD128", ContainerPath: "/dev/dri/renderD128",
+		Permissions: "rw", GID: 44, CreatedAt: now,
+	}
+	must(t, s.CreateDevice(ctx, d))
+
+	for name, get := range map[string]func() (*domain.Device, error){
+		"GetDevice":       func() (*domain.Device, error) { return s.GetDevice(ctx, "dev-1") },
+		"GetDeviceByName": func() (*domain.Device, error) { return s.GetDeviceByName(ctx, "gpu") },
+		"ResolveDevice":   func() (*domain.Device, error) { return s.ResolveDevice(ctx, "gpu") },
+	} {
+		got, err := get()
+		must(t, err)
+		got.CreatedAt = got.CreatedAt.UTC()
+		if !reflect.DeepEqual(got, d) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, d)
+		}
+	}
+
+	count := func(want int) {
+		t.Helper()
+		got, err := s.GetDevicesByVM(ctx, "vm-1")
+		must(t, err)
+		if len(got) != want {
+			t.Fatalf("GetDevicesByVM = %d devices, want %d", len(got), want)
+		}
+	}
+	must(t, s.AttachDevice(ctx, "dev-1", "vm-1"))
+	count(1)
+	must(t, s.DetachDevice(ctx, "dev-1"))
+	count(0)
+	must(t, s.AttachDevice(ctx, "dev-1", "vm-1"))
+	must(t, s.DetachAllDevices(ctx, "vm-1"))
+	count(0)
+
+	all, err := s.ListDevices(ctx)
+	must(t, err)
+	if len(all) != 1 {
+		t.Fatalf("ListDevices = %+v", all)
+	}
+	must(t, s.DeleteDevice(ctx, "dev-1"))
+	_, err = s.GetDevice(ctx, "dev-1")
+	wantNotFound(t, err)
+}
+
+func TestTemplateStore(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	seeded, err := s.ListTemplates(ctx)
+	must(t, err)
+	tpl := &domain.Template{ID: "tpl-1", Name: "custom", Distro: "custom-os", Script: "exec init", CreatedAt: now, UpdatedAt: now}
+	must(t, s.CreateTemplate(ctx, tpl))
+
+	for name, get := range map[string]func() (*domain.Template, error){
+		"GetTemplate":         func() (*domain.Template, error) { return s.GetTemplate(ctx, "tpl-1") },
+		"GetTemplateByName":   func() (*domain.Template, error) { return s.GetTemplateByName(ctx, "custom") },
+		"GetTemplateByDistro": func() (*domain.Template, error) { return s.GetTemplateByDistro(ctx, "custom-os") },
+		"ResolveTemplate":     func() (*domain.Template, error) { return s.ResolveTemplate(ctx, "custom") },
+	} {
+		got, err := get()
+		must(t, err)
+		got.CreatedAt, got.UpdatedAt = got.CreatedAt.UTC(), got.UpdatedAt.UTC()
+		if !reflect.DeepEqual(got, tpl) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, tpl)
+		}
+	}
+
+	must(t, s.UpdateTemplate(ctx, "tpl-1", "renamed", "other-os", "true"))
+	got, err := s.GetTemplate(ctx, "tpl-1")
+	must(t, err)
+	if got.Name != "renamed" || got.Distro != "other-os" || got.Script != "true" {
+		t.Fatalf("after update: %+v", got)
+	}
+	all, err := s.ListTemplates(ctx)
+	must(t, err)
+	if len(all) != len(seeded)+1 {
+		t.Fatalf("ListTemplates = %d, want %d", len(all), len(seeded)+1)
+	}
+	must(t, s.DeleteTemplate(ctx, "tpl-1"))
+	_, err = s.GetTemplate(ctx, "tpl-1")
+	wantNotFound(t, err)
+}
+
+func TestSnapshotStore(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	must(t, s.Create(ctx, testVM("vm-1", "one")))
+	snap := &domain.Snapshot{ID: "snap-1", VMID: "vm-1", Name: "before", CreatedAt: now}
+	must(t, s.CreateSnapshot(ctx, snap))
+
+	for name, get := range map[string]func() (*domain.Snapshot, error){
+		"GetSnapshot":       func() (*domain.Snapshot, error) { return s.GetSnapshot(ctx, "snap-1") },
+		"GetSnapshotByName": func() (*domain.Snapshot, error) { return s.GetSnapshotByName(ctx, "vm-1", "before") },
+	} {
+		got, err := get()
+		must(t, err)
+		got.CreatedAt = got.CreatedAt.UTC()
+		if !reflect.DeepEqual(got, snap) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, snap)
+		}
+	}
+	all, err := s.ListSnapshots(ctx, "vm-1")
+	must(t, err)
+	if len(all) != 1 {
+		t.Fatalf("ListSnapshots = %+v", all)
+	}
+	must(t, s.DeleteSnapshot(ctx, "snap-1"))
+	_, err = s.GetSnapshot(ctx, "snap-1")
+	wantNotFound(t, err)
+}
+
+func TestVirtualNetworkStore(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	rule := domain.FirewallRule{
+		Direction: domain.FirewallDirectionIngress, Action: "allow", Protocol: "tcp", Port: 443,
+	}
+	n := &domain.VirtualNetwork{
+		ID: "net-1", NodeID: "node-a", Name: "lab", CIDR: "10.1.0.0/24", Gateway: "10.1.0.1",
+		BridgeName: "nx-lab", Isolation: domain.NetworkIsolationVPC, VPNExpose: true,
+		FirewallRules: []domain.FirewallRule{rule}, CreatedAt: now,
+	}
+	must(t, s.CreateNetwork(ctx, n))
+	if err := s.CreateNetwork(ctx, n); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Fatalf("duplicate: err = %v, want ErrAlreadyExists", err)
+	}
+
+	for name, get := range map[string]func() (*domain.VirtualNetwork, error){
+		"GetNetwork":       func() (*domain.VirtualNetwork, error) { return s.GetNetwork(ctx, "net-1") },
+		"GetNetworkByName": func() (*domain.VirtualNetwork, error) { return s.GetNetworkByName(ctx, "lab") },
+		"ResolveNetwork":   func() (*domain.VirtualNetwork, error) { return s.ResolveNetwork(ctx, "lab") },
+	} {
+		got, err := get()
+		must(t, err)
+		got.CreatedAt = got.CreatedAt.UTC()
+		if !reflect.DeepEqual(got, n) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, n)
+		}
+	}
+
+	must(t, s.UpdateNetworkPolicy(ctx, "net-1", domain.NetworkIsolationStrict, false, nil))
+	got, err := s.GetNetwork(ctx, "net-1")
+	must(t, err)
+	if got.Isolation != domain.NetworkIsolationStrict || got.VPNExpose || len(got.FirewallRules) != 0 {
+		t.Fatalf("after update: %+v", got)
+	}
+	all, err := s.ListNetworks(ctx)
+	must(t, err)
+	if len(all) != 1 {
+		t.Fatalf("ListNetworks = %+v", all)
+	}
+	must(t, s.DeleteNetwork(ctx, "net-1"))
+	_, err = s.GetNetwork(ctx, "net-1")
+	wantNotFound(t, err)
+	wantNotFound(t, s.DeleteNetwork(ctx, "net-1"))
+	wantNotFound(t, s.UpdateNetworkPolicy(ctx, "net-1", domain.NetworkIsolationNone, false, nil))
+}

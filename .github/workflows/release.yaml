@@ -53,6 +53,9 @@ jobs:
       - run: mise run ci
         env:
           NEXUS_DB: postgres://nexus:nexus@localhost:5432/nexus_test?sslmode=disable
+      - run: mise run test:postgres
+        env:
+          NEXUS_DB: postgres://nexus:nexus@localhost:5432/nexus_test?sslmode=disable
 
   tag:
     name: Create Version Tag

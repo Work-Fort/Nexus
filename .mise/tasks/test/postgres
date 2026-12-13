@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run the PostgreSQL store tests (needs NEXUS_DB=postgres://...)"
+set -euo pipefail
+
+# REQUIRE_POSTGRES turns a missing database into a failure instead of a skip.
+REQUIRE_POSTGRES=1 go test -count=1 ./internal/infra/postgres/...
+echo "✓ PostgreSQL store tests passed"
