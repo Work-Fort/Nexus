@@ -14,6 +14,21 @@ import (
 // quotaTimeout bounds applying a quota that must outlive the request.
 const quotaTimeout = 30 * time.Second
 
+// reapplyRootQuota limits a VM's rootfs again after its writable layer was
+// replaced. The old one is already gone, so this runs even if the caller has
+// given up.
+func (s *VMService) reapplyRootQuota(ctx context.Context, vm *domain.VM) error {
+	if vm.RootSize <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaTimeout)
+	defer cancel()
+	if err := s.runtime.SetSnapshotQuota(ctx, vm.ID+"-snap", vm.RootSize); err != nil {
+		return fmt.Errorf("restore root size quota: %w", err)
+	}
+	return nil
+}
+
 // CreateSnapshot creates a point-in-time snapshot of the VM's rootfs and all
 // attached drives. The VM may be running (crash-consistent) or stopped.
 func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*domain.Snapshot, error) {
@@ -41,6 +56,10 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 	if err := s.runtime.SnapshotRootfs(ctx, vm.ID, rootfsSnapName); err != nil {
 		return nil, fmt.Errorf("snapshot rootfs: %w", err)
 	}
+	// Snapshotting replaced the writable layer. A failure here is reported once
+	// the snapshot is complete: the committed rootfs can't be removed while the
+	// new layer is based on it, so abandoning it would only strand its name.
+	quotaErr := s.reapplyRootQuota(ctx, vm)
 
 	// Snapshot attached drives.
 	if s.driveStore != nil && s.storage != nil {
@@ -66,6 +85,9 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 		return nil, fmt.Errorf("persist snapshot: %w", err)
 	}
 
+	if quotaErr != nil {
+		return nil, fmt.Errorf("snapshot %q was created, but: %w", name, quotaErr)
+	}
 	return snap, nil
 }
 
@@ -127,6 +149,9 @@ func (s *VMService) RestoreSnapshot(ctx context.Context, vmRef, snapRef string) 
 	rootfsSnapName := vm.ID + "@" + snap.Name
 	if err := s.runtime.RestoreRootfs(ctx, rootfsSnapName, vm.ID); err != nil {
 		return fmt.Errorf("restore rootfs: %w", err)
+	}
+	if err := s.reapplyRootQuota(ctx, vm); err != nil {
+		return err
 	}
 
 	// Restore drives.
@@ -208,6 +233,14 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		return nil, fmt.Errorf("setup network: %w", err)
 	}
 
+	// discard removes the new container and its network after a failure, which
+	// may be the caller giving up.
+	discard := func() {
+		ctx := context.WithoutCancel(ctx)
+		s.runtime.Delete(ctx, newID)   //nolint:errcheck // best-effort rollback
+		s.network.Teardown(ctx, newID) //nolint:errcheck // best-effort rollback
+	}
+
 	// Create containerd container (pulls image, gets fresh snapshot layer).
 	createOpts := []domain.CreateOpt{}
 	if netInfo.NetNSPath != "" {
@@ -220,23 +253,21 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
 	if err := s.runtime.Create(ctx, newID, vm.Image, vm.Runtime, createOpts...); err != nil {
-		s.network.Teardown(ctx, newID) //nolint:errcheck
+		s.network.Teardown(context.WithoutCancel(ctx), newID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("create container: %w", err)
 	}
 
 	// Replace rootfs with snapshot data.
 	rootfsSnapName := vm.ID + "@" + snap.Name
 	if err := s.runtime.RestoreRootfs(ctx, rootfsSnapName, newID); err != nil {
-		s.runtime.Delete(ctx, newID)   //nolint:errcheck
-		s.network.Teardown(ctx, newID) //nolint:errcheck
+		discard()
 		return nil, fmt.Errorf("restore rootfs for clone: %w", err)
 	}
 
 	// The restored snapshot replaces the one that carried the root size quota.
 	if vm.RootSize > 0 {
 		if err := s.runtime.SetSnapshotQuota(ctx, newID+"-snap", vm.RootSize); err != nil {
-			s.runtime.Delete(ctx, newID)   //nolint:errcheck
-			s.network.Teardown(ctx, newID) //nolint:errcheck
+			discard()
 			return nil, fmt.Errorf("set root size quota: %w", err)
 		}
 	}
@@ -254,8 +285,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		// one of that name must not be replaced.
 		if err := s.storage.CloneVolume(ctx, d.Name+"@"+snap.Name, newDriveName); err != nil {
 			removeVolumes()
-			s.runtime.Delete(ctx, newID)   //nolint:errcheck
-			s.network.Teardown(ctx, newID) //nolint:errcheck
+			discard()
 			return nil, fmt.Errorf("clone drive %s: %w", d.Name, err)
 		}
 		clonedDrives = append(clonedDrives, &domain.Drive{
@@ -271,8 +301,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		})
 		if err := s.storage.SetVolumeQuota(ctx, newDriveName, d.SizeBytes); err != nil {
 			removeVolumes()
-			s.runtime.Delete(ctx, newID)   //nolint:errcheck
-			s.network.Teardown(ctx, newID) //nolint:errcheck
+			discard()
 			return nil, fmt.Errorf("limit cloned drive %s: %w", newDriveName, err)
 		}
 	}
@@ -325,8 +354,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	})
 	if err != nil {
 		removeVolumes()
-		s.runtime.Delete(ctx, newID)   //nolint:errcheck
-		s.network.Teardown(ctx, newID) //nolint:errcheck
+		discard()
 		return nil, err
 	}
 

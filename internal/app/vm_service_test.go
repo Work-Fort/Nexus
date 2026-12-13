@@ -236,30 +236,35 @@ func (m *mockStore) Delete(_ context.Context, id string) error {
 // --- mock Runtime ---
 
 type mockRuntime struct {
-	containers      map[string]bool // id -> running
-	execResult      *domain.ExecResult
-	execErr         error
-	detectDistro    string
-	lastMounts      []domain.Mount
-	lastStartMounts []domain.Mount
-	lastStartEnv    []string
-	lastStartDevs   []domain.DeviceInfo
-	lastStartNetNS  string
-	lastHostname    string
-	initScript      string // last InitScriptPath passed to Create
-	lastMemoryBytes int64
-	lastCPUQuota    int64
-	lastCPUPeriod   uint64
-	mu              sync.Mutex
-	execCalled      bool
-	lastExecCmd     []string
-	allExecCmds     [][]string
-	execSignal      chan struct{}                       // closed on each exec call
-	stopCalls       []string                            // IDs passed to Stop
-	opOrder         []string                            // ordered lifecycle ops ("stop", "recreate", "start")
-	createErr       error                               // optional error from Create
-	stopErrs        map[string]error                    // optional per-ID error from Stop
-	stopFn          func(context.Context, string) error // optional hook invoked without lock held
+	quotaCalls        []string
+	quotaErr          error
+	lastStartRootSize int64
+	onSnapshotRootfs  func()
+	onRestoreRootfs   func()
+	containers        map[string]bool // id -> running
+	execResult        *domain.ExecResult
+	execErr           error
+	detectDistro      string
+	lastMounts        []domain.Mount
+	lastStartMounts   []domain.Mount
+	lastStartEnv      []string
+	lastStartDevs     []domain.DeviceInfo
+	lastStartNetNS    string
+	lastHostname      string
+	initScript        string // last InitScriptPath passed to Create
+	lastMemoryBytes   int64
+	lastCPUQuota      int64
+	lastCPUPeriod     uint64
+	mu                sync.Mutex
+	execCalled        bool
+	lastExecCmd       []string
+	allExecCmds       [][]string
+	execSignal        chan struct{}                       // closed on each exec call
+	stopCalls         []string                            // IDs passed to Stop
+	opOrder           []string                            // ordered lifecycle ops ("stop", "recreate", "start")
+	createErr         error                               // optional error from Create
+	stopErrs          map[string]error                    // optional per-ID error from Stop
+	stopFn            func(context.Context, string) error // optional hook invoked without lock held
 }
 
 func newMockRuntime() *mockRuntime {
@@ -307,6 +312,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.opOrder = append(m.opOrder, "start")
+	m.lastStartRootSize = cfg.RootSize
 	m.lastStartMounts = cfg.Mounts
 	m.lastStartEnv = cfg.Env
 	m.lastStartDevs = cfg.Devices
@@ -337,9 +343,12 @@ func (m *mockRuntime) Stop(ctx context.Context, id string) error {
 	return nil
 }
 
-func (m *mockRuntime) Delete(_ context.Context, id string) error {
+func (m *mockRuntime) Delete(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.opOrder = append(m.opOrder, "delete")
 	delete(m.containers, id)
 	return nil
@@ -404,8 +413,14 @@ func (m *mockRuntime) ExecConsole(_ context.Context, id string, cmd []string, co
 	return nil, fmt.Errorf("not implemented in mock")
 }
 
-func (m *mockRuntime) SetSnapshotQuota(_ context.Context, _ string, _ int64) error {
-	return nil
+func (m *mockRuntime) SetSnapshotQuota(ctx context.Context, name string, size int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.quotaCalls = append(m.quotaCalls, fmt.Sprintf("%s=%d", name, size))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.quotaErr
 }
 
 func (m *mockRuntime) DetectDistro(_ context.Context, _ string) (string, error) {
@@ -436,10 +451,16 @@ func (m *mockRuntime) WatchExits(_ context.Context, _ func(string, uint32)) erro
 }
 
 func (m *mockRuntime) SnapshotRootfs(_ context.Context, _, _ string) error {
+	if m.onSnapshotRootfs != nil {
+		m.onSnapshotRootfs()
+	}
 	return nil
 }
 
 func (m *mockRuntime) RestoreRootfs(_ context.Context, _, _ string) error {
+	if m.onRestoreRootfs != nil {
+		m.onRestoreRootfs()
+	}
 	return nil
 }
 

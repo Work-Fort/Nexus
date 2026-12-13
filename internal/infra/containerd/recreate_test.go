@@ -142,6 +142,7 @@ type fakeSnapshotter struct {
 	missing  map[string]bool // keys that don't exist until prepared
 	prepared []string
 	removed  []string
+	mounts   []mount.Mount
 }
 
 func (f *fakeSnapshotter) Remove(_ context.Context, key string) error {
@@ -164,7 +165,7 @@ func (f *fakeSnapshotter) Stat(_ context.Context, key string) (snapshots.Info, e
 }
 
 func (f *fakeSnapshotter) Mounts(context.Context, string) ([]mount.Mount, error) {
-	return nil, nil
+	return f.mounts, nil
 }
 
 // fakeIntrospection answers the capability lookup for a new snapshot.

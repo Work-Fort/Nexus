@@ -581,6 +581,10 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 	if vm.Name != "" {
 		startOpts = append(startOpts, domain.WithHostname(vm.Name))
 	}
+	// Applied only if the rootfs has to be rebuilt from the image.
+	if vm.RootSize > 0 {
+		startOpts = append(startOpts, domain.WithRootSize(vm.RootSize))
+	}
 	if vm.NetNSPath != "" {
 		startOpts = append(startOpts, domain.WithNetNS(vm.NetNSPath))
 	}

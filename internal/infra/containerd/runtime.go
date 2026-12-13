@@ -577,6 +577,13 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		return err
 	}
 
+	// A snapshot that survived still has its quota; a fresh one has none.
+	if cfg.RootSize > 0 && !hold.present {
+		if err := r.limitFreshSnapshot(ctx, snapshotter, snapKey, cfg.RootSize); err != nil {
+			return err
+		}
+	}
+
 	task, err := newContainer.NewTask(ctx, cio.NullIO)
 	if err != nil {
 		return fmt.Errorf("create task %s: %w", id, err)

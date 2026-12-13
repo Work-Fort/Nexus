@@ -4,10 +4,13 @@ package containerd
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
 
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
@@ -132,20 +135,67 @@ func TestRecreateCreateFailureKeepsLease(t *testing.T) {
 	}
 }
 
-// With no snapshot left the quota can only be set after the create. If that
-// fails, even because the caller gave up, no unlimited container may remain.
-func TestRecreateQuotaFailureAfterCreateRollsBack(t *testing.T) {
-	e := newRecreateEnv(t)
-	e.snapshots.missing = map[string]bool{"custom-key": true}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	e.containers.onDelete = cancel
-
-	// There is no quota helper, so setting the quota fails.
-	if err := e.runtime.Recreate(ctx, "vm1", "img", "", domain.WithRootSize(1<<20)); err == nil {
-		t.Fatal("Recreate succeeded, want the quota error")
+// With no snapshot left, the rootfs is rebuilt from the image and limited
+// afterwards. If that fails, even because the caller gave up, the unlimited
+// snapshot must go, and the container stay so a later attempt can rebuild it.
+func TestFreshSnapshotQuota(t *testing.T) {
+	paths := map[string]func(context.Context, *Runtime) error{
+		"recreate": func(ctx context.Context, r *Runtime) error {
+			return r.Recreate(ctx, "vm1", "img", "", domain.WithRootSize(1<<20))
+		},
+		"start": func(ctx context.Context, r *Runtime) error {
+			return r.Start(ctx, "vm1", domain.WithRootSize(1<<20))
+		},
 	}
-	if e.containers.record != nil {
-		t.Error("container left without its root quota")
+	for name, run := range paths {
+		t.Run(name, func(t *testing.T) {
+			e := newRecreateEnv(t)
+			e.snapshots.missing = map[string]bool{"custom-key": true}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e.containers.onDelete = cancel
+
+			// There is no quota helper, so setting the quota fails.
+			if err := run(ctx, e.runtime); err == nil {
+				t.Fatal("succeeded, want the quota error")
+			}
+			if !slices.Equal(e.snapshots.removed, []string{"custom-key"}) {
+				t.Errorf("removed %v, want the unlimited snapshot", e.snapshots.removed)
+			}
+			if e.containers.record == nil || e.tasks.created {
+				t.Errorf("container kept = %v, task created = %v", e.containers.record != nil, e.tasks.created)
+			}
+		})
+
+		t.Run(name+" with a quota helper", func(t *testing.T) {
+			e := newRecreateEnv(t)
+			e.snapshots.missing = map[string]bool{"custom-key": true}
+			e.snapshots.mounts = []mount.Mount{{Source: "/subvol"}}
+			args := filepath.Join(t.TempDir(), "args")
+			helper := filepath.Join(t.TempDir(), "nexus-quota")
+			if err := os.WriteFile(helper, []byte("#!/bin/sh\necho \"$@\" >> "+args+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			e.runtime.quotaHelper = helper
+
+			if err := run(context.Background(), e.runtime); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(args)
+			if err != nil || string(got) != "set-limit /subvol 1048576\n" {
+				t.Errorf("helper args = %q, %v", got, err)
+			}
+			if len(e.snapshots.removed) != 0 {
+				t.Errorf("removed %v", e.snapshots.removed)
+			}
+		})
+	}
+}
+
+// A surviving snapshot keeps its quota, so Start needs no helper for it.
+func TestStartKeepsSurvivingSnapshotQuota(t *testing.T) {
+	e := newRecreateEnv(t)
+	if err := e.runtime.Start(context.Background(), "vm1", domain.WithRootSize(1<<20)); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 }
