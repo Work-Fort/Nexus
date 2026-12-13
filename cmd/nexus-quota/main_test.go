@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+package main
+
+import "testing"
+
+func TestParseSubvolArgs(t *testing.T) {
+	dir, id, size, err := parseSubvolArgs([]string{"/data", "256", "4096"})
+	if err != nil || dir != "/data" || id != 256 || size != 4096 {
+		t.Errorf("got %q %d %d %v", dir, id, size, err)
+	}
+	for name, args := range map[string][]string{
+		"too few":          {"/data", "256"},
+		"too many":         {"/data", "256", "1", "x"},
+		"top level tree":   {"/data", "5", "1"},
+		"reserved id":      {"/data", "255", "1"},
+		"qgroup level":     {"/data", "281474976710912", "1"}, // 1/256
+		"id not a number":  {"/data", "x", "1"},
+		"negative id":      {"/data", "-1", "1"},
+		"zero bytes":       {"/data", "256", "0"},
+		"bytes not number": {"/data", "256", "1G"},
+	} {
+		if _, _, _, err := parseSubvolArgs(args); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

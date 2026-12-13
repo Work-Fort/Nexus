@@ -35,6 +35,7 @@ const (
 const (
 	quotaCtlEnable     = uint64(1)      // BTRFS_QUOTA_CTL_ENABLE
 	qgroupLimitMaxRfer = uint64(1 << 0) // BTRFS_QGROUP_LIMIT_MAX_RFER
+	qgroupLevelShift   = 48             // BTRFS_QGROUP_LEVEL_SHIFT
 )
 
 // ioctlVolArgs maps to struct btrfs_ioctl_vol_args (4096 bytes).

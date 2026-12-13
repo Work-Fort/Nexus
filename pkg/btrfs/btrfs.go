@@ -36,6 +36,9 @@ var (
 	// ErrNameTooLong is returned when a subvolume or snapshot name exceeds the kernel limit.
 	ErrNameTooLong = errors.New("btrfs: name too long")
 
+	// ErrInvalidSubvolumeID is returned for an ID that is not a subvolume's.
+	ErrInvalidSubvolumeID = errors.New("btrfs: invalid subvolume id")
+
 	// ErrQuotaNotEnabled is returned when quotas are not enabled on the filesystem.
 	ErrQuotaNotEnabled = errors.New("btrfs: quotas not enabled")
 )
@@ -417,7 +420,7 @@ func ReceiveContext(ctx context.Context, destDir string, r io.Reader) error {
 // enabled returns nil.
 // Requires CAP_SYS_ADMIN.
 func EnableQuota(path string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("btrfs: open %s: %w", path, err)
 	}
@@ -442,15 +445,46 @@ func EnableQuota(path string) error {
 // Uses qgroupid=0 which auto-detects the subvolume's qgroup from the fd.
 // Requires CAP_SYS_ADMIN.
 func SetQuota(path string, maxBytes uint64) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	// Qgroup ID 0 means the subvolume of the opened directory.
+	return setQgroupLimit(path, 0, maxBytes)
+}
+
+// CheckSubvolumeID reports whether id names a subvolume that may be limited by
+// ID. That excludes the reserved IDs, among them the top-level tree (5), and
+// values with a qgroup level in the upper 16 bits.
+func CheckSubvolumeID(id uint64) error {
+	if id < firstFreeObjID || id >= 1<<qgroupLevelShift {
+		return fmt.Errorf("%w: %d", ErrInvalidSubvolumeID, id)
+	}
+	return nil
+}
+
+// SetQuotaByID is SetQuota for the subvolume subvolID of the filesystem holding
+// the directory fsPath, which need not contain the subvolume.
+// Requires CAP_SYS_ADMIN.
+func SetQuotaByID(fsPath string, subvolID, maxBytes uint64) error {
+	if err := CheckSubvolumeID(subvolID); err != nil {
+		return err
+	}
+	ok, err := IsBtrfs(fsPath)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("btrfs: set quota via %s: %w", fsPath, ErrNotBtrfs)
+	}
+	return setQgroupLimit(fsPath, subvolID, maxBytes)
+}
+
+func setQgroupLimit(path string, qgroupID, maxBytes uint64) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("btrfs: open %s: %w", path, err)
 	}
 	defer unix.Close(fd)
 
 	var args ioctlQgroupLimitArgs
-	// Qgroupid=0 means auto-detect from fd.
-	args.Qgroupid = 0
+	args.Qgroupid = qgroupID
 	args.Lim.Flags = qgroupLimitMaxRfer
 
 	if maxBytes == 0 {

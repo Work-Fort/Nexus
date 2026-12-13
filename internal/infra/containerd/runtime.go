@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,6 +52,8 @@ type Runtime struct {
 	namespace   string
 	snapshotter string
 	quotaHelper string // path to nexus-quota binary, empty to skip
+	// findMount locates a btrfs mount by device; nil means findBtrfsMount.
+	findMount func(source string) (string, error)
 }
 
 // New connects to containerd at the given socket path and returns a Runtime
@@ -381,31 +382,6 @@ func parseOSReleaseID(content string) string {
 		}
 	}
 	return ""
-}
-
-// setSnapshotQuota sets a btrfs qgroup limit on the snapshot's subvolume.
-func (r *Runtime) setSnapshotQuota(ctx context.Context, snapshotter, snapName string, sizeBytes int64) error {
-	if r.quotaHelper == "" {
-		return fmt.Errorf("quota helper not configured")
-	}
-
-	mounts, err := r.client.SnapshotService(snapshotter).Mounts(ctx, snapName)
-	if err != nil {
-		return fmt.Errorf("get snapshot mounts %s: %w", snapName, err)
-	}
-	if len(mounts) == 0 {
-		return fmt.Errorf("no mounts for snapshot %s", snapName)
-	}
-
-	// For btrfs snapshotter, the mount source is the subvolume path.
-	subvolPath := mounts[0].Source
-
-	cmd := exec.CommandContext(ctx, r.quotaHelper, "set-limit", subvolPath, strconv.FormatInt(sizeBytes, 10))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s set-limit %s %d: %s: %w", r.quotaHelper, subvolPath, sizeBytes, string(out), err)
-	}
-
-	return nil
 }
 
 // SnapshotRootfs creates a read-only snapshot of the container's rootfs
