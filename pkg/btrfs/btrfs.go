@@ -277,6 +277,9 @@ func Send(path string, w io.Writer) error {
 // SendContext writes a btrfs send stream (incremental from parentPath when non-empty) for path
 // to w, honouring ctx cancellation.
 func SendContext(ctx context.Context, path, parentPath string, w io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("btrfs send %s: %w", path, err)
+	}
 	args := SendArgs(path, parentPath)
 	cmd := exec.CommandContext(ctx, "btrfs", args...)
 	cmd.Stdout = w
@@ -300,6 +303,9 @@ func Receive(destDir string, r io.Reader) error {
 
 // ReceiveContext reads a btrfs send stream from r and applies it under destDir, honouring ctx.
 func ReceiveContext(ctx context.Context, destDir string, r io.Reader) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("btrfs receive %s: %w", destDir, err)
+	}
 	cmd := exec.CommandContext(ctx, "btrfs", "receive", destDir)
 	cmd.Stdin = r
 	var stderr bytes.Buffer
