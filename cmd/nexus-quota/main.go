@@ -7,10 +7,13 @@
 // Usage:
 //
 //	nexus-quota set-limit <path> <bytes>   — set max referenced bytes
+//	nexus-quota set-limit-subvol <btrfs-dir> <subvolid> <bytes>
+//	                                       — the same, naming the subvolume by ID
 //	nexus-quota clear-limit <path>         — remove quota limit
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -20,13 +23,15 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|clear-limit> <path> [bytes]\n")
+		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit> ...\n")
 		os.Exit(1)
 	}
 
 	switch os.Args[1] {
 	case "set-limit":
 		setLimit()
+	case "set-limit-subvol":
+		setLimitSubvol()
 	case "clear-limit":
 		clearLimit()
 	default:
@@ -74,6 +79,53 @@ func setLimit() {
 		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func setLimitSubvol() {
+	dir, id, maxBytes, err := parseSubvolArgs(os.Args[2:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
+		os.Exit(1)
+	}
+
+	ok, err := btrfs.IsBtrfs(dir)
+	if err == nil && !ok {
+		err = btrfs.ErrNotBtrfs
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-quota: %s: %v\n", dir, err)
+		os.Exit(1)
+	}
+	if err := btrfs.EnableQuota(dir); err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-quota: enable quota: %v\n", err)
+		os.Exit(1)
+	}
+	if err := btrfs.SetQuotaByID(dir, id, maxBytes); err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// parseSubvolArgs validates the arguments of set-limit-subvol.
+func parseSubvolArgs(args []string) (dir string, id, maxBytes uint64, err error) {
+	if len(args) != 3 {
+		return "", 0, 0, errors.New("usage: nexus-quota set-limit-subvol <btrfs-dir> <subvolid> <bytes>")
+	}
+	id, err = strconv.ParseUint(args[1], 10, 64)
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("invalid subvolume id %q: %w", args[1], err)
+	}
+	if err := btrfs.CheckSubvolumeID(id); err != nil {
+		return "", 0, 0, err
+	}
+	maxBytes, err = strconv.ParseUint(args[2], 10, 64)
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("invalid bytes %q: %w", args[2], err)
+	}
+	if maxBytes == 0 {
+		return "", 0, 0, errors.New("bytes must be > 0")
+	}
+	return args[0], id, maxBytes, nil
 }
 
 func clearLimit() {
