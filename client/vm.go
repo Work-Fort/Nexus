@@ -246,9 +246,31 @@ func (c *Client) SetTags(ctx context.Context, ref string, tags []string) (*VM, e
 	return decodeJSON[VM](resp)
 }
 
-// UpdateEnv replaces all environment variables on a VM.
+// UpdateEnv replaces all environment variables on a VM: keys not in env are
+// removed. Use PatchEnv to change individual keys.
 func (c *Client) UpdateEnv(ctx context.Context, ref string, env map[string]string) (*VM, error) {
 	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/env", map[string]any{"env": env})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
+}
+
+// PatchEnv sets the keys in set and removes the keys in unset, keeping every
+// other environment variable on the VM.
+func (c *Client) PatchEnv(ctx context.Context, ref string, set map[string]string, unset []string) (*VM, error) {
+	body := map[string]any{}
+	if len(set) > 0 {
+		body["set"] = set
+	}
+	if len(unset) > 0 {
+		body["unset"] = unset
+	}
+	resp, err := c.patch(ctx, "/v1/vms/"+url.PathEscape(ref)+"/env", body)
 	if err != nil {
 		return nil, err
 	}

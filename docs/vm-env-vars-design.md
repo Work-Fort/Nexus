@@ -26,8 +26,19 @@ Null/empty map means no user-supplied env vars.
 
 ## Update
 
-`PUT /v1/vms/{id}/env` replaces the full env var map. Changes are stored
-in the DB and take effect on next VM restart.
+`PATCH /v1/vms/{id}/env` sets or removes individual keys and keeps every
+other key. `PUT /v1/vms/{id}/env` replaces the full env var map, removing any
+key it doesn't list. Changes are stored in the DB and take effect on next VM
+restart.
+
+```json
+{
+  "set": { "LOG_LEVEL": "debug" },
+  "unset": ["OLD_FLAG"]
+}
+```
+
+A full replacement with `PUT`:
 
 ```json
 {
@@ -75,7 +86,8 @@ Data safety:
 |----------|--------|-------------|
 | `POST /v1/vms` | POST | Create VM with optional `env` field |
 | `GET /v1/vms/{id}` | GET | Returns VM including `env` |
-| `PUT /v1/vms/{id}/env` | PUT | Replace env var map (takes effect on restart) |
+| `PATCH /v1/vms/{id}/env` | PATCH | Set (`set`) or remove (`unset`) individual keys, keeping the rest (takes effect on restart) |
+| `PUT /v1/vms/{id}/env` | PUT | Replace the whole env var map (takes effect on restart) |
 
 ### MCP
 
@@ -83,15 +95,17 @@ Data safety:
 |------|-------------|
 | `vm_create` | Add `env` parameter (JSON object string) |
 | `vm_get` | Response includes `env` field |
-| `vm_env` | Get/set env vars. Usage: `vm_env(id: "myvm", env: {"KEY": "value"})` |
+| `vm_env` | Get, merge, or remove env vars. `vm_env(id: "myvm", env: {"KEY": "value"}, unset: ["OLD"])` merges; `replace: true` replaces the whole map |
 
-### CLI (nexusctl)
+### CLI
 
 ```
-nexusctl vm create --name myvm --env KEY=value --env DB_URL=postgres://...
-nexusctl vm env <id>                    # show current env vars
-nexusctl vm env <id> KEY=value ...      # set env vars
-nexusctl vm env <id> --clear            # remove all env vars
+nexus vm create --name myvm --env KEY=value --env DB_URL=postgres://...
+nexus vm env <id>                       # show current env vars
+nexus vm env <id> KEY=value ...         # set keys, keep all others
+nexus vm env <id> --unset KEY           # remove a key (repeatable)
+nexus vm env <id> --replace A=1 B=2     # env becomes exactly A and B
+nexus vm env <id> --clear               # remove all env vars
 ```
 
 ## Database

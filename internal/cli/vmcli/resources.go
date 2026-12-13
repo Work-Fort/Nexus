@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -422,14 +423,38 @@ func newExecCmd(rt *Runtime) *cobra.Command {
 }
 
 func newEnvCmd(rt *Runtime) *cobra.Command {
-	var clearFlag bool
+	var (
+		clearFlag   bool
+		replaceFlag bool
+		unsetKeys   []string
+	)
 	cmd := &cobra.Command{
 		Use:   "env <vm> [KEY=VALUE ...]",
 		Short: "Get or set VM environment variables",
-		Args:  cobra.MinimumNArgs(1),
+		Long: `Show, set, or remove VM environment variables.
+
+With no KEY=VALUE arguments and no flags, prints the current environment.
+KEY=VALUE arguments are merged into the existing environment: other keys are
+kept. --unset removes keys. --replace makes the given KEY=VALUE pairs the whole
+environment, removing every other key; --clear removes all keys. Changes take
+effect on the next start.`,
+		Example: `  nexus vm env myvm                      # show
+  nexus vm env myvm LOG_LEVEL=debug      # set one key, keep the rest
+  nexus vm env myvm --unset LOG_LEVEL    # remove one key
+  nexus vm env myvm --replace A=1 B=2    # environment becomes exactly A and B`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			vmRef := args[0]
+			pairs := args[1:]
+			switch {
+			case clearFlag && (replaceFlag || len(unsetKeys) > 0 || len(pairs) > 0):
+				return fmt.Errorf("--clear takes no KEY=VALUE arguments and cannot be combined with --replace or --unset")
+			case replaceFlag && len(unsetKeys) > 0:
+				return fmt.Errorf("--replace and --unset cannot be combined")
+			case replaceFlag && len(pairs) == 0:
+				return fmt.Errorf("--replace needs at least one KEY=VALUE (use --clear to remove everything)")
+			}
 			if clearFlag {
 				vm, err := rt.client().UpdateEnv(ctx, vmRef, map[string]string{})
 				if err != nil {
@@ -441,7 +466,7 @@ func newEnvCmd(rt *Runtime) *cobra.Command {
 				fmt.Println("Environment cleared")
 				return nil
 			}
-			if len(args) == 1 {
+			if len(pairs) == 0 && len(unsetKeys) == 0 {
 				vm, err := rt.client().GetVM(ctx, vmRef)
 				if err != nil {
 					return err
@@ -453,32 +478,54 @@ func newEnvCmd(rt *Runtime) *cobra.Command {
 					fmt.Println("No environment variables set")
 					return nil
 				}
-				for k, v := range vm.Env {
-					fmt.Printf("%s=%s\n", k, v)
-				}
+				printEnv(vm.Env)
 				return nil
 			}
-			env := make(map[string]string)
-			for _, arg := range args[1:] {
-				k, v, ok := strings.Cut(arg, "=")
-				if !ok {
-					return fmt.Errorf("invalid env var %q (expected KEY=VALUE)", arg)
-				}
-				env[k] = v
+			env, err := parseEnvPairs(pairs)
+			if err != nil {
+				return err
 			}
-			vm, err := rt.client().UpdateEnv(ctx, vmRef, env)
+			var vm *client.VM
+			if replaceFlag {
+				vm, err = rt.client().UpdateEnv(ctx, vmRef, env)
+			} else {
+				vm, err = rt.client().PatchEnv(ctx, vmRef, env, unsetKeys)
+			}
 			if err != nil {
 				return err
 			}
 			if rt.JSON {
 				return rt.printJSON(vm)
 			}
-			for k, v := range vm.Env {
-				fmt.Printf("%s=%s\n", k, v)
-			}
+			printEnv(vm.Env)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&clearFlag, "clear", false, "Remove all environment variables")
+	cmd.Flags().BoolVar(&replaceFlag, "replace", false, "Make the given KEY=VALUE pairs the whole environment, removing all other keys")
+	cmd.Flags().StringArrayVar(&unsetKeys, "unset", nil, "Remove an environment variable (repeatable)")
 	return cmd
+}
+
+func parseEnvPairs(pairs []string) (map[string]string, error) {
+	env := make(map[string]string, len(pairs))
+	for _, arg := range pairs {
+		k, v, ok := strings.Cut(arg, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("invalid env var %q (expected KEY=VALUE)", arg)
+		}
+		env[k] = v
+	}
+	return env, nil
+}
+
+func printEnv(env map[string]string) {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Printf("%s=%s\n", k, env[k])
+	}
 }
