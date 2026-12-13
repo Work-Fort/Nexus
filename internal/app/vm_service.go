@@ -77,6 +77,7 @@ type VMService struct {
 	policyProvider func() *auth.PolicyEngine
 	activityMu     sync.Mutex
 	lastActivity   map[string]time.Time
+	envMu          sync.Mutex
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
@@ -898,12 +899,21 @@ func (s *VMService) UpdateRestartPolicy(ctx context.Context, ref string, policy 
 	return vm, nil
 }
 
-// UpdateEnv replaces the environment variables for a VM. The new env takes
+// UpdateEnv replaces the whole environment of a VM with env; keys not in env
+// are removed. Use PatchEnv to change individual keys. The new env takes
 // effect on the next Start (container recreation applies the updated spec).
 func (s *VMService) UpdateEnv(ctx context.Context, ref string, env map[string]string) (*domain.VM, error) {
+	if err := validateEnvKeys(env, nil); err != nil {
+		return nil, err
+	}
+	s.envMu.Lock()
+	defer s.envMu.Unlock()
 	vm, err := s.store.Resolve(ctx, ref)
 	if err != nil {
 		return nil, err
+	}
+	if env == nil {
+		env = map[string]string{}
 	}
 	if err := s.store.UpdateEnv(ctx, vm.ID, env); err != nil {
 		return nil, fmt.Errorf("store update env: %w", err)
@@ -911,6 +921,63 @@ func (s *VMService) UpdateEnv(ctx context.Context, ref string, env map[string]st
 	vm.Env = env
 	log.Info("env updated", "id", vm.ID, "count", len(env))
 	return vm, nil
+}
+
+// PatchEnv merges set into the VM's existing environment and then removes the
+// keys in unset; every other key is kept. A key may not appear in both. Like
+// UpdateEnv, the result takes effect on the next Start.
+func (s *VMService) PatchEnv(ctx context.Context, ref string, set map[string]string, unset []string) (*domain.VM, error) {
+	if err := validateEnvKeys(set, unset); err != nil {
+		return nil, err
+	}
+	for _, k := range unset {
+		if _, ok := set[k]; ok {
+			return nil, fmt.Errorf("env key %q is both set and unset: %w", k, domain.ErrValidation)
+		}
+	}
+	// Serialize read-modify-write so concurrent patches can't drop each other's keys.
+	s.envMu.Lock()
+	defer s.envMu.Unlock()
+	vm, err := s.store.Resolve(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	merged := make(map[string]string, len(vm.Env)+len(set))
+	for k, v := range vm.Env {
+		merged[k] = v
+	}
+	for k, v := range set {
+		merged[k] = v
+	}
+	for _, k := range unset {
+		delete(merged, k)
+	}
+	if err := s.store.UpdateEnv(ctx, vm.ID, merged); err != nil {
+		return nil, fmt.Errorf("store update env: %w", err)
+	}
+	vm.Env = merged
+	log.Info("env patched", "id", vm.ID, "set", len(set), "unset", len(unset), "count", len(merged))
+	return vm, nil
+}
+
+func validateEnvKeys(set map[string]string, unset []string) error {
+	check := func(k string) error {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return fmt.Errorf("invalid env key %q: %w", k, domain.ErrValidation)
+		}
+		return nil
+	}
+	for k := range set {
+		if err := check(k); err != nil {
+			return err
+		}
+	}
+	for _, k := range unset {
+		if err := check(k); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetTags replaces all tags on a VM.

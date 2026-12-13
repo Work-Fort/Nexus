@@ -147,7 +147,15 @@ type AttachDeviceInput struct {
 type UpdateEnvInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
-		Env map[string]string `json:"env" doc:"Environment variables"`
+		Env map[string]string `json:"env" doc:"Complete environment; keys not listed are removed"`
+	}
+}
+
+type PatchEnvInput struct {
+	ID   string `path:"id" doc:"VM ID or name"`
+	Body struct {
+		Set   map[string]string `json:"set,omitempty" doc:"Variables to add or overwrite; other keys are kept"`
+		Unset []string          `json:"unset,omitempty" doc:"Variable names to remove"`
 	}
 }
 
@@ -773,10 +781,24 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		OperationID: "update-env",
 		Method:      http.MethodPut,
 		Path:        "/v1/vms/{id}/env",
-		Summary:     "Update VM environment variables",
+		Summary:     "Replace all VM environment variables",
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *UpdateEnvInput) (*VMOutput, error) {
 		vm, err := svc.UpdateEnv(ctx, input.ID, input.Body.Env)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "patch-env",
+		Method:      http.MethodPatch,
+		Path:        "/v1/vms/{id}/env",
+		Summary:     "Set or unset individual VM environment variables, keeping the rest",
+		Tags:        []string{"VMs"},
+	}, func(ctx context.Context, input *PatchEnvInput) (*VMOutput, error) {
+		vm, err := svc.PatchEnv(ctx, input.ID, input.Body.Set, input.Body.Unset)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

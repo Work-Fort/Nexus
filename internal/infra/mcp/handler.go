@@ -335,9 +335,11 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 
 	// vm_env
 	s.AddTool(mcp.NewTool("vm_env",
-		mcp.WithDescription("Get or set environment variables for a VM. Usage: vm_env(id: \"myvm\", env: {\"KEY\": \"value\"})"),
+		mcp.WithDescription("Get or set environment variables for a VM. Setting merges into the existing environment (other keys are kept); unset removes keys; replace=true makes env the whole environment. Usage: vm_env(id: \"myvm\", env: {\"KEY\": \"value\"}, unset: [\"OLD\"])"),
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
-		mcp.WithString("env", mcp.Description("Env vars as JSON object — omit to get current")),
+		mcp.WithString("env", mcp.Description("Env vars to set as JSON object — omit env and unset to get current")),
+		mcp.WithString("unset", mcp.Description("Env var names to remove, as a JSON array of strings")),
+		mcp.WithBoolean("replace", mcp.Description("Replace the whole environment with env instead of merging (removes all other keys)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
@@ -345,7 +347,9 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		}
 
 		envStr := mcp.ParseString(req, "env", "")
-		if envStr == "" {
+		unsetStr := mcp.ParseString(req, "unset", "")
+		replace := mcp.ParseBoolean(req, "replace", false)
+		if envStr == "" && unsetStr == "" && !replace {
 			// Get mode — return current env.
 			vm, err := svc.GetVM(ctx, id)
 			if err != nil {
@@ -354,12 +358,29 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			return jsonResult(vm.Env)
 		}
 
-		// Set mode — parse and update.
 		var envMap map[string]string
-		if err := json.Unmarshal([]byte(envStr), &envMap); err != nil {
-			return errResult(fmt.Errorf("env must be a JSON object: %w", err))
+		if envStr != "" {
+			if err := json.Unmarshal([]byte(envStr), &envMap); err != nil {
+				return errResult(fmt.Errorf("env must be a JSON object: %w", err))
+			}
 		}
-		vm, err := svc.UpdateEnv(ctx, id, envMap)
+		var unset []string
+		if unsetStr != "" {
+			if err := json.Unmarshal([]byte(unsetStr), &unset); err != nil {
+				return errResult(fmt.Errorf("unset must be a JSON array of strings: %w", err))
+			}
+		}
+		if replace {
+			if len(unset) > 0 {
+				return errResult(fmt.Errorf("replace and unset cannot be combined"))
+			}
+			vm, err := svc.UpdateEnv(ctx, id, envMap)
+			if err != nil {
+				return errResult(err)
+			}
+			return jsonResult(vm)
+		}
+		vm, err := svc.PatchEnv(ctx, id, envMap, unset)
 		if err != nil {
 			return errResult(err)
 		}
