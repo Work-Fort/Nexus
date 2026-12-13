@@ -1113,6 +1113,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 				mounts = append(mounts, domain.Mount{
 					HostPath:      s.storage.VolumePath(d.Name),
 					ContainerPath: d.MountPath,
+					ReadOnly:      d.ReadOnly,
 				})
 			}
 			createOpts = append(createOpts, domain.WithMounts(mounts))
@@ -1259,6 +1260,16 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 // AttachDrive attaches a drive to a stopped VM, recreating the container
 // with the new mount.
 func (s *VMService) AttachDrive(ctx context.Context, driveRef, vmRef string) error {
+	return s.AttachDriveWithOptions(ctx, driveRef, vmRef, AttachDriveOptions{})
+}
+
+// AttachDriveOptions holds per-attachment settings.
+type AttachDriveOptions struct {
+	ReadOnly bool // mount the drive read-only for this attachment
+}
+
+// AttachDriveWithOptions is AttachDrive with per-attachment settings.
+func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef string, opts AttachDriveOptions) error {
 	vm, err := s.store.Resolve(ctx, vmRef)
 	if err != nil {
 		return err
@@ -1275,7 +1286,7 @@ func (s *VMService) AttachDrive(ctx context.Context, driveRef, vmRef string) err
 		return fmt.Errorf("drive already attached to VM %s: %w", d.VMID, domain.ErrDriveAttached)
 	}
 
-	if err := s.driveStore.AttachDrive(ctx, d.ID, vm.ID); err != nil {
+	if err := s.driveStore.AttachDrive(ctx, d.ID, vm.ID, opts.ReadOnly); err != nil {
 		return fmt.Errorf("store attach: %w", err)
 	}
 
@@ -1284,9 +1295,10 @@ func (s *VMService) AttachDrive(ctx context.Context, driveRef, vmRef string) err
 		return fmt.Errorf("recreate container: %w", err)
 	}
 	d.VMID = vm.ID
+	d.ReadOnly = opts.ReadOnly
 	s.syncDrive(ctx, d)
 
-	log.Info("drive attached", "drive", d.Name, "vm", vm.Name)
+	log.Info("drive attached", "drive", d.Name, "vm", vm.Name, "read_only", opts.ReadOnly)
 	return nil
 }
 
@@ -1309,15 +1321,17 @@ func (s *VMService) DetachDrive(ctx context.Context, driveRef string) error {
 		return fmt.Errorf("VM must be stopped to detach drives: %w", domain.ErrInvalidState)
 	}
 
+	wasReadOnly := d.ReadOnly
 	if err := s.driveStore.DetachDrive(ctx, d.ID); err != nil {
 		return fmt.Errorf("store detach: %w", err)
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
-		s.driveStore.AttachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
+		s.driveStore.AttachDrive(ctx, d.ID, vm.ID, wasReadOnly) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
 	d.VMID = ""
+	d.ReadOnly = false
 	s.syncDrive(ctx, d)
 
 	log.Info("drive detached", "drive", d.Name, "vm", vm.Name)
@@ -1520,7 +1534,7 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
-		s.driveStore.AttachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
+		s.deviceStore.AttachDevice(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
 
@@ -1579,6 +1593,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 			mounts = append(mounts, domain.Mount{
 				HostPath:      s.storage.VolumePath(d.Name),
 				ContainerPath: d.MountPath,
+				ReadOnly:      d.ReadOnly,
 			})
 		}
 	}

@@ -55,6 +55,7 @@ type ManifestDrive struct {
 	Name      string `json:"name"`
 	Size      string `json:"size"`
 	MountPath string `json:"mount_path"`
+	ReadOnly  bool   `json:"read_only,omitempty"`
 }
 
 type ManifestDevice struct {
@@ -142,6 +143,7 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 				Name:      d.Name,
 				Size:      bytesize.Format(d.SizeBytes),
 				MountPath: d.MountPath,
+				ReadOnly:  d.ReadOnly,
 			})
 		}
 	}
@@ -263,6 +265,7 @@ func (s *VMService) exportFromSnapshot(ctx context.Context, vm *domain.VM, snap 
 				Name:      d.Name,
 				Size:      bytesize.Format(d.SizeBytes),
 				MountPath: d.MountPath,
+				ReadOnly:  d.ReadOnly,
 			})
 		}
 	}
@@ -533,6 +536,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 				SizeBytes: sizeBytes,
 				MountPath: d.MountPath,
 				VMID:      vm.ID,
+				ReadOnly:  d.ReadOnly,
 				CreatedAt: time.Now().UTC(),
 			}
 			if err := s.driveStore.CreateDrive(ctx, drive); err != nil {
@@ -593,6 +597,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			mounts = append(mounts, domain.Mount{
 				HostPath:      s.storage.VolumePath(d.Name),
 				ContainerPath: d.MountPath,
+				ReadOnly:      d.ReadOnly,
 			})
 		}
 		if len(mounts) > 0 {

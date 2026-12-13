@@ -520,6 +520,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithDescription("Attach a drive to a stopped VM. Usage: drive_attach(id: \"data\", vm_id: \"myvm\")"),
 		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
 		mcp.WithString("vm_id", mcp.Description("VM ID or name to attach to"), mcp.Required()),
+		mcp.WithBoolean("read_only", mcp.Description("Mount read-only for this attachment (default false)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
@@ -529,7 +530,8 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		if errRes != nil {
 			return errRes, nil
 		}
-		if err := svc.AttachDrive(ctx, id, vmID); err != nil {
+		if err := svc.AttachDriveWithOptions(ctx, id, vmID,
+			app.AttachDriveOptions{ReadOnly: mcp.ParseBoolean(req, "read_only", false)}); err != nil {
 			return errResult(err)
 		}
 		return mcp.NewToolResultText("attached"), nil
@@ -553,13 +555,14 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 	// drive_clone — CSI-shaped clone-from-snapshot operation.
 	s.AddTool(mcp.NewTool("drive_clone",
 		mcp.WithDescription("Clone an existing drive into a new drive (CSI VolumeSnapshot + PVC dataSource shape). "+
-			"Source must be detached. mount_path is optional — inherits from source when omitted. "+
+			"Source must be detached, attached read-only, or attached to a stopped VM, unless allow_live is set. mount_path is optional — inherits from source when omitted. "+
 			"snapshot_name is optional — when set, the intermediate snapshot is retained. "+
 			"Usage: drive_clone(source_volume_ref: \"master\", name: \"work-1\")"),
 		mcp.WithString("source_volume_ref", mcp.Description("Source drive ID or name to clone from"), mcp.Required()),
 		mcp.WithString("name", mcp.Description("New drive name"), mcp.Required()),
 		mcp.WithString("mount_path", mcp.Description("Optional mount path; inherits from source when omitted")),
 		mcp.WithString("snapshot_name", mcp.Description("Optional intermediate snapshot name; if set, the snapshot is retained")),
+		mcp.WithBoolean("allow_live", mcp.Description("Clone a source attached read-write to a running VM (crash-consistent only)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		src, errRes := requireString(req, "source_volume_ref")
 		if errRes != nil {
@@ -577,6 +580,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 			Name:            name,
 			MountPath:       mountPath,
 			SnapshotName:    snapName,
+			AllowLive:       mcp.ParseBoolean(req, "allow_live", false),
 		})
 		if err != nil {
 			return errResult(err)

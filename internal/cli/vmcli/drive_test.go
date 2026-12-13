@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+package vmcli
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+)
+
+func TestDriveAttachAndCloneRequests(t *testing.T) {
+	tests := []struct {
+		args     []string
+		wantPath string
+		want     map[string]any
+	}{
+		{
+			args:     []string{"attach", "data", "--vm", "vm1"},
+			wantPath: "/v1/drives/data/attach",
+			want:     map[string]any{"vm_id": "vm1"},
+		},
+		{
+			args:     []string{"attach", "data", "--vm", "vm1", "--read-only"},
+			wantPath: "/v1/drives/data/attach",
+			want:     map[string]any{"vm_id": "vm1", "read_only": true},
+		},
+		{
+			args:     []string{"clone", "src", "dst"},
+			wantPath: "/v1/drives/clone",
+			want:     map[string]any{"source_volume_ref": "src", "name": "dst"},
+		},
+		{
+			args: []string{"clone", "src", "dst", "--mount-path", "/m", "--snapshot-name", "s", "--allow-live"},
+			want: map[string]any{
+				"source_volume_ref": "src", "name": "dst",
+				"mount_path": "/m", "snapshot_name": "s", "allow_live": true,
+			},
+			wantPath: "/v1/drives/clone",
+		},
+	}
+	for _, tt := range tests {
+		var path string
+		var body map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path = r.URL.Path
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			if path == "/v1/drives/clone" {
+				w.WriteHeader(http.StatusCreated)
+			}
+			_, _ = io.WriteString(w, `{"id":"d1","name":"dst"}`)
+		}))
+		cmd := newDriveCmd(&Runtime{Addr: srv.URL, JSON: true})
+		cmd.SetArgs(tt.args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err != nil {
+			t.Errorf("%v: %v", tt.args, err)
+		}
+		srv.Close()
+		if path != tt.wantPath || !reflect.DeepEqual(body, tt.want) {
+			t.Errorf("%v: got %s %v, want %s %v", tt.args, path, body, tt.wantPath, tt.want)
+		}
+	}
+}

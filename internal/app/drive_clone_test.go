@@ -95,7 +95,7 @@ func newCloneTestSvc(t *testing.T) (*app.VMService, *fakeStorage, infra.Store, f
 		t.Fatalf("sqlite.Open: %v", err)
 	}
 	fs := newFakeStorage()
-	svc := app.NewVMService(nil, nil, nil, app.WithStorage(store, fs))
+	svc := app.NewVMService(store, nil, nil, app.WithStorage(store, fs))
 	return svc, fs, store, func() { _ = store.Close() }
 }
 
@@ -246,12 +246,12 @@ func TestCloneDrive_SourceAttached_Rejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The sqlite store enforces a FK from drives.vm_id -> vms.id, so we
-	// insert a minimal VM record before attaching. CloneDrive only checks
-	// src.VMID != "", so any valid VM ID is sufficient.
+	// insert a minimal VM record before attaching. a read-write
+	// attachment to a running VM is the case that must be rejected.
 	fakeVM := &domain.VM{
 		ID:              "vmfakeid000x",
 		Name:            "vm-fake",
-		State:           domain.VMStateStopped,
+		State:           domain.VMStateRunning,
 		RestartPolicy:   domain.RestartPolicyNone,
 		RestartStrategy: domain.RestartStrategyBackoff,
 		CreatedAt:       time.Now().UTC(),
@@ -259,7 +259,7 @@ func TestCloneDrive_SourceAttached_Rejected(t *testing.T) {
 	if err := store.Create(context.Background(), fakeVM); err != nil {
 		t.Fatalf("seed fake VM: %v", err)
 	}
-	if err := store.AttachDrive(context.Background(), src.ID, fakeVM.ID); err != nil {
+	if err := store.AttachDrive(context.Background(), src.ID, fakeVM.ID, false); err != nil {
 		t.Fatal(err)
 	}
 

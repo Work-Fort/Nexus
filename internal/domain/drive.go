@@ -12,6 +12,7 @@ type Drive struct {
 	SizeBytes uint64
 	MountPath string // where it mounts inside the VM
 	VMID      string // attached VM ID, empty if detached
+	ReadOnly  bool   // mount mode of the current attachment; false when detached
 	CreatedAt time.Time
 }
 

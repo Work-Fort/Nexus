@@ -47,32 +47,32 @@ DELETE FROM vm_tags WHERE vm_id = ?;
 SELECT tag FROM vm_tags WHERE vm_id = ? ORDER BY tag;
 
 -- name: InsertDrive :exec
-INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?);
+INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetDrive :one
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE id = ?;
 
 -- name: GetDriveByName :one
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE name = ?;
 
 -- name: ListDrives :many
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives ORDER BY created_at DESC;
 
 -- name: AttachDrive :exec
-UPDATE drives SET vm_id = ? WHERE id = ?;
+UPDATE drives SET vm_id = ?, read_only = ? WHERE id = ?;
 
 -- name: DetachDrive :exec
-UPDATE drives SET vm_id = NULL WHERE id = ?;
+UPDATE drives SET vm_id = NULL, read_only = 0 WHERE id = ?;
 
 -- name: DetachAllDrives :exec
-UPDATE drives SET vm_id = NULL WHERE vm_id = ?;
+UPDATE drives SET vm_id = NULL, read_only = 0 WHERE vm_id = ?;
 
 -- name: GetDrivesByVM :many
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE vm_id = ? ORDER BY name;
 
 -- name: DeleteDrive :exec
@@ -118,7 +118,7 @@ FROM vms WHERE id = ? OR name = ?;
 UPDATE vms SET restart_policy = ?, restart_strategy = ? WHERE id = ?;
 
 -- name: ResolveDrive :one
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE id = ? OR name = ?;
 
 -- name: ResolveDevice :one

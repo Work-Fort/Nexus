@@ -286,7 +286,7 @@ type DriveStore interface {
 	GetDriveByName(ctx context.Context, name string) (*Drive, error)
 	ResolveDrive(ctx context.Context, ref string) (*Drive, error)
 	ListDrives(ctx context.Context) ([]*Drive, error)
-	AttachDrive(ctx context.Context, driveID, vmID string) error
+	AttachDrive(ctx context.Context, driveID, vmID string, readOnly bool) error
 	DetachDrive(ctx context.Context, driveID string) error
 	DetachAllDrives(ctx context.Context, vmID string) error
 	GetDrivesByVM(ctx context.Context, vmID string) ([]*Drive, error)

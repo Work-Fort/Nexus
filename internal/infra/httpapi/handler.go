@@ -109,6 +109,7 @@ type CloneDriveInput struct {
 		Name            string `json:"name" doc:"New drive name"`
 		MountPath       string `json:"mount_path,omitempty" doc:"Optional mount path; inherits from source when omitted"`
 		SnapshotName    string `json:"snapshot_name,omitempty" doc:"Optional intermediate snapshot name; if set, the snapshot is retained"`
+		AllowLive       bool   `json:"allow_live,omitempty" doc:"Clone a source attached read-write to a running VM (crash-consistent only)"`
 	}
 }
 
@@ -119,7 +120,8 @@ type DrivePathInput struct {
 type AttachDriveInput struct {
 	ID   string `path:"id" doc:"Drive ID or name"`
 	Body struct {
-		VMID string `json:"vm_id" doc:"VM ID to attach to"`
+		VMID     string `json:"vm_id" doc:"VM ID to attach to"`
+		ReadOnly bool   `json:"read_only,omitempty" doc:"Mount read-only for this attachment"`
 	}
 }
 
@@ -296,6 +298,7 @@ type driveResponse struct {
 	SizeBytes uint64  `json:"size_bytes" doc:"Size in bytes"`
 	MountPath string  `json:"mount_path" doc:"Mount path"`
 	VMID      *string `json:"vm_id,omitempty" doc:"Attached VM ID"`
+	ReadOnly  bool    `json:"read_only,omitempty" doc:"Current attachment is read-only"`
 	CreatedAt string  `json:"created_at" doc:"Creation timestamp"`
 }
 
@@ -436,6 +439,7 @@ func driveToResponse(d *domain.Drive) driveResponse {
 		Name:      d.Name,
 		SizeBytes: d.SizeBytes,
 		MountPath: d.MountPath,
+		ReadOnly:  d.ReadOnly,
 		CreatedAt: d.CreatedAt.UTC().Format(timeFormatJSON),
 	}
 	if d.VMID != "" {
@@ -965,7 +969,8 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Attach drive to VM",
 		Tags:        []string{"Drives"},
 	}, func(ctx context.Context, input *AttachDriveInput) (*StatusOutput, error) {
-		if err := svc.AttachDrive(ctx, input.ID, input.Body.VMID); err != nil {
+		if err := svc.AttachDriveWithOptions(ctx, input.ID, input.Body.VMID,
+			app.AttachDriveOptions{ReadOnly: input.Body.ReadOnly}); err != nil {
 			return nil, mapDomainError(err)
 		}
 		return &StatusOutput{Body: statusBody{Status: "ok"}}, nil
@@ -991,7 +996,10 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Clone a drive from a source volume",
 		Description: "CSI-shaped clone-from-snapshot operation. Maps 1:1 to a k8s " +
 			"PersistentVolumeClaim with a VolumeSnapshot dataSource. The source drive " +
-			"must be detached. When snapshot_name is set, the intermediate VolumeSnapshot " +
+			"may be detached, attached read-only, or attached to a stopped VM; a source " +
+			"attached read-write to a running VM returns 409 unless allow_live is set, " +
+			"which gives a crash-consistent clone only. " +
+			"When snapshot_name is set, the intermediate VolumeSnapshot " +
 			"is retained (caller-owned lifecycle); when omitted, an ephemeral snapshot " +
 			"is created and deleted after the clone completes. The response echoes " +
 			"source_volume_ref and (when retained) snapshot_name for the immediate " +
@@ -1005,6 +1013,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 			Name:            input.Body.Name,
 			MountPath:       input.Body.MountPath,
 			SnapshotName:    input.Body.SnapshotName,
+			AllowLive:       input.Body.AllowLive,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)

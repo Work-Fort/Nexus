@@ -31,13 +31,13 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 					return rt.printJSON(drives)
 				}
 				w := newTabWriter()
-				fmt.Fprintln(w, "ID\tNAME\tSIZE\tMOUNT_PATH\tVM")
+				fmt.Fprintln(w, "ID\tNAME\tSIZE\tMOUNT_PATH\tVM\tMODE")
 				for _, d := range drives {
 					vmID := ""
 					if d.VMID != nil {
 						vmID = *d.VMID
 					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vmID)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vmID, driveMode(d))
 				}
 				flushTabWriter(w)
 				return nil
@@ -61,7 +61,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 				if d.VMID != nil {
 					vmID = *d.VMID
 				}
-				fmt.Fprintf(w, "VM:\t%s\nCreated:\t%s\n", vmID, d.CreatedAt)
+				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nCreated:\t%s\n", vmID, driveMode(*d), d.CreatedAt)
 				flushTabWriter(w)
 				return nil
 			},
@@ -80,6 +80,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 			},
 		},
 		newDriveAttachCmd(rt),
+		newDriveCloneCmd(rt),
 		&cobra.Command{
 			Use:   "detach <id>",
 			Short: "Detach a drive from its VM",
@@ -94,6 +95,18 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		},
 	)
 	return cmd
+}
+
+// driveMode describes a drive's current mount mode; empty when detached.
+func driveMode(d client.Drive) string {
+	switch {
+	case d.VMID == nil:
+		return ""
+	case d.ReadOnly:
+		return "ro"
+	default:
+		return "rw"
+	}
 }
 
 func newDeviceCmd(rt *Runtime) *cobra.Command {

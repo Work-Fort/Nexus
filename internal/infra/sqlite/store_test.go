@@ -355,7 +355,7 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 	if err := store.CreateDrive(ctx, d); err != nil {
 		t.Fatalf("CreateDrive: %v", err)
 	}
-	if err := store.AttachDrive(ctx, d.ID, vm.ID); err != nil {
+	if err := store.AttachDrive(ctx, d.ID, vm.ID, false); err != nil {
 		t.Fatalf("AttachDrive: %v", err)
 	}
 

@@ -272,12 +272,13 @@ func (m *mockStore) ListDrives(_ context.Context) ([]*domain.Drive, error) {
 	return out, nil
 }
 
-func (m *mockStore) AttachDrive(_ context.Context, driveID, vmID string) error {
+func (m *mockStore) AttachDrive(_ context.Context, driveID, vmID string, readOnly bool) error {
 	d, ok := m.drives[driveID]
 	if !ok {
 		return domain.ErrNotFound
 	}
 	d.VMID = vmID
+	d.ReadOnly = readOnly
 	return nil
 }
 
@@ -287,6 +288,7 @@ func (m *mockStore) DetachDrive(_ context.Context, driveID string) error {
 		return domain.ErrNotFound
 	}
 	d.VMID = ""
+	d.ReadOnly = false
 	return nil
 }
 
@@ -294,6 +296,7 @@ func (m *mockStore) DetachAllDrives(_ context.Context, vmID string) error {
 	for _, d := range m.drives {
 		if d.VMID == vmID {
 			d.VMID = ""
+			d.ReadOnly = false
 		}
 	}
 	return nil
@@ -981,7 +984,7 @@ func TestCloneDriveEndpoint_SourceAttached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	if err := store.AttachDrive(context.Background(), src.ID, "vm-fake"); err != nil {
+	if err := store.AttachDrive(context.Background(), src.ID, "vm-fake", false); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
 
