@@ -78,7 +78,7 @@ func TestDeleteSubvolumeDestroy(t *testing.T) {
 }
 
 func TestDeleteSubvolumeFallsBack(t *testing.T) {
-	for _, errno := range []unix.Errno{unix.EPERM, unix.EACCES, unix.ENOTTY, unix.EOPNOTSUPP} {
+	for _, errno := range []unix.Errno{unix.EPERM, unix.ENOTTY, unix.EOPNOTSUPP} {
 		path, _ := fakeSubvolume(t)
 		f := &fakeDelete{results: []error{errno}, readOnly: true}
 		if err := deleteSubvolume(path, f.ops()); err != nil {
@@ -93,9 +93,9 @@ func TestDeleteSubvolumeFallsBack(t *testing.T) {
 func TestDeleteSubvolumeFallbackFailure(t *testing.T) {
 	path, file := fakeSubvolume(t)
 	setErr := errors.New("set flags failed")
-	f := &fakeDelete{results: []error{unix.EACCES}, readOnly: true, setErr: setErr}
+	f := &fakeDelete{results: []error{unix.EPERM}, readOnly: true, setErr: setErr}
 	err := deleteSubvolume(path, f.ops())
-	if !errors.Is(err, unix.EACCES) || !errors.Is(err, os.ErrPermission) || !errors.Is(err, setErr) {
+	if !errors.Is(err, unix.EPERM) || !errors.Is(err, os.ErrPermission) || !errors.Is(err, setErr) {
 		t.Errorf("err = %v, want both the destroy and removal errors", err)
 	}
 	if !exists(file) {
@@ -104,7 +104,7 @@ func TestDeleteSubvolumeFallbackFailure(t *testing.T) {
 }
 
 func TestDeleteSubvolumeFailsWithoutRemoving(t *testing.T) {
-	for _, errno := range []unix.Errno{unix.EBUSY, unix.ENOTEMPTY, unix.EIO} {
+	for _, errno := range []unix.Errno{unix.EACCES, unix.EBUSY, unix.ENOTEMPTY, unix.EIO} {
 		path, file := fakeSubvolume(t)
 		f := &fakeDelete{results: []error{errno}}
 		if err := deleteSubvolume(path, f.ops()); !errors.Is(err, errno) {
@@ -124,17 +124,28 @@ func TestDeleteSubvolumeReadOnly(t *testing.T) {
 	if err := deleteSubvolume(path, f.ops()); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{destroy, "rw", destroy}; !slices.Equal(f.calls, want) {
+	if want := []string{destroy, "getro", "rw", destroy}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 
 	// A snapshot that stays must stay read-only.
-	f = &fakeDelete{results: []error{unix.EROFS, unix.EBUSY}, readOnly: true}
-	if err := deleteSubvolume(path, f.ops()); !errors.Is(err, unix.EBUSY) {
-		t.Fatalf("err = %v, want EBUSY", err)
+	for _, errno := range []unix.Errno{unix.EACCES, unix.EBUSY} {
+		f = &fakeDelete{results: []error{unix.EROFS, errno}, readOnly: true}
+		if err := deleteSubvolume(path, f.ops()); !errors.Is(err, errno) {
+			t.Fatalf("err = %v, want %v", err, errno)
+		}
+		if !f.readOnly || !exists(file) {
+			t.Errorf("%v: read-only = %v, file exists = %v", errno, f.readOnly, exists(file))
+		}
 	}
-	if !f.readOnly || !exists(file) {
-		t.Errorf("read-only = %v, file exists = %v", f.readOnly, exists(file))
+
+	// EROFS from a read-only mount: the subvolume has no flag to clear.
+	f = &fakeDelete{results: []error{unix.EROFS}}
+	if err := deleteSubvolume(path, f.ops()); !errors.Is(err, unix.EROFS) {
+		t.Fatalf("err = %v, want EROFS", err)
+	}
+	if want := []string{destroy, "getro"}; !slices.Equal(f.calls, want) || !exists(file) {
+		t.Errorf("calls = %q, file exists = %v", f.calls, exists(file))
 	}
 }
 

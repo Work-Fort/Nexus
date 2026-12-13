@@ -181,11 +181,12 @@ func SetReadOnly(path string, readOnly bool) error {
 // mounted with user_subvol_rm_allowed, given write and search permission on the
 // subvolume root and its parent.
 //
-// If the kernel refuses for lack of permission or support, the contents are
-// removed file by file and the empty subvolume with rmdir (unprivileged since
-// kernel 4.18). That can fail part way through on files the caller may not
-// remove. Any other failure, such as a busy or nested subvolume, leaves the
-// contents untouched.
+// If the kernel does not allow or support that (EPERM, ENOTTY, EOPNOTSUPP), the
+// contents are removed file by file and the empty subvolume with rmdir
+// (unprivileged since kernel 4.18). That can fail part way through on files the
+// caller may not remove. Any other failure, such as a busy or nested subvolume
+// or a subvolume root the caller may not write (EACCES), leaves the contents
+// untouched.
 //
 // Nested subvolumes are not supported — the caller must delete inner
 // subvolumes before deleting an outer one.
@@ -229,19 +230,24 @@ func deleteSubvolume(path string, ops deleteOps) error {
 	// An unprivileged caller can't destroy a read-only subvolume: the kernel
 	// wants write permission on its root. Clear the flag and ask again.
 	clearedReadOnly := false
+	// Otherwise EROFS is about the mount, and there is no flag to clear.
 	if errors.Is(destroyErr, unix.EROFS) {
-		if err := ops.setReadOnly(path, false); err != nil {
-			return fmt.Errorf("btrfs: delete %s: snap destroy: %w; cannot clear read-only: %w", path, destroyErr, err)
+		if ro, err := ops.getReadOnly(path); err == nil && ro {
+			if err := ops.setReadOnly(path, false); err != nil {
+				return fmt.Errorf("btrfs: delete %s: snap destroy: %w; cannot clear read-only: %w", path, destroyErr, err)
+			}
+			clearedReadOnly = true
+			destroyErr = ops.snapDestroy(parent, name)
 		}
-		clearedReadOnly = true
-		destroyErr = ops.snapDestroy(parent, name)
 	}
 
 	switch {
 	case destroyErr == nil:
 		return nil
-	case errors.Is(destroyErr, unix.EPERM), errors.Is(destroyErr, unix.EACCES),
-		errors.Is(destroyErr, unix.ENOTTY), errors.Is(destroyErr, unix.EOPNOTSUPP):
+	// Not EACCES: the subvolume root itself is not writable, so removing file
+	// by file could empty part of it and then fail.
+	case errors.Is(destroyErr, unix.EPERM), errors.Is(destroyErr, unix.ENOTTY),
+		errors.Is(destroyErr, unix.EOPNOTSUPP):
 		if err := removeTree(path, ops); err != nil {
 			return fmt.Errorf("btrfs: delete %s: snap destroy: %w; remove: %w", path, destroyErr, err)
 		}
