@@ -336,6 +336,11 @@ type SnapshotStore interface {
 type Storage interface {
 	CreateVolume(ctx context.Context, name string, sizeBytes uint64) (path string, err error)
 	DeleteVolume(ctx context.Context, name string) error
+	// SetVolumeQuota limits a volume to sizeBytes. A volume materialised by
+	// ReceiveVolume, RestoreVolume or CloneVolume has no limit until this is
+	// called. It does nothing if the backend enforces no quotas or sizeBytes
+	// is zero.
+	SetVolumeQuota(ctx context.Context, name string, sizeBytes uint64) error
 	VolumePath(name string) string
 	SendVolume(ctx context.Context, name string, w io.Writer) error
 	ReceiveVolume(ctx context.Context, name string, r io.Reader) error

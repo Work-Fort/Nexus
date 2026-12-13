@@ -42,18 +42,47 @@ func (g *gate) block() {
 type slowStorage struct {
 	domain.Storage
 	gate *gate
+	log  *volumeLog
+}
+
+// volumeLog records how volumes were materialised and limited.
+type volumeLog struct {
+	mu       sync.Mutex
+	calls    []string
+	quotaErr error
+	restored func() // runs as a volume is restored
+}
+
+func (l *volumeLog) add(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, fmt.Sprintf(format, args...))
+}
+
+func (s slowStorage) SetVolumeQuota(ctx context.Context, name string, size uint64) error {
+	s.log.add("quota %s=%d", name, size)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.log.quotaErr
 }
 
 func (s slowStorage) CreateVolume(_ context.Context, name string, _ uint64) (string, error) {
 	s.gate.block()
 	return "/drives/" + name, nil
 }
-func (s slowStorage) DeleteVolume(context.Context, string) error { return nil }
+func (s slowStorage) DeleteVolume(_ context.Context, name string) error {
+	s.log.add("delete %s", name)
+	return nil
+}
 func (s slowStorage) SnapshotVolume(context.Context, string, string) error {
 	s.gate.block()
 	return nil
 }
-func (s slowStorage) CloneVolume(context.Context, string, string) error  { return nil }
+func (s slowStorage) CloneVolume(_ context.Context, _, name string) error {
+	s.log.add("clone %s", name)
+	return nil
+}
 func (s slowStorage) DeleteVolumeSnapshot(context.Context, string) error { return nil }
 
 type slowRuntime struct {
@@ -91,6 +120,7 @@ type quotaEnv struct {
 	store        infra.Store
 	gate         *gate
 	runtime      *mockRuntime
+	volumes      *volumeLog
 	agent, admin context.Context
 	loopback     context.Context
 }
@@ -109,15 +139,16 @@ func newQuotaEnv(t *testing.T, maxVMs int) quotaEnv {
 	t.Cleanup(func() { store.Close() })
 	g := newGate()
 	rt := newMockRuntime()
+	volumes := &volumeLog{}
 	svc := app.NewVMService(store, slowRuntime{rt, g}, &cni.NoopNetwork{},
-		app.WithStorage(store, slowStorage{gate: g}),
+		app.WithStorage(store, slowStorage{gate: g, log: volumes}),
 		app.WithSnapshotStore(store), app.WithDeviceStore(store))
 	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
 	as := func(subject, method string) context.Context {
 		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: subject, AuthMethod: method})
 	}
 	return quotaEnv{
-		svc: svc, store: store, gate: g, runtime: rt,
+		svc: svc, store: store, gate: g, runtime: rt, volumes: volumes,
 		agent: as("agent-a", "apikey"), admin: as("agent-admin", "apikey"), loopback: as("loopback", "loopback"),
 	}
 }
@@ -315,6 +346,15 @@ func TestQuotaParallelRequests(t *testing.T) {
 	}
 }
 
-func (s slowStorage) ReceiveVolume(context.Context, string, io.Reader) error { return nil }
-func (s slowStorage) RestoreVolume(context.Context, string, string) error    { return nil }
-func (s slowStorage) VolumePath(name string) string                          { return "/drives/" + name }
+func (s slowStorage) ReceiveVolume(_ context.Context, name string, _ io.Reader) error {
+	s.log.add("receive %s", name)
+	return nil
+}
+func (s slowStorage) RestoreVolume(_ context.Context, _, name string) error {
+	s.log.add("restore %s", name)
+	if s.log.restored != nil {
+		s.log.restored()
+	}
+	return nil
+}
+func (s slowStorage) VolumePath(name string) string { return "/drives/" + name }
