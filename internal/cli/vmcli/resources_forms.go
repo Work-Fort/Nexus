@@ -38,12 +38,13 @@ func newDriveCreateCmd(rt *Runtime) *cobra.Command {
 
 func newDriveAttachCmd(rt *Runtime) *cobra.Command {
 	var vmRef string
+	var opts client.AttachDriveOptions
 	cmd := &cobra.Command{
 		Use:   "attach <id>",
 		Short: "Attach a drive to a VM",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rt.client().AttachDrive(cmd.Context(), args[0], vmRef); err != nil {
+			if err := rt.client().AttachDriveWithOptions(cmd.Context(), args[0], vmRef, opts); err != nil {
 				return err
 			}
 			fmt.Println("Attached")
@@ -51,7 +52,39 @@ func newDriveAttachCmd(rt *Runtime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&vmRef, "vm", "", "VM ID or name")
+	cmd.Flags().BoolVar(&opts.ReadOnly, "read-only", false, "Mount the drive read-only")
 	_ = cmd.MarkFlagRequired("vm")
+	return cmd
+}
+
+func newDriveCloneCmd(rt *Runtime) *cobra.Command {
+	var params client.CloneDriveParams
+	cmd := &cobra.Command{
+		Use:   "clone <source> <name>",
+		Short: "Clone a drive (copy-on-write)",
+		Long: "Clone a drive (copy-on-write). The source may be detached, attached\n" +
+			"read-only, or attached to a stopped VM. A drive attached read-write to a\n" +
+			"running VM needs --allow-live, and the clone is then only crash-consistent:\n" +
+			"unwritten guest data is missing and files may be partial. For seed or secrets\n" +
+			"drives, attach them with --read-only, or keep a detached \"-seed\" drive.",
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			params.SourceVolumeRef, params.Name = args[0], args[1]
+			d, err := rt.client().CloneDrive(cmd.Context(), params)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(d)
+			}
+			fmt.Printf("Cloned drive %s (%s)\n", d.Name, d.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&params.MountPath, "mount-path", "", "Mount path inside VM (default: the source's)")
+	cmd.Flags().StringVar(&params.SnapshotName, "snapshot-name", "", "Keep the intermediate snapshot under this name")
+	cmd.Flags().BoolVar(&params.AllowLive, "allow-live", false,
+		"Clone a drive attached read-write to a running VM (crash-consistent only)")
 	return cmd
 }
 

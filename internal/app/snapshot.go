@@ -217,6 +217,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 				SizeBytes: d.SizeBytes,
 				MountPath: d.MountPath,
 				VMID:      newID,
+				ReadOnly:  d.ReadOnly,
 				CreatedAt: time.Now().UTC(),
 			}
 			if err := s.driveStore.CreateDrive(ctx, newDrive); err != nil {

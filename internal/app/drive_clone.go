@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -50,11 +51,21 @@ type CloneDriveParams struct {
 	Name            string
 	MountPath       string // optional
 	SnapshotName    string // optional
+	// AllowLive permits cloning a source that is attached read-write to a
+	// running VM. See CloneDrive for the consistency this gives.
+	AllowLive bool // optional
 }
 
 // CloneDrive creates a new drive that is a copy-on-write clone of an
-// existing source drive. The source must not be attached to a VM. The
-// new drive is unattached.
+// existing source drive. The new drive is always unattached and writable.
+//
+// The source may be detached, attached read-only, or attached to a stopped
+// VM. A source attached read-write to a running VM is rejected with
+// domain.ErrInvalidState unless params.AllowLive is set. A live clone is
+// an atomic btrfs snapshot and is only crash-consistent: data the guest
+// has not yet written out is missing, and files being written may be
+// partial. For seed or secrets drives, attach them read-only, or keep a
+// dedicated unattached "-seed" drive when the source must be quiescent.
 //
 // Implementation: SnapshotVolume(src, intermediate) ->
 // CloneVolume(intermediate, new) -> [optional] DeleteVolumeSnapshot.
@@ -76,9 +87,8 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if err != nil {
 		return nil, err // store wraps with ErrNotFound
 	}
-	if src.VMID != "" {
-		return nil, fmt.Errorf("source drive %q is attached to VM %s: %w",
-			src.Name, src.VMID, domain.ErrInvalidState)
+	if err := s.checkCloneSource(ctx, src, params.AllowLive); err != nil {
+		return nil, err
 	}
 
 	if existing, err := s.driveStore.GetDriveByName(ctx, params.Name); err == nil && existing != nil {
@@ -146,6 +156,27 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		"id", d.ID, "name", d.Name, "source", src.Name,
 		"snapshot_retained", retainSnapshot)
 	return d, nil
+}
+
+// checkCloneSource reports whether src may be cloned given its attachment.
+func (s *VMService) checkCloneSource(ctx context.Context, src *domain.Drive, allowLive bool) error {
+	if src.VMID == "" || src.ReadOnly || allowLive {
+		return nil
+	}
+	vm, err := s.store.Get(ctx, src.VMID)
+	if errors.Is(err, domain.ErrNotFound) {
+		// The attachment points at an unknown VM, so its state can't be checked.
+		return fmt.Errorf("source drive %q is attached to unknown VM %s: %w",
+			src.Name, src.VMID, domain.ErrInvalidState)
+	}
+	if err != nil {
+		return fmt.Errorf("get VM %s of source drive %q: %w", src.VMID, src.Name, err)
+	}
+	if vm.State != domain.VMStateRunning {
+		return nil
+	}
+	return fmt.Errorf("source drive %q is attached read-write to running VM %s (set allow_live for a crash-consistent clone): %w",
+		src.Name, src.VMID, domain.ErrInvalidState)
 }
 
 // generateEphemeralSnapName builds an intermediate snapshot name that

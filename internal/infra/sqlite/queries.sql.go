@@ -25,16 +25,17 @@ func (q *Queries) AttachDevice(ctx context.Context, arg AttachDeviceParams) erro
 }
 
 const attachDrive = `-- name: AttachDrive :exec
-UPDATE drives SET vm_id = ? WHERE id = ?
+UPDATE drives SET vm_id = ?, read_only = ? WHERE id = ?
 `
 
 type AttachDriveParams struct {
-	VmID sql.NullString `json:"vm_id"`
-	ID   string         `json:"id"`
+	VmID     sql.NullString `json:"vm_id"`
+	ReadOnly int64          `json:"read_only"`
+	ID       string         `json:"id"`
 }
 
 func (q *Queries) AttachDrive(ctx context.Context, arg AttachDriveParams) error {
-	_, err := q.db.ExecContext(ctx, attachDrive, arg.VmID, arg.ID)
+	_, err := q.db.ExecContext(ctx, attachDrive, arg.VmID, arg.ReadOnly, arg.ID)
 	return err
 }
 
@@ -135,7 +136,7 @@ func (q *Queries) DetachAllDevices(ctx context.Context, vmID sql.NullString) err
 }
 
 const detachAllDrives = `-- name: DetachAllDrives :exec
-UPDATE drives SET vm_id = NULL WHERE vm_id = ?
+UPDATE drives SET vm_id = NULL, read_only = 0 WHERE vm_id = ?
 `
 
 func (q *Queries) DetachAllDrives(ctx context.Context, vmID sql.NullString) error {
@@ -153,7 +154,7 @@ func (q *Queries) DetachDevice(ctx context.Context, id string) error {
 }
 
 const detachDrive = `-- name: DetachDrive :exec
-UPDATE drives SET vm_id = NULL WHERE id = ?
+UPDATE drives SET vm_id = NULL, read_only = 0 WHERE id = ?
 `
 
 func (q *Queries) DetachDrive(ctx context.Context, id string) error {
@@ -241,7 +242,7 @@ func (q *Queries) GetDevicesByVM(ctx context.Context, vmID sql.NullString) ([]De
 }
 
 const getDrive = `-- name: GetDrive :one
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE id = ?
 `
 
@@ -256,12 +257,13 @@ func (q *Queries) GetDrive(ctx context.Context, id string) (Drive, error) {
 		&i.MountPath,
 		&i.VmID,
 		&i.CreatedAt,
+		&i.ReadOnly,
 	)
 	return i, err
 }
 
 const getDriveByName = `-- name: GetDriveByName :one
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE name = ?
 `
 
@@ -276,12 +278,13 @@ func (q *Queries) GetDriveByName(ctx context.Context, name string) (Drive, error
 		&i.MountPath,
 		&i.VmID,
 		&i.CreatedAt,
+		&i.ReadOnly,
 	)
 	return i, err
 }
 
 const getDrivesByVM = `-- name: GetDrivesByVM :many
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE vm_id = ? ORDER BY name
 `
 
@@ -302,6 +305,7 @@ func (q *Queries) GetDrivesByVM(ctx context.Context, vmID sql.NullString) ([]Dri
 			&i.MountPath,
 			&i.VmID,
 			&i.CreatedAt,
+			&i.ReadOnly,
 		); err != nil {
 			return nil, err
 		}
@@ -540,8 +544,8 @@ func (q *Queries) InsertDevice(ctx context.Context, arg InsertDeviceParams) erro
 }
 
 const insertDrive = `-- name: InsertDrive :exec
-INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO drives (id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertDriveParams struct {
@@ -552,6 +556,7 @@ type InsertDriveParams struct {
 	MountPath string         `json:"mount_path"`
 	VmID      sql.NullString `json:"vm_id"`
 	CreatedAt string         `json:"created_at"`
+	ReadOnly  int64          `json:"read_only"`
 }
 
 func (q *Queries) InsertDrive(ctx context.Context, arg InsertDriveParams) error {
@@ -563,6 +568,7 @@ func (q *Queries) InsertDrive(ctx context.Context, arg InsertDriveParams) error 
 		arg.MountPath,
 		arg.VmID,
 		arg.CreatedAt,
+		arg.ReadOnly,
 	)
 	return err
 }
@@ -726,7 +732,7 @@ func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
 }
 
 const listDrives = `-- name: ListDrives :many
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives ORDER BY created_at DESC
 `
 
@@ -747,6 +753,7 @@ func (q *Queries) ListDrives(ctx context.Context) ([]Drive, error) {
 			&i.MountPath,
 			&i.VmID,
 			&i.CreatedAt,
+			&i.ReadOnly,
 		); err != nil {
 			return nil, err
 		}
@@ -907,7 +914,7 @@ func (q *Queries) ResolveDevice(ctx context.Context, arg ResolveDeviceParams) (D
 }
 
 const resolveDrive = `-- name: ResolveDrive :one
-SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at
+SELECT id, node_id, name, size_bytes, mount_path, vm_id, created_at, read_only
 FROM drives WHERE id = ? OR name = ?
 `
 
@@ -927,6 +934,7 @@ func (q *Queries) ResolveDrive(ctx context.Context, arg ResolveDriveParams) (Dri
 		&i.MountPath,
 		&i.VmID,
 		&i.CreatedAt,
+		&i.ReadOnly,
 	)
 	return i, err
 }

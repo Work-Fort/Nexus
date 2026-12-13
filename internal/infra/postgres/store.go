@@ -291,8 +291,8 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		vmID = sql.NullString{String: d.VMID, Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, vmID, d.CreatedAt.UTC())
+		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at, read_only) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, vmID, d.CreatedAt.UTC(), d.ReadOnly)
 	return err
 }
 
@@ -325,18 +325,18 @@ func (s *Store) ListDrives(ctx context.Context) ([]*domain.Drive, error) {
 	return drives, rows.Err()
 }
 
-func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = $1 WHERE id = $2`, vmID, driveID)
+func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string, readOnly bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = $1, read_only = $2 WHERE id = $3`, vmID, readOnly, driveID)
 	return err
 }
 
 func (s *Store) DetachDrive(ctx context.Context, driveID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = NULL WHERE id = $1`, driveID)
+	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = NULL, read_only = FALSE WHERE id = $1`, driveID)
 	return err
 }
 
 func (s *Store) DetachAllDrives(ctx context.Context, vmID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = NULL WHERE vm_id = $1`, vmID)
+	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = NULL, read_only = FALSE WHERE vm_id = $1`, vmID)
 	return err
 }
 
@@ -512,7 +512,7 @@ const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib, v.idle_timeout_sec, v.max_duration_sec,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares`
 
-const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at`
+const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at, read_only`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -641,7 +641,7 @@ func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var vmID sql.NullString
 	var createdAt time.Time
 
-	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &vmID, &createdAt); err != nil {
+	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &vmID, &createdAt, &d.ReadOnly); err != nil {
 		return nil, err
 	}
 	d.SizeBytes = uint64(sizeBytes)

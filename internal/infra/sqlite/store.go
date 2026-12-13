@@ -432,6 +432,7 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		MountPath: d.MountPath,
 		VmID:      vmID,
 		CreatedAt: d.CreatedAt.UTC().Format(timeFormat),
+		ReadOnly:  boolToInt64(d.ReadOnly),
 	}); err != nil {
 		return err
 	}
@@ -492,10 +493,11 @@ func (s *Store) ListDrives(ctx context.Context) ([]*domain.Drive, error) {
 	return drives, nil
 }
 
-func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string) error {
+func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string, readOnly bool) error {
 	return s.q.AttachDrive(ctx, AttachDriveParams{
-		VmID: sql.NullString{String: vmID, Valid: true},
-		ID:   driveID,
+		VmID:     sql.NullString{String: vmID, Valid: true},
+		ReadOnly: boolToInt64(readOnly),
+		ID:       driveID,
 	})
 }
 
@@ -706,6 +708,13 @@ func deviceFromRow(row Device) (*domain.Device, error) {
 	return d, nil
 }
 
+func boolToInt64(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // driveFromRow converts a sqlc-generated Drive row into a domain.Drive.
 func driveFromRow(row Drive) (*domain.Drive, error) {
 	d := &domain.Drive{
@@ -714,6 +723,7 @@ func driveFromRow(row Drive) (*domain.Drive, error) {
 		Name:      row.Name,
 		SizeBytes: uint64(row.SizeBytes),
 		MountPath: row.MountPath,
+		ReadOnly:  row.ReadOnly != 0,
 	}
 	if row.VmID.Valid {
 		d.VMID = row.VmID.String

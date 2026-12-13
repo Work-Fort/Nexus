@@ -27,6 +27,7 @@ type Drive struct {
 	MountPath string         `json:"mount_path"`
 	VmID      sql.NullString `json:"vm_id"`
 	CreatedAt string         `json:"created_at"`
+	ReadOnly  int64          `json:"read_only"`
 }
 
 type Snapshot struct {

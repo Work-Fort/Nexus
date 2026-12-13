@@ -17,6 +17,7 @@ type Drive struct {
 	SizeBytes uint64  `json:"size_bytes"`
 	MountPath string  `json:"mount_path"`
 	VMID      *string `json:"vm_id,omitempty"`
+	ReadOnly  bool    `json:"read_only,omitempty"`
 	CreatedAt string  `json:"created_at"`
 }
 
@@ -83,11 +84,49 @@ func (c *Client) DeleteDrive(ctx context.Context, ref string) error {
 
 // AttachDrive attaches a drive to a VM.
 func (c *Client) AttachDrive(ctx context.Context, driveRef, vmRef string) error {
+	return c.AttachDriveWithOptions(ctx, driveRef, vmRef, AttachDriveOptions{})
+}
+
+// AttachDriveOptions holds per-attachment settings.
+type AttachDriveOptions struct {
+	ReadOnly bool // mount the drive read-only for this attachment
+}
+
+// AttachDriveWithOptions attaches a drive to a VM with per-attachment settings.
+func (c *Client) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef string, opts AttachDriveOptions) error {
+	body := map[string]any{"vm_id": vmRef}
+	if opts.ReadOnly {
+		body["read_only"] = true
+	}
 	return c.postExpectStatus(ctx, "/v1/drives/"+url.PathEscape(driveRef)+"/attach",
-		map[string]string{"vm_id": vmRef}, http.StatusOK)
+		body, http.StatusOK)
 }
 
 // DetachDrive detaches a drive from its VM.
 func (c *Client) DetachDrive(ctx context.Context, ref string) error {
 	return c.postExpectStatus(ctx, "/v1/drives/"+url.PathEscape(ref)+"/detach", nil, http.StatusOK)
+}
+
+// CloneDriveParams holds parameters for cloning a drive.
+type CloneDriveParams struct {
+	SourceVolumeRef string `json:"source_volume_ref"`
+	Name            string `json:"name"`
+	MountPath       string `json:"mount_path,omitempty"`    // inherited from the source when empty
+	SnapshotName    string `json:"snapshot_name,omitempty"` // retains the intermediate snapshot when set
+	// AllowLive clones a source attached read-write to a running VM. The
+	// result is only crash-consistent.
+	AllowLive bool `json:"allow_live,omitempty"`
+}
+
+// CloneDrive creates a copy-on-write clone of an existing drive.
+func (c *Client) CloneDrive(ctx context.Context, params CloneDriveParams) (*Drive, error) {
+	resp, err := c.post(ctx, "/v1/drives/clone", params)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusCreated); err != nil {
+		return nil, err
+	}
+	return decodeJSON[Drive](resp)
 }

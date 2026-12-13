@@ -501,12 +501,13 @@ func (m *mockDriveStore) ListDrives(_ context.Context) ([]*domain.Drive, error) 
 	return result, nil
 }
 
-func (m *mockDriveStore) AttachDrive(_ context.Context, driveID, vmID string) error {
+func (m *mockDriveStore) AttachDrive(_ context.Context, driveID, vmID string, readOnly bool) error {
 	d, ok := m.drives[driveID]
 	if !ok {
 		return domain.ErrNotFound
 	}
 	d.VMID = vmID
+	d.ReadOnly = readOnly
 	return nil
 }
 
@@ -516,6 +517,7 @@ func (m *mockDriveStore) DetachDrive(_ context.Context, driveID string) error {
 		return domain.ErrNotFound
 	}
 	d.VMID = ""
+	d.ReadOnly = false
 	return nil
 }
 
@@ -523,6 +525,7 @@ func (m *mockDriveStore) DetachAllDrives(_ context.Context, vmID string) error {
 	for _, d := range m.drives {
 		if d.VMID == vmID {
 			d.VMID = ""
+			d.ReadOnly = false
 		}
 	}
 	return nil
