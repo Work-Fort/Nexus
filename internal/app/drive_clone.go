@@ -101,11 +101,15 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if isNonLoopback && principal.Subject != "" {
 		owner = principal.Subject
 	}
+	var admit func() error
 	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
-		if err := s.enforceDrivePolicyQuotas(ctx, pe, principal, src.SizeBytes); err != nil {
-			return nil, err
-		}
+		admit = func() error { return s.enforceDrivePolicyQuotas(ctx, pe, principal, src.SizeBytes) }
 	}
+	quota, err := s.reserveQuota(owner, quotaUsage{storage: int64(src.SizeBytes)}, admit)
+	if err != nil {
+		return nil, err
+	}
+	defer quota.release()
 
 	mountPath := params.MountPath
 	if mountPath == "" {
@@ -137,7 +141,7 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		CreatedAt: time.Now().UTC(),
 	}
 
-	if err := s.driveStore.CreateDrive(ctx, d); err != nil {
+	if err := quota.commit(func() error { return s.driveStore.CreateDrive(ctx, d) }); err != nil {
 		_ = s.storage.DeleteVolume(ctx, params.Name)
 		_ = s.storage.DeleteVolumeSnapshot(ctx, snapName)
 		return nil, fmt.Errorf("persist cloned drive: %w", err)

@@ -142,3 +142,59 @@ func TestUpdateEnvStillReplaces(t *testing.T) {
 		t.Errorf("empty key err = %v, want ErrValidation", err)
 	}
 }
+
+// Start must pass a non-nil env even when the user has none left, or the
+// runtime keeps the removed variables in the container spec.
+func TestStartVMPassesEmptyEnvAfterClearing(t *testing.T) {
+	for name, clearEnv := range map[string]func(*app.VMService, string) error{
+		"replace with nothing": func(svc *app.VMService, id string) error {
+			_, err := svc.UpdateEnv(context.Background(), id, map[string]string{})
+			return err
+		},
+		"unset the last key": func(svc *app.VMService, id string) error {
+			_, err := svc.PatchEnv(context.Background(), id, nil, []string{"A"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := newMockRuntime()
+			svc := app.NewVMService(newMockStore(), rt, &cni.NoopNetwork{})
+			vm, err := svc.CreateVM(context.Background(), domain.CreateVMParams{
+				Name: "env-vm", Image: "alpine:latest", Env: map[string]string{"A": "1"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := clearEnv(svc, vm.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.StartVM(context.Background(), vm.ID); err != nil {
+				t.Fatal(err)
+			}
+			if rt.lastStartEnv == nil || len(rt.lastStartEnv) != 0 {
+				t.Fatalf("start env = %#v, want empty and non-nil", rt.lastStartEnv)
+			}
+		})
+	}
+}
+
+func TestStartVMPassesCDIDevices(t *testing.T) {
+	rt := newMockRuntime()
+	devices := newMockDeviceStore()
+	svc := app.NewVMService(newMockStore(), rt, &cni.NoopNetwork{}, app.WithDeviceStore(devices))
+	vm, err := svc.CreateVM(context.Background(), domain.CreateVMParams{Name: "gpu-vm", Image: "alpine:latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, path := range map[string]string{"cdi": "vendor.example/gpu=0", "node": "/dev/null"} {
+		if err := devices.CreateDevice(context.Background(), &domain.Device{ID: id, Name: id, HostPath: path, VMID: vm.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.StartVM(context.Background(), vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(rt.lastStartDevs) != 1 || rt.lastStartDevs[0].HostPath != "vendor.example/gpu=0" {
+		t.Fatalf("start devices = %+v, want only the CDI device", rt.lastStartDevs)
+	}
+}

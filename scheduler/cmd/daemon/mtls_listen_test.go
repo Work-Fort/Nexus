@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -91,7 +92,7 @@ func TestMTLSListenerBesidePlain(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := newAPIServer(handler, nil)
-	mtls := newAPIServer(handler, srvTLS)
+	mtls := newAPIServer(handler, dedicatedMTLSConfig(srvTLS))
 	errs := mergeErrs(serveAll(plain, []net.Listener{plainLn}), serveAll(mtls, []net.Listener{mtlsLn}))
 	t.Cleanup(func() { _ = plain.Close(); _ = mtls.Close(); <-errs; <-errs })
 
@@ -111,6 +112,16 @@ func TestMTLSListenerBesidePlain(t *testing.T) {
 	tlsClient := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: cliTLS}}
 	if got, err := get(tlsClient, "https://"+mtlsLn.Addr().String()+"/v1/x"); err != nil || got != "mtls:team-lead" {
 		t.Fatalf("mtls GET = %q, %v; want mtls:team-lead", got, err)
+	}
+	// require_client_cert is off, yet the dedicated listener still needs a certificate.
+	noCert := cliTLS.Clone()
+	noCert.Certificates = nil
+	anon := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: noCert}}
+	if got, err := get(anon, "https://"+mtlsLn.Addr().String()+"/v1/x"); err == nil {
+		t.Fatalf("client without a certificate got %q, want a handshake error", got)
+	}
+	if srvTLS.ClientAuth != tls.VerifyClientCertIfGiven {
+		t.Fatalf("shared TLS config was modified: ClientAuth = %v", srvTLS.ClientAuth)
 	}
 	// Plain HTTP stays plain HTTP on the ordinary listener.
 	if _, err := get(&http.Client{Timeout: 5 * time.Second}, "http://"+plainLn.Addr().String()+"/v1/x"); err != nil {

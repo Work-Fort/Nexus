@@ -2,6 +2,7 @@
 package vmcli
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -37,6 +38,16 @@ func newConsoleCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().IntVar(&cols, "cols", 0, "Terminal columns (default: current terminal)")
 	cmd.Flags().IntVar(&rows, "rows", 0, "Terminal rows (default: current terminal)")
 	return cmd
+}
+
+// consoleDialer returns the default WebSocket dialer, using tlsCfg (the client
+// certificate and CA flags) when set.
+func consoleDialer(tlsCfg *tls.Config) *websocket.Dialer {
+	dialer := *websocket.DefaultDialer
+	if tlsCfg != nil {
+		dialer.TLSClientConfig = tlsCfg.Clone()
+	}
+	return &dialer
 }
 
 func runConsole(rt *Runtime, vmID, shell string, cols, rows int) error {
@@ -75,7 +86,7 @@ func runConsole(rt *Runtime, vmID, shell string, cols, rows int) error {
 	if rt.Token != "" {
 		hdr = http.Header{"Authorization": []string{"Bearer " + rt.Token}}
 	}
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	ws, _, err := consoleDialer(rt.TLS).Dial(wsURL, hdr)
 	if err != nil {
 		return fmt.Errorf("websocket dial: %w", err)
 	}

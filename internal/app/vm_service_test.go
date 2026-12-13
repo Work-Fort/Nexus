@@ -242,6 +242,8 @@ type mockRuntime struct {
 	detectDistro    string
 	lastMounts      []domain.Mount
 	lastStartMounts []domain.Mount
+	lastStartEnv    []string
+	lastStartDevs   []domain.DeviceInfo
 	lastStartNetNS  string
 	lastHostname    string
 	initScript      string // last InitScriptPath passed to Create
@@ -298,6 +300,8 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	defer m.mu.Unlock()
 	m.opOrder = append(m.opOrder, "start")
 	m.lastStartMounts = cfg.Mounts
+	m.lastStartEnv = cfg.Env
+	m.lastStartDevs = cfg.Devices
 	m.lastStartNetNS = cfg.NetNSPath
 	m.containers[id] = true
 	return nil

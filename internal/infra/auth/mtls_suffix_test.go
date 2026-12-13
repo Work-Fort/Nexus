@@ -39,6 +39,13 @@ func TestExtractMTLSPrincipal_SANSuffix(t *testing.T) {
 		{"multi-label principal rejected, not a peer", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("node1", "evil.x.agents.example.net"), false, "", false},
 		{"bare suffix rejected", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("agents.example.net"), false, "", false},
 		{"look-alike suffix is not an agent", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("a.evilagents.example.net"), true, "a.evilagents.example.net", true},
+		{"valid then malformed SAN rejected", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("", "agent-a.agents.example.net", "x.y.agents.example.net"), false, "", false},
+		{"malformed then valid SAN rejected", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("", "x.y.agents.example.net", "agent-a.agents.example.net"), false, "", false},
+		{"valid SAN with bare-suffix CN rejected", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("agents.example.net", "agent-a.agents.example.net"), false, "", false},
+		{"two agent SANs rejected", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("", "agent-a.agents.example.net", "agent-b.agents.example.net"), false, "", false},
+		{"agent SAN with another agent CN rejected", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("agent-b.agents.example.net", "agent-a.agents.example.net"), false, "", false},
+		{"same agent twice", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("Agent-A.agents.example.net", "agent-a.agents.example.net", "agent-a.agents.example.net."), true, "agent-a", false},
+		{"agent SAN with unsuffixed CN", MTLSConfig{SANSuffix: suffix}, reqWithLeaf("Agent A", "agent-a.agents.example.net"), true, "agent-a", false},
 		{"no suffix configured keeps peer behaviour", MTLSConfig{}, reqWithLeaf("agent-a.agents.example.net"), true, "agent-a.agents.example.net", true},
 	}
 	for _, tc := range cases {

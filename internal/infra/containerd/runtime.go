@@ -35,6 +35,7 @@ import (
 	"github.com/opencontainers/runtime-spec/specs-go"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/cdi"
 )
 
 const (
@@ -533,7 +534,10 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	if snapshotter == "" {
 		snapshotter = r.snapshotter
 	}
-	snapKey := id + "-snap"
+	snapKey := info.SnapshotKey
+	if snapKey == "" {
+		snapKey = id + "-snap"
+	}
 
 	// Hold a short GC lease across delete+recreate. Once the container is
 	// deleted its snapshot has no owner until NewContainer references it
@@ -545,7 +549,15 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	if err != nil {
 		return fmt.Errorf("create recreate lease %s: %w", id, err)
 	}
-	defer ls.Delete(context.WithoutCancel(ctx), lease) //nolint:errcheck // best-effort; lease also expires
+	// keepLease is set while the old container is gone and no new one refers to
+	// the snapshot yet. A failure in that window leaves the lease to expire, so
+	// the writable layer survives long enough to be recovered.
+	keepLease := false
+	defer func() {
+		if !keepLease {
+			ls.Delete(context.WithoutCancel(ctx), lease) //nolint:errcheck // best-effort; lease also expires
+		}
+	}()
 	ctx = leases.WithLease(ctx, lease.ID)
 
 	snapshotPresent := true
@@ -559,19 +571,25 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		snapshotPresent = false
 	}
 
-	// Load the image before deleting the container so a missing image
-	// fails without destroying the existing container record.
+	// Do everything that can fail on the image, spec or snapshotter before
+	// deleting the container, so a failure leaves the existing record intact.
 	img, err := r.client.GetImage(ctx, info.Image)
 	if err != nil {
 		return fmt.Errorf("get image %s: %w", info.Image, err)
 	}
-
-	// Delete container but keep the snapshot intact (protected by the lease).
-	if err := container.Delete(ctx); err != nil {
-		return fmt.Errorf("delete container %s: %w", id, err)
+	if cfg.Env != nil {
+		imgSpec, err := img.Spec(ctx)
+		if err != nil {
+			return fmt.Errorf("read image config %s: %w", info.Image, err)
+		}
+		env, err := rebuildEnv(imgSpec.Config.Env, cfg.Env, cfg.Devices, cdi.DefaultDirs)
+		if err != nil {
+			return fmt.Errorf("rebuild env %s: %w", id, err)
+		}
+		spec.Process.Env = env
 	}
+	refreshSpecOnStart(spec, cfg)
 
-	// Recreate container with updated spec, reusing the existing snapshot.
 	if snapshotPresent {
 		if _, err := r.client.SnapshotService(snapshotter).Stat(ctx, snapKey); err != nil {
 			if !errdefs.IsNotFound(err) {
@@ -580,35 +598,6 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 			snapshotPresent = false
 		}
 	}
-
-	// Replace env vars: start from image defaults, then overlay user env.
-	// This ensures removed user vars don't persist from previous runs.
-	if cfg.Env != nil {
-		imgSpec, err := img.Spec(ctx)
-		if err != nil {
-			return fmt.Errorf("read image config %s: %w", info.Image, err)
-		}
-		envMap := make(map[string]string)
-		for _, e := range imgSpec.Config.Env {
-			parts := strings.SplitN(e, "=", 2)
-			if len(parts) == 2 {
-				envMap[parts[0]] = parts[1]
-			}
-		}
-		for _, e := range cfg.Env {
-			parts := strings.SplitN(e, "=", 2)
-			if len(parts) == 2 {
-				envMap[parts[0]] = parts[1]
-			}
-		}
-		var newEnv []string
-		for k, v := range envMap {
-			newEnv = append(newEnv, k+"="+v)
-		}
-		sort.Strings(newEnv)
-		spec.Process.Env = newEnv
-	}
-	refreshSpecOnStart(spec, cfg)
 
 	containerOpts := []client.NewContainerOpts{
 		client.WithImage(img),
@@ -634,10 +623,20 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		containerOpts = append(containerOpts, client.WithAdditionalContainerLabels(labels))
 	}
 
-	newContainer, err := r.client.NewContainer(ctx, id, containerOpts...)
+	// Delete container but keep the snapshot intact (protected by the lease).
+	if err := container.Delete(ctx); err != nil {
+		return fmt.Errorf("delete container %s: %w", id, err)
+	}
+	keepLease = true
+
+	// The delete is committed, so a caller giving up must not stop the recreate.
+	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+	defer cancel()
+	newContainer, err := r.client.NewContainer(createCtx, id, containerOpts...)
 	if err != nil {
 		return fmt.Errorf("recreate container %s: %w", id, err)
 	}
+	keepLease = false
 
 	task, err := newContainer.NewTask(ctx, cio.NullIO)
 	if err != nil {
@@ -645,9 +644,48 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	}
 
 	if err := task.Start(ctx); err != nil {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+		defer cancelCleanup()
+		task.Delete(cleanupCtx, client.WithProcessKill) //nolint:errcheck // best-effort
 		return fmt.Errorf("start task %s: %w", id, err)
 	}
 	return nil
+}
+
+// recreateTimeout bounds creating the replacement container in Start.
+const recreateTimeout = 30 * time.Second
+
+// rebuildEnv returns the env of a restarted container: the image defaults,
+// overlaid with the user's env, then with what its CDI devices add, in the same
+// order Create applies them. Variables the user removed are dropped.
+func rebuildEnv(imageEnv, userEnv []string, devices []domain.DeviceInfo, cdiDirs []string) ([]string, error) {
+	envMap := make(map[string]string)
+	overlay := func(env []string) {
+		for _, e := range env {
+			if k, v, ok := strings.Cut(e, "="); ok {
+				envMap[k] = v
+			}
+		}
+	}
+	overlay(imageEnv)
+	overlay(userEnv)
+	for _, dev := range devices {
+		if !domain.IsCDIDevice(dev.HostPath) {
+			continue
+		}
+		sp, cdiDev, err := cdi.Resolve(cdiDirs, dev.HostPath)
+		if err != nil {
+			return nil, err
+		}
+		overlay(sp.ContainerEdits.Env)
+		overlay(cdiDev.ContainerEdits.Env)
+	}
+	env := make([]string, 0, len(envMap))
+	for k, v := range envMap {
+		env = append(env, k+"="+v)
+	}
+	sort.Strings(env)
+	return env, nil
 }
 
 // Stop kills the task (SIGTERM), waits up to 10 seconds for exit, then
