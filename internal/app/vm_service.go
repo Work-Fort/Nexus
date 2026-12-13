@@ -27,6 +27,8 @@ import (
 
 // VMServiceConfig holds configurable defaults for the VM service.
 type VMServiceConfig struct {
+	// CDIDirs holds the CDI spec directories; nil means the standard ones.
+	CDIDirs            []string
 	NodeID             string
 	DefaultImage       string
 	DefaultRuntime     string
@@ -1417,48 +1419,13 @@ func (s *VMService) CreateDevice(ctx context.Context, params domain.CreateDevice
 	if s.deviceStore == nil {
 		return nil, fmt.Errorf("devices not enabled: %w", domain.ErrValidation)
 	}
-	if params.Name == "" {
-		return nil, fmt.Errorf("name is required: %w", domain.ErrValidation)
+	params, err := normalizeDevice(params)
+	if err != nil {
+		return nil, err
 	}
-	if err := nxid.ValidateName(params.Name); err != nil {
-		return nil, fmt.Errorf("invalid name: %v: %w", err, domain.ErrValidation)
-	}
-	if params.HostPath == "" {
-		return nil, fmt.Errorf("host_path is required: %w", domain.ErrValidation)
-	}
-	isCDI := domain.IsCDIDevice(params.HostPath)
-	containerPath := params.ContainerPath
-	perms := params.Permissions
-	if isCDI {
-		if containerPath == "" {
-			containerPath = params.HostPath
-		}
-		if containerPath != params.HostPath && !strings.HasPrefix(containerPath, "/") {
-			return nil, fmt.Errorf("container_path must be absolute or match CDI device: %w", domain.ErrValidation)
-		}
-		if perms == "" {
-			perms = "rwm"
-		}
-		if !validatePermissions(perms) {
-			return nil, fmt.Errorf("permissions must be a combination of r, w, m: %w", domain.ErrValidation)
-		}
-	} else {
-		if containerPath == "" {
-			return nil, fmt.Errorf("container_path is required: %w", domain.ErrValidation)
-		}
-		if !strings.HasPrefix(containerPath, "/") {
-			return nil, fmt.Errorf("container_path must be absolute: %w", domain.ErrValidation)
-		}
-		if !validatePermissions(perms) {
-			return nil, fmt.Errorf("permissions must be a combination of r, w, m: %w", domain.ErrValidation)
-		}
-
-		fi, err := os.Stat(params.HostPath)
-		if err != nil {
-			return nil, fmt.Errorf("host_path %q: %v: %w", params.HostPath, err, domain.ErrValidation)
-		}
-		if fi.Mode()&os.ModeDevice == 0 {
-			return nil, fmt.Errorf("host_path %q is not a device file: %w", params.HostPath, domain.ErrValidation)
+	if !domain.IsCDIDevice(params.HostPath) {
+		if _, err := statDevice(params.HostPath); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1466,8 +1433,8 @@ func (s *VMService) CreateDevice(ctx context.Context, params domain.CreateDevice
 		ID:            nxid.New(),
 		Name:          params.Name,
 		HostPath:      params.HostPath,
-		ContainerPath: containerPath,
-		Permissions:   perms,
+		ContainerPath: params.ContainerPath,
+		Permissions:   params.Permissions,
 		GID:           params.GID,
 		CreatedAt:     time.Now().UTC(),
 	}
@@ -2330,16 +2297,6 @@ func (s *VMService) StartReaper(ctx context.Context, interval time.Duration) {
 			}
 		}
 	}()
-}
-
-func isGPUDevicePath(hostPath string) bool {
-	clean := strings.TrimSpace(hostPath)
-	if _, class, _, ok := domain.ParseCDIDevice(clean); ok {
-		return class == "gpu"
-	}
-	clean = filepath.Clean(clean)
-	return strings.HasPrefix(clean, "/dev/kfd") || strings.HasPrefix(clean, "/dev/dri") ||
-		strings.HasPrefix(clean, "/dev/nvidia")
 }
 
 func (s *VMService) hostShareAllowlist() map[string]domain.HostShare {
