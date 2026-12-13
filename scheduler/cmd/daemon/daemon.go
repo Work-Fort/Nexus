@@ -1019,6 +1019,7 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 			KeyFile:           cfg.Auth.MTLS.KeyFile,
 			RequireClientCert: cfg.Auth.MTLS.RequireClientCert,
 			AllowedPeers:      append([]string(nil), cfg.Auth.MTLS.AllowedPeers...),
+			SANSuffix:         cfg.Auth.MTLS.SANSuffix,
 		}
 		srvTLS, err = auth.ServerTLSConfig(mtlsCfg)
 		if err != nil {

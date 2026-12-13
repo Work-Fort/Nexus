@@ -41,3 +41,10 @@ func TestMTLSListen(t *testing.T) {
 		})
 	}
 }
+
+func TestMTLSSANSuffixLoads(t *testing.T) {
+	c := loadListen(t, mtlsAuth+"    san_suffix: agents.example.net\n")
+	if c.Auth == nil || c.Auth.MTLS == nil || c.Auth.MTLS.SANSuffix != "agents.example.net" {
+		t.Fatalf("auth.mtls.san_suffix not loaded: %+v", c.Auth)
+	}
+}

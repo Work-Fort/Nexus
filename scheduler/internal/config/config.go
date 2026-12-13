@@ -645,6 +645,10 @@ type AuthMTLSConfig struct {
 	KeyFile           string   `koanf:"key_file"`
 	RequireClientCert bool     `koanf:"require_client_cert"`
 	AllowedPeers      []string `koanf:"allowed_peers"`
+	// SANSuffix marks agent/service client certificates (DNS SAN or CN
+	// "<principal>.<san_suffix>"): their principal is the name without the suffix
+	// and they do not join cluster:peers. Empty: every client certificate is a peer.
+	SANSuffix string `koanf:"san_suffix"`
 }
 
 // AuthConfig configures API and cluster peer authentication and HuJSON ACL policy.

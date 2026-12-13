@@ -44,6 +44,7 @@ import (
 func newDaemonCmd() *cobra.Command {
 	var schedulerListen string
 	var mtlsListen []string
+	var mtlsSANSuffix string
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Start the Nexus daemon: the VM service and the scheduler, each on its own listener",
@@ -57,13 +58,14 @@ Both are configured in one file (--config, default ~/.config/nexus/config.yaml).
 SIGTERM, or "nexus daemon stop" stops everything cleanly.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDaemon(schedulerListen, mtlsListen)
+			return runDaemon(schedulerListen, mtlsListen, mtlsSANSuffix)
 		},
 	}
 
 	cmd.Flags().Bool("vm-enabled", true, "Run the VM service (containerd, CNI, DNS, drives); false runs the scheduler alone")
 	cmd.Flags().StringVar(&schedulerListen, "scheduler-listen", "", "Scheduler listen address, host:port; replaces every address in scheduler.listen")
 	cmd.Flags().StringSliceVar(&mtlsListen, "mtls-listen", nil, "Dedicated mutual-TLS listen address(es), host:port, beside the plain listener; replaces scheduler.mtls_listen (needs scheduler.auth.mtls)")
+	cmd.Flags().StringVar(&mtlsSANSuffix, "mtls-san-suffix", "", "Agent client-certificate suffix: a DNS SAN/CN <principal>.<suffix> authenticates as <principal> without cluster:peers; replaces scheduler.auth.mtls.san_suffix")
 	addVMFlags(cmd)
 	cmd.AddCommand(sched.DaemonStopCmd(), sched.DaemonRestartCmd())
 	return cmd
@@ -72,13 +74,13 @@ SIGTERM, or "nexus daemon stop" stops everything cleanly.`,
 // runDaemon runs the enabled halves in this process until a signal, "nexus daemon stop", or a
 // failure. When both VM and scheduler halves are enabled, they share the single unified
 // HTTP listener and /mcp endpoint on scheduler.listen (default 127.0.0.1:8377).
-func runDaemon(schedulerListen string, mtlsListen []string) error {
+func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string) error {
 	vmOn := config.GetBool("vm-enabled")
 	schedOn, err := sched.LoadDaemon(schedulerListen)
 	if err != nil {
 		return err
 	}
-	sched.UseMTLSListen(mtlsListen)
+	sched.UseMTLSFlags(mtlsListen, mtlsSANSuffix)
 	if !vmOn && !schedOn {
 		return errors.New("nothing to run: vm-enabled is false and scheduler.enabled is not true")
 	}

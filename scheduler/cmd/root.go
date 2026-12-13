@@ -335,11 +335,24 @@ func (c *CLI) RunDaemonWithOptions(ctx context.Context, opts DaemonOptions) erro
 // is gone.
 func WatchParent(ctx context.Context) context.Context { return daemon.WatchParentFromEnv(ctx) }
 
-// UseMTLSListen applies daemon --mtls-listen after LoadDaemon: when not empty, these
-// addresses replace scheduler.mtls_listen (dedicated mutual-TLS listeners beside listen).
-func (c *CLI) UseMTLSListen(addrs []string) {
-	if c.cfg != nil && len(addrs) > 0 {
+// UseMTLSFlags applies daemon --mtls-listen and --mtls-san-suffix after LoadDaemon. Non-empty
+// addrs replace scheduler.mtls_listen (dedicated mutual-TLS listeners beside listen); a
+// non-empty sanSuffix replaces scheduler.auth.mtls.san_suffix.
+func (c *CLI) UseMTLSFlags(addrs []string, sanSuffix string) {
+	if c.cfg == nil {
+		return
+	}
+	if len(addrs) > 0 {
 		c.cfg.MTLSListen = append([]string(nil), addrs...)
+	}
+	if strings.TrimSpace(sanSuffix) != "" {
+		if c.cfg.Auth == nil {
+			c.cfg.Auth = &config.AuthConfig{}
+		}
+		if c.cfg.Auth.MTLS == nil {
+			c.cfg.Auth.MTLS = &config.AuthMTLSConfig{}
+		}
+		c.cfg.Auth.MTLS.SANSuffix = strings.TrimSpace(sanSuffix)
 	}
 }
 
