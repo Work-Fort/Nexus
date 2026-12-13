@@ -419,6 +419,68 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		}
 	}
 
+	// Parse sizes and check quotas before anything is created.
+	var rootSize int64
+	if manifest.VM.RootSize != "" {
+		rs, err := bytesize.Parse(manifest.VM.RootSize)
+		if err != nil {
+			return nil, fmt.Errorf("parse root_size %q: %v: %w", manifest.VM.RootSize, err, domain.ErrValidation)
+		}
+		if err := checkSize("root_size", rs); err != nil {
+			return nil, err
+		}
+		rootSize = int64(rs)
+	}
+
+	principal, remote, pe := s.policyCaller(ctx)
+	var owner string
+	if remote {
+		owner = principal.Subject
+	}
+
+	driveSizes := make(map[string]uint64, len(manifest.Drives))
+	var driveBytes int64
+	for _, d := range manifest.Drives {
+		// The name becomes a path in the storage backend.
+		if err := nxid.ValidateName(d.Name); err != nil {
+			return nil, fmt.Errorf("invalid drive name %q: %v: %w", d.Name, err, domain.ErrValidation)
+		}
+		size, err := bytesize.Parse(d.Size)
+		if pe != nil {
+			if err != nil {
+				return nil, fmt.Errorf("drive %s needs a size: %v: %w", d.Name, err, domain.ErrValidation)
+			}
+			// The declared size is the archive's claim; charge at least what it
+			// actually carries.
+			size = max(size, uint64(len(driveStreams[d.Name])))
+		}
+		if err := checkSize("drive size", size); err != nil {
+			return nil, err
+		}
+		driveSizes[d.Name] = size
+		driveBytes += int64(size)
+		if driveBytes > maxSizeBytes {
+			return nil, fmt.Errorf("drives are too large in total: %w", domain.ErrValidation)
+		}
+	}
+
+	if pe != nil {
+		if limits, _ := pe.EffectiveLimits(principal); !limits.GPU {
+			for _, d := range manifest.Devices {
+				if isGPUDevicePath(d.HostPath) {
+					return nil, fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
+				}
+			}
+		}
+	}
+
+	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
+		domain.CreateVMParams{Tags: manifest.VM.Tags, RootSize: rootSize}, driveBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer quota.release()
+
 	// Import OCI image.
 	if _, err := s.runtime.ImportImage(ctx, bytes.NewReader(imageData)); err != nil {
 		return nil, fmt.Errorf("import image: %w", err)
@@ -447,26 +509,6 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			return nil, fmt.Errorf("receive drive %s: %w", d.Name, err)
 		}
 		createdDrives = append(createdDrives, d.Name)
-
-		// Set quota if size specified.
-		if d.Size != "" {
-			sizeBytes, err := bytesize.Parse(d.Size)
-			if err == nil && sizeBytes > 0 {
-				// Best-effort quota; don't fail import if quota can't be set.
-				log.Debug("setting drive quota", "drive", d.Name, "size", d.Size)
-			}
-		}
-	}
-
-	// Parse root_size.
-	var rootSize int64
-	if manifest.VM.RootSize != "" {
-		rs, err := bytesize.Parse(manifest.VM.RootSize)
-		if err != nil {
-			cleanup()
-			return nil, fmt.Errorf("parse root_size %q: %w", manifest.VM.RootSize, err)
-		}
-		rootSize = int64(rs)
 	}
 
 	// Create VM record.
@@ -481,6 +523,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	vm := &domain.VM{
 		ID:              nxid.New(),
 		NodeID:          s.nodeID(),
+		Owner:           owner,
 		Name:            manifest.VM.Name,
 		Tags:            manifest.VM.Tags,
 		State:           domain.VMStateCreated,
@@ -496,6 +539,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		RestartStrategy: restartStrategy,
 		CreatedAt:       time.Now().UTC(),
 	}
+	vm.IdleTimeoutSec, vm.MaxDurationSec = clampTimeouts(limits, 0, 0)
 	if manifest.VM.DNS != nil {
 		vm.DNSConfig = &domain.DNSConfig{
 			Servers: manifest.VM.DNS.Servers,
@@ -520,32 +564,50 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	vm.Gateway = netInfo.Gateway
 	vm.NetNSPath = netInfo.NetNSPath
 
-	if err := s.store.Create(ctx, vm); err != nil {
-		s.network.Teardown(ctx, vm.ID) //nolint:errcheck
-		cleanup()
-		return nil, fmt.Errorf("create VM record: %w", err)
+	// Persist the VM and its drives together with releasing the reservation.
+	var driveIDs, deviceIDs []string
+	// removeRecords undoes the store writes. Rows that reference the VM go first.
+	removeRecords := func() {
+		ctx := context.WithoutCancel(ctx)
+		for _, id := range deviceIDs {
+			s.deviceStore.DeleteDevice(ctx, id) //nolint:errcheck // best-effort rollback
+		}
+		for _, id := range driveIDs {
+			s.driveStore.DeleteDrive(ctx, id) //nolint:errcheck // best-effort rollback
+		}
+		s.store.Delete(ctx, vm.ID) //nolint:errcheck // best-effort rollback
 	}
-
-	// Create drive records.
-	if s.driveStore != nil {
+	err = quota.commit(func() error {
+		if err := s.store.Create(ctx, vm); err != nil {
+			return fmt.Errorf("create VM record: %w", err)
+		}
+		if s.driveStore == nil {
+			return nil
+		}
 		for _, d := range manifest.Drives {
-			sizeBytes, _ := bytesize.Parse(d.Size)
 			drive := &domain.Drive{
 				ID:        nxid.New(),
+				NodeID:    s.nodeID(),
+				Owner:     owner,
 				Name:      d.Name,
-				SizeBytes: sizeBytes,
+				SizeBytes: driveSizes[d.Name],
 				MountPath: d.MountPath,
 				VMID:      vm.ID,
 				ReadOnly:  d.ReadOnly,
 				CreatedAt: time.Now().UTC(),
 			}
 			if err := s.driveStore.CreateDrive(ctx, drive); err != nil {
-				s.store.Delete(ctx, vm.ID)     //nolint:errcheck
-				s.network.Teardown(ctx, vm.ID) //nolint:errcheck
-				cleanup()
-				return nil, fmt.Errorf("create drive record %s: %w", d.Name, err)
+				removeRecords()
+				return fmt.Errorf("create drive record %s: %w", d.Name, err)
 			}
+			driveIDs = append(driveIDs, drive.ID)
 		}
+		return nil
+	})
+	if err != nil {
+		s.network.Teardown(ctx, vm.ID) //nolint:errcheck
+		cleanup()
+		return nil, err
 	}
 
 	// Handle devices.
@@ -555,7 +617,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			if _, err := os.Stat(d.HostPath); err != nil {
 				msg := fmt.Sprintf("device %s: host_path %s not found", d.Name, d.HostPath)
 				if strictDevices {
-					s.store.Delete(ctx, vm.ID)     //nolint:errcheck
+					removeRecords()
 					s.network.Teardown(ctx, vm.ID) //nolint:errcheck
 					cleanup()
 					return nil, fmt.Errorf("%s: %w", msg, domain.ErrValidation)
@@ -576,6 +638,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			}
 			if err := s.deviceStore.CreateDevice(ctx, device); err != nil {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("device %s: %v", d.Name, err))
+			} else {
+				deviceIDs = append(deviceIDs, device.ID)
 			}
 		}
 	}
@@ -650,7 +714,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
-		s.store.Delete(ctx, vm.ID)     //nolint:errcheck
+		removeRecords()
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck
 		cleanup()
 		return nil, fmt.Errorf("create container: %w", err)

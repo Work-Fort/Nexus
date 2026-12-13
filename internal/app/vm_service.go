@@ -79,6 +79,7 @@ type VMService struct {
 	activityMu     sync.Mutex
 	lastActivity   map[string]time.Time
 	envMu          sync.Mutex
+	expandMu       sync.Mutex // serializes root size expansions
 	// quotaMu serializes policy quota checks with the reservations and writes
 	// they admit. It guards reserved.
 	quotaMu  sync.Mutex
@@ -331,57 +332,25 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	owner := strings.TrimSpace(params.Owner)
-	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
-	isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
-	if owner == "" && isNonLoopback && principal.Subject != "" {
+	principal, remote, pe := s.policyCaller(ctx)
+	if owner == "" && remote && principal.Subject != "" {
 		owner = principal.Subject
 	}
-	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+	if pe != nil {
 		var err error
 		if owner, err = policyOwner(pe, principal, params.Owner); err != nil {
 			return nil, err
 		}
 	}
-	idleTimeoutSec := params.IdleTimeoutSec
-	maxDurationSec := params.MaxDurationSec
-	usage := quotaUsage{vms: 1, cores: params.Cores, memGiB: params.MemoryGiB, storage: params.RootSize}
-	if domain.HasTag(params.Tags, domain.TagDoNotReap) {
-		usage.persistentVMs, usage.persistentCores, usage.persistentMemGiB = 1, params.Cores, params.MemoryGiB
+	if err := checkSize("root_size", uint64(params.RootSize)); err != nil {
+		return nil, err
 	}
-	var limits auth.NexusPolicyLimits
-	var admit func() error
-	pe := s.currentPolicy()
-	if pe != nil && isNonLoopback {
-		admit = func() error {
-			var err error
-			if limits, err = s.enforceVMPolicyQuotas(ctx, pe, principal, params); err != nil {
-				return err
-			}
-			if domain.HasTag(params.Tags, domain.TagDoNotReap) {
-				return s.enforcePersistentPolicy(ctx, limits, principal.Subject, "", params.Cores, params.MemoryGiB)
-			}
-			return nil
-		}
-	}
-	quota, err := s.reserveQuota(owner, usage, admit)
+	quota, limits, err := s.reserveVM(ctx, pe, principal, owner, params, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer quota.release()
-	if pe != nil && isNonLoopback {
-		if limits.MaxIdleMinutes > 0 {
-			capSec := limits.MaxIdleMinutes * 60
-			if idleTimeoutSec == 0 || idleTimeoutSec > capSec {
-				idleTimeoutSec = capSec
-			}
-		}
-		if limits.MaxDurationMinutes > 0 {
-			capSec := limits.MaxDurationMinutes * 60
-			if maxDurationSec == 0 || maxDurationSec > capSec {
-				maxDurationSec = capSec
-			}
-		}
-	}
+	idleTimeoutSec, maxDurationSec := clampTimeouts(limits, params.IdleTimeoutSec, params.MaxDurationSec)
 
 	if params.RestartPolicy == "" {
 		params.RestartPolicy = domain.RestartPolicyNone
@@ -883,9 +852,17 @@ func (s *VMService) ExecConsoleVM(ctx context.Context, ref string, cmd []string,
 
 // ExpandRootSize increases the root size quota for a VM.
 func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int64) error {
+	// The delta is measured from the current size, so expansions can't overlap.
+	s.expandMu.Lock()
+	defer s.expandMu.Unlock()
+
 	vm, err := s.store.Resolve(ctx, ref)
 	if err != nil {
 		return err
+	}
+	principal, _, pe := s.policyCaller(ctx)
+	if pe != nil && !isNodeAdmin(pe, principal) && strings.TrimSpace(vm.Owner) != principal.Subject {
+		return fmt.Errorf("%q may not expand a VM it does not own: %w", principal.Subject, domain.ErrForbidden)
 	}
 	if vm.RootSize == 0 {
 		return fmt.Errorf("VM has no root size limit set: %w", domain.ErrValidation)
@@ -893,12 +870,27 @@ func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int6
 	if newSize <= vm.RootSize {
 		return fmt.Errorf("new size must be larger than current (%d): %w", vm.RootSize, domain.ErrValidation)
 	}
+	if err := checkSize("root_size", uint64(newSize)); err != nil {
+		return err
+	}
+
+	owner, delta := strings.TrimSpace(vm.Owner), newSize-vm.RootSize
+	var admit func() error
+	if pe != nil {
+		admit = func() error { return s.enforceStorageQuota(ctx, pe, principal, owner, delta) }
+	}
+	quota, err := s.reserveQuota(owner, quotaUsage{storage: delta}, admit)
+	if err != nil {
+		return err
+	}
+	defer quota.release()
 
 	if err := s.runtime.SetSnapshotQuota(ctx, vm.ID+"-snap", newSize); err != nil {
 		return fmt.Errorf("set quota: %w", err)
 	}
 
-	if err := s.store.UpdateRootSize(ctx, vm.ID, newSize); err != nil {
+	if err := quota.commit(func() error { return s.store.UpdateRootSize(ctx, vm.ID, newSize) }); err != nil {
+		s.runtime.SetSnapshotQuota(ctx, vm.ID+"-snap", vm.RootSize) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("store update root_size: %w", err)
 	}
 
@@ -1239,6 +1231,9 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 	sizeBytes, err := bytesize.Parse(params.Size)
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", err, domain.ErrValidation)
+	}
+	if err := checkSize("size", sizeBytes); err != nil {
+		return nil, err
 	}
 
 	owner := strings.TrimSpace(params.Owner)
@@ -2173,20 +2168,26 @@ func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.Nex
 }
 
 func (s *VMService) enforceDrivePolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, addBytes uint64) error {
+	return s.enforceStorageQuota(ctx, pe, p, p.Subject, int64(addBytes))
+}
+
+// enforceStorageQuota checks that owner can grow by addBytes within p's
+// max_storage_gib.
+func (s *VMService) enforceStorageQuota(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, owner string, addBytes int64) error {
 	limits, matched := pe.EffectiveLimits(p)
 	if !matched {
-		return fmt.Errorf("policy denies drive creation for %q: %w", p.Subject, domain.ErrForbidden)
+		return fmt.Errorf("policy denies storage for %q: %w", p.Subject, domain.ErrForbidden)
 	}
 	if limits.MaxStorageGiB <= 0 {
 		return nil
 	}
-	usedStorageBytes, err := s.usedStorageBytesForOwner(ctx, p.Subject)
+	used, err := s.usedStorageBytesForOwner(ctx, owner)
 	if err != nil {
 		return err
 	}
 	maxBytes := int64(limits.MaxStorageGiB) << 30
-	if usedStorageBytes+int64(addBytes) > maxBytes {
-		return fmt.Errorf("storage quota exceeded (%d > %d bytes): %w", usedStorageBytes+int64(addBytes), maxBytes, domain.ErrForbidden)
+	if used+addBytes > maxBytes {
+		return fmt.Errorf("storage quota exceeded (%d > %d bytes): %w", used+addBytes, maxBytes, domain.ErrForbidden)
 	}
 	return nil
 }
@@ -2333,7 +2334,12 @@ func (s *VMService) StartReaper(ctx context.Context, interval time.Duration) {
 
 func isGPUDevicePath(hostPath string) bool {
 	clean := strings.TrimSpace(hostPath)
-	return strings.HasPrefix(clean, "/dev/kfd") || strings.HasPrefix(clean, "/dev/dri")
+	if _, class, _, ok := domain.ParseCDIDevice(clean); ok {
+		return class == "gpu"
+	}
+	clean = filepath.Clean(clean)
+	return strings.HasPrefix(clean, "/dev/kfd") || strings.HasPrefix(clean, "/dev/dri") ||
+		strings.HasPrefix(clean, "/dev/nvidia")
 }
 
 func (s *VMService) hostShareAllowlist() map[string]domain.HostShare {

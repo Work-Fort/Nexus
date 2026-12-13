@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"testing"
 
@@ -65,10 +66,20 @@ func (r slowRuntime) Create(ctx context.Context, id, image, handler string, opts
 	return r.mockRuntime.Create(ctx, id, image, handler, opts...)
 }
 
+func (r slowRuntime) ImportImage(ctx context.Context, src io.Reader) (string, error) {
+	r.gate.block()
+	return r.mockRuntime.ImportImage(ctx, src)
+}
+
+func (r slowRuntime) SetSnapshotQuota(ctx context.Context, name string, size int64) error {
+	r.gate.block()
+	return r.mockRuntime.SetSnapshotQuota(ctx, name, size)
+}
+
 const quotaPolicy = `{
 	"nexus": [
 		{"principals": ["agent-a"], "capabilities": ["vm:launch", "drive:create"], "limits": {
-			"max_vms": %d, "max_storage_gib": 2,
+			"max_vms": %d, "max_storage_gib": 2, "max_cores": 4, "max_idle_minutes": 30,
 			"allow_do_not_reap": true, "max_persistent_vms": 1
 		}},
 		{"principals": ["agent-admin"], "capabilities": ["node:admin"], "limits": {"allow_do_not_reap": true}}
@@ -79,6 +90,7 @@ type quotaEnv struct {
 	svc          *app.VMService
 	store        infra.Store
 	gate         *gate
+	runtime      *mockRuntime
 	agent, admin context.Context
 	loopback     context.Context
 }
@@ -96,14 +108,16 @@ func newQuotaEnv(t *testing.T, maxVMs int) quotaEnv {
 	}
 	t.Cleanup(func() { store.Close() })
 	g := newGate()
-	svc := app.NewVMService(store, slowRuntime{newMockRuntime(), g}, &cni.NoopNetwork{},
-		app.WithStorage(store, slowStorage{gate: g}))
+	rt := newMockRuntime()
+	svc := app.NewVMService(store, slowRuntime{rt, g}, &cni.NoopNetwork{},
+		app.WithStorage(store, slowStorage{gate: g}),
+		app.WithSnapshotStore(store), app.WithDeviceStore(store))
 	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
 	as := func(subject, method string) context.Context {
 		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: subject, AuthMethod: method})
 	}
 	return quotaEnv{
-		svc: svc, store: store, gate: g,
+		svc: svc, store: store, gate: g, runtime: rt,
 		agent: as("agent-a", "apikey"), admin: as("agent-admin", "apikey"), loopback: as("loopback", "loopback"),
 	}
 }
@@ -300,3 +314,7 @@ func TestQuotaParallelRequests(t *testing.T) {
 		t.Fatalf("drives = %d, %v; want 2", len(drives), err)
 	}
 }
+
+func (s slowStorage) ReceiveVolume(context.Context, string, io.Reader) error { return nil }
+func (s slowStorage) RestoreVolume(context.Context, string, string) error    { return nil }
+func (s slowStorage) VolumePath(name string) string                          { return "/drives/" + name }

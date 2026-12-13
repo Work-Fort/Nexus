@@ -2,6 +2,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -106,4 +107,66 @@ func policyOwner(pe *auth.PolicyEngine, p auth.Principal, requested string) (str
 		return "", fmt.Errorf("%q may not create resources owned by %q: %w", p.Subject, requested, domain.ErrForbidden)
 	}
 	return p.Subject, nil
+}
+
+// maxSizeBytes bounds a single drive or root size. Quota sums are int64, so an
+// unbounded size could wrap negative and pass every check.
+const maxSizeBytes = 1 << 60
+
+func checkSize(what string, n uint64) error {
+	if n > maxSizeBytes {
+		return fmt.Errorf("%s %d is too large: %w", what, n, domain.ErrValidation)
+	}
+	return nil
+}
+
+// policyCaller returns the request's principal, whether it is a remote one (not
+// loopback or internal), and the policy binding it, which is nil when none does.
+func (s *VMService) policyCaller(ctx context.Context) (p auth.Principal, remote bool, pe *auth.PolicyEngine) {
+	p, ok := auth.PrincipalFromContext(ctx)
+	remote = ok && !(p.AuthMethod == "loopback" && p.Subject == "loopback")
+	if remote {
+		pe = s.currentPolicy()
+	}
+	return p, remote, pe
+}
+
+// reserveVM checks a new VM, plus driveBytes of drives that come with it,
+// against p's limits and reserves them for owner. With a nil pe it only
+// reserves, and the returned limits are zero (nothing to clamp).
+func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, owner string, params domain.CreateVMParams, driveBytes int64) (*quotaReservation, auth.NexusPolicyLimits, error) {
+	usage := quotaUsage{vms: 1, cores: params.Cores, memGiB: params.MemoryGiB, storage: params.RootSize + driveBytes}
+	persistent := domain.HasTag(params.Tags, domain.TagDoNotReap)
+	if persistent {
+		usage.persistentVMs, usage.persistentCores, usage.persistentMemGiB = 1, params.Cores, params.MemoryGiB
+	}
+	var limits auth.NexusPolicyLimits
+	var admit func() error
+	if pe != nil {
+		params.RootSize += driveBytes // all storage this request adds
+		admit = func() error {
+			var err error
+			if limits, err = s.enforceVMPolicyQuotas(ctx, pe, p, params); err != nil {
+				return err
+			}
+			if persistent {
+				return s.enforcePersistentPolicy(ctx, limits, p.Subject, "", params.Cores, params.MemoryGiB)
+			}
+			return nil
+		}
+	}
+	quota, err := s.reserveQuota(owner, usage, admit)
+	return quota, limits, err
+}
+
+// clampTimeouts applies the policy's idle and duration caps. A timeout of 0
+// means none, so it takes the cap.
+func clampTimeouts(limits auth.NexusPolicyLimits, idleSec, maxSec int) (int, int) {
+	clamp := func(sec, capMinutes int) int {
+		if c := capMinutes * 60; c > 0 && (sec == 0 || sec > c) {
+			return c
+		}
+		return sec
+	}
+	return clamp(idleSec, limits.MaxIdleMinutes), clamp(maxSec, limits.MaxDurationMinutes)
 }

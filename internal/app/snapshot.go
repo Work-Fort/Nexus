@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -165,6 +166,29 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		return nil, fmt.Errorf("VM name %q: %w", newName, domain.ErrAlreadyExists)
 	}
 
+	// Check quotas before anything is created.
+	var srcDrives []*domain.Drive
+	var driveBytes int64
+	if s.driveStore != nil && s.storage != nil {
+		if srcDrives, err = s.driveStore.GetDrivesByVM(ctx, vm.ID); err != nil {
+			return nil, fmt.Errorf("get source drives: %w", err)
+		}
+		for _, d := range srcDrives {
+			driveBytes += int64(d.SizeBytes)
+		}
+	}
+	principal, remote, pe := s.policyCaller(ctx)
+	owner := strings.TrimSpace(vm.Owner)
+	if remote {
+		owner = principal.Subject
+	}
+	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
+		domain.CreateVMParams{Cores: vm.Cores, MemoryGiB: vm.MemoryGiB, RootSize: vm.RootSize}, driveBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer quota.release()
+
 	newID := nxid.New()
 
 	// Network setup for new VM.
@@ -177,6 +201,12 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	createOpts := []domain.CreateOpt{}
 	if netInfo.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(netInfo.NetNSPath))
+	}
+	if vm.MemoryGiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	}
+	if vm.Cores > 0 {
+		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
 	if err := s.runtime.Create(ctx, newID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.network.Teardown(ctx, newID) //nolint:errcheck
@@ -191,56 +221,55 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		return nil, fmt.Errorf("restore rootfs for clone: %w", err)
 	}
 
-	// Clone drives.
-	var clonedDrives []*domain.Drive
-	if s.driveStore != nil && s.storage != nil {
-		srcDrives, err := s.driveStore.GetDrivesByVM(ctx, vm.ID)
-		if err != nil {
+	// The restored snapshot replaces the one that carried the root size quota.
+	if vm.RootSize > 0 {
+		if err := s.runtime.SetSnapshotQuota(ctx, newID+"-snap", vm.RootSize); err != nil {
 			s.runtime.Delete(ctx, newID)   //nolint:errcheck
 			s.network.Teardown(ctx, newID) //nolint:errcheck
-			return nil, fmt.Errorf("get source drives: %w", err)
+			return nil, fmt.Errorf("set root size quota: %w", err)
 		}
-		for _, d := range srcDrives {
-			newDriveName := newName + "-" + d.Name
-			driveSnapName := d.Name + "@" + snap.Name
-			if err := s.storage.RestoreVolume(ctx, driveSnapName, newDriveName); err != nil {
-				for _, cd := range clonedDrives {
-					s.storage.DeleteVolume(ctx, cd.Name) //nolint:errcheck
-				}
-				s.runtime.Delete(ctx, newID)   //nolint:errcheck
-				s.network.Teardown(ctx, newID) //nolint:errcheck
-				return nil, fmt.Errorf("clone drive %s: %w", d.Name, err)
-			}
-			newDrive := &domain.Drive{
-				ID:        nxid.New(),
-				Name:      newDriveName,
-				SizeBytes: d.SizeBytes,
-				MountPath: d.MountPath,
-				VMID:      newID,
-				ReadOnly:  d.ReadOnly,
-				CreatedAt: time.Now().UTC(),
-			}
-			if err := s.driveStore.CreateDrive(ctx, newDrive); err != nil {
-				s.storage.DeleteVolume(ctx, newDriveName) //nolint:errcheck
-				for _, cd := range clonedDrives {
-					s.storage.DeleteVolume(ctx, cd.Name) //nolint:errcheck
-				}
-				s.runtime.Delete(ctx, newID)   //nolint:errcheck
-				s.network.Teardown(ctx, newID) //nolint:errcheck
-				return nil, fmt.Errorf("persist cloned drive: %w", err)
-			}
-			clonedDrives = append(clonedDrives, newDrive)
+	}
+
+	// Clone drive volumes. Their records need the VM record first.
+	var clonedDrives []*domain.Drive
+	removeVolumes := func() {
+		for _, cd := range clonedDrives {
+			s.storage.DeleteVolume(context.WithoutCancel(ctx), cd.Name) //nolint:errcheck // best-effort rollback
 		}
+	}
+	for _, d := range srcDrives {
+		newDriveName := newName + "-" + d.Name
+		if err := s.storage.RestoreVolume(ctx, d.Name+"@"+snap.Name, newDriveName); err != nil {
+			removeVolumes()
+			s.runtime.Delete(ctx, newID)   //nolint:errcheck
+			s.network.Teardown(ctx, newID) //nolint:errcheck
+			return nil, fmt.Errorf("clone drive %s: %w", d.Name, err)
+		}
+		clonedDrives = append(clonedDrives, &domain.Drive{
+			ID:        nxid.New(),
+			NodeID:    s.nodeID(),
+			Owner:     owner,
+			Name:      newDriveName,
+			SizeBytes: d.SizeBytes,
+			MountPath: d.MountPath,
+			VMID:      newID,
+			ReadOnly:  d.ReadOnly,
+			CreatedAt: time.Now().UTC(),
+		})
 	}
 
 	// Create VM record.
 	newVM := &domain.VM{
 		ID:              newID,
+		NodeID:          s.nodeID(),
+		Owner:           owner,
 		Name:            newName,
 		Image:           vm.Image,
 		Runtime:         vm.Runtime,
 		State:           domain.VMStateCreated,
 		RootSize:        vm.RootSize,
+		Cores:           vm.Cores,
+		MemoryGiB:       vm.MemoryGiB,
 		Shell:           vm.Shell,
 		RestartPolicy:   vm.RestartPolicy,
 		RestartStrategy: vm.RestartStrategy,
@@ -254,13 +283,32 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		newVM.NetNSPath = netInfo.NetNSPath
 	}
 
-	if err := s.store.Create(ctx, newVM); err != nil {
-		for _, cd := range clonedDrives {
-			s.storage.DeleteVolume(ctx, cd.Name) //nolint:errcheck
+	if pe != nil {
+		newVM.IdleTimeoutSec, newVM.MaxDurationSec = clampTimeouts(limits, vm.IdleTimeoutSec, vm.MaxDurationSec)
+	}
+
+	// Persist the VM and its drives together with releasing the reservation.
+	err = quota.commit(func() error {
+		if err := s.store.Create(ctx, newVM); err != nil {
+			return fmt.Errorf("persist cloned VM: %w", err)
 		}
+		for i, d := range clonedDrives {
+			if err := s.driveStore.CreateDrive(ctx, d); err != nil {
+				ctx := context.WithoutCancel(ctx)
+				for _, written := range clonedDrives[:i] {
+					s.driveStore.DeleteDrive(ctx, written.ID) //nolint:errcheck // best-effort rollback
+				}
+				s.store.Delete(ctx, newID) //nolint:errcheck // best-effort rollback
+				return fmt.Errorf("persist cloned drive: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		removeVolumes()
 		s.runtime.Delete(ctx, newID)   //nolint:errcheck
 		s.network.Teardown(ctx, newID) //nolint:errcheck
-		return nil, fmt.Errorf("persist cloned VM: %w", err)
+		return nil, err
 	}
 
 	// Recreate container with drives mounted.
