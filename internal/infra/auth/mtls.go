@@ -114,8 +114,9 @@ func agentPrincipalName(name, suffix string) (string, bool) {
 // ExtractMTLSPrincipalWithConfig inspects a verified TLS client certificate chain on r.
 // With cfg.SANSuffix set, a DNS SAN (checked first) or CN ending in the suffix yields an
 // agent principal named without the suffix and without the cluster:peers group; AllowedPeers
-// does not apply to those (policy governs agents). A suffixed name with an empty or
-// multi-label principal is rejected, never treated as a peer. Any other certificate is a node peer:
+// does not apply to those (policy governs agents). A certificate with any suffixed name
+// whose principal is empty or multi-label, or with suffixed names for two different
+// agents, is rejected, never treated as a peer. Any other certificate is a node peer:
 // Subject = CN (or first DNS SAN), group cluster:peers, checked against AllowedPeers.
 func ExtractMTLSPrincipalWithConfig(r *http.Request, cfg MTLSConfig) (Principal, bool) {
 	if r == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
@@ -125,16 +126,20 @@ func ExtractMTLSPrincipalWithConfig(r *http.Request, cfg MTLSConfig) (Principal,
 	if suffix := normalizeSANSuffix(cfg.SANSuffix); suffix != "" {
 		// A certificate naming the agent suffix anywhere is never a node peer: it
 		// authenticates as that agent, or not at all when the name is malformed.
-		agentCert := false
+		// Every name is checked, so the outcome never depends on their order.
+		agentCert, agent := false, ""
 		for _, name := range append(append([]string(nil), leaf.DNSNames...), leaf.Subject.CommonName) {
 			p, matched := agentPrincipalName(name, suffix)
-			if p != "" {
-				return Principal{Subject: p, AuthMethod: "mtls"}, true
+			if !matched {
+				continue
 			}
-			agentCert = agentCert || matched
+			if p == "" || (agent != "" && agent != p) {
+				return Principal{}, false
+			}
+			agentCert, agent = true, p
 		}
 		if agentCert {
-			return Principal{}, false
+			return Principal{Subject: agent, AuthMethod: "mtls"}, true
 		}
 	}
 	peerID := strings.TrimSpace(leaf.Subject.CommonName)

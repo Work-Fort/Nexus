@@ -124,6 +124,15 @@ func buildWorkspaces(cfg *config.Config) domain.BuildWorkspaces {
 
 func bindTCP(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
 
+// dedicatedMTLSConfig is base for an mtls_listen address. That listener exists
+// for client certificates, so it requires one even where
+// auth.mtls.require_client_cert leaves them optional.
+func dedicatedMTLSConfig(base *tls.Config) *tls.Config {
+	cfg := base.Clone()
+	cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	return cfg
+}
+
 // newAPIServer is the daemon's HTTP server for one set of listeners; tlsCfg nil serves plain HTTP.
 func newAPIServer(h http.Handler, tlsCfg *tls.Config) *http.Server {
 	return &http.Server{
@@ -646,7 +655,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			_ = srv.Close()
 			return err
 		}
-		mtlsSrv = newAPIServer(srv.Handler, srvTLS)
+		mtlsSrv = newAPIServer(srv.Handler, dedicatedMTLSConfig(srvTLS))
 		srvErr = mergeErrs(srvErr, serveAll(mtlsSrv, mtlsLns))
 		mtlsBound := make([]string, len(mtlsLns))
 		for i, ln := range mtlsLns {

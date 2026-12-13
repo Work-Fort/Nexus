@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -78,6 +79,10 @@ type VMService struct {
 	activityMu     sync.Mutex
 	lastActivity   map[string]time.Time
 	envMu          sync.Mutex
+	// quotaMu serializes policy quota checks with the reservations and writes
+	// they admit. It guards reserved.
+	quotaMu  sync.Mutex
+	reserved map[string]quotaUsage // in-flight usage per owner
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
@@ -331,18 +336,39 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if owner == "" && isNonLoopback && principal.Subject != "" {
 		owner = principal.Subject
 	}
-	idleTimeoutSec := params.IdleTimeoutSec
-	maxDurationSec := params.MaxDurationSec
 	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
-		limits, err := s.enforceVMPolicyQuotas(ctx, pe, principal, params)
-		if err != nil {
+		var err error
+		if owner, err = policyOwner(pe, principal, params.Owner); err != nil {
 			return nil, err
 		}
-		if domain.HasTag(params.Tags, domain.TagDoNotReap) {
-			if err := s.enforcePersistentPolicy(ctx, limits, principal.Subject, "", params.Cores, params.MemoryGiB); err != nil {
-				return nil, err
+	}
+	idleTimeoutSec := params.IdleTimeoutSec
+	maxDurationSec := params.MaxDurationSec
+	usage := quotaUsage{vms: 1, cores: params.Cores, memGiB: params.MemoryGiB, storage: params.RootSize}
+	if domain.HasTag(params.Tags, domain.TagDoNotReap) {
+		usage.persistentVMs, usage.persistentCores, usage.persistentMemGiB = 1, params.Cores, params.MemoryGiB
+	}
+	var limits auth.NexusPolicyLimits
+	var admit func() error
+	pe := s.currentPolicy()
+	if pe != nil && isNonLoopback {
+		admit = func() error {
+			var err error
+			if limits, err = s.enforceVMPolicyQuotas(ctx, pe, principal, params); err != nil {
+				return err
 			}
+			if domain.HasTag(params.Tags, domain.TagDoNotReap) {
+				return s.enforcePersistentPolicy(ctx, limits, principal.Subject, "", params.Cores, params.MemoryGiB)
+			}
+			return nil
 		}
+	}
+	quota, err := s.reserveQuota(owner, usage, admit)
+	if err != nil {
+		return nil, err
+	}
+	defer quota.release()
+	if pe != nil && isNonLoopback {
 		if limits.MaxIdleMinutes > 0 {
 			capSec := limits.MaxIdleMinutes * 60
 			if idleTimeoutSec == 0 || idleTimeoutSec > capSec {
@@ -503,7 +529,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, fmt.Errorf("runtime create: %w", err)
 	}
 
-	if err := s.store.Create(ctx, vm); err != nil {
+	if err := quota.commit(func() error { return s.store.Create(ctx, vm) }); err != nil {
 		s.runtime.Delete(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("store create: %w", err)
@@ -617,12 +643,29 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 	if shareMounts := s.hostShareMountsForVM(vm); len(shareMounts) > 0 {
 		startOpts = append(startOpts, domain.WithMounts(shareMounts))
 	}
-	if len(vm.Env) > 0 {
-		envSlice := make([]string, 0, len(vm.Env))
-		for k, v := range vm.Env {
-			envSlice = append(envSlice, k+"="+v)
+	// Always pass a non-nil env, even an empty one, so the runtime rebuilds the
+	// container env and drops variables the user has since removed.
+	envSlice := make([]string, 0, len(vm.Env))
+	for k, v := range vm.Env {
+		envSlice = append(envSlice, k+"="+v)
+	}
+	slices.Sort(envSlice)
+	startOpts = append(startOpts, domain.WithEnv(envSlice))
+	// CDI devices contribute env of their own, which the rebuild must keep.
+	if s.deviceStore != nil {
+		devices, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
+		if err != nil {
+			log.Warn("start: get devices", "id", vm.ID, "err", err)
 		}
-		startOpts = append(startOpts, domain.WithEnv(envSlice))
+		var cdiDevices []domain.DeviceInfo
+		for _, d := range devices {
+			if domain.IsCDIDevice(d.HostPath) {
+				cdiDevices = append(cdiDevices, domain.DeviceInfo{HostPath: d.HostPath})
+			}
+		}
+		if len(cdiDevices) > 0 {
+			startOpts = append(startOpts, domain.WithDevices(cdiDevices))
+		}
 	}
 	return startOpts
 }
@@ -991,6 +1034,10 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 		return nil, fmt.Errorf("too many tags (max 20): %w", domain.ErrValidation)
 	}
 
+	// Held across the check and the write so concurrent calls can't both pass.
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+
 	vm, err := s.store.Resolve(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -1006,6 +1053,11 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 			limits, matched := pe.EffectiveLimits(principal)
 			if !matched {
 				return nil, fmt.Errorf("policy denies tag %q for %q: %w", domain.TagDoNotReap, principal.Subject, domain.ErrForbidden)
+			}
+			// The persistent quota counts by owner, so only the owner (or an
+			// admin) may exempt a VM from reaping.
+			if !isNodeAdmin(pe, principal) && strings.TrimSpace(vm.Owner) != principal.Subject {
+				return nil, fmt.Errorf("%q may not add tag %q to a VM it does not own: %w", principal.Subject, domain.TagDoNotReap, domain.ErrForbidden)
 			}
 			if err := s.enforcePersistentPolicy(ctx, limits, principal.Subject, vm.ID, vm.Cores, vm.MemoryGiB); err != nil {
 				return nil, err
@@ -1195,11 +1247,18 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 	if owner == "" && isNonLoopback && principal.Subject != "" {
 		owner = principal.Subject
 	}
+	var admit func() error
 	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
-		if err := s.enforceDrivePolicyQuotas(ctx, pe, principal, sizeBytes); err != nil {
+		if owner, err = policyOwner(pe, principal, params.Owner); err != nil {
 			return nil, err
 		}
+		admit = func() error { return s.enforceDrivePolicyQuotas(ctx, pe, principal, sizeBytes) }
 	}
+	quota, err := s.reserveQuota(owner, quotaUsage{storage: int64(sizeBytes)}, admit)
+	if err != nil {
+		return nil, err
+	}
+	defer quota.release()
 
 	d := &domain.Drive{
 		ID:        nxid.New(),
@@ -1215,7 +1274,7 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		return nil, fmt.Errorf("create volume: %w", err)
 	}
 
-	if err := s.driveStore.CreateDrive(ctx, d); err != nil {
+	if err := quota.commit(func() error { return s.driveStore.CreateDrive(ctx, d) }); err != nil {
 		s.storage.DeleteVolume(ctx, d.Name) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("store create drive: %w", err)
 	}
@@ -2025,6 +2084,9 @@ func (s *VMService) execStartMetrics(vmID string) {
 	}()
 }
 
+// enforceVMPolicyQuotas and the other quota checks below read s.reserved, so
+// callers hold s.quotaMu.
+//
 // enforceVMPolicyQuotas checks the principal's Nexus policy limits against existing owned VMs
 // and drives, returning domain.ErrForbidden when any cap is exceeded.
 func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, params domain.CreateVMParams) (auth.NexusPolicyLimits, error) {
@@ -2038,8 +2100,9 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 		return limits, fmt.Errorf("list VMs for quota check: %w", err)
 	}
 
-	var count, usedCores, usedMemGiB int
-	var usedStorageBytes int64
+	inflight := s.reserved[p.Subject]
+	count, usedCores, usedMemGiB := inflight.vms, inflight.cores, inflight.memGiB
+	usedStorageBytes := inflight.storage
 	for _, vm := range vms {
 		if strings.TrimSpace(vm.Owner) != p.Subject {
 			continue
@@ -2086,7 +2149,9 @@ func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.Nex
 	if err != nil {
 		return fmt.Errorf("list VMs for persistent quota check: %w", err)
 	}
-	count, usedCores, usedMem := 1, cores, memGiB
+	inflight := s.reserved[owner]
+	count := 1 + inflight.persistentVMs
+	usedCores, usedMem := cores+inflight.persistentCores, memGiB+inflight.persistentMemGiB
 	for _, vm := range vms {
 		if vm.ID == excludeID || strings.TrimSpace(vm.Owner) != owner || !domain.HasTag(vm.Tags, domain.TagDoNotReap) {
 			continue
@@ -2131,7 +2196,7 @@ func (s *VMService) usedStorageBytesForOwner(ctx context.Context, owner string) 
 	if owner == "" {
 		return 0, nil
 	}
-	var total int64
+	total := s.reserved[owner].storage
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		return 0, fmt.Errorf("list VMs for storage quota check: %w", err)
