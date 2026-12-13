@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/pkg/nxid"
-	"github.com/charmbracelet/log"
 	apievents "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
@@ -238,12 +237,8 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	if runtimeHandler == "" {
 		runtimeHandler = "io.containerd.runc.v2"
 	}
-	if strings.Contains(runtimeHandler, "kata") {
-		for _, dev := range createCfg.Devices {
-			if domain.IsCDIDevice(dev.HostPath) {
-				return fmt.Errorf("kata runtime does not support CDI device %q: %w", dev.HostPath, domain.ErrValidation)
-			}
-		}
+	if err := checkRuntimeDevices(runtimeHandler, createCfg.Devices); err != nil {
+		return err
 	}
 
 	specOpts, err := buildSpecOpts(cfg, image, createCfg, statHostDevice)
@@ -508,10 +503,7 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	}
 
 	// Clean up any stale task left behind by a previous daemon lifecycle.
-	if oldTask, err := container.Task(ctx, nil); err == nil {
-		oldTask.Kill(ctx, syscall.SIGKILL)          //nolint:errcheck // best-effort
-		oldTask.Delete(ctx, client.WithProcessKill) //nolint:errcheck // best-effort
-	}
+	killStaleTask(ctx, container)
 
 	// Read existing container state before deletion.
 	spec, err := container.Spec(ctx)
@@ -539,37 +531,12 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		snapKey = id + "-snap"
 	}
 
-	// Hold a short GC lease across delete+recreate. Once the container is
-	// deleted its snapshot has no owner until NewContainer references it
-	// again, so containerd's garbage collector may remove it in between
-	// ("snapshot <id>-snap does not exist"). The lease references the
-	// snapshot explicitly, and everything created below is leased too.
-	ls := r.client.LeasesService()
-	lease, err := ls.Create(ctx, leases.WithRandomID(), leases.WithExpiration(5*time.Minute))
+	// Hold a short GC lease across delete+recreate.
+	ctx, hold, err := r.holdSnapshot(ctx, snapshotter, snapKey)
 	if err != nil {
-		return fmt.Errorf("create recreate lease %s: %w", id, err)
+		return err
 	}
-	// keepLease is set while the old container is gone and no new one refers to
-	// the snapshot yet. A failure in that window leaves the lease to expire, so
-	// the writable layer survives long enough to be recovered.
-	keepLease := false
-	defer func() {
-		if !keepLease {
-			ls.Delete(context.WithoutCancel(ctx), lease) //nolint:errcheck // best-effort; lease also expires
-		}
-	}()
-	ctx = leases.WithLease(ctx, lease.ID)
-
-	snapshotPresent := true
-	if err := ls.AddResource(ctx, lease, leases.Resource{
-		ID:   snapKey,
-		Type: "snapshots/" + snapshotter,
-	}); err != nil {
-		if !errdefs.IsNotFound(err) {
-			return fmt.Errorf("lease snapshot %s: %w", snapKey, err)
-		}
-		snapshotPresent = false
-	}
+	defer hold.release(ctx)
 
 	// Do everything that can fail on the image, spec or snapshotter before
 	// deleting the container, so a failure leaves the existing record intact.
@@ -590,53 +557,25 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	}
 	refreshSpecOnStart(spec, cfg)
 
-	if snapshotPresent {
-		if _, err := r.client.SnapshotService(snapshotter).Stat(ctx, snapKey); err != nil {
-			if !errdefs.IsNotFound(err) {
-				return fmt.Errorf("stat snapshot %s: %w", snapKey, err)
-			}
-			snapshotPresent = false
-		}
+	snapshotOpt, err := hold.snapshotOpt(ctx, id, snapshotter, snapKey, img)
+	if err != nil {
+		return err
 	}
-
 	containerOpts := []client.NewContainerOpts{
 		client.WithImage(img),
 		client.WithSnapshotter(snapshotter),
-	}
-	if snapshotPresent {
-		containerOpts = append(containerOpts, client.WithSnapshot(snapKey))
-	} else {
-		// The writable layer is gone (collected before this fix, or removed
-		// out of band). Recreate a fresh one from the image so the VM can
-		// start; prior rootfs changes outside attached drives are lost.
-		log.Warn("container snapshot missing, recreating from image", "id", id, "snapshot", snapKey, "image", info.Image)
-		if err := img.Unpack(ctx, snapshotter); err != nil {
-			return fmt.Errorf("unpack image %s for snapshot %s: %w", info.Image, snapKey, err)
-		}
-		containerOpts = append(containerOpts, client.WithNewSnapshot(snapKey, img))
-	}
-	containerOpts = append(containerOpts,
+		snapshotOpt,
 		client.WithRuntime(info.Runtime.Name, nil),
 		client.WithSpec(spec),
-	)
+	}
 	if len(labels) > 0 {
 		containerOpts = append(containerOpts, client.WithAdditionalContainerLabels(labels))
 	}
 
-	// Delete container but keep the snapshot intact (protected by the lease).
-	if err := container.Delete(ctx); err != nil {
-		return fmt.Errorf("delete container %s: %w", id, err)
-	}
-	keepLease = true
-
-	// The delete is committed, so a caller giving up must not stop the recreate.
-	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
-	defer cancel()
-	newContainer, err := r.client.NewContainer(createCtx, id, containerOpts...)
+	newContainer, err := r.replace(ctx, hold, id, container, containerOpts)
 	if err != nil {
-		return fmt.Errorf("recreate container %s: %w", id, err)
+		return err
 	}
-	keepLease = false
 
 	task, err := newContainer.NewTask(ctx, cio.NullIO)
 	if err != nil {
@@ -651,9 +590,6 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 	}
 	return nil
 }
-
-// recreateTimeout bounds creating the replacement container in Start.
-const recreateTimeout = 30 * time.Second
 
 // rebuildEnv returns the env of a restarted container: the image defaults,
 // overlaid with the user's env, then with what its CDI devices add, in the same

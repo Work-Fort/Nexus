@@ -256,7 +256,7 @@ type mockRuntime struct {
 	allExecCmds     [][]string
 	execSignal      chan struct{}                       // closed on each exec call
 	stopCalls       []string                            // IDs passed to Stop
-	opOrder         []string                            // ordered lifecycle ops ("stop", "delete", "create", "start")
+	opOrder         []string                            // ordered lifecycle ops ("stop", "recreate", "start")
 	createErr       error                               // optional error from Create
 	stopErrs        map[string]error                    // optional per-ID error from Stop
 	stopFn          func(context.Context, string) error // optional hook invoked without lock held
@@ -289,6 +289,14 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	m.lastCPUPeriod = cfg.CPUPeriod
 	m.containers[id] = false
 	return nil
+}
+
+func (m *mockRuntime) Recreate(ctx context.Context, id, image, runtime string, opts ...domain.CreateOpt) error {
+	err := m.Create(ctx, id, image, runtime, opts...)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.opOrder[len(m.opOrder)-1] = "recreate"
+	return err
 }
 
 func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateOpt) error {
@@ -3397,8 +3405,8 @@ func TestDetachDrive_StopsLingeringTaskAndRollsBackOnError(t *testing.T) {
 	rt.mu.Lock()
 	ops := append([]string(nil), rt.opOrder...)
 	rt.mu.Unlock()
-	if len(ops) != 3 || ops[0] != "stop" || ops[1] != "delete" || ops[2] != "create" {
-		t.Fatalf("DetachDrive lifecycle order = %v, want [stop delete create]", ops)
+	if len(ops) != 2 || ops[0] != "stop" || ops[1] != "recreate" {
+		t.Fatalf("DetachDrive lifecycle order = %v, want [stop recreate]", ops)
 	}
 
 	// Re-attach and verify DetachDrive rolls back AttachDrive if recreateContainer fails.

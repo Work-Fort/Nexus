@@ -11,12 +11,14 @@ import (
 	"slices"
 	"testing"
 
+	introspectionapi "github.com/containerd/containerd/api/services/introspection/v1"
 	tasks "github.com/containerd/containerd/api/services/tasks/v1"
 	tasktypes "github.com/containerd/containerd/api/types/task"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/introspection"
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
@@ -116,6 +118,10 @@ func (f fakeContent) ReaderAt(_ context.Context, d ocispec.Descriptor) (content.
 	return blobReader{bytes.NewReader(b)}, nil
 }
 
+func (f fakeContent) Update(_ context.Context, info content.Info, _ ...string) (content.Info, error) {
+	return info, nil
+}
+
 func (f fakeContent) add(t *testing.T, mediaType string, v any) ocispec.Descriptor {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -129,16 +135,34 @@ func (f fakeContent) add(t *testing.T, mediaType string, v any) ocispec.Descript
 
 type fakeSnapshotter struct {
 	snapshots.Snapshotter
-	stats []string
+	stats    []string
+	missing  map[string]bool // keys that don't exist until prepared
+	prepared []string
+}
+
+func (f *fakeSnapshotter) Prepare(_ context.Context, key, _ string, _ ...snapshots.Opt) ([]mount.Mount, error) {
+	f.prepared = append(f.prepared, key)
+	delete(f.missing, key)
+	return nil, nil
 }
 
 func (f *fakeSnapshotter) Stat(_ context.Context, key string) (snapshots.Info, error) {
 	f.stats = append(f.stats, key)
+	if f.missing[key] {
+		return snapshots.Info{}, errdefs.ErrNotFound
+	}
 	return snapshots.Info{Name: key}, nil
 }
 
 func (f *fakeSnapshotter) Mounts(context.Context, string) ([]mount.Mount, error) {
 	return nil, nil
+}
+
+// fakeIntrospection answers the capability lookup for a new snapshot.
+type fakeIntrospection struct{ introspection.Service }
+
+func (fakeIntrospection) Plugins(context.Context, ...string) (*introspectionapi.PluginsResponse, error) {
+	return &introspectionapi.PluginsResponse{Plugins: []*introspectionapi.Plugin{{}}}, nil
 }
 
 type fakeTasks struct {
@@ -225,6 +249,7 @@ func newRecreateEnv(t *testing.T) recreateEnv {
 		client.WithContentStore(store),
 		client.WithSnapshotters(map[string]snapshots.Snapshotter{"btrfs": e.snapshots}),
 		client.WithTaskClient(e.tasks),
+		client.WithIntrospectionService(fakeIntrospection{}),
 	))
 	if err != nil {
 		t.Fatal(err)

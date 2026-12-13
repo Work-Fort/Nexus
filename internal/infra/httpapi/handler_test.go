@@ -346,6 +346,10 @@ func (m *mockRuntime) Stop(_ context.Context, id string) error {
 	return nil
 }
 
+func (m *mockRuntime) Recreate(ctx context.Context, id, image, runtime string, opts ...domain.CreateOpt) error {
+	return m.Create(ctx, id, image, runtime, opts...)
+}
+
 func (m *mockRuntime) Delete(_ context.Context, id string) error {
 	delete(m.containers, id)
 	return nil

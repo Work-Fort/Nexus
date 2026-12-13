@@ -30,6 +30,9 @@ type VMStore interface {
 // internal/infra/.
 type Runtime interface {
 	Create(ctx context.Context, id, image, runtimeHandler string, opts ...CreateOpt) error
+	// Recreate replaces a stopped container with one built from image and
+	// opts, as Create would, keeping the existing writable rootfs.
+	Recreate(ctx context.Context, id, image, runtimeHandler string, opts ...CreateOpt) error
 	Start(ctx context.Context, id string, opts ...CreateOpt) error
 	Stop(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
