@@ -150,3 +150,28 @@ func TestPolicyEngine_TimeoutsAndAdminKeysAlias(t *testing.T) {
 		t.Fatalf("merged timeout limits = %+v, want max_idle_minutes=45 max_duration_minutes=0", lim)
 	}
 }
+
+func TestEffectiveLimits_PersistentSubCeilingMerge(t *testing.T) {
+	pe, err := ParsePolicy([]byte(`{
+		"groups": {"group:leads": ["alice"]},
+		"nexus": [
+			{"principals": ["alice"], "capabilities": ["vm:launch"], "limits": {"max_vms": 4}},
+			{"principals": ["group:leads"], "capabilities": ["vm:launch"], "limits": {"allow_do_not_reap": true, "max_persistent_vms": 1, "max_persistent_cores": 2, "max_persistent_memory_gib": 2}},
+			{"principals": ["bob"], "capabilities": ["vm:launch"], "limits": {"max_vms": 4}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lim, ok := pe.EffectiveLimits(Principal{Subject: "alice"})
+	if !ok || !lim.AllowDoNotReap || lim.MaxPersistentVMs != 1 || lim.MaxPersistentCores != 2 || lim.MaxPersistentMemoryGiB != 2 {
+		t.Fatalf("alice limits = %+v, want allow + 1/2/2 (unset caps on non-allowing rule must not lift it)", lim)
+	}
+	lim, ok = pe.EffectiveLimits(Principal{Subject: "bob"})
+	if !ok || lim.AllowDoNotReap || lim.MaxPersistentVMs != 0 {
+		t.Fatalf("bob limits = %+v, want no do-not-reap", lim)
+	}
+	if _, err := ParsePolicy([]byte(`{"nexus":[{"principals":["x"],"capabilities":["vm:launch"],"limits":{"max_persistent_cores":-1}}]}`)); err == nil {
+		t.Fatal("negative max_persistent_cores should be rejected")
+	}
+}

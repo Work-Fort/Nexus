@@ -97,6 +97,21 @@ func ValidRestartStrategy(s RestartStrategy) bool {
 	return s == RestartStrategyImmediate || s == RestartStrategyBackoff || s == RestartStrategyFixed
 }
 
+// TagDoNotReap marks a persistent VM that the idle / max-duration reaper
+// skips. Policy-bound principals may only set it within their persistent
+// sub-ceiling (allow_do_not_reap, max_persistent_*).
+const TagDoNotReap = "do-not-reap"
+
+// HasTag reports whether tags contains tag.
+func HasTag(tags []string, tag string) bool {
+	for _, t := range tags {
+		if t == tag {
+			return true
+		}
+	}
+	return false
+}
+
 // VM represents a managed virtual machine / container.
 type VM struct {
 	ID              string

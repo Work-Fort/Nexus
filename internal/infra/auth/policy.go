@@ -30,6 +30,16 @@ type NexusPolicyLimits struct {
 	MaxIdleMinutes     int  `json:"max_idle_minutes,omitempty"`
 	MaxDurationMinutes int  `json:"max_duration_minutes,omitempty"`
 	GPU                bool `json:"gpu"`
+
+	// AllowDoNotReap lets the principal tag VMs "do-not-reap" so the idle /
+	// max-duration reaper skips them. Persistent VMs are bounded by the
+	// MaxPersistent* sub-ceiling (aggregate over the principal's tagged VMs;
+	// 0 = no extra sub-cap beyond the ordinary limits above). Without
+	// AllowDoNotReap, the tag is refused.
+	AllowDoNotReap         bool `json:"allow_do_not_reap,omitempty"`
+	MaxPersistentVMs       int  `json:"max_persistent_vms,omitempty"`
+	MaxPersistentCores     int  `json:"max_persistent_cores,omitempty"`
+	MaxPersistentMemoryGiB int  `json:"max_persistent_memory_gib,omitempty"`
 }
 
 // NexusPolicyRule defines capability and resource-quota rules in the "nexus" section of a
@@ -121,7 +131,8 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		if len(rule.Capabilities) == 0 {
 			return nil, fmt.Errorf("nexus[%d].capabilities must not be empty", i)
 		}
-		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 || rule.Limits.MaxIdleMinutes < 0 || rule.Limits.MaxDurationMinutes < 0 {
+		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 || rule.Limits.MaxIdleMinutes < 0 || rule.Limits.MaxDurationMinutes < 0 ||
+			rule.Limits.MaxPersistentVMs < 0 || rule.Limits.MaxPersistentCores < 0 || rule.Limits.MaxPersistentMemoryGiB < 0 {
 			return nil, fmt.Errorf("nexus[%d].limits values must be >= 0", i)
 		}
 		nexusRules[i] = NexusPolicyRule{
@@ -243,11 +254,15 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 		unlimStg  bool
 		unlimIdle bool
 		unlimDur  bool
+		// Persistent sub-ceiling merges only across rules that allow
+		// do-not-reap, so an unrelated rule's unset (0) caps can't lift it.
+		persist persistentMerge
 	)
 	for _, rule := range e.nexusRules {
 		if !matchSrc(rule.Principals, identities) {
 			continue
 		}
+		persist.add(rule.Limits)
 		if !matched {
 			matched = true
 			merged = rule.Limits
@@ -299,7 +314,48 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 			merged.MaxDurationMinutes = rule.Limits.MaxDurationMinutes
 		}
 	}
+	persist.apply(&merged)
 	return merged, matched
+}
+
+type persistentMerge struct {
+	allowed            bool
+	vms, cores, memGiB int
+	unlimVM, unlimCPU  bool
+	unlimMem           bool
+}
+
+func mergeCap(cur *int, unlim *bool, v int) {
+	if *unlim || v == 0 {
+		*unlim = true
+		*cur = 0
+	} else if v > *cur {
+		*cur = v
+	}
+}
+
+func (m *persistentMerge) add(l NexusPolicyLimits) {
+	if !l.AllowDoNotReap {
+		return
+	}
+	if !m.allowed {
+		m.allowed = true
+		m.vms, m.cores, m.memGiB = l.MaxPersistentVMs, l.MaxPersistentCores, l.MaxPersistentMemoryGiB
+		m.unlimVM, m.unlimCPU, m.unlimMem = l.MaxPersistentVMs == 0, l.MaxPersistentCores == 0, l.MaxPersistentMemoryGiB == 0
+		return
+	}
+	mergeCap(&m.vms, &m.unlimVM, l.MaxPersistentVMs)
+	mergeCap(&m.cores, &m.unlimCPU, l.MaxPersistentCores)
+	mergeCap(&m.memGiB, &m.unlimMem, l.MaxPersistentMemoryGiB)
+}
+
+func (m *persistentMerge) apply(l *NexusPolicyLimits) {
+	l.AllowDoNotReap = m.allowed
+	if !m.allowed {
+		l.MaxPersistentVMs, l.MaxPersistentCores, l.MaxPersistentMemoryGiB = 0, 0, 0
+		return
+	}
+	l.MaxPersistentVMs, l.MaxPersistentCores, l.MaxPersistentMemoryGiB = m.vms, m.cores, m.memGiB
 }
 
 func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bool) {
