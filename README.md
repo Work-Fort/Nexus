@@ -64,6 +64,30 @@ sudo sed -i "s/gid = 0/gid = $CONTAINERD_GID/" /etc/containerd/config.toml
 sudo systemctl restart containerd
 ```
 
+### Privileged Helpers and the `nexus` Group
+
+The daemon itself runs unprivileged. Privileged operations go through small
+helper binaries that carry file capabilities: `nexus-netns`,
+`nexus-cni-exec`, `nexus-quota`, `nexus-btrfs`, `nexus-dns` and `nexus-nft`.
+They are installed `root:nexus`, mode `0750`, so only root and members of
+the `nexus` group can execute them. The group is created by
+`/usr/lib/sysusers.d/nexus-virt.conf` (package) or `dist/nexus.sysusers`
+(`mise run install:local`).
+
+Add the user that runs `nexus.service` (a systemd user unit) to the group,
+then log that user out and back in so its user manager picks up the group:
+
+```bash
+sudo usermod -aG nexus <user>
+```
+
+**Upgrading** from a release that installed the helpers `0755`: the package
+upgrade (or a re-run of `install:local`) switches them to `root:nexus 0750`.
+Until the daemon's user is in the `nexus` group, the daemon cannot execute
+them: it logs the helpers as "not found" and disables the features they back
+(quotas, DNS, nft forwarding), and VM networking fails with "permission
+denied". Add the user as above, log in again, and restart `nexus.service`.
+
 ### Kata Containers
 
 ```bash

@@ -29,18 +29,22 @@ build() {
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-quota" ./cmd/nexus-quota/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-btrfs" ./cmd/nexus-btrfs/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-dns" ./cmd/nexus-dns/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-nft" ./cmd/nexus-nft/
 }
 
 package() {
     install -Dm755 "$srcdir/nexus" "${pkgdir}/usr/bin/nexus"
-    install -Dm755 "$srcdir/nexus-netns" "${pkgdir}/usr/bin/nexus-netns"
-    install -Dm755 "$srcdir/nexus-cni-exec" "${pkgdir}/usr/bin/nexus-cni-exec"
-    install -Dm755 "$srcdir/nexus-quota" "${pkgdir}/usr/bin/nexus-quota"
-    install -Dm755 "$srcdir/nexus-btrfs" "${pkgdir}/usr/bin/nexus-btrfs"
-    install -Dm755 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
+    install -Dm750 "$srcdir/nexus-netns" "${pkgdir}/usr/bin/nexus-netns"
+    install -Dm750 "$srcdir/nexus-cni-exec" "${pkgdir}/usr/bin/nexus-cni-exec"
+    install -Dm750 "$srcdir/nexus-quota" "${pkgdir}/usr/bin/nexus-quota"
+    install -Dm750 "$srcdir/nexus-btrfs" "${pkgdir}/usr/bin/nexus-btrfs"
+    install -Dm750 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
+    install -Dm750 "$srcdir/nexus-nft" "${pkgdir}/usr/bin/nexus-nft"
     install -Dm644 "$_projroot/dist/nexus.service" "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"
+    # group "nexus" may run the setcap helpers (see nexus-virt.install)
+    install -Dm644 "$_projroot/dist/nexus.sysusers" "${pkgdir}/usr/lib/sysusers.d/nexus-virt.conf"
     install -dm750 "${pkgdir}/etc/polkit-1/rules.d"
     install -m644 "$_projroot/dist/49-nexus-resolved.rules" "${pkgdir}/etc/polkit-1/rules.d/49-nexus-resolved.rules"
     install -Dm755 "${srcdir}/node_exporter-${_node_exporter_ver}.linux-"*/node_exporter "${pkgdir}/usr/bin/node_exporter"
