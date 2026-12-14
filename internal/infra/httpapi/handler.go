@@ -40,6 +40,7 @@ type CreateVMInput struct {
 		MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
 		IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Auto-reap VM after this many idle seconds (0 = policy default/disabled)"`
 		MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
+		StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty" doc:"Delete the VM this many seconds after it stops (0 = policy/daemon default for reaped VMs, else kept)"`
 		RestartPolicy   string            `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
 		RestartStrategy string            `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
 		Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
@@ -277,6 +278,9 @@ type vmResponse struct {
 	MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
 	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Idle timeout before reaping in seconds"`
 	MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
+	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty" doc:"Seconds a stopped VM is kept before it is deleted"`
+	LastExitCode    *int              `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
+	ExitReason      string            `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed or stopped"`
 	RestartPolicy   string            `json:"restart_policy" doc:"Restart policy"`
 	RestartStrategy string            `json:"restart_strategy" doc:"Restart strategy"`
 	Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
@@ -400,6 +404,9 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		MemoryGiB:      vm.MemoryGiB,
 		IdleTimeoutSec: vm.IdleTimeoutSec,
 		MaxDurationSec: vm.MaxDurationSec,
+		StoppedTTLSec:  vm.StoppedTTLSec,
+		LastExitCode:   vm.LastExitCode,
+		ExitReason:     vm.ExitReason,
 		CreatedAt:      vm.CreatedAt.UTC().Format(timeFormatJSON),
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
@@ -511,6 +518,7 @@ func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 	api := humago.New(mux, config)
 
 	registerVMRoutes(api, svc)
+	registerVMActivityRoutes(api, svc)
 	registerDriveRoutes(api, svc)
 	registerDeviceRoutes(api, svc)
 	registerTemplateRoutes(api, svc)
@@ -521,6 +529,10 @@ func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 
 	// WebSocket endpoints (not supported by huma).
 	mux.HandleFunc("GET /v1/vms/{id}/console", handleConsole(svc))
+
+	// Streaming endpoints (plain text or SSE) use raw handlers.
+	mux.HandleFunc("GET /v1/vms/{id}/logs", handleVMLogs(svc))
+	mux.HandleFunc("GET /v1/vms/events", handleVMEvents(svc, nil))
 
 	// Health endpoint uses raw HandleFunc — huma doesn't support conditional
 	// status codes (200/218/503) from a single operation.
@@ -544,6 +556,9 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	vmRefHandler := vmPeerForwardMiddleware(vmHandler, svc, fwd)
 	mux.Handle("/v1/vms", vmListAggregateMiddleware(vmHandler, svc, fwd))
 	mux.Handle("/v1/vms/", vmRefHandler)
+	// The cluster-wide event stream fans in from peers itself; it is never
+	// forwarded as if "events" were a VM.
+	mux.Handle("GET /v1/vms/events", handleVMEvents(svc, fwd))
 	for _, pat := range []string{
 		"/v1/drives",
 		"/v1/drives/",
@@ -622,6 +637,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Cores:           input.Body.Cores,
 			MemoryGiB:       input.Body.MemoryGiB,
 			IdleTimeoutSec:  input.Body.IdleTimeoutSec,
+			StoppedTTLSec:   input.Body.StoppedTTLSec,
 			MaxDurationSec:  input.Body.MaxDurationSec,
 			RestartPolicy:   domain.RestartPolicy(input.Body.RestartPolicy),
 			RestartStrategy: domain.RestartStrategy(input.Body.RestartStrategy),

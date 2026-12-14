@@ -37,6 +37,9 @@ type VM struct {
 	MemoryGiB       int               `json:"memory_gib,omitempty"`
 	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
 	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
+	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty"`
+	LastExitCode    *int              `json:"last_exit_code,omitempty"`
+	ExitReason      string            `json:"exit_reason,omitempty"`
 	RestartPolicy   string            `json:"restart_policy"`
 	RestartStrategy string            `json:"restart_strategy"`
 	Shell           string            `json:"shell,omitempty"`
@@ -64,6 +67,7 @@ type CreateVMParams struct {
 	MemoryGiB       int               `json:"memory_gib,omitempty"`
 	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
 	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
+	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
 	Shell           string            `json:"shell,omitempty"`

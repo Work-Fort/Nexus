@@ -128,7 +128,7 @@ func TestVMStore(t *testing.T) {
 	vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID = "10.0.0.2", "10.0.0.1", "/run/netns/one", "net-1"
 	vm.DNSConfig = &domain.DNSConfig{Servers: []string{"10.0.0.1"}, Search: []string{"nexus"}}
 	vm.RootSize, vm.Cores, vm.MemoryGiB = 1<<30, 2, 4
-	vm.IdleTimeoutSec, vm.MaxDurationSec = 60, 120
+	vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec = 60, 120, 600
 	vm.Shell, vm.Init, vm.TemplateID, vm.ScriptOverride = "/bin/bash", true, "tpl-1", "exec init"
 	vm.Env = map[string]string{"A": "1"}
 	vm.Shares = []string{"src"}
@@ -197,6 +197,44 @@ func TestVMStore(t *testing.T) {
 	must(t, s.Delete(ctx, "vm-1"))
 	_, err := s.Get(ctx, "vm-1")
 	wantNotFound(t, err)
+}
+
+func TestVMExitMetadata(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := testVM("vm-exit", "exit")
+	vm.StoppedTTLSec = 300
+	must(t, s.Create(ctx, vm))
+	must(t, s.UpdateState(ctx, vm.ID, domain.VMStateRunning, now))
+
+	stoppedAt := now.Add(time.Minute)
+	code := 3
+	must(t, s.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, stoppedAt))
+	got, err := s.Get(ctx, vm.ID)
+	must(t, err)
+	if got.State != domain.VMStateStopped || got.StoppedAt == nil || !got.StoppedAt.Equal(stoppedAt) ||
+		got.LastExitCode == nil || *got.LastExitCode != 3 || got.ExitReason != domain.ExitReasonCrashed || got.StoppedTTLSec != 300 {
+		t.Fatalf("after crash: %+v", got)
+	}
+	listed, err := s.List(ctx, domain.VMFilter{})
+	must(t, err)
+	if len(listed) != 1 || listed[0].LastExitCode == nil || *listed[0].LastExitCode != 3 || listed[0].ExitReason != domain.ExitReasonCrashed {
+		t.Fatalf("list after crash: %+v", listed)
+	}
+
+	must(t, s.ClearExit(ctx, vm.ID))
+	got, err = s.Get(ctx, vm.ID)
+	must(t, err)
+	if got.LastExitCode != nil || got.ExitReason != "" {
+		t.Fatalf("after clear: %+v", got)
+	}
+
+	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, stoppedAt))
+	got, err = s.Get(ctx, vm.ID)
+	must(t, err)
+	if got.LastExitCode != nil || got.ExitReason != domain.ExitReasonStopped || got.State != domain.VMStateStopped {
+		t.Fatalf("after stop: %+v", got)
+	}
 }
 
 func TestVMListFilters(t *testing.T) {

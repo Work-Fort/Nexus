@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -666,5 +667,94 @@ func TestRestoreVMs_RestoresCustomBridgeForwardingAndFirewall(t *testing.T) {
 	}
 	if fw.syncCalls != 1 || fw.lastNets != 1 {
 		t.Fatalf("firewall sync = (calls=%d, nets=%d), want (1, 1)", fw.syncCalls, fw.lastNets)
+	}
+}
+
+func TestCrashMonitor_RecordsExitAndEmitsEvent(t *testing.T) {
+	for _, tc := range []struct {
+		code       uint32
+		wantReason string
+	}{
+		{0, domain.ExitReasonExited},
+		{3, domain.ExitReasonCrashed},
+	} {
+		t.Run(tc.wantReason, func(t *testing.T) {
+			store := newMockStore()
+			fired := make(chan struct{})
+			rt := &mockRuntimeForRestart{
+				watchExitsFn: func(ctx context.Context, cb func(string, uint32)) error {
+					cb("vm-1", tc.code)
+					cb("vm-gone", 1) // unknown VM: ignored
+					close(fired)
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			}
+			svc := app.NewVMService(store, rt, &mockNetworkForRestart{}, app.WithConfig(app.VMServiceConfig{NodeID: "node-a"}))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			store.Create(ctx, &domain.VM{ //nolint:errcheck
+				ID: "vm-1", Name: "job", Owner: "agent-x", State: domain.VMStateRunning, RestartPolicy: domain.RestartPolicyNone,
+			})
+			events, unsubscribe := svc.SubscribeEvents()
+			defer unsubscribe()
+
+			svc.StartCrashMonitor(ctx)
+			<-fired
+
+			got, _ := store.Get(ctx, "vm-1")
+			if got.State != domain.VMStateStopped || got.StoppedAt == nil || got.LastExitCode == nil ||
+				*got.LastExitCode != int(tc.code) || got.ExitReason != tc.wantReason {
+				t.Fatalf("vm after exit = %+v", got)
+			}
+			ev := <-events
+			if ev.Type != app.VMEventExited || ev.VMID != "vm-1" || ev.VMName != "job" || ev.Owner != "agent-x" ||
+				ev.NodeID != "node-a" || ev.ExitCode == nil || *ev.ExitCode != int(tc.code) || ev.Reason != tc.wantReason {
+				t.Fatalf("event = %+v", ev)
+			}
+			select {
+			case extra := <-events:
+				t.Fatalf("unexpected extra event %+v", extra)
+			default:
+			}
+		})
+	}
+}
+
+func TestCrashMonitor_IgnoresExitOfStoppedVM(t *testing.T) {
+	store := newMockStore()
+	fired := make(chan struct{})
+	rt := &mockRuntimeForRestart{
+		watchExitsFn: func(ctx context.Context, cb func(string, uint32)) error {
+			cb("vm-1", 143) // late exit event of a VM stopped through the API
+			close(fired)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	svc := app.NewVMService(store, rt, &mockNetworkForRestart{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store.Create(ctx, &domain.VM{ID: "vm-1", Name: "svc", State: domain.VMStateRunning, RestartPolicy: domain.RestartPolicyAlways}) //nolint:errcheck
+	store.RecordExit(ctx, "vm-1", nil, domain.ExitReasonStopped, time.Now())                                                        //nolint:errcheck
+	events, unsubscribe := svc.SubscribeEvents()
+	defer unsubscribe()
+
+	svc.StartCrashMonitor(ctx)
+	<-fired
+	got, _ := store.Get(ctx, "vm-1")
+	if got.ExitReason != domain.ExitReasonStopped || got.LastExitCode != nil || got.State != domain.VMStateStopped {
+		t.Fatalf("stopped VM's exit overwritten: %+v", got)
+	}
+	rt.mu.Lock()
+	starts := len(rt.startCalls)
+	rt.mu.Unlock()
+	if starts != 0 {
+		t.Fatalf("stopped VM restarted %d times", starts)
+	}
+	select {
+	case ev := <-events:
+		t.Fatalf("unexpected event %+v", ev)
+	default:
 	}
 }

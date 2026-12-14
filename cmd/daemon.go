@@ -386,11 +386,14 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 
 	var svcOpts []func(*app.VMService)
 	svcOpts = append(svcOpts, app.WithConfig(app.VMServiceConfig{
-		DefaultImage:       config.GetString("agent-image"),
-		DefaultRuntime:     config.GetString("runtime"),
-		NetworkAutoMigrate: config.GetBool("network-auto-migrate"),
-		DetachOnShutdown:   detachVMs,
-		HostShares:         hostShares,
+		DefaultImage:         config.GetString("agent-image"),
+		DefaultRuntime:       config.GetString("runtime"),
+		NetworkAutoMigrate:   config.GetBool("network-auto-migrate"),
+		DetachOnShutdown:     detachVMs,
+		HostShares:           hostShares,
+		VMLogDir:             filepath.Join(config.GlobalPaths.StateDir, "vm-logs"),
+		VMLogMaxBytes:        app.DefaultVMLogMaxBytes,
+		DefaultStoppedTTLSec: app.DefaultStoppedTTLSec,
 		Metrics: app.MetricsConfig{
 			NodeExporterPath: nodeExporterPath,
 			ListenPort:       config.GetInt("metrics.listen-port"),

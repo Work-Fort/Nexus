@@ -162,6 +162,36 @@ func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMSta
 	return nil
 }
 
+func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.State = domain.VMStateStopped
+	vm.StoppedAt = &stoppedAt
+	vm.ExitReason = reason
+	vm.LastExitCode = nil
+	if exitCode != nil {
+		c := *exitCode
+		vm.LastExitCode = &c
+	}
+	return nil
+}
+
+func (m *mockStore) ClearExit(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.LastExitCode = nil
+	vm.ExitReason = ""
+	return nil
+}
+
 func (m *mockStore) UpdateRootSize(_ context.Context, id string, rootSize int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -250,6 +280,7 @@ type mockRuntime struct {
 	lastStartEnv      []string
 	lastStartDevs     []domain.DeviceInfo
 	lastStartNetNS    string
+	lastStartLogPath  string
 	lastHostname      string
 	initScript        string // last InitScriptPath passed to Create
 	lastMemoryBytes   int64
@@ -317,6 +348,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	m.lastStartEnv = cfg.Env
 	m.lastStartDevs = cfg.Devices
 	m.lastStartNetNS = cfg.NetNSPath
+	m.lastStartLogPath = cfg.LogPath
 	m.containers[id] = true
 	return nil
 }

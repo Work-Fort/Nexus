@@ -540,6 +540,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		CreatedAt:       time.Now().UTC(),
 	}
 	vm.IdleTimeoutSec, vm.MaxDurationSec = clampTimeouts(limits, 0, 0)
+	vm.StoppedTTLSec = s.clampStoppedTTL(pe != nil, limits, 0, vm.IdleTimeoutSec, vm.MaxDurationSec)
 	if manifest.VM.DNS != nil {
 		vm.DNSConfig = &domain.DNSConfig{
 			Servers: manifest.VM.DNS.Servers,
