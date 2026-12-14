@@ -48,6 +48,21 @@ jobs:
             echo "previous_version=" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Reject unauthorized breaking-change commits
+        env:
+          ALLOW_MAJOR_BUMP: ${{ vars.ALLOW_MAJOR_BUMP }}
+          PREV_TAG: ${{ steps.baseline.outputs.previous_tag }}
+        run: |
+          last="$(git describe --tags --abbrev=0 --match 'witness-v[0-9]*' HEAD 2>/dev/null || true)"
+          base="${last:-$PREV_TAG}"
+          if [ -n "$base" ]; then
+            bash .mise/tasks/check/breaking "$base..HEAD"
+          else
+            root="$(git rev-list --max-parents=0 HEAD | tail -n1)"
+            echo "no previous witness-v[0-9]* tag; checking from root commit"
+            bash .mise/tasks/check/breaking "$root..HEAD"
+          fi
+
       - name: Bump version and create tag
         id: tag_version
         uses: mathieudutour/github-tag-action@v7
