@@ -11,16 +11,29 @@ fi
 
 echo "Installing Nexus binaries to ~/.local/bin/"
 mkdir -p ~/.local/bin
-cp build/nexus build/nexus-netns build/nexus-cni-exec build/nexus-quota \
-   build/nexus-btrfs build/nexus-dns build/nexus-witness \
-   build/node_exporter ~/.local/bin/
+cp build/nexus build/nexus-witness build/node_exporter ~/.local/bin/
 
-echo "Setting capabilities (requires sudo)..."
-sudo setcap cap_sys_admin+ep ~/.local/bin/nexus-netns
-sudo setcap cap_net_admin,cap_net_raw,cap_sys_admin+ep ~/.local/bin/nexus-cni-exec
-sudo setcap cap_sys_admin+ep ~/.local/bin/nexus-quota
-sudo setcap cap_sys_admin,cap_fowner+ep ~/.local/bin/nexus-btrfs
-sudo setcap cap_net_bind_service+ep ~/.local/bin/nexus-dns
+# The privileged helpers carry file capabilities, so only root and the
+# "nexus" group may execute them: root:nexus, mode 0750. Ownership is set
+# before setcap because chown clears file capabilities.
+echo "Installing privileged helpers root:nexus 0750 with capabilities (requires sudo)..."
+sudo systemd-sysusers dist/nexus.sysusers
+while read -r bin caps; do
+  sudo install -o root -g nexus -m 0750 "build/$bin" ~/.local/bin/"$bin"
+  sudo setcap "$caps" ~/.local/bin/"$bin"
+done <<'HELPERS'
+nexus-netns cap_sys_admin+ep
+nexus-cni-exec cap_net_admin,cap_net_raw,cap_sys_admin+ep
+nexus-quota cap_sys_admin+ep
+nexus-btrfs cap_sys_admin,cap_fowner+ep
+nexus-dns cap_net_bind_service+ep
+HELPERS
+
+if ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx nexus; then
+  echo "NOTE: $(id -un) is not in the 'nexus' group and cannot run the helpers yet:" >&2
+  echo "      sudo usermod -aG nexus $(id -un)" >&2
+  echo "      then log out and back in (or restart your user manager) before starting nexus." >&2
+fi
 
 echo "Installing systemd user service"
 mkdir -p ~/.config/systemd/user
