@@ -58,7 +58,7 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 			return
 		}
 		ref, _, _ := strings.Cut(rest, "/")
-		if ref == "" || (ref == "import" && r.Method == http.MethodPost) {
+		if ref == "" || (ref == "import" && r.Method == http.MethodPost) || (ref == "events" && rest == "events") {
 			local.ServeHTTP(w, r)
 			return
 		}

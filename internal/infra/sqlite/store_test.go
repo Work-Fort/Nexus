@@ -379,3 +379,50 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 		t.Fatalf("GetDrivesByVM = (%+v, %v)", vmDrives, err)
 	}
 }
+
+func TestStoreVMExitMetadata(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	vm := &domain.VM{
+		ID: "vm-exit-1", Name: "exit-1", State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		StoppedTTLSec: 300, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: now,
+	}
+	if err := store.Create(ctx, vm); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.UpdateState(ctx, vm.ID, domain.VMStateRunning, now); err != nil {
+		t.Fatalf("UpdateState: %v", err)
+	}
+	stoppedAt := now.Add(time.Minute)
+	code := 3
+	if err := store.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, stoppedAt); err != nil {
+		t.Fatalf("RecordExit: %v", err)
+	}
+	got, err := store.Get(ctx, vm.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.State != domain.VMStateStopped || got.StoppedAt == nil || !got.StoppedAt.Equal(stoppedAt) ||
+		got.LastExitCode == nil || *got.LastExitCode != 3 || got.ExitReason != domain.ExitReasonCrashed || got.StoppedTTLSec != 300 {
+		t.Fatalf("after crash: %+v", got)
+	}
+	listed, err := store.List(ctx, domain.VMFilter{})
+	if err != nil || len(listed) != 1 || listed[0].LastExitCode == nil || *listed[0].LastExitCode != 3 || listed[0].StoppedTTLSec != 300 {
+		t.Fatalf("List = %+v, %v", listed, err)
+	}
+	if err := store.ClearExit(ctx, vm.ID); err != nil {
+		t.Fatalf("ClearExit: %v", err)
+	}
+	got, _ = store.Get(ctx, vm.ID)
+	if got.LastExitCode != nil || got.ExitReason != "" {
+		t.Fatalf("after clear: %+v", got)
+	}
+	if err := store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, stoppedAt); err != nil {
+		t.Fatalf("RecordExit stop: %v", err)
+	}
+	got, _ = store.Get(ctx, vm.ID)
+	if got.LastExitCode != nil || got.ExitReason != domain.ExitReasonStopped || got.State != domain.VMStateStopped {
+		t.Fatalf("after stop: %+v", got)
+	}
+}

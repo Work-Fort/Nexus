@@ -330,19 +330,37 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 				log.Debug("crash monitor: vm not found", "container_id", containerID)
 				return
 			}
+			// A stop or delete through the API owns this exit; so does a VM
+			// that is no longer running (the exit event arrived late).
+			if s.isStopping(vm.ID) || vm.State != domain.VMStateRunning {
+				log.Debug("crash monitor: ignoring exit of vm stopped through the api", "id", vm.ID, "state", vm.State)
+				return
+			}
+			code := int(exitCode)
+			reason := domain.ExitReasonForCode(code)
+			now := time.Now().UTC()
+			s.sweepVMLog(vm.ID)
+			recorded := false
+			if err := s.store.RecordExit(ctx, vm.ID, &code, reason, now); err != nil {
+				log.Error("crash monitor: record exit", "id", vm.ID, "err", err)
+			} else {
+				recorded = true
+				vm.State = domain.VMStateStopped
+				vm.StoppedAt = &now
+				vm.LastExitCode, vm.ExitReason = &code, reason
+			}
+			s.publishEvent(s.vmEvent(VMEventExited, vm, &code, reason, now))
 			if vm.RestartPolicy != domain.RestartPolicyAlways {
 				// Reap the exited containerd task so subsequent start/detach calls
 				// don't hit lingering task state.
 				if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 					log.Debug("crash monitor: cleanup exited task", "id", vm.ID, "err", err)
 				}
-				// Not auto-restart — just mark as stopped.
-				s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
-				vm.State = domain.VMStateStopped
 				s.syncVM(ctx, vm)
-				log.Info("vm exited", "id", vm.ID, "name", vm.Name, "exit_code", exitCode)
+				log.Info("vm exited", "id", vm.ID, "name", vm.Name, "exit_code", exitCode, "reason", reason)
 				return
 			}
+			s.syncVM(ctx, vm)
 
 			// Apply restart strategy.
 			switch vm.RestartStrategy {
@@ -380,6 +398,10 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 				// No delay.
 			}
 
+			// The VM may have been started, stopped or deleted meanwhile.
+			if cur, err := s.store.Get(ctx, vm.ID); err != nil || (recorded && cur.State != domain.VMStateStopped) || s.isStopping(vm.ID) {
+				return
+			}
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 				log.Debug("crash monitor: cleanup exited task before restart", "id", vm.ID, "err", err)
 			}
@@ -398,6 +420,9 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 				log.Error("crash monitor: update state", "id", vm.ID, "err", err)
 				return
 			}
+			vm.State = domain.VMStateRunning
+			s.touchActivity(vm.ID)
+			s.syncVM(ctx, vm)
 			log.Info("vm restarted", "id", vm.ID, "name", vm.Name, "exit_code", exitCode, "strategy", vm.RestartStrategy)
 		})
 		if err != nil && ctx.Err() == nil {

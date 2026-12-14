@@ -122,13 +122,13 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
 			dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec, restart_policy, restart_strategy, shell,
-			init, template_id, script_override, env, shares)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+			init, template_id, script_override, env, shares, stopped_ttl_sec)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
 		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
 		vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
-		vm.Init, templateID, scriptOverride, envJSON, sharesJSON,
+		vm.Init, templateID, scriptOverride, envJSON, sharesJSON, vm.StoppedTTLSec,
 	)
 	if err != nil {
 		return err
@@ -222,6 +222,22 @@ func (s *Store) UpdateState(ctx context.Context, id string, state domain.VMState
 	default:
 		return fmt.Errorf("unknown state: %s", state)
 	}
+	return err
+}
+
+func (s *Store) RecordExit(ctx context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error {
+	var code sql.NullInt64
+	if exitCode != nil {
+		code = sql.NullInt64{Int64: int64(*exitCode), Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE vms SET state = 'stopped', stopped_at = $1, last_exit_code = $2, exit_reason = $3 WHERE id = $4`,
+		stoppedAt.UTC(), code, reason, id)
+	return err
+}
+
+func (s *Store) ClearExit(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET last_exit_code = NULL, exit_reason = '' WHERE id = $1`, id)
 	return err
 }
 
@@ -506,11 +522,13 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 
 const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, started_at, stopped_at,
 	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec,
-	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares`
+	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares,
+	stopped_ttl_sec, last_exit_code, exit_reason`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib, v.idle_timeout_sec, v.max_duration_sec,
-	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares`
+	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares,
+	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason`
 
 const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at, read_only`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
@@ -545,6 +563,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	var startedAt, stoppedAt sql.NullTime
 	var dnsServers, dnsSearch, templateID, scriptOverride sql.NullString
 	var envJSON, sharesJSON string
+	var exitCode sql.NullInt64
 
 	err := s.Scan(
 		&vm.ID, &vm.NodeID, &vm.Owner, &vm.Name, &vm.Image, &vm.Runtime, &state, &createdAt,
@@ -552,9 +571,14 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 		&dnsServers, &dnsSearch, &vm.RootSize, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON, &sharesJSON,
+		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if exitCode.Valid {
+		code := int(exitCode.Int64)
+		vm.LastExitCode = &code
 	}
 
 	vm.State = domain.VMState(state)

@@ -175,3 +175,44 @@ func TestEffectiveLimits_PersistentSubCeilingMerge(t *testing.T) {
 		t.Fatal("negative max_persistent_cores should be rejected")
 	}
 }
+
+func TestPolicyEngine_VMLogsEventsHeartbeatAndStoppedTTL(t *testing.T) {
+	t.Parallel()
+
+	if _, err := ParsePolicy([]byte(`{"nexus":[{"principals":["a"],"capabilities":["vm:launch"],"limits":{"stopped_ttl_sec":-1}}]}`)); err == nil {
+		t.Fatal("expected error for negative stopped_ttl_sec")
+	}
+	pe, err := ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["launcher"], "capabilities": ["vm:launch"], "limits": {"stopped_ttl_sec": 300}},
+			{"principals": ["execer"], "capabilities": ["vm:exec"], "limits": {"stopped_ttl_sec": 900}},
+			{"principals": ["builder"], "capabilities": ["build:submit"]}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v", err)
+	}
+	for _, tc := range []struct {
+		subject, method, path string
+		want                  bool
+	}{
+		{"launcher", "GET", "/v1/vms/vm-1/logs", true},
+		{"launcher", "GET", "/v1/vms/events", true},
+		{"builder", "GET", "/v1/vms/vm-1/logs", true},
+		{"launcher", "POST", "/v1/vms/vm-1/heartbeat", true},
+		{"execer", "POST", "/v1/vms/vm-1/heartbeat", true},
+		{"builder", "POST", "/v1/vms/vm-1/heartbeat", false},
+		{"stranger", "GET", "/v1/vms/events", false},
+	} {
+		if ok, why := pe.Evaluate(Principal{Subject: tc.subject, AuthMethod: "apikey"}, tc.method, tc.path); ok != tc.want {
+			t.Errorf("%s %s %s = %v (%s), want %v", tc.subject, tc.method, tc.path, ok, why, tc.want)
+		}
+	}
+	if lim, _ := pe.EffectiveLimits(Principal{Subject: "launcher"}); lim.StoppedTTLSec != 300 {
+		t.Fatalf("launcher stopped_ttl_sec = %d, want 300", lim.StoppedTTLSec)
+	}
+	// Across matching rules the longest stopped TTL wins.
+	if lim, _ := pe.EffectiveLimits(Principal{Subject: "launcher", Groups: []string{"execer"}}); lim.StoppedTTLSec != 900 {
+		t.Fatalf("merged stopped_ttl_sec = %d, want 900", lim.StoppedTTLSec)
+	}
+}

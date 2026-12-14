@@ -24,6 +24,8 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newVMDeleteCmd(rt),
 		newVMStartCmd(rt),
 		newVMStopCmd(rt),
+		newVMLogsCmd(rt),
+		newVMHeartbeatCmd(rt),
 		newVMExportCmd(rt),
 		newVMImportCmd(rt),
 		newVMSyncShellCmd(rt),
@@ -84,7 +86,7 @@ func newVMGetCmd(rt *Runtime) *cobra.Command {
 
 func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var params client.CreateVMParams
-	var idleTimeoutStr, maxDurationStr string
+	var idleTimeoutStr, maxDurationStr, stoppedTTLStr string
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a VM",
@@ -105,6 +107,13 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 				}
 				params.MaxDurationSec = int(d / time.Second)
 			}
+			if strings.TrimSpace(stoppedTTLStr) != "" {
+				d, err := time.ParseDuration(strings.TrimSpace(stoppedTTLStr))
+				if err != nil || d < 0 {
+					return fmt.Errorf("invalid --stopped-ttl %q", stoppedTTLStr)
+				}
+				params.StoppedTTLSec = int(d / time.Second)
+			}
 			vm, err := rt.client().CreateVM(cmd.Context(), params)
 			if err != nil {
 				return err
@@ -124,6 +133,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().IntVar(&params.MemoryGiB, "memory", 0, "Memory limit in GiB")
 	cmd.Flags().StringVar(&idleTimeoutStr, "idle-timeout", "", "Idle timeout before automatic reaping (e.g. 15m, 1h)")
 	cmd.Flags().StringVar(&maxDurationStr, "max-duration", "", "Max runtime duration before automatic reaping (e.g. 2h)")
+	cmd.Flags().StringVar(&stoppedTTLStr, "stopped-ttl", "", "Delete the VM this long after it stops (e.g. 10m)")
 	cmd.Flags().StringVar(&params.RestartPolicy, "restart-policy", "", "Restart policy")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
@@ -242,5 +252,49 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 		fmt.Fprintf(w, "Root Size:\t%s\n", *vm.RootSize)
 	}
 	fmt.Fprintf(w, "Restart Policy:\t%s\n", vm.RestartPolicy)
+	if vm.StoppedTTLSec > 0 {
+		fmt.Fprintf(w, "Stopped TTL:\t%s\n", time.Duration(vm.StoppedTTLSec)*time.Second)
+	}
+	if vm.ExitReason != "" {
+		exit := vm.ExitReason
+		if vm.LastExitCode != nil {
+			exit = fmt.Sprintf("%s (code %d)", exit, *vm.LastExitCode)
+		}
+		fmt.Fprintf(w, "Last Exit:\t%s\n", exit)
+	}
 	fmt.Fprintf(w, "Created:\t%s\n", vm.CreatedAt)
+}
+
+func newVMLogsCmd(rt *Runtime) *cobra.Command {
+	var opts client.VMLogsOptions
+	cmd := &cobra.Command{
+		Use:   "logs <vm>",
+		Short: "Show a VM's main-process output",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return rt.client().VMLogs(cmd.Context(), args[0], opts, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().IntVarP(&opts.Tail, "tail", "n", 200, "Number of lines of existing output to show")
+	cmd.Flags().BoolVarP(&opts.Follow, "follow", "f", false, "Keep streaming new output until the VM stops")
+	return cmd
+}
+
+func newVMHeartbeatCmd(rt *Runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "heartbeat <vm>",
+		Short: "Reset a running VM's idle timer",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			hb, err := rt.client().HeartbeatVM(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(hb)
+			}
+			fmt.Printf("Last activity: %s\n", hb.LastActivity)
+			return nil
+		},
+	}
 }

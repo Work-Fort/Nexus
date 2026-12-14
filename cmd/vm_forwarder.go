@@ -120,6 +120,40 @@ func (f *clusterVMForwarder) FetchPeerVMs(ctx context.Context, peer, rawQuery st
 	return body, resp.StatusCode, nil
 }
 
+// StreamPeerEvents opens peer's GET /v1/vms/events stream. The request is
+// marked as forwarded, so the peer serves only its own events.
+func (f *clusterVMForwarder) StreamPeerEvents(ctx context.Context, peer, rawQuery string) (io.ReadCloser, error) {
+	f.mu.RLock()
+	selfID := f.selfID
+	pool := f.pool
+	rt := f.rt
+	f.mu.RUnlock()
+	if pool == nil {
+		return nil, fmt.Errorf("peer pool not initialized")
+	}
+	urls := pool.URLs(peer)
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("peer %q has no configured endpoint", peer)
+	}
+	// Not pool.Do: its primary-probe timeout would cut a long-lived stream.
+	// No client timeout either: the stream stays open until ctx ends.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pickReachableBaseURL(ctx, urls)+httpapi.PeerEventsPath(rawQuery), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	client := &http.Client{Transport: &forwardedByTransport{base: rt, from: selfID}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("peer %s events: status %d", peer, resp.StatusCode)
+	}
+	return resp.Body, nil
+}
+
 func (f *clusterVMForwarder) ResolveVMPeerURL(ctx context.Context, vmRef string) (string, error) {
 	f.mu.RLock()
 	selfID := f.selfID

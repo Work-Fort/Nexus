@@ -23,13 +23,16 @@ type ACLRule struct {
 // NexusPolicyLimits defines resource caps enforced per principal when launching VMs/containers.
 // A zero limit means unlimited (except GPU, which is an explicit boolean gate).
 type NexusPolicyLimits struct {
-	MaxVMs             int  `json:"max_vms"`
-	MaxCores           int  `json:"max_cores"`
-	MaxMemoryGiB       int  `json:"max_memory_gib"`
-	MaxStorageGiB      int  `json:"max_storage_gib"`
-	MaxIdleMinutes     int  `json:"max_idle_minutes,omitempty"`
-	MaxDurationMinutes int  `json:"max_duration_minutes,omitempty"`
-	GPU                bool `json:"gpu"`
+	MaxVMs             int `json:"max_vms"`
+	MaxCores           int `json:"max_cores"`
+	MaxMemoryGiB       int `json:"max_memory_gib"`
+	MaxStorageGiB      int `json:"max_storage_gib"`
+	MaxIdleMinutes     int `json:"max_idle_minutes,omitempty"`
+	MaxDurationMinutes int `json:"max_duration_minutes,omitempty"`
+	// StoppedTTLSec caps how long a stopped VM is kept before it is deleted
+	// (0 = the daemon's default stopped TTL).
+	StoppedTTLSec int  `json:"stopped_ttl_sec,omitempty"`
+	GPU           bool `json:"gpu"`
 
 	// AllowDoNotReap lets the principal tag VMs "do-not-reap" so the idle /
 	// max-duration reaper skips them. Persistent VMs are bounded by the
@@ -131,7 +134,7 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		if len(rule.Capabilities) == 0 {
 			return nil, fmt.Errorf("nexus[%d].capabilities must not be empty", i)
 		}
-		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 || rule.Limits.MaxIdleMinutes < 0 || rule.Limits.MaxDurationMinutes < 0 ||
+		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 || rule.Limits.MaxIdleMinutes < 0 || rule.Limits.MaxDurationMinutes < 0 || rule.Limits.StoppedTTLSec < 0 ||
 			rule.Limits.MaxPersistentVMs < 0 || rule.Limits.MaxPersistentCores < 0 || rule.Limits.MaxPersistentMemoryGiB < 0 {
 			return nil, fmt.Errorf("nexus[%d].limits values must be >= 0", i)
 		}
@@ -277,6 +280,9 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 		if rule.Limits.GPU {
 			merged.GPU = true
 		}
+		if rule.Limits.StoppedTTLSec > merged.StoppedTTLSec {
+			merged.StoppedTTLSec = rule.Limits.StoppedTTLSec
+		}
 		if unlimVM || rule.Limits.MaxVMs == 0 {
 			unlimVM = true
 			merged.MaxVMs = 0
@@ -371,6 +377,8 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	switch {
 	case strings.HasPrefix(reqPath, "/v1/vms/") && (strings.HasSuffix(reqPath, "/exec") || strings.HasSuffix(reqPath, "/exec-stream")):
 		return []string{"vm:exec"}, false
+	case method == http.MethodPost && strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/heartbeat"):
+		return []string{"vm:launch", "vm:exec"}, false
 	case method == http.MethodDelete && (strings.HasPrefix(reqPath, "/v1/vms/") || reqPath == "/v1/vms"):
 		return []string{"vm:delete"}, false
 	case reqPath == "/v1/vms" || strings.HasPrefix(reqPath, "/v1/vms/"):

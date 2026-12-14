@@ -170,3 +170,33 @@ func clampTimeouts(limits auth.NexusPolicyLimits, idleSec, maxSec int) (int, int
 	}
 	return clamp(idleSec, limits.MaxIdleMinutes), clamp(maxSec, limits.MaxDurationMinutes)
 }
+
+// clampStoppedTTL returns the stopped TTL for a new VM. Under a policy
+// (policyBound), every VM gets one: the request's, capped by the policy's
+// stopped_ttl_sec, or the default when it sets none. Without a policy, a VM
+// that is already reaped while running (idle timeout or max duration) gets
+// the default when it asks for none, and other VMs keep what they asked for
+// (0 = kept until deleted).
+func (s *VMService) clampStoppedTTL(policyBound bool, limits auth.NexusPolicyLimits, requested, idleSec, maxSec int) int {
+	def := s.config.DefaultStoppedTTLSec
+	if def == 0 {
+		def = DefaultStoppedTTLSec
+	}
+	if def < 0 {
+		def = 0
+	}
+	if policyBound {
+		limit := def
+		if limits.StoppedTTLSec > 0 {
+			limit = limits.StoppedTTLSec
+		}
+		if limit > 0 && (requested == 0 || requested > limit) {
+			return limit
+		}
+		return requested
+	}
+	if requested == 0 && (idleSec > 0 || maxSec > 0) {
+		return def
+	}
+	return requested
+}

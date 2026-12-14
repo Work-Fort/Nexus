@@ -36,6 +36,15 @@ type VMServiceConfig struct {
 	DetachOnShutdown   bool
 	Metrics            MetricsConfig
 	HostShares         []domain.HostShare
+	// VMLogDir holds each VM's captured main-process output (<id>.log and
+	// one rotated <id>.log.1). Empty disables log capture.
+	VMLogDir string
+	// VMLogMaxBytes caps each VM's active log file; 0 = DefaultVMLogMaxBytes.
+	VMLogMaxBytes int64
+	// DefaultStoppedTTLSec is the stopped TTL given to VMs that are reaped
+	// (policy-bound, or with an idle timeout or max duration) and set none;
+	// 0 = DefaultStoppedTTLSec, negative = none.
+	DefaultStoppedTTLSec int
 }
 
 // ClusterStateSyncer replicates VM, drive, and virtual network metadata into ClusterFSM across the cluster.
@@ -80,6 +89,11 @@ type VMService struct {
 	policyProvider func() *auth.PolicyEngine
 	activityMu     sync.Mutex
 	lastActivity   map[string]time.Time
+	logMu          sync.Mutex
+	logMarks       map[string]logMark // last seen size/mtime of each VM log
+	events         eventBroker
+	stoppingMu     sync.Mutex
+	stopping       map[string]int // VMs being stopped or deleted through the API
 	envMu          sync.Mutex
 	expandMu       sync.Mutex // serializes root size expansions
 	// quotaMu serializes policy quota checks with the reservations and writes
@@ -113,6 +127,8 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		network:      network,
 		dns:          domain.NoopDNSManager{},
 		lastActivity: make(map[string]time.Time),
+		logMarks:     make(map[string]logMark),
+		stopping:     make(map[string]int),
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
 			DefaultRuntime: "io.containerd.runc.v2",
@@ -332,6 +348,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if params.MaxDurationSec < 0 {
 		return nil, fmt.Errorf("max_duration_sec must be non-negative: %w", domain.ErrValidation)
 	}
+	if params.StoppedTTLSec < 0 {
+		return nil, fmt.Errorf("stopped_ttl_sec must be non-negative: %w", domain.ErrValidation)
+	}
 
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
@@ -353,6 +372,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 	defer quota.release()
 	idleTimeoutSec, maxDurationSec := clampTimeouts(limits, params.IdleTimeoutSec, params.MaxDurationSec)
+	stoppedTTLSec := s.clampStoppedTTL(pe != nil, limits, params.StoppedTTLSec, idleTimeoutSec, maxDurationSec)
 
 	if params.RestartPolicy == "" {
 		params.RestartPolicy = domain.RestartPolicyNone
@@ -381,6 +401,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		MemoryGiB:       params.MemoryGiB,
 		IdleTimeoutSec:  idleTimeoutSec,
 		MaxDurationSec:  maxDurationSec,
+		StoppedTTLSec:   stoppedTTLSec,
 		Shell:           params.Shell,
 		RestartPolicy:   params.RestartPolicy,
 		RestartStrategy: params.RestartStrategy,
@@ -549,6 +570,12 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
 		return fmt.Errorf("store update: %w", err)
 	}
+	if vm.LastExitCode != nil || vm.ExitReason != "" {
+		if err := s.store.ClearExit(ctx, vm.ID); err != nil {
+			log.Warn("start: clear exit metadata", "id", vm.ID, "err", err)
+		}
+		vm.LastExitCode, vm.ExitReason = nil, ""
+	}
 	vm.State = domain.VMStateRunning
 	s.touchActivity(vm.ID)
 	s.syncVM(ctx, vm)
@@ -580,6 +607,9 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 	var startOpts []domain.CreateOpt
 	if vm.Name != "" {
 		startOpts = append(startOpts, domain.WithHostname(vm.Name))
+	}
+	if p := s.vmLogPath(vm.ID); p != "" {
+		startOpts = append(startOpts, domain.WithLogPath(p))
 	}
 	// Re-applied on every start, so a rootfs that lost its limit gets it back.
 	if vm.RootSize > 0 {
@@ -721,14 +751,19 @@ func (s *VMService) StopVM(ctx context.Context, ref string) error {
 		return domain.ErrInvalidState
 	}
 
+	done := s.markStopping(vm.ID)
+	defer done()
 	if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 		return fmt.Errorf("runtime stop: %w", err)
 	}
 
-	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
+	now := time.Now().UTC()
+	if err := s.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now); err != nil {
 		return fmt.Errorf("store update: %w", err)
 	}
 	vm.State = domain.VMStateStopped
+	vm.StoppedAt = &now
+	vm.LastExitCode, vm.ExitReason = nil, domain.ExitReasonStopped
 	s.syncVM(ctx, vm)
 
 	log.Info("vm stopped", "id", vm.ID)
@@ -741,6 +776,8 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
+	done := s.markStopping(vm.ID)
+	defer done()
 	if vm.State == domain.VMStateRunning {
 		if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 			log.Warn("runtime stop before delete failed", "id", vm.ID, "err", err)
@@ -785,6 +822,7 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		return fmt.Errorf("store delete: %w", err)
 	}
 	s.clearActivity(vm.ID)
+	s.removeVMLogs(vm.ID)
 	s.syncVMDeleted(ctx, vm.ID)
 	if vm.NetworkID != "" {
 		if err := s.reconcileNetworking(ctx); err != nil {
@@ -2212,6 +2250,59 @@ func (s *VMService) touchActivity(vmID string) {
 	s.activityMu.Unlock()
 }
 
+// bumpActivity moves VM vmID's last activity forward to t; it never moves it
+// back.
+func (s *VMService) bumpActivity(vmID string, t time.Time) {
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	if s.lastActivity == nil {
+		s.lastActivity = make(map[string]time.Time)
+	}
+	if cur, ok := s.lastActivity[vmID]; !ok || t.After(cur) {
+		s.lastActivity[vmID] = t
+	}
+}
+
+// markStopping records that VM vmID is being stopped or deleted through the
+// API, so the crash monitor leaves its exit to the caller. Call the returned
+// function when done.
+func (s *VMService) markStopping(vmID string) func() {
+	s.stoppingMu.Lock()
+	if s.stopping == nil {
+		s.stopping = make(map[string]int)
+	}
+	s.stopping[vmID]++
+	s.stoppingMu.Unlock()
+	return func() {
+		s.stoppingMu.Lock()
+		if s.stopping[vmID]--; s.stopping[vmID] <= 0 {
+			delete(s.stopping, vmID)
+		}
+		s.stoppingMu.Unlock()
+	}
+}
+
+func (s *VMService) isStopping(vmID string) bool {
+	s.stoppingMu.Lock()
+	defer s.stoppingMu.Unlock()
+	return s.stopping[vmID] > 0
+}
+
+// HeartbeatVM records activity on a running VM, resetting its idle timer.
+// MaxDurationSec still applies. It returns the VM and the activity time.
+func (s *VMService) HeartbeatVM(ctx context.Context, ref string) (*domain.VM, time.Time, error) {
+	vm, err := s.store.Resolve(ctx, ref)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if vm.State != domain.VMStateRunning {
+		return nil, time.Time{}, domain.ErrInvalidState
+	}
+	s.touchActivity(vm.ID)
+	ts, _ := s.getLastActivity(vm.ID)
+	return vm, ts, nil
+}
+
 func (s *VMService) clearActivity(vmID string) {
 	s.activityMu.Lock()
 	delete(s.lastActivity, vmID)
@@ -2228,8 +2319,10 @@ func (s *VMService) getLastActivity(vmID string) (time.Time, bool) {
 	return t, ok
 }
 
-// ReapExpiredVMs stops and deletes running VMs whose idle timeout or max duration has elapsed.
-// Persistent drives attached to reaped VMs are detached, not deleted.
+// ReapExpiredVMs deletes running VMs whose idle timeout or max duration has
+// elapsed, and stopped VMs whose stopped TTL has elapsed. New output in a
+// running VM's log counts as activity. Persistent drives attached to reaped
+// VMs are detached, not deleted. VMs tagged do-not-reap are never reaped.
 func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -2241,33 +2334,16 @@ func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
 	}
 	reaped := 0
 	for _, vm := range vms {
-		if vm.State != domain.VMStateRunning {
-			continue
+		if vm.NodeID != "" && s.nodeID() != "" && vm.NodeID != s.nodeID() {
+			continue // another node's VM, replicated into this store
 		}
-		if vm.IdleTimeoutSec <= 0 && vm.MaxDurationSec <= 0 {
-			continue
-		}
+		s.sweepVMLog(vm.ID)
 		// Persistent VMs were admitted within the policy's do-not-reap
 		// sub-ceiling (CreateVM/SetTags); ephemeral VMs keep their caps.
 		if domain.HasTag(vm.Tags, domain.TagDoNotReap) {
 			continue
 		}
-		startTime := vm.CreatedAt
-		if vm.StartedAt != nil && !vm.StartedAt.IsZero() {
-			startTime = *vm.StartedAt
-		}
-		var reason string
-		if vm.MaxDurationSec > 0 && now.Sub(startTime) >= time.Duration(vm.MaxDurationSec)*time.Second {
-			reason = "max_duration"
-		} else if vm.IdleTimeoutSec > 0 {
-			lastAct, ok := s.getLastActivity(vm.ID)
-			if !ok {
-				lastAct = startTime
-			}
-			if now.Sub(lastAct) >= time.Duration(vm.IdleTimeoutSec)*time.Second {
-				reason = "idle_timeout"
-			}
-		}
+		reason := s.reapReason(vm, now)
 		if reason == "" {
 			continue
 		}
@@ -2276,9 +2352,39 @@ func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
 			log.Warn("vm reaper: delete failed", "id", vm.ID, "err", err)
 			continue
 		}
+		s.publishEvent(s.vmEvent(VMEventReaped, vm, vm.LastExitCode, reason, now))
 		reaped++
 	}
 	return reaped
+}
+
+// reapReason returns why vm should be reaped at now, or "".
+func (s *VMService) reapReason(vm *domain.VM, now time.Time) string {
+	switch vm.State {
+	case domain.VMStateStopped:
+		if vm.StoppedTTLSec > 0 && vm.StoppedAt != nil &&
+			now.Sub(*vm.StoppedAt) >= time.Duration(vm.StoppedTTLSec)*time.Second {
+			return ReapReasonStoppedTTL
+		}
+	case domain.VMStateRunning:
+		startTime := vm.CreatedAt
+		if vm.StartedAt != nil && !vm.StartedAt.IsZero() {
+			startTime = *vm.StartedAt
+		}
+		if vm.MaxDurationSec > 0 && now.Sub(startTime) >= time.Duration(vm.MaxDurationSec)*time.Second {
+			return ReapReasonMaxDuration
+		}
+		if vm.IdleTimeoutSec > 0 {
+			lastAct, ok := s.getLastActivity(vm.ID)
+			if !ok || lastAct.Before(startTime) {
+				lastAct = startTime
+			}
+			if now.Sub(lastAct) >= time.Duration(vm.IdleTimeoutSec)*time.Second {
+				return ReapReasonIdleTimeout
+			}
+		}
+	}
+	return ""
 }
 
 // StartReaper starts a background loop that reaps idle and max-duration VMs at the given interval.

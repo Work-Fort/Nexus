@@ -22,6 +22,11 @@ type VMStore interface {
 	UpdateNetwork(ctx context.Context, id, ip, gateway, netnsPath string) error
 	UpdateEnv(ctx context.Context, id string, env map[string]string) error
 	UpdateImage(ctx context.Context, id, image string) error
+	// RecordExit marks the VM stopped at stoppedAt and stores why, with the
+	// main process's exit code when known, in one update.
+	RecordExit(ctx context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error
+	// ClearExit forgets the last exit code and reason.
+	ClearExit(ctx context.Context, id string) error
 	SetTags(ctx context.Context, vmID string, tags []string) error
 	Delete(ctx context.Context, id string) error
 }

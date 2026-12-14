@@ -333,6 +333,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 
 	if pe != nil {
 		newVM.IdleTimeoutSec, newVM.MaxDurationSec = clampTimeouts(limits, vm.IdleTimeoutSec, vm.MaxDurationSec)
+		newVM.StoppedTTLSec = s.clampStoppedTTL(true, limits, vm.StoppedTTLSec, newVM.IdleTimeoutSec, newVM.MaxDurationSec)
 	}
 
 	// Persist the VM and its drives together with releasing the reservation.

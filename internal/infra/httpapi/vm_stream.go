@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: Apache-2.0
+package httpapi
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/log"
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+const (
+	defaultLogTail = 200
+	maxLogTail     = 10000
+	// maxLogFollowRead bounds one read of new log output while following.
+	maxLogFollowRead = 1 << 20
+)
+
+// Tunables, shortened by tests.
+var (
+	logFollowPoll       = 250 * time.Millisecond
+	sseKeepalive        = 15 * time.Second
+	peerEventRetryFirst = time.Second
+	peerEventRetryMax   = 30 * time.Second
+)
+
+// VMPeerEventStreamer is an optional extension of VMPeerResolver that opens a
+// peer's GET /v1/vms/events stream, marked as forwarded so the peer does not
+// fan in again.
+type VMPeerEventStreamer interface {
+	StreamPeerEvents(ctx context.Context, peer, rawQuery string) (io.ReadCloser, error)
+}
+
+type heartbeatResponse struct {
+	ID           string `json:"id" doc:"VM ID"`
+	LastActivity string `json:"last_activity" doc:"Recorded activity time (RFC 3339)"`
+}
+
+type HeartbeatOutput struct {
+	Body heartbeatResponse
+}
+
+func registerVMActivityRoutes(api huma.API, svc *app.VMService) {
+	huma.Register(api, huma.Operation{
+		OperationID: "heartbeat-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/heartbeat",
+		Summary:     "Record activity on a running VM",
+		Description: "Resets the VM's idle timer. The max duration still applies. 409 if the VM is not running.",
+		Tags:        []string{"VMs"},
+	}, func(ctx context.Context, input *VMPathInput) (*HeartbeatOutput, error) {
+		vm, ts, err := svc.HeartbeatVM(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &HeartbeatOutput{Body: heartbeatResponse{ID: vm.ID, LastActivity: ts.UTC().Format(time.RFC3339Nano)}}, nil
+	})
+}
+
+// httpStatusForError maps a domain error to an HTTP status for raw handlers.
+func httpStatusForError(err error) int {
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, domain.ErrInvalidState):
+		return http.StatusConflict
+	case errors.Is(err, domain.ErrValidation):
+		return http.StatusBadRequest
+	case errors.Is(err, domain.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, domain.ErrUnavailable):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func writeProblem(w http.ResponseWriter, status int, detail string) {
+	writeForwardError(w, status, http.StatusText(status), detail)
+}
+
+func truthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// eventStream writes server-sent events and flushes each one.
+type eventStream struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+}
+
+// startEventStream sends SSE headers. The stream outlives the server's write
+// timeout, so its write deadline is cleared.
+func startEventStream(w http.ResponseWriter) (*eventStream, bool) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if err := rc.Flush(); err != nil {
+		log.Debug("event stream: flush unsupported", "err", err)
+		return nil, false
+	}
+	return &eventStream{w: w, rc: rc}, true
+}
+
+// event writes one event. data may hold any bytes: CR and LF split it into
+// several data fields, which a client joins back with LF.
+func (s *eventStream) event(name string, data []byte) error {
+	var b bytes.Buffer
+	if name != "" {
+		b.WriteString("event: ")
+		b.WriteString(name)
+		b.WriteByte('\n')
+	}
+	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		b.WriteString("data: ")
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
+	if _, err := s.w.Write(b.Bytes()); err != nil {
+		return err
+	}
+	return s.rc.Flush()
+}
+
+func (s *eventStream) keepalive() error {
+	if _, err := io.WriteString(s.w, ": keepalive\n\n"); err != nil {
+		return err
+	}
+	return s.rc.Flush()
+}
+
+// handleVMLogs serves GET /v1/vms/{id}/logs: the last ?tail= lines of the
+// VM's main-process output as text/plain, or with ?follow=true as SSE "log"
+// events, continuing with new output until the VM stops or is deleted or
+// the client goes away.
+func handleVMLogs(svc *app.VMService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		n := defaultLogTail
+		if raw := strings.TrimSpace(q.Get("tail")); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 0 {
+				writeProblem(w, http.StatusBadRequest, "tail must be a non-negative integer")
+				return
+			}
+			n = min(v, maxLogTail)
+		}
+		follow := truthy(q.Get("follow"))
+
+		tail, err := svc.TailVMLog(r.Context(), r.PathValue("id"), n, 0)
+		if err != nil {
+			writeProblem(w, httpStatusForError(err), err.Error())
+			return
+		}
+		if !follow {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			for _, line := range tail.Lines {
+				io.WriteString(w, line+"\n") //nolint:errcheck
+			}
+			return
+		}
+
+		sse, ok := startEventStream(w)
+		if !ok {
+			return
+		}
+		for _, line := range tail.Lines {
+			if sse.event("log", []byte(line)) != nil {
+				return
+			}
+		}
+		followVMLog(r.Context(), svc, sse, tail.VM, tail.Offset)
+	}
+}
+
+func followVMLog(ctx context.Context, svc *app.VMService, sse *eventStream, vm *domain.VM, offset int64) {
+	var partial []byte
+	emit := func(final bool) error {
+		data, next, err := svc.ReadVMLogFrom(vm.ID, offset, maxLogFollowRead)
+		if err != nil {
+			return err
+		}
+		offset = next
+		partial = append(partial, data...)
+		for {
+			i := bytes.IndexByte(partial, '\n')
+			if i < 0 {
+				break
+			}
+			if err := sse.event("log", bytes.TrimSuffix(partial[:i], []byte("\r"))); err != nil {
+				return err
+			}
+			partial = partial[i+1:]
+		}
+		if len(partial) > 0 && (final || int64(len(partial)) >= app.MaxVMLogTailBytes) {
+			if err := sse.event("log", partial); err != nil {
+				return err
+			}
+			partial = nil
+		}
+		return nil
+	}
+	end := func(reason string) {
+		emit(true)                       //nolint:errcheck
+		sse.event("end", []byte(reason)) //nolint:errcheck
+	}
+
+	if vm.State != domain.VMStateRunning {
+		end(string(vm.State))
+		return
+	}
+	poll := time.NewTicker(logFollowPoll)
+	defer poll.Stop()
+	keep := time.NewTicker(sseKeepalive)
+	defer keep.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-keep.C:
+			if sse.keepalive() != nil {
+				return
+			}
+		case <-poll.C:
+			cur, err := svc.GetVM(ctx, vm.ID)
+			if errors.Is(err, domain.ErrNotFound) {
+				sse.event("end", []byte("deleted")) //nolint:errcheck
+				return
+			}
+			if err == nil && cur.State != domain.VMStateRunning {
+				end(string(cur.State))
+				return
+			}
+			if err := emit(false); err != nil {
+				if ctx.Err() == nil {
+					log.Debug("vm log follow ended", "vm", vm.ID, "err", err)
+				}
+				return
+			}
+		}
+	}
+}
+
+type vmEventFilter struct {
+	owner, vmID, nodeID string
+}
+
+func (f vmEventFilter) match(ev app.VMEvent) bool {
+	return (f.owner == "" || ev.Owner == f.owner) &&
+		(f.vmID == "" || ev.VMID == f.vmID || ev.VMName == f.vmID) &&
+		(f.nodeID == "" || ev.NodeID == f.nodeID)
+}
+
+// handleVMEvents serves GET /v1/vms/events: VM lifecycle events ("exited",
+// "reaped") as SSE, each named after its type with the JSON VMEvent as data.
+// Optional filters: ?owner=, ?vm_id= (ID or name), ?node_id=. With a peer
+// forwarder that can list and stream peers, a request that was not itself
+// forwarded also relays every peer's events, so one subscription sees the
+// whole cluster.
+func handleVMEvents(svc *app.VMService, fwd VMPeerResolver) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		filter := vmEventFilter{
+			owner:  strings.TrimSpace(q.Get("owner")),
+			vmID:   strings.TrimSpace(q.Get("vm_id")),
+			nodeID: strings.TrimSpace(q.Get("node_id")),
+		}
+
+		local, unsubscribe := svc.SubscribeEvents()
+		defer unsubscribe()
+
+		sse, ok := startEventStream(w)
+		if !ok {
+			return
+		}
+
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		remote := make(chan peerEvent, 64)
+		var wg sync.WaitGroup
+		for _, peer := range eventFanInPeers(r, fwd, filter.nodeID) {
+			wg.Add(1)
+			go func(p string) {
+				defer wg.Done()
+				relayPeerEvents(ctx, fwd.(VMPeerEventStreamer), p, q.Encode(), remote)
+			}(peer)
+		}
+		defer wg.Wait()
+		defer cancel()
+
+		keep := time.NewTicker(sseKeepalive)
+		defer keep.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-keep.C:
+				if sse.keepalive() != nil {
+					return
+				}
+			case ev, ok := <-local:
+				if !ok {
+					return
+				}
+				if !filter.match(ev) {
+					continue
+				}
+				data, err := json.Marshal(ev)
+				if err != nil {
+					continue
+				}
+				if sse.event(ev.Type, data) != nil {
+					return
+				}
+			case pe := <-remote:
+				if sse.event(pe.name, pe.data) != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+// eventFanInPeers returns the peers whose event streams a request should
+// relay: none when the request was forwarded by a peer or no forwarder can
+// stream peers, otherwise every other peer (only nodeID's, when set).
+func eventFanInPeers(r *http.Request, fwd VMPeerResolver, nodeID string) []string {
+	if fwd == nil || r.Header.Get(HeaderForwardedBy) != "" || r.Header.Get(HeaderVia) != "" {
+		return nil
+	}
+	lister, ok := fwd.(VMPeerLister)
+	if !ok {
+		return nil
+	}
+	if _, ok := fwd.(VMPeerEventStreamer); !ok {
+		return nil
+	}
+	self := strings.TrimSpace(fwd.SelfID())
+	if nodeID != "" && nodeID == self {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range lister.Peers() {
+		p = strings.TrimSpace(p)
+		if p == "" || p == self || seen[p] || (nodeID != "" && p != nodeID) {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+type peerEvent struct {
+	name string
+	data []byte
+}
+
+// relayPeerEvents copies peer's event stream into out until ctx ends,
+// reconnecting with backoff when the stream fails.
+func relayPeerEvents(ctx context.Context, st VMPeerEventStreamer, peer, rawQuery string, out chan<- peerEvent) {
+	delay := peerEventRetryFirst
+	for ctx.Err() == nil {
+		body, err := st.StreamPeerEvents(ctx, peer, rawQuery)
+		if err == nil {
+			if readSSE(ctx, body, out) {
+				delay = peerEventRetryFirst
+			}
+			body.Close()
+		} else {
+			log.Debug("vm events: peer stream failed", "peer", peer, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, peerEventRetryMax)
+	}
+}
+
+// readSSE parses events from r into out. It reports whether any event was
+// read.
+func readSSE(ctx context.Context, r io.Reader, out chan<- peerEvent) bool {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	var name string
+	var data [][]byte
+	got := false
+	for sc.Scan() {
+		line := sc.Bytes()
+		switch {
+		case len(line) == 0:
+			if len(data) > 0 {
+				ev := peerEvent{name: name, data: bytes.Join(data, []byte("\n"))}
+				select {
+				case out <- ev:
+					got = true
+				case <-ctx.Done():
+					return got
+				}
+			}
+			name, data = "", nil
+		case line[0] == ':':
+		case bytes.HasPrefix(line, []byte("event:")):
+			name = strings.TrimSpace(string(line[len("event:"):]))
+		case bytes.HasPrefix(line, []byte("data:")):
+			d := bytes.TrimPrefix(line[len("data:"):], []byte(" "))
+			data = append(data, append([]byte(nil), d...))
+		}
+	}
+	return got
+}
+
+// PeerEventsPath returns the request path (with query) for a peer's event
+// stream.
+func PeerEventsPath(rawQuery string) string {
+	if rawQuery == "" {
+		return "/v1/vms/events"
+	}
+	return "/v1/vms/events?" + rawQuery
+}

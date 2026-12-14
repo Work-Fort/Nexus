@@ -97,6 +97,21 @@ func ValidRestartStrategy(s RestartStrategy) bool {
 	return s == RestartStrategyImmediate || s == RestartStrategyBackoff || s == RestartStrategyFixed
 }
 
+// Exit reasons recorded on a VM when its main process stops.
+const (
+	ExitReasonExited  = "exited"  // the main process exited with code 0
+	ExitReasonCrashed = "crashed" // the main process exited with a non-zero code
+	ExitReasonStopped = "stopped" // the VM was stopped through the API
+)
+
+// ExitReasonForCode maps a main-process exit code to exited or crashed.
+func ExitReasonForCode(code int) string {
+	if code == 0 {
+		return ExitReasonExited
+	}
+	return ExitReasonCrashed
+}
+
 // TagDoNotReap marks a persistent VM that the idle / max-duration reaper
 // skips. Policy-bound principals may only set it within their persistent
 // sub-ceiling (allow_do_not_reap, max_persistent_*).
@@ -132,6 +147,9 @@ type VM struct {
 	MemoryGiB       int
 	IdleTimeoutSec  int    // 0 = disabled
 	MaxDurationSec  int    // 0 = disabled
+	StoppedTTLSec   int    // delete this long after stopping; 0 = disabled
+	LastExitCode    *int   // exit code of the main process's last exit, nil = unknown
+	ExitReason      string // why the VM last stopped: exited, crashed, stopped; empty = n/a
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
@@ -159,6 +177,7 @@ type CreateVMParams struct {
 	MemoryGiB       int
 	IdleTimeoutSec  int
 	MaxDurationSec  int
+	StoppedTTLSec   int    // delete this long after stopping; 0 = default
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy

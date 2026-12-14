@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+package client
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Heartbeat is the answer to a VM heartbeat.
+type Heartbeat struct {
+	ID           string `json:"id"`
+	LastActivity string `json:"last_activity"`
+}
+
+// VMEvent is a VM lifecycle event from GET /v1/vms/events.
+type VMEvent struct {
+	Type      string `json:"type"` // exited or reaped
+	VMID      string `json:"vm_id"`
+	VMName    string `json:"vm_name"`
+	NodeID    string `json:"node_id"`
+	Owner     string `json:"owner"`
+	ExitCode  *int   `json:"exit_code,omitempty"`
+	Reason    string `json:"reason"` // exited, crashed, idle_timeout, max_duration, stopped_ttl
+	Timestamp string `json:"timestamp"`
+}
+
+// VMEventsFilter narrows an event subscription; empty fields match all.
+type VMEventsFilter struct {
+	Owner  string
+	VMID   string // VM ID or name
+	NodeID string
+}
+
+// VMLogsOptions controls VMLogs.
+type VMLogsOptions struct {
+	Tail   int  // lines of existing output; 0 = server default (200)
+	Follow bool // keep streaming new output until the VM stops or ctx ends
+}
+
+// HeartbeatVM resets a running VM's idle timer.
+func (c *Client) HeartbeatVM(ctx context.Context, ref string) (*Heartbeat, error) {
+	resp, err := c.post(ctx, "/v1/vms/"+url.PathEscape(ref)+"/heartbeat", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[Heartbeat](resp)
+}
+
+// streamGet issues a GET whose response may stay open indefinitely, so the
+// client's overall timeout does not apply.
+func (c *Client) streamGet(ctx context.Context, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
+	}
+	hc := *c.http
+	hc.Timeout = 0
+	return hc.Do(req)
+}
+
+// VMLogs writes a VM's main-process output to w, one line per log line.
+func (c *Client) VMLogs(ctx context.Context, ref string, opts VMLogsOptions, w io.Writer) error {
+	q := url.Values{}
+	if opts.Tail > 0 {
+		q.Set("tail", strconv.Itoa(opts.Tail))
+	}
+	if opts.Follow {
+		q.Set("follow", "true")
+	}
+	path := "/v1/vms/" + url.PathEscape(ref) + "/logs"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	resp, err := c.streamGet(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return err
+	}
+	if !opts.Follow {
+		_, err := io.Copy(w, resp.Body)
+		return err
+	}
+	return readSSE(resp.Body, func(event, data string) error {
+		if event == "log" {
+			_, err := fmt.Fprintln(w, data)
+			return err
+		}
+		return nil
+	})
+}
+
+// WatchVMEvents calls fn for each VM lifecycle event until ctx ends, the
+// stream closes, or fn returns an error.
+func (c *Client) WatchVMEvents(ctx context.Context, filter VMEventsFilter, fn func(VMEvent) error) error {
+	q := url.Values{}
+	if filter.Owner != "" {
+		q.Set("owner", filter.Owner)
+	}
+	if filter.VMID != "" {
+		q.Set("vm_id", filter.VMID)
+	}
+	if filter.NodeID != "" {
+		q.Set("node_id", filter.NodeID)
+	}
+	path := "/v1/vms/events"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	resp, err := c.streamGet(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return err
+	}
+	return readSSE(resp.Body, func(_, data string) error {
+		var ev VMEvent
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			return nil // not an event payload
+		}
+		return fn(ev)
+	})
+}
+
+// readSSE calls fn with each server-sent event's name and data.
+func readSSE(r io.Reader, fn func(event, data string) error) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 8<<20)
+	var event string
+	var data []string
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case line == "":
+			if len(data) > 0 {
+				if err := fn(event, strings.Join(data, "\n")); err != nil {
+					return err
+				}
+			}
+			event, data = "", nil
+		case strings.HasPrefix(line, ":"):
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+		}
+	}
+	return sc.Err()
+}
