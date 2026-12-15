@@ -18,6 +18,36 @@ type DNSConfig struct {
 	Search  []string `json:"search,omitempty"`
 }
 
+// HealthCheck is a VM's optional health check. Set either HTTP or Command; zero
+// values of the rest mean the server's defaults.
+type HealthCheck struct {
+	HTTP                *HTTPHealthCheck `json:"http,omitempty"`
+	Command             []string         `json:"command,omitempty"`
+	FailureExitCodes    []int            `json:"failure_exit_codes,omitempty"`
+	IntervalSec         int              `json:"interval_sec,omitempty"`
+	TimeoutSec          int              `json:"timeout_sec,omitempty"`
+	StartPeriodSec      int              `json:"start_period_sec,omitempty"`
+	FailureThreshold    int              `json:"failure_threshold,omitempty"`
+	TimeoutThresholdSec int              `json:"timeout_threshold_sec,omitempty"`
+	MaxRestarts         int              `json:"max_restarts,omitempty"`
+}
+
+// HTTPHealthCheck is an HTTP GET to a VM's own address.
+type HTTPHealthCheck struct {
+	Port int    `json:"port"`
+	Path string `json:"path,omitempty"`
+}
+
+// Health is the result of a VM's health check.
+type Health struct {
+	State         string  `json:"state,omitempty"` // starting, healthy, unhealthy or error; empty unless running
+	Restarts      int     `json:"restarts"`
+	GaveUp        bool    `json:"gave_up"`
+	LastFailure   string  `json:"last_failure,omitempty"`
+	LastFailureAt *string `json:"last_failure_at,omitempty"`
+	LastError     string  `json:"last_error,omitempty"`
+}
+
 // VM represents a virtual machine returned by the API.
 type VM struct {
 	ID              string            `json:"id"`
@@ -45,6 +75,11 @@ type VM struct {
 	ExitReason      string            `json:"exit_reason,omitempty"`
 	RestartPolicy   string            `json:"restart_policy"`
 	RestartStrategy string            `json:"restart_strategy"`
+	RestartMaxTries int               `json:"restart_max_tries,omitempty"`
+	RestartTries    int               `json:"restart_tries,omitempty"`
+	RestartGaveUp   bool              `json:"restart_gave_up,omitempty"`
+	HealthCheck     *HealthCheck      `json:"health_check,omitempty"`
+	Health          *Health           `json:"health,omitempty"`
 	Shell           string            `json:"shell,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 	Shares          []string          `json:"shares,omitempty"`
@@ -74,6 +109,8 @@ type CreateVMParams struct {
 	StopGraceSec    int               `json:"stop_grace_sec,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
+	RestartMaxTries int               `json:"restart_max_tries,omitempty"`
+	HealthCheck     *HealthCheck      `json:"health_check,omitempty"`
 	Shell           string            `json:"shell,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 	Shares          []string          `json:"shares,omitempty"`
@@ -411,10 +448,30 @@ func (c *Client) UpdateImage(ctx context.Context, ref, image string) (*VM, error
 
 // UpdateRestartPolicy updates the restart policy and strategy for a VM.
 func (c *Client) UpdateRestartPolicy(ctx context.Context, ref, policy, strategy string) (*VM, error) {
-	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/restart-policy", map[string]string{
-		"restart_policy":   policy,
-		"restart_strategy": strategy,
-	})
+	return c.UpdateRestartPolicyWithLimit(ctx, ref, policy, strategy, nil)
+}
+
+// UpdateRestartPolicyWithLimit is UpdateRestartPolicy that also limits the tries
+// in a row to restart the VM after its main process exited; 0 means no limit,
+// and nil leaves the limit alone.
+func (c *Client) UpdateRestartPolicyWithLimit(ctx context.Context, ref, policy, strategy string, maxTries *int) (*VM, error) {
+	body := map[string]any{"restart_policy": policy, "restart_strategy": strategy}
+	if maxTries != nil {
+		body["restart_max_tries"] = *maxTries
+	}
+	return c.putVM(ctx, ref, "restart-policy", body)
+}
+
+// UpdateHealthCheck sets a VM's health check, or removes it if check is nil.
+func (c *Client) UpdateHealthCheck(ctx context.Context, ref string, check *HealthCheck) (*VM, error) {
+	if check == nil {
+		return c.putVM(ctx, ref, "health-check", map[string]bool{"disabled": true})
+	}
+	return c.putVM(ctx, ref, "health-check", check)
+}
+
+func (c *Client) putVM(ctx context.Context, ref, what string, body any) (*VM, error) {
+	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/"+what, body)
 	if err != nil {
 		return nil, err
 	}

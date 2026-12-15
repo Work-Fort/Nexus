@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -236,6 +237,15 @@ func (e *PolicyEngine) VMActionAccess(p Principal, caps ...string) VMAccess {
 		return AllVMs()
 	}
 	return a
+}
+
+// VMExecAccess returns the VMs in which p may run commands, for a request that
+// was admitted as something else. ref is the VM as the request names it.
+func (e *PolicyEngine) VMExecAccess(p Principal, ref string) VMAccess {
+	if ok, _ := e.Evaluate(p, http.MethodPost, "/v1/vms/"+ref+"/exec"); !ok {
+		return VMAccess{}
+	}
+	return e.VMActionAccess(p, capVMExec)
 }
 
 // VMSecretAccess returns the VMs whose environment and logs p may read.

@@ -21,6 +21,7 @@ const (
 	routeLogs                    // reads one VM's logs
 	routeAction                  // acts on one VM
 	routeTags                    // replaces one VM's tags
+	routeHealth                  // sets one VM's health check, which may run a command
 	routeRemote                  // needs the caller's identity on the receiving host
 )
 
@@ -93,6 +94,8 @@ func ParseRoute(method, path string) Route {
 		r.kind, r.caps = routeAction, []string{"vm:delete"}
 	case is("tags"):
 		r.kind, r.caps = routeTags, []string{"vm:launch"}
+	case is("health-check"):
+		r.kind, r.caps = routeHealth, []string{"vm:launch"}
 	case len(r.rest) == 3 && r.rest[0] == "snapshots" && r.rest[2] == "clone":
 		// The clone would belong to the peer, not to the caller.
 		r.kind, r.caps = routeRemote, []string{"vm:launch"}

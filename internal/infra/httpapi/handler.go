@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 
@@ -29,27 +30,29 @@ const timeFormatJSON = "2006-01-02T15:04:05.000Z"
 
 type CreateVMInput struct {
 	Body struct {
-		Owner           string            `json:"owner,omitempty" doc:"Explicit owner principal (defaults to authenticated caller)"`
-		Name            string            `json:"name" doc:"VM name"`
-		Tags            []string          `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
-		Image           string            `json:"image,omitempty" doc:"OCI image"`
-		Runtime         string            `json:"runtime,omitempty" doc:"Container runtime handler"`
-		NetworkID       string            `json:"network_id,omitempty" doc:"Virtual network ID or name (empty = default bridge)"`
-		DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
-		RootSize        string            `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
-		Cores           int               `json:"cores,omitempty" doc:"CPU core limit (cgroup quota)"`
-		MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
-		IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Auto-reap VM after this many idle seconds (0 = policy default/disabled)"`
-		MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
-		StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty" doc:"Delete the VM this many seconds after it stops (0 = policy/daemon default for reaped VMs, else kept)"`
-		StopGraceSec    int               `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal before it is killed (0 = 10, max 3600)"`
-		RestartPolicy   string            `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
-		RestartStrategy string            `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
-		Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
-		Init            bool              `json:"init,omitempty" doc:"Enable init injection"`
-		Template        string            `json:"template,omitempty" doc:"Template name for provisioning"`
-		Env             map[string]string `json:"env,omitempty" doc:"Environment variables"`
-		Shares          []string          `json:"shares,omitempty" doc:"Allowlisted read-only host share names to attach"`
+		Owner           string              `json:"owner,omitempty" doc:"Explicit owner principal (defaults to authenticated caller)"`
+		Name            string              `json:"name" doc:"VM name"`
+		Tags            []string            `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
+		Image           string              `json:"image,omitempty" doc:"OCI image"`
+		Runtime         string              `json:"runtime,omitempty" doc:"Container runtime handler"`
+		NetworkID       string              `json:"network_id,omitempty" doc:"Virtual network ID or name (empty = default bridge)"`
+		DNS             *dnsConfigBody      `json:"dns,omitempty" doc:"DNS configuration"`
+		RootSize        string              `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
+		Cores           int                 `json:"cores,omitempty" doc:"CPU core limit (cgroup quota)"`
+		MemoryGiB       int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+		IdleTimeoutSec  int                 `json:"idle_timeout_sec,omitempty" doc:"Auto-reap VM after this many idle seconds (0 = policy default/disabled)"`
+		MaxDurationSec  int                 `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
+		StoppedTTLSec   int                 `json:"stopped_ttl_sec,omitempty" doc:"Delete the VM this many seconds after it stops (0 = policy/daemon default for reaped VMs, else kept)"`
+		StopGraceSec    int                 `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal before it is killed (0 = 10, max 3600)"`
+		RestartPolicy   string              `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
+		RestartStrategy string              `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
+		RestartMaxTries int                 `json:"restart_max_tries,omitempty" doc:"Under restart policy always, give up after this many tries in a row to restart the VM (0 = never)"`
+		HealthCheck     *domain.HealthCheck `json:"health_check,omitempty" doc:"Restart the VM when this check keeps failing"`
+		Shell           string              `json:"shell,omitempty" doc:"Default shell for console sessions"`
+		Init            bool                `json:"init,omitempty" doc:"Enable init injection"`
+		Template        string              `json:"template,omitempty" doc:"Template name for provisioning"`
+		Env             map[string]string   `json:"env,omitempty" doc:"Environment variables"`
+		Shares          []string            `json:"shares,omitempty" doc:"Allowlisted read-only host share names to attach"`
 	}
 }
 
@@ -190,6 +193,15 @@ type UpdateRestartPolicyInput struct {
 	Body struct {
 		RestartPolicy   string `json:"restart_policy" doc:"Restart policy (none, on-boot, always)"`
 		RestartStrategy string `json:"restart_strategy" doc:"Restart strategy (immediate, backoff, fixed)"`
+		RestartMaxTries *int   `json:"restart_max_tries,omitempty" doc:"Under policy always, give up after this many tries in a row (0 = never); setting it also forgets the tries so far. Omitted = unchanged"`
+	}
+}
+
+type UpdateHealthCheckInput struct {
+	ID   string `path:"id" doc:"VM ID or name"`
+	Body struct {
+		domain.HealthCheck
+		Disabled bool `json:"disabled,omitempty" doc:"Remove the health check; leave out everything else"`
 	}
 }
 
@@ -276,41 +288,55 @@ type statusBody struct {
 	Status string `json:"status" doc:"Operation status"`
 }
 
+type healthResponse struct {
+	State         string  `json:"state,omitempty" doc:"starting, healthy, unhealthy, or error if the check could not be carried out; absent unless the VM is running"`
+	Restarts      int     `json:"restarts" doc:"Health restarts since the VM last recovered or was started explicitly"`
+	GaveUp        bool    `json:"gave_up" doc:"The VM is still unhealthy after max_restarts restarts and is no longer restarted"`
+	LastFailure   string  `json:"last_failure,omitempty" doc:"Why the last failed check failed"`
+	LastFailureAt *string `json:"last_failure_at,omitempty" doc:"When the last failed check ended"`
+	LastError     string  `json:"last_error,omitempty" doc:"Why the check could not be carried out, in state error"`
+}
+
 type vmResponse struct {
-	ID              string            `json:"id" doc:"VM ID"`
-	NodeID          string            `json:"node_id,omitempty" doc:"Owning cluster node ID"`
-	Owner           string            `json:"owner,omitempty" doc:"Owning principal identity"`
-	Name            string            `json:"name" doc:"VM name"`
-	Tags            []string          `json:"tags" doc:"VM tags"`
-	State           string            `json:"state" doc:"Current state"`
-	Image           string            `json:"image" doc:"OCI image"`
-	Runtime         string            `json:"runtime" doc:"Runtime handler"`
-	IP              string            `json:"ip,omitempty" doc:"Assigned IP address"`
-	Gateway         string            `json:"gateway,omitempty" doc:"Network gateway"`
-	NetworkID       string            `json:"network_id,omitempty" doc:"Virtual network ID"`
-	DNS             *dnsConfigBody    `json:"dns,omitempty" doc:"DNS configuration"`
-	RootSize        *string           `json:"root_size,omitempty" doc:"Root filesystem size limit"`
-	Cores           int               `json:"cores,omitempty" doc:"CPU core limit"`
-	MemoryGiB       int               `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
-	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Idle timeout before reaping in seconds"`
-	MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
-	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty" doc:"Seconds a stopped VM is kept before it is deleted"`
-	StopGraceSec    int               `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal (absent = 10)"`
-	Draining        bool              `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
-	DrainDeadline   *string           `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
-	LastExitCode    *int              `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
-	ExitReason      string            `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed or stopped"`
-	RestartPolicy   string            `json:"restart_policy" doc:"Restart policy"`
-	RestartStrategy string            `json:"restart_strategy" doc:"Restart strategy"`
-	Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
-	Init            bool              `json:"init" doc:"Whether init injection is enabled"`
-	Env             map[string]string `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
-	Shares          []string          `json:"shares,omitempty" doc:"Allowlisted read-only host shares attached"`
-	TemplateID      string            `json:"template_id,omitempty" doc:"Provisioning template ID"`
-	ScriptOverride  string            `json:"script_override,omitempty" doc:"Per-VM script override"`
-	CreatedAt       string            `json:"created_at" doc:"Creation timestamp"`
-	StartedAt       *string           `json:"started_at,omitempty" doc:"Start timestamp"`
-	StoppedAt       *string           `json:"stopped_at,omitempty" doc:"Stop timestamp"`
+	ID              string              `json:"id" doc:"VM ID"`
+	NodeID          string              `json:"node_id,omitempty" doc:"Owning cluster node ID"`
+	Owner           string              `json:"owner,omitempty" doc:"Owning principal identity"`
+	Name            string              `json:"name" doc:"VM name"`
+	Tags            []string            `json:"tags" doc:"VM tags"`
+	State           string              `json:"state" doc:"Current state"`
+	Image           string              `json:"image" doc:"OCI image"`
+	Runtime         string              `json:"runtime" doc:"Runtime handler"`
+	IP              string              `json:"ip,omitempty" doc:"Assigned IP address"`
+	Gateway         string              `json:"gateway,omitempty" doc:"Network gateway"`
+	NetworkID       string              `json:"network_id,omitempty" doc:"Virtual network ID"`
+	DNS             *dnsConfigBody      `json:"dns,omitempty" doc:"DNS configuration"`
+	RootSize        *string             `json:"root_size,omitempty" doc:"Root filesystem size limit"`
+	Cores           int                 `json:"cores,omitempty" doc:"CPU core limit"`
+	MemoryGiB       int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+	IdleTimeoutSec  int                 `json:"idle_timeout_sec,omitempty" doc:"Idle timeout before reaping in seconds"`
+	MaxDurationSec  int                 `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
+	StoppedTTLSec   int                 `json:"stopped_ttl_sec,omitempty" doc:"Seconds a stopped VM is kept before it is deleted"`
+	StopGraceSec    int                 `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal (absent = 10)"`
+	Draining        bool                `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
+	DrainDeadline   *string             `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
+	LastExitCode    *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
+	ExitReason      string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed or stopped"`
+	RestartPolicy   string              `json:"restart_policy" doc:"Restart policy"`
+	RestartStrategy string              `json:"restart_strategy" doc:"Restart strategy"`
+	RestartMaxTries int                 `json:"restart_max_tries,omitempty" doc:"Tries in a row to restart the VM after its main process exited before giving up; absent = no limit"`
+	RestartTries    int                 `json:"restart_tries,omitempty" doc:"Tries so far; only counted with restart_max_tries"`
+	RestartGaveUp   bool                `json:"restart_gave_up,omitempty" doc:"restart_max_tries was reached; the VM stays stopped until it is started explicitly"`
+	HealthCheck     *domain.HealthCheck `json:"health_check,omitempty" doc:"Health check, with defaults filled in"`
+	Health          *healthResponse     `json:"health,omitempty" doc:"Result of the health check; absent without one"`
+	Shell           string              `json:"shell,omitempty" doc:"Default shell for console sessions"`
+	Init            bool                `json:"init" doc:"Whether init injection is enabled"`
+	Env             map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
+	Shares          []string            `json:"shares,omitempty" doc:"Allowlisted read-only host shares attached"`
+	TemplateID      string              `json:"template_id,omitempty" doc:"Provisioning template ID"`
+	ScriptOverride  string              `json:"script_override,omitempty" doc:"Per-VM script override"`
+	CreatedAt       string              `json:"created_at" doc:"Creation timestamp"`
+	StartedAt       *string             `json:"started_at,omitempty" doc:"Start timestamp"`
+	StoppedAt       *string             `json:"stopped_at,omitempty" doc:"Stop timestamp"`
 }
 
 type driveResponse struct {
@@ -432,6 +458,21 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
 	r.RestartStrategy = string(vm.RestartStrategy)
+	r.RestartMaxTries, r.RestartTries, r.RestartGaveUp = vm.RestartMaxTries, vm.RestartTries, vm.RestartGaveUp
+	if vm.HealthCheck != nil {
+		r.HealthCheck = vm.HealthCheck
+		r.Health = &healthResponse{
+			State:       string(vm.HealthState()),
+			Restarts:    vm.Health.Restarts,
+			GaveUp:      vm.Health.GaveUp,
+			LastFailure: vm.Health.LastFailure,
+			LastError:   vm.Health.LastError,
+		}
+		if at := vm.Health.LastFailureAt; !at.IsZero() {
+			s := at.UTC().Format(timeFormatJSON)
+			r.Health.LastFailureAt = &s
+		}
+	}
 	r.Shell = vm.Shell
 	r.Init = vm.Init
 	r.Env = vm.Env
@@ -684,6 +725,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			MaxDurationSec:  input.Body.MaxDurationSec,
 			RestartPolicy:   domain.RestartPolicy(input.Body.RestartPolicy),
 			RestartStrategy: domain.RestartStrategy(input.Body.RestartStrategy),
+			RestartMaxTries: input.Body.RestartMaxTries,
+			HealthCheck:     input.Body.HealthCheck,
 			Shell:           input.Body.Shell,
 			Init:            input.Body.Init,
 			TemplateName:    input.Body.Template,
@@ -853,9 +896,33 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Update VM restart policy",
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *UpdateRestartPolicyInput) (*VMOutput, error) {
-		vm, err := svc.UpdateRestartPolicy(ctx, input.ID,
+		vm, err := svc.UpdateRestartPolicyWithLimit(ctx, input.ID,
 			domain.RestartPolicy(input.Body.RestartPolicy),
-			domain.RestartStrategy(input.Body.RestartStrategy))
+			domain.RestartStrategy(input.Body.RestartStrategy),
+			input.Body.RestartMaxTries)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-health-check",
+		Method:      http.MethodPut,
+		Path:        "/v1/vms/{id}/health-check",
+		Summary:     "Set or remove a VM's health check",
+		Description: "Replaces the whole check and forgets earlier health restarts. It applies at once; " +
+			"the VM need not be stopped. Setting a command also needs permission to run commands in the VM.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *UpdateHealthCheckInput) (*VMOutput, error) {
+		check := &input.Body.HealthCheck
+		if input.Body.Disabled {
+			if !reflect.ValueOf(*check).IsZero() {
+				return nil, huma.NewError(http.StatusBadRequest, "disabled can't be combined with other fields")
+			}
+			check = nil
+		}
+		vm, err := svc.UpdateHealthCheck(ctx, input.ID, check)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

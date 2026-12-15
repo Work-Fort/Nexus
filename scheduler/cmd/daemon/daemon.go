@@ -60,6 +60,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 	"github.com/Work-Fort/Nexus/scheduler/web"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // ErrRestartRequested is returned by Run/RunWithOptions when POST /v1/daemon/restart
@@ -71,6 +72,7 @@ var ErrRestartRequested = errors.New("daemon restart requested")
 type Options struct {
 	ExtraRoutes           func(*http.ServeMux)
 	ExtraMCPTools         []func(*mcpserver.MCPServer)
+	ExtraMetrics          []prometheus.Collector // served on /metrics with the daemon's own
 	OnConsensusReady      func(nodeID string, rn *consensus.RaftNode)
 	WorkloadEvictor       rootdomain.WorkloadEvictor
 	OnPeerPoolReady       func(pool *transport.EndpointPool)
@@ -621,6 +623,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	httpapi.RegisterTier(mux, svc, accept, intake)
 	mux.Handle("/mcp", mcpHandler)
 	if cfg.MetricsEnabled() {
+		for _, c := range opts.ExtraMetrics {
+			if err := meter.Register(c); err != nil {
+				return fmt.Errorf("register metrics: %w", err)
+			}
+		}
 		mux.Handle("GET /metrics", meter.Handler(svc))
 	}
 	if uiFS != nil {

@@ -14,13 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 const (
 	lookupTimeout  = 5 * time.Second
 	maxVMBytes     = 16 << 20
-	maxTagsBytes   = 1 << 20
+	maxBodyBytes   = 1 << 20
 	headerFwdBy    = "X-Nexus-Forwarded-By"
 	contentTypeKey = "Content-Type"
 )
@@ -93,7 +94,20 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 			return nil, &Refusal{Status: http.StatusBadRequest, Title: "invalid tags", Detail: err.Error()}
 		}
 	}
-	if access.All() && route.kind != routeTags {
+	exec := auth.AllVMs()
+	if route.kind == routeHealth {
+		exec = c.Policy.VMExecAccess(c.Principal, route.ref)
+		if !exec.All() {
+			command, err := replaceHealthBody(r)
+			if err != nil {
+				return nil, &Refusal{Status: http.StatusBadRequest, Title: "invalid health check", Detail: err.Error()}
+			}
+			if !command {
+				exec = auth.AllVMs()
+			}
+		}
+	}
+	if access.All() && exec.All() && route.kind != routeTags {
 		return pass, nil
 	}
 	if route.kind == routeRemote {
@@ -109,6 +123,9 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 			return nil, forbidden("reading a VM's logs needs vm:launch or vm:exec for that VM")
 		}
 		return nil, forbidden(fmt.Sprintf("VM is outside the vm_scope of your %s permission", strings.Join(route.caps, " or ")))
+	}
+	if !exec.Allows(vm.Owner, vm.Tags) {
+		return nil, forbidden("a health check that runs a command needs vm:exec for that VM")
 	}
 	if route.kind == routeTags {
 		if err := c.Policy.CheckTagChange(c.Principal, vm.Tags, tags); err != nil {
@@ -182,12 +199,9 @@ func plainSegment(s string) bool {
 // replaceTagsBody reads the tags r asks for and makes them, re-encoded, r's
 // body, so the peer can't read the request differently than it was checked.
 func replaceTagsBody(r *http.Request) ([]string, error) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxTagsBytes+1))
+	raw, err := readBody(r)
 	if err != nil {
 		return nil, err
-	}
-	if len(raw) > maxTagsBytes {
-		return nil, errors.New("request body is too large")
 	}
 	var in struct {
 		Tags []string `json:"tags"`
@@ -198,9 +212,43 @@ func replaceTagsBody(r *http.Request) ([]string, error) {
 	if in.Tags == nil {
 		return nil, errors.New("tags is required")
 	}
-	out, err := json.Marshal(in)
+	return in.Tags, replaceBody(r, in)
+}
+
+// replaceHealthBody reads the health check r asks for, makes it, re-encoded, r's
+// body like replaceTagsBody, and reports whether it runs a command.
+func replaceHealthBody(r *http.Request) (command bool, err error) {
+	raw, err := readBody(r)
+	if err != nil {
+		return false, err
+	}
+	var in struct {
+		domain.HealthCheck
+		Disabled bool `json:"disabled,omitempty"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return false, fmt.Errorf("body must be a health check: %w", err)
+	}
+	return len(in.Command) > 0, replaceBody(r, in)
+}
+
+func readBody(r *http.Request) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > maxBodyBytes {
+		return nil, errors.New("request body is too large")
+	}
+	return raw, nil
+}
+
+func replaceBody(r *http.Request, v any) error {
+	out, err := json.Marshal(v)
+	if err != nil {
+		return err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(out))
 	r.ContentLength = int64(len(out))
@@ -209,7 +257,7 @@ func replaceTagsBody(r *http.Request) ([]string, error) {
 	r.Header.Set(contentTypeKey, "application/json")
 	r.Header.Del("Content-Length")
 	r.Header.Del("Content-Encoding")
-	return in.Tags, nil
+	return nil
 }
 
 // Rewrite applies the decision to the outgoing request.

@@ -41,8 +41,10 @@ scheduler:
 ```
 
 `GET /metrics` on the scheduler's listener serves its Prometheus series
-(`nexus_` prefix). The VM service serves no `/metrics`; `GET
-/v1/prometheus/targets` on its listener lists the VMs' node_exporter targets.
+(`nexus_` prefix). With the VM service enabled as well, they include the
+[health and restarts of VMs](#health-checks). The VM service on its own serves no
+`/metrics`; `GET /v1/prometheus/targets` on its listener lists the VMs'
+node_exporter targets.
 
 ### Snapshotter
 
@@ -128,6 +130,8 @@ Then pass `--runtime io.containerd.kata.v2` to use Kata instead of runc.
 | `DELETE` | `/v1/vms/{id}` | Delete a VM |
 | `POST` | `/v1/vms/{id}/start` | Start a VM |
 | `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
+| `PUT` | `/v1/vms/{id}/restart-policy` | Set when a VM is restarted after it exited (see [Limiting restarts](#limiting-restarts)) |
+| `PUT` | `/v1/vms/{id}/health-check` | Set or remove a VM's health check (see [Health checks](#health-checks)) |
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
 
@@ -176,6 +180,102 @@ nexus vm update-image web registry.example/web:v2
 nexus vm start web                         # restart policy applies again
 ```
 
+### Health checks
+
+A VM can have a health check. Nexus then restarts the VM when it keeps failing,
+a limited number of times. Without one, which is the default, nothing changes.
+
+```bash
+nexus vm health-check web --http 8080/livez
+nexus vm health-check db --cmd pg_isready --cmd=-q --interval 1m
+nexus vm create web --health-http 8080/livez --health-max-restarts 5
+nexus vm get web                           # Health: healthy, Health Restarts: 0 of 5
+nexus vm health-check web --off
+```
+
+In the API it is the `health_check` object of `POST /v1/vms`, and the body of
+`PUT /v1/vms/{id}/health-check`. The `PUT` replaces the whole check;
+`{"disabled": true}` removes it. The VM need not be stopped.
+
+```json
+{"http": {"port": 8080, "path": "/livez"}, "interval_sec": 30, "max_restarts": 3}
+```
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `http` | | Send a GET to `port` and `path` on the VM's current address. Set this or `command` |
+| `command` | | Run this in the VM, as a list of arguments, with the user and environment of its main process |
+| `failure_exit_codes` | all but 126, 127 | Non-zero exit codes of `command` that mean the VM is broken |
+| `interval_sec` | 30 | Time between the end of a check and the next one |
+| `timeout_sec` | 10 | Time to wait for an answer. A command that takes longer is killed, but not processes it started |
+| `start_period_sec` | 120 | Time after a start, or after the check was set, in which failures don't count |
+| `failure_threshold` | 5 | Failures before the VM is restarted |
+| `timeout_threshold_sec` | 600 | Time with timeouts before the VM is restarted |
+| `max_restarts` | 3 | Restarts without recovering before Nexus gives up |
+
+A check has one of these results:
+
+- **Healthy**: a 2xx status, or exit code 0. Both thresholds start over.
+- **Failed**: any other status (redirects are not followed), a refused or broken
+  connection, or a failure exit code. Counts towards `failure_threshold`.
+- **Timed out**: no answer in time. The VM may only be busy, so this counts
+  towards `timeout_threshold_sec` instead, measured from the first timeout.
+- **Error**: the check could not be carried out, for example because the command
+  does not exist. The state is `error`, and the VM is never restarted for it.
+
+Failures and timeouts are counted separately, and neither resets the other. A VM
+that alternates between them is restarted when the first threshold is reached.
+
+A health restart stops the VM with its normal grace period, during which it shows
+as draining, and starts it again. It does not depend on the restart policy. After
+the first restart the VM has to be up for 5 minutes before it is restarted again;
+this doubles with each further restart, up to an hour. VMs that are stopped, being
+stopped or having their image updated are left alone.
+
+After `max_restarts` restarts without recovering, Nexus **gives up**: the VM keeps
+running and being checked, but is not restarted. Ten healthy minutes in a row, an
+explicit start, or setting the check again start over.
+
+The check survives image updates, clones and export/import. VM responses have:
+
+| Field of `health` | Meaning |
+|-------------------|---------|
+| `state` | `starting`, `healthy`, `unhealthy` (a threshold was reached) or `error`; only while the VM runs |
+| `restarts`, `gave_up` | Health restarts since the VM last recovered, and whether Nexus gave up |
+| `last_failure`, `last_failure_at` | The last check that failed or timed out |
+| `last_error` | Why the check could not be carried out |
+
+`GET /v1/vms/events` reports `unhealthy`, `healthy`, `health_error`,
+`health_restart` and `gave_up`. `/metrics` has, labelled with `vm_id` and `vm`:
+
+| Series | Meaning |
+|--------|---------|
+| `nexus_vm_health{state}` | 1 for the current state |
+| `nexus_vm_gave_up{cause}` | 1 if Nexus gave up; `cause` is `health` or `exits` |
+| `nexus_vm_restarts_total{cause}` | Automatic restarts since the daemon started |
+
+- Setting a command on an existing VM needs `vm:exec` as well as `vm:launch`.
+- Everyone who can see the VM can see the check and its last failure. Keep secrets
+  out of the command and path; a command can read them from the VM's environment.
+- Output of the VM counts as activity. If it logs every request, an HTTP check
+  keeps it from reaching its idle timeout.
+
+### Limiting restarts
+
+With `restart_policy: always`, a VM whose main process exited is restarted
+without limit. `restart_max_tries` limits the tries in a row, counting starts that
+fail:
+
+```bash
+nexus vm create web --restart-policy always --restart-max-tries 5
+nexus vm restart-policy web always backoff --max-tries 5   # 0 removes the limit
+```
+
+`restart_tries` counts them, and starts over once the VM has been up for 10
+minutes. At the limit `restart_gave_up` is set, a `gave_up` event is sent, and the
+VM stays stopped, also across daemon restarts, until it is started explicitly or
+the limit is set again. Health restarts are not counted.
+
 ### Limiting VM permissions
 
 The authorization policy is a HuJSON file. Its `nexus` rules grant capabilities
@@ -212,8 +312,8 @@ capabilities of that rule. If any matching rule grants a capability without a
 
 | Capability | Actions limited by its scope |
 |------------|------------------------------|
-| `vm:launch` | create, import, clone, start, stop, env, image, tags, restart policy, shell, root size, take, restore or clone a snapshot, export, migrate |
-| `vm:exec` | exec, streaming exec, console |
+| `vm:launch` | create, import, clone, start, stop, env, image, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
+| `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`) |
 | `vm:delete` | delete a VM or a snapshot |
 | `drive:create` | attach or detach a drive, clone a drive attached to a VM |
 | `device:attach` | attach or detach a device |

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -194,6 +195,17 @@ func TestCloneSnapshotOwnerAndResources(t *testing.T) {
 	if _, err := e.svc.UpdateStopGrace(context.Background(), "src", 300); err != nil {
 		t.Fatal(err)
 	}
+	ctx, tries := context.Background(), 5
+	if _, err := e.svc.UpdateRestartPolicyWithLimit(ctx, "src", domain.RestartPolicyAlways, domain.RestartStrategyFixed, &tries); err != nil {
+		t.Fatal(err)
+	}
+	src, err := e.svc.UpdateHealthCheck(ctx, "src", &domain.HealthCheck{HTTP: &domain.HTTPHealthCheck{Port: 80}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.SetHealthStatus(ctx, src.ID, domain.HealthStatus{GaveUp: true, Restarts: 3}); err != nil {
+		t.Fatal(err)
+	}
 	clone, err := e.svc.CloneSnapshot(e.agent, "src", "s", "copy")
 	if err != nil {
 		t.Fatal(err)
@@ -207,6 +219,12 @@ func TestCloneSnapshotOwnerAndResources(t *testing.T) {
 	}
 	if vm.StopGraceSec != 300 {
 		t.Errorf("clone stop grace = %d, want 300", vm.StopGraceSec)
+	}
+	if !reflect.DeepEqual(vm.HealthCheck, src.HealthCheck) || vm.RestartMaxTries != 5 {
+		t.Errorf("clone health check = %+v, max tries %d", vm.HealthCheck, vm.RestartMaxTries)
+	}
+	if vm.Health != (domain.HealthStatus{}) {
+		t.Errorf("clone took over the health status %+v", vm.Health)
 	}
 	drives, err := e.store.GetDrivesByVM(context.Background(), clone.ID)
 	if err != nil || len(drives) != 1 || drives[0].Owner != "agent-a" {

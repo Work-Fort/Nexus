@@ -479,8 +479,10 @@ func (s *VMService) UpdateHealthCheck(ctx context.Context, ref string, check *do
 	if err != nil {
 		return nil, err
 	}
-	if check != nil && len(check.Command) > 0 && !s.actionAccess(ctx, capVMExec).Allows(vm.Owner, vm.Tags) {
-		return nil, errOutOfScope([]string{capVMExec})
+	if check != nil && len(check.Command) > 0 {
+		if p, pe := s.CallerPolicy(ctx); !pe.VMExecAccess(p, ref).Allows(vm.Owner, vm.Tags) {
+			return nil, fmt.Errorf("a health check that runs a command needs %s for that VM: %w", capVMExec, domain.ErrForbidden)
+		}
 	}
 	unlock, err := s.lockVM(ctx, vm.ID)
 	if err != nil {

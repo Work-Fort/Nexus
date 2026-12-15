@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -70,6 +71,21 @@ func requireString(req mcp.CallToolRequest, key string) (string, *mcp.CallToolRe
 	return v, nil
 }
 
+// parseHealthCheck parses a health check given as a JSON object, "" meaning
+// none. A misspelled field is an error, not a silent default.
+func parseHealthCheck(s string) (*domain.HealthCheck, error) {
+	if s == "" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
+	var check *domain.HealthCheck
+	if err := dec.Decode(&check); err != nil || check == nil {
+		return nil, fmt.Errorf("the health check must be a JSON object: %v: %w", err, domain.ErrValidation)
+	}
+	return check, nil
+}
+
 // registerVMLifecycleTools registers vm_create, vm_list, vm_get, vm_delete,
 // vm_start, and vm_stop tools.
 func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
@@ -83,6 +99,8 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("root_size", mcp.Description("Root filesystem size limit (e.g. 1G, 500M)")),
 		mcp.WithString("restart_policy", mcp.Description("Restart policy (none, on-boot, always)")),
 		mcp.WithString("restart_strategy", mcp.Description("Restart strategy (immediate, backoff, fixed)")),
+		mcp.WithNumber("restart_max_tries", mcp.Description("Under restart policy always, give up after this many tries in a row (default 0 = never)")),
+		mcp.WithString("health_check", mcp.Description("Health check as JSON object, as for vm_health_check")),
 		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (default 10, max 3600)")),
 		mcp.WithString("shell", mcp.Description("Default shell for console sessions")),
 		mcp.WithBoolean("init", mcp.Description("Enable init injection")),
@@ -103,9 +121,16 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			StopGraceSec:    mcp.ParseInt(req, "stop_grace_sec", 0),
 			RestartPolicy:   domain.RestartPolicy(mcp.ParseString(req, "restart_policy", "")),
 			RestartStrategy: domain.RestartStrategy(mcp.ParseString(req, "restart_strategy", "")),
+			RestartMaxTries: mcp.ParseInt(req, "restart_max_tries", 0),
 			Init:            mcp.ParseBoolean(req, "init", false),
 			TemplateName:    mcp.ParseString(req, "template", ""),
 		}
+
+		check, err := parseHealthCheck(mcp.ParseString(req, "health_check", ""))
+		if err != nil {
+			return errResult(err)
+		}
+		params.HealthCheck = check
 
 		rootSizeStr := mcp.ParseString(req, "root_size", "")
 		if rootSizeStr != "" {
@@ -315,6 +340,7 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
 		mcp.WithString("restart_policy", mcp.Description("Restart policy (none, on-boot, always)"), mcp.Required()),
 		mcp.WithString("restart_strategy", mcp.Description("Restart strategy (immediate, backoff, fixed)"), mcp.Required()),
+		mcp.WithNumber("restart_max_tries", mcp.Description("Under policy always, give up after this many tries in a row (0 = never; omitted = unchanged)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
@@ -329,9 +355,35 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			return errRes, nil
 		}
 
-		vm, err := svc.UpdateRestartPolicy(ctx, id,
+		var maxTries *int
+		if raw, ok := req.GetArguments()["restart_max_tries"]; ok && raw != nil {
+			n := mcp.ParseInt(req, "restart_max_tries", -1) // -1 is rejected as invalid
+			maxTries = &n
+		}
+		vm, err := svc.UpdateRestartPolicyWithLimit(ctx, id,
 			domain.RestartPolicy(policy),
-			domain.RestartStrategy(strategy))
+			domain.RestartStrategy(strategy), maxTries)
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(vm)
+	})
+
+	// vm_health_check
+	s.AddTool(mcp.NewTool("vm_health_check",
+		mcp.WithDescription("Set or remove a VM's health check. A VM that keeps failing it is restarted, a limited number of times. Usage: vm_health_check(id: \"myvm\", check: \"{\\\"http\\\":{\\\"port\\\":8080,\\\"path\\\":\\\"/livez\\\"}}\") or, to remove it, vm_health_check(id: \"myvm\")"),
+		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
+		mcp.WithString("check", mcp.Description("JSON object with http ({port, path}) or command (array), and optionally failure_exit_codes, interval_sec, timeout_sec, start_period_sec, failure_threshold, timeout_threshold_sec, max_restarts. Omit to remove the check")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		check, err := parseHealthCheck(mcp.ParseString(req, "check", ""))
+		if err != nil {
+			return errResult(err)
+		}
+		vm, err := svc.UpdateHealthCheck(ctx, id, check)
 		if err != nil {
 			return errResult(err)
 		}

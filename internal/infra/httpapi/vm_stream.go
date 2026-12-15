@@ -331,8 +331,8 @@ func (f vmEventFilter) match(ev app.VMEvent) bool {
 		(f.nodeID == "" || ev.NodeID == f.nodeID)
 }
 
-// handleVMEvents serves GET /v1/vms/events: VM lifecycle events ("exited",
-// "reaped") as SSE, each named after its type with the JSON VMEvent as data.
+// handleVMEvents serves GET /v1/vms/events: VM lifecycle events (app.VMEvent*)
+// as SSE, each named after its type with the JSON VMEvent as data.
 // Optional filters: ?owner=, ?vm_id= (ID or name), ?node_id=. With a peer
 // forwarder that can list and stream peers, a request that was not itself
 // forwarded also relays every peer's events, so one subscription sees the

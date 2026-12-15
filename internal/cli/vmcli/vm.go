@@ -32,6 +32,7 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newUpdateImageCmd(rt),
 		newEnvCmd(rt),
 		newRestartPolicyCmd(rt),
+		newHealthCheckCmd(rt),
 		newStopGraceCmd(rt),
 		newExecCmd(rt),
 	)
@@ -87,6 +88,7 @@ func newVMGetCmd(rt *Runtime) *cobra.Command {
 
 func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var params client.CreateVMParams
+	var health healthFlags
 	var idleTimeoutStr, maxDurationStr, stoppedTTLStr, stopGraceStr string
 	cmd := &cobra.Command{
 		Use:   "create <name>",
@@ -122,6 +124,11 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 				}
 				params.StopGraceSec = sec
 			}
+			check, err := health.check(cmd)
+			if err != nil {
+				return err
+			}
+			params.HealthCheck = check
 			vm, err := rt.client().CreateVM(cmd.Context(), params)
 			if err != nil {
 				return err
@@ -144,6 +151,8 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&stoppedTTLStr, "stopped-ttl", "", "Delete the VM this long after it stops (e.g. 10m)")
 	cmd.Flags().StringVar(&stopGraceStr, "stop-grace", "", "Time to exit after the stop signal before being killed (e.g. 5m; default 10s, max 1h)")
 	cmd.Flags().StringVar(&params.RestartPolicy, "restart-policy", "", "Restart policy")
+	cmd.Flags().IntVar(&params.RestartMaxTries, "restart-max-tries", 0, "Give up after this many restarts in a row under restart policy always (0 = never)")
+	health.register(cmd, "health-")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
 	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Allowlisted read-only host share names to attach")
@@ -305,13 +314,22 @@ func newUpdateImageCmd(rt *Runtime) *cobra.Command {
 }
 
 func newRestartPolicyCmd(rt *Runtime) *cobra.Command {
-	return &cobra.Command{
+	var maxTries int
+	cmd := &cobra.Command{
 		Use:   "restart-policy <vm> <policy> <strategy>",
 		Short: "Update VM restart policy",
-		Long:  "Policy: none, on-boot, always. Strategy: immediate, backoff, fixed.",
-		Args:  cobra.ExactArgs(3),
+		Long: `Policy: none, on-boot, always. Strategy: immediate, backoff, fixed.
+
+With --max-tries, policy always gives up after that many tries in a row to
+restart the VM. A VM that stays up for 10 minutes starts over, as does one that
+is started explicitly. 0 removes the limit. Without the flag it is unchanged.`,
+		Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vm, err := rt.client().UpdateRestartPolicy(cmd.Context(), args[0], args[1], args[2])
+			var limit *int
+			if cmd.Flags().Changed("max-tries") {
+				limit = &maxTries
+			}
+			vm, err := rt.client().UpdateRestartPolicyWithLimit(cmd.Context(), args[0], args[1], args[2], limit)
 			if err != nil {
 				return err
 			}
@@ -322,6 +340,8 @@ func newRestartPolicyCmd(rt *Runtime) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().IntVar(&maxTries, "max-tries", 0, "Give up after this many tries in a row (0 = never)")
+	return cmd
 }
 
 func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
@@ -338,6 +358,14 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 		fmt.Fprintf(w, "Root Size:\t%s\n", *vm.RootSize)
 	}
 	fmt.Fprintf(w, "Restart Policy:\t%s\n", vm.RestartPolicy)
+	if vm.RestartMaxTries > 0 {
+		tries := fmt.Sprintf("%d of %d", vm.RestartTries, vm.RestartMaxTries)
+		if vm.RestartGaveUp {
+			tries += " (gave up)"
+		}
+		fmt.Fprintf(w, "Restart Tries:\t%s\n", tries)
+	}
+	printHealth(w, vm)
 	fmt.Fprintf(w, "Stop Grace:\t%s\n", displayGrace(vm))
 	if vm.StoppedTTLSec > 0 {
 		fmt.Fprintf(w, "Stopped TTL:\t%s\n", time.Duration(vm.StoppedTTLSec)*time.Second)
