@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -115,6 +116,7 @@ type VMService struct {
 	healthMu       sync.Mutex
 	healthCtx      context.Context // nil until StartHealthMonitor
 	healthMonitors map[string]*healthMonitor
+	healthActive   atomic.Int64 // checks and health restarts in progress
 	healthProbe    func(ctx context.Context, vm *domain.VM, c *domain.HealthCheck) checkResult
 
 	clock     stopClock

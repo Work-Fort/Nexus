@@ -165,12 +165,16 @@ func (s *VMService) healthArmed(id string, m *healthMonitor) bool {
 }
 
 func (s *VMService) scheduleCheckLocked(id string, m *healthMonitor) {
-	m.cancelTimer = s.clock.after(time.Duration(m.check.IntervalSec)*time.Second, func() { go s.runCheck(id, m) })
+	m.cancelTimer = s.clock.after(time.Duration(m.check.IntervalSec)*time.Second, func() {
+		s.healthActive.Add(1)
+		go s.runCheck(id, m)
+	})
 }
 
 // runCheck carries out one check of VM id, acts on the result and schedules the
 // next check, so checks of one VM never overlap.
 func (s *VMService) runCheck(id string, m *healthMonitor) {
+	defer s.healthActive.Add(-1)
 	defer func() {
 		s.healthMu.Lock()
 		defer s.healthMu.Unlock()
@@ -320,7 +324,7 @@ func (s *VMService) recordCheck(vm *domain.VM, m *healthMonitor, res checkResult
 		}
 	}
 	if st.State != before.State {
-		s.healthStateChanged(vm, before.State, ended)
+		s.healthStateChanged(vm, ended)
 	}
 	if giveUp {
 		log.Error("vm still unhealthy, giving up on restarting it", "id", vm.ID, "name", vm.Name, "restarts", st.Restarts, "reason", res.detail)
@@ -331,14 +335,12 @@ func (s *VMService) recordCheck(vm *domain.VM, m *healthMonitor, res checkResult
 	}
 }
 
-func (s *VMService) healthStateChanged(vm *domain.VM, from domain.HealthState, at time.Time) {
+func (s *VMService) healthStateChanged(vm *domain.VM, at time.Time) {
 	st := vm.Health
 	switch st.State {
 	case domain.HealthStateHealthy:
 		log.Info("vm healthy", "id", vm.ID, "name", vm.Name)
-		if from == domain.HealthStateUnhealthy || from == domain.HealthStateError {
-			s.publishEvent(s.vmEvent(VMEventHealthy, vm, nil, "", at))
-		}
+		s.publishEvent(s.vmEvent(VMEventHealthy, vm, nil, "", at))
 	case domain.HealthStateUnhealthy:
 		log.Warn("vm unhealthy", "id", vm.ID, "name", vm.Name, "reason", st.LastFailure)
 		s.publishEvent(s.vmEvent(VMEventUnhealthy, vm, nil, st.LastFailure, at))
@@ -378,6 +380,7 @@ func (s *VMService) beginHealthRestart(m *healthMonitor, vm *domain.VM, reason s
 	s.publishEvent(s.vmEvent(VMEventHealthRestart, vm, nil, reason, s.clock.now()))
 	s.disarmHealth(vm.ID, m)
 	// Not m's context, which ended with m.
+	s.healthActive.Add(1)
 	go s.finishHealthRestart(s.monitorCtx(), vm.ID, st, p)
 }
 
@@ -390,6 +393,7 @@ func (s *VMService) monitorCtx() context.Context {
 // finishHealthRestart starts VM id once the stop st is over, unless p was
 // cancelled.
 func (s *VMService) finishHealthRestart(ctx context.Context, id string, st *vmStop, p *pendingRestart) {
+	defer s.healthActive.Add(-1)
 	<-st.done
 	if st.err == nil {
 		s.runRestart(ctx, id, p)
@@ -427,6 +431,7 @@ func (s *VMService) resumeHealthRestart(ctx context.Context, vm *domain.VM, st *
 	if st == nil {
 		s.scheduleRestart(ctx, vm.ID, p, false)
 	} else if s.claimRestart(ctx, vm.ID, p) {
+		s.healthActive.Add(1)
 		go s.finishHealthRestart(ctx, vm.ID, st, p)
 	}
 }

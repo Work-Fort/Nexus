@@ -16,7 +16,7 @@ const (
 	VMEventReaped = "reaped" // the reaper deleted the VM
 
 	VMEventUnhealthy     = "unhealthy"      // the health check reached a threshold
-	VMEventHealthy       = "healthy"        // healthy again
+	VMEventHealthy       = "healthy"        // the health check passed, for the first time since a start or again
 	VMEventHealthError   = "health_error"   // the health check could not be carried out
 	VMEventHealthRestart = "health_restart" // the VM is being restarted because it is unhealthy
 	VMEventGaveUp        = "gave_up"        // the VM is no longer restarted automatically
