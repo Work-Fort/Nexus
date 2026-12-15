@@ -1426,7 +1426,8 @@ void-button[data-action="priority"] {
    while there is no note. */
 void-toast-container.ls-notes {
   position: sticky;
-  top: var(--void-space-2);
+  top: calc(4rem + var(--void-space-2)); /* below the bar, which stays in sight as well */
+  z-index: var(--void-z-sticky);
   inset-inline: auto;
   bottom: auto;
   transform: none;

@@ -204,6 +204,11 @@ test("05 reprioritize", async ({ page }) => {
   await expectOrder(page, "R b4 R first base2 R a16 c16");
   await expect(button(pendingRow(page, "b4"), "priority")).toHaveText("20");
   await expect(page.locator("void-toast")).toContainText("b4 now has priority 20");
+  // on a page that is scrolled down the note stays in sight, below the bar
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const bar = (await page.locator("void-nav-bar").boundingBox())!;
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(bar.height);
+  expect((await page.locator("void-toast").boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height);
   await shot(page, "05b-reprioritized");
 
   // closing the dialog changes nothing
