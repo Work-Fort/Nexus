@@ -22,7 +22,7 @@ build() {
     _ver="${pkgver}-aur"
     LDFLAGS="-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}"
     # the scheduler's web page, embedded in nexus by -tags ui
-    (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "$srcdir/pnpm-store" && pnpm exec vite build)
+    (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "$srcdir/pnpm-store" && pnpm run build)
     go build -tags ui -trimpath -ldflags "${LDFLAGS}" -o "$srcdir/nexus"
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-netns" ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-cni-exec" ./cmd/nexus-cni-exec/

@@ -115,9 +115,19 @@ export function navigate(hash: string) {
   setRoute(next);
 }
 
+// notesInFlow keeps the strip of notes in the page's flow. Voidable shows its container as a
+// popover, which takes it out of the flow and lays it over the page's head. Only an open dialog
+// needs that: a note in the flow would be hidden behind it.
+export function notesInFlow(strip: HTMLElement) {
+  const raise = strip.showPopover;
+  strip.showPopover = () => {
+    if (document.querySelector("void-dialog[open]")) raise.call(strip);
+  };
+}
+
 export function toast(message: string, color: "success" | "error" | "info" = "info") {
   const container = customElements.get("void-toast-container") as any;
-  container?.show({ message, color, duration: color === "error" ? 10000 : 5000, dismissable: true });
+  container?.show({ description: message, color, duration: color === "error" ? 10000 : 5000, dismissable: true });
 }
 
 // waitOf finds the resource a job waits for in the queue state: the resource's name and since

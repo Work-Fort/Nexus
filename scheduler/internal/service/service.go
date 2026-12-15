@@ -949,8 +949,21 @@ func (s *Service) unhaltMessage(ctx context.Context, code string, halted bool) (
 	return what, nil
 }
 
-// Queue returns a snapshot of the queue and the runner.
+// Queue returns a snapshot of the queue and the runner. The current job is read from the
+// runner and the counts from the store, one after the other. A job that starts in between
+// would be neither pending nor current, and the queue would look empty and idle: the answer
+// is then put together again.
 func (s *Service) Queue(ctx context.Context) (*domain.QueueState, error) {
+	const attempts = 3
+	for i := 1; ; i++ {
+		q, err := s.readQueue(ctx)
+		if err != nil || i == attempts || q.CurrentJob == s.runner.snapshot().CurrentJob {
+			return q, err
+		}
+	}
+}
+
+func (s *Service) readQueue(ctx context.Context) (*domain.QueueState, error) {
 	// The counter is read before anything else: a change that happens while this answer
 	// is put together then leaves the answer with the older number, and whoever follows
 	// the queue asks again. Read last, a stale answer could carry the newest number and

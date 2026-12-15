@@ -3,15 +3,18 @@ import solid from "vite-plugin-solid";
 import { federation } from "@module-federation/vite";
 
 // The page is served by the daemon under /ui/ (standalone) and as a Module Federation remote
-// at /ui/remoteEntry.js (Scope host). During development, "mise run scheduler:dev:web" runs
-// Vite on :5173 and sends API calls to a daemon (NEXUS_SCHEDULER__URL, default the loopback one).
+// at /ui/remoteEntry.js (Scope host). These are two builds into one directory: "vite build" and
+// "vite build --mode remote". In one build the standalone page would load the federation's
+// runtime and the whole of every shared library before its own first line. During development,
+// "mise run scheduler:dev:web" runs Vite on :5173 and sends API calls to a daemon
+// (NEXUS_SCHEDULER__URL, default the loopback one).
 const daemon = process.env.NEXUS_SCHEDULER__URL ?? "http://127.0.0.1:8377";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: "./",
   plugins: [
     solid(),
-    federation({
+    mode === "remote" && federation({
       name: "nexus",
       filename: "remoteEntry.js",
       dts: false,
@@ -35,6 +38,11 @@ export default defineConfig({
       },
     }),
   ],
-  build: { target: "esnext", outDir: "dist", emptyOutDir: false },
+  build: {
+    target: "esnext",
+    outDir: "dist",
+    emptyOutDir: false,
+    rolldownOptions: mode === "remote" ? { input: "src/remote.tsx" } : {},
+  },
   server: { port: 5173, proxy: { "/v1": daemon } },
-});
+}));

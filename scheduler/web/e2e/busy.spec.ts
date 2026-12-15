@@ -23,6 +23,19 @@ async function embed(page: Page, route: string) {
 }
 const field = (page: Page, label: string) => page.locator("label.ls-form-field", { hasText: label }).locator("input, select");
 
+// The page for a host is a build of its own (vite build --mode remote): nothing else loads its styles.
+test("the remote brings its module and its own styles, not the standalone page's", async ({ page }) => {
+  const loaded: string[] = [];
+  page.on("response", (r) => void loaded.push(`${r.status()} ${new URL(r.url()).pathname}`));
+  await embed(page, "/states");
+  expect(await page.evaluate(() => Object.keys((window as any).nexusRemote).sort())).toEqual(expect.arrayContaining(["manifest", "mount", "unmount"]));
+  const styles = loaded.filter((l) => l.endsWith(".css"));
+  expect(styles).toEqual([expect.stringMatching(/^200 \/ui\/assets\/remote-[^/]+\.css$/)]);
+  expect(loaded.filter((l) => /\/ui\/(index\.html|assets\/index-)/.test(l))).toEqual([]);
+  // a rule of app.css is in force, so the sheet was applied and not only fetched
+  await expect(page.locator(".ls-notes")).toHaveCSS("position", "sticky");
+});
+
 test("a dialog marks the mounted element while it is open", async ({ page }) => {
   await page.route("**/v1/states?*", (r) => r.fulfill({ json: { states: [], total: 0 } }));
   await embed(page, "/states");

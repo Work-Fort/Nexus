@@ -1426,13 +1426,23 @@ void-button[data-action="priority"] {
    while there is no note. */
 void-toast-container.ls-notes {
   position: sticky;
-  top: var(--void-space-2);
+  top: calc(4rem + var(--void-space-2)); /* below the bar, which stays in sight as well */
+  z-index: var(--void-z-sticky);
   inset-inline: auto;
   bottom: auto;
   transform: none;
+  width: auto;
   align-items: flex-end;
   padding: var(--void-space-3) 0 0;
   margin-bottom: calc(-1 * var(--void-space-3));
+}
+
+/* raised above an open dialog (notesInFlow): in the corner of the window */
+void-toast-container.ls-notes:popover-open {
+  position: fixed;
+  inset: 0 0 auto auto;
+  padding: var(--void-space-4);
+  margin: 0;
 }
 
 void-toast-container.ls-notes:empty {

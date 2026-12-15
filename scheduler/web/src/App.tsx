@@ -1,7 +1,7 @@
 import { ErrorBoundary, For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
 import type {} from "@voidable/ui/types/solid";
 import { useTheme } from "./theme";
-import { follow, loadPeers, navigate, newBuild, online, ownBuild, peers, queue, queueError, readOnly, reloadNow, retryNow, route } from "./store";
+import { follow, loadPeers, navigate, newBuild, notesInFlow, online, ownBuild, peers, queue, queueError, readOnly, reloadNow, retryNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
 import { Machines } from "./Machines";
 import { ClusterVMs } from "./ClusterVMs";
@@ -144,7 +144,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
 
       <main class="ls-main">
         {/* Notes appear in a strip of their own above the page's head, so they cover nothing that is read. */}
-        <void-toast-container placement="top-right" class="ls-notes" />
+        <void-toast-container ref={notesInFlow} placement="inline" class="ls-notes" />
         <Show when={viewing !== ""}>
           <void-alert color={peers()?.allow_write ? "info" : "warning"} data-card="viewing-peer">
             <void-alert-description>
