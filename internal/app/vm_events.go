@@ -14,6 +14,12 @@ import (
 const (
 	VMEventExited = "exited" // the main process exited
 	VMEventReaped = "reaped" // the reaper deleted the VM
+
+	VMEventUnhealthy     = "unhealthy"      // the health check reached a threshold
+	VMEventHealthy       = "healthy"        // the health check passed, for the first time since a start or again
+	VMEventHealthError   = "health_error"   // the health check could not be carried out
+	VMEventHealthRestart = "health_restart" // the VM is being restarted because it is unhealthy
+	VMEventGaveUp        = "gave_up"        // the VM is no longer restarted automatically
 )
 
 // Reap reasons carried by reaped events.
@@ -21,6 +27,12 @@ const (
 	ReapReasonIdleTimeout = "idle_timeout"
 	ReapReasonMaxDuration = "max_duration"
 	ReapReasonStoppedTTL  = "stopped_ttl"
+)
+
+// Reasons carried by gave_up events.
+const (
+	GaveUpReasonHealth = "health" // still unhealthy after health_check.max_restarts
+	GaveUpReasonExits  = "exits"  // the main process kept exiting; see restart_max_tries
 )
 
 // VMEvent is a VM lifecycle event published on GET /v1/vms/events.

@@ -3,6 +3,7 @@ package sqlite_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -470,4 +471,66 @@ func TestStoreVMStopGraceAndDrain(t *testing.T) {
 	check("stopped", 0, nil, true)
 	must(t, s.SetDrain(ctx, vm.ID, nil, false))
 	check("hold cleared", 0, nil, false)
+}
+
+// The settings and what became of them round-trip, and survive an image update.
+func TestStoreVMHealthCheck(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	check := &domain.HealthCheck{Command: []string{"probe", "-q"}, FailureExitCodes: []int{1, 2}, IntervalSec: 5, MaxRestarts: 4}
+	vm := &domain.VM{
+		ID: "vm-health", Name: "health", Tags: []string{"blue"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: at,
+		HealthCheck: check, RestartMaxTries: 7,
+	}
+	must(s.Create(ctx, vm))
+	want := domain.VM{HealthCheck: check, RestartMaxTries: 7}
+	verify := func(step string) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		must(err)
+		all, err := s.List(ctx, domain.VMFilter{})
+		must(err)
+		tagged, err := s.List(ctx, domain.VMFilter{Tags: []string{"blue"}})
+		must(err)
+		if len(all) != 1 || len(tagged) != 1 {
+			t.Fatalf("%s: listed %d and %d VMs", step, len(all), len(tagged))
+		}
+		for _, v := range []*domain.VM{got, all[0], tagged[0]} {
+			have := domain.VM{HealthCheck: v.HealthCheck, Health: v.Health,
+				RestartMaxTries: v.RestartMaxTries, RestartTries: v.RestartTries, RestartGaveUp: v.RestartGaveUp}
+			if !reflect.DeepEqual(have, want) {
+				t.Fatalf("%s:\n got %+v\nwant %+v", step, have, want)
+			}
+		}
+	}
+	verify("created")
+	want.Health = domain.HealthStatus{State: domain.HealthStateUnhealthy, Restarts: 3, GaveUp: true,
+		LastFailure: "exit code 1", LastFailureAt: at, Restarting: true}
+	must(s.SetHealthStatus(ctx, vm.ID, want.Health))
+	want.RestartTries, want.RestartGaveUp = 7, true
+	must(s.SetRestartTries(ctx, vm.ID, 7, true))
+	verify("status set")
+	must(s.UpdateImage(ctx, vm.ID, "alpine:edge"))
+	must(s.UpdateState(ctx, vm.ID, domain.VMStateRunning, at))
+	verify("image updated")
+	want.RestartMaxTries, want.RestartTries, want.RestartGaveUp = 2, 0, false
+	must(s.UpdateRestartMaxTries(ctx, vm.ID, 2))
+	verify("limit changed")
+	want.HealthCheck = &domain.HealthCheck{HTTP: &domain.HTTPHealthCheck{Port: 80, Path: "/"}}
+	must(s.UpdateHealthCheck(ctx, vm.ID, want.HealthCheck))
+	if got, err := s.Get(ctx, vm.ID); err != nil || !reflect.DeepEqual(got.HealthCheck, want.HealthCheck) {
+		t.Fatalf("check replaced: %+v, %v", got, err)
+	}
+	must(s.SetHealthStatus(ctx, vm.ID, domain.HealthStatus{}))
+	want.HealthCheck, want.Health = nil, domain.HealthStatus{}
+	must(s.UpdateHealthCheck(ctx, vm.ID, nil))
+	verify("check removed")
 }

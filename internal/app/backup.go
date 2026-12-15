@@ -31,20 +31,22 @@ type ExportManifest struct {
 }
 
 type ManifestVM struct {
-	Name            string            `json:"name"`
-	Tags            []string          `json:"tags,omitempty"`
-	Image           string            `json:"image"`
-	Runtime         string            `json:"runtime"`
-	RootSize        string            `json:"root_size,omitempty"`
-	Shell           string            `json:"shell,omitempty"`
-	Init            bool              `json:"init,omitempty"`
-	NetworkID       string            `json:"network_id,omitempty"`
-	Env             map[string]string `json:"env,omitempty"`
-	Shares          []string          `json:"shares,omitempty"`
-	RestartPolicy   string            `json:"restart_policy,omitempty"`
-	RestartStrategy string            `json:"restart_strategy,omitempty"`
-	StopGraceSec    int               `json:"stop_grace_sec,omitempty"`
-	DNS             *ManifestDNS      `json:"dns,omitempty"`
+	Name            string              `json:"name"`
+	Tags            []string            `json:"tags,omitempty"`
+	Image           string              `json:"image"`
+	Runtime         string              `json:"runtime"`
+	RootSize        string              `json:"root_size,omitempty"`
+	Shell           string              `json:"shell,omitempty"`
+	Init            bool                `json:"init,omitempty"`
+	NetworkID       string              `json:"network_id,omitempty"`
+	Env             map[string]string   `json:"env,omitempty"`
+	Shares          []string            `json:"shares,omitempty"`
+	RestartPolicy   string              `json:"restart_policy,omitempty"`
+	RestartStrategy string              `json:"restart_strategy,omitempty"`
+	StopGraceSec    int                 `json:"stop_grace_sec,omitempty"`
+	RestartMaxTries int                 `json:"restart_max_tries,omitempty"`
+	HealthCheck     *domain.HealthCheck `json:"health_check,omitempty"`
+	DNS             *ManifestDNS        `json:"dns,omitempty"`
 }
 
 type ManifestDNS struct {
@@ -77,6 +79,16 @@ func (m *ExportManifest) Validate() error {
 	}
 	if m.VM.Image == "" {
 		return fmt.Errorf("manifest: vm.image is required")
+	}
+	if m.VM.HealthCheck != nil {
+		check, err := m.VM.HealthCheck.Normalize()
+		if err != nil {
+			return err
+		}
+		m.VM.HealthCheck = check
+	}
+	if err := domain.ValidateRestartMaxTries(m.VM.RestartMaxTries); err != nil {
+		return err
 	}
 	return domain.ValidateStopGraceSec(m.VM.StopGraceSec)
 }
@@ -111,6 +123,8 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 			RestartPolicy:   string(vm.RestartPolicy),
 			RestartStrategy: string(vm.RestartStrategy),
 			StopGraceSec:    vm.StopGraceSec,
+			RestartMaxTries: vm.RestartMaxTries,
+			HealthCheck:     vm.HealthCheck,
 		},
 	}
 	if vm.RootSize > 0 {
@@ -416,6 +430,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		RestartPolicy:   restartPolicy,
 		RestartStrategy: restartStrategy,
 		StopGraceSec:    manifest.VM.StopGraceSec,
+		RestartMaxTries: manifest.VM.RestartMaxTries,
+		HealthCheck:     manifest.VM.HealthCheck,
 		CreatedAt:       time.Now().UTC(),
 	}
 	vm.IdleTimeoutSec, vm.MaxDurationSec = clampTimeouts(limits, 0, 0)

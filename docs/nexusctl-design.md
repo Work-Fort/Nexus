@@ -33,11 +33,13 @@ Two binaries, one module:
 nexusctl
 ├── vm list [--role=<role>] [--json]
 ├── vm get <id>
-├── vm create <name> --role=<role> [--image=...] [--root-size=...] [--restart-policy=...] [--stop-grace=<duration>]
+├── vm create <name> --role=<role> [--image=...] [--root-size=...] [--restart-policy=...] [--stop-grace=<duration>] [--health-http=<port/path>] [--restart-max-tries=<n>]
 ├── vm delete <id>
 ├── vm start <id>
 ├── vm stop <id> [--grace=<duration>] [--async]
 ├── vm stop-grace <id> <duration>
+├── vm restart-policy <id> <policy> <strategy> [--max-tries=<n>]
+├── vm health-check <id> (--http=<port/path> | --cmd=<arg>... | --off) [--interval=<duration>] [--max-restarts=<n>] ...
 ├── vm export <id> [--include-devices] -o <file>
 ├── vm import <file> [--strict-devices]
 ├── exec <vm> [--stream] -- <cmd...>
@@ -62,6 +64,8 @@ err = c.StartVM(ctx, "my-vm")
 err = c.StopVM(ctx, "my-vm")
 err = c.StopVMWithOptions(ctx, "my-vm", client.StopVMOptions{GraceSec: &sec, Async: true})
 vm, err = c.UpdateStopGrace(ctx, "my-vm", 300)
+vm, err = c.UpdateRestartPolicyWithLimit(ctx, "my-vm", "always", "backoff", &maxTries)
+vm, err = c.UpdateHealthCheck(ctx, "my-vm", &client.HealthCheck{HTTP: &client.HTTPHealthCheck{Port: 8080, Path: "/livez"}}) // nil removes it
 result, err := c.ExecVM(ctx, "my-vm", []string{"ls"})
 err = c.ExportVM(ctx, "my-vm", includeDevices, outputWriter)
 importResult, err := c.ImportVM(ctx, archiveReader, strictDevices)

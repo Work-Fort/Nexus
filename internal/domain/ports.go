@@ -18,6 +18,12 @@ type VMStore interface {
 	UpdateState(ctx context.Context, id string, state VMState, now time.Time) error
 	UpdateRootSize(ctx context.Context, id string, rootSize int64) error
 	UpdateRestartPolicy(ctx context.Context, id string, policy RestartPolicy, strategy RestartStrategy) error
+	// UpdateRestartMaxTries sets the limit and clears the tries counted so far.
+	UpdateRestartMaxTries(ctx context.Context, id string, maxTries int) error
+	SetRestartTries(ctx context.Context, id string, tries int, gaveUp bool) error
+	// UpdateHealthCheck sets the VM's health check; nil removes it.
+	UpdateHealthCheck(ctx context.Context, id string, check *HealthCheck) error
+	SetHealthStatus(ctx context.Context, id string, status HealthStatus) error
 	UpdateShell(ctx context.Context, id, shell string) error
 	UpdateNetwork(ctx context.Context, id, ip, gateway, netnsPath string) error
 	UpdateEnv(ctx context.Context, id string, env map[string]string) error

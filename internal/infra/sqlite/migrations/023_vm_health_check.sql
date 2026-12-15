@@ -1,0 +1,13 @@
+-- +goose Up
+ALTER TABLE vms ADD COLUMN health_check TEXT NOT NULL DEFAULT '';
+ALTER TABLE vms ADD COLUMN health_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE vms ADD COLUMN restart_max_tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vms ADD COLUMN restart_tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vms ADD COLUMN restart_gave_up INTEGER NOT NULL DEFAULT 0;
+
+-- +goose Down
+ALTER TABLE vms DROP COLUMN restart_gave_up;
+ALTER TABLE vms DROP COLUMN restart_tries;
+ALTER TABLE vms DROP COLUMN restart_max_tries;
+ALTER TABLE vms DROP COLUMN health_status;
+ALTER TABLE vms DROP COLUMN health_check;

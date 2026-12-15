@@ -101,6 +101,9 @@ func New(version string) *Metrics {
 	return m
 }
 
+// Register adds a collector of the embedding program to /metrics.
+func (m *Metrics) Register(c prometheus.Collector) error { return m.reg.Register(c) }
+
 // id returns s when it is id-like (the rule the span reader uses), else the fallback.
 func id(s, fallback string) string {
 	if domain.IDLike(s) {

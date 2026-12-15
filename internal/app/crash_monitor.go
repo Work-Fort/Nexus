@@ -23,6 +23,9 @@ const (
 	// restartTimeout bounds one restart attempt, which holds the VM's
 	// start/stop lock.
 	restartTimeout = 5 * time.Minute
+	// restartTriesReset is how long a VM has to stay up before its earlier tries
+	// no longer count towards its restart_max_tries.
+	restartTriesReset = 10 * time.Minute
 )
 
 // vmExit is one exit event of a VM's main process.
@@ -33,8 +36,7 @@ type vmExit struct {
 
 // backoffState tracks per-VM restart backoff.
 type backoffState struct {
-	startedAt time.Time     // last successful start; zero until there is one
-	delay     time.Duration // delay of the next restart
+	delay time.Duration // delay of the next restart
 }
 
 // pendingRestart is a restart waiting out its delay. Its fields are not
@@ -45,7 +47,10 @@ type pendingRestart struct {
 	// recorded is set when the store has the VM as stopped, so any other
 	// state means that something else changed it.
 	recorded bool
-	cancel   func()
+	// health is set when the VM was stopped because it was unhealthy. It is then
+	// started again whatever its restart policy.
+	health bool
+	cancel func()
 }
 
 // StartCrashMonitor runs the crash monitoring loop in a goroutine. It
@@ -145,8 +150,32 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 	if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold {
 		return
 	}
-	s.noteExited(id, ev.at)
+	if up := s.noteExited(id, ev.at); up >= restartTriesReset {
+		vm.RestartTries = 0
+	}
+	if !s.takeTry(ctx, vm) {
+		return
+	}
 	s.scheduleRestart(ctx, id, &pendingRestart{strategy: vm.RestartStrategy, exitCode: ev.code, recorded: recorded}, false)
+}
+
+// takeTry counts a try to restart vm. It reports false, and marks vm as given
+// up on, if vm has a limit and reached it. The caller holds the VM's lock.
+func (s *VMService) takeTry(ctx context.Context, vm *domain.VM) bool {
+	if vm.RestartMaxTries == 0 {
+		return true
+	}
+	if vm.RestartTries < vm.RestartMaxTries {
+		vm.RestartTries++
+	} else {
+		vm.RestartGaveUp = true
+		log.Error("vm keeps exiting, giving up on restarting it", "id", vm.ID, "name", vm.Name, "tries", vm.RestartTries)
+		s.publishEvent(s.vmEvent(VMEventGaveUp, vm, vm.LastExitCode, GaveUpReasonExits, time.Now()))
+	}
+	if err := s.store.SetRestartTries(ctx, vm.ID, vm.RestartTries, vm.RestartGaveUp); err != nil {
+		log.Error("crash monitor: store tries", "id", vm.ID, "err", err)
+	}
+	return !vm.RestartGaveUp
 }
 
 // scheduleRestart restarts VM id once its strategy's delay has passed,
@@ -194,30 +223,75 @@ func (s *VMService) restartDelayLocked(id string, strategy domain.RestartStrateg
 func (s *VMService) noteStarted(id string) {
 	s.restartsMu.Lock()
 	defer s.restartsMu.Unlock()
-	if b := s.backoffs[id]; b != nil {
-		b.startedAt = s.clock.now()
-	}
+	s.startedAt[id] = s.clock.now()
 }
 
-// noteExited resets the backoff of VM id if it had been up long enough at the
-// time it exited.
-func (s *VMService) noteExited(id string, at time.Time) {
+// noteExited returns how long VM id had been up at the time it exited, 0 if
+// unknown, and resets its backoff if that was long enough.
+func (s *VMService) noteExited(id string, at time.Time) time.Duration {
 	s.restartsMu.Lock()
 	defer s.restartsMu.Unlock()
-	if b := s.backoffs[id]; b != nil && !b.startedAt.IsZero() && at.Sub(b.startedAt) >= backoffReset {
+	started, ok := s.startedAt[id]
+	if !ok {
+		return 0
+	}
+	up := at.Sub(started)
+	if up >= backoffReset {
 		delete(s.backoffs, id)
 	}
+	return up
+}
+
+// countRestart counts an automatic restart of VM id for the metrics.
+func (s *VMService) countRestart(id string, health bool) {
+	s.restartsMu.Lock()
+	defer s.restartsMu.Unlock()
+	c := s.restartCounts[id]
+	if health {
+		c.Health++
+	} else {
+		c.Exit++
+	}
+	s.restartCounts[id] = c
+}
+
+// claimRestart registers p as the pending restart of VM id without scheduling
+// it. It reports false if there is one already or the daemon is shutting down.
+func (s *VMService) claimRestart(ctx context.Context, id string, p *pendingRestart) bool {
+	s.restartsMu.Lock()
+	defer s.restartsMu.Unlock()
+	if s.restartsClosed || ctx.Err() != nil || s.restartsPending[id] != nil {
+		return false
+	}
+	s.restartsPending[id] = p
+	return true
+}
+
+// dropRestart removes p if it is still the pending restart of VM id, and
+// reports whether it was.
+func (s *VMService) dropRestart(id string, p *pendingRestart) bool {
+	s.restartsMu.Lock()
+	defer s.restartsMu.Unlock()
+	if s.restartsPending[id] != p {
+		return false
+	}
+	delete(s.restartsPending, id)
+	return true
 }
 
 // cancelRestart drops the pending restart of VM id. The caller holds the VM's
 // lock, so no attempt is running.
 func (s *VMService) cancelRestart(id string) {
 	s.restartsMu.Lock()
-	defer s.restartsMu.Unlock()
-	if p := s.restartsPending[id]; p != nil {
+	p := s.restartsPending[id]
+	if p != nil {
 		p.cancel()
 		delete(s.restartsPending, id)
 		log.Info("pending restart cancelled", "id", id)
+	}
+	s.restartsMu.Unlock()
+	if p != nil && p.health {
+		s.endHealthRestart(id)
 	}
 }
 
@@ -226,6 +300,8 @@ func (s *VMService) forgetRestarts(id string) {
 	s.cancelRestart(id)
 	s.restartsMu.Lock()
 	delete(s.backoffs, id)
+	delete(s.startedAt, id)
+	delete(s.restartCounts, id)
 	s.restartsMu.Unlock()
 }
 
@@ -269,6 +345,12 @@ func (s *VMService) runRestart(ctx context.Context, id string, p *pendingRestart
 	next := *p
 	if err := s.restartVM(rctx, id, &next); err != nil {
 		log.Error("crash monitor: restart failed", "id", id, "strategy", next.strategy, "err", err)
+		if vm, gerr := s.store.Get(rctx, id); gerr == nil && !s.takeTry(rctx, vm) {
+			if next.health {
+				s.endHealthRestart(id)
+			}
+			return
+		}
 		s.scheduleRestart(ctx, id, &next, true)
 	}
 }
@@ -285,9 +367,12 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 	if err != nil {
 		return fmt.Errorf("load vm: %w", err)
 	}
-	if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold || vm.DrainDeadline != nil ||
+	if (vm.RestartPolicy != domain.RestartPolicyAlways && !p.health) || vm.StopHold || vm.DrainDeadline != nil ||
 		(p.recorded && vm.State != domain.VMStateStopped) || s.isStopping(id) {
 		log.Info("vm no longer to be restarted", "id", id, "name", vm.Name, "policy", vm.RestartPolicy, "state", vm.State)
+		if p.health {
+			s.endHealthRestart(id)
+		}
 		return nil
 	}
 	p.strategy = vm.RestartStrategy
@@ -301,6 +386,19 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 	}
 	s.noteStarted(id)
 	vm.State = domain.VMStateRunning
+	if p.health {
+		if err := s.store.ClearExit(ctx, id); err != nil {
+			log.Warn("health restart: clear exit metadata", "id", id, "err", err)
+		}
+		vm.LastExitCode, vm.ExitReason = nil, ""
+	} else {
+		s.countRestart(id, false)
+	}
+	if vm.HealthCheck != nil || vm.Health.Restarting {
+		vm.Health.State, vm.Health.Restarting = "", false
+		s.storeHealth(id, vm.Health)
+	}
+	s.armHealth(vm)
 	s.touchActivity(id)
 	s.syncVM(ctx, vm)
 	log.Info("vm restarted", "id", id, "name", vm.Name, "exit_code", p.exitCode, "strategy", vm.RestartStrategy)

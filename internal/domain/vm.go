@@ -164,10 +164,18 @@ type VM struct {
 	DrainDeadline *time.Time
 	// StopHold keeps the VM stopped, whatever its restart policy, until it is
 	// started explicitly. An async stop (a drain) sets it.
-	StopHold  bool
-	CreatedAt time.Time
-	StartedAt *time.Time
-	StoppedAt *time.Time
+	StopHold bool
+	// HealthCheck is the VM's health check, nil = none.
+	HealthCheck *HealthCheck
+	Health      HealthStatus
+	// RestartMaxTries limits the tries in a row to restart the VM after its main
+	// process exited, under restart policy always; 0 = no limit.
+	RestartMaxTries int
+	RestartTries    int  // tries so far; only counted with a limit
+	RestartGaveUp   bool // the limit was reached; cleared by an explicit start
+	CreatedAt       time.Time
+	StartedAt       *time.Time
+	StoppedAt       *time.Time
 }
 
 // DefaultStopGrace is how long a VM has to exit after its stop signal when
@@ -217,6 +225,8 @@ type CreateVMParams struct {
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
+	RestartMaxTries int               // limit on restarts in a row after an exit; 0 = none
+	HealthCheck     *HealthCheck      // optional
 	Init            bool              // opt-in init injection
 	TemplateName    string            // optional explicit template, empty = auto-detect
 	Env             map[string]string // user-settable environment variables

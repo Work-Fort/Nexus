@@ -23,13 +23,13 @@ type Heartbeat struct {
 
 // VMEvent is a VM lifecycle event from GET /v1/vms/events.
 type VMEvent struct {
-	Type      string `json:"type"` // exited or reaped
+	Type      string `json:"type"` // exited, reaped, healthy, unhealthy, health_error, health_restart or gave_up
 	VMID      string `json:"vm_id"`
 	VMName    string `json:"vm_name"`
 	NodeID    string `json:"node_id"`
 	Owner     string `json:"owner"`
 	ExitCode  *int   `json:"exit_code,omitempty"`
-	Reason    string `json:"reason"` // exited, crashed, idle_timeout, max_duration, stopped_ttl
+	Reason    string `json:"reason"` // exited, crashed, idle_timeout, max_duration, stopped_ttl; what the health check found; or for gave_up: health, exits
 	Timestamp string `json:"timestamp"`
 }
 

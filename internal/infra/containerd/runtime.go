@@ -840,6 +840,9 @@ func (r *Runtime) Exec(ctx context.Context, id string, cmd []string) (*domain.Ex
 	}, nil
 }
 
+// execCleanupTimeout bounds killing and deleting an exec process.
+const execCleanupTimeout = 10 * time.Second
+
 // ExecStream runs a command inside the running container's task and streams
 // output to the provided writers. Returns the exit code when the process exits.
 func (r *Runtime) ExecStream(ctx context.Context, id string, cmd []string, stdout, stderr io.Writer) (int, error) {
@@ -871,33 +874,45 @@ func (r *Runtime) ExecStream(ctx context.Context, id string, cmd []string, stdou
 		return -1, fmt.Errorf("exec in %s: %w", id, err)
 	}
 
+	// remove deletes the process. With kill set it may still run, even if Start
+	// failed, because ctx can end while it is being started.
+	remove := func(kill bool) {
+		cleanupCtx, cancel := context.WithTimeout(namespaces.WithNamespace(context.Background(), r.namespace), execCleanupTimeout)
+		defer cancel()
+		if kill {
+			proc.Kill(cleanupCtx, syscall.SIGKILL) //nolint:errcheck // best-effort kill
+		}
+		if ioHandle := proc.IO(); ioHandle != nil {
+			ioHandle.Wait()
+		}
+		proc.Delete(cleanupCtx, client.WithProcessKill) //nolint:errcheck // best-effort cleanup
+	}
+
 	if err := proc.Start(ctx); err != nil {
+		remove(true)
 		return -1, fmt.Errorf("start exec %s: %w", id, err)
 	}
 
 	ch, err := proc.Wait(ctx)
 	if err != nil {
+		remove(true)
 		return -1, fmt.Errorf("wait exec %s: %w", id, err)
 	}
 
-	cleanupCtx := namespaces.WithNamespace(context.Background(), r.namespace)
 	select {
 	case status := <-ch:
-		if ioHandle := proc.IO(); ioHandle != nil {
-			ioHandle.Wait()
+		code, _, err := status.Result()
+		if err != nil { // the wait failed, also when ctx ended: there is no exit code
+			remove(true)
+			if ctx.Err() != nil {
+				return -1, ctx.Err()
+			}
+			return -1, fmt.Errorf("wait exec %s: %w", id, err)
 		}
-		proc.Delete(cleanupCtx, client.WithProcessKill) //nolint:errcheck // best-effort cleanup
-		return int(status.ExitCode()), nil
+		remove(false)
+		return int(code), nil
 	case <-ctx.Done():
-		proc.Kill(cleanupCtx, syscall.SIGKILL) //nolint:errcheck // best-effort kill on cancel
-		select {
-		case <-ch:
-		case <-time.After(5 * time.Second):
-		}
-		if ioHandle := proc.IO(); ioHandle != nil {
-			ioHandle.Wait()
-		}
-		proc.Delete(cleanupCtx, client.WithProcessKill) //nolint:errcheck // best-effort cleanup
+		remove(true)
 		return -1, ctx.Err()
 	}
 }

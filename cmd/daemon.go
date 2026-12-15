@@ -31,6 +31,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
+	"github.com/Work-Fort/Nexus/internal/infra/vmmetrics"
 	"github.com/Work-Fort/Nexus/internal/infra/vpn"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
@@ -38,6 +39,7 @@ import (
 	"github.com/Work-Fort/Scope/go/frontend"
 	"github.com/charmbracelet/log"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 )
 
@@ -109,6 +111,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
 			},
+			ExtraMetrics: []prometheus.Collector{vmmetrics.New(vmRT.svc)},
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
@@ -512,6 +515,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	svc.StartCrashMonitor(monitorCtx)
+	svc.StartHealthMonitor(monitorCtx)
 	svc.StartReaper(monitorCtx, 30*time.Second)
 	h.monitorCancel = monitorCancel
 	h.cleanups = append(h.cleanups, monitorCancel)

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -107,13 +108,22 @@ type VMService struct {
 	restartsRunning map[string]chan struct{} // closed when the attempt is over
 	restartsClosed  bool                     // the daemon is shutting down
 	backoffs        map[string]*backoffState
+	startedAt       map[string]time.Time // last successful start
+	restartCounts   map[string]RestartCounts
 	restartsCtx     context.Context    // ends when shutdown abandons the running restarts
 	restartsCancel  context.CancelFunc // cancels restartsCtx
-	clock           stopClock
-	vmLocksMu       sync.Mutex
-	vmLocks         map[string]*vmLock
-	envMu           sync.Mutex
-	expandMu        sync.Mutex // serializes root size expansions
+	// healthMu guards healthCtx, healthMonitors and their timers.
+	healthMu       sync.Mutex
+	healthCtx      context.Context // nil until StartHealthMonitor
+	healthMonitors map[string]*healthMonitor
+	healthActive   atomic.Int64 // checks and health restarts in progress
+	healthProbe    func(ctx context.Context, vm *domain.VM, c *domain.HealthCheck) checkResult
+
+	clock     stopClock
+	vmLocksMu sync.Mutex
+	vmLocks   map[string]*vmLock
+	envMu     sync.Mutex
+	expandMu  sync.Mutex // serializes root size expansions
 	// quotaMu serializes policy quota checks with the reservations and writes
 	// they admit. It guards reserved.
 	quotaMu  sync.Mutex
@@ -137,6 +147,20 @@ func (s *VMService) currentPolicy() *auth.PolicyEngine {
 	return fn()
 }
 
+// RestartCounts are the automatic restarts of a VM since the daemon started.
+type RestartCounts struct {
+	Exit   uint64 // because its main process exited
+	Health uint64 // because it was unhealthy
+}
+
+// VMRestartCounts returns the automatic restarts of VM id since the daemon
+// started.
+func (s *VMService) VMRestartCounts(id string) RestartCounts {
+	s.restartsMu.Lock()
+	defer s.restartsMu.Unlock()
+	return s.restartCounts[id]
+}
+
 // NewVMService creates a VMService with the given ports and config.
 func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.Network, opts ...func(*VMService)) *VMService {
 	svc := &VMService{
@@ -152,6 +176,9 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		restartsPending: make(map[string]*pendingRestart),
 		restartsRunning: make(map[string]chan struct{}),
 		backoffs:        make(map[string]*backoffState),
+		startedAt:       make(map[string]time.Time),
+		restartCounts:   make(map[string]RestartCounts),
+		healthMonitors:  make(map[string]*healthMonitor),
 		clock:           realStopClock(),
 		vmLocks:         make(map[string]*vmLock),
 		config: VMServiceConfig{
@@ -159,6 +186,7 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 			DefaultRuntime: "io.containerd.runc.v2",
 		},
 	}
+	svc.healthProbe = svc.probeHealth
 	svc.stopsCtx, svc.stopsCancel = context.WithCancel(context.Background())
 	svc.restartsCtx, svc.restartsCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
@@ -381,6 +409,16 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateStopGraceSec(params.StopGraceSec); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateRestartMaxTries(params.RestartMaxTries); err != nil {
+		return nil, err
+	}
+	if params.HealthCheck != nil {
+		check, err := params.HealthCheck.Normalize()
+		if err != nil {
+			return nil, err
+		}
+		params.HealthCheck = check
+	}
 
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
@@ -439,6 +477,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Shell:           params.Shell,
 		RestartPolicy:   params.RestartPolicy,
 		RestartStrategy: params.RestartStrategy,
+		RestartMaxTries: params.RestartMaxTries,
+		HealthCheck:     params.HealthCheck,
 		CreatedAt:       time.Now().UTC(),
 	}
 
@@ -592,7 +632,8 @@ func (s *VMService) ListVMs(ctx context.Context, filter domain.VMFilter) ([]*dom
 
 // StartVM starts a created or stopped VM and clears its stop hold. A VM that is
 // draining is still running, so starting it is a conflict. A successful start
-// cancels a pending crash restart; a failed one leaves it to try again.
+// cancels a pending restart and forgets the automatic restarts so far; a failed
+// one leaves a pending restart to try again.
 func (s *VMService) StartVM(ctx context.Context, ref string) error {
 	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
@@ -637,6 +678,17 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		vm.LastExitCode, vm.ExitReason = nil, ""
 	}
 	vm.State = domain.VMStateRunning
+	if vm.Health != (domain.HealthStatus{}) {
+		vm.Health = domain.HealthStatus{}
+		s.storeHealth(vm.ID, vm.Health)
+	}
+	if vm.RestartTries != 0 || vm.RestartGaveUp {
+		if err := s.store.SetRestartTries(ctx, vm.ID, 0, false); err != nil {
+			log.Warn("start: reset restart tries", "id", vm.ID, "err", err)
+		}
+		vm.RestartTries, vm.RestartGaveUp = 0, false
+	}
+	s.armHealth(vm)
 	s.touchActivity(vm.ID)
 	s.syncVM(ctx, vm)
 
@@ -1011,6 +1063,18 @@ func (s *VMService) UpdateShell(ctx context.Context, ref, shell string) (*domain
 
 // UpdateRestartPolicy changes the restart policy and strategy for a VM.
 func (s *VMService) UpdateRestartPolicy(ctx context.Context, ref string, policy domain.RestartPolicy, strategy domain.RestartStrategy) (*domain.VM, error) {
+	return s.UpdateRestartPolicyWithLimit(ctx, ref, policy, strategy, nil)
+}
+
+// UpdateRestartPolicyWithLimit is UpdateRestartPolicy that also sets the limit on
+// restarts in a row (0 = none) and begins to count anew. A nil maxTries leaves
+// both alone.
+func (s *VMService) UpdateRestartPolicyWithLimit(ctx context.Context, ref string, policy domain.RestartPolicy, strategy domain.RestartStrategy, maxTries *int) (*domain.VM, error) {
+	if maxTries != nil {
+		if err := domain.ValidateRestartMaxTries(*maxTries); err != nil {
+			return nil, err
+		}
+	}
 	if !domain.ValidRestartPolicy(policy) {
 		return nil, fmt.Errorf("invalid restart_policy %q: %w", policy, domain.ErrValidation)
 	}
@@ -1025,6 +1089,19 @@ func (s *VMService) UpdateRestartPolicy(ctx context.Context, ref string, policy 
 
 	if err := s.store.UpdateRestartPolicy(ctx, vm.ID, policy, strategy); err != nil {
 		return nil, fmt.Errorf("store update restart policy: %w", err)
+	}
+
+	if maxTries != nil {
+		// The crash monitor counts tries under the lock.
+		unlock, err := s.lockVM(ctx, vm.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if err := s.store.UpdateRestartMaxTries(ctx, vm.ID, *maxTries); err != nil {
+			return nil, fmt.Errorf("store update restart max tries: %w", err)
+		}
+		vm.RestartMaxTries, vm.RestartTries, vm.RestartGaveUp = *maxTries, 0, false
 	}
 
 	vm.RestartPolicy = policy

@@ -17,7 +17,8 @@ import (
 //   - reconnects VMs whose containerd tasks survived a daemon restart
 //   - resumes draining VMs: a live task gets the rest of its grace period, a
 //     gone one is recorded as stopped
-//   - VMs held stopped by a drain are not started, whatever their policy
+//   - finishes a health restart that was cut short: the VM is started again
+//   - VMs held stopped by a drain, or given up on after too many exits, are not started, whatever their policy
 //   - policy=none + stale state=running (no live task) → mark as stopped
 //   - policy=on-boot or always (no live task) → restart cleanly
 func (s *VMService) RestoreVMs(ctx context.Context) {
@@ -93,6 +94,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				}
 			}
 			s.touchActivity(vm.ID)
+			s.noteStarted(vm.ID) // up since now at the latest
 			if vm.State != domain.VMStateRunning {
 				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
 					log.Error("reconnect: update state", "id", vm.ID, "err", err)
@@ -110,8 +112,13 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				s.syncVM(ctx, vm)
 			}
 			if vm.DrainDeadline != nil {
-				s.runStop(vm, *vm.DrainDeadline, vm.StopHold, true)
+				st := s.runStop(vm, *vm.DrainDeadline, vm.StopHold, true)
 				log.Info("resumed draining vm", "id", vm.ID, "name", vm.Name, "deadline", *vm.DrainDeadline)
+				if vm.Health.Restarting && !vm.StopHold && st != nil {
+					s.resumeHealthRestart(ctx, vm, st)
+				}
+			} else if vm.Health.Restarting {
+				s.endHealthRestart(vm.ID) // it never got as far as the stop
 			}
 			reconnected++
 			log.Info("reconnected running vm", "id", vm.ID, "name", vm.Name)
@@ -135,7 +142,24 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			log.Info("vm finished draining", "id", vm.ID, "name", vm.Name)
 		}
 
+		if vm.Health.Restarting && !vm.StopHold {
+			if vm.State == domain.VMStateRunning {
+				now := time.Now().UTC()
+				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, now); err != nil {
+					log.Error("restore: mark stopped", "id", vm.ID, "err", err)
+					continue
+				}
+				vm.State, vm.StoppedAt = domain.VMStateStopped, &now
+			}
+			s.resumeHealthRestart(ctx, vm, nil)
+			continue
+		}
+
 		policy := vm.RestartPolicy
+		if policy == domain.RestartPolicyAlways && vm.RestartGaveUp {
+			log.Info("vm given up on, not starting it", "id", vm.ID, "name", vm.Name, "tries", vm.RestartTries)
+			policy = domain.RestartPolicyNone
+		}
 		if vm.StopHold {
 			if policy != domain.RestartPolicyNone {
 				log.Info("vm held stopped after a drain, not starting it", "id", vm.ID, "name", vm.Name, "policy", policy)
@@ -167,6 +191,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				continue
 			}
 			vm.State = domain.VMStateRunning
+			s.noteStarted(vm.ID)
 			s.syncVM(ctx, vm)
 			restored++
 			log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)
@@ -301,7 +326,7 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM, skipI
 // Shutdown either leaves running VMs detached across daemon restarts (when
 // DetachOnShutdown is set) or gracefully stops all running VMs, allowing each at
 // most the default grace period. Stops already in progress are likewise left for
-// the next daemon start to finish, or cut to that grace period. Pending crash
+// the next daemon start to finish, or cut to that grace period. Pending
 // restarts are cancelled, and running ones are waited for.
 func (s *VMService) Shutdown(ctx context.Context) {
 	restarts := s.closeRestarts()
