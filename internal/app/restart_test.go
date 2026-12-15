@@ -530,6 +530,7 @@ func TestCrashMonitor_ReapsExitedTask(t *testing.T) {
 
 	svc.StartCrashMonitor(ctx)
 	<-reaped
+	eventually(t, "exit to be handled", svc.ExitsHandled)
 
 	rt.mu.Lock()
 	stopCalls := append([]string(nil), rt.stopCalls...)
@@ -707,6 +708,7 @@ func TestCrashMonitor_RecordsExitAndEmitsEvent(t *testing.T) {
 
 			svc.StartCrashMonitor(ctx)
 			<-fired
+			eventually(t, "exit to be handled", svc.ExitsHandled)
 
 			got, _ := store.Get(ctx, "vm-1")
 			if got.State != domain.VMStateStopped || got.StoppedAt == nil || got.LastExitCode == nil ||
@@ -748,6 +750,7 @@ func TestCrashMonitor_IgnoresExitOfStoppedVM(t *testing.T) {
 
 	svc.StartCrashMonitor(ctx)
 	<-fired
+	eventually(t, "exit to be handled", svc.ExitsHandled)
 	got, _ := store.Get(ctx, "vm-1")
 	if got.ExitReason != domain.ExitReasonStopped || got.LastExitCode != nil || got.State != domain.VMStateStopped {
 		t.Fatalf("stopped VM's exit overwritten: %+v", got)

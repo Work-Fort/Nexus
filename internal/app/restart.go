@@ -301,8 +301,11 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM, skipI
 // Shutdown either leaves running VMs detached across daemon restarts (when
 // DetachOnShutdown is set) or gracefully stops all running VMs, allowing each at
 // most the default grace period. Stops already in progress are likewise left for
-// the next daemon start to finish, or cut to that grace period.
+// the next daemon start to finish, or cut to that grace period. Pending crash
+// restarts are cancelled, and running ones are waited for.
 func (s *VMService) Shutdown(ctx context.Context) {
+	restarts := s.closeRestarts()
+	defer s.finishRestarts(ctx, restarts)
 	stops := s.closeStops()
 	defer s.abandonStops(stops)
 
@@ -344,158 +347,47 @@ func (s *VMService) Shutdown(ctx context.Context) {
 			log.Warn("shutdown: draining vm did not stop", "id", id)
 		}()
 	}
+	stopRunning := func(vm *domain.VM) {
+		if err := s.runtime.Stop(ctx, vm.ID, domain.WithStopGrace(min(vm.StopGrace(), domain.DefaultStopGrace))); err != nil {
+			failed.Add(1)
+			log.Warn("shutdown: stop vm", "id", vm.ID, "name", vm.Name, "err", err)
+			return
+		}
+		stopped.Add(1)
+		if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
+			log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
+		}
+	}
+	for id, done := range restarts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				failed.Add(1)
+				log.Warn("shutdown: vm restart did not finish", "id", id)
+				return
+			}
+			if vm, err := s.store.Get(ctx, id); err != nil {
+				log.Warn("shutdown: load restarted vm", "id", id, "err", err)
+			} else if vm.State == domain.VMStateRunning {
+				stopRunning(vm)
+			}
+		}()
+	}
 	for _, vm := range vms {
-		if vm.State != domain.VMStateRunning || stops[vm.ID] != nil {
+		if vm.State != domain.VMStateRunning || stops[vm.ID] != nil || restarts[vm.ID] != nil {
 			continue
 		}
 		wg.Add(1)
-		go func(vm *domain.VM) {
+		go func() {
 			defer wg.Done()
-			if err := s.runtime.Stop(ctx, vm.ID, domain.WithStopGrace(min(vm.StopGrace(), domain.DefaultStopGrace))); err != nil {
-				failed.Add(1)
-				log.Warn("shutdown: stop vm", "id", vm.ID, "name", vm.Name, "err", err)
-				return
-			}
-			stopped.Add(1)
-			if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
-				log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
-			}
-		}(vm)
+			stopRunning(vm)
+		}()
 	}
 	wg.Wait()
 	if sCount, fCount := stopped.Load(), failed.Load(); sCount > 0 || fCount > 0 {
 		log.Info("shutdown: finished stopping running vms", "stopped", sCount, "failed", fCount)
 	}
-}
-
-// backoffState tracks per-VM restart backoff.
-type backoffState struct {
-	lastFailure time.Time
-	delay       time.Duration
-}
-
-const (
-	backoffInitial    = 1 * time.Second
-	backoffMax        = 60 * time.Second
-	backoffReset      = 30 * time.Second
-	fixedRestartDelay = 5 * time.Second
-)
-
-// StartCrashMonitor runs the crash monitoring loop in a goroutine. It
-// subscribes to containerd task exit events and restarts VMs with
-// restart_policy=always using their configured strategy. Cancel ctx to stop.
-func (s *VMService) StartCrashMonitor(ctx context.Context) {
-	backoffs := make(map[string]*backoffState)
-
-	go func() {
-		err := s.runtime.WatchExits(ctx, func(containerID string, exitCode uint32) {
-			vm, err := s.store.Get(ctx, containerID)
-			if err != nil {
-				log.Debug("crash monitor: vm not found", "container_id", containerID)
-				return
-			}
-			// A stop or delete through the API owns this exit; so does a VM
-			// that is no longer running (the exit event arrived late).
-			if s.isStopping(vm.ID) || vm.State != domain.VMStateRunning || vm.DrainDeadline != nil {
-				log.Debug("crash monitor: ignoring exit of vm stopped through the api", "id", vm.ID, "state", vm.State)
-				return
-			}
-			code := int(exitCode)
-			reason := domain.ExitReasonForCode(code)
-			now := time.Now().UTC()
-			s.sweepVMLog(vm.ID)
-			recorded := false
-			if err := s.store.RecordExit(ctx, vm.ID, &code, reason, now); err != nil {
-				log.Error("crash monitor: record exit", "id", vm.ID, "err", err)
-			} else {
-				recorded = true
-				vm.State = domain.VMStateStopped
-				vm.StoppedAt = &now
-				vm.LastExitCode, vm.ExitReason = &code, reason
-			}
-			s.publishEvent(s.vmEvent(VMEventExited, vm, &code, reason, now))
-			if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold {
-				// Reap the exited containerd task so subsequent start/detach calls
-				// don't hit lingering task state.
-				if err := s.runtime.Stop(ctx, vm.ID); err != nil {
-					log.Debug("crash monitor: cleanup exited task", "id", vm.ID, "err", err)
-				}
-				s.syncVM(ctx, vm)
-				log.Info("vm exited", "id", vm.ID, "name", vm.Name, "exit_code", exitCode, "reason", reason)
-				return
-			}
-			s.syncVM(ctx, vm)
-
-			// Apply restart strategy.
-			switch vm.RestartStrategy {
-			case domain.RestartStrategyFixed:
-				select {
-				case <-time.After(fixedRestartDelay):
-				case <-ctx.Done():
-					return
-				}
-
-			case domain.RestartStrategyBackoff:
-				bs, ok := backoffs[vm.ID]
-				if !ok {
-					bs = &backoffState{delay: backoffInitial}
-					backoffs[vm.ID] = bs
-				}
-				if time.Since(bs.lastFailure) > backoffReset {
-					bs.delay = backoffInitial // stable long enough, reset
-				}
-				bs.lastFailure = time.Now()
-
-				select {
-				case <-time.After(bs.delay):
-				case <-ctx.Done():
-					return
-				}
-
-				// Double delay for next time, capped.
-				bs.delay *= 2
-				if bs.delay > backoffMax {
-					bs.delay = backoffMax
-				}
-
-			case domain.RestartStrategyImmediate:
-				// No delay.
-			}
-
-			unlock, err := s.lockVM(ctx, vm.ID)
-			if err != nil {
-				return
-			}
-			defer unlock()
-			// The VM may have been started, stopped, held or deleted meanwhile.
-			if cur, err := s.store.Get(ctx, vm.ID); err != nil || cur.StopHold || (recorded && cur.State != domain.VMStateStopped) || s.isStopping(vm.ID) {
-				return
-			}
-			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
-				log.Debug("crash monitor: cleanup exited task before restart", "id", vm.ID, "err", err)
-			}
-			if err := s.refreshNetworkForStart(ctx, vm); err != nil {
-				log.Error("crash monitor: refresh network failed", "id", vm.ID, "name", vm.Name, "err", err)
-				s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
-				return
-			}
-
-			restartOpts := s.buildStartOpts(ctx, vm)
-			if err := s.runtime.Start(ctx, vm.ID, restartOpts...); err != nil {
-				log.Error("crash monitor: restart failed", "id", vm.ID, "name", vm.Name, "err", err)
-				return
-			}
-			if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
-				log.Error("crash monitor: update state", "id", vm.ID, "err", err)
-				return
-			}
-			vm.State = domain.VMStateRunning
-			s.touchActivity(vm.ID)
-			s.syncVM(ctx, vm)
-			log.Info("vm restarted", "id", vm.ID, "name", vm.Name, "exit_code", exitCode, "strategy", vm.RestartStrategy)
-		})
-		if err != nil && ctx.Err() == nil {
-			log.Error("crash monitor stopped", "err", err)
-		}
-	}()
 }

@@ -153,8 +153,9 @@ func (s *VMService) StopVMWithOptions(ctx context.Context, ref string, opts Stop
 }
 
 // beginStop starts stopping VM id, or joins the stop in progress. It returns
-// nil when the VM is already stopped. With retry set, the returned stop is
-// finishing: wait for it and begin again.
+// nil when the VM is already stopped. Either way it cancels a pending crash
+// restart. With retry set, the returned stop is finishing: wait for it and begin
+// again.
 func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions) (st *vmStop, retry bool, err error) {
 	unlock, err := s.lockVM(ctx, id)
 	if err != nil {
@@ -165,9 +166,10 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 	if err != nil {
 		return nil, false, err
 	}
+	s.cancelRestart(id)
 	if vm.State == domain.VMStateStopped {
 		if opts.Async && !vm.StopHold {
-			// The crash monitor may be about to restart it.
+			// Keeps it stopped across daemon restarts, too.
 			if err := s.store.SetDrain(ctx, id, nil, true); err != nil {
 				return nil, false, fmt.Errorf("store stop hold: %w", err)
 			}

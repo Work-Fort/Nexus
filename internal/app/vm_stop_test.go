@@ -93,6 +93,8 @@ type stopRuntime struct {
 	signalFn func() error
 	killErr  error
 	onExit   func(id string, code uint32)
+	// startedHook runs at the end of each start.
+	startedHook func()
 }
 
 func newStopRuntime() *stopRuntime {
@@ -124,8 +126,13 @@ func (r *stopRuntime) exit(id string) {
 func (r *stopRuntime) Start(ctx context.Context, id string, opts ...domain.CreateOpt) error {
 	r.smu.Lock()
 	r.exits[id] = make(chan struct{})
+	hook := r.startedHook
 	r.smu.Unlock()
-	return r.mockRuntime.Start(ctx, id, opts...)
+	err := r.mockRuntime.Start(ctx, id, opts...)
+	if hook != nil {
+		hook()
+	}
+	return err
 }
 
 func (r *stopRuntime) counts() (signals, sigkills int) {
@@ -502,7 +509,7 @@ func TestDrain_CrashMonitorDoesNotRestart(t *testing.T) {
 	e.svc = app.NewVMService(e.store, cr, &cni.NoopNetwork{}, app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after))
 	id := e.run(domain.CreateVMParams{RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: domain.RestartStrategyImmediate})
 	e.svc.StartCrashMonitor(ctx)
-	fire := func() { cr.events <- id; <-cr.seen }
+	fire := func() { cr.events <- id; <-cr.seen; eventually(t, "exit to be handled", e.svc.ExitsHandled) }
 
 	e.drain(id, 60)
 	fire() // the exit event overtakes the stop
@@ -511,6 +518,7 @@ func TestDrain_CrashMonitorDoesNotRestart(t *testing.T) {
 	}
 	e.rt.exit(id)
 	e.waitStopped(id)
+	eventually(t, "stop to finish", func() bool { return !e.svc.Stopping(id) })
 	fire()
 	if vm := e.get(id); vm.State != domain.VMStateStopped || vm.ExitReason != domain.ExitReasonStopped {
 		t.Fatalf("vm restarted after drain: %+v", vm)
@@ -529,10 +537,9 @@ func TestDrain_CrashMonitorDoesNotRestart(t *testing.T) {
 	if err := e.svc.StartVM(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	e.rt.exit(id)
 	fire()
-	if vm := e.get(id); vm.State != domain.VMStateRunning {
-		t.Fatalf("always vm not restarted: %+v", vm)
-	}
+	eventually(t, "always vm to restart", func() bool { return e.get(id).State == domain.VMStateRunning })
 }
 
 func TestDrain_AsyncStopOfStoppedVMHolds(t *testing.T) {
