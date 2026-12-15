@@ -29,6 +29,10 @@ nexus-btrfs cap_sys_admin,cap_fowner+ep
 nexus-dns cap_net_bind_service+ep
 HELPERS
 
+# The Kata shim runs this one, as root. A detached VM may still be running it:
+# install replaces the file, where cp would fail with "text file busy".
+sudo install -o root -g root -m 0755 build/nexus-vm-logger ~/.local/bin/nexus-vm-logger
+
 if ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx nexus; then
   echo "NOTE: $(id -un) is not in the 'nexus' group and cannot run the helpers yet:" >&2
   echo "      sudo usermod -aG nexus $(id -un)" >&2

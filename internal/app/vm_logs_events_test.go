@@ -86,6 +86,61 @@ func TestVMLogs_StartCapturesAndDeleteRemoves(t *testing.T) {
 	}
 }
 
+func TestVMLogs_NotCaptured(t *testing.T) {
+	ctx := context.Background()
+	svc, store, rt, dir := newLogSvc(t, 0)
+	reason := func(svc *app.VMService, id string) string {
+		t.Helper()
+		tail, err := svc.TailVMLog(ctx, id, 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tail.NotCaptured
+	}
+
+	idle, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "never-started"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(svc, idle.ID); got != "" {
+		t.Errorf("never started: %q, want nothing", got)
+	}
+
+	// Started, but no log: an earlier version discarded its output.
+	vm := startedVM(t, svc, domain.CreateVMParams{Name: "vm"})
+	if got := reason(svc, vm.ID); got == "" {
+		t.Error("started without a log file: no reason")
+	}
+	logPath := filepath.Join(dir, vm.ID+".log")
+	writeLog(t, logPath, "", time.Time{})
+	if got := reason(svc, vm.ID); got != "" {
+		t.Errorf("silent but captured: %q, want nothing", got)
+	}
+
+	rt.lastStartLogReport("no logger")
+	if got := reason(svc, vm.ID); got != "no logger" {
+		t.Errorf("reason = %q", got)
+	}
+	// The VM outlives the daemon, and so must the reason.
+	restarted := app.NewVMService(store, rt, &cni.NoopNetwork{}, app.WithConfig(app.VMServiceConfig{VMLogDir: dir}))
+	if got := reason(restarted, vm.ID); got != "no logger" {
+		t.Errorf("reason after a daemon restart = %q", got)
+	}
+	rt.lastStartLogReport("")
+	if got := reason(svc, vm.ID); got != "" {
+		t.Errorf("captured again: %q, want nothing", got)
+	}
+
+	rt.lastStartLogReport("no logger")
+	writeLog(t, logPath+domain.LogMarkerSuffix, "", time.Time{})
+	if err := svc.DeleteVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(logPath + "*"); len(left) != 0 {
+		t.Errorf("left after delete: %v", left)
+	}
+}
+
 func TestVMLogs_DisabledWithoutLogDir(t *testing.T) {
 	store := newMockStore()
 	rt := newMockRuntime()

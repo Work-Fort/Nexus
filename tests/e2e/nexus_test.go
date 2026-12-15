@@ -64,6 +64,7 @@ func TestMain(m *testing.M) {
 		{"nexus-quota", "./cmd/nexus-quota/"},
 		{"nexus-btrfs", "./cmd/nexus-btrfs/"},
 		{"nexus-dns", "./cmd/nexus-dns/"},
+		{"nexus-vm-logger", "./cmd/nexus-vm-logger/"},
 	}
 
 	for _, t := range targets {
