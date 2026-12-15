@@ -861,7 +861,7 @@ func parseByteSize(s string) (int64, error) {
 
 func registerSnapshotTools(s *server.MCPServer, svc *app.VMService) {
 	s.AddTool(mcp.NewTool("snapshot_create",
-		mcp.WithDescription("Create a point-in-time snapshot of a VM. Usage: snapshot_create(vm_id: \"myvm\", name: \"before-upgrade\")"),
+		mcp.WithDescription("Create a point-in-time snapshot of a stopped VM. Usage: snapshot_create(vm_id: \"myvm\", name: \"before-upgrade\")"),
 		mcp.WithString("vm_id", mcp.Description("VM ID or name"), mcp.Required()),
 		mcp.WithString("name", mcp.Description("Snapshot name"), mcp.Required()),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

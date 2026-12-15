@@ -293,6 +293,11 @@ type mockRuntime struct {
 	quotaErr          error
 	lastStartRootSize int64
 	onSnapshotRootfs  func()
+	snapshotCalls     []string          // snapshot names passed to SnapshotRootfs
+	rootfsSnaps       map[string]string // committed rootfs snapshot -> parent ("" = image)
+	deleteSnapCalls   []string          // names passed to DeleteRootfsSnapshot
+	deleteSnapErr     error             // optional error from DeleteRootfsSnapshot
+	cleanupCalls      []string          // container IDs passed to CleanupRootfsSnapshots
 	onRestoreRootfs   func()
 	containers        map[string]bool // id -> running
 	execResult        *domain.ExecResult
@@ -406,6 +411,7 @@ func (m *mockRuntime) Delete(ctx context.Context, id string) error {
 	}
 	m.opOrder = append(m.opOrder, "delete")
 	delete(m.containers, id)
+	delete(m.rootfsSnaps, id+"-snap") // the container's writable layer
 	return nil
 }
 
@@ -505,7 +511,16 @@ func (m *mockRuntime) WatchExits(_ context.Context, _ func(string, uint32)) erro
 	return nil
 }
 
-func (m *mockRuntime) SnapshotRootfs(_ context.Context, _, _ string) error {
+func (m *mockRuntime) SnapshotRootfs(_ context.Context, id, name string) error {
+	m.mu.Lock()
+	m.snapshotCalls = append(m.snapshotCalls, name)
+	if m.rootfsSnaps != nil {
+		// Commit the active layer as name, then prepare a new one on top.
+		active := id + "-snap"
+		m.rootfsSnaps[name] = m.rootfsSnaps[active]
+		m.rootfsSnaps[active] = name
+	}
+	m.mu.Unlock()
 	if m.onSnapshotRootfs != nil {
 		m.onSnapshotRootfs()
 	}
@@ -519,7 +534,46 @@ func (m *mockRuntime) RestoreRootfs(_ context.Context, _, _ string) error {
 	return nil
 }
 
-func (m *mockRuntime) DeleteRootfsSnapshot(_ context.Context, _ string) error {
+// DeleteRootfsSnapshot models containerd: a missing snapshot is fine, and a
+// snapshot with children is in use.
+func (m *mockRuntime) DeleteRootfsSnapshot(_ context.Context, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deleteSnapCalls = append(m.deleteSnapCalls, name)
+	if m.deleteSnapErr != nil {
+		return m.deleteSnapErr
+	}
+	return m.removeRootfsSnapLocked(name)
+}
+
+func (m *mockRuntime) removeRootfsSnapLocked(name string) error {
+	if _, ok := m.rootfsSnaps[name]; !ok {
+		return nil
+	}
+	for _, parent := range m.rootfsSnaps {
+		if parent == name {
+			return fmt.Errorf("snapshot %s has children: %w", name, domain.ErrSnapshotInUse)
+		}
+	}
+	delete(m.rootfsSnaps, name)
+	return nil
+}
+
+// CleanupRootfsSnapshots removes the container's "<id>@*" snapshots leaf-first.
+func (m *mockRuntime) CleanupRootfsSnapshots(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cleanupCalls = append(m.cleanupCalls, id)
+	for progress := true; progress; {
+		progress = false
+		for name := range m.rootfsSnaps {
+			if strings.HasPrefix(name, id+"@") && m.removeRootfsSnapLocked(name) == nil {
+				if _, still := m.rootfsSnaps[name]; !still {
+					progress = true
+				}
+			}
+		}
+	}
 	return nil
 }
 

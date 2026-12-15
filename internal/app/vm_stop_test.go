@@ -12,6 +12,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
+	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
 )
 
 // fakeClock drives stop deadlines by hand.
@@ -374,6 +375,56 @@ func TestDrain_LifecycleAndConflicts(t *testing.T) {
 	e.clock.advance(time.Minute)
 	e.waitStopped(id)
 	e.wantCounts(1, 1)
+}
+
+// A draining VM still writes to its rootfs and drives, so it can't be
+// snapshotted or exported until it has exited.
+func TestDrain_RefusesSnapshotAndExport(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	e := newStopEnv(t)
+	e.svc = app.NewVMService(store, e.rt, &cni.NoopNetwork{}, app.WithConfig(e.cfg),
+		app.WithStopClock(e.clock.now, e.clock.after), app.WithSnapshotStore(store))
+	id := e.run(domain.CreateVMParams{})
+	e.drain(id, 60)
+	if vm := e.get(id); !vm.Draining() {
+		t.Fatalf("vm not draining: %+v", vm)
+	}
+
+	if _, err := e.svc.CreateSnapshot(ctx, id, "s1"); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("snapshot while draining = %v, want ErrInvalidState", err)
+	}
+	var buf bytes.Buffer
+	if err := e.svc.ExportVM(ctx, id, false, &buf); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("export while draining = %v, want ErrInvalidState", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("wrote %d bytes for a refused export", buf.Len())
+	}
+	if calls := e.rt.snapshotCalls; len(calls) != 0 {
+		t.Errorf("SnapshotRootfs called on a draining VM: %v", calls)
+	}
+	if snaps, err := e.svc.ListSnapshots(ctx, id); err != nil || len(snaps) != 0 {
+		t.Errorf("snapshots = %v, %v; want none", snaps, err)
+	}
+	// The refusals leave the drain alone.
+	if vm := e.get(id); !vm.Draining() {
+		t.Errorf("vm no longer draining: %+v", vm)
+	}
+	e.wantCounts(1, 0)
+
+	e.rt.exit(id)
+	e.waitStopped(id)
+	if _, err := e.svc.CreateSnapshot(ctx, id, "s1"); err != nil {
+		t.Errorf("snapshot after the drain: %v", err)
+	}
+	if err := e.svc.ExportVM(ctx, id, false, &buf); err != nil {
+		t.Errorf("export after the drain: %v", err)
+	}
 }
 
 func TestDrain_StaysStoppedUntilStarted(t *testing.T) {

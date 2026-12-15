@@ -179,6 +179,10 @@ func (m *mockRuntimeForRestart) DeleteRootfsSnapshot(_ context.Context, _ string
 	return nil
 }
 
+func (m *mockRuntimeForRestart) CleanupRootfsSnapshots(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *mockRuntimeForRestart) TaskRunning(_ context.Context, id string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

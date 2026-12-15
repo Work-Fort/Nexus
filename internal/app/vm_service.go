@@ -813,15 +813,25 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	}
 
 	// Clean up all snapshots (on-disk data; DB records cascade via ON DELETE CASCADE).
+	// Rootfs snapshots form a chain (each is the parent of the next), so they
+	// go newest first.
 	if s.snapshotStore != nil {
 		snaps, err := s.snapshotStore.ListSnapshots(ctx, vm.ID)
-		if err == nil {
-			for _, snap := range snaps {
-				rootfsSnapName := vm.ID + "@" + snap.Name
-				s.runtime.DeleteRootfsSnapshot(ctx, rootfsSnapName) //nolint:errcheck
-				s.cleanupAllSnapshots(ctx, vm.ID, snap.Name)
-			}
+		if err != nil {
+			log.Warn("list snapshots for delete failed", "id", vm.ID, "err", err)
 		}
+		sort.SliceStable(snaps, func(i, j int) bool { return snaps[i].CreatedAt.After(snaps[j].CreatedAt) })
+		for _, snap := range snaps {
+			if err := s.deleteRootfsSnapshot(ctx, vm.ID+"@"+snap.Name); err != nil {
+				log.Warn("delete rootfs snapshot failed", "id", vm.ID, "snapshot", snap.Name, "err", err)
+			}
+			s.cleanupAllSnapshots(ctx, vm.ID, snap.Name)
+		}
+	}
+	// Reclaim any rootfs snapshots left behind, such as ancestors that
+	// DeleteSnapshot couldn't remove while the VM still built on them.
+	if err := s.runtime.CleanupRootfsSnapshots(ctx, vm.ID); err != nil {
+		log.Warn("rootfs snapshot cleanup failed", "id", vm.ID, "err", err)
 	}
 
 	if err := s.store.Delete(ctx, vm.ID); err != nil {

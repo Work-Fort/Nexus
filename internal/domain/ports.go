@@ -59,7 +59,14 @@ type Runtime interface {
 	WatchExits(ctx context.Context, onExit func(containerID string, exitCode uint32)) error
 	SnapshotRootfs(ctx context.Context, containerID, snapshotName string) error
 	RestoreRootfs(ctx context.Context, snapshotName, containerID string) error
+	// DeleteRootfsSnapshot removes a committed rootfs snapshot. A snapshot
+	// that no longer exists is not an error. A snapshot that other snapshots
+	// or containers still build on returns an error wrapping ErrSnapshotInUse.
 	DeleteRootfsSnapshot(ctx context.Context, snapshotName string) error
+	// CleanupRootfsSnapshots removes every rootfs snapshot left for the
+	// container, children before parents. Snapshots another container still
+	// builds on (such as a clone) are kept.
+	CleanupRootfsSnapshots(ctx context.Context, containerID string) error
 	TaskRunning(ctx context.Context, id string) (bool, error)
 }
 
@@ -256,6 +263,10 @@ var ErrDeviceAttached = errors.New("device is attached to a VM")
 
 // ErrTemplateInUse is returned when deleting a template referenced by VMs.
 var ErrTemplateInUse = errors.New("template is referenced by VMs")
+
+// ErrSnapshotInUse is returned when a snapshot can't be removed because other
+// snapshots or containers are still based on it.
+var ErrSnapshotInUse = errors.New("snapshot in use")
 
 // ErrSnapshotNotSupported is returned when snapshots are attempted on a
 // storage backend that does not support them (e.g., non-btrfs).

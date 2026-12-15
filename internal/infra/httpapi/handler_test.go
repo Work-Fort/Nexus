@@ -455,6 +455,10 @@ func (m *mockRuntime) DeleteRootfsSnapshot(_ context.Context, _ string) error {
 	return nil
 }
 
+func (m *mockRuntime) CleanupRootfsSnapshots(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *mockRuntime) TaskRunning(_ context.Context, id string) (bool, error) {
 	return m.containers[id], nil
 }

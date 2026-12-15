@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/core/leases"
+	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/archive/compression"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -394,6 +396,10 @@ func parseOSReleaseID(content string) string {
 // snapshotName, then prepares a fresh active snapshot so the container
 // keeps a writable layer. A temporary lease protects the committed
 // snapshot from GC between commit and prepare.
+//
+// The container must be stopped: committing replaces the active layer, so a
+// running task would keep writing to the old one (lost on btrfs, or mutating
+// the committed snapshot on overlayfs).
 func (r *Runtime) SnapshotRootfs(ctx context.Context, containerID, snapshotName string) error {
 	ctx = r.nsCtx(ctx)
 
@@ -460,10 +466,98 @@ func (r *Runtime) RestoreRootfs(ctx context.Context, snapshotName, containerID s
 }
 
 // DeleteRootfsSnapshot removes a rootfs snapshot from containerd's snapshotter.
+// A snapshot that is already gone is not an error. A snapshot that other
+// snapshots or containers are still based on returns an error wrapping
+// domain.ErrSnapshotInUse.
 func (r *Runtime) DeleteRootfsSnapshot(ctx context.Context, snapshotName string) error {
 	ctx = r.nsCtx(ctx)
 	ss := r.client.SnapshotService(r.snapshotter)
-	return ss.Remove(ctx, snapshotName)
+	return mapSnapshotRemoveErr(snapshotName, ss.Remove(ctx, snapshotName))
+}
+
+// mapSnapshotRemoveErr translates containerd's errors from removing a
+// snapshot into the runtime port's contract.
+func mapSnapshotRemoveErr(name string, err error) error {
+	switch {
+	case err == nil, errdefs.IsNotFound(err):
+		return nil
+	case errdefs.IsFailedPrecondition(err):
+		return fmt.Errorf("remove rootfs snapshot %s: %w: %w", name, domain.ErrSnapshotInUse, err)
+	default:
+		return fmt.Errorf("remove rootfs snapshot %s: %w", name, err)
+	}
+}
+
+// CleanupRootfsSnapshots removes every committed rootfs snapshot named
+// "<containerID>@*", children before parents. Snapshots that another
+// container (such as a clone) still builds on are kept, along with their
+// ancestors.
+func (r *Runtime) CleanupRootfsSnapshots(ctx context.Context, containerID string) error {
+	ctx = r.nsCtx(ctx)
+	ss := r.client.SnapshotService(r.snapshotter)
+
+	prefix := containerID + "@"
+	parents := map[string]string{}
+	if err := ss.Walk(ctx, func(_ context.Context, info snapshots.Info) error {
+		if strings.HasPrefix(info.Name, prefix) {
+			parents[info.Name] = info.Parent
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("list rootfs snapshots for %s: %w", containerID, err)
+	}
+	return removeSnapshotChain(ctx, parents, func(ctx context.Context, name string) error {
+		return mapSnapshotRemoveErr(name, ss.Remove(ctx, name))
+	})
+}
+
+// removeSnapshotChain removes the named snapshots leaf-first. parents maps
+// each snapshot to its parent. A snapshot whose removal reports
+// domain.ErrSnapshotInUse is kept, and so are its ancestors. Other errors are
+// collected and returned once every removable snapshot has been tried.
+func removeSnapshotChain(ctx context.Context, parents map[string]string, remove func(context.Context, string) error) error {
+	remaining := make(map[string]string, len(parents))
+	for name, parent := range parents {
+		remaining[name] = parent
+	}
+	var errs []error
+	for len(remaining) > 0 {
+		hasChild := map[string]bool{}
+		for _, parent := range remaining {
+			hasChild[parent] = true
+		}
+		var leaves []string
+		for name := range remaining {
+			if !hasChild[name] {
+				leaves = append(leaves, name)
+			}
+		}
+		if len(leaves) == 0 {
+			break // a cycle; can't happen in containerd, but don't spin
+		}
+		sort.Strings(leaves)
+		for _, name := range leaves {
+			parent := remaining[name]
+			delete(remaining, name)
+			err := remove(ctx, name)
+			if err == nil {
+				continue
+			}
+			// The snapshot stays, so its ancestors can't be removed either.
+			for p := parent; p != ""; {
+				next, ok := remaining[p]
+				if !ok {
+					break
+				}
+				delete(remaining, p)
+				p = next
+			}
+			if !errors.Is(err, domain.ErrSnapshotInUse) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Start recreates the container from its existing snapshot and starts a new
