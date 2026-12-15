@@ -378,6 +378,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 			return nil, err
 		}
 	}
+	if err := s.authorizeNewVM(ctx, owner, params.Tags); err != nil {
+		return nil, err
+	}
 	if err := checkSize("root_size", uint64(params.RootSize)); err != nil {
 		return nil, err
 	}
@@ -551,23 +554,31 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 	}
 	log.Info("vm created", "id", vm.ID, "name", vm.Name, "tags", vm.Tags, "ip", vm.IP)
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }
 
 // GetVM retrieves a VM by ID or name.
 func (s *VMService) GetVM(ctx context.Context, ref string) (*domain.VM, error) {
-	return s.store.Resolve(ctx, ref)
+	vm, err := s.store.Resolve(ctx, ref)
+	return s.visibleVM(ctx, vm, err)
 }
 
 // ListVMs returns VMs matching the filter.
 func (s *VMService) ListVMs(ctx context.Context, filter domain.VMFilter) ([]*domain.VM, error) {
-	return s.store.List(ctx, filter)
+	vms, err := s.store.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	for i, vm := range vms {
+		vms[i] = s.visible(ctx, vm)
+	}
+	return vms, nil
 }
 
 // StartVM starts a created or stopped VM and clears its stop hold. A VM that is
 // draining is still running, so starting it is a conflict.
 func (s *VMService) StartVM(ctx context.Context, ref string) error {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -774,7 +785,7 @@ func (s *VMService) refreshNetworkForStart(ctx context.Context, vm *domain.VM) e
 // It overrides a stop in progress, and allows at most the default grace period
 // however long the VM's own is.
 func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMDelete)
 	if err != nil {
 		return err
 	}
@@ -858,7 +869,7 @@ func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*doma
 		return nil, fmt.Errorf("cmd is required: %w", domain.ErrValidation)
 	}
 
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMExec)
 	if err != nil {
 		return nil, err
 	}
@@ -877,7 +888,7 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 		return -1, fmt.Errorf("cmd is required: %w", domain.ErrValidation)
 	}
 
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMExec)
 	if err != nil {
 		return -1, err
 	}
@@ -891,7 +902,7 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 
 // ExecConsoleVM opens an interactive TTY console in the VM.
 func (s *VMService) ExecConsoleVM(ctx context.Context, ref string, cmd []string, cols, rows uint16) (*domain.ConsoleSession, error) {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMExec)
 	if err != nil {
 		return nil, err
 	}
@@ -918,7 +929,7 @@ func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int6
 	s.expandMu.Lock()
 	defer s.expandMu.Unlock()
 
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -962,14 +973,15 @@ func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int6
 
 // UpdateShell sets the default shell for console sessions.
 func (s *VMService) UpdateShell(ctx context.Context, ref, shell string) (*domain.VM, error) {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.store.UpdateShell(ctx, vm.ID, shell); err != nil {
 		return nil, fmt.Errorf("update shell: %w", err)
 	}
-	return s.store.Get(ctx, vm.ID)
+	vm, err = s.store.Get(ctx, vm.ID)
+	return s.visibleVM(ctx, vm, err)
 }
 
 // UpdateRestartPolicy changes the restart policy and strategy for a VM.
@@ -981,7 +993,7 @@ func (s *VMService) UpdateRestartPolicy(ctx context.Context, ref string, policy 
 		return nil, fmt.Errorf("invalid restart_strategy %q: %w", strategy, domain.ErrValidation)
 	}
 
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -993,7 +1005,7 @@ func (s *VMService) UpdateRestartPolicy(ctx context.Context, ref string, policy 
 	vm.RestartPolicy = policy
 	vm.RestartStrategy = strategy
 	log.Info("restart policy updated", "id", vm.ID, "policy", policy, "strategy", strategy)
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }
 
 // UpdateEnv replaces the whole environment of a VM with env; keys not in env
@@ -1005,7 +1017,7 @@ func (s *VMService) UpdateEnv(ctx context.Context, ref string, env map[string]st
 	}
 	s.envMu.Lock()
 	defer s.envMu.Unlock()
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1017,7 +1029,7 @@ func (s *VMService) UpdateEnv(ctx context.Context, ref string, env map[string]st
 	}
 	vm.Env = env
 	log.Info("env updated", "id", vm.ID, "count", len(env))
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }
 
 // PatchEnv merges set into the VM's existing environment and then removes the
@@ -1035,7 +1047,7 @@ func (s *VMService) PatchEnv(ctx context.Context, ref string, set map[string]str
 	// Serialize read-modify-write so concurrent patches can't drop each other's keys.
 	s.envMu.Lock()
 	defer s.envMu.Unlock()
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1054,7 +1066,7 @@ func (s *VMService) PatchEnv(ctx context.Context, ref string, set map[string]str
 	}
 	vm.Env = merged
 	log.Info("env patched", "id", vm.ID, "set", len(set), "unset", len(unset), "count", len(merged))
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }
 
 func validateEnvKeys(set map[string]string, unset []string) error {
@@ -1092,9 +1104,15 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
 
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
+	}
+
+	if p, pe := s.CallerPolicy(ctx); pe != nil {
+		if err := pe.CheckTagChange(p, vm.Tags, tags); err != nil {
+			return nil, fmt.Errorf("%w: %w", err, domain.ErrForbidden)
+		}
 	}
 
 	// Adding do-not-reap after creation must pass the same persistent
@@ -1125,7 +1143,7 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 
 	vm.Tags = tags
 	log.Info("tags updated", "id", vm.ID, "tags", tags)
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }
 
 // UpdateImage replaces a VM's container image. The VM must be stopped.
@@ -1136,7 +1154,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		return nil, fmt.Errorf("image is required: %w", domain.ErrValidation)
 	}
 
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1255,7 +1273,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 
 	vm.Image = newImage
 	log.Info("image updated", "id", vm.ID, "name", vm.Name, "image", newImage)
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }
 
 // ResetNetwork deletes the bridge and clears CNI state. Refuses if any VMs exist.
@@ -1386,7 +1404,7 @@ type AttachDriveOptions struct {
 
 // AttachDriveWithOptions is AttachDrive with per-attachment settings.
 func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef string, opts AttachDriveOptions) error {
-	vm, err := s.store.Resolve(ctx, vmRef)
+	vm, err := s.resolveFor(ctx, vmRef, capDriveCreate)
 	if err != nil {
 		return err
 	}
@@ -1429,6 +1447,9 @@ func (s *VMService) DetachDrive(ctx context.Context, driveRef string) error {
 		return nil // already detached, idempotent
 	}
 
+	if err := s.authorizeAttached(ctx, d.VMID, capDriveCreate); err != nil {
+		return err
+	}
 	vm, err := s.store.Get(ctx, d.VMID)
 	if err != nil {
 		return err
@@ -1550,7 +1571,7 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	if s.deviceStore == nil {
 		return fmt.Errorf("devices not enabled: %w", domain.ErrValidation)
 	}
-	vm, err := s.store.Resolve(ctx, vmRef)
+	vm, err := s.resolveFor(ctx, vmRef, capDeviceAttach)
 	if err != nil {
 		return err
 	}
@@ -1602,6 +1623,9 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 		return nil // already detached, idempotent
 	}
 
+	if err := s.authorizeAttached(ctx, d.VMID, capDeviceAttach); err != nil {
+		return err
+	}
 	vm, err := s.store.Get(ctx, d.VMID)
 	if err != nil {
 		return err
@@ -1783,7 +1807,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 // SyncShell detects the root user's default shell from inside a running VM
 // and persists it to the shell field. Returns the updated VM.
 func (s *VMService) SyncShell(ctx context.Context, ref string) (*domain.VM, error) {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1810,7 +1834,8 @@ func (s *VMService) SyncShell(ctx context.Context, ref string) (*domain.VM, erro
 		}
 	}
 
-	return s.store.Get(ctx, vm.ID)
+	vm, err = s.store.Get(ctx, vm.ID)
+	return s.visibleVM(ctx, vm, err)
 }
 
 // parseShellFromPasswd extracts the shell (field 7) from a passwd-format line.
@@ -1887,6 +1912,9 @@ func (s *VMService) UpdateTemplate(ctx context.Context, ref string, params domai
 	if s.templateStore == nil {
 		return nil, fmt.Errorf("templates not enabled: %w", domain.ErrValidation)
 	}
+	if err := s.authorizeShared(ctx, "template"); err != nil {
+		return nil, err
+	}
 	t, err := s.templateStore.ResolveTemplate(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -1935,7 +1963,7 @@ func (s *VMService) DeleteTemplate(ctx context.Context, ref string) error {
 
 // UpdateScriptOverride sets or clears a per-VM init script override.
 func (s *VMService) UpdateScriptOverride(ctx context.Context, ref, script string) (*domain.VM, error) {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1946,7 +1974,7 @@ func (s *VMService) UpdateScriptOverride(ctx context.Context, ref, script string
 	// Persist via the init update query (keeps init=true, template_id unchanged).
 	// We reuse the store's UpdateInit if available, or just update fields directly.
 	// For now, we re-create the init script.
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }
 
 // resolveInitScript determines the effective init script for a VM, writes it
@@ -2309,7 +2337,7 @@ func (s *VMService) isStopping(vmID string) bool {
 // HeartbeatVM records activity on a running VM, resetting its idle timer.
 // MaxDurationSec still applies. It returns the VM and the activity time.
 func (s *VMService) HeartbeatVM(ctx context.Context, ref string) (*domain.VM, time.Time, error) {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch, capVMExec)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -2318,7 +2346,7 @@ func (s *VMService) HeartbeatVM(ctx context.Context, ref string) (*domain.VM, ti
 	}
 	s.touchActivity(vm.ID)
 	ts, _ := s.getLastActivity(vm.ID)
-	return vm, ts, nil
+	return s.visible(ctx, vm), ts, nil
 }
 
 func (s *VMService) clearActivity(vmID string) {

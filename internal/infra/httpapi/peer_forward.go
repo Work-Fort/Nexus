@@ -15,6 +15,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/vmguard"
 )
 
 const (
@@ -89,6 +90,16 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 		if self == "" {
 			self = "nexus"
 		}
+		// The peer trusts this host and can't know the caller, so the caller's
+		// VM scopes are applied here.
+		caller := vmguard.Caller{}
+		caller.Principal, caller.Policy = svc.CallerPolicy(r.Context())
+		pass, refusal := vmguard.Authorize(r, caller,
+			vmguard.Peer{URL: baseURL, Transport: fwd.PeerTransport(), Self: self}, r.URL.Path)
+		if refusal != nil {
+			writeForwardError(w, refusal.Status, refusal.Title, refusal.Detail)
+			return
+		}
 		proxy := &httputil.ReverseProxy{
 			Transport:     fwd.PeerTransport(),
 			FlushInterval: -1,
@@ -97,6 +108,7 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 				pr.Out.URL.Path = pr.In.URL.Path
 				pr.Out.URL.RawPath = pr.In.URL.RawPath
 				pr.Out.Header.Set(HeaderForwardedBy, self)
+				pass.Rewrite(pr.Out)
 			},
 			ModifyResponse: func(resp *http.Response) error {
 				resp.Header.Set(HeaderForwardedTo, baseURL)
@@ -104,7 +116,7 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 				if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 					clearWriteDeadline(w)
 				}
-				return nil
+				return pass.ModifyResponse(resp)
 			},
 			ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, pErr error) {
 				writeForwardError(rw, http.StatusBadGateway, "vm peer forward failed", pErr.Error())
@@ -200,6 +212,7 @@ func vmListAggregateMiddleware(local http.Handler, svc *app.VMService, fwd VMPee
 		}
 		wg.Wait()
 
+		secrets := svc.SecretAccess(r.Context())
 		merged := make([]vmResponse, 0, len(localVMs))
 		seenID := make(map[string]bool, len(localVMs))
 		for _, vm := range localVMs {
@@ -226,6 +239,9 @@ func vmListAggregateMiddleware(local http.Handler, svc *app.VMService, fwd VMPee
 				}
 				if item.ID != "" {
 					seenID[item.ID] = true
+				}
+				if !secrets.Allows(item.Owner, item.Tags) {
+					item.Env = nil
 				}
 				merged = append(merged, item)
 			}

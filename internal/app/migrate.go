@@ -45,10 +45,11 @@ func (s *VMService) peerTransportState() (*transport.EndpointPool, *http.Client)
 // optionally restarts at destination, and deletes the source copy. On failure it best-effort
 // restarts the source VM when it was originally running.
 func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL string, start bool) (*domain.MigratedWorkload, error) {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
+	ctx = authorized(ctx) // stopping, exporting and deleting are part of migrating
 	if vm.Draining() {
 		return nil, fmt.Errorf("VM %s is draining: %w", vm.Name, domain.ErrInvalidState)
 	}
@@ -145,6 +146,7 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 // EvictWorkloads migrates local running non-pinned VMs matching req.SourceTaints onto eligible
 // candidate peers (respecting taints, ephemeral flags, PreferPermanent, and PreferredTarget).
 func (s *VMService) EvictWorkloads(ctx context.Context, req domain.EvictionRequest) ([]domain.MigratedWorkload, error) {
+	ctx = authorized(ctx) // evicting is an action on the node
 	s.evictMu.Lock()
 	defer s.evictMu.Unlock()
 

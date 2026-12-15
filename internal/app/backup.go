@@ -84,7 +84,7 @@ func (m *ExportManifest) Validate() error {
 // ExportVM writes a tar.zst archive of the stopped VM and its drives to w.
 // If includeDevices is true, device mappings are included in the manifest.
 func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices bool, w io.Writer) error {
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -317,6 +317,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	var owner string
 	if remote {
 		owner = principal.Subject
+	}
+	if err := s.authorizeNewVM(ctx, owner, manifest.VM.Tags); err != nil {
+		return nil, err
 	}
 
 	driveSizes := make(map[string]uint64, len(manifest.Drives))
@@ -585,6 +588,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		return nil, fmt.Errorf("create container: %w", err)
 	}
 	s.syncVM(ctx, vm)
+	result.VM = s.visible(ctx, vm)
 
 	return result, nil
 }

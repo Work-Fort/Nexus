@@ -69,3 +69,42 @@ func TestRunPolicyCheck(t *testing.T) {
 		t.Fatal("expected runPolicyCheck failure on mismatched expectation")
 	}
 }
+
+func TestPolicyCheckVMScope(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	policyFile, testsFile := filepath.Join(dir, "p.hujson"), filepath.Join(dir, "t.hujson")
+	check := func(policy, tests string) (string, error) {
+		t.Helper()
+		for f, data := range map[string]string{policyFile: policy, testsFile: tests} {
+			if err := os.WriteFile(f, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		err := runPolicyCheck(policyFile, testsFile, &out)
+		return out.String(), err
+	}
+	policy := `{"nexus": [
+		{"principals": ["bot"], "capabilities": ["vm:launch"], "vm_scope": {"tags": ["agent"], "owner": "self"}},
+		{"principals": ["ops"], "capabilities": ["vm:launch"]},
+	]}`
+	out, err := check(policy, `{"tests": [
+		{"username": "bot", "capability": "vm:launch", "expect": "allow"},
+		{"username": "bot", "capability": "vm:launch", "vm": {"tags": ["agent"]}, "expect": "allow"},
+		{"username": "bot", "capability": "vm:launch", "vm": {"owner": "bot"}, "expect": "allow"},
+		{"username": "bot", "capability": "vm:launch", "vm": {"owner": "ops", "tags": ["web"]}, "expect": "deny"},
+		{"username": "bot", "method": "POST", "path": "/v1/vms/x/stop", "vm": {"tags": ["agent"]}, "expect": "allow"},
+		{"username": "bot", "method": "POST", "path": "/v1/vms/x/stop", "vm": {"tags": ["web"]}, "expect": "deny"},
+		{"username": "ops", "capability": "vm:launch", "vm": {"tags": ["web"]}, "expect": "allow"},
+	]}`)
+	if err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if out, err := check(policy, `{"tests": [{"username": "bot", "capability": "vm:launch", "vm": {"tags": ["web"]}, "expect": "allow"}]}`); err == nil {
+		t.Errorf("a VM outside the scope passed: %s", out)
+	}
+	if _, err := check(strings.Replace(policy, `{"tags": ["agent"], "owner": "self"}`, `{}`, 1), `{"tests": []}`); err == nil {
+		t.Error("an empty vm_scope passed the check")
+	}
+}

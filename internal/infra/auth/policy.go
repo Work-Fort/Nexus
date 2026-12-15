@@ -51,6 +51,9 @@ type NexusPolicyRule struct {
 	Principals   []string          `json:"principals"`
 	Capabilities []string          `json:"capabilities"`
 	Limits       NexusPolicyLimits `json:"limits"`
+	// VMScope limits the rule's capabilities, where they act on a VM, to some
+	// VMs. nil = all VMs.
+	VMScope *VMScope `json:"vm_scope,omitempty"`
 }
 
 // PolicyDocument is the JSON/HuJSON authorization policy configuration.
@@ -68,6 +71,8 @@ type PolicyEngine struct {
 	memberGroups map[string][]string
 	rules        []ACLRule
 	nexusRules   []NexusPolicyRule
+	// protectedTags are the tags named by any rule's vm_scope.
+	protectedTags map[string]bool
 }
 
 // ParsePolicy parses a HuJSON (comments + trailing commas) policy document into a PolicyEngine.
@@ -79,6 +84,9 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 	var doc PolicyDocument
 	if err := json.Unmarshal(std, &doc); err != nil {
 		return nil, fmt.Errorf("decode policy document: %w", err)
+	}
+	if err := checkScopeKeys(std); err != nil {
+		return nil, err
 	}
 	if len(doc.ACLs) == 0 && len(doc.Nexus) == 0 {
 		return nil, fmt.Errorf("policy document must define at least one acl rule or nexus rule")
@@ -126,6 +134,7 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		}
 	}
 
+	protectedTags := map[string]bool{}
 	nexusRules := make([]NexusPolicyRule, len(doc.Nexus))
 	for i, rule := range doc.Nexus {
 		if len(rule.Principals) == 0 {
@@ -138,19 +147,33 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 			rule.Limits.MaxPersistentVMs < 0 || rule.Limits.MaxPersistentCores < 0 || rule.Limits.MaxPersistentMemoryGiB < 0 {
 			return nil, fmt.Errorf("nexus[%d].limits values must be >= 0", i)
 		}
+		if rule.VMScope != nil {
+			if grantsAllVMs(rule) {
+				return nil, fmt.Errorf("nexus[%d]: vm_scope cannot limit \"*\" or %q; grant them in a rule of their own", i, capNodeAdmin)
+			}
+			for _, tag := range rule.VMScope.Tags {
+				protectedTags[tag] = true
+			}
+		}
 		nexusRules[i] = NexusPolicyRule{
 			Principals:   append([]string(nil), rule.Principals...),
 			Capabilities: append([]string(nil), rule.Capabilities...),
 			Limits:       rule.Limits,
+			VMScope:      rule.VMScope,
 		}
 	}
 
-	return &PolicyEngine{
-		groups:       groups,
-		memberGroups: memberGroups,
-		rules:        rules,
-		nexusRules:   nexusRules,
-	}, nil
+	pe := &PolicyEngine{
+		groups:        groups,
+		memberGroups:  memberGroups,
+		rules:         rules,
+		nexusRules:    nexusRules,
+		protectedTags: protectedTags,
+	}
+	if err := pe.checkScopesSparePeers(); err != nil {
+		return nil, err
+	}
+	return pe, nil
 }
 
 // LoadPolicyFile reads and parses a HuJSON policy file from disk.

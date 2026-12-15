@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 )
@@ -198,5 +200,46 @@ func TestMigrateVM_RollbackOnDestinationFailure(t *testing.T) {
 	after, err := srcSvc.GetVM(ctx, vm.ID)
 	if err != nil || after.State != domain.VMStateRunning {
 		t.Fatalf("expected source VM restarted cleanly on rollback, got %+v, err=%v", after, err)
+	}
+}
+
+// Migrating deletes the VM here, which is part of migrating: vm:launch for the
+// VM is enough.
+func TestMigrateVMWithinScope(t *testing.T) {
+	ctx := context.Background()
+	node := func() *app.VMService {
+		return app.NewVMService(newMockStore(), newMockRuntime(), &cni.NoopNetwork{}, app.WithConfig(app.VMServiceConfig{
+			DefaultImage: "localhost/app:latest", DefaultRuntime: "io.containerd.runc.v2",
+		}))
+	}
+	src, dst := node(), node()
+	srv := httptest.NewServer(importHandler(dst))
+	defer srv.Close()
+	for name, tag := range map[string]string{"inside": "agent", "outside": "web"} {
+		if _, err := src.CreateVM(ctx, domain.CreateVMParams{Name: name, Tags: []string{tag}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pe, err := auth.ParsePolicy([]byte(`{"nexus": [{"principals": ["bot"], "capabilities": ["vm:launch"], "vm_scope": {"tags": ["agent"]}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	bot := auth.WithPrincipal(ctx, auth.Principal{Subject: "bot", AuthMethod: "apikey"})
+
+	if _, err := src.MigrateVM(bot, "outside", "", srv.URL, false); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("migrating a VM outside the scope: %v", err)
+	}
+	if _, err := src.GetVM(ctx, "outside"); err != nil {
+		t.Errorf("the VM left its host: %v", err)
+	}
+	if err := src.DeleteVM(bot, "inside"); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("deleting without vm:delete: %v", err)
+	}
+	if _, err := src.MigrateVM(bot, "inside", "", srv.URL, false); err != nil {
+		t.Errorf("migrating a VM in the scope: %v", err)
+	}
+	if _, err := dst.GetVM(ctx, "inside"); err != nil {
+		t.Errorf("the VM did not arrive: %v", err)
 	}
 }

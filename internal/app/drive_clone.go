@@ -87,6 +87,12 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if err != nil {
 		return nil, err // store wraps with ErrNotFound
 	}
+	if src.VMID != "" {
+		// Cloning reads the VM's data.
+		if err := s.authorizeAttached(ctx, src.VMID, capDriveCreate); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.checkCloneSource(ctx, src, params.AllowLive); err != nil {
 		return nil, err
 	}

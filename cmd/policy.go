@@ -11,6 +11,7 @@ import (
 	"github.com/tailscale/hujson"
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/vmguard"
 )
 
 type policyTestCase struct {
@@ -25,7 +26,15 @@ type policyTestCase struct {
 	MemoryGiB  *int     `json:"memory_gib"`
 	StorageGiB *int     `json:"storage_gib"`
 	GPU        *bool    `json:"gpu"`
-	Expect     string   `json:"expect"`
+	// VM asks about an action on a VM with this owner and these tags. Without
+	// it, a capability limited by a vm_scope counts as granted.
+	VM     *policyTestVM `json:"vm"`
+	Expect string        `json:"expect"`
+}
+
+type policyTestVM struct {
+	Owner string   `json:"owner"`
+	Tags  []string `json:"tags"`
 }
 
 func newPolicyCmd() *cobra.Command {
@@ -117,6 +126,16 @@ func evalPolicyTestCase(pe *auth.PolicyEngine, tc policyTestCase) (bool, string)
 		ok, why := pe.Evaluate(p, tc.Method, tc.Path)
 		if !ok {
 			return false, why
+		}
+	}
+
+	if tc.VM != nil {
+		access := pe.VMActionAccess(p, tc.Capability)
+		if tc.Capability == "" {
+			access, _ = vmguard.ParseRoute(tc.Method, tc.Path).Access(pe, p)
+		}
+		if !access.Allows(tc.VM.Owner, tc.VM.Tags) {
+			return false, "the VM is outside the caller's vm_scope"
 		}
 	}
 

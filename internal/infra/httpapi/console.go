@@ -4,6 +4,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 var upgrader = websocket.Upgrader{
@@ -46,7 +48,11 @@ func handleConsole(svc *app.VMService) http.HandlerFunc {
 		sess, err := svc.ExecConsoleVM(r.Context(), id, cmd, cols, rows)
 		if err != nil {
 			log.Error("console exec", "vm", id, "err", err)
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			status := http.StatusBadRequest
+			if errors.Is(err, domain.ErrForbidden) {
+				status = http.StatusForbidden
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
 		defer sess.Close()
