@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httputil"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/vmguard"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
 )
 
@@ -37,12 +40,13 @@ const viaHeader = "X-Nexus-Via"
 // authentication of their own: the proxy forwards to the addresses in the configuration,
 // never to one taken from a request. own is this daemon's machine name.
 func RegisterPeers(mux *http.ServeMux, peers []Peer, allowWrite bool, transport http.RoundTripper, own string) {
-	RegisterPeersWithHealthTransport(mux, peers, allowWrite, transport, transport, own)
+	RegisterPeersWithHealthTransport(mux, peers, allowWrite, transport, transport, own, nil)
 }
 
 // RegisterPeersWithHealthTransport mounts the peer proxy using forwardTransport for client-forwarded
 // requests (/v1/peers/NAME/v1/...) and healthTransport for daemon-to-peer /v1/queue health probes.
-func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWrite bool, forwardTransport, healthTransport http.RoundTripper, own string) {
+// policy, when set, returns the policy whose vm_scope limits apply to forwarded VM requests.
+func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWrite bool, forwardTransport, healthTransport http.RoundTripper, own string, policy func() *auth.PolicyEngine) {
 	p := &peerProxy{
 		byName:          map[string]*httputil.ReverseProxy{},
 		order:           peers,
@@ -50,6 +54,7 @@ func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWri
 		own:             own,
 		transport:       forwardTransport,
 		healthTransport: healthTransport,
+		policy:          policy,
 	}
 	for _, peer := range peers {
 		target, err := url.Parse(peer.URL)
@@ -66,6 +71,10 @@ func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWri
 				r.Out.Header.Set(viaHeader, own)
 				r.Out.Header.Del("Origin")
 				r.Out.Header.Del("Referer")
+				vmPass(r.In.Context()).Rewrite(r.Out)
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				return vmPass(resp.Request.Context()).ModifyResponse(resp)
 			},
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 				problem(w, http.StatusBadGateway, "the peer does not answer", api.Explain(peer.URL, err).Error())
@@ -83,6 +92,7 @@ type peerProxy struct {
 	own             string
 	transport       http.RoundTripper
 	healthTransport http.RoundTripper
+	policy          func() *auth.PolicyEngine
 
 	mu     sync.Mutex
 	cached []api.HealthRow
@@ -146,5 +156,35 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusForbidden, "read-only", "this daemon's peer proxy is read-only (set peers.allow_write to change a peer from here)")
 		return
 	}
-	proxy.ServeHTTP(w, r)
+	pass, refusal := p.authorizeVM(r, rest)
+	if refusal != nil {
+		problem(w, refusal.Status, refusal.Title, refusal.Detail)
+		return
+	}
+	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), vmPassKey{}, pass)))
+}
+
+type vmPassKey struct{}
+
+func vmPass(ctx context.Context) *vmguard.Pass {
+	pass, _ := ctx.Value(vmPassKey{}).(*vmguard.Pass)
+	return pass
+}
+
+// authorizeVM applies the caller's VM scopes to a request for a peer's VMs: the peer may
+// take the request as this daemon's own.
+func (p *peerProxy) authorizeVM(r *http.Request, rest string) (*vmguard.Pass, *vmguard.Refusal) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || p.policy == nil {
+		return nil, nil
+	}
+	var peerURL string
+	for _, peer := range p.order {
+		if peer.Name == r.PathValue("name") {
+			peerURL = peer.URL
+		}
+	}
+	return vmguard.Authorize(r,
+		vmguard.Caller{Principal: principal, Policy: p.policy(), PathUnchecked: true},
+		vmguard.Peer{URL: peerURL, Transport: p.healthTransport, Self: p.own}, "/"+rest)
 }

@@ -304,7 +304,7 @@ type vmResponse struct {
 	RestartStrategy string            `json:"restart_strategy" doc:"Restart strategy"`
 	Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
 	Init            bool              `json:"init" doc:"Whether init injection is enabled"`
-	Env             map[string]string `json:"env,omitempty" doc:"Environment variables"`
+	Env             map[string]string `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
 	Shares          []string          `json:"shares,omitempty" doc:"Allowlisted read-only host shares attached"`
 	TemplateID      string            `json:"template_id,omitempty" doc:"Provisioning template ID"`
 	ScriptOverride  string            `json:"script_override,omitempty" doc:"Per-VM script override"`
@@ -919,7 +919,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Path:        "/v1/vms/{id}/exec/stream",
 		Summary:     "Stream command output from a VM",
 		Tags:        []string{"VMs"},
-		Middlewares: huma.Middlewares{withoutWriteDeadline},
+		Middlewares: huma.Middlewares{requireExec(api, svc), withoutWriteDeadline},
 	}, map[string]any{
 		"stdout": stdoutData{},
 		"stderr": stderrData{},
@@ -968,6 +968,18 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		}
 		return &VMOutput{Body: vmToResponse(vm)}, nil
 	})
+}
+
+// requireExec answers 403 when the caller may not run commands in the VM. An
+// event stream has sent its 200 before the service can refuse.
+func requireExec(api huma.API, svc *app.VMService) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		if err := svc.CheckExec(ctx.Context(), ctx.Param("id")); errors.Is(err, domain.ErrForbidden) {
+			huma.WriteErr(api, ctx, http.StatusForbidden, err.Error()) //nolint:errcheck
+			return
+		}
+		next(ctx)
+	}
 }
 
 // --- Drive routes ---

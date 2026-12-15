@@ -287,6 +287,10 @@ func followVMLog(ctx context.Context, svc *app.VMService, sse *eventStream, vm *
 				sse.event("end", []byte("deleted")) //nolint:errcheck
 				return
 			}
+			if err == nil && svc.CheckSecrets(ctx, cur) != nil {
+				sse.event("end", []byte("forbidden")) //nolint:errcheck
+				return
+			}
 			if err == nil && cur.State != domain.VMStateRunning {
 				end(string(cur.State))
 				return
@@ -325,6 +329,8 @@ func handleVMEvents(svc *app.VMService, fwd VMPeerResolver) http.HandlerFunc {
 			vmID:   strings.TrimSpace(q.Get("vm_id")),
 			nodeID: strings.TrimSpace(q.Get("node_id")),
 		}
+
+		allVisible := svc.SecretAccess(r.Context()).All()
 
 		local, unsubscribe := svc.SubscribeEvents()
 		defer unsubscribe()
@@ -373,7 +379,11 @@ func handleVMEvents(svc *app.VMService, fwd VMPeerResolver) http.HandlerFunc {
 					return
 				}
 			case pe := <-remote:
-				if sse.event(pe.name, pe.data) != nil {
+				data, ok := peerEventData(pe.data, allVisible)
+				if !ok {
+					continue
+				}
+				if sse.event(pe.name, data) != nil {
 					return
 				}
 			}
@@ -410,6 +420,21 @@ func eventFanInPeers(r *http.Request, fwd VMPeerResolver, nodeID string) []strin
 		out = append(out, p)
 	}
 	return out
+}
+
+// peerEventData returns a peer's event as the caller may see it. Unless they may
+// read every VM's environment and logs, only the fields this daemon knows to be
+// public are passed on; an event that can't be read is dropped.
+func peerEventData(data []byte, allVisible bool) ([]byte, bool) {
+	if allVisible {
+		return data, true
+	}
+	var ev app.VMEvent
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return nil, false
+	}
+	out, err := json.Marshal(ev)
+	return out, err == nil
 }
 
 type peerEvent struct {

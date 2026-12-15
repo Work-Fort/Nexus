@@ -155,6 +155,9 @@ func (s *VMService) UpdateNetworkPolicy(ctx context.Context, ref string, params 
 	if s.netStore == nil {
 		return nil, fmt.Errorf("virtual networks not enabled: %w", domain.ErrValidation)
 	}
+	if err := s.authorizeShared(ctx, "network policy"); err != nil {
+		return nil, err
+	}
 	netRec, err := s.netStore.ResolveNetwork(ctx, ref)
 	if err != nil {
 		return nil, err

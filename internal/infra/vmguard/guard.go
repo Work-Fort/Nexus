@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+package vmguard
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+)
+
+const (
+	lookupTimeout  = 5 * time.Second
+	maxVMBytes     = 16 << 20
+	maxTagsBytes   = 1 << 20
+	headerFwdBy    = "X-Nexus-Forwarded-By"
+	contentTypeKey = "Content-Type"
+)
+
+// Caller is who sent the request being forwarded. A nil Policy binds nobody.
+type Caller struct {
+	Principal auth.Principal
+	Policy    *auth.PolicyEngine
+	// PathUnchecked marks a request whose capability was not checked against
+	// the forwarded path. Console access then needs an explicit vm:exec rule.
+	PathUnchecked bool
+}
+
+// Peer is the host a request is forwarded to.
+type Peer struct {
+	URL string
+	// Transport authenticates this host, not the caller, to the peer.
+	Transport http.RoundTripper
+	// Self is this host's name, sent so that the peer answers for itself.
+	Self string
+}
+
+// Refusal is the answer to a request that must not be forwarded.
+type Refusal struct {
+	Status        int
+	Title, Detail string
+}
+
+func forbidden(detail string) *Refusal {
+	return &Refusal{Status: http.StatusForbidden, Title: "forbidden", Detail: detail}
+}
+
+func unreadable(err error) *Refusal {
+	return &Refusal{Status: http.StatusBadGateway, Title: "vm not authorized",
+		Detail: fmt.Sprintf("the VM's owner and tags could not be read from its host: %v", err)}
+}
+
+// Pass is a request that may be forwarded. A nil Pass changes nothing.
+type Pass struct {
+	path    string // replaces the request path, when set
+	secrets auth.VMAccess
+	redact  bool
+	head    bool
+}
+
+// Authorize decides whether r, whose decoded path on the peer is path, may be
+// forwarded for c. It may replace r's body with the one that was checked.
+func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refusal) {
+	if c.Policy == nil {
+		return nil, nil
+	}
+	route := ParseRoute(r.Method, path)
+	if route.kind == routeOther {
+		return nil, nil
+	}
+	access, _ := route.Access(c.Policy, c.Principal)
+	if route.console && c.PathUnchecked {
+		access = c.Policy.VMGrantedAccess(c.Principal, route.caps...)
+	}
+	pass := &Pass{secrets: c.Policy.VMSecretAccess(c.Principal), head: r.Method == http.MethodHead}
+	pass.redact = !pass.secrets.All() && !route.opaque
+
+	var tags []string
+	if route.kind == routeTags && c.Policy.MayChangeAnyTag(c.Principal) {
+		route.kind = routeAction
+	}
+	if route.kind == routeTags {
+		var err error
+		if tags, err = replaceTagsBody(r); err != nil {
+			return nil, &Refusal{Status: http.StatusBadRequest, Title: "invalid tags", Detail: err.Error()}
+		}
+	}
+	if access.All() && route.kind != routeTags {
+		return pass, nil
+	}
+	if route.kind == routeRemote {
+		return nil, forbidden("your permission is limited by a vm_scope, so this request must be sent to the host it is for")
+	}
+
+	vm, err := lookup(r.Context(), peer, route.ref)
+	if err != nil {
+		return nil, unreadable(err)
+	}
+	if !access.Allows(vm.Owner, vm.Tags) {
+		if route.kind == routeLogs {
+			return nil, forbidden("reading a VM's logs needs vm:launch or vm:exec for that VM")
+		}
+		return nil, forbidden(fmt.Sprintf("VM is outside the vm_scope of your %s permission", strings.Join(route.caps, " or ")))
+	}
+	if route.kind == routeTags {
+		if err := c.Policy.CheckTagChange(c.Principal, vm.Tags, tags); err != nil {
+			return nil, forbidden(err.Error())
+		}
+	}
+	// The ID, unlike a name, can't come to mean another VM in the meantime.
+	pass.path = "/v1/vms/" + strings.Join(append([]string{vm.ID}, route.rest...), "/")
+	return pass, nil
+}
+
+type vmRecord struct {
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Owner string   `json:"owner"`
+	Tags  []string `json:"tags"`
+}
+
+// lookup reads a VM's owner and tags from its host.
+func lookup(ctx context.Context, peer Peer, ref string) (*vmRecord, error) {
+	if !plainSegment(ref) || ref == "events" {
+		return nil, errors.New("invalid VM reference")
+	}
+	u, err := url.Parse(peer.URL)
+	if err != nil {
+		return nil, errors.New("invalid peer URL")
+	}
+	u.Path, u.RawPath, u.RawQuery = "/v1/vms/"+ref, "", ""
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	self := strings.TrimSpace(peer.Self)
+	if self == "" {
+		self = "nexus"
+	}
+	req.Header.Set(headerFwdBy, self)
+	client := &http.Client{
+		Transport:     peer.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	body, err := readJSON(resp)
+	if err != nil {
+		return nil, err
+	}
+	var vm vmRecord
+	if err := json.Unmarshal(body, &vm); err != nil {
+		return nil, errors.New("unexpected response")
+	}
+	// Every version sends tags, as [] when there are none.
+	if vm.Tags == nil || !plainSegment(vm.ID) || (vm.ID != ref && vm.Name != ref) {
+		return nil, errors.New("unexpected response")
+	}
+	return &vm, nil
+}
+
+func plainSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.Contains(s, "/")
+}
+
+// replaceTagsBody reads the tags r asks for and makes them, re-encoded, r's
+// body, so the peer can't read the request differently than it was checked.
+func replaceTagsBody(r *http.Request) ([]string, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxTagsBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxTagsBytes {
+		return nil, errors.New("request body is too large")
+	}
+	var in struct {
+		Tags []string `json:"tags"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, errors.New("body must be a JSON object with a tags list")
+	}
+	if in.Tags == nil {
+		return nil, errors.New("tags is required")
+	}
+	out, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(out))
+	r.ContentLength = int64(len(out))
+	r.TransferEncoding = nil
+	r.Header = r.Header.Clone()
+	r.Header.Set(contentTypeKey, "application/json")
+	r.Header.Del("Content-Length")
+	r.Header.Del("Content-Encoding")
+	return in.Tags, nil
+}
+
+// Rewrite applies the decision to the outgoing request.
+func (p *Pass) Rewrite(out *http.Request) {
+	if p == nil {
+		return
+	}
+	if p.path != "" {
+		out.URL.Path, out.URL.RawPath = p.path, ""
+	}
+	if p.redact {
+		// The response is read here. Without this header the transport
+		// handles compression by itself.
+		out.Header.Del("Accept-Encoding")
+	}
+}
+
+// ModifyResponse removes the environments the caller may not read. An error
+// means the response must not be passed on.
+func (p *Pass) ModifyResponse(resp *http.Response) error {
+	if p == nil || !p.redact || p.head || resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	body, err := readJSON(resp)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if len(bytes.TrimSpace(body)) > 0 {
+		if body, err = redactVMs(body, p.secrets); err != nil {
+			return err
+		}
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	resp.TransferEncoding = nil
+	resp.Header.Set("Content-Length", fmt.Sprint(len(body)))
+	resp.Header.Del("ETag")
+	return nil
+}
+
+func readJSON(resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxVMBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxVMBytes {
+		return nil, errors.New("peer response is too large")
+	}
+	if len(body) == 0 {
+		return body, nil
+	}
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+		return nil, fmt.Errorf("unexpected content encoding %q", enc)
+	}
+	if mt, _, err := mime.ParseMediaType(resp.Header.Get(contentTypeKey)); err != nil || mt != "application/json" {
+		return nil, fmt.Errorf("unexpected content type %q", resp.Header.Get(contentTypeKey))
+	}
+	return body, nil
+}
+
+// redactVMs drops env from each VM in a JSON VM or list of VMs unless access
+// covers it. Other values are returned as they are.
+func redactVMs(body []byte, access auth.VMAccess) ([]byte, error) {
+	if body = bytes.TrimSpace(body); body[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(body, &items); err != nil {
+			return nil, errors.New("unexpected peer response")
+		}
+		for i, item := range items {
+			if len(item) == 0 || item[0] != '{' {
+				continue
+			}
+			out, err := redactVMs(item, access)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = out
+		}
+		return json.Marshal(items)
+	}
+	var vm map[string]json.RawMessage
+	if err := json.Unmarshal(body, &vm); err != nil {
+		return nil, errors.New("unexpected peer response")
+	}
+	if _, ok := vm["env"]; !ok {
+		return body, nil
+	}
+	var rec vmRecord
+	if err := json.Unmarshal(body, &rec); err != nil || !access.Allows(rec.Owner, rec.Tags) {
+		delete(vm, "env")
+	}
+	return json.Marshal(vm)
+}

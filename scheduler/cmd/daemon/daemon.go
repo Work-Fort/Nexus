@@ -599,7 +599,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	for i, p := range cfg.Peers.List {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
 	}
-	httpapi.RegisterPeersWithHealthTransport(mux, peers, cfg.Peers.AllowWrite, basePeerRT, peerRT, cfg.Machine.Name)
+	httpapi.RegisterPeersWithHealthTransport(mux, peers, cfg.Peers.AllowWrite, basePeerRT, peerRT, cfg.Machine.Name, policyFn)
 	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, stdResolver{}, nil, func(name string, err error) {
 		log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
 	})

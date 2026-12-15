@@ -43,7 +43,7 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 		return nil, fmt.Errorf("%w: %w", domain.ErrValidation, err)
 	}
 
-	vm, err := s.store.Resolve(ctx, vmRef)
+	vm, err := s.resolveFor(ctx, vmRef, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func (s *VMService) DeleteSnapshot(ctx context.Context, vmRef, snapRef string) e
 	if s.snapshotStore == nil {
 		return fmt.Errorf("snapshots not configured: %w", domain.ErrValidation)
 	}
-	vm, err := s.store.Resolve(ctx, vmRef)
+	vm, err := s.resolveFor(ctx, vmRef, capVMDelete)
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (s *VMService) RestoreSnapshot(ctx context.Context, vmRef, snapRef string) 
 	if s.snapshotStore == nil {
 		return fmt.Errorf("snapshots not configured: %w", domain.ErrValidation)
 	}
-	vm, err := s.store.Resolve(ctx, vmRef)
+	vm, err := s.resolveFor(ctx, vmRef, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -217,12 +217,22 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		return nil, fmt.Errorf("%w: %w", domain.ErrValidation, err)
 	}
 
-	vm, err := s.store.Resolve(ctx, vmRef)
+	vm, err := s.resolveFor(ctx, vmRef, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
 	snap, err := s.resolveSnapshot(ctx, vm.ID, snapRef)
 	if err != nil {
+		return nil, err
+	}
+
+	principal, remote, pe := s.policyCaller(ctx)
+	owner := strings.TrimSpace(vm.Owner)
+	if remote {
+		owner = principal.Subject
+	}
+	// The clone carries none of the source's tags.
+	if err := s.authorizeNewVM(ctx, owner, nil); err != nil {
 		return nil, err
 	}
 
@@ -241,11 +251,6 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		for _, d := range srcDrives {
 			driveBytes += int64(d.SizeBytes)
 		}
-	}
-	principal, remote, pe := s.policyCaller(ctx)
-	owner := strings.TrimSpace(vm.Owner)
-	if remote {
-		owner = principal.Subject
 	}
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
 		domain.CreateVMParams{Cores: vm.Cores, MemoryGiB: vm.MemoryGiB, RootSize: vm.RootSize}, driveBytes)

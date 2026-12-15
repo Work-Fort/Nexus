@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package vmguard applies the caller's VM scopes to requests that this host
+// forwards to another one. The receiving host runs them as a trusted peer and
+// cannot know who sent them, so the check has to happen before forwarding.
+package vmguard
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+)
+
+type routeKind int
+
+const (
+	routeOther  routeKind = iota // not about a VM
+	routeRead                    // reads VMs; responses may carry an environment
+	routeLogs                    // reads one VM's logs
+	routeAction                  // acts on one VM
+	routeTags                    // replaces one VM's tags
+	routeRemote                  // needs the caller's identity on the receiving host
+)
+
+// Route is what a request path and method do to VMs.
+type Route struct {
+	kind routeKind
+	// ref names the VM and rest is the path below it.
+	ref  string
+	rest []string
+	// caps are the capabilities of which the caller needs one.
+	caps    []string
+	console bool
+	// opaque responses are passed on unread: they carry no VM record.
+	opaque bool
+}
+
+// ParseRoute classifies a request by its decoded path.
+func ParseRoute(method, path string) Route {
+	read := method == http.MethodGet || method == http.MethodHead
+	segs := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(segs) < 2 || segs[0] != "v1" {
+		return Route{}
+	}
+	switch segs[1] {
+	case "drives", "devices":
+		if read {
+			return Route{}
+		}
+		if segs[1] == "drives" {
+			return Route{kind: routeRemote, caps: []string{"drive:create"}}
+		}
+		return Route{kind: routeRemote, caps: []string{"device:attach"}}
+	case "templates", "networks":
+		if read {
+			return Route{}
+		}
+		return Route{kind: routeRemote, caps: []string{"vm:launch"}}
+	case "vms":
+	default:
+		return Route{}
+	}
+
+	if len(segs) == 2 || segs[2] == "" {
+		if read {
+			return Route{kind: routeRead}
+		}
+		return Route{kind: routeRemote, caps: []string{"vm:launch"}}
+	}
+	r := Route{ref: segs[2], rest: segs[3:]}
+	if len(r.rest) == 0 && r.ref == "events" && read {
+		return Route{} // events carry only names and states
+	}
+	if len(r.rest) == 0 && r.ref == "import" && method == http.MethodPost {
+		return Route{kind: routeRemote, caps: []string{"vm:launch"}}
+	}
+
+	is := func(want ...string) bool { return slices.Equal(r.rest, want) }
+	switch {
+	case is("console"):
+		r.kind, r.caps, r.console, r.opaque = routeAction, []string{"vm:exec"}, true, true
+	case is("logs") && read:
+		r.kind, r.opaque = routeLogs, true
+	case read:
+		r.kind = routeRead
+	case is("exec"), is("exec", "stream"):
+		r.kind, r.caps, r.opaque = routeAction, []string{"vm:exec"}, true
+	case is("heartbeat"):
+		r.kind, r.caps = routeAction, []string{"vm:launch", "vm:exec"}
+	case method == http.MethodDelete:
+		r.kind, r.caps = routeAction, []string{"vm:delete"}
+	case is("tags"):
+		r.kind, r.caps = routeTags, []string{"vm:launch"}
+	case len(r.rest) == 3 && r.rest[0] == "snapshots" && r.rest[2] == "clone":
+		// The clone would belong to the peer, not to the caller.
+		r.kind, r.caps = routeRemote, []string{"vm:launch"}
+	default:
+		r.kind, r.caps, r.opaque = routeAction, []string{"vm:launch"}, is("export")
+	}
+	return r
+}
+
+// Access returns the VMs on which p may perform r. ok is false when r does not
+// act on a VM or read its secrets.
+func (r Route) Access(pe *auth.PolicyEngine, p auth.Principal) (access auth.VMAccess, ok bool) {
+	switch {
+	case r.kind == routeLogs:
+		return pe.VMSecretAccess(p), true
+	case len(r.caps) > 0:
+		return pe.VMActionAccess(p, r.caps...), true
+	}
+	return auth.AllVMs(), false
+}

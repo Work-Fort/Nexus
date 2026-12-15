@@ -372,11 +372,11 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		replace := mcp.ParseBoolean(req, "replace", false)
 		if envStr == "" && unsetStr == "" && !replace {
 			// Get mode — return current env.
-			vm, err := svc.GetVM(ctx, id)
+			env, err := svc.VMEnv(ctx, id)
 			if err != nil {
 				return errResult(err)
 			}
-			return jsonResult(vm.Env)
+			return jsonResult(env)
 		}
 
 		var envMap map[string]string

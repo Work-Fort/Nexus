@@ -114,7 +114,7 @@ func (s *VMService) StopVMWithOptions(ctx context.Context, ref string, opts Stop
 	if opts.GraceSec != nil && (*opts.GraceSec < 1 || *opts.GraceSec > domain.MaxStopGraceSec) {
 		return fmt.Errorf("grace_sec must be between 1 and %d: %w", domain.MaxStopGraceSec, domain.ErrValidation)
 	}
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -418,7 +418,7 @@ func (s *VMService) UpdateStopGrace(ctx context.Context, ref string, graceSec in
 	if err := domain.ValidateStopGraceSec(graceSec); err != nil {
 		return nil, err
 	}
-	vm, err := s.store.Resolve(ctx, ref)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -427,5 +427,5 @@ func (s *VMService) UpdateStopGrace(ctx context.Context, ref string, graceSec in
 	}
 	vm.StopGraceSec = graceSec
 	log.Info("stop grace updated", "id", vm.ID, "stop_grace_sec", graceSec)
-	return vm, nil
+	return s.visible(ctx, vm), nil
 }

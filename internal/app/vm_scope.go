@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+package app
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+)
+
+// Policy capabilities that act on VMs.
+const (
+	capVMLaunch     = "vm:launch"
+	capVMExec       = "vm:exec"
+	capVMDelete     = "vm:delete"
+	capDriveCreate  = "drive:create"
+	capDeviceAttach = "device:attach"
+)
+
+type authorizedKey struct{}
+
+// authorized marks ctx as carrying out an action that was already authorized,
+// so the steps it consists of are not checked again one by one.
+func authorized(ctx context.Context) context.Context {
+	return context.WithValue(ctx, authorizedKey{}, true)
+}
+
+// CallerPolicy returns the request's principal and the policy that binds it,
+// which is nil when none does.
+func (s *VMService) CallerPolicy(ctx context.Context) (auth.Principal, *auth.PolicyEngine) {
+	p, _, pe := s.policyCaller(ctx)
+	if ctx.Value(authorizedKey{}) != nil {
+		pe = nil
+	}
+	return p, pe
+}
+
+// SecretAccess returns the VMs whose environment and logs the caller may read.
+func (s *VMService) SecretAccess(ctx context.Context) auth.VMAccess {
+	p, pe := s.CallerPolicy(ctx)
+	return pe.VMSecretAccess(p)
+}
+
+func (s *VMService) actionAccess(ctx context.Context, caps ...string) auth.VMAccess {
+	p, pe := s.CallerPolicy(ctx)
+	return pe.VMActionAccess(p, caps...)
+}
+
+func errOutOfScope(caps []string) error {
+	return fmt.Errorf("VM is outside the vm_scope of your %s permission: %w", strings.Join(caps, " or "), domain.ErrForbidden)
+}
+
+// resolveFor looks up a VM that the caller wants to act on, and checks that a
+// rule granting any of caps covers it.
+func (s *VMService) resolveFor(ctx context.Context, ref string, caps ...string) (*domain.VM, error) {
+	vm, err := s.store.Resolve(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if !s.actionAccess(ctx, caps...).Allows(vm.Owner, vm.Tags) {
+		return nil, errOutOfScope(caps)
+	}
+	return vm, nil
+}
+
+// authorizeAttached checks that the caller may act on the VM a drive or device
+// is attached to. A VM that can't be read is out of scope.
+func (s *VMService) authorizeAttached(ctx context.Context, vmID string, caps ...string) error {
+	access := s.actionAccess(ctx, caps...)
+	if access.All() {
+		return nil
+	}
+	if vm, err := s.store.Get(ctx, vmID); err != nil || !access.Allows(vm.Owner, vm.Tags) {
+		return errOutOfScope(caps)
+	}
+	return nil
+}
+
+// authorizeShared checks that the caller may change something that VMs outside
+// any vm_scope use too.
+func (s *VMService) authorizeShared(ctx context.Context, what string) error {
+	if !s.actionAccess(ctx, capVMLaunch).All() {
+		return fmt.Errorf("changing a %s affects VMs outside your vm_scope: %w", what, domain.ErrForbidden)
+	}
+	return nil
+}
+
+// authorizeNewVM checks that the caller may create a VM with this owner and
+// these tags.
+func (s *VMService) authorizeNewVM(ctx context.Context, owner string, tags []string) error {
+	p, pe := s.CallerPolicy(ctx)
+	if err := pe.CheckNewVM(p, owner, tags); err != nil {
+		return fmt.Errorf("%w: %w", err, domain.ErrForbidden)
+	}
+	return nil
+}
+
+// CheckExec reports whether the caller may run commands in a VM.
+func (s *VMService) CheckExec(ctx context.Context, ref string) error {
+	_, err := s.resolveFor(ctx, ref, capVMExec)
+	return err
+}
+
+// CheckSecrets reports whether the caller may read vm's environment and logs.
+func (s *VMService) CheckSecrets(ctx context.Context, vm *domain.VM) error {
+	if !s.SecretAccess(ctx).Allows(vm.Owner, vm.Tags) {
+		return fmt.Errorf("reading a VM's environment or logs needs %s or %s for that VM: %w", capVMLaunch, capVMExec, domain.ErrForbidden)
+	}
+	return nil
+}
+
+// VMEnv returns a VM's environment variables.
+func (s *VMService) VMEnv(ctx context.Context, ref string) (map[string]string, error) {
+	vm, err := s.store.Resolve(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.CheckSecrets(ctx, vm); err != nil {
+		return nil, err
+	}
+	return vm.Env, nil
+}
+
+// visible returns vm as the caller may see it: without its environment when
+// that is not theirs to read.
+func (s *VMService) visible(ctx context.Context, vm *domain.VM) *domain.VM {
+	if vm == nil || vm.Env == nil || s.SecretAccess(ctx).Allows(vm.Owner, vm.Tags) {
+		return vm
+	}
+	cp := *vm
+	cp.Env = nil
+	return &cp
+}
+
+// visibleVM is visible for the results of a store read.
+func (s *VMService) visibleVM(ctx context.Context, vm *domain.VM, err error) (*domain.VM, error) {
+	if err != nil {
+		return nil, err
+	}
+	return s.visible(ctx, vm), nil
+}
