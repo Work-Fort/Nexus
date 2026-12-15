@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -186,33 +187,64 @@ func TestVMLogsEndpoint(t *testing.T) {
 }
 
 // A VM whose output is not captured answers 200 as before, but says so.
-func TestVMLogsNotCapturedHeader(t *testing.T) {
-	n := newLogNode(t, "")
+func TestVMLogsNotCaptured(t *testing.T) {
+	n := newLogNode(t, "node-b")
 	srv := httptest.NewServer(httpapi.NewHandler(n.svc, n.health))
 	t.Cleanup(srv.Close)
+	front := newLogNode(t, "node-a")
+	mux := http.NewServeMux()
+	httpapi.RegisterVMRoutesWithForwarder(mux, front.svc, front.health, &stubForwarder{
+		selfID: "node-a", resolveFn: func(context.Context, string) (string, error) { return srv.URL, nil }})
+	frontSrv := httptest.NewServer(mux)
+	t.Cleanup(frontSrv.Close)
+
 	// The mock runtime creates no log file, as an earlier version's Kata start.
 	vm := n.runningVM(t, "silent", domain.CreateVMParams{})
-
-	for _, query := range []string{"", "?follow=true"} {
-		resp, cancel := openStream(t, srv.URL+"/v1/vms/silent/logs"+query, nil)
-		if resp.StatusCode != http.StatusOK || resp.Header.Get(httpapi.HeaderLogNotCaptured) == "" {
-			t.Errorf("logs%s = %d, %v; want 200 with the header", query, resp.StatusCode, resp.Header)
+	// check fetches the logs directly and through a peer, plain and followed.
+	check := func(wantStatus int, wantReason bool) {
+		t.Helper()
+		for _, base := range []string{srv.URL, frontSrv.URL} {
+			for _, query := range []string{"", "?tail=0", "?follow=true"} {
+				resp, cancel := openStream(t, base+"/v1/vms/silent/logs"+query, nil)
+				reason := resp.Header.Get(httpapi.HeaderLogNotCaptured)
+				if resp.StatusCode != wantStatus || (reason != "") != wantReason {
+					t.Errorf("logs%s = %d, reason %q; want %d, reason %v", query, resp.StatusCode, reason, wantStatus, wantReason)
+				}
+				if wantStatus == http.StatusNotImplemented {
+					if body, _ := io.ReadAll(resp.Body); reason == "" || !strings.Contains(string(body), reason) {
+						t.Errorf("logs%s body = %q, want the reason %q", query, body, reason)
+					}
+				}
+				cancel()
+			}
 		}
-		cancel()
 	}
-	var reason string
-	var out strings.Builder
-	err := client.New(srv.URL).VMLogs(context.Background(), "silent",
-		client.VMLogsOptions{OnNotCaptured: func(r string) { reason = r }}, &out)
-	if err != nil || reason == "" || out.Len() != 0 {
-		t.Errorf("client: err %v, reason %q, output %q", err, reason, out.String())
+	clientLogs := func() (out, reason string, err error) {
+		var b strings.Builder
+		err = client.New(srv.URL).VMLogs(context.Background(), "silent",
+			client.VMLogsOptions{OnNotCaptured: func(r string) { reason = r }}, &b)
+		return b.String(), reason, err
 	}
 
-	// Captured but silent: no header.
+	check(http.StatusNotImplemented, true)
+	var apiErr *client.APIError
+	if out, _, err := clientLogs(); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotImplemented ||
+		!strings.Contains(err.Error(), "not being captured") || out != "" {
+		t.Errorf("client: %q, %v; want a 501 with the reason", out, err)
+	}
+
+	// Captured but silent.
 	n.appendLog(t, vm.ID, "")
-	resp, _ := openStream(t, srv.URL+"/v1/vms/silent/logs", nil)
-	if _, ok := resp.Header[httpapi.HeaderLogNotCaptured]; ok || resp.StatusCode != http.StatusOK {
-		t.Errorf("captured logs = %d, %v; want 200 without the header", resp.StatusCode, resp.Header)
+	check(http.StatusOK, false)
+
+	// Not captured since the last start, but there is earlier output.
+	n.appendLog(t, vm.ID, "earlier\n")
+	if err := os.WriteFile(filepath.Join(n.dir, vm.ID+".log.not-captured"), []byte("no logger"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusOK, true)
+	if out, reason, err := clientLogs(); err != nil || out != "earlier\n" || reason != "no logger" {
+		t.Errorf("client: %q, reason %q, %v; want the earlier output", out, reason, err)
 	}
 }
 

@@ -117,13 +117,13 @@ func TestVMLogs_NotCaptured(t *testing.T) {
 		t.Errorf("silent but captured: %q, want nothing", got)
 	}
 
-	rt.lastStartLogReport("no file support")
-	if got := reason(svc, vm.ID); got != "no file support" {
+	rt.lastStartLogReport("no logger")
+	if got := reason(svc, vm.ID); got != "no logger" {
 		t.Errorf("reason = %q", got)
 	}
 	// The VM outlives the daemon, and so must the reason.
 	restarted := app.NewVMService(store, rt, &cni.NoopNetwork{}, app.WithConfig(app.VMServiceConfig{VMLogDir: dir}))
-	if got := reason(restarted, vm.ID); got != "no file support" {
+	if got := reason(restarted, vm.ID); got != "no logger" {
 		t.Errorf("reason after a daemon restart = %q", got)
 	}
 	rt.lastStartLogReport("")
@@ -131,7 +131,8 @@ func TestVMLogs_NotCaptured(t *testing.T) {
 		t.Errorf("captured again: %q, want nothing", got)
 	}
 
-	rt.lastStartLogReport("no file support")
+	rt.lastStartLogReport("no logger")
+	writeLog(t, logPath+domain.LogMarkerSuffix, "", time.Time{})
 	if err := svc.DeleteVM(ctx, vm.ID); err != nil {
 		t.Fatal(err)
 	}

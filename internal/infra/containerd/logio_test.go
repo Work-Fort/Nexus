@@ -5,40 +5,114 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
-func TestTaskLogIO(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "vm logs", "vm1.log")
+const (
+	runcRuntime = "io.containerd.runc.v2"
+	kataRuntime = "io.containerd.kata.v2"
+)
+
+// writeScript writes an executable shell script and returns its path.
+func writeScript(t *testing.T, path, body string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTaskLog(t *testing.T) {
+	dir := t.TempDir()
+	logger := writeScript(t, filepath.Join(dir, "vm logger"), "")
+	logPath := filepath.Join(dir, "vm logs", "vm1.log")
+	fileURI := "file://" + strings.ReplaceAll(logPath, " ", "%20")
 	for _, tc := range []struct {
-		name, logPath, want string
+		name, logPath, runtime, logger string
+		want, wantNotCaptured          string
 	}{
-		{"no log path", "", ""},
-		{"log path", logPath, "file://" + strings.ReplaceAll(logPath, " ", "%20")},
+		{name: "no log path", runtime: runcRuntime, logger: logger},
+		{name: "kata, no log path", runtime: kataRuntime, logger: logger},
+		{name: "runc", logPath: logPath, runtime: runcRuntime, logger: logger, want: fileURI},
+		{name: "runc needs no logger", logPath: logPath, runtime: runcRuntime, want: fileURI},
+		{name: "kata", logPath: logPath, runtime: kataRuntime, logger: logger, want: "binary"},
+		{name: "kata, missing logger", logPath: logPath, runtime: kataRuntime, logger: logger + "x", wantNotCaptured: notCapturedNoLogger},
+		{name: "kata, no logger", logPath: logPath, runtime: kataRuntime, wantNotCaptured: notCapturedNoLogger},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			creator, uri, err := taskLogIO(tc.logPath)
+			t.Setenv("PATH", t.TempDir()) // no Kata shim to ask
+			r := &Runtime{vmLogger: tc.logger}
+			tl, err := r.taskLog(context.Background(), "vm1", tc.logPath, tc.runtime)
 			if err != nil {
-				t.Fatalf("taskLogIO: %v", err)
+				t.Fatalf("taskLog: %v", err)
 			}
-			got, err := creator("vm1")
+			got, err := tl.io("vm1")
 			if err != nil {
 				t.Fatalf("creator: %v", err)
 			}
-			if cfg := got.Config(); cfg.Stdout != tc.want || cfg.Stderr != tc.want || uri != tc.want {
-				t.Fatalf("config = %+v, uri = %q, want %q", cfg, uri, tc.want)
+			if tl.notCaptured != tc.wantNotCaptured {
+				t.Errorf("not captured = %q, want %q", tl.notCaptured, tc.wantNotCaptured)
+			}
+			cfg := got.Config()
+			if cfg.Stdout != cfg.Stderr {
+				t.Errorf("stdout %q, stderr %q; want the same", cfg.Stdout, cfg.Stderr)
+			}
+			if tc.want != "binary" {
+				if cfg.Stdout != tc.want || tl.marker != "" {
+					t.Errorf("stdout = %q, marker = %q; want %q and no marker", cfg.Stdout, tl.marker, tc.want)
+				}
+				return
+			}
+			u, err := url.Parse(cfg.Stdout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantArgs := url.Values{"log": {logPath}, "marker": {tl.marker}}
+			if u.Scheme != "binary" || u.Path != logger || u.Query().Encode() != wantArgs.Encode() || tl.marker == "" {
+				t.Errorf("stdout = %q, marker = %q", cfg.Stdout, tl.marker)
 			}
 		})
 	}
-	// The daemon, not the root shim, must create the log.
+	// The daemon, not a root shim, must create the log.
 	if fi, err := os.Stat(logPath); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("log file = %v, %v; want it created 0600", fi, err)
+	}
+}
+
+func TestShimRunsLogger(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{"Kata Containers containerd shim (Rust): id: io.containerd.kata.v2, version: 4.4.0, commit: abc", true},
+		{"Kata Containers containerd shim (Rust): id: io.containerd.kata.v2, version: 4.0.0, commit: abc", true},
+		{"Kata Containers containerd shim (Rust): id: io.containerd.kata.v2, version: 3.32.0, commit: abc", false},
+		{`Kata Containers containerd shim (Golang): id: "io.containerd.kata.v2", version: 3.2.0, commit: abc`, true},
+		{`Kata Containers containerd shim (Golang): id: "io.containerd.kata.v2", version: 2.5.0, commit: abc`, true},
+		{`Kata Containers containerd shim: id: "io.containerd.kata.v2", version: 2.4.0, commit: abc`, false},
+		{"something else", true},
+	} {
+		dir := t.TempDir()
+		t.Setenv("PATH", dir)
+		shim := writeScript(t, filepath.Join(dir, "containerd-shim-kata-v2"), `[ "$1" = --version ] && echo '`+tc.version+`'`)
+		for _, runtime := range []string{kataRuntime, shim} {
+			if _, ok := shimRunsLogger(context.Background(), runtime); ok != tc.want {
+				t.Errorf("%s: %q = %v, want %v", runtime, tc.version, ok, tc.want)
+			}
+		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, ok := shimRunsLogger(context.Background(), kataRuntime); !ok {
+		t.Error("a shim that cannot be found must not stop the logger")
 	}
 }
 
@@ -72,61 +146,53 @@ func TestPrepareLogFile(t *testing.T) {
 	}
 }
 
-// fileShim opens the log in the given call, as a shim with file:// support
-// does: runc's when the task is created, Kata's when it starts.
-func fileShim(openIn string) func(call, stdout string) error {
-	return func(call, stdout string) error {
-		path, ok := strings.CutPrefix(stdout, "file://")
-		if !ok || call != openIn {
-			return nil
-		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
-		if err != nil {
-			return err
-		}
-		return f.Close()
+// loggingShim plays a shim that logs as it is told to when the task starts.
+func loggingShim(call, stdout string) error {
+	u, err := url.Parse(stdout)
+	if err != nil || call != "start" || u.Scheme != "binary" {
+		return err
 	}
-}
-
-// rejectingShim fails the given call for a file:// stdout, with msg formatted
-// with the URI.
-func rejectingShim(failIn, msg string) func(call, stdout string) error {
-	return func(call, stdout string) error {
-		if call != failIn || !strings.HasPrefix(stdout, "file://") {
-			return nil
-		}
-		return errors.New(strings.ReplaceAll(msg, "URI", stdout))
-	}
+	return os.WriteFile(u.Query().Get("marker"), nil, 0o644)
 }
 
 func TestStartLogCapture(t *testing.T) {
-	const kata, runc = "io.containerd.kata.v2", "io.containerd.runc.v2"
-	const rustError = "Others(\"failed to handle message start container\\n\\nCaused by:\\n    0: open stdout\\n    1: No such file or directory (os error 2)\")"
+	defer func(d time.Duration) { loggerMarkerWait = d }(loggerMarkerWait)
+	loggerMarkerWait = 20 * time.Millisecond
+
 	for _, tc := range []struct {
 		name, runtime string
 		shim          func(call, stdout string) error
-		stuckRunning  bool
+		noLogger      bool
+		shimVersion   string
 		want          string // reason reported
-		wantDeletes   int
-		wantDiscard   bool // started again without a log
+		wantScheme    string
 	}{
-		{name: "runc", runtime: runc, shim: fileShim("create")},
-		{name: "kata", runtime: kata, shim: fileShim("start")},
-		{name: "old kata go shim", runtime: kata, shim: rejectingShim("start", "stat URI: no such file or directory"),
-			stuckRunning: true, want: notCapturedRejected, wantDeletes: 1, wantDiscard: true},
-		{name: "unknown scheme", runtime: kata, shim: rejectingShim("start", "unknown STDIO scheme file"),
-			want: notCapturedRejected, wantDeletes: 1, wantDiscard: true},
-		{name: "kata rust shim at start", runtime: kata, shim: rejectingShim("start", rustError),
-			want: notCapturedRejected, wantDeletes: 1, wantDiscard: true},
-		{name: "kata rust shim at create", runtime: kata, shim: rejectingShim("create", rustError),
-			want: notCapturedRejected, wantDiscard: true},
-		{name: "silently ignored", runtime: kata, want: notCapturedIgnored},
+		{name: "runc", runtime: runcRuntime, wantScheme: "file"},
+		{name: "kata", runtime: kataRuntime, shim: loggingShim, wantScheme: "binary"},
+		// A marker left by an earlier start must not count.
+		{name: "kata ignores the logger", runtime: kataRuntime, want: notCapturedNoMarker, wantScheme: "binary"},
+		{name: "missing logger", runtime: kataRuntime, noLogger: true, want: notCapturedNoLogger},
+		{name: "old shim", runtime: kataRuntime, shimVersion: "Kata Containers containerd shim (Rust): id: x, version: 3.32.0, commit: y",
+			want: notCapturedOldShim},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			if !tc.noLogger {
+				writeScript(t, filepath.Join(dir, DefaultVMLogger), "")
+			}
+			if tc.shimVersion != "" {
+				writeScript(t, filepath.Join(dir, "containerd-shim-kata-v2"), "echo '"+tc.shimVersion+"'")
+			}
+			logPath := filepath.Join(dir, "vm1.log")
+			if err := os.WriteFile(logPath+domain.LogMarkerSuffix, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
 			e := newRecreateEnv(t)
+			e.runtime.SetVMLogger(DefaultVMLogger)
 			e.containers.record.Runtime.Name = tc.runtime
-			e.tasks.shim, e.tasks.stuckRunning = tc.shim, tc.stuckRunning
-			logPath := filepath.Join(t.TempDir(), "vm1.log")
+			e.tasks.shim = tc.shim
 			var reports []string
 			err := e.runtime.Start(context.Background(), "vm1", domain.WithLogPath(logPath),
 				domain.WithLogCaptureReport(func(r string) { reports = append(reports, r) }))
@@ -136,59 +202,123 @@ func TestStartLogCapture(t *testing.T) {
 			if !slices.Equal(reports, []string{tc.want}) {
 				t.Errorf("reports = %q, want %q", reports, tc.want)
 			}
-			wantStdouts := []string{"file://" + logPath}
-			if tc.wantDiscard {
-				wantStdouts = append(wantStdouts, "")
+			if len(e.tasks.stdouts) != 1 || e.tasks.deletes != 0 {
+				t.Fatalf("created %d tasks, deleted %d; want one start", len(e.tasks.stdouts), e.tasks.deletes)
 			}
-			if !slices.Equal(e.tasks.stdouts, wantStdouts) {
-				t.Errorf("task stdouts = %q, want %q", e.tasks.stdouts, wantStdouts)
-			}
-			if e.tasks.deletes != tc.wantDeletes {
-				t.Errorf("deleted %d tasks, want %d", e.tasks.deletes, tc.wantDeletes)
+			if scheme, _, _ := strings.Cut(e.tasks.stdouts[0], ":"); scheme != tc.wantScheme {
+				t.Errorf("stdout = %q, want scheme %q", e.tasks.stdouts[0], tc.wantScheme)
 			}
 		})
 	}
 }
 
-func TestStartReturnsOtherTaskErrors(t *testing.T) {
-	for _, call := range []string{"create", "start"} {
-		for _, msg := range []string{
-			"failed to launch the hypervisor",
-			"stat /run/vc/vm: no such file or directory",
-			"failed to creat io stream: open /logs/vm1.log: no space left on device",
-		} {
-			t.Run(fmt.Sprintf("%s: %s", call, msg), func(t *testing.T) {
-				e := newRecreateEnv(t)
-				e.containers.record.Runtime.Name = "io.containerd.kata.v2"
-				e.tasks.shim = rejectingShim(call, msg)
-				reported := false
-				err := e.runtime.Start(context.Background(), "vm1",
-					domain.WithLogPath(filepath.Join(t.TempDir(), "vm1.log")),
-					domain.WithLogCaptureReport(func(string) { reported = true }))
-				if err == nil || !strings.Contains(err.Error(), msg) {
-					t.Fatalf("Start = %v, want %q", err, msg)
-				}
-				if len(e.tasks.stdouts) != 1 || reported {
-					t.Errorf("tasks created = %d, reported = %v; want no retry", len(e.tasks.stdouts), reported)
-				}
-			})
+// The main process may have run before a start failed, so it is never repeated.
+func TestFailedStartIsNotRepeated(t *testing.T) {
+	for _, runtime := range []string{runcRuntime, kataRuntime} {
+		for _, call := range []string{"create", "start"} {
+			for _, stuck := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %s stuck=%v", runtime, call, stuck), func(t *testing.T) {
+					dir := t.TempDir()
+					t.Setenv("PATH", dir)
+					writeScript(t, filepath.Join(dir, DefaultVMLogger), "")
+					e := newRecreateEnv(t)
+					e.runtime.SetVMLogger(DefaultVMLogger)
+					e.containers.record.Runtime.Name = runtime
+					e.tasks.stuckRunning = stuck
+					e.tasks.shim = func(c, _ string) error {
+						if c == call {
+							return errors.New("open binary logger")
+						}
+						return nil
+					}
+					reported := false
+					err := e.runtime.Start(context.Background(), "vm1",
+						domain.WithLogPath(filepath.Join(dir, "vm1.log")),
+						domain.WithLogCaptureReport(func(string) { reported = true }))
+					if err == nil || !strings.Contains(err.Error(), "open binary logger") {
+						t.Fatalf("Start = %v, want the shim's error", err)
+					}
+					wantDeletes := 0
+					if call == "start" {
+						wantDeletes = 1
+					}
+					if len(e.tasks.stdouts) != 1 || e.tasks.deletes != wantDeletes || reported {
+						t.Errorf("created %d tasks, deleted %d, reported = %v; want 1, %d, false",
+							len(e.tasks.stdouts), e.tasks.deletes, reported, wantDeletes)
+					}
+				})
+			}
 		}
 	}
 }
 
-func TestStartFallbackFailureKeepsBothErrors(t *testing.T) {
-	e := newRecreateEnv(t)
-	e.tasks.shim = func(call, stdout string) error {
-		switch {
-		case call != "start":
-			return nil
-		case stdout == "":
-			return errors.New("boom")
-		}
-		return errors.New("unknown STDIO scheme file")
+// The URI the daemon hands to the shim makes the real logger write the log.
+func TestStartRunsRealLogger(t *testing.T) {
+	dir := t.TempDir()
+	logger := filepath.Join(dir, DefaultVMLogger)
+	if out, err := exec.Command("go", "build", "-o", logger, "../../../cmd/nexus-vm-logger").CombinedOutput(); err != nil {
+		t.Fatalf("build logger: %v\n%s", err, out)
 	}
-	err := e.runtime.Start(context.Background(), "vm1", domain.WithLogPath(filepath.Join(t.TempDir(), "vm1.log")))
-	if err == nil || !strings.Contains(err.Error(), "boom") || !strings.Contains(err.Error(), "unknown STDIO scheme") {
-		t.Fatalf("Start = %v, want both errors", err)
+
+	e := newRecreateEnv(t)
+	e.runtime.SetVMLogger(logger)
+	e.containers.record.Runtime.Name = kataRuntime
+	var cmd *exec.Cmd
+	// As Kata's shims do: the query becomes the arguments.
+	e.tasks.shim = func(call, stdout string) error {
+		if call != "start" {
+			return nil
+		}
+		u, err := url.Parse(stdout)
+		if err != nil {
+			return err
+		}
+		var args []string
+		for k, v := range u.Query() {
+			args = append(args, k, v[0])
+		}
+		out := filepath.Join(dir, "output")
+		if err := os.WriteFile(out, []byte("hello\n"), 0o600); err != nil {
+			return err
+		}
+		stdoutR, err := os.Open(out)
+		if err != nil {
+			return err
+		}
+		stderrR, err := os.Open(os.DevNull)
+		if err != nil {
+			return err
+		}
+		readyR, readyW, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		cmd = exec.Command(u.Path, args...)
+		cmd.ExtraFiles = []*os.File{stdoutR, stderrR, readyW}
+		err = cmd.Start()
+		for _, f := range cmd.ExtraFiles {
+			f.Close() //nolint:errcheck
+		}
+		if err != nil {
+			return err
+		}
+		readyR.Read(make([]byte, 1)) //nolint:errcheck // EOF is ready too
+		return readyR.Close()
+	}
+
+	logPath := filepath.Join(dir, "vm logs", "vm 1&2.log")
+	reason := "no report"
+	if err := e.runtime.Start(context.Background(), "vm1", domain.WithLogPath(logPath),
+		domain.WithLogCaptureReport(func(r string) { reason = r })); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if reason != "" {
+		t.Errorf("not captured: %q", reason)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("logger: %v", err)
+	}
+	if b, err := os.ReadFile(logPath); string(b) != "hello\n" {
+		t.Errorf("log = %q, %v", b, err)
 	}
 }
