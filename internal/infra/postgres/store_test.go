@@ -129,6 +129,7 @@ func TestVMStore(t *testing.T) {
 	vm.DNSConfig = &domain.DNSConfig{Servers: []string{"10.0.0.1"}, Search: []string{"nexus"}}
 	vm.RootSize, vm.Cores, vm.MemoryGiB = 1<<30, 2, 4
 	vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec = 60, 120, 600
+	vm.StopGraceSec = 1800
 	vm.Shell, vm.Init, vm.TemplateID, vm.ScriptOverride = "/bin/bash", true, "tpl-1", "exec init"
 	vm.Env = map[string]string{"A": "1"}
 	vm.Shares = []string{"src"}
@@ -235,6 +236,42 @@ func TestVMExitMetadata(t *testing.T) {
 	if got.LastExitCode != nil || got.ExitReason != domain.ExitReasonStopped || got.State != domain.VMStateStopped {
 		t.Fatalf("after stop: %+v", got)
 	}
+}
+
+func TestVMStopGraceAndDrain(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := testVM("vm-drain", "drain", "blue")
+	vm.StopGraceSec = 60
+	must(t, s.Create(ctx, vm))
+	must(t, s.UpdateState(ctx, vm.ID, domain.VMStateRunning, now))
+	check := func(step string, grace int, deadline *time.Time, hold bool) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		must(t, err)
+		listed, err := s.List(ctx, domain.VMFilter{Tags: []string{"blue"}})
+		must(t, err)
+		if len(listed) != 1 {
+			t.Fatalf("%s: listed %d VMs", step, len(listed))
+		}
+		for _, v := range []*domain.VM{got, listed[0]} {
+			if v.StopGraceSec != grace || v.StopHold != hold || (v.DrainDeadline == nil) != (deadline == nil) ||
+				(deadline != nil && !v.DrainDeadline.Equal(*deadline)) {
+				t.Fatalf("%s: %+v", step, v)
+			}
+		}
+	}
+	check("created", 60, nil, false)
+	must(t, s.UpdateStopGrace(ctx, vm.ID, 0))
+	check("grace reset", 0, nil, false)
+	deadline := now.Add(30*time.Minute + 250*time.Millisecond)
+	must(t, s.SetDrain(ctx, vm.ID, &deadline, true))
+	check("draining", 0, &deadline, true)
+	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge"))
+	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now))
+	check("stopped", 0, nil, true)
+	must(t, s.SetDrain(ctx, vm.ID, nil, false))
+	check("hold cleared", 0, nil, false)
 }
 
 func TestVMListFilters(t *testing.T) {

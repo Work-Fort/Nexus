@@ -117,7 +117,7 @@ func (m *mockRuntimeForRestart) Start(_ context.Context, id string, opts ...doma
 	return nil
 }
 
-func (m *mockRuntimeForRestart) Stop(_ context.Context, id string) error {
+func (m *mockRuntimeForRestart) Stop(_ context.Context, id string, _ ...domain.StopOpt) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopCalls = append(m.stopCalls, id)

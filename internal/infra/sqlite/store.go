@@ -149,15 +149,15 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	}); err != nil {
 		return err
 	}
-	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 || vm.StoppedTTLSec != 0 || len(vm.Shares) > 0 {
+	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 || vm.StoppedTTLSec != 0 || vm.StopGraceSec != 0 || len(vm.Shares) > 0 {
 		sharesJSON := ""
 		if len(vm.Shares) > 0 {
 			b, _ := json.Marshal(vm.Shares)
 			sharesJSON = string(b)
 		}
 		if _, err := s.db.ExecContext(ctx,
-			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ?, idle_timeout_sec = ?, max_duration_sec = ?, stopped_ttl_sec = ?, shares = ? WHERE id = ?`,
-			vm.Owner, vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec, sharesJSON, vm.ID); err != nil {
+			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ?, idle_timeout_sec = ?, max_duration_sec = ?, stopped_ttl_sec = ?, stop_grace_sec = ?, shares = ? WHERE id = ?`,
+			vm.Owner, vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec, vm.StopGraceSec, sharesJSON, vm.ID); err != nil {
 			return fmt.Errorf("update vm resource metadata: %w", err)
 		}
 	}
@@ -388,13 +388,27 @@ func (s *Store) UpdateImage(ctx context.Context, id, image string) error {
 	return s.q.UpdateVMImage(ctx, UpdateVMImageParams{Image: image, ID: id})
 }
 
+func (s *Store) UpdateStopGrace(ctx context.Context, id string, graceSec int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET stop_grace_sec = ? WHERE id = ?`, graceSec, id)
+	return err
+}
+
+func (s *Store) SetDrain(ctx context.Context, id string, deadline *time.Time, hold bool) error {
+	var d sql.NullString
+	if deadline != nil {
+		d = sql.NullString{String: deadline.UTC().Format(timeFormat), Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET drain_deadline = ?, stop_hold = ? WHERE id = ?`, d, hold, id)
+	return err
+}
+
 func (s *Store) RecordExit(ctx context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error {
 	var code sql.NullInt64
 	if exitCode != nil {
 		code = sql.NullInt64{Int64: int64(*exitCode), Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE vms SET state = 'stopped', stopped_at = ?, last_exit_code = ?, exit_reason = ? WHERE id = ?`,
+		`UPDATE vms SET state = 'stopped', stopped_at = ?, last_exit_code = ?, exit_reason = ?, drain_deadline = NULL WHERE id = ?`,
 		stoppedAt.UTC().Format(timeFormat), code, reason, id)
 	return err
 }
@@ -663,8 +677,14 @@ func (s *Store) Resolve(ctx context.Context, ref string) (*domain.VM, error) {
 func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
 	var sharesJSON string
 	var exitCode sql.NullInt64
-	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, shares FROM vms WHERE id = ?`, vm.ID).
-		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &sharesJSON)
+	var drainDeadline sql.NullString
+	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, shares, stop_grace_sec, drain_deadline, stop_hold FROM vms WHERE id = ?`, vm.ID).
+		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &sharesJSON, &vm.StopGraceSec, &drainDeadline, &vm.StopHold)
+	if drainDeadline.Valid {
+		if t, err := time.Parse(timeFormat, drainDeadline.String); err == nil {
+			vm.DrainDeadline = &t
+		}
+	}
 	if exitCode.Valid {
 		code := int(exitCode.Int64)
 		vm.LastExitCode = &code

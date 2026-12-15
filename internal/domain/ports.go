@@ -22,8 +22,13 @@ type VMStore interface {
 	UpdateNetwork(ctx context.Context, id, ip, gateway, netnsPath string) error
 	UpdateEnv(ctx context.Context, id string, env map[string]string) error
 	UpdateImage(ctx context.Context, id, image string) error
+	UpdateStopGrace(ctx context.Context, id string, graceSec int) error
+	// SetDrain stores the drain deadline (nil = not draining) and the stop
+	// hold in one update.
+	SetDrain(ctx context.Context, id string, deadline *time.Time, hold bool) error
 	// RecordExit marks the VM stopped at stoppedAt and stores why, with the
-	// main process's exit code when known, in one update.
+	// main process's exit code when known, in one update. It also ends any
+	// drain, but keeps the stop hold.
 	RecordExit(ctx context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error
 	// ClearExit forgets the last exit code and reason.
 	ClearExit(ctx context.Context, id string) error
@@ -39,7 +44,10 @@ type Runtime interface {
 	// opts, as Create would, keeping the existing writable rootfs.
 	Recreate(ctx context.Context, id, image, runtimeHandler string, opts ...CreateOpt) error
 	Start(ctx context.Context, id string, opts ...CreateOpt) error
-	Stop(ctx context.Context, id string) error
+	// Stop sends the container's stop signal, waits for it to exit, kills it
+	// if it has not, and removes the task. By default it allows
+	// DefaultStopGrace, less if ctx ends first.
+	Stop(ctx context.Context, id string, opts ...StopOpt) error
 	Delete(ctx context.Context, id string) error
 	Exec(ctx context.Context, id string, cmd []string) (*ExecResult, error)
 	ExecStream(ctx context.Context, id string, cmd []string, stdout, stderr io.Writer) (int, error)
@@ -53,6 +61,40 @@ type Runtime interface {
 	RestoreRootfs(ctx context.Context, snapshotName, containerID string) error
 	DeleteRootfsSnapshot(ctx context.Context, snapshotName string) error
 	TaskRunning(ctx context.Context, id string) (bool, error)
+}
+
+// StopConfig holds optional configuration for Runtime.Stop.
+type StopConfig struct {
+	// Grace is how long the container has to exit; 0 = DefaultStopGrace.
+	Grace time.Duration
+	// Control, when set, hands the timing to the caller and replaces Grace.
+	Control *StopControl
+}
+
+// StopControl lets the caller of Runtime.Stop decide when to give up waiting.
+// The container is killed only once Kill is closed. If ctx ends first, Stop
+// returns ctx's error and leaves the container running.
+type StopControl struct {
+	// Kill is closed by the caller to force the container down.
+	Kill <-chan struct{}
+	// SkipSignal only waits: the stop signal was delivered earlier.
+	SkipSignal bool
+	// Signaled, when set, is called once after the stop signal was delivered.
+	// It is not called when the container had already exited.
+	Signaled func()
+}
+
+// StopOpt is a functional option for Runtime.Stop.
+type StopOpt func(*StopConfig)
+
+// WithStopGrace sets how long the container has to exit before it is killed.
+func WithStopGrace(d time.Duration) StopOpt {
+	return func(c *StopConfig) { c.Grace = d }
+}
+
+// WithStopControl hands the stop's timing to the caller.
+func WithStopControl(ctl StopControl) StopOpt {
+	return func(c *StopConfig) { c.Control = &ctl }
 }
 
 // CreateConfig holds optional configuration for Runtime.Create.

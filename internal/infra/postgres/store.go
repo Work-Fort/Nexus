@@ -122,13 +122,13 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
 			dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec, restart_policy, restart_strategy, shell,
-			init, template_id, script_override, env, shares, stopped_ttl_sec)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
+			init, template_id, script_override, env, shares, stopped_ttl_sec, stop_grace_sec)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`,
 		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
 		vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
-		vm.Init, templateID, scriptOverride, envJSON, sharesJSON, vm.StoppedTTLSec,
+		vm.Init, templateID, scriptOverride, envJSON, sharesJSON, vm.StoppedTTLSec, vm.StopGraceSec,
 	)
 	if err != nil {
 		return err
@@ -225,13 +225,27 @@ func (s *Store) UpdateState(ctx context.Context, id string, state domain.VMState
 	return err
 }
 
+func (s *Store) UpdateStopGrace(ctx context.Context, id string, graceSec int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET stop_grace_sec = $1 WHERE id = $2`, graceSec, id)
+	return err
+}
+
+func (s *Store) SetDrain(ctx context.Context, id string, deadline *time.Time, hold bool) error {
+	var d sql.NullTime
+	if deadline != nil {
+		d = sql.NullTime{Time: deadline.UTC(), Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET drain_deadline = $1, stop_hold = $2 WHERE id = $3`, d, hold, id)
+	return err
+}
+
 func (s *Store) RecordExit(ctx context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error {
 	var code sql.NullInt64
 	if exitCode != nil {
 		code = sql.NullInt64{Int64: int64(*exitCode), Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE vms SET state = 'stopped', stopped_at = $1, last_exit_code = $2, exit_reason = $3 WHERE id = $4`,
+		`UPDATE vms SET state = 'stopped', stopped_at = $1, last_exit_code = $2, exit_reason = $3, drain_deadline = NULL WHERE id = $4`,
 		stoppedAt.UTC(), code, reason, id)
 	return err
 }
@@ -523,12 +537,12 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, started_at, stopped_at,
 	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares,
-	stopped_ttl_sec, last_exit_code, exit_reason`
+	stopped_ttl_sec, last_exit_code, exit_reason, stop_grace_sec, drain_deadline, stop_hold`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib, v.idle_timeout_sec, v.max_duration_sec,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares,
-	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason`
+	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason, v.stop_grace_sec, v.drain_deadline, v.stop_hold`
 
 const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at, read_only`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
@@ -560,7 +574,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	var vm domain.VM
 	var state, restartPolicy, restartStrategy string
 	var createdAt time.Time
-	var startedAt, stoppedAt sql.NullTime
+	var startedAt, stoppedAt, drainDeadline sql.NullTime
 	var dnsServers, dnsSearch, templateID, scriptOverride sql.NullString
 	var envJSON, sharesJSON string
 	var exitCode sql.NullInt64
@@ -571,7 +585,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 		&dnsServers, &dnsSearch, &vm.RootSize, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON, &sharesJSON,
-		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason,
+		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.StopGraceSec, &drainDeadline, &vm.StopHold,
 	)
 	if err != nil {
 		return nil, err
@@ -595,6 +609,10 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	if stoppedAt.Valid {
 		t := stoppedAt.Time
 		vm.StoppedAt = &t
+	}
+	if drainDeadline.Valid {
+		t := drainDeadline.Time
+		vm.DrainDeadline = &t
 	}
 	if dnsServers.Valid || dnsSearch.Valid {
 		vm.DNSConfig = &domain.DNSConfig{}

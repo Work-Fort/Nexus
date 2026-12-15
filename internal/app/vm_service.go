@@ -94,6 +94,14 @@ type VMService struct {
 	events         eventBroker
 	stoppingMu     sync.Mutex
 	stopping       map[string]int // VMs being stopped or deleted through the API
+	stopsMu        sync.Mutex     // guards stops, stopsClosed and the vmStops' fields
+	stops          map[string]*vmStop
+	stopsClosed    bool               // the daemon is shutting down
+	stopsCtx       context.Context    // ends when shutdown abandons the stops in progress
+	stopsCancel    context.CancelFunc // cancels stopsCtx
+	clock          stopClock
+	vmLocksMu      sync.Mutex
+	vmLocks        map[string]*vmLock
 	envMu          sync.Mutex
 	expandMu       sync.Mutex // serializes root size expansions
 	// quotaMu serializes policy quota checks with the reservations and writes
@@ -129,11 +137,15 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		lastActivity: make(map[string]time.Time),
 		logMarks:     make(map[string]logMark),
 		stopping:     make(map[string]int),
+		stops:        make(map[string]*vmStop),
+		clock:        realStopClock(),
+		vmLocks:      make(map[string]*vmLock),
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
 			DefaultRuntime: "io.containerd.runc.v2",
 		},
 	}
+	svc.stopsCtx, svc.stopsCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(svc)
 	}
@@ -351,6 +363,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if params.StoppedTTLSec < 0 {
 		return nil, fmt.Errorf("stopped_ttl_sec must be non-negative: %w", domain.ErrValidation)
 	}
+	if err := domain.ValidateStopGraceSec(params.StopGraceSec); err != nil {
+		return nil, err
+	}
 
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
@@ -402,6 +417,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		IdleTimeoutSec:  idleTimeoutSec,
 		MaxDurationSec:  maxDurationSec,
 		StoppedTTLSec:   stoppedTTLSec,
+		StopGraceSec:    params.StopGraceSec,
 		Shell:           params.Shell,
 		RestartPolicy:   params.RestartPolicy,
 		RestartStrategy: params.RestartStrategy,
@@ -548,10 +564,19 @@ func (s *VMService) ListVMs(ctx context.Context, filter domain.VMFilter) ([]*dom
 	return s.store.List(ctx, filter)
 }
 
-// StartVM starts a created or stopped VM.
+// StartVM starts a created or stopped VM and clears its stop hold. A VM that is
+// draining is still running, so starting it is a conflict.
 func (s *VMService) StartVM(ctx context.Context, ref string) error {
 	vm, err := s.store.Resolve(ctx, ref)
 	if err != nil {
+		return err
+	}
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
@@ -567,6 +592,12 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return fmt.Errorf("runtime start: %w", err)
 	}
 
+	if vm.StopHold || vm.DrainDeadline != nil {
+		if err := s.store.SetDrain(ctx, vm.ID, nil, false); err != nil {
+			return fmt.Errorf("store clear stop hold: %w", err)
+		}
+		vm.StopHold, vm.DrainDeadline = false, nil
+	}
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
 		return fmt.Errorf("store update: %w", err)
 	}
@@ -737,40 +768,9 @@ func (s *VMService) refreshNetworkForStart(ctx context.Context, vm *domain.VM) e
 	return nil
 }
 
-// StopVM stops a running VM. It is idempotent: stopping an already-stopped
-// VM returns nil.
-func (s *VMService) StopVM(ctx context.Context, ref string) error {
-	vm, err := s.store.Resolve(ctx, ref)
-	if err != nil {
-		return err
-	}
-	if vm.State == domain.VMStateStopped {
-		return nil // already stopped, idempotent
-	}
-	if vm.State != domain.VMStateRunning {
-		return domain.ErrInvalidState
-	}
-
-	done := s.markStopping(vm.ID)
-	defer done()
-	if err := s.runtime.Stop(ctx, vm.ID); err != nil {
-		return fmt.Errorf("runtime stop: %w", err)
-	}
-
-	now := time.Now().UTC()
-	if err := s.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now); err != nil {
-		return fmt.Errorf("store update: %w", err)
-	}
-	vm.State = domain.VMStateStopped
-	vm.StoppedAt = &now
-	vm.LastExitCode, vm.ExitReason = nil, domain.ExitReasonStopped
-	s.syncVM(ctx, vm)
-
-	log.Info("vm stopped", "id", vm.ID)
-	return nil
-}
-
 // DeleteVM stops the container if running, then removes it and its store record.
+// It overrides a stop in progress, and allows at most the default grace period
+// however long the VM's own is.
 func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	vm, err := s.store.Resolve(ctx, ref)
 	if err != nil {
@@ -778,8 +778,14 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	}
 	done := s.markStopping(vm.ID)
 	defer done()
+	if err := s.overrideStop(ctx, vm.ID); err != nil {
+		return err
+	}
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+		return err
+	}
 	if vm.State == domain.VMStateRunning {
-		if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+		if err := s.runtime.Stop(ctx, vm.ID, domain.WithStopGrace(min(vm.StopGrace(), domain.DefaultStopGrace))); err != nil {
 			log.Warn("runtime stop before delete failed", "id", vm.ID, "err", err)
 		}
 	}
@@ -2321,7 +2327,7 @@ func (s *VMService) getLastActivity(vmID string) (time.Time, bool) {
 
 // ReapExpiredVMs deletes running VMs whose idle timeout or max duration has
 // elapsed, and stopped VMs whose stopped TTL has elapsed. New output in a
-// running VM's log counts as activity. Persistent drives attached to reaped
+// running VM's log counts as activity. Draining VMs are left alone. Persistent drives attached to reaped
 // VMs are detached, not deleted. VMs tagged do-not-reap are never reaped.
 func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
 	if now.IsZero() {
@@ -2344,7 +2350,7 @@ func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
 			continue
 		}
 		reason := s.reapReason(vm, now)
-		if reason == "" {
+		if reason == "" || s.activeStop(vm.ID) != nil {
 			continue
 		}
 		log.Warn("reaping expired VM", "id", vm.ID, "name", vm.Name, "owner", vm.Owner, "reason", reason)
@@ -2367,6 +2373,9 @@ func (s *VMService) reapReason(vm *domain.VM, now time.Time) string {
 			return ReapReasonStoppedTTL
 		}
 	case domain.VMStateRunning:
+		if vm.Draining() {
+			return "" // already on its way down
+		}
 		startTime := vm.CreatedAt
 		if vm.StartedAt != nil && !vm.StartedAt.IsZero() {
 			startTime = *vm.StartedAt

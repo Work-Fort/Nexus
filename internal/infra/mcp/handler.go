@@ -83,6 +83,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("root_size", mcp.Description("Root filesystem size limit (e.g. 1G, 500M)")),
 		mcp.WithString("restart_policy", mcp.Description("Restart policy (none, on-boot, always)")),
 		mcp.WithString("restart_strategy", mcp.Description("Restart strategy (immediate, backoff, fixed)")),
+		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (default 10, max 3600)")),
 		mcp.WithString("shell", mcp.Description("Default shell for console sessions")),
 		mcp.WithBoolean("init", mcp.Description("Enable init injection")),
 		mcp.WithString("template", mcp.Description("Template name/ID for init (auto-detect if omitted)")),
@@ -99,6 +100,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			Runtime:         mcp.ParseString(req, "runtime", ""),
 			NetworkID:       mcp.ParseString(req, "network_id", ""),
 			Shell:           mcp.ParseString(req, "shell", ""),
+			StopGraceSec:    mcp.ParseInt(req, "stop_grace_sec", 0),
 			RestartPolicy:   domain.RestartPolicy(mcp.ParseString(req, "restart_policy", "")),
 			RestartStrategy: domain.RestartStrategy(mcp.ParseString(req, "restart_strategy", "")),
 			Init:            mcp.ParseBoolean(req, "init", false),
@@ -193,15 +195,25 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 
 	// vm_stop
 	s.AddTool(mcp.NewTool("vm_stop",
-		mcp.WithDescription("Stop a VM. Usage: vm_stop(id: \"myvm\")"),
+		mcp.WithDescription("Stop a VM: send its stop signal, then kill it if it has not exited within the grace period. Use async for long grace periods. Usage: vm_stop(id: \"myvm\") or vm_stop(id: \"myvm\", grace_sec: 1800, async: true)"),
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
+		mcp.WithNumber("grace_sec", mcp.Description("Seconds to wait before killing the VM, for this stop only (1-3600; default: the VM's stop_grace_sec)")),
+		mcp.WithBoolean("async", mcp.Description("Return once the stop signal was sent and drain in the background; the VM then stays stopped until it is started explicitly")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
 			return errRes, nil
 		}
-		if err := svc.StopVM(ctx, id); err != nil {
+		opts := app.StopVMOptions{Async: mcp.ParseBoolean(req, "async", false)}
+		if raw, ok := req.GetArguments()["grace_sec"]; ok && raw != nil {
+			sec := mcp.ParseInt(req, "grace_sec", 0) // 0 is rejected as invalid
+			opts.GraceSec = &sec
+		}
+		if err := svc.StopVMWithOptions(ctx, id, opts); err != nil {
 			return errResult(err)
+		}
+		if opts.Async {
+			return mcp.NewToolResultText("stopping in the background"), nil
 		}
 		return mcp.NewToolResultText("stopped"), nil
 	})
@@ -249,9 +261,10 @@ func registerVMExecTools(s *server.MCPServer, svc *app.VMService) {
 func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 	// vm_patch — update image or expand root size
 	s.AddTool(mcp.NewTool("vm_patch",
-		mcp.WithDescription("Update a VM's image or expand root filesystem. Usage: vm_patch(id: \"myvm\", image: \"nginx:latest\") or vm_patch(id: \"myvm\", root_size: \"2G\")"),
+		mcp.WithDescription("Update a VM's image, stop grace period or root filesystem size, one per call. Usage: vm_patch(id: \"myvm\", image: \"nginx:latest\") or vm_patch(id: \"myvm\", root_size: \"2G\")"),
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
 		mcp.WithString("image", mcp.Description("New OCI image (requires stopped VM)")),
+		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (0 = default of 10, max 3600)")),
 		mcp.WithString("root_size", mcp.Description("New root size (e.g. 2G) — must be larger than current")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
@@ -267,9 +280,17 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			return jsonResult(vm)
 		}
 
+		if raw, ok := req.GetArguments()["stop_grace_sec"]; ok && raw != nil {
+			vm, err := svc.UpdateStopGrace(ctx, id, mcp.ParseInt(req, "stop_grace_sec", -1))
+			if err != nil {
+				return errResult(err)
+			}
+			return jsonResult(vm)
+		}
+
 		sizeStr := mcp.ParseString(req, "root_size", "")
 		if sizeStr == "" {
-			return mcp.NewToolResultErrorf("image or root_size is required"), nil
+			return mcp.NewToolResultErrorf("image, stop_grace_sec or root_size is required"), nil
 		}
 
 		newSize, err := parseByteSize(sizeStr)

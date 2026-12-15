@@ -148,6 +148,7 @@ type VM struct {
 	IdleTimeoutSec  int    // 0 = disabled
 	MaxDurationSec  int    // 0 = disabled
 	StoppedTTLSec   int    // delete this long after stopping; 0 = disabled
+	StopGraceSec    int    // seconds between the stop signal and SIGKILL; 0 = DefaultStopGrace
 	LastExitCode    *int   // exit code of the main process's last exit, nil = unknown
 	ExitReason      string // why the VM last stopped: exited, crashed, stopped; empty = n/a
 	Shell           string // default shell for console, empty = /bin/sh
@@ -158,9 +159,43 @@ type VM struct {
 	ScriptOverride  string            // per-VM script override, empty = use template
 	Env             map[string]string // user-settable environment variables
 	Shares          []string          // allowlisted read-only host share names attached to this VM
-	CreatedAt       time.Time
-	StartedAt       *time.Time
-	StoppedAt       *time.Time
+	// DrainDeadline is set while a stop is in progress: the stop signal was
+	// sent and the VM is killed at this time if it has not exited.
+	DrainDeadline *time.Time
+	// StopHold keeps the VM stopped, whatever its restart policy, until it is
+	// started explicitly. An async stop (a drain) sets it.
+	StopHold  bool
+	CreatedAt time.Time
+	StartedAt *time.Time
+	StoppedAt *time.Time
+}
+
+// DefaultStopGrace is how long a VM has to exit after its stop signal when
+// neither the VM nor the stop request says otherwise.
+const DefaultStopGrace = 10 * time.Second
+
+// MaxStopGraceSec is the longest stop grace period, in seconds.
+const MaxStopGraceSec = 3600
+
+// ValidateStopGraceSec checks a VM's stop_grace_sec setting; 0 means default.
+func ValidateStopGraceSec(sec int) error {
+	if sec < 0 || sec > MaxStopGraceSec {
+		return fmt.Errorf("stop_grace_sec must be between 0 and %d: %w", MaxStopGraceSec, ErrValidation)
+	}
+	return nil
+}
+
+// StopGrace is the VM's configured grace period.
+func (vm *VM) StopGrace() time.Duration {
+	if vm.StopGraceSec > 0 {
+		return time.Duration(vm.StopGraceSec) * time.Second
+	}
+	return DefaultStopGrace
+}
+
+// Draining reports whether the VM was told to stop and has not exited yet.
+func (vm *VM) Draining() bool {
+	return vm.State == VMStateRunning && vm.DrainDeadline != nil
 }
 
 // CreateVMParams holds parameters for creating a new VM.
@@ -178,6 +213,7 @@ type CreateVMParams struct {
 	IdleTimeoutSec  int
 	MaxDurationSec  int
 	StoppedTTLSec   int    // delete this long after stopping; 0 = default
+	StopGraceSec    int    // seconds between the stop signal and SIGKILL; 0 = DefaultStopGrace
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy

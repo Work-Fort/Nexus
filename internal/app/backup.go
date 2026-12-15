@@ -43,6 +43,7 @@ type ManifestVM struct {
 	Shares          []string          `json:"shares,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
+	StopGraceSec    int               `json:"stop_grace_sec,omitempty"`
 	DNS             *ManifestDNS      `json:"dns,omitempty"`
 }
 
@@ -77,7 +78,7 @@ func (m *ExportManifest) Validate() error {
 	if m.VM.Image == "" {
 		return fmt.Errorf("manifest: vm.image is required")
 	}
-	return nil
+	return domain.ValidateStopGraceSec(m.VM.StopGraceSec)
 }
 
 // ExportVM writes a tar.zst archive of the stopped VM and its drives to w.
@@ -117,6 +118,7 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 			Shares:          vm.Shares,
 			RestartPolicy:   string(vm.RestartPolicy),
 			RestartStrategy: string(vm.RestartStrategy),
+			StopGraceSec:    vm.StopGraceSec,
 		},
 	}
 	if vm.RootSize > 0 {
@@ -243,6 +245,7 @@ func (s *VMService) exportFromSnapshot(ctx context.Context, vm *domain.VM, snap 
 			Shares:          vm.Shares,
 			RestartPolicy:   string(vm.RestartPolicy),
 			RestartStrategy: string(vm.RestartStrategy),
+			StopGraceSec:    vm.StopGraceSec,
 		},
 	}
 	if vm.RootSize > 0 {
@@ -537,6 +540,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Shares:          manifest.VM.Shares,
 		RestartPolicy:   restartPolicy,
 		RestartStrategy: restartStrategy,
+		StopGraceSec:    manifest.VM.StopGraceSec,
 		CreatedAt:       time.Now().UTC(),
 	}
 	vm.IdleTimeoutSec, vm.MaxDurationSec = clampTimeouts(limits, 0, 0)

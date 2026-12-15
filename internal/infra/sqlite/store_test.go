@@ -426,3 +426,48 @@ func TestStoreVMExitMetadata(t *testing.T) {
 		t.Fatalf("after stop: %+v", got)
 	}
 }
+
+func TestStoreVMStopGraceAndDrain(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	vm := &domain.VM{
+		ID: "vm-drain", Name: "drain", Tags: []string{"blue"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		StopGraceSec: 60, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: now,
+	}
+	must(t, s.Create(ctx, vm))
+	must(t, s.UpdateState(ctx, vm.ID, domain.VMStateRunning, now))
+	check := func(step string, grace int, deadline *time.Time, hold bool) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		must(t, err)
+		listed, err := s.List(ctx, domain.VMFilter{Tags: []string{"blue"}})
+		must(t, err)
+		if len(listed) != 1 {
+			t.Fatalf("%s: listed %d VMs", step, len(listed))
+		}
+		for _, v := range []*domain.VM{got, listed[0]} {
+			if v.StopGraceSec != grace || v.StopHold != hold || (v.DrainDeadline == nil) != (deadline == nil) ||
+				(deadline != nil && !v.DrainDeadline.Equal(*deadline)) {
+				t.Fatalf("%s: %+v", step, v)
+			}
+		}
+	}
+	check("created", 60, nil, false)
+	must(t, s.UpdateStopGrace(ctx, vm.ID, 0))
+	check("grace reset", 0, nil, false)
+	deadline := now.Add(30*time.Minute + 250*time.Millisecond)
+	must(t, s.SetDrain(ctx, vm.ID, &deadline, true))
+	check("draining", 0, &deadline, true)
+	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge"))
+	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now))
+	check("stopped", 0, nil, true)
+	must(t, s.SetDrain(ctx, vm.ID, nil, false))
+	check("hold cleared", 0, nil, false)
+}
