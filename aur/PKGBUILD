@@ -61,15 +61,17 @@ build() {
 package() {
     cd "Nexus-${pkgver}"
     install -Dm755 nexus "${pkgdir}/usr/bin/nexus"
-    install -Dm755 nexus-netns "${pkgdir}/usr/bin/nexus-netns"
-    install -Dm755 nexus-cni-exec "${pkgdir}/usr/bin/nexus-cni-exec"
-    install -Dm755 nexus-quota "${pkgdir}/usr/bin/nexus-quota"
-    install -Dm755 nexus-btrfs "${pkgdir}/usr/bin/nexus-btrfs"
-    install -Dm755 nexus-dns "${pkgdir}/usr/bin/nexus-dns"
-    install -Dm755 nexus-nft "${pkgdir}/usr/bin/nexus-nft"
+    install -Dm750 nexus-netns "${pkgdir}/usr/bin/nexus-netns"
+    install -Dm750 nexus-cni-exec "${pkgdir}/usr/bin/nexus-cni-exec"
+    install -Dm750 nexus-quota "${pkgdir}/usr/bin/nexus-quota"
+    install -Dm750 nexus-btrfs "${pkgdir}/usr/bin/nexus-btrfs"
+    install -Dm750 nexus-dns "${pkgdir}/usr/bin/nexus-dns"
+    install -Dm750 nexus-nft "${pkgdir}/usr/bin/nexus-nft"
     install -Dm644 dist/nexus.service "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"
+    # group "nexus" may run the setcap helpers (see nexus-virt.install)
+    install -Dm644 dist/nexus.sysusers "${pkgdir}/usr/lib/sysusers.d/nexus-virt.conf"
     install -dm750 "${pkgdir}/etc/polkit-1/rules.d"
     install -m644 dist/49-nexus-resolved.rules "${pkgdir}/etc/polkit-1/rules.d/49-nexus-resolved.rules"
 
