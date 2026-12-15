@@ -103,11 +103,57 @@ Then pass `--runtime io.containerd.kata.v2` to use Kata instead of runc.
 | `POST` | `/v1/vms` | Create a VM |
 | `GET` | `/v1/vms` | List VMs (optional `?role=agent\|service`) |
 | `GET` | `/v1/vms/{id}` | Get a VM |
+| `PATCH` | `/v1/vms/{id}` | Update a VM's root size, shell or `stop_grace_sec` |
 | `DELETE` | `/v1/vms/{id}` | Delete a VM |
 | `POST` | `/v1/vms/{id}/start` | Start a VM |
-| `POST` | `/v1/vms/{id}/stop` | Stop a VM |
+| `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
+
+### Stopping VMs
+
+A stop sends the VM's stop signal and kills the VM if it has not exited within
+its grace period. The grace period is, in order:
+
+1. `grace_sec` in the stop request (1-3600), for that stop only.
+2. The VM's `stop_grace_sec` (0-3600), set on create or with `PATCH`.
+   It is kept across image updates, clones and export/import.
+3. 10 seconds.
+
+The body of `POST /v1/vms/{id}/stop` is optional:
+
+```json
+{"grace_sec": 1800, "async": true}
+```
+
+Without `async` the request waits and returns 204 once the VM has stopped. A
+client that disconnects does not shorten the grace period. With `async` it
+returns 202 once the signal was sent, and the VM drains in the background:
+
+- `state` stays `running` until the VM has exited, so exec and logs keep
+  working. `draining` is true and `drain_deadline` says when it will be killed.
+- Once stopped, the VM stays stopped, whatever its restart policy, also across
+  daemon restarts and image updates, until it is started explicitly. An `async`
+  stop of a VM that is already stopped holds it the same way.
+
+While a VM is being stopped, with or without `async`:
+
+- Stopping it again sends no second signal. An explicit `grace_sec` may shorten
+  the remaining time but not extend it. A stop cannot be cancelled.
+- Start, image update and migration return 409. Delete goes ahead, giving the VM
+  at most 10 more seconds. The reaper and the crash monitor leave it alone.
+- If the daemon restarts with `vm-detach-on-shutdown` set, or crashes, it
+  carries on with the remaining time and sends no second signal. Without that
+  setting, shutting the daemon down gives every VM at most 10 seconds.
+
+```bash
+nexus vm create web --stop-grace 5m        # setting for every stop
+nexus vm stop-grace web 10m                # change it; 0s restores the default
+nexus vm stop web --grace 30m --async      # drain, then stay stopped
+nexus vm get web                           # State: draining, Drain Deadline: ...
+nexus vm update-image web registry.example/web:v2
+nexus vm start web                         # restart policy applies again
+```
 
 ## Architecture
 

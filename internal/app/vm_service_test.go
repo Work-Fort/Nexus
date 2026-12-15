@@ -171,12 +171,35 @@ func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reas
 	}
 	vm.State = domain.VMStateStopped
 	vm.StoppedAt = &stoppedAt
+	vm.DrainDeadline = nil
 	vm.ExitReason = reason
 	vm.LastExitCode = nil
 	if exitCode != nil {
 		c := *exitCode
 		vm.LastExitCode = &c
 	}
+	return nil
+}
+
+func (m *mockStore) UpdateStopGrace(_ context.Context, id string, graceSec int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.StopGraceSec = graceSec
+	return nil
+}
+
+func (m *mockStore) SetDrain(_ context.Context, id string, deadline *time.Time, hold bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.DrainDeadline, vm.StopHold = deadline, hold
 	return nil
 }
 
@@ -358,7 +381,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	return nil
 }
 
-func (m *mockRuntime) Stop(ctx context.Context, id string) error {
+func (m *mockRuntime) Stop(ctx context.Context, id string, _ ...domain.StopOpt) error {
 	m.mu.Lock()
 	m.stopCalls = append(m.stopCalls, id)
 	m.opOrder = append(m.opOrder, "stop")
