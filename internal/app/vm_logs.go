@@ -55,13 +55,55 @@ func (s *VMService) vmLogPath(id string) string {
 	return filepath.Join(s.config.VMLogDir, id+".log")
 }
 
+// notCapturedSuffix names the file beside a VM's log that says why its output
+// is not being captured. It is a file so that it outlives a daemon restart, as
+// the detached VM does.
+const notCapturedSuffix = ".not-captured"
+
+// notCapturedBeforeUpgrade is the reason for a VM that has been started but has
+// no log file: every start that captures output creates one.
+const notCapturedBeforeUpgrade = "the VM was last started without log capture; restart it to capture its output"
+
+// recordLogCapture remembers why VM id's output is not being captured since
+// its last start, or with "" that it is.
+func (s *VMService) recordLogCapture(id, notCaptured string) {
+	p := s.vmLogPath(id)
+	if p == "" {
+		return
+	}
+	p += notCapturedSuffix
+	var err error
+	if notCaptured == "" {
+		if err = os.Remove(p); errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+	} else {
+		err = os.WriteFile(p, []byte(notCaptured), 0o600)
+	}
+	if err != nil {
+		log.Warn("record vm log capture", "id", id, "err", err)
+	}
+}
+
+// logNotCaptured returns why the output of vm's last start is not captured, or
+// "" if it is or the VM never ran. p is the VM's log path.
+func logNotCaptured(vm *domain.VM, p string) string {
+	if b, err := os.ReadFile(p + notCapturedSuffix); err == nil {
+		return string(b)
+	}
+	if _, err := os.Stat(p); vm.StartedAt != nil && errors.Is(err, fs.ErrNotExist) {
+		return notCapturedBeforeUpgrade
+	}
+	return ""
+}
+
 // removeVMLogs deletes VM id's active and rotated log files.
 func (s *VMService) removeVMLogs(id string) {
 	p := s.vmLogPath(id)
 	if p == "" {
 		return
 	}
-	for _, f := range []string{p, p + ".1"} {
+	for _, f := range []string{p, p + ".1", p + notCapturedSuffix, p + domain.LogMarkerSuffix} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Warn("remove vm log", "id", id, "path", f, "err", err)
 		}
@@ -156,6 +198,11 @@ type VMLogTail struct {
 	Lines []string
 	// Offset is the active log file's size when it was read; follow from here.
 	Offset int64
+	// NotCaptured is why the output of the VM's last start is not captured, or
+	// "" if it is. Lines can then only come from earlier starts.
+	NotCaptured string
+	// Empty is whether the log has no output at all, whatever Lines asked for.
+	Empty bool
 }
 
 // TailVMLog returns up to n of the last lines of a VM's main-process output,
@@ -181,7 +228,8 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 	if err != nil {
 		return nil, err
 	}
-	return &VMLogTail{VM: vm, Lines: lastLines(data, n), Offset: offset}, nil
+	return &VMLogTail{VM: vm, Lines: lastLines(data, n), Offset: offset,
+		NotCaptured: logNotCaptured(vm, p), Empty: len(data) == 0}, nil
 }
 
 // readLogTail returns up to maxBytes from the end of path.1 followed by

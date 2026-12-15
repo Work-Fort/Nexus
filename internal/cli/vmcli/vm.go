@@ -359,6 +359,9 @@ func newVMLogsCmd(rt *Runtime) *cobra.Command {
 		Short: "Show a VM's main-process output",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts.OnNotCaptured = func(reason string) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: output is not being captured: %s\n", reason)
+			}
 			return rt.client().VMLogs(cmd.Context(), args[0], opts, cmd.OutOrStdout())
 		},
 	}

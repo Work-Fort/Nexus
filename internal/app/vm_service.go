@@ -651,7 +651,9 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 		startOpts = append(startOpts, domain.WithHostname(vm.Name))
 	}
 	if p := s.vmLogPath(vm.ID); p != "" {
-		startOpts = append(startOpts, domain.WithLogPath(p))
+		id := vm.ID
+		startOpts = append(startOpts, domain.WithLogPath(p),
+			domain.WithLogCaptureReport(func(notCaptured string) { s.recordLogCapture(id, notCaptured) }))
 	}
 	// Re-applied on every start, so a rootfs that lost its limit gets it back.
 	if vm.RootSize > 0 {

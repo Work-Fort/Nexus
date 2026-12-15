@@ -30,6 +30,7 @@ build() {
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-btrfs" ./cmd/nexus-btrfs/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-dns" ./cmd/nexus-dns/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-nft" ./cmd/nexus-nft/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-vm-logger" ./cmd/nexus-vm-logger/
 }
 
 package() {
@@ -40,6 +41,7 @@ package() {
     install -Dm750 "$srcdir/nexus-btrfs" "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm750 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
     install -Dm750 "$srcdir/nexus-nft" "${pkgdir}/usr/bin/nexus-nft"
+    install -Dm755 "$srcdir/nexus-vm-logger" "${pkgdir}/usr/bin/nexus-vm-logger"
     install -Dm644 "$_projroot/dist/nexus.service" "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"

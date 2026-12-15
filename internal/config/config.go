@@ -33,6 +33,7 @@ const (
 	DefaultDrivesDir         = "" // empty = auto-detect ($XDG_STATE_HOME/nexus/drives)
 	DefaultQuotaHelper       = "nexus-quota"
 	DefaultBtrfsHelper       = "nexus-btrfs"
+	DefaultVMLogger          = "nexus-vm-logger"
 	DefaultSnapshotter       = "" // empty = containerd default (overlayfs)
 	DefaultCoreDNSBin        = "coredns"
 	DefaultDNSHelper         = "nexus-dns"
@@ -141,6 +142,7 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"drives-dir":            DefaultDrivesDir,
 		"quota-helper":          DefaultQuotaHelper,
 		"btrfs-helper":          DefaultBtrfsHelper,
+		"vm-logger":             DefaultVMLogger,
 		"dns-enabled":           true,
 		"coredns-bin":           DefaultCoreDNSBin,
 		"dns-helper":            DefaultDNSHelper,
