@@ -40,10 +40,20 @@ type VMEventsFilter struct {
 	NodeID string
 }
 
+// headerLogNotCaptured is the response header that says why a VM's output is
+// not being captured.
+const headerLogNotCaptured = "X-Nexus-Log-Not-Captured"
+
 // VMLogsOptions controls VMLogs.
 type VMLogsOptions struct {
 	Tail   int  // lines of existing output; 0 = server default (200)
 	Follow bool // keep streaming new output until the VM stops or ctx ends
+
+	// OnNotCaptured, if set, is called before any output is written when the
+	// output of the VM's last start is not being captured, with the reason,
+	// but there is output from earlier starts. Without any, VMLogs fails with
+	// an APIError of status 501.
+	OnNotCaptured func(reason string)
 }
 
 // HeartbeatVM resets a running VM's idle timer.
@@ -132,6 +142,9 @@ func (c *Client) VMLogs(ctx context.Context, ref string, opts VMLogsOptions, w i
 	defer resp.Body.Close()
 	if err := handleResponse(resp, http.StatusOK); err != nil {
 		return err
+	}
+	if reason := resp.Header.Get(headerLogNotCaptured); reason != "" && opts.OnNotCaptured != nil {
+		opts.OnNotCaptured(reason)
 	}
 	if !opts.Follow {
 		_, err := io.Copy(w, resp.Body)

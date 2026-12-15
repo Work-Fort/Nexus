@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Nexus/client"
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
@@ -181,6 +183,68 @@ func TestVMLogsEndpoint(t *testing.T) {
 	}
 	if _, ok := <-events; ok {
 		t.Fatal("stream not closed after end")
+	}
+}
+
+// A VM whose output is not captured answers 200 as before, but says so.
+func TestVMLogsNotCaptured(t *testing.T) {
+	n := newLogNode(t, "node-b")
+	srv := httptest.NewServer(httpapi.NewHandler(n.svc, n.health))
+	t.Cleanup(srv.Close)
+	front := newLogNode(t, "node-a")
+	mux := http.NewServeMux()
+	httpapi.RegisterVMRoutesWithForwarder(mux, front.svc, front.health, &stubForwarder{
+		selfID: "node-a", resolveFn: func(context.Context, string) (string, error) { return srv.URL, nil }})
+	frontSrv := httptest.NewServer(mux)
+	t.Cleanup(frontSrv.Close)
+
+	// The mock runtime creates no log file, as an earlier version's Kata start.
+	vm := n.runningVM(t, "silent", domain.CreateVMParams{})
+	// check fetches the logs directly and through a peer, plain and followed.
+	check := func(wantStatus int, wantReason bool) {
+		t.Helper()
+		for _, base := range []string{srv.URL, frontSrv.URL} {
+			for _, query := range []string{"", "?tail=0", "?follow=true"} {
+				resp, cancel := openStream(t, base+"/v1/vms/silent/logs"+query, nil)
+				reason := resp.Header.Get(httpapi.HeaderLogNotCaptured)
+				if resp.StatusCode != wantStatus || (reason != "") != wantReason {
+					t.Errorf("logs%s = %d, reason %q; want %d, reason %v", query, resp.StatusCode, reason, wantStatus, wantReason)
+				}
+				if wantStatus == http.StatusNotImplemented {
+					if body, _ := io.ReadAll(resp.Body); reason == "" || !strings.Contains(string(body), reason) {
+						t.Errorf("logs%s body = %q, want the reason %q", query, body, reason)
+					}
+				}
+				cancel()
+			}
+		}
+	}
+	clientLogs := func() (out, reason string, err error) {
+		var b strings.Builder
+		err = client.New(srv.URL).VMLogs(context.Background(), "silent",
+			client.VMLogsOptions{OnNotCaptured: func(r string) { reason = r }}, &b)
+		return b.String(), reason, err
+	}
+
+	check(http.StatusNotImplemented, true)
+	var apiErr *client.APIError
+	if out, _, err := clientLogs(); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotImplemented ||
+		!strings.Contains(err.Error(), "not being captured") || out != "" {
+		t.Errorf("client: %q, %v; want a 501 with the reason", out, err)
+	}
+
+	// Captured but silent.
+	n.appendLog(t, vm.ID, "")
+	check(http.StatusOK, false)
+
+	// Not captured since the last start, but there is earlier output.
+	n.appendLog(t, vm.ID, "earlier\n")
+	if err := os.WriteFile(filepath.Join(n.dir, vm.ID+".log.not-captured"), []byte("no logger"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusOK, true)
+	if out, reason, err := clientLogs(); err != nil || out != "earlier\n" || reason != "no logger" {
+		t.Errorf("client: %q, reason %q, %v; want the earlier output", out, reason, err)
 	}
 }
 

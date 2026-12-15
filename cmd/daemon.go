@@ -245,6 +245,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		return nil, fmt.Errorf("connect to containerd: %w", err)
 	}
 	h.cleanups = append(h.cleanups, func() { _ = runtime.Close() })
+	runtime.SetVMLogger(config.GetString("vm-logger"))
 
 	detachVMs := config.GetBool("vm-detach-on-shutdown")
 
@@ -624,6 +625,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("drives-dir", config.DefaultDrivesDir, "Directory for drive volumes (default: $XDG_STATE_HOME/nexus/drives)")
 	cmd.Flags().String("quota-helper", config.DefaultQuotaHelper, "Path to nexus-quota helper binary (empty to disable)")
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
+	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs Kata VMs' output (empty to discard it)")
 	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
 	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
 	cmd.Flags().String("vpn-helper", "", "Override path to nexus-vpn-<provider> plugin binary")

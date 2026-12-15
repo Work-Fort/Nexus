@@ -289,41 +289,42 @@ func (m *mockStore) Delete(_ context.Context, id string) error {
 // --- mock Runtime ---
 
 type mockRuntime struct {
-	quotaCalls        []string
-	quotaErr          error
-	lastStartRootSize int64
-	onSnapshotRootfs  func()
-	snapshotCalls     []string          // snapshot names passed to SnapshotRootfs
-	rootfsSnaps       map[string]string // committed rootfs snapshot -> parent ("" = image)
-	deleteSnapCalls   []string          // names passed to DeleteRootfsSnapshot
-	deleteSnapErr     error             // optional error from DeleteRootfsSnapshot
-	cleanupCalls      []string          // container IDs passed to CleanupRootfsSnapshots
-	onRestoreRootfs   func()
-	containers        map[string]bool // id -> running
-	execResult        *domain.ExecResult
-	execErr           error
-	detectDistro      string
-	lastMounts        []domain.Mount
-	lastStartMounts   []domain.Mount
-	lastStartEnv      []string
-	lastStartDevs     []domain.DeviceInfo
-	lastStartNetNS    string
-	lastStartLogPath  string
-	lastHostname      string
-	initScript        string // last InitScriptPath passed to Create
-	lastMemoryBytes   int64
-	lastCPUQuota      int64
-	lastCPUPeriod     uint64
-	mu                sync.Mutex
-	execCalled        bool
-	lastExecCmd       []string
-	allExecCmds       [][]string
-	execSignal        chan struct{}                       // closed on each exec call
-	stopCalls         []string                            // IDs passed to Stop
-	opOrder           []string                            // ordered lifecycle ops ("stop", "recreate", "start")
-	createErr         error                               // optional error from Create
-	stopErrs          map[string]error                    // optional per-ID error from Stop
-	stopFn            func(context.Context, string) error // optional hook invoked without lock held
+	quotaCalls         []string
+	quotaErr           error
+	lastStartRootSize  int64
+	onSnapshotRootfs   func()
+	snapshotCalls      []string          // snapshot names passed to SnapshotRootfs
+	rootfsSnaps        map[string]string // committed rootfs snapshot -> parent ("" = image)
+	deleteSnapCalls    []string          // names passed to DeleteRootfsSnapshot
+	deleteSnapErr      error             // optional error from DeleteRootfsSnapshot
+	cleanupCalls       []string          // container IDs passed to CleanupRootfsSnapshots
+	onRestoreRootfs    func()
+	containers         map[string]bool // id -> running
+	execResult         *domain.ExecResult
+	execErr            error
+	detectDistro       string
+	lastMounts         []domain.Mount
+	lastStartMounts    []domain.Mount
+	lastStartEnv       []string
+	lastStartDevs      []domain.DeviceInfo
+	lastStartNetNS     string
+	lastStartLogPath   string
+	lastStartLogReport func(string)
+	lastHostname       string
+	initScript         string // last InitScriptPath passed to Create
+	lastMemoryBytes    int64
+	lastCPUQuota       int64
+	lastCPUPeriod      uint64
+	mu                 sync.Mutex
+	execCalled         bool
+	lastExecCmd        []string
+	allExecCmds        [][]string
+	execSignal         chan struct{}                       // closed on each exec call
+	stopCalls          []string                            // IDs passed to Stop
+	opOrder            []string                            // ordered lifecycle ops ("stop", "recreate", "start")
+	createErr          error                               // optional error from Create
+	stopErrs           map[string]error                    // optional per-ID error from Stop
+	stopFn             func(context.Context, string) error // optional hook invoked without lock held
 }
 
 func newMockRuntime() *mockRuntime {
@@ -377,6 +378,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	m.lastStartDevs = cfg.Devices
 	m.lastStartNetNS = cfg.NetNSPath
 	m.lastStartLogPath = cfg.LogPath
+	m.lastStartLogReport = cfg.OnLogCapture
 	m.containers[id] = true
 	return nil
 }

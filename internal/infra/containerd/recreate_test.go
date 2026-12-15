@@ -181,6 +181,20 @@ type fakeTasks struct {
 	startErr error
 	killed   bool
 	deleted  bool
+
+	// shim, if set, plays the shim's part in the named call ("create" or
+	// "start") for a task with the given stdout.
+	shim         func(call, stdout string) error
+	stdouts      []string // of each created task
+	stuckRunning bool     // the task reports running even once killed
+	deletes      int
+}
+
+func (f *fakeTasks) runShim(call string) error {
+	if f.shim == nil {
+		return nil
+	}
+	return f.shim(call, f.stdouts[len(f.stdouts)-1])
 }
 
 func (f *fakeTasks) Get(context.Context, *tasks.GetRequest, ...grpc.CallOption) (*tasks.GetResponse, error) {
@@ -192,17 +206,30 @@ func (f *fakeTasks) Get(context.Context, *tasks.GetRequest, ...grpc.CallOption) 
 	if f.killed {
 		status = tasktypes.Status_STOPPED
 	}
+	if f.stuckRunning {
+		status = tasktypes.Status_RUNNING
+	}
 	return &tasks.GetResponse{Process: &tasktypes.Process{Pid: 1, Status: status}}, nil
 }
 
-func (f *fakeTasks) Create(context.Context, *tasks.CreateTaskRequest, ...grpc.CallOption) (*tasks.CreateTaskResponse, error) {
-	f.created = true
+func (f *fakeTasks) Create(_ context.Context, req *tasks.CreateTaskRequest, _ ...grpc.CallOption) (*tasks.CreateTaskResponse, error) {
+	if f.created && !f.deleted {
+		return nil, errgrpc.ToGRPC(errdefs.ErrAlreadyExists)
+	}
+	f.stdouts = append(f.stdouts, req.Stdout)
+	if err := f.runShim("create"); err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	f.created, f.killed, f.deleted = true, false, false
 	return &tasks.CreateTaskResponse{Pid: 1}, nil
 }
 
 func (f *fakeTasks) Start(context.Context, *tasks.StartRequest, ...grpc.CallOption) (*tasks.StartResponse, error) {
 	if f.startErr != nil {
 		return nil, errgrpc.ToGRPC(f.startErr)
+	}
+	if err := f.runShim("start"); err != nil {
+		return nil, errgrpc.ToGRPC(err)
 	}
 	return &tasks.StartResponse{Pid: 1}, nil
 }
@@ -218,6 +245,7 @@ func (f *fakeTasks) Wait(context.Context, *tasks.WaitRequest, ...grpc.CallOption
 
 func (f *fakeTasks) Delete(context.Context, *tasks.DeleteTaskRequest, ...grpc.CallOption) (*tasks.DeleteResponse, error) {
 	f.deleted = true
+	f.deletes++
 	return &tasks.DeleteResponse{}, nil
 }
 
