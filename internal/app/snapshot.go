@@ -360,6 +360,8 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		RestartPolicy:   vm.RestartPolicy,
 		RestartStrategy: vm.RestartStrategy,
 		StopGraceSec:    vm.StopGraceSec,
+		RestartMaxTries: vm.RestartMaxTries,
+		HealthCheck:     vm.HealthCheck,
 		Init:            vm.Init,
 		TemplateID:      vm.TemplateID,
 		CreatedAt:       time.Now().UTC(),

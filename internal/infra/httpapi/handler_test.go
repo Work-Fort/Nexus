@@ -147,6 +147,33 @@ func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reas
 	return nil
 }
 
+func (m *mockStore) update(id string, f func(*domain.VM)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	f(vm)
+	return nil
+}
+
+func (m *mockStore) UpdateRestartMaxTries(_ context.Context, id string, n int) error {
+	return m.update(id, func(vm *domain.VM) { vm.RestartMaxTries, vm.RestartTries, vm.RestartGaveUp = n, 0, false })
+}
+
+func (m *mockStore) SetRestartTries(_ context.Context, id string, tries int, gaveUp bool) error {
+	return m.update(id, func(vm *domain.VM) { vm.RestartTries, vm.RestartGaveUp = tries, gaveUp })
+}
+
+func (m *mockStore) UpdateHealthCheck(_ context.Context, id string, c *domain.HealthCheck) error {
+	return m.update(id, func(vm *domain.VM) { vm.HealthCheck = c })
+}
+
+func (m *mockStore) SetHealthStatus(_ context.Context, id string, st domain.HealthStatus) error {
+	return m.update(id, func(vm *domain.VM) { vm.Health = st })
+}
+
 func (m *mockStore) UpdateStopGrace(_ context.Context, id string, graceSec int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

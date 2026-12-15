@@ -153,7 +153,7 @@ func (s *VMService) StopVMWithOptions(ctx context.Context, ref string, opts Stop
 }
 
 // beginStop starts stopping VM id, or joins the stop in progress. It returns
-// nil when the VM is already stopped. Either way it cancels a pending crash
+// nil when the VM is already stopped. Either way it cancels a pending
 // restart. With retry set, the returned stop is finishing: wait for it and begin
 // again.
 func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions) (st *vmStop, retry bool, err error) {
@@ -220,20 +220,26 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 		return cur, false, nil
 	}
 
+	st, err = s.startStop(ctx, vm, deadline, vm.StopHold || opts.Async)
+	return st, false, err
+}
+
+// startStop begins to stop vm, which is running and not being stopped. The
+// caller holds the VM's lock.
+func (s *VMService) startStop(ctx context.Context, vm *domain.VM, deadline time.Time, hold bool) (*vmStop, error) {
 	// Stored before the signal is sent, so a daemon that dies in between
 	// still finishes the stop.
-	hold := vm.StopHold || opts.Async
-	if err := s.store.SetDrain(ctx, id, &deadline, hold); err != nil {
-		return nil, false, fmt.Errorf("store drain: %w", err)
+	if err := s.store.SetDrain(ctx, vm.ID, &deadline, hold); err != nil {
+		return nil, fmt.Errorf("store drain: %w", err)
 	}
-	st = s.runStop(vm, deadline, hold, false)
+	st := s.runStop(vm, deadline, hold, false)
 	if st == nil {
-		if err := s.store.SetDrain(context.WithoutCancel(ctx), id, nil, vm.StopHold); err != nil {
-			log.Warn("stop: clear drain", "id", id, "err", err)
+		if err := s.store.SetDrain(context.WithoutCancel(ctx), vm.ID, nil, vm.StopHold); err != nil {
+			log.Warn("stop: clear drain", "id", vm.ID, "err", err)
 		}
-		return nil, false, errStopsClosed
+		return nil, errStopsClosed
 	}
-	return st, false, nil
+	return st, nil
 }
 
 var errStopsClosed = fmt.Errorf("daemon is shutting down: %w", domain.ErrUnavailable)
