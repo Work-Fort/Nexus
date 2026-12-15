@@ -60,6 +60,10 @@ carries the exit code.
 
 The existing `POST /v1/vms/{id}/exec` endpoint is unchanged.
 
+Under a policy's `nexus` rules both endpoints, and the console, require the
+`vm:exec` capability. `vm:launch` alone does not allow running commands, so an
+identity that uses `nexus vm exec` needs `vm:exec`.
+
 ## Testing
 
 - **Unit**: `ExecStreamVM` rejects stopped VMs.

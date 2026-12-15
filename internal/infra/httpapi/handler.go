@@ -539,6 +539,13 @@ func mapDomainError(err error) error {
 // OpenAPI spec is served at /openapi, interactive docs at /docs.
 func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 	mux := http.NewServeMux()
+	registerRoutes(mux, svc, health)
+	return mux
+}
+
+// registerRoutes registers every VM API route on mux. Tests pass a recording
+// mux to check the capability each route requires.
+func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthService) {
 	config := huma.DefaultConfig("Nexus API", "1.0.0")
 	api := humago.New(mux, config)
 
@@ -562,8 +569,6 @@ func NewHandler(svc *app.VMService, health *app.HealthService) http.Handler {
 	// Health endpoint uses raw HandleFunc — huma doesn't support conditional
 	// status codes (200/218/503) from a single operation.
 	mux.HandleFunc("GET /health", handleHealth(health))
-
-	return mux
 }
 
 // RegisterVMRoutes mounts the VM service's HTTP routes (/v1/vms*, /v1/drives*, /v1/devices*,
