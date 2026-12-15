@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -660,41 +659,14 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		}
 	}
 
-	ioCreator, err := taskLogIO(cfg.LogPath, info.Runtime.Name)
+	notCaptured, err := r.startTask(ctx, newContainer, cfg.LogPath)
 	if err != nil {
-		return fmt.Errorf("task log %s: %w", id, err)
+		return err
 	}
-	task, err := newContainer.NewTask(ctx, ioCreator)
-	if err != nil {
-		return fmt.Errorf("create task %s: %w", id, err)
-	}
-
-	if err := task.Start(ctx); err != nil {
-		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
-		defer cancelCleanup()
-		task.Delete(cleanupCtx, client.WithProcessKill) //nolint:errcheck // best-effort
-		return fmt.Errorf("start task %s: %w", id, err)
+	if cfg.LogPath != "" && cfg.OnLogCapture != nil {
+		cfg.OnLogCapture(notCaptured)
 	}
 	return nil
-}
-
-// taskLogIO returns the IO for a VM's main process. With a log path, the
-// shim itself writes stdout and stderr to that file (containerd's file://
-// scheme). The runc shim (containerd-shim-runc-v2, process/io.go) opens the
-// file O_WRONLY|O_APPEND and keeps it open for the task's life, so the
-// daemon holds no pipe the task writes into: a daemon restart with running
-// VMs left detached never closes the task's output (no EPIPE or SIGPIPE), and
-// truncating the file to rotate it leaves no sparse hole, because each write
-// lands at the file's current end. Kata's shim is not known to support the
-// file:// scheme, so Kata VMs keep discarding output.
-func taskLogIO(logPath, runtimeName string) (cio.Creator, error) {
-	if logPath == "" || strings.Contains(strings.ToLower(runtimeName), "kata") {
-		return cio.NullIO, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
-		return nil, err
-	}
-	return cio.LogFile(logPath), nil
 }
 
 // rebuildEnv returns the env of a restarted container: the image defaults,

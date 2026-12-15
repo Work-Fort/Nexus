@@ -165,8 +165,32 @@ Nexus runs without root or CAP_SYS_ADMIN:
   `/etc/containerd/config.toml`)
 - **Image config**: Read from content store via `img.Spec(ctx)` instead of
   `oci.WithImageConfig()` which requires an overlay mount
-- **Task I/O**: `cio.NullIO` for Start (no FIFO creation), user-writable
-  FIFO directory for Exec
+- **Task I/O**: the shim writes the main process's output to a log file the
+  daemon owns (see [VM Logs](#vm-logs)), user-writable FIFO directory for Exec
 - **Known limitation**: Only numeric USER directives supported in images
   (e.g., `USER 1000:1000`). Named users require rootfs mount to resolve
   against `/etc/passwd`.
+
+## VM Logs
+
+`GET /v1/vms/{id}/logs` returns the main process's output. The container
+runtime's shim appends stdout and stderr to one file (containerd's `file://`
+log scheme), so output keeps being captured while the daemon restarts, and the
+daemon rotates the log by truncating it. The daemon creates the file before the
+VM starts, because the shim runs as root and would otherwise create one the
+daemon cannot rotate or read.
+
+| Shim | Output |
+|------|--------|
+| runc | captured |
+| Kata, Go shim, 2.5.0 and later | captured |
+| Kata, Go shim, before 2.5.0 | discarded |
+| Kata, Rust shim (`runtime-rs`) | discarded |
+
+A VM whose output cannot be captured still starts. Its log responses, both plain
+and `?follow=true`, keep status 200 but carry the `X-Nexus-Log-Not-Captured`
+header with the reason, and `nexus vm logs` prints it as a warning. Any lines
+returned then come from earlier starts. The header is absent when output is
+captured. It is also set for a VM that was last started by a version without log
+capture, until it is restarted. If log capture is disabled altogether, the
+endpoint returns 503.

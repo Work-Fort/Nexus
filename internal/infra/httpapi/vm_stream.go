@@ -153,10 +153,16 @@ func (s *eventStream) keepalive() error {
 	return s.rc.Flush()
 }
 
+// HeaderLogNotCaptured is set on GET /v1/vms/{id}/logs responses, with the
+// reason, when the output of the VM's last start is not being captured.
+const HeaderLogNotCaptured = "X-Nexus-Log-Not-Captured"
+
 // handleVMLogs serves GET /v1/vms/{id}/logs: the last ?tail= lines of the
 // VM's main-process output as text/plain, or with ?follow=true as SSE "log"
 // events, continuing with new output until the VM stops or is deleted or
-// the client goes away.
+// the client goes away. When the output of the VM's last start is not being
+// captured, the HeaderLogNotCaptured response header says why, so an empty log
+// is not mistaken for a silent VM.
 func handleVMLogs(svc *app.VMService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -175,6 +181,9 @@ func handleVMLogs(svc *app.VMService) http.HandlerFunc {
 		if err != nil {
 			writeProblem(w, httpStatusForError(err), err.Error())
 			return
+		}
+		if tail.NotCaptured != "" {
+			w.Header().Set(HeaderLogNotCaptured, tail.NotCaptured)
 		}
 		if !follow {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
