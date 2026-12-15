@@ -123,6 +123,7 @@ function Now() {
           <label class="ls-inline ls-write">
             <span class="ls-label">Paused</span>
             <void-switch
+              data-busy-ignore
               checked={!!q()?.paused}
               color="warning"
               aria-label="Paused"

@@ -2,6 +2,7 @@ import { render } from "solid-js/web";
 import "@voidable/ui";
 import "./app.css";
 import { App } from "./App";
+import { watchBusy } from "./busy";
 import { setApiPrefix } from "./machine";
 import { normalizeDeepLinkRoute } from "./store";
 
@@ -13,6 +14,10 @@ export interface MountProps {
 }
 
 const disposers = new WeakMap<HTMLElement, () => void>();
+
+// While a reload would lose work, the mounted element carries this attribute: the host waits
+// with the reload for a new version until it is gone.
+const BUSY = "data-wf-busy";
 
 // mount renders the Nexus UI into a Scope host container without re-importing @voidable/theme.
 export function mount(el: HTMLElement, props?: MountProps) {
@@ -26,7 +31,12 @@ export function mount(el: HTMLElement, props?: MountProps) {
   }
   const initialRoute = props?.route ? normalizeDeepLinkRoute(props.route) : undefined;
   const dispose = render(() => <App embedded initialRoute={initialRoute} />, el);
-  disposers.set(el, dispose);
+  const work = watchBusy(el, (busy) => (busy ? el.setAttribute(BUSY, "true") : el.removeAttribute(BUSY)));
+  disposers.set(el, () => {
+    work.stop();
+    el.removeAttribute(BUSY);
+    dispose();
+  });
 }
 
 // unmount tears down a mounted Nexus SolidJS root.

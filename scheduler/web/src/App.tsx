@@ -98,7 +98,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
             <Show when={machines().length > 0}>
               <label class="ls-machine-pick" title="The machine this page shows; a peer is read through this daemon">
                 <span class="ls-sr">Machine</span>
-                <select data-field="machine-select" aria-label="Machine" on:change={(e) => switchMachine(e.currentTarget.value)}>
+                <select data-busy-ignore data-field="machine-select" aria-label="Machine" on:change={(e) => switchMachine(e.currentTarget.value)}>
                   <For each={machines()}>
                     {(m) => (
                       <option value={m.key} selected={m.key === viewing}>
