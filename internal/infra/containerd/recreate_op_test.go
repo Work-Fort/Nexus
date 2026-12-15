@@ -180,7 +180,7 @@ func TestFreshSnapshotQuota(t *testing.T) {
 		t.Run(name+" with a quota helper", func(t *testing.T) {
 			e := newRecreateEnv(t)
 			e.snapshots.missing = map[string]bool{"custom-key": true}
-			e.snapshots.mounts = []mount.Mount{{Source: "/subvol"}}
+			e.snapshots.mounts = []mount.Mount{{Type: "bind", Source: "/subvol"}}
 			args := filepath.Join(t.TempDir(), "args")
 			e.runtime.quotaHelper = fakeQuotaHelper(t, `echo "$@" >> `+args)
 
@@ -200,7 +200,7 @@ func TestFreshSnapshotQuota(t *testing.T) {
 
 func TestStartLimitsSurvivingSnapshot(t *testing.T) {
 	e := newRecreateEnv(t)
-	e.snapshots.mounts = []mount.Mount{{Source: "/subvol"}}
+	e.snapshots.mounts = []mount.Mount{{Type: "bind", Source: "/subvol"}}
 	args := filepath.Join(t.TempDir(), "args")
 	e.runtime.quotaHelper = fakeQuotaHelper(t, `echo "$@" >> `+args)
 
@@ -218,7 +218,7 @@ func TestStartLimitsSurvivingSnapshot(t *testing.T) {
 
 func TestStartQuotaFailureKeepsContainer(t *testing.T) {
 	e := newRecreateEnv(t)
-	e.snapshots.mounts = []mount.Mount{{Source: "/subvol"}}
+	e.snapshots.mounts = []mount.Mount{{Type: "bind", Source: "/subvol"}}
 	e.runtime.quotaHelper = fakeQuotaHelper(t, "exit 1")
 
 	if err := e.runtime.Start(context.Background(), "vm1", domain.WithRootSize(1<<20)); err == nil {

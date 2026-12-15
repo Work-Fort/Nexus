@@ -34,7 +34,7 @@ const (
 	DefaultQuotaHelper       = "nexus-quota"
 	DefaultBtrfsHelper       = "nexus-btrfs"
 	DefaultVMLogger          = "nexus-vm-logger"
-	DefaultSnapshotter       = "" // empty = containerd default (overlayfs)
+	DefaultSnapshotter       = "" // empty = overlayfs; root_size needs btrfs, see README "Snapshotter"
 	DefaultCoreDNSBin        = "coredns"
 	DefaultDNSHelper         = "nexus-dns"
 	DefaultNFTHelper         = "nexus-nft"

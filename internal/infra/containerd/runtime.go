@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/pkg/nxid"
+	"github.com/charmbracelet/log"
 	apievents "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
@@ -227,6 +228,16 @@ func (r *Runtime) PullImage(ctx context.Context, ref string) (ImageRecord, error
 func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, opts ...domain.CreateOpt) error {
 	ctx = r.nsCtx(ctx)
 
+	var createCfg domain.CreateConfig
+	for _, opt := range opts {
+		opt(&createCfg)
+	}
+	if createCfg.RootSize > 0 {
+		if err := checkRootSizeSupport(r.snapshotter); err != nil {
+			return err
+		}
+	}
+
 	img, err := r.pullImage(ctx, image)
 	if err != nil {
 		return err
@@ -237,11 +248,6 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 		return fmt.Errorf("read image config %s: %w", image, err)
 	}
 	cfg := imgSpec.Config
-
-	var createCfg domain.CreateConfig
-	for _, opt := range opts {
-		opt(&createCfg)
-	}
 
 	if runtimeHandler == "" {
 		runtimeHandler = "io.containerd.runc.v2"
@@ -268,17 +274,24 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 				labelStopSignal: strconv.Itoa(createCfg.StopSignal),
 			}))
 	}
-	_, err = r.client.NewContainer(ctx, id, containerOpts...)
+	if kataOnBtrfs(runtimeHandler, r.snapshotter) {
+		log.Warn("Kata container on the btrfs snapshotter: its rootfs reaches Kata as a block device, "+
+			"and the VM won't start if Kata is configured not to use block devices",
+			"id", id, "runtime", runtimeHandler)
+	}
+	container, err := r.client.NewContainer(ctx, id, containerOpts...)
 	if err != nil {
 		return fmt.Errorf("create container %s: %w", id, err)
 	}
 
 	if createCfg.RootSize > 0 {
 		if err := r.setSnapshotQuota(ctx, r.snapshotter, id+"-snap", createCfg.RootSize); err != nil {
-			// Clean up the container we just created.
-			container, _ := r.client.LoadContainer(ctx, id)
-			if container != nil {
-				container.Delete(ctx, client.WithSnapshotCleanup) //nolint:errcheck
+			// Remove the container we just created, even if the caller has
+			// given up.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+			defer cancel()
+			if derr := container.Delete(cleanupCtx, client.WithSnapshotCleanup); derr != nil {
+				log.Error("remove container left without its root size", "id", id, "err", derr)
 			}
 			return fmt.Errorf("set root size quota: %w", err)
 		}
@@ -287,10 +300,15 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	return nil
 }
 
-// SetSnapshotQuota sets a btrfs qgroup limit on the given snapshot.
-// Exposed for use by the expand endpoint.
+// SetSnapshotQuota sets a btrfs qgroup limit on a container's writable
+// snapshot, "<containerID>-snap". Exposed for use by the expand endpoint.
 func (r *Runtime) SetSnapshotQuota(ctx context.Context, snapName string, sizeBytes int64) error {
-	return r.setSnapshotQuota(r.nsCtx(ctx), r.snapshotter, snapName, sizeBytes)
+	ctx = r.nsCtx(ctx)
+	snapshotter, key, err := r.activeSnapshot(ctx, strings.TrimSuffix(snapName, activeSnapshotSuffix))
+	if err != nil {
+		return err
+	}
+	return r.setSnapshotQuota(ctx, snapshotter, key, sizeBytes)
 }
 
 // DetectDistro reads /etc/os-release from the image's layer tarballs and
@@ -407,6 +425,10 @@ func parseOSReleaseID(content string) string {
 // the committed snapshot on overlayfs).
 func (r *Runtime) SnapshotRootfs(ctx context.Context, containerID, snapshotName string) error {
 	ctx = r.nsCtx(ctx)
+	snapshotter, activeKey, err := r.activeSnapshot(ctx, containerID)
+	if err != nil {
+		return err
+	}
 
 	// Create a temporary lease to protect the committed snapshot from GC
 	// between the Commit (which removes the active snapshot) and the
@@ -419,9 +441,7 @@ func (r *Runtime) SnapshotRootfs(ctx context.Context, containerID, snapshotName 
 	defer ls.Delete(ctx, lease) //nolint:errcheck
 
 	leasedCtx := leases.WithLease(ctx, lease.ID)
-	ss := r.client.SnapshotService(r.snapshotter)
-
-	activeKey := containerID + "-snap"
+	ss := r.client.SnapshotService(snapshotter)
 
 	// Commit the active snapshot to a read-only committed snapshot.
 	// This creates a COW copy and removes the active snapshot.
@@ -441,8 +461,18 @@ func (r *Runtime) SnapshotRootfs(ctx context.Context, containerID, snapshotName 
 // RestoreRootfs replaces the container's rootfs writable layer with a fresh
 // copy of the named snapshot. The container must be stopped. A temporary
 // lease protects the committed snapshot from GC between remove and prepare.
+//
+// A snapshot that is missing, or on another snapshotter than the container, is
+// refused before the current layer is removed.
 func (r *Runtime) RestoreRootfs(ctx context.Context, snapshotName, containerID string) error {
 	ctx = r.nsCtx(ctx)
+	snapshotter, activeKey, err := r.activeSnapshot(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	if err := r.requireSnapshot(ctx, snapshotter, snapshotName); err != nil {
+		return err
+	}
 
 	ls := r.client.LeasesService()
 	lease, err := ls.Create(ctx, leases.WithRandomID(), leases.WithExpiration(1*time.Minute))
@@ -452,9 +482,7 @@ func (r *Runtime) RestoreRootfs(ctx context.Context, snapshotName, containerID s
 	defer ls.Delete(ctx, lease) //nolint:errcheck
 
 	leasedCtx := leases.WithLease(ctx, lease.ID)
-	ss := r.client.SnapshotService(r.snapshotter)
-
-	activeKey := containerID + "-snap"
+	ss := r.client.SnapshotService(snapshotter)
 
 	// Remove the current active snapshot. After this, the committed
 	// snapshotName has no children — the lease prevents GC collection.
@@ -476,8 +504,26 @@ func (r *Runtime) RestoreRootfs(ctx context.Context, snapshotName, containerID s
 // domain.ErrSnapshotInUse.
 func (r *Runtime) DeleteRootfsSnapshot(ctx context.Context, snapshotName string) error {
 	ctx = r.nsCtx(ctx)
-	ss := r.client.SnapshotService(r.snapshotter)
-	return mapSnapshotRemoveErr(snapshotName, ss.Remove(ctx, snapshotName))
+	containerID, _, _ := strings.Cut(snapshotName, "@")
+	names, err := r.snapshottersFor(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	var inUse error
+	var errs []error
+	for _, name := range names {
+		err := mapSnapshotRemoveErr(snapshotName, r.client.SnapshotService(name).Remove(ctx, snapshotName))
+		if errors.Is(err, domain.ErrSnapshotInUse) {
+			inUse = err
+		} else if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	// Callers let ErrSnapshotInUse pass, so it must not hide another failure.
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return inUse
 }
 
 // mapSnapshotRemoveErr translates containerd's errors from removing a
@@ -499,7 +545,21 @@ func mapSnapshotRemoveErr(name string, err error) error {
 // ancestors.
 func (r *Runtime) CleanupRootfsSnapshots(ctx context.Context, containerID string) error {
 	ctx = r.nsCtx(ctx)
-	ss := r.client.SnapshotService(r.snapshotter)
+	names, err := r.snapshottersFor(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, name := range names {
+		if err := r.cleanupRootfsSnapshots(ctx, name, containerID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Runtime) cleanupRootfsSnapshots(ctx context.Context, snapshotter, containerID string) error {
+	ss := r.client.SnapshotService(snapshotter)
 
 	prefix := containerID + "@"
 	parents := map[string]string{}
@@ -509,7 +569,7 @@ func (r *Runtime) CleanupRootfsSnapshots(ctx context.Context, containerID string
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("list rootfs snapshots for %s: %w", containerID, err)
+		return fmt.Errorf("list rootfs snapshots for %s on %s: %w", containerID, snapshotter, err)
 	}
 	return removeSnapshotChain(ctx, parents, func(ctx context.Context, name string) error {
 		return mapSnapshotRemoveErr(name, ss.Remove(ctx, name))
@@ -597,14 +657,7 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		o(&cfg)
 	}
 
-	snapshotter := info.Snapshotter
-	if snapshotter == "" {
-		snapshotter = r.snapshotter
-	}
-	snapKey := info.SnapshotKey
-	if snapKey == "" {
-		snapKey = id + "-snap"
-	}
+	snapshotter, snapKey := r.containerSnapshot(info)
 
 	// Hold a short GC lease across delete+recreate.
 	ctx, hold, err := r.holdSnapshot(ctx, snapshotter, snapKey)

@@ -58,7 +58,13 @@ type Runtime interface {
 	ImportImage(ctx context.Context, reader io.Reader) (string, error)
 	WatchExits(ctx context.Context, onExit func(containerID string, exitCode uint32)) error
 	SnapshotRootfs(ctx context.Context, containerID, snapshotName string) error
+	// RestoreRootfs replaces a stopped container's writable rootfs with a copy
+	// of the snapshot. A snapshot the container can't be based on (it is on
+	// another snapshotter) is refused with ErrValidation, changing nothing.
 	RestoreRootfs(ctx context.Context, snapshotName, containerID string) error
+	// CheckCloneRootfs reports whether a new container could be restored from
+	// the snapshot, with the errors RestoreRootfs would return.
+	CheckCloneRootfs(ctx context.Context, snapshotName string) error
 	// DeleteRootfsSnapshot removes a committed rootfs snapshot. A snapshot
 	// that no longer exists is not an error. A snapshot that other snapshots
 	// or containers still build on returns an error wrapping ErrSnapshotInUse.

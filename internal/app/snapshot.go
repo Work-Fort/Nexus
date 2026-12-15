@@ -241,6 +241,11 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		return nil, fmt.Errorf("VM name %q: %w", newName, domain.ErrAlreadyExists)
 	}
 
+	rootfsSnapName := vm.ID + "@" + snap.Name
+	if err := s.runtime.CheckCloneRootfs(ctx, rootfsSnapName); err != nil {
+		return nil, fmt.Errorf("clone rootfs: %w", err)
+	}
+
 	// Check quotas before anything is created.
 	var srcDrives []*domain.Drive
 	var driveBytes int64
@@ -292,7 +297,6 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	}
 
 	// Replace rootfs with snapshot data.
-	rootfsSnapName := vm.ID + "@" + snap.Name
 	if err := s.runtime.RestoreRootfs(ctx, rootfsSnapName, newID); err != nil {
 		discard()
 		return nil, fmt.Errorf("restore rootfs for clone: %w", err)

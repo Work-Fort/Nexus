@@ -14,11 +14,15 @@ import (
 	"github.com/moby/sys/mountinfo"
 	"golang.org/x/sys/unix"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 )
 
 // setSnapshotQuota sets a btrfs qgroup limit on the snapshot's subvolume.
 func (r *Runtime) setSnapshotQuota(ctx context.Context, snapshotter, snapName string, sizeBytes int64) error {
+	if err := checkRootSizeSupport(snapshotter); err != nil {
+		return err
+	}
 	if r.quotaHelper == "" {
 		return fmt.Errorf("quota helper not configured")
 	}
@@ -47,11 +51,17 @@ func (r *Runtime) setSnapshotQuota(ctx context.Context, snapshotter, snapName st
 //
 // The btrfs snapshotter mounts a subvolume by ID from a block device, so there
 // is no path to it: the limit is set by ID through any mount of the filesystem.
-// Other mounts name the subvolume directory as their source.
+// A bind mount names the subvolume directory as its source. Other mounts, such
+// as overlayfs's, have no subvolume to limit.
 func (r *Runtime) quotaArgs(m mount.Mount, sizeBytes int64) ([]string, error) {
 	size := strconv.FormatInt(sizeBytes, 10)
-	if m.Type != "btrfs" {
+	switch {
+	case m.Type == "btrfs":
+	case m.Type == "bind" && filepath.IsAbs(m.Source):
 		return []string{"set-limit", m.Source, size}, nil
+	default:
+		return nil, fmt.Errorf("root_size requires the btrfs snapshotter, but the rootfs is a %q mount of %q: %w",
+			m.Type, m.Source, domain.ErrValidation)
 	}
 
 	id, err := subvolumeID(m.Options)

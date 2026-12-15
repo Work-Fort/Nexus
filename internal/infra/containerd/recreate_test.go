@@ -29,6 +29,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -168,11 +169,21 @@ func (f *fakeSnapshotter) Mounts(context.Context, string) ([]mount.Mount, error)
 	return f.mounts, nil
 }
 
-// fakeIntrospection answers the capability lookup for a new snapshot.
-type fakeIntrospection struct{ introspection.Service }
+// fakeIntrospection lists the snapshotters, for that and for the capability
+// lookup for a new snapshot.
+type fakeIntrospection struct {
+	introspection.Service
+	snapshotters map[string]snapshots.Snapshotter
+}
 
-func (fakeIntrospection) Plugins(context.Context, ...string) (*introspectionapi.PluginsResponse, error) {
-	return &introspectionapi.PluginsResponse{Plugins: []*introspectionapi.Plugin{{}}}, nil
+func (f fakeIntrospection) Plugins(context.Context, ...string) (*introspectionapi.PluginsResponse, error) {
+	resp := &introspectionapi.PluginsResponse{Plugins: []*introspectionapi.Plugin{
+		{ID: "broken", InitErr: &rpcstatus.Status{Message: "skipped"}},
+	}}
+	for name := range f.snapshotters {
+		resp.Plugins = append(resp.Plugins, &introspectionapi.Plugin{ID: name})
+	}
+	return resp, nil
 }
 
 type fakeTasks struct {
@@ -261,6 +272,15 @@ type recreateEnv struct {
 
 func newRecreateEnv(t *testing.T) recreateEnv {
 	t.Helper()
+	fake := &fakeSnapshotter{}
+	e := newRuntimeEnv(t, map[string]snapshots.Snapshotter{"btrfs": fake})
+	e.snapshots = fake
+	return e
+}
+
+// newRuntimeEnv is newRecreateEnv on the given snapshotters.
+func newRuntimeEnv(t *testing.T, snapshotters map[string]snapshots.Snapshotter) recreateEnv {
+	t.Helper()
 	store := fakeContent{blobs: map[digest.Digest][]byte{}}
 	config := store.add(t, ocispec.MediaTypeImageConfig, ocispec.Image{
 		Config: ocispec.ImageConfig{Env: []string{"PATH=/bin"}},
@@ -277,7 +297,7 @@ func newRecreateEnv(t *testing.T) recreateEnv {
 			ID: "vm1", Image: "img", Snapshotter: "btrfs", SnapshotKey: "custom-key",
 			Runtime: containers.RuntimeInfo{Name: "io.containerd.runc.v2"}, Spec: spec,
 		}},
-		leases: &fakeLeases{}, snapshots: &fakeSnapshotter{}, tasks: &fakeTasks{},
+		leases: &fakeLeases{}, tasks: &fakeTasks{},
 		content: store, config: config,
 	}
 	c, err := client.New("", client.WithServices(
@@ -285,9 +305,9 @@ func newRecreateEnv(t *testing.T) recreateEnv {
 		client.WithLeasesService(e.leases),
 		client.WithImageStore(fakeImages{target: manifest}),
 		client.WithContentStore(store),
-		client.WithSnapshotters(map[string]snapshots.Snapshotter{"btrfs": e.snapshots}),
+		client.WithSnapshotters(snapshotters),
 		client.WithTaskClient(e.tasks),
-		client.WithIntrospectionService(fakeIntrospection{}),
+		client.WithIntrospectionService(fakeIntrospection{snapshotters: snapshotters}),
 	))
 	if err != nil {
 		t.Fatal(err)

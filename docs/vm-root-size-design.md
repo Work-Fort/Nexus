@@ -19,6 +19,13 @@ into the guest via virtio-mmio (Firecracker) or virtio-scsi (QEMU), and the
 guest kernel (with `CONFIG_BTRFS_FS=y`) mounts it. The quota is enforced on
 the host side — the guest sees `ENOSPC` when the limit is hit.
 
+This needs a Kata configuration that allows block devices. With
+`shared_fs = "virtio-fs"` and `disable_block_device_use = true` the VM fails to
+start with `ENODEV: No such device`. Nexus logs a warning when it creates a Kata
+VM on the btrfs snapshotter.
+
+On a snapshotter other than btrfs, a `root_size` is refused as invalid.
+
 Expand is immediate: `btrfs qgroup limit <new_size> <subvolume>` takes effect
 without restart.
 

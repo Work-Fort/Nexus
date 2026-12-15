@@ -44,6 +44,24 @@ scheduler:
 (`nexus_` prefix). The VM service serves no `/metrics`; `GET
 /v1/prometheus/targets` on its listener lists the VMs' node_exporter targets.
 
+### Snapshotter
+
+`snapshotter` picks the containerd snapshotter for new VMs' root filesystems.
+It defaults to `overlayfs`.
+
+- **`root_size` requires `snapshotter: btrfs`.** On another snapshotter,
+  creating a VM with a `root_size` is refused (HTTP 400).
+- **Kata on btrfs depends on the Kata configuration.** The btrfs snapshotter
+  hands Kata the rootfs as a block device. With `shared_fs = "virtio-fs"` and
+  `disable_block_device_use = true`, the VM fails to start with `ENODEV: No such
+  device`. Other configurations may work, so Nexus logs a warning when it creates
+  such a VM and does not refuse it. `runc` VMs are not affected.
+- **Changing the setting leaves existing VMs where they are.** They keep
+  running, and can be snapshotted and restored, on the snapshotter they were
+  created with. A snapshot can't be restored or cloned onto a different
+  snapshotter (HTTP 400), so a VM from before the change can't be cloned from its
+  snapshots until the setting is changed back.
+
 ## Prerequisites
 
 - **containerd** >= 2.0 running as a system service

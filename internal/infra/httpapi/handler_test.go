@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
+	"github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 )
 
@@ -447,6 +450,8 @@ func (m *mockRuntime) SnapshotRootfs(_ context.Context, _, _ string) error {
 	return nil
 }
 
+func (m *mockRuntime) CheckCloneRootfs(context.Context, string) error { return nil }
+
 func (m *mockRuntime) RestoreRootfs(_ context.Context, _, _ string) error {
 	return nil
 }
@@ -613,6 +618,27 @@ func TestCreateVMWithRootSize(t *testing.T) {
 	decodeJSON(t, rec, &resp)
 	if resp["root_size"] != "1G" {
 		t.Errorf("root_size = %v, want 1G", resp["root_size"])
+	}
+}
+
+// The real runtime refuses before it contacts containerd, so none is needed.
+func TestCreateVMRootSizeOnOverlayfs(t *testing.T) {
+	rt, err := containerd.New(filepath.Join(t.TempDir(), "none.sock"), "test", "", "nexus-quota")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	store := newMockStore()
+	health := app.NewHealthService()
+	health.Start(context.Background())
+	h := httpapi.NewHandler(app.NewVMService(store, rt, &cni.NoopNetwork{}), health)
+
+	rec := doRequest(h, "POST", "/v1/vms", map[string]any{"name": "sized", "root_size": "1G"})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "btrfs snapshotter") {
+		t.Errorf("status = %d, want 400 naming the btrfs snapshotter: %s", rec.Code, rec.Body.String())
+	}
+	if vms, err := store.List(context.Background(), domain.VMFilter{}); err != nil || len(vms) != 0 {
+		t.Errorf("vms = %v, %v; want none", vms, err)
 	}
 }
 
