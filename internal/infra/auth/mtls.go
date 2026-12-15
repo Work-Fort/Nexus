@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// groupClusterPeers is the group of every client certificate that is a node peer.
+const groupClusterPeers = "cluster:peers"
+
 // MTLSConfig configures TLS 1.3 mutual authentication for daemon and peer HTTP traffic.
 type MTLSConfig struct {
 	Enabled           bool
@@ -156,6 +159,6 @@ func ExtractMTLSPrincipalWithConfig(r *http.Request, cfg MTLSConfig) (Principal,
 		Subject:    peerID,
 		PeerID:     peerID,
 		AuthMethod: "mtls",
-		Groups:     []string{"cluster:peers"},
+		Groups:     []string{groupClusterPeers},
 	}, true
 }

@@ -142,8 +142,31 @@ func grantsAllVMs(rule NexusPolicyRule) bool {
 	return slices.Contains(rule.Capabilities, "*") || slices.Contains(rule.Capabilities, capNodeAdmin)
 }
 
+// checkScopesSparePeers rejects a vm_scope on a rule that matches every cluster
+// peer. It would limit the requests that hosts forward to each other, whose
+// callers the forwarding host has already checked.
+func (e *PolicyEngine) checkScopesSparePeers() error {
+	anyPeer := e.expandIdentities(Principal{AuthMethod: "mtls", Groups: []string{groupClusterPeers}})
+	for i, rule := range e.nexusRules {
+		if rule.VMScope != nil && matchSrc(rule.Principals, anyPeer) {
+			return fmt.Errorf("nexus[%d]: vm_scope cannot limit \"*\" or %q, which match every cluster peer; name the identities or a group of them", i, groupClusterPeers)
+		}
+	}
+	return nil
+}
+
+// hasScopedRule reports whether a rule with a vm_scope matches p.
+func (e *PolicyEngine) hasScopedRule(p Principal) bool {
+	identities := e.expandIdentities(p)
+	return slices.ContainsFunc(e.nexusRules, func(rule NexusPolicyRule) bool {
+		return rule.VMScope != nil && matchSrc(rule.Principals, identities)
+	})
+}
+
 // vmExempt reports whether VM scopes do not apply to p at all: the local host,
-// cluster peers, and everyone when the policy has no nexus rules.
+// cluster peers, and everyone when the policy has no nexus rules. Any client
+// certificate without the agent suffix counts as a peer, so one that a scoped
+// rule matches is not exempt.
 func (e *PolicyEngine) vmExempt(p Principal) bool {
 	if e == nil || len(e.nexusRules) == 0 {
 		return true
@@ -154,7 +177,8 @@ func (e *PolicyEngine) vmExempt(p Principal) bool {
 	case "peer_token":
 		return true
 	case "mtls":
-		return p.PeerID != "" // agent certificates carry no peer ID
+		// Agent certificates carry no peer ID.
+		return p.PeerID != "" && !e.hasScopedRule(p)
 	}
 	return false
 }

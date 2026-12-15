@@ -36,6 +36,10 @@ func TestVMScopeRejectedAtLoad(t *testing.T) {
 		bad["scope on "+c] = `{"nexus": [{"principals": ["a"], "capabilities": ["vm:exec", "` + c + `"], "vm_scope": {"owner": "self"}}]}`
 	}
 	bad["scope in an acl"] = `{"acls": [{"action": "allow", "src": ["a"], "methods": ["*"], "paths": ["/*"], "vm_scope": {"owner": "self"}}]}`
+	// These match every cluster peer, and would limit what hosts forward.
+	for _, who := range []string{"*", "cluster:peers", "group:cluster:peers", "nodes", "group:nodes"} {
+		bad["scope on "+who] = `{"groups": {"nodes": ["cluster:peers"]}, "nexus": [{"principals": ["a", "` + who + `"], "capabilities": ["vm:exec"], "vm_scope": {"owner": "self"}}]}`
+	}
 	for name, doc := range bad {
 		if _, err := ParsePolicy([]byte(doc)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -102,22 +106,38 @@ func TestVMAccessCombinesRules(t *testing.T) {
 		}
 	}
 	// A caller without a subject does not own the VMs without an owner.
-	own := mustPolicy(t, `{"nexus": [{"principals": ["*"], "capabilities": ["vm:launch"], "vm_scope": {"owner": "self"}}]}`)
-	if own.VMActionAccess(Principal{AuthMethod: "apikey"}, "vm:launch").Allows("", nil) {
+	own := mustPolicy(t, `{"groups": {"team": ["a@example.com"]}, "nexus": [{"principals": ["team"], "capabilities": ["vm:launch"], "vm_scope": {"owner": "self"}}]}`)
+	if own.VMActionAccess(Principal{Email: "a@example.com", AuthMethod: "oidc"}, "vm:launch").Allows("", nil) {
 		t.Error("a caller without a subject owns VMs without an owner")
 	}
 }
 
 func TestVMScopeExemptions(t *testing.T) {
 	t.Parallel()
-	pe := mustPolicy(t, `{"nexus": [{"principals": ["*"], "capabilities": ["vm:launch"], "vm_scope": {"tags": ["a"]}}]}`)
+	pe := mustPolicy(t, `{
+		"groups": {"team": ["grouped"]},
+		"nexus": [
+			{"principals": ["n", "peer", "loopback", "group:team"], "capabilities": ["vm:launch"], "vm_scope": {"tags": ["a"]}},
+			{"principals": ["peer:prefixed"], "capabilities": ["vm:launch"], "vm_scope": {"tags": ["a"]}},
+			{"principals": ["cluster:peers"], "capabilities": ["build:submit"]}
+		]}`)
+	peerCert := func(cn string) Principal {
+		p, ok := ExtractMTLSPrincipal(reqWithLeaf(cn), nil)
+		if !ok {
+			t.Fatalf("certificate %q rejected", cn)
+		}
+		return p
+	}
 	for name, c := range map[string]struct {
 		p    Principal
 		want bool
 	}{
 		"loopback":          {Principal{Subject: "loopback", AuthMethod: "loopback"}, true},
 		"peer token":        {Principal{Subject: "peer", AuthMethod: "peer_token"}, true},
-		"peer certificate":  {Principal{Subject: "n", AuthMethod: "mtls", PeerID: "n"}, true},
+		"peer certificate":  {peerCert("node-b"), true},
+		"scoped by name":    {peerCert("n"), false},
+		"scoped by peer ID": {peerCert("prefixed"), false},
+		"scoped by group":   {peerCert("grouped"), false},
 		"agent certificate": {Principal{Subject: "n", AuthMethod: "mtls"}, false},
 		"key":               {Principal{Subject: "n", AuthMethod: "apikey"}, false},
 		"key named for it":  {Principal{Subject: "loopback", AuthMethod: "apikey"}, false},

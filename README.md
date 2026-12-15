@@ -185,7 +185,8 @@ to identities. With `vm_scope`, a rule's capabilities cover only some VMs:
 
 With both, either is enough. A policy with an empty, `null`, misspelled or
 misplaced `vm_scope` does not load. Neither does a `vm_scope` on a rule that
-grants `*` or `node:admin`, which always cover every VM.
+grants `*` or `node:admin`, which always cover every VM, or on a rule for `*` or
+`cluster:peers`, which [match every cluster peer](#in-a-cluster).
 
 Several rules can match one identity. A rule's scope applies only to the
 capabilities of that rule. If any matching rule grants a capability without a
@@ -216,8 +217,8 @@ rule for each of these capabilities; an `acls` rule alone is not enough for it.
 
 Every identity that may read VMs sees their names and state. `env` is left out,
 and `GET /v1/vms/{id}/logs` returns 403, unless a `nexus` rule grants the caller
-`vm:launch` or `vm:exec` for that VM. The local host, cluster peers, `*` and
-`node:admin` see everything. Policies that have only `acls` rules hide nothing.
+`vm:launch` or `vm:exec` for that VM. The local host, cluster peers without a
+`vm_scope`, `*` and `node:admin` see everything. Policies that have only `acls` rules hide nothing.
 
 > **Upgrading:** this also applies without any `vm_scope`. Read-only rules without
 > `vm:launch` or `vm:exec` no longer see `env` or logs.
@@ -229,6 +230,21 @@ host, checks the caller, and only then forwards the request. If it can't read
 them, it answers 502 and forwards nothing. The other hosts may run an older
 version, but a host enforces scopes only on requests it receives itself, so
 upgrade every host that clients connect to before adding a `vm_scope`.
+
+Hosts trust each other's forwarded requests, so scopes don't limit cluster peers:
+
+- A caller with the shared peer token is always a peer, and never limited.
+- A client certificate is a peer unless one of its names ends in the agent suffix
+  (`scheduler.auth.mtls.san_suffix`). Without a suffix configured, **every**
+  client certificate is a peer, and is in the group `cluster:peers`.
+- A certificate that counts as a peer is still limited if a rule with a
+  `vm_scope` matches it, by name or through a group. Rules combine as usual, so
+  one that grants `cluster:peers` a capability without a scope lifts the limit on
+  that capability. Give agents certificates with the suffix to keep them apart.
+- Don't put a host's own certificate in a rule with a `vm_scope`: requests that
+  it forwards would be limited too. A `vm_scope` for `*`, `cluster:peers` or a
+  group containing `cluster:peers` would do that to every host, so such a policy
+  does not load. List the identities, or a group of them, instead.
 
 - A scoped identity must send these to the VM's own host: create, import, clone,
   and changes to drives, devices, templates and networks.

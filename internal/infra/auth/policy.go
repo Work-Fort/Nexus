@@ -163,13 +163,17 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		}
 	}
 
-	return &PolicyEngine{
+	pe := &PolicyEngine{
 		groups:        groups,
 		memberGroups:  memberGroups,
 		rules:         rules,
 		nexusRules:    nexusRules,
 		protectedTags: protectedTags,
-	}, nil
+	}
+	if err := pe.checkScopesSparePeers(); err != nil {
+		return nil, err
+	}
+	return pe, nil
 }
 
 // LoadPolicyFile reads and parses a HuJSON policy file from disk.

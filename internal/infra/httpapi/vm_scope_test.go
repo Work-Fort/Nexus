@@ -5,6 +5,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -69,6 +72,28 @@ func (c copyStorage) ReceiveVolume(_ context.Context, _ string, r io.Reader) err
 	return err
 }
 
+// testCertHeader names the client certificate that a test request presents.
+const testCertHeader = "X-Test-Cert"
+
+func withTestCert(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cn := r.Header.Get(testCertHeader); cn != "" {
+			r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Subject: pkix.Name{CommonName: cn}}}}}
+			r.Header.Del(testCertHeader)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// certTransport presents a client certificate, as a host does to its peers.
+type certTransport string
+
+func (c certTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(testCertHeader, string(c))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
 type scopeNode struct {
 	svc   *app.VMService
 	store infra.Store
@@ -106,7 +131,8 @@ func newScopeNode(t *testing.T, policy string, fwd httpapi.VMPeerResolver) *scop
 			t.Fatal(err)
 		}
 		n.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
-		h = auth.Middleware(auth.MiddlewareConfig{APIKeys: keyIsSubject{}, Policy: pe, AllowLoopback: true}, mux)
+		h = withTestCert(auth.Middleware(auth.MiddlewareConfig{APIKeys: keyIsSubject{}, Policy: pe, AllowLoopback: true,
+			MTLS: auth.MTLSConfig{Enabled: true, SANSuffix: "agents.example.net"}}, mux))
 	}
 	n.srv = httptest.NewServer(h)
 	t.Cleanup(n.srv.Close)
@@ -540,6 +566,48 @@ func (f *fetchingForwarder) FetchPeerVMs(_ context.Context, _, query string) ([]
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	return body, resp.StatusCode, err
+}
+
+// A certificate without the agent suffix counts as a cluster peer. A rule with a
+// vm_scope must limit it all the same, but not the hosts that forward requests.
+func TestVMScopeOnPeerCertificates(t *testing.T) {
+	t.Parallel()
+	// Both hosts enforce the policy; an acl rule admits the hosts' certificates.
+	policy := strings.Replace(scopePolicy, `"acls": [`,
+		`"acls": [{"action": "allow", "src": ["node-a", "node-c"], "methods": ["*"], "paths": ["/v1/*"]}, `, 1)
+	host := newScopeNode(t, policy, nil)
+	fwd := peerAt(host)
+	fwd.transport = certTransport("node-a")
+	front := newScopeNode(t, policy, fwd)
+	for prefix, n := range map[string]*scopeNode{"near-": front, "far-": host} {
+		n.addVM(t, prefix+"agent", "someone", true, "agent")
+		n.addVM(t, prefix+"owned", "owning", true, "web")
+		n.addVM(t, prefix+"other", "someone", true, "web")
+	}
+	kinds := []string{"agent", "owned", "other"}
+	for cert, inScope := range map[string][]string{
+		"tagged": {"agent"}, "owning": {"owned"}, "tagged.agents.example.net": {"agent"},
+		"unscoped": kinds, "node-c": kinds,
+	} {
+		for _, prefix := range []string{"near-", "far-"} {
+			for _, kind := range kinds {
+				vm, want := prefix+kind, http.StatusForbidden
+				allowed := slices.Contains(inScope, kind)
+				if allowed {
+					want = http.StatusOK
+				}
+				if code, out := request(t, front, "", "POST", "/v1/vms/"+vm+"/exec", `{"cmd":["id"]}`, testCertHeader, cert); code != want {
+					t.Errorf("%s: exec in %s: %d %s, want %d", cert, vm, code, out, want)
+				}
+				if code, out := request(t, front, "", "GET", "/v1/vms/"+vm+"/logs", "", testCertHeader, cert); code != want {
+					t.Errorf("%s: logs of %s: %d %s, want %d", cert, vm, code, out, want)
+				}
+				if code, out := request(t, front, "", "GET", "/v1/vms/"+vm, "", testCertHeader, cert); code != http.StatusOK || strings.Contains(out, "hush") != allowed {
+					t.Errorf("%s: get %s: %d %s, want env shown = %v", cert, vm, code, out, allowed)
+				}
+			}
+		}
+	}
 }
 
 func TestProtectedTags(t *testing.T) {
