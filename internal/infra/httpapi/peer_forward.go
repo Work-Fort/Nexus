@@ -110,6 +110,10 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 				writeForwardError(rw, http.StatusBadGateway, "vm peer forward failed", pErr.Error())
 			},
 		}
+		// On HTTP/1 the server closes the request body once the response starts.
+		// The transport may still be checking that body for EOF when a fast peer
+		// answers, and would then drop the peer connection mid-response.
+		_ = http.NewResponseController(w).EnableFullDuplex()
 		proxy.ServeHTTP(w, r)
 	})
 }
