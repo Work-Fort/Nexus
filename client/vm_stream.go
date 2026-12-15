@@ -50,8 +50,9 @@ type VMLogsOptions struct {
 	Follow bool // keep streaming new output until the VM stops or ctx ends
 
 	// OnNotCaptured, if set, is called before any output is written when the
-	// output of the VM's last start is not being captured, with the reason.
-	// Any output then comes from earlier starts.
+	// output of the VM's last start is not being captured, with the reason,
+	// but there is output from earlier starts. Without any, VMLogs fails with
+	// an APIError of status 501.
 	OnNotCaptured func(reason string)
 }
 

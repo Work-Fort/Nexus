@@ -103,7 +103,7 @@ func (s *VMService) removeVMLogs(id string) {
 	if p == "" {
 		return
 	}
-	for _, f := range []string{p, p + ".1", p + notCapturedSuffix} {
+	for _, f := range []string{p, p + ".1", p + notCapturedSuffix, p + domain.LogMarkerSuffix} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Warn("remove vm log", "id", id, "path", f, "err", err)
 		}
@@ -201,6 +201,8 @@ type VMLogTail struct {
 	// NotCaptured is why the output of the VM's last start is not captured, or
 	// "" if it is. Lines can then only come from earlier starts.
 	NotCaptured string
+	// Empty is whether the log has no output at all, whatever Lines asked for.
+	Empty bool
 }
 
 // TailVMLog returns up to n of the last lines of a VM's main-process output,
@@ -223,7 +225,8 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 	if err != nil {
 		return nil, err
 	}
-	return &VMLogTail{VM: vm, Lines: lastLines(data, n), Offset: offset, NotCaptured: logNotCaptured(vm, p)}, nil
+	return &VMLogTail{VM: vm, Lines: lastLines(data, n), Offset: offset,
+		NotCaptured: logNotCaptured(vm, p), Empty: len(data) == 0}, nil
 }
 
 // readLogTail returns up to maxBytes from the end of path.1 followed by

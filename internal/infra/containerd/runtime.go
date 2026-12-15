@@ -54,6 +54,7 @@ type Runtime struct {
 	namespace   string
 	snapshotter string
 	quotaHelper string // path to nexus-quota binary, empty to skip
+	vmLogger    string // nexus-vm-logger binary, looked up at each start
 	// findMount locates a btrfs mount by device; nil means findBtrfsMount.
 	findMount func(source string) (string, error)
 }
@@ -73,8 +74,13 @@ func New(socketPath, namespace, snapshotter, quotaHelper string) (*Runtime, erro
 		namespace:   namespace,
 		snapshotter: snapshotter,
 		quotaHelper: quotaHelper,
+		vmLogger:    DefaultVMLogger,
 	}, nil
 }
+
+// SetVMLogger sets the program that logs Kata VMs' output, a path or a name to
+// look up in PATH. With "" their output is discarded.
+func (r *Runtime) SetVMLogger(name string) { r.vmLogger = name }
 
 // Close closes the underlying containerd client connection.
 func (r *Runtime) Close() error {
@@ -659,7 +665,7 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		}
 	}
 
-	notCaptured, err := r.startTask(ctx, newContainer, cfg.LogPath)
+	notCaptured, err := r.startTask(ctx, newContainer, cfg.LogPath, info.Runtime.Name)
 	if err != nil {
 		return err
 	}

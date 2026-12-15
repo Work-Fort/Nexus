@@ -188,6 +188,10 @@ func WithHostNetwork() CreateOpt {
 	}
 }
 
+// LogMarkerSuffix names the file beside a container's log with which an external
+// logger shows that it has the log open. It stays until the next start.
+const LogMarkerSuffix = ".capturing"
+
 // WithLogPath sets the file path where main container output should be captured.
 func WithLogPath(path string) CreateOpt {
 	return func(c *CreateConfig) {
