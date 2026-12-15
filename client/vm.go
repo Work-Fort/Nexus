@@ -179,9 +179,10 @@ func (c *Client) ExecVM(ctx context.Context, ref string, cmd []string) (*ExecRes
 
 // ExecStreamVM executes a command in a VM and streams stdout/stderr via SSE.
 // It returns the process exit code. stdout and stderr writers receive the
-// respective output chunks as they arrive.
+// respective output chunks as they arrive. The client's timeout bounds only the
+// connection, not the command; cancelling ctx ends the stream and kills it.
 func (c *Client) ExecStreamVM(ctx context.Context, ref string, cmd []string, stdout, stderr io.Writer) (int, error) {
-	resp, err := c.post(ctx, "/v1/vms/"+url.PathEscape(ref)+"/exec/stream", map[string]any{"cmd": cmd})
+	resp, err := c.streamPost(ctx, "/v1/vms/"+url.PathEscape(ref)+"/exec/stream", map[string]any{"cmd": cmd})
 	if err != nil {
 		return -1, err
 	}

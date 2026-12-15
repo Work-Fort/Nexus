@@ -100,6 +100,10 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 			},
 			ModifyResponse: func(resp *http.Response) error {
 				resp.Header.Set(HeaderForwardedTo, baseURL)
+				// The peer's event stream may outlive this node's write timeout too.
+				if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+					clearWriteDeadline(w)
+				}
 				return nil
 			},
 			ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, pErr error) {

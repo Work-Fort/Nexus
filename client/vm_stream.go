@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Heartbeat is the answer to a VM heartbeat.
@@ -57,19 +59,57 @@ func (c *Client) HeartbeatVM(ctx context.Context, ref string) (*Heartbeat, error
 	return decodeJSON[Heartbeat](resp)
 }
 
-// streamGet issues a GET whose response may stay open indefinitely, so the
-// client's overall timeout does not apply.
+// streamGet issues a GET whose response may stay open indefinitely.
 func (c *Client) streamGet(ctx context.Context, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
-	}
+	return c.stream(ctx, http.MethodGet, path, nil)
+}
+
+// streamPost issues a JSON POST whose response may stay open indefinitely.
+func (c *Client) streamPost(ctx context.Context, path string, body any) (*http.Response, error) {
+	return c.stream(ctx, http.MethodPost, path, body)
+}
+
+// stream issues a request without the client's overall timeout, which would
+// cut off the response body. The timeout bounds only getting a connection, so
+// an unreachable daemon still fails promptly; after that only ctx ends it.
+func (c *Client) stream(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	sc := *c
 	hc := *c.http
 	hc.Timeout = 0
-	return hc.Do(req)
+	sc.http = &hc
+
+	limit := c.http.Timeout
+	if limit <= 0 {
+		return sc.doJSON(ctx, method, path, body)
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	errConnect := fmt.Errorf("connect to %s: no connection after %s: %w", c.base, limit, context.DeadlineExceeded)
+	timer := time.AfterFunc(limit, func() { cancel(errConnect) })
+	resp, err := sc.doJSON(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { timer.Stop() },
+	}), method, path, body)
+	if err != nil {
+		timer.Stop()
+		if context.Cause(ctx) == errConnect {
+			err = errConnect
+		}
+		cancel(nil)
+		return nil, err
+	}
+	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: func() { cancel(nil) }}
+	return resp, nil
+}
+
+// cancelOnClose releases a streaming request's context with its body.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnClose) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // VMLogs writes a VM's main-process output to w, one line per log line.

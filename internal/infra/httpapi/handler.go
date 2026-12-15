@@ -859,6 +859,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Path:        "/v1/vms/{id}/exec/stream",
 		Summary:     "Stream command output from a VM",
 		Tags:        []string{"VMs"},
+		Middlewares: huma.Middlewares{withoutWriteDeadline},
 	}, map[string]any{
 		"stdout": stdoutData{},
 		"stderr": stderrData{},
