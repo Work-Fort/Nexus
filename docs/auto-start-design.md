@@ -27,10 +27,11 @@ Two new fields on the VM:
 
 **Strategy details:**
 
-- `immediate` — restart with no delay.
-- `backoff` — exponential (1s, 2s, 4s... capped at 60s), reset after 30s of
-  stability.
-- `fixed` — 5s delay before each restart.
+- `immediate` — restart with no delay. A restart that failed is retried after
+  1s.
+- `backoff` — exponential (1s, 2s, 4s... capped at 60s), reset once the VM has
+  stayed up for 30s since its last successful start. Failed restarts count, too.
+- `fixed` — 5s delay before each restart and each retry.
 
 ## Boot Recovery
 
@@ -62,15 +63,35 @@ Background goroutine subscribing to containerd task exit events.
 1. Subscribe: `namespace==<ns>,topic=="/tasks/exit"`
 2. On `TaskExit`:
    - Skip exec process exits (`e.ID != e.ContainerID`).
-   - Look up VM by container ID (container ID = VM ID).
-   - Skip if `restart_policy != always`.
-   - Apply restart strategy.
-   - On success: update state to `running`, log.
-   - On failure: log error. Will retry on next exit event if the task starts
-     briefly.
+   - Queue the exit for its VM (container ID = VM ID). Each VM's exits are
+     handled in order, and no VM waits for another one's.
+3. For each queued exit, holding the VM's start/stop lock:
+   - Skip if the VM is being stopped or deleted through the API, is not
+     running, or already has a newer task.
+   - Record the exit and clean up the exited task.
+   - Skip if `restart_policy != always` or the VM is held stopped.
+   - Schedule a restart after the strategy's delay.
+4. When the delay has passed, holding the lock again:
+   - Read the VM from the store, so a changed policy, env or image applies.
+     Skip if it should no longer be restarted.
+   - Start it. On success: update state to `running`, log.
+   - On failure: log the error, leave the VM `stopped`, and schedule another
+     attempt with the same strategy. There is no limit on attempts.
 
-**Backoff state:** In-memory `map[string]backoffState` keyed by VM ID (last
-failure time + current delay). Not persisted — resets on daemon restart.
+**Cancelling a pending restart:** these drop it, including the retry of a failed
+one:
+
+- Stopping the VM, with or without `async`. A plain stop doesn't hold the VM: it
+  stays stopped until it is started or the daemon restarts.
+- Deleting the VM.
+- Starting the VM explicitly. If that start fails, the pending restart stays.
+- Updating the image. The VM stays stopped until it is started, and can't be
+  started while its container is replaced.
+- Daemon shutdown. A restart that has already begun is waited for, within the
+  shutdown timeout.
+
+**Backoff state:** In-memory, per VM (last successful start + next delay). Not
+persisted — resets on daemon restart.
 
 **Task lifecycle:** After a task exits, containerd auto-deletes it.
 `runtime.Start()` calls `container.NewTask()` which creates a fresh task from
@@ -121,8 +142,8 @@ New fields in all VM responses:
 | Scenario | Behavior |
 |----------|----------|
 | Boot recovery: runtime.Start fails | Log error, skip VM, continue to next |
-| Crash monitor: runtime.Start fails | Log error, backoff applies on next exit |
-| Crash loop (always + immediate) | Tight loop — user should use `backoff` |
+| Crash monitor: network refresh or runtime.Start fails | Log error, retry with the VM's strategy |
+| Crash loop (always + immediate) | Tight loop while starts succeed — user should use `backoff` |
 | Task still alive at boot | `runtime.Stop()` clears it before restart |
 | Invalid restart_policy value | 422 validation error on create/update |
 
@@ -134,6 +155,8 @@ New fields in all VM responses:
 - Boot recovery logic with mock store + runtime: correct VMs restarted vs
   marked stopped based on policy.
 - Backoff calculation: delays double, cap at 60s, reset after 30s stability.
+- Crash restarts with a fake clock: VMs don't delay each other, failed restarts
+  are retried, and API actions and shutdown cancel pending ones.
 
 ### Integration Test (mock-based)
 

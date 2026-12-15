@@ -99,11 +99,21 @@ type VMService struct {
 	stopsClosed    bool               // the daemon is shutting down
 	stopsCtx       context.Context    // ends when shutdown abandons the stops in progress
 	stopsCancel    context.CancelFunc // cancels stopsCtx
-	clock          stopClock
-	vmLocksMu      sync.Mutex
-	vmLocks        map[string]*vmLock
-	envMu          sync.Mutex
-	expandMu       sync.Mutex // serializes root size expansions
+	exitsMu        sync.Mutex
+	exits          map[string][]vmExit // unhandled exits; an entry means a goroutine is on it
+	// restartsMu guards the restart fields below.
+	restartsMu      sync.Mutex
+	restartsPending map[string]*pendingRestart
+	restartsRunning map[string]chan struct{} // closed when the attempt is over
+	restartsClosed  bool                     // the daemon is shutting down
+	backoffs        map[string]*backoffState
+	restartsCtx     context.Context    // ends when shutdown abandons the running restarts
+	restartsCancel  context.CancelFunc // cancels restartsCtx
+	clock           stopClock
+	vmLocksMu       sync.Mutex
+	vmLocks         map[string]*vmLock
+	envMu           sync.Mutex
+	expandMu        sync.Mutex // serializes root size expansions
 	// quotaMu serializes policy quota checks with the reservations and writes
 	// they admit. It guards reserved.
 	quotaMu  sync.Mutex
@@ -130,22 +140,27 @@ func (s *VMService) currentPolicy() *auth.PolicyEngine {
 // NewVMService creates a VMService with the given ports and config.
 func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.Network, opts ...func(*VMService)) *VMService {
 	svc := &VMService{
-		store:        store,
-		runtime:      runtime,
-		network:      network,
-		dns:          domain.NoopDNSManager{},
-		lastActivity: make(map[string]time.Time),
-		logMarks:     make(map[string]logMark),
-		stopping:     make(map[string]int),
-		stops:        make(map[string]*vmStop),
-		clock:        realStopClock(),
-		vmLocks:      make(map[string]*vmLock),
+		store:           store,
+		runtime:         runtime,
+		network:         network,
+		dns:             domain.NoopDNSManager{},
+		lastActivity:    make(map[string]time.Time),
+		logMarks:        make(map[string]logMark),
+		stopping:        make(map[string]int),
+		stops:           make(map[string]*vmStop),
+		exits:           make(map[string][]vmExit),
+		restartsPending: make(map[string]*pendingRestart),
+		restartsRunning: make(map[string]chan struct{}),
+		backoffs:        make(map[string]*backoffState),
+		clock:           realStopClock(),
+		vmLocks:         make(map[string]*vmLock),
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
 			DefaultRuntime: "io.containerd.runc.v2",
 		},
 	}
 	svc.stopsCtx, svc.stopsCancel = context.WithCancel(context.Background())
+	svc.restartsCtx, svc.restartsCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(svc)
 	}
@@ -576,7 +591,8 @@ func (s *VMService) ListVMs(ctx context.Context, filter domain.VMFilter) ([]*dom
 }
 
 // StartVM starts a created or stopped VM and clears its stop hold. A VM that is
-// draining is still running, so starting it is a conflict.
+// draining is still running, so starting it is a conflict. A successful start
+// cancels a pending crash restart; a failed one leaves it to try again.
 func (s *VMService) StartVM(ctx context.Context, ref string) error {
 	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
@@ -602,6 +618,8 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		return fmt.Errorf("runtime start: %w", err)
 	}
+	s.cancelRestart(vm.ID)
+	s.noteStarted(vm.ID)
 
 	if vm.StopHold || vm.DrainDeadline != nil {
 		if err := s.store.SetDrain(ctx, vm.ID, nil, false); err != nil {
@@ -791,6 +809,12 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	}
 	done := s.markStopping(vm.ID)
 	defer done()
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s.cancelRestart(vm.ID)
 	if err := s.overrideStop(ctx, vm.ID); err != nil {
 		return err
 	}
@@ -851,6 +875,7 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		return fmt.Errorf("store delete: %w", err)
 	}
 	s.clearActivity(vm.ID)
+	s.forgetRestarts(vm.ID)
 	s.removeVMLogs(vm.ID)
 	s.syncVMDeleted(ctx, vm.ID)
 	if vm.NetworkID != "" {
@@ -1149,6 +1174,7 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 // UpdateImage replaces a VM's container image. The VM must be stopped.
 // The old container is deleted and a new one created from the new image,
 // preserving all existing configuration (network, drives, devices, env, init).
+// It cancels a pending crash restart: the VM stays stopped until it is started.
 func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*domain.VM, error) {
 	if newImage == "" {
 		return nil, fmt.Errorf("image is required: %w", domain.ErrValidation)
@@ -1156,6 +1182,15 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 
 	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
+		return nil, err
+	}
+	// Nothing may start the VM while its container is replaced.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
 		return nil, err
 	}
 	if vm.State == domain.VMStateRunning {
@@ -1167,6 +1202,8 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 			return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 		}
 	}
+
+	s.cancelRestart(vm.ID)
 
 	// Delete old container + snapshot.
 	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
