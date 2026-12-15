@@ -38,6 +38,9 @@ type VM struct {
 	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
 	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
 	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty"`
+	StopGraceSec    int               `json:"stop_grace_sec,omitempty"`
+	Draining        bool              `json:"draining,omitempty"`
+	DrainDeadline   *string           `json:"drain_deadline,omitempty"`
 	LastExitCode    *int              `json:"last_exit_code,omitempty"`
 	ExitReason      string            `json:"exit_reason,omitempty"`
 	RestartPolicy   string            `json:"restart_policy"`
@@ -68,6 +71,7 @@ type CreateVMParams struct {
 	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
 	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
 	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty"`
+	StopGraceSec    int               `json:"stop_grace_sec,omitempty"`
 	RestartPolicy   string            `json:"restart_policy,omitempty"`
 	RestartStrategy string            `json:"restart_strategy,omitempty"`
 	Shell           string            `json:"shell,omitempty"`
@@ -159,9 +163,52 @@ func (c *Client) StartVM(ctx context.Context, ref string) error {
 	return c.postExpectStatus(ctx, "/v1/vms/"+url.PathEscape(ref)+"/start", nil, http.StatusNoContent)
 }
 
-// StopVM stops a running VM.
+// StopVM stops a running VM and waits until it has stopped.
 func (c *Client) StopVM(ctx context.Context, ref string) error {
-	return c.postExpectStatus(ctx, "/v1/vms/"+url.PathEscape(ref)+"/stop", nil, http.StatusNoContent)
+	return c.StopVMWithOptions(ctx, ref, StopVMOptions{})
+}
+
+// StopVMOptions are per-request stop settings.
+type StopVMOptions struct {
+	// GraceSec is how long the VM has to exit before it is killed (1-3600);
+	// nil uses the VM's own setting.
+	GraceSec *int `json:"grace_sec,omitempty"`
+	// Async returns once the stop signal was sent. The VM drains in the
+	// background and stays stopped until it is started explicitly.
+	Async bool `json:"async,omitempty"`
+}
+
+// StopVMWithOptions is StopVM with per-request settings. A synchronous stop can
+// take as long as the grace period, so the client's overall timeout does not
+// apply to it; use ctx to give up earlier. Giving up does not cancel the stop.
+func (c *Client) StopVMWithOptions(ctx context.Context, ref string, opts StopVMOptions) error {
+	var body any
+	if opts != (StopVMOptions{}) {
+		body = opts
+	}
+	path := "/v1/vms/" + url.PathEscape(ref) + "/stop"
+	if opts.Async {
+		return c.postExpectStatus(ctx, path, body, http.StatusAccepted)
+	}
+	hc := *c.http
+	hc.Timeout = 0
+	patient := *c
+	patient.http = &hc
+	return patient.postExpectStatus(ctx, path, body, http.StatusNoContent)
+}
+
+// UpdateStopGrace sets how many seconds a VM has to exit after its stop signal
+// before it is killed; 0 restores the default.
+func (c *Client) UpdateStopGrace(ctx context.Context, ref string, graceSec int) (*VM, error) {
+	resp, err := c.patch(ctx, "/v1/vms/"+url.PathEscape(ref), map[string]int{"stop_grace_sec": graceSec})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
 }
 
 // ExecVM executes a command in a VM and returns the buffered result.
@@ -179,9 +226,10 @@ func (c *Client) ExecVM(ctx context.Context, ref string, cmd []string) (*ExecRes
 
 // ExecStreamVM executes a command in a VM and streams stdout/stderr via SSE.
 // It returns the process exit code. stdout and stderr writers receive the
-// respective output chunks as they arrive.
+// respective output chunks as they arrive. The client's timeout bounds only the
+// connection, not the command; cancelling ctx ends the stream and kills it.
 func (c *Client) ExecStreamVM(ctx context.Context, ref string, cmd []string, stdout, stderr io.Writer) (int, error) {
-	resp, err := c.post(ctx, "/v1/vms/"+url.PathEscape(ref)+"/exec/stream", map[string]any{"cmd": cmd})
+	resp, err := c.streamPost(ctx, "/v1/vms/"+url.PathEscape(ref)+"/exec/stream", map[string]any{"cmd": cmd})
 	if err != nil {
 		return -1, err
 	}

@@ -32,6 +32,7 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newUpdateImageCmd(rt),
 		newEnvCmd(rt),
 		newRestartPolicyCmd(rt),
+		newStopGraceCmd(rt),
 		newExecCmd(rt),
 	)
 	return cmd
@@ -53,7 +54,7 @@ func newVMListCmd(rt *Runtime) *cobra.Command {
 			w := newTabWriter()
 			fmt.Fprintln(w, "ID\tNAME\tTAGS\tSTATE\tIP")
 			for _, vm := range vms {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.ID, vm.Name, strings.Join(vm.Tags, ","), vm.State, vm.IP)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.ID, vm.Name, strings.Join(vm.Tags, ","), displayState(&vm), vm.IP)
 			}
 			flushTabWriter(w)
 			return nil
@@ -86,7 +87,7 @@ func newVMGetCmd(rt *Runtime) *cobra.Command {
 
 func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var params client.CreateVMParams
-	var idleTimeoutStr, maxDurationStr, stoppedTTLStr string
+	var idleTimeoutStr, maxDurationStr, stoppedTTLStr, stopGraceStr string
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a VM",
@@ -114,6 +115,13 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 				}
 				params.StoppedTTLSec = int(d / time.Second)
 			}
+			if strings.TrimSpace(stopGraceStr) != "" {
+				sec, err := parseGrace("--stop-grace", stopGraceStr)
+				if err != nil {
+					return err
+				}
+				params.StopGraceSec = sec
+			}
 			vm, err := rt.client().CreateVM(cmd.Context(), params)
 			if err != nil {
 				return err
@@ -134,6 +142,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&idleTimeoutStr, "idle-timeout", "", "Idle timeout before automatic reaping (e.g. 15m, 1h)")
 	cmd.Flags().StringVar(&maxDurationStr, "max-duration", "", "Max runtime duration before automatic reaping (e.g. 2h)")
 	cmd.Flags().StringVar(&stoppedTTLStr, "stopped-ttl", "", "Delete the VM this long after it stops (e.g. 10m)")
+	cmd.Flags().StringVar(&stopGraceStr, "stop-grace", "", "Time to exit after the stop signal before being killed (e.g. 5m; default 10s, max 1h)")
 	cmd.Flags().StringVar(&params.RestartPolicy, "restart-policy", "", "Restart policy")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
@@ -172,18 +181,92 @@ func newVMStartCmd(rt *Runtime) *cobra.Command {
 }
 
 func newVMStopCmd(rt *Runtime) *cobra.Command {
-	return &cobra.Command{
+	var graceStr string
+	var opts client.StopVMOptions
+	cmd := &cobra.Command{
 		Use:   "stop <id>",
 		Short: "Stop a VM",
-		Args:  cobra.ExactArgs(1),
+		Long: `Send the VM's stop signal and kill it if it has not exited within the grace
+period: --grace, else the VM's own setting (see "vm stop-grace"), else 10s.
+
+With --async the command returns once the signal was sent. The VM shows as
+"draining" until it has exited, then stays stopped, whatever its restart policy,
+until it is started explicitly.
+
+Stopping a VM that is already stopping sends no second signal. --grace can then
+shorten the remaining time but not extend it. A stop cannot be cancelled.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rt.client().StopVM(cmd.Context(), args[0]); err != nil {
+			if cmd.Flags().Changed("grace") {
+				sec, err := parseGrace("--grace", graceStr)
+				if err != nil {
+					return err
+				}
+				opts.GraceSec = &sec
+			}
+			if err := rt.client().StopVMWithOptions(cmd.Context(), args[0], opts); err != nil {
 				return err
+			}
+			if opts.Async {
+				fmt.Println("Stopping in the background")
+				return nil
 			}
 			fmt.Println("Stopped")
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&graceStr, "grace", "", "Time to exit before being killed, for this stop only (e.g. 30m; max 1h)")
+	cmd.Flags().BoolVar(&opts.Async, "async", false, "Return once the stop signal was sent; the VM stays stopped until started")
+	return cmd
+}
+
+// parseGrace parses a grace period flag into whole seconds. The daemon checks
+// the range.
+func parseGrace(flag, s string) (int, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(s))
+	if err != nil || d < 0 || d%time.Second != 0 {
+		return 0, fmt.Errorf("invalid %s %q: want whole seconds, e.g. 90s or 30m", flag, s)
+	}
+	return int(d / time.Second), nil
+}
+
+// displayState is the VM's state, or "draining" while it is being stopped.
+func displayState(vm *client.VM) string {
+	if vm.Draining {
+		return "draining"
+	}
+	return vm.State
+}
+
+func newStopGraceCmd(rt *Runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop-grace <vm> <duration>",
+		Short: "Set how long a VM has to exit when stopped",
+		Long:  "Set the time between the VM's stop signal and SIGKILL, up to 1h. 0s restores the default of 10s.",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sec, err := parseGrace("duration", args[1])
+			if err != nil {
+				return err
+			}
+			vm, err := rt.client().UpdateStopGrace(cmd.Context(), args[0], sec)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(vm)
+			}
+			fmt.Printf("Stop grace updated: %s\n", displayGrace(vm))
+			return nil
+		},
+	}
+}
+
+func displayGrace(vm *client.VM) string {
+	if vm.StopGraceSec == 0 {
+		return "10s (default)"
+	}
+	return (time.Duration(vm.StopGraceSec) * time.Second).String()
 }
 
 func newVMSyncShellCmd(rt *Runtime) *cobra.Command {
@@ -245,13 +328,17 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 	fmt.Fprintf(w, "ID:\t%s\n", vm.ID)
 	fmt.Fprintf(w, "Name:\t%s\n", vm.Name)
 	fmt.Fprintf(w, "Tags:\t%s\n", strings.Join(vm.Tags, ", "))
-	fmt.Fprintf(w, "State:\t%s\n", vm.State)
+	fmt.Fprintf(w, "State:\t%s\n", displayState(vm))
+	if vm.DrainDeadline != nil {
+		fmt.Fprintf(w, "Drain Deadline:\t%s\n", *vm.DrainDeadline)
+	}
 	fmt.Fprintf(w, "Image:\t%s\n", vm.Image)
 	fmt.Fprintf(w, "IP:\t%s\n", vm.IP)
 	if vm.RootSize != nil {
 		fmt.Fprintf(w, "Root Size:\t%s\n", *vm.RootSize)
 	}
 	fmt.Fprintf(w, "Restart Policy:\t%s\n", vm.RestartPolicy)
+	fmt.Fprintf(w, "Stop Grace:\t%s\n", displayGrace(vm))
 	if vm.StoppedTTLSec > 0 {
 		fmt.Fprintf(w, "Stopped TTL:\t%s\n", time.Duration(vm.StoppedTTLSec)*time.Second)
 	}

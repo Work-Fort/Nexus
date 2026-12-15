@@ -121,7 +121,8 @@ func TestBuildWaitsForMemory(t *testing.T) {
 	var sawWait bool
 	be.run(func() bool {
 		q := be.queue()
-		if len(q.Builds) == 1 && q.BuildsHeld == "memory" && strings.HasPrefix(be.holdOf("b2"), "waiting for memory: claims 40 GiB, 8.0 GiB free (main 16, builds 40") {
+		// once: the hold is removed right after, and b1 may end between two readings
+		if !sawWait && len(q.Builds) == 1 && q.BuildsHeld == "memory" && strings.HasPrefix(be.holdOf("b2"), "waiting for memory: claims 40 GiB, 8.0 GiB free (main 16, builds 40") {
 			sawWait = true
 			if q.Memory == nil || q.Memory.BuildsGiB != 40 || q.Memory.MainGiB != 16 || q.Memory.Main != "baseline" || q.Memory.UsableGiB != 64 {
 				t.Errorf("memory claims: %+v", q.Memory)

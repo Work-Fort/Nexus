@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestCreateVM(t *testing.T) {
@@ -209,6 +211,32 @@ func TestStopVM(t *testing.T) {
 	err := c.StopVM(context.Background(), "my-vm")
 	if err != nil {
 		t.Fatalf("StopVM: %v", err)
+	}
+}
+
+func TestStopVMWithOptions(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		if strings.Contains(body, "async") {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	// The overall timeout must not cut a synchronous stop short.
+	c := New(srv.URL, WithHTTPClient(&http.Client{Timeout: 10 * time.Millisecond}))
+	sec := 1800
+	if err := c.StopVMWithOptions(context.Background(), "my-vm", StopVMOptions{GraceSec: &sec}); err != nil || body != `{"grace_sec":1800}` {
+		t.Fatalf("sync stop: %v, body %s", err, body)
+	}
+	c = New(srv.URL)
+	if err := c.StopVMWithOptions(context.Background(), "my-vm", StopVMOptions{GraceSec: &sec, Async: true}); err != nil || body != `{"grace_sec":1800,"async":true}` {
+		t.Fatalf("async stop: %v, body %s", err, body)
 	}
 }
 

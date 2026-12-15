@@ -33,10 +33,11 @@ Two binaries, one module:
 nexusctl
 ├── vm list [--role=<role>] [--json]
 ├── vm get <id>
-├── vm create <name> --role=<role> [--image=...] [--root-size=...] [--restart-policy=...]
+├── vm create <name> --role=<role> [--image=...] [--root-size=...] [--restart-policy=...] [--stop-grace=<duration>]
 ├── vm delete <id>
 ├── vm start <id>
-├── vm stop <id>
+├── vm stop <id> [--grace=<duration>] [--async]
+├── vm stop-grace <id> <duration>
 ├── vm export <id> [--include-devices] -o <file>
 ├── vm import <file> [--strict-devices]
 ├── exec <vm> [--stream] -- <cmd...>
@@ -58,6 +59,9 @@ vm, err := c.CreateVM(ctx, client.CreateVMParams{...})
 vms, err := c.ListVMs(ctx, client.ListVMsFilter{...})
 vm, err := c.GetVM(ctx, "my-vm")
 err = c.StartVM(ctx, "my-vm")
+err = c.StopVM(ctx, "my-vm")
+err = c.StopVMWithOptions(ctx, "my-vm", client.StopVMOptions{GraceSec: &sec, Async: true})
+vm, err = c.UpdateStopGrace(ctx, "my-vm", 300)
 result, err := c.ExecVM(ctx, "my-vm", []string{"ls"})
 err = c.ExportVM(ctx, "my-vm", includeDevices, outputWriter)
 importResult, err := c.ImportVM(ctx, archiveReader, strictDevices)

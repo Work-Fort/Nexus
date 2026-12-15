@@ -1,0 +1,9 @@
+-- +goose Up
+ALTER TABLE vms ADD COLUMN stop_grace_sec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vms ADD COLUMN drain_deadline TIMESTAMPTZ;
+ALTER TABLE vms ADD COLUMN stop_hold BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- +goose Down
+ALTER TABLE vms DROP COLUMN stop_hold;
+ALTER TABLE vms DROP COLUMN drain_deadline;
+ALTER TABLE vms DROP COLUMN stop_grace_sec;
