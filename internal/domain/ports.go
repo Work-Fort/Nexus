@@ -125,6 +125,9 @@ type CreateConfig struct {
 	MemlockUnlimited bool
 	HostNetwork      bool
 	LogPath          string
+	// OnLogCapture is called once a task with a LogPath has started, with why
+	// its output is not being captured, or "" if it is.
+	OnLogCapture func(notCaptured string)
 }
 
 // WithHostname sets the container hostname in the OCI spec.
@@ -185,10 +188,22 @@ func WithHostNetwork() CreateOpt {
 	}
 }
 
+// LogMarkerSuffix names the file beside a container's log with which an external
+// logger shows that it has the log open. It stays until the next start.
+const LogMarkerSuffix = ".capturing"
+
 // WithLogPath sets the file path where main container output should be captured.
 func WithLogPath(path string) CreateOpt {
 	return func(c *CreateConfig) {
 		c.LogPath = path
+	}
+}
+
+// WithLogCaptureReport sets a callback that learns, once the container has
+// started, why its output is not being captured, or "" if it is.
+func WithLogCaptureReport(fn func(notCaptured string)) CreateOpt {
+	return func(c *CreateConfig) {
+		c.OnLogCapture = fn
 	}
 }
 

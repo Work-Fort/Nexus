@@ -20,6 +20,6 @@ systemctl --user daemon-reload
 echo "Removing binaries from ~/.local/bin/"
 rm -f ~/.local/bin/nexus ~/.local/bin/nexus-netns \
       ~/.local/bin/nexus-cni-exec ~/.local/bin/nexus-quota ~/.local/bin/nexus-btrfs \
-      ~/.local/bin/nexus-dns ~/.local/bin/nexus-witness ~/.local/bin/node_exporter
+      ~/.local/bin/nexus-dns ~/.local/bin/nexus-vm-logger ~/.local/bin/nexus-witness ~/.local/bin/node_exporter
 
 echo "✓ Nexus uninstalled"

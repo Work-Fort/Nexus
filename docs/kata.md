@@ -20,6 +20,10 @@ ln -s /opt/kata/bin/containerd-shim-kata-v2 /usr/local/bin/
 No containerd config changes are needed — containerd v2 auto-discovers shims
 by binary name (`containerd-shim-kata-v2` → runtime `io.containerd.kata.v2`).
 
+Use Kata 4.0.0 or later to capture VM output, and install `nexus-vm-logger` with
+the daemon. VMs also start without either, but may then have no
+[logs](architecture.md#vm-logs).
+
 ## Kernel Modules
 
 Kata requires three vhost kernel modules for virtio networking and VM sockets:

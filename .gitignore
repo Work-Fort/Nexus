@@ -15,6 +15,7 @@
 /nexus-dns
 /nexus-nft
 /nexus-btrfs
+/nexus-vm-logger
 /nexus-amdgpu-clocks
 
 /desktop/build/

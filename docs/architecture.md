@@ -165,8 +165,46 @@ Nexus runs without root or CAP_SYS_ADMIN:
   `/etc/containerd/config.toml`)
 - **Image config**: Read from content store via `img.Spec(ctx)` instead of
   `oci.WithImageConfig()` which requires an overlay mount
-- **Task I/O**: `cio.NullIO` for Start (no FIFO creation), user-writable
+- **Task I/O**: the main process's output goes to a log file the daemon owns,
+  without passing through the daemon (see [VM Logs](#vm-logs)), user-writable
   FIFO directory for Exec
 - **Known limitation**: Only numeric USER directives supported in images
   (e.g., `USER 1000:1000`). Named users require rootfs mount to resolve
   against `/etc/passwd`.
+
+## VM Logs
+
+`GET /v1/vms/{id}/logs` returns the main process's output, stdout and stderr
+appended to one file. The daemon is not involved in writing it, so output keeps
+being captured while the daemon restarts. The daemon creates the file before the
+VM starts, because what writes to it runs as root, and rotates it by truncating
+it.
+
+- **runc**: the shim writes the file (containerd's `file://` log scheme).
+- **Kata**: the shim runs `nexus-vm-logger` (`binary://` scheme), because Kata's
+  Rust shim (`runtime-rs`) does not support `file://`. The daemon looks the
+  program up in its `PATH`, or where `vm-logger` in the config says, and passes
+  the shim its absolute path. It needs no capabilities. On a full disk it
+  discards output rather than block the VM.
+
+| Kata shim | Output |
+|-----------|--------|
+| Rust shim (`runtime-rs`), 4.0.0 and later | captured |
+| Rust shim, before 4.0.0 | discarded |
+| Go shim, 2.5.0 and later | captured |
+| Go shim, before 2.5.0 | discarded |
+
+Older shims fail to start a VM with a `binary://` log, so the daemon asks the
+shim for its version (`containerd-shim-kata-v2 --version`) first, and discards
+the output if it is too old. If the shim cannot be found in the daemon's `PATH`,
+it is assumed to be recent enough. After the start, the daemon checks for a
+marker file that the logger creates (`<id>.log.capturing`).
+
+A VM also starts if its output cannot be captured. The daemon then logs a
+warning, and the endpoint answers **501** with the reason, with and without
+`?follow=true`. If there is output from an earlier start, that is returned with
+status 200 and the reason in the `X-Nexus-Log-Not-Captured` header, which
+`nexus vm logs` prints as a warning. A VM that has printed nothing gets 200 with
+an empty body. A Kata VM that was last started by a version without log capture
+counts as not captured until it is restarted. If log capture is disabled
+altogether, the endpoint returns 503.
