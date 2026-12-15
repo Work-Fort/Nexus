@@ -3,9 +3,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
@@ -30,7 +33,8 @@ func (s *VMService) reapplyRootQuota(ctx context.Context, vm *domain.VM) error {
 }
 
 // CreateSnapshot creates a point-in-time snapshot of the VM's rootfs and all
-// attached drives. The VM may be running (crash-consistent) or stopped.
+// attached drives. The VM must be stopped: snapshotting replaces the rootfs's
+// writable layer, which a running VM would keep writing to.
 func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*domain.Snapshot, error) {
 	if s.snapshotStore == nil {
 		return nil, fmt.Errorf("snapshots not configured: %w", domain.ErrValidation)
@@ -42,6 +46,18 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 	vm, err := s.store.Resolve(ctx, vmRef)
 	if err != nil {
 		return nil, err
+	}
+	if vm.State == domain.VMStateRunning {
+		return nil, fmt.Errorf("stop VM before snapshot: %w", domain.ErrInvalidState)
+	}
+
+	// Look up drives before touching the rootfs, so a failure here changes
+	// nothing.
+	var drives []*domain.Drive
+	if s.driveStore != nil && s.storage != nil {
+		if drives, err = s.driveStore.GetDrivesByVM(ctx, vm.ID); err != nil {
+			return nil, fmt.Errorf("get drives: %w", err)
+		}
 	}
 
 	snap := &domain.Snapshot{
@@ -62,19 +78,12 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 	quotaErr := s.reapplyRootQuota(ctx, vm)
 
 	// Snapshot attached drives.
-	if s.driveStore != nil && s.storage != nil {
-		drives, err := s.driveStore.GetDrivesByVM(ctx, vm.ID)
-		if err != nil {
+	for _, d := range drives {
+		driveSnapName := d.Name + "@" + name
+		if err := s.storage.SnapshotVolume(ctx, d.Name, driveSnapName); err != nil {
 			s.runtime.DeleteRootfsSnapshot(ctx, rootfsSnapName) //nolint:errcheck
-			return nil, fmt.Errorf("get drives: %w", err)
-		}
-		for _, d := range drives {
-			driveSnapName := d.Name + "@" + name
-			if err := s.storage.SnapshotVolume(ctx, d.Name, driveSnapName); err != nil {
-				s.runtime.DeleteRootfsSnapshot(ctx, rootfsSnapName) //nolint:errcheck
-				s.cleanupDriveSnapshots(ctx, drives, name)
-				return nil, fmt.Errorf("snapshot drive %s: %w", d.Name, err)
-			}
+			s.cleanupDriveSnapshots(ctx, drives, name)
+			return nil, fmt.Errorf("snapshot drive %s: %w", d.Name, err)
 		}
 	}
 
@@ -119,13 +128,33 @@ func (s *VMService) DeleteSnapshot(ctx context.Context, vmRef, snapRef string) e
 
 	// Delete rootfs snapshot.
 	rootfsSnapName := vm.ID + "@" + snap.Name
-	s.runtime.DeleteRootfsSnapshot(ctx, rootfsSnapName) //nolint:errcheck
+	if err := s.deleteRootfsSnapshot(ctx, rootfsSnapName); err != nil {
+		return err
+	}
 
 	// Delete drive snapshots.
 	s.cleanupAllSnapshots(ctx, vm.ID, snap.Name)
 
 	// Delete metadata.
 	return s.snapshotStore.DeleteSnapshot(ctx, snap.ID)
+}
+
+// deleteRootfsSnapshot removes a committed rootfs snapshot. A snapshot that
+// later snapshots, the VM's writable layer or a clone still build on can't be
+// removed yet; containerd keeps it until they are gone (DeleteVM reclaims the
+// VM's own chain), so that is not an error.
+func (s *VMService) deleteRootfsSnapshot(ctx context.Context, name string) error {
+	err := s.runtime.DeleteRootfsSnapshot(ctx, name)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, domain.ErrSnapshotInUse):
+		log.Info("rootfs snapshot still has children; keeping its backing layer until they are removed",
+			"snapshot", name)
+		return nil
+	default:
+		return fmt.Errorf("delete rootfs snapshot: %w", err)
+	}
 }
 
 // RestoreSnapshot rolls back a stopped VM to a previous snapshot.
