@@ -387,16 +387,22 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
 		return []string{"key:admin", "admin:keys"}, false
 	}
-	if strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/console") {
-		return []string{"vm:exec"}, false
-	}
+	// vmRest is "{id}" or "{id}/{action}". Actions are matched by suffix, not by
+	// segment, because reqPath is decoded and a VM name may contain a slash. The
+	// method is matched too, so a VM or snapshot named after an action is not
+	// mistaken for it.
+	vmRest, _ := strings.CutPrefix(reqPath, "/v1/vms/")
 	if method == http.MethodGet || method == http.MethodHead {
+		if vmRest != reqPath && strings.HasSuffix(vmRest, "/console") {
+			return []string{"vm:exec"}, false
+		}
 		return nil, true
 	}
+	isVMPost := method == http.MethodPost && vmRest != reqPath
 	switch {
-	case strings.HasPrefix(reqPath, "/v1/vms/") && (strings.HasSuffix(reqPath, "/exec") || strings.HasSuffix(reqPath, "/exec-stream")):
+	case isVMPost && (strings.HasSuffix(vmRest, "/exec") || strings.HasSuffix(vmRest, "/exec/stream")):
 		return []string{"vm:exec"}, false
-	case method == http.MethodPost && strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/heartbeat"):
+	case isVMPost && strings.HasSuffix(vmRest, "/heartbeat"):
 		return []string{"vm:launch", "vm:exec"}, false
 	case method == http.MethodDelete && (strings.HasPrefix(reqPath, "/v1/vms/") || reqPath == "/v1/vms"):
 		return []string{"vm:delete"}, false
