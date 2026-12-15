@@ -22,6 +22,7 @@ export interface MockState {
 
 // startMockServer serves the built page (dist), a host page that mounts it, and a fixed API.
 export function startMockServer(state: MockState): Promise<{ url: string; close: () => Promise<void> }> {
+  const buildMeta = () => (state.build ? `<meta name="nexus-ui-build" content="${state.build}" />` : "");
   return new Promise((resolvePromise, reject) => {
     const server: Server = createServer((req, res) => {
       const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -33,6 +34,7 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
 <html>
 <head>
   <meta charset="utf-8" />
+  ${buildMeta()}
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     html, body { margin: 0; height: 100%; }
@@ -77,7 +79,7 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
             const ct = mimeTypes[extname(full)] ?? "application/octet-stream";
             res.writeHead(200, { "Content-Type": ct });
             if (rel === "/index.html" && state.build) {
-              res.end(readFileSync(full, "utf8").replace("<head>", `<head><meta name="nexus-ui-build" content="${state.build}" />`));
+              res.end(readFileSync(full, "utf8").replace("<head>", `<head>${buildMeta()}`));
               return;
             }
             res.end(readFileSync(full));
@@ -103,6 +105,12 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
       res.setHeader("Content-Type", "application/json");
 
       if (path === "/v1/changes") {
+        if (state.build) {
+          // a test of new builds: the page asks for the queue again every half second
+          const timer = setTimeout(() => res.end(JSON.stringify({ seq: 1, changed: false })), 500);
+          res.on("close", () => clearTimeout(timer));
+          return;
+        }
         // Hold long-poll open cleanly until aborted.
         req.on("close", () => {
           if (!res.writableEnded) res.end();

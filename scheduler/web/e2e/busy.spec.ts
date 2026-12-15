@@ -28,7 +28,7 @@ test("a dialog marks the mounted element while it is open", async ({ page }) => 
   await embed(page, "/states");
   await page.locator("[data-action='new-state']").click();
   const form = page.locator("[data-card='state-form']");
-  await expect(form).toBeVisible();
+  await expect(form.locator("void-input[data-field='name'] input")).toBeVisible();
   await expectBusy(page);
   // the dialog is an element inside the mount, also while the browser shows it above the page
   expect(await form.evaluate((el) => document.getElementById("mount-root")!.contains(el))).toBe(true);
@@ -193,9 +193,8 @@ test("a page of its own reloads for a new build, after an edit is gone; a mounte
   await field(page, "Name").fill("");
   await expect.poll(same).toBe(false);
 
-  // the same build id on the host's page, so only the mounting decides
+  // the host's page carries the build id too here, so only the mounting decides
   await embed(page, "/networks");
-  await page.evaluate(() => document.head.insertAdjacentHTML("beforeend", '<meta name="nexus-ui-build" content="b3" />'));
   await mark();
   state.build = "b4";
   await page.waitForTimeout(4000);
