@@ -10,6 +10,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/vmguard"
 )
 
 // read marks a route open to any principal that matches a nexus policy rule.
@@ -148,6 +149,12 @@ func TestRouteCapabilities(t *testing.T) {
 			if got := grantingCapabilities(t, method, path); !slices.Equal(got, want) {
 				t.Errorf("%s %s (route %q) is granted by %v, want %v", method, path, pattern, got, want)
 			}
+			if strings.Contains(name, "/") {
+				continue // not a name that a VM can have
+			}
+			if got := scopedCapabilities(t, method, path); !slices.Equal(got, wantScoped(pattern, want)) {
+				t.Errorf("%s %s (route %q) is limited by the vm_scope of %v when forwarded, want %v", method, path, pattern, got, wantScoped(pattern, want))
+			}
 		}
 	}
 	for pattern := range routeCapabilities {
@@ -155,6 +162,42 @@ func TestRouteCapabilities(t *testing.T) {
 			t.Errorf("routeCapabilities lists %q, which is not registered", pattern)
 		}
 	}
+}
+
+// wantScoped returns the capabilities whose vm_scope limits a route.
+func wantScoped(pattern string, caps []string) []string {
+	if pattern == "GET /v1/vms/{id}/logs" {
+		return []string{"vm:exec", "vm:launch"} // open to any rule, but only for VMs of these
+	}
+	var out []string
+	for _, c := range caps {
+		if c != read && c != "node:admin" { // neither can have a scope
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// scopedCapabilities returns the capabilities with which a rule that has a
+// vm_scope allows the request for VMs in that scope, and only for those, when
+// the request is forwarded to another host.
+func scopedCapabilities(t *testing.T, method, path string) []string {
+	t.Helper()
+	var out []string
+	for _, c := range []string{"build:submit", "device:attach", "drive:create", "vm:delete", "vm:exec", "vm:launch"} {
+		pe, err := auth.ParsePolicy([]byte(`{"nexus": [{"principals": ["caller"], "capabilities": ["` + c + `"], "vm_scope": {"tags": ["in"]}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		access, ok := vmguard.ParseRoute(method, path).Access(pe, auth.Principal{Subject: "caller", AuthMethod: "apikey"})
+		if ok && access.Allows("", []string{"in"}) {
+			if access.All() || access.Allows("", []string{"out"}) {
+				t.Errorf("%s %s: the vm_scope of %s is ignored", method, path, c)
+			}
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func fillPath(tmpl, name string) string {
