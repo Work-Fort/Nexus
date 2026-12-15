@@ -6,4 +6,4 @@ cd "${MISE_PROJECT_ROOT}/scheduler/web"
 
 pnpm install --frozen-lockfile
 pnpm exec tsc --noEmit
-pnpm exec vite build
+pnpm run build

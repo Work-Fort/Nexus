@@ -48,7 +48,7 @@ build() {
     export CGO_ENABLED=0
     _ver="${pkgver}-aur"
     # the scheduler's web page, embedded in nexus by -tags ui
-    (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "${srcdir}/pnpm-store" && pnpm exec vite build)
+    (cd scheduler/web && pnpm install --frozen-lockfile --store-dir "${srcdir}/pnpm-store" && pnpm run build)
     go build -tags ui -trimpath -ldflags "-s -w -X github.com/Work-Fort/Nexus/cmd.Version=${_ver}" -o nexus
     go build -trimpath -ldflags "-s -w" -o nexus-netns ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o nexus-cni-exec ./cmd/nexus-cni-exec/
