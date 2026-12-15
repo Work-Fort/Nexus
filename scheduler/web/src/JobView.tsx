@@ -826,7 +826,17 @@ export function JobView(props: { id: string }) {
             <Show when={!serverless()}>
               <Panel card="document" title={engine() ? "Engine and document" : "Gufo variant and document"} flush>
                 <void-tabs value="diff">
-                  <void-tab-panel tab="diff" label={engine() ? "Engine" : "Changes"}>
+                  <void-tabs-list>
+                    <void-tabs-trigger value="diff">{engine() ? "Engine" : "Changes"}</void-tabs-trigger>
+                    <Show when={!engine()}>
+                      <void-tabs-trigger value="unit">Rendered unit</void-tabs-trigger>
+                    </Show>
+                    <Show when={configFile()}>
+                      <void-tabs-trigger value="config">Config file</void-tabs-trigger>
+                    </Show>
+                    <void-tabs-trigger value="document">Document</void-tabs-trigger>
+                  </void-tabs-list>
+                  <void-tabs-content value="diff">
                     <div class="ls-tab">
                       <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
                         <Show when={rendered()!.engine}>
@@ -866,9 +876,9 @@ export function JobView(props: { id: string }) {
                         </Show>
                       </Show>
                     </div>
-                  </void-tab-panel>
+                  </void-tabs-content>
                   <Show when={!engine()}>
-                  <void-tab-panel tab="unit" label="Rendered unit">
+                  <void-tabs-content value="unit">
                     <div class="ls-tab">
                       <Show when={rendered()} fallback={<p class="ls-muted">{renderNote() || "Rendering..."}</p>}>
                         <div class="ls-row">
@@ -883,10 +893,10 @@ export function JobView(props: { id: string }) {
                         </Show>
                       </Show>
                     </div>
-                  </void-tab-panel>
+                  </void-tabs-content>
                   </Show>
                   <Show when={configFile()}>
-                    <void-tab-panel tab="config" label="Config file">
+                    <void-tabs-content value="config">
                       <div class="ls-tab" data-field="engine-config">
                         <div class="ls-row">
                           <span class="ls-muted ls-small">
@@ -898,9 +908,9 @@ export function JobView(props: { id: string }) {
                         </div>
                         <Yaml text={configFile()!.text} />
                       </div>
-                    </void-tab-panel>
+                    </void-tabs-content>
                   </Show>
-                  <void-tab-panel tab="document" label="Document">
+                  <void-tabs-content value="document">
                     <div class="ls-tab">
                       <div class="ls-row">
                         <span class="ls-muted ls-small">As stored, with defaults filled in.</span>
@@ -909,7 +919,7 @@ export function JobView(props: { id: string }) {
                       </div>
                       <pre class="ls-code" tabindex="0" role="region" aria-label="Text; scrolls">{JSON.stringify(j().spec, null, 1)}</pre>
                     </div>
-                  </void-tab-panel>
+                  </void-tabs-content>
                 </void-tabs>
               </Panel>
             </Show>

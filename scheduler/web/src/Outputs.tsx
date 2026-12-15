@@ -351,16 +351,21 @@ export function JobOutputs(props: { job: JobDetail }) {
         <Show when={engineRuns() ? "engine" : "plain"} keyed>
           {(kind) => (
             <void-tabs value="log">
-              <void-tab-panel tab="log" label="Step log">
+              <void-tabs-list>
+                <void-tabs-trigger value="log">Step log</void-tabs-trigger>
+                <void-tabs-trigger value="files">Files</void-tabs-trigger>
+                {kind === "engine" ? <void-tabs-trigger value="engine">Engine log</void-tabs-trigger> : null}
+              </void-tabs-list>
+              <void-tabs-content value="log">
                 <StepLog job={props.job} />
-              </void-tab-panel>
-              <void-tab-panel tab="files" label="Files">
+              </void-tabs-content>
+              <void-tabs-content value="files">
                 <Files job={props.job} />
-              </void-tab-panel>
+              </void-tabs-content>
               {kind === "engine" ? (
-                <void-tab-panel tab="engine" label="Engine log">
+                <void-tabs-content value="engine">
                   <EngineLog job={props.job} />
-                </void-tab-panel>
+                </void-tabs-content>
               ) : null}
             </void-tabs>
           )}

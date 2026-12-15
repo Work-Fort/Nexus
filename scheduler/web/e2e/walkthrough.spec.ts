@@ -219,7 +219,7 @@ test("06 move within a priority level", async ({ page }) => {
   // b4 is alone in its level; first is at the top of its level
   for (const name of ["Top", "Up", "Down", "Bottom"]) await expect(menuItem(page, "b4", name)).toHaveAttribute("aria-disabled", "true");
   await expect(menuItem(page, "first", "Up")).toHaveAttribute("aria-disabled", "true");
-  await expect(menuItem(page, "first", "Down")).toHaveAttribute("aria-disabled", "false");
+  await expect(menuItem(page, "first", "Down")).not.toHaveAttribute("aria-disabled", "true");
   await button(pendingRow(page, "first"), "menu").click();
   await expect(menuItem(page, "first", "Bottom")).toBeVisible();
   await shot(page, "06-row-menu");
@@ -391,19 +391,19 @@ test("12 job detail", async ({ page }) => {
   await expect(page.locator("body")).not.toContainText("PRIVATE"); // the fake tool writes free text; none of it is shown
   const doc = card(page, "Document and server variant");
   // the changes to the baseline are what opens first, added and removed lines marked
-  await expect(doc.locator("void-tab-panel[active] pre .ls-add").first()).toContainText("--cache-ram-bytes 17179869184");
-  await expect(doc.locator("void-tab-panel[active] pre .ls-del").first()).toContainText("--cache-ram-bytes 4294967296");
+  await expect(doc.locator("void-tabs-content[active] pre .ls-add").first()).toContainText("--cache-ram-bytes 17179869184");
+  await expect(doc.locator("void-tabs-content[active] pre .ls-del").first()).toContainText("--cache-ram-bytes 4294967296");
   await shot(page, "12a-job-detail");
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-  await button(doc.locator("void-tab-panel[active]"), "copy").click();
+  await button(doc.locator("void-tabs-content[active]"), "copy").click();
   await expect(page.locator("void-toast").last()).toContainText("Copied the changes");
 
-  await doc.locator("button[role='tab'][aria-controls='unit']").click();
-  await expect(doc.locator("void-tab-panel[active] pre")).toContainText("Image=");
-  await expect(doc.locator("void-tab-panel[active] pre .ls-section").first()).toHaveText("[Unit]");
+  await doc.locator("void-tabs-trigger[value='unit']").click();
+  await expect(doc.locator("void-tabs-content[active] pre")).toContainText("Image=");
+  await expect(doc.locator("void-tabs-content[active] pre .ls-section").first()).toHaveText("[Unit]");
   await shot(page, "12c-job-unit");
-  await doc.locator("button[role='tab'][aria-controls='document']").click();
-  await expect(doc.locator("void-tab-panel[active] pre")).toContainText('"id": "c16"');
+  await doc.locator("void-tabs-trigger[value='document']").click();
+  await expect(doc.locator("void-tabs-content[active] pre")).toContainText('"id": "c16"');
   await shot(page, "12b-job-document");
 
   await button(page, "Back to the queue").click();
@@ -532,7 +532,7 @@ test("18 contrast and names, checked with axe", async ({ page }) => {
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     await expect(card(page, "Results").locator("tbody tr")).toHaveCount(2);
     await check(`job, ${theme}`);
-    await card(page, "Document and server variant").locator("button[role='tab'][aria-controls='unit']").click();
+    await card(page, "Document and server variant").locator("void-tabs-trigger[value='unit']").click();
     await check(`unit, ${theme}`);
     await page.goto(d.url + "/ui/#/submit");
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
@@ -1137,8 +1137,8 @@ test("26 a job for another model family: [Service] settings and a stopped compan
   await expect(server).toContainText("stop side-lock.service");
   await expect(server).toContainText("remove --temperature");
   await expect(page.locator("[data-field='companions']")).toContainText("stopped while it is installed: side-lock.service");
-  await expect(page.locator("void-tab-panel[tab='diff']")).toContainText("MemorySwapMax=0");
-  await expect(page.locator("void-tab-panel[tab='diff']")).toContainText("--sessions 6 --context 102400");
+  await expect(page.locator("void-tabs-content[value='diff']")).toContainText("MemorySwapMax=0");
+  await expect(page.locator("void-tabs-content[value='diff']")).toContainText("--sessions 6 --context 102400");
   await shot(page, "26a-another-model-family");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const done = await d.waitJob("family-b", "done");
@@ -1203,7 +1203,7 @@ test("27 an image built on the machine: a build with Gufo stopped, then a job fr
   await open(page, "#/job/from-build");
   await expect(page.locator("[data-field='image-id']")).toHaveText(`sha256:${id}`);
   await expect(page.locator("[data-card='job-server']")).toContainText(`local image ${ref}`);
-  await expect(page.locator("void-tab-panel[tab='diff']")).toContainText("Pull=never");
+  await expect(page.locator("void-tabs-content[value='diff']")).toContainText("Pull=never");
   await shot(page, "27c-job-from-a-built-image");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await open(page);
@@ -1312,8 +1312,12 @@ test("28 an open page picks up a new build of itself after a deploy", async ({ p
   // the page file is always asked for again; the hashed files are kept
   const index = await page.request.get(d.url + "/ui/");
   expect(index.headers()["cache-control"]).toBe("no-cache");
-  const asset = (await index.text()).match(/\/ui\/assets\/[^"]+\.js/)![0];
-  expect((await page.request.get(d.url + asset)).headers()["cache-control"]).toContain("immutable");
+  const src = (await index.text()).match(/<script[^>]* src="([^"]*assets\/[^"]+\.js)"/)![1];
+  const asset = new URL(src, index.url()); // the page's paths are relative to it ("base" in vite.config.ts)
+  expect(asset.pathname).toMatch(/^\/ui\/assets\//);
+  const script = await page.request.get(asset.href);
+  expect(script.status()).toBe(200);
+  expect(script.headers()["cache-control"]).toContain("immutable");
 });
 
 test("29 the background lane, and a step whose progress stops", async ({ page }) => {
@@ -2284,7 +2288,7 @@ test("45 a job on the env engine: its help and dry run, the queue card, the sett
     await expect(page.locator("[data-field='engine-command']")).toContainText("EXAMPLE_MODEL_FILE=/models/weights/model.bin");
     await expect(page.locator("[data-field='engine-command']")).not.toContainText("/path/to");
     await expect(page.locator("[data-card='document']")).toContainText("Engine and document");
-    await expect(page.locator("[data-card='document'] void-tab-panel[tab='unit']")).toHaveCount(0);
+    await expect(page.locator("[data-card='document'] void-tabs-content[value='unit']")).toHaveCount(0);
     await shot(page, "45c-env-job");
 
     // contrast and names, both themes, wide and narrow
@@ -2612,7 +2616,7 @@ test("49 job output: step log, follow, files, engine log", async ({ page }) => {
       await expect(page.locator("void-nav-bar")).toContainText("nexus");
     };
     const outputs = page.locator("[data-card='outputs']");
-    const tab = (name: string) => outputs.locator(`button[role='tab'][aria-controls='${name}']`);
+    const tab = (name: string) => outputs.locator(`void-tabs-trigger[value='${name}']`);
 
     await o.submit(jobDoc("out1", "baseline", 0, "--spans", "2"));
     await o.waitJob("out1", "done");

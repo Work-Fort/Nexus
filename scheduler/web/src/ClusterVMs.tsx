@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, Suspense, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import {
   ApiError,
   api,
@@ -15,7 +15,6 @@ import { markSaved } from "./busy";
 import { readOnly } from "./store";
 import { Empty, Icons, PageHead, Panel } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
-import { VMConsoleModal } from "./VMConsoleModal";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
@@ -35,6 +34,10 @@ function formatGiB(bytes: number): string {
   const mib = 1024 * 1024;
   return `${Math.max(1, Math.round(bytes / mib))} MiB`;
 }
+
+// The terminal is a third of the page's code and only the console needs it: it is fetched when
+// a console is opened, not before the queue can be painted.
+const VMConsoleModal = lazy(() => import("./VMConsoleModal").then((m) => ({ default: m.VMConsoleModal })));
 
 export function ClusterVMs() {
   const [activeTab, setActiveTab] = createSignal("cluster");
@@ -1026,7 +1029,11 @@ export function ClusterVMs() {
       </void-tabs>
 
       <Show when={consoleVM()}>
-        {(vm) => <VMConsoleModal vm={vm()} onClose={() => setConsoleVM(null)} />}
+        {(vm) => (
+          <Suspense>
+            <VMConsoleModal vm={vm()} onClose={() => setConsoleVM(null)} />
+          </Suspense>
+        )}
       </Show>
     </>
   );

@@ -383,7 +383,7 @@ test("screens", async ({ browser }) => {
     await cf.submit({ id: "cfg-run-8seqs", owner: "kaz", priority: 5, server: CONFIG_ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2"] }] });
     await cf.waitJob("cfg-run-8seqs", "done");
     await shotsConfigFile("s-engine-config-1-job", "#/job/cfg-run-8seqs", async (p) => {
-      await p.locator("button[role='tab'][aria-controls='config']").click();
+      await p.locator("void-tabs-trigger[value='config']").click();
       await expect(p.locator("[data-field='engine-config']")).toBeVisible();
       await expect(p.locator("[data-field='config-file-text']")).toContainText('max-num-seqs: 8');
       await expect(p.locator("[data-field='config-file-text']")).toContainText('"/models/family/model-Q4.gguf"');
@@ -736,7 +736,7 @@ test("screens outputs", async ({ browser }) => {
     }
   };
   const outputs = (p: import("@playwright/test").Page) => p.locator("[data-card='outputs']");
-  const tab = (p: import("@playwright/test").Page, name: string) => outputs(p).locator(`button[role='tab'][aria-controls='${name}']`);
+  const tab = (p: import("@playwright/test").Page, name: string) => outputs(p).locator(`void-tabs-trigger[value='${name}']`);
   try {
     // a finished job whose step wrote a longer log, a progress file, an aggregate log and a link
     await s.submit(jobDoc("bench-a", "baseline", 0, "--spans", "3"));
