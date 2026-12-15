@@ -100,12 +100,20 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 			},
 			ModifyResponse: func(resp *http.Response) error {
 				resp.Header.Set(HeaderForwardedTo, baseURL)
+				// The peer's event stream may outlive this node's write timeout too.
+				if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+					clearWriteDeadline(w)
+				}
 				return nil
 			},
 			ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, pErr error) {
 				writeForwardError(rw, http.StatusBadGateway, "vm peer forward failed", pErr.Error())
 			},
 		}
+		// On HTTP/1 the server closes the request body once the response starts.
+		// The transport may still be checking that body for EOF when a fast peer
+		// answers, and would then drop the peer connection mid-response.
+		_ = http.NewResponseController(w).EnableFullDuplex()
 		proxy.ServeHTTP(w, r)
 	})
 }

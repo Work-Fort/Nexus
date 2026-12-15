@@ -16,6 +16,7 @@ import (
 
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -99,6 +100,40 @@ func truthy(v string) bool {
 	return false
 }
 
+// clearWriteDeadline lets a response outlive the server's write timeout.
+func clearWriteDeadline(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+}
+
+// withoutWriteDeadline is huma middleware for SSE operations that may stay
+// silent for any length of time. Besides the server's write timeout, huma's
+// sse package sets a deadline with every event and leaves it armed; on HTTP/2
+// an expired deadline resets the stream even when nothing is being written.
+func withoutWriteDeadline(ctx huma.Context, next func(huma.Context)) {
+	_, w := humago.Unwrap(ctx)
+	clearWriteDeadline(w)
+	next(noDeadlineContext{ctx})
+}
+
+type humaContext huma.Context
+
+// noDeadlineContext hands out a body writer that ignores write deadlines.
+type noDeadlineContext struct{ humaContext }
+
+func (c noDeadlineContext) Unwrap() huma.Context { return c.humaContext }
+
+func (c noDeadlineContext) BodyWriter() io.Writer {
+	_, w := humago.Unwrap(c.humaContext)
+	return noDeadlineWriter{w}
+}
+
+type noDeadlineWriter struct{ http.ResponseWriter }
+
+func (noDeadlineWriter) SetWriteDeadline(time.Time) error { return nil }
+
+// Unwrap exposes the underlying writer's Flusher.
+func (w noDeadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // eventStream writes server-sent events and flushes each one.
 type eventStream struct {
 	w  http.ResponseWriter
@@ -109,7 +144,7 @@ type eventStream struct {
 // timeout, so its write deadline is cleared.
 func startEventStream(w http.ResponseWriter) (*eventStream, bool) {
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Time{})
+	clearWriteDeadline(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
