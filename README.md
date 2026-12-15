@@ -158,6 +158,100 @@ nexus vm update-image web registry.example/web:v2
 nexus vm start web                         # restart policy applies again
 ```
 
+### Limiting VM permissions
+
+The authorization policy is a HuJSON file. Its `nexus` rules grant capabilities
+to identities. With `vm_scope`, a rule's capabilities cover only some VMs:
+
+```json5
+{
+  "nexus": [
+    // May manage any VM tagged "agent", and any VM it owns.
+    {
+      "principals": ["agent-runner"],
+      "capabilities": ["vm:launch", "vm:exec", "vm:delete"],
+      "vm_scope": {"tags": ["agent"], "owner": "self"}
+    },
+    // May manage every VM: no vm_scope.
+    {"principals": ["group:operators"], "capabilities": ["vm:launch", "vm:exec", "vm:delete"]}
+  ]
+}
+```
+
+| Field | A VM is in scope when |
+|-------|-----------------------|
+| `tags` | it carries any of these tags |
+| `owner` | it is owned by the caller; the only value is `"self"` |
+
+With both, either is enough. A policy with an empty, `null`, misspelled or
+misplaced `vm_scope` does not load. Neither does a `vm_scope` on a rule that
+grants `*` or `node:admin`, which always cover every VM.
+
+Several rules can match one identity. A rule's scope applies only to the
+capabilities of that rule. If any matching rule grants a capability without a
+`vm_scope`, that capability covers every VM.
+
+| Capability | Actions limited by its scope |
+|------------|------------------------------|
+| `vm:launch` | create, import, clone, start, stop, env, image, tags, restart policy, shell, root size, take, restore or clone a snapshot, export, migrate |
+| `vm:exec` | exec, streaming exec, console |
+| `vm:delete` | delete a VM or a snapshot |
+| `drive:create` | attach or detach a drive, clone a drive attached to a VM |
+| `device:attach` | attach or detach a device |
+
+A heartbeat needs `vm:launch` or `vm:exec`. Anything outside the scope is refused
+with 403, over HTTP and MCP alike. An identity with a scoped rule needs a `nexus`
+rule for each of these capabilities; an `acls` rule alone is not enough for it.
+
+- **New VMs** must be in the caller's `vm:launch` scope. Clones carry no tags, so
+  cloning a snapshot needs `"owner": "self"` or a rule without a scope.
+- **Templates and networks** are shared with VMs outside any scope, so a scoped
+  identity can't update a template or a network's policy.
+- **Protected tags**: a tag named in any `vm_scope` decides who may control a VM.
+  Only an identity with `vm:launch` from a rule without a scope may add it to or
+  remove it from an existing VM. A scoped identity may create a VM with a
+  protected tag only if its own `vm:launch` scope names that tag.
+
+#### Who can read a VM's environment and logs
+
+Every identity that may read VMs sees their names and state. `env` is left out,
+and `GET /v1/vms/{id}/logs` returns 403, unless a `nexus` rule grants the caller
+`vm:launch` or `vm:exec` for that VM. The local host, cluster peers, `*` and
+`node:admin` see everything. Policies that have only `acls` rules hide nothing.
+
+> **Upgrading:** this also applies without any `vm_scope`. Read-only rules without
+> `vm:launch` or `vm:exec` no longer see `env` or logs.
+
+#### In a cluster
+
+The host that receives a request reads the VM's owner and tags from the VM's
+host, checks the caller, and only then forwards the request. If it can't read
+them, it answers 502 and forwards nothing. The other hosts may run an older
+version, but a host enforces scopes only on requests it receives itself, so
+upgrade every host that clients connect to before adding a `vm_scope`.
+
+- A scoped identity must send these to the VM's own host: create, import, clone,
+  and changes to drives, devices, templates and networks.
+- A forwarded log that is being followed is checked when it starts. On the VM's
+  own host it also ends when the VM leaves the caller's scope.
+- A migrated VM has no owner on its new host, so `"owner": "self"` no longer
+  covers it. Use a tag for VMs that migrate.
+
+#### Testing a policy
+
+`nexus policy check POLICY_FILE TESTS_FILE` checks expectations against a policy.
+`vm` describes the VM that an action is for. Without it, the check only says
+whether the capability is granted for some VM.
+
+```json5
+{
+  "tests": [
+    {"username": "agent-runner", "capability": "vm:exec", "vm": {"tags": ["agent"]}, "expect": "allow"},
+    {"username": "agent-runner", "method": "POST", "path": "/v1/vms/db/stop", "vm": {"owner": "someone", "tags": ["db"]}, "expect": "deny"}
+  ]
+}
+```
+
 ## Architecture
 
 Hexagonal (Ports & Adapters):

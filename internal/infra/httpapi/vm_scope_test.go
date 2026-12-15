@@ -55,6 +55,20 @@ func (keyIsSubject) ValidateAPIKey(_ context.Context, key string) (auth.Principa
 	return auth.Principal{Subject: strings.TrimPrefix(key, auth.KeyPrefix), AuthMethod: "apikey"}, nil
 }
 
+// copyStorage accepts the volume operations that the noop storage refuses.
+type copyStorage struct{ *storage.NoopStorage }
+
+func (copyStorage) SendVolume(context.Context, string, io.Writer) error         { return nil }
+func (copyStorage) SendVolumeSnapshot(context.Context, string, io.Writer) error { return nil }
+func (copyStorage) SnapshotVolume(context.Context, string, string) error        { return nil }
+func (copyStorage) RestoreVolume(context.Context, string, string) error         { return nil }
+func (copyStorage) CloneVolume(context.Context, string, string) error           { return nil }
+func (copyStorage) DeleteVolumeSnapshot(context.Context, string) error          { return nil }
+func (c copyStorage) ReceiveVolume(_ context.Context, _ string, r io.Reader) error {
+	_, err := io.Copy(io.Discard, r)
+	return err
+}
+
 type scopeNode struct {
 	svc   *app.VMService
 	store infra.Store
@@ -79,7 +93,7 @@ func newScopeNode(t *testing.T, policy string, fwd httpapi.VMPeerResolver) *scop
 	n := &scopeNode{store: store, dir: t.TempDir()}
 	n.svc = app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
 		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: "runc", VMLogDir: n.dir}),
-		app.WithStorage(store, vols), app.WithSnapshotStore(store), app.WithDeviceStore(store), app.WithTemplateStore(store))
+		app.WithStorage(store, copyStorage{vols}), app.WithSnapshotStore(store), app.WithDeviceStore(store), app.WithTemplateStore(store))
 	health := app.NewHealthService()
 	t.Cleanup(health.Stop)
 	mux := http.NewServeMux()
@@ -162,6 +176,7 @@ type scopeRoute struct {
 	running                bool // needs a running VM
 	localOnly              bool // not forwarded to other hosts
 	cloned                 bool // creates a VM without tags
+	fails                  bool // admitted, but fails on this test's host
 }
 
 // vmRoutes is every route that acts on an existing VM or reads its logs. V is
@@ -180,10 +195,10 @@ var vmRoutes = []scopeRoute{
 	{op: "patch-env", method: "PATCH", path: "/v1/vms/V/env", body: `{"set":{"A":"b"}}`},
 	{op: "update-image", method: "PUT", path: "/v1/vms/V/image", body: `{"image":"other"}`},
 	{op: "update-tags", method: "PUT", path: "/v1/vms/V/tags", body: `{"tags":["TAGS","extra"]}`},
-	{op: "sync-vm-shell", method: "POST", path: "/v1/vms/V/sync-shell", running: true},
+	{op: "sync-vm-shell", method: "POST", path: "/v1/vms/V/sync-shell", running: true, fails: true},
 	{op: "heartbeat-vm", method: "POST", path: "/v1/vms/V/heartbeat", running: true},
 	{op: "export-vm", method: "POST", path: "/v1/vms/V/export"},
-	{op: "migrate-vm", method: "POST", path: "/v1/vms/V/migrate", body: `{"target_node":"nowhere"}`},
+	{op: "migrate-vm", method: "POST", path: "/v1/vms/V/migrate", body: `{"target_node":"nowhere"}`, fails: true},
 	{op: "create-snapshot", method: "POST", path: "/v1/vms/V/snapshots", body: `{"name":"new"}`},
 	{op: "delete-snapshot", method: "DELETE", path: "/v1/vms/V/snapshots/snap"},
 	{op: "restore-snapshot", method: "POST", path: "/v1/vms/V/snapshots/snap/restore"},
@@ -193,7 +208,7 @@ var vmRoutes = []scopeRoute{
 	{op: "clone-drive", method: "POST", path: "/v1/drives/clone", body: `{"source_volume_ref":"V-on","name":"copy"}`, localOnly: true},
 	{op: "attach-device", method: "POST", path: "/v1/devices/V-dev-off/attach", body: `{"vm_id":"V"}`, localOnly: true},
 	{op: "detach-device", method: "POST", path: "/v1/devices/V-dev-on/detach", localOnly: true},
-	{op: "", method: "GET", path: "/v1/vms/V/console", running: true},
+	{op: "", method: "GET", path: "/v1/vms/V/console", running: true, fails: true},
 	{op: "", method: "GET", path: "/v1/vms/V/logs"},
 	{op: "", method: "GET", path: "/v1/vms/V/logs?follow=true"},
 }
@@ -308,6 +323,9 @@ func TestVMScopeOnEveryRoute(t *testing.T) {
 					wantForbidden = wantForbidden || (!remote && caller.as == "tagged" && strings.Contains(r.body, "root_size"))
 					if (code == http.StatusForbidden) != wantForbidden {
 						t.Errorf("in scope: %d %s", code, out)
+					}
+					if !wantForbidden && (code >= 400) != r.fails {
+						t.Errorf("in scope: %d %s, want failure %v", code, out, r.fails)
 					}
 				})
 			}
@@ -614,6 +632,13 @@ func TestNewVMsMustBeInScope(t *testing.T) {
 		if out := mcpCall(t, n, tc.as, "tools/call", string(args)); strings.Contains(out, "forbidden") == tc.ok {
 			t.Errorf("%s imports by MCP with %v: %s", tc.as, tc.tags, out)
 		}
+		// vm_create sets no tags, so only a tag scope forbids it.
+		if out := mcpCall(t, n, tc.as, "tools/call", `{"name":"vm_create","arguments":{"name":"made-mcp"}}`); strings.Contains(out, "forbidden") != (tc.as == "tagged") {
+			t.Errorf("%s creates by MCP: %s", tc.as, out)
+		}
+		if err := n.svc.DeleteVM(context.Background(), "made-mcp"); err != nil && tc.as != "tagged" {
+			t.Error(err)
+		}
 		vms, err := n.store.List(context.Background(), domain.VMFilter{})
 		if err != nil || (len(vms) == 3) != tc.ok || (!tc.ok && len(vms) != 0) {
 			t.Errorf("%s with %v left %d VMs", tc.as, tc.tags, len(vms))
@@ -712,4 +737,38 @@ func TestACLOnlyPolicyUnchanged(t *testing.T) {
 	if code, body := request(t, n, "reader", "PUT", "/v1/vms/any/tags", `{"tags":["agent"]}`); code != 200 {
 		t.Errorf("tags: %d %s", code, body)
 	}
+}
+
+// A followed log ends once the caller may no longer read it, and events reach
+// a scoped caller without fields this host does not know.
+func TestScopedStreams(t *testing.T) {
+	t.Parallel()
+	n := newScopeNode(t, scopePolicy, nil)
+	vm := n.addVM(t, "inside", "someone", true, "agent")
+	asTagged := http.Header{"Authorization": {"Bearer " + auth.KeyPrefix + "tagged"}}
+	resp, _ := openStream(t, n.srv.URL+"/v1/vms/inside/logs?follow=true", asTagged)
+	logs := sseReader(t, resp.Body)
+	if ev := nextEvent(t, logs); ev.data != "a log line" {
+		t.Fatalf("first event = %+v", ev)
+	}
+	if _, err := n.svc.SetTags(context.Background(), vm.ID, []string{"web"}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := nextEvent(t, logs); ev.name != "end" || ev.data != "forbidden" {
+		t.Errorf("after leaving the scope: %+v", ev)
+	}
+
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: exited\ndata: {\"type\":\"exited\",\"vm_id\":\"x1\",\"env\":{\"TOKEN\":\"hush\"}}\n\n") //nolint:errcheck
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer peer.Close()
+	front := newScopeNode(t, scopePolicy, &fanInForwarder{stubForwarder: stubForwarder{selfID: "node-a"}, peers: map[string]string{"node-b": peer.URL}})
+	resp, stop := openStream(t, front.srv.URL+"/v1/vms/events", asTagged)
+	if ev := nextEvent(t, sseReader(t, resp.Body)); ev.name != "exited" || !strings.Contains(ev.data, "x1") || strings.Contains(ev.data, "hush") {
+		t.Errorf("peer event = %+v", ev)
+	}
+	stop()
 }
