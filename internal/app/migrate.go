@@ -49,6 +49,9 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	if err != nil {
 		return nil, err
 	}
+	if vm.Draining() {
+		return nil, fmt.Errorf("VM %s is draining: %w", vm.Name, domain.ErrInvalidState)
+	}
 	fromNode := s.nodeID()
 	wasRunning := vm.State == domain.VMStateRunning
 

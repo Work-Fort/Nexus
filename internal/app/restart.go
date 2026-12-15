@@ -15,6 +15,9 @@ import (
 // RestoreVMs handles boot recovery:
 //   - restores host forwarding rules and nftables firewall state for existing networks
 //   - reconnects VMs whose containerd tasks survived a daemon restart
+//   - resumes draining VMs: a live task gets the rest of its grace period, a
+//     gone one is recorded as stopped
+//   - VMs held stopped by a drain are not started, whatever their policy
 //   - policy=none + stale state=running (no live task) → mark as stopped
 //   - policy=on-boot or always (no live task) → restart cleanly
 func (s *VMService) RestoreVMs(ctx context.Context) {
@@ -45,6 +48,9 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 		running, runErr := s.runtime.TaskRunning(ctx, vm.ID)
 		if runErr != nil {
 			log.Debug("restore: inspect task", "id", vm.ID, "err", runErr)
+			if vm.Draining() {
+				liveTasks[vm.ID] = true // may be alive; resuming the stop finds out
+			}
 			continue
 		}
 		if running {
@@ -93,14 +99,50 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					continue
 				}
 				vm.State = domain.VMStateRunning
+				// Only an explicit start runs a held VM; the daemon died before
+				// it could record one.
+				if vm.StopHold {
+					if err := s.store.SetDrain(ctx, vm.ID, nil, false); err != nil {
+						log.Error("reconnect: clear stop hold", "id", vm.ID, "err", err)
+					}
+					vm.StopHold = false
+				}
 				s.syncVM(ctx, vm)
+			}
+			if vm.DrainDeadline != nil {
+				s.runStop(vm, *vm.DrainDeadline, vm.StopHold, true)
+				log.Info("resumed draining vm", "id", vm.ID, "name", vm.Name, "deadline", *vm.DrainDeadline)
 			}
 			reconnected++
 			log.Info("reconnected running vm", "id", vm.ID, "name", vm.Name)
 			continue
 		}
 
-		switch vm.RestartPolicy {
+		if vm.Draining() {
+			// The VM exited while no daemon was watching.
+			now := time.Now().UTC()
+			if err := s.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now); err != nil {
+				log.Error("restore: record drained vm", "id", vm.ID, "err", err)
+				continue
+			}
+			vm.State, vm.StoppedAt, vm.DrainDeadline = domain.VMStateStopped, &now, nil
+			vm.LastExitCode, vm.ExitReason = nil, domain.ExitReasonStopped
+			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+				log.Debug("restore: clean up drained task", "id", vm.ID, "err", err)
+			}
+			s.syncVM(ctx, vm)
+			cleaned++
+			log.Info("vm finished draining", "id", vm.ID, "name", vm.Name)
+		}
+
+		policy := vm.RestartPolicy
+		if vm.StopHold {
+			if policy != domain.RestartPolicyNone {
+				log.Info("vm held stopped after a drain, not starting it", "id", vm.ID, "name", vm.Name, "policy", policy)
+			}
+			policy = domain.RestartPolicyNone
+		}
+		switch policy {
 		case domain.RestartPolicyOnBoot, domain.RestartPolicyAlways:
 			// Best-effort stop stale task (may still be exited in containerd).
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
@@ -257,8 +299,13 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM, skipI
 }
 
 // Shutdown either leaves running VMs detached across daemon restarts (when
-// DetachOnShutdown is set) or gracefully stops all running VMs.
+// DetachOnShutdown is set) or gracefully stops all running VMs, allowing each at
+// most the default grace period. Stops already in progress are likewise left for
+// the next daemon start to finish, or cut to that grace period.
 func (s *VMService) Shutdown(ctx context.Context) {
+	stops := s.closeStops()
+	defer s.abandonStops(stops)
+
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		log.Error("shutdown: list vms", "err", err)
@@ -280,14 +327,31 @@ func (s *VMService) Shutdown(ctx context.Context) {
 
 	var wg sync.WaitGroup
 	var stopped, failed atomic.Int32
+	for id, st := range stops {
+		s.limitStop(st, s.clock.now().Add(domain.DefaultStopGrace))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case <-st.done:
+				if st.err == nil {
+					stopped.Add(1)
+					return
+				}
+			case <-ctx.Done():
+			}
+			failed.Add(1)
+			log.Warn("shutdown: draining vm did not stop", "id", id)
+		}()
+	}
 	for _, vm := range vms {
-		if vm.State != domain.VMStateRunning {
+		if vm.State != domain.VMStateRunning || stops[vm.ID] != nil {
 			continue
 		}
 		wg.Add(1)
 		go func(vm *domain.VM) {
 			defer wg.Done()
-			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+			if err := s.runtime.Stop(ctx, vm.ID, domain.WithStopGrace(min(vm.StopGrace(), domain.DefaultStopGrace))); err != nil {
 				failed.Add(1)
 				log.Warn("shutdown: stop vm", "id", vm.ID, "name", vm.Name, "err", err)
 				return
@@ -332,7 +396,7 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 			}
 			// A stop or delete through the API owns this exit; so does a VM
 			// that is no longer running (the exit event arrived late).
-			if s.isStopping(vm.ID) || vm.State != domain.VMStateRunning {
+			if s.isStopping(vm.ID) || vm.State != domain.VMStateRunning || vm.DrainDeadline != nil {
 				log.Debug("crash monitor: ignoring exit of vm stopped through the api", "id", vm.ID, "state", vm.State)
 				return
 			}
@@ -350,7 +414,7 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 				vm.LastExitCode, vm.ExitReason = &code, reason
 			}
 			s.publishEvent(s.vmEvent(VMEventExited, vm, &code, reason, now))
-			if vm.RestartPolicy != domain.RestartPolicyAlways {
+			if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold {
 				// Reap the exited containerd task so subsequent start/detach calls
 				// don't hit lingering task state.
 				if err := s.runtime.Stop(ctx, vm.ID); err != nil {
@@ -398,8 +462,13 @@ func (s *VMService) StartCrashMonitor(ctx context.Context) {
 				// No delay.
 			}
 
-			// The VM may have been started, stopped or deleted meanwhile.
-			if cur, err := s.store.Get(ctx, vm.ID); err != nil || (recorded && cur.State != domain.VMStateStopped) || s.isStopping(vm.ID) {
+			unlock, err := s.lockVM(ctx, vm.ID)
+			if err != nil {
+				return
+			}
+			defer unlock()
+			// The VM may have been started, stopped, held or deleted meanwhile.
+			if cur, err := s.store.Get(ctx, vm.ID); err != nil || cur.StopHold || (recorded && cur.State != domain.VMStateStopped) || s.isStopping(vm.ID) {
 				return
 			}
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {

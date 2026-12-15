@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
@@ -41,6 +42,7 @@ type CreateVMInput struct {
 		IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Auto-reap VM after this many idle seconds (0 = policy default/disabled)"`
 		MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
 		StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty" doc:"Delete the VM this many seconds after it stops (0 = policy/daemon default for reaped VMs, else kept)"`
+		StopGraceSec    int               `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal before it is killed (0 = 10, max 3600)"`
 		RestartPolicy   string            `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
 		RestartStrategy string            `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
 		Shell           string            `json:"shell,omitempty" doc:"Default shell for console sessions"`
@@ -71,9 +73,23 @@ type VMPathInput struct {
 type PatchVMInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
-		RootSize string  `json:"root_size" doc:"New root size (must be larger than current)"`
-		Shell    *string `json:"shell,omitempty" doc:"Default shell for console sessions"`
+		RootSize     string  `json:"root_size,omitempty" doc:"New root size (must be larger than current)"`
+		Shell        *string `json:"shell,omitempty" doc:"Default shell for console sessions"`
+		StopGraceSec *int    `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal before it is killed (0 = 10, max 3600)"`
 	}
+}
+
+type StopVMInput struct {
+	ID string `path:"id" doc:"VM ID or name"`
+	// A pointer makes the body optional.
+	Body *struct {
+		GraceSec *int `json:"grace_sec,omitempty" doc:"Seconds to wait before killing the VM, for this stop only (1-3600); omitted = the VM's stop_grace_sec"`
+		Async    bool `json:"async,omitempty" doc:"Return 202 once the stop signal was sent and finish in the background; the VM then stays stopped until it is started explicitly"`
+	}
+}
+
+type StopVMOutput struct {
+	Status int
 }
 
 type ExecVMInput struct {
@@ -279,6 +295,9 @@ type vmResponse struct {
 	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty" doc:"Idle timeout before reaping in seconds"`
 	MaxDurationSec  int               `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
 	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty" doc:"Seconds a stopped VM is kept before it is deleted"`
+	StopGraceSec    int               `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal (absent = 10)"`
+	Draining        bool              `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
+	DrainDeadline   *string           `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
 	LastExitCode    *int              `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
 	ExitReason      string            `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed or stopped"`
 	RestartPolicy   string            `json:"restart_policy" doc:"Restart policy"`
@@ -405,6 +424,8 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		IdleTimeoutSec: vm.IdleTimeoutSec,
 		MaxDurationSec: vm.MaxDurationSec,
 		StoppedTTLSec:  vm.StoppedTTLSec,
+		StopGraceSec:   vm.StopGraceSec,
+		Draining:       vm.Draining(),
 		LastExitCode:   vm.LastExitCode,
 		ExitReason:     vm.ExitReason,
 		CreatedAt:      vm.CreatedAt.UTC().Format(timeFormatJSON),
@@ -426,6 +447,10 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	if vm.RootSize > 0 {
 		s := bytesize.Format(uint64(vm.RootSize))
 		r.RootSize = &s
+	}
+	if vm.Draining() {
+		s := vm.DrainDeadline.UTC().Format(timeFormatJSON)
+		r.DrainDeadline = &s
 	}
 	if vm.StartedAt != nil {
 		s := vm.StartedAt.UTC().Format(timeFormatJSON)
@@ -556,6 +581,7 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	vmRefHandler := vmPeerForwardMiddleware(vmHandler, svc, fwd)
 	mux.Handle("/v1/vms", vmListAggregateMiddleware(vmHandler, svc, fwd))
 	mux.Handle("/v1/vms/", vmRefHandler)
+	mux.Handle("POST /v1/vms/{id}/stop", withoutDeadlines(vmRefHandler))
 	// The cluster-wide event stream fans in from peers itself; it is never
 	// forwarded as if "events" were a VM.
 	mux.Handle("GET /v1/vms/events", handleVMEvents(svc, fwd))
@@ -575,6 +601,17 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	} {
 		mux.Handle(pat, vmHandler)
 	}
+}
+
+// withoutDeadlines lifts the server's read and write timeouts from a request
+// that may legitimately outlast them, here or on the peer it is forwarded to.
+func withoutDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
+		next.ServeHTTP(w, r)
+	})
 }
 
 func handleHealth(health *app.HealthService) http.HandlerFunc {
@@ -638,6 +675,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			MemoryGiB:       input.Body.MemoryGiB,
 			IdleTimeoutSec:  input.Body.IdleTimeoutSec,
 			StoppedTTLSec:   input.Body.StoppedTTLSec,
+			StopGraceSec:    input.Body.StopGraceSec,
 			MaxDurationSec:  input.Body.MaxDurationSec,
 			RestartPolicy:   domain.RestartPolicy(input.Body.RestartPolicy),
 			RestartStrategy: domain.RestartStrategy(input.Body.RestartStrategy),
@@ -722,17 +760,33 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "stop-vm",
-		Method:        http.MethodPost,
-		Path:          "/v1/vms/{id}/stop",
-		Summary:       "Stop a VM",
+		OperationID: "stop-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/stop",
+		Summary:     "Stop a VM",
+		Description: "Sends the VM's stop signal and kills it if it has not exited within its grace period. " +
+			"Waits and returns 204, or with async returns 202 at once. Repeating a stop sends no second signal; " +
+			"a grace_sec then may shorten the remaining time but not extend it.",
 		DefaultStatus: http.StatusNoContent,
-		Tags:          []string{"VMs"},
-	}, func(ctx context.Context, input *VMPathInput) (*struct{}, error) {
-		if err := svc.StopVM(ctx, input.ID); err != nil {
+		Responses: map[string]*huma.Response{
+			"202": {Description: "Stop signal sent; the VM is draining"},
+		},
+		Tags: []string{"VMs"},
+		// No read deadline: net/http cancels the request when one passes,
+		// even after the body was read, and a stop can take an hour.
+		BodyReadTimeout: -1,
+	}, func(ctx context.Context, input *StopVMInput) (*StopVMOutput, error) {
+		var opts app.StopVMOptions
+		if input.Body != nil {
+			opts = app.StopVMOptions{GraceSec: input.Body.GraceSec, Async: input.Body.Async}
+		}
+		if err := svc.StopVMWithOptions(ctx, input.ID, opts); err != nil {
 			return nil, mapDomainError(err)
 		}
-		return nil, nil
+		if opts.Async {
+			return &StopVMOutput{Status: http.StatusAccepted}, nil
+		}
+		return &StopVMOutput{Status: http.StatusNoContent}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -760,6 +814,12 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Update VM settings",
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *PatchVMInput) (*VMOutput, error) {
+		if input.Body.StopGraceSec != nil {
+			// First, so an invalid value changes nothing.
+			if _, err := svc.UpdateStopGrace(ctx, input.ID, *input.Body.StopGraceSec); err != nil {
+				return nil, mapDomainError(err)
+			}
+		}
 		if input.Body.RootSize != "" {
 			sizeBytes, err := bytesize.Parse(input.Body.RootSize)
 			if err != nil {

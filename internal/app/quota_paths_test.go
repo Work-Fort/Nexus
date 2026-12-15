@@ -191,6 +191,9 @@ func TestCloneSnapshotOwnerAndResources(t *testing.T) {
 	e := newQuotaEnv(t, 5)
 	e.openGate()
 	e.seedVM(t, "src", "someone-else", 1<<20, 1<<20)
+	if _, err := e.svc.UpdateStopGrace(context.Background(), "src", 300); err != nil {
+		t.Fatal(err)
+	}
 	clone, err := e.svc.CloneSnapshot(e.agent, "src", "s", "copy")
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +204,9 @@ func TestCloneSnapshotOwnerAndResources(t *testing.T) {
 	}
 	if vm.Owner != "agent-a" || vm.Cores != 2 || vm.MemoryGiB != 1 || vm.IdleTimeoutSec != 1800 {
 		t.Errorf("clone = %+v, want owner agent-a, 2 cores, 1 GiB, idle 1800", vm)
+	}
+	if vm.StopGraceSec != 300 {
+		t.Errorf("clone stop grace = %d, want 300", vm.StopGraceSec)
 	}
 	drives, err := e.store.GetDrivesByVM(context.Background(), clone.ID)
 	if err != nil || len(drives) != 1 || drives[0].Owner != "agent-a" {
