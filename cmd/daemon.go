@@ -621,7 +621,8 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("network-enabled", true, "Enable CNI networking for VMs")
 	cmd.Flags().String("netns-helper", config.DefaultNetNSHelper, "Path to nexus-netns helper binary")
 	cmd.Flags().String("cni-exec-bin", config.DefaultCNIExecBin, "Path to nexus-cni-exec wrapper binary")
-	cmd.Flags().String("snapshotter", config.DefaultSnapshotter, "Containerd snapshotter (default: containerd default)")
+	cmd.Flags().String("snapshotter", config.DefaultSnapshotter, "Containerd snapshotter for new VMs (default: overlayfs). "+
+		"root_size requires btrfs; Kata VMs on btrfs need a Kata configuration that allows block devices")
 	cmd.Flags().String("drives-dir", config.DefaultDrivesDir, "Directory for drive volumes (default: $XDG_STATE_HOME/nexus/drives)")
 	cmd.Flags().String("quota-helper", config.DefaultQuotaHelper, "Path to nexus-quota helper binary (empty to disable)")
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")

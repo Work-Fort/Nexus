@@ -171,6 +171,8 @@ func (m *mockRuntimeForRestart) SnapshotRootfs(_ context.Context, _, _ string) e
 	return nil
 }
 
+func (m *mockRuntimeForRestart) CheckCloneRootfs(context.Context, string) error { return nil }
+
 func (m *mockRuntimeForRestart) RestoreRootfs(_ context.Context, _, _ string) error {
 	return nil
 }

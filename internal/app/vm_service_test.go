@@ -299,6 +299,7 @@ type mockRuntime struct {
 	deleteSnapErr      error             // optional error from DeleteRootfsSnapshot
 	cleanupCalls       []string          // container IDs passed to CleanupRootfsSnapshots
 	onRestoreRootfs    func()
+	checkCloneErr      error           // optional error from CheckCloneRootfs
 	containers         map[string]bool // id -> running
 	execResult         *domain.ExecResult
 	execErr            error
@@ -528,6 +529,8 @@ func (m *mockRuntime) SnapshotRootfs(_ context.Context, id, name string) error {
 	}
 	return nil
 }
+
+func (m *mockRuntime) CheckCloneRootfs(context.Context, string) error { return m.checkCloneErr }
 
 func (m *mockRuntime) RestoreRootfs(_ context.Context, _, _ string) error {
 	if m.onRestoreRootfs != nil {

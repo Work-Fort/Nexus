@@ -103,3 +103,16 @@ func TestCloneSnapshotRollsBackAfterCallerGivesUp(t *testing.T) {
 		t.Errorf("vms = %d, %v; want only the source", len(vms), err)
 	}
 }
+
+func TestCloneSnapshotRefusedBeforeAnythingIsCreated(t *testing.T) {
+	e := rootQuotaEnv(t)
+	e.runtime.checkCloneErr = domain.ErrValidation
+	e.runtime.ops()
+	containers := len(e.runtime.containers)
+	if _, err := e.svc.CloneSnapshot(e.agent, "src", "s", "copy"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	if got := e.runtime.ops(); len(got) != 0 || len(e.runtime.containers) != containers {
+		t.Errorf("runtime ops = %v, containers = %v; want nothing touched", got, e.runtime.containers)
+	}
+}

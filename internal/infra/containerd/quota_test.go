@@ -49,6 +49,17 @@ func TestQuotaArgs(t *testing.T) {
 			t.Errorf("%s: args = %q, want an error", name, got)
 		}
 	}
+	for name, m := range map[string]mount.Mount{
+		"overlay":       {Type: "overlay", Source: "overlay"},
+		"overlay path":  {Type: "overlay", Source: "/subvol"},
+		"block device":  {Type: "ext4", Source: "/dev/disk0"},
+		"relative bind": {Type: "bind", Source: "subvol"},
+		"no type":       {Source: "/subvol"},
+	} {
+		if got, err := r.quotaArgs(m, 4096); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: args = %q, err = %v; want ErrValidation", name, got, err)
+		}
+	}
 	if _, err := r.quotaArgs(btrfsSnapshotMount("subvolid=5"), 1); !errors.Is(err, btrfs.ErrInvalidSubvolumeID) {
 		t.Errorf("err = %v, want ErrInvalidSubvolumeID", err)
 	}

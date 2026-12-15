@@ -133,12 +133,16 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 		return err
 	}
 
-	snapshotter, snapKey := r.snapshotter, id+"-snap"
+	var snapshotter, snapKey string
 	var labels map[string]string
 	old, err := r.client.LoadContainer(ctx, id)
 	switch {
 	case errdefs.IsNotFound(err):
 		old = nil
+		// The rootfs may survive on a snapshotter that is no longer configured.
+		if snapshotter, snapKey, err = r.activeSnapshot(ctx, id); err != nil {
+			return err
+		}
 	case err != nil:
 		return fmt.Errorf("load container %s: %w", id, err)
 	default:
@@ -146,12 +150,7 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 		if err != nil {
 			return fmt.Errorf("get container info %s: %w", id, err)
 		}
-		if info.Snapshotter != "" {
-			snapshotter = info.Snapshotter
-		}
-		if info.SnapshotKey != "" {
-			snapKey = info.SnapshotKey
-		}
+		snapshotter, snapKey = r.containerSnapshot(info)
 		labels = info.Labels
 	}
 
