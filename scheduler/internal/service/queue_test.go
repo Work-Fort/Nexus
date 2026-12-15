@@ -276,7 +276,12 @@ func TestQueueStateForThePage(t *testing.T) {
 	e.add("v1", `{"image_tag":"0.35.0","flags":{"--cache-ram-bytes":"8589934592"}}`, 5, "--spans", "200", "--sleep", "1")
 	e.add("next", base, 1)
 	e.run(e.queueEmpty, func() {
+		// the step has a process before its first guard poll: wait for that reading
 		q, err := e.svc.Queue(ctx)
+		for end := time.Now().Add(5 * time.Second); err == nil && q.MemAvailableGiB == nil && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+			q, err = e.svc.Queue(ctx)
+		}
 		if err != nil {
 			t.Error(err)
 			return
