@@ -1240,7 +1240,7 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 		OperationID: "export-vm",
 		Method:      http.MethodPost,
 		Path:        "/v1/vms/{id}/export",
-		Summary:     "Export a VM as a backup archive",
+		Summary:     "Export a stopped VM as a backup archive",
 		Tags:        []string{"Backup"},
 	}, func(ctx context.Context, input *struct {
 		ID             string `path:"id" doc:"VM ID or name"`
@@ -1418,7 +1418,7 @@ func registerSnapshotRoutes(api huma.API, svc *app.VMService) {
 		OperationID:   "create-snapshot",
 		Method:        http.MethodPost,
 		Path:          "/v1/vms/{id}/snapshots",
-		Summary:       "Create a snapshot of a VM",
+		Summary:       "Create a snapshot of a stopped VM",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Snapshots"},
 	}, func(ctx context.Context, input *struct {

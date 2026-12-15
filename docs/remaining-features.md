@@ -142,14 +142,12 @@ resource with full REST and MCP API surface.
 
 [Design](plans/2026-03-07-live-snapshots-design.md) · [Plan](plans/2026-03-07-live-snapshots.md)
 
-Point-in-time btrfs COW snapshots of running VMs (drives + rootfs). Snapshots
-are crash-consistent (equivalent to power failure — journaled guest filesystems
-recover automatically).
+Point-in-time btrfs COW snapshots of stopped VMs (drives + rootfs).
 
-- Snapshot while VM is running — no downtime
+- Snapshot and export require a stopped VM: snapshotting replaces the rootfs's
+  writable layer, which a running VM would keep writing to
 - Rollback: stop VM, restore rootfs + drives from snapshot, restart
 - Clone: fork a snapshot into a new independent VM with new identity/network
-- Live export: no longer requires stopping the VM (temp snapshot under the hood)
 - Manual retention only — no automatic expiry or scheduling
 - Requires btrfs storage backend; noop backend returns clear error
 
