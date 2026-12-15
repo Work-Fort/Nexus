@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -586,4 +587,41 @@ func TestQueueEstimates(t *testing.T) {
 		t.Errorf("the job behind the restart: %+v", last)
 	}
 	e.runAll()
+}
+
+// countHook runs a function once, just before the jobs are counted.
+type countHook struct {
+	domain.Store
+	before atomic.Pointer[func()]
+}
+
+func (c *countHook) CountJobs(ctx context.Context) (map[domain.JobState]int, error) {
+	if f := c.before.Swap(nil); f != nil {
+		(*f)()
+	}
+	return c.Store.CountJobs(ctx)
+}
+
+func TestAJobThatStartsWhileTheQueueIsReadIsNotMissing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	hook := &countHook{Store: e.store}
+	e.store = hook
+	e.build()
+	e.add("starts", base, 0, "--spans", "100", "--sleep", "0.05")
+
+	// the runner's side of the answer is read while nothing runs; then the job starts
+	stop := func() {}
+	start := func() {
+		stop = e.startRunner()
+		e.waitState("starts", domain.JobRunning)
+	}
+	hook.before.Store(&start)
+	q, err := e.svc.Queue(context.Background())
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "pending", q.Counts["pending"], 0)
+	eq(t, "current job", q.CurrentJob, "starts")
 }
