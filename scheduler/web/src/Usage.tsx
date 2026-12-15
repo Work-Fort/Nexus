@@ -255,7 +255,7 @@ function IdleStretches() {
   const filter = (
     <label class="ls-inline ls-small">
       <span class="ls-label">Only at least</span>
-      <select data-field="idle-min" aria-label="Shortest idle stretch listed" on:change={(e) => setMinGap(Number(e.currentTarget.value))}>
+      <select data-busy-ignore data-field="idle-min" aria-label="Shortest idle stretch listed" on:change={(e) => setMinGap(Number(e.currentTarget.value))}>
         <For each={gapOptions}>{(o) => <option value={o.s} selected={o.s === minGap()}>{o.label}</option>}</For>
       </select>
     </label>
@@ -504,11 +504,11 @@ export function Usage() {
         </div>
         <label class="ls-usage-date">
           <span class="ls-label">From</span>
-          <input type="date" data-field="usage-from" value={from() || (s() ? s()!.from.slice(0, 10) : "")} on:input={(e) => setFrom(e.currentTarget.value)} />
+          <input type="date" data-busy-ignore data-field="usage-from" value={from() || (s() ? s()!.from.slice(0, 10) : "")} on:input={(e) => setFrom(e.currentTarget.value)} />
         </label>
         <label class="ls-usage-date">
           <span class="ls-label">To</span>
-          <input type="date" data-field="usage-to" value={to() || (s() ? addDays(s()!.to.slice(0, 10), -1) : "")} on:input={(e) => setTo(e.currentTarget.value)} />
+          <input type="date" data-busy-ignore data-field="usage-to" value={to() || (s() ? addDays(s()!.to.slice(0, 10), -1) : "")} on:input={(e) => setTo(e.currentTarget.value)} />
         </label>
         <void-button data-action="usage-apply" size="sm" variant="filled" on:void-click={custom}>
           Show
@@ -516,7 +516,7 @@ export function Usage() {
         <Show when={(s()?.machines.length ?? 0) > 1}>
           <label class="ls-usage-date">
             <span class="ls-label">Machine</span>
-            <select data-field="usage-machine" on:change={(e) => setMachine(e.currentTarget.value)}>
+            <select data-busy-ignore data-field="usage-machine" on:change={(e) => setMachine(e.currentTarget.value)}>
               <For each={s()!.machines}>{(m) => <option value={m} selected={m === mach()}>{m}</option>}</For>
             </select>
           </label>

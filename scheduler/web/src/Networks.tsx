@@ -6,6 +6,7 @@ import {
   type VPNStatusItem,
   type VirtualNetworkItem,
 } from "./api";
+import { markSaved } from "./busy";
 import { readOnly } from "./store";
 import { Empty, Icons, PageHead, Panel } from "./ui";
 
@@ -42,6 +43,11 @@ export function Networks() {
   const [ruleTargetNet, setRuleTargetNet] = createSignal("");
   const [rulePriority, setRulePriority] = createSignal("10");
   const [ruleDesc, setRuleDesc] = createSignal("");
+
+  // The rules differ from the saved ones; the other settings are read from their fields.
+  const [rulesChanged, setRulesChanged] = createSignal(false);
+  let settingsForm: HTMLDivElement | undefined;
+  let ruleForm: HTMLDivElement | undefined;
 
   const load = async () => {
     const [netsRes, vpnRes] = await Promise.allSettled([api.networks(), api.vpnStatus()]);
@@ -84,6 +90,8 @@ export function Networks() {
     setEditIsolation(net.isolation);
     setEditVPNExpose(net.vpn_expose);
     setEditRules(net.firewall_rules ? [...net.firewall_rules] : []);
+    setRulesChanged(false);
+    markSaved(settingsForm); // the editor may be open already, for another network
   };
 
   const addDraftRule = () => {
@@ -102,11 +110,13 @@ export function Networks() {
       description: ruleDesc().trim() || undefined,
     };
     setEditRules([...editRules(), next]);
+    setRulesChanged(true);
     setRulePort("");
     setRulePortEnd("");
     setRuleCIDR("");
     setRuleTargetNet("");
     setRuleDesc("");
+    markSaved(ruleForm); // the rule is in the list now; its direction, action and protocol stay chosen
   };
 
   const editingNetwork = () => (networks() ?? []).find((n) => n.id === editingID());
@@ -336,8 +346,8 @@ export function Networks() {
                 </void-button>
               }
             >
-              <div class="ls-pad ls-stack">
-                <div class="ls-form-grid">
+              <div class="ls-pad ls-stack" data-unsaved={rulesChanged() ? "true" : undefined}>
+                <div class="ls-form-grid" ref={settingsForm}>
                   <label class="ls-form-field">
                     <span class="ls-label">Isolation Mode</span>
                     <select value={editIsolation()} onChange={(e) => setEditIsolation(e.currentTarget.value as "vpc" | "strict" | "none")}>
@@ -392,7 +402,10 @@ export function Networks() {
                               <td>
                                 <void-button
                                   size="sm"
-                                  on:void-click={() => setEditRules(editRules().filter((_, i) => i !== idx()))}
+                                  on:void-click={() => {
+                                    setEditRules(editRules().filter((_, i) => i !== idx()));
+                                    setRulesChanged(true);
+                                  }}
                                 >
                                   Remove
                                 </void-button>
@@ -405,7 +418,7 @@ export function Networks() {
                   </void-table>
                 </Show>
 
-                <div class="ls-form-grid ls-subpanel">
+                <div class="ls-form-grid ls-subpanel" ref={ruleForm}>
                   <label class="ls-form-field">
                     <span class="ls-label">Direction</span>
                     <select value={ruleDir()} onChange={(e) => setRuleDir(e.currentTarget.value as "ingress" | "egress")}>
@@ -473,6 +486,8 @@ export function Networks() {
                             vpn_expose: editVPNExpose(),
                             firewall_rules: editRules(),
                           });
+                          setRulesChanged(false);
+                          markSaved(settingsForm); // not a rule that is typed but not added
                         })
                       }
                     >

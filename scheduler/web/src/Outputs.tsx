@@ -114,7 +114,7 @@ function StepLog(props: { job: JobDetail }) {
         <div class="ls-row">
           <label class="ls-inline ls-small">
             <span class="ls-label">Step</span>
-            <select data-field="log-step" aria-label="Step" on:change={(e) => { stopFollow(); setStep(e.currentTarget.value); }}>
+            <select data-busy-ignore data-field="log-step" aria-label="Step" on:change={(e) => { stopFollow(); setStep(e.currentTarget.value); }}>
               <For each={steps()}>{(s) => <option value={s.name} selected={s.name === step()}>{s.name}</option>}</For>
             </select>
           </label>
@@ -274,12 +274,12 @@ function Files(props: { job: JobDetail }) {
             <span class="ls-grow" />
             <Show when={zst()}>
               <label class="ls-inline ls-small">
-                <input type="checkbox" data-field="file-plain" checked={plain()} on:change={(e) => { setPlain(e.currentTarget.checked); void loadFile(open()); }} />
+                <input type="checkbox" data-busy-ignore data-field="file-plain" checked={plain()} on:change={(e) => { setPlain(e.currentTarget.checked); void loadFile(open()); }} />
                 <span>Not decompressed</span>
               </label>
             </Show>
             <label class="ls-inline ls-small">
-              <input type="checkbox" data-field="file-tail" checked={tailOnly()} on:change={(e) => { setTailOnly(e.currentTarget.checked); void loadFile(open(), e.currentTarget.checked); }} />
+              <input type="checkbox" data-busy-ignore data-field="file-tail" checked={tailOnly()} on:change={(e) => { setTailOnly(e.currentTarget.checked); void loadFile(open(), e.currentTarget.checked); }} />
               <span>Last {TAIL} lines</span>
             </label>
             <a class="ls-small" data-action="file-raw" href={api.fileRawUrl(props.job.id, open())} download={open().split("/").pop()}>

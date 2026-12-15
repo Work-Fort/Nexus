@@ -11,6 +11,7 @@ import {
   type VMSnapshotItem,
   type VirtualNetworkItem,
 } from "./api";
+import { markSaved } from "./busy";
 import { readOnly } from "./store";
 import { Empty, Icons, PageHead, Panel } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
@@ -431,6 +432,7 @@ export function ClusterVMs() {
                   class="ls-form-grid ls-pad ls-write"
                   onSubmit={(e) => {
                     e.preventDefault();
+                    const form = e.currentTarget;
                     void runAction(`Add member ${memberID().trim()}`, async () => {
                       await api.addClusterMember({
                         id: memberID().trim(),
@@ -439,6 +441,7 @@ export function ClusterVMs() {
                       });
                       setMemberID("");
                       setMemberAddr("");
+                      markSaved(form); // the role stays chosen
                     });
                   }}
                 >
@@ -839,7 +842,14 @@ export function ClusterVMs() {
                           <td class="ls-mono ls-small">{formatGiB(d.size_bytes)}</td>
                           <td class="ls-mono ls-small">{d.mount_path}</td>
                           <td class="ls-mono ls-small">{d.vm_id || "unattached"}</td>
-                          <td class="ls-write">
+                          {/* the rows are made anew with each load, so the draft is marked here and not read from its fields */}
+                          <td
+                            class="ls-write"
+                            data-busy-ignore
+                            data-unsaved={
+                              (!d.vm_id && attachTargets()[d.id]) || (cloneSource() === d.id && cloneName() !== `${d.name}-clone`) ? "true" : undefined
+                            }
+                          >
                             <div class="ls-actions-inline">
                               <Show
                                 when={d.vm_id}
@@ -861,9 +871,10 @@ export function ClusterVMs() {
                                       size="sm"
                                       disabled={!attachTargets()[d.id] || busyAction() !== null}
                                       on:void-click={() =>
-                                        void runAction(`Attach ${d.name}`, () =>
-                                          api.attachDrive(d.id, attachTargets()[d.id])
-                                        )
+                                        void runAction(`Attach ${d.name}`, async () => {
+                                          await api.attachDrive(d.id, attachTargets()[d.id]);
+                                          setAttachTargets({ ...attachTargets(), [d.id]: "" });
+                                        })
                                       }
                                     >
                                       Attach

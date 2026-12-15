@@ -3,5 +3,9 @@ import "@voidable/ui";
 import "@voidable/theme";
 import "./app.css";
 import { App } from "./App";
+import { watchBusy } from "./busy";
+import { reloadOnNewBuild } from "./store";
 
-render(() => <App />, document.getElementById("root")!);
+const root = document.getElementById("root")!;
+reloadOnNewBuild(watchBusy(root).busy);
+render(() => <App />, root);

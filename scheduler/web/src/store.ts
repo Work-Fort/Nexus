@@ -155,15 +155,17 @@ export const ownBuild = document.querySelector('meta[name="nexus-ui-build"]')?.g
 export const [newBuild, setNewBuild] = createSignal<"" | "busy" | "stuck">("");
 const RELOADED_FOR = "nexus.reloaded-for";
 
-function typing(): boolean {
-  if (document.querySelector("void-dialog[open]")) return true;
-  for (const el of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input:not([type]), input[type='text'], input[type='number']"))
-    if (!el.readOnly && !el.disabled && el.value.trim() !== "") return true;
-  return false;
+// Set only by the page that Nexus has to itself (index.tsx). Mounted in a host, Nexus never
+// reloads: the page is the host's, which watches for new builds and reads data-wf-busy.
+let isBusy: (() => boolean) | undefined;
+export function reloadOnNewBuild(busy: () => boolean) {
+  isBusy = busy;
 }
 
 let waiting: ReturnType<typeof setInterval> | undefined;
 function checkBuild(serving: string | undefined) {
+  if (!isBusy) return;
+  const busy = isBusy;
   if (!serving || !ownBuild || serving === ownBuild) {
     if (newBuild() !== "" && serving === ownBuild) setNewBuild("");
     return;
@@ -176,7 +178,7 @@ function checkBuild(serving: string | undefined) {
   }
   if (reloadedFor === serving) return void setNewBuild("stuck");
   const go = () => {
-    if (typing()) return false;
+    if (busy()) return false;
     try {
       sessionStorage.setItem(RELOADED_FOR, serving);
     } catch {
