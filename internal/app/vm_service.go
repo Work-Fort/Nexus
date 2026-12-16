@@ -564,7 +564,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		if s.templateStore == nil {
 			return nil, fmt.Errorf("templates not enabled: %w", domain.ErrValidation)
 		}
-		initPath, templateID, stopSignal, err := s.resolveInitScript(ctx, vm.ID, params.Image, params.TemplateName)
+		initPath, templateID, stopSignal, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, params.Image, params.TemplateName)
 		if err != nil {
 			s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
 			s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
@@ -745,7 +745,7 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 		}
 	}
 	if vm.Init && s.templateStore != nil {
-		if initPath, _, _, err := s.resolveInitScript(ctx, vm.ID, vm.Image, vm.TemplateID); err != nil {
+		if initPath, _, _, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, vm.Image, vm.TemplateID); err != nil {
 			log.Warn("start: resolve init script", "id", vm.ID, "err", err)
 		} else if initPath != "" {
 			startOpts = append(startOpts, domain.WithInitScript(initPath))
@@ -1331,7 +1331,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	// Init injection — re-resolve for the new image.
 	if vm.Init {
 		if s.templateStore != nil {
-			initPath, _, stopSignal, err := s.resolveInitScript(ctx, vm.ID, newImage, "")
+			initPath, _, stopSignal, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, newImage, "")
 			if err != nil {
 				return nil, fmt.Errorf("init script for new image: %w", err)
 			}
@@ -1892,7 +1892,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 			if distro != "" && s.config.Metrics.NodeExporterPath != "" {
 				script = injectMetricsService(script, distro, s.config.Metrics)
 			}
-			path, err := s.writeInitScript(vm.ID, script)
+			path, err := s.writeInitScript(vm.ID, vm.Runtime, script)
 			if err != nil {
 				return fmt.Errorf("write init script: %w", err)
 			}
@@ -2093,7 +2093,7 @@ func (s *VMService) UpdateScriptOverride(ctx context.Context, ref, script string
 
 // resolveInitScript determines the effective init script for a VM, writes it
 // to a temp file, and returns the file path and template ID.
-func (s *VMService) resolveInitScript(ctx context.Context, vmID, image, templateName string) (path, templateID string, stopSignal int, err error) {
+func (s *VMService) resolveInitScript(ctx context.Context, vmID, runtime, image, templateName string) (path, templateID string, stopSignal int, err error) {
 	var tmpl *domain.Template
 
 	if templateName != "" {
@@ -2117,15 +2117,22 @@ func (s *VMService) resolveInitScript(ctx context.Context, vmID, image, template
 		script = injectMetricsService(script, tmpl.Distro, s.config.Metrics)
 	}
 
-	scriptPath, err := s.writeInitScript(vmID, script)
+	scriptPath, err := s.writeInitScript(vmID, runtime, script)
 	if err != nil {
 		return "", "", 0, err
 	}
 	return scriptPath, tmpl.ID, initStopSignal(script), nil
 }
 
-// writeInitScript writes a shell script to a temp file for bind-mounting.
-func (s *VMService) writeInitScript(vmID, script string) (string, error) {
+// writeInitScript writes a shell script to a temp file for bind-mounting. An
+// empty runtime means the daemon's default.
+func (s *VMService) writeInitScript(vmID, runtime, script string) (string, error) {
+	if runtime == "" {
+		runtime = s.config.DefaultRuntime
+	}
+	if isKataRuntime(runtime) {
+		script = injectExecCgroup(script)
+	}
 	dir := os.TempDir()
 	initDir := dir + "/nexus-init"
 	if err := os.MkdirAll(initDir, 0755); err != nil {
@@ -2136,6 +2143,22 @@ func (s *VMService) writeInitScript(vmID, script string) (string, error) {
 		return "", fmt.Errorf("write init script: %w", err)
 	}
 	return path, nil
+}
+
+// execCgroupSnippet creates the cgroup that Kata 4.0.0 and newer puts exec
+// processes in. Without it they go in the VM's root cgroup, which can't hold
+// processes once systemd has enabled controllers there. A failure must not stop
+// the VM from booting, even under "set -e".
+const execCgroupSnippet = "mkdir -p /sys/fs/cgroup/init 2>/dev/null || true # keeps exec working (injected by nexus)"
+
+// injectExecCgroup inserts execCgroupSnippet at the start of an init script,
+// after the shebang if there is one.
+func injectExecCgroup(script string) string {
+	if !strings.HasPrefix(script, "#!") {
+		return execCgroupSnippet + "\n" + script
+	}
+	shebang, rest, _ := strings.Cut(script, "\n")
+	return shebang + "\n" + execCgroupSnippet + "\n" + rest
 }
 
 // initStopSignal returns the signal number to send when stopping a container
