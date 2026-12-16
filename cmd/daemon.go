@@ -249,6 +249,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	}
 	h.cleanups = append(h.cleanups, func() { _ = runtime.Close() })
 	runtime.SetVMLogger(config.GetString("vm-logger"))
+	runtime.SetKataConfigDir(filepath.Join(config.GlobalPaths.StateDir, "kata-nested"))
 
 	detachVMs := config.GetBool("vm-detach-on-shutdown")
 
@@ -473,7 +474,12 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		10*1024*1024,
 	))
 	if kataKernelVersion != "" {
-		healthChecks = append(healthChecks, app.NewKataKernelCheck(kataKernelVersion, 30*time.Second))
+		kataRuntime := config.GetString("runtime")
+		if !domain.IsKataRuntime(kataRuntime) {
+			kataRuntime = "io.containerd.kata.v2"
+		}
+		healthChecks = append(healthChecks, app.NewKataKernelCheck(kataKernelVersion, 30*time.Second,
+			func(ctx context.Context) (string, map[string]any, error) { return ctrd.KataConfig(ctx, kataRuntime) }))
 	}
 	if dnsLoopback != "" {
 		healthChecks = append(healthChecks, app.NewResolvedDNSCheck(

@@ -71,15 +71,15 @@ HTTP status codes:
 
 Validates that Kata is configured to use the Anvil kernel.
 
-- Parse `/etc/kata-containers/configuration.toml`, fall back to
-  `/opt/kata/share/defaults/kata-containers/configuration.toml`
-- Extract `kernel` value from `[hypervisor.qemu]` or `[hypervisor.firecracker]`
+- Ask the Kata shim for its version, and parse the configuration that this shim
+  reads, with the files in `config.d/` (see "Kata Containers" in the README)
+- Extract the `kernel` value of the hypervisor in use
 - Verify the file exists at that path
 - Verify the filename contains the expected Anvil version (compiled into
   the binary, initially `6.19.6`)
 - Healthy → Anvil kernel configured and file exists
-- Degraded → wrong kernel or missing file (Kata/Firecracker VMs blocked,
-  runc still works)
+- Degraded → wrong kernel, missing file, or a shim that can't be asked. This is
+  only reported, and blocks no VMs
 
 ### Containerd
 
@@ -104,11 +104,12 @@ Checks available disk space on state and drives directories.
 `VMService.CreateVM` consults the health service before proceeding:
 
 - Calls `health.RuntimeHealthy("io.containerd.kata.v2")`
-- If the Kata kernel check is degraded, Kata and Firecracker runtime
-  requests return **503** with message:
-  `"runtime io.containerd.kata.v2 unavailable: Anvil kernel not configured (expected version 6.19.6)"`
-- runc creation proceeds normally regardless of Kata health
-- If containerd is unhealthy, all VM creation fails with 503
+- If containerd is unhealthy, all VM creation fails with **503**
+- A degraded Kata kernel check blocks nothing. Kata VMs also run with another
+  kernel than the expected one, such as Kata's own, and if the kernel or the
+  shim is missing, Kata reports that itself
+
+An image update is gated in the same way.
 
 ## Health Check Interface
 

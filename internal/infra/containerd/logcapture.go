@@ -121,25 +121,12 @@ var shimVersionRe = regexp.MustCompile(`containerd shim(?: \((\w+)\))?: .*versio
 // before that it ignores it. Kata's Go shim can since 2.5.0, and also fails the
 // start before that. A shim that cannot be asked is assumed to support it.
 func shimRunsLogger(ctx context.Context, runtimeName string) (version string, ok bool) {
-	shim := runtimeName
-	if !filepath.IsAbs(shim) {
-		// As containerd does: io.containerd.kata.v2 is containerd-shim-kata-v2.
-		parts := strings.Split(runtimeName, ".")
-		if len(parts) < 2 {
-			return "", true
-		}
-		shim = "containerd-shim-" + strings.Join(parts[len(parts)-2:], "-")
-	}
-	ctx, cancel := context.WithTimeout(ctx, shimVersionTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, shim, "--version")
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	version, err := shimVersion(ctx, runtimeName)
 	if err != nil {
-		log.Debug("cannot ask the kata shim for its version", "shim", shim, "err", err)
+		log.Debug("cannot ask the kata shim for its version", "runtime", runtimeName, "err", err)
 		return "", true
 	}
-	m := shimVersionRe.FindStringSubmatch(string(out))
+	m := shimVersionRe.FindStringSubmatch(version)
 	if m == nil {
 		return "", true
 	}
@@ -150,7 +137,30 @@ func shimRunsLogger(ctx context.Context, runtimeName string) (version string, ok
 	} else {
 		ok = major > 2 || (major == 2 && minor >= 5)
 	}
-	return strings.TrimSpace(string(out)), ok
+	return version, ok
+}
+
+// shimVersion returns what the shim of runtimeName prints for --version. It is
+// looked up in the daemon's PATH, not containerd's.
+func shimVersion(ctx context.Context, runtimeName string) (string, error) {
+	shim := runtimeName
+	if !filepath.IsAbs(shim) {
+		// As containerd does: io.containerd.kata.v2 is containerd-shim-kata-v2.
+		parts := strings.Split(runtimeName, ".")
+		if len(parts) < 2 {
+			return "", fmt.Errorf("runtime %q names no shim", runtimeName)
+		}
+		shim = "containerd-shim-" + strings.Join(parts[len(parts)-2:], "-")
+	}
+	ctx, cancel := context.WithTimeout(ctx, shimVersionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shim, "--version")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s --version: %w", shim, err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // prepareLogFile makes sure the log exists and belongs to the daemon. The

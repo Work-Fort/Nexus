@@ -226,6 +226,7 @@ func TestNestedContainersSurvive(t *testing.T) {
 		check("recreate", "box")
 
 		must(e.svc.StartVM(ctx, vm.ID))
+		check("start", "box")
 		must(e.svc.StopVM(ctx, vm.ID))
 		must(e.svc.RestoreSnapshot(ctx, vm.ID, "s"))
 		if got := storedNested(t, e, "box"); got != on {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -58,6 +59,9 @@ type Runtime struct {
 	vmLogger    string // nexus-vm-logger binary, looked up at each start
 	// findMount locates a btrfs mount by device; nil means findBtrfsMount.
 	findMount func(source string) (string, error)
+
+	kataConfigDir string     // see SetKataConfigDir
+	kataConfigMu  sync.Mutex // guards the contents of kataConfigDir
 }
 
 // New connects to containerd at the given socket path and returns a Runtime
@@ -268,7 +272,7 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 		client.WithImage(img),
 		client.WithSnapshotter(r.snapshotter),
 		client.WithNewSnapshot(id+"-snap", img),
-		client.WithRuntime(runtimeHandler, nil),
+		client.WithRuntime(runtimeHandler, r.runtimeOptions(ctx, id, runtimeHandler, createCfg.NestedContainers)),
 		client.WithNewSpec(specOpts...),
 	}
 	if createCfg.StopSignal != 0 {
@@ -702,7 +706,7 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		client.WithImage(img),
 		client.WithSnapshotter(snapshotter),
 		snapshotOpt,
-		client.WithRuntime(info.Runtime.Name, nil),
+		client.WithRuntime(info.Runtime.Name, r.runtimeOptions(ctx, id, info.Runtime.Name, cfg.NestedContainers)),
 		client.WithSpec(spec),
 	}
 	if len(labels) > 0 {

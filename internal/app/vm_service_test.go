@@ -340,7 +340,7 @@ type mockRuntime struct {
 	lastStartLogReport func(string)
 	lastHostname       string
 	initScript         string // last InitScriptPath passed to Create
-	lastNested         bool   // NestedContainers passed to the last Create
+	lastNested         bool   // NestedContainers passed to the last Create or Start
 	lastMemoryBytes    int64
 	lastCPUQuota       int64
 	lastCPUPeriod      uint64
@@ -403,6 +403,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	defer m.mu.Unlock()
 	m.opOrder = append(m.opOrder, "start")
 	m.lastStartRootSize = cfg.RootSize
+	m.lastNested = cfg.NestedContainers
 	m.lastStartMounts = cfg.Mounts
 	m.lastStartEnv = cfg.Env
 	m.lastStartDevs = cfg.Devices
