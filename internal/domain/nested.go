@@ -20,6 +20,12 @@ func IsKataRuntime(handler string) bool {
 	return shim == "kata" || strings.HasPrefix(shim, "kata-")
 }
 
+// WantsInit reports whether a create request asks for init mode: a template is
+// an init script, so naming one turns init mode on.
+func WantsInit(init bool, templateName string) bool {
+	return init || templateName != ""
+}
+
 // NeedsPrivileged reports whether a VM has rights that only a caller with the
 // vm:privileged permission may hand out: init mode has CAP_SYS_ADMIN, which
 // without Kata is on the host's kernel, and nested containers need more than a

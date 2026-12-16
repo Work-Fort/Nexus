@@ -108,7 +108,7 @@ func (s *VMService) authorizePrivileged(ctx context.Context, owner string, tags 
 	if pe.VMGrantedAccess(p, capVMPrivileged).Allows(owner, tags) {
 		return nil
 	}
-	what := "init mode without a Kata runtime"
+	what := "init mode (which a template turns on) without a Kata runtime"
 	if nestedContainers {
 		what = "nested_containers"
 	}

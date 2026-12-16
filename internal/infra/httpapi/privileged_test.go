@@ -35,6 +35,10 @@ func TestPrivilegedOverHTTPAndMCP(t *testing.T) {
 		{`"runtime":"io.containerd.kata.v2","nested_containers":true`, 403, 201},
 		{`"runtime":"io.containerd.runc.v2","nested_containers":true`, 400, 400},
 		{`"nested_containers":true`, 400, 400}, // the default here is not Kata
+		{`"runtime":"io.containerd.kata.v2","template":"alpine-openrc"`, 201, 201},
+		{`"runtime":"io.containerd.runc.v2","template":"alpine-openrc"`, 403, 201},
+		{`"template":"alpine-openrc"`, 403, 201},
+		{`"runtime":"io.containerd.kata.v2","template":"nope"`, 400, 400},
 	} {
 		for as, want := range map[string]int{"plain": tc.plain, "full": tc.full} {
 			n := newScopeNode(t, privilegedPolicy, nil)
@@ -43,18 +47,33 @@ func TestPrivilegedOverHTTPAndMCP(t *testing.T) {
 				t.Errorf("%s creates %s: %d %s", as, tc.settings, code, out)
 			}
 			nested := strings.Contains(tc.settings, "nested")
+			init := strings.Contains(tc.settings, "template")
+			unknown := strings.Contains(tc.settings, "nope")
+			if unknown && !strings.Contains(out, `unknown template \"nope\"`) {
+				t.Errorf("%s creates %s: the answer does not name the template: %s", as, tc.settings, out)
+			}
 			if code == 201 {
 				_, got := request(t, n, as, "GET", "/v1/vms/web", "")
 				var vm struct {
 					Nested *bool `json:"nested_containers"`
+					Init   bool  `json:"init"`
 				}
 				if err := json.Unmarshal([]byte(got), &vm); err != nil || vm.Nested == nil || *vm.Nested != nested {
 					t.Errorf("response does not show nested_containers = %v: %s", nested, got)
 				}
+				if vm.Init != init {
+					t.Errorf("%s creates %s: init = %v", as, tc.settings, vm.Init)
+				}
 			}
 			out = mcpCall(t, n, as, "tools/call", `{"name":"vm_create","arguments":{"name":"by-mcp",`+tc.settings+`}}`)
-			_, err := n.store.GetByName(context.Background(), "by-mcp")
+			made, err := n.store.GetByName(context.Background(), "by-mcp")
 			if (err == nil) != (want == 201) || strings.Contains(out, "forbidden") != (want == 403) {
+				t.Errorf("%s creates %s by MCP: %s", as, tc.settings, out)
+			}
+			if err == nil && made.Init != init {
+				t.Errorf("%s creates %s by MCP: init = %v", as, tc.settings, made.Init)
+			}
+			if unknown && !strings.Contains(out, "unknown template") {
 				t.Errorf("%s creates %s by MCP: %s", as, tc.settings, out)
 			}
 		}

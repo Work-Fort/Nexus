@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -424,6 +425,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, err
 	}
 
+	params.Init = domain.WantsInit(params.Init, params.TemplateName)
+
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
 	if owner == "" && remote && principal.Subject != "" {
@@ -440,6 +443,11 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 	if err := s.authorizePrivileged(ctx, owner, params.Tags, params.Runtime, params.Init, params.NestedContainers); err != nil {
 		return nil, err
+	}
+	if params.Init {
+		if err := s.checkTemplate(ctx, params.TemplateName); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkSize("root_size", uint64(params.RootSize)); err != nil {
 		return nil, err
@@ -572,9 +580,6 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 
 	// Init injection: detect distro, resolve template, write init script.
 	if params.Init {
-		if s.templateStore == nil {
-			return nil, fmt.Errorf("templates not enabled: %w", domain.ErrValidation)
-		}
 		initPath, templateID, stopSignal, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, params.Image, params.TemplateName)
 		if err != nil {
 			s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
@@ -2123,6 +2128,26 @@ func (s *VMService) UpdateScriptOverride(ctx context.Context, ref, script string
 	// We reuse the store's UpdateInit if available, or just update fields directly.
 	// For now, we re-create the init script.
 	return s.visible(ctx, vm), nil
+}
+
+// checkTemplate refuses a new init VM whose template does not exist. An empty
+// name is fine: the template then follows from the image's distro.
+func (s *VMService) checkTemplate(ctx context.Context, name string) error {
+	if s.templateStore == nil {
+		return fmt.Errorf("templates not enabled: %w", domain.ErrValidation)
+	}
+	if name == "" {
+		return nil
+	}
+	_, err := s.templateStore.ResolveTemplate(ctx, name)
+	if errors.Is(err, domain.ErrNotFound) {
+		// Not ErrNotFound: that would say that the VM was not found.
+		return fmt.Errorf("unknown template %q: %w", name, domain.ErrValidation)
+	}
+	if err != nil {
+		return fmt.Errorf("resolve template %q: %w", name, err)
+	}
+	return nil
 }
 
 // resolveInitScript determines the effective init script for a VM, writes it

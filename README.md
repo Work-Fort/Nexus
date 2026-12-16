@@ -123,6 +123,18 @@ Running commands (exec, console and command health checks) in a Kata VM that
 runs systemd (`--init`) needs Kata 4.0.0 or newer. A VM created by an older
 Nexus release also has to be stopped and started once.
 
+### Running an init system in a VM
+
+With `--init` (`init` in the API) a VM runs its image's init system instead of
+the image's command. A provisioning template, a script that prepares and starts
+the init system, is picked by the image's distro.
+
+`--template <name or ID>` (`template`) picks the template instead, and turns on
+init mode by itself. A template that does not exist is refused with 400.
+
+If a policy is active, either one needs `vm:privileged` as well as `vm:launch`
+on any runtime but Kata (see [Privileged VMs](#privileged-vms)).
+
 ### Running containers inside a VM
 
 With `--nested-containers` (`nested_containers` in the API) a VM can run
@@ -401,8 +413,8 @@ rule for each of these capabilities; an `acls` rule alone is not enough for it.
 
 Two kinds of VM need `vm:privileged` in addition to `vm:launch`:
 
-- VMs with `init` on any runtime but Kata, because they have `CAP_SYS_ADMIN` on
-  the host's kernel. Without a `runtime`, the daemon's default counts.
+- VMs with `init`, or created with a `template`, which turns it on, on any
+  runtime but Kata, because they have `CAP_SYS_ADMIN` on the host's kernel. Without a `runtime`, the daemon's default counts.
 - VMs with [`nested_containers`](#running-containers-inside-a-vm).
 
 It is needed to create, import, clone or migrate such a VM, and to change its
@@ -423,7 +435,8 @@ needs only `vm:launch`.
   limit it.
 
 > **Upgrading:** identities with only `vm:launch` can no longer create VMs with
-> `init` on runc. Grant them `vm:privileged` if they should.
+> `init` on runc. Grant them `vm:privileged` if they should. The same goes for
+> VMs with a `template`, which used to be ignored without `init`.
 
 #### Who can read a VM's environment and logs
 
@@ -462,7 +475,7 @@ Hosts trust each other's forwarded requests, so scopes don't limit cluster peers
   and changes to drives, devices, templates and networks.
 - `vm:privileged` is checked before forwarding too, so a host with an older
   version can't be used to avoid it. Without it for every VM, a caller who
-  creates a VM with `init` on another host has to name a Kata `runtime`, because
+  creates a VM with `init` or a `template` on another host has to name a Kata `runtime`, because
   that host's default is not known. Clones of privileged VMs must be sent to
   the VM's own host.
 - A forwarded log that is being followed is checked when it starts. On the VM's

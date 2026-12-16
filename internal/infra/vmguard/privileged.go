@@ -34,21 +34,23 @@ const (
 const maxManifestBytes = 16 << 20
 
 // vmSettings decides whether a VM needs vm:privileged. The names are those of a
-// create request, a VM record and an archive's manifest alike.
+// create request, a VM record and an archive's manifest alike, but only a create
+// request has a template.
 type vmSettings struct {
 	Runtime          string `json:"runtime"`
 	Init             bool   `json:"init"`
 	NestedContainers bool   `json:"nested_containers"`
+	Template         string `json:"template"`
 }
 
 // needsPrivileged takes a VM without a runtime for one on runc: the other
 // host's default is not known here.
 func (s vmSettings) needsPrivileged() bool {
-	return domain.NeedsPrivileged(s.Runtime, s.Init, s.NestedContainers)
+	return domain.NeedsPrivileged(s.Runtime, domain.WantsInit(s.Init, s.Template), s.NestedContainers)
 }
 
 func needsPrivilegedRefusal(remote bool) *Refusal {
-	detail := "init mode without a Kata runtime, and nested_containers, need the " + auth.CapVMPrivileged + " permission for that VM"
+	detail := "init mode (which a template turns on) without a Kata runtime, and nested_containers, need the " + auth.CapVMPrivileged + " permission for that VM"
 	if remote {
 		detail += "; without it for every VM, this request must be sent to the host it is for, and name the runtime"
 	}
