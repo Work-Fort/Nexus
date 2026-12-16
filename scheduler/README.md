@@ -681,6 +681,7 @@ The signature is the base64 HMAC-SHA256, keyed with the secret's bytes, of
 - `410 Gone` disables the subscription: nothing more is sent to it (delete it and add it again
   to start over).
 - `webhook-id`s increase per subscription (the zero-padded number at the end), also as strings.
+  An event that is retried may arrive after a later one; the id gives their order.
 - Sent events are kept for `webhooks.retention` (default `168h`). A receiver that was down asks
   for what it missed with `POST /v1/admin/webhooks/{id}/replay?after=<the last webhook-id it
   has>` (`nexus admin webhooks replay ID --after ...`): every kept event after it is sent again,
