@@ -407,8 +407,9 @@ func withDevices(devices []domain.DeviceInfo, statFn deviceStatFunc, cdiDirs []s
 }
 
 // refreshSpecOnStart updates daemon-managed fields (hostname, network namespace,
-// resolv.conf, init script, and explicitly configured mounts) on a reused OCI
-// spec while leaving user drive and system mounts intact.
+// resolv.conf, init script, explicitly configured mounts, and the memory and CPU
+// limits if cfg replaces them) on a reused OCI spec while leaving user drive and
+// system mounts intact.
 func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 	if spec == nil {
 		return
@@ -444,6 +445,13 @@ func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 				Path: cfg.NetNSPath,
 			})
 		}
+	}
+	if cfg.ReplaceLimits {
+		if spec.Linux != nil && spec.Linux.Resources != nil {
+			spec.Linux.Resources.Memory, spec.Linux.Resources.CPU = nil, nil
+			delete(spec.Linux.Resources.Unified, "cpu.weight")
+		}
+		withResourceLimits(cfg)(context.Background(), nil, nil, spec) //nolint:errcheck // never fails
 	}
 	if cfg.ResolvConfPath != "" {
 		spec.Mounts = upsertBindMount(spec.Mounts, specs.Mount{

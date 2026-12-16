@@ -284,7 +284,8 @@ func registerVMExecTools(s *server.MCPServer, svc *app.VMService) {
 	})
 }
 
-// registerVMManagementTools registers vm_patch and vm_restart_policy tools.
+// registerVMManagementTools registers vm_patch, vm_update_resources,
+// vm_restart_policy and the other tools that change a VM's settings.
 func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 	// vm_patch — update image or expand root size
 	s.AddTool(mcp.NewTool("vm_patch",
@@ -330,6 +331,31 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		}
 
 		vm, err := svc.GetVM(ctx, id)
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(vm)
+	})
+
+	// vm_update_resources
+	s.AddTool(mcp.NewTool("vm_update_resources",
+		mcp.WithDescription("Change the CPU cores and memory of a stopped VM; the next start applies them. Give one or both. Usage: vm_update_resources(id: \"myvm\", cores: 4, memory_gib: 8)"),
+		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
+		mcp.WithNumber("cores", mcp.Description("CPU core limit (0 = no limit; omitted = unchanged)")),
+		mcp.WithNumber("memory_gib", mcp.Description("Memory limit in GiB (0 = no limit; omitted = unchanged)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		optional := func(key string) *int {
+			if raw, ok := req.GetArguments()[key]; !ok || raw == nil {
+				return nil
+			}
+			n := mcp.ParseInt(req, key, -1) // -1 is rejected as invalid
+			return &n
+		}
+		vm, err := svc.UpdateResources(ctx, id, optional("cores"), optional("memory_gib"))
 		if err != nil {
 			return errResult(err)
 		}

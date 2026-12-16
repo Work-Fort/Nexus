@@ -392,11 +392,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if params.RootSize > 0 && params.RootSize < minRootSize {
 		return nil, fmt.Errorf("root_size minimum is 64M: %w", domain.ErrValidation)
 	}
-	if params.Cores < 0 {
-		return nil, fmt.Errorf("cores must be non-negative: %w", domain.ErrValidation)
-	}
-	if params.MemoryGiB < 0 {
-		return nil, fmt.Errorf("memory_gib must be non-negative: %w", domain.ErrValidation)
+	if err := validateResources(params.Cores, params.MemoryGiB); err != nil {
+		return nil, err
 	}
 	if params.IdleTimeoutSec < 0 {
 		return nil, fmt.Errorf("idle_timeout_sec must be non-negative: %w", domain.ErrValidation)
@@ -748,6 +745,11 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 	if vm.RootSize > 0 {
 		startOpts = append(startOpts, domain.WithRootSize(vm.RootSize))
 	}
+	// Start reuses the container's spec, so limits changed since it was built
+	// have to be passed, also when there is none any more.
+	startOpts = append(startOpts, domain.WithReplaceLimits(),
+		domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30),
+		domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	if vm.NetNSPath != "" {
 		startOpts = append(startOpts, domain.WithNetNS(vm.NetNSPath))
 	}
@@ -1427,6 +1429,81 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	vm.Image = newImage
 	log.Info("image updated", "id", vm.ID, "name", vm.Name, "image", newImage)
 	return s.visible(ctx, vm), nil
+}
+
+func validateResources(cores, memoryGiB int) error {
+	if cores < 0 {
+		return fmt.Errorf("cores must be non-negative: %w", domain.ErrValidation)
+	}
+	if memoryGiB < 0 {
+		return fmt.Errorf("memory_gib must be non-negative: %w", domain.ErrValidation)
+	}
+	return nil
+}
+
+// UpdateResources changes the CPU core and memory limits of a VM, which must be
+// stopped. nil leaves a limit as it is, and 0 removes it. The next start applies
+// them; everything else about the VM, its root filesystem included, stays.
+// It cancels a pending crash restart: the VM stays stopped until it is started.
+func (s *VMService) UpdateResources(ctx context.Context, ref string, cores, memoryGiB *int) (*domain.VM, error) {
+	if cores == nil && memoryGiB == nil {
+		return nil, fmt.Errorf("cores or memory_gib is required: %w", domain.ErrValidation)
+	}
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	if err != nil {
+		return nil, err
+	}
+	// Nothing may start the VM with the old limits while they are replaced.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if vm, err = s.storeResources(ctx, vm.ID, cores, memoryGiB); err != nil {
+		return nil, err
+	}
+	s.cancelRestart(vm.ID)
+	log.Info("resources updated", "id", vm.ID, "name", vm.Name, "cores", vm.Cores, "memory_gib", vm.MemoryGiB)
+	return s.visible(ctx, vm), nil
+}
+
+// storeResources checks and stores new limits for VM id, and returns the VM with
+// them. The caller holds the VM's lock.
+func (s *VMService) storeResources(ctx context.Context, id string, cores, memoryGiB *int) (*domain.VM, error) {
+	// Held across the check and the write so concurrent calls can't both pass.
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+
+	vm, err := s.store.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if vm.State == domain.VMStateRunning {
+		return nil, fmt.Errorf("vm must be stopped to update resources: %w", domain.ErrInvalidState)
+	}
+	if err := s.authorizePrivileged(ctx, vm.Owner, vm.Tags, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
+		return nil, err
+	}
+	newCores, newMemGiB := vm.Cores, vm.MemoryGiB
+	if cores != nil {
+		newCores = *cores
+	}
+	if memoryGiB != nil {
+		newMemGiB = *memoryGiB
+	}
+	if err := validateResources(newCores, newMemGiB); err != nil {
+		return nil, err
+	}
+	if p, pe := s.CallerPolicy(ctx); pe != nil {
+		if err := s.enforceResourceChange(ctx, pe, p, vm, newCores, newMemGiB); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.store.UpdateResources(ctx, vm.ID, newCores, newMemGiB); err != nil {
+		return nil, fmt.Errorf("store update resources: %w", err)
+	}
+	vm.Cores, vm.MemoryGiB = newCores, newMemGiB
+	return vm, nil
 }
 
 // ResetNetwork deletes the bridge and clears CNI state. Refuses if any VMs exist.

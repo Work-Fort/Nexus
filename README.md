@@ -311,10 +311,33 @@ test without Podman.
 | `DELETE` | `/v1/vms/{id}` | Delete a VM |
 | `POST` | `/v1/vms/{id}/start` | Start a VM |
 | `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
+| `PUT` | `/v1/vms/{id}/resources` | Change a stopped VM's cores and memory (see [Changing cores and memory](#changing-cores-and-memory)) |
 | `PUT` | `/v1/vms/{id}/restart-policy` | Set when a VM is restarted after it exited (see [Limiting restarts](#limiting-restarts)) |
 | `PUT` | `/v1/vms/{id}/health-check` | Set or remove a VM's health check (see [Health checks](#health-checks)) |
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
+
+### Changing cores and memory
+
+The CPU cores and memory of an existing VM can be changed while it is stopped:
+
+```bash
+nexus vm stop web
+nexus vm update-resources web --cores 4 --memory 8
+nexus vm start web                         # applies the new values
+```
+
+In the API it is `PUT /v1/vms/{id}/resources` with `cores`, `memory_gib` (in GiB)
+or both, and over MCP `vm_update_resources`. A value left out stays as it is, and
+0 removes the limit, as when creating a VM.
+
+- The VM keeps its ID, name, network address, drives, devices, environment and
+  root filesystem.
+- A running VM is refused with 409, also while it is draining. A pending restart
+  after a crash is cancelled: the VM stays stopped until it is started.
+- If a policy is active, a higher value must fit the limits of the VM's owner,
+  including those for VMs tagged `do-not-reap`. If the policy has no rule for the
+  owner's name, the caller's limits apply. A value can always be lowered.
 
 ### Stopping VMs
 
@@ -346,7 +369,7 @@ While a VM is being stopped, with or without `async`:
 
 - Stopping it again sends no second signal. An explicit `grace_sec` may shorten
   the remaining time but not extend it. A stop cannot be cancelled.
-- Start, image update and migration return 409. Delete goes ahead, giving the VM
+- Start, image and resource updates, and migration return 409. Delete goes ahead, giving the VM
   at most 10 more seconds. The reaper and the crash monitor leave it alone.
 - If the daemon restarts with `vm-detach-on-shutdown` set, or crashes, it
   carries on with the remaining time and sends no second signal. Without that
@@ -493,7 +516,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 
 | Capability | Actions limited by its scope |
 |------------|------------------------------|
-| `vm:launch` | create, import, clone, start, stop, env, image, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
+| `vm:launch` | create, import, clone, start, stop, env, image, cores and memory, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`) |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |

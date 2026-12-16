@@ -571,3 +571,34 @@ func TestStoreVMNestedContainers(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreUpdateResources(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"vm-a", "vm-b"} {
+		must(s.Create(ctx, &domain.VM{
+			ID: id, Name: id, Owner: "agent", State: domain.VMStateStopped, Image: "img", Runtime: "r", Cores: 2, MemoryGiB: 4,
+			RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+		}))
+	}
+	want, err := s.Get(ctx, "vm-a")
+	must(err)
+	for _, v := range [][2]int{{6, 12}, {0, 0}} {
+		must(s.UpdateResources(ctx, "vm-a", v[0], v[1]))
+		want.Cores, want.MemoryGiB = v[0], v[1]
+		got, err := s.Get(ctx, "vm-a")
+		must(err)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("after update to %v:\n got %+v\nwant %+v", v, got, want)
+		}
+	}
+	if other, err := s.Get(ctx, "vm-b"); err != nil || other.Cores != 2 || other.MemoryGiB != 4 {
+		t.Errorf("other VM = %+v, %v", other, err)
+	}
+}

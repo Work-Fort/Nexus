@@ -264,6 +264,17 @@ func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath 
 
 func (m *mockStore) UpdateImage(_ context.Context, _, _ string) error { return nil }
 
+func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryGiB int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Cores, vm.MemoryGiB = cores, memoryGiB
+	return nil
+}
+
 func (m *mockStore) UpdateEnv(_ context.Context, id string, env map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

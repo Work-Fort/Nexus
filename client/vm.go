@@ -454,6 +454,27 @@ func (c *Client) UpdateImage(ctx context.Context, ref, image string) (*VM, error
 	return decodeJSON[VM](resp)
 }
 
+// UpdateResources changes the CPU core and memory limits of a stopped VM. nil
+// leaves a limit as it is, and 0 removes it. The next start applies them.
+func (c *Client) UpdateResources(ctx context.Context, ref string, cores, memoryGiB *int) (*VM, error) {
+	body := map[string]int{}
+	if cores != nil {
+		body["cores"] = *cores
+	}
+	if memoryGiB != nil {
+		body["memory_gib"] = *memoryGiB
+	}
+	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/resources", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
+}
+
 // UpdateRestartPolicy updates the restart policy and strategy for a VM.
 func (c *Client) UpdateRestartPolicy(ctx context.Context, ref, policy, strategy string) (*VM, error) {
 	return c.UpdateRestartPolicyWithLimit(ctx, ref, policy, strategy, nil)
