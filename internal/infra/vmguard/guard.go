@@ -107,10 +107,20 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 			}
 		}
 	}
-	if access.All() && exec.All() && route.kind != routeTags {
+	privileged := c.Policy.VMGrantedAccess(c.Principal, auth.CapVMPrivileged)
+	creates := route.creates
+	if privileged.All() {
+		creates = createsNone
+	}
+	if access.All() {
+		if refusal := checkNewVM(r, creates); refusal != nil {
+			return nil, refusal
+		}
+	}
+	if access.All() && exec.All() && route.kind != routeTags && creates != createsFromVM {
 		return pass, nil
 	}
-	if route.kind == routeRemote {
+	if route.kind == routeRemote && !access.All() {
 		return nil, forbidden("your permission is limited by a vm_scope, so this request must be sent to the host it is for")
 	}
 
@@ -127,6 +137,12 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	if !exec.Allows(vm.Owner, vm.Tags) {
 		return nil, forbidden("a health check that runs a command needs vm:exec for that VM")
 	}
+	if creates == createsFromVM && vm.needsPrivileged() {
+		// A clone would belong to the peer, so a scope can't cover it.
+		if clone := route.kind == routeRemote; clone || !privileged.Allows(vm.Owner, vm.Tags) {
+			return nil, needsPrivilegedRefusal(clone)
+		}
+	}
 	if route.kind == routeTags {
 		if err := c.Policy.CheckTagChange(c.Principal, vm.Tags, tags); err != nil {
 			return nil, forbidden(err.Error())
@@ -142,9 +158,10 @@ type vmRecord struct {
 	Name  string   `json:"name"`
 	Owner string   `json:"owner"`
 	Tags  []string `json:"tags"`
+	vmSettings
 }
 
-// lookup reads a VM's owner and tags from its host.
+// lookup reads a VM's owner, tags and settings from its host.
 func lookup(ctx context.Context, peer Peer, ref string) (*vmRecord, error) {
 	if !plainSegment(ref) || ref == "events" {
 		return nil, errors.New("invalid VM reference")
@@ -250,14 +267,19 @@ func replaceBody(r *http.Request, v any) error {
 	if err != nil {
 		return err
 	}
-	r.Body = io.NopCloser(bytes.NewReader(out))
-	r.ContentLength = int64(len(out))
+	setBody(r, out)
+	return nil
+}
+
+// setBody makes raw, which is JSON, r's body.
+func setBody(r *http.Request, raw []byte) {
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	r.ContentLength = int64(len(raw))
 	r.TransferEncoding = nil
 	r.Header = r.Header.Clone()
 	r.Header.Set(contentTypeKey, "application/json")
 	r.Header.Del("Content-Length")
 	r.Header.Del("Content-Encoding")
-	return nil
 }
 
 // Rewrite applies the decision to the outgoing request.
