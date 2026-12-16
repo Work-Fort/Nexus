@@ -1210,8 +1210,23 @@ export interface DriveItem {
   name: string;
   size_bytes: number;
   mount_path: string;
+  /** Set only when the drive has exactly one attachment. */
   vm_id?: string;
+  read_only?: boolean;
+  /** Every VM the drive is attached to: any number read-only plus at most one writable. */
+  attachments?: DriveAttachmentItem[];
   created_at: string;
+}
+
+export interface DriveAttachmentItem {
+  vm_id: string;
+  read_only: boolean;
+}
+
+/** The drive's attachments, also from a daemon that only sends vm_id. */
+export function driveAttachments(d: DriveItem): DriveAttachmentItem[] {
+  if (d.attachments) return d.attachments;
+  return d.vm_id ? [{ vm_id: d.vm_id, read_only: Boolean(d.read_only) }] : [];
 }
 
 export interface FirewallRuleItem {
@@ -1394,9 +1409,17 @@ export const api = {
   createDrive: (req: { name: string; size: string; mount_path: string }) =>
     call<DriveItem>("POST", "/v1/drives", JSON.stringify(req)),
   deleteDrive: (id: string) => call<unknown>("DELETE", `/v1/drives/${encodeURIComponent(id)}`),
-  attachDrive: (id: string, vmId: string) =>
-    call<unknown>("POST", `/v1/drives/${encodeURIComponent(id)}/attach`, JSON.stringify({ vm_id: vmId })),
-  detachDrive: (id: string) => call<unknown>("POST", `/v1/drives/${encodeURIComponent(id)}/detach`),
+  attachDrive: (id: string, vmId: string, readOnly = false) =>
+    call<unknown>(
+      "POST",
+      `/v1/drives/${encodeURIComponent(id)}/attach`,
+      JSON.stringify(readOnly ? { vm_id: vmId, read_only: true } : { vm_id: vmId }),
+    ),
+  detachDrive: (id: string, vmId?: string) =>
+    call<unknown>(
+      "POST",
+      `/v1/drives/${encodeURIComponent(id)}/detach${vmId ? `?vm_id=${encodeURIComponent(vmId)}` : ""}`,
+    ),
   cloneDrive: (req: { source_volume_ref: string; name: string; mount_path?: string }) =>
     call<DriveItem>("POST", "/v1/drives/clone", JSON.stringify(req)),
   networks: () => call<VirtualNetworkItem[]>("GET", "/v1/networks"),
