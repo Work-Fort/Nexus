@@ -48,7 +48,7 @@ type ClusterDriveRecord struct {
 	Name      string `json:"name"`
 	SizeBytes uint64 `json:"size_bytes"`
 	MountPath string `json:"mount_path,omitempty"`
-	VMID      string `json:"vm_id,omitempty"`
+	VMID      string `json:"vm_id,omitempty"` // the writer, else one read-only VM
 	UpdatedAt int64  `json:"updated_at,omitempty"`
 }
 

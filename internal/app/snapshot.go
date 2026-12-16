@@ -333,15 +333,14 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 			return nil, fmt.Errorf("clone drive %s: %w", d.Name, err)
 		}
 		clonedDrives = append(clonedDrives, &domain.Drive{
-			ID:        nxid.New(),
-			NodeID:    s.nodeID(),
-			Owner:     owner,
-			Name:      newDriveName,
-			SizeBytes: d.SizeBytes,
-			MountPath: d.MountPath,
-			VMID:      newID,
-			ReadOnly:  d.ReadOnly,
-			CreatedAt: time.Now().UTC(),
+			ID:          nxid.New(),
+			NodeID:      s.nodeID(),
+			Owner:       owner,
+			Name:        newDriveName,
+			SizeBytes:   d.SizeBytes,
+			MountPath:   d.MountPath,
+			Attachments: []domain.DriveAttachment{{VMID: newID, ReadOnly: d.ReadOnlyFor(vm.ID)}},
+			CreatedAt:   time.Now().UTC(),
 		})
 		if err := s.storage.SetVolumeQuota(ctx, newDriveName, d.SizeBytes); err != nil {
 			removeVolumes()

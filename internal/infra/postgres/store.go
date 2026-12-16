@@ -366,14 +366,24 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 // --- domain.DriveStore ---
 
 func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
-	var vmID sql.NullString
-	if d.VMID != "" {
-		vmID = sql.NullString{String: d.VMID, Valid: true}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at, read_only) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, vmID, d.CreatedAt.UTC(), d.ReadOnly)
-	return err
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, d.CreatedAt.UTC()); err != nil {
+		return err
+	}
+	for _, a := range d.Attachments {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO drive_attachments (drive_id, vm_id, read_only) VALUES ($1,$2,$3)`,
+			d.ID, a.VMID, a.ReadOnly); err != nil {
+			return fmt.Errorf("attach drive to VM %s: %w", a.VMID, err)
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) GetDrive(ctx context.Context, id string) (*domain.Drive, error) {
@@ -389,52 +399,75 @@ func (s *Store) ResolveDrive(ctx context.Context, ref string) (*domain.Drive, er
 }
 
 func (s *Store) ListDrives(ctx context.Context) ([]*domain.Drive, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+driveCols+` FROM drives ORDER BY created_at DESC`)
+	return s.queryDrives(ctx, `SELECT `+driveCols+` FROM drives ORDER BY created_at DESC`)
+}
+
+// queryDrives runs a drive query and loads every result's attachments.
+func (s *Store) queryDrives(ctx context.Context, query string, args ...any) ([]*domain.Drive, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var drives []*domain.Drive
 	for rows.Next() {
 		d, err := scanDriveRow(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		drives = append(drives, d)
 	}
-	return drives, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, d := range drives {
+		if err := s.loadDriveAttachments(ctx, d); err != nil {
+			return nil, err
+		}
+	}
+	return drives, nil
+}
+
+func (s *Store) loadDriveAttachments(ctx context.Context, d *domain.Drive) error {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT vm_id, read_only FROM drive_attachments WHERE drive_id = $1 ORDER BY vm_id`, d.ID)
+	if err != nil {
+		return fmt.Errorf("load drive attachments: %w", err)
+	}
+	defer rows.Close()
+	d.Attachments = nil
+	for rows.Next() {
+		var a domain.DriveAttachment
+		if err := rows.Scan(&a.VMID, &a.ReadOnly); err != nil {
+			return fmt.Errorf("scan drive attachment: %w", err)
+		}
+		d.Attachments = append(d.Attachments, a)
+	}
+	return rows.Err()
 }
 
 func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string, readOnly bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = $1, read_only = $2 WHERE id = $3`, vmID, readOnly, driveID)
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO drive_attachments (drive_id, vm_id, read_only) VALUES ($1,$2,$3)`, driveID, vmID, readOnly)
 	return err
 }
 
-func (s *Store) DetachDrive(ctx context.Context, driveID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = NULL, read_only = FALSE WHERE id = $1`, driveID)
+func (s *Store) DetachDrive(ctx context.Context, driveID, vmID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM drive_attachments WHERE drive_id = $1 AND vm_id = $2`, driveID, vmID)
 	return err
 }
 
 func (s *Store) DetachAllDrives(ctx context.Context, vmID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE drives SET vm_id = NULL, read_only = FALSE WHERE vm_id = $1`, vmID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM drive_attachments WHERE vm_id = $1`, vmID)
 	return err
 }
 
 func (s *Store) GetDrivesByVM(ctx context.Context, vmID string) ([]*domain.Drive, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+driveCols+` FROM drives WHERE vm_id = $1 ORDER BY name`, vmID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var drives []*domain.Drive
-	for rows.Next() {
-		d, err := scanDriveRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		drives = append(drives, d)
-	}
-	return drives, rows.Err()
+	return s.queryDrives(ctx, `SELECT `+driveColsQualified+` FROM drives d
+		JOIN drive_attachments a ON a.drive_id = d.id WHERE a.vm_id = $1 ORDER BY d.name`, vmID)
 }
 
 func (s *Store) DeleteDrive(ctx context.Context, id string) error {
@@ -601,7 +634,9 @@ const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.
 	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason, v.stop_grace_sec, v.drain_deadline, v.stop_hold,
 	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as`
 
-const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at, read_only`
+const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at`
+
+const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -738,20 +773,21 @@ func (s *Store) scanDrive(ctx context.Context, query string, args ...any) (*doma
 		}
 		return nil, err
 	}
+	if err := s.loadDriveAttachments(ctx, d); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 
 func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var d domain.Drive
 	var sizeBytes int64
-	var vmID sql.NullString
 	var createdAt time.Time
 
-	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &vmID, &createdAt, &d.ReadOnly); err != nil {
+	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &createdAt); err != nil {
 		return nil, err
 	}
 	d.SizeBytes = uint64(sizeBytes)
-	d.VMID = vmID.String
 	d.CreatedAt = createdAt
 	return &d, nil
 }

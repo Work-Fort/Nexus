@@ -618,7 +618,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 
 	// drive_delete
 	s.AddTool(mcp.NewTool("drive_delete",
-		mcp.WithDescription("Delete a drive (must be detached). Usage: drive_delete(id: \"data\")"),
+		mcp.WithDescription("Delete a drive (must be detached from every VM). Usage: drive_delete(id: \"data\")"),
 		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
@@ -633,7 +633,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 
 	// drive_attach
 	s.AddTool(mcp.NewTool("drive_attach",
-		mcp.WithDescription("Attach a drive to a stopped VM. Usage: drive_attach(id: \"data\", vm_id: \"myvm\")"),
+		mcp.WithDescription("Attach a drive to a stopped VM. A drive may be attached read-only to any number of VMs plus writable to at most one. Usage: drive_attach(id: \"data\", vm_id: \"myvm\", read_only: true)"),
 		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
 		mcp.WithString("vm_id", mcp.Description("VM ID or name to attach to"), mcp.Required()),
 		mcp.WithBoolean("read_only", mcp.Description("Mount read-only for this attachment (default false)")),
@@ -655,14 +655,15 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 
 	// drive_detach
 	s.AddTool(mcp.NewTool("drive_detach",
-		mcp.WithDescription("Detach a drive from its VM. Usage: drive_detach(id: \"data\")"),
+		mcp.WithDescription("Detach a drive from a stopped VM; other VMs keep it. vm_id is required when the drive is attached to several VMs. Usage: drive_detach(id: \"data\", vm_id: \"myvm\")"),
 		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
+		mcp.WithString("vm_id", mcp.Description("VM ID or name to detach from (optional with one attachment)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
 			return errRes, nil
 		}
-		if err := svc.DetachDrive(ctx, id); err != nil {
+		if err := svc.DetachDriveFromVM(ctx, id, req.GetString("vm_id", "")); err != nil {
 			return errResult(err)
 		}
 		return mcp.NewToolResultText("detached"), nil

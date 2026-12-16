@@ -728,35 +728,46 @@ func (m *mockDriveStore) AttachDrive(_ context.Context, driveID, vmID string, re
 	if !ok {
 		return domain.ErrNotFound
 	}
-	d.VMID = vmID
-	d.ReadOnly = readOnly
+	for _, a := range d.Attachments {
+		if a.VMID == vmID || (!a.ReadOnly && !readOnly) {
+			return errors.New("attachment conflict")
+		}
+	}
+	d.Attachments = append(append([]domain.DriveAttachment(nil), d.Attachments...),
+		domain.DriveAttachment{VMID: vmID, ReadOnly: readOnly})
 	return nil
 }
 
-func (m *mockDriveStore) DetachDrive(_ context.Context, driveID string) error {
+func (m *mockDriveStore) DetachDrive(_ context.Context, driveID, vmID string) error {
 	d, ok := m.drives[driveID]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	d.VMID = ""
-	d.ReadOnly = false
+	d.Attachments = withoutAttachment(d.Attachments, vmID)
 	return nil
 }
 
 func (m *mockDriveStore) DetachAllDrives(_ context.Context, vmID string) error {
 	for _, d := range m.drives {
-		if d.VMID == vmID {
-			d.VMID = ""
-			d.ReadOnly = false
-		}
+		d.Attachments = withoutAttachment(d.Attachments, vmID)
 	}
 	return nil
+}
+
+func withoutAttachment(atts []domain.DriveAttachment, vmID string) []domain.DriveAttachment {
+	var out []domain.DriveAttachment
+	for _, a := range atts {
+		if a.VMID != vmID {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func (m *mockDriveStore) GetDrivesByVM(_ context.Context, vmID string) ([]*domain.Drive, error) {
 	var result []*domain.Drive
 	for _, d := range m.drives {
-		if d.VMID == vmID {
+		if _, ok := d.Attachment(vmID); ok {
 			result = append(result, d)
 		}
 	}
@@ -1509,8 +1520,8 @@ func TestAttachDetachDrive(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	got, _ := ds.GetDrive(context.Background(), d.ID)
-	if got.VMID != vm.ID {
-		t.Errorf("drive vm_id = %q, want %q", got.VMID, vm.ID)
+	if got.PrimaryVMID() != vm.ID {
+		t.Errorf("drive vm_id = %q, want %q", got.PrimaryVMID(), vm.ID)
 	}
 	// Container should be recreated
 	if _, ok := rt.containers[vm.ID]; !ok {
@@ -1528,8 +1539,8 @@ func TestAttachDetachDrive(t *testing.T) {
 		t.Fatalf("detach: %v", err)
 	}
 	got, _ = ds.GetDrive(context.Background(), d.ID)
-	if got.VMID != "" {
-		t.Errorf("drive vm_id = %q, want empty", got.VMID)
+	if got.PrimaryVMID() != "" {
+		t.Errorf("drive vm_id = %q, want empty", got.PrimaryVMID())
 	}
 }
 
@@ -1571,8 +1582,8 @@ func TestDeleteVMAutoDetachesDrives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get drive after vm delete: %v", err)
 	}
-	if got.VMID != "" {
-		t.Errorf("drive vm_id = %q, want empty after VM delete", got.VMID)
+	if got.PrimaryVMID() != "" {
+		t.Errorf("drive vm_id = %q, want empty after VM delete", got.PrimaryVMID())
 	}
 }
 
@@ -3259,8 +3270,8 @@ func TestVMService_PolicyTimeoutsAndReaper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected persistent drive preserved after reap, err=%v", err)
 	}
-	if gotDrive.VMID != "" {
-		t.Fatalf("expected persistent drive detached, still attached to %q", gotDrive.VMID)
+	if gotDrive.PrimaryVMID() != "" {
+		t.Fatalf("expected persistent drive detached, still attached to %q", gotDrive.PrimaryVMID())
 	}
 
 	// 3. MaxDurationSec reaps vmActive even with recent activity.
@@ -3638,8 +3649,8 @@ func TestDetachDrive_StopsLingeringTaskAndRollsBackOnError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetDrive: %v", err)
 	}
-	if gotDrive.VMID != vm.ID {
-		t.Fatalf("drive VMID after rollback = %q, want %q", gotDrive.VMID, vm.ID)
+	if gotDrive.PrimaryVMID() != vm.ID {
+		t.Fatalf("drive VMID after rollback = %q, want %q", gotDrive.PrimaryVMID(), vm.ID)
 	}
 }
 

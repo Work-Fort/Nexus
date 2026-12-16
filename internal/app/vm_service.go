@@ -1390,7 +1390,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 				mounts = append(mounts, domain.Mount{
 					HostPath:      s.storage.VolumePath(d.Name),
 					ContainerPath: d.MountPath,
-					ReadOnly:      d.ReadOnly,
+					ReadOnly:      d.ReadOnlyFor(vm.ID),
 				})
 			}
 			createOpts = append(createOpts, domain.WithMounts(mounts))
@@ -1643,8 +1643,8 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	if d.VMID != "" {
-		return fmt.Errorf("drive %q attached to VM %s: %w", d.Name, d.VMID, domain.ErrDriveAttached)
+	if d.Attached() {
+		return fmt.Errorf("drive %q attached to %s: %w", d.Name, describeAttachments(d), domain.ErrDriveAttached)
 	}
 
 	if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
@@ -1684,8 +1684,18 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	if err != nil {
 		return err
 	}
-	if d.VMID != "" {
-		return fmt.Errorf("drive already attached to VM %s: %w", d.VMID, domain.ErrDriveAttached)
+	if _, ok := d.Attachment(vm.ID); ok {
+		return fmt.Errorf("drive %q is already attached to VM %s: %w", d.Name, vm.Name, domain.ErrValidation)
+	}
+	if w, ok := d.Writer(); ok && !opts.ReadOnly {
+		return fmt.Errorf("drive %q is already attached writable to VM %s; attach it read-only or detach that VM first: %w",
+			d.Name, w.VMID, domain.ErrDriveAttached)
+	}
+	// Sharing an attached drive shows its data to this VM too.
+	for _, a := range d.Attachments {
+		if err := s.authorizeAttached(ctx, a.VMID, capDriveCreate); err != nil {
+			return err
+		}
 	}
 
 	if err := s.driveStore.AttachDrive(ctx, d.ID, vm.ID, opts.ReadOnly); err != nil {
@@ -1693,57 +1703,100 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
-		s.driveStore.DetachDrive(ctx, d.ID) //nolint:errcheck // best-effort rollback
+		s.driveStore.DetachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
-	d.VMID = vm.ID
-	d.ReadOnly = opts.ReadOnly
-	s.syncDrive(ctx, d)
+	s.syncDrive(ctx, s.reloadDrive(ctx, d))
 
 	log.Info("drive attached", "drive", d.Name, "vm", vm.Name, "read_only", opts.ReadOnly)
 	return nil
 }
 
-// DetachDrive detaches a drive from its VM, recreating the container
-// without the mount.
+// DetachDrive detaches a drive from its only VM, recreating the container
+// without the mount. A drive attached to several VMs needs
+// DetachDriveFromVM.
 func (s *VMService) DetachDrive(ctx context.Context, driveRef string) error {
+	return s.DetachDriveFromVM(ctx, driveRef, "")
+}
+
+// DetachDriveFromVM detaches a drive from one VM, recreating that VM's
+// container without the mount. Other VMs attached to the drive keep it
+// and may stay running. With vmRef empty the drive must have at most one
+// attachment. Detaching a drive that isn't attached to the VM is a no-op.
+func (s *VMService) DetachDriveFromVM(ctx context.Context, driveRef, vmRef string) error {
 	d, err := s.driveStore.ResolveDrive(ctx, driveRef)
 	if err != nil {
 		return err
 	}
-	if d.VMID == "" {
-		return nil // already detached, idempotent
-	}
 
-	if err := s.authorizeAttached(ctx, d.VMID, capDriveCreate); err != nil {
-		return err
+	var vm *domain.VM
+	if vmRef == "" {
+		switch len(d.Attachments) {
+		case 0:
+			return nil // already detached, idempotent
+		case 1:
+		default:
+			return fmt.Errorf("drive %q is attached to %d VMs; name the VM to detach it from: %w",
+				d.Name, len(d.Attachments), domain.ErrValidation)
+		}
+		vmID := d.Attachments[0].VMID
+		if err := s.authorizeAttached(ctx, vmID, capDriveCreate); err != nil {
+			return err
+		}
+		vm, err = s.store.Get(ctx, vmID)
+		if err != nil {
+			return err
+		}
+		if err := s.checkNotRunsAs(ctx, vm); err != nil {
+			return err
+		}
+	} else {
+		vm, err = s.resolveToChange(ctx, vmRef, capDriveCreate)
+		if err != nil {
+			return err
+		}
 	}
-	vm, err := s.store.Get(ctx, d.VMID)
-	if err != nil {
-		return err
-	}
-	if err := s.checkNotRunsAs(ctx, vm); err != nil {
-		return err
+	att, ok := d.Attachment(vm.ID)
+	if !ok {
+		return nil // not attached to this VM, idempotent
 	}
 	if vm.State == domain.VMStateRunning {
 		return fmt.Errorf("VM must be stopped to detach drives: %w", domain.ErrInvalidState)
 	}
 
-	wasReadOnly := d.ReadOnly
-	if err := s.driveStore.DetachDrive(ctx, d.ID); err != nil {
+	if err := s.driveStore.DetachDrive(ctx, d.ID, vm.ID); err != nil {
 		return fmt.Errorf("store detach: %w", err)
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
-		s.driveStore.AttachDrive(ctx, d.ID, vm.ID, wasReadOnly) //nolint:errcheck // best-effort rollback
+		s.driveStore.AttachDrive(ctx, d.ID, vm.ID, att.ReadOnly) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
-	d.VMID = ""
-	d.ReadOnly = false
+	d = s.reloadDrive(ctx, d)
 	s.syncDrive(ctx, d)
 
-	log.Info("drive detached", "drive", d.Name, "vm", vm.Name)
+	log.Info("drive detached", "drive", d.Name, "vm", vm.Name, "attachments", len(d.Attachments))
 	return nil
+}
+
+// reloadDrive re-reads d after its attachments changed, falling back to d.
+func (s *VMService) reloadDrive(ctx context.Context, d *domain.Drive) *domain.Drive {
+	if fresh, err := s.driveStore.GetDrive(ctx, d.ID); err == nil {
+		return fresh
+	}
+	return d
+}
+
+// describeAttachments names the VMs a drive is attached to, for errors.
+func describeAttachments(d *domain.Drive) string {
+	if len(d.Attachments) == 1 {
+		return "VM " + d.Attachments[0].VMID
+	}
+	ids := make([]string, len(d.Attachments))
+	for i, a := range d.Attachments {
+		ids[i] = a.VMID
+	}
+	return fmt.Sprintf("%d VMs (%s)", len(ids), strings.Join(ids, ", "))
 }
 
 // --- Device operations ---
@@ -1972,7 +2025,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 			mounts = append(mounts, domain.Mount{
 				HostPath:      s.storage.VolumePath(d.Name),
 				ContainerPath: d.MountPath,
-				ReadOnly:      d.ReadOnly,
+				ReadOnly:      d.ReadOnlyFor(vm.ID),
 			})
 		}
 	}

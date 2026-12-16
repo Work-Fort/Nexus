@@ -49,9 +49,9 @@ func TestAttachDriveReadOnly_MountLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: GetDrive: %v", step, err)
 		}
-		if got.VMID != vmID || got.ReadOnly != readOnly {
-			t.Fatalf("%s: drive = (vm %q, ro %v), want (vm %q, ro %v)",
-				step, got.VMID, got.ReadOnly, vmID, readOnly)
+		if got.PrimaryVMID() != vmID || got.ReadOnlyFor(vmID) != readOnly || len(got.Attachments) > 1 {
+			t.Fatalf("%s: drive attachments = %+v, want (vm %q, ro %v)",
+				step, got.Attachments, vmID, readOnly)
 		}
 	}
 
@@ -140,8 +140,8 @@ func TestCloneDrive_AttachedSource(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetDrive: %v", err)
 			}
-			if got.VMID != "" || got.ReadOnly {
-				t.Fatalf("clone = (vm %q, ro %v), want detached and writable", got.VMID, got.ReadOnly)
+			if got.Attached() {
+				t.Fatalf("clone attachments = %+v, want detached", got.Attachments)
 			}
 		})
 	}
@@ -184,7 +184,7 @@ func TestExportImport_PreservesReadOnlyDrive(t *testing.T) {
 		t.Fatalf("ImportVM: %v", err)
 	}
 	drives, err := driveStore.GetDrivesByVM(ctx, result.VM.ID)
-	if err != nil || len(drives) != 1 || !drives[0].ReadOnly {
+	if err != nil || len(drives) != 1 || !drives[0].ReadOnlyFor(result.VM.ID) {
 		t.Fatalf("imported drives = (%+v, %v), want one read-only drive", drives, err)
 	}
 	if len(rt.lastMounts) != 1 || !rt.lastMounts[0].ReadOnly {

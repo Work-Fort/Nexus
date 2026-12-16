@@ -182,7 +182,7 @@ func (s *VMService) exportVM(ctx context.Context, ref string, includeDevices, ke
 				Name:      d.Name,
 				Size:      bytesize.Format(d.SizeBytes),
 				MountPath: d.MountPath,
-				ReadOnly:  d.ReadOnly,
+				ReadOnly:  d.ReadOnlyFor(vm.ID),
 			})
 		}
 	}
@@ -526,15 +526,14 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		}
 		for _, d := range manifest.Drives {
 			drive := &domain.Drive{
-				ID:        nxid.New(),
-				NodeID:    s.nodeID(),
-				Owner:     owner,
-				Name:      d.Name,
-				SizeBytes: driveSizes[d.Name],
-				MountPath: d.MountPath,
-				VMID:      vm.ID,
-				ReadOnly:  d.ReadOnly,
-				CreatedAt: time.Now().UTC(),
+				ID:          nxid.New(),
+				NodeID:      s.nodeID(),
+				Owner:       owner,
+				Name:        d.Name,
+				SizeBytes:   driveSizes[d.Name],
+				MountPath:   d.MountPath,
+				Attachments: []domain.DriveAttachment{{VMID: vm.ID, ReadOnly: d.ReadOnly}},
+				CreatedAt:   time.Now().UTC(),
 			}
 			if err := s.driveStore.CreateDrive(ctx, drive); err != nil {
 				removeRecords()
@@ -592,7 +591,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			mounts = append(mounts, domain.Mount{
 				HostPath:      s.storage.VolumePath(d.Name),
 				ContainerPath: d.MountPath,
-				ReadOnly:      d.ReadOnly,
+				ReadOnly:      d.ReadOnlyFor(vm.ID),
 			})
 		}
 		if len(mounts) > 0 {

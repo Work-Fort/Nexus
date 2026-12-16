@@ -87,9 +87,9 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if err != nil {
 		return nil, err // store wraps with ErrNotFound
 	}
-	if src.VMID != "" {
-		// Cloning reads the VM's data.
-		if err := s.authorizeAttached(ctx, src.VMID, capDriveCreate); err != nil {
+	// Cloning reads the data of every VM the drive is attached to.
+	for _, a := range src.Attachments {
+		if err := s.authorizeAttached(ctx, a.VMID, capDriveCreate); err != nil {
 			return nil, err
 		}
 	}
@@ -175,25 +175,27 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	return d, nil
 }
 
-// checkCloneSource reports whether src may be cloned given its attachment.
+// checkCloneSource reports whether src may be cloned given its attachments.
+// Only a writable attachment matters: read-only VMs can't change the data.
 func (s *VMService) checkCloneSource(ctx context.Context, src *domain.Drive, allowLive bool) error {
-	if src.VMID == "" || src.ReadOnly || allowLive {
+	w, ok := src.Writer()
+	if !ok || allowLive {
 		return nil
 	}
-	vm, err := s.store.Get(ctx, src.VMID)
+	vm, err := s.store.Get(ctx, w.VMID)
 	if errors.Is(err, domain.ErrNotFound) {
 		// The attachment points at an unknown VM, so its state can't be checked.
 		return fmt.Errorf("source drive %q is attached to unknown VM %s (set allow_live to clone it anyway): %w",
-			src.Name, src.VMID, domain.ErrInvalidState)
+			src.Name, w.VMID, domain.ErrInvalidState)
 	}
 	if err != nil {
-		return fmt.Errorf("get VM %s of source drive %q: %w", src.VMID, src.Name, err)
+		return fmt.Errorf("get VM %s of source drive %q: %w", w.VMID, src.Name, err)
 	}
 	if vm.State != domain.VMStateRunning {
 		return nil
 	}
 	return fmt.Errorf("source drive %q is attached read-write to running VM %s (set allow_live for a crash-consistent clone): %w",
-		src.Name, src.VMID, domain.ErrInvalidState)
+		src.Name, w.VMID, domain.ErrInvalidState)
 }
 
 // generateEphemeralSnapName builds an intermediate snapshot name that

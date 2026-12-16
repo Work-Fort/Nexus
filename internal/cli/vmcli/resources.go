@@ -33,11 +33,8 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 				w := newTabWriter()
 				fmt.Fprintln(w, "ID\tNAME\tSIZE\tMOUNT_PATH\tVM\tMODE")
 				for _, d := range drives {
-					vmID := ""
-					if d.VMID != nil {
-						vmID = *d.VMID
-					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vmID, driveMode(d))
+					vms, modes := driveAttachmentColumns(d)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vms, modes)
 				}
 				flushTabWriter(w)
 				return nil
@@ -57,11 +54,8 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 				}
 				w := newTabWriter()
 				fmt.Fprintf(w, "ID:\t%s\nName:\t%s\nSize:\t%s\nMount Path:\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath)
-				vmID := ""
-				if d.VMID != nil {
-					vmID = *d.VMID
-				}
-				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nCreated:\t%s\n", vmID, driveMode(*d), d.CreatedAt)
+				vms, modes := driveAttachmentColumns(*d)
+				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nCreated:\t%s\n", vms, modes, d.CreatedAt)
 				flushTabWriter(w)
 				return nil
 			},
@@ -81,32 +75,48 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		},
 		newDriveAttachCmd(rt),
 		newDriveCloneCmd(rt),
-		&cobra.Command{
-			Use:   "detach <id>",
-			Short: "Detach a drive from its VM",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				if err := rt.client().DetachDrive(cmd.Context(), args[0]); err != nil {
-					return err
-				}
-				fmt.Println("Detached")
-				return nil
-			},
-		},
+		newDriveDetachCmd(rt),
 	)
 	return cmd
 }
 
-// driveMode describes a drive's current mount mode; empty when detached.
-func driveMode(d client.Drive) string {
-	switch {
-	case d.VMID == nil:
-		return ""
-	case d.ReadOnly:
-		return "ro"
-	default:
-		return "rw"
+func newDriveDetachCmd(rt *Runtime) *cobra.Command {
+	var vmRef string
+	cmd := &cobra.Command{
+		Use:   "detach <id>",
+		Short: "Detach a drive from a VM",
+		Long: "Detach a drive from a stopped VM. A drive attached to several VMs\n" +
+			"needs --vm to say which one; the other VMs keep it.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rt.client().DetachDriveFromVM(cmd.Context(), args[0], vmRef); err != nil {
+				return err
+			}
+			fmt.Println("Detached")
+			return nil
+		},
 	}
+	cmd.Flags().StringVar(&vmRef, "vm", "", "VM (ID or name) to detach from; required when the drive is attached to several VMs")
+	return cmd
+}
+
+// driveAttachmentColumns lists a drive's attached VMs and their mount modes
+// ("ro" or "rw"), comma-separated in the same order; empty when detached.
+func driveAttachmentColumns(d client.Drive) (vms, modes string) {
+	atts := d.Attachments
+	if len(atts) == 0 && d.VMID != nil { // older daemon
+		atts = []client.DriveAttachment{{VMID: *d.VMID, ReadOnly: d.ReadOnly}}
+	}
+	ids := make([]string, len(atts))
+	ms := make([]string, len(atts))
+	for i, a := range atts {
+		ids[i] = a.VMID
+		ms[i] = "rw"
+		if a.ReadOnly {
+			ms[i] = "ro"
+		}
+	}
+	return strings.Join(ids, ","), strings.Join(ms, ",")
 }
 
 func newDeviceCmd(rt *Runtime) *cobra.Command {

@@ -71,7 +71,7 @@ func (s *raftClusterSyncer) SyncDrive(ctx context.Context, d *domain.Drive) erro
 		Name:      d.Name,
 		SizeBytes: d.SizeBytes,
 		MountPath: d.MountPath,
-		VMID:      d.VMID,
+		VMID:      d.PrimaryVMID(),
 	})
 	if err != nil {
 		return err
