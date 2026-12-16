@@ -31,6 +31,7 @@ type VMStore interface {
 	// UpdateResources sets the CPU core and memory limits; 0 = none.
 	UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error
 	UpdateStopGrace(ctx context.Context, id string, graceSec int) error
+	UpdateRunsAs(ctx context.Context, id, runsAs string) error
 	// SetDrain stores the drain deadline (nil = not draining) and the stop
 	// hold in one update.
 	SetDrain(ctx context.Context, id string, deadline *time.Time, hold bool) error

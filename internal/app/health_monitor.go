@@ -475,7 +475,7 @@ func (s *VMService) UpdateHealthCheck(ctx context.Context, ref string, check *do
 			return nil, err
 		}
 	}
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}

@@ -39,23 +39,26 @@ type ExportManifest struct {
 }
 
 type ManifestVM struct {
-	Name             string              `json:"name"`
-	Tags             []string            `json:"tags,omitempty"`
-	Image            string              `json:"image"`
-	Runtime          string              `json:"runtime"`
-	RootSize         string              `json:"root_size,omitempty"`
-	Shell            string              `json:"shell,omitempty"`
-	Init             bool                `json:"init,omitempty"`
-	NestedContainers bool                `json:"nested_containers,omitempty"`
-	NetworkID        string              `json:"network_id,omitempty"`
-	Env              map[string]string   `json:"env,omitempty"`
-	Shares           []string            `json:"shares,omitempty"`
-	RestartPolicy    string              `json:"restart_policy,omitempty"`
-	RestartStrategy  string              `json:"restart_strategy,omitempty"`
-	StopGraceSec     int                 `json:"stop_grace_sec,omitempty"`
-	RestartMaxTries  int                 `json:"restart_max_tries,omitempty"`
-	HealthCheck      *domain.HealthCheck `json:"health_check,omitempty"`
-	DNS              *ManifestDNS        `json:"dns,omitempty"`
+	Name             string            `json:"name"`
+	Tags             []string          `json:"tags,omitempty"`
+	Image            string            `json:"image"`
+	Runtime          string            `json:"runtime"`
+	RootSize         string            `json:"root_size,omitempty"`
+	Shell            string            `json:"shell,omitempty"`
+	Init             bool              `json:"init,omitempty"`
+	NestedContainers bool              `json:"nested_containers,omitempty"`
+	NetworkID        string            `json:"network_id,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	Shares           []string          `json:"shares,omitempty"`
+	RestartPolicy    string            `json:"restart_policy,omitempty"`
+	RestartStrategy  string            `json:"restart_strategy,omitempty"`
+	StopGraceSec     int               `json:"stop_grace_sec,omitempty"`
+	// RunsAs is only written when a VM is migrated, and only taken from a
+	// cluster peer or the local host: another identity may run in an import.
+	RunsAs          string              `json:"runs_as,omitempty"`
+	RestartMaxTries int                 `json:"restart_max_tries,omitempty"`
+	HealthCheck     *domain.HealthCheck `json:"health_check,omitempty"`
+	DNS             *ManifestDNS        `json:"dns,omitempty"`
 }
 
 type ManifestDNS struct {
@@ -102,12 +105,21 @@ func (m *ExportManifest) Validate() error {
 	if err := domain.ValidateRestartMaxTries(m.VM.RestartMaxTries); err != nil {
 		return err
 	}
+	if err := domain.ValidateRunsAs(m.VM.RunsAs); err != nil {
+		return err
+	}
 	return domain.ValidateStopGraceSec(m.VM.StopGraceSec)
 }
 
 // ExportVM writes a tar.zst archive of the stopped VM and its drives to w.
 // If includeDevices is true, device mappings are included in the manifest.
 func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices bool, w io.Writer) error {
+	return s.exportVM(ctx, ref, includeDevices, false, w)
+}
+
+// exportVM is ExportVM. keepRunsAs writes the VM's runs_as into the archive,
+// for a migration, which must keep it.
+func (s *VMService) exportVM(ctx context.Context, ref string, includeDevices, keepRunsAs bool, w io.Writer) error {
 	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
@@ -139,6 +151,9 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 			RestartMaxTries:  vm.RestartMaxTries,
 			HealthCheck:      vm.HealthCheck,
 		},
+	}
+	if keepRunsAs {
+		manifest.VM.RunsAs = vm.RunsAs
 	}
 	if vm.NestedContainers {
 		manifest.Version, manifest.MinVersion = 0, manifestMinVersion
@@ -459,6 +474,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		RestartStrategy:  restartStrategy,
 		StopGraceSec:     manifest.VM.StopGraceSec,
 		RestartMaxTries:  manifest.VM.RestartMaxTries,
+		RunsAs:           importedRunsAs(principal, remote, manifest.VM.RunsAs),
 		HealthCheck:      manifest.VM.HealthCheck,
 		CreatedAt:        time.Now().UTC(),
 	}
@@ -697,4 +713,13 @@ func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, 
 		warnings = append(warnings, msg)
 	}
 	return present, warnings, nil
+}
+
+// importedRunsAs is the runs_as an import keeps: only one that a migration sent,
+// which comes from a cluster peer (or the local host).
+func importedRunsAs(p auth.Principal, remote bool, runsAs string) string {
+	if remote && !auth.RunsAsExempt(p) {
+		return ""
+	}
+	return runsAs
 }

@@ -62,7 +62,8 @@ func TestPeerProxyAppliesVMScope(t *testing.T) {
 		{"scoped", "GET", "/v1/vms/out/console", 403, ""},
 		{"scoped", "POST", "/v1/vms", 403, ""},
 		{"scoped", "POST", "/v1/jobs", 200, "POST /v1/jobs"},
-		{"launcher", "POST", "/v1/vms/out/stop", 200, "POST /v1/vms/out/stop"},
+		// The VM is read for runs_as, so the request names the checked VM.
+		{"launcher", "POST", "/v1/vms/out/stop", 200, "POST /v1/vms/id-out/stop"},
 		{"launcher", "GET", "/v1/vms/out/console", 403, ""},
 		{"full", "GET", "/v1/vms/out/console", 200, "GET /v1/vms/out/console"},
 		{"reader", "GET", "/v1/vms/in/logs", 403, ""},

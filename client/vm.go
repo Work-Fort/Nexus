@@ -70,6 +70,7 @@ type VM struct {
 	MaxDurationSec   int               `json:"max_duration_sec,omitempty"`
 	StoppedTTLSec    int               `json:"stopped_ttl_sec,omitempty"`
 	StopGraceSec     int               `json:"stop_grace_sec,omitempty"`
+	RunsAs           string            `json:"runs_as,omitempty"`
 	Draining         bool              `json:"draining,omitempty"`
 	DrainDeadline    *string           `json:"drain_deadline,omitempty"`
 	LastExitCode     *int              `json:"last_exit_code,omitempty"`
@@ -109,6 +110,7 @@ type CreateVMParams struct {
 	MaxDurationSec   int               `json:"max_duration_sec,omitempty"`
 	StoppedTTLSec    int               `json:"stopped_ttl_sec,omitempty"`
 	StopGraceSec     int               `json:"stop_grace_sec,omitempty"`
+	RunsAs           string            `json:"runs_as,omitempty"`
 	RestartPolicy    string            `json:"restart_policy,omitempty"`
 	RestartStrategy  string            `json:"restart_strategy,omitempty"`
 	RestartMaxTries  int               `json:"restart_max_tries,omitempty"`
@@ -241,6 +243,20 @@ func (c *Client) StopVMWithOptions(ctx context.Context, ref string, opts StopVMO
 // before it is killed; 0 restores the default.
 func (c *Client) UpdateStopGrace(ctx context.Context, ref string, graceSec int) (*VM, error) {
 	resp, err := c.patch(ctx, "/v1/vms/"+url.PathEscape(ref), map[string]int{"stop_grace_sec": graceSec})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
+}
+
+// UpdateRunsAs sets the identity that runs inside a VM, which may then not
+// stop, change or delete it; empty clears it.
+func (c *Client) UpdateRunsAs(ctx context.Context, ref, runsAs string) (*VM, error) {
+	resp, err := c.patch(ctx, "/v1/vms/"+url.PathEscape(ref), map[string]string{"runs_as": runsAs})
 	if err != nil {
 		return nil, err
 	}

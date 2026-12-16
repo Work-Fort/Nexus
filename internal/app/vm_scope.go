@@ -66,6 +66,38 @@ func (s *VMService) resolveFor(ctx context.Context, ref string, caps ...string) 
 	return vm, nil
 }
 
+// resolveToChange is resolveFor for an action that stops, changes or deletes
+// the VM, which the identity that runs in it may not do.
+func (s *VMService) resolveToChange(ctx context.Context, ref string, caps ...string) (*domain.VM, error) {
+	vm, err := s.resolveFor(ctx, ref, caps...)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkNotRunsAs(ctx, vm); err != nil {
+		return nil, err
+	}
+	return vm, nil
+}
+
+// checkNotRunsAs refuses when the caller is the identity that runs in vm, so a
+// mistake can't leave it without the VM it runs in. It applies to every remote
+// identity, whatever the policy grants, but not to the steps of an action that
+// was already checked, the daemon's own actions, the local host or cluster
+// peers.
+func (s *VMService) checkNotRunsAs(ctx context.Context, vm *domain.VM) error {
+	if vm == nil || vm.RunsAs == "" || ctx.Value(authorizedKey{}) != nil {
+		return nil
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && auth.RunsIn(p, vm.RunsAs) {
+		return errRunsIn(vm)
+	}
+	return nil
+}
+
+func errRunsIn(vm *domain.VM) error {
+	return fmt.Errorf("%q runs in VM %s, so it may not stop, change or delete it; another identity has to do that: %w", vm.RunsAs, vm.Name, domain.ErrForbidden)
+}
+
 // authorizeAttached checks that the caller may act on the VM a drive or device
 // is attached to. A VM that can't be read is out of scope.
 func (s *VMService) authorizeAttached(ctx context.Context, vmID string, caps ...string) error {

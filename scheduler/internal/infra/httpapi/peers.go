@@ -200,8 +200,13 @@ func vmPass(ctx context.Context) *vmguard.Pass {
 // take the request as this daemon's own.
 func (p *peerProxy) authorizeVM(r *http.Request, rest string) (*vmguard.Pass, *vmguard.Refusal) {
 	principal, ok := auth.PrincipalFromContext(r.Context())
-	if !ok || p.policy == nil {
+	if !ok {
 		return nil, nil
+	}
+	// Without a policy, the identity that runs in a VM is still refused.
+	var policy *auth.PolicyEngine
+	if p.policy != nil {
+		policy = p.policy()
 	}
 	var peerURL string
 	for _, peer := range p.order {
@@ -210,6 +215,6 @@ func (p *peerProxy) authorizeVM(r *http.Request, rest string) (*vmguard.Pass, *v
 		}
 	}
 	return vmguard.Authorize(r,
-		vmguard.Caller{Principal: principal, Policy: p.policy(), PathUnchecked: true},
+		vmguard.Caller{Principal: principal, Policy: policy, PathUnchecked: true},
 		vmguard.Peer{URL: peerURL, Transport: p.healthTransport, Self: p.own}, "/"+rest)
 }

@@ -44,6 +44,7 @@ type CreateVMInput struct {
 		MaxDurationSec   int                 `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
 		StoppedTTLSec    int                 `json:"stopped_ttl_sec,omitempty" doc:"Delete the VM this many seconds after it stops (0 = policy/daemon default for reaped VMs, else kept)"`
 		StopGraceSec     int                 `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal before it is killed (0 = 10, max 3600)"`
+		RunsAs           string              `json:"runs_as,omitempty" doc:"Identity that runs inside the VM. It may not stop, change or delete the VM; another identity has to. Empty = not set"`
 		RestartPolicy    string              `json:"restart_policy,omitempty" doc:"Restart policy (none, on-boot, always)" default:"none"`
 		RestartStrategy  string              `json:"restart_strategy,omitempty" doc:"Restart strategy (immediate, backoff, fixed)" default:"backoff"`
 		RestartMaxTries  int                 `json:"restart_max_tries,omitempty" doc:"Under restart policy always, give up after this many tries in a row to restart the VM (0 = never)"`
@@ -80,6 +81,7 @@ type PatchVMInput struct {
 		RootSize     string  `json:"root_size,omitempty" doc:"New root size (must be larger than current)"`
 		Shell        *string `json:"shell,omitempty" doc:"Default shell for console sessions"`
 		StopGraceSec *int    `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal before it is killed (0 = 10, max 3600)"`
+		RunsAs       *string `json:"runs_as,omitempty" doc:"Identity that runs inside the VM, which may then not stop, change or delete it; empty clears it. Applies at once, also to a running VM. That identity can't change it"`
 	}
 }
 
@@ -326,6 +328,7 @@ type vmResponse struct {
 	MaxDurationSec   int                 `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
 	StoppedTTLSec    int                 `json:"stopped_ttl_sec,omitempty" doc:"Seconds a stopped VM is kept before it is deleted"`
 	StopGraceSec     int                 `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal (absent = 10)"`
+	RunsAs           string              `json:"runs_as,omitempty" doc:"Identity that runs inside the VM, which may not stop, change or delete it"`
 	Draining         bool                `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
 	DrainDeadline    *string             `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
 	LastExitCode     *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
@@ -462,6 +465,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		MaxDurationSec: vm.MaxDurationSec,
 		StoppedTTLSec:  vm.StoppedTTLSec,
 		StopGraceSec:   vm.StopGraceSec,
+		RunsAs:         vm.RunsAs,
 		Draining:       vm.Draining(),
 		LastExitCode:   vm.LastExitCode,
 		ExitReason:     vm.ExitReason,
@@ -737,6 +741,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			IdleTimeoutSec:   input.Body.IdleTimeoutSec,
 			StoppedTTLSec:    input.Body.StoppedTTLSec,
 			StopGraceSec:     input.Body.StopGraceSec,
+			RunsAs:           input.Body.RunsAs,
 			MaxDurationSec:   input.Body.MaxDurationSec,
 			RestartPolicy:    domain.RestartPolicy(input.Body.RestartPolicy),
 			RestartStrategy:  domain.RestartStrategy(input.Body.RestartStrategy),
@@ -878,6 +883,11 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Update VM settings",
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *PatchVMInput) (*VMOutput, error) {
+		if input.Body.RunsAs != nil {
+			if err := domain.ValidateRunsAs(*input.Body.RunsAs); err != nil {
+				return nil, mapDomainError(err)
+			}
+		}
 		if input.Body.StopGraceSec != nil {
 			// First, so an invalid value changes nothing.
 			if _, err := svc.UpdateStopGrace(ctx, input.ID, *input.Body.StopGraceSec); err != nil {
@@ -895,6 +905,12 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		}
 		if input.Body.Shell != nil {
 			if _, err := svc.UpdateShell(ctx, input.ID, *input.Body.Shell); err != nil {
+				return nil, mapDomainError(err)
+			}
+		}
+		// Last, so the other settings are not refused once it names the caller.
+		if input.Body.RunsAs != nil {
+			if _, err := svc.UpdateRunsAs(ctx, input.ID, *input.Body.RunsAs); err != nil {
 				return nil, mapDomainError(err)
 			}
 		}

@@ -45,7 +45,7 @@ func (s *VMService) peerTransportState() (*transport.EndpointPool, *http.Client)
 // optionally restarts at destination, and deletes the source copy. On failure it best-effort
 // restarts the source VM when it was originally running.
 func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL string, start bool) (*domain.MigratedWorkload, error) {
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	}
 
 	var archive bytes.Buffer
-	if err := s.ExportVM(ctx, vm.ID, false, &archive); err != nil {
+	if err := s.exportVM(ctx, vm.ID, false, true, &archive); err != nil {
 		restoreOnError()
 		return nil, fmt.Errorf("export VM for migration: %w", err)
 	}

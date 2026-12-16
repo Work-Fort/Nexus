@@ -407,6 +407,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateStopGraceSec(params.StopGraceSec); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateRunsAs(params.RunsAs); err != nil {
+		return nil, err
+	}
 	if err := domain.ValidateRestartMaxTries(params.RestartMaxTries); err != nil {
 		return nil, err
 	}
@@ -486,6 +489,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		MaxDurationSec:   maxDurationSec,
 		StoppedTTLSec:    stoppedTTLSec,
 		StopGraceSec:     params.StopGraceSec,
+		RunsAs:           params.RunsAs,
 		Shell:            params.Shell,
 		RestartPolicy:    params.RestartPolicy,
 		RestartStrategy:  params.RestartStrategy,
@@ -648,7 +652,7 @@ func (s *VMService) ListVMs(ctx context.Context, filter domain.VMFilter) ([]*dom
 // cancels a pending restart and forgets the automatic restarts so far; a failed
 // one leaves a pending restart to try again.
 func (s *VMService) StartVM(ctx context.Context, ref string) error {
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -879,7 +883,7 @@ func (s *VMService) refreshNetworkForStart(ctx context.Context, vm *domain.VM) e
 // It overrides a stop in progress, and allows at most the default grace period
 // however long the VM's own is.
 func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
-	vm, err := s.resolveFor(ctx, ref, capVMDelete)
+	vm, err := s.resolveToChange(ctx, ref, capVMDelete)
 	if err != nil {
 		return err
 	}
@@ -1047,7 +1051,7 @@ func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int6
 	s.expandMu.Lock()
 	defer s.expandMu.Unlock()
 
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -1091,7 +1095,7 @@ func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int6
 
 // UpdateShell sets the default shell for console sessions.
 func (s *VMService) UpdateShell(ctx context.Context, ref, shell string) (*domain.VM, error) {
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1123,7 +1127,7 @@ func (s *VMService) UpdateRestartPolicyWithLimit(ctx context.Context, ref string
 		return nil, fmt.Errorf("invalid restart_strategy %q: %w", strategy, domain.ErrValidation)
 	}
 
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1160,7 +1164,7 @@ func (s *VMService) UpdateEnv(ctx context.Context, ref string, env map[string]st
 	}
 	s.envMu.Lock()
 	defer s.envMu.Unlock()
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1190,7 +1194,7 @@ func (s *VMService) PatchEnv(ctx context.Context, ref string, set map[string]str
 	// Serialize read-modify-write so concurrent patches can't drop each other's keys.
 	s.envMu.Lock()
 	defer s.envMu.Unlock()
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1247,7 +1251,7 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
 
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1302,7 +1306,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		return nil, fmt.Errorf("image is required: %w", domain.ErrValidation)
 	}
 
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1483,7 +1487,7 @@ func (s *VMService) UpdateResources(ctx context.Context, ref string, cores, memo
 	if cores == nil && memoryGiB == nil {
 		return nil, fmt.Errorf("cores or memory_gib is required: %w", domain.ErrValidation)
 	}
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1668,7 +1672,7 @@ type AttachDriveOptions struct {
 
 // AttachDriveWithOptions is AttachDrive with per-attachment settings.
 func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef string, opts AttachDriveOptions) error {
-	vm, err := s.resolveFor(ctx, vmRef, capDriveCreate)
+	vm, err := s.resolveToChange(ctx, vmRef, capDriveCreate)
 	if err != nil {
 		return err
 	}
@@ -1716,6 +1720,9 @@ func (s *VMService) DetachDrive(ctx context.Context, driveRef string) error {
 	}
 	vm, err := s.store.Get(ctx, d.VMID)
 	if err != nil {
+		return err
+	}
+	if err := s.checkNotRunsAs(ctx, vm); err != nil {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
@@ -1835,7 +1842,7 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	if s.deviceStore == nil {
 		return fmt.Errorf("devices not enabled: %w", domain.ErrValidation)
 	}
-	vm, err := s.resolveFor(ctx, vmRef, capDeviceAttach)
+	vm, err := s.resolveToChange(ctx, vmRef, capDeviceAttach)
 	if err != nil {
 		return err
 	}
@@ -1892,6 +1899,9 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 	}
 	vm, err := s.store.Get(ctx, d.VMID)
 	if err != nil {
+		return err
+	}
+	if err := s.checkNotRunsAs(ctx, vm); err != nil {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
@@ -2074,7 +2084,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 // SyncShell detects the root user's default shell from inside a running VM
 // and persists it to the shell field. Returns the updated VM.
 func (s *VMService) SyncShell(ctx context.Context, ref string) (*domain.VM, error) {
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -2230,7 +2240,7 @@ func (s *VMService) DeleteTemplate(ctx context.Context, ref string) error {
 
 // UpdateScriptOverride sets or clears a per-VM init script override.
 func (s *VMService) UpdateScriptOverride(ctx context.Context, ref, script string) (*domain.VM, error) {
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}

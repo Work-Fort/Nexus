@@ -307,7 +307,7 @@ test without Podman.
 | `POST` | `/v1/vms` | Create a VM |
 | `GET` | `/v1/vms` | List VMs (optional `?role=agent\|service`) |
 | `GET` | `/v1/vms/{id}` | Get a VM |
-| `PATCH` | `/v1/vms/{id}` | Update a VM's root size, shell or `stop_grace_sec` |
+| `PATCH` | `/v1/vms/{id}` | Update a VM's root size, shell, `stop_grace_sec` or `runs_as` |
 | `DELETE` | `/v1/vms/{id}` | Delete a VM |
 | `POST` | `/v1/vms/{id}/start` | Start a VM |
 | `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
@@ -609,6 +609,35 @@ Hosts trust each other's forwarded requests, so scopes don't limit cluster peers
   own host it also ends when the VM leaves the caller's scope.
 - A migrated VM has no owner on its new host, so `"owner": "self"` no longer
   covers it. Use a tag for VMs that migrate.
+
+#### The identity that runs in a VM
+
+A VM's optional `runs_as` names the identity that runs inside it, such as an
+agent. That identity may not stop, change or delete the VM, so a mistake can't
+leave it offline: another identity has to do it. Nexus answers 403.
+
+| Refused | Still allowed |
+|---|---|
+| stop, start, delete, migrate | read, logs, metrics |
+| image, cores and memory, root size, environment, shell | exec and console |
+| attach or detach drives and devices, restore or delete a snapshot | heartbeat |
+| tags, restart policy, stop grace period, health check, `runs_as` itself | take a snapshot, clone, export |
+
+- It applies to every identity, also with `*`, `node:admin` or an `acls` rule,
+  and also without a policy. The authenticated identity is compared, exactly.
+- The local host and cluster peers are exempt, as for `vm_scope`, and the host
+  that receives a request checks it before forwarding it. The daemon's own
+  restarts and the reaper are not affected.
+- Set it on create (`runs_as`, `--runs-as`) or later with `PATCH`, which works on
+  a running VM. That needs `vm:launch` for the VM. It is kept across image
+  updates and migration. Clones and imports don't get it.
+- It guards against mistakes, not against an administrator, who can use another
+  identity or the host.
+
+```bash
+nexus vm runs-as agent-vm agent-1      # protect the VM from agent-1
+nexus vm runs-as agent-vm --clear
+```
 
 #### Testing a policy
 

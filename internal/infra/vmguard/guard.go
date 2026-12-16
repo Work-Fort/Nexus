@@ -70,12 +70,18 @@ type Pass struct {
 // Authorize decides whether r, whose decoded path on the peer is path, may be
 // forwarded for c. It may replace r's body with the one that was checked.
 func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refusal) {
-	if c.Policy == nil {
-		return nil, nil
-	}
 	route := ParseRoute(r.Method, path)
 	if route.kind == routeOther {
 		return nil, nil
+	}
+	// Whatever the policy grants, the identity that runs in a VM may not stop,
+	// change or delete it, so the VM is read for every such request.
+	runsAs := route.changes && c.Principal.Subject != "" && !auth.RunsAsExempt(c.Principal)
+	if c.Policy == nil {
+		if !runsAs {
+			return nil, nil
+		}
+		return authorizeRunsAs(r, c, peer, route, &Pass{})
 	}
 	access, _ := route.Access(c.Policy, c.Principal)
 	if route.console && c.PathUnchecked {
@@ -117,11 +123,14 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 			return nil, refusal
 		}
 	}
-	if access.All() && exec.All() && route.kind != routeTags && creates != createsFromVM {
+	if access.All() && exec.All() && route.kind != routeTags && creates != createsFromVM && !runsAs {
 		return pass, nil
 	}
 	if route.kind == routeRemote && !access.All() {
 		return nil, forbidden("your permission is limited by a vm_scope, so this request must be sent to the host it is for")
+	}
+	if route.attachment != "" {
+		return authorizeRunsAs(r, c, peer, route, pass)
 	}
 
 	vm, err := lookup(r.Context(), peer, route.ref)
@@ -148,6 +157,9 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 			return nil, forbidden(err.Error())
 		}
 	}
+	if runsAs && auth.RunsIn(c.Principal, vm.RunsAs) {
+		return nil, runsInRefusal(vm)
+	}
 	// The ID, unlike a name, can't come to mean another VM in the meantime.
 	pass.path = "/v1/vms/" + strings.Join(append([]string{vm.ID}, route.rest...), "/")
 	return pass, nil
@@ -158,7 +170,86 @@ type vmRecord struct {
 	Name  string   `json:"name"`
 	Owner string   `json:"owner"`
 	Tags  []string `json:"tags"`
+	// RunsAs is empty from a host too old to know it, which is the same as not
+	// set.
+	RunsAs string `json:"runs_as"`
 	vmSettings
+}
+
+func runsInRefusal(vm *vmRecord) *Refusal {
+	return forbidden(fmt.Sprintf("%q runs in VM %s, so it may not stop, change or delete it; another identity has to do that", vm.RunsAs, vm.Name))
+}
+
+// authorizeRunsAs refuses a request that would stop, change or delete the VM
+// the caller runs in, and otherwise passes it with pass. Every other check was
+// made before.
+func authorizeRunsAs(r *http.Request, c Caller, peer Peer, route Route, pass *Pass) (*Pass, *Refusal) {
+	ref := route.ref
+	if route.attachment != "" {
+		var refusal *Refusal
+		if ref, refusal = attachedVM(r, peer, route); refusal != nil {
+			return nil, refusal
+		}
+		if ref == "" {
+			return pass, nil // detaching what no VM uses
+		}
+	}
+	vm, err := lookup(r.Context(), peer, ref)
+	if err != nil {
+		return nil, unreadable(err)
+	}
+	if auth.RunsIn(c.Principal, vm.RunsAs) {
+		return nil, runsInRefusal(vm)
+	}
+	if route.attachment == "" {
+		// The ID, unlike a name, can't come to mean another VM in the meantime.
+		pass.path = "/v1/vms/" + strings.Join(append([]string{vm.ID}, route.rest...), "/")
+	}
+	return pass, nil
+}
+
+// attachedVM returns the VM an attach request names, or the VM that the drive
+// or device to detach is attached to, empty for none.
+func attachedVM(r *http.Request, peer Peer, route Route) (string, *Refusal) {
+	invalid := func(detail string) *Refusal {
+		return &Refusal{Status: http.StatusBadRequest, Title: "invalid request", Detail: detail}
+	}
+	if route.attach {
+		raw, err := readBody(r)
+		if err != nil {
+			return "", invalid(err.Error())
+		}
+		var in struct {
+			VMID string `json:"vm_id"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return "", invalid("body must be a JSON object that names a VM in vm_id")
+		}
+		// The peer decodes the same bytes in the same way.
+		setBody(r, raw)
+		if in.VMID == "" {
+			return "", invalid("vm_id is required")
+		}
+		return in.VMID, nil
+	}
+	if !plainSegment(route.ref) {
+		return "", invalid("invalid " + route.attachment + " reference")
+	}
+	body, err := getJSON(r.Context(), peer, "/v1/"+route.attachment+"/"+route.ref)
+	if err != nil {
+		return "", &Refusal{Status: http.StatusBadGateway, Title: "vm not authorized",
+			Detail: fmt.Sprintf("the VM it is attached to could not be read from its host: %v", err)}
+	}
+	var rec struct {
+		VMID *string `json:"vm_id"`
+	}
+	if err := json.Unmarshal(body, &rec); err != nil {
+		return "", &Refusal{Status: http.StatusBadGateway, Title: "vm not authorized", Detail: "unexpected response from the VM's host"}
+	}
+	if rec.VMID == nil {
+		return "", nil
+	}
+	return *rec.VMID, nil
 }
 
 // lookup reads a VM's owner, tags and settings from its host.
@@ -166,11 +257,28 @@ func lookup(ctx context.Context, peer Peer, ref string) (*vmRecord, error) {
 	if !plainSegment(ref) || ref == "events" {
 		return nil, errors.New("invalid VM reference")
 	}
+	body, err := getJSON(ctx, peer, "/v1/vms/"+ref)
+	if err != nil {
+		return nil, err
+	}
+	var vm vmRecord
+	if err := json.Unmarshal(body, &vm); err != nil {
+		return nil, errors.New("unexpected response")
+	}
+	// Every version sends tags, as [] when there are none.
+	if vm.Tags == nil || !plainSegment(vm.ID) || (vm.ID != ref && vm.Name != ref) {
+		return nil, errors.New("unexpected response")
+	}
+	return &vm, nil
+}
+
+// getJSON reads path from the peer, as this host.
+func getJSON(ctx context.Context, peer Peer, path string) ([]byte, error) {
 	u, err := url.Parse(peer.URL)
 	if err != nil {
 		return nil, errors.New("invalid peer URL")
 	}
-	u.Path, u.RawPath, u.RawQuery = "/v1/vms/"+ref, "", ""
+	u.Path, u.RawPath, u.RawQuery = path, "", ""
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -194,19 +302,7 @@ func lookup(ctx context.Context, peer Peer, ref string) (*vmRecord, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	body, err := readJSON(resp)
-	if err != nil {
-		return nil, err
-	}
-	var vm vmRecord
-	if err := json.Unmarshal(body, &vm); err != nil {
-		return nil, errors.New("unexpected response")
-	}
-	// Every version sends tags, as [] when there are none.
-	if vm.Tags == nil || !plainSegment(vm.ID) || (vm.ID != ref && vm.Name != ref) {
-		return nil, errors.New("unexpected response")
-	}
-	return &vm, nil
+	return readJSON(resp)
 }
 
 func plainSegment(s string) bool {

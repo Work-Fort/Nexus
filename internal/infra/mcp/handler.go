@@ -102,6 +102,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithNumber("restart_max_tries", mcp.Description("Under restart policy always, give up after this many tries in a row (default 0 = never)")),
 		mcp.WithString("health_check", mcp.Description("Health check as JSON object, as for vm_health_check")),
 		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (default 10, max 3600)")),
+		mcp.WithString("runs_as", mcp.Description("Identity that runs inside the VM. It may not stop, change or delete the VM; another identity has to")),
 		mcp.WithString("shell", mcp.Description("Default shell for console sessions")),
 		mcp.WithBoolean("init", mcp.Description("Run the image's init system instead of its command; needs the vm:privileged permission unless the runtime is Kata")),
 		mcp.WithBoolean("nested_containers", mcp.Description("Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission")),
@@ -120,6 +121,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			NetworkID:        mcp.ParseString(req, "network_id", ""),
 			Shell:            mcp.ParseString(req, "shell", ""),
 			StopGraceSec:     mcp.ParseInt(req, "stop_grace_sec", 0),
+			RunsAs:           mcp.ParseString(req, "runs_as", ""),
 			RestartPolicy:    domain.RestartPolicy(mcp.ParseString(req, "restart_policy", "")),
 			RestartStrategy:  domain.RestartStrategy(mcp.ParseString(req, "restart_strategy", "")),
 			RestartMaxTries:  mcp.ParseInt(req, "restart_max_tries", 0),
@@ -289,10 +291,11 @@ func registerVMExecTools(s *server.MCPServer, svc *app.VMService) {
 func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 	// vm_patch — update image or expand root size
 	s.AddTool(mcp.NewTool("vm_patch",
-		mcp.WithDescription("Update a VM's image, stop grace period or root filesystem size, one per call. Usage: vm_patch(id: \"myvm\", image: \"nginx:latest\") or vm_patch(id: \"myvm\", root_size: \"2G\")"),
+		mcp.WithDescription("Update a VM's image, stop grace period, runs_as or root filesystem size, one per call. Usage: vm_patch(id: \"myvm\", image: \"nginx:latest\") or vm_patch(id: \"myvm\", root_size: \"2G\")"),
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
 		mcp.WithString("image", mcp.Description("New OCI image (requires stopped VM)")),
 		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (0 = default of 10, max 3600)")),
+		mcp.WithString("runs_as", mcp.Description("Identity that runs inside the VM, which may then not stop, change or delete it; empty clears it. Applies at once, also to a running VM. That identity can't change it")),
 		mcp.WithString("root_size", mcp.Description("New root size (e.g. 2G) — must be larger than current")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
@@ -316,9 +319,21 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			return jsonResult(vm)
 		}
 
+		if raw, ok := req.GetArguments()["runs_as"]; ok && raw != nil {
+			runsAs, isString := raw.(string)
+			if !isString {
+				return mcp.NewToolResultErrorf("runs_as must be a string"), nil
+			}
+			vm, err := svc.UpdateRunsAs(ctx, id, runsAs)
+			if err != nil {
+				return errResult(err)
+			}
+			return jsonResult(vm)
+		}
+
 		sizeStr := mcp.ParseString(req, "root_size", "")
 		if sizeStr == "" {
-			return mcp.NewToolResultErrorf("image, stop_grace_sec or root_size is required"), nil
+			return mcp.NewToolResultErrorf("image, stop_grace_sec, runs_as or root_size is required"), nil
 		}
 
 		newSize, err := parseByteSize(sizeStr)
