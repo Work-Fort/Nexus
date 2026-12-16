@@ -113,6 +113,32 @@ denied". Add the user as above, log in again, and restart `nexus.service`.
 `nexus-vm-logger`, which records the output of Kata VMs, is not one of them: the
 Kata shim runs it, and it needs neither capabilities nor the group.
 
+### Host DNS
+
+The daemon registers the VM domains (`nexus` and `dns-domains`) with
+systemd-resolved on the VM bridge, so that the host itself can resolve VM names.
+DNS inside VMs doesn't depend on this.
+
+The package installs a polkit rule, `/etc/polkit-1/rules.d/49-nexus-resolved.rules`,
+that allows this for local users with an active session and for members of the
+`nexus` group. A daemon that runs without a login session, for example through
+lingering, needs the group. The group counts only once the user manager has it
+(see [above](#privileged-helpers-and-the-nexus-group)). `mise run install:local`
+doesn't install the rule.
+
+**Members of the `nexus` group can change the DNS settings of any network link on
+the host**: the DNS servers, the domains and the default route, and reset them.
+Polkit can't limit this to the VM bridge.
+
+If the registration is refused (`SetLinkDNS: Access denied` in the log), the
+`resolved-dns` health check is `unhealthy` and the health endpoint answers 503.
+To turn host DNS off, set `dns-loopback` to an empty value and restart the
+daemon. The health check is then gone too.
+
+```yaml
+dns-loopback: ""   # or --dns-loopback= or NEXUS_DNS_LOOPBACK=
+```
+
 ### Kata Containers
 
 ```bash

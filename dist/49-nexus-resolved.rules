@@ -1,9 +1,22 @@
-// Allow local active users to configure per-link DNS via systemd-resolved.
-// This lets the nexus daemon register split DNS for .nexus domains without
-// requiring root. Scope is narrow: only resolved set/revert actions.
+// Let the nexus daemon register split DNS for its VM domains with
+// systemd-resolved without root. Allowed are members of the "nexus" group, which
+// a user service without a login session needs, and local active users.
+//
+// These are the actions of the four calls the daemon makes: SetLinkDNS,
+// SetLinkDomains, SetLinkDefaultRoute and RevertLink. Polkit can't limit them to
+// one link, so they apply to every network link of the host. All other
+// resolve1 actions keep polkit's defaults.
+//
+// polkitd may run this with an ES5 engine: no const, let or arrow functions.
 polkit.addRule(function(action, subject) {
-    if (action.id.indexOf("org.freedesktop.resolve1.") === 0 &&
-        subject.local && subject.active) {
+    var actions = [
+        "org.freedesktop.resolve1.set-dns-servers",
+        "org.freedesktop.resolve1.set-domains",
+        "org.freedesktop.resolve1.set-default-route",
+        "org.freedesktop.resolve1.revert"
+    ];
+    if (actions.indexOf(action.id) !== -1 &&
+        (subject.isInGroup("nexus") || (subject.local && subject.active))) {
         return polkit.Result.YES;
     }
 });

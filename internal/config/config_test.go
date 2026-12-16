@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/spf13/pflag"
 )
 
 func loadVM(t *testing.T, doc string) {
@@ -217,5 +219,37 @@ dns-forwards:
 	loadVM(t, "dns:\n  forwards: invalid\n")
 	if _, err := GetDNSForwards(); err == nil {
 		t.Fatal("expected error for malformed dns.forwards")
+	}
+}
+
+// An empty dns-loopback turns host DNS off, so it must not fall back to the default.
+func TestDNSLoopbackEmpty(t *testing.T) {
+	clearEnv(t, "NEXUS_DNS_LOOPBACK")
+	loadVM(t, "")
+	if got := GetString("dns-loopback"); got != DefaultDNSLoopback {
+		t.Errorf("default = %q", got)
+	}
+	loadVM(t, "dns-loopback: \"\"\n")
+	if got := GetString("dns-loopback"); got != "" {
+		t.Errorf("empty in the file = %q", got)
+	}
+
+	loadVM(t, "")
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	flags.String("dns-loopback", DefaultDNSLoopback, "")
+	if err := BindFlags(flags); err != nil {
+		t.Fatal(err)
+	}
+	if err := flags.Parse([]string{"--dns-loopback="}); err != nil {
+		t.Fatal(err)
+	}
+	if got := GetString("dns-loopback"); got != "" {
+		t.Errorf("empty flag = %q", got)
+	}
+
+	t.Setenv("NEXUS_DNS_LOOPBACK", "")
+	loadVM(t, "")
+	if got := GetString("dns-loopback"); got != "" {
+		t.Errorf("empty variable = %q", got)
 	}
 }

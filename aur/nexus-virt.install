@@ -18,8 +18,19 @@ nexus-nft cap_net_admin+ep
 HELPERS
 }
 
+# Earlier versions of this package created the polkit rules directory as
+# root:root if polkit was not installed yet, and polkitd can't read it then.
+# pacman leaves the owner of an existing directory alone.
+_nexus_polkit_dir() {
+    if getent group polkitd >/dev/null &&
+        [ "$(stat -c %U:%G etc/polkit-1/rules.d)" = root:root ]; then
+        chgrp polkitd etc/polkit-1/rules.d
+    fi
+}
+
 post_install() {
     _nexus_helpers
+    _nexus_polkit_dir
     echo ">>> The Nexus privileged helpers in /usr/bin are executable only by root"
     echo ">>> and the 'nexus' group. Add the user that runs the nexus daemon:"
     echo ">>>     usermod -aG nexus <user>"
@@ -29,6 +40,7 @@ post_install() {
 
 post_upgrade() {
     _nexus_helpers
+    _nexus_polkit_dir
     if [ -z "$(getent group nexus | cut -d: -f4)" ]; then
         echo ">>> The Nexus privileged helpers are restricted to the 'nexus' group"
         echo ">>> (root:nexus, mode 0750) and the group has no members. Add the"
