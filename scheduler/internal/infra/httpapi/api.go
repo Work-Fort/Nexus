@@ -215,11 +215,12 @@ type jobOutput struct {
 }
 
 type listInput struct {
-	State  string `query:"state" doc:"Comma-separated states to include"`
-	Owner  string `query:"owner"`
-	Lane   string `query:"lane" enum:"main,background,build,cluster," doc:"Only the jobs of one lane (cluster: a head's jobs to place on its members)"`
-	Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"500"`
-	Offset int    `query:"offset" default:"0" minimum:"0"`
+	State  string   `query:"state" doc:"Comma-separated states to include"`
+	Owner  string   `query:"owner"`
+	Lane   string   `query:"lane" enum:"main,background,build,cluster," doc:"Only the jobs of one lane (cluster: a head's jobs to place on its members)"`
+	Label  []string `query:"label,explode" doc:"Only the jobs with this label: k=v (the label k has the value v) or k (the job has the label k); repeat it to ask for every one"`
+	Limit  int      `query:"limit" default:"100" minimum:"1" maximum:"500"`
+	Offset int      `query:"offset" default:"0" minimum:"0"`
 }
 
 type listOutput struct {
@@ -303,7 +304,11 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			if err != nil {
 				return nil, mapDomainErr(err)
 			}
-			jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: in.Owner, Lane: in.Lane, Limit: in.Limit, Offset: in.Offset})
+			sels, err := domain.ParseLabelSelectors(in.Label)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: in.Owner, Lane: in.Lane, Labels: sels, Limit: in.Limit, Offset: in.Offset})
 			if err != nil {
 				return nil, mapDomainErr(err)
 			}

@@ -72,6 +72,7 @@ func RegisterClusterControlWithTransport(
 	RegisterConfigStore(mux, svc)
 	RegisterBundles(mux, svc)
 	RegisterAdminKeysWithTransport(mux, svc, raftNode, peerTransport)
+	RegisterAdminWebhooks(mux, svc)
 
 	if raftNode != nil {
 		mux.Handle("/v1/raft/msg", raftNode.Handler())

@@ -221,6 +221,15 @@ scheduler:
     # The default topic for jobs that name none; it also gets the runner's urgent posts.
     topic: nexus
 
+  # The base URL this daemon is reached at (for example through a proxy). The links in job
+  # events (links.api, links.web, artifact urls) are built from it; empty: they are relative.
+  public_url: ""            # for example https://nexus.example.com
+
+  # Job events pushed to webhook subscriptions (managed with `nexus admin webhooks`, stored
+  # in the database). Sent events are kept this long so that a receiver can ask for a replay.
+  webhooks:
+    retention: 168h
+
   runner:
     guard_poll: 20s         # how often MemAvailable is read while a step runs
     guard_max_read_failures: 6

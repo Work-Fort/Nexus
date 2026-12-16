@@ -182,6 +182,7 @@ func (r *Runner) endForDependency(ctx context.Context, j *domain.Job) bool {
 		return false
 	}
 	r.log.Info("job cancelled: a job it waits for did not finish well", "job", j.ID, "dependency", id, "state", bad.State.String())
+	r.events.finishedLate(ctx, fresh)
 	body := map[string]any{"job": j.ID, "state": domain.JobCancelled.String(), "error": domain.CodeDependencyFailed, "error_detail": fresh.Run.ErrorDetail}
 	r.notify(ctx, j.Spec.Notify.Topic, "job cancelled "+j.ID, laneBody(body, fresh), 4)
 	if r.changes != nil {

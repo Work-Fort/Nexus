@@ -50,6 +50,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/metrics"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/netprobe"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/notify"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/webhooks"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/peerclient"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
@@ -324,6 +325,12 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	outbox := notify.NewOutbox(store.DB(), deliver, log)
 	meter := metrics.New(version)
 	outbox.Observe = meter.Notification
+	// job events for the webhook subscriptions: queued in the database, delivered in the
+	// background (to receivers outside the cluster: the default transport, not the peers')
+	hooks := webhooks.New(store.DB(), store, nil, log)
+	if cfg.Webhooks.Retention > 0 {
+		hooks.Retention = cfg.Webhooks.Retention
+	}
 
 	// The page's build id: a hash of the embedded files. NEXUS_UI_BUILD replaces it;
 	// that is for the page's own tests, which need one binary to stand for two builds.
@@ -552,7 +559,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		Outputs:       outputsConfig(cfg),
 		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
-	}, service.Deps{Store: store, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
+		PublicURL: strings.TrimRight(cfg.PublicURL, "/"),
+	}, service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv,
 		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Away: awayCtrl, Router: router,
@@ -682,6 +690,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	defer outboxCancel()
 	outboxDone := make(chan struct{})
 	go func() { outbox.Run(outboxCtx, time.Minute); close(outboxDone) }()
+	hooksDone := make(chan struct{})
+	go func() { hooks.Run(outboxCtx, 5*time.Second); close(hooksDone) }()
 
 	runnerCtx, runnerCancel := context.WithCancel(context.Background())
 	defer runnerCancel()
@@ -754,6 +764,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	flushCancel()
 	outboxCancel()
 	<-outboxDone
+	<-hooksDone
 	log.Info("nexus daemon stopped")
 	if restartRequested.Load() {
 		return ErrRestartRequested

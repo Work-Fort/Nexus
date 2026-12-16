@@ -39,6 +39,7 @@ type Runner struct {
 	gpuc     domain.GPUClocker // the GPU clocks; the "none" adapter while the feature is off
 	srv      domain.ModelServer
 	note     domain.Notifier
+	events   *jobEvents // job events for webhook subscribers (a no-op without a sink)
 	steps    domain.StepRunner
 	spans    domain.SpanSource
 	fsm      *transitions
@@ -1172,6 +1173,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			r.notify(work, job.Spec.Notify.Topic, "step finished "+job.ID+"/"+rec.Name, body, prio)
 		}
+		if outcome != domain.OutcomeInterrupted && outcome != domain.OutcomePaused && outcome != domain.OutcomeYielded {
+			r.events.stepFinished(work, job, i)
+		}
 		return outcome
 	}
 
@@ -1748,10 +1752,12 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 			if taken == nil {
 				if skip, failed := r.skipGate(work, job, i); skip {
 					_ = r.store.UpdateJob(work, job)
+					r.events.stepFinished(work, job, i)
 					continue
 				} else if failed {
 					stopped = rec.Error
 					_ = r.store.UpdateJob(work, job)
+					r.events.stepFinished(work, job, i)
 					continue
 				}
 			}

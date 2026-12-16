@@ -90,8 +90,12 @@ type Config struct {
 	// NoModelServer: no baseline to manage and no engine (a storage or build machine): a job may
 	// still ask for the server stopped (a cluster job's hold), which there is nothing to do.
 	NoModelServer bool
-	// Now is the clock of the stall check (limits.stall_minutes). nil: the system's clock.
+	// Now is the clock of the stall check (limits.stall_minutes) and of job events. nil: the
+	// system's clock.
 	Now func() time.Time
+	// PublicURL: the base of the links in job events (links.api, links.web); empty: the
+	// links are relative.
+	PublicURL string
 	// BootIDFn returns an identifier for the current OS boot (tests override this to
 	// simulate a host reboot; nil reads /proc/sys/kernel/random/boot_id).
 	BootIDFn func() string
@@ -212,6 +216,10 @@ type Deps struct {
 	DiagPaths []struct{ Name, Path string }
 	// Images manages host container images and peer-to-peer image sync (optional).
 	Images domain.ImageManager
+	// Events takes job events for webhook subscribers; Webhooks manages the subscriptions.
+	// Nil: no job events are sent, and the webhook admin answers that webhooks are off.
+	Events   domain.JobEventSink
+	Webhooks domain.WebhookAdmin
 	// PeerURLs maps configured peer name -> base HTTP URL for peer transfers.
 	PeerURLs map[string]string
 	// PeerTransport is the HTTP transport used for outbound peer calls (nil uses default).
@@ -233,9 +241,19 @@ func (s *Service) OnRaftLeadershipChange(isLeader bool) {
 type transitions struct {
 	mu    sync.Mutex
 	store domain.JobStateStore
+	// after, when set, is told each state a fired trigger moved a job to (after the lock).
+	after func(ctx context.Context, id string, to domain.JobState)
 }
 
 func (t *transitions) fire(ctx context.Context, id string, trigger domain.JobTrigger) error {
+	moved, to, err := t.fireLocked(ctx, id, trigger)
+	if err == nil && moved && t.after != nil {
+		t.after(ctx, id, to)
+	}
+	return err
+}
+
+func (t *transitions) fireLocked(ctx context.Context, id string, trigger domain.JobTrigger) (moved bool, to domain.JobState, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	sm := domain.ConfigureJobMachine(
@@ -244,10 +262,15 @@ func (t *transitions) fire(ctx context.Context, id string, trigger domain.JobTri
 			return s, err
 		},
 		func(ctx context.Context, s stateless.State) error {
-			return t.store.SetJobState(ctx, id, s.(domain.JobState))
+			if err := t.store.SetJobState(ctx, id, s.(domain.JobState)); err != nil {
+				return err
+			}
+			moved, to = true, s.(domain.JobState)
+			return nil
 		},
 	)
-	return sm.FireCtx(ctx, trigger)
+	err = sm.FireCtx(ctx, trigger)
+	return moved, to, err
 }
 
 // Service is the job service. Every front end goes through it, so the same validation
@@ -304,6 +327,9 @@ type Service struct {
 	validateDBConfig func(domain.DBConfigSnapshot) error
 	apiKeys          domain.APIKeyStore
 	authPolicy       func() *auth.PolicyEngine
+
+	events   *jobEvents
+	webhooks domain.WebhookAdmin
 }
 
 // New builds the service and its runner over the same ports.
@@ -317,7 +343,13 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	changes := newChanges()
 	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
+	events := &jobEvents{sink: d.Events, publicURL: cfg.PublicURL, now: cfg.Now, log: d.Log}
+	if d.Events != nil {
+		evStore := d.Store
+		fsm.after = func(ctx context.Context, id string, to domain.JobState) { events.stateChanged(ctx, evStore, id, to) }
+	}
 	r := newRunner(cfg, d, fsm)
+	r.events = events
 	r.changes = changes
 	if d.Peers != nil {
 		r.wk = newWorkers(r, d.Peers)
@@ -349,6 +381,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		validateDBConfig: d.ValidateDBConfig,
 		authPolicy:       d.AuthPolicy,
 		apiKeys:          apiKeyStore,
+		events:           events,
+		webhooks:         d.Webhooks,
 	}
 	r.preempt = s.preemptFor
 	return s, r
@@ -706,6 +740,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 		return nil, err
 	}
 	s.log.Info("job submitted", "job", job.ID, "owner", job.Owner, "priority", job.Priority)
+	s.events.submitted(ctx, job)
 	s.runner.wake()
 	s.runner.head.poke()
 	return job, nil
@@ -860,6 +895,7 @@ func (s *Service) cancelJob(ctx context.Context, id string) (*domain.Job, error)
 				return nil, err
 			}
 			s.log.Info("job cancelled", "job", id, "was", "pending")
+			s.events.finishedLate(ctx, job)
 			s.runner.sweepDependencies(ctx) // the jobs that wait for it end too
 			return job, nil
 		}
@@ -1250,6 +1286,7 @@ type JobSummary struct {
 	Priority    int               `json:"priority"`
 	Attempt     int               `json:"attempt"`
 	RetryOf     string            `json:"retry_of,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
 	State       domain.JobState   `json:"state"`
 	Error       string            `json:"error,omitempty"`
 	ErrorDetail string            `json:"error_detail,omitempty"` // why the job ended with its error code, when the code alone does not say
@@ -1316,6 +1353,7 @@ func Summarize(j *domain.Job) JobSummary {
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
 	s.Kind = j.Spec.Kind
+	s.Labels = j.Spec.Labels
 	if j.Spec.Lease != nil {
 		s.Lease = j.Spec.Lease.Holder
 		s.LeaseFor = leaseFor(j)

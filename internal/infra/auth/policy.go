@@ -394,6 +394,11 @@ func (m *persistentMerge) apply(l *NexusPolicyLimits) {
 }
 
 func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bool) {
+	// webhook subscriptions: node:admin for every method, GET included (they hold receivers'
+	// URLs and the delivery history)
+	if reqPath == "/v1/admin/webhooks" || strings.HasPrefix(reqPath, "/v1/admin/webhooks/") {
+		return []string{"node:admin"}, false
+	}
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
 		return []string{"key:admin", "admin:keys"}, false
 	}
