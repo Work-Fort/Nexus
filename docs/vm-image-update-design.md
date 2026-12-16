@@ -67,8 +67,9 @@ nexusctl vm update-image <id> <image>
 func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*domain.VM, error) {
     vm, err := s.store.Resolve(ctx, ref)
     // Require stopped state.
+    // Pull and check the new image via runtime.CheckCreate.
     // Delete old container + snapshot via runtime.Delete.
-    // Pull new image + create new container with same opts
+    // Create new container with same opts
     //   (netns, resolv.conf, env, drives, devices, init, root size).
     // Update image in DB.
     // Return updated VM.
@@ -82,10 +83,13 @@ let the next `StartVM` handle the recreation with the new image.
 
 Simplified flow:
 1. Require stopped.
-2. `runtime.Delete(ctx, vm.ID)` — removes container + snapshot.
-3. Pull new image: `runtime.Create(ctx, vm.ID, newImage, vm.Runtime, opts...)`.
-4. `store.UpdateImage(ctx, vm.ID, newImage)`.
-5. Return updated VM.
+2. `runtime.CheckCreate(ctx, vm.ID, newImage, vm.Runtime, opts...)` — pulls the
+   new image if it is not on the host. A failure leaves the VM as it was.
+3. `runtime.Delete(ctx, vm.ID)` — removes container + snapshot.
+4. `runtime.Create(ctx, vm.ID, newImage, vm.Runtime, opts...)`. If this fails,
+   the container is created from the old image again.
+5. `store.UpdateImage(ctx, vm.ID, newImage)`.
+6. Return updated VM.
 
 ### VMStore
 

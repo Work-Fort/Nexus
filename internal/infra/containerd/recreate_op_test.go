@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/containerd/containerd/v2/core/mount"
+	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
@@ -121,6 +122,63 @@ func TestRecreateFailsBeforeDelete(t *testing.T) {
 				t.Error("container deleted before the failure")
 			}
 		})
+	}
+}
+
+// CheckCreate finds what Create would fail on, and touches no container.
+func TestCheckCreateChangesNothing(t *testing.T) {
+	missing := domain.WithDevices([]domain.DeviceInfo{{HostPath: "/dev/nexus-none", ContainerPath: "/dev/x"}})
+	for _, tc := range []struct {
+		name    string
+		prepare func(*recreateEnv)
+		runtime string
+		opts    []domain.CreateOpt
+		wantErr bool
+	}{
+		{name: "usable image"},
+		{name: "image config", prepare: func(e *recreateEnv) { delete(e.content.blobs, e.config.Digest) }, wantErr: true},
+		{name: "missing device", opts: []domain.CreateOpt{missing}, wantErr: true},
+		{name: "root size on overlayfs", prepare: func(e *recreateEnv) { e.runtime.snapshotter = "overlayfs" },
+			opts: []domain.CreateOpt{domain.WithRootSize(1 << 20)}, wantErr: true},
+		{name: "kata with CDI", runtime: "io.containerd.kata.v2",
+			opts: []domain.CreateOpt{domain.WithDevices([]domain.DeviceInfo{{HostPath: "vendor.example/gpu=0"}})}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecreateEnv(t)
+			if tc.prepare != nil {
+				tc.prepare(&e)
+			}
+			err := e.runtime.CheckCreate(context.Background(), "vm1", "img", tc.runtime, tc.opts...)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error: %v", err, tc.wantErr)
+			}
+			if e.containers.deleted || e.containers.createCtx != nil || slices.Contains(e.snapshots.prepared, "vm1-snap") || len(e.snapshots.removed) != 0 {
+				t.Errorf("deleted %v, created %v, prepared %v, removed %v; want no change", e.containers.deleted,
+					e.containers.createCtx != nil, e.snapshots.prepared, e.snapshots.removed)
+			}
+		})
+	}
+}
+
+// A snapshot left by a failed Create would become the rootfs of the next
+// container with that ID, whatever its image. One that may belong to an
+// existing container stays.
+func TestCreateFailureRemovesItsSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want []string
+	}{
+		{errors.New("boom"), []string{"vm1-snap"}},
+		{errdefs.ErrAlreadyExists, nil},
+	} {
+		e := newRecreateEnv(t)
+		e.containers.record, e.containers.createErr = nil, tc.err
+		if err := e.runtime.Create(context.Background(), "vm1", "img", ""); !errors.Is(err, tc.err) {
+			t.Fatalf("err = %v, want %v", err, tc.err)
+		}
+		if !slices.Equal(e.snapshots.removed, tc.want) {
+			t.Errorf("%v: removed %v, want %v", tc.err, e.snapshots.removed, tc.want)
+		}
 	}
 }
 

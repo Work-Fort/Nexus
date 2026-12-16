@@ -48,6 +48,10 @@ type VMStore interface {
 // internal/infra/.
 type Runtime interface {
 	Create(ctx context.Context, id, image, runtimeHandler string, opts ...CreateOpt) error
+	// CheckCreate makes image available for Create, pulling it if it is not on
+	// the host, and reports the errors Create would return for the arguments.
+	// It leaves an existing container alone.
+	CheckCreate(ctx context.Context, id, image, runtimeHandler string, opts ...CreateOpt) error
 	// Recreate replaces a stopped container with one built from image and
 	// opts, as Create would, keeping the existing writable rootfs.
 	Recreate(ctx context.Context, id, image, runtimeHandler string, opts ...CreateOpt) error
