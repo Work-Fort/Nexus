@@ -266,6 +266,9 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mayControl(ctx, job); err != nil {
+		return nil, err
+	}
 	if job.State.Terminal() {
 		return nil, domain.ErrAlreadyFinished
 	}
@@ -410,6 +413,9 @@ type ResumeResult struct {
 func (s *Service) ResumeJob(ctx context.Context, id string) (*ResumeResult, error) {
 	job, err := s.store.GetJob(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.mayControl(ctx, job); err != nil {
 		return nil, err
 	}
 	res := &ResumeResult{Job: id}

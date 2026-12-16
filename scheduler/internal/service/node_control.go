@@ -448,7 +448,7 @@ func (s *Service) ReclaimPreemptibleJobs(ctx context.Context) ([]string, error) 
 		if !j.State.Active() || !s.isPreemptibleJob(j) {
 			continue
 		}
-		if _, err := s.Cancel(ctx, j.ID); err != nil && !errors.Is(err, domain.ErrAlreadyFinished) {
+		if _, err := s.cancelJob(ctx, j.ID); err != nil && !errors.Is(err, domain.ErrAlreadyFinished) {
 			return evicted, err
 		}
 		evicted = append(evicted, j.ID)
@@ -883,7 +883,7 @@ func (s *Service) enforceNoExecuteTaints(ctx context.Context, taints []domain.Ta
 				}
 				_, _, evict, _ := domain.EvaluateTaints(sched, j.Spec.Tolerations)
 				if evict && s.isPreemptibleJob(j) {
-					_, _ = s.Cancel(ctx, j.ID)
+					_, _ = s.cancelJob(ctx, j.ID)
 				}
 			}
 		}
@@ -959,7 +959,7 @@ func (s *Service) EvacuateNode(ctx context.Context, req EvacuateRequest) (Evacua
 		}
 		evictIDs, waitIDs := domain.PlanNodeDrain(sched, cands)
 		for _, id := range evictIDs {
-			if _, err := s.Cancel(ctx, id); err == nil || errors.Is(err, domain.ErrAlreadyFinished) {
+			if _, err := s.cancelJob(ctx, id); err == nil || errors.Is(err, domain.ErrAlreadyFinished) {
 				evictedJobs = append(evictedJobs, id)
 			}
 		}

@@ -205,5 +205,12 @@ type RefusedError struct {
 
 func (e *RefusedError) Error() string { return e.Reason }
 
+// ForbiddenError is a request that the caller has no permission for. Reason says why.
+type ForbiddenError struct {
+	Reason string
+}
+
+func (e *ForbiddenError) Error() string { return e.Reason }
+
 // Refused returns a RefusedError.
 func Refused(reason string) error { return &RefusedError{Reason: reason} }

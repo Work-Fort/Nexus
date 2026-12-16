@@ -54,6 +54,8 @@ type NexusPolicyRule struct {
 	// VMScope limits the rule's capabilities, where they act on a VM, to some
 	// VMs. nil = all VMs.
 	VMScope *VMScope `json:"vm_scope,omitempty"`
+	// JobScope limits the rule's build:submit to some jobs. nil = all jobs.
+	JobScope *JobScope `json:"job_scope,omitempty"`
 }
 
 // PolicyDocument is the JSON/HuJSON authorization policy configuration.
@@ -148,18 +150,22 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 			return nil, fmt.Errorf("nexus[%d].limits values must be >= 0", i)
 		}
 		if rule.VMScope != nil {
-			if grantsAllVMs(rule) {
+			if grantsAll(rule) {
 				return nil, fmt.Errorf("nexus[%d]: vm_scope cannot limit \"*\" or %q; grant them in a rule of their own", i, capNodeAdmin)
 			}
 			for _, tag := range rule.VMScope.Tags {
 				protectedTags[tag] = true
 			}
 		}
+		if err := checkJobScope(rule); err != nil {
+			return nil, fmt.Errorf("nexus[%d]: %w", i, err)
+		}
 		nexusRules[i] = NexusPolicyRule{
 			Principals:   append([]string(nil), rule.Principals...),
 			Capabilities: append([]string(nil), rule.Capabilities...),
 			Limits:       rule.Limits,
 			VMScope:      rule.VMScope,
+			JobScope:     rule.JobScope,
 		}
 	}
 

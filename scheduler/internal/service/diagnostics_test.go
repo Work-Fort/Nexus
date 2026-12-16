@@ -95,7 +95,7 @@ func TestBundles_StageAndSyncToPeer(t *testing.T) {
 		d.PeerURLs = map[string]string{"node-b": peerSrv.URL}
 	})
 
-	if _, err := svc.PutBundleFile("wrappers", "bin/cc-dist.sh", 0o755, strings.NewReader("#!/bin/sh\necho ok\n")); err != nil {
+	if _, err := svc.PutBundleFile(ctx, "wrappers", "bin/cc-dist.sh", 0o755, strings.NewReader("#!/bin/sh\necho ok\n")); err != nil {
 		t.Fatalf("PutBundleFile: %v", err)
 	}
 	syncRes, err := svc.SyncBundle(ctx, "wrappers", nil)

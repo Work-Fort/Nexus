@@ -134,6 +134,11 @@ func (w *workerAPI) answer(rw http.ResponseWriter, st *domain.LeaseStatus, err e
 			_ = json.NewEncoder(rw).Encode(map[string]any{"title": "the lease is refused", "status": 422, "detail": strings.Join(problems, "; "), "problems": problems})
 			return
 		}
+		var forbidden *domain.ForbiddenError
+		if errors.As(err, &forbidden) {
+			problem(rw, http.StatusForbidden, "forbidden", forbidden.Reason)
+			return
+		}
 		if errors.Is(err, domain.ErrNotFound) {
 			problem(rw, http.StatusNotFound, "no such lease", "this machine has no lease of that id")
 			return

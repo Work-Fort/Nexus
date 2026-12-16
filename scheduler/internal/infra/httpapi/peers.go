@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,8 @@ func RegisterPeers(mux *http.ServeMux, peers []Peer, allowWrite bool, transport 
 
 // RegisterPeersWithHealthTransport mounts the peer proxy using forwardTransport for client-forwarded
 // requests (/v1/peers/NAME/v1/...) and healthTransport for daemon-to-peer /v1/queue health probes.
-// policy, when set, returns the policy whose vm_scope limits apply to forwarded VM requests.
+// policy, when set, returns the policy whose vm_scope limits apply to forwarded VM requests and
+// whose job_scope keeps a caller's job and bundle changes from being forwarded.
 func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWrite bool, forwardTransport, healthTransport http.RoundTripper, own string, policy func() *auth.PolicyEngine) {
 	p := &peerProxy{
 		byName:          map[string]*httputil.ReverseProxy{},
@@ -156,12 +158,35 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusForbidden, "read-only", "this daemon's peer proxy is read-only (set peers.allow_write to change a peer from here)")
 		return
 	}
+	if p.refusesJobWrite(r, rest) {
+		problem(w, http.StatusForbidden, "forbidden", "your build:submit permission is limited by a job_scope, so a request that changes jobs or bundles must be sent to the host it is for")
+		return
+	}
 	pass, refusal := p.authorizeVM(r, rest)
 	if refusal != nil {
 		problem(w, refusal.Status, refusal.Title, refusal.Detail)
 		return
 	}
 	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), vmPassKey{}, pass)))
+}
+
+// refusesJobWrite reports whether a job_scope keeps r from being forwarded: the peer would take
+// the request as this daemon's own and not limit it. Placements and leases make jobs too.
+func (p *peerProxy) refusesJobWrite(r *http.Request, rest string) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || p.policy == nil {
+		return false
+	}
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || p.policy().JobAccess(principal).All() {
+		return false
+	}
+	to := path.Clean("/"+rest) + "/"
+	for _, prefix := range []string{"/v1/jobs/", "/v1/bundles/", "/v1/cluster/place", "/v1/worker/"} {
+		if strings.HasPrefix(to, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 type vmPassKey struct{}

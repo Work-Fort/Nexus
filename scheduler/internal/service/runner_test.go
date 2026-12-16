@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
@@ -63,6 +64,7 @@ func (r *recorder) titles() []string {
 // env is a scratch queue over a fake machine: a local directory as the test machine, a mock
 // server as Gufo, the real step runner with a stand-in tool, and a recording notifier.
 type env struct {
+	policy  func() *auth.PolicyEngine // whose job_scope limits apply; nil: none
 	t       *testing.T
 	dir     string
 	fake    string
@@ -147,7 +149,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}})
+		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}})
 }
 
 func (e *env) write(name, text string) {

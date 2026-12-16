@@ -50,7 +50,7 @@ func (a *bundlesAPI) put(rw http.ResponseWriter, r *http.Request) {
 		strings.Contains(ct, "x-tar") ||
 		strings.Contains(ct, "application/tar")
 	if extract {
-		info, err := a.svc.PutBundleArchive(name, r.Body)
+		info, err := a.svc.PutBundleArchive(r.Context(), name, r.Body)
 		if err != nil {
 			controlError(rw, err)
 			return
@@ -69,7 +69,7 @@ func (a *bundlesAPI) put(rw http.ResponseWriter, r *http.Request) {
 		}
 		mode = os.FileMode(parsed)
 	}
-	info, err := a.svc.PutBundleFile(name, rel, mode, r.Body)
+	info, err := a.svc.PutBundleFile(r.Context(), name, rel, mode, r.Body)
 	if err != nil {
 		controlError(rw, err)
 		return
@@ -78,7 +78,7 @@ func (a *bundlesAPI) put(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (a *bundlesAPI) del(rw http.ResponseWriter, r *http.Request) {
-	if err := a.svc.DeleteBundle(r.PathValue("name")); err != nil {
+	if err := a.svc.DeleteBundle(r.Context(), r.PathValue("name")); err != nil {
 		controlError(rw, err)
 		return
 	}

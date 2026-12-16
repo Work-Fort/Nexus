@@ -52,7 +52,10 @@ func (s *Service) GetBundle(name string) (*bundles.BundleInfo, error) {
 }
 
 // PutBundleFile writes one file into bundle name.
-func (s *Service) PutBundleFile(name, relPath string, mode os.FileMode, r io.Reader) (*bundles.BundleInfo, error) {
+func (s *Service) PutBundleFile(ctx context.Context, name, relPath string, mode os.FileMode, r io.Reader) (*bundles.BundleInfo, error) {
+	if err := s.requireAllJobs(ctx, "change bundles"); err != nil {
+		return nil, err
+	}
 	st, err := s.requireBundleStore()
 	if err != nil {
 		return nil, err
@@ -61,7 +64,10 @@ func (s *Service) PutBundleFile(name, relPath string, mode os.FileMode, r io.Rea
 }
 
 // PutBundleArchive extracts a .tar.gz / .tar archive into bundle name.
-func (s *Service) PutBundleArchive(name string, r io.Reader) (*bundles.BundleInfo, error) {
+func (s *Service) PutBundleArchive(ctx context.Context, name string, r io.Reader) (*bundles.BundleInfo, error) {
+	if err := s.requireAllJobs(ctx, "change bundles"); err != nil {
+		return nil, err
+	}
 	st, err := s.requireBundleStore()
 	if err != nil {
 		return nil, err
@@ -70,7 +76,10 @@ func (s *Service) PutBundleArchive(name string, r io.Reader) (*bundles.BundleInf
 }
 
 // DeleteBundle removes bundle name from disk.
-func (s *Service) DeleteBundle(name string) error {
+func (s *Service) DeleteBundle(ctx context.Context, name string) error {
+	if err := s.requireAllJobs(ctx, "delete bundles"); err != nil {
+		return err
+	}
 	st, err := s.requireBundleStore()
 	if err != nil {
 		return err
@@ -81,6 +90,9 @@ func (s *Service) DeleteBundle(name string) error {
 // SyncBundle exports bundle name once and uploads it to the named cluster peers (or all
 // configured peers when peers is empty) using the failover EndpointPool.
 func (s *Service) SyncBundle(ctx context.Context, name string, peers []string) ([]BundleSyncResult, error) {
+	if err := s.requireAllJobs(ctx, "sync bundles"); err != nil {
+		return nil, err
+	}
 	st, err := s.requireBundleStore()
 	if err != nil {
 		return nil, err

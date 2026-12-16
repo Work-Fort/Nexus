@@ -70,6 +70,9 @@ func (p *placedClaims) pending(ctx context.Context, r *Runner, but string) []pla
 // job (the head did not see the first answer). An *domain.AdmitRefusal says why the machine
 // cannot start it now.
 func (s *Service) AdmitPlacement(ctx context.Context, req domain.AdmitRequest) (*domain.Admitted, error) {
+	if err := s.requireAllJobs(ctx, "place jobs as a cluster head"); err != nil {
+		return nil, err
+	}
 	if s.cfg.Policy.Cluster == nil {
 		return nil, &domain.ValidationError{Problems: []string{"cluster: this machine is not in a cluster (it has no cluster block)"}}
 	}

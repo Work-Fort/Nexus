@@ -220,6 +220,9 @@ func (s *Service) DryRun(ctx context.Context, raw []byte) (*DryRun, error) {
 // Move changes a pending job's place within its priority level: to "top", "bottom", or
 // "before" / "after" the pending job ref of the same priority.
 func (s *Service) Move(ctx context.Context, id, to, ref string) (*domain.Job, error) {
+	if err := s.requireAllJobs(ctx, "move a job in the queue"); err != nil {
+		return nil, err
+	}
 	if err := s.mayReorder(ctx, id); err != nil {
 		return nil, err
 	}
@@ -256,6 +259,9 @@ func (s *Service) Requeue(ctx context.Context, id string) (*domain.Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mayControl(ctx, old); err != nil {
+		return nil, err
+	}
 	if old.State != domain.JobFailed && old.State != domain.JobCancelled {
 		return nil, domain.ErrNotRequeueable
 	}
@@ -272,7 +278,13 @@ func (s *Service) Requeue(ctx context.Context, id string) (*domain.Job, error) {
 	if !domain.ValidID(spec.ID) {
 		spec.ID = "" // too long: the store assigns one
 	}
-	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: old.Priority, Attempt: n + 1, RetryOf: root,
+	priority := old.Priority
+	if !s.jobAccess(ctx).All() {
+		// someone else may have raised it; a limited caller's new job does not jump the queue
+		priority = min(priority, 0)
+		spec = spec.WithPriorityAtMost(0)
+	}
+	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: priority, Attempt: n + 1, RetryOf: root,
 		State: domain.JobPending, ServerKey: old.ServerKey, Spec: spec}
 	s.markRun(ctx)
 	if err := s.store.CreateJob(ctx, job); err != nil {

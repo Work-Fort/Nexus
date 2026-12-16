@@ -497,7 +497,10 @@ func (a *clusterControlAPI) nfsUnmount(rw http.ResponseWriter, r *http.Request) 
 }
 
 func controlError(rw http.ResponseWriter, err error) {
+	var forbidden *domain.ForbiddenError
 	switch {
+	case errors.As(err, &forbidden):
+		problem(rw, http.StatusForbidden, "forbidden", forbidden.Reason)
 	case errors.Is(err, consensus.ErrNotLeader):
 		problem(rw, http.StatusConflict, "not cluster leader", err.Error())
 	case errors.Is(err, rootdomain.ErrValidation):

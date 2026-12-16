@@ -16,6 +16,9 @@ import (
 // it made: the same id and holder, still going, is not an error. The lease starts out with a
 // heartbeat, so that it is not dropped before its head has a chance to renew it.
 func (s *Service) SubmitLease(ctx context.Context, raw []byte) (*domain.LeaseStatus, error) {
+	if err := s.requireAllJobs(ctx, "ask for a lease"); err != nil {
+		return nil, err
+	}
 	spec, err := s.parse(ctx, raw)
 	if err != nil {
 		return nil, err
