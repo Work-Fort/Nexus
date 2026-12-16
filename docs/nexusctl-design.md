@@ -33,7 +33,7 @@ Two binaries, one module:
 nexusctl
 ├── vm list [--role=<role>] [--json]
 ├── vm get <id>
-├── vm create <name> --role=<role> [--image=...] [--root-size=...] [--restart-policy=...] [--stop-grace=<duration>] [--health-http=<port/path>] [--restart-max-tries=<n>]
+├── vm create <name> --role=<role> [--image=...] [--runtime=...] [--nested-containers] [--root-size=...] [--restart-policy=...] [--stop-grace=<duration>] [--health-http=<port/path>] [--restart-max-tries=<n>]
 ├── vm delete <id>
 ├── vm start <id>
 ├── vm stop <id> [--grace=<duration>] [--async]
