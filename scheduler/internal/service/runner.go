@@ -342,6 +342,16 @@ func (r *Runner) Run(ctx context.Context) {
 	helpers.Go(func() { r.led.Heartbeat(ctx, r.cfg.Usage.heartbeat()) })
 	helpers.Go(func() { r.led.energy.run(ctx) })
 	helpers.Go(func() { r.idleWatch(ctx) })
+	// job events a stop kept from being queued go out before anything else moves; those a
+	// failure keeps back later are tried again in the background
+	if _, err := r.events.reconcile(work, true); err != nil {
+		r.log.Warn("job events not caught up on start; trying again later", "error", err)
+	}
+	retryEvery := r.cfg.EventRetry
+	if retryEvery <= 0 {
+		retryEvery = eventRetryEvery
+	}
+	helpers.Go(func() { r.events.retry(ctx, retryEvery) })
 	r.log.Info("runner started")
 	r.engineStartup(work)
 	r.tier.recover(work) // what a stop in the middle of a move left, before any job starts

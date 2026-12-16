@@ -3,9 +3,11 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
@@ -109,5 +111,128 @@ func TestBuildSendsArtifactsReady(t *testing.T) {
 	if len(arts) != 1 || arts[0]["name"] != "target/release/server" || arts[0]["bytes"] != int64(16) || len(arts[0]["sha256"].(string)) != 64 ||
 		arts[0]["url"] != "https://nexus.example/v1/jobs/b1/artifacts/content?name=target%2Frelease%2Fserver" || ready["state"] != "collecting" {
 		t.Errorf("artifacts_ready: %v", ready)
+	}
+}
+
+// flakySink is an event log that refuses the event types in fail (each time, while failing
+// is set): the queue is down.
+type flakySink struct {
+	eventLog
+	failMu  sync.Mutex
+	fail    map[string]bool
+	refused int
+}
+
+func (f *flakySink) Emit(ctx context.Context, ev domain.JobEvent) error {
+	f.failMu.Lock()
+	if f.fail[ev.Type] {
+		f.refused++
+		f.failMu.Unlock()
+		return errors.New("queue down")
+	}
+	f.failMu.Unlock()
+	return f.eventLog.Emit(ctx, ev)
+}
+
+func (f *flakySink) heal() {
+	f.failMu.Lock()
+	defer f.failMu.Unlock()
+	f.fail = nil
+}
+
+func (l *eventLog) has(job, types string) func() bool {
+	return func() bool { _, got := l.of(job); return got == types }
+}
+
+// A crash between saving a job's state and queueing its event: the job's start and end are
+// saved, the daemon stops before any event is queued, and the next daemon queues
+// job.started and job.finished (in that order, with the job's end) when it starts. Once.
+func TestLifecycleEventsLostToACrashAreSentOnRestart(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	log := &eventLog{}
+	e.events = log
+	e.build()
+	e.submit(`{"id":"c1","owner":"tester","lane":"background","labels":{"flow/item":"wi_3"},"steps":[{"tool":"fetch","args":["exp1","--ignore-server"]}]}`)
+
+	// what the runner saves, without the events (the daemon stops right after each write)
+	ctx := context.Background()
+	if err := e.store.SetJobState(ctx, "c1", domain.JobRunning); err != nil {
+		t.Fatal(err)
+	}
+	j := e.job("c1")
+	now := time.Now().UTC()
+	j.StartedAt, j.FinishedAt, j.Error, j.Run.ErrorDetail = &now, &now, domain.CodeStepFailed, "step 0 exited 3"
+	if err := e.store.UpdateJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.SetJobState(ctx, "c1", domain.JobFailed); err != nil {
+		t.Fatal(err)
+	}
+	if _, types := log.of("c1"); types != "job.submitted" {
+		t.Fatalf("before the restart: %s", types)
+	}
+
+	e.build() // the restart
+	e.run(log.has("c1", "job.submitted job.started job.finished"), nil)
+	evs, _ := log.of("c1")
+	if evs[1].Data["state"] != "running" || evs[1].Labels["flow/item"] != "wi_3" {
+		t.Errorf("started: %v", evs[1].Data)
+	}
+	if fin := evs[2].Data; fin["state"] != "failed" || fin["error"] != domain.CodeStepFailed || fin["error_detail"] != "step 0 exited 3" {
+		t.Errorf("finished: %v", fin)
+	}
+
+	e.build() // another restart sends nothing again
+	e.run(func() bool { return true }, nil)
+	if _, types := log.of("c1"); types != "job.submitted job.started job.finished" {
+		t.Errorf("after a second restart: %s", types)
+	}
+}
+
+// The queue refuses job.finished when a job ends: the job still ends, and the next daemon
+// queues the event when it starts.
+func TestFinishedEventRefusedByTheQueueIsSentOnRestart(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sink := &flakySink{fail: map[string]bool{domain.EventJobFinished: true}}
+	e.events = sink
+	e.build()
+	e.submit(`{"id":"r1","owner":"tester","lane":"background","steps":[{"tool":"fetch","args":["exp1","--ignore-server"]}]}`)
+	e.run(e.is("r1", domain.JobDone), nil)
+	if _, types := sink.of("r1"); types != "job.submitted job.started job.step_finished" || sink.refused == 0 {
+		t.Fatalf("before the restart: %s (refused %d)", types, sink.refused)
+	}
+	sink.heal()
+	e.build()
+	e.run(sink.has("r1", "job.submitted job.started job.step_finished job.finished"), nil)
+	evs, _ := sink.of("r1")
+	if evs[3].Data["state"] != "done" {
+		t.Errorf("finished: %v", evs[3].Data)
+	}
+}
+
+// Without a restart: an event the queue refused is tried again in the background until the
+// queue takes it.
+func TestRefusedLifecycleEventIsRetriedWhileTheDaemonRuns(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sink := &flakySink{fail: map[string]bool{domain.EventJobStarted: true, domain.EventJobFinished: true}}
+	e.events = sink
+	e.cfg.EventRetry = 20 * time.Millisecond
+	e.build()
+	e.submit(`{"id":"t1","owner":"tester","lane":"background","steps":[{"tool":"fetch","args":["exp1","--ignore-server"]}]}`)
+	healed := false
+	e.run(func() bool {
+		if !healed && e.job("t1").State == domain.JobDone {
+			sink.heal()
+			healed = true
+		}
+		_, types := sink.of("t1")
+		return healed && strings.Contains(types, "job.finished")
+	}, nil)
+	if _, types := sink.of("t1"); types != "job.submitted job.step_finished job.started job.finished" {
+		// started comes late (it was refused), but before finished
+		t.Errorf("types: %s", types)
 	}
 }

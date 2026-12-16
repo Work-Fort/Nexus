@@ -96,6 +96,9 @@ type Config struct {
 	// PublicURL: the base of the links in job events (links.api, links.web); empty: the
 	// links are relative.
 	PublicURL string
+	// EventRetry: how often a lifecycle job event that could not be queued is tried again.
+	// 0: every 30 s.
+	EventRetry time.Duration
 	// BootIDFn returns an identifier for the current OS boot (tests override this to
 	// simulate a host reboot; nil reads /proc/sys/kernel/random/boot_id).
 	BootIDFn func() string
@@ -341,9 +344,10 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		}
 	}
 	changes := newChanges()
+	ledger, _ := d.Store.(domain.JobEventLedger) // before the wrappers, which do not carry it
 	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
-	events := &jobEvents{sink: d.Events, publicURL: cfg.PublicURL, now: cfg.Now, log: d.Log}
+	events := &jobEvents{sink: d.Events, ledger: ledger, publicURL: cfg.PublicURL, now: cfg.Now, log: d.Log}
 	if d.Events != nil {
 		evStore := d.Store
 		fsm.after = func(ctx context.Context, id string, to domain.JobState) { events.stateChanged(ctx, evStore, id, to) }

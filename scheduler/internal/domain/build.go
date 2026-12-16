@@ -751,6 +751,8 @@ type BuildRun struct {
 	// Artifacts: the files kept, in the job's artifacts directory; ArtifactBytes their sum.
 	Artifacts     []Artifact `json:"artifacts,omitempty"`
 	ArtifactBytes int64      `json:"artifact_bytes,omitempty"`
+	// Collected: the artifacts were collected (job.artifacts_ready is due).
+	Collected bool `json:"collected,omitempty"`
 	// ArtifactsRemoved: the retention removed the artifacts (the record stays).
 	ArtifactsRemoved bool `json:"artifacts_removed,omitempty"`
 }

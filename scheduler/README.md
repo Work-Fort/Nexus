@@ -618,7 +618,7 @@ An admin subscribes a receiver; subscriptions are kept in the database, not the
 configuration file:
 
 ```sh
-nexus admin webhooks add --url https://receiver.example/hooks/nexus --label flow/item --event job.finished
+nexus admin webhooks add --url https://receiver.example/hooks/nexus --label flow/item --event job.finished --owner flow
 nexus admin webhooks list
 nexus admin webhooks rm wh_0123456789abcdef
 ```
@@ -629,15 +629,20 @@ nexus admin webhooks rm wh_0123456789abcdef
 - `--event TYPE` (repeatable): only these event types; none: all of them.
 - `--secret-file F`: the signing secret, `whsec_` and the base64 of 24 to 64 bytes. Without it a
   secret is generated and shown once (or written to `--secret-out F`, mode 0600).
+- `--owner SUBJECT`: a principal subject (an API key's or a certificate's) that may replay this
+  subscription and read its deliveries without `node:admin`, so a receiver can catch up on its
+  own. It can do nothing else with the subscription, and never sees its secret.
 
 The secret is write-only: the create answer is the only place it appears. The list, a get,
 the logs and the delivery records never carry it.
 
 The routes are `POST /v1/admin/webhooks` (`{"url", "secret"?, "label_filter"?: ["k=v", "k"],
-"events"?: [...]}`), `GET /v1/admin/webhooks`, `GET` and `DELETE /v1/admin/webhooks/{id}`,
+"events"?: [...], "owner"?}`), `GET /v1/admin/webhooks`, `GET` and `DELETE /v1/admin/webhooks/{id}`,
 `GET /v1/admin/webhooks/{id}/deliveries` and `POST /v1/admin/webhooks/{id}/replay?after=ID`. With
 an auth policy they need `node:admin`, for every method, `GET` included; without one, as every
-`/v1/admin/` route, they answer only on loopback.
+`/v1/admin/` route, they answer only on loopback. The exception is a subscription's owner: it
+may call `replay` and `deliveries` of that subscription (with its API key also from another
+host when there is no policy); for any other subscription, or any other route, it gets 403.
 
 ### Events
 
@@ -674,6 +679,11 @@ The signature is the base64 HMAC-SHA256, keyed with the secret's bytes, of
 
 - Each event is stored for each subscription that wants it, with its exact body, and queued
   in the daemon's database: it is delivered in the background and survives a restart.
+- `job.started`, `job.artifacts_ready` and `job.finished` are not lost to a daemon stop between
+  the job's change and the queueing of its event: the change marks the event due in the same
+  database write, and the daemon queues every due event that was not queued when it starts (and
+  every 30 s while queueing fails). Such an event may come late, or (after a stop at the wrong
+  moment) twice; `job_id` and `type` identify it.
 - Any 2xx is delivered. Anything else (an error, a timeout, a redirect) is tried again after
   5 s, then twice as long each time up to 1 h, for up to 24 h; then the event is given up. A
   retry sends the same `webhook-id` and body (the timestamp and signature are new), so a receiver

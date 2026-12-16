@@ -157,3 +157,66 @@ func TestWebhookStore(t *testing.T) {
 		t.Errorf("delete twice: %v", err)
 	}
 }
+
+// A state change marks its lifecycle event due in the same write, collected artifacts mark
+// theirs, and a job owes the events that are due and not marked queued.
+func TestJobEventLedger(t *testing.T) {
+	s, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := context.Background()
+	for _, id := range []string{"a", "b"} {
+		if err := s.CreateJob(ctx, &domain.Job{ID: id, Owner: "o", ServerKey: "k", Spec: domain.JobSpec{Owner: "o"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owed := func() map[string]int {
+		t.Helper()
+		list, err := s.JobsOwingEvents(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, o := range list {
+			out[o.Job.ID] = o.Missing()
+		}
+		return out
+	}
+	if got := owed(); len(got) != 0 {
+		t.Fatalf("pending jobs owe nothing: %v", got)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.SetJobState(ctx, "a", domain.JobInstalling))
+	must(s.SetJobState(ctx, "a", domain.JobRunning))
+	if got := owed(); len(got) != 1 || got["a"] != domain.JobEventBitStarted {
+		t.Fatalf("after running: %v", got)
+	}
+	must(s.MarkJobEventsQueued(ctx, "a", domain.JobEventBitStarted|domain.JobEventBitFinished)) // finished is not due yet
+	if got := owed(); len(got) != 0 {
+		t.Fatalf("after the mark: %v", got)
+	}
+	j, _ := s.GetJob(ctx, "a")
+	j.Run.Build = &domain.BuildRun{Collected: true}
+	must(s.UpdateJob(ctx, j))
+	must(s.SetJobState(ctx, "a", domain.JobDone))
+	if got := owed(); got["a"] != domain.JobEventBitArtifacts|domain.JobEventBitFinished {
+		t.Fatalf("after collecting and done (finished was marked before it was due): %v", got)
+	}
+	must(s.SetJobState(ctx, "b", domain.JobCancelled))
+	must(s.MarkJobEventsQueued(ctx, "a", domain.JobEventBitArtifacts))
+	if got := owed(); len(got) != 2 || got["a"] != domain.JobEventBitFinished || got["b"] != domain.JobEventBitFinished {
+		t.Fatalf("finished owed by both: %v", got)
+	}
+	must(s.MarkJobEventsQueued(ctx, "a", domain.JobEventBitFinished))
+	must(s.MarkJobEventsQueued(ctx, "b", domain.JobEventBitFinished))
+	if got := owed(); len(got) != 0 {
+		t.Fatalf("all queued: %v", got)
+	}
+}

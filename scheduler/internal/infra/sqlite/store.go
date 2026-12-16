@@ -268,8 +268,12 @@ func (s *Store) UpdateJob(ctx context.Context, j *domain.Job) error {
 	if err != nil {
 		return fmt.Errorf("update job %s: %w", j.ID, err)
 	}
-	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET error = ?, started_at = ?, finished_at = ?, run = ? WHERE id = ?",
-		j.Error, nanos(j.StartedAt), nanos(j.FinishedAt), string(run), j.ID)
+	due := 0
+	if j.Run.Build != nil && j.Run.Build.Collected {
+		due = domain.JobEventBitArtifacts
+	}
+	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET error = ?, started_at = ?, finished_at = ?, run = ?, event_due = event_due | ? WHERE id = ?",
+		j.Error, nanos(j.StartedAt), nanos(j.FinishedAt), string(run), due, j.ID)
 	if err != nil {
 		return fmt.Errorf("update job %s: %w", j.ID, err)
 	}
@@ -346,7 +350,7 @@ func (s *Store) JobState(ctx context.Context, id string) (domain.JobState, error
 }
 
 func (s *Store) SetJobState(ctx context.Context, id string, st domain.JobState) error {
-	if _, err := s.db.ExecContext(ctx, "UPDATE jobs SET state = ? WHERE id = ?", int(st), id); err != nil {
+	if _, err := s.db.ExecContext(ctx, "UPDATE jobs SET state = ?, event_due = event_due | ? WHERE id = ?", int(st), domain.JobEventBitsFor(st), id); err != nil {
 		return fmt.Errorf("set state of job %s: %w", id, err)
 	}
 	return nil

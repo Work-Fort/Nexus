@@ -533,8 +533,8 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 	for _, a := range arts {
 		total += a.Bytes
 	}
-	job.Run.Build.Artifacts, job.Run.Build.ArtifactBytes = arts, total
-	_ = r.store.UpdateJob(work, job)
+	job.Run.Build.Artifacts, job.Run.Build.ArtifactBytes, job.Run.Build.Collected = arts, total, true
+	_ = r.store.UpdateJob(work, job) // also marks job.artifacts_ready due
 	ev := *job
 	ev.State = domain.JobCollecting
 	r.events.artifactsReady(work, &ev)
