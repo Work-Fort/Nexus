@@ -59,8 +59,9 @@ cp ~/.cache/anvil/build-kernel/artifacts/vmlinux-6.19.5-x86_64 /tmp/
 
 ### 2. Create a Kata config override
 
-Kata reads `/etc/kata-containers/configuration.toml` first, falling back to
-`/opt/kata/share/defaults/kata-containers/configuration.toml`. Create an
+Kata's Go shim reads `/etc/kata-containers/configuration.toml` first, falling
+back to `/opt/kata/share/defaults/kata-containers/configuration.toml`. The Rust
+shim has both in a `runtime-rs/` folder instead, and ignores these. Create an
 override pointing to the test kernel and the target hypervisor:
 
 **Firecracker config:**

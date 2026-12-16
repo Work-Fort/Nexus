@@ -57,7 +57,9 @@ It defaults to `overlayfs`.
   hands Kata the rootfs as a block device. With `shared_fs = "virtio-fs"` and
   `disable_block_device_use = true`, the VM fails to start with `ENODEV: No such
   device`. Other configurations may work, so Nexus logs a warning when it creates
-  such a VM and does not refuse it. `runc` VMs are not affected.
+  such a VM and does not refuse it. `runc` VMs are not affected. The setting has
+  to be in [the configuration of the installed shim](#kata-containers): one made
+  for `/etc/kata-containers/configuration.toml` only applies to the Go shim.
 - **Changing the setting leaves existing VMs where they are.** They keep
   running, and can be snapshotted and restored, on the snapshotter they were
   created with. A snapshot can't be restored or cloned onto a different
@@ -119,6 +121,24 @@ sudo ln -sf /opt/kata/bin/containerd-shim-kata-v2 /usr/local/bin/containerd-shim
 
 Then pass `--runtime io.containerd.kata.v2` to use Kata instead of runc.
 
+Kata has two shims, and each reads its own configuration. The first file that
+exists is used, and then the files in `config.d/` next to it, in name order.
+`containerd-shim-kata-v2 --version` says which shim is installed.
+
+| Shim | Configuration |
+|------|---------------|
+| `(Rust)` | `/etc/kata-containers/runtime-rs/configuration.toml`, then the same below `/usr/share/defaults` and `/opt/kata/share/defaults` |
+| `(Golang)` | `/etc/kata-containers/configuration.toml`, then the same below `/usr/share/defaults` and `/opt/kata/share/defaults` |
+
+The `nexus-virt` package installs `/etc/kata-containers/configuration.toml`, so
+that file **only applies to the Go shim**. The Rust shim ignores it, with the
+kernel it sets.
+
+The `kata-kernel` health check looks at the configuration of the installed shim.
+The shim has to be in the daemon's `PATH`. If the daemon can't ask it for its
+version, the check is degraded, and creating Kata VMs is refused as for a wrong
+kernel. `kata-kernel-version: ""` turns the check off.
+
 Running commands (exec, console and command health checks) in a Kata VM that
 runs systemd (`--init`) needs Kata 4.0.0 or newer. A VM created by an older
 Nexus release also has to be stopped and started once.
@@ -172,7 +192,32 @@ mount_program = "/usr/bin/fuse-overlayfs"
 ```
 
 Rootless Podman reads `~/.config/containers/storage.conf` instead, and needs
-paths that its user may write to.
+paths that its user may write to. On a drive it also needs `force_mask`:
+
+```toml
+[storage]
+driver = "overlay"
+graphroot = "/data/me/containers"   # on a drive; the user owns /data/me
+runroot = "/run/user/1000/containers"
+
+[storage.options.overlay]
+mount_program = "/usr/bin/fuse-overlayfs"
+force_mask = "private"
+```
+
+Without it, images with folders that are not writable (mode 555) fail to load,
+because root in a user namespace can't create files in them on virtiofs. With it
+Podman keeps the real modes in extended attributes. Kata turns these off, so
+Nexus starts these VMs with a copy of the host's Kata configuration that turns
+them on. The host only stores them as `user.virtiofs.*`, so a VM can't set
+attributes such as `security.capability` on the host's files. An existing VM gets
+this at its next start.
+
+The copy is made at every create, recreate and start, in `kata-nested/` in the
+daemon's state directory. If that isn't possible, for example because the host's
+`virtio_fs_extra_args` already has `--xattr` or `--xattrmap`, the VM starts with
+the host's configuration, and the daemon logs a warning with the reason. Podman
+run as root works without this.
 
 **Cgroups.** Without an init system nothing enables the cgroup controllers for
 containers, and Podman run as root fails because `pids` is not available. Turn
@@ -186,15 +231,25 @@ cgroups = "disabled"
 Limits for a single container, such as `--memory` and `--pids-limit`, then don't
 apply. The limits of the VM still do.
 
-| Tested on Kata | Result |
-|----------------|--------|
-| `fuse-overlayfs` on a drive | works |
-| kernel overlay on the root disk or a drive | fails |
-| kernel overlay on a tmpfs | works |
-| veth, bridge and nftables masquerading in a user namespace | work |
-| `podman run` with this option, as root or rootless | **untested** |
-| the `storage.conf` and `containers.conf` above | **untested** |
-| Docker | **untested** |
+Tested with Kata 4.4.0 (Rust shim), Debian 13 and Podman 5.4.2:
+
+| Podman | Storage | Result |
+|--------|---------|--------|
+| root | on a drive, `fuse-overlayfs` | works |
+| rootless | on a drive, `fuse-overlayfs` and `force_mask = "private"` | works (1) |
+| rootless | on a drive, without `force_mask` | fails for images with folders of mode 555 |
+| rootless | on a tmpfs, without `force_mask` | works |
+| any | kernel overlay on the root disk or a drive | fails |
+| any | kernel overlay on a tmpfs | works |
+| rootless | networking, with storage on a drive | **untested** |
+| Docker | | **untested** |
+
+(1) Loading an image, `podman run` and a shared volume, with correct modes and
+owners. This was tested with containerd's `ctr` and the same virtiofsd option,
+and not yet repeated with a released Nexus.
+
+Veth, bridge and nftables masquerading in a user namespace work in an earlier
+test without Podman.
 
 ## API
 

@@ -203,7 +203,7 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 		client.WithImage(img),
 		client.WithSnapshotter(snapshotter),
 		snapshotOpt,
-		client.WithRuntime(runtimeHandler, nil),
+		client.WithRuntime(runtimeHandler, r.runtimeOptions(ctx, id, runtimeHandler, cfg.NestedContainers)),
 		client.WithSpec(spec),
 		client.WithAdditionalContainerLabels(labels),
 	}

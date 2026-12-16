@@ -71,14 +71,14 @@ HTTP status codes:
 
 Validates that Kata is configured to use the Anvil kernel.
 
-- Parse `/etc/kata-containers/configuration.toml`, fall back to
-  `/opt/kata/share/defaults/kata-containers/configuration.toml`
-- Extract `kernel` value from `[hypervisor.qemu]` or `[hypervisor.firecracker]`
+- Ask the Kata shim for its version, and parse the configuration that this shim
+  reads, with the files in `config.d/` (see "Kata Containers" in the README)
+- Extract the `kernel` value of the hypervisor in use
 - Verify the file exists at that path
 - Verify the filename contains the expected Anvil version (compiled into
   the binary, initially `6.19.6`)
 - Healthy → Anvil kernel configured and file exists
-- Degraded → wrong kernel or missing file (Kata/Firecracker VMs blocked,
+- Degraded → wrong kernel, missing file, or a shim that can't be asked (Kata/Firecracker VMs blocked,
   runc still works)
 
 ### Containerd
