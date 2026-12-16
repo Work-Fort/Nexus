@@ -119,6 +119,10 @@ sudo ln -sf /opt/kata/bin/containerd-shim-kata-v2 /usr/local/bin/containerd-shim
 
 Then pass `--runtime io.containerd.kata.v2` to use Kata instead of runc.
 
+Running commands (exec, console and command health checks) in a Kata VM that
+runs systemd (`--init`) needs Kata 4.0.0 or newer. A VM created by an older
+Nexus release also has to be stopped and started once.
+
 ### Running containers inside a VM
 
 With `--nested-containers` (`nested_containers` in the API) a VM can run

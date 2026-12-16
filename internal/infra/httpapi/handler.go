@@ -408,7 +408,8 @@ type stderrData struct {
 	Data string `json:"data"`
 }
 type exitData struct {
-	ExitCode int `json:"exit_code"`
+	ExitCode int    `json:"exit_code"`
+	Error    string `json:"error,omitempty" doc:"Why the command could not be run; exit_code is then -1"`
 }
 
 // sseWriter adapts an SSE sender into an io.Writer. Each Write call sends one
@@ -571,6 +572,9 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrUnavailable):
 		return huma.NewError(http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, domain.ErrExecFailed):
+		log.Error("exec failed", "err", err)
+		return huma.NewError(http.StatusInternalServerError, err.Error())
 	default:
 		log.Error("internal error", "err", err)
 		return huma.NewError(http.StatusInternalServerError, "internal server error")
@@ -1019,8 +1023,12 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 
 		exitCode, err := svc.ExecStreamVM(ctx, input.ID, input.Body.Cmd, stdoutW, stderrW)
 		if err != nil {
+			exit := exitData{ExitCode: -1}
+			if ctx.Err() == nil { // not just the caller giving up
+				exit.Error = mapDomainError(err).Error()
+			}
 			mu.Lock()
-			send(sse.Message{Data: exitData{ExitCode: -1}}) //nolint:errcheck
+			send(sse.Message{Data: exit}) //nolint:errcheck
 			mu.Unlock()
 			return
 		}
