@@ -3,6 +3,7 @@ package webhooks
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -75,7 +76,13 @@ func (c *clock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func newDispatcher(t *testing.T) (*Dispatcher, *sqlite.Store, *clock) {
+// testStore is the dispatcher's store with the database it lives in (for the queue).
+type testStore interface {
+	Store
+	DB() *sql.DB
+}
+
+func newDispatcher(t *testing.T) (*Dispatcher, testStore, *clock) {
 	t.Helper()
 	s, err := sqlite.Open("")
 	if err != nil {
