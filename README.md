@@ -136,8 +136,9 @@ kernel it sets.
 
 The `kata-kernel` health check looks at the configuration of the installed shim.
 The shim has to be in the daemon's `PATH`. If the daemon can't ask it for its
-version, the check is degraded, and creating Kata VMs is refused as for a wrong
-kernel. `kata-kernel-version: ""` turns the check off.
+version, or the kernel is older than `kata-kernel-version`, the check is
+degraded. That is only reported, in the health status and the log: Kata VMs can
+still be created. `kata-kernel-version: ""` turns the check off.
 
 Running commands (exec, console and command health checks) in a Kata VM that
 runs systemd (`--init`) needs Kata 4.0.0 or newer. A VM created by an older
@@ -215,9 +216,10 @@ this at its next start.
 
 The copy is made at every create, recreate and start, in `kata-nested/` in the
 daemon's state directory. If that isn't possible, for example because the host's
-`virtio_fs_extra_args` already has `--xattr` or `--xattrmap`, the VM starts with
-the host's configuration, and the daemon logs a warning with the reason. Podman
-run as root works without this.
+`virtio_fs_extra_args` already has `--xattr` or `--xattrmap` (or the older
+`-o xattr` or `-o xattrmap=...`), the VM starts with the host's configuration,
+and the daemon logs a warning with the reason. Podman run as root works without
+this.
 
 **Cgroups.** Without an init system nothing enables the cgroup controllers for
 containers, and Podman run as root fails because `pids` is not available. Turn

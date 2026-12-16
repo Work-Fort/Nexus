@@ -146,6 +146,30 @@ func mergeTables(dst, src map[string]any) {
 	}
 }
 
+// xattrOption returns the first of virtiofsd's options args that is about
+// extended attributes, or "". These are --xattr and --xattrmap, and in the old
+// style xattr and xattrmap in the comma-separated list of an -o.
+func xattrOption(args []string) string {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--xattr") {
+			return arg
+		}
+		list, ok := strings.CutPrefix(arg, "-o")
+		if !ok {
+			continue
+		}
+		if list == "" && i+1 < len(args) {
+			list = args[i+1]
+		}
+		for _, opt := range strings.Split(strings.TrimPrefix(list, "="), ",") {
+			if strings.HasPrefix(opt, "xattr") {
+				return "-o " + opt
+			}
+		}
+	}
+	return ""
+}
+
 // xattrDropIn returns the file that, put into config.d, adds virtiofsdXattrMap
 // to the virtiofsd options of every hypervisor that uses virtiofsd.
 func (c *kataConfig) xattrDropIn() (kataFile, error) {
@@ -156,20 +180,20 @@ func (c *kataConfig) xattrDropIn() (kataFile, error) {
 		if h["shared_fs"] != "virtio-fs" {
 			continue
 		}
-		args := []any{}
-		if old, ok := h["virtio_fs_extra_args"]; ok {
+		args, ok := []any{}, true
+		if old, has := h["virtio_fs_extra_args"]; has {
 			if args, ok = old.([]any); !ok {
 				return kataFile{}, fmt.Errorf("virtio_fs_extra_args of hypervisor %s in %s is not an array", name, c.path)
 			}
 		}
-		for _, a := range args {
-			s, ok := a.(string)
-			if !ok {
+		options := make([]string, len(args))
+		for i, a := range args {
+			if options[i], ok = a.(string); !ok {
 				return kataFile{}, fmt.Errorf("virtio_fs_extra_args of hypervisor %s in %s has an element that is not a string", name, c.path)
 			}
-			if strings.HasPrefix(s, "--xattr") { // or --xattrmap
-				return kataFile{}, fmt.Errorf("virtio_fs_extra_args of hypervisor %s in %s already has %s", name, c.path, s)
-			}
+		}
+		if opt := xattrOption(options); opt != "" {
+			return kataFile{}, fmt.Errorf("virtio_fs_extra_args of hypervisor %s in %s already has %s", name, c.path, opt)
 		}
 		changed[name] = map[string]any{"virtio_fs_extra_args": append(args[:len(args):len(args)], virtiofsdXattrMap)}
 	}

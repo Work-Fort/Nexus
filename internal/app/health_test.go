@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/cni"
 )
 
 // stubCheck is a configurable HealthCheck for testing.
@@ -139,9 +141,28 @@ func TestRuntimeHealthyKataDegraded(t *testing.T) {
 		t.Fatalf("runc should be healthy, got: %v", err)
 	}
 
-	// kata should fail because kata-kernel is degraded.
-	if err := svc.RuntimeHealthy("io.containerd.kata.v2"); err == nil {
-		t.Fatal("kata should be unhealthy when kata-kernel is degraded")
+	// So should kata: the check only reports.
+	if err := svc.RuntimeHealthy("io.containerd.kata.v2"); err != nil {
+		t.Fatalf("kata should be allowed, got: %v", err)
+	}
+	if report := svc.Status(); report.Status != app.StatusDegraded {
+		t.Fatalf("status = %s, want degraded", report.Status)
+	}
+}
+
+func TestCreateVMKataKernelDegraded(t *testing.T) {
+	health := app.NewHealthService(
+		newStubCheck("containerd", time.Minute, app.StatusHealthy, "ok"),
+		newStubCheck("kata-kernel", time.Minute, app.StatusDegraded, "old kernel"),
+	)
+	health.Start(context.Background())
+	defer health.Stop()
+
+	svc := app.NewVMService(newMockStore(), newMockRuntime(), &cni.NoopNetwork{}, app.WithHealth(health))
+	if _, err := svc.CreateVM(context.Background(), domain.CreateVMParams{
+		Name: "kata-vm", Tags: []string{"agent"}, Image: "alpine:latest", Runtime: "io.containerd.kata.v2",
+	}); err != nil {
+		t.Fatalf("CreateVM: %v", err)
 	}
 }
 

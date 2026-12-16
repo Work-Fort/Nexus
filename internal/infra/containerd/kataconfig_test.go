@@ -346,6 +346,7 @@ func TestNestedContainersStartWithoutXattrs(t *testing.T) {
 			config(qemuConfig)(h)
 			h.dropIn(h.paths[0], "x", "[hypervisor.qemu]\nvirtio_fs_extra_args = ['--xattrmap=:map::user.x.:']")
 		}, "already has --xattrmap"},
+		{"has -o xattr", config("[hypervisor.qemu]\nshared_fs = 'virtio-fs'\nvirtio_fs_extra_args = ['-o', 'xattr']"), "already has -o xattr"},
 		{"unwritable state", func(h *kataHost) { config(qemuConfig)(h); h.write(filepath.Dir(h.state), "a file") }, "not a directory"},
 	} {
 		for name, launch := range launches {
@@ -419,6 +420,31 @@ func TestKataKernelCheckForEachShim(t *testing.T) {
 				t.Errorf("shim that can't be asked: %+v", r)
 			}
 		})
+	}
+}
+
+func TestXattrOption(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"--thread-pool-size=1", "--announce-submounts"}, ""},
+		{[]string{"--xattr"}, "--xattr"},
+		{[]string{"--xattrmap", ":map::user.x.:"}, "--xattrmap"},
+		{[]string{"-o", "xattr"}, "-o xattr"},
+		{[]string{"-o", "xattrmap=:map::user.x.:"}, "-o xattrmap=:map::user.x.:"},
+		{[]string{"-o", "cache=auto,xattr,writeback"}, "-o xattr"},
+		{[]string{"-oxattr"}, "-o xattr"},
+		{[]string{"-o=xattr"}, "-o xattr"},
+		{[]string{"-ocache=auto,xattrmap=:map::user.x.:"}, "-o xattrmap=:map::user.x.:"},
+		{[]string{"-o", "cache=auto", "-o", "xattr"}, "-o xattr"},
+		{[]string{"-o", "cache=auto,no_xattr"}, ""},
+		{[]string{"-o"}, ""},
+	} {
+		if got := xattrOption(tc.args); got != tc.want {
+			t.Errorf("xattrOption(%q) = %q, want %q", tc.args, got, tc.want)
+		}
 	}
 }
 
