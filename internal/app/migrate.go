@@ -49,6 +49,10 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	if err != nil {
 		return nil, err
 	}
+	// The destination takes the archive as this host's own, so it can't check.
+	if err := s.authorizePrivileged(ctx, vm.Owner, vm.Tags, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
+		return nil, err
+	}
 	ctx = authorized(ctx) // stopping, exporting and deleting are part of migrating
 	if vm.Draining() {
 		return nil, fmt.Errorf("VM %s is draining: %w", vm.Name, domain.ErrInvalidState)

@@ -43,6 +43,8 @@ func TestHealthCheckCommands(t *testing.T) {
 		{"health-check web --http 80 --interval 1500ms", ""},
 		{"create web --health-http 80/livez --restart-max-tries 5", `"restart_max_tries":5,"health_check":{"http":{"port":80,"path":"/livez"}}`},
 		{"create web --health-interval 1m", ""},
+		{"create web --runtime io.containerd.kata.v2 --nested-containers", `"runtime":"io.containerd.kata.v2"`},
+		{"create web --nested-containers", `"nested_containers":true`},
 		{"restart-policy web always backoff --max-tries 3", `"restart_max_tries":3`},
 		{"restart-policy web always backoff --max-tries 0", `"restart_max_tries":0`},
 		{"restart-policy web always backoff", `{"restart_policy":"always","restart_strategy":"backoff"}`},

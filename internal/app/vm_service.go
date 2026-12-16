@@ -420,6 +420,10 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		params.HealthCheck = check
 	}
 
+	if err := domain.ValidateNestedContainers(params.Runtime, params.NestedContainers); err != nil {
+		return nil, err
+	}
+
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
 	if owner == "" && remote && principal.Subject != "" {
@@ -432,6 +436,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 	}
 	if err := s.authorizeNewVM(ctx, owner, params.Tags); err != nil {
+		return nil, err
+	}
+	if err := s.authorizePrivileged(ctx, owner, params.Tags, params.Runtime, params.Init, params.NestedContainers); err != nil {
 		return nil, err
 	}
 	if err := checkSize("root_size", uint64(params.RootSize)); err != nil {
@@ -459,27 +466,28 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	vm := &domain.VM{
-		ID:              nxid.New(),
-		NodeID:          s.nodeID(),
-		Owner:           owner,
-		Name:            params.Name,
-		Tags:            params.Tags,
-		State:           domain.VMStateCreated,
-		Image:           params.Image,
-		Runtime:         params.Runtime,
-		RootSize:        params.RootSize,
-		Cores:           params.Cores,
-		MemoryGiB:       params.MemoryGiB,
-		IdleTimeoutSec:  idleTimeoutSec,
-		MaxDurationSec:  maxDurationSec,
-		StoppedTTLSec:   stoppedTTLSec,
-		StopGraceSec:    params.StopGraceSec,
-		Shell:           params.Shell,
-		RestartPolicy:   params.RestartPolicy,
-		RestartStrategy: params.RestartStrategy,
-		RestartMaxTries: params.RestartMaxTries,
-		HealthCheck:     params.HealthCheck,
-		CreatedAt:       time.Now().UTC(),
+		ID:               nxid.New(),
+		NodeID:           s.nodeID(),
+		Owner:            owner,
+		Name:             params.Name,
+		Tags:             params.Tags,
+		State:            domain.VMStateCreated,
+		Image:            params.Image,
+		Runtime:          params.Runtime,
+		RootSize:         params.RootSize,
+		Cores:            params.Cores,
+		MemoryGiB:        params.MemoryGiB,
+		IdleTimeoutSec:   idleTimeoutSec,
+		MaxDurationSec:   maxDurationSec,
+		StoppedTTLSec:    stoppedTTLSec,
+		StopGraceSec:     params.StopGraceSec,
+		Shell:            params.Shell,
+		RestartPolicy:    params.RestartPolicy,
+		RestartStrategy:  params.RestartStrategy,
+		RestartMaxTries:  params.RestartMaxTries,
+		HealthCheck:      params.HealthCheck,
+		NestedContainers: params.NestedContainers,
+		CreatedAt:        time.Now().UTC(),
 	}
 
 	var netSetupOpts []domain.SetupOpt
@@ -538,6 +546,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 	if params.RootSize > 0 {
 		createOpts = append(createOpts, domain.WithRootSize(params.RootSize))
+	}
+	if vm.NestedContainers {
+		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
 	if vm.MemoryGiB > 0 {
 		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
@@ -1273,6 +1284,11 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	if vm.State == domain.VMStateRunning {
 		return nil, fmt.Errorf("vm must be stopped to update image: %w", domain.ErrInvalidState)
 	}
+	// Otherwise the caller could put a program of theirs in a VM with rights
+	// that they may not hand out.
+	if err := s.authorizePrivileged(ctx, vm.Owner, vm.Tags, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
+		return nil, err
+	}
 
 	if s.health != nil {
 		if err := s.health.RuntimeHealthy(vm.Runtime); err != nil {
@@ -1303,6 +1319,9 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	}
 	if vm.RootSize > 0 {
 		createOpts = append(createOpts, domain.WithRootSize(vm.RootSize))
+	}
+	if vm.NestedContainers {
+		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
 	if vm.MemoryGiB > 0 {
 		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
@@ -1870,6 +1889,9 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 	}
 	if vm.RootSize > 0 {
 		createOpts = append(createOpts, domain.WithRootSize(vm.RootSize))
+	}
+	if vm.NestedContainers {
+		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
 	if vm.MemoryGiB > 0 {
 		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))

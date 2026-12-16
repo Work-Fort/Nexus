@@ -15,6 +15,7 @@ const (
 	capVMLaunch     = "vm:launch"
 	capVMExec       = "vm:exec"
 	capVMDelete     = "vm:delete"
+	capVMPrivileged = auth.CapVMPrivileged
 	capDriveCreate  = "drive:create"
 	capDeviceAttach = "device:attach"
 )
@@ -95,6 +96,23 @@ func (s *VMService) authorizeNewVM(ctx context.Context, owner string, tags []str
 		return fmt.Errorf("%w: %w", err, domain.ErrForbidden)
 	}
 	return nil
+}
+
+// authorizePrivileged checks that the caller may hand out the rights of a VM
+// with this owner, these tags and these settings. runtime is the resolved one.
+func (s *VMService) authorizePrivileged(ctx context.Context, owner string, tags []string, runtime string, init, nestedContainers bool) error {
+	if !domain.NeedsPrivileged(runtime, init, nestedContainers) {
+		return nil
+	}
+	p, pe := s.CallerPolicy(ctx)
+	if pe.VMGrantedAccess(p, capVMPrivileged).Allows(owner, tags) {
+		return nil
+	}
+	what := "init mode without a Kata runtime"
+	if nestedContainers {
+		what = "nested_containers"
+	}
+	return fmt.Errorf("%s needs the %s permission for this VM: %w", what, capVMPrivileged, domain.ErrForbidden)
 }
 
 // CheckExec reports whether the caller may run commands in a VM.

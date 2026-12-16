@@ -125,6 +125,7 @@ type CreateConfig struct {
 	ResolvConfPath   string
 	RootSize         int64    // bytes, 0 = no quota
 	InitScriptPath   string   // host path to init bootstrap script
+	NestedContainers bool     // allow running containers inside; Kata only
 	StopSignal       int      // signal number for stopping the container; 0 = SIGTERM
 	Env              []string // KEY=VALUE environment variables for the OCI spec
 	Hostname         string
@@ -355,6 +356,14 @@ func WithRootSize(size int64) CreateOpt {
 func WithInitScript(path string) CreateOpt {
 	return func(c *CreateConfig) {
 		c.InitScriptPath = path
+	}
+}
+
+// WithNestedContainers gives the container what it needs to run containers of
+// its own. Runtimes other than Kata refuse it.
+func WithNestedContainers() CreateOpt {
+	return func(c *CreateConfig) {
+		c.NestedContainers = true
 	}
 }
 

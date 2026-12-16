@@ -255,6 +255,9 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	if err := checkRuntimeDevices(runtimeHandler, createCfg.Devices); err != nil {
 		return err
 	}
+	if err := domain.ValidateNestedContainers(runtimeHandler, createCfg.NestedContainers); err != nil {
+		return err
+	}
 
 	specOpts, err := buildSpecOpts(cfg, image, createCfg, statHostDevice)
 	if err != nil {

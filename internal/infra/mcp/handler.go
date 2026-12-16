@@ -104,6 +104,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (default 10, max 3600)")),
 		mcp.WithString("shell", mcp.Description("Default shell for console sessions")),
 		mcp.WithBoolean("init", mcp.Description("Enable init injection")),
+		mcp.WithBoolean("nested_containers", mcp.Description("Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission")),
 		mcp.WithString("template", mcp.Description("Template name/ID for init (auto-detect if omitted)")),
 		mcp.WithString("env", mcp.Description("Environment variables as JSON object (e.g. {\"KEY\": \"value\"})")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -113,17 +114,18 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		}
 
 		params := domain.CreateVMParams{
-			Name:            name,
-			Image:           mcp.ParseString(req, "image", ""),
-			Runtime:         mcp.ParseString(req, "runtime", ""),
-			NetworkID:       mcp.ParseString(req, "network_id", ""),
-			Shell:           mcp.ParseString(req, "shell", ""),
-			StopGraceSec:    mcp.ParseInt(req, "stop_grace_sec", 0),
-			RestartPolicy:   domain.RestartPolicy(mcp.ParseString(req, "restart_policy", "")),
-			RestartStrategy: domain.RestartStrategy(mcp.ParseString(req, "restart_strategy", "")),
-			RestartMaxTries: mcp.ParseInt(req, "restart_max_tries", 0),
-			Init:            mcp.ParseBoolean(req, "init", false),
-			TemplateName:    mcp.ParseString(req, "template", ""),
+			Name:             name,
+			Image:            mcp.ParseString(req, "image", ""),
+			Runtime:          mcp.ParseString(req, "runtime", ""),
+			NetworkID:        mcp.ParseString(req, "network_id", ""),
+			Shell:            mcp.ParseString(req, "shell", ""),
+			StopGraceSec:     mcp.ParseInt(req, "stop_grace_sec", 0),
+			RestartPolicy:    domain.RestartPolicy(mcp.ParseString(req, "restart_policy", "")),
+			RestartStrategy:  domain.RestartStrategy(mcp.ParseString(req, "restart_strategy", "")),
+			RestartMaxTries:  mcp.ParseInt(req, "restart_max_tries", 0),
+			Init:             mcp.ParseBoolean(req, "init", false),
+			NestedContainers: mcp.ParseBoolean(req, "nested_containers", false),
+			TemplateName:     mcp.ParseString(req, "template", ""),
 		}
 
 		check, err := parseHealthCheck(mcp.ParseString(req, "health_check", ""))

@@ -142,6 +142,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringSliceVar(&params.Tags, "tag", nil, "VM tag (can be repeated)")
 	cmd.Flags().StringVar(&params.Image, "image", "", "OCI image")
+	cmd.Flags().StringVar(&params.Runtime, "runtime", "", "Container runtime handler, e.g. io.containerd.kata.v2 (default: the daemon's)")
 	cmd.Flags().StringVar(&params.NetworkID, "network", "", "Virtual network ID or name")
 	cmd.Flags().StringVar(&params.RootSize, "root-size", "", "Root filesystem size limit")
 	cmd.Flags().IntVar(&params.Cores, "cores", 0, "CPU core limit (cgroup quota)")
@@ -154,6 +155,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().IntVar(&params.RestartMaxTries, "restart-max-tries", 0, "Give up after this many restarts in a row under restart policy always (0 = never)")
 	health.register(cmd, "health-")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
+	cmd.Flags().BoolVar(&params.NestedContainers, "nested-containers", false, "Let the VM run containers of its own, e.g. with Podman (needs a Kata runtime and vm:privileged)")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
 	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Allowlisted read-only host share names to attach")
 	return cmd
@@ -353,6 +355,10 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 		fmt.Fprintf(w, "Drain Deadline:\t%s\n", *vm.DrainDeadline)
 	}
 	fmt.Fprintf(w, "Image:\t%s\n", vm.Image)
+	fmt.Fprintf(w, "Runtime:\t%s\n", vm.Runtime)
+	if vm.NestedContainers {
+		fmt.Fprintf(w, "Nested Containers:\tyes\n")
+	}
 	fmt.Fprintf(w, "IP:\t%s\n", vm.IP)
 	if vm.RootSize != nil {
 		fmt.Fprintf(w, "Root Size:\t%s\n", *vm.RootSize)
