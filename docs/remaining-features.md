@@ -189,7 +189,9 @@ as Tailscale, recommended by the systemd VPN documentation.
 - Works on any systemd distro regardless of networkd vs NetworkManager
   (Arch, Ubuntu desktop/server, Fedora)
 - Best-effort — failure logs warning, VMs unaffected
-- Self-healing on crash: resolved auto-clears when `nexus0` disappears
+- Registered on a dummy link of its own, `nexus-dns`: resolved ignores the VM
+  bridge while no running VM is on it
+- Self-healing on crash: the next start reuses the link and registers again
 - Package ships polkit rule for resolved D-Bus authorization
 - Subnet-independent: loopback address is fixed, bridge IP can change
 

@@ -116,11 +116,16 @@ Kata shim runs it, and it needs neither capabilities nor the group.
 ### Host DNS
 
 The daemon registers the VM domains (`nexus` and `dns-domains`) with
-systemd-resolved on the VM bridge, so that the host itself can resolve VM names.
-DNS inside VMs doesn't depend on this.
+systemd-resolved, so that the host itself can resolve VM names. DNS inside VMs
+doesn't depend on this.
+
+It does that on a link of its own, `nexus-dns`, which it creates at start and
+removes at shutdown. This is a dummy link (the kernel needs the `dummy` module)
+with the address `192.0.2.53/32`, and it carries no traffic. The VM bridge isn't
+used, because systemd-resolved ignores a bridge that no running VM is on.
 
 The package installs a polkit rule, `/etc/polkit-1/rules.d/49-nexus-resolved.rules`,
-that allows this for local users with an active session and, on the VM bridge, for
+that allows this for local users with an active session and, on `nexus-dns`, for
 members of the `nexus` group. A daemon that runs without a login session, for
 example through lingering, needs the group and systemd 256 or newer: older
 versions don't tell polkit the interface, so the group is refused. The group
@@ -128,16 +133,25 @@ counts only once the user manager has it
 (see [above](#privileged-helpers-and-the-nexus-group)). `mise run install:local`
 doesn't install the rule.
 
-**Members of the `nexus` group can change the DNS settings of the VM bridge**: the
+**Members of the `nexus` group can change the DNS settings of `nexus-dns`**: the
 DNS servers, the domains and the default route, and reset them. The rule doesn't
 let them change any other link.
 
-The rule names the default bridge, `nexus0`. If you set another `bridge-name`,
-change `bridge` in the rule to the same name. A package upgrade keeps your
-change; if the packaged rule is new too, it is saved next to yours as `.pacnew`.
+**Upgrading** from v0.39.1 or older, which registered on the VM bridge:
+
+- If you changed the bridge name in the rule, the package keeps your file and
+  saves the new one as `.pacnew`. Replace yours with it. The rule no longer
+  depends on `bridge-name`.
+- The old registration can stay on the bridge, because the new rule doesn't let
+  the group remove it. It does no harm while the daemon runs: it names the same
+  DNS server. It is gone after a reboot, or remove it with
+  `sudo resolvectl revert nexus0` (or your `bridge-name`).
 
 If the registration is refused (`SetLinkDNS: Access denied` in the log), the
 `resolved-dns` health check is `unhealthy` and the health endpoint answers 503.
+The same happens if the link can't be created, or if systemd-resolved doesn't use
+it. The daemon runs on, and the check tries again every 30 seconds.
+
 To turn host DNS off, set `dns-loopback` to an empty value and restart the
 daemon. The health check is then gone too.
 

@@ -12,13 +12,16 @@ import (
 // systemd-resolved DNS routing. This allows the health check to
 // be tested without D-Bus.
 type ResolvedOps interface {
+	// IsRegistered reports whether resolved uses the registration, not only
+	// whether it is there. It is false, without an error, if Register may help.
 	IsRegistered() (bool, error)
+	// Register returns nil only if resolved uses the registration.
 	Register() error
 }
 
 // ResolvedDNSCheck monitors whether split DNS routing is registered
-// with systemd-resolved. If the registration is missing (e.g. after
-// a resolved restart or Wi-Fi reconnect), it self-heals by
+// with systemd-resolved and in use. If it isn't (e.g. after a resolved
+// restart, or because the link was deleted), it self-heals by
 // re-registering.
 type ResolvedDNSCheck struct {
 	ops      ResolvedOps
@@ -60,6 +63,6 @@ func (c *ResolvedDNSCheck) Check(_ context.Context) CheckResult {
 
 	return CheckResult{
 		Status:  StatusDegraded,
-		Message: "re-registered after resolved restart",
+		Message: "the registration was missing or not in use; registered again",
 	}
 }

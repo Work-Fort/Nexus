@@ -1,7 +1,7 @@
 // Let the nexus daemon register split DNS for its VM domains with
 // systemd-resolved without root. Allowed are
-//  - members of the "nexus" group, on the VM bridge only: a user service without
-//    a login session needs this;
+//  - members of the "nexus" group, only on the link that the daemon creates for
+//    this: a user service without a login session needs it;
 //  - local users with an active session, on any link.
 //
 // These are the actions of the four calls the daemon makes: SetLinkDNS,
@@ -10,9 +10,8 @@
 //
 // polkitd may run this with an ES5 engine: no const, let or arrow functions.
 polkit.addRule(function(action, subject) {
-    // The VM bridge. If the daemon's "bridge-name" is not the default, change
-    // this name too.
-    var bridge = "nexus0";
+    // The name is fixed in the daemon.
+    var link = "nexus-dns";
 
     var actions = [
         "org.freedesktop.resolve1.set-dns-servers",
@@ -28,7 +27,7 @@ polkit.addRule(function(action, subject) {
     }
     // systemd passes the interface since version 256. With an older one it is
     // undefined, and the group is refused.
-    if (subject.isInGroup("nexus") && action.lookup("interface") === bridge) {
+    if (subject.isInGroup("nexus") && action.lookup("interface") === link) {
         return polkit.Result.YES;
     }
 });
