@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var hostShareNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -129,9 +130,12 @@ func HasTag(tags []string, tag string) bool {
 
 // VM represents a managed virtual machine / container.
 type VM struct {
-	ID              string
-	NodeID          string
-	Owner           string
+	ID     string
+	NodeID string
+	Owner  string
+	// RunsAs is the identity that runs inside the VM, empty = not known. That
+	// identity may not stop, change or delete the VM.
+	RunsAs          string
 	Name            string
 	Tags            []string
 	State           VMState
@@ -180,6 +184,19 @@ type VM struct {
 	StoppedAt       *time.Time
 }
 
+// ValidateRunsAs checks a VM's runs_as setting: an identity name, or empty.
+func ValidateRunsAs(id string) error {
+	if id == "" {
+		return nil
+	}
+	if strings.TrimSpace(id) != id || len(id) > 253 || strings.ContainsFunc(id, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return fmt.Errorf("runs_as must be an identity name without spaces or control characters, at most 253 characters: %w", ErrValidation)
+	}
+	return nil
+}
+
 // DefaultStopGrace is how long a VM has to exit after its stop signal when
 // neither the VM nor the stop request says otherwise.
 const DefaultStopGrace = 10 * time.Second
@@ -211,6 +228,7 @@ func (vm *VM) Draining() bool {
 // CreateVMParams holds parameters for creating a new VM.
 type CreateVMParams struct {
 	Owner            string
+	RunsAs           string // identity that runs inside the VM; empty = not known
 	Name             string
 	Tags             []string
 	Image            string

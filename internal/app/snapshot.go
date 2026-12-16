@@ -117,7 +117,7 @@ func (s *VMService) DeleteSnapshot(ctx context.Context, vmRef, snapRef string) e
 	if s.snapshotStore == nil {
 		return fmt.Errorf("snapshots not configured: %w", domain.ErrValidation)
 	}
-	vm, err := s.resolveFor(ctx, vmRef, capVMDelete)
+	vm, err := s.resolveToChange(ctx, vmRef, capVMDelete)
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (s *VMService) RestoreSnapshot(ctx context.Context, vmRef, snapRef string) 
 	if s.snapshotStore == nil {
 		return fmt.Errorf("snapshots not configured: %w", domain.ErrValidation)
 	}
-	vm, err := s.resolveFor(ctx, vmRef, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, vmRef, capVMLaunch)
 	if err != nil {
 		return err
 	}

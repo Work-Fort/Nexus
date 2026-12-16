@@ -790,7 +790,9 @@ func TestForwardedRequestNamesTheCheckedVM(t *testing.T) {
 	request(t, front, "tagged", "POST", "/v1/vms/far/snapshots/s/restore", "")
 	request(t, front, "tagged", "PUT", "/v1/vms/far/tags", `{"tags":["x"], "TAGS":["agent"]}`)
 	request(t, front, "unscoped", "POST", "/v1/vms/far/start", "")
-	want := []string{"POST /v1/vms/x1/snapshots/s/restore ", `PUT /v1/vms/x1/tags {"tags":["agent"]}`, "POST /v1/vms/far/start "}
+	// An unscoped caller's start is checked against runs_as, so it names the
+	// checked VM too.
+	want := []string{"POST /v1/vms/x1/snapshots/s/restore ", `PUT /v1/vms/x1/tags {"tags":["agent"]}`, "POST /v1/vms/x1/start "}
 	if !slices.Equal(got, want) {
 		t.Errorf("peer got %q, want %q", got, want)
 	}

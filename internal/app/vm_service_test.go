@@ -208,6 +208,10 @@ func (m *mockStore) SetHealthStatus(_ context.Context, id string, st domain.Heal
 	return m.update(id, func(vm *domain.VM) { vm.Health = st })
 }
 
+func (m *mockStore) UpdateRunsAs(_ context.Context, id, runsAs string) error {
+	return m.update(id, func(vm *domain.VM) { vm.RunsAs = runsAs })
+}
+
 func (m *mockStore) UpdateStopGrace(_ context.Context, id string, graceSec int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

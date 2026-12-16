@@ -37,6 +37,7 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newRestartPolicyCmd(rt),
 		newHealthCheckCmd(rt),
 		newStopGraceCmd(rt),
+		newRunsAsCmd(rt),
 		newExecCmd(rt),
 	)
 	return cmd
@@ -153,6 +154,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&idleTimeoutStr, "idle-timeout", "", "Idle timeout before automatic reaping (e.g. 15m, 1h)")
 	cmd.Flags().StringVar(&maxDurationStr, "max-duration", "", "Max runtime duration before automatic reaping (e.g. 2h)")
 	cmd.Flags().StringVar(&stoppedTTLStr, "stopped-ttl", "", "Delete the VM this long after it stops (e.g. 10m)")
+	cmd.Flags().StringVar(&params.RunsAs, "runs-as", "", "Identity that runs inside the VM; it may not stop, change or delete the VM")
 	cmd.Flags().StringVar(&stopGraceStr, "stop-grace", "", "Time to exit after the stop signal before being killed (e.g. 5m; default 10s, max 1h)")
 	cmd.Flags().StringVar(&params.RestartPolicy, "restart-policy", "", "Restart policy")
 	cmd.Flags().IntVar(&params.RestartMaxTries, "restart-max-tries", 0, "Give up after this many restarts in a row under restart policy always (0 = never)")
@@ -274,6 +276,45 @@ func newStopGraceCmd(rt *Runtime) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newRunsAsCmd(rt *Runtime) *cobra.Command {
+	var clearIt bool
+	cmd := &cobra.Command{
+		Use:   "runs-as <vm> [identity]",
+		Short: "Set the identity that runs inside a VM",
+		Long: `Set the identity that runs inside a VM. That identity may then not stop,
+change or delete the VM, so a mistake can't leave it offline; another identity
+has to. It applies at once, also to a running VM. --clear removes it. The
+identity named here can't change or clear it.`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if clearIt == (len(args) == 2) {
+				return fmt.Errorf("give an identity or --clear")
+			}
+			var runsAs string
+			if !clearIt {
+				if runsAs = args[1]; runsAs == "" {
+					return fmt.Errorf("identity must not be empty; use --clear to remove it")
+				}
+			}
+			vm, err := rt.client().UpdateRunsAs(cmd.Context(), args[0], runsAs)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(vm)
+			}
+			if vm.RunsAs == "" {
+				fmt.Printf("Runs as cleared for %s\n", vm.Name)
+			} else {
+				fmt.Printf("%s runs as %s\n", vm.Name, vm.RunsAs)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&clearIt, "clear", false, "Remove the identity")
+	return cmd
 }
 
 func displayGrace(vm *client.VM) string {
@@ -425,6 +466,9 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 	}
 	printHealth(w, vm)
 	fmt.Fprintf(w, "Stop Grace:\t%s\n", displayGrace(vm))
+	if vm.RunsAs != "" {
+		fmt.Fprintf(w, "Runs As:\t%s\n", vm.RunsAs)
+	}
 	if vm.StoppedTTLSec > 0 {
 		fmt.Fprintf(w, "Stopped TTL:\t%s\n", time.Duration(vm.StoppedTTLSec)*time.Second)
 	}

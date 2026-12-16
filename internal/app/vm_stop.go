@@ -114,7 +114,7 @@ func (s *VMService) StopVMWithOptions(ctx context.Context, ref string, opts Stop
 	if opts.GraceSec != nil && (*opts.GraceSec < 1 || *opts.GraceSec > domain.MaxStopGraceSec) {
 		return fmt.Errorf("grace_sec must be between 1 and %d: %w", domain.MaxStopGraceSec, domain.ErrValidation)
 	}
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
 	}
@@ -426,7 +426,7 @@ func (s *VMService) UpdateStopGrace(ctx context.Context, ref string, graceSec in
 	if err := domain.ValidateStopGraceSec(graceSec); err != nil {
 		return nil, err
 	}
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -435,5 +435,24 @@ func (s *VMService) UpdateStopGrace(ctx context.Context, ref string, graceSec in
 	}
 	vm.StopGraceSec = graceSec
 	log.Info("stop grace updated", "id", vm.ID, "stop_grace_sec", graceSec)
+	return s.visible(ctx, vm), nil
+}
+
+// UpdateRunsAs sets the identity that runs in the VM, which may then not stop,
+// change or delete it; empty clears it. It takes effect at once, also on a
+// running VM. The identity named in runs_as can't change or clear it.
+func (s *VMService) UpdateRunsAs(ctx context.Context, ref, runsAs string) (*domain.VM, error) {
+	if err := domain.ValidateRunsAs(runsAs); err != nil {
+		return nil, err
+	}
+	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.UpdateRunsAs(ctx, vm.ID, runsAs); err != nil {
+		return nil, fmt.Errorf("store update runs_as: %w", err)
+	}
+	vm.RunsAs = runsAs
+	log.Info("runs_as updated", "id", vm.ID, "runs_as", runsAs)
 	return s.visible(ctx, vm), nil
 }

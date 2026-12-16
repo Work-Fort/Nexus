@@ -38,6 +38,13 @@ type Route struct {
 	opaque bool
 	// creates says where the settings of the VM that r creates are, if any.
 	creates createsVM
+	// changes marks a request that stops, changes or deletes the VM, which the
+	// identity that runs in it may not do.
+	changes bool
+	// attachment is "drives" or "devices" for a request that attaches one to
+	// a VM or detaches it; ref then names the drive or device.
+	attachment string
+	attach     bool
 }
 
 // ParseRoute classifies a request by its decoded path.
@@ -52,10 +59,14 @@ func ParseRoute(method, path string) Route {
 		if read {
 			return Route{}
 		}
+		r := Route{kind: routeRemote, caps: []string{"device:attach"}}
 		if segs[1] == "drives" {
-			return Route{kind: routeRemote, caps: []string{"drive:create"}}
+			r.caps = []string{"drive:create"}
 		}
-		return Route{kind: routeRemote, caps: []string{"device:attach"}}
+		if len(segs) == 4 && method == http.MethodPost && (segs[3] == "attach" || segs[3] == "detach") {
+			r.ref, r.attachment, r.attach, r.changes = segs[2], segs[1], segs[3] == "attach", true
+		}
+		return r
 	case "templates", "networks":
 		if read {
 			return Route{}
@@ -105,6 +116,12 @@ func ParseRoute(method, path string) Route {
 		r.kind, r.caps, r.creates = routeAction, []string{"vm:launch"}, createsFromVM
 	default:
 		r.kind, r.caps, r.opaque = routeAction, []string{"vm:launch"}, is("export")
+	}
+	switch r.kind {
+	case routeAction, routeTags, routeHealth:
+		// Running commands, a heartbeat, an export and a new snapshot leave
+		// the VM as it is.
+		r.changes = !(r.console || is("exec") || is("exec", "stream") || is("heartbeat") || is("export") || (is("snapshots") && method == http.MethodPost))
 	}
 	return r
 }

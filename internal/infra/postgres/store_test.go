@@ -625,3 +625,31 @@ func TestVMNestedContainers(t *testing.T) {
 		}
 	}
 }
+
+func TestVMRunsAs(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := testVM("vm-runs-as", "runs-as", "blue")
+	vm.RunsAs = "agent-1"
+	must(t, s.Create(ctx, vm))
+	check := func(step, want string) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		must(t, err)
+		listed, err := s.List(ctx, domain.VMFilter{Tags: []string{"blue"}})
+		must(t, err)
+		if len(listed) != 1 {
+			t.Fatalf("%s: listed %d VMs", step, len(listed))
+		}
+		if got.RunsAs != want || listed[0].RunsAs != want {
+			t.Fatalf("%s: runs_as %q / %q, want %q", step, got.RunsAs, listed[0].RunsAs, want)
+		}
+	}
+	check("created", "agent-1")
+	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge"))
+	check("image updated", "agent-1")
+	must(t, s.UpdateRunsAs(ctx, vm.ID, ""))
+	check("cleared", "")
+	must(t, s.UpdateRunsAs(ctx, vm.ID, "agent-2"))
+	check("set", "agent-2")
+}

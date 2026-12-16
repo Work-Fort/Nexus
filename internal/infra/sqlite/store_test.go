@@ -602,3 +602,42 @@ func TestStoreUpdateResources(t *testing.T) {
 		t.Errorf("other VM = %+v, %v", other, err)
 	}
 }
+
+func TestStoreVMRunsAs(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := &domain.VM{
+		ID: "vm-runs-as", Name: "runs-as", Tags: []string{"blue"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RunsAs: "agent-1", RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	if err := s.Create(ctx, vm); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step, want string) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := s.List(ctx, domain.VMFilter{Tags: []string{"blue"}})
+		if err != nil || len(listed) != 1 {
+			t.Fatalf("%s: list: %v", step, err)
+		}
+		if got.RunsAs != want || listed[0].RunsAs != want {
+			t.Fatalf("%s: runs_as %q / %q, want %q", step, got.RunsAs, listed[0].RunsAs, want)
+		}
+	}
+	check("created", "agent-1")
+	if err := s.UpdateImage(ctx, vm.ID, "alpine:edge"); err != nil {
+		t.Fatal(err)
+	}
+	check("image updated", "agent-1")
+	if err := s.UpdateRunsAs(ctx, vm.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	check("cleared", "")
+	if err := s.UpdateRunsAs(ctx, vm.ID, "agent-2"); err != nil {
+		t.Fatal(err)
+	}
+	check("set", "agent-2")
+}

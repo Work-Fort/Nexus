@@ -126,13 +126,13 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
 			dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec, restart_policy, restart_strategy, shell,
-			init, template_id, script_override, env, shares, stopped_ttl_sec, stop_grace_sec, restart_max_tries, health_check, nested_containers)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)`,
+			init, template_id, script_override, env, shares, stopped_ttl_sec, stop_grace_sec, restart_max_tries, health_check, nested_containers, runs_as)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)`,
 		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
 		vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
-		vm.Init, templateID, scriptOverride, envJSON, sharesJSON, vm.StoppedTTLSec, vm.StopGraceSec, vm.RestartMaxTries, healthCheck, vm.NestedContainers,
+		vm.Init, templateID, scriptOverride, envJSON, sharesJSON, vm.StoppedTTLSec, vm.StopGraceSec, vm.RestartMaxTries, healthCheck, vm.NestedContainers, vm.RunsAs,
 	)
 	if err != nil {
 		return err
@@ -582,19 +582,24 @@ func (s *Store) CountTemplateRefs(ctx context.Context, templateID string) (int, 
 	return n, err
 }
 
+func (s *Store) UpdateRunsAs(ctx context.Context, id, runsAs string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET runs_as = $1 WHERE id = $2`, runsAs, id)
+	return err
+}
+
 // --- Column lists ---
 
 const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, started_at, stopped_at,
 	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares,
 	stopped_ttl_sec, last_exit_code, exit_reason, stop_grace_sec, drain_deadline, stop_hold,
-	health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers`
+	health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib, v.idle_timeout_sec, v.max_duration_sec,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares,
 	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason, v.stop_grace_sec, v.drain_deadline, v.stop_hold,
-	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers`
+	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as`
 
 const driveCols = `id, node_id, owner, name, size_bytes, mount_path, vm_id, created_at, read_only`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
@@ -638,7 +643,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON, &sharesJSON,
 		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.StopGraceSec, &drainDeadline, &vm.StopHold,
-		&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers,
+		&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs,
 	)
 	if err != nil {
 		return nil, err
