@@ -272,9 +272,10 @@ Tested with Kata 4.4.0 (Rust shim), Debian 13 and Podman 5.4.2:
 | rootless | networking, with storage on a drive | **untested** |
 | Docker | | **untested** |
 
-(1) Loading an image, `podman run` and a shared volume, with correct modes and
-owners. This was tested with containerd's `ctr` and the same virtiofsd option,
-and not yet repeated with a released Nexus.
+(1) Tested with a VM made by Nexus `v0.39.0`, with the overlayfs snapshotter:
+loading an image, `podman run`, correct modes and owners, and `podman run` again
+after stopping and starting the VM. A shared volume was only tested with
+containerd's `ctr` and the same virtiofsd option.
 
 Veth, bridge and nftables masquerading in a user namespace work in an earlier
 test without Podman.
