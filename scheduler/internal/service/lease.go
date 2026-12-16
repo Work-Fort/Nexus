@@ -315,6 +315,7 @@ func (r *Runner) dropLease(ctx context.Context, job *domain.Job, code string) {
 	if fresh, err := r.store.GetJob(ctx, job.ID); err == nil {
 		fresh.FinishedAt, fresh.Error = &now, code
 		_ = r.store.UpdateJob(ctx, fresh)
+		r.events.finishedLate(ctx, fresh)
 	}
 	r.beats.forget(job.ID)
 	r.log.Info("a lease was dropped before it started: its head stopped renewing it", "job", job.ID, "holder", job.Spec.Lease.Holder)

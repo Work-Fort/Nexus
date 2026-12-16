@@ -291,6 +291,7 @@ func (s *Service) Requeue(ctx context.Context, id string) (*domain.Job, error) {
 		return nil, err
 	}
 	s.log.Info("job requeued", "job", job.ID, "retry_of", root, "attempt", job.Attempt)
+	s.events.submitted(ctx, job)
 	s.runner.wake()
 	return job, nil
 }

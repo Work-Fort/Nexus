@@ -40,6 +40,11 @@ scheduler:
   # ... see scheduler/README.md, or run "nexus config init"
 ```
 
+Jobs carry optional `labels`, and the scheduler pushes job events (submitted,
+started, step finished, artifacts ready, finished) to receivers subscribed with
+`nexus admin webhooks add`, signed per [Standard Webhooks](https://www.standardwebhooks.com):
+see "Webhooks" in [scheduler/README.md](scheduler/README.md).
+
 `GET /metrics` on the scheduler's listener serves its Prometheus series
 (`nexus_` prefix). With the VM service enabled as well, they include the
 [health and restarts of VMs](#health-checks). The VM service on its own serves no

@@ -54,6 +54,21 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 		enforceAuth := cfg.OIDC != nil || cfg.MTLS.Enabled || policy != nil || cfg.RequireAuth
 		if !enforceAuth {
 			if (r.URL.Path == "/v1/admin" || strings.HasPrefix(r.URL.Path, "/v1/admin/")) && (!isLoopbackRemote(r.RemoteAddr) || hasProxyForwardHeaders(r)) {
+				// a webhook subscription's owner may replay it and read its deliveries
+				// with its API key (the handler checks the ownership)
+				if cfg.APIKeys != nil && webhookOwnerRoute(r.Method, r.URL.Path) {
+					if rawKey, hasKey := ExtractBearerAPIKey(r); hasKey {
+						p, err := cfg.APIKeys.ValidateAPIKey(r.Context(), rawKey)
+						if err != nil || strings.TrimSpace(p.Subject) == "" {
+							rw.Header().Set("WWW-Authenticate", `Bearer realm="nexus"`)
+							writeAuthError(rw, http.StatusUnauthorized, "unauthorized", "invalid API key")
+							return
+						}
+						ctx := withWebhookOwnerCheck(WithPrincipal(r.Context(), p), p.Subject)
+						next.ServeHTTP(rw, r.WithContext(ctx))
+						return
+					}
+				}
 				writeAuthError(rw, http.StatusForbidden, "forbidden", "admin endpoints require loopback or configured auth policy")
 				return
 			}
@@ -98,15 +113,20 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 			return
 		}
 
+		ctx := WithPrincipal(r.Context(), p)
 		if policy != nil {
 			allowed, reason := policy.Evaluate(p, r.Method, r.URL.Path)
+			if !allowed && webhookOwnerRoute(r.Method, r.URL.Path) && strings.TrimSpace(p.Subject) != "" {
+				// not an admin: through only as the subscription's owner (the handler checks)
+				allowed, ctx = true, withWebhookOwnerCheck(ctx, p.Subject)
+			}
 			if !allowed {
 				writeAuthError(rw, http.StatusForbidden, "forbidden", reason)
 				return
 			}
 		}
 
-		next.ServeHTTP(rw, r.WithContext(WithPrincipal(r.Context(), p)))
+		next.ServeHTTP(rw, r.WithContext(ctx))
 	})
 }
 

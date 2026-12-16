@@ -210,7 +210,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -402,6 +402,9 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	}
 	if v, ok := doc["notify"]; ok {
 		errs = append(errs, parseNotify(v, job)...)
+	}
+	if v, ok := doc["labels"]; ok {
+		errs = append(errs, parseLabels(v, job)...)
 	}
 	if job.ClusterJob {
 		errs = append(errs, clusterJobRules(job)...)
@@ -1229,6 +1232,7 @@ func DescribeFormat(p *Policy) JobFormat {
 			"build":        `a build job, on a daemon with builds (see builds of this description): {"profile": NAME, "repo": NAME (one of the profile's repos) or "url": URL (an https:// or ssh:// URL its repo_patterns allow), "ref": a full commit id or a ref name its refs allow, "params": {NAME: VALUE} (only the profile's params, each by its pattern or values, no leading '-'), "timeout_min": N (at most the profile's)}. The job fetches the commit into a workspace on the machine's RAM disk, runs the profile's commands there (an argument list, never a shell) within the profile's memory claim, and keeps the files of the profile's artifact globs. server, steps, guards, gpu_clocks, kind and quiet are not for a build job; priority, notes, notify, start_when and start_after are`,
 			"quiet":        "optional true or false: no build runs while a quiet job runs (a benchmark that builds beside it would skew): the job waits for the running builds to end, and new builds wait for it. The default is true for the lanes in the daemon's builds.quiet_lanes, else false",
 			"notes":        "optional free text for people; never posted or logged",
+			"labels":       "optional object of up to 32 labels {key: value}: each key 1 to 63 characters of letters, digits, '.', '_', '/' and '-', each value a string of at most 256 characters. Nexus gives them no meaning: they are returned with the job, kept when it is requeued, select jobs in the job list (label=k=v, or label=k for the key alone) and select the jobs a webhook subscription gets events for",
 			"server":       `"baseline" (default); "stopped" (the model server is stopped while the job runs; only for tools marked no_server); "any" (background lane only: the server is neither changed nor checked); or an object of edits to the baseline unit: image_tag, flags, volumes, service, companions, environment; or an object with "engine" (see server_rules.engine and the engines of this description): the baseline server is stopped while the job runs and the engine runs instead; or an object with "engine_state": the name of a stored engine state (see engine_states of this description), plus optional overrides image_tag, flags, env, config, models_dir, memory_gib (in flags, env and config each key is merged alone, config down to its settings, null removes one): the job keeps the resolved settings`,
 			"steps":        "1 to 20 objects {tool, args, timeout_min?, stall_fail_min?, gpu_clocks?, disk?, skip_when?, pass_when?}; tool must be in tools; args is a list of strings passed as an argument list, never through a shell; stall_fail_min (1 to 1440) stops the step when its reported progress has been stalled that long (needs the stall check on for the step's tool: its stall_minutes, else limits.stall_minutes, above 0); gpu_clocks is the step's GPU clock setting (see the job's gpu_clocks) and replaces the job's for this step; disk is {volume, expect_gib} (volume is a name from the daemon's disk.volumes, expect_gib from 0.1 to 100000): how much the step will write there. Before the step starts, when the volume's free space minus expect_gib is below its minimum free space the step is refused (error code disk_low, with the numbers in the job's error detail), the later steps are skipped and the job fails; a volume that is not mounted refuses it with error code disk_unavailable; a step without disk is not checked; skip_when and pass_when are CEL expressions: skip_when is evaluated before the step and true skips it (the step counts as passed), pass_when is evaluated when the tool exited 0 and false fails the step with error code pass_when_false (the expression is in the job's error detail); a gate that cannot be evaluated fails the step with pass_when_error or skip_when_error",
 			"guards":       "optional {min_mem_available_gib, step_timeout_min, job_timeout_min}; a step is stopped when the test machine's MemAvailable falls below the minimum or a time limit passes",

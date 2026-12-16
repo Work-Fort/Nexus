@@ -167,13 +167,26 @@ func (s *Store) CreateJob(ctx context.Context, j *domain.Job) error {
 	if j.Attempt < 1 {
 		j.Attempt = 1
 	}
-	_, err = s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("create job %s: %w", j.ID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx,
 		"INSERT INTO jobs (id, owner, priority, attempt, retry_of, state, server_key, submitted_at, spec, run, lane) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		j.ID, j.Owner, j.Priority, j.Attempt, j.RetryOf, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run), j.Spec.LaneName())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 			return fmt.Errorf("create job %s: %w", j.ID, domain.ErrAlreadyExists)
 		}
+		return fmt.Errorf("create job %s: %w", j.ID, err)
+	}
+	for k, v := range j.Spec.Labels {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO job_labels (job_id, key, value) VALUES (?, ?, ?)", j.ID, k, v); err != nil {
+			return fmt.Errorf("create job %s: label %s: %w", j.ID, k, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("create job %s: %w", j.ID, err)
 	}
 	j.State = domain.JobPending
@@ -208,6 +221,15 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 	if f.Lane != "" {
 		where = append(where, "lane = ?")
 		args = append(args, f.Lane)
+	}
+	for _, l := range f.Labels {
+		if l.HasValue {
+			where = append(where, "EXISTS (SELECT 1 FROM job_labels l WHERE l.job_id = jobs.id AND l.key = ? AND l.value = ?)")
+			args = append(args, l.Key, l.Value)
+		} else {
+			where = append(where, "EXISTS (SELECT 1 FROM job_labels l WHERE l.job_id = jobs.id AND l.key = ?)")
+			args = append(args, l.Key)
+		}
 	}
 	cond := strings.Join(where, " AND ")
 	var total int
@@ -246,8 +268,12 @@ func (s *Store) UpdateJob(ctx context.Context, j *domain.Job) error {
 	if err != nil {
 		return fmt.Errorf("update job %s: %w", j.ID, err)
 	}
-	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET error = ?, started_at = ?, finished_at = ?, run = ? WHERE id = ?",
-		j.Error, nanos(j.StartedAt), nanos(j.FinishedAt), string(run), j.ID)
+	due := 0
+	if j.Run.Build != nil && j.Run.Build.Collected {
+		due = domain.JobEventBitArtifacts
+	}
+	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET error = ?, started_at = ?, finished_at = ?, run = ?, event_due = event_due | ? WHERE id = ?",
+		j.Error, nanos(j.StartedAt), nanos(j.FinishedAt), string(run), due, j.ID)
 	if err != nil {
 		return fmt.Errorf("update job %s: %w", j.ID, err)
 	}
@@ -324,7 +350,7 @@ func (s *Store) JobState(ctx context.Context, id string) (domain.JobState, error
 }
 
 func (s *Store) SetJobState(ctx context.Context, id string, st domain.JobState) error {
-	if _, err := s.db.ExecContext(ctx, "UPDATE jobs SET state = ? WHERE id = ?", int(st), id); err != nil {
+	if _, err := s.db.ExecContext(ctx, "UPDATE jobs SET state = ?, event_due = event_due | ? WHERE id = ?", int(st), domain.JobEventBitsFor(st), id); err != nil {
 		return fmt.Errorf("set state of job %s: %w", id, err)
 	}
 	return nil

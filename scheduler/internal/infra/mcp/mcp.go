@@ -85,7 +85,12 @@ func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*
 		mcp.WithString("lane", mcp.Description("Only one lane's jobs: main, background, build, or cluster (on a cluster head, the jobs it places on members, each with cluster: {lane, member, member_job, member_state (unknown while the member does not answer), waiting (why it is not placed yet), placements})")),
 		mcp.WithNumber("limit", mcp.Description("Page size, 1 to 500 (default 100)")),
 		mcp.WithNumber("offset", mcp.Description("Jobs to skip (default 0)")),
+		mcp.WithArray("labels", mcp.Description("Only the jobs with every one of these labels: each \"k=v\" (the label k has the value v) or \"k\" (the job has the label k)"), mcp.WithStringItems()),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sels, err := domain.ParseLabelSelectors(req.GetStringSlice("labels", nil))
+		if err != nil {
+			return result(nil, err)
+		}
 		states, err := service.ParseStates(strings.Split(req.GetString("state", ""), ","))
 		if err != nil {
 			return result(nil, err)
@@ -97,7 +102,7 @@ func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*
 		default:
 			return result(nil, &domain.ValidationError{Problems: []string{"lane: main, background, build or cluster"}})
 		}
-		jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: req.GetString("owner", ""), Lane: lane, Limit: limit, Offset: offset})
+		jobs, total, err := svc.List(ctx, domain.JobFilter{States: states, Owner: req.GetString("owner", ""), Lane: lane, Labels: sels, Limit: limit, Offset: offset})
 		if err != nil {
 			return result(nil, err)
 		}

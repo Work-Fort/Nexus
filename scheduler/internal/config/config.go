@@ -572,6 +572,14 @@ type Config struct {
 		Topic    string `koanf:"topic"`
 		SinkFile string `koanf:"sink_file"` // write posts to this file instead (tests, dry runs)
 	} `koanf:"ntfy"`
+	// PublicURL: the base URL people and programs reach this daemon at (for example through a
+	// proxy). The links in job events (webhooks) are built from it; empty: they are relative.
+	PublicURL string `koanf:"public_url"`
+	// Webhooks: the delivery of job events to the subscriptions (see README, "Webhooks").
+	// Retention: how long sent events are kept for a replay (default 168h).
+	Webhooks struct {
+		Retention time.Duration `koanf:"retention"`
+	} `koanf:"webhooks"`
 	Runner struct {
 		GuardPoll            time.Duration `koanf:"guard_poll"`
 		GuardMaxReadFailures int           `koanf:"guard_max_read_failures"`
@@ -1542,6 +1550,7 @@ func Load(path string) (*Config, error) {
 		c.Limits.VolumeHostPrefixes = []string{".local/share/gufo/"}
 	}
 	def(&c.Ntfy.Topic, Name)
+	dur(&c.Webhooks.Retention, 7*24*time.Hour)
 	dur(&c.Runner.GuardPoll, 20*time.Second)
 	dur(&c.Runner.IdlePoll, 15*time.Second)
 	dur(&c.Runner.UnitCheck, 30*time.Second)
@@ -1898,6 +1907,10 @@ func (c *Config) Validate(path string) error {
 		return errors.New("config: results_root must be an absolute path (or start with ~/)")
 	case !domain.ValidTopic(c.Ntfy.Topic):
 		return errors.New("config: ntfy.topic must be a plain topic name")
+	case !validPublicURL(c.PublicURL):
+		return errors.New("config: public_url must be an absolute http:// or https:// URL without a query or fragment")
+	case c.Webhooks.Retention != 0 && c.Webhooks.Retention < time.Hour:
+		return errors.New("config: webhooks.retention must be at least 1h")
 	case len(c.Tools) == 0 && c.ManagesBaseline():
 		return missing("tools", path)
 	}
@@ -2656,4 +2669,13 @@ func (c *Config) ResolvePeerToken() (string, error) {
 		return env, nil
 	}
 	return "", nil
+}
+
+// validPublicURL: empty, or an absolute http(s) URL with no query, fragment or user part.
+func validPublicURL(s string) bool {
+	if s == "" {
+		return true
+	}
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.RawQuery == "" && u.Fragment == "" && u.User == nil
 }

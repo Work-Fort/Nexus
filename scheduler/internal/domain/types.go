@@ -41,9 +41,12 @@ type JobSpec struct {
 	Lane string `json:"lane,omitempty"`
 	// Kind is what the job's machine time counts as in the usage reports; it overrides the
 	// kind of every tool in the job. Empty: each step counts as its tool's kind.
-	Kind   string     `json:"kind,omitempty"`
-	Notes  string     `json:"notes,omitempty"`
-	Server ServerSpec `json:"server"`
+	Kind  string `json:"kind,omitempty"`
+	Notes string `json:"notes,omitempty"`
+	// Labels: free key=value pairs for the submitter's bookkeeping; the job list and webhook
+	// subscriptions select by them (see job_labels.go). They stay on a requeued job.
+	Labels map[string]string `json:"labels,omitempty"`
+	Server ServerSpec        `json:"server"`
 	// EngineState records the engine state the job's server block was filled from, with the
 	// overrides the job put on top. Server holds the resolved settings.
 	EngineState *EngineStateRef `json:"engine_state,omitempty"`
@@ -571,6 +574,8 @@ type JobFilter struct {
 	Owner  string
 	// Lane restricts the jobs to one lane ("main" or "background"); empty is every lane.
 	Lane string
+	// Labels: only the jobs that match every selector.
+	Labels []LabelSelector
 	// InstalledKey orders pending jobs as the runner will take them (see RunsBefore).
 	InstalledKey string
 	Limit        int

@@ -232,6 +232,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 		}}
 
 	var state, owner string
+	var labelSel []string
 	var limit, offset int
 	var clusterList bool
 	var asJSON bool
@@ -243,6 +244,9 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 			}
 			if owner != "" {
 				q.Set("owner", owner)
+			}
+			for _, l := range labelSel {
+				q.Add("label", l)
 			}
 			if clusterList {
 				q.Set("lane", domain.LaneCluster)
@@ -344,6 +348,7 @@ func Commands(base func() string, fleet func() ([]api.Machine, bool), listed fun
 		}}
 	list.Flags().StringVar(&state, "state", "", "only these states, comma-separated")
 	list.Flags().StringVar(&owner, "owner", "", "only this owner's jobs")
+	list.Flags().StringArrayVar(&labelSel, "label", nil, "only jobs with this label: k=v or k (repeatable; every one must match)")
 	list.Flags().IntVar(&limit, "limit", 100, "page size")
 	list.Flags().IntVar(&offset, "offset", 0, "jobs to skip")
 	list.Flags().BoolVar(&asJSON, "json", false, "print JSON")
