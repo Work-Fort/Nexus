@@ -308,6 +308,14 @@ A job is one JSON document. See `examples/`.
     the same text as `error_detail` on each job that has one (absent otherwise); the page shows it
     in the history row, as the tooltip of the error and as a muted second line.
 - `notify`: `spans: false` posts only the start and the finish of the job.
+- `labels`: up to 32 free `key: value` pairs for the submitter's own bookkeeping, for example
+  `{"flow/item": "wi_123", "team": "build"}`. A key is 1 to 63 characters of letters, digits,
+  `.`, `_`, `/` and `-`; a value is a string of at most 256 characters. Nexus gives them no
+  meaning: they come back with the job (`GET /v1/jobs/{id}`, the list, `job_get`, `job_list`),
+  stay on a requeued job, select jobs in the list (`GET /v1/jobs?label=team=build&label=flow/item`,
+  `nexus list --label team=build`, `job_list` with `labels`: `k=v` for a value, `k` for the key
+  alone, every selector must match) and select the jobs a webhook subscription gets events for
+  (see "Webhooks").
 
 `nexus format` prints the format with the tools and limits this daemon allows;
 `nexus format --tools` prints, as text, what each tool accepts.
@@ -597,6 +605,99 @@ web page's submit form has a "Start after" field.
 - **Requeue.** A requeued dependency (`fetch-model.r2`) stands in for the job it retries: the jobs
   waiting for it wait again, and are not cancelled while the new attempt may still finish. A job
   that was already cancelled stays cancelled; requeue it too.
+
+## Webhooks: job events pushed to receivers
+
+Instead of polling `GET /v1/jobs`, a program can have the daemon push job events to it. The
+events follow [Standard Webhooks](https://www.standardwebhooks.com): each is a signed `POST`
+of a JSON body.
+
+### Subscriptions
+
+An admin subscribes a receiver; subscriptions are kept in the database, not the
+configuration file:
+
+```sh
+nexus admin webhooks add --url https://receiver.example/hooks/nexus --label flow/item --event job.finished
+nexus admin webhooks list
+nexus admin webhooks rm wh_0123456789abcdef
+```
+
+- `--url`: an `http://` or `https://` URL. Requests time out after 10 s and never follow a
+  redirect (a 3xx is a failed attempt).
+- `--label k[=v]` (repeatable): only the jobs whose labels match every selector; none: every job.
+- `--event TYPE` (repeatable): only these event types; none: all of them.
+- `--secret-file F`: the signing secret, `whsec_` and the base64 of 24 to 64 bytes. Without it a
+  secret is generated and shown once (or written to `--secret-out F`, mode 0600).
+
+The secret is write-only: the create answer is the only place it appears. The list, a get,
+the logs and the delivery records never carry it.
+
+The routes are `POST /v1/admin/webhooks` (`{"url", "secret"?, "label_filter"?: ["k=v", "k"],
+"events"?: [...]}`), `GET /v1/admin/webhooks`, `GET` and `DELETE /v1/admin/webhooks/{id}`,
+`GET /v1/admin/webhooks/{id}/deliveries` and `POST /v1/admin/webhooks/{id}/replay?after=ID`. With
+an auth policy they need `node:admin`, for every method, `GET` included; without one, as every
+`/v1/admin/` route, they answer only on loopback.
+
+### Events
+
+| Type | When | Its own data |
+|---|---|---|
+| `job.submitted` | a job is queued (also a requeue) | `priority`, `lane`, `attempt`, `retry_of` |
+| `job.started` | the job enters `running` (again after a resume) | `attempt`, `lane` |
+| `job.step_finished` | a step ends (not when it is paused or yields) | `step_index`, `step`, `tool`, `outcome`, `exit_code` (null when none), `error`, `skip_when` and `pass_when` (`"true"`, `"false"` or `"error: ..."`, when the step has the gate) |
+| `job.artifacts_ready` | once per build job, after its artifacts are kept and before its end state | `commit`, `artifact_bytes`, `artifacts`: `[{name, bytes, sha256, url}]` (`url` is the download, `GET /v1/jobs/{id}/artifacts/content?name=...`) |
+| `job.finished` | the job ends | `state` (`done`, `failed` or `cancelled`), `error`, `error_detail` |
+
+Every event's data also has `job_id`, `owner`, `labels`, `state`, `at` and `links`:
+`{"api": "/v1/jobs/{id}", "web": "/#/job/{id}"}`. The links (and artifact URLs) start with
+the configuration's `public_url` (the base URL people reach the daemon at, for example through a
+proxy); without it they are relative.
+
+```http
+POST /hooks/nexus
+webhook-id: msg_0123456789abcdef_000000000042
+webhook-timestamp: <unix seconds of this attempt>
+webhook-signature: v1,<base64 signature>
+Content-Type: application/json
+
+{"type": "job.finished", "timestamp": "2026-12-16T18:00:00.123Z",
+ "data": {"job_id": "j1", "owner": "flow", "labels": {"flow/item": "wi_123"}, "state": "done",
+          "at": "2026-12-16T18:00:00.123Z", "links": {"api": "...", "web": "..."},
+          "error": "", "error_detail": ""}}
+```
+
+The signature is the base64 HMAC-SHA256, keyed with the secret's bytes, of
+`webhook-id.webhook-timestamp.body`; any Standard Webhooks library verifies it.
+
+### Delivery
+
+- Each event is stored for each subscription that wants it, with its exact body, and queued
+  in the daemon's database: it is delivered in the background and survives a restart.
+- Any 2xx is delivered. Anything else (an error, a timeout, a redirect) is tried again after
+  5 s, then twice as long each time up to 1 h, for up to 24 h; then the event is given up. A
+  retry sends the same `webhook-id` and body (the timestamp and signature are new), so a receiver
+  can drop duplicates: delivery is at least once.
+- `410 Gone` disables the subscription: nothing more is sent to it (delete it and add it again
+  to start over).
+- `webhook-id`s increase per subscription (the zero-padded number at the end), also as strings.
+- Sent events are kept for `webhooks.retention` (default `168h`). A receiver that was down asks
+  for what it missed with `POST /v1/admin/webhooks/{id}/replay?after=<the last webhook-id it
+  has>` (`nexus admin webhooks replay ID --after ...`): every kept event after it is sent again,
+  in order. Without `after`, every kept event.
+- `GET /v1/admin/webhooks/{id}/deliveries` (`nexus admin webhooks deliveries ID`) lists the
+  newest attempts: `webhook_id`, `type`, `attempted_at`, `status_code`, `error` (a cause such as
+  `http_status_503`, `timeout` or `connection_refused`, never the URL), `next_retry_at` and
+  `replay`.
+
+```yaml
+scheduler:
+  public_url: https://nexus.example.com
+  webhooks:
+    retention: 168h
+```
+
+In a cluster each daemon keeps its own subscriptions and sends the events of its own jobs.
 
 ## A second server: an engine for a job
 
