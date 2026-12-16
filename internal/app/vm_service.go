@@ -661,7 +661,10 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
-		return domain.ErrInvalidState
+		if vm.Draining() {
+			return fmt.Errorf("vm is draining and can be started once it has stopped: %w", domain.ErrInvalidState)
+		}
+		return fmt.Errorf("vm is already running: %w", domain.ErrInvalidState)
 	}
 
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
@@ -961,6 +964,11 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	return nil
 }
 
+// errNotRunning refuses an action that needs VM to be running.
+func errNotRunning(vm *domain.VM, action string) error {
+	return fmt.Errorf("vm must be running to %s, but it is %s: %w", action, vm.State, domain.ErrInvalidState)
+}
+
 // ExecVM runs a command in a running VM.
 func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*domain.ExecResult, error) {
 	if len(cmd) == 0 {
@@ -972,7 +980,7 @@ func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*doma
 		return nil, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, domain.ErrInvalidState
+		return nil, errNotRunning(vm, "run a command")
 	}
 
 	s.touchActivity(vm.ID)
@@ -995,7 +1003,7 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 		return -1, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return -1, domain.ErrInvalidState
+		return -1, errNotRunning(vm, "run a command")
 	}
 
 	s.touchActivity(vm.ID)
@@ -1013,7 +1021,7 @@ func (s *VMService) ExecConsoleVM(ctx context.Context, ref string, cmd []string,
 		return nil, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, domain.ErrInvalidState
+		return nil, errNotRunning(vm, "open a console")
 	}
 
 	// Shell resolution: explicit cmd > VM shell field > /bin/sh
@@ -2071,7 +2079,7 @@ func (s *VMService) SyncShell(ctx context.Context, ref string) (*domain.VM, erro
 		return nil, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, domain.ErrInvalidState
+		return nil, errNotRunning(vm, "detect its shell")
 	}
 
 	result, err := s.runtime.Exec(ctx, vm.ID, []string{"getent", "passwd", "root"})
@@ -2644,7 +2652,7 @@ func (s *VMService) HeartbeatVM(ctx context.Context, ref string) (*domain.VM, ti
 		return nil, time.Time{}, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, time.Time{}, domain.ErrInvalidState
+		return nil, time.Time{}, errNotRunning(vm, "record activity")
 	}
 	s.touchActivity(vm.ID)
 	ts, _ := s.getLastActivity(vm.ID)

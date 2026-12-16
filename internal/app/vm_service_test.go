@@ -1228,7 +1228,7 @@ func TestStartVMAlreadyRunning(t *testing.T) {
 	svc.StartVM(context.Background(), vm.ID)
 
 	err := svc.StartVM(context.Background(), vm.ID)
-	if err != domain.ErrInvalidState {
+	if !errors.Is(err, domain.ErrInvalidState) {
 		t.Errorf("err = %v, want ErrInvalidState", err)
 	}
 }
