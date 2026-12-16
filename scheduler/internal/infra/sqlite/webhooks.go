@@ -13,14 +13,14 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
-const webhookColumns = "id, url, secret, label_filter, events, created_at, disabled, disabled_reason"
+const webhookColumns = "id, url, secret, label_filter, events, created_at, disabled, disabled_reason, owner"
 
 func scanWebhook(row scanner) (domain.WebhookSubscription, error) {
 	var w domain.WebhookSubscription
 	var filter, events string
 	var created int64
 	var disabled int
-	if err := row.Scan(&w.ID, &w.URL, &w.Secret, &filter, &events, &created, &disabled, &w.DisabledReason); err != nil {
+	if err := row.Scan(&w.ID, &w.URL, &w.Secret, &filter, &events, &created, &disabled, &w.DisabledReason, &w.Owner); err != nil {
 		return w, err
 	}
 	w.CreatedAt, w.Disabled = time.Unix(0, created).UTC(), disabled != 0
@@ -48,8 +48,8 @@ func (s *Store) CreateWebhook(ctx context.Context, w domain.WebhookSubscription)
 	}
 	filter, _ := json.Marshal(w.LabelFilter)
 	events, _ := json.Marshal(w.Events)
-	_, err := s.db.ExecContext(ctx, "INSERT INTO webhook_subscriptions ("+webhookColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		w.ID, w.URL, w.Secret, string(filter), string(events), w.CreatedAt.UnixNano(), boolInt(w.Disabled), w.DisabledReason)
+	_, err := s.db.ExecContext(ctx, "INSERT INTO webhook_subscriptions ("+webhookColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		w.ID, w.URL, w.Secret, string(filter), string(events), w.CreatedAt.UnixNano(), boolInt(w.Disabled), w.DisabledReason, w.Owner)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 			return fmt.Errorf("create webhook %s: %w", w.ID, domain.ErrAlreadyExists)
@@ -268,4 +268,46 @@ func (s *Store) PruneWebhookEvents(ctx context.Context, before time.Time) (int, 
 		return int(n), fmt.Errorf("prune webhook deliveries: %w", err)
 	}
 	return int(n), nil
+}
+
+var _ domain.JobEventLedger = (*Store)(nil)
+
+// MarkJobEventsQueued records that the lifecycle events of bits were queued for job id (only
+// the due ones: a bit that is not due is left for its state change to set).
+func (s *Store) MarkJobEventsQueued(ctx context.Context, id string, bits int) error {
+	if _, err := s.db.ExecContext(ctx, "UPDATE jobs SET event_queued = event_queued | (? & event_due) WHERE id = ?", bits, id); err != nil {
+		return fmt.Errorf("mark events of job %s: %w", id, err)
+	}
+	return nil
+}
+
+// JobsOwingEvents returns up to limit jobs with due lifecycle events not yet queued, in the
+// order they were submitted.
+func (s *Store) JobsOwingEvents(ctx context.Context, limit int) ([]domain.JobEventsOwed, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+", event_due, event_queued FROM jobs WHERE event_due <> event_queued AND (event_due & ~event_queued) <> 0 ORDER BY submitted_at, id LIMIT ?", limit)
+	if err != nil {
+		return nil, fmt.Errorf("jobs owing events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.JobEventsOwed
+	for rows.Next() {
+		var o domain.JobEventsOwed
+		job, err := scanJob(jobWithMarks{rows, &o})
+		if err != nil {
+			return nil, fmt.Errorf("jobs owing events: %w", err)
+		}
+		o.Job = job
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// jobWithMarks scans a job row followed by its event_due and event_queued columns.
+type jobWithMarks struct {
+	rows *sql.Rows
+	o    *domain.JobEventsOwed
+}
+
+func (j jobWithMarks) Scan(dest ...any) error {
+	return j.rows.Scan(append(dest, &j.o.Due, &j.o.Queued)...)
 }

@@ -22,22 +22,23 @@ import (
 func webhooksCmd(base func() string) *cobra.Command {
 	root := &cobra.Command{Use: "webhooks", Aliases: []string{"webhook"}, Short: "Manage the webhook subscriptions that get job events (Standard Webhooks)"}
 
-	var hookURL, secretFile, secretOut string
+	var hookURL, secretFile, secretOut, owner string
 	var labels, events []string
 	var addJSON bool
 	add := &cobra.Command{
-		Use:   "add --url URL [--secret-file FILE] [--label k[=v]]... [--event TYPE]...",
+		Use:   "add --url URL [--secret-file FILE] [--owner SUBJECT] [--label k[=v]]... [--event TYPE]...",
 		Short: "Subscribe a receiver to job events; without --secret-file a secret is generated and shown once",
 		Long: "Subscribe a receiver to job events. Every --label must match for a job's events to be sent (none: every job); " +
 			"--event limits the event types (none: all of " + strings.Join(domain.JobEventTypes(), ", ") + "). " +
 			"The secret (whsec_...) signs every delivery; it is read from --secret-file, or generated and shown once " +
-			"(written to --secret-out instead when given). It is never shown again.",
+			"(written to --secret-out instead when given). It is never shown again. " +
+			"--owner names a principal subject that may replay the subscription and read its deliveries without node:admin.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(hookURL) == "" {
 				return errors.New("--url is required")
 			}
-			in := domain.WebhookInput{URL: strings.TrimSpace(hookURL), LabelFilter: labels, Events: events}
+			in := domain.WebhookInput{URL: strings.TrimSpace(hookURL), LabelFilter: labels, Events: events, Owner: strings.TrimSpace(owner)}
 			if secretFile != "" {
 				b, err := os.ReadFile(secretFile)
 				if err != nil {
@@ -65,6 +66,9 @@ func webhooksCmd(base func() string) *cobra.Command {
 			}
 			if addJSON {
 				out := map[string]any{"id": created.ID, "url": created.URL, "label_filter": created.LabelFilter, "events": created.Events, "created_at": created.CreatedAt}
+				if created.Owner != "" {
+					out["owner"] = created.Owner
+				}
 				if showSecret {
 					out["secret"] = created.Secret
 				}
@@ -87,6 +91,7 @@ func webhooksCmd(base func() string) *cobra.Command {
 	add.Flags().StringVar(&secretOut, "secret-out", "", "write a generated secret to this file (mode 0600) instead of showing it")
 	add.Flags().StringArrayVar(&labels, "label", nil, "only jobs with this label: k=v or k (repeatable; every one must match)")
 	add.Flags().StringArrayVar(&events, "event", nil, "only this event type (repeatable)")
+	add.Flags().StringVar(&owner, "owner", "", "a principal subject that may replay this subscription and read its deliveries without node:admin")
 	add.Flags().BoolVar(&addJSON, "json", false, "output JSON")
 
 	var listJSON bool
@@ -114,7 +119,7 @@ func webhooksCmd(base func() string) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "ID\tURL\tLABELS\tEVENTS\tCREATED\tSTATUS")
+			_, _ = fmt.Fprintln(tw, "ID\tURL\tLABELS\tEVENTS\tOWNER\tCREATED\tSTATUS")
 			for _, w := range resp.Webhooks {
 				sels := make([]string, 0, len(w.LabelFilter))
 				for _, s := range w.LabelFilter {
@@ -124,7 +129,7 @@ func webhooksCmd(base func() string) *cobra.Command {
 				if w.Disabled {
 					status = "disabled"
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", w.ID, w.URL, orAll(strings.Join(sels, ",")), orAll(strings.Join(w.Events, ",")),
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", w.ID, w.URL, orAll(strings.Join(sels, ",")), orAll(strings.Join(w.Events, ",")), orDash(w.Owner),
 					w.CreatedAt.Format("2006-01-02T15:04:05Z"), status)
 			}
 			return tw.Flush()
@@ -190,6 +195,13 @@ func webhooksCmd(base func() string) *cobra.Command {
 func orAll(s string) string {
 	if s == "" {
 		return "*"
+	}
+	return s
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
 	}
 	return s
 }

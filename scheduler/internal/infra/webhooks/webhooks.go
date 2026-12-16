@@ -513,11 +513,11 @@ func (d *Dispatcher) CreateWebhook(ctx context.Context, in domain.WebhookInput) 
 	if sels == nil {
 		sels = []domain.LabelSelector{}
 	}
-	w := domain.WebhookSubscription{ID: id, URL: in.URL, Secret: secret, LabelFilter: sels, Events: events, CreatedAt: d.now()}
+	w := domain.WebhookSubscription{ID: id, URL: in.URL, Secret: secret, LabelFilter: sels, Events: events, CreatedAt: d.now(), Owner: in.Owner}
 	if err := d.store.CreateWebhook(ctx, w); err != nil {
 		return domain.CreatedWebhook{}, err
 	}
-	d.log.Info("webhook subscription created", "webhook", id, "events", len(events), "label_filter", len(sels))
+	d.log.Info("webhook subscription created", "webhook", id, "events", len(events), "label_filter", len(sels), "owner", in.Owner)
 	return domain.CreatedWebhook{WebhookSubscription: w, Secret: secret}, nil
 }
 

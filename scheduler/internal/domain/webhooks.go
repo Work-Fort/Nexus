@@ -61,6 +61,9 @@ type WebhookSubscription struct {
 	Disabled    bool            `json:"disabled"`
 	// DisabledReason: why it was disabled (the receiver answered 410 Gone).
 	DisabledReason string `json:"disabled_reason,omitempty"`
+	// Owner: a principal subject that may replay the subscription's events and read its
+	// deliveries without node:admin (its receiver catches up on its own). Empty: admins only.
+	Owner string `json:"owner,omitempty"`
 }
 
 // Wants reports whether the subscription gets an event of type typ for a job with labels.
@@ -101,6 +104,7 @@ type WebhookInput struct {
 	Secret      string   `json:"secret,omitempty"`
 	LabelFilter []string `json:"label_filter,omitempty"`
 	Events      []string `json:"events,omitempty"`
+	Owner       string   `json:"owner,omitempty"`
 }
 
 // CreatedWebhook is the answer to a create: the subscription and, this one time, its secret.
@@ -137,6 +141,9 @@ func ValidateWebhookInput(in WebhookInput) ([]LabelSelector, []string) {
 	}
 	if in.Secret != "" && !ValidWebhookSecret(in.Secret) {
 		errs = append(errs, "secret: whsec_ followed by the base64 of 24 to 64 random bytes")
+	}
+	if o := in.Owner; o != "" && (strings.TrimSpace(o) != o || len(o) > 256 || ctrlRE.MatchString(o)) {
+		errs = append(errs, "owner: a principal subject: at most 256 characters, no control characters or surrounding spaces")
 	}
 	sels, err := ParseLabelSelectors(in.LabelFilter)
 	if err != nil {

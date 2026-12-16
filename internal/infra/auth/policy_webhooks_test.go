@@ -30,3 +30,30 @@ func TestCapabilitiesForWebhookAdminRoutes(t *testing.T) {
 		t.Errorf("a path that only starts like the webhook routes got node:admin: %v", caps)
 	}
 }
+
+// Only the replay (POST) and the deliveries (GET, HEAD) of one subscription are owner routes.
+func TestWebhookOwnerRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPost, "/v1/admin/webhooks/wh_1/replay", true},
+		{http.MethodGet, "/v1/admin/webhooks/wh_1/deliveries", true},
+		{http.MethodHead, "/v1/admin/webhooks/wh_1/deliveries", true},
+		{http.MethodGet, "/v1/admin/webhooks/wh_1/replay", false},
+		{http.MethodPost, "/v1/admin/webhooks/wh_1/deliveries", false},
+		{http.MethodDelete, "/v1/admin/webhooks/wh_1/replay", false},
+		{http.MethodGet, "/v1/admin/webhooks/wh_1", false},
+		{http.MethodDelete, "/v1/admin/webhooks/wh_1", false},
+		{http.MethodGet, "/v1/admin/webhooks", false},
+		{http.MethodPost, "/v1/admin/webhooks", false},
+		{http.MethodPost, "/v1/admin/webhooks//replay", false},
+		{http.MethodPost, "/v1/admin/webhooks/wh_1/x/replay", false},
+		{http.MethodPost, "/v1/admin/webhooks/wh_1/../../keys/replay", false},
+		{http.MethodPost, "/v1/admin/keys/wh_1/replay", false},
+	} {
+		if got := webhookOwnerRoute(tc.method, tc.path); got != tc.want {
+			t.Errorf("%s %s: %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}

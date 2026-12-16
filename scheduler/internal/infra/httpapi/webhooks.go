@@ -8,13 +8,15 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
 // RegisterAdminWebhooks mounts the webhook subscription routes. They are admin routes: the
-// auth policy asks node:admin for every method, GET included. A subscription's secret is
-// in the create answer only.
+// auth policy asks node:admin for every method, GET included. The one exception: a
+// subscription's owner may replay it and read its deliveries (see ownerAllowed). A
+// subscription's secret is in the create answer only.
 func RegisterAdminWebhooks(mux *http.ServeMux, svc *service.Service) {
 	h := &adminWebhooksAPI{svc: svc}
 	mux.HandleFunc("POST /v1/admin/webhooks", h.create)
@@ -43,7 +45,7 @@ func (h *adminWebhooksAPI) create(rw http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<16))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
-		problem(rw, http.StatusBadRequest, "invalid webhook payload", "a JSON object {url, secret?, label_filter?, events?}")
+		problem(rw, http.StatusBadRequest, "invalid webhook payload", "a JSON object {url, secret?, label_filter?, events?, owner?}")
 		return
 	}
 	created, err := h.svc.Webhooks().CreateWebhook(r.Context(), in)
@@ -82,8 +84,31 @@ func (h *adminWebhooksAPI) remove(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, map[string]any{"deleted": id})
 }
 
+// ownerAllowed lets a caller the auth middleware sent without node:admin through only for a
+// subscription that names its subject as the owner; anything else is refused as forbidden,
+// whether the subscription exists or not.
+func (h *adminWebhooksAPI) ownerAllowed(rw http.ResponseWriter, r *http.Request, id string) bool {
+	subject, check := auth.WebhookOwnerCheck(r.Context())
+	if !check {
+		return true
+	}
+	w, err := h.svc.Webhooks().GetWebhook(r.Context(), id)
+	if err == nil && w.Owner != "" && w.Owner == subject {
+		return true
+	}
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		webhookError(rw, err)
+		return false
+	}
+	problem(rw, http.StatusForbidden, "forbidden", "node:admin, or the subscription's owner")
+	return false
+}
+
 func (h *adminWebhooksAPI) replay(rw http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !h.ownerAllowed(rw, r, id) {
+		return
+	}
 	n, err := h.svc.Webhooks().ReplayWebhook(r.Context(), id, r.URL.Query().Get("after"))
 	if err != nil {
 		webhookError(rw, err)
@@ -93,6 +118,9 @@ func (h *adminWebhooksAPI) replay(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (h *adminWebhooksAPI) deliveries(rw http.ResponseWriter, r *http.Request) {
+	if !h.ownerAllowed(rw, r, r.PathValue("id")) {
+		return
+	}
 	limit := 50
 	if v := r.URL.Query().Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
