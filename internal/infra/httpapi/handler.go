@@ -49,9 +49,9 @@ type CreateVMInput struct {
 		RestartMaxTries  int                 `json:"restart_max_tries,omitempty" doc:"Under restart policy always, give up after this many tries in a row to restart the VM (0 = never)"`
 		HealthCheck      *domain.HealthCheck `json:"health_check,omitempty" doc:"Restart the VM when this check keeps failing"`
 		Shell            string              `json:"shell,omitempty" doc:"Default shell for console sessions"`
-		Init             bool                `json:"init,omitempty" doc:"Enable init injection"`
+		Init             bool                `json:"init,omitempty" doc:"Run the image's init system instead of its command; needs the vm:privileged permission unless the runtime is Kata"`
 		NestedContainers bool                `json:"nested_containers,omitempty" doc:"Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission"`
-		Template         string              `json:"template,omitempty" doc:"Template name for provisioning"`
+		Template         string              `json:"template,omitempty" doc:"Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro"`
 		Env              map[string]string   `json:"env,omitempty" doc:"Environment variables"`
 		Shares           []string            `json:"shares,omitempty" doc:"Allowlisted read-only host share names to attach"`
 	}

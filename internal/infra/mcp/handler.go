@@ -103,9 +103,9 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("health_check", mcp.Description("Health check as JSON object, as for vm_health_check")),
 		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (default 10, max 3600)")),
 		mcp.WithString("shell", mcp.Description("Default shell for console sessions")),
-		mcp.WithBoolean("init", mcp.Description("Enable init injection")),
+		mcp.WithBoolean("init", mcp.Description("Run the image's init system instead of its command; needs the vm:privileged permission unless the runtime is Kata")),
 		mcp.WithBoolean("nested_containers", mcp.Description("Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission")),
-		mcp.WithString("template", mcp.Description("Template name/ID for init (auto-detect if omitted)")),
+		mcp.WithString("template", mcp.Description("Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro")),
 		mcp.WithString("env", mcp.Description("Environment variables as JSON object (e.g. {\"KEY\": \"value\"})")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, errRes := requireString(req, "name")
