@@ -70,9 +70,17 @@ func (s *VMScope) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// checkScopeKeys rejects a null vm_scope, and scope keys that are misspelled or
-// in the wrong place. Decoding would ignore them and leave the rule unscoped.
+// checkScopeKeys rejects a null vm_scope or job_scope, and scope keys that are
+// misspelled or in the wrong place. Decoding would ignore them and leave the
+// rule unscoped.
 func checkScopeKeys(std []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(std, &top); err != nil {
+		return fmt.Errorf("decode policy document: %w", err)
+	}
+	if _, ok := top["job_scope"]; ok {
+		return errors.New("job_scope belongs in a nexus rule, not at the top level")
+	}
 	var doc struct {
 		ACLs  []map[string]json.RawMessage `json:"acls"`
 		Nexus []map[string]json.RawMessage `json:"nexus"`
@@ -85,11 +93,11 @@ func checkScopeKeys(std []byte) error {
 			if !strings.Contains(strings.ToLower(key), "scope") {
 				continue
 			}
-			if !allowed || key != "vm_scope" {
-				return fmt.Errorf("%s: unknown key %q (vm_scope belongs in a nexus rule)", where, key)
+			if !allowed || (key != "vm_scope" && key != "job_scope") {
+				return fmt.Errorf("%s: unknown key %q (vm_scope and job_scope belong in a nexus rule)", where, key)
 			}
 			if string(bytes.TrimSpace(val)) == "null" {
-				return fmt.Errorf("%s: vm_scope must not be null", where)
+				return fmt.Errorf("%s: %s must not be null", where, key)
 			}
 		}
 		return nil
@@ -144,36 +152,41 @@ func (a VMAccess) Allows(owner string, tags []string) bool {
 // NamesTag reports whether a covers VMs because they carry tag.
 func (a VMAccess) NamesTag(tag string) bool { return a.tags[tag] }
 
-func grantsAllVMs(rule NexusPolicyRule) bool {
+func grantsAll(rule NexusPolicyRule) bool {
 	return slices.Contains(rule.Capabilities, "*") || slices.Contains(rule.Capabilities, capNodeAdmin)
 }
 
-// checkScopesSparePeers rejects a vm_scope on a rule that matches every cluster
+// checkScopesSparePeers rejects a scope on a rule that matches every cluster
 // peer. It would limit the requests that hosts forward to each other, whose
 // callers the forwarding host has already checked.
 func (e *PolicyEngine) checkScopesSparePeers() error {
 	anyPeer := e.expandIdentities(Principal{AuthMethod: "mtls", Groups: []string{groupClusterPeers}})
 	for i, rule := range e.nexusRules {
-		if rule.VMScope != nil && matchSrc(rule.Principals, anyPeer) {
-			return fmt.Errorf("nexus[%d]: vm_scope cannot limit \"*\" or %q, which match every cluster peer; name the identities or a group of them", i, groupClusterPeers)
+		if (rule.VMScope == nil && rule.JobScope == nil) || !matchSrc(rule.Principals, anyPeer) {
+			continue
 		}
+		key := "vm_scope"
+		if rule.VMScope == nil {
+			key = "job_scope"
+		}
+		return fmt.Errorf("nexus[%d]: %s cannot limit \"*\" or %q, which match every cluster peer; name the identities or a group of them", i, key, groupClusterPeers)
 	}
 	return nil
 }
 
-// hasScopedRule reports whether a rule with a vm_scope matches p.
-func (e *PolicyEngine) hasScopedRule(p Principal) bool {
+// hasScopedRule reports whether a rule for which scoped is true matches p.
+func (e *PolicyEngine) hasScopedRule(p Principal, scoped func(NexusPolicyRule) bool) bool {
 	identities := e.expandIdentities(p)
 	return slices.ContainsFunc(e.nexusRules, func(rule NexusPolicyRule) bool {
-		return rule.VMScope != nil && matchSrc(rule.Principals, identities)
+		return scoped(rule) && matchSrc(rule.Principals, identities)
 	})
 }
 
-// vmExempt reports whether VM scopes do not apply to p at all: the local host,
+// scopeExempt reports whether scopes do not apply to p at all: the local host,
 // cluster peers, and everyone when the policy has no nexus rules. Any client
-// certificate without the agent suffix counts as a peer, so one that a scoped
-// rule matches is not exempt.
-func (e *PolicyEngine) vmExempt(p Principal) bool {
+// certificate without the agent suffix counts as a peer, so one that a rule for
+// which scoped is true matches is not exempt.
+func (e *PolicyEngine) scopeExempt(p Principal, scoped func(NexusPolicyRule) bool) bool {
 	if e == nil || len(e.nexusRules) == 0 {
 		return true
 	}
@@ -184,7 +197,7 @@ func (e *PolicyEngine) vmExempt(p Principal) bool {
 		return true
 	case "mtls":
 		// Agent certificates carry no peer ID.
-		return p.PeerID != "" && !e.hasScopedRule(p)
+		return p.PeerID != "" && !e.hasScopedRule(p, scoped)
 	}
 	return false
 }
@@ -193,7 +206,7 @@ func (e *PolicyEngine) vmExempt(p Principal) bool {
 // only its own scope. scoped reports whether any rule matching p has a vm_scope,
 // and granted whether any rule grants one of caps.
 func (e *PolicyEngine) vmAccess(p Principal, caps []string) (a VMAccess, granted, scoped bool) {
-	if e.vmExempt(p) {
+	if e.scopeExempt(p, func(rule NexusPolicyRule) bool { return rule.VMScope != nil }) {
 		return AllVMs(), true, false
 	}
 	identities := e.expandIdentities(p)
@@ -201,7 +214,7 @@ func (e *PolicyEngine) vmAccess(p Principal, caps []string) (a VMAccess, granted
 		if !matchSrc(rule.Principals, identities) {
 			continue
 		}
-		if grantsAllVMs(rule) {
+		if grantsAll(rule) {
 			return AllVMs(), true, false
 		}
 		scoped = scoped || rule.VMScope != nil
