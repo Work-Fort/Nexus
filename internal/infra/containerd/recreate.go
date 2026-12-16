@@ -132,6 +132,9 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 	if err := checkRuntimeDevices(runtimeHandler, cfg.Devices); err != nil {
 		return err
 	}
+	if err := domain.ValidateNestedContainers(runtimeHandler, cfg.NestedContainers); err != nil {
+		return err
+	}
 
 	var snapshotter, snapKey string
 	var labels map[string]string

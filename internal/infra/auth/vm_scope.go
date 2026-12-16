@@ -21,6 +21,11 @@ const (
 	ownerSelf = "self"
 )
 
+// CapVMPrivileged allows giving a VM more rights than usual: init mode without
+// Kata, and nested containers. It is needed in addition to vm:launch. Check it
+// with VMGrantedAccess, as having no rule that grants it must refuse.
+const CapVMPrivileged = "vm:privileged"
+
 // VMScope limits a nexus rule to some VMs. A VM is in scope when it carries any
 // of Tags, or when Owner is "self" and the caller owns it.
 type VMScope struct {

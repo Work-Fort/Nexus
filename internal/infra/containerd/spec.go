@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -133,6 +134,15 @@ func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg do
 		}}))
 	}
 
+	// systemd requires a writable cgroup2 hierarchy, and so does a container
+	// engine. The default spec does not include a cgroup mount.
+	cgroupMount := specs.Mount{
+		Destination: "/sys/fs/cgroup",
+		Type:        "cgroup2",
+		Source:      "cgroup2",
+		Options:     []string{"rw", "nosuid", "nodev", "noexec"},
+	}
+
 	if createCfg.InitScriptPath != "" {
 		specOpts = append(specOpts, oci.WithMounts([]specs.Mount{
 			{
@@ -141,14 +151,7 @@ func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg do
 				Source:      createCfg.InitScriptPath,
 				Options:     []string{"rbind", "ro"},
 			},
-			{
-				// systemd requires a writable cgroup2 hierarchy.
-				// The default spec does not include a cgroup mount.
-				Destination: "/sys/fs/cgroup",
-				Type:        "cgroup2",
-				Source:      "cgroup2",
-				Options:     []string{"rw", "nosuid", "nodev", "noexec"},
-			},
+			cgroupMount,
 		}))
 		specOpts = append(specOpts, oci.WithProcessArgs("/bin/sh", "/nexus-init.sh"))
 		// Init systems need a writable /sys and cgroup filesystem,
@@ -163,11 +166,70 @@ func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg do
 		)
 	}
 
+	if createCfg.NestedContainers {
+		if createCfg.InitScriptPath == "" {
+			specOpts = append(specOpts, oci.WithMounts([]specs.Mount{cgroupMount}))
+		}
+		specOpts = append(specOpts, withNestedContainers())
+	}
+
 	if createCfg.MemoryBytes > 0 || createCfg.CPUQuota > 0 || createCfg.CPUWeight > 0 || createCfg.MemlockUnlimited {
 		specOpts = append(specOpts, withResourceLimits(createCfg))
 	}
 
 	return specOpts, nil
+}
+
+// withNestedContainers lets a VM run containers of its own. The caller has made
+// sure that the runtime is Kata: on the host's kernel this would give the VM
+// rights over the host.
+func withNestedContainers() oci.SpecOpts {
+	return oci.Compose(
+		// newuidmap and newgidmap are setuid or have file capabilities, which
+		// no_new_privs would take away.
+		oci.WithNewPrivileges,
+		// The kernel refuses to mount a fresh /proc in a user namespace while
+		// parts of the existing one are covered, and netavark sets sysctls.
+		oci.WithMaskedPaths(nil),
+		oci.WithReadonlyPaths(nil),
+		oci.WithAddedCapabilities([]string{
+			"CAP_SYS_ADMIN", // root's containers: namespaces and mounts
+			"CAP_NET_ADMIN", // root's containers: bridge, veth and nftables
+		}),
+		withNestedDevices,
+	)
+}
+
+// withNestedDevices adds /dev/fuse, for fuse-overlayfs, and /dev/net/tun, for
+// pasta and slirp4netns. The guest creates them from these fixed numbers. The
+// host's own devices are neither looked up nor passed through.
+func withNestedDevices(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+	if s.Linux == nil {
+		s.Linux = &specs.Linux{}
+	}
+	if s.Linux.Resources == nil {
+		s.Linux.Resources = &specs.LinuxResources{}
+	}
+	for _, dev := range []struct {
+		path         string
+		major, minor int64
+	}{
+		{"/dev/fuse", 10, 229},
+		{"/dev/net/tun", 10, 200},
+	} {
+		// An attached device at the same path stays.
+		if slices.ContainsFunc(s.Linux.Devices, func(d specs.LinuxDevice) bool { return d.Path == dev.path }) {
+			continue
+		}
+		mode, root := os.FileMode(0o666), uint32(0) // usable by rootless containers
+		s.Linux.Devices = append(s.Linux.Devices, specs.LinuxDevice{
+			Path: dev.path, Type: "c", Major: dev.major, Minor: dev.minor, FileMode: &mode, UID: &root, GID: &root,
+		})
+		s.Linux.Resources.Devices = append(s.Linux.Resources.Devices, specs.LinuxDeviceCgroup{
+			Allow: true, Type: "c", Major: &dev.major, Minor: &dev.minor, Access: "rwm",
+		})
+	}
+	return nil
 }
 
 func withHostNetwork() oci.SpecOpts {

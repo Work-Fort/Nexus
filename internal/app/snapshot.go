@@ -235,6 +235,9 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	if err := s.authorizeNewVM(ctx, owner, nil); err != nil {
 		return nil, err
 	}
+	if err := s.authorizePrivileged(ctx, owner, nil, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
+		return nil, err
+	}
 
 	// Check name conflict.
 	if _, err := s.store.GetByName(ctx, newName); err == nil {
@@ -284,6 +287,9 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	createOpts := []domain.CreateOpt{}
 	if netInfo.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(netInfo.NetNSPath))
+	}
+	if vm.NestedContainers {
+		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
 	if vm.MemoryGiB > 0 {
 		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
@@ -346,25 +352,26 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 
 	// Create VM record.
 	newVM := &domain.VM{
-		ID:              newID,
-		NodeID:          s.nodeID(),
-		Owner:           owner,
-		Name:            newName,
-		Image:           vm.Image,
-		Runtime:         vm.Runtime,
-		State:           domain.VMStateCreated,
-		RootSize:        vm.RootSize,
-		Cores:           vm.Cores,
-		MemoryGiB:       vm.MemoryGiB,
-		Shell:           vm.Shell,
-		RestartPolicy:   vm.RestartPolicy,
-		RestartStrategy: vm.RestartStrategy,
-		StopGraceSec:    vm.StopGraceSec,
-		RestartMaxTries: vm.RestartMaxTries,
-		HealthCheck:     vm.HealthCheck,
-		Init:            vm.Init,
-		TemplateID:      vm.TemplateID,
-		CreatedAt:       time.Now().UTC(),
+		ID:               newID,
+		NodeID:           s.nodeID(),
+		Owner:            owner,
+		Name:             newName,
+		Image:            vm.Image,
+		Runtime:          vm.Runtime,
+		State:            domain.VMStateCreated,
+		RootSize:         vm.RootSize,
+		Cores:            vm.Cores,
+		MemoryGiB:        vm.MemoryGiB,
+		Shell:            vm.Shell,
+		RestartPolicy:    vm.RestartPolicy,
+		RestartStrategy:  vm.RestartStrategy,
+		StopGraceSec:     vm.StopGraceSec,
+		RestartMaxTries:  vm.RestartMaxTries,
+		HealthCheck:      vm.HealthCheck,
+		Init:             vm.Init,
+		NestedContainers: vm.NestedContainers,
+		TemplateID:       vm.TemplateID,
+		CreatedAt:        time.Now().UTC(),
 	}
 	if netInfo.IP != "" {
 		newVM.IP = netInfo.IP

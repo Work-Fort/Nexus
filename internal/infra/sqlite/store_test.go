@@ -534,3 +534,40 @@ func TestStoreVMHealthCheck(t *testing.T) {
 	must(s.UpdateHealthCheck(ctx, vm.ID, nil))
 	verify("check removed")
 }
+
+func TestStoreVMNestedContainers(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	for id, nested := range map[string]bool{"vm-on": true, "vm-off": false} {
+		if err := s.Create(ctx, &domain.VM{
+			ID: id, Name: id + "-name", State: domain.VMStateCreated, Image: "img", Runtime: "r",
+			RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff,
+			NestedContainers: nested, CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Other updates leave it alone.
+		if err := s.UpdateImage(ctx, id, "other"); err != nil {
+			t.Fatal(err)
+		}
+		read := map[string]func() (*domain.VM, error){
+			"Get":       func() (*domain.VM, error) { return s.Get(ctx, id) },
+			"GetByName": func() (*domain.VM, error) { return s.GetByName(ctx, id+"-name") },
+			"Resolve":   func() (*domain.VM, error) { return s.Resolve(ctx, id) },
+		}
+		for what, get := range read {
+			if vm, err := get(); err != nil || vm.NestedContainers != nested {
+				t.Errorf("%s(%s) = %+v, %v", what, id, vm, err)
+			}
+		}
+	}
+	vms, err := s.List(ctx, domain.VMFilter{})
+	if err != nil || len(vms) != 2 {
+		t.Fatalf("List = %d VMs, %v", len(vms), err)
+	}
+	for _, vm := range vms {
+		if vm.NestedContainers != (vm.ID == "vm-on") {
+			t.Errorf("List: %s = %v", vm.ID, vm.NestedContainers)
+		}
+	}
+}

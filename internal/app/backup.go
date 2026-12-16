@@ -22,31 +22,40 @@ import (
 
 const manifestVersion = 1
 
+// manifestMinVersion marks an archive that readers of version 1 must not
+// import, because they would ignore settings that the VM depends on. Those
+// readers ignore min_version, and accept any version but 0.
+const manifestMinVersion = 2
+
 // ExportManifest describes the contents of a Nexus backup archive.
 type ExportManifest struct {
-	Version int              `json:"version"`
-	VM      ManifestVM       `json:"vm"`
-	Drives  []ManifestDrive  `json:"drives,omitempty"`
-	Devices []ManifestDevice `json:"devices,omitempty"`
+	Version int `json:"version"`
+	// MinVersion is set, with Version 0, when only readers that know this
+	// version may import the archive.
+	MinVersion int              `json:"min_version,omitempty"`
+	VM         ManifestVM       `json:"vm"`
+	Drives     []ManifestDrive  `json:"drives,omitempty"`
+	Devices    []ManifestDevice `json:"devices,omitempty"`
 }
 
 type ManifestVM struct {
-	Name            string              `json:"name"`
-	Tags            []string            `json:"tags,omitempty"`
-	Image           string              `json:"image"`
-	Runtime         string              `json:"runtime"`
-	RootSize        string              `json:"root_size,omitempty"`
-	Shell           string              `json:"shell,omitempty"`
-	Init            bool                `json:"init,omitempty"`
-	NetworkID       string              `json:"network_id,omitempty"`
-	Env             map[string]string   `json:"env,omitempty"`
-	Shares          []string            `json:"shares,omitempty"`
-	RestartPolicy   string              `json:"restart_policy,omitempty"`
-	RestartStrategy string              `json:"restart_strategy,omitempty"`
-	StopGraceSec    int                 `json:"stop_grace_sec,omitempty"`
-	RestartMaxTries int                 `json:"restart_max_tries,omitempty"`
-	HealthCheck     *domain.HealthCheck `json:"health_check,omitempty"`
-	DNS             *ManifestDNS        `json:"dns,omitempty"`
+	Name             string              `json:"name"`
+	Tags             []string            `json:"tags,omitempty"`
+	Image            string              `json:"image"`
+	Runtime          string              `json:"runtime"`
+	RootSize         string              `json:"root_size,omitempty"`
+	Shell            string              `json:"shell,omitempty"`
+	Init             bool                `json:"init,omitempty"`
+	NestedContainers bool                `json:"nested_containers,omitempty"`
+	NetworkID        string              `json:"network_id,omitempty"`
+	Env              map[string]string   `json:"env,omitempty"`
+	Shares           []string            `json:"shares,omitempty"`
+	RestartPolicy    string              `json:"restart_policy,omitempty"`
+	RestartStrategy  string              `json:"restart_strategy,omitempty"`
+	StopGraceSec     int                 `json:"stop_grace_sec,omitempty"`
+	RestartMaxTries  int                 `json:"restart_max_tries,omitempty"`
+	HealthCheck      *domain.HealthCheck `json:"health_check,omitempty"`
+	DNS              *ManifestDNS        `json:"dns,omitempty"`
 }
 
 type ManifestDNS struct {
@@ -71,7 +80,10 @@ type ManifestDevice struct {
 
 // Validate checks that the manifest has all required fields.
 func (m *ExportManifest) Validate() error {
-	if m.Version < 1 {
+	if m.MinVersion > manifestMinVersion {
+		return fmt.Errorf("unsupported manifest version %d", m.MinVersion)
+	}
+	if m.Version < 1 && m.MinVersion < 1 {
 		return fmt.Errorf("unsupported manifest version %d", m.Version)
 	}
 	if m.VM.Name == "" {
@@ -111,21 +123,25 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 	manifest := ExportManifest{
 		Version: manifestVersion,
 		VM: ManifestVM{
-			Name:            vm.Name,
-			Tags:            vm.Tags,
-			Image:           vm.Image,
-			Runtime:         vm.Runtime,
-			Shell:           vm.Shell,
-			Init:            vm.Init,
-			NetworkID:       vm.NetworkID,
-			Env:             vm.Env,
-			Shares:          vm.Shares,
-			RestartPolicy:   string(vm.RestartPolicy),
-			RestartStrategy: string(vm.RestartStrategy),
-			StopGraceSec:    vm.StopGraceSec,
-			RestartMaxTries: vm.RestartMaxTries,
-			HealthCheck:     vm.HealthCheck,
+			Name:             vm.Name,
+			Tags:             vm.Tags,
+			Image:            vm.Image,
+			Runtime:          vm.Runtime,
+			Shell:            vm.Shell,
+			Init:             vm.Init,
+			NestedContainers: vm.NestedContainers,
+			NetworkID:        vm.NetworkID,
+			Env:              vm.Env,
+			Shares:           vm.Shares,
+			RestartPolicy:    string(vm.RestartPolicy),
+			RestartStrategy:  string(vm.RestartStrategy),
+			StopGraceSec:     vm.StopGraceSec,
+			RestartMaxTries:  vm.RestartMaxTries,
+			HealthCheck:      vm.HealthCheck,
 		},
+	}
+	if vm.NestedContainers {
+		manifest.Version, manifest.MinVersion = 0, manifestMinVersion
 	}
 	if vm.RootSize > 0 {
 		manifest.VM.RootSize = bytesize.Format(uint64(vm.RootSize))
@@ -296,6 +312,14 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		return nil, fmt.Errorf("archive missing image.tar")
 	}
 
+	runtime := manifest.VM.Runtime
+	if runtime == "" {
+		runtime = s.config.DefaultRuntime
+	}
+	if err := domain.ValidateNestedContainers(runtime, manifest.VM.NestedContainers); err != nil {
+		return nil, err
+	}
+
 	// Authorize and validate the devices before anything is created.
 	principal, remote, pe := s.policyCaller(ctx)
 	devices, deviceWarnings, err := s.checkImportDevices(pe, principal, manifest.Devices, strictDevices)
@@ -333,6 +357,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		owner = principal.Subject
 	}
 	if err := s.authorizeNewVM(ctx, owner, manifest.VM.Tags); err != nil {
+		return nil, err
+	}
+	if err := s.authorizePrivileged(ctx, owner, manifest.VM.Tags, runtime, manifest.VM.Init, manifest.VM.NestedContainers); err != nil {
 		return nil, err
 	}
 
@@ -413,26 +440,27 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		restartStrategy = domain.RestartStrategyBackoff
 	}
 	vm := &domain.VM{
-		ID:              nxid.New(),
-		NodeID:          s.nodeID(),
-		Owner:           owner,
-		Name:            manifest.VM.Name,
-		Tags:            manifest.VM.Tags,
-		State:           domain.VMStateCreated,
-		Image:           manifest.VM.Image,
-		Runtime:         manifest.VM.Runtime,
-		RootSize:        rootSize,
-		Shell:           manifest.VM.Shell,
-		Init:            manifest.VM.Init,
-		NetworkID:       manifest.VM.NetworkID,
-		Env:             manifest.VM.Env,
-		Shares:          manifest.VM.Shares,
-		RestartPolicy:   restartPolicy,
-		RestartStrategy: restartStrategy,
-		StopGraceSec:    manifest.VM.StopGraceSec,
-		RestartMaxTries: manifest.VM.RestartMaxTries,
-		HealthCheck:     manifest.VM.HealthCheck,
-		CreatedAt:       time.Now().UTC(),
+		ID:               nxid.New(),
+		NodeID:           s.nodeID(),
+		Owner:            owner,
+		Name:             manifest.VM.Name,
+		Tags:             manifest.VM.Tags,
+		State:            domain.VMStateCreated,
+		Image:            manifest.VM.Image,
+		Runtime:          runtime,
+		RootSize:         rootSize,
+		Shell:            manifest.VM.Shell,
+		Init:             manifest.VM.Init,
+		NestedContainers: manifest.VM.NestedContainers,
+		NetworkID:        manifest.VM.NetworkID,
+		Env:              manifest.VM.Env,
+		Shares:           manifest.VM.Shares,
+		RestartPolicy:    restartPolicy,
+		RestartStrategy:  restartStrategy,
+		StopGraceSec:     manifest.VM.StopGraceSec,
+		RestartMaxTries:  manifest.VM.RestartMaxTries,
+		HealthCheck:      manifest.VM.HealthCheck,
+		CreatedAt:        time.Now().UTC(),
 	}
 	vm.IdleTimeoutSec, vm.MaxDurationSec = clampTimeouts(limits, 0, 0)
 	vm.StoppedTTLSec = s.clampStoppedTTL(pe != nil, limits, 0, vm.IdleTimeoutSec, vm.MaxDurationSec)
@@ -532,6 +560,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	var createOpts []domain.CreateOpt
 	if vm.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(vm.NetNSPath))
+	}
+	if vm.NestedContainers {
+		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
 	if vm.RootSize > 0 {
 		createOpts = append(createOpts, domain.WithRootSize(vm.RootSize))

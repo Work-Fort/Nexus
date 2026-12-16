@@ -36,6 +36,8 @@ type Route struct {
 	console bool
 	// opaque responses are passed on unread: they carry no VM record.
 	opaque bool
+	// creates says where the settings of the VM that r creates are, if any.
+	creates createsVM
 }
 
 // ParseRoute classifies a request by its decoded path.
@@ -68,14 +70,14 @@ func ParseRoute(method, path string) Route {
 		if read {
 			return Route{kind: routeRead}
 		}
-		return Route{kind: routeRemote, caps: []string{"vm:launch"}}
+		return Route{kind: routeRemote, caps: []string{"vm:launch"}, creates: createsFromBody}
 	}
 	r := Route{ref: segs[2], rest: segs[3:]}
 	if len(r.rest) == 0 && r.ref == "events" && read {
 		return Route{} // events carry only names and states
 	}
 	if len(r.rest) == 0 && r.ref == "import" && method == http.MethodPost {
-		return Route{kind: routeRemote, caps: []string{"vm:launch"}}
+		return Route{kind: routeRemote, caps: []string{"vm:launch"}, creates: createsFromArchive}
 	}
 
 	is := func(want ...string) bool { return slices.Equal(r.rest, want) }
@@ -98,7 +100,9 @@ func ParseRoute(method, path string) Route {
 		r.kind, r.caps = routeHealth, []string{"vm:launch"}
 	case len(r.rest) == 3 && r.rest[0] == "snapshots" && r.rest[2] == "clone":
 		// The clone would belong to the peer, not to the caller.
-		r.kind, r.caps = routeRemote, []string{"vm:launch"}
+		r.kind, r.caps, r.creates = routeRemote, []string{"vm:launch"}, createsFromVM
+	case is("image"), is("migrate"):
+		r.kind, r.caps, r.creates = routeAction, []string{"vm:launch"}, createsFromVM
 	default:
 		r.kind, r.caps, r.opaque = routeAction, []string{"vm:launch"}, is("export")
 	}

@@ -154,11 +154,13 @@ type VM struct {
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy
-	Init            bool              // whether init injection is enabled
-	TemplateID      string            // reference to provisioning template
-	ScriptOverride  string            // per-VM script override, empty = use template
-	Env             map[string]string // user-settable environment variables
-	Shares          []string          // allowlisted read-only host share names attached to this VM
+	Init            bool   // whether init injection is enabled
+	TemplateID      string // reference to provisioning template
+	ScriptOverride  string // per-VM script override, empty = use template
+	// NestedContainers lets the VM run containers of its own. Kata only.
+	NestedContainers bool
+	Env              map[string]string // user-settable environment variables
+	Shares           []string          // allowlisted read-only host share names attached to this VM
 	// DrainDeadline is set while a stop is in progress: the stop signal was
 	// sent and the VM is killed at this time if it has not exited.
 	DrainDeadline *time.Time
@@ -208,29 +210,30 @@ func (vm *VM) Draining() bool {
 
 // CreateVMParams holds parameters for creating a new VM.
 type CreateVMParams struct {
-	Owner           string
-	Name            string
-	Tags            []string
-	Image           string
-	Runtime         string
-	NetworkID       string
-	DNSConfig       *DNSConfig
-	RootSize        int64 // bytes, 0 = unlimited
-	Cores           int
-	MemoryGiB       int
-	IdleTimeoutSec  int
-	MaxDurationSec  int
-	StoppedTTLSec   int    // delete this long after stopping; 0 = default
-	StopGraceSec    int    // seconds between the stop signal and SIGKILL; 0 = DefaultStopGrace
-	Shell           string // default shell for console, empty = /bin/sh
-	RestartPolicy   RestartPolicy
-	RestartStrategy RestartStrategy
-	RestartMaxTries int               // limit on restarts in a row after an exit; 0 = none
-	HealthCheck     *HealthCheck      // optional
-	Init            bool              // opt-in init injection
-	TemplateName    string            // optional explicit template, empty = auto-detect
-	Env             map[string]string // user-settable environment variables
-	Shares          []string          // allowlisted read-only host share names to attach
+	Owner            string
+	Name             string
+	Tags             []string
+	Image            string
+	Runtime          string
+	NetworkID        string
+	DNSConfig        *DNSConfig
+	RootSize         int64 // bytes, 0 = unlimited
+	Cores            int
+	MemoryGiB        int
+	IdleTimeoutSec   int
+	MaxDurationSec   int
+	StoppedTTLSec    int    // delete this long after stopping; 0 = default
+	StopGraceSec     int    // seconds between the stop signal and SIGKILL; 0 = DefaultStopGrace
+	Shell            string // default shell for console, empty = /bin/sh
+	RestartPolicy    RestartPolicy
+	RestartStrategy  RestartStrategy
+	RestartMaxTries  int               // limit on restarts in a row after an exit; 0 = none
+	HealthCheck      *HealthCheck      // optional
+	Init             bool              // opt-in init injection
+	NestedContainers bool              // let the VM run containers of its own; Kata only
+	TemplateName     string            // optional explicit template, empty = auto-detect
+	Env              map[string]string // user-settable environment variables
+	Shares           []string          // allowlisted read-only host share names to attach
 }
 
 // ExecResult holds the output of a command executed inside a VM.

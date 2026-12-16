@@ -123,6 +123,67 @@ Running commands (exec, console and command health checks) in a Kata VM that
 runs systemd (`--init`) needs Kata 4.0.0 or newer. A VM created by an older
 Nexus release also has to be stopped and started once.
 
+### Running containers inside a VM
+
+With `--nested-containers` (`nested_containers` in the API) a VM can run
+containers of its own, for example with Podman. It is off by default.
+
+```bash
+nexus vm create box --image registry.example/podman:latest \
+  --runtime io.containerd.kata.v2 --nested-containers
+```
+
+The VM then has no `no_new_privs`, an uncovered and writable `/proc`, a writable
+cgroup2 mount, `/dev/fuse`, `/dev/net/tun`, `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`.
+
+- **It needs Kata.** Any other runtime is refused with 400. With Kata these rights
+  end at the VM's own kernel. Nexus goes by the name of the handler, so
+  `io.containerd.kata.v2` works and a path to a shim does not.
+- **It needs `vm:privileged`** as well as `vm:launch`, if a policy is active (see
+  [Limiting VM permissions](#limiting-vm-permissions)).
+- It is set on create, works with and without `--init`, and is kept across image
+  updates, clones, snapshot restores, migration and export/import. Hosts whose
+  Nexus doesn't know the option refuse to import such a VM.
+
+**Storage.** A Kata VM's root disk and drives are virtiofs, where the kernel's
+overlay filesystem doesn't work. Install `fuse-overlayfs` in the image, attach a
+drive for the containers, and configure `/etc/containers/storage.conf`:
+
+```toml
+[storage]
+driver = "overlay"
+graphroot = "/data/containers"   # on a drive mounted at /data
+runroot = "/run/containers/storage"
+
+[storage.options.overlay]
+mount_program = "/usr/bin/fuse-overlayfs"
+```
+
+Rootless Podman reads `~/.config/containers/storage.conf` instead, and needs
+paths that its user may write to.
+
+**Cgroups.** Without an init system nothing enables the cgroup controllers for
+containers, and Podman run as root fails because `pids` is not available. Turn
+cgroups off in `/etc/containers/containers.conf`:
+
+```toml
+[containers]
+cgroups = "disabled"
+```
+
+Limits for a single container, such as `--memory` and `--pids-limit`, then don't
+apply. The limits of the VM still do.
+
+| Tested on Kata | Result |
+|----------------|--------|
+| `fuse-overlayfs` on a drive | works |
+| kernel overlay on the root disk or a drive | fails |
+| kernel overlay on a tmpfs | works |
+| veth, bridge and nftables masquerading in a user namespace | work |
+| `podman run` with this option, as root or rootless | **untested** |
+| the `storage.conf` and `containers.conf` above | **untested** |
+| Docker | **untested** |
+
 ## API
 
 | Method | Path | Description |
@@ -319,6 +380,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:launch` | create, import, clone, start, stop, env, image, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`) |
 | `vm:delete` | delete a VM or a snapshot |
+| `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
 | `drive:create` | attach or detach a drive, clone a drive attached to a VM |
 | `device:attach` | attach or detach a device |
 
@@ -334,6 +396,34 @@ rule for each of these capabilities; an `acls` rule alone is not enough for it.
   Only an identity with `vm:launch` from a rule without a scope may add it to or
   remove it from an existing VM. A scoped identity may create a VM with a
   protected tag only if its own `vm:launch` scope names that tag.
+
+#### Privileged VMs
+
+Two kinds of VM need `vm:privileged` in addition to `vm:launch`:
+
+- VMs with `init` on any runtime but Kata, because they have `CAP_SYS_ADMIN` on
+  the host's kernel. Without a `runtime`, the daemon's default counts.
+- VMs with [`nested_containers`](#running-containers-inside-a-vm).
+
+It is needed to create, import, clone or migrate such a VM, and to change its
+image. Starting, stopping and restarting one needs nothing new. `init` on Kata
+needs only `vm:launch`.
+
+```json5
+// May create privileged VMs, but only with the tag "sandbox".
+{"principals": ["ci"], "capabilities": ["vm:privileged"], "vm_scope": {"tags": ["sandbox"]}, "limits": {"max_vms": 5}}
+```
+
+- Its `vm_scope` works like that of `vm:launch`: a new VM must be in both. Clones
+  carry no tags, so a scope by tag doesn't cover them.
+- `limits` of all matching rules are combined and the most generous one wins, with
+  0 or absent meaning unlimited. Repeat the limits in a rule that adds this
+  capability.
+- `*` and `node:admin` include it. Policies that have only `acls` rules don't
+  limit it.
+
+> **Upgrading:** identities with only `vm:launch` can no longer create VMs with
+> `init` on runc. Grant them `vm:privileged` if they should.
 
 #### Who can read a VM's environment and logs
 
@@ -370,6 +460,11 @@ Hosts trust each other's forwarded requests, so scopes don't limit cluster peers
 
 - A scoped identity must send these to the VM's own host: create, import, clone,
   and changes to drives, devices, templates and networks.
+- `vm:privileged` is checked before forwarding too, so a host with an older
+  version can't be used to avoid it. Without it for every VM, a caller who
+  creates a VM with `init` on another host has to name a Kata `runtime`, because
+  that host's default is not known. Clones of privileged VMs must be sent to
+  the VM's own host.
 - A forwarded log that is being followed is checked when it starts. On the VM's
   own host it also ends when the VM leaves the caller's scope.
 - A migrated VM has no owner on its new host, so `"owner": "self"` no longer
