@@ -377,9 +377,7 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		return err
 	}
 	for _, a := range d.Attachments {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO drive_attachments (drive_id, vm_id, read_only) VALUES ($1,$2,$3)`,
-			d.ID, a.VMID, a.ReadOnly); err != nil {
+		if err := insertDriveAttachment(ctx, tx, d.ID, a.VMID, a.ReadOnly); err != nil {
 			return fmt.Errorf("attach drive to VM %s: %w", a.VMID, err)
 		}
 	}
@@ -449,8 +447,32 @@ func (s *Store) loadDriveAttachments(ctx context.Context, d *domain.Drive) error
 }
 
 func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string, readOnly bool) error {
-	_, err := s.db.ExecContext(ctx,
+	return insertDriveAttachment(ctx, s.db, driveID, vmID, readOnly)
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// insertDriveAttachment adds one attachment row. A second writable
+// attachment (idx_drive_attachments_one_writer) maps to
+// domain.ErrDriveAttached; attaching the same VM twice (primary key) maps
+// to domain.ErrValidation.
+func insertDriveAttachment(ctx context.Context, db execer, driveID, vmID string, readOnly bool) error {
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO drive_attachments (drive_id, vm_id, read_only) VALUES ($1,$2,$3)`, driveID, vmID, readOnly)
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.ConstraintName {
+		case "idx_drive_attachments_one_writer":
+			return fmt.Errorf("drive already has a writable attachment: %w", domain.ErrDriveAttached)
+		case "drive_attachments_pkey":
+			return fmt.Errorf("drive is already attached to VM %s: %w", vmID, domain.ErrValidation)
+		}
+	}
 	return err
 }
 

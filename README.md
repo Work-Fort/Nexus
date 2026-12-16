@@ -379,6 +379,10 @@ the old file open keeps reading the old contents until it opens the file again.
 `virtio_fs_cache = "always"` would keep stale names and data in the VMs, so
 don't use it for shared drives.
 
+Rolling back to an older Nexus after this upgrade shows shared drives as detached
+(the upgrade moves attachments to a new table and clears the old columns), so
+reattach them after a rollback.
+
 ### Stopping VMs
 
 A stop sends the VM's stop signal and kills the VM if it has not exited within

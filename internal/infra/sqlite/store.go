@@ -505,7 +505,14 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 // --- domain.DriveStore implementation ---
 
 func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
-	if err := s.q.InsertDrive(ctx, InsertDriveParams{
+	// The drive and its attachments (import, snapshot clone) go in one
+	// transaction, so a failed attachment leaves no half-made drive.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create drive: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	if err := s.q.WithTx(tx).InsertDrive(ctx, InsertDriveParams{
 		ID:        d.ID,
 		NodeID:    d.NodeID,
 		Name:      d.Name,
@@ -516,16 +523,39 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		return err
 	}
 	if d.Owner != "" {
-		if _, err := s.db.ExecContext(ctx, `UPDATE drives SET owner = ? WHERE id = ?`, d.Owner, d.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE drives SET owner = ? WHERE id = ?`, d.Owner, d.ID); err != nil {
 			return fmt.Errorf("update drive owner: %w", err)
 		}
 	}
 	for _, a := range d.Attachments {
-		if err := s.AttachDrive(ctx, d.ID, a.VMID, a.ReadOnly); err != nil {
+		if err := insertDriveAttachment(ctx, tx, d.ID, a.VMID, a.ReadOnly); err != nil {
 			return fmt.Errorf("attach drive to VM %s: %w", a.VMID, err)
 		}
 	}
-	return nil
+	return tx.Commit()
+}
+
+// insertDriveAttachment adds one attachment row. A second writable
+// attachment (idx_drive_attachments_one_writer) maps to
+// domain.ErrDriveAttached; attaching the same VM twice (primary key) maps
+// to domain.ErrValidation.
+func insertDriveAttachment(ctx context.Context, db DBTX, driveID, vmID string, readOnly bool) error {
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO drive_attachments (drive_id, vm_id, read_only) VALUES (?, ?, ?)`,
+		driveID, vmID, boolToInt64(readOnly))
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "UNIQUE constraint failed") {
+		if strings.Contains(msg, "drive_attachments.vm_id") {
+			return fmt.Errorf("drive is already attached to VM %s: %w", vmID, domain.ErrValidation)
+		}
+		if strings.Contains(msg, "drive_attachments.drive_id") {
+			return fmt.Errorf("drive already has a writable attachment: %w", domain.ErrDriveAttached)
+		}
+	}
+	return err
 }
 
 func (s *Store) GetDrive(ctx context.Context, id string) (*domain.Drive, error) {
@@ -588,10 +618,7 @@ func (s *Store) drivesFromRows(ctx context.Context, rows []Drive) ([]*domain.Dri
 }
 
 func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string, readOnly bool) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO drive_attachments (drive_id, vm_id, read_only) VALUES (?, ?, ?)`,
-		driveID, vmID, boolToInt64(readOnly))
-	return err
+	return insertDriveAttachment(ctx, s.db, driveID, vmID, readOnly)
 }
 
 func (s *Store) DetachDrive(ctx context.Context, driveID, vmID string) error {
