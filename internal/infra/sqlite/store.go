@@ -392,6 +392,11 @@ func (s *Store) UpdateImage(ctx context.Context, id, image string) error {
 	return s.q.UpdateVMImage(ctx, UpdateVMImageParams{Image: image, ID: id})
 }
 
+func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET cores = ?, memory_gib = ? WHERE id = ?`, cores, memoryGiB, id)
+	return err
+}
+
 func (s *Store) UpdateStopGrace(ctx context.Context, id string, graceSec int) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE vms SET stop_grace_sec = ? WHERE id = ?`, graceSec, id)
 	return err

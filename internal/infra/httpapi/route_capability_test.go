@@ -34,6 +34,7 @@ var routeCapabilities = map[string][]string{
 	"POST /v1/vms/{id}/export":                   {"vm:launch"},
 	"POST /v1/vms/{id}/heartbeat":                {"vm:exec", "vm:launch"},
 	"PUT /v1/vms/{id}/image":                     {"vm:launch"},
+	"PUT /v1/vms/{id}/resources":                 {"vm:launch"},
 	"GET /v1/vms/{id}/logs":                      {read},
 	"POST /v1/vms/{id}/migrate":                  {"vm:launch"},
 	"PUT /v1/vms/{id}/health-check":              {"vm:launch"}, // a command also needs vm:exec

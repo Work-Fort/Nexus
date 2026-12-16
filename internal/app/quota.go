@@ -159,6 +159,69 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 	return quota, limits, err
 }
 
+// enforceResourceChange checks vm's new cores and memory against the limits of
+// its owner, counting them instead of its current ones. Only what grows is
+// checked, so an owner over a limit can still lower the other values. The caller
+// holds s.quotaMu.
+func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, vm *domain.VM, cores, memGiB int) error {
+	if cores <= vm.Cores && memGiB <= vm.MemoryGiB {
+		return nil
+	}
+	owner := strings.TrimSpace(vm.Owner)
+	var limits auth.NexusPolicyLimits
+	matched := false
+	if owner != "" && owner != p.Subject {
+		limits, matched = pe.EffectiveLimits(auth.Principal{Subject: owner})
+	}
+	if !matched {
+		// The caller owns the VM, or the policy doesn't know its owner.
+		if limits, matched = pe.EffectiveLimits(p); !matched {
+			return fmt.Errorf("policy denies VM resources for %q: %w", p.Subject, domain.ErrForbidden)
+		}
+	}
+	persistent := domain.HasTag(vm.Tags, domain.TagDoNotReap)
+	if persistent && !limits.AllowDoNotReap {
+		return fmt.Errorf("policy does not allow tag %q for %q: %w", domain.TagDoNotReap, owner, domain.ErrForbidden)
+	}
+
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return fmt.Errorf("list VMs for quota check: %w", err)
+	}
+	others := s.reserved[owner]
+	for _, o := range vms {
+		if o.ID == vm.ID || strings.TrimSpace(o.Owner) != owner {
+			continue
+		}
+		others.cores += o.Cores
+		others.memGiB += o.MemoryGiB
+		if domain.HasTag(o.Tags, domain.TagDoNotReap) {
+			others.persistentCores += o.Cores
+			others.persistentMemGiB += o.MemoryGiB
+		}
+	}
+	check := func(what string, from, to, used, limit int) error {
+		// Not used+to > limit, which a huge value would overflow.
+		if to <= from || limit <= 0 || to <= limit-used {
+			return nil
+		}
+		return fmt.Errorf("%s quota exceeded (%d in use by other VMs, %d requested, limit %d): %w", what, used, to, limit, domain.ErrForbidden)
+	}
+	if err := check("cpu cores", vm.Cores, cores, others.cores, limits.MaxCores); err != nil {
+		return err
+	}
+	if err := check("memory GiB", vm.MemoryGiB, memGiB, others.memGiB, limits.MaxMemoryGiB); err != nil {
+		return err
+	}
+	if !persistent {
+		return nil
+	}
+	if err := check("persistent cpu cores", vm.Cores, cores, others.persistentCores, limits.MaxPersistentCores); err != nil {
+		return err
+	}
+	return check("persistent memory GiB", vm.MemoryGiB, memGiB, others.persistentMemGiB, limits.MaxPersistentMemoryGiB)
+}
+
 // clampTimeouts applies the policy's idle and duration caps. A timeout of 0
 // means none, so it takes the cap.
 func clampTimeouts(limits auth.NexusPolicyLimits, idleSec, maxSec int) (int, int) {

@@ -189,6 +189,14 @@ type UpdateImageInput struct {
 	}
 }
 
+type UpdateResourcesInput struct {
+	ID   string `path:"id" doc:"VM ID or name"`
+	Body struct {
+		Cores     *int `json:"cores,omitempty" doc:"CPU core limit (0 = no limit; omitted = unchanged)"`
+		MemoryGiB *int `json:"memory_gib,omitempty" doc:"Memory limit in GiB (0 = no limit; omitted = unchanged)"`
+	}
+}
+
 type UpdateRestartPolicyInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
@@ -973,6 +981,21 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *UpdateImageInput) (*VMOutput, error) {
 		vm, err := svc.UpdateImage(ctx, input.ID, input.Body.Image)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-resources",
+		Method:      http.MethodPut,
+		Path:        "/v1/vms/{id}/resources",
+		Summary:     "Update VM CPU cores and memory (requires stopped VM)",
+		Description: "Sets cores, memory_gib or both; the next start applies them. The VM keeps its ID, network address, drives, devices, environment and root filesystem.",
+		Tags:        []string{"VMs"},
+	}, func(ctx context.Context, input *UpdateResourcesInput) (*VMOutput, error) {
+		vm, err := svc.UpdateResources(ctx, input.ID, input.Body.Cores, input.Body.MemoryGiB)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

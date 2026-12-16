@@ -186,12 +186,13 @@ func TestVMStore(t *testing.T) {
 	must(t, s.UpdateNetwork(ctx, "vm-1", "10.0.0.3", "10.0.0.9", "/run/netns/two"))
 	must(t, s.UpdateEnv(ctx, "vm-1", nil))
 	must(t, s.UpdateImage(ctx, "vm-1", "alpine:edge"))
+	must(t, s.UpdateResources(ctx, "vm-1", 6, 12))
 	must(t, s.SetTags(ctx, "vm-1", []string{"red"}))
 	got := get()
 	if got.RootSize != 7 || got.RestartPolicy != domain.RestartPolicyAlways ||
 		got.RestartStrategy != domain.RestartStrategyImmediate || got.Shell != "/bin/ash" ||
 		got.IP != "10.0.0.3" || got.Gateway != "10.0.0.9" || got.NetNSPath != "/run/netns/two" ||
-		len(got.Env) != 0 || got.Image != "alpine:edge" || !slices.Equal(got.Tags, []string{"red"}) {
+		len(got.Env) != 0 || got.Image != "alpine:edge" || got.Cores != 6 || got.MemoryGiB != 12 || !slices.Equal(got.Tags, []string{"red"}) {
 		t.Fatalf("after updates: %+v", got)
 	}
 

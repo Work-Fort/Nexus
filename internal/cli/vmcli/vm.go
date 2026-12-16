@@ -3,11 +3,13 @@ package vmcli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/Work-Fort/Nexus/client"
 )
@@ -30,6 +32,7 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newVMImportCmd(rt),
 		newVMSyncShellCmd(rt),
 		newUpdateImageCmd(rt),
+		newUpdateResourcesCmd(rt),
 		newEnvCmd(rt),
 		newRestartPolicyCmd(rt),
 		newHealthCheckCmd(rt),
@@ -313,6 +316,55 @@ func newUpdateImageCmd(rt *Runtime) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newUpdateResourcesCmd(rt *Runtime) *cobra.Command {
+	var cores, memoryGiB int
+	cmd := &cobra.Command{
+		Use:   "update-resources <vm>",
+		Short: "Change a VM's CPU cores and memory (requires stopped VM)",
+		Long: `Give --cores, --memory or both; what is left out stays as it is, and 0 removes
+the limit. The next start applies the new values. The VM keeps its ID, network
+address, drives, devices, environment and root filesystem.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var newCores, newMemoryGiB *int
+			if cmd.Flags().Changed("cores") {
+				newCores = &cores
+			}
+			if cmd.Flags().Changed("memory") {
+				newMemoryGiB = &memoryGiB
+			}
+			if newCores == nil && newMemoryGiB == nil {
+				return fmt.Errorf("give --cores, --memory or both")
+			}
+			vm, err := rt.client().UpdateResources(cmd.Context(), args[0], newCores, newMemoryGiB)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(vm)
+			}
+			limit := func(n int, unit string) string {
+				if n == 0 {
+					return "no limit"
+				}
+				return strconv.Itoa(n) + unit
+			}
+			fmt.Printf("Resources updated: cores %s, memory %s\n", limit(vm.Cores, ""), limit(vm.MemoryGiB, " GiB"))
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&cores, "cores", 0, "CPU core limit (0 = no limit)")
+	cmd.Flags().IntVar(&memoryGiB, "memory", 0, "Memory limit in GiB (0 = no limit); also --memory-gib")
+	// "vm create" calls it --memory, the API memory_gib.
+	cmd.Flags().SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		if name == "memory-gib" {
+			name = "memory"
+		}
+		return pflag.NormalizedName(name)
+	})
+	return cmd
 }
 
 func newRestartPolicyCmd(rt *Runtime) *cobra.Command {

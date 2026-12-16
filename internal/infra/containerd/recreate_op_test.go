@@ -229,3 +229,34 @@ func TestStartQuotaFailureKeepsContainer(t *testing.T) {
 			e.containers.deleted, e.tasks.created, e.snapshots.removed)
 	}
 }
+
+// Changed limits reach a container that is started again, and its rootfs stays.
+func TestStartReplacesLimits(t *testing.T) {
+	e := newRecreateEnv(t)
+	start := func(opts ...domain.CreateOpt) *specs.LinuxResources {
+		t.Helper()
+		if err := e.runtime.Start(context.Background(), "vm1", opts...); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if rec := e.containers.record; rec.SnapshotKey != "custom-key" || len(e.snapshots.prepared)+len(e.snapshots.removed) != 0 {
+			t.Fatalf("snapshot key = %q, prepared %v, removed %v; want the existing snapshot", rec.SnapshotKey, e.snapshots.prepared, e.snapshots.removed)
+		}
+		return e.spec(t).Linux.Resources
+	}
+	check := func(step string, res *specs.LinuxResources) {
+		t.Helper()
+		if res.CPU == nil || *res.CPU.Quota != 400000 || *res.CPU.Period != 100000 ||
+			res.Memory == nil || *res.Memory.Limit != 8<<30 || *res.Memory.Swap != 8<<30 {
+			t.Errorf("%s: cpu %+v, memory %+v; want 4 cores and 8 GiB", step, res.CPU, res.Memory)
+		}
+	}
+	limits := func(cores, memGiB int64) []domain.CreateOpt {
+		return []domain.CreateOpt{domain.WithReplaceLimits(), domain.WithCPULimit(cores*100000, 100000, 0), domain.WithMemoryLimit(memGiB << 30)}
+	}
+	start(limits(1, 1)...)
+	check("raised", start(limits(4, 8)...))
+	check("not given", start())
+	if res := start(limits(0, 0)...); res.CPU != nil || res.Memory != nil {
+		t.Errorf("removed: cpu %+v, memory %+v; want none", res.CPU, res.Memory)
+	}
+}

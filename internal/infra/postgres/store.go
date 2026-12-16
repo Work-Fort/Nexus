@@ -332,6 +332,11 @@ func (s *Store) UpdateImage(ctx context.Context, id, image string) error {
 	return err
 }
 
+func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET cores = $1, memory_gib = $2 WHERE id = $3`, cores, memoryGiB, id)
+	return err
+}
+
 func (s *Store) UpdateNetwork(ctx context.Context, id, ip, gateway, netnsPath string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE vms SET ip = $1, gateway = $2, netns_path = $3 WHERE id = $4`,

@@ -291,6 +291,17 @@ func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath 
 
 func (m *mockStore) UpdateImage(_ context.Context, _, _ string) error { return nil }
 
+func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryGiB int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Cores, vm.MemoryGiB = cores, memoryGiB
+	return nil
+}
+
 func (m *mockStore) UpdateEnv(_ context.Context, id string, env map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -334,6 +345,7 @@ type mockRuntime struct {
 	lastMounts         []domain.Mount
 	lastStartMounts    []domain.Mount
 	lastStartEnv       []string
+	lastStartLimits    []int64 // CPU quota, CPU period, memory bytes; nil = kept
 	lastStartDevs      []domain.DeviceInfo
 	lastStartNetNS     string
 	lastStartLogPath   string
@@ -403,6 +415,10 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	defer m.mu.Unlock()
 	m.opOrder = append(m.opOrder, "start")
 	m.lastStartRootSize = cfg.RootSize
+	m.lastStartLimits = nil
+	if cfg.ReplaceLimits {
+		m.lastStartLimits = []int64{cfg.CPUQuota, int64(cfg.CPUPeriod), cfg.MemoryBytes}
+	}
 	m.lastNested = cfg.NestedContainers
 	m.lastStartMounts = cfg.Mounts
 	m.lastStartEnv = cfg.Env

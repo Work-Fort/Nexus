@@ -28,6 +28,8 @@ type VMStore interface {
 	UpdateNetwork(ctx context.Context, id, ip, gateway, netnsPath string) error
 	UpdateEnv(ctx context.Context, id string, env map[string]string) error
 	UpdateImage(ctx context.Context, id, image string) error
+	// UpdateResources sets the CPU core and memory limits; 0 = none.
+	UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error
 	UpdateStopGrace(ctx context.Context, id string, graceSec int) error
 	// SetDrain stores the drain deadline (nil = not draining) and the stop
 	// hold in one update.
@@ -135,6 +137,7 @@ type CreateConfig struct {
 	CPUQuota         int64
 	CPUPeriod        uint64
 	CPUWeight        uint64
+	ReplaceLimits    bool // Start takes the memory and CPU limits from here
 	MemlockUnlimited bool
 	HostNetwork      bool
 	LogPath          string
@@ -177,6 +180,15 @@ func WithCPULimit(quota int64, period, weight uint64) CreateOpt {
 		c.CPUQuota = quota
 		c.CPUPeriod = period
 		c.CPUWeight = weight
+	}
+}
+
+// WithReplaceLimits makes Runtime.Start replace the container's memory and CPU
+// limits with those given, where none given means no limit. Without it, Start
+// keeps the limits the container has.
+func WithReplaceLimits() CreateOpt {
+	return func(c *CreateConfig) {
+		c.ReplaceLimits = true
 	}
 }
 
