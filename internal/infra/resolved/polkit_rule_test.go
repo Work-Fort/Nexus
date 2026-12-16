@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/config"
 )
 
 const polkitRuleFile = "../../../dist/49-nexus-resolved.rules"
@@ -19,18 +21,20 @@ const polkit = {Result: {YES: "yes"}, addRule: (f) => rules.push(f)};
 new Function("polkit", require("fs").readFileSync(file, "utf8"))(polkit);
 if (rules.length !== 1) throw new Error("want 1 rule, got " + rules.length);
 console.log(JSON.stringify(JSON.parse(cases).map((c) => rules[0](
-  {id: c.action},
+  {id: c.action, lookup: (key) => key === "interface" ? c.interface ?? undefined : undefined},
   {local: c.local, active: c.active, isInGroup: (g) => c.groups.includes(g)},
 ) ?? "")));
 `
 
 type polkitCase struct {
-	Action string   `json:"action"`
-	Groups []string `json:"groups"`
-	Local  bool     `json:"local"`
-	Active bool     `json:"active"`
-	want   string
-	name   string
+	Action string `json:"action"`
+	// Interface is nil if systemd passes none, as before version 256.
+	Interface *string  `json:"interface"`
+	Groups    []string `json:"groups"`
+	Local     bool     `json:"local"`
+	Active    bool     `json:"active"`
+	want      string
+	name      string
 }
 
 func TestPolkitRule(t *testing.T) {
@@ -47,14 +51,28 @@ func TestPolkitRule(t *testing.T) {
 		name          string
 		groups        []string
 		local, active bool
-		allowed       bool
+		onBridge      bool // allowed on the VM bridge
+		onOther       bool // allowed on another link, or if none is passed
 	}{
-		{"group member without a session", []string{"users", "nexus"}, false, false, true},
-		{"local active user", []string{"users"}, true, true, true},
-		{"neither", []string{"users"}, false, false, false},
-		{"local inactive user", []string{"users"}, true, false, false},
-		{"remote active user", []string{"users"}, false, true, false},
-		{"member of a similar group", []string{"nexus-users"}, false, false, false},
+		{"group member without a session", []string{"users", "nexus"}, false, false, true, false},
+		{"local active user", []string{"users"}, true, true, true, true},
+		{"local active group member", []string{"users", "nexus"}, true, true, true, true},
+		{"neither", []string{"users"}, false, false, false, false},
+		{"local inactive user", []string{"users"}, true, false, false, false},
+		{"remote active user", []string{"users"}, false, true, false, false},
+		{"member of a similar group", []string{"nexus-users"}, false, false, false, false},
+	}
+	// The default bridge-name, so this also checks the name in the rule.
+	bridge, similar, other := config.DefaultBridgeName, config.DefaultBridgeName+"1", "eth0"
+	links := []struct {
+		name     string
+		iface    *string
+		isBridge bool
+	}{
+		{"bridge", &bridge, true},
+		{"similar name", &similar, false},
+		{"eth0", &other, false},
+		{"no interface", nil, false},
 	}
 	actions := []struct {
 		id      string
@@ -73,11 +91,16 @@ func TestPolkitRule(t *testing.T) {
 	var cases []polkitCase
 	for _, s := range subjects {
 		for _, a := range actions {
-			c := polkitCase{Action: a.id, Groups: s.groups, Local: s.local, Active: s.active, name: s.name + "/" + a.id}
-			if s.allowed && a.allowed {
-				c.want = "yes"
+			for _, l := range links {
+				c := polkitCase{
+					Action: a.id, Interface: l.iface, Groups: s.groups, Local: s.local, Active: s.active,
+					name: s.name + "/" + a.id + "/" + l.name,
+				}
+				if a.allowed && (s.onOther || s.onBridge && l.isBridge) {
+					c.want = "yes"
+				}
+				cases = append(cases, c)
 			}
-			cases = append(cases, c)
 		}
 	}
 	in, err := json.Marshal(cases)

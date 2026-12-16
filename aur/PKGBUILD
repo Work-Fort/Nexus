@@ -16,7 +16,8 @@ optdepends=(
 )
 makedepends=('go' 'nodejs' 'pnpm')
 install=nexus-virt.install
-backup=('etc/kata-containers/configuration.toml')
+backup=('etc/kata-containers/configuration.toml'
+        'etc/polkit-1/rules.d/49-nexus-resolved.rules')
 
 _node_exporter_ver=1.10.2
 _anvil_kernel_ver=6.19.6

@@ -175,7 +175,9 @@ authorization. The package (AUR, .deb) ships a rule file:
 It allows local active users and members of the `nexus` group the actions of the
 four calls the daemon makes (`SetLinkDNS`, `SetLinkDomains`,
 `SetLinkDefaultRoute` and `RevertLink`), by exact ID. The group is for a daemon
-that runs without a login session. See `dist/49-nexus-resolved.rules`.
+that runs without a login session. It is allowed only on the VM bridge (`nexus0`,
+the default `bridge-name`), which needs systemd 256 or newer: older versions don't
+pass the interface to polkit. See `dist/49-nexus-resolved.rules`.
 
 ## New Code
 
