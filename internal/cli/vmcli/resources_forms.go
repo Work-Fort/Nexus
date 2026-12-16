@@ -42,7 +42,9 @@ func newDriveAttachCmd(rt *Runtime) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "attach <id>",
 		Short: "Attach a drive to a VM",
-		Args:  cobra.ExactArgs(1),
+		Long: "Attach a drive to a stopped VM. A drive may be attached read-only to\n" +
+			"any number of VMs plus writable to at most one.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := rt.client().AttachDriveWithOptions(cmd.Context(), args[0], vmRef, opts); err != nil {
 				return err
@@ -52,7 +54,7 @@ func newDriveAttachCmd(rt *Runtime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&vmRef, "vm", "", "VM ID or name")
-	cmd.Flags().BoolVar(&opts.ReadOnly, "read-only", false, "Mount the drive read-only")
+	cmd.Flags().BoolVar(&opts.ReadOnly, "read-only", false, "Mount the drive read-only in this VM (a drive takes any number of read-only attachments)")
 	_ = cmd.MarkFlagRequired("vm")
 	return cmd
 }

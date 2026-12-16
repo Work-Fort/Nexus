@@ -315,6 +315,8 @@ test without Podman.
 | `PUT` | `/v1/vms/{id}/restart-policy` | Set when a VM is restarted after it exited (see [Limiting restarts](#limiting-restarts)) |
 | `PUT` | `/v1/vms/{id}/health-check` | Set or remove a VM's health check (see [Health checks](#health-checks)) |
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
+| `POST` | `/v1/drives/{id}/attach` | Attach a drive to a stopped VM, optionally read-only (see [Sharing a drive between VMs](#sharing-a-drive-between-vms)) |
+| `POST` | `/v1/drives/{id}/detach` | Detach a drive from a stopped VM (`?vm_id=` with several attachments) |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
 
 ### Changing cores and memory
@@ -338,6 +340,48 @@ or both, and over MCP `vm_update_resources`. A value left out stays as it is, an
 - If a policy is active, a higher value must fit the limits of the VM's owner,
   including those for VMs tagged `do-not-reap`. If the policy has no rule for the
   owner's name, the caller's limits apply. A value can always be lowered.
+
+### Sharing a drive between VMs
+
+A drive can be attached read-only to any number of VMs, plus writable to at most
+one. One VM (or the host) updates the files and every other VM reads them:
+
+```bash
+nexus drive create tools --size 2G --mount-path /opt/tools
+nexus drive attach tools --vm agent-1 --read-only
+nexus drive attach tools --vm agent-2 --read-only
+nexus drive attach tools --vm updater                # the only writable attachment
+nexus drive detach tools --vm updater                # --vm is needed with several attachments
+```
+
+- A second writable attachment is refused with 409; attaching the same VM twice
+  is refused with 400.
+- Attaching and detaching need **that** VM to be stopped. The other VMs attached
+  to the drive keep running.
+- `nexus drive detach` without `--vm` works only when the drive has one
+  attachment. In the API it is `POST /v1/drives/{id}/detach?vm_id=<vm>`, over MCP
+  `drive_detach` with `vm_id`.
+- A drive can't be deleted while any VM has it attached. A clone checks only the
+  writable attachment: with readers only it is always allowed, with a running
+  writer it needs `allow_live`. Deleting a VM removes only that VM's attachment;
+  exporting a VM keeps its own attachment and mode.
+- Drives belong to one node. Sharing works between VMs on the same node.
+- Drive JSON lists `attachments: [{vm_id, read_only}]`. `vm_id` and `read_only`
+  are also set when the drive has exactly one attachment.
+
+Writes show up in the readers without restarting them. With runc every VM
+bind-mounts the same host directory, so a change is visible at once. Kata VMs see
+it through virtio-fs: with the `virtio_fs_cache = "auto"` of the shipped Kata
+configuration, cached names and attributes expire after about a second and file
+data is re-read when a file is opened. Update files by writing a temporary file
+and renaming it into place (or by switching a symlink): a reader that already has
+the old file open keeps reading the old contents until it opens the file again.
+`virtio_fs_cache = "always"` would keep stale names and data in the VMs, so
+don't use it for shared drives.
+
+Rolling back to an older Nexus after this upgrade shows shared drives as detached
+(the upgrade moves attachments to a new table and clears the old columns), so
+reattach them after a rollback.
 
 ### Stopping VMs
 

@@ -88,7 +88,7 @@ func (e quotaEnv) seedVM(t *testing.T, name, owner string, rootSize int64, drive
 		}),
 		e.store.CreateDrive(ctx, &domain.Drive{
 			ID: "drv-" + name, Name: name + "-d", Owner: owner, SizeBytes: driveSize,
-			MountPath: "/d", VMID: "vm-" + name,
+			MountPath: "/d", Attachments: []domain.DriveAttachment{{VMID: "vm-" + name}},
 		}),
 		e.store.CreateSnapshot(ctx, &domain.Snapshot{ID: "snap-" + name, VMID: "vm-" + name, Name: "s"}),
 	} {

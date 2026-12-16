@@ -129,7 +129,7 @@ test("a drive's draft counts although its row is replaced with each load", async
   await embed(page, "/cluster");
   await page.locator("void-tabs-trigger[value='drives']").click();
   await page.locator("void-button", { hasText: "Clone" }).click();
-  const name = page.locator("void-tabs-content[value='drives'] td input");
+  const name = page.locator("void-tabs-content[value='drives'] td input[type='text']");
   await expect(name).toHaveValue("vol-clone");
   await expectStaysIdle(page);
   await name.fill("vol-copy");

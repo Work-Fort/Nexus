@@ -393,6 +393,46 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
         return;
       }
 
+      if (path === "/v1/drives") {
+        res.end(
+          JSON.stringify([
+            {
+              id: "drv-tools",
+              name: "shared-tools",
+              node_id: "primary-node",
+              size_bytes: 4 * 1024 ** 3,
+              mount_path: "/opt/tools",
+              attachments: [
+                { vm_id: "vm-01", read_only: true },
+                { vm_id: "vm-02", read_only: false },
+                { vm_id: "vm-gone", read_only: true },
+              ],
+              created_at: "2026-12-10T08:00:00Z",
+            },
+            {
+              id: "drv-data",
+              name: "runner-data",
+              node_id: "primary-node",
+              size_bytes: 20 * 1024 ** 3,
+              mount_path: "/data",
+              vm_id: "vm-01",
+              attachments: [{ vm_id: "vm-01", read_only: false }],
+              created_at: "2026-12-10T08:30:00Z",
+            },
+            {
+              id: "drv-spare",
+              name: "spare",
+              node_id: "primary-node",
+              size_bytes: 1024 ** 3,
+              mount_path: "/spare",
+              attachments: [],
+              created_at: "2026-12-10T09:00:00Z",
+            },
+          ]),
+        );
+        return;
+      }
+
       if (path === "/v1/vms") {
         res.end(
           JSON.stringify([

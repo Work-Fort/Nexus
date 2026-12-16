@@ -194,3 +194,57 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
     await srv.close();
   }
 });
+
+test("drives shared by several VMs: screenshots and controls", async ({ browser }) => {
+  mkdirSync(shotsDir, { recursive: true });
+  const srv = await startMockServer({ away: false, cordoned: false });
+  try {
+    for (const theme of ["light", "dark"] as const) {
+      for (const vp of [
+        { name: "1440", width: 1440, height: 900 },
+        { name: "390", width: 390, height: 844 },
+      ]) {
+        const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
+        const page = await ctx.newPage();
+        await page.addInitScript((chosenTheme) => {
+          document.documentElement.setAttribute("data-theme", chosenTheme);
+          try {
+            localStorage.setItem("nexus-theme", chosenTheme);
+          } catch {
+            /* ignore */
+          }
+        }, theme);
+        await page.goto(`${srv.url}/ui/#/cluster`);
+        await page.locator('void-tabs-trigger[value="drives"]').click();
+        const shared = page.locator("void-tabs-content[value='drives'] tr", { hasText: "shared-tools" });
+        await expect(shared.locator("[data-field='drive-attachments']")).toContainText("ci-runner-alpha ro");
+        await expect(shared.locator("[data-field='drive-attachments']")).toContainText("dev-sandbox rw");
+        await expect(shared.locator("[data-field='drive-attachments']")).toContainText("vm-gone ro");
+        await expect(shared.locator("void-button", { hasText: "Detach dev-sandbox" })).toBeVisible();
+        await expect(shared.locator("void-button", { hasText: "Delete" })).toHaveAttribute("disabled", /.*/);
+        // the attached VMs are not offered again, and a drive with a writer attaches read-only
+        await expect(shared.locator("select option")).toHaveCount(1);
+        await expect(shared.locator("input[type='checkbox']")).toBeChecked();
+        const single = page.locator("void-tabs-content[value='drives'] tr", { hasText: "runner-data" });
+        await expect(single.locator("void-button", { hasText: /^Detach$/ })).toBeVisible();
+        const spare = page.locator("void-tabs-content[value='drives'] tr", { hasText: "spare" });
+        await expect(spare.locator("[data-field='drive-attachments']")).toHaveText("unattached");
+        await expect(spare.locator("input[type='checkbox']")).not.toBeChecked();
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shotsDir, `drives-shared-${vp.name}-${theme}.png`), fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        if (vp.width < 1000) {
+          // the table scrolls sideways on a phone: show its actions too
+          await page.locator("[data-field='drives-table']").evaluate((el) => {
+            for (const n of [el, ...el.querySelectorAll("*")]) if (n.scrollWidth > n.clientWidth + 1) n.scrollLeft = n.scrollWidth;
+          });
+          await page.waitForTimeout(200);
+          await page.screenshot({ path: join(shotsDir, `drives-shared-${vp.name}-${theme}-actions.png`), fullPage: true });
+        }
+        await ctx.close();
+      }
+    }
+  } finally {
+    await srv.close();
+  }
+});

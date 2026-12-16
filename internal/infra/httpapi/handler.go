@@ -140,6 +140,11 @@ type DrivePathInput struct {
 	ID string `path:"id" doc:"Drive ID or name"`
 }
 
+type DetachDriveInput struct {
+	ID   string `path:"id" doc:"Drive ID or name"`
+	VMID string `query:"vm_id" doc:"VM ID or name to detach from; required when the drive is attached to several VMs"`
+}
+
 type AttachDriveInput struct {
 	ID   string `path:"id" doc:"Drive ID or name"`
 	Body struct {
@@ -359,9 +364,16 @@ type driveResponse struct {
 	Name      string  `json:"name" doc:"Drive name"`
 	SizeBytes uint64  `json:"size_bytes" doc:"Size in bytes"`
 	MountPath string  `json:"mount_path" doc:"Mount path"`
-	VMID      *string `json:"vm_id,omitempty" doc:"Attached VM ID"`
-	ReadOnly  bool    `json:"read_only,omitempty" doc:"Current attachment is read-only"`
-	CreatedAt string  `json:"created_at" doc:"Creation timestamp"`
+	VMID      *string `json:"vm_id,omitempty" doc:"Attached VM ID, set only when the drive has exactly one attachment"`
+	ReadOnly  bool    `json:"read_only,omitempty" doc:"The only attachment is read-only, set only when the drive has exactly one attachment"`
+
+	Attachments []driveAttachmentResponse `json:"attachments" doc:"Every VM the drive is attached to: any number read-only plus at most one writable"`
+	CreatedAt   string                    `json:"created_at" doc:"Creation timestamp"`
+}
+
+type driveAttachmentResponse struct {
+	VMID     string `json:"vm_id" doc:"Attached VM ID"`
+	ReadOnly bool   `json:"read_only" doc:"Mounted read-only in this VM"`
 }
 
 // cloneDriveResponse extends driveResponse with the CSI provenance
@@ -528,11 +540,17 @@ func driveToResponse(d *domain.Drive) driveResponse {
 		Name:      d.Name,
 		SizeBytes: d.SizeBytes,
 		MountPath: d.MountPath,
-		ReadOnly:  d.ReadOnly,
 		CreatedAt: d.CreatedAt.UTC().Format(timeFormatJSON),
+
+		Attachments: make([]driveAttachmentResponse, 0, len(d.Attachments)),
 	}
-	if d.VMID != "" {
-		r.VMID = &d.VMID
+	for _, a := range d.Attachments {
+		r.Attachments = append(r.Attachments, driveAttachmentResponse{VMID: a.VMID, ReadOnly: a.ReadOnly})
+	}
+	if len(d.Attachments) == 1 {
+		vmID := d.Attachments[0].VMID
+		r.VMID = &vmID
+		r.ReadOnly = d.Attachments[0].ReadOnly
 	}
 	return r
 }
@@ -1179,7 +1197,10 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		Method:      http.MethodPost,
 		Path:        "/v1/drives/{id}/attach",
 		Summary:     "Attach drive to VM",
-		Tags:        []string{"Drives"},
+		Description: "Attaches the drive to a stopped VM. A drive may be attached " +
+			"read-only to any number of VMs plus writable to at most one; a second " +
+			"writable attachment returns 409.",
+		Tags: []string{"Drives"},
 	}, func(ctx context.Context, input *AttachDriveInput) (*StatusOutput, error) {
 		if err := svc.AttachDriveWithOptions(ctx, input.ID, input.Body.VMID,
 			app.AttachDriveOptions{ReadOnly: input.Body.ReadOnly}); err != nil {
@@ -1193,9 +1214,12 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		Method:      http.MethodPost,
 		Path:        "/v1/drives/{id}/detach",
 		Summary:     "Detach drive from VM",
-		Tags:        []string{"Drives"},
-	}, func(ctx context.Context, input *DrivePathInput) (*StatusOutput, error) {
-		if err := svc.DetachDrive(ctx, input.ID); err != nil {
+		Description: "Detaches the drive from one VM, which must be stopped. Other VMs " +
+			"attached to the drive keep it. vm_id is required when the drive is " +
+			"attached to several VMs.",
+		Tags: []string{"Drives"},
+	}, func(ctx context.Context, input *DetachDriveInput) (*StatusOutput, error) {
+		if err := svc.DetachDriveFromVM(ctx, input.ID, input.VMID); err != nil {
 			return nil, mapDomainError(err)
 		}
 		return &StatusOutput{Body: statusBody{Status: "ok"}}, nil

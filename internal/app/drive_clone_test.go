@@ -134,8 +134,8 @@ func TestCloneDrive_HappyPath(t *testing.T) {
 	if clone.MountPath != src.MountPath {
 		t.Errorf("clone mount = %q, want %q (inherited from source)", clone.MountPath, src.MountPath)
 	}
-	if clone.VMID != "" {
-		t.Errorf("clone must be unattached, got VMID=%q", clone.VMID)
+	if clone.Attached() {
+		t.Errorf("clone must be unattached, got %+v", clone.Attachments)
 	}
 
 	// Storage call sequence after seed:

@@ -375,35 +375,46 @@ func (m *mockStore) AttachDrive(_ context.Context, driveID, vmID string, readOnl
 	if !ok {
 		return domain.ErrNotFound
 	}
-	d.VMID = vmID
-	d.ReadOnly = readOnly
+	for _, a := range d.Attachments {
+		if a.VMID == vmID || (!a.ReadOnly && !readOnly) {
+			return errors.New("attachment conflict")
+		}
+	}
+	d.Attachments = append(append([]domain.DriveAttachment(nil), d.Attachments...),
+		domain.DriveAttachment{VMID: vmID, ReadOnly: readOnly})
 	return nil
 }
 
-func (m *mockStore) DetachDrive(_ context.Context, driveID string) error {
+func (m *mockStore) DetachDrive(_ context.Context, driveID, vmID string) error {
 	d, ok := m.drives[driveID]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	d.VMID = ""
-	d.ReadOnly = false
+	d.Attachments = withoutAttachment(d.Attachments, vmID)
 	return nil
 }
 
 func (m *mockStore) DetachAllDrives(_ context.Context, vmID string) error {
 	for _, d := range m.drives {
-		if d.VMID == vmID {
-			d.VMID = ""
-			d.ReadOnly = false
-		}
+		d.Attachments = withoutAttachment(d.Attachments, vmID)
 	}
 	return nil
+}
+
+func withoutAttachment(atts []domain.DriveAttachment, vmID string) []domain.DriveAttachment {
+	var out []domain.DriveAttachment
+	for _, a := range atts {
+		if a.VMID != vmID {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func (m *mockStore) GetDrivesByVM(_ context.Context, vmID string) ([]*domain.Drive, error) {
 	var out []*domain.Drive
 	for _, d := range m.drives {
-		if d.VMID == vmID {
+		if _, ok := d.Attachment(vmID); ok {
 			cp := *d
 			out = append(out, &cp)
 		}
@@ -1128,5 +1139,82 @@ func TestCloneDriveEndpoint_SourceAttached(t *testing.T) {
 	})
 	if rec.Code != http.StatusConflict {
 		t.Errorf("status = %d, want 409 (source attached); body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDriveEndpoints_MultiAttach(t *testing.T) {
+	h, svc, _ := setupHandlerWithStorage(t)
+	ctx := context.Background()
+	var vms []*domain.VM
+	for _, n := range []string{"r1", "r2", "w", "w2"} {
+		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: n, Image: "alpine:latest"})
+		if err != nil {
+			t.Fatalf("CreateVM %s: %v", n, err)
+		}
+		vms = append(vms, vm)
+	}
+	if _, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "tools", Size: "10Mi", MountPath: "/opt/tools"}); err != nil {
+		t.Fatalf("CreateDrive: %v", err)
+	}
+	attach := func(vm *domain.VM, ro bool, want int) {
+		t.Helper()
+		rec := doRequest(h, "POST", "/v1/drives/tools/attach", map[string]any{"vm_id": vm.ID, "read_only": ro})
+		if rec.Code != want {
+			t.Fatalf("attach %s ro=%v: status %d, want %d; body=%s", vm.Name, ro, rec.Code, want, rec.Body.String())
+		}
+	}
+	get := func() map[string]any {
+		t.Helper()
+		rec := doRequest(h, "GET", "/v1/drives/tools", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if got := get(); got["attachments"] == nil || len(got["attachments"].([]any)) != 0 {
+		t.Fatalf("detached drive attachments = %v, want []", got["attachments"])
+	}
+	attach(vms[0], true, http.StatusOK)
+	if got := get(); got["vm_id"] != vms[0].ID || got["read_only"] != true {
+		t.Fatalf("single attachment convenience fields = %v", got)
+	}
+	attach(vms[1], true, http.StatusOK)
+	attach(vms[2], false, http.StatusOK)
+	attach(vms[3], false, http.StatusConflict)
+	attach(vms[1], true, http.StatusBadRequest)
+
+	got := get()
+	if _, ok := got["vm_id"]; ok {
+		t.Fatalf("vm_id set with several attachments: %v", got)
+	}
+	atts := got["attachments"].([]any)
+	if len(atts) != 3 {
+		t.Fatalf("attachments = %v, want 3", atts)
+	}
+	modes := map[string]bool{}
+	for _, a := range atts {
+		m := a.(map[string]any)
+		modes[m["vm_id"].(string)] = m["read_only"].(bool)
+	}
+	if !modes[vms[0].ID] || !modes[vms[1].ID] || modes[vms[2].ID] {
+		t.Fatalf("attachment modes = %v", modes)
+	}
+
+	if rec := doRequest(h, "POST", "/v1/drives/tools/detach", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("detach without vm_id: %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doRequest(h, "DELETE", "/v1/drives/tools", nil); rec.Code != http.StatusConflict {
+		t.Fatalf("delete attached: %d, want 409", rec.Code)
+	}
+	if rec := doRequest(h, "POST", "/v1/drives/tools/detach?vm_id=w", nil); rec.Code != http.StatusOK {
+		t.Fatalf("detach w: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := len(get()["attachments"].([]any)); n != 2 {
+		t.Fatalf("after detach: %d attachments, want 2", n)
 	}
 }

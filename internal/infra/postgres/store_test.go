@@ -330,30 +330,55 @@ func TestDriveStore(t *testing.T) {
 		}
 	}
 
-	assertAttachment := func(vmID string, readOnly bool) {
+	assertAttachments := func(want ...domain.DriveAttachment) {
 		t.Helper()
 		got, err := s.GetDrive(ctx, "drv-1")
 		must(t, err)
-		if got.VMID != vmID || got.ReadOnly != readOnly {
-			t.Fatalf("drive = (vm %q, ro %v), want (vm %q, ro %v)", got.VMID, got.ReadOnly, vmID, readOnly)
+		if !reflect.DeepEqual(got.Attachments, want) && (len(want) > 0 || len(got.Attachments) > 0) {
+			t.Fatalf("attachments = %+v, want %+v", got.Attachments, want)
 		}
 	}
 	for _, detach := range []func() error{
-		func() error { return s.DetachDrive(ctx, "drv-1") },
+		func() error { return s.DetachDrive(ctx, "drv-1", "vm-1") },
 		func() error { return s.DetachAllDrives(ctx, "vm-1") },
 	} {
 		must(t, s.AttachDrive(ctx, "drv-1", "vm-1", true))
-		assertAttachment("vm-1", true)
+		assertAttachments(domain.DriveAttachment{VMID: "vm-1", ReadOnly: true})
 		byVM, err := s.GetDrivesByVM(ctx, "vm-1")
 		must(t, err)
-		if len(byVM) != 1 || !byVM[0].ReadOnly {
+		if len(byVM) != 1 || !byVM[0].ReadOnlyFor("vm-1") {
 			t.Fatalf("GetDrivesByVM = %+v", byVM)
 		}
 		must(t, detach())
-		assertAttachment("", false)
+		assertAttachments()
 	}
+
+	// Many read-only attachments plus one writer.
+	must(t, s.Create(ctx, testVM("vm-2", "two")))
+	must(t, s.Create(ctx, testVM("vm-3", "three")))
 	must(t, s.AttachDrive(ctx, "drv-1", "vm-1", false))
-	assertAttachment("vm-1", false)
+	must(t, s.AttachDrive(ctx, "drv-1", "vm-2", true))
+	must(t, s.AttachDrive(ctx, "drv-1", "vm-3", true))
+	assertAttachments(
+		domain.DriveAttachment{VMID: "vm-1"},
+		domain.DriveAttachment{VMID: "vm-2", ReadOnly: true},
+		domain.DriveAttachment{VMID: "vm-3", ReadOnly: true},
+	)
+	if err := s.AttachDrive(ctx, "drv-1", "vm-2", false); err == nil {
+		t.Fatal("second attachment to the same VM succeeded")
+	}
+	must(t, s.DetachDrive(ctx, "drv-1", "vm-2"))
+	if err := s.AttachDrive(ctx, "drv-1", "vm-2", false); err == nil {
+		t.Fatal("second writable attachment succeeded")
+	}
+	byVM, err := s.GetDrivesByVM(ctx, "vm-3")
+	must(t, err)
+	if len(byVM) != 1 || len(byVM[0].Attachments) != 2 || !byVM[0].ReadOnlyFor("vm-3") || byVM[0].ReadOnlyFor("vm-1") {
+		t.Fatalf("GetDrivesByVM(vm-3) = %+v", byVM)
+	}
+	// Deleting a VM drops only its attachment.
+	must(t, s.Delete(ctx, "vm-3"))
+	assertAttachments(domain.DriveAttachment{VMID: "vm-1"})
 
 	all, err := s.ListDrives(ctx)
 	must(t, err)

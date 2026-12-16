@@ -11,14 +11,24 @@ import (
 
 // Drive represents a persistent data volume.
 type Drive struct {
-	ID        string  `json:"id"`
-	Owner     string  `json:"owner,omitempty"`
-	Name      string  `json:"name"`
-	SizeBytes uint64  `json:"size_bytes"`
-	MountPath string  `json:"mount_path"`
-	VMID      *string `json:"vm_id,omitempty"`
-	ReadOnly  bool    `json:"read_only,omitempty"`
-	CreatedAt string  `json:"created_at"`
+	ID        string `json:"id"`
+	Owner     string `json:"owner,omitempty"`
+	Name      string `json:"name"`
+	SizeBytes uint64 `json:"size_bytes"`
+	MountPath string `json:"mount_path"`
+	// VMID and ReadOnly describe the only attachment; they are unset when
+	// the drive has none or several. Attachments lists every attachment.
+	VMID        *string           `json:"vm_id,omitempty"`
+	ReadOnly    bool              `json:"read_only,omitempty"`
+	Attachments []DriveAttachment `json:"attachments"`
+	CreatedAt   string            `json:"created_at"`
+}
+
+// DriveAttachment is one VM's attachment of a drive. A drive may be attached
+// read-only to any number of VMs plus writable to at most one.
+type DriveAttachment struct {
+	VMID     string `json:"vm_id"`
+	ReadOnly bool   `json:"read_only"`
 }
 
 // CreateDriveParams holds parameters for creating a drive.
@@ -102,9 +112,19 @@ func (c *Client) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef str
 		body, http.StatusOK)
 }
 
-// DetachDrive detaches a drive from its VM.
+// DetachDrive detaches a drive from its only VM.
 func (c *Client) DetachDrive(ctx context.Context, ref string) error {
-	return c.postExpectStatus(ctx, "/v1/drives/"+url.PathEscape(ref)+"/detach", nil, http.StatusOK)
+	return c.DetachDriveFromVM(ctx, ref, "")
+}
+
+// DetachDriveFromVM detaches a drive from one VM (ID or name). vmRef may be
+// empty when the drive has at most one attachment.
+func (c *Client) DetachDriveFromVM(ctx context.Context, ref, vmRef string) error {
+	path := "/v1/drives/" + url.PathEscape(ref) + "/detach"
+	if vmRef != "" {
+		path += "?vm_id=" + url.QueryEscape(vmRef)
+	}
+	return c.postExpectStatus(ctx, path, nil, http.StatusOK)
 }
 
 // CloneDriveParams holds parameters for cloning a drive.

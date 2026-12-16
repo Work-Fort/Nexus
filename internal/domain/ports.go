@@ -300,7 +300,9 @@ type Network interface {
 // ErrNetworkInUse is returned when a network reset is attempted while VMs exist.
 var ErrNetworkInUse = errors.New("network in use")
 
-// ErrDriveAttached is returned when deleting a drive that is attached to a VM.
+// ErrDriveAttached is returned when deleting a drive that is attached to a VM,
+// or when attaching a drive writable while another VM holds its writable
+// attachment.
 var ErrDriveAttached = errors.New("drive is attached to a VM")
 
 // ErrDeviceAttached is returned when deleting a device that is attached to a VM.
@@ -400,9 +402,15 @@ type DriveStore interface {
 	GetDriveByName(ctx context.Context, name string) (*Drive, error)
 	ResolveDrive(ctx context.Context, ref string) (*Drive, error)
 	ListDrives(ctx context.Context) ([]*Drive, error)
+	// AttachDrive adds vmID's attachment to the drive. A drive holds any
+	// number of read-only attachments plus at most one writable one.
 	AttachDrive(ctx context.Context, driveID, vmID string, readOnly bool) error
-	DetachDrive(ctx context.Context, driveID string) error
+	// DetachDrive removes vmID's attachment from the drive.
+	DetachDrive(ctx context.Context, driveID, vmID string) error
+	// DetachAllDrives removes every attachment held by vmID.
 	DetachAllDrives(ctx context.Context, vmID string) error
+	// GetDrivesByVM returns the drives attached to vmID, each with its full
+	// attachment list.
 	GetDrivesByVM(ctx context.Context, vmID string) ([]*Drive, error)
 	DeleteDrive(ctx context.Context, id string) error
 }
