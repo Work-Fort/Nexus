@@ -567,7 +567,7 @@ func mapDomainError(err error) error {
 	case errors.Is(err, domain.ErrAlreadyExists):
 		return huma.NewError(http.StatusConflict, "already exists")
 	case errors.Is(err, domain.ErrInvalidState):
-		return huma.NewError(http.StatusConflict, "invalid state transition")
+		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrNetworkInUse):
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrDriveAttached):

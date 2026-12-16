@@ -177,7 +177,7 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 		return nil, false, nil
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, false, domain.ErrInvalidState
+		return nil, false, errNotRunning(vm, "be stopped")
 	}
 
 	grace := vm.StopGrace()

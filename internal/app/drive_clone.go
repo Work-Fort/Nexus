@@ -183,7 +183,7 @@ func (s *VMService) checkCloneSource(ctx context.Context, src *domain.Drive, all
 	vm, err := s.store.Get(ctx, src.VMID)
 	if errors.Is(err, domain.ErrNotFound) {
 		// The attachment points at an unknown VM, so its state can't be checked.
-		return fmt.Errorf("source drive %q is attached to unknown VM %s: %w",
+		return fmt.Errorf("source drive %q is attached to unknown VM %s (set allow_live to clone it anyway): %w",
 			src.Name, src.VMID, domain.ErrInvalidState)
 	}
 	if err != nil {

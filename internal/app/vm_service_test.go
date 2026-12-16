@@ -289,7 +289,16 @@ func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath 
 	return nil
 }
 
-func (m *mockStore) UpdateImage(_ context.Context, _, _ string) error { return nil }
+func (m *mockStore) UpdateImage(_ context.Context, id, image string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Image = image
+	return nil
+}
 
 func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryGiB int) error {
 	m.mu.Lock()
@@ -364,6 +373,9 @@ type mockRuntime struct {
 	stopCalls          []string                            // IDs passed to Stop
 	opOrder            []string                            // ordered lifecycle ops ("stop", "recreate", "start")
 	createErr          error                               // optional error from Create
+	createImageErrs    map[string]error                    // optional error from Create per image
+	checkCreateFn      func(image string) error            // optional hook of CheckCreate, invoked without lock held
+	images             map[string]string                   // image of each container
 	stopErrs           map[string]error                    // optional per-ID error from Stop
 	stopFn             func(context.Context, string) error // optional hook invoked without lock held
 }
@@ -371,6 +383,7 @@ type mockRuntime struct {
 func newMockRuntime() *mockRuntime {
 	return &mockRuntime{
 		containers: make(map[string]bool),
+		images:     make(map[string]string),
 		execResult: &domain.ExecResult{ExitCode: 0, Stdout: "ok\n"},
 		stopErrs:   make(map[string]error),
 	}
@@ -387,6 +400,10 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	if m.createErr != nil {
 		return m.createErr
 	}
+	if err := m.createImageErrs[image]; err != nil {
+		return err
+	}
+	m.images[id] = image
 	m.lastMounts = cfg.Mounts
 	m.lastHostname = cfg.Hostname
 	m.initScript = cfg.InitScriptPath
@@ -395,6 +412,13 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	m.lastCPUQuota = cfg.CPUQuota
 	m.lastCPUPeriod = cfg.CPUPeriod
 	m.containers[id] = false
+	return nil
+}
+
+func (m *mockRuntime) CheckCreate(_ context.Context, _, image, _ string, _ ...domain.CreateOpt) error {
+	if m.checkCreateFn != nil {
+		return m.checkCreateFn(image)
+	}
 	return nil
 }
 
@@ -459,6 +483,7 @@ func (m *mockRuntime) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	m.opOrder = append(m.opOrder, "delete")
+	delete(m.images, id)
 	delete(m.containers, id)
 	delete(m.rootfsSnaps, id+"-snap") // the container's writable layer
 	return nil
@@ -1203,7 +1228,7 @@ func TestStartVMAlreadyRunning(t *testing.T) {
 	svc.StartVM(context.Background(), vm.ID)
 
 	err := svc.StartVM(context.Background(), vm.ID)
-	if err != domain.ErrInvalidState {
+	if !errors.Is(err, domain.ErrInvalidState) {
 		t.Errorf("err = %v, want ErrInvalidState", err)
 	}
 }

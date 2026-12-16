@@ -22,6 +22,7 @@ import (
 	"github.com/charmbracelet/log"
 	apievents "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/archive"
@@ -30,6 +31,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/archive/compression"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/containerd/typeurl/v2"
@@ -231,49 +233,18 @@ func (r *Runtime) PullImage(ctx context.Context, ref string) (ImageRecord, error
 // See README.md "Known Limitations" for details.
 func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, opts ...domain.CreateOpt) error {
 	ctx = r.nsCtx(ctx)
-
-	var createCfg domain.CreateConfig
-	for _, opt := range opts {
-		opt(&createCfg)
-	}
-	if createCfg.RootSize > 0 {
-		if err := checkRootSizeSupport(r.snapshotter); err != nil {
-			return err
-		}
-	}
-
-	img, err := r.pullImage(ctx, image)
+	plan, err := r.planCreate(ctx, id, image, runtimeHandler, opts)
 	if err != nil {
 		return err
 	}
-
-	imgSpec, err := img.Spec(ctx)
-	if err != nil {
-		return fmt.Errorf("read image config %s: %w", image, err)
-	}
-	cfg := imgSpec.Config
-
-	if runtimeHandler == "" {
-		runtimeHandler = "io.containerd.runc.v2"
-	}
-	if err := checkRuntimeDevices(runtimeHandler, createCfg.Devices); err != nil {
-		return err
-	}
-	if err := domain.ValidateNestedContainers(runtimeHandler, createCfg.NestedContainers); err != nil {
-		return err
-	}
-
-	specOpts, err := buildSpecOpts(cfg, image, createCfg, statHostDevice)
-	if err != nil {
-		return err
-	}
+	img, createCfg, runtimeHandler := plan.img, plan.cfg, plan.runtimeHandler
 
 	containerOpts := []client.NewContainerOpts{
 		client.WithImage(img),
 		client.WithSnapshotter(r.snapshotter),
 		client.WithNewSnapshot(id+"-snap", img),
 		client.WithRuntime(runtimeHandler, r.runtimeOptions(ctx, id, runtimeHandler, createCfg.NestedContainers)),
-		client.WithNewSpec(specOpts...),
+		client.WithSpec(plan.spec),
 	}
 	if createCfg.StopSignal != 0 {
 		containerOpts = append(containerOpts,
@@ -288,6 +259,15 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	}
 	container, err := r.client.NewContainer(ctx, id, containerOpts...)
 	if err != nil {
+		// Don't leave the new snapshot for a later container with this ID to
+		// find. If something already existed, the snapshot may not be ours.
+		if !errdefs.IsAlreadyExists(err) {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+			defer cancel()
+			if rerr := r.client.SnapshotService(r.snapshotter).Remove(cleanupCtx, id+activeSnapshotSuffix); rerr != nil && !errdefs.IsNotFound(rerr) {
+				log.Error("remove snapshot of a container that wasn't created", "id", id, "err", rerr)
+			}
+		}
 		return fmt.Errorf("create container %s: %w", id, err)
 	}
 
@@ -305,6 +285,61 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 	}
 
 	return nil
+}
+
+// CheckCreate pulls and unpacks image if needed, and reports the errors Create
+// would return for the same arguments, without creating anything.
+func (r *Runtime) CheckCreate(ctx context.Context, id, image, runtimeHandler string, opts ...domain.CreateOpt) error {
+	_, err := r.planCreate(r.nsCtx(ctx), id, image, runtimeHandler, opts)
+	return err
+}
+
+// createPlan is what Create needs to build a container.
+type createPlan struct {
+	cfg            domain.CreateConfig
+	img            client.Image
+	runtimeHandler string
+	spec           *oci.Spec
+}
+
+// planCreate does the steps of Create that come before it changes anything:
+// checking the options, making the image available and building the spec.
+func (r *Runtime) planCreate(ctx context.Context, id, image, runtimeHandler string, opts []domain.CreateOpt) (*createPlan, error) {
+	p := &createPlan{runtimeHandler: runtimeHandler}
+	if p.runtimeHandler == "" {
+		p.runtimeHandler = "io.containerd.runc.v2"
+	}
+	for _, opt := range opts {
+		opt(&p.cfg)
+	}
+	if p.cfg.RootSize > 0 {
+		if err := checkRootSizeSupport(r.snapshotter); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkRuntimeDevices(p.runtimeHandler, p.cfg.Devices); err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateNestedContainers(p.runtimeHandler, p.cfg.NestedContainers); err != nil {
+		return nil, err
+	}
+
+	var err error
+	if p.img, err = r.pullImage(ctx, image); err != nil {
+		return nil, err
+	}
+	imgSpec, err := p.img.Spec(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read image config %s: %w", image, err)
+	}
+	specOpts, err := buildSpecOpts(imgSpec.Config, image, p.cfg, statHostDevice)
+	if err != nil {
+		return nil, err
+	}
+	if p.spec, err = oci.GenerateSpec(ctx, r.client, &containers.Container{ID: id}, specOpts...); err != nil {
+		return nil, fmt.Errorf("build spec %s: %w", id, err)
+	}
+	return p, nil
 }
 
 // SetSnapshotQuota sets a btrfs qgroup limit on a container's writable

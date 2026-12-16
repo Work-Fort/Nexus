@@ -661,7 +661,10 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
-		return domain.ErrInvalidState
+		if vm.Draining() {
+			return fmt.Errorf("vm is draining and can be started once it has stopped: %w", domain.ErrInvalidState)
+		}
+		return fmt.Errorf("vm is already running: %w", domain.ErrInvalidState)
 	}
 
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
@@ -961,6 +964,11 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	return nil
 }
 
+// errNotRunning refuses an action that needs VM to be running.
+func errNotRunning(vm *domain.VM, action string) error {
+	return fmt.Errorf("vm must be running to %s, but it is %s: %w", action, vm.State, domain.ErrInvalidState)
+}
+
 // ExecVM runs a command in a running VM.
 func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*domain.ExecResult, error) {
 	if len(cmd) == 0 {
@@ -972,7 +980,7 @@ func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*doma
 		return nil, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, domain.ErrInvalidState
+		return nil, errNotRunning(vm, "run a command")
 	}
 
 	s.touchActivity(vm.ID)
@@ -995,7 +1003,7 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 		return -1, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return -1, domain.ErrInvalidState
+		return -1, errNotRunning(vm, "run a command")
 	}
 
 	s.touchActivity(vm.ID)
@@ -1013,7 +1021,7 @@ func (s *VMService) ExecConsoleVM(ctx context.Context, ref string, cmd []string,
 		return nil, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, domain.ErrInvalidState
+		return nil, errNotRunning(vm, "open a console")
 	}
 
 	// Shell resolution: explicit cmd > VM shell field > /bin/sh
@@ -1281,9 +1289,13 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 	return s.visible(ctx, vm), nil
 }
 
+// replaceTimeout bounds replacing a container, once the old one is deleted.
+const replaceTimeout = time.Minute
+
 // UpdateImage replaces a VM's container image. The VM must be stopped.
 // The old container is deleted and a new one created from the new image,
 // preserving all existing configuration (network, drives, devices, env, init).
+// The new image is pulled and checked first; if that fails, nothing changes.
 // It cancels a pending crash restart: the VM stays stopped until it is started.
 func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*domain.VM, error) {
 	if newImage == "" {
@@ -1316,13 +1328,6 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		if err := s.health.RuntimeHealthy(vm.Runtime); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 		}
-	}
-
-	s.cancelRestart(vm.ID)
-
-	// Delete old container + snapshot.
-	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
-		log.Warn("delete old container for image update", "id", vm.ID, "err", err)
 	}
 
 	// Build create opts from existing VM config (same as CreateVM).
@@ -1369,24 +1374,13 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		createOpts = append(createOpts, domain.WithMounts(shareMounts))
 	}
 
-	// Init injection — re-resolve for the new image.
-	if vm.Init {
-		if s.templateStore != nil {
-			initPath, _, stopSignal, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, newImage, "")
-			if err != nil {
-				return nil, fmt.Errorf("init script for new image: %w", err)
-			}
-			createOpts = append(createOpts, domain.WithInitScript(initPath))
-			if stopSignal != 0 {
-				createOpts = append(createOpts, domain.WithStopSignal(stopSignal))
-			}
-		}
-	}
-
 	// Drives — get attached drives and add as bind mounts.
 	if s.driveStore != nil && s.storage != nil {
 		drives, err := s.driveStore.GetDrivesByVM(ctx, vm.ID)
-		if err == nil && len(drives) > 0 {
+		if err != nil {
+			return nil, fmt.Errorf("get drives: %w", err)
+		}
+		if len(drives) > 0 {
 			var mounts []domain.Mount
 			for _, d := range drives {
 				mounts = append(mounts, domain.Mount{
@@ -1402,7 +1396,10 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	// Devices — get attached devices.
 	if s.deviceStore != nil {
 		devices, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
-		if err == nil && len(devices) > 0 {
+		if err != nil {
+			return nil, fmt.Errorf("get devices: %w", err)
+		}
+		if len(devices) > 0 {
 			var devInfos []domain.DeviceInfo
 			for _, d := range devices {
 				devInfos = append(devInfos, domain.DeviceInfo{
@@ -1416,19 +1413,56 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		}
 	}
 
-	// Create new container from new image.
-	if err := s.runtime.Create(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
-		return nil, fmt.Errorf("create container with new image: %w", err)
+	// Everything that can fail on the new image happens before the old container
+	// is deleted, so that a failure leaves the VM as it was.
+	if err := s.runtime.CheckCreate(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
+		return nil, fmt.Errorf("check new image: %w", err)
 	}
 
-	// Update DB.
+	// Init injection — re-resolve for the new image. This is last because it
+	// overwrites the VM's init script.
+	if vm.Init {
+		if s.templateStore != nil {
+			initPath, _, stopSignal, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, newImage, "")
+			if err != nil {
+				return nil, fmt.Errorf("init script for new image: %w", err)
+			}
+			createOpts = append(createOpts, domain.WithInitScript(initPath))
+			if stopSignal != 0 {
+				createOpts = append(createOpts, domain.WithStopSignal(stopSignal))
+			}
+		}
+	}
+
+	// From here on, a caller giving up must not leave the VM half replaced.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replaceTimeout)
+	defer cancel()
+	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
+		return nil, fmt.Errorf("delete old container: %w", err)
+	}
+	if err := s.runtime.Create(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
+		return nil, fmt.Errorf("create container with new image: %w (%s)", err, s.restoreOldImage(ctx, vm))
+	}
 	if err := s.store.UpdateImage(ctx, vm.ID, newImage); err != nil {
 		return nil, fmt.Errorf("store update image: %w", err)
 	}
+	s.cancelRestart(vm.ID)
 
 	vm.Image = newImage
 	log.Info("image updated", "id", vm.ID, "name", vm.Name, "image", newImage)
 	return s.visible(ctx, vm), nil
+}
+
+// restoreOldImage creates the container of vm, which an image update deleted,
+// from its old image again. It returns the outcome for the error message.
+func (s *VMService) restoreOldImage(ctx context.Context, vm *domain.VM) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replaceTimeout)
+	defer cancel()
+	if err := s.recreateContainer(ctx, vm); err != nil {
+		log.Error("update image: restore container from old image", "id", vm.ID, "image", vm.Image, "err", err)
+		return fmt.Sprintf("the VM has no container now: creating it from the old image %s failed too: %v", vm.Image, err)
+	}
+	return fmt.Sprintf("the VM's container was created from the old image %s again, with a new root filesystem", vm.Image)
 }
 
 func validateResources(cores, memoryGiB int) error {
@@ -2045,7 +2079,7 @@ func (s *VMService) SyncShell(ctx context.Context, ref string) (*domain.VM, erro
 		return nil, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, domain.ErrInvalidState
+		return nil, errNotRunning(vm, "detect its shell")
 	}
 
 	result, err := s.runtime.Exec(ctx, vm.ID, []string{"getent", "passwd", "root"})
@@ -2618,7 +2652,7 @@ func (s *VMService) HeartbeatVM(ctx context.Context, ref string) (*domain.VM, ti
 		return nil, time.Time{}, err
 	}
 	if vm.State != domain.VMStateRunning {
-		return nil, time.Time{}, domain.ErrInvalidState
+		return nil, time.Time{}, errNotRunning(vm, "record activity")
 	}
 	s.touchActivity(vm.ID)
 	ts, _ := s.getLastActivity(vm.ID)

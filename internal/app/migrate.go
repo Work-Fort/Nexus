@@ -55,7 +55,7 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	}
 	ctx = authorized(ctx) // stopping, exporting and deleting are part of migrating
 	if vm.Draining() {
-		return nil, fmt.Errorf("VM %s is draining: %w", vm.Name, domain.ErrInvalidState)
+		return nil, fmt.Errorf("VM %s is draining and can be migrated once it has stopped: %w", vm.Name, domain.ErrInvalidState)
 	}
 	fromNode := s.nodeID()
 	wasRunning := vm.State == domain.VMStateRunning

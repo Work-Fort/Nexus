@@ -124,6 +124,10 @@ func (m *mockRuntimeForRestart) Stop(_ context.Context, id string, _ ...domain.S
 	return nil
 }
 
+func (m *mockRuntimeForRestart) CheckCreate(context.Context, string, string, string, ...domain.CreateOpt) error {
+	return nil
+}
+
 func (m *mockRuntimeForRestart) Recreate(ctx context.Context, id, image, runtime string, opts ...domain.CreateOpt) error {
 	return m.Create(ctx, id, image, runtime, opts...)
 }
