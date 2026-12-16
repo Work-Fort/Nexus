@@ -955,7 +955,11 @@ func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*doma
 	}
 
 	s.touchActivity(vm.ID)
-	return s.runtime.Exec(ctx, vm.ID, cmd)
+	result, err := s.runtime.Exec(ctx, vm.ID, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", domain.ErrExecFailed, err)
+	}
+	return result, nil
 }
 
 // ExecStreamVM runs a command in the VM and streams output to the provided writers.
@@ -974,7 +978,11 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 	}
 
 	s.touchActivity(vm.ID)
-	return s.runtime.ExecStream(ctx, vm.ID, cmd, stdout, stderr)
+	code, err := s.runtime.ExecStream(ctx, vm.ID, cmd, stdout, stderr)
+	if err != nil {
+		return -1, fmt.Errorf("%w: %w", domain.ErrExecFailed, err)
+	}
+	return code, nil
 }
 
 // ExecConsoleVM opens an interactive TTY console in the VM.
@@ -997,7 +1005,11 @@ func (s *VMService) ExecConsoleVM(ctx context.Context, ref string, cmd []string,
 	}
 
 	s.touchActivity(vm.ID)
-	return s.runtime.ExecConsole(ctx, vm.ID, cmd, cols, rows)
+	sess, err := s.runtime.ExecConsole(ctx, vm.ID, cmd, cols, rows)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", domain.ErrExecFailed, err)
+	}
+	return sess, nil
 }
 
 // ExpandRootSize increases the root size quota for a VM.
