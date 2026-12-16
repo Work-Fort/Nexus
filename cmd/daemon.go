@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/dns"
+	"github.com/Work-Fort/Nexus/internal/infra/dnslink"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
@@ -197,6 +198,40 @@ func (h *vmRuntimeHandle) close() {
 	for i := len(h.cleanups) - 1; i >= 0; i-- {
 		h.cleanups[i]()
 	}
+}
+
+// hostDNS registers the VM domains with the host's resolver.
+type hostDNS interface {
+	app.ResolvedOps
+	Unregister() error
+}
+
+// registerHostDNS registers host DNS and returns the health check that keeps it
+// registered. Call it before startHealth: the first check then finds the
+// registration, and close stops the checks before it removes the registration,
+// so that a check can't bring it back. A failure is not fatal; the check reports
+// it and tries again.
+func (h *vmRuntimeHandle) registerHostDNS(dns hostDNS) app.HealthCheck {
+	if err := dns.Register(); err != nil {
+		log.Warn("host dns: could not register with resolved", "err", err)
+	} else {
+		log.Info("host dns registered", "link", dnslink.Name)
+	}
+	h.cleanups = append(h.cleanups, func() {
+		if err := dns.Unregister(); err != nil {
+			log.Warn("host dns: could not remove the registration", "err", err)
+		}
+	})
+	return app.NewResolvedDNSCheck(dns, 30*time.Second)
+}
+
+// startHealth starts the health checks; close stops them.
+func (h *vmRuntimeHandle) startHealth(checks []app.HealthCheck) *app.HealthService {
+	health := app.NewHealthService(checks...)
+	health.SetVersion(Version)
+	health.Start(context.Background())
+	h.cleanups = append(h.cleanups, health.Stop)
+	return health
 }
 
 func setupVMRuntime() (*vmRuntimeHandle, error) {
@@ -482,15 +517,10 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 			func(ctx context.Context) (string, map[string]any, error) { return ctrd.KataConfig(ctx, kataRuntime) }))
 	}
 	if dnsLoopback != "" {
-		healthChecks = append(healthChecks, app.NewResolvedDNSCheck(
-			&resolved.Ops{Ifname: config.GetString("bridge-name"), Loopback: dnsLoopback, Domains: dnsDomains},
-			30*time.Second,
-		))
+		healthChecks = append(healthChecks, h.registerHostDNS(
+			resolved.NewOps(config.GetString("cni-exec-bin"), dnsLoopback, dnsDomains)))
 	}
-	health := app.NewHealthService(healthChecks...)
-	health.SetVersion(Version)
-	health.Start(context.Background())
-	h.cleanups = append(h.cleanups, health.Stop)
+	health := h.startHealth(healthChecks)
 	svcOpts = append(svcOpts, app.WithHealth(health))
 
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
@@ -504,19 +534,6 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 			return nil, fmt.Errorf("start dns: %w", err)
 		}
 		h.cleanups = append(h.cleanups, func() { _ = dnsProcess.Stop() })
-		if dnsLoopback != "" {
-			bridgeName := config.GetString("bridge-name")
-			if err := resolved.Register(bridgeName, dnsLoopback, dnsDomains); err != nil {
-				log.Warn("host dns: could not register with resolved", "err", err)
-			} else {
-				log.Info("host dns registered", "loopback", dnsLoopback, "domains", dnsDomains)
-			}
-			h.cleanups = append(h.cleanups, func() {
-				if err := resolved.Revert(bridgeName); err != nil {
-					log.Warn("host dns: could not revert resolved", "err", err)
-				}
-			})
-		}
 	}
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())

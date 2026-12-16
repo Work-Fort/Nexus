@@ -2,10 +2,14 @@
 package cmd
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/app"
 )
 
 // runRoot runs the nexus command with a scratch configuration, data and state directory.
@@ -53,5 +57,53 @@ func TestLogLevelHasNoShorthand(t *testing.T) {
 	stop, _, err := rootCmd.Find([]string{"daemon", "stop"})
 	if err != nil || stop.Name() != "stop" || stop.PersistentFlags().Lookup("url") == nil {
 		t.Errorf("nexus daemon stop: %v", err)
+	}
+}
+
+// fakeHostDNS records the calls. It is registered only after Register.
+type fakeHostDNS struct {
+	registerErr error
+	registered  bool
+	calls       []string
+}
+
+func (f *fakeHostDNS) IsRegistered() (bool, error) {
+	f.calls = append(f.calls, "check")
+	return f.registered, nil
+}
+
+func (f *fakeHostDNS) Register() error {
+	f.calls = append(f.calls, "register")
+	f.registered = f.registerErr == nil
+	return f.registerErr
+}
+
+func (f *fakeHostDNS) Unregister() error {
+	f.calls = append(f.calls, "unregister")
+	return nil
+}
+
+func TestHostDNSIsRegisteredBeforeTheFirstCheck(t *testing.T) {
+	h, dns := &vmRuntimeHandle{}, &fakeHostDNS{}
+	health := h.startHealth([]app.HealthCheck{h.registerHostDNS(dns)})
+	if got := health.Status().Checks["resolved-dns"]; got.Status != app.StatusHealthy {
+		t.Errorf("status right after start = %+v, want healthy", got)
+	}
+	h.close()
+	if want := []string{"register", "check", "unregister"}; !slices.Equal(dns.calls, want) {
+		t.Errorf("calls = %v, want %v", dns.calls, want)
+	}
+}
+
+func TestHostDNSFailureIsNotFatal(t *testing.T) {
+	h, dns := &vmRuntimeHandle{}, &fakeHostDNS{registerErr: errors.New("no dummy links")}
+	health := h.startHealth([]app.HealthCheck{h.registerHostDNS(dns)})
+	if got := health.Status().Checks["resolved-dns"]; got.Status != app.StatusUnhealthy {
+		t.Errorf("status = %+v, want unhealthy", got)
+	}
+	h.close()
+	// The link may exist although Register failed.
+	if got := dns.calls[len(dns.calls)-1]; got != "unregister" {
+		t.Errorf("last call = %q, want unregister", got)
 	}
 }

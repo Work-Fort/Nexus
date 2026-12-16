@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/caps"
+	"github.com/Work-Fort/Nexus/internal/infra/dnslink"
 )
 
 func main() {
@@ -50,6 +51,10 @@ func main() {
 			removeForwarding()
 		case "teardown-forwarding":
 			teardownForwarding()
+		case dnslink.SetupCommand:
+			runDNSLink(dnslink.Setup)
+		case dnslink.RemoveCommand:
+			runDNSLink(dnslink.Remove)
 		default:
 			fmt.Fprintf(os.Stderr, "nexus-cni-exec: unknown subcommand %q\n", os.Args[1])
 			os.Exit(1)
@@ -124,6 +129,23 @@ func deleteBridge() {
 	}
 	if err := netlink.LinkDel(link); err != nil {
 		fmt.Fprintf(os.Stderr, "nexus-cni-exec: delete link %s: %v\n", ifName, err)
+		os.Exit(1)
+	}
+}
+
+// runDNSLink raises CAP_NET_ADMIN and runs op, which sets up or removes the link
+// for host DNS. The link's name and address are fixed, so arguments are refused.
+func runDNSLink(op func() error) {
+	if len(os.Args) != 2 {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: %s takes no arguments\n", os.Args[1])
+		os.Exit(1)
+	}
+	if err := caps.RaiseAmbient(unix.CAP_NET_ADMIN); err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: %v\n", err)
+		os.Exit(1)
+	}
+	if err := op(); err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: %s: %v\n", os.Args[1], err)
 		os.Exit(1)
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/Work-Fort/Nexus/internal/config"
+	"github.com/Work-Fort/Nexus/internal/infra/dnslink"
 )
 
 const polkitRuleFile = "../../../dist/49-nexus-resolved.rules"
@@ -51,7 +51,7 @@ func TestPolkitRule(t *testing.T) {
 		name          string
 		groups        []string
 		local, active bool
-		onBridge      bool // allowed on the VM bridge
+		onDNSLink     bool // allowed on the link for host DNS
 		onOther       bool // allowed on another link, or if none is passed
 	}{
 		{"group member without a session", []string{"users", "nexus"}, false, false, true, false},
@@ -62,15 +62,16 @@ func TestPolkitRule(t *testing.T) {
 		{"remote active user", []string{"users"}, false, true, false, false},
 		{"member of a similar group", []string{"nexus-users"}, false, false, false, false},
 	}
-	// The default bridge-name, so this also checks the name in the rule.
-	bridge, similar, other := config.DefaultBridgeName, config.DefaultBridgeName+"1", "eth0"
+	// The name the daemon uses, so this also checks the name in the rule.
+	dnsLink, similar, bridge, other := dnslink.Name, dnslink.Name+"1", "nexus0", "eth0"
 	links := []struct {
-		name     string
-		iface    *string
-		isBridge bool
+		name      string
+		iface     *string
+		isDNSLink bool
 	}{
-		{"bridge", &bridge, true},
+		{"DNS link", &dnsLink, true},
 		{"similar name", &similar, false},
+		{"VM bridge", &bridge, false},
 		{"eth0", &other, false},
 		{"no interface", nil, false},
 	}
@@ -96,7 +97,7 @@ func TestPolkitRule(t *testing.T) {
 					Action: a.id, Interface: l.iface, Groups: s.groups, Local: s.local, Active: s.active,
 					name: s.name + "/" + a.id + "/" + l.name,
 				}
-				if a.allowed && (s.onOther || s.onBridge && l.isBridge) {
+				if a.allowed && (s.onOther || s.onDNSLink && l.isDNSLink) {
 					c.want = "yes"
 				}
 				cases = append(cases, c)

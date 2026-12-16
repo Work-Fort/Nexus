@@ -139,29 +139,43 @@ The daemon registers split DNS with systemd-resolved directly, using
 regardless of whether the system uses systemd-networkd (Arch, Ubuntu
 Server) or NetworkManager (Ubuntu Desktop, Fedora Workstation).
 
-### Registration (on startup, after bridge + CoreDNS are up)
+### The link
 
-1. Look up interface index: `net.InterfaceByName("nexus0")`
+The registration is on a dummy link that only Nexus uses, `nexus-dns`
+(`internal/infra/dnslink`). resolved ignores the DNS settings of a link without a
+carrier, and the VM bridge has none while no running VM is on it; it doesn't even
+exist before the first VM is started. A dummy link is always up. resolved also
+ignores a link without an address of global scope, so it gets `192.0.2.53/32`,
+from a range reserved for documentation.
+
+`nexus-cni-exec setup-dns-link` and `remove-dns-link` create and remove it. They
+take no arguments, reuse and repair a link left over from a crash, and refuse a
+link with that name that isn't a dummy link.
+
+### Registration (on startup, before the first health check)
+
+1. `nexus-cni-exec setup-dns-link`
 2. `SetLinkDNS(ifindex, [{AF_INET, 127.0.0.100}])`
 3. `SetLinkDomains(ifindex, [{"nexus", true}, {"work-fort", true}, ...])`
 4. `SetLinkDefaultRoute(ifindex, false)`
+5. Wait until the link's `ScopesMask` has the DNS scope, so resolved uses it
 
-### Teardown (on shutdown)
+### Teardown (on shutdown, after the health checks have stopped)
 
-1. `RevertLink(ifindex)`
+1. `nexus-cni-exec remove-dns-link`; resolved drops the registration with the link
+2. Only if that fails: `RevertLink(ifindex)`
 
 ### Failure handling
 
 Best-effort. If any D-Bus call fails (resolved not running, polkit
-denied, interface not found), the daemon logs a warning and continues.
-VM networking is unaffected — only host-side name resolution is
+denied) or the link can't be created, the daemon logs a warning and continues,
+and the `resolved-dns` health check is unhealthy and tries again. VM networking is unaffected — only host-side name resolution is
 unavailable.
 
 ### Self-healing on crash
 
-If the daemon crashes without calling `RevertLink`, systemd-resolved
-automatically clears per-link DNS config when the `nexus0` interface
-disappears. No stale state.
+If the daemon crashes, the link and its registration stay. The next start
+reuses the link and registers again.
 
 ## Polkit Rule
 
@@ -175,9 +189,8 @@ authorization. The package (AUR, .deb) ships a rule file:
 It allows local active users and members of the `nexus` group the actions of the
 four calls the daemon makes (`SetLinkDNS`, `SetLinkDomains`,
 `SetLinkDefaultRoute` and `RevertLink`), by exact ID. The group is for a daemon
-that runs without a login session. It is allowed only on the VM bridge (`nexus0`,
-the default `bridge-name`), which needs systemd 256 or newer: older versions don't
-pass the interface to polkit. See `dist/49-nexus-resolved.rules`.
+that runs without a login session. It is allowed only on `nexus-dns`, which needs
+systemd 256 or newer: older versions don't pass the interface to polkit. See `dist/49-nexus-resolved.rules`.
 
 ## New Code
 
@@ -185,9 +198,10 @@ pass the interface to polkit. See `dist/49-nexus-resolved.rules`.
 
 Small package wrapping the D-Bus calls:
 
-- `Register(ifname, dnsIP string, domains []string) error` — calls
-  SetLinkDNS + SetLinkDomains + SetLinkDefaultRoute
-- `Revert(ifname string) error` — calls RevertLink
+- `Ops.Register()` — sets up the link, then calls SetLinkDNS + SetLinkDomains +
+  SetLinkDefaultRoute
+- `Ops.IsRegistered()` — reports whether resolved uses the registration
+- `Ops.Unregister()` — removes the link
 - Uses `github.com/godbus/dbus/v5`
 
 ### `dns.Config` changes
@@ -208,17 +222,8 @@ gateway-only.
 
 ### `cmd/daemon.go` changes
 
-After `dm.Start()`:
-```go
-if err := resolved.Register("nexus0", loopbackIP, domains); err != nil {
-    log.Warn("host dns: could not register with resolved", "err", err)
-}
-```
-
-On shutdown (before `dm.Stop()`):
-```go
-resolved.Revert("nexus0")
-```
+`registerHostDNS` registers before the health checks start, and unregisters on
+shutdown after they have stopped.
 
 ### Configuration
 
