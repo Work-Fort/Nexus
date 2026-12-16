@@ -217,7 +217,7 @@ func (d *Dispatcher) post(ctx context.Context, w domain.WebhookSubscription, ev 
 	var out outcome
 	switch {
 	case err != nil:
-		att.Error, out = notify.Cause(err), retry
+		att.Error, out = cause(err), retry
 	case code >= 200 && code < 300:
 		out = delivered
 	case code == http.StatusGone:
@@ -596,4 +596,16 @@ func (d *Dispatcher) WebhookDeliveries(ctx context.Context, id string, limit int
 		return nil, err
 	}
 	return d.store.WebhookDeliveries(ctx, id, limit)
+}
+
+// cause names a failed request's error without the URL: the notify causes, plus a connection
+// the receiver closed (EOF, reset) on a kept-alive connection.
+func cause(err error) string {
+	if c := notify.Cause(err); c != "error" {
+		return c
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "connection reset") {
+		return "connection_closed"
+	}
+	return "error"
 }

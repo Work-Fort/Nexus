@@ -260,7 +260,8 @@ func TestRetryBackoffAndGiveUp(t *testing.T) {
 	if done, wait := d.Deliver(ctx, w.ID, 2); done || wait != 5*time.Second {
 		t.Fatalf("refused connection: done %v wait %v", done, wait)
 	}
-	if ds, _ := d.WebhookDeliveries(ctx, w.ID, 1); ds[0].Error != "connection_refused" {
+	// refused, or a kept-alive connection closed under it: either way a named cause, no host
+	if ds, _ := d.WebhookDeliveries(ctx, w.ID, 1); ds[0].Error != "connection_refused" && ds[0].Error != "connection_closed" {
 		t.Errorf("transport failure cause: %q", ds[0].Error)
 	}
 }
