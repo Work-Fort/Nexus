@@ -113,6 +113,38 @@ denied". Add the user as above, log in again, and restart `nexus.service`.
 `nexus-vm-logger`, which records the output of Kata VMs, is not one of them: the
 Kata shim runs it, and it needs neither capabilities nor the group.
 
+### Host DNS
+
+The daemon registers the VM domains (`nexus` and `dns-domains`) with
+systemd-resolved on the VM bridge, so that the host itself can resolve VM names.
+DNS inside VMs doesn't depend on this.
+
+The package installs a polkit rule, `/etc/polkit-1/rules.d/49-nexus-resolved.rules`,
+that allows this for local users with an active session and, on the VM bridge, for
+members of the `nexus` group. A daemon that runs without a login session, for
+example through lingering, needs the group and systemd 256 or newer: older
+versions don't tell polkit the interface, so the group is refused. The group
+counts only once the user manager has it
+(see [above](#privileged-helpers-and-the-nexus-group)). `mise run install:local`
+doesn't install the rule.
+
+**Members of the `nexus` group can change the DNS settings of the VM bridge**: the
+DNS servers, the domains and the default route, and reset them. The rule doesn't
+let them change any other link.
+
+The rule names the default bridge, `nexus0`. If you set another `bridge-name`,
+change `bridge` in the rule to the same name. A package upgrade keeps your
+change; if the packaged rule is new too, it is saved next to yours as `.pacnew`.
+
+If the registration is refused (`SetLinkDNS: Access denied` in the log), the
+`resolved-dns` health check is `unhealthy` and the health endpoint answers 503.
+To turn host DNS off, set `dns-loopback` to an empty value and restart the
+daemon. The health check is then gone too.
+
+```yaml
+dns-loopback: ""   # or --dns-loopback= or NEXUS_DNS_LOOPBACK=
+```
+
 ### Kata Containers
 
 ```bash
@@ -246,9 +278,10 @@ Tested with Kata 4.4.0 (Rust shim), Debian 13 and Podman 5.4.2:
 | rootless | networking, with storage on a drive | **untested** |
 | Docker | | **untested** |
 
-(1) Loading an image, `podman run` and a shared volume, with correct modes and
-owners. This was tested with containerd's `ctr` and the same virtiofsd option,
-and not yet repeated with a released Nexus.
+(1) Tested with a VM made by Nexus `v0.39.0`, with the overlayfs snapshotter:
+loading an image, `podman run`, correct modes and owners, and `podman run` again
+after stopping and starting the VM. A shared volume was only tested with
+containerd's `ctr` and the same virtiofsd option.
 
 Veth, bridge and nftables masquerading in a user namespace work in an earlier
 test without Podman.
