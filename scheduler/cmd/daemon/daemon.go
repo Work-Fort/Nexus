@@ -560,9 +560,10 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
 		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
-		Bundles:   bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
-		DiagPaths: []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
-		Images:    imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
+		Bundles:    bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
+		DiagPaths:  []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
+		AuthPolicy: policyFn,
+		Images:     imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
 		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})

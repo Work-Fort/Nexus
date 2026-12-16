@@ -578,6 +578,43 @@ func BuildStepName(s *JobSpec, i int) string {
 // IsBuild reports whether the job is a build job.
 func (s JobSpec) IsBuild() bool { return s.Build != nil }
 
+// BuildProfileName is the build profile of the job, "" when it is not a build. A head's job to
+// place has it only in the document it passes on.
+func (s JobSpec) BuildProfileName() string {
+	if s.Build != nil {
+		return s.Build.Profile
+	}
+	if s.Place == nil {
+		return ""
+	}
+	var doc, build map[string]json.RawMessage
+	var name string
+	_ = json.Unmarshal(s.Place.Doc, &doc)
+	_ = json.Unmarshal(doc["build"], &build)
+	_ = json.Unmarshal(build["profile"], &name)
+	return name
+}
+
+// WithPriorityAtMost returns the spec with its priority, also in the document of a job to place,
+// lowered to most when it is higher.
+func (s JobSpec) WithPriorityAtMost(most int) JobSpec {
+	s.Priority = min(s.Priority, most)
+	if s.Place == nil {
+		return s
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(s.Place.Doc, &doc) != nil {
+		return s
+	}
+	if n, ok := strictInt(doc["priority"]); ok && n > most {
+		place := *s.Place
+		doc["priority"], _ = json.Marshal(most)
+		place.Doc, _ = json.Marshal(doc)
+		s.Place = &place
+	}
+	return s
+}
+
 // parseBuildJob finishes the parse of a build job: job holds what ParseJob read before it saw
 // the build block (id, owner, priority, lane), errs its problems so far.
 func parseBuildJob(doc map[string]json.RawMessage, job *JobSpec, p *Policy, errs []string) (*JobSpec, error) {

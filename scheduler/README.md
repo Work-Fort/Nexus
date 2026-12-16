@@ -1384,6 +1384,9 @@ A build job gives:
 - `timeout_min` (up to the profile's), and the fields every job has: `id`, `owner`,
   `priority`, `notes`, `notify`, `start_when`, `start_after`.
 
+A policy can limit an identity to its own builds with some profiles: see
+[Limiting job permissions](../README.md#limiting-job-permissions).
+
 It cannot give the URL of a named repository, the commands, their environment, the working
 directory, the artifact globs, the claim or any limit, and `server`, `steps`, `guards`,
 `gpu_clocks`, `kind` and `quiet` are refused for it. A placeholder (`{workspace}`, `{ref}`,

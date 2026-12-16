@@ -73,7 +73,10 @@ func (c *clusterAPI) cancel(rw http.ResponseWriter, r *http.Request) {
 
 func clusterError(rw http.ResponseWriter, err error) {
 	var refusal *domain.AdmitRefusal
+	var forbidden *domain.ForbiddenError
 	switch {
+	case errors.As(err, &forbidden):
+		problem(rw, http.StatusForbidden, "forbidden", forbidden.Reason)
 	case errors.As(err, &refusal):
 		problem(rw, http.StatusConflict, "this machine cannot start the job now", refusal.Reason)
 	case errors.Is(err, domain.ErrNotFound):

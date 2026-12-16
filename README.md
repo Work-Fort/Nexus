@@ -614,7 +614,8 @@ Hosts trust each other's forwarded requests, so scopes don't limit cluster peers
 
 `nexus policy check POLICY_FILE TESTS_FILE` checks expectations against a policy.
 `vm` describes the VM that an action is for. Without it, the check only says
-whether the capability is granted for some VM.
+whether the capability is granted for some VM. A `job_scope` is not checked: a limited
+`build:submit` counts as granted.
 
 ```json5
 {
@@ -624,6 +625,69 @@ whether the capability is granted for some VM.
   ]
 }
 ```
+
+### Limiting job permissions
+
+`build:submit` covers every request that changes jobs or bundles. With
+`job_scope`, a `nexus` rule of the [policy](#limiting-vm-permissions) grants it
+only for the caller's own build jobs with the listed
+[build profiles](scheduler/README.md#builds):
+
+```json5
+{
+  "nexus": [
+    // May build with the profile "render", and control those jobs of its own.
+    {
+      "principals": ["render-worker"],
+      "capabilities": ["build:submit"],
+      "job_scope": {"build_profiles": ["render"]}
+    }
+  ]
+}
+```
+
+| Action | Allowed with a `job_scope` |
+|--------|----------------------------|
+| Submit, dry run, validate, render | build jobs with a listed profile, also when a cluster member runs them; no jobs that need the whole cluster |
+| `owner` of a new job | the caller's identity, which is filled in when left out; any other name is refused |
+| `priority` of a new job | 0 or lower |
+| Cancel, pause, resume, requeue | jobs the caller owns that use a listed profile; a requeued job gets at most priority 0 |
+| Change the priority, move | no |
+| Create, change, delete or sync bundles | no |
+| Read jobs and bundles | as without a `job_scope` |
+
+Anything else is refused with 403 and the reason, over HTTP and MCP alike.
+`nexus build` sends `$USER` as the owner, so pass the identity with `--owner`.
+
+- **Several rules:** the profiles of all matching rules with a `job_scope` add up.
+  A matching rule that grants `build:submit` without one lifts the limit, and so
+  do `*` and `node:admin`. An `acls` rule does not.
+- **Other capabilities** of the rule are not limited. A rule may have a `vm_scope`
+  as well.
+- **Invalid policies:** a policy does not load if a `job_scope` is empty, `null`,
+  misspelled or misplaced, or is on a rule that doesn't grant `build:submit`, that
+  grants `*` or `node:admin`, or that is for `*` or `cluster:peers`.
+- **Identities:** a job's owner has only letters, digits, `.`, `_` and `-`, and at
+  most 48 characters. An identity with another name can't submit jobs with a
+  `job_scope`.
+- **Peers:** the local host and cluster peers are not limited, with the same
+  [exceptions for certificates](#in-a-cluster) as for `vm_scope`. A limited caller
+  can't change jobs or bundles through `/v1/peers/`; it must use the host itself.
+
+What it does not cover:
+
+- Callers without a `job_scope` can write any owner. If one submits a job with a
+  listed profile under a limited identity's name, that identity can control it.
+- Every identity that matches a rule can read jobs, and their logs and files where
+  the daemon serves them.
+- `/mcp` needs `node:admin` or an `acls` rule. Such a rule also opens the MCP tools
+  that change the queue and the configuration, which `job_scope` doesn't limit.
+- Build commands run on the host as the daemon's user unless the profile puts them
+  in a sandbox or container. Code in the repository can then call the daemon as
+  the local host, which is not limited.
+
+> **Upgrading:** versions without `job_scope` refuse to load a policy that has it.
+> Upgrade every host before adding it to a shared policy file.
 
 ## Architecture
 

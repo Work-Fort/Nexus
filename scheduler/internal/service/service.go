@@ -20,6 +20,7 @@ import (
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
@@ -203,6 +204,8 @@ type Deps struct {
 	Bundles *bundles.Store
 	// APIKeys stores revocable hashed nxk_ agent/service keys (defaults to Store if Store implements APIKeyStore).
 	APIKeys domain.APIKeyStore
+	// AuthPolicy returns the policy whose job_scope limits apply to callers; nil: none do.
+	AuthPolicy func() *auth.PolicyEngine
 	// LogReader optionally overrides journalctl/dmesg execution in tests.
 	LogReader LogReader
 	// DiagPaths lists additional host paths to surface in HostTelemetry (e.g. db dir).
@@ -300,6 +303,7 @@ type Service struct {
 	cfgMu            sync.Mutex
 	validateDBConfig func(domain.DBConfigSnapshot) error
 	apiKeys          domain.APIKeyStore
+	authPolicy       func() *auth.PolicyEngine
 }
 
 // New builds the service and its runner over the same ports.
@@ -343,6 +347,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		peerHTTP:         &http.Client{Transport: peerRT},
 		imgTasks:         map[string]*domain.ImageTask{},
 		validateDBConfig: d.ValidateDBConfig,
+		authPolicy:       d.AuthPolicy,
 		apiKeys:          apiKeyStore,
 	}
 	r.preempt = s.preemptFor
@@ -530,8 +535,26 @@ func (s *Service) Validate(ctx context.Context, raw []byte) (*domain.JobSpec, er
 }
 
 // parse is the one check of a job document: its syntax and the policy (domain.ParseJob),
-// then, for a job that sets GPU clocks, the device (clocks it offers, feature usable).
+// then, for a job that sets GPU clocks, the device (clocks it offers, feature usable). A
+// job_scope of the caller applies.
 func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
+	access := s.jobAccess(ctx)
+	raw, err := scopeDoc(access, raw)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := s.parseAny(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := scopeSpec(access, spec); err != nil {
+		return nil, err
+	}
+	return spec, nil
+}
+
+// parseAny is parse without the caller's job_scope.
+func (s *Service) parseAny(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
 	if cl := s.cfg.Policy.Cluster; cl.CanLeadHead() {
 		spec, err := domain.ParsePlaced(raw, s.cfg.Policy, cl.PlaceBuilds)
 		if err != nil {
@@ -810,6 +833,18 @@ func (s *Service) Cancel(ctx context.Context, id string) (*domain.Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mayControl(ctx, job); err != nil {
+		return nil, err
+	}
+	return s.cancelJob(ctx, id)
+}
+
+// cancelJob is Cancel without the check of the caller, for what the daemon cancels itself.
+func (s *Service) cancelJob(ctx context.Context, id string) (*domain.Job, error) {
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	if job.State.Terminal() {
 		return nil, domain.ErrAlreadyFinished
 	}
@@ -848,6 +883,9 @@ func (s *Service) Cancel(ctx context.Context, id string) (*domain.Job, error) {
 
 // Reprioritize changes the priority of a pending job.
 func (s *Service) Reprioritize(ctx context.Context, id string, priority int) (*domain.Job, error) {
+	if err := s.requireAllJobs(ctx, "change a job's priority"); err != nil {
+		return nil, err
+	}
 	if !domain.ValidPriority(priority) {
 		return nil, &domain.ValidationError{Problems: []string{fmt.Sprintf("priority: an integer from %d to %d", domain.MinPriority, domain.MaxPriority)}}
 	}

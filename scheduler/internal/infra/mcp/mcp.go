@@ -327,7 +327,10 @@ func result(v any, err error) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultError(service.ValidationTitle(err) + ": " + strings.Join(problems, "; ")), nil
 		}
 		var refused *domain.RefusedError
+		var forbidden *domain.ForbiddenError
 		switch {
+		case errors.As(err, &forbidden):
+			return mcp.NewToolResultError("forbidden: " + forbidden.Reason), nil
 		case errors.As(err, &refused):
 			return mcp.NewToolResultError(refused.Reason), nil
 		case errors.Is(err, domain.ErrNotFound):

@@ -130,7 +130,10 @@ func mapDomainErr(err error) error {
 		return huma.Error422UnprocessableEntity(service.ValidationTitle(err), details...)
 	}
 	var refused *domain.RefusedError
+	var forbidden *domain.ForbiddenError
 	switch {
+	case errors.As(err, &forbidden):
+		return huma.Error403Forbidden(forbidden.Reason)
 	case errors.Is(err, domain.ErrNotFound):
 		return huma.Error404NotFound("not found")
 	case errors.Is(err, domain.ErrAlreadyExists):
