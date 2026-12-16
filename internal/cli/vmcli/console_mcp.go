@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -86,8 +87,15 @@ func runConsole(rt *Runtime, vmID, shell string, cols, rows int) error {
 	if rt.Token != "" {
 		hdr = http.Header{"Authorization": []string{"Bearer " + rt.Token}}
 	}
-	ws, _, err := consoleDialer(rt.TLS).Dial(wsURL, hdr)
+	ws, resp, err := consoleDialer(rt.TLS).Dial(wsURL, hdr)
 	if err != nil {
+		// A refused console has the reason in the response body.
+		if resp != nil {
+			body, _ := io.ReadAll(resp.Body)
+			if reason := strings.TrimSpace(string(body)); reason != "" {
+				return fmt.Errorf("open console: %s", reason)
+			}
+		}
 		return fmt.Errorf("websocket dial: %w", err)
 	}
 	defer ws.Close()

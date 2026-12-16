@@ -255,4 +255,8 @@ var (
 	ErrValidation    = errors.New("validation error")
 	ErrForbidden     = errors.New("forbidden")
 	ErrUnavailable   = errors.New("service unavailable")
+
+	// ErrExecFailed means a command could not be run in a VM, as opposed to
+	// one that ran and exited non-zero. The wrapped error says why.
+	ErrExecFailed = errors.New("exec failed")
 )
