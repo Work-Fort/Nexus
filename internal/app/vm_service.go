@@ -2961,7 +2961,8 @@ func checkHostShareNesting(shares []domain.HostShare) error {
 
 // checkVMHostShares validates vm's host shares before its container is started
 // or recreated: VMs created before the nesting check existed may still carry
-// nested read-only shares, and a share's host_path may have gone away.
+// nested read-only shares, and a share's host_path may have gone away. Only a
+// host_path that does not exist is an error; other stat failures are logged.
 func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 	shares := s.hostSharesForVM(vm)
 	if err := checkHostShareNesting(shares); err != nil {
@@ -2972,7 +2973,10 @@ func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("host share %q host_path %q does not exist: %w", sh.Name, sh.HostPath, domain.ErrValidation)
 			}
-			return fmt.Errorf("host share %q host_path %q: %v: %w", sh.Name, sh.HostPath, err, domain.ErrValidation)
+			// The daemon may run unprivileged while the runtime binds as
+			// root, so a path the daemon can't stat may still be mountable.
+			log.Warn("cannot stat host share host_path; starting anyway",
+				"vm", vm.ID, "share", sh.Name, "host_path", sh.HostPath, "err", err)
 		}
 	}
 	return nil

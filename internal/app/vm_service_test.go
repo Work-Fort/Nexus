@@ -3942,6 +3942,26 @@ func TestVMService_StartRejectsMissingHostPath(t *testing.T) {
 	}
 }
 
+func TestVMService_StartIgnoresUnstattableHostPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, rt := newShareSvc(func(string) (os.FileInfo, error) {
+		return nil, os.ErrPermission
+	}, domain.HostShare{Name: "data", HostPath: "/srv/data", ContainerPath: "/data"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm", Shares: []string{"data"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatalf("StartVM: err = %v, want nil when host_path stat is denied", err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if !slices.Contains(rt.opOrder, "start") {
+		t.Fatalf("runtime not started: %v", rt.opOrder)
+	}
+}
+
 func TestVMService_StartRuntimeFailureIsMarked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
