@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { api, type ClusterEntry, type ClusterHold, type ClusterLink, type ClusterPair, type MemberStatus, type QueueEntry } from "./api";
 import { memberJobHref, viewing } from "./machine";
 import { PauseControls, ReleaseServer, resumePaused } from "./Pause";
@@ -7,7 +7,7 @@ import { ReservationBanner, ReserveButton, ReserveForm, hhmm, reservedFor } from
 import { Resources } from "./Resources";
 import { HISTORY_SHORT, pausingWords as pausingNow, act, finished, historyShown, historyTotal, listsReady, navigate, now, order, peers, queue, queueError, readOnly, retryNow, seq, setHistoryShown, toast, waitOf } from "./store";
 import { about, claimedFraction, clock, duration, gibWords, heldWords, memoryWords, engineStopWords, gpuWords, pausePendingWords, progressWords, relative, resourceYieldWords, startWaitWords, waitingWords, workerWords, yieldWords } from "./format";
-import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State } from "./ui";
+import { Bar, Config, ConfigDisclosure, Empty, Icons, FixedBadge, KindBadge, PageHead, Panel, Rel, StallBadge, State, listen } from "./ui";
 
 const jobHref = (id: string) => "#/job/" + encodeURIComponent(id);
 
@@ -44,21 +44,24 @@ function Now() {
   // the running job's steps, for the strip: read again whenever the queue changes
   const [steps, setSteps] = createSignal<{ name: string; state: string }[]>([]);
   createEffect(
-    on([() => q()?.current_job, seq], async ([id]) => {
-      if (!id) return setSteps([]);
-      try {
-        const j = await api.job(id);
-        const ran = j.run.steps ?? [];
-        setSteps(
-          (j.spec.steps as unknown[]).map((_, i) => ({
-            name: ran[i]?.name ?? `step ${i + 1}`,
-            state: ran[i]?.outcome || "waiting",
-          })),
-        );
-      } catch {
-        /* the strip is an extra; the headline does not depend on it */
-      }
-    }),
+    () => [q()?.current_job, seq()] as const,
+    ([id]) => {
+      void (async () => {
+        if (!id) return void setSteps([]);
+        try {
+          const j = await api.job(id);
+          const ran = j.run.steps ?? [];
+          setSteps(
+            (j.spec.steps as unknown[]).map((_, i) => ({
+              name: ran[i]?.name ?? `step ${i + 1}`,
+              state: ran[i]?.outcome || "waiting",
+            })),
+          );
+        } catch {
+          /* the strip is an extra; the headline does not depend on it */
+        }
+      })();
+    },
   );
   const stepNo = () => {
     const i = steps().findIndex((s) => s.state === "running");
@@ -127,11 +130,11 @@ function Now() {
               checked={!!q()?.paused}
               color="warning"
               aria-label="Paused"
-              on:void-change={async (e: CustomEvent<{ checked: boolean }>) => {
+              ref={listen("void-change", async (e: CustomEvent<{ checked: boolean }>) => {
                 const el = e.currentTarget as HTMLElement & { checked: boolean };
                 await act(e.detail.checked ? "Pause" : "Resume", e.detail.checked ? api.pause : api.resume);
                 el.checked = !!q()?.paused; // show what the daemon says, also when the call failed
-              }}
+              })}
             />
           </label>
           <ReserveButton />
@@ -182,10 +185,10 @@ function Now() {
                 </p>
                 <Show when={q()?.halted}>
                   <p class="ls-halt-action" data-card="halt">
-                    <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" on:void-click={async () => {
+                    <void-button data-action="clear-the-halt" color="error" variant="filled" size="sm" ref={listen("void-click", async () => {
                       const res = await act("Clear the halt", api.unhalt);
                       if (res) toast(res.message ? `Halt cleared: ${res.message}` : "Halt cleared", "success");
-                    }}>
+                    })}>
                       Clear the halt
                     </void-button>
                     <span class="ls-muted ls-small">
@@ -271,7 +274,7 @@ function Now() {
               <Show when={!q()?.lease && !q()?.current_worker}>
                 <PauseControls job={q()!.current_job!} />
               </Show>
-              <void-button data-action="cancel" color="error" size="sm" on:void-click={() => act("Cancel", () => api.cancel(q()!.current_job!))}>
+              <void-button data-action="cancel" color="error" size="sm" ref={listen("void-click", () => act("Cancel", () => api.cancel(q()!.current_job!)))}>
                 Cancel
               </void-button>
             </div>
@@ -287,12 +290,12 @@ function Now() {
                 aria-valuemax={q()?.progress?.fraction === undefined ? undefined : 100}
                 aria-valuenow={q()?.progress?.fraction === undefined ? undefined : Math.round(q()!.progress!.fraction! * 100)}
                 aria-valuetext={[jobWords() || stepNo(), q()?.progress?.stalled_since ? "stalled" : ""].filter(Boolean).join(", ")}
-                data-determinate={q()?.progress?.fraction !== undefined}
+                data-determinate={String(q()?.progress?.fraction !== undefined)}
               >
                 <ol class="ls-steps">
                   <For each={steps()}>
                     {(s, i) => (
-                      <li data-state={s.state} data-determinate={stepFill(i(), s.state) !== undefined} title={`${s.name}: ${s.state}`}>
+                      <li data-state={s.state} data-determinate={String(stepFill(i(), s.state) !== undefined)} title={`${s.name}: ${s.state}`}>
                         <span class="ls-step-bar">
                           <i style={stepFill(i(), s.state) === undefined ? undefined : { width: `${Math.round(stepFill(i(), s.state)! * 100)}%` }} />
                         </span>
@@ -410,7 +413,7 @@ function Now() {
             </span>
           </Show>
           <Show when={q()?.installed !== "foreign"}>
-            <span class="ls-value" classList={{ "ls-value-words": q()?.installed === "state" }} data-field="installed">
+            <span class={["ls-value", { "ls-value-words": q()?.installed === "state" }]} data-field="installed">
               {q()?.server_stopped ? "Stopped" : q()?.installed === "variant" ? "Variant" : q()?.installed === "baseline" ? "Baseline" : q()?.installed === "state" ? q()?.installed_state : "Unknown"}
             </span>
           </Show>
@@ -850,7 +853,7 @@ function ClusterLinks(props: { pairs: ClusterPair[] }) {
                             {p.machines[0]} – {p.machines[1]}
                           </span>
                           <Show when={i() === 0 && p.total}>
-                            <span class="ls-sub ls-small" data-field="pair-total" classList={{ "ls-muted": !p.total!.measured }}>
+                            <span class={["ls-sub ls-small", { "ls-muted": !p.total!.measured }]} data-field="pair-total">
                               {pairTotal(p)}
                             </span>
                           </Show>
@@ -859,7 +862,7 @@ function ClusterLinks(props: { pairs: ClusterPair[] }) {
                       <td data-label="Link" data-field="link-rate">
                         <div>
                           <span class="ls-mono">{l.name ?? `link ${i() + 1}`}</span>
-                          <span class="ls-sub ls-small" classList={{ "ls-muted": l.rdma_gbps === undefined && l.ip_gbps === undefined }}>
+                          <span class={["ls-sub ls-small", { "ls-muted": l.rdma_gbps === undefined && l.ip_gbps === undefined }]}>
                             {linkRate(l)}
                           </span>
                         </div>
@@ -1035,15 +1038,13 @@ function Pending() {
                   let row: HTMLTableRowElement | undefined;
                   // a row that changes place settles with a short highlight
                   createEffect(
-                    on(
-                      () => job.index,
-                      () => {
-                        row?.classList.remove("ls-moved");
-                        void row?.offsetWidth;
-                        row?.classList.add("ls-moved");
-                      },
-                      { defer: true },
-                    ),
+                    () => job.index,
+                    () => {
+                      row?.classList.remove("ls-moved");
+                      void row?.offsetWidth;
+                      row?.classList.add("ls-moved");
+                    },
+                    { defer: true },
                   );
                   return (
                     <>
@@ -1051,8 +1052,8 @@ function Pending() {
                         ref={row}
                         data-job={job.id}
                         data-restart-before={job.restart_before ? "" : undefined}
-                        draggable={!readOnly() && !!(neighbour(i(), -1) || neighbour(i(), 1))}
-                        classList={{ "ls-drop": over() === job.id }}
+                        draggable={!readOnly() && !!(neighbour(i(), -1) || neighbour(i(), 1)) ? "true" : "false"}
+                        class={{ "ls-drop": over() === job.id }}
                         onDragStart={(e) => {
                           setDragged(job);
                           e.dataTransfer?.setData("text/plain", job.id);
@@ -1146,10 +1147,10 @@ function Pending() {
                             size="sm"
                             title="Change priority"
                             aria-label={`Priority ${job.priority} of ${job.id}; change it`}
-                            on:void-click={() => {
+                            ref={listen("void-click", () => {
                               setPriority(job.priority);
                               setEditing(job);
-                            }}
+                            })}
                           >
                             {job.priority}
                           </void-button>
@@ -1194,27 +1195,27 @@ function Pending() {
                               </void-button>
                             </void-dropdown-menu-trigger>
                             <void-dropdown-menu-content>
-                              <void-dropdown-menu-item data-action="top" disabled={!neighbour(i(), -1)} on:void-select={(e: Event) => choose(e, () => move(job.id, "top"))}>
+                              <void-dropdown-menu-item data-action="top" disabled={!neighbour(i(), -1)} ref={listen("void-select", (e: Event) => choose(e, () => move(job.id, "top")))}>
                                 Move to the top
                               </void-dropdown-menu-item>
                               <void-dropdown-menu-item
                                 data-action="up"
                                 disabled={!neighbour(i(), -1)}
-                                on:void-select={(e: Event) => choose(e, () => move(job.id, "before", neighbour(i(), -1)))}
+                                ref={listen("void-select", (e: Event) => choose(e, () => move(job.id, "before", neighbour(i(), -1))))}
                               >
                                 Move up
                               </void-dropdown-menu-item>
                               <void-dropdown-menu-item
                                 data-action="down"
                                 disabled={!neighbour(i(), 1)}
-                                on:void-select={(e: Event) => choose(e, () => move(job.id, "after", neighbour(i(), 1)))}
+                                ref={listen("void-select", (e: Event) => choose(e, () => move(job.id, "after", neighbour(i(), 1))))}
                               >
                                 Move down
                               </void-dropdown-menu-item>
-                              <void-dropdown-menu-item data-action="bottom" disabled={!neighbour(i(), 1)} on:void-select={(e: Event) => choose(e, () => move(job.id, "bottom"))}>
+                              <void-dropdown-menu-item data-action="bottom" disabled={!neighbour(i(), 1)} ref={listen("void-select", (e: Event) => choose(e, () => move(job.id, "bottom")))}>
                                 Move to the bottom
                               </void-dropdown-menu-item>
-                              <void-dropdown-menu-item data-action="cancel" destructive on:void-select={(e: Event) => choose(e, () => act("Cancel", () => api.cancel(job.id)))}>
+                              <void-dropdown-menu-item data-action="cancel" destructive ref={listen("void-select", (e: Event) => choose(e, () => act("Cancel", () => api.cancel(job.id))))}>
                                 Cancel the job
                               </void-dropdown-menu-item>
                             </void-dropdown-menu-content>
@@ -1277,7 +1278,7 @@ function Pending() {
                         data-action="cancel-background"
                         size="sm"
                         aria-label={`Cancel ${job.lane} job ${job.id}`}
-                        on:void-click={() => act("Cancel", () => api.cancel(job.id))}
+                        ref={listen("void-click", () => act("Cancel", () => api.cancel(job.id)))}
                       >
                         Cancel
                       </void-button>
@@ -1291,7 +1292,7 @@ function Pending() {
       </Show>
       {/* A new dialog for every opening: void-dialog 0.6.1 keeps its content only until it is first closed. */}
       <Show when={editing()}>
-        <void-dialog open size="sm" on:void-close={() => setEditing(null)}>
+        <void-dialog open size="sm" ref={listen("void-close", () => setEditing(null))}>
           <void-dialog-title>Change priority</void-dialog-title>
           <void-dialog-body>
             <div class="ls-stack">
@@ -1304,18 +1305,18 @@ function Pending() {
                   max={100}
                   step={1}
                   value={priority()}
-                  on:void-change={(e: CustomEvent<{ value: number | null }>) => {
+                  ref={listen("void-change", (e: CustomEvent<{ value: number | null }>) => {
                     if (e.detail.value !== null) setPriority(Math.round(Number(e.detail.value)));
-                  }}
+                  })}
                 />
               </void-field>
             </div>
           </void-dialog-body>
           <void-dialog-actions>
-            <void-button data-action="keep-it" size="sm" on:void-click={() => setEditing(null)}>
+            <void-button data-action="keep-it" size="sm" ref={listen("void-click", () => setEditing(null))}>
               Keep it
             </void-button>
-            <void-button data-action="change-priority" size="sm" variant="filled" color="info" on:void-click={save}>
+            <void-button data-action="change-priority" size="sm" variant="filled" color="info" ref={listen("void-click", save)}>
               Change priority
             </void-button>
           </void-dialog-actions>
@@ -1398,11 +1399,11 @@ function PausedJobs() {
                           }
                         >
                           <ReleaseServer job={job} />
-                          <void-button data-action="resume-job" size="sm" variant="filled" color="info" on:void-click={() => resume(job.id)}>
+                          <void-button data-action="resume-job" size="sm" variant="filled" color="info" ref={listen("void-click", () => resume(job.id))}>
                             Resume
                           </void-button>
                         </Show>
-                        <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(job.id))}>
+                        <void-button data-action="cancel" size="sm" color="error" ref={listen("void-click", () => act("Cancel", () => api.cancel(job.id)))}>
                           Cancel
                         </void-button>
                       </span>
@@ -1509,10 +1510,10 @@ function Finished() {
                         <void-button
                           data-action="requeue"
                           size="sm"
-                          on:void-click={async () => {
+                          ref={listen("void-click", async () => {
                             const again = await act("Requeue", () => api.requeue(job.id));
                             if (again) toast(`Queued ${again.id} (attempt ${again.attempt})`, "success");
-                          }}
+                          })}
                         >
                           Requeue
                         </void-button>
@@ -1527,12 +1528,12 @@ function Finished() {
         <Show when={historyTotal() > finished().length || historyShown() > HISTORY_SHORT}>
           <p class="ls-more">
             <Show when={historyTotal() > finished().length}>
-              <void-button data-action="show-more" size="sm" on:void-click={() => setHistoryShown(historyShown() + 20)}>
+              <void-button data-action="show-more" size="sm" ref={listen("void-click", () => setHistoryShown(historyShown() + 20))}>
                 Show more
               </void-button>
             </Show>
             <Show when={historyShown() > HISTORY_SHORT}>
-              <void-button data-action="show-fewer" size="sm" on:void-click={() => setHistoryShown(HISTORY_SHORT)}>
+              <void-button data-action="show-fewer" size="sm" ref={listen("void-click", () => setHistoryShown(HISTORY_SHORT))}>
                 Show the last {HISTORY_SHORT}
               </void-button>
             </Show>
@@ -1566,7 +1567,7 @@ export function Main(props: { embedded?: boolean } = {}) {
             </span>
           </span>
         </Show>
-        <void-button data-action="new-job" variant="filled" size="sm" on:void-click={() => navigate("#/submit")}>
+        <void-button data-action="new-job" variant="filled" size="sm" ref={listen("void-click", () => navigate("#/submit"))}>
           Submit a job
         </void-button>
       </PageHead>
@@ -1585,7 +1586,7 @@ export function Main(props: { embedded?: boolean } = {}) {
                     {err().message}
                   </p>
                   <div>
-                    <void-button size="sm" variant="filled" data-action="retry-queue" on:void-click={() => void retryNow()}>
+                    <void-button size="sm" variant="filled" data-action="retry-queue" ref={listen("void-click", () => void retryNow())}>
                       Retry
                     </void-button>
                   </div>

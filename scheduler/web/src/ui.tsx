@@ -1,7 +1,8 @@
 // Small building blocks shared by the screens. They are made from Voidable's tokens; where
 // Voidable has a component for the job (buttons, badges, tables, tabs, dialogs, menus,
 // alerts, progress), that component is used instead.
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { ServerSpec } from "./api";
 import { now } from "./store";
 import { exact, relative } from "./format";
@@ -34,6 +35,21 @@ export const Icons = {
   back: () => icon(<path d="M9.5 3.5L5 8l4.5 4.5" />, 14),
 };
 
+// listen attaches a DOM event listener through a ref: Voidable's elements send custom events
+// (void-click, void-change, ...), which Solid's JSX no longer binds with "on:". It is removed
+// when the owner (the component or row around the element) goes away.
+// Use it as <void-button ref={listen("void-click", () => ...)} />.
+export function listen<E extends Event = CustomEvent<any>>(type: string, handler: (e: E) => void) {
+  let el: Element | undefined;
+  const fn = (e: Event) => handler(e as E);
+  onCleanup(() => el?.removeEventListener(type, fn));
+  return (next: Element) => {
+    el?.removeEventListener(type, fn);
+    el = next;
+    next.addEventListener(type, fn);
+  };
+}
+
 // Panel is a titled section: the heading stands outside, the content sits in a hairline frame.
 export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Element; actions?: JSX.Element; flush?: boolean; count?: number; children: JSX.Element }) {
   return (
@@ -46,7 +62,7 @@ export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Elem
         </Show>
         {props.actions}
       </header>
-      <div class="ls-panel-body" classList={{ "ls-flush": props.flush }}>
+      <div class={["ls-panel-body", { "ls-flush": props.flush }]}>
         {props.children}
       </div>
     </section>
@@ -247,7 +263,7 @@ export function Bar(props: { value?: number; label: string; text?: string; state
       aria-valuemax={pct() === undefined ? undefined : 100}
       aria-valuenow={pct()}
       aria-valuetext={props.text}
-      data-determinate={pct() !== undefined}
+      data-determinate={String(pct() !== undefined)}
       data-state={props.state}
     >
       <i style={pct() === undefined ? undefined : { width: `${pct()}%` }} />
@@ -262,7 +278,7 @@ export function Diff(props: { text: string }) {
     <pre class="ls-code" tabindex="0" role="region" aria-label="Changes to the baseline unit">
       <For each={lines()}>
         {(l) => (
-          <span class="ls-line" classList={{ "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }}>
+          <span class={["ls-line", { "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }]}>
             <span class="ls-sign">{l[0]}</span>
             <span class="ls-lineno">{l.slice(1, l.indexOf(":"))}</span>
             {l.slice(l.indexOf(":") + 1) + "\n"}

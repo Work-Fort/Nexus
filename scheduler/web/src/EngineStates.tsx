@@ -1,8 +1,7 @@
-import { For, Show, createEffect, createSignal, on } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { For, Show, createEffect, createSignal, createStore, reconcile } from "solid-js";
 import { api, type EngineInfo, type EngineStateView } from "./api";
 import { act, queue, seq, toast } from "./store";
-import { Config, Empty, Icons, Panel, Rel } from "./ui";
+import { Config, Empty, Icons, Panel, Rel, listen } from "./ui";
 
 const PAGE = 50;
 
@@ -58,17 +57,20 @@ export function EngineStates() {
   const load = async () => {
     try {
       const r = await api.engineStates(shown(), 0);
-      setRows("states", reconcile(r.states, { key: "name" }));
+      setRows((d) => void reconcile(r.states, "name")(d.states));
       setTotal(r.total);
     } catch {
       /* the banner at the top says when the daemon cannot be reached */
     }
   };
-  createEffect(on([seq, shown], load));
+  createEffect(() => [seq(), shown()], () => void load());
   const configured = () => (queue()?.engines?.length ?? 0) > 0;
-  createEffect(() => {
-    if (configured() && engines().length === 0) api.format().then((f) => setEngines(f.engines ?? []), () => undefined);
-  });
+  createEffect(
+    () => configured() && engines().length === 0,
+    (need) => {
+      if (need) api.format().then((f) => setEngines(f.engines ?? []), () => undefined);
+    },
+  );
 
   const verify = async (s: EngineStateView) => {
     setChecking(s.name);
@@ -122,7 +124,7 @@ export function EngineStates() {
           size="sm"
           variant="filled"
           disabled={!configured()}
-          on:void-click={() => setForm({ name: "", description: "", server: templateFor(engines()[0]), fresh: true })}
+          ref={listen("void-click", () => setForm({ name: "", description: "", server: templateFor(engines()[0]), fresh: true }))}
         >
           New engine state
         </void-button>
@@ -166,7 +168,7 @@ export function EngineStates() {
                   <>
                     <tr data-engine-state={s.name} data-check={markOf(s, checking() === s.name).state}>
                       <td data-label="Name">
-                        <button class="ls-linkbutton ls-mono" data-action="show-engine-state" aria-expanded={open() === s.name} on:click={() => setOpen(open() === s.name ? null : s.name)}>
+                        <button class="ls-linkbutton ls-mono" data-action="show-engine-state" aria-expanded={open() === s.name ? "true" : "false"} onClick={() => setOpen(open() === s.name ? null : s.name)}>
                           {s.name}
                         </button>
                       </td>
@@ -192,17 +194,17 @@ export function EngineStates() {
                       </td>
                       <td class="ls-right">
                         <span class="ls-inline">
-                          <void-button data-action="verify-engine-state" size="sm" disabled={checking() === s.name} on:void-click={() => verify(s)}>
+                          <void-button data-action="verify-engine-state" size="sm" disabled={checking() === s.name} ref={listen("void-click", () => verify(s))}>
                             Verify
                           </void-button>
                           <void-button
                             data-action="edit-engine-state"
                             size="sm"
-                            on:void-click={() => setForm({ name: s.name, description: s.description, server: editable(s), fresh: false })}
+                            ref={listen("void-click", () => setForm({ name: s.name, description: s.description, server: editable(s), fresh: false }))}
                           >
                             Edit
                           </void-button>
-                          <void-button data-action="remove-engine-state" size="sm" color="error" on:void-click={() => setAsk(s)}>
+                          <void-button data-action="remove-engine-state" size="sm" color="error" ref={listen("void-click", () => setAsk(s))}>
                             Remove
                           </void-button>
                         </span>
@@ -210,7 +212,7 @@ export function EngineStates() {
                     </tr>
                     <Show when={open() === s.name}>
                       <tr class="ls-state-detail" data-detail-engine-state={s.name}>
-                        <td colSpan={6}>
+                        <td colspan={6}>
                           <p class="ls-muted ls-small">
                             Version <span class="ls-mono" data-field="engine-state-hash">{s.hash.slice(0, 12)}</span> · changed <Rel iso={s.updated_at} />
                             <Show when={s.image}>
@@ -237,7 +239,7 @@ export function EngineStates() {
         </void-table>
         <Show when={(list()?.total ?? 0) > (list()?.states.length ?? 0)}>
           <p class="ls-more">
-            <void-button data-action="more-engine-states" size="sm" on:void-click={() => setShown(shown() + PAGE)}>
+            <void-button data-action="more-engine-states" size="sm" ref={listen("void-click", () => setShown(shown() + PAGE))}>
               Show more
             </void-button>
           </p>
@@ -245,7 +247,7 @@ export function EngineStates() {
       </Show>
 
       <Show when={ask()}>
-        <void-dialog open size="sm" data-card="engine-state-confirm" on:void-close={() => setAsk(null)}>
+        <void-dialog open size="sm" data-card="engine-state-confirm" ref={listen("void-close", () => setAsk(null))}>
           <void-dialog-title>Remove the engine state</void-dialog-title>
           <void-dialog-body>
             <div class="ls-stack">
@@ -257,17 +259,17 @@ export function EngineStates() {
             </div>
           </void-dialog-body>
           <void-dialog-actions>
-            <void-button data-action="keep-it" size="sm" on:void-click={() => setAsk(null)}>
+            <void-button data-action="keep-it" size="sm" ref={listen("void-click", () => setAsk(null))}>
               Keep it
             </void-button>
-            <void-button data-action="confirm" size="sm" variant="filled" color="error" on:void-click={remove}>
+            <void-button data-action="confirm" size="sm" variant="filled" color="error" ref={listen("void-click", remove)}>
               Remove
             </void-button>
           </void-dialog-actions>
         </void-dialog>
       </Show>
       <Show when={form()}>
-        <void-dialog open size="md" data-card="engine-state-form" on:void-close={() => setForm(null)}>
+        <void-dialog open size="md" data-card="engine-state-form" ref={listen("void-close", () => setForm(null))}>
           <void-dialog-title>{form()!.fresh ? "New engine state" : `Edit ${form()!.name}`}</void-dialog-title>
           <void-dialog-body>
             <div class="ls-stack">
@@ -278,7 +280,7 @@ export function EngineStates() {
                     data-field="name"
                     placeholder="letters, digits, dot, dash, underscore"
                     value={form()!.name}
-                    on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value })}
+                    ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value }))}
                   />
                 </void-field>
               </Show>
@@ -288,7 +290,7 @@ export function EngineStates() {
                   data-field="description"
                   placeholder="one line: what the state is for"
                   value={form()!.description}
-                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value })}
+                  ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value }))}
                 />
               </void-field>
               <void-field label="Settings (JSON: engine, image_tag, and the flags or env, models_dir and memory_gib that engine takes)">
@@ -299,7 +301,7 @@ export function EngineStates() {
                   data-field="server"
                   aria-label="Engine settings"
                   value={form()!.server}
-                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value })}
+                  ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value }))}
                 />
               </void-field>
               <p class="ls-muted ls-small">
@@ -309,10 +311,10 @@ export function EngineStates() {
             </div>
           </void-dialog-body>
           <void-dialog-actions>
-            <void-button data-action="keep-it" size="sm" on:void-click={() => setForm(null)}>
+            <void-button data-action="keep-it" size="sm" ref={listen("void-click", () => setForm(null))}>
               Keep it
             </void-button>
-            <void-button data-action="save-engine-state" size="sm" variant="filled" color="info" on:void-click={save}>
+            <void-button data-action="save-engine-state" size="sm" variant="filled" color="info" ref={listen("void-click", save)}>
               Save
             </void-button>
           </void-dialog-actions>

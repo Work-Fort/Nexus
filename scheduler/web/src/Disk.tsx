@@ -1,9 +1,8 @@
-import { For, Show, createEffect, createSignal, on } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { For, Show, createEffect, createSignal, createStore, reconcile } from "solid-js";
 import { api, ApiError, type DiskModel, type DiskTiering, type DiskRoot, type DiskStatus, type DiskVolume } from "./api";
 import { queue, seq, toast } from "./store";
 import { coldName, intakeWords, moveWords, size } from "./format";
-import { Empty, Icons, PageHead, Panel, Rel } from "./ui";
+import { Empty, Icons, PageHead, Panel, Rel, listen } from "./ui";
 
 const GiB = 1024 ** 3;
 // Partials above this are highlighted: a download that was abandoned and forgotten.
@@ -13,7 +12,11 @@ const PARTIALS_WARN = 1 * GiB;
 // a click or a scroll on a row is not lost to the poll that replaces it.
 const [held, setHeld] = createStore<{ s: DiskStatus | null }>({ s: null });
 const status = () => held.s;
-const setStatus = (next: DiskStatus) => setHeld("s", reconcile(next, { key: "name" }));
+const setStatus = (next: DiskStatus) =>
+  setHeld((h) => {
+    if (h.s) reconcile(next, "name")(h.s);
+    else h.s = next;
+  });
 
 // DiskLine is the compact line on the queue page: each volume's free space, in the warning
 // colour when it is below its minimum, linking to the Disk tab.
@@ -22,7 +25,7 @@ export function DiskLine() {
   const anyLow = () => lines().some((l) => l.status === "low");
   return (
     <Show when={lines().length > 0}>
-      <a class="ls-diskline" href="#/disk" data-card="disk-line" data-low={anyLow()} aria-label="Free disk space; opens the Disk tab">
+      <a class="ls-diskline" href="#/disk" data-card="disk-line" data-low={String(anyLow())} aria-label="Free disk space; opens the Disk tab">
         <span class="ls-label">Disk</span>
         <For each={lines()}>
           {(l) => (
@@ -120,8 +123,8 @@ function Models(props: { models: DiskModel[] }) {
                       <button
                         class="ls-linkbutton ls-mono ls-disk-name"
                         data-action="show-variants"
-                        aria-expanded={!!open()[m.name]}
-                        on:click={() => setOpen({ ...open(), [m.name]: !open()[m.name] })}
+                        aria-expanded={!!open()[m.name] ? "true" : "false"}
+                        onClick={() => setOpen({ ...open(), [m.name]: !open()[m.name] })}
                       >
                         {m.name}
                       </button>
@@ -164,7 +167,7 @@ function Partials(props: { root: DiskRoot }) {
   const p = () => props.root.partials;
   const heavy = () => p().bytes > PARTIALS_WARN;
   return (
-    <div class="ls-partials" data-card="disk-partials" data-root={props.root.name} data-heavy={heavy()}>
+    <div class="ls-partials" data-card="disk-partials" data-root={props.root.name} data-heavy={String(heavy())}>
       <div class="ls-partials-line">
         <span class="ls-label">Partials</span>
         <span class="ls-num" data-field="partials-summary">
@@ -176,7 +179,7 @@ function Partials(props: { root: DiskRoot }) {
         </span>
         <span class="ls-grow" />
         <Show when={p().largest.length > 0}>
-          <void-button data-action="show-partials" size="sm" aria-expanded={open()} on:void-click={() => setOpen(!open())}>
+          <void-button data-action="show-partials" size="sm" aria-expanded={open() ? "true" : "false"} ref={listen("void-click", () => setOpen(!open()))}>
             {open() ? "Hide the largest" : `Show the ${p().largest.length === 1 ? "file" : `${p().largest.length} largest`}`}
           </void-button>
         </Show>
@@ -291,7 +294,7 @@ function Tiering(props: { t: DiskTiering }) {
         <ul class="ls-pad" data-field="tiering-intakes">
           <For each={t().intakes}>
             {(i) => (
-              <li data-field="tiering-intake" data-state={i.state} class="ls-break" classList={{ "ls-low": i.state === "failed" || i.state === "refused" || i.state === "cancelled" }}>
+              <li data-field="tiering-intake" data-state={i.state} class={["ls-break", { "ls-low": i.state === "failed" || i.state === "refused" || i.state === "cancelled" }]}>
                 {intakeWords(i)}
               </li>
             )}
@@ -333,7 +336,7 @@ function Tiering(props: { t: DiskTiering }) {
                 {(m) => (
                   <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"} data-copied={m.copied_bytes ?? ""}>
                     <td class="ls-wrap">
-                      <span classList={{ "ls-low": !!m.skipped }}>{moveWords(m)}</span>
+                      <span class={{ "ls-low": !!m.skipped }}>{moveWords(m)}</span>
                       <Show when={m.why}>
                         <span class="ls-muted ls-small"> · {m.why}</span>
                       </Show>
@@ -406,7 +409,7 @@ export function Disk() {
       /* the banner at the top says when the daemon cannot be reached */
     }
   };
-  createEffect(on(seq, load));
+  createEffect(seq, () => void load());
 
   const rescan = async () => {
     setBusy(true);
@@ -433,7 +436,7 @@ export function Disk() {
           </Show>
         </span>
         <Show when={(st()?.model_roots.length ?? 0) > 0}>
-          <void-button data-action="rescan" variant="filled" size="sm" disabled={busy() || scanning()} on:void-click={rescan}>
+          <void-button data-action="rescan" variant="filled" size="sm" disabled={busy() || scanning()} ref={listen("void-click", rescan)}>
             {scanning() ? "Scanning…" : "Rescan"}
           </void-button>
         </Show>

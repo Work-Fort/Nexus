@@ -1,4 +1,4 @@
-import { For, Show, Suspense, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { For, Show, Loading, createSignal, lazy, onSettled } from "solid-js";
 import {
   ApiError,
   api,
@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { markSaved } from "./busy";
 import { readOnly } from "./store";
-import { Empty, Icons, PageHead, Panel } from "./ui";
+import { Empty, Icons, PageHead, Panel, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
@@ -38,7 +38,7 @@ function formatGiB(bytes: number): string {
 
 // The terminal is a third of the page's code and only the console needs it: it is fetched when
 // a console is opened, not before the queue can be painted.
-const VMConsoleModal = lazy(() => import("./VMConsoleModal").then((m) => ({ default: m.VMConsoleModal })));
+const VMConsoleModal = lazy(() => import("./VMConsoleModal"), { export: "VMConsoleModal" });
 
 export function ClusterVMs() {
   const [activeTab, setActiveTab] = createSignal("cluster");
@@ -180,10 +180,10 @@ export function ClusterVMs() {
     }
   };
 
-  onMount(() => {
+  onSettled(() => {
     void load();
     const timer = setInterval(() => void load(), 5000);
-    onCleanup(() => clearInterval(timer));
+    return () => clearInterval(timer);
   });
 
   const runAction = async (label: string, fn: () => Promise<unknown>) => {
@@ -231,11 +231,11 @@ export function ClusterVMs() {
             data-action="toggle-away"
             size="sm"
             disabled={readOnly() || busyAction() !== null}
-            on:void-click={() =>
+            ref={listen("void-click", () =>
               void runAction(awayActive() ? "Come back" : "Away mode", () =>
                 awayActive() ? api.nodeBack() : api.nodeAway()
               )
-            }
+            )}
           >
             {awayActive() ? "Come back" : "Go away"}
           </void-button>
@@ -244,9 +244,9 @@ export function ClusterVMs() {
             data-action="toggle-cordon"
             size="sm"
             disabled={readOnly() || busyAction() !== null}
-            on:void-click={() =>
+            ref={listen("void-click", () =>
               void runAction(cordoned() ? "Uncordon" : "Cordon", () => api.nodeCordon(!cordoned()))
-            }
+            )}
           >
             {cordoned() ? "Uncordon" : "Cordon node"}
           </void-button>
@@ -255,7 +255,7 @@ export function ClusterVMs() {
             data-action="drain-node"
             size="sm"
             disabled={readOnly() || busyAction() !== null}
-            on:void-click={() => void runAction("Drain node", () => api.nodeDrain())}
+            ref={listen("void-click", () => void runAction("Drain node", () => api.nodeDrain()))}
           >
             Drain node
           </void-button>
@@ -269,7 +269,7 @@ export function ClusterVMs() {
               <span class="ls-row">
                 <span>{msg()}</span>
                 <span class="ls-grow" />
-                <void-button size="sm" data-action="retry-cluster" on:void-click={() => void load()}>
+                <void-button size="sm" data-action="retry-cluster" ref={listen("void-click", () => void load())}>
                   Retry
                 </void-button>
               </span>
@@ -288,7 +288,7 @@ export function ClusterVMs() {
 
       <void-tabs
         value={activeTab()}
-        on:void-change={(e: CustomEvent<{ value: string }>) => setActiveTab(e.detail.value)}
+        ref={listen("void-change", (e: CustomEvent<{ value: string }>) => setActiveTab(e.detail.value))}
       >
         <void-tabs-list>
           <void-tabs-trigger value="cluster">Cluster & Consensus</void-tabs-trigger>
@@ -418,9 +418,9 @@ export function ClusterVMs() {
                               <void-button
                                 size="sm"
                                 disabled={busyAction() !== null}
-                                on:void-click={() =>
+                                ref={listen("void-click", () =>
                                   void runAction(`Remove member ${m.id}`, () => api.removeClusterMember(m.id))
-                                }
+                                )}
                               >
                                 Remove
                               </void-button>
@@ -492,7 +492,7 @@ export function ClusterVMs() {
                     size="sm"
                     variant="filled"
                     disabled={readOnly() || busyAction() !== null}
-                    on:void-click={() => setShowCreateVM((v) => !v)}
+                    ref={listen("void-click", () => setShowCreateVM((v) => !v))}
                   >
                     {showCreateVM() ? "Close form" : "New VM"}
                   </void-button>
@@ -570,7 +570,7 @@ export function ClusterVMs() {
                     <void-switch
                       checked={vmInit()}
                       color="info"
-                      on:void-change={(e: CustomEvent<{ checked: boolean }>) => setVmInit(e.detail.checked)}
+                      ref={listen("void-change", (e: CustomEvent<{ checked: boolean }>) => setVmInit(e.detail.checked))}
                     >
                       Provision init script
                     </void-switch>
@@ -634,7 +634,7 @@ export function ClusterVMs() {
                                       <void-button
                                         size="sm"
                                         disabled={busyAction() !== null}
-                                        on:void-click={() => void runAction(`Start ${vm.name}`, () => api.startVM(vm.id))}
+                                        ref={listen("void-click", () => void runAction(`Start ${vm.name}`, () => api.startVM(vm.id)))}
                                       >
                                         Start
                                       </void-button>
@@ -643,7 +643,7 @@ export function ClusterVMs() {
                                     <void-button
                                       size="sm"
                                       disabled={busyAction() !== null}
-                                      on:void-click={() => void runAction(`Stop ${vm.name}`, () => api.stopVM(vm.id))}
+                                      ref={listen("void-click", () => void runAction(`Stop ${vm.name}`, () => api.stopVM(vm.id)))}
                                     >
                                       Stop
                                     </void-button>
@@ -652,19 +652,19 @@ export function ClusterVMs() {
                                         size="sm"
                                         variant="outline"
                                         disabled={busyAction() !== null}
-                                        on:void-click={() => setConsoleVM(vm)}
+                                        ref={listen("void-click", () => setConsoleVM(vm))}
                                       >
                                         Console
                                       </void-button>
                                     </Show>
                                   </Show>
-                                  <void-button size="sm" on:void-click={() => void openSnapshots(vm.id)}>
+                                  <void-button size="sm" ref={listen("void-click", () => void openSnapshots(vm.id))}>
                                     Snapshots
                                   </void-button>
                                   <void-button
                                     size="sm"
                                     disabled={busyAction() !== null}
-                                    on:void-click={() => void runAction(`Delete ${vm.name}`, () => api.deleteVM(vm.id))}
+                                    ref={listen("void-click", () => void runAction(`Delete ${vm.name}`, () => api.deleteVM(vm.id)))}
                                   >
                                     Delete
                                   </void-button>
@@ -687,7 +687,7 @@ export function ClusterVMs() {
                   title={`Snapshots · ${vm().name}`}
                   count={snapshots().length}
                   actions={
-                    <void-button size="sm" on:void-click={() => setSnapVMID(null)}>
+                    <void-button size="sm" ref={listen("void-click", () => setSnapVMID(null))}>
                       Close
                     </void-button>
                   }
@@ -736,18 +736,18 @@ export function ClusterVMs() {
                                       <void-button
                                         size="sm"
                                         disabled={vm().state === "running" || busyAction() !== null}
-                                        on:void-click={() =>
+                                        ref={listen("void-click", () =>
                                           void runAction(`Restore ${s.name}`, () => api.restoreVMSnapshot(vm().id, s.name))
-                                        }
+                                        )}
                                       >
                                         Restore
                                       </void-button>
                                       <void-button
                                         size="sm"
                                         disabled={busyAction() !== null}
-                                        on:void-click={() =>
+                                        ref={listen("void-click", () =>
                                           void runAction(`Delete ${s.name}`, () => api.deleteVMSnapshot(vm().id, s.name))
-                                        }
+                                        )}
                                       >
                                         Delete
                                       </void-button>
@@ -780,7 +780,7 @@ export function ClusterVMs() {
                   size="sm"
                   variant="filled"
                   disabled={readOnly() || busyAction() !== null}
-                  on:void-click={() => setShowCreateDrive((v) => !v)}
+                  ref={listen("void-click", () => setShowCreateDrive((v) => !v))}
                 >
                   {showCreateDrive() ? "Close form" : "New drive"}
                 </void-button>
@@ -889,7 +889,7 @@ export function ClusterVMs() {
                               <void-button
                                 size="sm"
                                 disabled={!attachTargets()[d.id] || busyAction() !== null}
-                                on:void-click={() =>
+                                ref={listen("void-click", () =>
                                   void runAction(`Attach ${d.name}`, async () => {
                                     const ro = attachReadOnly()[d.id] ?? driveAttachments(d).some((a) => !a.read_only);
                                     await api.attachDrive(d.id, attachTargets()[d.id], ro);
@@ -897,7 +897,7 @@ export function ClusterVMs() {
                                     const { [d.id]: _, ...rest } = attachReadOnly();
                                     setAttachReadOnly(rest);
                                   })
-                                }
+                                )}
                               >
                                 Attach
                               </void-button>
@@ -906,9 +906,9 @@ export function ClusterVMs() {
                                   <void-button
                                     size="sm"
                                     disabled={busyAction() !== null}
-                                    on:void-click={() =>
+                                    ref={listen("void-click", () =>
                                       void runAction(`Detach ${d.name} from ${attachedVMName(a.vm_id)}`, () => api.detachDrive(d.id, a.vm_id))
-                                    }
+                                    )}
                                   >
                                     {driveAttachments(d).length > 1 ? `Detach ${attachedVMName(a.vm_id)}` : "Detach"}
                                   </void-button>
@@ -920,10 +920,10 @@ export function ClusterVMs() {
                                   <void-button
                                     size="sm"
                                     disabled={busyAction() !== null}
-                                    on:void-click={() => {
+                                    ref={listen("void-click", () => {
                                       setCloneSource(d.id);
                                       setCloneName(`${d.name}-clone`);
-                                    }}
+                                    })}
                                   >
                                     Clone
                                   </void-button>
@@ -938,7 +938,7 @@ export function ClusterVMs() {
                                   size="sm"
                                   variant="filled"
                                   disabled={!cloneName().trim() || busyAction() !== null}
-                                  on:void-click={() =>
+                                  ref={listen("void-click", () =>
                                     void runAction(`Clone ${d.name}`, async () => {
                                       await api.cloneDrive({
                                         source_volume_ref: d.id,
@@ -946,7 +946,7 @@ export function ClusterVMs() {
                                       });
                                       setCloneSource(null);
                                     })
-                                  }
+                                  )}
                                 >
                                   Save clone
                                 </void-button>
@@ -954,7 +954,7 @@ export function ClusterVMs() {
                               <void-button
                                 size="sm"
                                 disabled={driveAttachments(d).length > 0 || busyAction() !== null}
-                                on:void-click={() => void runAction(`Delete ${d.name}`, () => api.deleteDrive(d.id))}
+                                ref={listen("void-click", () => void runAction(`Delete ${d.name}`, () => api.deleteDrive(d.id)))}
                               >
                                 Delete
                               </void-button>
@@ -1021,7 +1021,7 @@ export function ClusterVMs() {
                                 <void-button
                                   size="sm"
                                   disabled={busyAction() !== null}
-                                  on:void-click={() => void runAction(`Mount ${m.name}`, () => api.nfsMount(m.name))}
+                                  ref={listen("void-click", () => void runAction(`Mount ${m.name}`, () => api.nfsMount(m.name)))}
                                 >
                                   Mount
                                 </void-button>
@@ -1030,9 +1030,9 @@ export function ClusterVMs() {
                               <void-button
                                 size="sm"
                                 disabled={busyAction() !== null}
-                                on:void-click={() =>
+                                ref={listen("void-click", () =>
                                   void runAction(`Unmount ${m.name}`, () => api.nfsUnmount(m.name))
-                                }
+                                )}
                               >
                                 Unmount
                               </void-button>
@@ -1051,9 +1051,9 @@ export function ClusterVMs() {
 
       <Show when={consoleVM()}>
         {(vm) => (
-          <Suspense>
+          <Loading>
             <VMConsoleModal vm={vm()} onClose={() => setConsoleVM(null)} />
-          </Suspense>
+          </Loading>
         )}
       </Show>
     </>

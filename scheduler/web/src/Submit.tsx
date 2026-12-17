@@ -1,8 +1,8 @@
-import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { api, ApiError, type DryRun, type EngineInfo, type EngineStateResolved, type EngineStateView } from "./api";
 import { queue, refresh, seq, toast } from "./store";
 import { apiHref } from "./machine";
-import { Config, PageHead, Panel } from "./ui";
+import { Config, PageHead, Panel, listen } from "./ui";
 
 const example = `{
  "owner": "your-name",
@@ -76,8 +76,10 @@ export function Submit() {
   const [tool, setTool] = createSignal("");
   // the resources tools require, from the job format
   const [needs, setNeeds] = createSignal<{ tool: string; requires: string[] }[]>([]);
-  createEffect(() => {
-    if (queue()?.resources?.length && needs().length === 0)
+  createEffect(
+    () => !!queue()?.resources?.length && needs().length === 0,
+    (need) => {
+    if (need)
       api.format().then((f) => {
         const t = (f.tools ?? {}) as Record<string, { requires?: string[] }>;
         setNeeds(
@@ -87,20 +89,26 @@ export function Submit() {
             .map((k) => ({ tool: k, requires: t[k].requires! })),
         );
       }, () => undefined);
-  });
-  createEffect(() => {
-    if (queue()?.engines?.length && engines().length === 0)
-      api.format().then((f) => {
-        setEngines(f.engines ?? []);
-        setTool(Object.keys(f.tools ?? {}).sort()[0] ?? "");
-      }, () => undefined);
-  });
+    },
+  );
+  createEffect(
+    () => !!queue()?.engines?.length && engines().length === 0,
+    (need) => {
+      if (need)
+        api.format().then((f) => {
+          setEngines(f.engines ?? []);
+          setTool(Object.keys(f.tools ?? {}).sort()[0] ?? "");
+        }, () => undefined);
+    },
+  );
   // the kinds a job may name for its time in the Usage report (usage.kinds, plus other and verify)
   const [kinds, setKinds] = createSignal<string[]>([]);
-  createEffect(() => {
-    if (kinds().length === 0)
-      api.format().then((f) => setKinds(f.kinds ?? []), () => undefined);
-  });
+  createEffect(
+    () => kinds().length === 0,
+    (need) => {
+      if (need) api.format().then((f) => setKinds(f.kinds ?? []), () => undefined);
+    },
+  );
   const [doc, setDoc] = createSignal("");
   // the document's own "kind", read when it parses: the select shows it and edits it
   const docKind = () => {
@@ -160,10 +168,12 @@ export function Submit() {
   };
   // the variables of each kind of expression, from the job format
   const [exprVars, setExprVars] = createSignal<Record<string, { name: string; doc: string }[]>>({});
-  createEffect(() => {
-    if (Object.keys(exprVars()).length === 0)
-      api.format().then((f) => setExprVars(f.expressions ?? {}), () => undefined);
-  });
+  createEffect(
+    () => Object.keys(exprVars()).length === 0,
+    (need) => {
+      if (need) api.format().then((f) => setExprVars(f.expressions ?? {}), () => undefined);
+    },
+  );
   const setDocKind = (kind: string) => {
     try {
       const v = JSON.parse(doc());
@@ -176,11 +186,9 @@ export function Submit() {
   };
   // the engine states a job may name, and the one the document names now with what it would get
   const [engineStates, setEngineStates] = createSignal<EngineStateView[]>([]);
-  createEffect(
-    on(seq, () => {
-      api.engineStates(500, 0).then((r) => setEngineStates(r.states), () => undefined);
-    }),
-  );
+  createEffect(seq, () => {
+    api.engineStates(500, 0).then((r) => setEngineStates(r.states), () => undefined);
+  });
   const docServer = (): Record<string, unknown> | null => {
     try {
       const v = JSON.parse(doc())?.server;
@@ -213,9 +221,9 @@ export function Submit() {
   };
   const [resolved, setResolved] = createSignal<EngineStateResolved | null>(null);
   const [resolveNote, setResolveNote] = createSignal("");
-  createEffect(() => {
-    const name = docEngineState();
-    const overrides = JSON.stringify(docOverrides());
+  createEffect(
+    () => [docEngineState(), JSON.stringify(docOverrides())] as const,
+    ([name, overrides]) => {
     if (!name) {
       setResolved(null);
       setResolveNote("");
@@ -233,8 +241,9 @@ export function Submit() {
         },
       );
     }, 250);
-    onCleanup(() => clearTimeout(timer));
-  });
+    return () => clearTimeout(timer);
+    },
+  );
   const [problems, setProblems] = createSignal<string[]>([]);
   const [ok, setOk] = createSignal("");
   const [dry, setDry] = createSignal<DryRun | null>(null);
@@ -280,7 +289,7 @@ export function Submit() {
     <pre class="ls-code" tabindex="0" role="region" aria-label="Text; scrolls">
       <For each={p.text.split("\n").filter((l) => l !== "")}>
         {(l) => (
-          <span class="ls-line" classList={{ "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }}>
+          <span class={["ls-line", { "ls-add": l.startsWith("+"), "ls-del": l.startsWith("-") }]}>
             <span class="ls-sign">{l[0]}</span>
             <span class="ls-lineno">{l.slice(1, l.indexOf(":"))}</span>
             {l.slice(l.indexOf(":") + 1) + "\n"}
@@ -351,7 +360,7 @@ export function Submit() {
                   {(e.extra_mounts?.length ?? 0) > 0 ? `, with ${e.extra_mounts!.map((m) => m.target).join(", ")}` : ""}; it must exist)
                 </Show>
                 , and optionally <span class="ls-mono">"memory_gib"</span>. Gufo is stopped while that job runs and started again afterwards.{" "}
-                <void-button data-action="engine-example" attr:data-engine={e.name} size="sm" on:void-click={() => setDoc(engineExampleFor(e, tool() || undefined))}>
+                <void-button data-action="engine-example" data-engine={e.name} size="sm" ref={listen("void-click", () => setDoc(engineExampleFor(e, tool() || undefined)))}>
                   Use an example for {e.name}
                 </void-button>
               </p>
@@ -364,7 +373,7 @@ export function Submit() {
             value={doc()}
             class="ls-mono"
             aria-label="Job document"
-            on:void-input={(e: CustomEvent<{ value: string }>) => setDoc(e.detail.value)}
+            ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setDoc(e.detail.value))}
           />
           <Show when={kinds().length > 0}>
             <label class="ls-usage-date ls-kind-field" data-field="kind-field">
@@ -373,7 +382,7 @@ export function Submit() {
                 data-field="kind-select"
                 aria-label="Kind of the job"
                 disabled={!docParses()}
-                on:change={(e) => setDocKind(e.currentTarget.value)}
+                onChange={(e) => setDocKind(e.currentTarget.value)}
               >
                 <option value="" selected={docKind() === ""}>
                   none: each tool's own kind
@@ -403,7 +412,7 @@ export function Submit() {
               placeholder="fetch-model, build-image"
               disabled={!docParses()}
               value={docStartAfter()}
-              on:change={(e) => setDocStartAfter(e.currentTarget.value)}
+              onChange={(e) => setDocStartAfter(e.currentTarget.value)}
             />
             <span class="ls-muted ls-small">
               Job ids, separated by commas. The job runs only after every one is done; if one fails or is cancelled, this job is cancelled (dependency_failed).
@@ -419,7 +428,7 @@ export function Submit() {
               placeholder="machine.memory_available_gib > 20.0 && peers['name'].up"
               disabled={!docParses()}
               value={docStartWhen()}
-              on:change={(e) => setDocStartWhen(e.currentTarget.value)}
+              onChange={(e) => setDocStartWhen(e.currentTarget.value)}
             />
             <span class="ls-muted ls-small">
               A CEL expression the queue checks each time it chooses the next job: the job is passed over until it is true. Its variables:{" "}
@@ -437,7 +446,7 @@ export function Submit() {
           <Show when={engineStates().length > 0}>
             <label class="ls-usage-date ls-kind-field" data-field="engine-state-field">
               <span class="ls-label">Engine state (optional)</span>
-              <select data-field="engine-state-select" aria-label="Engine state of the job" disabled={!docParses() && doc().trim() !== ""} on:change={(e) => setDocEngineState(e.currentTarget.value)}>
+              <select data-field="engine-state-select" aria-label="Engine state of the job" disabled={!docParses() && doc().trim() !== ""} onChange={(e) => setDocEngineState(e.currentTarget.value)}>
                 <option value="" selected={docEngineState() === ""}>
                   none: the server block as written
                 </option>
@@ -458,13 +467,13 @@ export function Submit() {
             </label>
           </Show>
           <div class="ls-row">
-            <void-button data-action="validate" disabled={busy() || !doc().trim()} on:void-click={validate}>
+            <void-button data-action="validate" disabled={busy() || !doc().trim()} ref={listen("void-click", validate)}>
               Validate
             </void-button>
-            <void-button data-action="dry-run" disabled={busy() || !doc().trim()} on:void-click={dryRun}>
+            <void-button data-action="dry-run" disabled={busy() || !doc().trim()} ref={listen("void-click", dryRun)}>
               Dry run
             </void-button>
-            <void-button data-action="submit" variant="filled" color="info" disabled={busy() || !doc().trim()} on:void-click={submit}>
+            <void-button data-action="submit" variant="filled" color="info" disabled={busy() || !doc().trim()} ref={listen("void-click", submit)}>
               Submit
             </void-button>
             <Show when={busy()}>

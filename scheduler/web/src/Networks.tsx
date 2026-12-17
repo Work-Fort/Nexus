@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createSignal, onSettled } from "solid-js";
 import {
   ApiError,
   api,
@@ -8,7 +8,7 @@ import {
 } from "./api";
 import { markSaved } from "./busy";
 import { readOnly } from "./store";
-import { Empty, Icons, PageHead, Panel } from "./ui";
+import { Empty, Icons, PageHead, Panel, listen } from "./ui";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
@@ -65,10 +65,10 @@ export function Networks() {
     }
   };
 
-  onMount(() => {
+  onSettled(() => {
     void load();
     const t = setInterval(() => void load(), 5000);
-    onCleanup(() => clearInterval(t));
+    return () => clearInterval(t);
   });
 
   const runAction = async (label: string, fn: () => Promise<unknown>) => {
@@ -131,7 +131,7 @@ export function Networks() {
             size="sm"
             variant="filled"
             disabled={readOnly() || busy() !== null}
-            on:void-click={() => setShowCreate((v) => !v)}
+            ref={listen("void-click", () => setShowCreate((v) => !v))}
           >
             {showCreate() ? "Close form" : "New network"}
           </void-button>
@@ -140,7 +140,7 @@ export function Networks() {
             data-action="reset-network"
             size="sm"
             disabled={readOnly() || busy() !== null}
-            on:void-click={() => void runAction("Reset default bridge", () => api.resetNetwork())}
+            ref={listen("void-click", () => void runAction("Reset default bridge", () => api.resetNetwork()))}
           >
             Reset default bridge
           </void-button>
@@ -251,7 +251,7 @@ export function Networks() {
                 <void-switch
                   checked={newVPNExpose()}
                   color="info"
-                  on:void-change={(e: CustomEvent<{ checked: boolean }>) => setNewVPNExpose(e.detail.checked)}
+                  ref={listen("void-change", (e: CustomEvent<{ checked: boolean }>) => setNewVPNExpose(e.detail.checked))}
                 >
                   Expose over VPN
                 </void-switch>
@@ -313,13 +313,13 @@ export function Networks() {
                         <td class="ls-num">{n.firewall_rules?.length ?? 0}</td>
                         <td class="ls-write">
                           <div class="ls-actions-inline">
-                            <void-button size="sm" on:void-click={() => openPolicyEditor(n)}>
+                            <void-button size="sm" ref={listen("void-click", () => openPolicyEditor(n))}>
                               Policy
                             </void-button>
                             <void-button
                               size="sm"
                               disabled={busy() !== null}
-                              on:void-click={() => void runAction(`Delete ${n.name}`, () => api.deleteNetwork(n.id))}
+                              ref={listen("void-click", () => void runAction(`Delete ${n.name}`, () => api.deleteNetwork(n.id)))}
                             >
                               Delete
                             </void-button>
@@ -341,7 +341,7 @@ export function Networks() {
               title={`Firewall Policy · ${net().name}`}
               meta={<span class="ls-mono">{net().cidr}</span>}
               actions={
-                <void-button size="sm" on:void-click={() => setEditingID(null)}>
+                <void-button size="sm" ref={listen("void-click", () => setEditingID(null))}>
                   Close
                 </void-button>
               }
@@ -360,7 +360,7 @@ export function Networks() {
                     <void-switch
                       checked={editVPNExpose()}
                       color="info"
-                      on:void-change={(e: CustomEvent<{ checked: boolean }>) => setEditVPNExpose(e.detail.checked)}
+                      ref={listen("void-change", (e: CustomEvent<{ checked: boolean }>) => setEditVPNExpose(e.detail.checked))}
                     >
                       Expose over VPN
                     </void-switch>
@@ -402,10 +402,10 @@ export function Networks() {
                               <td>
                                 <void-button
                                   size="sm"
-                                  on:void-click={() => {
+                                  ref={listen("void-click", () => {
                                     setEditRules(editRules().filter((_, i) => i !== idx()));
                                     setRulesChanged(true);
-                                  }}
+                                  })}
                                 >
                                   Remove
                                 </void-button>
@@ -472,14 +472,14 @@ export function Networks() {
                     <input type="text" placeholder="Optional note" value={ruleDesc()} onInput={(e) => setRuleDesc(e.currentTarget.value)} />
                   </label>
                   <div class="ls-actions-inline">
-                    <void-button size="sm" on:void-click={addDraftRule}>
+                    <void-button size="sm" ref={listen("void-click", addDraftRule)}>
                       Add rule
                     </void-button>
                     <void-button
                       size="sm"
                       variant="filled"
                       disabled={busy() !== null}
-                      on:void-click={() =>
+                      ref={listen("void-click", () =>
                         void runAction(`Save policy for ${net().name}`, async () => {
                           await api.updateNetworkPolicy(net().id, {
                             isolation: editIsolation(),
@@ -489,7 +489,7 @@ export function Networks() {
                           setRulesChanged(false);
                           markSaved(settingsForm); // not a rule that is typed but not added
                         })
-                      }
+                      )}
                     >
                       Save policy
                     </void-button>

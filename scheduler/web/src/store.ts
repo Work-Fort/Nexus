@@ -1,5 +1,4 @@
-import { createSignal } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createSignal, createStore, reconcile } from "solid-js";
 import { duration, unitWord } from "./format";
 import { api, ApiError, type JobSummary, type PeerList, type QueueEntry, type QueueState } from "./api";
 import { viewing } from "./machine";
@@ -253,8 +252,10 @@ export async function refresh() {
   const [o, f] = await Promise.all([ordered, done]);
   if (q.seq >= newestLists) {
     newestLists = q.seq;
-    setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
-    setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));
+    setLists((l) => {
+      reconcile(o.jobs ?? [], "id")(l.order);
+      reconcile(f.jobs ?? [], "id")(l.finished);
+    });
     setHistoryTotal(f.total ?? (f.jobs ?? []).length);
     setListsReady(true);
   }

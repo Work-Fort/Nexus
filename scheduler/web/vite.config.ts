@@ -1,5 +1,5 @@
 import { defineConfig } from "vite";
-import solid from "vite-plugin-solid";
+import solid from "@solidjs/vite-plugin";
 import { federation } from "@module-federation/vite";
 
 // The page is served by the daemon under /ui/ (standalone) and as a Module Federation remote
@@ -21,11 +21,9 @@ export default defineConfig(({ mode }) => ({
       exposes: {
         "./index": "./src/remote.tsx",
       },
+      // Solid is never shared: each remote bundles its own runtime, so the host's Solid
+      // version cannot break this page (and this page's cannot break the host).
       shared: {
-        "solid-js": {
-          singleton: true,
-          requiredVersion: "^1.9.0",
-        },
         "@voidable/ui": {
           singleton: true,
           requiredVersion: "^0.23.0",

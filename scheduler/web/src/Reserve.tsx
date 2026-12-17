@@ -1,4 +1,5 @@
 import { Show, createSignal } from "solid-js";
+import { listen } from "./ui";
 import { api } from "./api";
 import { clock } from "./format";
 import { act, now, queue, toast } from "./store";
@@ -29,9 +30,9 @@ export function ReserveButton() {
       <void-button
         data-action="reserve"
         size="sm"
-        aria-expanded={reserveOpen()}
+        aria-expanded={reserveOpen() ? "true" : "false"}
         title="Keep the main lane for one owner for a while"
-        on:void-click={() => setReserveOpen(!reserveOpen())}
+        ref={listen("void-click", () => setReserveOpen(!reserveOpen()))}
       >
         Reserve the main lane
       </void-button>
@@ -77,7 +78,7 @@ export function ReserveForm() {
             data-field="reserve-owner"
             placeholder="the owner of the jobs that may run"
             value={owner()}
-            on:void-input={(e: CustomEvent<{ value: string }>) => setOwner(e.detail.value)}
+            ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setOwner(e.detail.value))}
           />
         </div>
         <div class="ls-reserve-field">
@@ -89,9 +90,9 @@ export function ReserveForm() {
             max={1440}
             step={1}
             value={minutes()}
-            on:void-change={(e: CustomEvent<{ value: number | null }>) => {
+            ref={listen("void-change", (e: CustomEvent<{ value: number | null }>) => {
               if (e.detail.value !== null) setMinutes(Math.round(Number(e.detail.value)));
-            }}
+            })}
           />
         </div>
         <div class="ls-reserve-field">
@@ -103,9 +104,9 @@ export function ReserveForm() {
             max={120}
             step={1}
             value={grace()}
-            on:void-change={(e: CustomEvent<{ value: number | null }>) => {
+            ref={listen("void-change", (e: CustomEvent<{ value: number | null }>) => {
               if (e.detail.value !== null) setGrace(Math.round(Number(e.detail.value)));
-            }}
+            })}
           />
         </div>
         <div class="ls-reserve-field ls-wide">
@@ -115,7 +116,7 @@ export function ReserveForm() {
             data-field="reserve-note"
             placeholder="optional, shown with the reservation"
             value={note()}
-            on:void-input={(e: CustomEvent<{ value: string }>) => setNote(e.detail.value)}
+            ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setNote(e.detail.value))}
           />
         </div>
         <label class="ls-inline ls-reserve-hold ls-wide">
@@ -123,16 +124,16 @@ export function ReserveForm() {
             checked={hold()}
             aria-label="Hold the background lane too"
             data-field="reserve-hold"
-            on:void-change={(e: CustomEvent<{ checked: boolean }>) => setHold(e.detail.checked)}
+            ref={listen("void-change", (e: CustomEvent<{ checked: boolean }>) => setHold(e.detail.checked))}
           />
           <span class="ls-small">Hold the background lane too</span>
         </label>
         <div class="ls-row ls-wide">
           <span class="ls-grow" />
-          <void-button data-action="reserve-close" size="sm" on:void-click={() => setReserveOpen(false)}>
+          <void-button data-action="reserve-close" size="sm" ref={listen("void-click", () => setReserveOpen(false))}>
             Close
           </void-button>
-          <void-button data-action="reserve-submit" size="sm" variant="filled" color="info" on:void-click={() => void submit()}>
+          <void-button data-action="reserve-submit" size="sm" variant="filled" color="info" ref={listen("void-click", () => void submit())}>
             Reserve
           </void-button>
         </div>
@@ -184,12 +185,12 @@ export function ReservationBanner() {
                 </p>
               </Show>
             </div>
-            <void-button data-action="cancel-reservation" size="sm" color="error" on:void-click={() => setConfirming(true)}>
+            <void-button data-action="cancel-reservation" size="sm" color="error" ref={listen("void-click", () => setConfirming(true))}>
               Cancel reservation
             </void-button>
             {/* A new dialog for every opening: void-dialog keeps its content only until it is first closed. */}
             <Show when={confirming()}>
-              <void-dialog open size="sm" on:void-close={() => setConfirming(false)}>
+              <void-dialog open size="sm" ref={listen("void-close", () => setConfirming(false))}>
                 <void-dialog-title>Cancel the reservation</void-dialog-title>
                 <void-dialog-body>
                   <div class="ls-stack">
@@ -199,7 +200,7 @@ export function ReservationBanner() {
                   </div>
                 </void-dialog-body>
                 <void-dialog-actions>
-                  <void-button data-action="keep-reservation" size="sm" on:void-click={() => setConfirming(false)}>
+                  <void-button data-action="keep-reservation" size="sm" ref={listen("void-click", () => setConfirming(false))}>
                     Keep it
                   </void-button>
                   <void-button
@@ -207,11 +208,11 @@ export function ReservationBanner() {
                     size="sm"
                     variant="filled"
                     color="error"
-                    on:void-click={async () => {
+                    ref={listen("void-click", async () => {
                       const who = r().owner; // read before the banner goes: the accessor is stale after that
                       setConfirming(false);
                       if (await act("Cancel the reservation", api.unreserve)) toast(`Reservation for ${who} cancelled`, "success");
-                    }}
+                    })}
                   >
                     Cancel reservation
                   </void-button>

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { api, ApiError, type BuildSpec, type ClusterRun, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type PlacedBy, type PlaceSpec, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { memberJobHref } from "./machine";
@@ -6,7 +6,7 @@ import { ClusterJobHolds } from "./Main";
 import { JobOutputs } from "./Outputs";
 import { act, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, copiedWords, moveVerb, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
-import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText } from "./ui";
+import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText, listen } from "./ui";
 
 // Diff shows the changed lines of the unit, added lines and removed lines in their colours.
 // Unit shows a systemd unit with light colouring: comments, [sections], keys.
@@ -48,7 +48,7 @@ function Copy(props: { text: () => string; what: string }) {
       size="sm"
       aria-label={`Copy ${props.what}`}
       title={`Copy ${props.what}`}
-      on:void-click={async () => toast((await copyText(props.text())) ? `Copied ${props.what}` : "Copying is not allowed here; select the text instead", "info")}
+      ref={listen("void-click", async () => toast((await copyText(props.text())) ? `Copied ${props.what}` : "Copying is not allowed here; select the text instead", "info"))}
     >
       <Icons.copy />
       Copy
@@ -92,20 +92,23 @@ export function JobView(props: { id: string }) {
 
   // Reload the job whenever the queue changes; render its variant once per job.
   createEffect(
-    on([() => props.id, seq], async ([id]) => {
-      try {
-        const j = await api.job(id);
-        if (id === props.id) setJob(j);
-        setMissing("");
-      } catch (e) {
-        setMissing((e as ApiError).message);
-      }
-    }),
+    () => [props.id, seq()] as const,
+    ([id]) => {
+      void (async () => {
+        try {
+          const j = await api.job(id);
+          if (id === props.id) setJob(j);
+          setMissing("");
+        } catch (e) {
+          setMissing((e as ApiError).message);
+        }
+      })();
+    },
   );
   createEffect(
-    on(
-      () => props.id,
-      async (id) => {
+    () => props.id,
+    (id) => {
+      void (async () => {
         setJob(null);
         setRendered(null);
         setRenderNote("");
@@ -114,8 +117,8 @@ export function JobView(props: { id: string }) {
         } catch (e) {
           setRenderNote((e as ApiError).message);
         }
-      },
-    ),
+      })();
+    },
   );
 
   // a job that runs on an engine (a server other than Gufo): its name, from the record once it ran
@@ -133,10 +136,11 @@ export function JobView(props: { id: string }) {
   const engineState = () => job()?.spec.engine_state as EngineStateRef | undefined;
   const [currentStates, setCurrentStates] = createSignal<EngineStateView[] | null>(null);
   createEffect(
-    on([() => engineState()?.name, seq], ([name]) => {
-      if (!name) return setCurrentStates(null);
+    () => [engineState()?.name, seq()] as const,
+    ([name]) => {
+      if (!name) return void setCurrentStates(null);
       api.engineStates(500, 0).then((r) => setCurrentStates(r.states), () => undefined);
-    }),
+    },
   );
   const stateNote = () => {
     const ref = engineState();
@@ -193,7 +197,7 @@ export function JobView(props: { id: string }) {
     <>
       <Show when={missing()}>
         <PageHead crumb="Queue / Job" title={<span class="ls-mono">{props.id}</span>}>
-          <void-button data-action="back-to-the-queue" size="sm" on:void-click={() => (location.hash = "#/")}>
+          <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => (location.hash = "#/"))}>
             Back to the queue
           </void-button>
         </PageHead>
@@ -233,14 +237,14 @@ export function JobView(props: { id: string }) {
                 </span>
               }
             >
-              <void-button data-action="back-to-the-queue" size="sm" on:void-click={() => (location.hash = "#/")}>
+              <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => (location.hash = "#/"))}>
                 Back to the queue
               </void-button>
               <Show when={!j().run.worker && !(j().spec as { lease?: unknown }).lease}>
                 <PauseControls job={j().id} />
               </Show>
               <Show when={active()}>
-                <void-button data-action="cancel" size="sm" color="error" on:void-click={() => act("Cancel", () => api.cancel(j().id))}>
+                <void-button data-action="cancel" size="sm" color="error" ref={listen("void-click", () => act("Cancel", () => api.cancel(j().id)))}>
                   Cancel
                 </void-button>
               </Show>
@@ -249,13 +253,13 @@ export function JobView(props: { id: string }) {
                   data-action="requeue"
                   size="sm"
                   variant="filled"
-                  on:void-click={async () => {
+                  ref={listen("void-click", async () => {
                     const next = await act("Requeue", () => api.requeue(j().id));
                     if (next) {
                       toast(`Queued ${next.id} (attempt ${next.attempt})`, "success");
                       location.hash = "#/job/" + encodeURIComponent(next.id);
                     }
-                  }}
+                  })}
                 >
                   Requeue
                 </void-button>
@@ -638,7 +642,7 @@ export function JobView(props: { id: string }) {
                 <Show when={j().run.engine_stop}>
                   <dt>Engine stop</dt>
                   <dd class="ls-small" data-field="engine-stop" data-how={j().run.engine_stop}>
-                    <span classList={{ "ls-error": j().run.engine_stop === "failed" }}>{engineStopWords(j().run.engine_stop)}</span>
+                    <span class={{ "ls-error": j().run.engine_stop === "failed" }}>{engineStopWords(j().run.engine_stop)}</span>
                     <Show when={j().run.engine_container}>
                       <div>
                         container <span class="ls-mono ls-break">{j().run.engine_container}</span>
@@ -943,7 +947,7 @@ export function JobView(props: { id: string }) {
                           <tr data-move={m.unit} data-direction={m.direction} data-skipped={m.skipped ? "true" : "false"} data-copied={m.copied_bytes ?? ""}>
                             <td data-label="Model" class="ls-mono ls-break">{m.unit}</td>
                             <td data-label="Move" class="ls-small" title={m.skipped}>
-                              <span classList={{ "ls-low": !!m.skipped }}>{m.skipped ? "not moved" : moveVerb(m)}</span>
+                              <span class={{ "ls-low": !!m.skipped }}>{m.skipped ? "not moved" : moveVerb(m)}</span>
                               <Show when={m.skipped}>
                                 <div class="ls-muted" data-field="move-skipped">{m.skipped}</div>
                               </Show>
@@ -1157,7 +1161,7 @@ export function JobView(props: { id: string }) {
                           {(row) => (
                             <tr>
                               <td class="ls-mono">{row.name}</td>
-                              <For each={spanColumns()}>{(c) => <td class="ls-num" classList={{ "ls-right": true, "ls-mono": !isNumber(row.data[c]) }}>{row.data[c] ?? ""}</td>}</For>
+                              <For each={spanColumns()}>{(c) => <td class={["ls-num", { "ls-right": true, "ls-mono": !isNumber(row.data[c]) }]}>{row.data[c] ?? ""}</td>}</For>
                             </tr>
                           )}
                         </For>
