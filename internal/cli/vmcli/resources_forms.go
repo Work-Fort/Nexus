@@ -203,7 +203,7 @@ func newVMExportCmd(rt *Runtime) *cobra.Command {
 				return fmt.Errorf("create output file: %w", err)
 			}
 			defer f.Close()
-			if err := rt.client().ExportVM(cmd.Context(), args[0], includeDevices, f); err != nil {
+			if err := rt.longClient().ExportVM(cmd.Context(), args[0], includeDevices, f); err != nil {
 				_ = os.Remove(outputFile)
 				return err
 			}
@@ -229,7 +229,7 @@ func newVMImportCmd(rt *Runtime) *cobra.Command {
 				return fmt.Errorf("open archive: %w", err)
 			}
 			defer f.Close()
-			result, err := rt.client().ImportVM(cmd.Context(), f, strictDevices)
+			result, err := rt.longClient().ImportVM(cmd.Context(), f, strictDevices)
 			if err != nil {
 				return err
 			}
