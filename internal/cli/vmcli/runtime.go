@@ -26,23 +26,52 @@ type Runtime struct {
 	TLS *tls.Config
 }
 
+// defaultClientTimeout bounds ordinary VM API requests when --vm-timeout is
+// not given. It matches client.New's default.
+const defaultClientTimeout = 60 * time.Second
+
+// client returns an API client for ordinary requests: --vm-timeout when set,
+// otherwise defaultClientTimeout.
 func (rt *Runtime) client() *client.Client {
 	if rt.ClientFn != nil {
 		return rt.ClientFn()
 	}
-	addr := rt.Addr
-	if addr == "" {
-		addr = "http://127.0.0.1:8377"
+	return rt.newClient(rt.httpClient(false))
+}
+
+// longClient returns an API client for requests that may legitimately run
+// for a long time (image pull and unpack, VM export and import). An explicit
+// --vm-timeout is honoured; otherwise there is no overall deadline and the
+// request is bounded only by the command's context and the transport's dial
+// and TLS handshake timeouts.
+func (rt *Runtime) longClient() *client.Client {
+	if rt.ClientFn != nil {
+		return rt.ClientFn()
 	}
+	return rt.newClient(rt.httpClient(true))
+}
+
+func (rt *Runtime) httpClient(long bool) *http.Client {
 	timeout := rt.Timeout
 	if timeout <= 0 {
-		timeout = 10 * time.Second
+		timeout = defaultClientTimeout
+		if long {
+			timeout = 0
+		}
 	}
 	hc := &http.Client{Timeout: timeout}
 	if rt.TLS != nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = rt.TLS.Clone()
 		hc.Transport = tr
+	}
+	return hc
+}
+
+func (rt *Runtime) newClient(hc *http.Client) *client.Client {
+	addr := rt.Addr
+	if addr == "" {
+		addr = "http://127.0.0.1:8377"
 	}
 	opts := []client.Option{client.WithHTTPClient(hc)}
 	if rt.Token != "" {

@@ -107,3 +107,16 @@ func TestHostDNSFailureIsNotFatal(t *testing.T) {
 		t.Errorf("last call = %q, want unregister", got)
 	}
 }
+
+// A malformed --vm-timeout is an error, not silently ignored.
+func TestInvalidVMTimeout(t *testing.T) {
+	vm, _, err := rootCmd.Find([]string{"vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = vm.PersistentFlags().Set("vm-timeout", "") })
+	err = runRoot(t, "", "vm", "list", "--addr", "http://127.0.0.1:1", "--vm-timeout", "soon")
+	if err == nil || !strings.Contains(err.Error(), "invalid --vm-timeout") {
+		t.Fatalf("got %v", err)
+	}
+}

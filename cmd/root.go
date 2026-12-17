@@ -144,9 +144,11 @@ func init() {
 				}
 			}
 			if vmTimeout != "" {
-				if d, err := time.ParseDuration(vmTimeout); err == nil {
-					vmRT.Timeout = d
+				d, err := time.ParseDuration(vmTimeout)
+				if err != nil {
+					return fmt.Errorf("invalid --vm-timeout %q: %w", vmTimeout, err)
 				}
+				vmRT.Timeout = d
 			}
 			return nil
 		}

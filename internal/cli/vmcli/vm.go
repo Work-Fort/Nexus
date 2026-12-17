@@ -133,7 +133,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 				return err
 			}
 			params.HealthCheck = check
-			vm, err := rt.client().CreateVM(cmd.Context(), params)
+			vm, err := rt.longClient().CreateVM(cmd.Context(), params)
 			if err != nil {
 				return err
 			}
@@ -346,7 +346,7 @@ func newUpdateImageCmd(rt *Runtime) *cobra.Command {
 		Short: "Update a VM's image (requires stopped VM)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vm, err := rt.client().UpdateImage(cmd.Context(), args[0], args[1])
+			vm, err := rt.longClient().UpdateImage(cmd.Context(), args[0], args[1])
 			if err != nil {
 				return err
 			}
