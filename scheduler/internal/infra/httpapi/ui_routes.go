@@ -3,24 +3,35 @@ package httpapi
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"regexp"
 	"strings"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 )
 
-// uiManifest is the answer of /ui/health.
-type uiManifest struct {
-	Name    string   `json:"name"`
-	Label   string   `json:"label"`
-	Route   string   `json:"route"`
-	Display string   `json:"display,omitempty"`
-	WSPaths []string `json:"ws_paths,omitempty"`
-	Version string   `json:"version,omitempty"`
-	UIHash  string   `json:"ui_hash,omitempty"`
-	Status  string   `json:"status"`
+// uiManifest is the answer of /ui/health: a workfort.common.v1.ServiceManifest. version and
+// ui_hash are set only when known.
+func uiManifest(version, uiHash, status string) *commonv1.ServiceManifest {
+	m := &commonv1.ServiceManifest{
+		Name:    "nexus",
+		Label:   "Nexus",
+		Route:   "/nexus",
+		Display: "menu",
+		WsPaths: []string{"/v1/vms/{id}/console"},
+		Status:  proto.String(status),
+	}
+	if version != "" {
+		m.Version = proto.String(version)
+	}
+	if uiHash != "" {
+		m.UiHash = proto.String(uiHash)
+	}
+	return m
 }
 
 const noUI = `<!doctype html><meta charset="utf-8"><title>nexus</title>
@@ -59,21 +70,17 @@ func RegisterUIWithVersion(mux *http.ServeMux, fsys fs.FS, build, version string
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-cache")
-		m := uiManifest{
-			Name:    "nexus",
-			Label:   "Nexus",
-			Route:   "/nexus",
-			Display: "menu",
-			WSPaths: []string{"/v1/vms/{id}/console"},
-			Version: normVersion,
-			UIHash:  uiHash,
-			Status:  "ok",
-		}
+		status, code := "ok", http.StatusOK
 		if !built {
-			m.Status = "unavailable"
-			w.WriteHeader(http.StatusServiceUnavailable)
+			status, code = "unavailable", http.StatusServiceUnavailable
 		}
-		_ = json.NewEncoder(w).Encode(m)
+		body, err := wire.Marshal(uiManifest(normVersion, uiHash, status))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write(append(body, '\n'))
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/ui/", http.StatusFound)
