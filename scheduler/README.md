@@ -650,12 +650,12 @@ host when there is no policy); for any other subscription, or any other route, i
 |---|---|---|
 | `job.submitted` | a job is queued (also a requeue) | `priority`, `lane`, `attempt`, `retry_of` |
 | `job.started` | the job enters `running` (again after a resume) | `attempt`, `lane` |
-| `job.step_finished` | a step ends (not when it is paused or yields) | `step_index`, `step`, `tool`, `outcome`, `exit_code` (null when none), `error`, `skip_when` and `pass_when` (`"true"`, `"false"` or `"error: ..."`, when the step has the gate) |
+| `job.step_finished` | a step ends (not when it is paused or yields) | `step_index`, `step`, `tool`, `outcome`, `exit_code` (absent when none; `0` is sent), `error`, `skip_when` and `pass_when` (`"true"`, `"false"` or `"error: ..."`, when the step has the gate) |
 | `job.artifacts_ready` | once per build job, after its artifacts are kept and before its end state | `commit`, `artifact_bytes`, `artifacts`: `[{name, bytes, sha256, url}]` (`url` is the download, `GET /v1/jobs/{id}/artifacts/content?name=...`) |
 | `job.finished` | the job ends | `state` (`done`, `failed` or `cancelled`), `error`, `error_detail` |
 
-Every event's data also has `job_id`, `owner`, `labels`, `state`, `at` and `links`:
-`{"api": "/v1/jobs/{id}", "web": "/#/job/{id}"}`. The links (and artifact URLs) start with
+Every event's data also has `meta` (`{"source": "nexus", "subject": "<job id>"}`), `job_id`,
+`owner`, `labels`, `state`, `at` and `links`: `{"api": "/v1/jobs/{id}", "web": "/#/job/{id}"}`. The links (and artifact URLs) start with
 the configuration's `public_url` (the base URL people reach the daemon at, for example through a
 proxy); without it they are relative.
 
@@ -667,10 +667,18 @@ webhook-signature: v1,<base64 signature>
 Content-Type: application/json
 
 {"type": "job.finished", "timestamp": "2026-12-16T18:00:00.123Z",
- "data": {"job_id": "j1", "owner": "flow", "labels": {"flow/item": "wi_123"}, "state": "done",
-          "at": "2026-12-16T18:00:00.123Z", "links": {"api": "...", "web": "..."},
-          "error": "", "error_detail": ""}}
+ "data": {"meta": {"source": "nexus", "subject": "j1"}, "job_id": "j1", "owner": "flow",
+          "labels": {"flow/item": "wi_123"}, "state": "done",
+          "at": "2026-12-16T18:00:00.123Z", "links": {"api": "...", "web": "..."}}}
 ```
+
+The data of each event is the matching `workfort.nexus.v1` message of
+[Work-Fort/Proto](https://github.com/Work-Fort/Proto) (`JobSubmitted`, `JobStarted`,
+`JobStepFinished`, `JobArtifactsReady`, `JobFinished`) in snake_case ProtoJSON: fields at their
+zero value (empty strings, `0`, `false`, empty lists) are left out, and the 64-bit sizes
+(`bytes`, `artifact_bytes`) are JSON strings. Go receivers can decode a body with
+`wire.UnmarshalStandardWebhook`. The admin routes answer with `WebhookSubscription` and
+`WebhookDelivery` messages the same way.
 
 The signature is the base64 HMAC-SHA256, keyed with the secret's bytes, of
 `webhook-id.webhook-timestamp.body`; any Standard Webhooks library verifies it.

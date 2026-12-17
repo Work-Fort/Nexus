@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // Job event types pushed to webhook subscribers (Standard Webhooks, see README "Webhooks").
@@ -35,13 +37,16 @@ func ValidJobEventType(t string) bool {
 	return false
 }
 
-// JobEvent is one thing that happened to a job. Data is the event's data object: the common
-// fields (job_id, owner, labels, state, at, links) and the type's own.
+// JobEvent is one thing that happened to a job. Payload is the event's data object: a
+// workfort.nexus.v1 job event message (JobSubmitted, JobStarted, JobStepFinished,
+// JobArtifactsReady or JobFinished) carrying the common fields (meta, job_id, owner, labels,
+// state, at, links) and the type's own.
 type JobEvent struct {
-	Type   string
-	At     time.Time
-	Labels map[string]string
-	Data   map[string]any
+	Type    string
+	At      time.Time
+	Labels  map[string]string
+	JobID   string
+	Payload proto.Message
 }
 
 // JobEventSink takes job events; the webhook dispatcher queues them for its subscribers.

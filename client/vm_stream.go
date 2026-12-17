@@ -31,6 +31,13 @@ type VMEvent struct {
 	ExitCode  *int   `json:"exit_code,omitempty"`
 	Reason    string `json:"reason"` // exited, crashed, idle_timeout, max_duration, stopped_ttl; what the health check found; or for gave_up: health, exits
 	Timestamp string `json:"timestamp"`
+
+	// Sent by daemons that encode events as workfort.nexus.v1.VmEvent; empty
+	// from older ones.
+	RunsAs        string   `json:"runs_as,omitempty"`        // identity the VM runs as
+	State         string   `json:"state,omitempty"`          // the VM's state after the event
+	Tags          []string `json:"tags,omitempty"`           // the VM's tags
+	DrainDeadline string   `json:"drain_deadline,omitempty"` // RFC 3339; set while a stop is draining
 }
 
 // VMEventsFilter narrows an event subscription; empty fields match all.

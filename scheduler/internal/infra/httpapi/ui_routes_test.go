@@ -3,7 +3,6 @@ package httpapi_test
 import (
 	"bytes"
 	"compress/gzip"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 )
@@ -190,16 +192,17 @@ func TestUIHealthVersionAndHash(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-cache" {
 		t.Fatalf("GET /ui/health status=%d cache-control=%q body=%s", resp.StatusCode, resp.Header.Get("Cache-Control"), body)
 	}
-	var manifest struct {
-		Version string `json:"version"`
-		UIHash  string `json:"ui_hash"`
-		Status  string `json:"status"`
-	}
-	if err := json.Unmarshal([]byte(body), &manifest); err != nil {
+	var manifest commonv1.ServiceManifest
+	if err := wire.Unmarshal([]byte(body), &manifest); err != nil {
 		t.Fatalf("decode /ui/health: %v", err)
 	}
-	if manifest.Version != "v0.30.6" || manifest.UIHash != wantHash || manifest.Status != "ok" {
-		t.Fatalf("unexpected /ui/health manifest: %+v (want ui_hash=%q)", manifest, wantHash)
+	if manifest.GetName() != "nexus" || manifest.GetLabel() != "Nexus" || manifest.GetRoute() != "/nexus" || manifest.GetDisplay() != "menu" ||
+		len(manifest.GetWsPaths()) != 1 || manifest.GetWsPaths()[0] != "/v1/vms/{id}/console" ||
+		manifest.GetVersion() != "v0.30.6" || manifest.GetUiHash() != wantHash || manifest.GetStatus() != "ok" {
+		t.Fatalf("unexpected /ui/health manifest: %v (want ui_hash=%q)", &manifest, wantHash)
+	}
+	if again, err := wire.Marshal(&manifest); err != nil || string(again) != strings.TrimSpace(body) {
+		t.Fatalf("/ui/health does not round-trip: %s vs %s (%v)", again, body, err)
 	}
 
 	reResp, _ := get(t, srv, "/ui/remoteEntry.js")
@@ -216,7 +219,17 @@ func TestUIHealthVersionAndHash(t *testing.T) {
 	if uResp.StatusCode != http.StatusServiceUnavailable || uResp.Header.Get("Cache-Control") != "no-cache" {
 		t.Fatalf("unbuilt GET /ui/health status=%d cache-control=%q", uResp.StatusCode, uResp.Header.Get("Cache-Control"))
 	}
-	if !strings.Contains(uBody, `"version":"v0.30.6"`) || strings.Contains(uBody, `"ui_hash"`) {
-		t.Fatalf("unexpected unbuilt /ui/health body: %s", uBody)
+	var unbuilt commonv1.ServiceManifest
+	if err := wire.Unmarshal([]byte(uBody), &unbuilt); err != nil || unbuilt.GetVersion() != "v0.30.6" || unbuilt.UiHash != nil ||
+		unbuilt.GetStatus() != "unavailable" || strings.Contains(uBody, `"ui_hash"`) {
+		t.Fatalf("unexpected unbuilt /ui/health body: %s (%v)", uBody, err)
+	}
+
+	noVersionMux := http.NewServeMux()
+	httpapi.RegisterUI(noVersionMux, fsys, "")
+	noVersionSrv := httptest.NewServer(noVersionMux)
+	defer noVersionSrv.Close()
+	if _, nvBody := get(t, noVersionSrv, "/ui/health"); strings.Contains(nvBody, `"version"`) {
+		t.Fatalf("an empty version is sent: %s", nvBody)
 	}
 }

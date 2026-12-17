@@ -35,16 +35,22 @@ const (
 	GaveUpReasonExits  = "exits"  // the main process kept exiting; see restart_max_tries
 )
 
-// VMEvent is a VM lifecycle event published on GET /v1/vms/events.
+// VMEvent is a VM lifecycle event published on GET /v1/vms/events (as a
+// workfort.nexus.v1.VmEvent).
 type VMEvent struct {
 	Type      string `json:"type"`
 	VMID      string `json:"vm_id"`
 	VMName    string `json:"vm_name"`
 	NodeID    string `json:"node_id"`
 	Owner     string `json:"owner"`
+	RunsAs    string `json:"runs_as,omitempty"`
+	State     string `json:"state,omitempty"` // the VM's state when the event was published
 	ExitCode  *int   `json:"exit_code,omitempty"`
 	Reason    string `json:"reason"`
 	Timestamp string `json:"timestamp"`
+	// DrainDeadline is set while a stop is in progress (see domain.VM).
+	DrainDeadline *time.Time `json:"drain_deadline,omitempty"`
+	Tags          []string   `json:"tags,omitempty"`
 }
 
 // vmEventBufferSize is each subscriber's queue. A subscriber that falls this
@@ -105,14 +111,27 @@ func (s *VMService) vmEvent(typ string, vm *domain.VM, exitCode *int, reason str
 		c := *exitCode
 		code = &c
 	}
+	var drain *time.Time
+	if vm.DrainDeadline != nil {
+		d := vm.DrainDeadline.UTC()
+		drain = &d
+	}
+	var tags []string
+	if len(vm.Tags) > 0 {
+		tags = append([]string(nil), vm.Tags...)
+	}
 	return VMEvent{
-		Type:      typ,
-		VMID:      vm.ID,
-		VMName:    vm.Name,
-		NodeID:    nodeID,
-		Owner:     vm.Owner,
-		ExitCode:  code,
-		Reason:    reason,
-		Timestamp: at.UTC().Format(time.RFC3339),
+		Type:          typ,
+		VMID:          vm.ID,
+		VMName:        vm.Name,
+		NodeID:        nodeID,
+		Owner:         vm.Owner,
+		RunsAs:        vm.RunsAs,
+		State:         string(vm.State),
+		ExitCode:      code,
+		Reason:        reason,
+		Timestamp:     at.UTC().Format(time.RFC3339),
+		DrainDeadline: drain,
+		Tags:          tags,
 	}
 }

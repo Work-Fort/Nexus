@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+
 	"github.com/Work-Fort/Nexus/client"
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -340,13 +343,22 @@ func TestVMEventsEndpoint(t *testing.T) {
 		t.Fatalf("reaped %d, want 2", got)
 	}
 	ev := nextEvent(t, events)
-	var payload app.VMEvent
-	if err := json.Unmarshal([]byte(ev.data), &payload); err != nil {
+	var msg nexusv1.VmEvent
+	if err := wire.Unmarshal([]byte(ev.data), &msg); err != nil {
 		t.Fatal(err)
 	}
-	if ev.name != "reaped" || payload.VMID != bob.ID || payload.Owner != "bob" || payload.Reason != "stopped_ttl" ||
-		payload.NodeID != "node-a" || payload.ExitCode == nil || *payload.ExitCode != 1 {
-		t.Fatalf("filtered event = %s %+v", ev.name, payload)
+	if ev.name != "reaped" || msg.GetType() != "reaped" || msg.GetVmId() != bob.ID || msg.GetVmName() != "bob-vm" || msg.GetOwner() != "bob" ||
+		msg.GetReason() != "stopped_ttl" || msg.GetNodeId() != "node-a" || msg.ExitCode == nil || msg.GetExitCode() != 1 ||
+		msg.GetState() != string(domain.VMStateStopped) || msg.GetTimestamp() == nil || msg.GetDrainDeadline() != nil ||
+		msg.GetMeta().GetSource() != "nexus" || msg.GetMeta().GetSubject() != bob.ID {
+		t.Fatalf("filtered event = %s %v", ev.name, &msg)
+	}
+	if again, err := wire.Marshal(&msg); err != nil || string(again) != ev.data {
+		t.Fatalf("event data is not canonical ProtoJSON: %s vs %s (%v)", again, ev.data, err)
+	}
+	var payload app.VMEvent
+	if err := json.Unmarshal([]byte(ev.data), &payload); err != nil || payload.VMID != bob.ID || payload.ExitCode == nil || *payload.ExitCode != 1 {
+		t.Fatalf("event data as app.VMEvent = %+v (%v)", payload, err)
 	}
 	seen := map[string]bool{}
 	for range 2 {
@@ -504,5 +516,27 @@ func TestVMLogsForwardedToPeer(t *testing.T) {
 	b.appendLog(t, vm.ID, "gamma\n")
 	if ev := nextEvent(t, events); ev.data != "gamma" {
 		t.Fatalf("streamed forwarded event = %+v", ev)
+	}
+}
+
+// VMEventProto carries every field of the event, the optional ones only when set.
+func TestVMEventProto(t *testing.T) {
+	drain := time.Date(2026, 12, 17, 10, 0, 30, 0, time.UTC)
+	code := 0
+	m := httpapi.VMEventProto(app.VMEvent{Type: "exited", VMID: "vm1", VMName: "web", NodeID: "node-a", Owner: "alice",
+		RunsAs: "svc", State: "running", ExitCode: &code, Reason: "exited", Timestamp: "2026-12-17T10:00:00Z",
+		DrainDeadline: &drain, Tags: []string{"x"}})
+	if m.GetMeta().GetSource() != "nexus" || m.GetMeta().GetSubject() != "vm1" || m.GetRunsAs() != "svc" || m.GetState() != "running" ||
+		m.ExitCode == nil || m.GetExitCode() != 0 || !m.GetTimestamp().AsTime().Equal(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)) ||
+		!m.GetDrainDeadline().AsTime().Equal(drain) || len(m.GetTags()) != 1 {
+		t.Fatalf("full event = %v", m)
+	}
+	b, err := wire.Marshal(m)
+	if err != nil || !strings.Contains(string(b), `"exit_code":0`) || !strings.Contains(string(b), `"drain_deadline":"2026-12-17T10:00:30Z"`) {
+		t.Fatalf("encoded = %s (%v)", b, err)
+	}
+	bare, err := wire.Marshal(httpapi.VMEventProto(app.VMEvent{Type: "healthy", VMID: "vm2", Timestamp: "2026-12-17T10:00:00Z"}))
+	if err != nil || strings.Contains(string(bare), "exit_code") || strings.Contains(string(bare), "drain_deadline") || strings.Contains(string(bare), "tags") {
+		t.Fatalf("bare event = %s (%v)", bare, err)
 	}
 }

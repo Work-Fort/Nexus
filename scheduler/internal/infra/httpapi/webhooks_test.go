@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -56,6 +58,7 @@ func (v *verifiedEvents) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var env map[string]any
 	_ = json.Unmarshal(body, &env)
 	env["webhook-id"] = r.Header.Get("webhook-id")
+	env["raw"] = body
 	v.events = append(v.events, env)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -200,13 +203,16 @@ func TestWebhookRoundTripThroughAJob(t *testing.T) {
 			t.Errorf("event %d id %v", i, ev["webhook-id"])
 		}
 	}
-	step, _ := events[2]["data"].(map[string]any)
-	if step["step_index"] != 0.0 || step["tool"] != "fetch" || step["exit_code"] != 0.0 || step["outcome"] != domain.OutcomeOK {
-		t.Errorf("step_finished data: %v", step)
+	var step nexusv1.JobStepFinished
+	if typ, _, err := wire.UnmarshalStandardWebhook(events[2]["raw"].([]byte), &step); err != nil || typ != domain.EventJobStepFinished ||
+		step.GetStepIndex() != 0 || step.GetTool() != "fetch" || step.ExitCode == nil || step.GetExitCode() != 0 || step.GetOutcome() != domain.OutcomeOK ||
+		step.GetMeta().GetSource() != "nexus" || step.GetMeta().GetSubject() != "hooked" {
+		t.Errorf("step_finished data: %s %v %v", typ, &step, err)
 	}
-	fin, _ := events[3]["data"].(map[string]any)
-	if fin["state"] != "done" || fin["error"] != "" {
-		t.Errorf("finished data: %v", fin)
+	var fin nexusv1.JobFinished
+	if typ, _, err := wire.UnmarshalStandardWebhook(events[3]["raw"].([]byte), &fin); err != nil || typ != domain.EventJobFinished ||
+		fin.GetState() != "done" || fin.GetError() != "" || fin.GetLinks().GetApi() != "https://nexus.example/v1/jobs/hooked" {
+		t.Errorf("finished data: %s %v %v", typ, &fin, err)
 	}
 
 	// the labels come back in GET and the list, and select jobs there
@@ -230,6 +236,25 @@ func TestWebhookRoundTripThroughAJob(t *testing.T) {
 	code, out = call(t, srv, "GET", "/v1/admin/webhooks/"+id+"/deliveries", "")
 	if ds, _ := out["deliveries"].([]any); code != 200 || len(ds) != 4 || ds[0].(map[string]any)["status_code"] != 204.0 {
 		t.Errorf("deliveries: %d %v", code, out)
+	}
+	var deliveries struct {
+		Deliveries []json.RawMessage `json:"deliveries"`
+	}
+	_, raw := get(t, srv, "/v1/admin/webhooks/"+id+"/deliveries")
+	if err := json.Unmarshal([]byte(raw), &deliveries); err != nil || len(deliveries.Deliveries) != 4 {
+		t.Fatalf("deliveries: %s %v", raw, err)
+	}
+	for _, b := range deliveries.Deliveries {
+		var d nexusv1.WebhookDelivery
+		if err := wire.Unmarshal(b, &d); err != nil || d.GetStatusCode() != 204 || d.GetAttemptedAt() == nil || !strings.HasPrefix(d.GetWebhookId(), "msg_") || d.GetType() == "" {
+			t.Errorf("delivery %s: %v %v", b, &d, err)
+		}
+	}
+	var sub nexusv1.WebhookSubscription
+	if _, raw := get(t, srv, "/v1/admin/webhooks/"+id); wire.Unmarshal([]byte(raw), &sub) != nil || sub.GetId() != id || sub.GetUrl() != rsrv.URL ||
+		len(sub.GetLabelFilter()) != 1 || sub.GetLabelFilter()[0].GetKey() != "flow/item" || sub.GetLabelFilter()[0].GetValue() != "wi_1" ||
+		!sub.GetLabelFilter()[0].GetHasValue() || sub.GetCreatedAt() == nil {
+		t.Errorf("subscription: %s %v", raw, &sub)
 	}
 	code, out = call(t, srv, "POST", "/v1/admin/webhooks/"+id+"/replay?after="+domain.WebhookEventID(id, 2), "")
 	if code != 202 || out["queued"] != 2.0 {

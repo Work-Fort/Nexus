@@ -3,6 +3,7 @@ module github.com/Work-Fort/Nexus
 go 1.27.0
 
 require (
+	github.com/Work-Fort/Proto v0.6.0
 	github.com/Work-Fort/Scope/go/frontend v0.1.0
 	github.com/charmbracelet/log v0.4.2
 	github.com/containerd/cgroups/v3 v3.1.3

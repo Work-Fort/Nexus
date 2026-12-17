@@ -8,6 +8,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -38,9 +43,20 @@ const eventRetryEvery = 30 * time.Second
 
 func (e *jobEvents) on() bool { return e != nil && e.sink != nil }
 
+// common holds the fields every job event carries.
+type common struct {
+	meta   *commonv1.EventMeta
+	labels map[string]string
+	at     *timestamppb.Timestamp
+	links  *nexusv1.JobLinks
+}
+
+// payload builds an event's data message from the common fields.
+type payload func(job *domain.Job, c common) proto.Message
+
 // emit sends an event of typ for job with the common fields and the type's own. A failure is
 // logged and returned.
-func (e *jobEvents) emit(ctx context.Context, typ string, job *domain.Job, extra map[string]any) error {
+func (e *jobEvents) emit(ctx context.Context, typ string, job *domain.Job, build payload) error {
 	if !e.on() || job == nil {
 		return nil
 	}
@@ -52,18 +68,15 @@ func (e *jobEvents) emit(ctx context.Context, typ string, job *domain.Job, extra
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	data := map[string]any{
-		"job_id": job.ID,
-		"owner":  job.Owner,
-		"labels": labels,
-		"state":  job.State.String(),
-		"at":     at.Format(time.RFC3339Nano),
-		"links":  domain.JobLinks(e.publicURL, job.ID),
+	links := domain.JobLinks(e.publicURL, job.ID)
+	c := common{
+		meta:   &commonv1.EventMeta{Source: "nexus", Subject: job.ID},
+		labels: labels,
+		at:     timestamppb.New(at),
+		links:  &nexusv1.JobLinks{Api: links["api"], Web: links["web"]},
 	}
-	for k, v := range extra {
-		data[k] = v
-	}
-	if err := e.sink.Emit(context.WithoutCancel(ctx), domain.JobEvent{Type: typ, At: at, Labels: labels, Data: data}); err != nil {
+	ev := domain.JobEvent{Type: typ, At: at, Labels: labels, JobID: job.ID, Payload: build(job, c)}
+	if err := e.sink.Emit(context.WithoutCancel(ctx), ev); err != nil {
 		e.log.Warn("job event not queued for webhooks", "job", job.ID, "type", typ, "error", err)
 		return err
 	}
@@ -72,11 +85,11 @@ func (e *jobEvents) emit(ctx context.Context, typ string, job *domain.Job, extra
 
 // lifecycle sends a lifecycle event and records it queued; a failure leaves it owed, for the
 // retry pass.
-func (e *jobEvents) lifecycle(ctx context.Context, bit int, typ string, job *domain.Job, extra map[string]any) error {
+func (e *jobEvents) lifecycle(ctx context.Context, bit int, typ string, job *domain.Job, build payload) error {
 	if !e.on() {
 		return nil
 	}
-	if err := e.emit(ctx, typ, job, extra); err != nil {
+	if err := e.emit(ctx, typ, job, build); err != nil {
 		e.owed.Store(true)
 		return err
 	}
@@ -112,13 +125,13 @@ func (e *jobEvents) reconcile(ctx context.Context, atStart bool) (int, error) {
 		missing, job := o.Missing(), o.Job
 		// send queues one missing event; false: it failed, and the later ones of the job
 		// wait so the receiver gets them in order
-		send := func(bit int, typ string, state domain.JobState, extra func(*domain.Job) map[string]any) bool {
+		send := func(bit int, typ string, state domain.JobState, build payload) bool {
 			if missing&bit == 0 {
 				return true
 			}
 			ev := *job
 			ev.State = state
-			if err := e.lifecycle(ctx, bit, typ, &ev, extra(&ev)); err != nil {
+			if err := e.lifecycle(ctx, bit, typ, &ev, build); err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -127,14 +140,14 @@ func (e *jobEvents) reconcile(ctx context.Context, atStart bool) (int, error) {
 			sent++
 			return true
 		}
-		if !send(domain.JobEventBitStarted, domain.EventJobStarted, domain.JobRunning, startedExtra) {
+		if !send(domain.JobEventBitStarted, domain.EventJobStarted, domain.JobRunning, startedPayload) {
 			continue
 		}
-		if job.Run.Build != nil && !send(domain.JobEventBitArtifacts, domain.EventJobArtifactsReady, domain.JobCollecting, e.artifactsExtra) {
+		if job.Run.Build != nil && !send(domain.JobEventBitArtifacts, domain.EventJobArtifactsReady, domain.JobCollecting, e.artifactsPayload) {
 			continue
 		}
 		if job.State.Terminal() && (atStart || job.FinishedAt != nil) {
-			send(domain.JobEventBitFinished, domain.EventJobFinished, job.State, finishedExtra)
+			send(domain.JobEventBitFinished, domain.EventJobFinished, job.State, finishedPayload)
 		}
 	}
 	if len(owed) == reconcileBatch {
@@ -168,11 +181,12 @@ func (e *jobEvents) retry(ctx context.Context, every time.Duration) {
 }
 
 func (e *jobEvents) submitted(ctx context.Context, job *domain.Job) {
-	extra := map[string]any{"priority": job.Priority, "lane": job.Spec.LaneName(), "attempt": job.Attempt}
-	if job.RetryOf != "" {
-		extra["retry_of"] = job.RetryOf
-	}
-	_ = e.emit(ctx, domain.EventJobSubmitted, job, extra)
+	_ = e.emit(ctx, domain.EventJobSubmitted, job, func(job *domain.Job, c common) proto.Message {
+		return &nexusv1.JobSubmitted{
+			Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
+			Priority: int32(job.Priority), Lane: job.Spec.LaneName(), Attempt: int32(job.Attempt), RetryOf: job.RetryOf,
+		}
+	})
 }
 
 // stateChanged is told every state the job state machine moves a job to. A job that enters
@@ -192,7 +206,7 @@ func (e *jobEvents) stateChanged(ctx context.Context, store domain.JobStore, id 
 	job.State = to
 	switch {
 	case to == domain.JobRunning:
-		_ = e.lifecycle(ctx, domain.JobEventBitStarted, domain.EventJobStarted, job, startedExtra(job))
+		_ = e.lifecycle(ctx, domain.JobEventBitStarted, domain.EventJobStarted, job, startedPayload)
 	case job.FinishedAt != nil:
 		e.finished(ctx, job)
 	}
@@ -206,15 +220,21 @@ func (e *jobEvents) finishedLate(ctx context.Context, job *domain.Job) {
 }
 
 func (e *jobEvents) finished(ctx context.Context, job *domain.Job) {
-	_ = e.lifecycle(ctx, domain.JobEventBitFinished, domain.EventJobFinished, job, finishedExtra(job))
+	_ = e.lifecycle(ctx, domain.JobEventBitFinished, domain.EventJobFinished, job, finishedPayload)
 }
 
-func startedExtra(job *domain.Job) map[string]any {
-	return map[string]any{"attempt": job.Attempt, "lane": job.Spec.LaneName()}
+func startedPayload(job *domain.Job, c common) proto.Message {
+	return &nexusv1.JobStarted{
+		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
+		Attempt: int32(job.Attempt), Lane: job.Spec.LaneName(),
+	}
 }
 
-func finishedExtra(job *domain.Job) map[string]any {
-	return map[string]any{"error": job.Error, "error_detail": job.Run.ErrorDetail}
+func finishedPayload(job *domain.Job, c common) proto.Message {
+	return &nexusv1.JobFinished{
+		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
+		Error: job.Error, ErrorDetail: job.Run.ErrorDetail,
+	}
 }
 
 func (e *jobEvents) stepFinished(ctx context.Context, job *domain.Job, i int) {
@@ -222,33 +242,35 @@ func (e *jobEvents) stepFinished(ctx context.Context, job *domain.Job, i int) {
 		return
 	}
 	rec := job.Run.Steps[i]
-	var exit any
-	if rec.Exit != nil {
-		exit = *rec.Exit
-	}
-	extra := map[string]any{"step_index": i, "step": rec.Name, "tool": rec.Tool, "outcome": rec.Outcome, "exit_code": exit, "error": rec.Error}
-	if rec.SkipResult != "" {
-		extra["skip_when"] = rec.SkipResult
-	}
-	if rec.PassResult != "" {
-		extra["pass_when"] = rec.PassResult
-	}
-	_ = e.emit(ctx, domain.EventJobStepFinished, job, extra)
+	_ = e.emit(ctx, domain.EventJobStepFinished, job, func(job *domain.Job, c common) proto.Message {
+		var exit *int32
+		if rec.Exit != nil {
+			exit = proto.Int32(int32(*rec.Exit))
+		}
+		return &nexusv1.JobStepFinished{
+			Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
+			StepIndex: int32(i), Step: rec.Name, Tool: rec.Tool, Outcome: rec.Outcome, ExitCode: exit, Error: rec.Error,
+			SkipWhen: rec.SkipResult, PassWhen: rec.PassResult,
+		}
+	})
 }
 
 func (e *jobEvents) artifactsReady(ctx context.Context, job *domain.Job) {
 	if !e.on() || job.Run.Build == nil {
 		return
 	}
-	_ = e.lifecycle(ctx, domain.JobEventBitArtifacts, domain.EventJobArtifactsReady, job, e.artifactsExtra(job))
+	_ = e.lifecycle(ctx, domain.JobEventBitArtifacts, domain.EventJobArtifactsReady, job, e.artifactsPayload)
 }
 
-func (e *jobEvents) artifactsExtra(job *domain.Job) map[string]any {
-	arts := make([]map[string]any, 0, len(job.Run.Build.Artifacts))
-	base := domain.JobLinks(e.publicURL, job.ID)["api"]
+func (e *jobEvents) artifactsPayload(job *domain.Job, c common) proto.Message {
+	arts := make([]*nexusv1.ArtifactRef, 0, len(job.Run.Build.Artifacts))
+	base := c.links.GetApi()
 	for _, a := range job.Run.Build.Artifacts {
-		arts = append(arts, map[string]any{"name": a.Name, "bytes": a.Bytes, "sha256": a.SHA256,
-			"url": base + "/artifacts/content?name=" + url.QueryEscape(a.Name)})
+		arts = append(arts, &nexusv1.ArtifactRef{Name: a.Name, Bytes: a.Bytes, Sha256: a.SHA256,
+			Url: base + "/artifacts/content?name=" + url.QueryEscape(a.Name)})
 	}
-	return map[string]any{"commit": job.Run.Build.Commit, "artifacts": arts, "artifact_bytes": job.Run.Build.ArtifactBytes}
+	return &nexusv1.JobArtifactsReady{
+		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
+		Commit: job.Run.Build.Commit, Artifacts: arts, ArtifactBytes: job.Run.Build.ArtifactBytes,
+	}
 }
