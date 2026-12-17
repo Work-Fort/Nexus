@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -3292,6 +3294,7 @@ func TestVMService_HostSharesAllowlistAndAutoAttach(t *testing.T) {
 	dns := newMockDNS()
 	svc := app.NewVMService(store, rt, &cni.NoopNetwork{},
 		app.WithDNS(dns),
+		app.WithHostPathStat(statOK),
 		app.WithConfig(app.VMServiceConfig{
 			Metrics: app.MetricsConfig{
 				NodeExporterPath: "/usr/bin/node_exporter",
@@ -3702,6 +3705,7 @@ func TestVMService_HostSharesWritableOptIn(t *testing.T) {
 	store := newMockStore()
 	rt := newMockRuntime()
 	svc := app.NewVMService(store, rt, &cni.NoopNetwork{},
+		app.WithHostPathStat(statOK),
 		app.WithConfig(app.VMServiceConfig{
 			HostShares: []domain.HostShare{
 				{
@@ -3833,4 +3837,149 @@ func TestVMService_DoNotReapPersistentSubCeiling(t *testing.T) {
 	if _, err := store.Get(context.Background(), eph.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("ephemeral VM not reaped, err=%v", err)
 	}
+}
+
+func statOK(string) (os.FileInfo, error) { return nil, nil }
+
+func newShareSvc(stat func(string) (os.FileInfo, error), shares ...domain.HostShare) (*app.VMService, *mockStore, *mockRuntime) {
+	store := newMockStore()
+	rt := newMockRuntime()
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{},
+		app.WithHostPathStat(stat),
+		app.WithConfig(app.VMServiceConfig{HostShares: shares}))
+	return svc, store, rt
+}
+
+func TestVMService_HostShareNesting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	shares := []domain.HostShare{
+		{Name: "ro-outer", HostPath: "/srv/a", ContainerPath: "/run/x"},
+		{Name: "inner", HostPath: "/srv/b", ContainerPath: "/run/x/sub"},
+		{Name: "rw-outer", HostPath: "/srv/c", ContainerPath: "/run/y", Writable: true},
+		{Name: "rw-inner", HostPath: "/srv/d", ContainerPath: "/run/y/sub"},
+		{Name: "lookalike", HostPath: "/srv/e", ContainerPath: "/run/xy"},
+		{Name: "sibling", HostPath: "/srv/f", ContainerPath: "/run/z"},
+	}
+	svc, _, _ := newShareSvc(statOK, shares...)
+
+	_, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "nested-ro", Shares: []string{"ro-outer", "inner"}})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("nested under read-only: err = %v, want ErrValidation", err)
+	}
+	for _, want := range []string{"ro-outer", "inner", "/run/x", "/run/x/sub"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err %q does not name %q", err, want)
+		}
+	}
+
+	for i, ok := range [][]string{
+		{"rw-outer", "rw-inner"},
+		{"ro-outer", "lookalike"},
+		{"ro-outer", "sibling"},
+	} {
+		if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: fmt.Sprintf("ok-%d", i), Shares: ok}); err != nil {
+			t.Errorf("CreateVM(%v): %v", ok, err)
+		}
+	}
+}
+
+func TestVMService_HostShareNestingAutoAttach(t *testing.T) {
+	t.Parallel()
+	svc, _, _ := newShareSvc(statOK,
+		domain.HostShare{Name: "auto", HostPath: "/srv/a", ContainerPath: "/run/x", AutoAttach: true},
+		domain.HostShare{Name: "inner", HostPath: "/srv/b", ContainerPath: "/run/x/sub"},
+	)
+	if _, err := svc.CreateVM(context.Background(), domain.CreateVMParams{Name: "vm", Shares: []string{"inner"}}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("nested under auto_attach read-only share: err = %v, want ErrValidation", err)
+	}
+}
+
+func TestVMService_StartRejectsNestedSharesFromOlderVM(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, store, rt := newShareSvc(statOK,
+		domain.HostShare{Name: "outer", HostPath: "/srv/a", ContainerPath: "/run/x"},
+		domain.HostShare{Name: "inner", HostPath: "/srv/b", ContainerPath: "/run/x/sub"},
+	)
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A VM stored before the nesting check existed.
+	store.mu.Lock()
+	store.vms[vm.ID].Shares = []string{"outer", "inner"}
+	store.mu.Unlock()
+
+	if err := svc.StartVM(ctx, vm.ID); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("StartVM: err = %v, want ErrValidation", err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if slices.Contains(rt.opOrder, "start") {
+		t.Fatalf("runtime started despite nested read-only shares: %v", rt.opOrder)
+	}
+}
+
+func TestVMService_StartRejectsMissingHostPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var statted []string
+	svc, _, _ := newShareSvc(func(p string) (os.FileInfo, error) {
+		statted = append(statted, p)
+		return nil, fs.ErrNotExist
+	}, domain.HostShare{Name: "data", HostPath: "/srv/data", ContainerPath: "/data"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm", Shares: []string{"data"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = svc.StartVM(ctx, vm.ID)
+	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), `host share "data" host_path "/srv/data" does not exist`) {
+		t.Fatalf("StartVM: err = %v, want ErrValidation naming the missing host_path", err)
+	}
+	if !slices.Equal(statted, []string{"/srv/data"}) {
+		t.Fatalf("statted %v, want [/srv/data]", statted)
+	}
+}
+
+func TestVMService_StartIgnoresUnstattableHostPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, rt := newShareSvc(func(string) (os.FileInfo, error) {
+		return nil, os.ErrPermission
+	}, domain.HostShare{Name: "data", HostPath: "/srv/data", ContainerPath: "/data"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm", Shares: []string{"data"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatalf("StartVM: err = %v, want nil when host_path stat is denied", err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if !slices.Contains(rt.opOrder, "start") {
+		t.Fatalf("runtime not started: %v", rt.opOrder)
+	}
+}
+
+func TestVMService_StartRuntimeFailureIsMarked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := newMockStore()
+	rt := &failingStartRuntime{newMockRuntime()}
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = svc.StartVM(ctx, vm.ID)
+	if !errors.Is(err, domain.ErrRuntimeFailed) || !strings.Contains(err.Error(), "Read-only file system") {
+		t.Fatalf("StartVM: err = %v, want ErrRuntimeFailed with the runtime's message", err)
+	}
+}
+
+type failingStartRuntime struct{ *mockRuntime }
+
+func (*failingStartRuntime) Start(context.Context, string, ...domain.CreateOpt) error {
+	return errors.New("agent create container: Read-only file system (os error 30)")
 }

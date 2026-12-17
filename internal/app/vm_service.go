@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -129,6 +130,10 @@ type VMService struct {
 	// they admit. It guards reserved.
 	quotaMu  sync.Mutex
 	reserved map[string]quotaUsage // in-flight usage per owner
+
+	// statHostPath checks that a host share's host_path exists before a VM
+	// starts. Tests replace it so they never touch the host.
+	statHostPath func(string) (os.FileInfo, error)
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
@@ -182,6 +187,7 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		healthMonitors:  make(map[string]*healthMonitor),
 		clock:           realStopClock(),
 		vmLocks:         make(map[string]*vmLock),
+		statHostPath:    os.Stat,
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
 			DefaultRuntime: "io.containerd.runc.v2",
@@ -194,6 +200,12 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		opt(svc)
 	}
 	return svc
+}
+
+// WithHostPathStat replaces the function that checks a host share's host_path
+// exists before a VM starts (os.Stat by default).
+func WithHostPathStat(stat func(string) (os.FileInfo, error)) func(*VMService) {
+	return func(s *VMService) { s.statHostPath = stat }
 }
 
 // WithConfig sets the VMService configuration.
@@ -609,7 +621,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
 		s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
 		s.network.Teardown(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
-		return nil, fmt.Errorf("runtime create: %w", err)
+		return nil, fmt.Errorf("%w: create: %w", domain.ErrRuntimeFailed, err)
 	}
 
 	if err := quota.commit(func() error { return s.store.Create(ctx, vm) }); err != nil {
@@ -671,13 +683,16 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return fmt.Errorf("vm is already running: %w", domain.ErrInvalidState)
 	}
 
+	if err := s.checkVMHostShares(vm); err != nil {
+		return err
+	}
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 		return err
 	}
 
 	startOpts := s.buildStartOpts(ctx, vm)
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
-		return fmt.Errorf("runtime start: %w", err)
+		return fmt.Errorf("%w: start: %w", domain.ErrRuntimeFailed, err)
 	}
 	s.cancelRestart(vm.ID)
 	s.noteStarted(vm.ID)
@@ -1334,6 +1349,10 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		}
 	}
 
+	if err := s.checkVMHostShares(vm); err != nil {
+		return nil, err
+	}
+
 	// Build create opts from existing VM config (same as CreateVM).
 	createOpts := []domain.CreateOpt{domain.WithHostname(vm.Name)}
 	if vm.NetNSPath != "" {
@@ -1445,7 +1464,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		return nil, fmt.Errorf("delete old container: %w", err)
 	}
 	if err := s.runtime.Create(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
-		return nil, fmt.Errorf("create container with new image: %w (%s)", err, s.restoreOldImage(ctx, vm))
+		return nil, fmt.Errorf("%w: create container with new image: %w (%s)", domain.ErrRuntimeFailed, err, s.restoreOldImage(ctx, vm))
 	}
 	if err := s.store.UpdateImage(ctx, vm.ID, newImage); err != nil {
 		return nil, fmt.Errorf("store update image: %w", err)
@@ -2015,6 +2034,9 @@ func (s *VMService) SyncDNS(ctx context.Context) error {
 // recreateContainer replaces the containerd container for a VM, keeping its rootfs,
 // applying the current set of attached drives as mounts and devices.
 func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error {
+	if err := s.checkVMHostShares(vm); err != nil {
+		return err
+	}
 	var mounts []domain.Mount
 	if s.driveStore != nil && s.storage != nil {
 		drives, err := s.driveStore.GetDrivesByVM(ctx, vm.ID)
@@ -2129,7 +2151,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 
 	// Not Delete and Create: that would discard the VM's rootfs.
 	if err := s.runtime.Recreate(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
-		return fmt.Errorf("runtime recreate: %w", err)
+		return fmt.Errorf("%w: recreate: %w", domain.ErrRuntimeFailed, err)
 	}
 	return nil
 }
@@ -2896,16 +2918,87 @@ func (s *VMService) resolveHostShareMounts(requested []string) ([]string, []doma
 		byDest[sh.ContainerPath] = sh.Name
 		mounts = append(mounts, hostShareToMount(sh))
 	}
+	shares := make([]domain.HostShare, 0, len(names))
+	for _, name := range names {
+		shares = append(shares, selected[name])
+	}
+	if err := checkHostShareNesting(shares); err != nil {
+		return nil, nil, err
+	}
 	return names, mounts, nil
 }
 
+// pathContains reports whether inner lies strictly below outer. Both paths are
+// cleaned and compared segment by segment, so /run/a does not contain /run/ab.
+func pathContains(outer, inner string) bool {
+	outer, inner = filepath.Clean(outer), filepath.Clean(inner)
+	if outer == inner {
+		return false
+	}
+	if outer == "/" {
+		return strings.HasPrefix(inner, "/")
+	}
+	return strings.HasPrefix(inner, outer+"/")
+}
+
+// checkHostShareNesting rejects a share whose container_path lies under that
+// of a read-only share: the runtime can't create the inner mountpoint inside
+// the outer read-only bind, so the container would fail to start.
+func checkHostShareNesting(shares []domain.HostShare) error {
+	for _, outer := range shares {
+		if outer.Writable {
+			continue
+		}
+		for _, inner := range shares {
+			if pathContains(outer.ContainerPath, inner.ContainerPath) {
+				return fmt.Errorf("host share %q container_path %q is nested under read-only host share %q container_path %q: %w",
+					inner.Name, inner.ContainerPath, outer.Name, outer.ContainerPath, domain.ErrValidation)
+			}
+		}
+	}
+	return nil
+}
+
+// checkVMHostShares validates vm's host shares before its container is started
+// or recreated: VMs created before the nesting check existed may still carry
+// nested read-only shares, and a share's host_path may have gone away. Only a
+// host_path that does not exist is an error; other stat failures are logged.
+func (s *VMService) checkVMHostShares(vm *domain.VM) error {
+	shares := s.hostSharesForVM(vm)
+	if err := checkHostShareNesting(shares); err != nil {
+		return err
+	}
+	for _, sh := range shares {
+		if _, err := s.statHostPath(sh.HostPath); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("host share %q host_path %q does not exist: %w", sh.Name, sh.HostPath, domain.ErrValidation)
+			}
+			// The daemon may run unprivileged while the runtime binds as
+			// root, so a path the daemon can't stat may still be mountable.
+			log.Warn("cannot stat host share host_path; starting anyway",
+				"vm", vm.ID, "share", sh.Name, "host_path", sh.HostPath, "err", err)
+		}
+	}
+	return nil
+}
+
 func (s *VMService) hostShareMountsForVM(vm *domain.VM) []domain.Mount {
+	var mounts []domain.Mount
+	for _, sh := range s.hostSharesForVM(vm) {
+		mounts = append(mounts, hostShareToMount(sh))
+	}
+	return mounts
+}
+
+// hostSharesForVM returns the configured shares vm selected, in its order,
+// skipping names no longer configured.
+func (s *VMService) hostSharesForVM(vm *domain.VM) []domain.HostShare {
 	if vm == nil || len(vm.Shares) == 0 {
 		return nil
 	}
 	byName := s.hostShareAllowlist()
 	seen := make(map[string]bool, len(vm.Shares))
-	var mounts []domain.Mount
+	var shares []domain.HostShare
 	for _, raw := range vm.Shares {
 		name := strings.TrimSpace(raw)
 		if name == "" || seen[name] {
@@ -2917,7 +3010,7 @@ func (s *VMService) hostShareMountsForVM(vm *domain.VM) []domain.Mount {
 			log.Warn("configured host share not found for vm", "vm", vm.ID, "share", name)
 			continue
 		}
-		mounts = append(mounts, hostShareToMount(sh))
+		shares = append(shares, sh)
 	}
-	return mounts
+	return shares
 }

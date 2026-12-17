@@ -605,6 +605,9 @@ func mapDomainError(err error) error {
 	case errors.Is(err, domain.ErrExecFailed):
 		log.Error("exec failed", "err", err)
 		return huma.NewError(http.StatusInternalServerError, err.Error())
+	case errors.Is(err, domain.ErrRuntimeFailed):
+		log.Error("runtime failed", "err", err)
+		return huma.NewError(http.StatusInternalServerError, err.Error())
 	default:
 		log.Error("internal error", "err", err)
 		return huma.NewError(http.StatusInternalServerError, "internal server error")
