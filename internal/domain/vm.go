@@ -280,4 +280,9 @@ var (
 	// ErrExecFailed means a command could not be run in a VM, as opposed to
 	// one that ran and exited non-zero. The wrapped error says why.
 	ErrExecFailed = errors.New("exec failed")
+
+	// ErrRuntimeFailed means the container runtime failed to create, start or
+	// recreate a VM's container. The wrapped error carries the runtime's own
+	// message, so callers can see why.
+	ErrRuntimeFailed = errors.New("runtime failed")
 )
