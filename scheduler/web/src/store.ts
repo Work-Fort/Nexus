@@ -1,4 +1,4 @@
-import { createSignal, createStore, reconcile } from "solid-js";
+import { createSignal, createStore, flush, reconcile } from "solid-js";
 import { duration, unitWord } from "./format";
 import { api, ApiError, type JobSummary, type PeerList, type QueueEntry, type QueueState } from "./api";
 import { viewing } from "./machine";
@@ -26,6 +26,7 @@ export const [historyTotal, setHistoryTotal] = createSignal(0);
 export function setHistoryShown(n: number) {
   const v = Math.max(HISTORY_SHORT, Math.min(500, n));
   setHistoryShownRaw(v);
+  flush(); // refresh below reads the new length: a write is only read back after a flush
   try {
     localStorage.setItem(HISTORY_KEY, String(v));
   } catch {

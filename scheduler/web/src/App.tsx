@@ -1,5 +1,5 @@
 import { Errored, For, Match, Show, Switch, createEffect, onSettled } from "solid-js";
-import type {} from "@voidable/ui/types/solid";
+import type {} from "@voidable/ui/types/solid2";
 import { useTheme } from "./theme";
 import { follow, loadPeers, navigate, newBuild, notesInFlow, online, ownBuild, peers, queue, queueError, readOnly, reloadNow, retryNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
