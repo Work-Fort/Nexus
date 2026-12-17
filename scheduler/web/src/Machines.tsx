@@ -1,10 +1,9 @@
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { For, Show, createEffect, createSignal, onSettled, createStore, reconcile } from "solid-js";
 import { api, type MemoryClaims, type PeerRow, type QueueState } from "./api";
 import { gibWords, memoryWords } from "./format";
 import { viewing, switchMachine } from "./machine";
 import { loadPeers, peers } from "./store";
-import { Empty, Icons, PageHead } from "./ui";
+import { Empty, Icons, PageHead, listen } from "./ui";
 
 // One machine as the overview shows it: this daemon's own queue, or a peer's as that peer
 // answered this daemon a moment ago.
@@ -68,15 +67,18 @@ export function Machines() {
       /* the page's own banner says the daemon cannot be reached */
     }
   };
-  onMount(() => {
+  onSettled(() => {
     void load();
     const t = setInterval(() => void load(), 5000);
-    onCleanup(() => clearInterval(t));
+    return () => clearInterval(t);
   });
   // The cards are reconciled by key, so the poll keeps each card's element (a click on "Show this
   // machine" is not lost to the reload that replaces it).
   const [shown, setShown] = createStore<{ cards: Card[] }>({ cards: [] });
-  createEffect(() => setShown("cards", reconcile([...(self() ? [self()!] : []), ...(peers()?.peers ?? []).map(peer)], { key: "key" })));
+  createEffect(
+    () => [...(self() ? [self()!] : []), ...(peers()?.peers ?? []).map(peer)],
+    (cards) => setShown((d) => void reconcile(cards, "key")(d.cards)),
+  );
   const cards = () => shown.cards;
   return (
     <>
@@ -163,7 +165,7 @@ export function Machines() {
                       </span>
                     }
                   >
-                    <void-button data-action="show-machine" size="sm" disabled={!c.up} on:void-click={() => switchMachine(c.key)}>
+                    <void-button data-action="show-machine" size="sm" disabled={!c.up} ref={listen("void-click", () => switchMachine(c.key))}>
                       Show this machine
                     </void-button>
                   </Show>

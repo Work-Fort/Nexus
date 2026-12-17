@@ -1,4 +1,5 @@
 import { createSignal, Show } from "solid-js";
+import { listen } from "./ui";
 import { api, type PausedJob } from "./api";
 import { act, queue, readOnly, toast } from "./store";
 
@@ -27,12 +28,12 @@ export function ReleaseServer(props: { job: PausedJob }) {
   const offered = () => !readOnly() && props.job.server === "hold" && props.job.lane !== "background" && !props.job.resume_requested;
   return (
     <Show when={offered()}>
-      <void-button data-action="release-server" size="sm" title="Give the server back: the baseline is restored and other jobs run" on:void-click={() => setReleasing(props.job.id)}>
+      <void-button data-action="release-server" size="sm" title="Give the server back: the baseline is restored and other jobs run" ref={listen("void-click", () => setReleasing(props.job.id))}>
         Release the server
       </void-button>
       {/* A new dialog for every opening: void-dialog keeps its content only until it is first closed. */}
       <Show when={releasing() === props.job.id}>
-        <void-dialog open size="sm" data-card="release-confirm" on:void-close={() => setReleasing("")}>
+        <void-dialog open size="sm" data-card="release-confirm" ref={listen("void-close", () => setReleasing(""))}>
           <void-dialog-title>Release the server</void-dialog-title>
           <void-dialog-body>
             <div class="ls-stack" style={{ "white-space": "normal", "text-align": "left" }}>
@@ -43,7 +44,7 @@ export function ReleaseServer(props: { job: PausedJob }) {
             </div>
           </void-dialog-body>
           <void-dialog-actions>
-            <void-button data-action="keep-server" size="sm" on:void-click={() => setReleasing("")}>
+            <void-button data-action="keep-server" size="sm" ref={listen("void-click", () => setReleasing(""))}>
               Keep it
             </void-button>
             <void-button
@@ -51,11 +52,11 @@ export function ReleaseServer(props: { job: PausedJob }) {
               size="sm"
               variant="filled"
               color="info"
-              on:void-click={() => {
+              ref={listen("void-click", () => {
                 const id = props.job.id;
                 setReleasing("");
                 void releaseServer(id);
-              }}
+              })}
             >
               Release the server
             </void-button>
@@ -101,7 +102,7 @@ export function PauseControls(props: { job: string }) {
   return (
     <Show when={!readOnly()}>
       <Show when={current() && q()?.pausing}>
-        <void-button data-action="keep-running" size="sm" title="Take the pause back" on:void-click={() => act("Keep running", () => api.resumeJob(props.job))}>
+        <void-button data-action="keep-running" size="sm" title="Take the pause back" ref={listen("void-click", () => act("Keep running", () => api.resumeJob(props.job)))}>
           Keep running
         </void-button>
       </Show>
@@ -121,16 +122,16 @@ export function PauseControls(props: { job: string }) {
             </void-button>
           </void-dropdown-menu-trigger>
           <void-dropdown-menu-content>
-            <void-dropdown-menu-item data-action="pause-unit-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, false, "hold"))}>
+            <void-dropdown-menu-item data-action="pause-unit-hold" ref={listen("void-select", (e: Event) => pick(e, () => pauseJob(props.job, false, "hold")))}>
               After the current unit · keep the variant, nothing else runs
             </void-dropdown-menu-item>
-            <void-dropdown-menu-item data-action="pause-unit-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, false, "yield"))}>
+            <void-dropdown-menu-item data-action="pause-unit-yield" ref={listen("void-select", (e: Event) => pick(e, () => pauseJob(props.job, false, "yield")))}>
               After the current unit · restore the baseline, other jobs run
             </void-dropdown-menu-item>
-            <void-dropdown-menu-item data-action="pause-now-hold" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, true, "hold"))}>
+            <void-dropdown-menu-item data-action="pause-now-hold" ref={listen("void-select", (e: Event) => pick(e, () => pauseJob(props.job, true, "hold")))}>
               Now, losing the unit in flight · keep the variant
             </void-dropdown-menu-item>
-            <void-dropdown-menu-item data-action="pause-now-yield" on:void-select={(e: Event) => pick(e, () => pauseJob(props.job, true, "yield"))}>
+            <void-dropdown-menu-item data-action="pause-now-yield" ref={listen("void-select", (e: Event) => pick(e, () => pauseJob(props.job, true, "yield")))}>
               Now, losing the unit in flight · restore the baseline
             </void-dropdown-menu-item>
           </void-dropdown-menu-content>
@@ -147,7 +148,7 @@ export function PauseControls(props: { job: string }) {
             }
           >
             <ReleaseServer job={j()} />
-            <void-button data-action="resume-job" size="sm" variant="filled" color="info" on:void-click={() => resumePaused(props.job)}>
+            <void-button data-action="resume-job" size="sm" variant="filled" color="info" ref={listen("void-click", () => resumePaused(props.job))}>
               Resume
             </void-button>
           </Show>

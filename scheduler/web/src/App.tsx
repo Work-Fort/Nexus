@@ -1,5 +1,5 @@
-import { ErrorBoundary, For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
-import type {} from "@voidable/ui/types/solid";
+import { Errored, For, Match, Show, Switch, createEffect, onSettled } from "solid-js";
+import type {} from "@voidable/ui/types/solid2";
 import { useTheme } from "./theme";
 import { follow, loadPeers, navigate, newBuild, notesInFlow, online, ownBuild, peers, queue, queueError, readOnly, reloadNow, retryNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
@@ -12,7 +12,7 @@ import { Submit } from "./Submit";
 import { States } from "./States";
 import { Disk } from "./Disk";
 import { Usage } from "./Usage";
-import { Icons } from "./ui";
+import { Icons, listen } from "./ui";
 
 function setTheme(theme: "dark" | "light") {
   document.documentElement.setAttribute("data-theme", theme);
@@ -26,16 +26,21 @@ function setTheme(theme: "dark" | "light") {
 const staleWhat: Record<string, string> = { unit: "the unit file check", engine: "the engine's health", gpu: "the GPU clocks" };
 const ageWords = (s: number) => (s < 120 ? `${s} s` : `${Math.round(s / 60)} min`);
 
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
   const theme = useTheme();
-  onMount(() => {
-    onCleanup(follow(props.initialRoute));
+  onSettled(() => {
+    const unfollow = follow(props.initialRoute);
     void loadPeers();
     const t = setInterval(() => void loadPeers(), 15000);
-    onCleanup(() => clearInterval(t));
+    return () => {
+      unfollow();
+      clearInterval(t);
+    };
   });
   // A peer shown through a read-only proxy: the page offers nothing that changes it (see app.css, "read-only").
-  createEffect(() => document.documentElement.toggleAttribute("data-readonly", readOnly()));
+  createEffect(readOnly, (ro) => void document.documentElement.toggleAttribute("data-readonly", ro));
   // The machines this daemon shows: itself and its peers. Nothing is offered when it has none.
   const machines = () => (peers()?.peers.length ? [{ key: "", name: peers()!.self || "this machine" }, ...peers()!.peers.map((p) => ({ key: p.name, name: p.name }))] : []);
   const peerDown = () => viewing !== "" && (peers()?.peers.find((p) => p.name === viewing)?.health ?? "up") !== "up";
@@ -98,7 +103,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
             <Show when={machines().length > 0}>
               <label class="ls-machine-pick" title="The machine this page shows; a peer is read through this daemon">
                 <span class="ls-sr">Machine</span>
-                <select data-busy-ignore data-field="machine-select" aria-label="Machine" on:change={(e) => switchMachine(e.currentTarget.value)}>
+                <select data-busy-ignore data-field="machine-select" aria-label="Machine" onChange={(e) => switchMachine(e.currentTarget.value)}>
                   <For each={machines()}>
                     {(m) => (
                       <option value={m.key} selected={m.key === viewing}>
@@ -131,8 +136,8 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
               size="sm"
               aria-label={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
               title={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
-              aria-pressed={theme() === "light"}
-              on:void-click={() => setTheme(theme() === "light" ? "dark" : "light")}
+              aria-pressed={theme() === "light" ? "true" : "false"}
+              ref={listen("void-click", () => setTheme(theme() === "light" ? "dark" : "light"))}
             >
               <Show when={theme() === "light"} fallback={<Icons.sun />}>
                 <Icons.moon />
@@ -166,7 +171,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
                       : "The daemon cannot be reached. Trying again every few seconds; what you see below may be out of date."}
                 </span>
                 <span class="ls-grow" />
-                <void-button size="sm" data-action="retry-banner" on:void-click={() => void retryNow()}>
+                <void-button size="sm" data-action="retry-banner" ref={listen("void-click", () => void retryNow())}>
                   Retry
                 </void-button>
               </span>
@@ -194,7 +199,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
                     : "New version available, but this page still runs the old one after a reload. Reload again, or clear the browser's cache for this page."}
                 </span>
                 <span class="ls-grow" />
-                <void-button data-action="reload" size="sm" on:void-click={reloadNow}>
+                <void-button data-action="reload" size="sm" ref={listen("void-click", reloadNow)}>
                   Reload
                 </void-button>
               </span>
@@ -202,19 +207,19 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
           </void-alert>
         </Show>
 
-        <ErrorBoundary
+        <Errored
           fallback={(err, reset) => (
             <void-alert color="error" data-card="render-error">
               <void-alert-description>
                 <span class="ls-row">
-                  <span>View error: {err instanceof Error ? err.message : String(err)}</span>
+                  <span>View error: {errorText(err())}</span>
                   <span class="ls-grow" />
                   <void-button
                     size="sm"
-                    on:void-click={() => {
+                    ref={listen("void-click", () => {
                       navigate("#/");
                       reset();
-                    }}
+                    })}
                   >
                     Back to Queue
                   </void-button>
@@ -258,7 +263,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
               <Usage />
             </Match>
           </Switch>
-        </ErrorBoundary>
+        </Errored>
 
         <Show when={!props.embedded || queue()?.version}>
           <p class="ls-foot">

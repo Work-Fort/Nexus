@@ -1,4 +1,5 @@
-import { Show, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createSignal, onSettled } from "solid-js";
+import { listen } from "./ui";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -160,7 +161,7 @@ export function VMConsoleModal(props: VMConsoleModalProps) {
     };
   };
 
-  onMount(() => {
+  onSettled(() => {
     if (!hostEl) return;
 
     term = new Terminal({
@@ -197,18 +198,18 @@ export function VMConsoleModal(props: VMConsoleModalProps) {
 
     connect();
 
-    onCleanup(() => {
+    return () => {
       disposed = true;
       dataSub.dispose();
       resizeSub.dispose();
       resizeObserver?.disconnect();
       closeSocket();
       term?.dispose();
-    });
+    };
   });
 
   return (
-    <void-dialog open size="lg" data-card="vm-console" on:void-close={() => props.onClose()}>
+    <void-dialog open size="lg" data-card="vm-console" ref={listen("void-close", () => props.onClose())}>
       <void-dialog-title>
         <div class="ls-console-head">
           <span>Console · {props.vm.name}</span>
@@ -227,11 +228,11 @@ export function VMConsoleModal(props: VMConsoleModalProps) {
       </void-dialog-body>
       <void-dialog-actions>
         <Show when={connState() !== "connected" && connState() !== "connecting"}>
-          <void-button size="sm" variant="outline" on:void-click={() => connect()}>
+          <void-button size="sm" variant="outline" ref={listen("void-click", () => connect())}>
             Reconnect
           </void-button>
         </Show>
-        <void-button size="sm" on:void-click={() => props.onClose()}>
+        <void-button size="sm" ref={listen("void-click", () => props.onClose())}>
           Close
         </void-button>
       </void-dialog-actions>

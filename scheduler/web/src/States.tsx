@@ -1,9 +1,8 @@
-import { For, Show, createEffect, createSignal, on } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { For, Show, createEffect, createSignal, createStore, flush, reconcile } from "solid-js";
 import { api, type StateChange, type StateDetail, type StateList, type StateView } from "./api";
 import { act, queue, seq, toast } from "./store";
 import { EngineStates } from "./EngineStates";
-import { Config, Diff, configItems, Empty, Icons, PageHead, Panel, Rel, State } from "./ui";
+import { Config, Diff, configItems, Empty, Icons, PageHead, Panel, Rel, State, listen } from "./ui";
 
 const PAGE = 50;
 
@@ -31,7 +30,8 @@ export function States() {
   const load = async () => {
     try {
       const r = await api.states(shown(), 0);
-      setRows("states", reconcile(r.states, { key: "name" }));
+      setRows((d) => void reconcile(r.states, "name")(d.states));
+      flush(); // the list below shows the reconciled rows, which a write only shows after a flush
       setList({ ...r, states: rows.states });
       setChanges((await api.stateChanges(20)).changes);
       const name = open();
@@ -40,7 +40,7 @@ export function States() {
       /* the banner at the top says when the daemon cannot be reached */
     }
   };
-  createEffect(on([seq, shown], load));
+  createEffect(() => [seq(), shown()], () => void load());
 
   const q = queue;
   const busy = () => !!q()?.current_job || (!q()?.paused && (q()?.counts?.pending ?? 0) + (q()?.resuming ?? 0) > 0) || !!q()?.held_by;
@@ -133,7 +133,7 @@ export function States() {
   return (
     <>
       <PageHead crumb="States" title="When the queue is empty">
-        <void-button data-action="new-state" variant="filled" size="sm" on:void-click={() => setForm({ name: "", description: "", server: '{\n "flags": {}\n}', fresh: true })}>
+        <void-button data-action="new-state" variant="filled" size="sm" ref={listen("void-click", () => setForm({ name: "", description: "", server: '{\n "flags": {}\n}', fresh: true }))}>
           New state
         </void-button>
       </PageHead>
@@ -181,10 +181,10 @@ export function States() {
           </Show>
         </dl>
         <div class="ls-row">
-          <void-button data-action="apply-baseline" size="sm" disabled={q()?.installed === "baseline" && !busy()} on:void-click={() => setAsk({ kind: "apply" })}>
+          <void-button data-action="apply-baseline" size="sm" disabled={q()?.installed === "baseline" && !busy()} ref={listen("void-click", () => setAsk({ kind: "apply" }))}>
             Apply the baseline unit
           </void-button>
-          <void-button data-action="no-default" size="sm" disabled={!list()?.default} on:void-click={() => setAsk({ kind: "default" })}>
+          <void-button data-action="no-default" size="sm" disabled={!list()?.default} ref={listen("void-click", () => setAsk({ kind: "default" }))}>
             No default
           </void-button>
         </div>
@@ -224,9 +224,9 @@ export function States() {
                 <For each={list()?.states ?? []}>
                   {(s) => (
                     <>
-                      <tr data-state-name={s.name} data-default={s.default} data-installed={s.installed}>
+                      <tr data-state-name={s.name} data-default={String(s.default)} data-installed={String(s.installed)}>
                         <td data-label="State">
-                          <button class="ls-linkbutton ls-mono" data-action="show" aria-expanded={open() === s.name} on:click={() => toggle(s.name)}>
+                          <button class="ls-linkbutton ls-mono" data-action="show" aria-expanded={open() === s.name ? "true" : "false"} onClick={() => toggle(s.name)}>
                             {s.name}
                           </button>
                           <span class="ls-marks ls-small">
@@ -267,16 +267,16 @@ export function States() {
                         </td>
                         <td class="ls-right">
                           <span class="ls-inline">
-                            <void-button data-action="apply" size="sm" on:void-click={() => setAsk({ kind: "apply", state: s })}>
+                            <void-button data-action="apply" size="sm" ref={listen("void-click", () => setAsk({ kind: "apply", state: s }))}>
                               Apply
                             </void-button>
-                            <void-button data-action="make-default" size="sm" disabled={s.default} on:void-click={() => setAsk({ kind: "default", state: s })}>
+                            <void-button data-action="make-default" size="sm" disabled={s.default} ref={listen("void-click", () => setAsk({ kind: "default", state: s }))}>
                               Make default
                             </void-button>
-                            <void-button data-action="edit" size="sm" on:void-click={() => edit(s)}>
+                            <void-button data-action="edit" size="sm" ref={listen("void-click", () => edit(s))}>
                               Edit
                             </void-button>
-                            <void-button data-action="remove" size="sm" color="error" on:void-click={() => setAsk({ kind: "remove", state: s })}>
+                            <void-button data-action="remove" size="sm" color="error" ref={listen("void-click", () => setAsk({ kind: "remove", state: s }))}>
                               Remove
                             </void-button>
                           </span>
@@ -284,7 +284,7 @@ export function States() {
                       </tr>
                       <Show when={open() === s.name}>
                         <tr class="ls-state-detail" data-detail={s.name}>
-                          <td colSpan={6}>
+                          <td colspan={6}>
                             <Show when={detail()} fallback={<void-spinner label="Rendering the state" />}>
                               <Show
                                 when={!detail()!.render_error}
@@ -316,7 +316,7 @@ export function States() {
           </void-table>
           <Show when={(list()?.total ?? 0) > (list()?.states.length ?? 0)}>
             <p class="ls-more">
-              <void-button data-action="more-states" size="sm" on:void-click={() => setShown(shown() + PAGE)}>
+              <void-button data-action="more-states" size="sm" ref={listen("void-click", () => setShown(shown() + PAGE))}>
                 Show more
               </void-button>
             </p>
@@ -371,7 +371,7 @@ export function States() {
 
       {/* A new dialog for every opening: void-dialog keeps its content only until it is first closed. */}
       <Show when={ask()}>
-        <void-dialog open size="sm" data-card="state-confirm" on:void-close={() => setAsk(null)}>
+        <void-dialog open size="sm" data-card="state-confirm" ref={listen("void-close", () => setAsk(null))}>
           <void-dialog-title>
             {ask()!.kind === "apply" ? "Apply" : ask()!.kind === "default" ? "Change the default" : "Remove the state"}
           </void-dialog-title>
@@ -394,17 +394,17 @@ export function States() {
             </div>
           </void-dialog-body>
           <void-dialog-actions>
-            <void-button data-action="keep-it" size="sm" on:void-click={() => setAsk(null)}>
+            <void-button data-action="keep-it" size="sm" ref={listen("void-click", () => setAsk(null))}>
               Keep it
             </void-button>
-            <void-button data-action="confirm" size="sm" variant="filled" color={ask()!.kind === "remove" ? "error" : "info"} on:void-click={confirm}>
+            <void-button data-action="confirm" size="sm" variant="filled" color={ask()!.kind === "remove" ? "error" : "info"} ref={listen("void-click", confirm)}>
               {ask()!.kind === "apply" ? (busy() ? "Apply when idle" : "Apply") : ask()!.kind === "default" ? "Change the default" : "Remove"}
             </void-button>
           </void-dialog-actions>
         </void-dialog>
       </Show>
       <Show when={form()}>
-        <void-dialog open size="md" data-card="state-form" on:void-close={() => setForm(null)}>
+        <void-dialog open size="md" data-card="state-form" ref={listen("void-close", () => setForm(null))}>
           <void-dialog-title>{form()!.fresh ? "New state" : `Edit ${form()!.name}`}</void-dialog-title>
           <void-dialog-body>
             <div class="ls-stack">
@@ -415,7 +415,7 @@ export function States() {
                     data-field="name"
                     placeholder="letters, digits, dot, dash, underscore"
                     value={form()!.name}
-                    on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value })}
+                    ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setForm({ ...form()!, name: e.detail.value }))}
                   />
                 </void-field>
               </Show>
@@ -425,7 +425,7 @@ export function States() {
                   data-field="description"
                   placeholder="one line: what the state is for"
                   value={form()!.description}
-                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value })}
+                  ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setForm({ ...form()!, description: e.detail.value }))}
                 />
               </void-field>
               <void-field label="Edits to the baseline unit (JSON: image_tag, flags, volumes, service, companions)">
@@ -437,7 +437,7 @@ export function States() {
                   placeholder='{"flags": {"--sessions": "8"}}'
                   aria-label="Edits to the baseline unit"
                   value={form()!.server}
-                  on:void-input={(e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value })}
+                  ref={listen("void-input", (e: CustomEvent<{ value: string }>) => setForm({ ...form()!, server: e.detail.value }))}
                 />
               </void-field>
               <p class="ls-muted ls-small">
@@ -453,10 +453,10 @@ export function States() {
             </div>
           </void-dialog-body>
           <void-dialog-actions>
-            <void-button data-action="keep-it" size="sm" on:void-click={() => setForm(null)}>
+            <void-button data-action="keep-it" size="sm" ref={listen("void-click", () => setForm(null))}>
               Keep it
             </void-button>
-            <void-button data-action="save-state" size="sm" variant="filled" color={form()!.sure ? "error" : "info"} on:void-click={save}>
+            <void-button data-action="save-state" size="sm" variant="filled" color={form()!.sure ? "error" : "info"} ref={listen("void-click", save)}>
               {form()!.sure ? "Save and restart Gufo" : "Save"}
             </void-button>
           </void-dialog-actions>

@@ -1,8 +1,8 @@
-import { For, Show, createEffect, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { api, ApiError, type UsageEnergy, type UsageGroup, type UsageInterval, type UsageLaneStat, type UsagePeriod, type UsageSummary } from "./api";
 import { seq } from "./store";
 import { duration, hours, kwh, percent, usageKind } from "./format";
-import { Empty, Icons, PageHead, Panel } from "./ui";
+import { Empty, Icons, PageHead, Panel, listen } from "./ui";
 
 const [summary, setSummary] = createSignal<UsageSummary | null>(null);
 const [idle, setIdle] = createSignal<UsageInterval[]>([]);
@@ -255,7 +255,7 @@ function IdleStretches() {
   const filter = (
     <label class="ls-inline ls-small">
       <span class="ls-label">Only at least</span>
-      <select data-busy-ignore data-field="idle-min" aria-label="Shortest idle stretch listed" on:change={(e) => setMinGap(Number(e.currentTarget.value))}>
+      <select data-busy-ignore data-field="idle-min" aria-label="Shortest idle stretch listed" onChange={(e) => setMinGap(Number(e.currentTarget.value))}>
         <For each={gapOptions}>{(o) => <option value={o.s} selected={o.s === minGap()}>{o.label}</option>}</For>
       </select>
     </label>
@@ -276,7 +276,7 @@ function IdleStretches() {
             <tbody>
               <For each={rows()}>
                 {(i) => (
-                  <tr data-kind={i.kind} data-approx={i.approx}>
+                  <tr data-kind={i.kind} data-approx={String(i.approx)}>
                     <td class="ls-mono ls-small" data-label="From">{localTime(i.start_local)}</td>
                     <td class="ls-mono ls-small" data-label="To">{localTime(i.end_local)}</td>
                     <td class="ls-right ls-num" data-field="idle-length" data-label="Length">
@@ -466,7 +466,7 @@ export function Usage() {
       setProblem((e as ApiError).message);
     }
   };
-  createEffect(on([range, machine, seq], load));
+  createEffect(() => [range(), machine(), seq()], () => void load());
 
   const preset = (days: number) => {
     const today = (summary()?.now ?? new Date().toISOString()).slice(0, 10);
@@ -492,31 +492,31 @@ export function Usage() {
 
       <section class="ls-usage-controls" aria-label="Range">
         <div class="ls-row">
-          <void-button data-action="usage-7" size="sm" on:void-click={() => preset(7)}>
+          <void-button data-action="usage-7" size="sm" ref={listen("void-click", () => preset(7))}>
             7 days
           </void-button>
-          <void-button data-action="usage-14" size="sm" on:void-click={() => preset(14)}>
+          <void-button data-action="usage-14" size="sm" ref={listen("void-click", () => preset(14))}>
             14 days
           </void-button>
-          <void-button data-action="usage-30" size="sm" on:void-click={() => preset(30)}>
+          <void-button data-action="usage-30" size="sm" ref={listen("void-click", () => preset(30))}>
             30 days
           </void-button>
         </div>
         <label class="ls-usage-date">
           <span class="ls-label">From</span>
-          <input type="date" data-busy-ignore data-field="usage-from" value={from() || (s() ? s()!.from.slice(0, 10) : "")} on:input={(e) => setFrom(e.currentTarget.value)} />
+          <input type="date" data-busy-ignore data-field="usage-from" value={from() || (s() ? s()!.from.slice(0, 10) : "")} onInput={(e) => setFrom(e.currentTarget.value)} />
         </label>
         <label class="ls-usage-date">
           <span class="ls-label">To</span>
-          <input type="date" data-busy-ignore data-field="usage-to" value={to() || (s() ? addDays(s()!.to.slice(0, 10), -1) : "")} on:input={(e) => setTo(e.currentTarget.value)} />
+          <input type="date" data-busy-ignore data-field="usage-to" value={to() || (s() ? addDays(s()!.to.slice(0, 10), -1) : "")} onInput={(e) => setTo(e.currentTarget.value)} />
         </label>
-        <void-button data-action="usage-apply" size="sm" variant="filled" on:void-click={custom}>
+        <void-button data-action="usage-apply" size="sm" variant="filled" ref={listen("void-click", custom)}>
           Show
         </void-button>
         <Show when={(s()?.machines.length ?? 0) > 1}>
           <label class="ls-usage-date">
             <span class="ls-label">Machine</span>
-            <select data-busy-ignore data-field="usage-machine" on:change={(e) => setMachine(e.currentTarget.value)}>
+            <select data-busy-ignore data-field="usage-machine" onChange={(e) => setMachine(e.currentTarget.value)}>
               <For each={s()!.machines}>{(m) => <option value={m} selected={m === mach()}>{m}</option>}</For>
             </select>
           </label>

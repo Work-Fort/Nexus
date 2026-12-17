@@ -4,11 +4,11 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "preserve",
-    "jsxImportSource": "solid-js",
+    "jsxImportSource": "@solidjs/web",
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["vite/client", "@voidable/ui/types/solid"]
+    "types": ["vite/client", "@voidable/ui/types/solid2"]
   },
   "include": ["src"]
 }

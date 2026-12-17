@@ -1,11 +1,11 @@
 // The job view's read-only look at a job's output: a step's log (with follow), the files in
 // its results directory, and the engine's journal while its engine runs. It shows only when
 // the daemon serves outputs (outputs.serve); otherwise the job view says nothing about it.
-import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createSignal, flush, onCleanup } from "solid-js";
 import { api, ApiError, type JobDetail, type OutputListing } from "./api";
 import { queue, toast } from "./store";
 import { size } from "./format";
-import { Empty, Icons, Panel, Rel, copyText } from "./ui";
+import { Empty, Icons, Panel, Rel, copyText, listen } from "./ui";
 
 const TAIL = 200;
 const KEEP = 512 * 1024; // what a followed log keeps in the page
@@ -17,7 +17,7 @@ function CopyText(props: { text: () => string; what: string }) {
       size="sm"
       aria-label={`Copy ${props.what}`}
       title={`Copy ${props.what}`}
-      on:void-click={async () => toast((await copyText(props.text())) ? `Copied ${props.what}` : "Copying is not allowed here; select the text instead", "info")}
+      ref={listen("void-click", async () => toast((await copyText(props.text())) ? `Copied ${props.what}` : "Copying is not allowed here; select the text instead", "info"))}
     >
       <Icons.copy />
       Copy
@@ -52,7 +52,12 @@ function StepLog(props: { job: JobDetail }) {
     abort = undefined;
     setFollowing(false);
   };
-  const toEnd = () => queueMicrotask(() => box && (box.scrollTop = box.scrollHeight));
+  // the new text reaches the page with Solid's next flush: apply it, then scroll
+  const toEnd = () =>
+    queueMicrotask(() => {
+      flush();
+      if (box) box.scrollTop = box.scrollHeight;
+    });
   const load = async () => {
     if (!step()) return;
     stopFollow();
@@ -98,14 +103,15 @@ function StepLog(props: { job: JobDetail }) {
   onCleanup(stopFollow);
   // load when the step is chosen, and again when its outcome changes (not while following)
   createEffect(
-    on([step, outcome], () => {
+    () => [step(), outcome()],
+    () => {
       if (following()) return;
       if (followedStep && followedStep === step()) {
         followedStep = ""; // the follow's own end is on the page: the step's outcome changing is not news
         return;
       }
       void load();
-    }),
+    },
   );
 
   return (
@@ -114,23 +120,23 @@ function StepLog(props: { job: JobDetail }) {
         <div class="ls-row">
           <label class="ls-inline ls-small">
             <span class="ls-label">Step</span>
-            <select data-busy-ignore data-field="log-step" aria-label="Step" on:change={(e) => { stopFollow(); setStep(e.currentTarget.value); }}>
+            <select data-busy-ignore data-field="log-step" aria-label="Step" onChange={(e) => { stopFollow(); setStep(e.currentTarget.value); }}>
               <For each={steps()}>{(s) => <option value={s.name} selected={s.name === step()}>{s.name}</option>}</For>
             </select>
           </label>
           <span class="ls-grow" />
-          <void-button data-action="log-refresh" size="sm" on:void-click={() => void load()}>
+          <void-button data-action="log-refresh" size="sm" ref={listen("void-click", () => void load())}>
             Refresh
           </void-button>
           <Show
             when={following()}
             fallback={
-              <void-button data-action="log-follow" size="sm" on:void-click={() => void follow()}>
+              <void-button data-action="log-follow" size="sm" ref={listen("void-click", () => void follow())}>
                 Follow
               </void-button>
             }
           >
-            <void-button data-action="log-stop" size="sm" color="warning" on:void-click={stopFollow}>
+            <void-button data-action="log-stop" size="sm" color="warning" ref={listen("void-click", stopFollow)}>
               Stop following
             </void-button>
           </Show>
@@ -146,7 +152,7 @@ function StepLog(props: { job: JobDetail }) {
             {note()}
           </span>
         </Show>
-        <pre ref={box} class="ls-code ls-wrap ls-outlog" tabindex="0" role="region" aria-label="Step log; scrolls" data-field="step-log" data-following={following()}>
+        <pre ref={box} class="ls-code ls-wrap ls-outlog" tabindex="0" role="region" aria-label="Step log; scrolls" data-field="step-log" data-following={String(following())}>
           {text() || (error() ? "" : "The log is empty.")}
         </pre>
       </Show>
@@ -200,28 +206,28 @@ function Files(props: { job: JobDetail }) {
       else setViewError(err.message);
     }
   };
-  createEffect(on(() => props.job.id, () => { setOpen(""); setView(""); void loadList(""); }));
+  createEffect(() => props.job.id, () => { setOpen(""); setView(""); void loadList(""); });
   // the directory changes while the job runs: look again when a step ends
-  createEffect(on(() => (props.job.run.steps ?? []).map((s) => s.outcome).join(","), () => void loadList(path()), { defer: true }));
+  createEffect(() => (props.job.run.steps ?? []).map((s) => s.outcome).join(","), () => void loadList(path()), { defer: true });
 
   return (
     <div class="ls-tab" data-field="files-tab">
       <div class="ls-row ls-crumbs" data-field="files-path">
-        <button class="ls-linkbutton ls-mono" data-action="files-root" on:click={() => { setOpen(""); void loadList(""); }}>
+        <button class="ls-linkbutton ls-mono" data-action="files-root" onClick={() => { setOpen(""); void loadList(""); }}>
           {props.job.id}
         </button>
         <For each={crumbs()}>
           {(c) => (
             <>
               <span class="ls-muted">/</span>
-              <button class="ls-linkbutton ls-mono" on:click={() => { setOpen(""); void loadList(c.path); }}>
+              <button class="ls-linkbutton ls-mono" onClick={() => { setOpen(""); void loadList(c.path); }}>
                 {c.name}
               </button>
             </>
           )}
         </For>
         <span class="ls-grow" />
-        <void-button data-action="files-refresh" size="sm" on:void-click={() => void loadList(path())}>
+        <void-button data-action="files-refresh" size="sm" ref={listen("void-click", () => void loadList(path()))}>
           Refresh
         </void-button>
       </div>
@@ -248,7 +254,7 @@ function Files(props: { job: JobDetail }) {
                       <tr data-entry={e.name} data-kind={e.kind}>
                         <td class="ls-mono ls-break" data-label="Name">
                           <Show when={e.kind === "dir" || e.kind === "file"} fallback={<span class="ls-muted" title="Links and special files are listed, never opened">{e.name}{e.kind === "link" ? " (link)" : ""}</span>}>
-                            <button class="ls-linkbutton ls-mono" data-action={e.kind === "dir" ? "open-dir" : "open-file"} on:click={() => (e.kind === "dir" ? (setOpen(""), void loadList(join(path(), e.name))) : void loadFile(join(path(), e.name)))}>
+                            <button class="ls-linkbutton ls-mono" data-action={e.kind === "dir" ? "open-dir" : "open-file"} onClick={() => (e.kind === "dir" ? (setOpen(""), void loadList(join(path(), e.name))) : void loadFile(join(path(), e.name)))}>
                               {e.name}{e.kind === "dir" ? "/" : ""}
                             </button>
                           </Show>
@@ -274,19 +280,19 @@ function Files(props: { job: JobDetail }) {
             <span class="ls-grow" />
             <Show when={zst()}>
               <label class="ls-inline ls-small">
-                <input type="checkbox" data-busy-ignore data-field="file-plain" checked={plain()} on:change={(e) => { setPlain(e.currentTarget.checked); void loadFile(open()); }} />
+                <input type="checkbox" data-busy-ignore data-field="file-plain" checked={plain()} onChange={(e) => { setPlain(e.currentTarget.checked); flush(); void loadFile(open()); }} />
                 <span>Not decompressed</span>
               </label>
             </Show>
             <label class="ls-inline ls-small">
-              <input type="checkbox" data-busy-ignore data-field="file-tail" checked={tailOnly()} on:change={(e) => { setTailOnly(e.currentTarget.checked); void loadFile(open(), e.currentTarget.checked); }} />
+              <input type="checkbox" data-busy-ignore data-field="file-tail" checked={tailOnly()} onChange={(e) => { setTailOnly(e.currentTarget.checked); void loadFile(open(), e.currentTarget.checked); }} />
               <span>Last {TAIL} lines</span>
             </label>
             <a class="ls-small" data-action="file-raw" href={api.fileRawUrl(props.job.id, open())} download={open().split("/").pop()}>
               Download raw
             </a>
             <CopyText what="the file" text={view} />
-            <void-button data-action="file-close" size="sm" on:void-click={() => setOpen("")}>
+            <void-button data-action="file-close" size="sm" ref={listen("void-click", () => setOpen(""))}>
               Close
             </void-button>
           </div>
@@ -322,13 +328,13 @@ function EngineLog(props: { job: JobDetail }) {
       setError((e as ApiError).message);
     }
   };
-  createEffect(on(() => props.job.id, () => void load()));
+  createEffect(() => props.job.id, () => void load());
   return (
     <div class="ls-tab" data-field="engine-log-tab">
       <div class="ls-row">
         <span class="ls-muted ls-small">The last {TAIL} lines of the engine's journal, read while its engine runs.</span>
         <span class="ls-grow" />
-        <void-button data-action="engine-log-refresh" size="sm" on:void-click={() => void load()}>
+        <void-button data-action="engine-log-refresh" size="sm" ref={listen("void-click", () => void load())}>
           Refresh
         </void-button>
         <CopyText what="the engine log" text={text} />

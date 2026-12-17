@@ -1,5 +1,4 @@
-import { createSignal } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createSignal, createStore, flush, reconcile } from "solid-js";
 import { duration, unitWord } from "./format";
 import { api, ApiError, type JobSummary, type PeerList, type QueueEntry, type QueueState } from "./api";
 import { viewing } from "./machine";
@@ -27,6 +26,7 @@ export const [historyTotal, setHistoryTotal] = createSignal(0);
 export function setHistoryShown(n: number) {
   const v = Math.max(HISTORY_SHORT, Math.min(500, n));
   setHistoryShownRaw(v);
+  flush(); // refresh below reads the new length: a write is only read back after a flush
   try {
     localStorage.setItem(HISTORY_KEY, String(v));
   } catch {
@@ -253,8 +253,10 @@ export async function refresh() {
   const [o, f] = await Promise.all([ordered, done]);
   if (q.seq >= newestLists) {
     newestLists = q.seq;
-    setLists("order", reconcile(o.jobs ?? [], { key: "id" }));
-    setLists("finished", reconcile(f.jobs ?? [], { key: "id" }));
+    setLists((l) => {
+      reconcile(o.jobs ?? [], "id")(l.order);
+      reconcile(f.jobs ?? [], "id")(l.finished);
+    });
     setHistoryTotal(f.total ?? (f.jobs ?? []).length);
     setListsReady(true);
   }

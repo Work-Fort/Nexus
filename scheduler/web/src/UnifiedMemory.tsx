@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import {
   ApiError,
   api,
@@ -251,10 +251,10 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
     setLoaded(true);
   };
 
-  onMount(() => {
+  onSettled(() => {
     void load();
     const timer = setInterval(() => void load(), 5000);
-    onCleanup(() => clearInterval(timer));
+    return () => clearInterval(timer);
   });
 
   const totals = createMemo(() => {
