@@ -14,7 +14,11 @@ import (
 	"testing"
 	"time"
 
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
@@ -96,7 +100,9 @@ func newDispatcher(t *testing.T) (*Dispatcher, testStore, *clock) {
 }
 
 func event(typ string, labels map[string]string, at time.Time) domain.JobEvent {
-	return domain.JobEvent{Type: typ, At: at, Labels: labels, Data: map[string]any{"job_id": "j1", "labels": labels}}
+	return domain.JobEvent{Type: typ, At: at, Labels: labels, JobID: "j1", Payload: &nexusv1.JobFinished{
+		Meta: &commonv1.EventMeta{Source: "nexus", Subject: "j1"}, JobId: "j1", Labels: labels, State: "done", At: timestamppb.New(at),
+	}}
 }
 
 func TestSignatureMatchesTheSpecVector(t *testing.T) {
@@ -162,13 +168,11 @@ func TestEmitDeliversSignedEnvelopeOnce(t *testing.T) {
 	if err := wh.Verify(reqs[0].body, reqs[0].header); err != nil {
 		t.Errorf("the receiver cannot verify the delivery: %v", err)
 	}
-	var env struct {
-		Type      string         `json:"type"`
-		Timestamp string         `json:"timestamp"`
-		Data      map[string]any `json:"data"`
-	}
-	if err := json.Unmarshal(reqs[0].body, &env); err != nil || env.Type != domain.EventJobFinished || env.Data["job_id"] != "j1" || env.Timestamp == "" {
-		t.Errorf("envelope: %+v %v", env, err)
+	var fin nexusv1.JobFinished
+	typ, ts, err := wire.UnmarshalStandardWebhook(reqs[0].body, &fin)
+	if err != nil || typ != domain.EventJobFinished || fin.GetJobId() != "j1" || ts.IsZero() ||
+		fin.GetMeta().GetSource() != "nexus" || fin.GetMeta().GetSubject() != "j1" || fin.GetLabels()["team"] != "nexus" {
+		t.Errorf("envelope: %s %v %v %v", typ, ts, &fin, err)
 	}
 	if reqs[0].header.Get("webhook-id") != domain.WebhookEventID(created.ID, 1) {
 		t.Errorf("webhook-id %s", reqs[0].header.Get("webhook-id"))

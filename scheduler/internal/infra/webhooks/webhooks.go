@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Proto/wire"
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 	"maragu.dev/goqite"
 
@@ -155,13 +156,10 @@ func (d *Dispatcher) poke() {
 	}
 }
 
-// Envelope builds the Standard Webhooks body of an event: type, timestamp and data.
+// Envelope builds the Standard Webhooks body of an event: type, timestamp and data, the data
+// being the event's workfort.nexus.v1 message as snake_case ProtoJSON.
 func Envelope(ev domain.JobEvent) ([]byte, error) {
-	return json.Marshal(struct {
-		Type      string         `json:"type"`
-		Timestamp string         `json:"timestamp"`
-		Data      map[string]any `json:"data"`
-	}{Type: ev.Type, Timestamp: ev.At.UTC().Format(time.RFC3339Nano), Data: ev.Data})
+	return wire.MarshalStandardWebhook(ev.Type, ev.At, ev.Payload)
 }
 
 // Emit stores the event for every enabled subscription that wants it and queues its delivery.

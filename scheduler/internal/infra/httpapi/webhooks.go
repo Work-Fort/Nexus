@@ -8,6 +8,10 @@ import (
 	"net/http"
 	"strconv"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
@@ -54,7 +58,12 @@ func (h *adminWebhooksAPI) create(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rw.Header().Set("Cache-Control", "no-store")
-	writeJSON(rw, http.StatusCreated, created)
+	body, err := createdWebhookJSON(created)
+	if err != nil {
+		webhookError(rw, err)
+		return
+	}
+	writeRawJSON(rw, http.StatusCreated, body)
 }
 
 func (h *adminWebhooksAPI) list(rw http.ResponseWriter, r *http.Request) {
@@ -63,7 +72,16 @@ func (h *adminWebhooksAPI) list(rw http.ResponseWriter, r *http.Request) {
 		webhookError(rw, err)
 		return
 	}
-	writeJSON(rw, http.StatusOK, map[string]any{"webhooks": subs})
+	items := make([]json.RawMessage, 0, len(subs))
+	for _, w := range subs {
+		b, err := wire.Marshal(WebhookSubscriptionProto(w))
+		if err != nil {
+			webhookError(rw, err)
+			return
+		}
+		items = append(items, b)
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"webhooks": items})
 }
 
 func (h *adminWebhooksAPI) get(rw http.ResponseWriter, r *http.Request) {
@@ -72,7 +90,12 @@ func (h *adminWebhooksAPI) get(rw http.ResponseWriter, r *http.Request) {
 		webhookError(rw, err)
 		return
 	}
-	writeJSON(rw, http.StatusOK, w)
+	b, err := wire.Marshal(WebhookSubscriptionProto(w))
+	if err != nil {
+		webhookError(rw, err)
+		return
+	}
+	writeRawJSON(rw, http.StatusOK, b)
 }
 
 func (h *adminWebhooksAPI) remove(rw http.ResponseWriter, r *http.Request) {
@@ -135,5 +158,70 @@ func (h *adminWebhooksAPI) deliveries(rw http.ResponseWriter, r *http.Request) {
 		webhookError(rw, err)
 		return
 	}
-	writeJSON(rw, http.StatusOK, map[string]any{"deliveries": ds})
+	items := make([]json.RawMessage, 0, len(ds))
+	for _, d := range ds {
+		b, err := wire.Marshal(WebhookDeliveryProto(d))
+		if err != nil {
+			webhookError(rw, err)
+			return
+		}
+		items = append(items, b)
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"deliveries": items})
+}
+
+// WebhookSubscriptionProto is a subscription as its workfort.nexus.v1 message. The secret is
+// write-only and has no field there.
+func WebhookSubscriptionProto(w domain.WebhookSubscription) *nexusv1.WebhookSubscription {
+	sels := make([]*nexusv1.LabelSelector, 0, len(w.LabelFilter))
+	for _, s := range w.LabelFilter {
+		sels = append(sels, &nexusv1.LabelSelector{Key: s.Key, Value: s.Value, HasValue: s.HasValue})
+	}
+	m := &nexusv1.WebhookSubscription{
+		Id: w.ID, Url: w.URL, LabelFilter: sels, Events: w.Events, Disabled: w.Disabled,
+		DisabledReason: w.DisabledReason, Owner: w.Owner,
+	}
+	if !w.CreatedAt.IsZero() {
+		m.CreatedAt = timestamppb.New(w.CreatedAt)
+	}
+	return m
+}
+
+// WebhookDeliveryProto is a delivery attempt as its workfort.nexus.v1 message.
+func WebhookDeliveryProto(d domain.WebhookDelivery) *nexusv1.WebhookDelivery {
+	m := &nexusv1.WebhookDelivery{
+		WebhookId: d.WebhookID, Type: d.Type, StatusCode: int32(d.StatusCode), Error: d.Error, Replay: d.Replay, //nolint:gosec // an HTTP status
+	}
+	if !d.AttemptedAt.IsZero() {
+		m.AttemptedAt = timestamppb.New(d.AttemptedAt)
+	}
+	if d.NextRetryAt != nil {
+		m.NextRetryAt = timestamppb.New(*d.NextRetryAt)
+	}
+	return m
+}
+
+// createdWebhookJSON is the create answer: the subscription's message and, this one time,
+// its secret.
+func createdWebhookJSON(c domain.CreatedWebhook) ([]byte, error) {
+	b, err := wire.Marshal(WebhookSubscriptionProto(c.WebhookSubscription))
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return nil, err
+	}
+	secret, err := json.Marshal(c.Secret)
+	if err != nil {
+		return nil, err
+	}
+	fields["secret"] = secret
+	return json.Marshal(fields)
+}
+
+func writeRawJSON(rw http.ResponseWriter, status int, b []byte) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(status)
+	_, _ = rw.Write(append(b, '\n'))
 }

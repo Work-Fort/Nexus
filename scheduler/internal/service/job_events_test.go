@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -17,6 +20,17 @@ type eventLog struct {
 	mu     sync.Mutex
 	events []domain.JobEvent
 }
+
+// jobMsg is what every workfort.nexus.v1 job event message has.
+type jobMsg interface {
+	GetMeta() *commonv1.EventMeta
+	GetJobId() string
+	GetOwner() string
+	GetState() string
+	GetLinks() *nexusv1.JobLinks
+}
+
+func msg(ev domain.JobEvent) jobMsg { m, _ := ev.Payload.(jobMsg); return m }
 
 func (l *eventLog) Emit(_ context.Context, ev domain.JobEvent) error {
 	l.mu.Lock()
@@ -32,7 +46,7 @@ func (l *eventLog) of(job string) ([]domain.JobEvent, string) {
 	var out []domain.JobEvent
 	var types []string
 	for _, ev := range l.events {
-		if ev.Data["job_id"] == job {
+		if ev.JobID == job && msg(ev).GetJobId() == job {
 			out = append(out, ev)
 			types = append(types, ev.Type)
 		}
@@ -55,20 +69,21 @@ func TestJobEventsFollowAJobItsRequeueAndACancel(t *testing.T) {
 	evs, types := log.of("f1")
 	eq(t, "types", types, "job.submitted job.started job.step_finished job.finished")
 	for _, ev := range evs {
-		if ev.Labels["flow/item"] != "wi_9" || ev.Data["owner"] != "tester" {
-			t.Errorf("%s: labels %v data %v", ev.Type, ev.Labels, ev.Data)
+		m := msg(ev)
+		if ev.Labels["flow/item"] != "wi_9" || m.GetOwner() != "tester" || m.GetMeta().GetSource() != "nexus" || m.GetMeta().GetSubject() != "f1" {
+			t.Errorf("%s: labels %v data %v", ev.Type, ev.Labels, ev.Payload)
 		}
 	}
-	step := evs[2].Data
-	if step["step_index"] != 0 || step["exit_code"] != 3 || step["outcome"] != domain.OutcomeFailed || step["tool"] != "fetch" {
+	step, _ := evs[2].Payload.(*nexusv1.JobStepFinished)
+	if step.GetStepIndex() != 0 || step.ExitCode == nil || step.GetExitCode() != 3 || step.GetOutcome() != domain.OutcomeFailed || step.GetTool() != "fetch" {
 		t.Errorf("step_finished: %v", step)
 	}
-	fin := evs[3].Data
-	if fin["state"] != "failed" || fin["error"] == "" {
+	fin, _ := evs[3].Payload.(*nexusv1.JobFinished)
+	if fin.GetState() != "failed" || fin.GetError() == "" {
 		t.Errorf("finished: %v", fin)
 	}
-	if links, _ := fin["links"].(map[string]string); links["api"] != "/v1/jobs/f1" {
-		t.Errorf("relative links without public_url: %v", fin["links"])
+	if fin.GetLinks().GetApi() != "/v1/jobs/f1" {
+		t.Errorf("relative links without public_url: %v", fin.GetLinks())
 	}
 
 	again, err := e.svc.Requeue(context.Background(), "f1")
@@ -79,14 +94,14 @@ func TestJobEventsFollowAJobItsRequeueAndACancel(t *testing.T) {
 		t.Errorf("the requeued job lost its labels: %v", e.job(again.ID).Spec.Labels)
 	}
 	evs, types = log.of(again.ID)
-	if types != "job.submitted" || evs[0].Data["retry_of"] != "f1" || evs[0].Data["attempt"] != 2 {
+	if sub, _ := evs[0].Payload.(*nexusv1.JobSubmitted); types != "job.submitted" || sub.GetRetryOf() != "f1" || sub.GetAttempt() != 2 {
 		t.Errorf("requeue events: %s %v", types, evs)
 	}
 	if _, err := e.svc.Cancel(context.Background(), again.ID); err != nil {
 		t.Fatal(err)
 	}
 	evs, types = log.of(again.ID)
-	if types != "job.submitted job.finished" || evs[1].Data["state"] != "cancelled" || evs[1].Data["error"] != domain.CodeCancelled {
+	if fin, _ := evs[1].Payload.(*nexusv1.JobFinished); types != "job.submitted job.finished" || fin.GetState() != "cancelled" || fin.GetError() != domain.CodeCancelled {
 		t.Errorf("cancel events: %s %v", types, evs)
 	}
 }
@@ -106,10 +121,10 @@ func TestBuildSendsArtifactsReady(t *testing.T) {
 	if !strings.HasSuffix(types, "job.artifacts_ready job.finished") || !strings.HasPrefix(types, "job.submitted job.started") {
 		t.Fatalf("types: %s", types)
 	}
-	ready := evs[len(evs)-2].Data
-	arts, _ := ready["artifacts"].([]map[string]any)
-	if len(arts) != 1 || arts[0]["name"] != "target/release/server" || arts[0]["bytes"] != int64(16) || len(arts[0]["sha256"].(string)) != 64 ||
-		arts[0]["url"] != "https://nexus.example/v1/jobs/b1/artifacts/content?name=target%2Frelease%2Fserver" || ready["state"] != "collecting" {
+	ready, _ := evs[len(evs)-2].Payload.(*nexusv1.JobArtifactsReady)
+	arts := ready.GetArtifacts()
+	if len(arts) != 1 || arts[0].GetName() != "target/release/server" || arts[0].GetBytes() != 16 || len(arts[0].GetSha256()) != 64 ||
+		arts[0].GetUrl() != "https://nexus.example/v1/jobs/b1/artifacts/content?name=target%2Frelease%2Fserver" || ready.GetState() != "collecting" {
 		t.Errorf("artifacts_ready: %v", ready)
 	}
 }
@@ -176,10 +191,10 @@ func TestLifecycleEventsLostToACrashAreSentOnRestart(t *testing.T) {
 	e.build() // the restart
 	e.run(log.has("c1", "job.submitted job.started job.finished"), nil)
 	evs, _ := log.of("c1")
-	if evs[1].Data["state"] != "running" || evs[1].Labels["flow/item"] != "wi_3" {
-		t.Errorf("started: %v", evs[1].Data)
+	if msg(evs[1]).GetState() != "running" || evs[1].Labels["flow/item"] != "wi_3" {
+		t.Errorf("started: %v", evs[1].Payload)
 	}
-	if fin := evs[2].Data; fin["state"] != "failed" || fin["error"] != domain.CodeStepFailed || fin["error_detail"] != "step 0 exited 3" {
+	if fin, _ := evs[2].Payload.(*nexusv1.JobFinished); fin.GetState() != "failed" || fin.GetError() != domain.CodeStepFailed || fin.GetErrorDetail() != "step 0 exited 3" {
 		t.Errorf("finished: %v", fin)
 	}
 
@@ -207,8 +222,8 @@ func TestFinishedEventRefusedByTheQueueIsSentOnRestart(t *testing.T) {
 	e.build()
 	e.run(sink.has("r1", "job.submitted job.started job.step_finished job.finished"), nil)
 	evs, _ := sink.of("r1")
-	if evs[3].Data["state"] != "done" {
-		t.Errorf("finished: %v", evs[3].Data)
+	if msg(evs[3]).GetState() != "done" {
+		t.Errorf("finished: %v", evs[3].Payload)
 	}
 }
 
