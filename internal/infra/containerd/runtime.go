@@ -4,7 +4,6 @@
 package containerd
 
 import (
-	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -23,19 +22,16 @@ import (
 	apievents "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
-	"github.com/containerd/containerd/v2/core/content"
-	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/snapshots"
-	"github.com/containerd/containerd/v2/pkg/archive/compression"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/containerd/typeurl/v2"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/runtime-spec/specs-go"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -64,6 +60,9 @@ type Runtime struct {
 
 	kataConfigDir string     // see SetKataConfigDir
 	kataConfigMu  sync.Mutex // guards the contents of kataConfigDir
+
+	distroMu    sync.RWMutex             // guards distroCache
+	distroCache map[digest.Digest]string // image target digest -> distro ID
 }
 
 // New connects to containerd at the given socket path and returns a Runtime
@@ -351,105 +350,6 @@ func (r *Runtime) SetSnapshotQuota(ctx context.Context, snapName string, sizeByt
 		return err
 	}
 	return r.setSnapshotQuota(ctx, snapshotter, key, sizeBytes)
-}
-
-// DetectDistro reads /etc/os-release from the image's layer tarballs and
-// returns the distro ID. It pulls the image if needed, then reads layer
-// content directly from containerd's content store via gRPC — no mount
-// syscall or filesystem permissions required.
-func (r *Runtime) DetectDistro(ctx context.Context, image string) (string, error) {
-	ctx = r.nsCtx(ctx)
-
-	img, err := r.pullImage(ctx, image)
-	if err != nil {
-		return "", fmt.Errorf("pull image %s: %w", image, err)
-	}
-
-	diffIDs, err := img.RootFS(ctx)
-	if err != nil {
-		return "", fmt.Errorf("rootfs: %w", err)
-	}
-
-	store := img.ContentStore()
-	manifest, err := images.Manifest(ctx, store, img.Target(), platforms.Default())
-	if err != nil {
-		return "", fmt.Errorf("manifest: %w", err)
-	}
-
-	// Search layers bottom-up (base layer first) for /etc/os-release.
-	// The OS release file is almost always in the base image layer,
-	// so searching from layer 0 avoids scanning large derived layers.
-	for i := 0; i < len(manifest.Layers); i++ {
-		data, err := readFileFromLayer(ctx, store, manifest.Layers[i], "etc/os-release")
-		if err != nil {
-			continue
-		}
-		if distro := parseOSReleaseID(string(data)); distro != "" {
-			return distro, nil
-		}
-	}
-
-	// Fallback: check for known package manager paths in layers.
-	fallbacks := []struct {
-		path   string
-		distro string
-	}{
-		{"sbin/apk", "alpine"},
-		{"usr/bin/apt", "ubuntu"},
-		{"usr/bin/pacman", "arch"},
-	}
-	for _, fb := range fallbacks {
-		for i := 0; i < len(manifest.Layers); i++ {
-			if _, err := readFileFromLayer(ctx, store, manifest.Layers[i], fb.path); err == nil {
-				return fb.distro, nil
-			}
-		}
-	}
-
-	_ = diffIDs // used by identity.ChainID in previous version; layers accessed via manifest now
-	return "", fmt.Errorf("unable to detect distro from image %s", image)
-}
-
-// readFileFromLayer reads a single file from a content-store layer blob.
-// The layer is a (possibly compressed) tar archive.
-func readFileFromLayer(ctx context.Context, store content.Store, desc ocispec.Descriptor, path string) ([]byte, error) {
-	ra, err := store.ReaderAt(ctx, desc)
-	if err != nil {
-		return nil, err
-	}
-	defer ra.Close()
-
-	r, err := compression.DecompressStream(content.NewReader(ra))
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-
-	tr := tar.NewReader(r)
-	for {
-		hdr, err := tr.Next()
-		if err != nil {
-			return nil, err
-		}
-		// Tar paths may have leading "./" or "/" — normalize.
-		name := strings.TrimPrefix(hdr.Name, "./")
-		name = strings.TrimPrefix(name, "/")
-		if name == path {
-			return io.ReadAll(tr)
-		}
-	}
-}
-
-// parseOSReleaseID extracts the ID= field from /etc/os-release content.
-func parseOSReleaseID(content string) string {
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "ID=") {
-			val := strings.TrimPrefix(line, "ID=")
-			return strings.Trim(val, "\"'")
-		}
-	}
-	return ""
 }
 
 // SnapshotRootfs creates a read-only snapshot of the container's rootfs
