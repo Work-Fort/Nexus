@@ -499,7 +499,9 @@ The check survives image updates, clones and export/import. VM responses have:
 | `last_error` | Why the check could not be carried out |
 
 `GET /v1/vms/events` reports `unhealthy`, `healthy`, `health_error`,
-`health_restart` and `gave_up`. `/metrics` has, labelled with `vm_id` and `vm`:
+`health_restart` and `gave_up`. Each event's `data` is a `workfort.nexus.v1.VmEvent`
+([Work-Fort/Proto](https://github.com/Work-Fort/Proto)) in snake_case ProtoJSON, with the VM's
+`runs_as`, `state`, `tags` and, while a stop drains, `drain_deadline`. `/metrics` has, labelled with `vm_id` and `vm`:
 
 | Series | Meaning |
 |--------|---------|

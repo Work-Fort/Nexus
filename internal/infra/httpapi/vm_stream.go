@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -14,9 +13,14 @@ import (
 	"sync"
 	"time"
 
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -387,7 +391,7 @@ func handleVMEvents(svc *app.VMService, fwd VMPeerResolver) http.HandlerFunc {
 				if !filter.match(ev) {
 					continue
 				}
-				data, err := json.Marshal(ev)
+				data, err := wire.Marshal(VMEventProto(ev))
 				if err != nil {
 					continue
 				}
@@ -445,12 +449,44 @@ func peerEventData(data []byte, allVisible bool) ([]byte, bool) {
 	if allVisible {
 		return data, true
 	}
-	var ev app.VMEvent
-	if err := json.Unmarshal(data, &ev); err != nil {
+	var ev nexusv1.VmEvent
+	if err := wire.Unmarshal(data, &ev); err != nil {
 		return nil, false
 	}
-	out, err := json.Marshal(ev)
+	// labels and metadata are not sent by this daemon, so not known to be public
+	ev.Labels, ev.Metadata = nil, nil
+	if ev.Meta != nil {
+		ev.Meta.Metadata = nil
+	}
+	out, err := wire.Marshal(&ev)
 	return out, err == nil
+}
+
+// VMEventProto is ev as its workfort.nexus.v1.VmEvent message, the data of a
+// GET /v1/vms/events frame.
+func VMEventProto(ev app.VMEvent) *nexusv1.VmEvent {
+	m := &nexusv1.VmEvent{
+		Meta:   &commonv1.EventMeta{Source: "nexus", Subject: ev.VMID},
+		Type:   ev.Type,
+		VmId:   ev.VMID,
+		VmName: ev.VMName,
+		NodeId: ev.NodeID,
+		Owner:  ev.Owner,
+		RunsAs: ev.RunsAs,
+		State:  ev.State,
+		Reason: ev.Reason,
+		Tags:   ev.Tags,
+	}
+	if ev.ExitCode != nil {
+		m.ExitCode = proto.Int32(int32(*ev.ExitCode)) //nolint:gosec // a process exit code
+	}
+	if at, err := time.Parse(time.RFC3339Nano, ev.Timestamp); err == nil {
+		m.Timestamp = timestamppb.New(at)
+	}
+	if ev.DrainDeadline != nil {
+		m.DrainDeadline = timestamppb.New(*ev.DrainDeadline)
+	}
+	return m
 }
 
 type peerEvent struct {
