@@ -152,6 +152,9 @@ devices:
 	if !inv.HasCapability("cdi:nvidia.com/gpu") || !inv.HasCapability("cuda") || !inv.HasCapability("nvenc") {
 		t.Errorf("missing nvidia/cdi capabilities: %+v", inv.Capabilities)
 	}
+	if !inv.HasCapability("gpu.nvidia") || !inv.HasCapability("gpu.intel") || inv.HasCapability("gpu.amd") {
+		t.Errorf("vendor capabilities should mirror vendor labels: %+v", inv.Capabilities)
+	}
 
 	var gpuPaths []string
 	for _, d := range inv.Devices[domain.DeviceClassGPU] {
@@ -218,5 +221,8 @@ func TestHostProbeAMDKFDLabels(t *testing.T) {
 	}
 	if inv.Labels["gpu"] != "true" || inv.Labels["gpu.vendor"] != "amd" || inv.Labels["gpu.amd"] != "true" || inv.Labels["gpu.rocm"] != "true" {
 		t.Errorf("unexpected AMD labels: %+v", inv.Labels)
+	}
+	if !inv.HasCapability("gpu.amd") || inv.HasCapability("gpu.nvidia") || inv.HasCapability("gpu.intel") {
+		t.Errorf("vendor capabilities should mirror vendor labels: %+v", inv.Capabilities)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -44,6 +45,7 @@ type Runner struct {
 	note     domain.Notifier
 	events   *jobEvents // job events for webhook subscribers (a no-op without a sink)
 	steps    domain.StepRunner
+	inv      rootdomain.InventoryProvider // the host's devices and capabilities (nil: none known)
 	spans    domain.SpanSource
 	fsm      *transitions
 	log      *slog.Logger
@@ -176,7 +178,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	if d.GPU == nil {
 		d.GPU = noClocks{}
 	}
-	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps, probe: d.Probe,
+	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps, inv: d.Inventory, probe: d.Probe,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		peerLine: d.Peers, bg: newBackgroundLane(domain.LaneBackground), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
 	r.led.onClose = func(iv domain.UsageInterval) {
@@ -1245,10 +1247,17 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			rec.GPU.Applied = applied
 		}
 		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: tool.Env, LogPath: rec.Log, MaxSeconds: int(limit * 60)}
-		if job.Spec.IsBuild() && !r.buildCommand(job, i, &cmd) {
-			rec.Error = domain.CodeBuildProfileGone
-			job.Run.ErrorDetail = "the build profile or its step is no longer in the configuration"
-			return finish(domain.OutcomeFailed)
+		if job.Spec.IsBuild() {
+			if err := r.buildCommand(work, job, i, &cmd); errors.Is(err, errBuildProfileGone) {
+				rec.Error = domain.CodeBuildProfileGone
+				job.Run.ErrorDetail = err.Error()
+				return finish(domain.OutcomeFailed)
+			} else if err != nil {
+				job.Run.ErrorDetail = "build step: " + err.Error()
+				r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+				return finish(domain.OutcomeSpawnFailed)
+			}
+			rec.Container = cmd.ContainerName
 		}
 		if r.steps.Detached() {
 			// what finds the step again is stored before it starts
@@ -2282,6 +2291,7 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 				}
 				rec.PID = 0
 			}
+			r.removeStepContainer(work, job, rec)
 			if cur < 0 && !rec.Final() {
 				cur = i
 			}
@@ -2336,4 +2346,16 @@ func exitValue(exit *int) any {
 		return "none"
 	}
 	return *exit
+}
+
+// removeStepContainer removes the Podman container a step that did not finish left behind
+// (a daemon restart in the middle of a build step), best effort.
+func (r *Runner) removeStepContainer(ctx context.Context, job *domain.Job, rec *domain.StepResult) {
+	if rec.Container == "" || rec.Final() {
+		return
+	}
+	if cr, ok := r.steps.(domain.ContainerRemover); ok {
+		cr.RemoveContainer(ctx, rec.Container)
+		r.log.Info("removed a left-over step container", "job", job.ID, "container", rec.Container)
+	}
 }

@@ -220,6 +220,18 @@ type StepCommand struct {
 	WorkspaceTmpfsBytes int64
 	DeviceClasses       []rootdomain.DeviceClass
 	Capabilities        []string
+	// Network is the container's network mode (rootdomain.NetworkNone: loopback only).
+	Network rootdomain.NetworkMode
+	// ContainerName names the Podman container a synthesized "podman run" starts. A launcher
+	// removes it (podman rm -f) when the step is stopped, and a systemd launcher also after
+	// its unit ends, so no container outlives its step.
+	ContainerName string
+}
+
+// ContainerRemover is a StepRunner that can remove a step's named Podman container left by an
+// earlier runner (best effort; a container that is not there is no error).
+type ContainerRemover interface {
+	RemoveContainer(ctx context.Context, name string)
 }
 
 // OOMReporter is a StepProcess that can say, once it is done, whether the kernel killed the

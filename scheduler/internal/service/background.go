@@ -404,6 +404,7 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 			}
 			rec.PID = 0
 		}
+		r.removeStepContainer(work, job, rec)
 		if cur < 0 && !rec.Final() {
 			cur = i
 		}

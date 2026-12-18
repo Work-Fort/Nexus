@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
@@ -90,6 +91,8 @@ type env struct {
 	fetcher domain.SourceFetcher
 	// events: the sink of job events (nil: none are sent)
 	events domain.JobEventSink
+	// inv: the host inventory (nil: none)
+	inv rootdomain.InventoryProvider
 }
 
 type lockedWriter struct {
@@ -151,7 +154,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events})
+		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv})
 }
 
 func (e *env) write(name, text string) {

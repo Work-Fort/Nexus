@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -179,14 +181,18 @@ type containerStepRunner interface {
 	RunsStepInContainer() bool
 }
 
+// errBuildProfileGone: the build profile or the step a build job runs is no longer configured.
+var errBuildProfileGone = errors.New("the build profile or its step is no longer in the configuration")
+
 // buildCommand fills in a build step's command: the profile's argv (behind its wrapper or
 // container image), the workspace as its directory, the profile's environment, and the claim
-// and the weights as the unit's properties. False when the profile or the step is gone.
-func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) bool {
+// and the weights as the unit's properties. errBuildProfileGone when the profile or the step
+// is gone; another error when the host cannot give the profile's devices or capabilities.
+func (r *Runner) buildCommand(ctx context.Context, job *domain.Job, i int, cmd *domain.StepCommand) error {
 	prof := r.buildProfile(job)
 	name := domain.BuildStepName(&job.Spec, i)
 	if prof == nil || job.Run.Build == nil || job.Run.Build.Workspace == "" {
-		return false
+		return errBuildProfileGone
 	}
 	var step *domain.BuildStep
 	for k := range prof.Steps {
@@ -195,7 +201,7 @@ func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) b
 		}
 	}
 	if step == nil {
-		return false
+		return errBuildProfileGone
 	}
 	ws := r.builds.ws.Path(job.Run.Build.Workspace)
 	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir))
@@ -220,13 +226,37 @@ func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) b
 		cmd.Image = prof.Image
 		cmd.Runtime = prof.Runtime
 		cmd.Volumes = vols
+		cmd.DeviceClasses = append([]rootdomain.DeviceClass(nil), prof.Devices...)
+		cmd.Capabilities = append([]string(nil), prof.Capabilities...)
+		cmd.Network = rootdomain.NetworkMode(prof.Network)
+		if job.Spec.Build.MemoryGiB > 0 {
+			cmd.MemoryBytes = int64(job.Spec.Build.MemoryGiB) << 30
+		}
 		inContainer := false
 		if csr, ok := r.steps.(containerStepRunner); ok && csr.RunsStepInContainer() {
 			inContainer = true
 		}
 		if !inContainer && (prof.Runtime == "" || strings.EqualFold(prof.Runtime, "podman")) {
-			podArgs := make([]string, 0, 12+len(vols)*2+len(env)*2+len(stepArgv))
-			podArgs = append(podArgs, "podman", "run", "--rm", "-i", "-v", ws+":"+ws, "-w", ws)
+			devArgs, err := r.podmanDeviceArgs(ctx, prof)
+			if err != nil {
+				return err
+			}
+			cname := buildContainerName(job.ID, i)
+			cmd.ContainerName = cname
+			podArgs := make([]string, 0, 24+len(vols)*2+len(env)*2+len(devArgs)+len(stepArgv))
+			// --replace: a run of the step again (a retry, a resume, a restart) takes over the
+			// name of a container an earlier run of it left
+			podArgs = append(podArgs, "podman", "run", "--rm", "-i", "--replace", "--name", cname,
+				"-l", "nexus.job="+job.ID, "-l", "nexus.step="+name, "-v", ws+":"+ws, "-w", ws)
+			if gib := job.Spec.Build.MemoryGiB; gib > 0 {
+				// rootless Podman runs the container in a scope of its own, outside the unit's
+				// MemoryMax: the claim is the container's limit too, with no swap
+				podArgs = append(podArgs, "--memory", strconv.Itoa(gib)+"g", "--memory-swap", strconv.Itoa(gib)+"g")
+			}
+			podArgs = append(podArgs, devArgs...)
+			if prof.Network == string(rootdomain.NetworkNone) {
+				podArgs = append(podArgs, "--network=none")
+			}
 			for _, v := range vols {
 				podArgs = append(podArgs, "-v", v)
 			}
@@ -267,7 +297,66 @@ func (r *Runner) buildCommand(job *domain.Job, i int, cmd *domain.StepCommand) b
 		fmt.Sprintf("MemoryMax=%dG", job.Spec.Build.MemoryGiB), "MemorySwapMax=0",
 		"CPUWeight=" + prof.CPUWeight, "IOWeight=" + strconv.Itoa(prof.IOWeight),
 	}
-	return true
+	return nil
+}
+
+// buildContainerName is the Podman container name of a build job's step i: the same for every
+// run of the step, so a later run (or a daemon after a restart) finds the container again.
+func buildContainerName(jobID string, i int) string {
+	var b strings.Builder
+	for _, c := range jobID {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '.', c == '-':
+			b.WriteRune(c)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return fmt.Sprintf("nexus-step-%s-%d", b.String(), i)
+}
+
+// podmanDeviceArgs are the "podman run" arguments that give the container the profile's device
+// classes, after checking the host has the profile's capabilities: --device for each CDI name
+// (nvidia.com/gpu=all) and each raw device node (/dev/kfd, /dev/dri/renderD128), with the
+// caller's supplementary groups kept for the raw nodes. None when the profile asks for nothing.
+func (r *Runner) podmanDeviceArgs(ctx context.Context, prof *domain.BuildProfile) ([]string, error) {
+	if len(prof.Devices) == 0 && len(prof.Capabilities) == 0 {
+		return nil, nil
+	}
+	if r.inv == nil {
+		return nil, errors.New("the host inventory is unavailable to give the profile's devices and capabilities")
+	}
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	inv, err := r.inv.Probe(pctx)
+	if err != nil {
+		return nil, fmt.Errorf("probe the host inventory: %w", err)
+	}
+	spec, err := inv.ResolveSpec(rootdomain.WorkloadSpec{DeviceClasses: prof.Devices, RequiredCapabilities: prof.Capabilities})
+	if err != nil {
+		return nil, err
+	}
+	var args []string
+	raw := false
+	for _, d := range spec.Devices {
+		if rootdomain.IsCDIDevice(d.HostPath) {
+			args = append(args, "--device", d.HostPath)
+			continue
+		}
+		raw = true
+		dst, perms := d.ContainerPath, d.Permissions
+		if dst == "" {
+			dst = d.HostPath
+		}
+		if perms == "" {
+			perms = "rwm"
+		}
+		args = append(args, "--device", d.HostPath+":"+dst+":"+perms)
+	}
+	if raw {
+		args = append(args, "--group-add", "keep-groups")
+	}
+	return args, nil
 }
 
 // oomKilled reports whether a finished step was killed for passing its memory limit.

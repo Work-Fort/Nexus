@@ -464,6 +464,9 @@ type StepResult struct {
 	// Unit and StatusFile find the step again after a daemon restart (see StepHandle).
 	Unit       string `json:"unit,omitempty"`
 	StatusFile string `json:"status_file,omitempty"`
+	// Container is the Podman container a build step's synthesized "podman run" starts; a
+	// daemon that finds the step gone after a restart removes it.
+	Container string `json:"container,omitempty"`
 	// Resumes counts the times the step was run again after a pause of its job.
 	Resumes int `json:"resumes,omitempty"`
 	// YieldReason and YieldExit: why the step yielded (tool_exit) and the exit status that

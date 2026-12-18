@@ -23,6 +23,7 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/sandbox"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -1204,23 +1205,29 @@ type BuildStepConfig struct {
 
 // BuildProfileConfig is one entry of builds.profiles.
 type BuildProfileConfig struct {
-	Repos              map[string]string           `koanf:"repos" json:"repos,omitempty"`
-	RepoPatterns       []string                    `koanf:"repo_patterns" json:"repo_patterns,omitempty"`
-	Refs               []string                    `koanf:"refs" json:"refs,omitempty"`
-	Params             map[string]BuildParamConfig `koanf:"params" json:"params,omitempty"`
-	Steps              []BuildStepConfig           `koanf:"steps" json:"steps"`
-	Image              string                      `koanf:"image" json:"image,omitempty"`
-	Runtime            string                      `koanf:"runtime" json:"runtime,omitempty"`
-	Volumes            []string                    `koanf:"volumes" json:"volumes,omitempty"`
-	Isolation          string                      `koanf:"isolation" json:"isolation,omitempty"`
-	Allow              []string                    `koanf:"allow" json:"allow,omitempty"`
-	Env                map[string]string           `koanf:"env" json:"env,omitempty"`
-	Wrapper            []string                    `koanf:"wrapper" json:"wrapper,omitempty"`
-	Artifacts          []string                    `koanf:"artifacts" json:"artifacts"`
-	MaxArtifactMiB     int                         `koanf:"max_artifact_mib" json:"max_artifact_mib,omitempty"`
-	MaxJobArtifactsMiB int                         `koanf:"max_job_artifacts_mib" json:"max_job_artifacts_mib,omitempty"`
-	MemoryGiB          int                         `koanf:"memory_gib" json:"memory_gib,omitempty"`
-	TimeoutMin         int                         `koanf:"timeout_min" json:"timeout_min,omitempty"`
+	Repos        map[string]string           `koanf:"repos" json:"repos,omitempty"`
+	RepoPatterns []string                    `koanf:"repo_patterns" json:"repo_patterns,omitempty"`
+	Refs         []string                    `koanf:"refs" json:"refs,omitempty"`
+	Params       map[string]BuildParamConfig `koanf:"params" json:"params,omitempty"`
+	Steps        []BuildStepConfig           `koanf:"steps" json:"steps"`
+	Image        string                      `koanf:"image" json:"image,omitempty"`
+	Runtime      string                      `koanf:"runtime" json:"runtime,omitempty"`
+	Volumes      []string                    `koanf:"volumes" json:"volumes,omitempty"`
+	Isolation    string                      `koanf:"isolation" json:"isolation,omitempty"`
+	Allow        []string                    `koanf:"allow" json:"allow,omitempty"`
+	// Devices: host device classes (gpu, npu, rdma) the build's container gets; Capabilities:
+	// host capabilities a machine needs to run it (gpu.amd, gpu.nvidia, cuda, a module, ...);
+	// Network: "" (default) or "none" (loopback only). All need image.
+	Devices            []string          `koanf:"devices" json:"devices,omitempty"`
+	Capabilities       []string          `koanf:"capabilities" json:"capabilities,omitempty"`
+	Network            string            `koanf:"network" json:"network,omitempty"`
+	Env                map[string]string `koanf:"env" json:"env,omitempty"`
+	Wrapper            []string          `koanf:"wrapper" json:"wrapper,omitempty"`
+	Artifacts          []string          `koanf:"artifacts" json:"artifacts"`
+	MaxArtifactMiB     int               `koanf:"max_artifact_mib" json:"max_artifact_mib,omitempty"`
+	MaxJobArtifactsMiB int               `koanf:"max_job_artifacts_mib" json:"max_job_artifacts_mib,omitempty"`
+	MemoryGiB          int               `koanf:"memory_gib" json:"memory_gib,omitempty"`
+	TimeoutMin         int               `koanf:"timeout_min" json:"timeout_min,omitempty"`
 	// Retries: how often a cluster head places a build of the profile again after it failed
 	// for its machine's sake (default 1; 0 to 5, 0 for none).
 	Retries *int `koanf:"retries" json:"retries,omitempty"`
@@ -1271,6 +1278,11 @@ func (c *Config) BuildSettings() *domain.BuildSettings {
 			Artifacts: pc.Artifacts, MaxArtifactMiB: pc.MaxArtifactMiB, MaxJobArtifactsMiB: pc.MaxJobArtifactsMiB, MemoryGiB: pc.MemoryGiB,
 			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight, Retries: 1}
 		p.Preemptible = pc.Preemptible
+		for _, d := range pc.Devices {
+			p.Devices = append(p.Devices, rootdomain.DeviceClass(strings.ToLower(strings.TrimSpace(d))))
+		}
+		p.Capabilities = append([]string(nil), pc.Capabilities...)
+		p.Network = strings.ToLower(strings.TrimSpace(pc.Network))
 		if pc.Retries != nil {
 			p.Retries = *pc.Retries
 		}

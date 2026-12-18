@@ -602,9 +602,10 @@ func createOptsFromWorkload(spec domain.WorkloadSpec) ([]domain.CreateOpt, error
 	case domain.NetworkNetNS:
 		opts = append(opts, domain.WithNetNS(spec.Network.NetNSPath))
 	case domain.NetworkNone:
-		return nil, fmt.Errorf("network mode %q is not yet supported on containerd adapter: %w", spec.Network.Mode, domain.ErrValidation)
+		// a private network namespace: runc brings up lo there, and nothing else exists
+		opts = append(opts, domain.WithIsolatedNetwork())
 	}
-	if spec.Network.ResolvConfPath != "" {
+	if spec.Network.ResolvConfPath != "" && spec.Network.Mode != domain.NetworkNone {
 		opts = append(opts, domain.WithResolvConf(spec.Network.ResolvConfPath))
 	}
 	var binds []domain.Mount

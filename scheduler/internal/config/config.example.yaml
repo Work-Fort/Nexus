@@ -631,6 +631,17 @@ scheduler:
   #     env            variables added to the steps' environment
   #     wrapper        optional argv put before every step (a sandbox such as bubblewrap);
   #                    the first word is an absolute path
+  #     image          run every step in this container image instead (not with wrapper);
+  #                    runtime (podman by default, containerd, kata), volumes HOST:CTR[:ro|rw]
+  #     devices        host device classes the container gets: gpu, npu, rdma (needs image).
+  #                    Each machine resolves them itself (/dev/kfd and render nodes, NVIDIA CDI
+  #                    nvidia.com/gpu=all or raw /dev/nvidia*); not with runtime kata
+  #     capabilities   host capabilities a machine must have to run the build, such as gpu.amd,
+  #                    gpu.nvidia, gpu.intel, cuda, nvenc, cdi:nvidia.com/gpu or a kernel module
+  #                    (needs image). With devices, a machine without them refuses the build,
+  #                    and a cluster head places it on one that has them
+  #     network        "" (the default network) or none: loopback only, offline (needs image;
+  #                    not with isolation sandbox or runtime kata)
   #     artifacts      globs relative to the workspace (no '..', no leading '/')
   #     max_artifact_mib, max_job_artifacts_mib  caps of one file and of a job (2048, 4096)
   #     memory_gib     the job's claim (required): the workspace and the build's memory, the

@@ -289,3 +289,56 @@ devices:
 		t.Errorf("expected ErrValidation for missing CDI device, got %v", err)
 	}
 }
+
+// NetworkNone: a private network namespace (no path), where the OCI runtime brings up only
+// loopback; no CNI namespace, no host network and no resolv.conf.
+func TestNetworkNoneIsAPrivateLoopbackNamespace(t *testing.T) {
+	t.Parallel()
+	opts, err := createOptsFromWorkload(domain.WorkloadSpec{
+		Network: domain.NetworkSpec{Mode: domain.NetworkNone, ResolvConfPath: "/run/nexus/resolv.conf"},
+	})
+	if err != nil {
+		t.Fatalf("createOptsFromWorkload: %v", err)
+	}
+	var cfg domain.CreateConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
+	if !cfg.IsolatedNetwork || cfg.HostNetwork || cfg.NetNSPath != "" || cfg.ResolvConfPath != "" {
+		t.Fatalf("create config = %+v, want only an isolated network", cfg)
+	}
+
+	specOpts, err := buildSpecOpts(ocispec.ImageConfig{Cmd: []string{"/bin/true"}}, "img", cfg, nil)
+	if err != nil {
+		t.Fatalf("buildSpecOpts: %v", err)
+	}
+	spec := specs.Spec{}
+	ctx := namespaces.WithNamespace(context.Background(), "nexus")
+	if err := oci.ApplyOpts(ctx, nil, &containers.Container{ID: "offline"}, &spec, specOpts...); err != nil {
+		t.Fatalf("ApplyOpts: %v", err)
+	}
+	netns := 0
+	for _, ns := range spec.Linux.Namespaces {
+		if ns.Type == specs.NetworkNamespace {
+			netns++
+			if ns.Path != "" {
+				t.Errorf("network namespace path = %q, want a new namespace", ns.Path)
+			}
+		}
+	}
+	if netns != 1 {
+		t.Errorf("network namespaces = %d, want 1", netns)
+	}
+	for _, m := range spec.Mounts {
+		if m.Destination == "/etc/resolv.conf" {
+			t.Errorf("an offline container has a resolv.conf mount: %+v", m)
+		}
+	}
+
+	// a reused spec that joined a namespace gets a new one again
+	reused := &specs.Spec{Linux: &specs.Linux{Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/run/netns/old"}}}}
+	refreshSpecOnStart(reused, domain.CreateConfig{IsolatedNetwork: true})
+	if p := reused.Linux.Namespaces[0].Path; p != "" {
+		t.Errorf("refreshed network namespace path = %q, want a new namespace", p)
+	}
+}
