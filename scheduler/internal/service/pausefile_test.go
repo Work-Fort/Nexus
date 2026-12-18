@@ -3,8 +3,10 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,15 +25,49 @@ func (e *env) requestFile(id string) string {
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
+// spanHold holds a fake tool inside span n (past its --honour-pause check) until released, so a
+// test acts while that span is deterministically in flight. args go to the tool; held waits
+// (inside a run hook) until the tool sits in the span; release lets it finish the span.
+type spanHold struct {
+	e    *env
+	path string
+}
+
+func (e *env) holdInSpan(n int) (*spanHold, []string) {
+	e.t.Helper()
+	h := &spanHold{e: e, path: filepath.Join(e.t.TempDir(), "hold-in-span")}
+	if err := os.WriteFile(h.path, nil, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(h.release)
+	return h, []string{"--hold-in-span", h.path, "--hold-span", strconv.Itoa(n)}
+}
+
+func (h *spanHold) held() {
+	h.e.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if exists(h.path + ".held") {
+			return
+		}
+	}
+	h.e.t.Error("the tool never reached the held span")
+}
+
+func (h *spanHold) release() { _ = os.Remove(h.path) }
+
 // A tool that pauses by file is asked, not signalled: it finishes what runs, exits 75, and
 // that is a clean pause.
 func TestPauseByFileHonoured(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
-	e.multi("m1", "--spans", "30", "--sleep", "0.25", "--progress", "yes", "--honour-pause")
+	// the tool sits inside its third span (past the request check) while the pause is asked and
+	// checked, so it finishes exactly that span and exits 75 before the fourth
+	hold, holdArgs := e.holdInSpan(2)
+	e.multi("m1", append([]string{"--spans", "30", "--sleep", "0.25", "--progress", "yes", "--honour-pause"}, holdArgs...)...)
 	var asked time.Time
 	e.run(e.is("m1", domain.JobPaused), func() {
+		hold.held()
 		e.stepWith("m1", func(s domain.StepResult) bool { return s.Progress != nil && s.Progress.Done >= 2 })
 		asked = time.Now()
 		res, err := e.svc.PauseJob(ctx, "m1", "", "")
@@ -50,6 +86,7 @@ func TestPauseByFileHonoured(t *testing.T) {
 		if q.Pausing != "tasks" || q.PausingSince == nil || q.PausingLimitSeconds != 2 {
 			t.Errorf("queue state while waiting: %q since %v limit %d", q.Pausing, q.PausingSince, q.PausingLimitSeconds)
 		}
+		hold.release()
 	})
 	m1 := e.job("m1")
 	step := m1.Run.Steps[0]
@@ -62,7 +99,7 @@ func TestPauseByFileHonoured(t *testing.T) {
 		t.Errorf("the pause took %v: the tool exits by itself, well inside the limit", time.Since(asked))
 	}
 	done := len(spanFiles(m1, 0))
-	if done < 3 || done >= 30 || step.Progress == nil || step.Progress.Done != done {
+	if done != 3 || step.Progress == nil || step.Progress.Done != done {
 		t.Errorf("%d spans and progress %+v at the pause", done, step.Progress)
 	}
 	eq(t, "failed steps counted", strings.Contains(strings.Join(e.note.titles(), "|"), "failed"), false)
@@ -203,13 +240,17 @@ func TestPauseByFileNowDuringTheWaitAndExitZero(t *testing.T) {
 
 	// two steps; the first ends by itself (exit 0) while a request waits: the step is
 	// complete, and the job pauses before the second
-	doc := `{"id":"n2","owner":"tester","steps":[{"tool":"multi","args":["exp1","--spans","4","--sleep","0.3","--progress","yes"]},{"tool":"multi","args":["exp1","--spans","2"]}]}`
+	// (held inside its last span until the request is in, so it cannot end before it)
+	hold, holdArgs := e.holdInSpan(3)
+	doc := fmt.Sprintf(`{"id":"n2","owner":"tester","steps":[{"tool":"multi","args":["exp1","--spans","4","--sleep","0.3","--progress","yes","--hold-in-span",%q,"--hold-span",%q]},{"tool":"multi","args":["exp1","--spans","2"]}]}`, holdArgs[1], holdArgs[3])
 	e.submit(doc)
 	e.run(e.is("n2", domain.JobPaused), func() {
-		e.stepWith("n2", func(s domain.StepResult) bool { return s.Progress != nil && s.Progress.Done >= 1 })
+		hold.held()
 		if _, err := e.svc.PauseJob(ctx, "n2", "", ""); err != nil {
 			t.Error(err)
 		}
+		e.stepWith("n2", func(s domain.StepResult) bool { return s.PauseAsked != nil })
+		hold.release()
 	})
 	n2 := e.job("n2")
 	eq(t, "the first step", n2.Run.Steps[0].Outcome, domain.OutcomeOK)
