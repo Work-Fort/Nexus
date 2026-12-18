@@ -1217,12 +1217,13 @@ func linkHealthInterval(cfg *config.Config) time.Duration {
 }
 
 // runLinkHealthGossip says whether this node runs the link-health loop: when it probes its own
-// RDMA ports, or when it has a link graph to overlay with its peers' observations.
+// RDMA ports, or when it has peers to gossip with (the link graph may live in the database
+// rather than in cluster.links, so its absence from the file does not rule the loop out).
 func runLinkHealthGossip(cfg *config.Config, rdmaMon rootdomain.RDMAMonitor) bool {
 	if rdmaMon != nil {
 		return true
 	}
-	return cfg.Cluster != nil && len(cfg.Cluster.Links) > 0 && len(cfg.Peers.List) > 0
+	return len(cfg.Peers.List) > 0 || len(cfg.EffectiveConsensusPeers()) > 0
 }
 
 func initRDMA(cfg *config.Config, inv rootdomain.InventoryProvider, router *rootdomain.RuntimeRouter) (rootdomain.RDMAMonitor, *service.RDMAGangCoordinator) {

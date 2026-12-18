@@ -11,6 +11,7 @@ import (
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -181,6 +182,48 @@ func TestLinkHealth_ExchangeGossipWithPeer(t *testing.T) {
 	}
 	if l := effectiveLink(t, e.svc, "rdma"); !l.IsDown() {
 		t.Fatalf("link with peer port down: %+v", l)
+	}
+}
+
+// An undocked laptop's primary (USB4) URL is dead: gossip still reaches it over its fallback
+// URL through the endpoint pool, and a consensus-only peer (absent from peers.list) is reached too.
+func TestLinkHealth_ExchangeGossipFailsOverToFallback(t *testing.T) {
+	peerStore := consensus.NewObservationalStore()
+	peerObs := domain.NodeRDMAObservation{Node: "laptop", ObservedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Ports: []domain.RDMAPortHealth{{NodeGUID: "cc:01", State: "PORT_DOWN"}}}
+	if err := peerStore.Set(domain.RDMALinkHealthKey("laptop"), peerObs, peerObs.ObservedAt.UnixMilli(), "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	fallback := httptest.NewServer(peerStore.Handler())
+	defer fallback.Close()
+	witnessStore := consensus.NewObservationalStore()
+	witness := httptest.NewServer(witnessStore.Handler())
+	defer witness.Close()
+
+	dead := "http://127.0.0.1:1"
+	pool := transport.NewEndpointPool(map[string][]string{
+		"laptop":  {dead, fallback.URL},
+		"witness": {witness.URL},
+	}, transport.WithProbeTimeout(time.Second))
+	e := newLinkHealthEnv(t, func(d *Deps) {
+		d.PeerURLs = map[string]string{"laptop": dead}
+		d.PeerPool = pool
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := e.svc.PublishRDMALinkHealth(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.svc.ExchangeGossip(ctx); n != 2 {
+		t.Fatalf("reached %d peers, want 2", n)
+	}
+	if obs, ok := e.svc.RDMAObservations()["laptop"]; !ok || obs.Ports[0].State != "PORT_DOWN" {
+		t.Fatalf("laptop observation not merged over the fallback URL: %+v", e.svc.RDMAObservations())
+	}
+	if _, ok := rdmaObservations(peerStore)["node-a"]; !ok {
+		t.Fatal("own observation not pushed over the fallback URL")
+	}
+	if _, ok := rdmaObservations(witnessStore)["node-a"]; !ok {
+		t.Fatal("consensus-only peer not gossiped with")
 	}
 }
 

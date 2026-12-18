@@ -265,3 +265,91 @@ func TestRDMALinkHealthKeyRoundTrip(t *testing.T) {
 		t.Fatal("taints key parsed as rdma ports key")
 	}
 }
+
+// twoLinkPairs adds a slower secondary RDMA link (rdma-a2) between head and member-a, so the
+// best link and an explicitly chosen one differ.
+func twoLinkPairs() []domain.ClusterPair {
+	pairs := lhPairs()
+	pairs[0].Links = append(pairs[0].Links, domain.ClusterLink{Name: "rdma-a2", Addresses: [2]string{"10.3.0.1", "10.3.0.2"}, RDMANodeGUIDs: [2]string{"aa:03", "bb:03"}, RDMAPCIAddrs: [2]string{"0000:c6:00.6", "0000:c7:00.6"}, RDMAGbps: gbps(20)})
+	return pairs
+}
+
+func resolveRanks(t *testing.T, ranks ...domain.RDMARankAssignment) (domain.RDMARankAssignment, domain.RDMARankAssignment) {
+	t.Helper()
+	got, _, err := domain.ResolveGangLinks(gangSpec(ranks...), twoLinkPairs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0, _ := got.RankAssignment(0)
+	r1, _ := got.RankAssignment(1)
+	return r0, r1
+}
+
+func TestResolveGangLinks_ExplicitLocalGUIDWithoutAddress(t *testing.T) {
+	r0, r1 := resolveRanks(t,
+		domain.RDMARankAssignment{Rank: 0, Machine: "head", MemoryClaimGiB: 8, RDMANodeGUID: "AA:03"},
+		domain.RDMARankAssignment{Rank: 1, Machine: "member-a", MemoryClaimGiB: 8},
+	)
+	if r0.LinkAddress != "10.3.0.1" || r0.RDMANodeGUID != "AA:03" || r0.RDMAPCIAddr != "" {
+		t.Fatalf("rank 0 = %+v, want the address of the link its GUID names", r0)
+	}
+	if r1.LinkAddress != "10.3.0.2" || r1.RDMANodeGUID != "bb:03" {
+		t.Fatalf("rank 1 = %+v, want the other end of rank 0's link", r1)
+	}
+}
+
+func TestResolveGangLinks_ExplicitLocalPCIWithoutAddress(t *testing.T) {
+	r0, r1 := resolveRanks(t,
+		domain.RDMARankAssignment{Rank: 0, Machine: "head", MemoryClaimGiB: 8},
+		domain.RDMARankAssignment{Rank: 1, Machine: "member-a", MemoryClaimGiB: 8, RDMAPCIAddr: "0000:c7:00.6"},
+	)
+	if r1.LinkAddress != "10.3.0.2" || r1.RDMAPCIAddr != "0000:c7:00.6" || r1.RDMANodeGUID != "" {
+		t.Fatalf("rank 1 = %+v, want the address of the link its PCI address names", r1)
+	}
+	// rank 0 named nothing, so it keeps the best link
+	if r0.LinkAddress != "10.1.0.1" || r0.RDMANodeGUID != "aa:01" {
+		t.Fatalf("rank 0 = %+v", r0)
+	}
+}
+
+func TestResolveGangLinks_FollowsRank0SecondaryAddress(t *testing.T) {
+	for name, r0in := range map[string]domain.RDMARankAssignment{
+		"address only":       {Rank: 0, Machine: "head", MemoryClaimGiB: 8, LinkAddress: "10.3.0.1"},
+		"address and device": {Rank: 0, Machine: "head", MemoryClaimGiB: 8, LinkAddress: "10.3.0.1", IBDevOverride: "usb4_rdma2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// rank 1 listed first: rank 0 is still resolved first
+			r0, r1 := resolveRanks(t, domain.RDMARankAssignment{Rank: 1, Machine: "member-a", MemoryClaimGiB: 8}, r0in)
+			if r0.LinkAddress != "10.3.0.1" {
+				t.Fatalf("rank 0 = %+v", r0)
+			}
+			if r0in.IBDevOverride == "" && r0.RDMANodeGUID != "aa:03" {
+				t.Fatalf("rank 0 device = %+v, want the secondary link's port", r0)
+			}
+			if r1.LinkAddress != "10.3.0.2" || r1.RDMANodeGUID != "bb:03" || r1.RDMAPCIAddr != "0000:c7:00.6" {
+				t.Fatalf("rank 1 = %+v, want the same link as rank 0", r1)
+			}
+		})
+	}
+}
+
+func TestResolveGangLinks_ExplicitDeviceOnDownLinkFails(t *testing.T) {
+	obs := allActive(lhNow) // aa:03 / bb:03 not reported: rdma-a2 is down
+	out := domain.OverlayLinkHealth(twoLinkPairs(), obs, lhNow, time.Minute)
+	spec := gangSpec(
+		domain.RDMARankAssignment{Rank: 0, Machine: "head", MemoryClaimGiB: 8, RDMANodeGUID: "aa:03"},
+		domain.RDMARankAssignment{Rank: 1, Machine: "member-a", MemoryClaimGiB: 8},
+	)
+	if _, _, err := domain.ResolveGangLinks(spec, out); !errors.Is(err, rootdomain.ErrValidation) {
+		t.Fatalf("err = %v, want a validation error instead of an unrelated link", err)
+	}
+}
+
+func TestOverlayLinkHealth_DetailNamesPortWithoutIBDev(t *testing.T) {
+	obs := allActive(lhNow)
+	obs["laptop"] = domain.NodeRDMAObservation{Node: "laptop", ObservedAt: lhNow, Ports: []domain.RDMAPortHealth{{NodeGUID: "cc:01", State: "PORT_DOWN"}}}
+	l := linkNamed(t, domain.OverlayLinkHealth(lhPairs(), obs, lhNow, time.Minute), "rdma-l")
+	if l.HealthDetail != "laptop RDMA port cc:01 is PORT_DOWN" {
+		t.Fatalf("detail = %q", l.HealthDetail)
+	}
+}

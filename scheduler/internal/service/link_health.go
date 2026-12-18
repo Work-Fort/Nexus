@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -107,23 +109,38 @@ func (s *Service) EffectiveClusterLinks(ctx context.Context) []domain.ClusterPai
 }
 
 // ExchangeGossip pushes this node's gossip state to every peer and merges what each answers
-// (POST /v1/gossip/merge), so every node converges on every node's observations. Each peer is
+// (POST /v1/gossip/merge), so every node converges on every node's observations. The peers are
+// those of peers.list and of the peer endpoint pool (consensus-only peers included). A peer the
+// endpoint pool knows is reached through it, so an undocked node whose primary (USB4) URL is dead
+// still gossips over its fallback URLs; other peers through their configured URL. Each peer is
 // given gossipPeerTimeout; a peer that does not answer is skipped until the next round.
 func (s *Service) ExchangeGossip(ctx context.Context) (reached int) {
 	g := s.nodeCtrl.gossip
-	if g == nil || len(s.peerURLs) == 0 {
+	if g == nil {
 		return 0
 	}
-	names := make([]string, 0, len(s.peerURLs))
+	s.nodeCtrl.mu.RLock()
+	pool := s.nodeCtrl.peerPool
+	self := s.nodeCtrl.nodeName
+	s.nodeCtrl.mu.RUnlock()
+	seen := map[string]bool{}
 	for n := range s.peerURLs {
-		names = append(names, n)
+		seen[n] = true
+	}
+	if pool != nil {
+		for _, n := range pool.Peers() {
+			seen[n] = true
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		if n != "" && n != self {
+			names = append(names, n)
+		}
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if name == s.nodeCtrl.nodeName {
-			continue
-		}
-		if err := s.exchangeGossipWith(ctx, s.peerURLs[name]); err != nil {
+		if err := s.exchangeGossipWith(ctx, pool, name); err != nil {
 			s.log.Debug("gossip exchange failed", "peer", name, "error", errText(err))
 			continue
 		}
@@ -132,19 +149,29 @@ func (s *Service) ExchangeGossip(ctx context.Context) (reached int) {
 	return reached
 }
 
-func (s *Service) exchangeGossipWith(ctx context.Context, base string) error {
+func (s *Service) exchangeGossipWith(ctx context.Context, pool *transport.EndpointPool, name string) error {
 	body, err := json.Marshal(s.nodeCtrl.gossip.Snapshot())
 	if err != nil {
 		return err
 	}
 	c, cancel := context.WithTimeout(ctx, gossipPeerTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(c, http.MethodPost, base+"/v1/gossip/merge", bytes.NewReader(body))
-	if err != nil {
-		return err
+	var resp *http.Response
+	if pool != nil && pool.Known(name) {
+		resp, _, err = pool.Do(c, s.peerHTTP, name, http.MethodPost, "/v1/gossip/merge", body, "application/json")
+	} else {
+		base, ok := s.peerURLs[name]
+		if !ok {
+			return fmt.Errorf("no URL for peer %q", name)
+		}
+		var req *http.Request
+		req, err = http.NewRequestWithContext(c, http.MethodPost, strings.TrimRight(base, "/")+"/v1/gossip/merge", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err = s.peerHTTP.Do(req)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.peerHTTP.Do(req)
 	if err != nil {
 		return err
 	}
@@ -191,7 +218,7 @@ func (s *Service) RunLinkHealthGossip(ctx context.Context) {
 func (s *Service) resolveGangTransport(ctx context.Context, spec domain.RDMAGangSpec) (domain.RDMAGangSpec, error) {
 	needs := false
 	for _, r := range spec.Ranks {
-		if r.LinkAddress == "" || (r.RDMAPCIAddr == "" && r.RDMANodeGUID == "" && r.IBDevOverride == "") {
+		if strings.TrimSpace(r.LinkAddress) == "" || (strings.TrimSpace(r.RDMAPCIAddr) == "" && strings.TrimSpace(r.RDMANodeGUID) == "" && strings.TrimSpace(r.IBDevOverride) == "") {
 			needs = true
 			break
 		}

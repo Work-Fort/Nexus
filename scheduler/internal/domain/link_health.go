@@ -155,12 +155,23 @@ func endState(machine string, guid, pci string, obs map[string]NodeRDMAObservati
 		if st == "" {
 			st = "unknown"
 		}
-		return LinkHealthDown, machine + " RDMA port " + p.IBDev + " is " + st
+		return LinkHealthDown, machine + " RDMA port " + portName(p, guid, pci) + " is " + st
 	}
 	if p.MeasuredGbps != nil && *p.MeasuredGbps < rootdomain.RDMADegradedThresholdGbps {
-		return LinkHealthDegraded, fmt.Sprintf("%s RDMA port %s measured %s Gb/s", machine, p.IBDev, FmtGbps(*p.MeasuredGbps))
+		return LinkHealthDegraded, fmt.Sprintf("%s RDMA port %s measured %s Gb/s", machine, portName(p, guid, pci), FmtGbps(*p.MeasuredGbps))
 	}
 	return LinkHealthHealthy, ""
+}
+
+// portName names an observed port in a health detail: its ibdev, else the GUID or PCI address
+// the link names it by.
+func portName(p RDMAPortHealth, guid, pci string) string {
+	for _, n := range []string{p.IBDev, guid, pci} {
+		if n = strings.TrimSpace(n); n != "" {
+			return n
+		}
+	}
+	return "?"
 }
 
 // OverlayLinkHealth returns a copy of pairs with each RDMA link's health set from live
@@ -258,20 +269,38 @@ func ChooseRDMAClusterMembers(head string, cands []MemberCandidate, pairs []Clus
 
 // ResolveGangLinks fills in each rank's transport fields that the spec leaves empty
 // (link_address, rdma_pci_addr, rdma_node_guid) from the best healthy RDMA link in pairs:
-// every rank but 0 uses its best link to rank 0, and rank 0 its best link to rank 1. A rank
-// that already names a link_address uses the RDMA link on which it has that address. Explicit
-// fields are never overwritten. resolved lists, per rank, the link chosen for it.
+// every rank but 0 uses a link to rank 0, and rank 0 a link to rank 1. Rank 0 is resolved
+// first. The candidate links are narrowed by what the rank already names: a link_address picks
+// the RDMA link on which the rank has that address, and an rdma_node_guid or rdma_pci_addr
+// (without a link_address) the RDMA link whose local port it is. Among the rest, a link on
+// which the peer rank's (explicit or already resolved) link_address sits is preferred, so both
+// ends of the gang stay on the same link and subnet. Explicit fields are never overwritten.
+// resolved lists, per rank, the link chosen for it.
 func ResolveGangLinks(spec RDMAGangSpec, pairs []ClusterPair) (RDMAGangSpec, map[int]LinkPick, error) {
 	out := spec
 	out.Ranks = append([]RDMARankAssignment(nil), spec.Ranks...)
-	machineOf := make(map[int]string, len(out.Ranks))
-	for _, r := range out.Ranks {
-		machineOf[r.Rank] = r.Machine
+	idxOf := make(map[int]int, len(out.Ranks))
+	for i, r := range out.Ranks {
+		idxOf[r.Rank] = i
+	}
+	// rank 0 first, then the others in spec order
+	order := make([]int, 0, len(out.Ranks))
+	if i, ok := idxOf[0]; ok {
+		order = append(order, i)
+	}
+	for i, r := range out.Ranks {
+		if r.Rank != 0 {
+			order = append(order, i)
+		}
 	}
 	resolved := map[int]LinkPick{}
-	for i := range out.Ranks {
+	for _, i := range order {
 		r := &out.Ranks[i]
-		if strings.TrimSpace(r.LinkAddress) != "" && (strings.TrimSpace(r.RDMAPCIAddr) != "" || strings.TrimSpace(r.RDMANodeGUID) != "" || strings.TrimSpace(r.IBDevOverride) != "") {
+		addr := strings.TrimSpace(r.LinkAddress)
+		guid := normGUID(r.RDMANodeGUID)
+		pci := normPCI(r.RDMAPCIAddr)
+		hasDev := guid != "" || pci != "" || strings.TrimSpace(r.IBDevOverride) != ""
+		if addr != "" && hasDev {
 			// explicit address and device: nothing to wire
 			continue
 		}
@@ -279,24 +308,36 @@ func ResolveGangLinks(spec RDMAGangSpec, pairs []ClusterPair) (RDMAGangSpec, map
 		if r.Rank == 0 {
 			peerRank = 1
 		}
-		peer, ok := machineOf[peerRank]
+		pi, ok := idxOf[peerRank]
 		if !ok || strings.TrimSpace(r.Machine) == "" {
 			continue // Validate reports the malformed spec
 		}
-		var pick LinkPick
-		found := false
-		if addr := strings.TrimSpace(r.LinkAddress); addr != "" {
-			pick, found = rdmaLinkWithLocalAddress(pairs, r.Machine, peer, addr)
-		} else {
-			pick, found = BestRDMALink(pairs, r.Machine, peer)
+		peer := out.Ranks[pi].Machine
+		peerAddr := strings.TrimSpace(out.Ranks[pi].LinkAddress)
+
+		match := func(l ClusterLink, local int) bool {
+			if addr != "" {
+				return strings.TrimSpace(l.Addresses[local]) == addr
+			}
+			if guid != "" || pci != "" {
+				return (guid != "" && normGUID(l.RDMANodeGUIDs[local]) == guid) ||
+					(pci != "" && normPCI(l.RDMAPCIAddrs[local]) == pci)
+			}
+			return true
+		}
+		pick, found := rdmaLinkWhere(pairs, r.Machine, peer, func(l ClusterLink, local int) bool {
+			return match(l, local) && peerAddr != "" && strings.TrimSpace(l.Addresses[1-local]) == peerAddr
+		})
+		if !found {
+			pick, found = rdmaLinkWhere(pairs, r.Machine, peer, match)
 		}
 		if !found {
-			return spec, nil, fmt.Errorf("rank %d (%s): no healthy RDMA link to %s in cluster.links; set link_address and rdma_pci_addr or rdma_node_guid explicitly: %w", r.Rank, r.Machine, peer, rootdomain.ErrValidation)
+			return spec, nil, fmt.Errorf("rank %d (%s): no healthy RDMA link to %s in cluster.links matching the rank's transport fields; set link_address and rdma_pci_addr or rdma_node_guid explicitly: %w", r.Rank, r.Machine, peer, rootdomain.ErrValidation)
 		}
-		if strings.TrimSpace(r.LinkAddress) == "" {
+		if addr == "" {
 			r.LinkAddress = pick.LocalAddress
 		}
-		if strings.TrimSpace(r.RDMAPCIAddr) == "" && strings.TrimSpace(r.RDMANodeGUID) == "" && strings.TrimSpace(r.IBDevOverride) == "" {
+		if !hasDev {
 			r.RDMAPCIAddr = pick.LocalPCIAddr
 			r.RDMANodeGUID = pick.LocalNodeGUID
 		}
@@ -305,8 +346,9 @@ func ResolveGangLinks(spec RDMAGangSpec, pairs []ClusterPair) (RDMAGangSpec, map
 	return out, resolved, nil
 }
 
-// rdmaLinkWithLocalAddress is the best active RDMA link from from to to on which from has addr.
-func rdmaLinkWithLocalAddress(pairs []ClusterPair, from, to, addr string) (LinkPick, bool) {
+// rdmaLinkWhere is the best active RDMA link from from to to among the links keep accepts
+// (local is the index of from's end of the link).
+func rdmaLinkWhere(pairs []ClusterPair, from, to string, keep func(l ClusterLink, local int) bool) (LinkPick, bool) {
 	var narrowed []ClusterPair
 	for _, p := range RDMAPairs(pairs) {
 		localEnd := -1
@@ -321,7 +363,7 @@ func rdmaLinkWithLocalAddress(pairs []ClusterPair, from, to, addr string) (LinkP
 		cp := p
 		cp.Links = nil
 		for _, l := range p.Links {
-			if strings.TrimSpace(l.Addresses[localEnd]) == addr {
+			if keep(l, localEnd) {
 				cp.Links = append(cp.Links, l)
 			}
 		}
