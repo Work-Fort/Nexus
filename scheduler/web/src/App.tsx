@@ -45,6 +45,18 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
   const machines = () => (peers()?.peers.length ? [{ key: "", name: peers()!.self || "this machine" }, ...peers()!.peers.map((p) => ({ key: p.name, name: p.name }))] : []);
   const peerDown = () => viewing !== "" && (peers()?.peers.find((p) => p.name === viewing)?.health ?? "up") !== "up";
   const jobID = () => (route().startsWith("#/job/") ? decodeURIComponent(route().slice(6)) : "");
+  // #/vms and #/vms/<id> open the MicroVMs tab of Cluster & VMs; <id> marks one VM row.
+  const isVMsRoute = () => route() === "#/vms" || route().startsWith("#/vms/");
+  const focusVMID = () => {
+    if (!route().startsWith("#/vms/")) return "";
+    const raw = route().slice("#/vms/".length);
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  };
+  const onCluster = () => route() === "#/cluster" || isVMsRoute();
   const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
   const onAppClick = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -71,7 +83,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
             <a href="#/" data-action="queue" aria-current={onQueue() ? "page" : undefined}>
               Queue
             </a>
-            <a href="#/cluster" data-action="cluster" aria-current={route() === "#/cluster" ? "page" : undefined}>
+            <a href="#/cluster" data-action="cluster" aria-current={onCluster() ? "page" : undefined}>
               Cluster &amp; VMs
             </a>
             <a href="#/submit" data-action="submit-a-job" aria-current={route() === "#/submit" ? "page" : undefined}>
@@ -253,8 +265,8 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
             <Match when={route() === "#/machines"}>
               <Machines />
             </Match>
-            <Match when={route() === "#/cluster"}>
-              <ClusterVMs />
+            <Match when={onCluster()}>
+              <ClusterVMs route={route()} focusVMID={focusVMID()} />
             </Match>
             <Match when={route() === "#/networks"}>
               <Networks />

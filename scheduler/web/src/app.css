@@ -103,7 +103,7 @@ body {
 }
 
 .ls-machine {
-  font-weight: var(--void-font-weight-semibold, 600);
+  font-weight: var(--void-weight-semibold);
   color: var(--void-color-text);
   max-width: 14rem;
   overflow: hidden;
@@ -2562,4 +2562,16 @@ void-table.ls-scroll {
 .ls-console-term {
   width: 100%;
   height: 100%;
+}
+
+/* ---------- a VM row picked by a #/vms/<id> link ---------- */
+
+.ls-table tr[data-focused="true"] > td {
+  background: var(--void-color-bg-accent);
+}
+
+.ls-table tr[data-focused="true"] > td:first-child {
+  box-shadow: inset 3px 0 0 var(--void-color-accent);
+  padding-left: var(--void-space-3);
+  font-weight: var(--void-weight-semibold);
 }
