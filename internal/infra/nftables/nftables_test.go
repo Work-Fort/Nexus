@@ -317,3 +317,187 @@ func TestBuildPlan_SandboxExplicitHostInputAllowance(t *testing.T) {
 		}
 	}
 }
+
+func assertInputRulesCompile(t *testing.T, plan *RulePlan) {
+	t.Helper()
+	for _, r := range plan.InputRules {
+		if _, err := compileExprs(r); err != nil {
+			t.Fatalf("compileExprs(%q): %v", r.Comment, err)
+		}
+	}
+}
+
+func TestBuildPlan_StrictDefaultHostInputDrop(t *testing.T) {
+	t.Parallel()
+
+	plan, err := BuildPlan(PolicySpec{
+		Networks: []NetworkPolicy{{
+			ID:         "net-strict",
+			Name:       "strict",
+			CIDR:       "10.89.50.0/24",
+			BridgeName: "nxbr_strict",
+			Isolation:  domain.NetworkIsolationStrict,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	if len(plan.InputRules) != 2 {
+		t.Fatalf("InputRules len = %d, want 2: %+v", len(plan.InputRules), plan.InputRules)
+	}
+	if r := plan.InputRules[0]; r.Comment != "allow-input-established-related" || !r.Established || r.Verdict != VerdictAccept {
+		t.Fatalf("input[0] unexpected: %+v", r)
+	}
+	drop := plan.InputRules[1]
+	if drop.Comment != "strict-deny-host-input:net-strict" || drop.InIface != "nxbr_strict" || drop.Verdict != VerdictDrop ||
+		drop.Protocol != "" || drop.Port != 0 || drop.DstCIDR != "" {
+		t.Fatalf("input[1] unexpected: %+v", drop)
+	}
+	for _, r := range plan.InputRules {
+		if r.Port == 53 || r.Port == 67 || r.Verdict == VerdictAccept && !r.Established {
+			t.Fatalf("strict must not implicitly accept host input: %+v", r)
+		}
+	}
+	assertInputRulesCompile(t, plan)
+}
+
+func TestBuildPlan_StrictExplicitHostInputRules(t *testing.T) {
+	t.Parallel()
+
+	plan, err := BuildPlan(PolicySpec{
+		Networks: []NetworkPolicy{
+			{
+				ID:         "net-other",
+				Name:       "other",
+				CIDR:       "10.89.51.0/24",
+				BridgeName: "nxbr_other",
+				Isolation:  domain.NetworkIsolationVPC,
+			},
+			{
+				ID:         "net-strict",
+				Name:       "strict",
+				CIDR:       "10.89.50.0/24",
+				BridgeName: "nxbr_strict",
+				Isolation:  domain.NetworkIsolationStrict,
+				FirewallRules: []domain.FirewallRule{
+					{ID: "allow-gw-ssh", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolTCP, Port: 22, CIDR: "10.89.50.1/32", Priority: 20},
+					{ID: "deny-gw-all", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: "all", CIDR: "10.89.50.1/32", Priority: 30},
+					{ID: "allow-dns", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolUDP, Port: 53, CIDR: "10.89.50.1/32", Priority: 10},
+					{ID: "wild-empty", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolTCP, Port: 443, Priority: 1},
+					{ID: "wild-zero", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolTCP, Port: 443, CIDR: "0.0.0.0/0", Priority: 2},
+					{ID: "target-net", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolAny, TargetNetID: "other", Priority: 3},
+					{ID: "ingress", Direction: domain.FirewallDirectionIngress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolTCP, Port: 80, CIDR: "10.0.0.0/8", Priority: 4},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+
+	var strictInput []CompiledRule
+	for _, r := range plan.InputRules {
+		if r.InIface == "nxbr_strict" || r.Established {
+			strictInput = append(strictInput, r)
+		}
+	}
+	wantComments := []string{
+		"allow-input-established-related",
+		"strict-host-rule:net-strict:allow-dns",
+		"strict-host-rule:net-strict:allow-gw-ssh",
+		"strict-host-rule:net-strict:deny-gw-all",
+		"strict-deny-host-input:net-strict",
+	}
+	if len(strictInput) != len(wantComments) {
+		t.Fatalf("strict input rules = %+v, want %v", strictInput, wantComments)
+	}
+	for i, want := range wantComments {
+		if strictInput[i].Comment != want {
+			t.Fatalf("input[%d].Comment = %q, want %q", i, strictInput[i].Comment, want)
+		}
+	}
+	if r := strictInput[1]; r.Protocol != "udp" || r.Port != 53 || r.DstCIDR != "10.89.50.1/32" || r.Verdict != VerdictAccept {
+		t.Fatalf("allow-dns projection unexpected: %+v", r)
+	}
+	if r := strictInput[3]; r.Protocol != "" || r.Port != 0 || r.Verdict != VerdictDrop {
+		t.Fatalf("deny-gw-all projection unexpected (protocol all must compile as any): %+v", r)
+	}
+	for _, r := range plan.InputRules {
+		for _, id := range []string{"wild-empty", "wild-zero", "target-net", "ingress"} {
+			if strings.HasSuffix(r.Comment, ":"+id) {
+				t.Fatalf("rule %s must not be projected onto input: %+v", id, r)
+			}
+		}
+	}
+	// The plain vpc network without deny rules contributes no input rules.
+	for _, r := range plan.InputRules {
+		if r.InIface == "nxbr_other" {
+			t.Fatalf("vpc network without deny rules must not add input rules: %+v", r)
+		}
+	}
+	assertInputRulesCompile(t, plan)
+}
+
+func TestBuildPlan_VPCHostDenyProjection(t *testing.T) {
+	t.Parallel()
+
+	noDeny, err := BuildPlan(PolicySpec{
+		Networks: []NetworkPolicy{{
+			ID:         "net-vpc",
+			Name:       "vpc",
+			CIDR:       "10.89.60.0/24",
+			BridgeName: "nxbr_vpc",
+			Isolation:  domain.NetworkIsolationVPC,
+			FirewallRules: []domain.FirewallRule{
+				{ID: "allow-gw", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolTCP, Port: 22, CIDR: "10.89.60.1/32"},
+				{ID: "deny-wild", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: domain.FirewallProtocolTCP, Port: 25, CIDR: "0.0.0.0/0"},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan(noDeny): %v", err)
+	}
+	if len(noDeny.InputRules) != 0 {
+		t.Fatalf("vpc without host deny rules must leave input untouched: %+v", noDeny.InputRules)
+	}
+
+	plan, err := BuildPlan(PolicySpec{
+		Networks: []NetworkPolicy{{
+			ID:         "net-vpc",
+			Name:       "vpc",
+			CIDR:       "10.89.60.0/24",
+			BridgeName: "nxbr_vpc",
+			Isolation:  domain.NetworkIsolationVPC,
+			FirewallRules: []domain.FirewallRule{
+				{ID: "deny-gw", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: domain.FirewallProtocolAny, CIDR: "10.89.60.1/32", Priority: 20},
+				{ID: "allow-gw-dns", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolUDP, Port: 53, CIDR: "10.89.60.1/32", Priority: 10},
+				{ID: "deny-wild", Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: domain.FirewallProtocolTCP, Port: 25, Priority: 5},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	wantComments := []string{
+		"allow-input-established-related",
+		"vpc-host-rule:net-vpc:allow-gw-dns",
+		"vpc-host-rule:net-vpc:deny-gw",
+	}
+	if len(plan.InputRules) != len(wantComments) {
+		t.Fatalf("InputRules = %+v, want %v", plan.InputRules, wantComments)
+	}
+	for i, want := range wantComments {
+		if plan.InputRules[i].Comment != want {
+			t.Fatalf("input[%d].Comment = %q, want %q", i, plan.InputRules[i].Comment, want)
+		}
+	}
+	if r := plan.InputRules[2]; r.InIface != "nxbr_vpc" || r.DstCIDR != "10.89.60.1/32" || r.Verdict != VerdictDrop {
+		t.Fatalf("deny-gw projection unexpected: %+v", r)
+	}
+	for _, r := range plan.InputRules {
+		if strings.Contains(r.Comment, "deny-host-input") {
+			t.Fatalf("vpc must not add a default host input drop: %+v", r)
+		}
+	}
+	assertInputRulesCompile(t, plan)
+}

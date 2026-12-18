@@ -20,8 +20,10 @@ const (
 	// NetworkIsolationVPC isolates the network from other managed VPCs while permitting
 	// intra-VPC traffic, explicit FirewallRules, and outbound internet NAT.
 	NetworkIsolationVPC NetworkIsolationMode = "vpc"
-	// NetworkIsolationStrict blocks all forwarded ingress and egress except intra-VPC
-	// and explicitly allowed FirewallRules.
+	// NetworkIsolationStrict blocks all forwarded ingress and egress and all traffic from
+	// the network to the host itself (host INPUT, including host DNS and DHCP), except
+	// intra-VPC traffic and explicitly allowed FirewallRules (non-wildcard IPv4 egress
+	// rules also apply to host INPUT).
 	NetworkIsolationStrict NetworkIsolationMode = "strict"
 	// NetworkIsolationSandbox allows DNS/DHCP to the host and outbound public internet NAT
 	// while dropping host service access, VPN interfaces, RFC1918/CGNAT/link-local CIDRs, and unsolicited ingress.
@@ -58,6 +60,17 @@ const (
 	FirewallProtocolUDP  FirewallProtocol = "udp"
 	FirewallProtocolICMP FirewallProtocol = "icmp"
 )
+
+// NormalizeFirewallProtocol canonicalises a protocol value: it trims and lower-cases it,
+// and maps "" and "all" to FirewallProtocolAny. Unknown values are returned (trimmed and
+// lower-cased) for ValidateFirewallRule to reject.
+func NormalizeFirewallProtocol(p FirewallProtocol) FirewallProtocol {
+	v := FirewallProtocol(strings.ToLower(strings.TrimSpace(string(p))))
+	if v == "" || v == "all" {
+		return FirewallProtocolAny
+	}
+	return v
+}
 
 // FirewallRule defines a single allow/deny policy rule attached to a VirtualNetwork.
 type FirewallRule struct {
@@ -152,7 +165,7 @@ func ValidateFirewallRule(r FirewallRule) error {
 	switch r.Protocol {
 	case FirewallProtocolAny, FirewallProtocolTCP, FirewallProtocolUDP, FirewallProtocolICMP:
 	default:
-		return fmt.Errorf("invalid firewall protocol %q: %w", r.Protocol, ErrValidation)
+		return fmt.Errorf("invalid firewall protocol %q (must be any, tcp, udp, or icmp): %w", r.Protocol, ErrValidation)
 	}
 	if r.Port < 0 || r.Port > 65535 || r.PortEnd < 0 || r.PortEnd > 65535 {
 		return fmt.Errorf("firewall port must be between 0 and 65535: %w", ErrValidation)
