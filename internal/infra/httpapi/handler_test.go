@@ -576,10 +576,12 @@ func (s *handlerFakeStorage) DeleteVolume(_ context.Context, name string) error 
 	delete(s.volumes, name)
 	return nil
 }
-func (s *handlerFakeStorage) VolumePath(name string) string                          { return "/fake/" + name }
-func (s *handlerFakeStorage) SetVolumeQuota(context.Context, string, uint64) error   { return nil }
-func (s *handlerFakeStorage) SendVolume(context.Context, string, io.Writer) error    { return nil }
-func (s *handlerFakeStorage) ReceiveVolume(context.Context, string, io.Reader) error { return nil }
+func (s *handlerFakeStorage) VolumePath(name string) string                        { return "/fake/" + name }
+func (s *handlerFakeStorage) SetVolumeQuota(context.Context, string, uint64) error { return nil }
+func (s *handlerFakeStorage) SendVolume(context.Context, string, io.Writer) error  { return nil }
+func (s *handlerFakeStorage) ReceiveVolume(context.Context, string, io.Reader, uint64) error {
+	return nil
+}
 func (s *handlerFakeStorage) SnapshotVolume(_ context.Context, vol, snap string) error {
 	if !s.volumes[vol] {
 		return errors.New("source volume not found")

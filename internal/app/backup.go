@@ -456,7 +456,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			cleanup()
 			return nil, fmt.Errorf("archive missing drive stream for %s", d.Name)
 		}
-		if err := s.storage.ReceiveVolume(ctx, d.Name, bytes.NewReader(stream)); err != nil {
+		if err := s.storage.ReceiveVolume(ctx, d.Name, bytes.NewReader(stream), driveSizes[d.Name]); err != nil {
 			cleanup()
 			return nil, fmt.Errorf("receive drive %s: %w", d.Name, err)
 		}

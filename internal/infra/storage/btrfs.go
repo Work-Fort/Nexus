@@ -6,13 +6,17 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 )
 
@@ -103,21 +107,101 @@ func (s *BtrfsStorage) SendVolume(ctx context.Context, name string, w io.Writer)
 }
 
 // ReceiveVolume reads a btrfs send stream from r and receives it as a new
-// volume named name. The received subvolume is created under basePath.
-func (s *BtrfsStorage) ReceiveVolume(ctx context.Context, name string, r io.Reader) error {
-	if err := s.receiveStream(ctx, s.basePath, r); err != nil {
+// volume named name. The stream must be a full send of one subvolume named
+// name+".export-snap" (see btrfs.StreamReader); with maxBytes > 0 it may not
+// materialise more than maxBytes. It is received into a private staging
+// directory under basePath, checked, and only then moved to the volume path,
+// so a failed or rejected receive leaves nothing behind. A rejected stream or
+// an oversized result fails with domain.ErrValidation.
+func (s *BtrfsStorage) ReceiveVolume(ctx context.Context, name string, r io.Reader, maxBytes uint64) (err error) {
+	targetPath := filepath.Join(s.basePath, name)
+	if _, err := os.Lstat(targetPath); err == nil {
+		return fmt.Errorf("receive volume %s: %w", name, os.ErrExist)
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("receive volume %s: %w", name, err)
 	}
+
+	staging, err := os.MkdirTemp(s.basePath, ".receive-*")
+	if err != nil {
+		return fmt.Errorf("receive volume %s: staging dir: %w", name, err)
+	}
+	defer func() {
+		if err != nil {
+			discardStaging(staging)
+			return
+		}
+		os.Remove(staging) //nolint:errcheck // empty after the rename
+	}()
+
 	// btrfs receive creates the subvolume with the original snapshot name.
-	// Rename to the desired name if different.
-	receivedPath := filepath.Join(s.basePath, name+".export-snap")
-	targetPath := filepath.Join(s.basePath, name)
+	snapName := name + ".export-snap"
+	stream := btrfs.NewBoundedStreamReader(r, snapName, maxBytes)
+	recvErr := s.receiveStream(ctx, staging, stream)
+	if verr := stream.Err(); verr != nil {
+		return fmt.Errorf("receive volume %s: %w: %w", name, verr, domain.ErrValidation)
+	}
+	if recvErr != nil {
+		return fmt.Errorf("receive volume %s: %w", name, recvErr)
+	}
+
+	receivedPath := filepath.Join(staging, snapName)
+	if fi, err := os.Lstat(receivedPath); err != nil || !fi.IsDir() {
+		return fmt.Errorf("receive volume %s: no subvolume %s received: %w", name, snapName, domain.ErrValidation)
+	}
+	if maxBytes > 0 {
+		if err := checkUsage(receivedPath, maxBytes); err != nil {
+			return fmt.Errorf("receive volume %s: %w", name, err)
+		}
+	}
 
 	if err := os.Rename(receivedPath, targetPath); err != nil {
 		return fmt.Errorf("rename received volume: %w", err)
 	}
+	if err := s.setReadOnly(ctx, targetPath, false); err != nil {
+		btrfs.DeleteSubvolume(targetPath) //nolint:errcheck // rollback best-effort
+		return fmt.Errorf("receive volume %s: %w", name, err)
+	}
+	return nil
+}
 
-	return s.setReadOnly(ctx, targetPath, false)
+// checkUsage fails with domain.ErrValidation if the subvolume at path uses
+// more than maxBytes, by its qgroup (when quotas are on) or by the blocks its
+// files allocate (qgroups may be off or not yet updated).
+func checkUsage(path string, maxBytes uint64) error {
+	if u, err := btrfs.GetQuotaUsage(path); err == nil && u.Referenced > maxBytes {
+		return fmt.Errorf("received %d bytes, over the %d byte limit: %w", u.Referenced, maxBytes, domain.ErrValidation)
+	}
+	var used uint64
+	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			used += uint64(st.Blocks) * 512
+		}
+		if used > maxBytes {
+			return fmt.Errorf("received files use over %d bytes: %w", maxBytes, domain.ErrValidation)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("check received usage: %w", err)
+	}
+	return nil
+}
+
+// discardStaging removes a receive staging directory and any subvolume a
+// failed receive left in it.
+func discardStaging(staging string) {
+	entries, _ := os.ReadDir(staging)
+	for _, e := range entries {
+		btrfs.DeleteSubvolume(filepath.Join(staging, e.Name())) //nolint:errcheck // best-effort; RemoveAll follows
+	}
+	os.RemoveAll(staging) //nolint:errcheck // best-effort cleanup
 }
 
 // sendStream writes a btrfs send stream, using the helper if configured.

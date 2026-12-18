@@ -462,7 +462,11 @@ type Storage interface {
 	SetVolumeQuota(ctx context.Context, name string, sizeBytes uint64) error
 	VolumePath(name string) string
 	SendVolume(ctx context.Context, name string, w io.Writer) error
-	ReceiveVolume(ctx context.Context, name string, r io.Reader) error
+	// ReceiveVolume materialises a new volume name from a send stream of
+	// the subvolume name+".export-snap". With maxBytes > 0 the stream may
+	// not materialise more than maxBytes; a rejected or oversized stream
+	// fails with ErrValidation and leaves no volume behind.
+	ReceiveVolume(ctx context.Context, name string, r io.Reader, maxBytes uint64) error
 	SnapshotVolume(ctx context.Context, volumeName, snapshotName string) error
 	RestoreVolume(ctx context.Context, snapshotName, volumeName string) error
 	// CloneVolume materialises an existing snapshot into a brand-new

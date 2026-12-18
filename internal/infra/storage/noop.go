@@ -50,7 +50,7 @@ func (s *NoopStorage) SendVolume(_ context.Context, name string, _ io.Writer) er
 	return fmt.Errorf("send volume: not supported on noop storage")
 }
 
-func (s *NoopStorage) ReceiveVolume(_ context.Context, name string, _ io.Reader) error {
+func (s *NoopStorage) ReceiveVolume(_ context.Context, name string, _ io.Reader, _ uint64) error {
 	return fmt.Errorf("receive volume: not supported on noop storage")
 }
 
