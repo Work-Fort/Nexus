@@ -51,6 +51,8 @@ type volumeLog struct {
 	calls    []string
 	quotaErr error
 	restored func() // runs as a volume is restored
+	// receiveErr, if set, fails ReceiveVolume for the named volume.
+	receiveErr map[string]error
 }
 
 func (l *volumeLog) add(format string, args ...any) {
@@ -352,9 +354,9 @@ func TestQuotaParallelRequests(t *testing.T) {
 	}
 }
 
-func (s slowStorage) ReceiveVolume(_ context.Context, name string, _ io.Reader) error {
-	s.log.add("receive %s", name)
-	return nil
+func (s slowStorage) ReceiveVolume(_ context.Context, name string, _ io.Reader, maxBytes uint64) error {
+	s.log.add("receive %s max=%d", name, maxBytes)
+	return s.log.receiveErr[name]
 }
 func (s slowStorage) RestoreVolume(_ context.Context, _, name string) error {
 	s.log.add("restore %s", name)

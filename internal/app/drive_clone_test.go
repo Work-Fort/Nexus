@@ -54,9 +54,9 @@ func (s *fakeStorage) SetVolumeQuota(_ context.Context, name string, size uint64
 	}
 	return nil
 }
-func (s *fakeStorage) VolumePath(name string) string                          { return "/fake/" + name }
-func (s *fakeStorage) SendVolume(context.Context, string, io.Writer) error    { return nil }
-func (s *fakeStorage) ReceiveVolume(context.Context, string, io.Reader) error { return nil }
+func (s *fakeStorage) VolumePath(name string) string                                  { return "/fake/" + name }
+func (s *fakeStorage) SendVolume(context.Context, string, io.Writer) error            { return nil }
+func (s *fakeStorage) ReceiveVolume(context.Context, string, io.Reader, uint64) error { return nil }
 func (s *fakeStorage) SnapshotVolume(_ context.Context, vol, snap string) error {
 	s.calls = append(s.calls, "SnapshotVolume:"+vol+"->"+snap)
 	if s.failOn == "SnapshotVolume" {

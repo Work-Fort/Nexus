@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -195,6 +196,33 @@ func TestImportVMRollbackFreesQuota(t *testing.T) {
 	rt.createErr = nil
 	if _, err := e.svc.ImportVM(e.agent, archive(t, m, 16), false); err != nil {
 		t.Fatalf("import after rollback: %v", err)
+	}
+}
+
+func TestImportVMRejectedDriveStreamRollsBack(t *testing.T) {
+	e := newQuotaEnv(t, 1)
+	e.openGate()
+	m := app.ExportManifest{Drives: []app.ManifestDrive{drive("data", "1Gi"), drive("logs", "1Mi")}}
+	e.volumes.receiveErr = map[string]error{"logs": fmt.Errorf("stream over limit: %w", domain.ErrValidation)}
+	_, err := e.svc.ImportVM(e.agent, archive(t, m, 16), false)
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want a validation error", err)
+	}
+	if vms, drives := e.counts(t); vms != 0 || drives != 0 {
+		t.Fatalf("records after rejection = %d VMs, %d drives", vms, drives)
+	}
+	e.volumes.mu.Lock()
+	calls := strings.Join(e.volumes.calls, "; ")
+	e.volumes.mu.Unlock()
+	for _, want := range []string{"receive data max=1073741824", "receive logs max=1048576", "delete data"} {
+		if !strings.Contains(calls, want) {
+			t.Fatalf("storage calls %q lack %q", calls, want)
+		}
+	}
+	// The reservation was released: the one-VM quota admits the next import.
+	e.volumes.receiveErr = nil
+	if _, err := e.svc.ImportVM(e.agent, archive(t, m, 16), false); err != nil {
+		t.Fatalf("import after rejection: %v", err)
 	}
 }
 

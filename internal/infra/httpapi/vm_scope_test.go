@@ -67,7 +67,7 @@ func (copyStorage) SnapshotVolume(context.Context, string, string) error        
 func (copyStorage) RestoreVolume(context.Context, string, string) error         { return nil }
 func (copyStorage) CloneVolume(context.Context, string, string) error           { return nil }
 func (copyStorage) DeleteVolumeSnapshot(context.Context, string) error          { return nil }
-func (c copyStorage) ReceiveVolume(_ context.Context, _ string, r io.Reader) error {
+func (c copyStorage) ReceiveVolume(_ context.Context, _ string, r io.Reader, _ uint64) error {
 	_, err := io.Copy(io.Discard, r)
 	return err
 }

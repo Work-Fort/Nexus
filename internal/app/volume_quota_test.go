@@ -85,7 +85,7 @@ func TestImportVMLimitsReceivedDrives(t *testing.T) {
 	if _, err := e.svc.ImportVM(e.agent, archive(t, manifest, 16), false); err != nil {
 		t.Fatal(err)
 	}
-	e.wantVolumeCalls(t, "receive data", "quota data=1048576")
+	e.wantVolumeCalls(t, "receive data max=1048576", "quota data=1048576")
 
 	e = newQuotaEnv(t, 5)
 	e.openGate()
@@ -94,7 +94,7 @@ func TestImportVMLimitsReceivedDrives(t *testing.T) {
 	if !errors.Is(err, errQuota) {
 		t.Fatalf("err = %v, want the quota error", err)
 	}
-	e.wantVolumeCalls(t, "receive data", "quota data=1048576", "delete data")
+	e.wantVolumeCalls(t, "receive data max=1048576", "quota data=1048576", "delete data")
 	if vms, drives := e.counts(t); vms != 0 || drives != 0 {
 		t.Errorf("records = %d VMs, %d drives after rollback", vms, drives)
 	}

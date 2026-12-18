@@ -933,11 +933,12 @@ func (m *mockDNS) CleanupResolvConf(vmID string) error {
 // --- mock Storage ---
 
 type mockStorage struct {
-	volumes map[string]bool
+	volumes     map[string]bool
+	receivedMax map[string]uint64 // ReceiveVolume's maxBytes per volume
 }
 
 func newMockStorage() *mockStorage {
-	return &mockStorage{volumes: make(map[string]bool)}
+	return &mockStorage{volumes: make(map[string]bool), receivedMax: make(map[string]uint64)}
 }
 
 func (m *mockStorage) CreateVolume(_ context.Context, name string, _ uint64) (string, error) {
@@ -963,7 +964,7 @@ func (m *mockStorage) SendVolume(_ context.Context, name string, w io.Writer) er
 	return err
 }
 
-func (m *mockStorage) ReceiveVolume(_ context.Context, name string, r io.Reader) error {
+func (m *mockStorage) ReceiveVolume(_ context.Context, name string, r io.Reader, maxBytes uint64) error {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -972,6 +973,7 @@ func (m *mockStorage) ReceiveVolume(_ context.Context, name string, r io.Reader)
 		return fmt.Errorf("empty btrfs stream")
 	}
 	m.volumes[name] = true
+	m.receivedMax[name] = maxBytes
 	return nil
 }
 
@@ -1931,6 +1933,10 @@ func TestExportImportRoundTrip(t *testing.T) {
 	// Verify storage volume was received.
 	if !st.volumes["data"] {
 		t.Error("storage volume 'data' not received")
+	}
+	// The receive is bounded by the drive's declared size.
+	if got := st.receivedMax["data"]; got != 1_000_000_000 && got != 1<<30 {
+		t.Errorf("receive limit = %d, want the 1G drive size", got)
 	}
 }
 
