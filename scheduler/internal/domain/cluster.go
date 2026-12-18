@@ -315,6 +315,9 @@ func ParsePlaced(raw []byte, p *Policy, placeBuilds bool) (*JobSpec, error) {
 			spec.Notify.Topic = *n.Topic
 		}
 	}
+	if v, ok := doc["labels"]; ok {
+		errs = append(errs, parseLabels(v, spec)...)
+	}
 	for _, k := range []string{"start_after", "start_when", "lease"} {
 		if _, ok := doc[k]; ok {
 			errs = append(errs, k+": not for a job to place (a member would read it against its own queue)")

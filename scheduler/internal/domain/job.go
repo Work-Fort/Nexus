@@ -267,6 +267,9 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		errs = append(errs, tolErrs...)
 		job.Tolerations = tols
 	}
+	if v, ok := doc["labels"]; ok {
+		errs = append(errs, parseLabels(v, job)...)
+	}
 	if _, ok := doc["build"]; ok || job.Lane == LaneBuild {
 		return parseBuildJob(doc, job, p, errs)
 	}
@@ -402,9 +405,6 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	}
 	if v, ok := doc["notify"]; ok {
 		errs = append(errs, parseNotify(v, job)...)
-	}
-	if v, ok := doc["labels"]; ok {
-		errs = append(errs, parseLabels(v, job)...)
 	}
 	if job.ClusterJob {
 		errs = append(errs, clusterJobRules(job)...)

@@ -2,6 +2,7 @@
 package domain_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -154,5 +155,76 @@ func TestWebhookEventIDs(t *testing.T) {
 	}
 	if rel := domain.JobLinks("", "j1"); rel["api"] != "/v1/jobs/j1" || rel["web"] != "/#/job/j1" {
 		t.Errorf("relative links = %v", rel)
+	}
+}
+
+// A build job keeps its labels and has them checked like any other job.
+func TestParseBuildJobLabels(t *testing.T) {
+	p := buildPolicy()
+	doc := func(labels string) string {
+		return `{"owner":"agent","labels":` + labels + `,"build":{"profile":"app","repo":"demo","ref":"main"}}`
+	}
+	spec, problems := parseBuild(t, p, doc(`{"flow/item":"wi_1","team":"nexus"}`))
+	if problems != nil {
+		t.Fatal(problems)
+	}
+	if spec.LaneName() != domain.LaneBuild || spec.Labels["flow/item"] != "wi_1" || spec.Labels["team"] != "nexus" || len(spec.Labels) != 2 {
+		t.Errorf("build labels = %v (lane %s)", spec.Labels, spec.LaneName())
+	}
+	// lane "build" without a build block still reports both problems
+	if _, problems := parseBuild(t, p, `{"owner":"agent","lane":"build","labels":{"a b":"v"}}`); !strings.Contains(strings.Join(problems, ";"), "labels") {
+		t.Errorf("lane build: problems = %v", problems)
+	}
+	for name, bad := range map[string]string{"not an object": `["a"]`, "number value": `{"a":1}`, "space in key": `{"a b":"v"}`} {
+		if _, problems := parseBuild(t, p, doc(bad)); !strings.Contains(strings.Join(problems, ";"), "labels") {
+			t.Errorf("%s: problems = %v", name, problems)
+		}
+	}
+}
+
+// A job to place, and a build the head places (place_builds), keep their labels on the head and
+// in the document the member gets; bad labels are refused at the head.
+func TestParsePlacedLabels(t *testing.T) {
+	p := buildPolicy()
+	for name, tc := range map[string]struct {
+		doc         string
+		placeBuilds bool
+	}{
+		"placed":       {`{"owner":"o","place":{},"lane":"background","labels":{"flow/item":"wi_2"},"steps":[{"tool":"fake","args":["exp1"]}]}`, false},
+		"placed build": {`{"owner":"o","place":{},"labels":{"flow/item":"wi_2"},"build":{"profile":"app","repo":"demo","ref":"main"}}`, false},
+		"place_builds": {`{"owner":"o","labels":{"flow/item":"wi_2"},"build":{"profile":"app","repo":"demo","ref":"main"}}`, true},
+	} {
+		spec, err := domain.ParsePlaced([]byte(tc.doc), p, tc.placeBuilds)
+		if err != nil || spec == nil {
+			t.Fatalf("%s: %v %v", name, spec, err)
+		}
+		if spec.Labels["flow/item"] != "wi_2" || len(spec.Labels) != 1 {
+			t.Errorf("%s: spec labels = %v", name, spec.Labels)
+		}
+		var doc struct {
+			Labels map[string]string `json:"labels"`
+		}
+		if err := json.Unmarshal(spec.Place.Doc, &doc); err != nil || doc.Labels["flow/item"] != "wi_2" {
+			t.Errorf("%s: place doc %s", name, spec.Place.Doc)
+		}
+		var member struct {
+			Labels map[string]string `json:"labels"`
+		}
+		if err := json.Unmarshal(spec.Place.MemberDoc("x.p1"), &member); err != nil || member.Labels["flow/item"] != "wi_2" {
+			t.Errorf("%s: member doc lost labels", name)
+		}
+	}
+	for name, bad := range map[string]string{"not an object": `["a"]`, "space in key": `{"a b":"v"}`} {
+		for _, placeBuilds := range []bool{false, true} {
+			doc := `{"owner":"o","place":{},"labels":` + bad + `,"build":{"profile":"app","repo":"demo","ref":"main"}}`
+			if placeBuilds {
+				doc = `{"owner":"o","labels":` + bad + `,"build":{"profile":"app","repo":"demo","ref":"main"}}`
+			}
+			_, err := domain.ParsePlaced([]byte(doc), p, placeBuilds)
+			var verr *domain.ValidationError
+			if !errors.As(err, &verr) || !strings.Contains(strings.Join(verr.Problems, ";"), "labels") {
+				t.Errorf("%s (place_builds %v): err = %v", name, placeBuilds, err)
+			}
+		}
 	}
 }
