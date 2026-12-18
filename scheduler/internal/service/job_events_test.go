@@ -4,6 +4,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -249,5 +250,46 @@ func TestRefusedLifecycleEventIsRetriedWhileTheDaemonRuns(t *testing.T) {
 	if _, types := sink.of("t1"); types != "job.submitted job.step_finished job.started job.finished" {
 		// started comes late (it was refused), but before finished
 		t.Errorf("types: %s", types)
+	}
+}
+
+// A build job keeps its labels (also from a caller limited by a job_scope): they are stored,
+// select it in the job list, and come with every event, so a webhook's label_filter gets them.
+func TestBuildJobLabelsReachStoreListAndEvents(t *testing.T) {
+	t.Parallel()
+	be := newBuildEnv(t, 8)
+	log := &eventLog{}
+	be.events = log
+	worker, _ := be.scoped(t) // rebuilds the service with the event log
+	doc := fmt.Sprintf(`{"id":"b1","labels":{"flow/item":"wi_7"},"build":{"profile":"app","repo":"demo","ref":%q,"params":{"package":"server"}}}`, be.commits[1])
+	if _, err := be.svc.Submit(worker, []byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+	be.run(be.is("b1", domain.JobDone), nil)
+	j := be.job("b1")
+	eq(t, "owner", j.Owner, "worker")
+	if j.Spec.LaneName() != domain.LaneBuild || j.Spec.Labels["flow/item"] != "wi_7" {
+		t.Fatalf("stored labels: %v (lane %s)", j.Spec.Labels, j.Spec.LaneName())
+	}
+	sels, _ := domain.ParseLabelSelectors([]string{"flow/item=wi_7"})
+	jobs, _, err := be.svc.List(context.Background(), domain.JobFilter{Labels: sels})
+	if err != nil || len(jobs) != 1 || jobs[0].ID != "b1" {
+		t.Errorf("list by label: %v %v", jobs, err)
+	}
+	other, _ := domain.ParseLabelSelectors([]string{"flow/item=wi_8"})
+	if jobs, _, _ := be.svc.List(context.Background(), domain.JobFilter{Labels: other}); len(jobs) != 0 {
+		t.Errorf("list by another label: %v", jobs)
+	}
+	sub := domain.WebhookSubscription{LabelFilter: sels}
+	evs, types := log.of("b1")
+	for _, want := range []string{"job.submitted", "job.started", "job.artifacts_ready", "job.finished"} {
+		if !strings.Contains(types, want) {
+			t.Errorf("no %s in %s", want, types)
+		}
+	}
+	for _, ev := range evs {
+		if ev.Labels["flow/item"] != "wi_7" || !sub.Wants(ev.Type, ev.Labels) {
+			t.Errorf("%s: labels %v not wanted by the label_filter", ev.Type, ev.Labels)
+		}
 	}
 }
