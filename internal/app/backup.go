@@ -44,6 +44,8 @@ type ManifestVM struct {
 	Image            string            `json:"image"`
 	Runtime          string            `json:"runtime"`
 	RootSize         string            `json:"root_size,omitempty"`
+	Cores            int               `json:"cores,omitempty"`
+	MemoryGiB        int               `json:"memory_gib,omitempty"`
 	Shell            string            `json:"shell,omitempty"`
 	Init             bool              `json:"init,omitempty"`
 	NestedContainers bool              `json:"nested_containers,omitempty"`
@@ -95,6 +97,12 @@ func (m *ExportManifest) Validate() error {
 	if m.VM.Image == "" {
 		return fmt.Errorf("manifest: vm.image is required")
 	}
+	if m.VM.Cores < 0 {
+		return fmt.Errorf("manifest: vm.cores must be non-negative: %w", domain.ErrValidation)
+	}
+	if m.VM.MemoryGiB < 0 {
+		return fmt.Errorf("manifest: vm.memory_gib must be non-negative: %w", domain.ErrValidation)
+	}
 	if m.VM.HealthCheck != nil {
 		check, err := m.VM.HealthCheck.Normalize()
 		if err != nil {
@@ -139,6 +147,8 @@ func (s *VMService) exportVM(ctx context.Context, ref string, includeDevices, ke
 			Tags:             vm.Tags,
 			Image:            vm.Image,
 			Runtime:          vm.Runtime,
+			Cores:            vm.Cores,
+			MemoryGiB:        vm.MemoryGiB,
 			Shell:            vm.Shell,
 			Init:             vm.Init,
 			NestedContainers: vm.NestedContainers,
@@ -405,7 +415,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
-		domain.CreateVMParams{Tags: manifest.VM.Tags, RootSize: rootSize}, driveBytes)
+		domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryGiB: manifest.VM.MemoryGiB, RootSize: rootSize}, driveBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -464,6 +474,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Image:            manifest.VM.Image,
 		Runtime:          runtime,
 		RootSize:         rootSize,
+		Cores:            manifest.VM.Cores,
+		MemoryGiB:        manifest.VM.MemoryGiB,
 		Shell:            manifest.VM.Shell,
 		Init:             manifest.VM.Init,
 		NestedContainers: manifest.VM.NestedContainers,

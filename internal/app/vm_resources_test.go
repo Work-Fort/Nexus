@@ -151,7 +151,10 @@ const resourcePolicy = `{
 			"allow_do_not_reap": true, "max_persistent_cores": 4, "max_persistent_memory_gib": 8
 		}},
 		{"principals": ["agent-plain"], "capabilities": ["vm:launch"], "limits": {}},
-		{"principals": ["agent-small"], "capabilities": ["vm:launch"], "limits": {"max_cores": 3}}
+		{"principals": ["agent-small"], "capabilities": ["vm:launch"], "limits": {"max_cores": 3}},
+		{"principals": ["agent-p"], "capabilities": ["vm:launch"], "limits": {
+			"allow_do_not_reap": true, "max_persistent_cores": 4, "max_persistent_memory_gib": 8
+		}}
 	]
 }`
 
@@ -185,6 +188,19 @@ func TestUpdateResourcesQuota(t *testing.T) {
 		{name: "persistent memory over", vm: vmSpec{"agent-a", 1, 1, true}, others: []vmSpec{{"agent-a", 1, 1, true}}, memGiB: new(8), refused: true},
 		{name: "persistent lowering while over", vm: vmSpec{"agent-a", 7, 12, true}, cores: new(6), memGiB: new(11)},
 		{name: "persistent without the permission", vm: vmSpec{"agent-plain", 1, 1, true}, as: "agent-plain", cores: new(2), refused: true},
+
+		{name: "positive to 0 cores under a cap", vm: vmSpec{"agent-a", 2, 2, false}, cores: new(0), refused: true},
+		{name: "positive to 0 memory under a cap", vm: vmSpec{"agent-a", 2, 2, false}, memGiB: new(0), refused: true},
+		{name: "0 stays 0 under a cap", vm: vmSpec{"agent-a", 0, 2, false}, memGiB: new(1), refused: true},
+		{name: "0 to positive within the cap", vm: vmSpec{"agent-a", 0, 0, false}, others: []vmSpec{{"agent-a", 3, 3, false}}, cores: new(5), memGiB: new(13)},
+		{name: "0 to positive over the cap", vm: vmSpec{"agent-a", 0, 2, false}, others: []vmSpec{{"agent-a", 3, 3, false}}, cores: new(6), refused: true},
+		{name: "0 to positive, lowering memory while over", vm: vmSpec{"agent-a", 0, 20, false}, cores: new(1), memGiB: new(19)},
+		{name: "positive to 0 uncapped", vm: vmSpec{"agent-plain", 2, 2, false}, as: "agent-plain", cores: new(0), memGiB: new(0)},
+		{name: "positive to 0 memory, only cores capped", vm: vmSpec{"agent-small", 2, 2, false}, as: "agent-small", memGiB: new(0)},
+		{name: "persistent positive to 0", vm: vmSpec{"agent-p", 1, 1, true}, as: "agent-p", cores: new(0), refused: true},
+		{name: "persistent 0 to positive within the cap", vm: vmSpec{"agent-p", 0, 0, true}, as: "agent-p", cores: new(4), memGiB: new(8)},
+		{name: "persistent 0 to positive over the cap", vm: vmSpec{"agent-p", 0, 1, true}, as: "agent-p", cores: new(5), refused: true},
+		{name: "not persistent, persistent caps don't apply", vm: vmSpec{"agent-p", 2, 2, false}, as: "agent-p", cores: new(0)},
 
 		{name: "unlimited caller, owner's limit", vm: vmSpec{"agent-a", 2, 2, false}, as: "agent-plain", cores: new(9), refused: true},
 		{name: "unlimited caller, within owner's limit", vm: vmSpec{"agent-a", 2, 2, false}, as: "agent-plain", cores: new(8)},

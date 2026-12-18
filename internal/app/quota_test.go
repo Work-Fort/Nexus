@@ -127,7 +127,13 @@ type quotaEnv struct {
 
 func newQuotaEnv(t *testing.T, maxVMs int) quotaEnv {
 	t.Helper()
-	pe, err := auth.ParsePolicy([]byte(fmt.Sprintf(quotaPolicy, maxVMs)))
+	return newPolicyEnv(t, fmt.Sprintf(quotaPolicy, maxVMs))
+}
+
+// newPolicyEnv is newQuotaEnv with policy as the node's policy.
+func newPolicyEnv(t *testing.T, policy string) quotaEnv {
+	t.Helper()
+	pe, err := auth.ParsePolicy([]byte(policy))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +175,7 @@ func TestCreateOwnerCannotBeSpoofed(t *testing.T) {
 	e := newQuotaEnv(t, 5)
 	e.openGate()
 
-	_, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "spoof", Owner: "someone-else"})
+	_, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "spoof", Owner: "someone-else", Cores: 1})
 	wantForbidden(t, "CreateVM", err)
 	_, err = e.svc.CreateDrive(e.agent, domain.CreateDriveParams{Name: "spoof", Size: "1Mi", MountPath: "/d", Owner: "someone-else"})
 	wantForbidden(t, "CreateDrive", err)
@@ -194,7 +200,7 @@ func TestCreateOwnerCannotBeSpoofed(t *testing.T) {
 		{e.loopback, "someone-else", "someone-else"},
 	} {
 		name := fmt.Sprintf("ok-%d", i)
-		vm, err := e.svc.CreateVM(tc.ctx, domain.CreateVMParams{Name: name, Owner: tc.requested})
+		vm, err := e.svc.CreateVM(tc.ctx, domain.CreateVMParams{Name: name, Owner: tc.requested, Cores: 1})
 		if err != nil {
 			t.Fatalf("CreateVM %s: %v", name, err)
 		}
@@ -232,7 +238,7 @@ func TestSetTagsDoNotReapNeedsOwnership(t *testing.T) {
 func TestQuotaCountsInFlightRequests(t *testing.T) {
 	createVM := func(name string, tags ...string) func(quotaEnv) error {
 		return func(e quotaEnv) error {
-			_, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: name, Tags: tags})
+			_, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: name, Tags: tags, Cores: 1})
 			return err
 		}
 	}
@@ -294,13 +300,13 @@ func TestQuotaCountsInFlightRequests(t *testing.T) {
 func TestQuotaReservationReleasedOnFailure(t *testing.T) {
 	e := newQuotaEnv(t, 1)
 	e.openGate()
-	if _, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "bad", RestartPolicy: "nope"}); !errors.Is(err, domain.ErrValidation) {
+	if _, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "bad", RestartPolicy: "nope", Cores: 1}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("invalid create: %v", err)
 	}
-	if _, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "bad", NetworkID: "missing"}); err == nil {
+	if _, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "bad", NetworkID: "missing", Cores: 1}); err == nil {
 		t.Fatal("create with a missing network succeeded")
 	}
-	if _, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "good"}); err != nil {
+	if _, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "good", Cores: 1}); err != nil {
 		t.Fatalf("create after failures: %v", err)
 	}
 }

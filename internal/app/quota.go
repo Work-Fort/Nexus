@@ -164,7 +164,9 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 // checked, so an owner over a limit can still lower the other values. The caller
 // holds s.quotaMu.
 func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, vm *domain.VM, cores, memGiB int) error {
-	if cores <= vm.Cores && memGiB <= vm.MemoryGiB {
+	// Lowering positive limits needs no check. A 0 (no limit) does, since
+	// under a cap it is refused.
+	if cores > 0 && memGiB > 0 && cores <= vm.Cores && memGiB <= vm.MemoryGiB {
 		return nil
 	}
 	owner := strings.TrimSpace(vm.Owner)
@@ -200,26 +202,34 @@ func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEn
 			others.persistentMemGiB += o.MemoryGiB
 		}
 	}
-	check := func(what string, from, to, used, limit int) error {
-		// Not used+to > limit, which a huge value would overflow.
-		if to <= from || limit <= 0 || to <= limit-used {
+	check := func(what, field string, from, to, used, limit int) error {
+		if limit <= 0 {
+			return nil
+		}
+		if to <= 0 {
+			return fmt.Errorf("policy caps %s at %d: explicit %s (> 0) is required: %w", what, limit, field, domain.ErrForbidden)
+		}
+		// Lowering a positive limit is always allowed; raising one, or setting
+		// one on a VM that had none (0), must fit. Not used+to > limit, which a
+		// huge value would overflow.
+		if (from > 0 && to <= from) || to <= limit-used {
 			return nil
 		}
 		return fmt.Errorf("%s quota exceeded (%d in use by other VMs, %d requested, limit %d): %w", what, used, to, limit, domain.ErrForbidden)
 	}
-	if err := check("cpu cores", vm.Cores, cores, others.cores, limits.MaxCores); err != nil {
+	if err := check("cpu cores", "cores", vm.Cores, cores, others.cores, limits.MaxCores); err != nil {
 		return err
 	}
-	if err := check("memory GiB", vm.MemoryGiB, memGiB, others.memGiB, limits.MaxMemoryGiB); err != nil {
+	if err := check("memory GiB", "memory_gib", vm.MemoryGiB, memGiB, others.memGiB, limits.MaxMemoryGiB); err != nil {
 		return err
 	}
 	if !persistent {
 		return nil
 	}
-	if err := check("persistent cpu cores", vm.Cores, cores, others.persistentCores, limits.MaxPersistentCores); err != nil {
+	if err := check("persistent cpu cores", "cores", vm.Cores, cores, others.persistentCores, limits.MaxPersistentCores); err != nil {
 		return err
 	}
-	return check("persistent memory GiB", vm.MemoryGiB, memGiB, others.persistentMemGiB, limits.MaxPersistentMemoryGiB)
+	return check("persistent memory GiB", "memory_gib", vm.MemoryGiB, memGiB, others.persistentMemGiB, limits.MaxPersistentMemoryGiB)
 }
 
 // clampTimeouts applies the policy's idle and duration caps. A timeout of 0

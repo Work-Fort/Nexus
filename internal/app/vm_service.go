@@ -2565,6 +2565,14 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 	if limits.MaxVMs > 0 && count+1 > limits.MaxVMs {
 		return limits, fmt.Errorf("vm count quota exceeded (%d > %d): %w", count+1, limits.MaxVMs, domain.ErrForbidden)
 	}
+	// A VM without a limit (0) can use the whole host, so a capped policy
+	// can't count it: it must ask for an explicit amount.
+	if limits.MaxCores > 0 && params.Cores <= 0 {
+		return limits, fmt.Errorf("policy caps cpu cores at %d: explicit cores (> 0) is required: %w", limits.MaxCores, domain.ErrForbidden)
+	}
+	if limits.MaxMemoryGiB > 0 && params.MemoryGiB <= 0 {
+		return limits, fmt.Errorf("policy caps memory at %d GiB: explicit memory_gib (> 0) is required: %w", limits.MaxMemoryGiB, domain.ErrForbidden)
+	}
 	if limits.MaxCores > 0 && usedCores+params.Cores > limits.MaxCores {
 		return limits, fmt.Errorf("cpu cores quota exceeded (%d > %d): %w", usedCores+params.Cores, limits.MaxCores, domain.ErrForbidden)
 	}
@@ -2586,6 +2594,12 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.NexusPolicyLimits, owner, excludeID string, cores, memGiB int) error {
 	if !limits.AllowDoNotReap {
 		return fmt.Errorf("policy does not allow tag %q for %q: %w", domain.TagDoNotReap, owner, domain.ErrForbidden)
+	}
+	if limits.MaxPersistentCores > 0 && cores <= 0 {
+		return fmt.Errorf("persistent policy caps cpu cores at %d: explicit cores (> 0) is required: %w", limits.MaxPersistentCores, domain.ErrForbidden)
+	}
+	if limits.MaxPersistentMemoryGiB > 0 && memGiB <= 0 {
+		return fmt.Errorf("persistent policy caps memory at %d GiB: explicit memory_gib (> 0) is required: %w", limits.MaxPersistentMemoryGiB, domain.ErrForbidden)
 	}
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
