@@ -4,7 +4,7 @@ import { PauseControls } from "./Pause";
 import { memberJobHref } from "./machine";
 import { ClusterJobHolds } from "./Main";
 import { JobOutputs } from "./Outputs";
-import { act, now, pausingWords, queue, seq, toast } from "./store";
+import { act, navigate, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, copiedWords, moveVerb, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
 import { Config, Diff, Empty, FixedBadge, Icons, KindBadge, PageHead, Panel, Rel, StallBadge, State, copyText, listen } from "./ui";
 
@@ -197,7 +197,7 @@ export function JobView(props: { id: string }) {
     <>
       <Show when={missing()}>
         <PageHead crumb="Queue / Job" title={<span class="ls-mono">{props.id}</span>}>
-          <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => (location.hash = "#/"))}>
+          <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => navigate("#/"))}>
             Back to the queue
           </void-button>
         </PageHead>
@@ -237,7 +237,7 @@ export function JobView(props: { id: string }) {
                 </span>
               }
             >
-              <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => (location.hash = "#/"))}>
+              <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => navigate("#/"))}>
                 Back to the queue
               </void-button>
               <Show when={!j().run.worker && !(j().spec as { lease?: unknown }).lease}>
@@ -257,7 +257,7 @@ export function JobView(props: { id: string }) {
                     const next = await act("Requeue", () => api.requeue(j().id));
                     if (next) {
                       toast(`Queued ${next.id} (attempt ${next.attempt})`, "success");
-                      location.hash = "#/job/" + encodeURIComponent(next.id);
+                      navigate("#/job/" + encodeURIComponent(next.id));
                     }
                   })}
                 >

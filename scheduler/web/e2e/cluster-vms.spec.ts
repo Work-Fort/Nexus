@@ -361,3 +361,129 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and fo
     await srv.close();
   }
 });
+
+test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<fort>/nexus paths", async ({ browser }) => {
+  const srv = await startMockServer({ away: false, cordoned: false });
+  const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
+  const where = (page: import("@playwright/test").Page) => page.evaluate(() => ({ path: location.pathname + location.search, hash: location.hash }));
+  const h1 = (page: import("@playwright/test").Page) => page.locator(".ls-pagehead h1");
+  const base = "/forts/default/nexus";
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const page = await ctx.newPage();
+
+    // 1. Restore from props.route (the address the host was loaded at).
+    for (const [sub, tab] of [
+      ["/cluster", "cluster"],
+      ["/vms", "vms"],
+      ["/vms/vm-01", "vms"],
+      ["/drives", "drives"],
+      ["/nfs", "nfs"],
+    ] as const) {
+      await page.goto(`${srv.url}${base}${sub}`);
+      await expect(page.locator(".ls-app[data-embedded='true']")).toBeVisible();
+      await expect(h1(page)).toHaveText("Cluster & VMs");
+      await expect.poll(() => activeTab(page)).toBe(tab);
+      expect(await where(page)).toEqual({ path: `${base}${sub}`, hash: "" });
+    }
+    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveCount(1);
+    await page.goto(`${srv.url}${base}/vms/vm-01`);
+    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+    await page.goto(`${srv.url}${base}/disk`);
+    await expect(h1(page)).toHaveText("Disks and models");
+    expect(await where(page)).toEqual({ path: `${base}/disk`, hash: "" });
+
+    // A legacy hash route is restored and rewritten in place to its path form; one-shot jump
+    // parameters leave the address, other query parameters stay.
+    await page.goto(`${srv.url}${base}?seq=4&keep=1#/cluster`);
+    await expect(h1(page)).toHaveText("Cluster & VMs");
+    await expect.poll(() => where(page)).toEqual({ path: `${base}/cluster?keep=1`, hash: "" });
+
+    // 2. In-app navigation pushes clean path URLs (no hash).
+    await page.goto(`${srv.url}${base}`);
+    await expect(h1(page)).toHaveText("primary-node");
+    const historyStart = await page.evaluate(() => history.length);
+    await page.locator('a[data-action="cluster"]').click();
+    await expect(h1(page)).toHaveText("Cluster & VMs");
+    expect(await where(page)).toEqual({ path: `${base}/cluster`, hash: "" });
+    await page.locator('void-tabs-trigger[value="vms"]').click();
+    await expect.poll(() => where(page)).toEqual({ path: `${base}/vms`, hash: "" });
+    await page.locator('void-tabs-trigger[value="drives"]').click();
+    await expect.poll(() => where(page)).toEqual({ path: `${base}/drives`, hash: "" });
+    await page.locator('void-tabs-trigger[value="nfs"]').click();
+    await expect.poll(() => where(page)).toEqual({ path: `${base}/nfs`, hash: "" });
+    await page.locator('void-tabs-trigger[value="cluster"]').click();
+    await expect.poll(() => where(page)).toEqual({ path: `${base}/cluster`, hash: "" });
+    await page.locator('a[data-action="disk"]').click();
+    await expect(h1(page)).toHaveText("Disks and models");
+    expect(await where(page)).toEqual({ path: `${base}/disk`, hash: "" });
+    await page.locator('a[data-action="networks"]').click();
+    await expect(h1(page)).toHaveText("Networks & VPN");
+    expect(await where(page)).toEqual({ path: `${base}/networks`, hash: "" });
+    await page.locator('a[data-action="queue"]').click();
+    await expect(h1(page)).toHaveText("primary-node");
+    expect(await where(page)).toEqual({ path: base, hash: "" });
+    // clicking the screen already shown adds no history entry
+    await page.locator('a[data-action="queue"]').click();
+    expect(await page.evaluate(() => history.length)).toBe(historyStart + 8);
+
+    // 3. Back and Forward restore screens and tabs (popstate).
+    await page.goBack();
+    await expect(h1(page)).toHaveText("Networks & VPN");
+    await page.goBack();
+    await expect(h1(page)).toHaveText("Disks and models");
+    await page.goBack();
+    await expect(h1(page)).toHaveText("Cluster & VMs");
+    await expect.poll(() => activeTab(page)).toBe("cluster");
+    await page.goBack();
+    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await page.goBack();
+    await expect.poll(() => activeTab(page)).toBe("drives");
+    await page.goForward();
+    await expect.poll(() => activeTab(page)).toBe("nfs");
+    expect(await where(page)).toEqual({ path: `${base}/nfs`, hash: "" });
+
+    // 4. A host reload restores the exact screen and tab.
+    await page.goto(`${srv.url}${(await where(page)).path}`);
+    await expect(h1(page)).toHaveText("Cluster & VMs");
+    await expect.poll(() => activeTab(page)).toBe("nfs");
+
+    // 5. The host going to another of its pages is not followed, and history is left alone.
+    await page.locator('void-tabs-trigger[value="drives"]').click();
+    await expect.poll(() => where(page)).toEqual({ path: `${base}/drives`, hash: "" });
+    await page.evaluate(() => {
+      history.pushState(null, "", "/forts/default/chat");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await page.waitForTimeout(200);
+    expect(await where(page)).toEqual({ path: "/forts/default/chat", hash: "" });
+    await expect(h1(page)).toHaveText("Cluster & VMs");
+    await expect.poll(() => activeTab(page)).toBe("drives");
+    await page.goBack();
+    await expect(h1(page)).toHaveText("Cluster & VMs");
+    expect(await where(page)).toEqual({ path: `${base}/drives`, hash: "" });
+    await ctx.close();
+
+    // 6. Standalone hash routes keep working, and tab clicks keep hash URLs.
+    const sctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const sp = await sctx.newPage();
+    for (const [route, tab] of [
+      ["#/cluster", "cluster"],
+      ["#/vms", "vms"],
+      ["#/vms/vm-01", "vms"],
+      ["#/drives", "drives"],
+      ["#/nfs", "nfs"],
+    ] as const) {
+      await sp.goto(`${srv.url}/ui/${route}`);
+      await expect(h1(sp)).toHaveText("Cluster & VMs");
+      await expect.poll(() => activeTab(sp)).toBe(tab);
+    }
+    await sp.locator('void-tabs-trigger[value="drives"]').click();
+    await expect.poll(() => where(sp)).toEqual({ path: "/ui/", hash: "#/drives" });
+    await sp.goBack();
+    await expect.poll(() => activeTab(sp)).toBe("nfs");
+    await sctx.close();
+  } finally {
+    await srv.close();
+  }
+});

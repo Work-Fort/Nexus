@@ -40,6 +40,16 @@ function formatGiB(bytes: number): string {
 // a console is opened, not before the queue can be painted.
 const VMConsoleModal = lazy(() => import("./VMConsoleModal"), { export: "VMConsoleModal" });
 
+// The route of each tab, and the tab a route opens.
+const tabRoutes: Record<string, string> = { cluster: "#/cluster", vms: "#/vms", drives: "#/drives", nfs: "#/nfs" };
+function tabOfRoute(r: string): string {
+  if (r === "#/vms" || r.startsWith("#/vms/")) return "vms";
+  if (r === "#/drives") return "drives";
+  if (r === "#/nfs") return "nfs";
+  if (r === "#/cluster") return "cluster";
+  return "";
+}
+
 export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [activeTab, setActiveTab] = createSignal("cluster");
   // A deep link picks the tab when the route changes (on mount too); clicks on the tabs are left
@@ -47,10 +57,18 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   createEffect(
     () => props.route ?? "",
     (r) => {
-      if (r === "#/vms" || r.startsWith("#/vms/")) setActiveTab("vms");
-      else if (r === "#/cluster") setActiveTab("cluster");
+      const tab = tabOfRoute(r);
+      if (tab) setActiveTab(tab);
     },
   );
+  // A tab click records the tab in the address, unless the route already shows it (a
+  // #/vms/<id> link stays as it is while the MicroVMs tab is clicked again).
+  const onTabChange = (e: CustomEvent<{ value: string }>) => {
+    const tab = e.detail?.value;
+    if (typeof tab !== "string" || !(tab in tabRoutes)) return; // a control inside a tab
+    setActiveTab(tab);
+    if (tabOfRoute(props.route ?? "") !== tab) navigate(tabRoutes[tab]);
+  };
   const [node, setNode] = createSignal<NodeStatusSnapshot | null>(null);
   const [consensus, setConsensus] = createSignal<ConsensusStatus | null>(null);
   const [clusterState, setClusterState] = createSignal<ClusterStateSnapshot | null>(null);
@@ -322,7 +340,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
 
       <void-tabs
         value={activeTab()}
-        ref={listen("void-change", (e: CustomEvent<{ value: string }>) => setActiveTab(e.detail.value))}
+        ref={listen("void-change", onTabChange)}
       >
         <void-tabs-list>
           <void-tabs-trigger value="cluster">Cluster & Consensus</void-tabs-trigger>

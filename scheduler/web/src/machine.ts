@@ -44,18 +44,30 @@ export function at(path: string): string {
   return `${prefix}/v1/peers/${encodeURIComponent(viewing)}${path}`;
 }
 
-// switchMachine shows another machine: "" for this one. The hash (the screen) stays, except a
-// job's own page, which belongs to the machine it was on.
+// fortBase is the /forts/<fort>/nexus prefix the address is under (Nexus mounted in Scope), or "".
+function fortBase(): string {
+  return location.pathname.match(/^(\/forts\/[^/]+\/nexus)(?:\/|$)/)?.[1] ?? "";
+}
+
+// switchMachine shows another machine: "" for this one. The screen stays, except a job's own
+// page and the machines list, which belong to the machine they were on.
 export function switchMachine(name: string) {
   const url = new URL(location.href);
   if (name && NAME.test(name)) url.searchParams.set("machine", name);
   else url.searchParams.delete("machine");
-  if (url.hash.startsWith("#/job/") || url.hash === "#/machines") url.hash = "#/";
+  const base = fortBase();
+  if (base) {
+    const sub = url.pathname.slice(base.length);
+    if (sub.startsWith("/job/") || sub === "/machines" || url.hash.startsWith("#/job/") || url.hash === "#/machines") url.pathname = base;
+    url.hash = "";
+  } else if (url.hash.startsWith("#/job/") || url.hash === "#/machines") url.hash = "#/";
   location.assign(url.toString());
 }
 
 // memberJobHref: a cluster member's job, shown through this daemon's peer proxy (a head's
 // members are its peers).
 export function memberJobHref(member: string, id: string): string {
+  const base = fortBase();
+  if (base) return `${base}/job/${encodeURIComponent(id)}?machine=${encodeURIComponent(member)}`;
   return `${location.pathname}?machine=${encodeURIComponent(member)}#/job/${encodeURIComponent(id)}`;
 }

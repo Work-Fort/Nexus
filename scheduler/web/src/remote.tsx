@@ -4,7 +4,7 @@ import "./app.css";
 import { App } from "./App";
 import { watchBusy } from "./busy";
 import { setApiPrefix } from "./machine";
-import { normalizeDeepLinkRoute } from "./store";
+import { embeddedBaseFor, normalizeDeepLinkRoute } from "./store";
 
 export interface MountProps {
   fort?: string;
@@ -30,7 +30,9 @@ export function mount(el: HTMLElement, props?: MountProps) {
     setApiPrefix("");
   }
   const initialRoute = props?.route ? normalizeDeepLinkRoute(props.route) : undefined;
-  const dispose = render(() => <App embedded initialRoute={initialRoute} />, el);
+  // The address prefix Nexus keeps its screens under (/forts/<fort>/nexus), or "" for hash routes.
+  const embeddedBase = embeddedBaseFor(location.pathname, props?.fort);
+  const dispose = render(() => <App embedded initialRoute={initialRoute} embeddedBase={embeddedBase} />, el);
   const work = watchBusy(el, (busy) => (busy ? el.setAttribute(BUSY, "true") : el.removeAttribute(BUSY)));
   disposers.set(el, () => {
     work.stop();

@@ -109,10 +109,54 @@ export function normalizeDeepLinkRoute(input?: DeepLinkDetail | string): string 
   return `#${trimmed}`;
 }
 
-export function navigate(hash: string) {
-  const next = hash.startsWith("#") ? hash : `#${hash}`;
-  if (location.hash !== next) {
-    history.pushState(null, "", `${location.pathname}${location.search}${next}`);
+// One-shot message-jump parameters a host may pass along: they never stay in the address.
+const ONE_SHOT_PARAMS = ["seq", "message_id", "messageId"];
+
+// cleanSearch drops the one-shot parameters from a query string ("" or "?a=b").
+export function cleanSearch(search: string): string {
+  const params = new URLSearchParams(search);
+  for (const k of ONE_SHOT_PARAMS) params.delete(k);
+  const out = params.toString();
+  return out ? `?${out}` : "";
+}
+
+// canonicalRoute maps any route spelling ("", "/", "#", "cluster", "#/vms/x") to "#/" or "#/<subpath>".
+export function canonicalRoute(target: string): string {
+  const clean = target.replace(/^#+/, "").replace(/^\/+/, "");
+  return clean === "" ? "#/" : `#/${clean}`;
+}
+
+// routeToUrl is the address for a route: under a Scope fort the route is a path below the
+// embedded base (/forts/<fort>/nexus/<subpath>, no hash); standalone it stays a hash route.
+export function routeToUrl(hashRoute: string, embeddedBase: string, search: string, pathname = location.pathname): string {
+  const route = canonicalRoute(hashRoute);
+  if (!embeddedBase) return `${pathname}${search}${route}`;
+  const rest = route.slice(2);
+  return `${embeddedBase}${rest ? `/${rest}` : ""}${cleanSearch(search)}`;
+}
+
+// embeddedBaseFor resolves the address prefix Nexus owns when mounted in Scope: the
+// /forts/<fort>/nexus the address is already under, else the given fort's, else "" (hash routes).
+export function embeddedBaseFor(pathname: string, fort?: string): string {
+  const match = pathname.match(/^(\/forts\/[^/]+\/nexus)(?:\/|$)/);
+  if (match) return match[1];
+  if (fort) return `/forts/${encodeURIComponent(fort)}/nexus`;
+  return "";
+}
+
+// The embedded base of the mounted page ("" standalone); set by follow while it runs.
+let activeBase = "";
+
+const underBase = (base: string) => location.pathname === base || location.pathname.startsWith(`${base}/`);
+
+// navigate shows another screen and records it in the address (a new history entry, or the
+// current one replaced).
+export function navigate(target: string, opts?: { replace?: boolean }) {
+  const next = canonicalRoute(target);
+  const url = routeToUrl(next, activeBase, location.search);
+  if (url !== `${location.pathname}${location.search}${location.hash}`) {
+    if (opts?.replace) history.replaceState(null, "", url);
+    else history.pushState(null, "", url);
   }
   setRoute(next);
 }
@@ -278,13 +322,20 @@ export async function retryNow(): Promise<void> {
 // is a long poll that holds one connection (a browser allows six to one address, shared by
 // all its tabs). A tab that is not shown therefore lets go of it, and loads everything again
 // when it is shown, so tabs left open in the background do not use the connections up.
-export function follow(initialRoute?: string) {
+export function follow(initialRoute?: string, embeddedBase = "") {
   const stop = new AbortController();
   let poll: AbortController | null = null;
-  if (initialRoute) {
-    setRoute(normalizeDeepLinkRoute(initialRoute));
-  } else if (location.hash) {
-    setRoute(location.hash);
+  activeBase = embeddedBase;
+  const ours = embeddedBase !== "" && underBase(embeddedBase);
+  let first = "";
+  if (initialRoute) first = normalizeDeepLinkRoute(initialRoute);
+  else if (embeddedBase) first = normalizeDeepLinkRoute(location.hash || (ours ? location.pathname : ""));
+  else first = location.hash;
+  setRoute(first);
+  // A legacy hash route under the base (/forts/<fort>/nexus#/cluster) becomes its path form in
+  // place (no new history entry), and one-shot jump parameters leave the address.
+  if (ours && (location.hash || cleanSearch(location.search) !== location.search)) {
+    history.replaceState(history.state, "", routeToUrl(first, embeddedBase, location.search));
   }
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const shown = () =>
@@ -324,7 +375,15 @@ export function follow(initialRoute?: string) {
     }
   })();
   const tick = setInterval(() => setNow(Date.now()), 1000);
-  const onHash = () => setRoute(location.hash);
+  const onHash = () => {
+    if (!embeddedBase) {
+      setRoute(location.hash);
+      return;
+    }
+    // The host went to another of its pages (e.g. Back to its chat): not ours to follow.
+    if (!underBase(embeddedBase)) return;
+    setRoute(normalizeDeepLinkRoute(location.hash || location.pathname));
+  };
   const onDeepLink = (e: Event) => {
     const detail = (e as CustomEvent<DeepLinkDetail | string | undefined>).detail;
     if (detail !== undefined) {
@@ -341,5 +400,6 @@ export function follow(initialRoute?: string) {
     window.removeEventListener("popstate", onHash);
     window.removeEventListener("workfort:deep-link", onDeepLink);
     document.removeEventListener("visibilitychange", onVisibility);
+    if (activeBase === embeddedBase) activeBase = "";
   };
 }
