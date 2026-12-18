@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { api, ApiError, type DryRun, type EngineInfo, type EngineStateResolved, type EngineStateView } from "./api";
-import { queue, refresh, seq, toast } from "./store";
+import { navigate, queue, refresh, seq, toast } from "./store";
 import { apiHref } from "./machine";
 import { Config, PageHead, Panel, listen } from "./ui";
 
@@ -282,7 +282,7 @@ export function Submit() {
       toast(`Queued ${job.id} (priority ${job.priority})`, "success");
       for (const w of job.warnings ?? []) toast(`${job.id}: ${w}`, "error");
       await refresh().catch(() => undefined);
-      location.hash = "#/job/" + encodeURIComponent(job.id);
+      navigate("#/job/" + encodeURIComponent(job.id));
     });
 
   const Diff = (p: { text: string }) => (

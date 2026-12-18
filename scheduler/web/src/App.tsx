@@ -28,10 +28,10 @@ const ageWords = (s: number) => (s < 120 ? `${s} s` : `${Math.round(s / 60)} min
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
+export function App(props: { embedded?: boolean; initialRoute?: string; embeddedBase?: string } = {}) {
   const theme = useTheme();
   onSettled(() => {
-    const unfollow = follow(props.initialRoute);
+    const unfollow = follow(props.initialRoute, props.embeddedBase);
     void loadPeers();
     const t = setInterval(() => void loadPeers(), 15000);
     return () => {
@@ -56,7 +56,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string } = {}) {
       return raw;
     }
   };
-  const onCluster = () => route() === "#/cluster" || isVMsRoute();
+  const onCluster = () => route() === "#/cluster" || route() === "#/drives" || route() === "#/nfs" || isVMsRoute();
   const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
   const onAppClick = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

@@ -20,21 +20,13 @@ export interface MockState {
   build?: string; // the build id of the page it serves (none: the page cannot tell builds apart)
 }
 
-// startMockServer serves the built page (dist), a host page that mounts it, and a fixed API.
-export function startMockServer(state: MockState): Promise<{ url: string; close: () => Promise<void> }> {
-  const buildMeta = () => (state.build ? `<meta name="nexus-ui-build" content="${state.build}" />` : "");
-  return new Promise((resolvePromise, reject) => {
-    const server: Server = createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      let path = reqUrl.pathname;
-
-      if (path === "/host-embedded.html") {
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(`<!doctype html>
+// hostShell is a host page that loads the remote and runs mountScript (with mod in scope).
+function hostShell(meta: string, mountScript: string): string {
+  return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  ${buildMeta()}
+  ${meta}
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     html, body { margin: 0; height: 100%; }
@@ -53,12 +45,47 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
     await remote.init({});
     const mod = await (await remote.get("./index"))();
     window.nexusRemote = mod;
-    const mountOpts = new URLSearchParams(location.search);
-    const route = mountOpts.get("route") ?? undefined;
-    mod.mount(document.getElementById("mount-root"), { fort: "default", ...(route ? { route } : {}) });
+    ${mountScript}
   </script>
 </body>
-</html>`);
+</html>`;
+}
+
+// startMockServer serves the built page (dist), a host page that mounts it, and a fixed API.
+export function startMockServer(state: MockState): Promise<{ url: string; close: () => Promise<void> }> {
+  const buildMeta = () => (state.build ? `<meta name="nexus-ui-build" content="${state.build}" />` : "");
+  return new Promise((resolvePromise, reject) => {
+    const server: Server = createServer((req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      let path = reqUrl.pathname;
+
+      if (path === "/host-embedded.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          hostShell(
+            buildMeta(),
+            `const mountOpts = new URLSearchParams(location.search);
+    const route = mountOpts.get("route") ?? undefined;
+    mod.mount(document.getElementById("mount-root"), { fort: "default", ...(route ? { route } : {}) });`,
+          ),
+        );
+        return;
+      }
+
+      // A Scope-like host: Nexus is mounted under /forts/<fort>/nexus..., and (as Scope does on a
+      // restore) the address it was loaded at is passed as the mount's route.
+      const fortRoute = path.match(/^\/forts\/([^/]+)\/nexus(?:\/|$)/);
+      if (fortRoute) {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          hostShell(
+            buildMeta(),
+            `mod.mount(document.getElementById("mount-root"), {
+      fort: ${JSON.stringify(decodeURIComponent(fortRoute[1]))},
+      route: location.pathname + location.search + location.hash,
+    });`,
+          ),
+        );
         return;
       }
 
