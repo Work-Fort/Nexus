@@ -288,9 +288,7 @@ func normalizeFirewallRules(rules []domain.FirewallRule) ([]domain.FirewallRule,
 		if strings.TrimSpace(r.ID) == "" {
 			r.ID = nxid.New()
 		}
-		if r.Protocol == "" {
-			r.Protocol = domain.FirewallProtocolAny
-		}
+		r.Protocol = domain.NormalizeFirewallProtocol(r.Protocol)
 		if err := domain.ValidateFirewallRule(r); err != nil {
 			return nil, err
 		}

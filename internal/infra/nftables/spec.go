@@ -72,9 +72,10 @@ var sandboxBlockedCIDRs = []string{
 	"127.0.0.0/8",
 }
 
-// BuildPlan validates spec and compiles deterministic `inet nexus` forward and NAT rules.
-// Host traffic on unmanaged interfaces is left untouched because the forward chain uses
-// an accept base policy.
+// BuildPlan validates spec and compiles deterministic `inet nexus` input, forward and NAT
+// rules. Host traffic on unmanaged interfaces is left untouched because the chains use
+// an accept base policy; strict and sandbox networks add a default drop on input for
+// their own bridge, and vpc networks project explicit host-targeted deny rules there.
 func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 	byID := make(map[string]NetworkPolicy, len(spec.Networks))
 	byName := make(map[string]NetworkPolicy, len(spec.Networks))
@@ -134,6 +135,20 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 		return plan, nil
 	}
 	addedInputEstab := false
+	// addInputEstab emits the input-chain established/related accept once, before any
+	// host-input rule, so replies to host-initiated connections are never dropped.
+	addInputEstab := func() {
+		if addedInputEstab {
+			return
+		}
+		addedInputEstab = true
+		plan.InputRules = append(plan.InputRules, CompiledRule{
+			Chain:       "input",
+			Comment:     "allow-input-established-related",
+			Established: true,
+			Verdict:     VerdictAccept,
+		})
+	}
 
 	// Always allow established/related conntrack state first in forward.
 	plan.ForwardRules = append(plan.ForwardRules, CompiledRule{
@@ -206,15 +221,7 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 
 			switch mode {
 			case domain.NetworkIsolationSandbox:
-				if !addedInputEstab {
-					addedInputEstab = true
-					plan.InputRules = append(plan.InputRules, CompiledRule{
-						Chain:       "input",
-						Comment:     "allow-input-established-related",
-						Established: true,
-						Verdict:     VerdictAccept,
-					})
-				}
+				addInputEstab()
 				plan.InputRules = append(plan.InputRules,
 					CompiledRule{Chain: "input", Comment: "sandbox-dns-udp:" + np.ID, InIface: np.BridgeName, Protocol: "udp", Port: 53, Verdict: VerdictAccept},
 					CompiledRule{Chain: "input", Comment: "sandbox-dns-tcp:" + np.ID, InIface: np.BridgeName, Protocol: "tcp", Port: 53, Verdict: VerdictAccept},
@@ -222,30 +229,7 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 				)
 				// Project explicit non-wildcard IPv4 egress rules onto the host input chain so
 				// sandboxed VMs can reach explicitly allowlisted same-host endpoints (e.g. inference).
-				for i, r := range rules {
-					if r.Direction != domain.FirewallDirectionEgress || strings.TrimSpace(r.TargetNetID) != "" {
-						continue
-					}
-					rawCIDR := strings.TrimSpace(r.CIDR)
-					if rawCIDR == "" {
-						continue
-					}
-					p, err := netip.ParsePrefix(rawCIDR)
-					if err != nil || !p.Addr().Is4() || p.Bits() == 0 {
-						continue
-					}
-					compiled := compiledRules[i]
-					plan.InputRules = append(plan.InputRules, CompiledRule{
-						Chain:    "input",
-						Comment:  fmt.Sprintf("sandbox-host-rule:%s:%s", np.ID, r.ID),
-						InIface:  np.BridgeName,
-						DstCIDR:  compiled.DstCIDR,
-						Protocol: compiled.Protocol,
-						Port:     compiled.Port,
-						PortEnd:  compiled.PortEnd,
-						Verdict:  compiled.Verdict,
-					})
-				}
+				plan.InputRules = append(plan.InputRules, hostInputRules(np, rules, compiledRules, "sandbox-host-rule")...)
 				plan.InputRules = append(plan.InputRules,
 					CompiledRule{Chain: "input", Comment: "sandbox-deny-host-input:" + np.ID, InIface: np.BridgeName, Verdict: VerdictDrop},
 				)
@@ -312,11 +296,28 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 					InIface: np.BridgeName,
 					Verdict: VerdictAccept,
 				})
+				// Host input stays open by default for VPC networks, but explicit host-targeted
+				// egress deny rules must also take effect on traffic addressed to the host itself
+				// (which never traverses forward). Higher-priority allows are projected alongside
+				// so the configured ordering is preserved.
+				if hasHostDenyRule(rules) {
+					addInputEstab()
+					plan.InputRules = append(plan.InputRules, hostInputRules(np, rules, compiledRules, "vpc-host-rule")...)
+				}
 			default:
 				// Strict isolation: default-deny all remaining forwarded ingress/egress.
 				plan.ForwardRules = append(plan.ForwardRules,
 					CompiledRule{Chain: "forward", Comment: "strict-deny-egress:" + np.ID, InIface: np.BridgeName, Verdict: VerdictDrop},
 					CompiledRule{Chain: "forward", Comment: "strict-deny-ingress:" + np.ID, OutIface: np.BridgeName, Verdict: VerdictDrop},
+				)
+				// Strict isolation also default-denies traffic from the VMs to the host itself
+				// (gateway and every other host address), including host DNS and DHCP: CNI uses
+				// static host-local IPAM, and offline networks must not reach host resolvers.
+				// Only explicit non-wildcard IPv4 egress rules are honoured on input.
+				addInputEstab()
+				plan.InputRules = append(plan.InputRules, hostInputRules(np, rules, compiledRules, "strict-host-rule")...)
+				plan.InputRules = append(plan.InputRules,
+					CompiledRule{Chain: "input", Comment: "strict-deny-host-input:" + np.ID, InIface: np.BridgeName, Verdict: VerdictDrop},
 				)
 			}
 		}
@@ -361,7 +362,56 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 	return plan, nil
 }
 
+// hostProjectable reports whether r is an explicit egress rule with a non-wildcard IPv4
+// CIDR, i.e. one that may target host addresses and is therefore projected onto input.
+// Rules with no CIDR, a /0 CIDR, or a target network are forward-only.
+func hostProjectable(r domain.FirewallRule) bool {
+	if r.Direction != domain.FirewallDirectionEgress || strings.TrimSpace(r.TargetNetID) != "" {
+		return false
+	}
+	rawCIDR := strings.TrimSpace(r.CIDR)
+	if rawCIDR == "" {
+		return false
+	}
+	p, err := netip.ParsePrefix(rawCIDR)
+	return err == nil && p.Addr().Is4() && p.Bits() > 0
+}
+
+// hasHostDenyRule reports whether rules contain at least one host-projectable deny rule.
+func hasHostDenyRule(rules []domain.FirewallRule) bool {
+	for _, r := range rules {
+		if r.Action == domain.FirewallActionDeny && hostProjectable(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostInputRules projects the host-projectable rules (already sorted by priority, with
+// their compiled forward counterparts in compiled) onto the input chain for np's bridge.
+func hostInputRules(np NetworkPolicy, rules []domain.FirewallRule, compiled []CompiledRule, commentPrefix string) []CompiledRule {
+	var out []CompiledRule
+	for i, r := range rules {
+		if !hostProjectable(r) {
+			continue
+		}
+		c := compiled[i]
+		out = append(out, CompiledRule{
+			Chain:    "input",
+			Comment:  fmt.Sprintf("%s:%s:%s", commentPrefix, np.ID, r.ID),
+			InIface:  np.BridgeName,
+			DstCIDR:  c.DstCIDR,
+			Protocol: c.Protocol,
+			Port:     c.Port,
+			PortEnd:  c.PortEnd,
+			Verdict:  c.Verdict,
+		})
+	}
+	return out
+}
+
 func compileFirewallRule(np NetworkPolicy, r domain.FirewallRule, byID, byName map[string]NetworkPolicy) (CompiledRule, error) {
+	r.Protocol = domain.NormalizeFirewallProtocol(r.Protocol)
 	if err := domain.ValidateFirewallRule(r); err != nil {
 		return CompiledRule{}, err
 	}

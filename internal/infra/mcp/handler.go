@@ -1096,7 +1096,7 @@ func registerNetworkTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("name", mcp.Description("Network name"), mcp.Required()),
 		mcp.WithString("cidr", mcp.Description("IPv4 CIDR block (e.g. 10.89.1.0/24)"), mcp.Required()),
 		mcp.WithString("bridge_name", mcp.Description("Optional Linux bridge name (<= 15 chars)")),
-		mcp.WithString("isolation", mcp.Description("Isolation mode: none, vpc (default), or strict")),
+		mcp.WithString("isolation", mcp.Description("Isolation mode: none, vpc (default), strict, or sandbox")),
 		mcp.WithBoolean("vpn_expose", mcp.Description("Expose CIDR via configured VPN provider")),
 		mcp.WithString("firewall_rules", mcp.Description("Optional JSON array of FirewallRule objects")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1131,7 +1131,7 @@ func registerNetworkTools(s *server.MCPServer, svc *app.VMService) {
 	s.AddTool(mcp.NewTool("network_update_policy",
 		mcp.WithDescription("Update isolation mode, VPN exposure, and firewall rules for a virtual network"),
 		mcp.WithString("id", mcp.Description("Network ID or name"), mcp.Required()),
-		mcp.WithString("isolation", mcp.Description("Isolation mode: none, vpc, or strict")),
+		mcp.WithString("isolation", mcp.Description("Isolation mode: none, vpc, strict, or sandbox")),
 		mcp.WithBoolean("vpn_expose", mcp.Description("Expose CIDR via configured VPN provider")),
 		mcp.WithString("firewall_rules", mcp.Description("Optional JSON array of FirewallRule objects")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

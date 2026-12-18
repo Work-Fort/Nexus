@@ -4,6 +4,7 @@ package domain
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -69,4 +70,36 @@ func TestNetworkHelpers(t *testing.T) {
 			t.Fatalf("expected ErrValidation for port with icmp, got %v", err)
 		}
 	})
+}
+
+func TestNormalizeFirewallProtocol(t *testing.T) {
+	cases := map[FirewallProtocol]FirewallProtocol{
+		"":      FirewallProtocolAny,
+		"all":   FirewallProtocolAny,
+		" ALL ": FirewallProtocolAny,
+		"Any":   FirewallProtocolAny,
+		"TCP":   FirewallProtocolTCP,
+		" udp ": FirewallProtocolUDP,
+		"icmp":  FirewallProtocolICMP,
+		"sctp":  "sctp",
+	}
+	for in, want := range cases {
+		if got := NormalizeFirewallProtocol(in); got != want {
+			t.Errorf("NormalizeFirewallProtocol(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestValidateFirewallRuleInvalidProtocolMessage(t *testing.T) {
+	err := ValidateFirewallRule(FirewallRule{
+		Direction: FirewallDirectionEgress,
+		Action:    FirewallActionAllow,
+		Protocol:  "all",
+	})
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation, got %v", err)
+	}
+	if !strings.Contains(err.Error(), `invalid firewall protocol "all" (must be any, tcp, udp, or icmp)`) {
+		t.Fatalf("error does not list allowed protocols: %v", err)
+	}
 }

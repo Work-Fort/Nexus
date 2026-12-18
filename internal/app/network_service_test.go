@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -293,5 +294,46 @@ func TestVMService_VirtualNetworksAndVPN(t *testing.T) {
 	}
 	if want := []string{n1.Gateway}; !slices.Equal(dnsMgr.removedGateways, want) {
 		t.Fatalf("removedGateways = %v, want %v", dnsMgr.removedGateways, want)
+	}
+}
+
+func TestVMService_NetworkFirewallProtocolNormalization(t *testing.T) {
+	ctx := context.Background()
+	vmStore := newMockStore()
+	netStore := newFakeNetStore(vmStore)
+	svc := app.NewVMService(vmStore, newMockRuntime(), &fakeNetworkDriver{},
+		app.WithNetworkStore(netStore),
+		app.WithFirewall(&fakeFirewall{}),
+	)
+
+	n, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name: "proto",
+		CIDR: "10.89.7.0/24",
+		FirewallRules: []domain.FirewallRule{
+			{Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: "all", CIDR: "10.89.7.1/32"},
+			{Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: " ALL ", CIDR: "10.89.7.2/32"},
+			{Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: "", CIDR: "10.89.7.3/32"},
+			{Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionAllow, Protocol: "TCP", Port: 22, CIDR: "10.89.7.4/32"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+	want := []domain.FirewallProtocol{domain.FirewallProtocolAny, domain.FirewallProtocolAny, domain.FirewallProtocolAny, domain.FirewallProtocolTCP}
+	for i, r := range n.FirewallRules {
+		if r.Protocol != want[i] {
+			t.Fatalf("rule %d protocol = %q, want %q", i, r.Protocol, want[i])
+		}
+	}
+
+	_, err = svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name: "badproto",
+		CIDR: "10.89.8.0/24",
+		FirewallRules: []domain.FirewallRule{
+			{Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: "sctp"},
+		},
+	})
+	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "must be any, tcp, udp, or icmp") {
+		t.Fatalf("invalid protocol err = %v, want ErrValidation listing allowed values", err)
 	}
 }
