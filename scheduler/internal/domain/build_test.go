@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
@@ -174,9 +175,23 @@ func TestBuildProfileCheck(t *testing.T) {
 			d := "daemon"
 			p.Params["package"] = domain.BuildParam{Values: []string{"cli"}, Default: &d}
 		},
-		"value with option":    func(p *domain.BuildProfile) { p.Params["package"] = domain.BuildParam{Values: []string{"--all"}} },
-		"env placeholder":      func(p *domain.BuildProfile) { p.Env["X"] = "{nope}" },
-		"repo url with option": func(p *domain.BuildProfile) { p.Repos["demo"] = "--upload-pack=x" },
+		"value with option":          func(p *domain.BuildProfile) { p.Params["package"] = domain.BuildParam{Values: []string{"--all"}} },
+		"env placeholder":            func(p *domain.BuildProfile) { p.Env["X"] = "{nope}" },
+		"repo url with option":       func(p *domain.BuildProfile) { p.Repos["demo"] = "--upload-pack=x" },
+		"devices without image":      func(p *domain.BuildProfile) { p.Devices = []rootdomain.DeviceClass{rootdomain.DeviceClassGPU} },
+		"capabilities without image": func(p *domain.BuildProfile) { p.Capabilities = []string{"gpu.amd"} },
+		"network without image":      func(p *domain.BuildProfile) { p.Network = "none" },
+		"unknown device class": func(p *domain.BuildProfile) {
+			p.Wrapper, p.Image, p.Devices = nil, "img", []rootdomain.DeviceClass{"tpu"}
+		},
+		"unknown network": func(p *domain.BuildProfile) { p.Wrapper, p.Image, p.Network = nil, "img", "host" },
+		"none and sandbox": func(p *domain.BuildProfile) {
+			p.Wrapper, p.Image, p.Network, p.Isolation = nil, "img", "none", "sandbox"
+		},
+		"kata devices": func(p *domain.BuildProfile) {
+			p.Wrapper, p.Image, p.Runtime, p.Devices = nil, "img", "kata", []rootdomain.DeviceClass{rootdomain.DeviceClassGPU}
+		},
+		"kata none": func(p *domain.BuildProfile) { p.Wrapper, p.Image, p.Runtime, p.Network = nil, "img", "kata", "none" },
 	}
 	for name, edit := range bad {
 		p := testkit.BuildProfile("/srv/git/demo.git", 8)
@@ -185,6 +200,27 @@ func TestBuildProfileCheck(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+}
+
+// A profile's devices and capabilities join the job's own (once each), so placement and a
+// member's refusal see them.
+func TestBuildJobTakesTheProfilesHardware(t *testing.T) {
+	p := buildPolicy()
+	prof := p.Builds.Profiles["app"]
+	prof.Wrapper, prof.Image = nil, "localhost/render:1"
+	prof.Devices = []rootdomain.DeviceClass{rootdomain.DeviceClassGPU}
+	prof.Capabilities = []string{"gpu.nvidia", "cuda"}
+	if err := prof.Check(); err != nil {
+		t.Fatal(err)
+	}
+	spec, problems := parseBuild(t, p, `{"owner":"agent","capabilities":["cuda","nvenc"],"build":{"profile":"app","repo":"demo","ref":"`+commitA+`"}}`)
+	if problems != nil {
+		t.Fatal(problems)
+	}
+	if len(spec.DeviceClasses) != 1 || spec.DeviceClasses[0] != rootdomain.DeviceClassGPU {
+		t.Errorf("device classes: %v", spec.DeviceClasses)
+	}
+	eq(t, "capabilities", strings.Join(spec.Capabilities, ","), "cuda,nvenc,gpu.nvidia")
 }
 
 // Placeholders are replaced inside one argument; nothing else is split or interpreted.

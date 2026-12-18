@@ -99,6 +99,13 @@ func (p *HostProbe) Probe(_ context.Context) (domain.HostInventory, error) {
 	if lbls := p.probeLabels(inv, cdiDevs, nvidiaPaths); len(lbls) > 0 {
 		inv.Labels = lbls
 	}
+	// GPU vendors are also capabilities, so a job or build profile can select a vendor
+	// (gpu.amd, gpu.intel, gpu.nvidia) the same way it requires a kernel module.
+	for _, k := range []string{"gpu.amd", "gpu.intel", "gpu.nvidia"} {
+		if inv.Labels[k] == "true" {
+			inv.Capabilities[k] = true
+		}
+	}
 	return inv, nil
 }
 

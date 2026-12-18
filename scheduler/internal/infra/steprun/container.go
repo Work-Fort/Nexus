@@ -165,6 +165,16 @@ func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, i
 	if strings.EqualFold(c.Runtime, "kata") {
 		spec.Isolation = rootdomain.IsolationKata
 	}
+	switch c.Network {
+	case rootdomain.NetworkDefault:
+	case rootdomain.NetworkNone:
+		if spec.Isolation == rootdomain.IsolationKata {
+			return rootdomain.WorkloadSpec{}, fmt.Errorf("network none is not supported with kata: %w", rootdomain.ErrValidation)
+		}
+		spec.Network.Mode = rootdomain.NetworkNone
+	default:
+		return rootdomain.WorkloadSpec{}, fmt.Errorf("step network mode %q is not supported: %w", c.Network, rootdomain.ErrValidation)
+	}
 
 	memBytes, cpuWeight := parseContainerProperties(c.Properties)
 	if c.MemoryBytes > 0 {

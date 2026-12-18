@@ -351,7 +351,7 @@ func (p *PlaceSpec) MemberDoc(id string) []byte {
 	return out
 }
 
-var capabilityRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var capabilityRE = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,128}$`)
 
 // parseHardwareRequirements validates and deduplicates device_classes (never adding npu or any
 // unlisted class implicitly) and host capabilities from raw JSON map fields.

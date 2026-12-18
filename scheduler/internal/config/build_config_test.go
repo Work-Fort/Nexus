@@ -137,3 +137,38 @@ func TestBuildsValidate_SandboxAndAllow(t *testing.T) {
 		}
 	}
 }
+
+// devices, capabilities and network of a container profile: read into the policy, and what
+// config check refuses.
+func TestBuildsDevicesCapabilitiesNetwork(t *testing.T) {
+	gpu := strings.Replace(buildDoc, "memory_gib: 24",
+		"memory_gib: 24\n      image: localhost/render:1\n      devices: [GPU]\n      capabilities: [gpu.nvidia, \"cdi:nvidia.com/gpu\"]\n      network: none", 1)
+	c := validCfg(load(t, gpu))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatalf("a valid GPU profile: %v", err)
+	}
+	prof := c.Policy().Builds.Profiles["rust-release"]
+	if len(prof.Devices) != 1 || prof.Devices[0] != "gpu" || len(prof.Capabilities) != 2 || prof.Capabilities[1] != "cdi:nvidia.com/gpu" || prof.Network != "none" {
+		t.Errorf("profile: devices %v capabilities %v network %q", prof.Devices, prof.Capabilities, prof.Network)
+	}
+	if p := validCfg(load(t, buildDoc)).Policy().Builds.Profiles["rust-release"]; len(p.Devices) != 0 || len(p.Capabilities) != 0 || p.Network != "" {
+		t.Errorf("an existing profile gained settings: %+v", p)
+	}
+
+	cases := map[string]struct{ from, to, want string }{
+		"devices need image":   {"image: localhost/render:1\n      ", "", "image is required when devices"},
+		"unknown device":       {"devices: [GPU]", "devices: [tpu]", "devices[0]"},
+		"unknown network":      {"network: none", "network: host", "network:"},
+		"bad capability":       {"gpu.nvidia,", "\"bad cap\",", "capabilities[0]"},
+		"kata devices":         {"image: localhost/render:1", "image: localhost/render:1\n      runtime: kata", "not supported with runtime kata"},
+		"none with sandbox":    {"devices: [GPU]", "devices: [GPU]\n      isolation: sandbox", "mutually exclusive"},
+		"kata network nothing": {"devices: [GPU]\n", "runtime: kata\n", "network: none is not supported with runtime kata"},
+	}
+	for name, tc := range cases {
+		doc := strings.Replace(gpu, tc.from, tc.to, 1)
+		err := validCfg(load(t, doc)).Validate("config.yaml")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got err=%v want substring %q", name, err, tc.want)
+		}
+	}
+}

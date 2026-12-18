@@ -19,12 +19,17 @@ import (
 // Runner implements domain.StepRunner.
 type Runner struct{}
 
-var _ domain.StepRunner = Runner{}
+var (
+	_ domain.StepRunner       = Runner{}
+	_ domain.ContainerRemover = Runner{}
+	_ domain.ContainerRemover = (*Detached)(nil)
+)
 
 type process struct {
-	cmd  *exec.Cmd
-	done chan struct{}
-	code int
+	cmd       *exec.Cmd
+	done      chan struct{}
+	code      int
+	container string // the step's named Podman container, removed when the step is stopped
 }
 
 // Start runs the command in its own process group, with its output going straight to the
@@ -55,7 +60,7 @@ func (Runner) Start(_ context.Context, c domain.StepCommand) (domain.StepProcess
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	p := &process{cmd: cmd, done: make(chan struct{})}
+	p := &process{cmd: cmd, done: make(chan struct{}), container: c.ContainerName}
 	go func() {
 		err := cmd.Wait()
 		p.code = cmd.ProcessState.ExitCode()
@@ -72,8 +77,12 @@ func (p *process) Handle() domain.StepHandle { return domain.StepHandle{PID: p.c
 func (p *process) Done() <-chan struct{}     { return p.done }
 func (p *process) ExitCode() int             { return p.code }
 
-// Stop sends SIGTERM to the process group, then SIGKILL after ten seconds.
-func (p *process) Stop(context.Context) {
+// Stop sends SIGTERM to the process group, then SIGKILL after ten seconds, and removes the
+// step's container.
+func (p *process) Stop(ctx context.Context) {
+	if p.container != "" {
+		defer RemoveContainer(ctx, p.container)
+	}
 	pgid := p.cmd.Process.Pid
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	t := time.NewTimer(10 * time.Second)
@@ -85,6 +94,25 @@ func (p *process) Stop(context.Context) {
 		<-p.done
 	}
 	_ = syscall.Kill(-pgid, syscall.SIGKILL) // children that ignored SIGTERM
+}
+
+// RemoveContainer removes a step's Podman container left by an earlier runner.
+func (Runner) RemoveContainer(ctx context.Context, name string) { RemoveContainer(ctx, name) }
+
+// podmanRm is the command RemoveContainer runs (a variable for the tests).
+var podmanRm = func(ctx context.Context, name string) error {
+	return exec.CommandContext(ctx, "podman", "rm", "-f", "--ignore", "--time", "0", name).Run()
+}
+
+// RemoveContainer force-removes the named Podman container, best effort: a container that is
+// not there, or no podman at all, is no error.
+func RemoveContainer(ctx context.Context, name string) {
+	if name == "" || strings.HasPrefix(name, "-") {
+		return
+	}
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	_ = podmanRm(c, name)
 }
 
 // Attach never finds anything: a child process does not outlive the daemon's stop.

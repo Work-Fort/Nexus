@@ -1574,6 +1574,41 @@ every workspace no running build holds. A profile that is gone from the configur
 jobs with `build_profile_gone`. A reservation with `--hold-background` holds the build lane too.
 The usage ledger has a `build` lane with one slot per `builds.slots`.
 
+### Containers, GPUs and offline builds
+
+A profile with `image` runs each step in a container of that image (Podman unless `runtime` says
+`containerd` or `kata`), with the workspace mounted at its own path and the profile's `volumes`.
+Three keys, all off by default, need `image`:
+
+```yaml
+    render:
+      image: localhost/blender:4
+      devices: [gpu]               # gpu, npu, rdma
+      capabilities: [gpu.nvidia]   # gpu.amd, gpu.intel, cuda, nvenc, cdi:nvidia.com/gpu, a module
+      network: none                # loopback only
+```
+
+- `devices`: the machine resolves each class from its own hardware when the step starts: AMD's
+  `/dev/kfd` and render nodes and raw `/dev/nvidia*` nodes are passed as devices with the
+  caller's groups kept (`--group-add keep-groups`), and NVIDIA's CDI device as
+  `nvidia.com/gpu=all`. Not with `runtime: kata`.
+- `capabilities`: what a machine must have to run the build, to pick a vendor or a feature.
+- Both join the job's own `device_classes` and `capabilities`: a machine without them refuses the
+  build when it is submitted, and a cluster head places it on a member that has them.
+- `network: none`: the container has only loopback, so the build runs offline. Not with
+  `isolation: sandbox` (which reaches its allow list through a network of its own) or
+  `runtime: kata`.
+
+With Podman (and `runner.step_launch` systemd, detached or child), each step's container is named
+`nexus-step-JOB-N` with the labels `nexus.job` and `nexus.step`, and takes that name over from a
+container an earlier run of the step left (`--replace`). Its memory limit is the claim with no
+swap (`--memory` and `--memory-swap`), as well as the unit's `MemoryMax`: rootless Podman runs the
+container outside the unit's control group. The container is removed (`podman rm -f`) when the
+step's unit ends, when the step is stopped (cancel, time limit, pause), and by the next daemon
+when a restart left a step without a result. With `runner.step_launch: container` (containerd) the
+same keys give the container the devices, the claim as its limit and, for `network: none`, a
+network namespace of its own with only loopback up.
+
 ### Artifacts
 
 A build's artifacts are in `artifacts/` of its results directory, on the machine that built

@@ -73,6 +73,8 @@ type watched struct {
 	once   sync.Once
 	code   int
 	marker string
+	// container: the step's named Podman container, removed when the step is stopped
+	container string
 }
 
 func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.StepProcess, error) {
@@ -123,6 +125,11 @@ func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.Step
 		for _, p := range c.Properties {
 			args = append(args, "--property="+p)
 		}
+		if c.ContainerName != "" {
+			// a container outlives the podman client that started it: remove it whenever
+			// the unit ends (done, stopped, timed out)
+			args = append(args, "--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 "+c.ContainerName)
+		}
 		args = append(append(args, "--"), sup...)
 		if out, err := exec.CommandContext(run, "systemd-run", args...).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
@@ -139,7 +146,9 @@ func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.Step
 		h.PID = cmd.Process.Pid
 		go func() { _ = cmd.Wait() }() // reap it while this daemon lives; init does it otherwise
 	}
-	return d.watch(h), nil
+	w := d.watch(h)
+	w.container = c.ContainerName
+	return w, nil
 }
 
 func (d *Detached) watch(h domain.StepHandle) *watched {
@@ -278,6 +287,9 @@ func (w *watched) Stop(ctx context.Context) {
 		t.Stop()
 		_ = syscall.Kill(-w.h.PID, syscall.SIGKILL)
 	}
+	if w.container != "" {
+		RemoveContainer(ctx, w.container)
+	}
 	t := time.NewTimer(15 * time.Second)
 	defer t.Stop()
 	select {
@@ -307,6 +319,9 @@ func (d *Detached) Attach(_ context.Context, h domain.StepHandle) (domain.StepPr
 	}
 	return d.watch(h), domain.StepRunning
 }
+
+// RemoveContainer removes a step's Podman container left by an earlier runner.
+func (*Detached) RemoveContainer(ctx context.Context, name string) { RemoveContainer(ctx, name) }
 
 // KillOrphan ends a step left by an earlier runner that could not be attached to.
 func (d *Detached) KillOrphan(ctx context.Context, pid int, marker string) bool {

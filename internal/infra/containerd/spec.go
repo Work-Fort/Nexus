@@ -93,6 +93,9 @@ func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg do
 			Type: specs.NetworkNamespace,
 			Path: createCfg.NetNSPath,
 		}))
+	} else if createCfg.IsolatedNetwork {
+		// no path: a new namespace, where the runtime configures only loopback
+		specOpts = append(specOpts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace}))
 	}
 
 	if len(createCfg.Mounts) > 0 {
@@ -427,7 +430,7 @@ func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 			}
 			spec.Linux.Namespaces = kept
 		}
-	} else if cfg.NetNSPath != "" {
+	} else if cfg.NetNSPath != "" || cfg.IsolatedNetwork {
 		if spec.Linux == nil {
 			spec.Linux = &specs.Linux{}
 		}

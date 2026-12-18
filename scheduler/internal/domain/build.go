@@ -10,9 +10,12 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // Builds: a job in the build lane fetches one commit of a repository into a workspace on a RAM
@@ -99,9 +102,16 @@ type BuildProfile struct {
 	Volumes      []string              `json:"volumes,omitempty"`
 	Isolation    string                `json:"isolation,omitempty"`
 	Allow        []string              `json:"allow,omitempty"`
-	Env          map[string]string     `json:"-"`
-	Wrapper      []string              `json:"-"`
-	Artifacts    []string              `json:"artifacts"`
+	// Devices are the host device classes (gpu, npu, rdma) the steps' container gets, and
+	// Capabilities the host capabilities (a kernel module, gpu.amd, gpu.nvidia, cuda, ...) a
+	// machine must have to run the build. Both are placement requirements as well.
+	Devices      []rootdomain.DeviceClass `json:"devices,omitempty"`
+	Capabilities []string                 `json:"capabilities,omitempty"`
+	// Network is "" (the runtime's default network) or "none" (loopback only, offline).
+	Network   string            `json:"network,omitempty"`
+	Env       map[string]string `json:"-"`
+	Wrapper   []string          `json:"-"`
+	Artifacts []string          `json:"artifacts"`
 	// MaxArtifactMiB caps one file, MaxJobArtifactsMiB the job's files together.
 	MaxArtifactMiB     int `json:"max_artifact_mib"`
 	MaxJobArtifactsMiB int `json:"max_job_artifacts_mib"`
@@ -377,6 +387,37 @@ func (p *BuildProfile) Check() error {
 	}
 	if (p.Runtime != "" || len(p.Volumes) > 0) && p.Image == "" {
 		return fmt.Errorf("image is required when runtime or volumes is set")
+	}
+	if (len(p.Devices) > 0 || len(p.Capabilities) > 0 || p.Network != "") && p.Image == "" {
+		return fmt.Errorf("image is required when devices, capabilities or network is set")
+	}
+	for i, d := range p.Devices {
+		switch d {
+		case rootdomain.DeviceClassGPU, rootdomain.DeviceClassNPU, rootdomain.DeviceClassRDMA:
+		default:
+			return fmt.Errorf("devices[%d]: one of gpu, npu, rdma (got %q)", i, d)
+		}
+	}
+	for i, c := range p.Capabilities {
+		if !capabilityRE.MatchString(c) {
+			return fmt.Errorf("capabilities[%d]: %q is not a capability name", i, c)
+		}
+	}
+	switch p.Network {
+	case "", string(rootdomain.NetworkNone):
+	default:
+		return fmt.Errorf(`network: "" (the default network) or "none" (got %q)`, p.Network)
+	}
+	if p.Network == string(rootdomain.NetworkNone) && strings.EqualFold(p.Isolation, "sandbox") {
+		return fmt.Errorf("network: none and isolation: sandbox are mutually exclusive (a sandbox reaches its allow list through its own network)")
+	}
+	if strings.EqualFold(p.Runtime, "kata") {
+		if len(p.Devices) > 0 {
+			return fmt.Errorf("devices: not supported with runtime kata (it takes no shared or CDI devices)")
+		}
+		if p.Network != "" {
+			return fmt.Errorf("network: none is not supported with runtime kata")
+		}
 	}
 	if p.Image != "" && strings.ContainsAny(p.Image, " \t\r\n\x00") {
 		return fmt.Errorf("image %q contains invalid whitespace", p.Image)
@@ -658,12 +699,24 @@ func parseBuildJob(doc map[string]json.RawMessage, job *JobSpec, p *Policy, errs
 	}
 	job.Build = b
 	job.Steps = buildSteps(prof)
+	job.DeviceClasses = mergeUnique(job.DeviceClasses, prof.Devices)
+	job.Capabilities = mergeUnique(job.Capabilities, prof.Capabilities)
 	job.Guards.StepTimeoutMin = float64(b.TimeoutMin)
 	job.Guards.JobTimeoutMin = float64(b.TimeoutMin)
 	if problems := applyRules(job, p); len(problems) > 0 {
 		return nil, &ValidationError{Problems: problems}
 	}
 	return job, nil
+}
+
+// mergeUnique appends the items of add that base does not have yet, keeping the order.
+func mergeUnique[T comparable](base, add []T) []T {
+	for _, x := range add {
+		if !slices.Contains(base, x) {
+			base = append(base, x)
+		}
+	}
+	return base
 }
 
 // buildInfos lists the profiles, by name, for the job format.

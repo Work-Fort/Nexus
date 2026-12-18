@@ -145,7 +145,10 @@ type CreateConfig struct {
 	ReplaceLimits    bool // Start takes the memory and CPU limits from here
 	MemlockUnlimited bool
 	HostNetwork      bool
-	LogPath          string
+	// IsolatedNetwork gives the container a private network namespace of its own with only
+	// the loopback interface (brought up by the OCI runtime): no CNI, no host network.
+	IsolatedNetwork bool
+	LogPath         string
 	// OnLogCapture is called once a task with a LogPath has started, with why
 	// its output is not being captured, or "" if it is.
 	OnLogCapture func(notCaptured string)
@@ -239,6 +242,13 @@ func WithLogCaptureReport(fn func(notCaptured string)) CreateOpt {
 
 // CreateOpt is a functional option for Runtime.Create.
 type CreateOpt func(*CreateConfig)
+
+// WithIsolatedNetwork gives the container a private, loopback-only network namespace.
+func WithIsolatedNetwork() CreateOpt {
+	return func(c *CreateConfig) {
+		c.IsolatedNetwork = true
+	}
+}
 
 // WithNetNS sets the network namespace path for the container.
 func WithNetNS(path string) CreateOpt {

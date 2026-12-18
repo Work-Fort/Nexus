@@ -342,3 +342,45 @@ func TestContainerRunner_PassesVolumesAndKataRuntime(t *testing.T) {
 		t.Errorf("Mount[2] = %+v, want /mnt/cache ro", sp.Mounts[2])
 	}
 }
+
+// An offline step runs with NetworkNone; kata cannot have it.
+func TestContainerRunner_NetworkNone(t *testing.T) {
+	rt := newFakeWorkloadRuntime()
+	r := steprun.NewContainerRunner(rt, "ghcr.io/example/default:latest")
+	dir := t.TempDir()
+	proc, err := r.Start(context.Background(), domain.StepCommand{
+		Name:        "nexus-step-offline",
+		Image:       "ghcr.io/example/tts:1",
+		Argv:        []string{"speak"},
+		Dir:         "/work",
+		StatusPath:  filepath.Join(dir, "off.status.json"),
+		Network:     rootdomain.NetworkNone,
+		MemoryBytes: 2 << 30,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rt.handles["nexus-step-offline"].waitCh <- rootdomain.ExitRecord{ExitCode: 0}
+	<-proc.Done()
+	rt.mu.Lock()
+	sp := rt.runSpecs[0]
+	rt.mu.Unlock()
+	if sp.Network.Mode != rootdomain.NetworkNone {
+		t.Errorf("Network.Mode = %q, want none", sp.Network.Mode)
+	}
+	if sp.Resources.MemoryBytes != 2<<30 {
+		t.Errorf("MemoryBytes = %d, want 2 GiB", sp.Resources.MemoryBytes)
+	}
+
+	_, err = r.Start(context.Background(), domain.StepCommand{
+		Name:       "nexus-step-kata-offline",
+		Image:      "ghcr.io/example/tts:1",
+		Runtime:    "kata",
+		Argv:       []string{"speak"},
+		StatusPath: filepath.Join(dir, "k.status.json"),
+		Network:    rootdomain.NetworkNone,
+	})
+	if !errors.Is(err, rootdomain.ErrValidation) {
+		t.Errorf("kata with network none: %v, want ErrValidation", err)
+	}
+}
