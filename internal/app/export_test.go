@@ -44,3 +44,23 @@ func ProbeHTTP(ctx context.Context, ip string, c *domain.HTTPHealthCheck) string
 }
 
 func ClassifyHTTPError(err error) string { return classifyHTTPError(err).String() }
+
+// VMLockWaiters reports how many callers wait for the start/stop lock of VM id,
+// not counting the holder.
+func (s *VMService) VMLockWaiters(id string) int {
+	s.vmLocksMu.Lock()
+	defer s.vmLocksMu.Unlock()
+	l := s.vmLocks[id]
+	if l == nil {
+		return 0
+	}
+	return l.refs - len(l.ch)
+}
+
+// VMLocked reports whether the start/stop lock of VM id is held.
+func (s *VMService) VMLocked(id string) bool {
+	s.vmLocksMu.Lock()
+	defer s.vmLocksMu.Unlock()
+	l := s.vmLocks[id]
+	return l != nil && len(l.ch) == 1
+}

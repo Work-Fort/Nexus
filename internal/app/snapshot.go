@@ -47,6 +47,16 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 	if err != nil {
 		return nil, err
 	}
+	// Nothing may start the VM while its rootfs is snapshotted; a pending
+	// restart waits.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+		return nil, err
+	}
 	if vm.State == domain.VMStateRunning {
 		return nil, fmt.Errorf("stop VM before snapshot: %w", domain.ErrInvalidState)
 	}
@@ -164,6 +174,16 @@ func (s *VMService) RestoreSnapshot(ctx context.Context, vmRef, snapRef string) 
 	}
 	vm, err := s.resolveToChange(ctx, vmRef, capVMLaunch)
 	if err != nil {
+		return err
+	}
+	// Nothing may start the VM while its rootfs and drives are rolled back; a
+	// pending restart waits.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {

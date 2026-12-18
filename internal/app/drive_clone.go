@@ -128,7 +128,15 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		snapName = generateEphemeralSnapName(src.Name)
 	}
 
-	if err := s.storage.SnapshotVolume(ctx, src.Name, snapName); err != nil {
+	// Hold the writer VM's lock while checking it and taking the snapshot, so
+	// it can't start halfway; a pending restart waits.
+	src, unlockWriter, err := s.lockCloneSource(ctx, src, params.AllowLive)
+	if err != nil {
+		return nil, err
+	}
+	err = s.storage.SnapshotVolume(ctx, src.Name, snapName)
+	unlockWriter()
+	if err != nil {
 		return nil, fmt.Errorf("snapshot source %s: %w", src.Name, err)
 	}
 
@@ -173,6 +181,46 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		"id", d.ID, "name", d.Name, "source", src.Name,
 		"snapshot_retained", retainSnapshot)
 	return d, nil
+}
+
+// lockCloneSourceTries bounds how often lockCloneSource follows a writable
+// attachment that moved to another VM while it waited for a lock.
+const lockCloneSourceTries = 3
+
+// lockCloneSource takes the lock of the VM that src is attached to
+// read-write, reads src again and checks it with checkCloneSource. Call the
+// returned function once the snapshot is taken. With allowLive set, or no
+// writer, nothing is locked.
+func (s *VMService) lockCloneSource(ctx context.Context, src *domain.Drive, allowLive bool) (*domain.Drive, func(), error) {
+	noop := func() {}
+	for range lockCloneSourceTries {
+		w, ok := src.Writer()
+		if !ok || allowLive {
+			return src, noop, nil
+		}
+		unlock, err := s.lockVM(ctx, w.VMID)
+		if err != nil {
+			return nil, nil, err
+		}
+		fresh, err := s.driveStore.GetDrive(ctx, src.ID)
+		if err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		// Moving the writable attachment needs the writer's lock, so while
+		// it is held the writer can't change.
+		if nw, ok := fresh.Writer(); ok && nw.VMID != w.VMID {
+			unlock()
+			src = fresh
+			continue
+		}
+		if err := s.checkCloneSource(ctx, fresh, false); err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		return fresh, unlock, nil
+	}
+	return nil, nil, fmt.Errorf("source drive %q kept changing its writable attachment; retry: %w", src.Name, domain.ErrInvalidState)
 }
 
 // checkCloneSource reports whether src may be cloned given its attachments.
