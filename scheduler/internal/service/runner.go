@@ -31,6 +31,9 @@ type Runner struct {
 	// preempt pauses the preemptible builds a cluster hold may take (Service.preemptFor); the
 	// runner asks again while the hold drains, since a build between steps cannot be paused yet.
 	preempt func(context.Context, *domain.Job)
+	// linkOverlay overlays live RDMA link health onto the configured cluster.links
+	// (Service.EffectiveLinks); nil: the configured links as written.
+	linkOverlay func([]domain.ClusterPair) []domain.ClusterPair
 	// holdBook: one writer at a time of the cluster jobs' hold records (cluster_hold_head.go).
 	holdBook holdBook
 	cfg      Config
@@ -148,6 +151,17 @@ func (r *Runner) leaveSteps() bool {
 }
 
 // now is the runner's clock (Config.Now, else the system's).
+// clusterLinks is the head's link graph with live RDMA health overlaid.
+func (r *Runner) clusterLinks() []domain.ClusterPair {
+	if r.head == nil {
+		return nil
+	}
+	if r.linkOverlay != nil {
+		return r.linkOverlay(r.head.set.Links)
+	}
+	return r.head.set.Links
+}
+
 func (r *Runner) now() time.Time {
 	if r.cfg.Now != nil {
 		return r.cfg.Now()

@@ -149,6 +149,20 @@ func TestClusterControlRoutes(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
+	// 5b. Effective cluster links with live RDMA health.
+	resp, err = http.Get(srv.URL + "/v1/cluster/links")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/cluster/links: status=%v err=%v", respStatus(resp), err)
+	}
+	var linksBody map[string]json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&linksBody); err != nil {
+		t.Fatalf("decode /v1/cluster/links: %v", err)
+	}
+	_ = resp.Body.Close()
+	if _, ok := linksBody["observations"]; !ok {
+		t.Fatalf("/v1/cluster/links has no observations: %v", linksBody)
+	}
+
 	// 6. GoCache HTTP route PUT/GET.
 	actID := strings.Repeat("a", 64)
 	outID := strings.Repeat("b", 64)

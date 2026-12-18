@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -70,7 +72,21 @@ func (r *Runner) holdMembers(j *domain.Job) (members []string, reason, waiting s
 			all = append(all, m)
 		}
 	}
+	links := r.clusterLinks()
+	rdmaCoupled := slices.Contains(j.Spec.DeviceClasses, rootdomain.DeviceClassRDMA)
 	if j.Spec.ClusterMachines == 0 {
+		if rdmaCoupled && len(links) > 0 {
+			// every member is needed: wait while any of them has no healthy RDMA link to the head
+			var why []string
+			for _, m := range all {
+				if _, ok := domain.BestRDMALink(links, r.cfg.MachineName, m); !ok {
+					why = append(why, m+" has no active RDMA link to "+r.cfg.MachineName)
+				}
+			}
+			if len(why) > 0 {
+				return nil, "", strings.Join(why, "; ")
+			}
+		}
 		return all, "", ""
 	}
 	cands := make([]domain.MemberCandidate, 0, len(all))
@@ -84,7 +100,11 @@ func (r *Runner) holdMembers(j *domain.Job) (members []string, reason, waiting s
 		cands = append(cands, c)
 	}
 	r.head.mu.Unlock()
-	pick, waiting := domain.ChooseClusterMembers(r.cfg.MachineName, cands, r.head.set.Links, j.Spec.ClusterMachines)
+	choose := domain.ChooseClusterMembers
+	if rdmaCoupled {
+		choose = domain.ChooseRDMAClusterMembers
+	}
+	pick, waiting := choose(r.cfg.MachineName, cands, links, j.Spec.ClusterMachines)
 	return pick.Members, pick.Reason, waiting
 }
 
@@ -518,12 +538,22 @@ func (r *Runner) clusterWorkers(ctx, work context.Context, job *domain.Job, set 
 		return "", &domain.JobFailure{Code: code}
 	}
 	var addrs, vias []string
+	links := r.clusterLinks()
+	bestLink := domain.BestLink
+	rdmaCoupled := slices.Contains(job.Spec.DeviceClasses, rootdomain.DeviceClassRDMA) && len(links) > 0
+	if rdmaCoupled {
+		bestLink = domain.BestRDMALink
+	}
 	for _, m := range h.Members {
 		// the member's address on its best link to the head (cluster.links), else its
 		// peers.list link
 		link, via := r.cfg.Workers.Links[m.Member], ""
-		if best, ok := domain.BestLink(r.head.set.Links, r.cfg.MachineName, m.Member); ok {
+		if best, ok := bestLink(links, r.cfg.MachineName, m.Member); ok {
 			link, via = best.Address, best.Describe()
+		} else if rdmaCoupled {
+			// RDMA-coupled work never falls back to a LAN or TCP-only address
+			job.Run.ErrorDetail = "cluster.links has no active RDMA link from " + r.cfg.MachineName + " to " + m.Member
+			return "", &domain.JobFailure{Code: domain.CodeWorkerLink}
 		}
 		vias = append(vias, via)
 		if link == "" {

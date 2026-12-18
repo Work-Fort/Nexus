@@ -39,6 +39,12 @@ type ClusterLink struct {
 	RDMAGbps      *float64  `json:"rdma_gbps,omitempty"`
 	IPGbps        *float64  `json:"ip_gbps,omitempty"`
 	MeasuredAt    string    `json:"measured_at,omitempty"`
+	// ConfiguredHealth, HealthSource and HealthDetail are filled in by OverlayLinkHealth: the
+	// health as configured, where the effective Health came from ("config" or "live"), and why
+	// a live state differs.
+	ConfiguredHealth string `json:"configured_health,omitempty"`
+	HealthSource     string `json:"health_source,omitempty"`
+	HealthDetail     string `json:"health_detail,omitempty"`
 }
 
 // IsDown reports whether the link is marked down and unusable for traffic.

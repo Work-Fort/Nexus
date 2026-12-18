@@ -746,6 +746,9 @@ type RDMAConfig struct {
 	Enabled       bool   `koanf:"enabled"`
 	DriverDebugfs string `koanf:"driver_debugfs_dir"`
 	BWDurationS   int    `koanf:"bw_duration_s"`
+	// LinkHealthIntervalS: how often (seconds) this node probes its RDMA ports, publishes them
+	// through gossip and exchanges gossip with its peers (0: 15 s).
+	LinkHealthIntervalS int `koanf:"link_health_interval_s"`
 }
 
 // NFSMountConfig defines a shared NFSv4 mount (auto RDMA/TCP fallback, explicit rdma, or tcp).

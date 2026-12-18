@@ -185,19 +185,22 @@ type Deps struct {
 	// disables probing (status omits host inventory and hardware-gated jobs are rejected).
 	Inventory rootdomain.InventoryProvider
 	// Phase 6.2 cluster, interactive workstation, RDMA, and build-group wiring (all optional).
-	Raft          *consensus.RaftNode
-	Gossip        *consensus.ObservationalStore
-	VIP           *consensus.VIPManager
-	Away          *interactive.AwayController
-	Router        *rootdomain.RuntimeRouter
-	RDMAMon       rootdomain.RDMAMonitor
-	RDMAGang      *RDMAGangCoordinator
-	Checkouts     *SharedCheckoutManager
-	OCI           *artifacts.OCIArtifactClient
-	NFSMgr        *storage.NFSManager
-	NFSSpecs      []rootdomain.NFSMountSpec
-	InitialTaints []domain.Taint
-	Ephemeral     bool
+	Raft     *consensus.RaftNode
+	Gossip   *consensus.ObservationalStore
+	VIP      *consensus.VIPManager
+	Away     *interactive.AwayController
+	Router   *rootdomain.RuntimeRouter
+	RDMAMon  rootdomain.RDMAMonitor
+	RDMAGang *RDMAGangCoordinator
+	// LinkHealthInterval: how often RDMA link health is probed and gossip exchanged with the
+	// peers (0: DefaultLinkHealthInterval).
+	LinkHealthInterval time.Duration
+	Checkouts          *SharedCheckoutManager
+	OCI                *artifacts.OCIArtifactClient
+	NFSMgr             *storage.NFSManager
+	NFSSpecs           []rootdomain.NFSMountSpec
+	InitialTaints      []domain.Taint
+	Ephemeral          bool
 	// PeerEphemeral records known ephemeral flags by peer name for eviction placement.
 	PeerEphemeral map[string]bool
 	// Evictor shunts running containers/VMs to eligible peer nodes during NoExecute taints or evacuation.
@@ -389,6 +392,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		webhooks:         d.Webhooks,
 	}
 	r.preempt = s.preemptFor
+	r.linkOverlay = s.EffectiveLinks
 	return s, r
 }
 

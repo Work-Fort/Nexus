@@ -47,6 +47,9 @@ func (c *Config) validatePhase62() error {
 	if c.RDMA != nil && c.RDMA.Enabled && c.RDMA.BWDurationS < 0 {
 		return errors.New("config: rdma.bw_duration_s must not be negative")
 	}
+	if c.RDMA != nil && c.RDMA.LinkHealthIntervalS < 0 {
+		return errors.New("config: rdma.link_health_interval_s must not be negative")
+	}
 	if c.Storage != nil {
 		for i, r := range c.Storage.ReplicationReceiveRoots {
 			if !filepath.IsAbs(r) {
