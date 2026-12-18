@@ -39,6 +39,11 @@ ap.add_argument("--scale", type=int, default=1)
 ap.add_argument("--ignore-server", action="store_true")
 # a stalled tool: while this file exists, the tool reports nothing new and waits (before each unit)
 ap.add_argument("--hold", default="")
+# a tool held inside a span (opt-in, for tests that must act while a span is in flight): at span
+# --hold-span, past the --honour-pause check, it writes <--hold-in-span>.held and waits while the
+# --hold-in-span file exists, then finishes that span (bounded, so a lost test never leaves it behind)
+ap.add_argument("--hold-in-span", default="")
+ap.add_argument("--hold-span", type=int, default=-1)
 # a tool that needs an external host (a resource of the fake machine): it exits 70 at once when this file
 # (the resource's "ready" file) is missing, and --lose removes the file as the first run says "gone"
 ap.add_argument("--needs", default="")
@@ -87,6 +92,11 @@ for i, p in enumerate(names):
         time.sleep(0.02)
     if a.honour_pause and (out / "pause.request").exists():
         sys.exit(75)
+    if a.hold_in_span and i == a.hold_span:
+        Path(a.hold_in_span + ".held").write_text(str(i))
+        end = time.monotonic() + 120
+        while Path(a.hold_in_span).exists() and time.monotonic() < end:
+            time.sleep(0.02)
     time.sleep(a.sleep)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps({"span": p.stem, "case": "w1", "ttft_s": 1.23456, "tokens": 42 + i,
