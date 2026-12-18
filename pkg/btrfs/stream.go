@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 )
 
@@ -33,15 +34,27 @@ const (
 
 	// rawOverheadMin is the raw stream allowance beyond the byte limit for
 	// metadata commands (names, xattrs, attributes); see rawLimit.
-	rawOverheadMin = 64 << 20
+	rawOverheadMin = 4 << 20
 )
 
 // Send commands.
 const (
 	sendCmdSubvol       = 1
 	sendCmdSnapshot     = 2
+	sendCmdMkfile       = 3
+	sendCmdMkdir        = 4
+	sendCmdMknod        = 5
+	sendCmdMkfifo       = 6
+	sendCmdMksock       = 7
+	sendCmdSymlink      = 8
+	sendCmdRename       = 9
+	sendCmdLink         = 10
+	sendCmdUnlink       = 11
+	sendCmdRmdir        = 12
 	sendCmdWrite        = 15
 	sendCmdClone        = 16
+	sendCmdTruncate     = 17
+	sendCmdChmod        = 18
 	sendCmdEnd          = 21
 	sendCmdUpdateExtent = 22
 	sendCmdMaxV1        = 22
@@ -54,17 +67,30 @@ const (
 // Send attributes.
 const (
 	sendAttrUUID             = 1
+	sendAttrCtransid         = 2
 	sendAttrSize             = 4
 	sendAttrPath             = 15
 	sendAttrPathTo           = 16
+	sendAttrPathLink         = 17
 	sendAttrData             = 19
 	sendAttrCloneUUID        = 20
+	sendAttrCloneCtransid    = 21
 	sendAttrClonePath        = 22
 	sendAttrCloneLen         = 24
 	sendAttrFallocateMode    = 25
 	sendAttrUnencodedFileLen = 27
 	sendAttrUnencodedLen     = 28
 )
+
+// followsSymlink lists the commands whose btrfs receive operation follows a
+// symlink in the last component of PATH (and, for CLONE, of CLONE_PATH).
+var followsSymlink = map[uint16]bool{
+	sendCmdWrite: true, sendCmdEncodedWrite: true, sendCmdFallocate: true,
+	sendCmdTruncate: true, sendCmdClone: true, sendCmdChmod: true,
+	sendCmdFileattr: true, sendCmdMkdir: true, sendCmdMkfile: true,
+	sendCmdMknod: true, sendCmdMkfifo: true, sendCmdMksock: true,
+	sendCmdSymlink: true, sendCmdRmdir: true,
+}
 
 // fallocPunchHole is FALLOC_FL_PUNCH_HOLE: it frees space rather than
 // allocating it.
@@ -81,15 +107,19 @@ const fallocPunchHole = 0x02
 //   - the first command is SUBVOL, naming the expected subvolume, and no
 //     other SUBVOL follows;
 //   - no SNAPSHOT (incremental receive onto an existing subvolume);
-//   - CLONE only from the stream's own subvolume, never another one on the
-//     receiving filesystem;
-//   - no absolute or ".." paths;
+//   - CLONE only from the stream's own subvolume (UUID and ctransid), never
+//     another one on the receiving filesystem;
+//   - no absolute or ".." paths (including LINK targets), no duplicate
+//     attributes in a command;
+//   - no path through a symlink the stream created, and no command that
+//     follows such a symlink, since btrfs receive runs without a chroot and
+//     would follow it out of the subvolume;
 //   - nothing after END, and END before the stream ends.
 //
 // With a non-zero byte limit it also counts the bytes the stream materialises
 // (WRITE data, ENCODED_WRITE unencoded lengths, allocating FALLOCATE and
 // CLONE lengths) and fails as soon as they exceed the limit. The raw stream
-// is bounded too, to 1.5 × the limit plus 64 MiB, so metadata-only commands
+// is bounded too, to 1.5 × the limit plus 4 MiB, so metadata-only commands
 // cannot grow it without bound.
 type StreamReader struct {
 	r        io.Reader
@@ -101,6 +131,8 @@ type StreamReader struct {
 	started      bool
 	ended        bool
 	subvolUUID   []byte
+	ctransid     []byte
+	symlinks     map[string]struct{} // cleaned paths of symlinks in the subvolume
 	raw          uint64
 	materialized uint64
 
@@ -113,7 +145,7 @@ type StreamReader struct {
 // subvolume expectedSubvol, limited to maxBytes materialised bytes
 // (0 = unlimited).
 func NewBoundedStreamReader(r io.Reader, expectedSubvol string, maxBytes uint64) *StreamReader {
-	s := &StreamReader{r: r, expected: expectedSubvol, maxBytes: maxBytes}
+	s := &StreamReader{r: r, expected: expectedSubvol, maxBytes: maxBytes, symlinks: make(map[string]struct{})}
 	if maxBytes > 0 {
 		s.rawLimit = satAdd(satAdd(maxBytes, maxBytes/2), rawOverheadMin)
 	}
@@ -255,7 +287,9 @@ func (s *StreamReader) next() error {
 	return nil
 }
 
-// parseAttrs splits a command payload into its attributes (last one wins).
+// parseAttrs splits a command payload into its attributes. A repeated
+// attribute is rejected, so no parser differential with btrfs receive over
+// which copy wins is possible.
 func (s *StreamReader) parseAttrs(p []byte) (map[uint16][]byte, error) {
 	attrs := make(map[uint16][]byte)
 	for len(p) > 0 {
@@ -265,6 +299,9 @@ func (s *StreamReader) parseAttrs(p []byte) (map[uint16][]byte, error) {
 		typ := binary.LittleEndian.Uint16(p[0:2])
 		// From version 2 the DATA attribute has no length: it runs to the
 		// end of the command.
+		if _, dup := attrs[typ]; dup {
+			return nil, s.rejectf("duplicate attribute %d", typ)
+		}
 		if s.version >= 2 && typ == sendAttrData {
 			attrs[typ] = p[2:]
 			break
@@ -289,17 +326,41 @@ func (s *StreamReader) check(cmd uint16, attrs map[uint16][]byte) error {
 		}
 		return s.rejectf("command %d before SUBVOL", cmd)
 	}
-	for _, a := range []uint16{sendAttrPath, sendAttrPathTo, sendAttrClonePath} {
-		if v, ok := attrs[a]; ok {
-			if err := s.checkPath(string(v)); err != nil {
-				return err
-			}
-		}
-	}
-
 	switch {
 	case cmd == 0, cmd > sendCmdMaxV2, s.version < 2 && cmd > sendCmdMaxV1:
 		return s.rejectf("unknown command %d for stream version %d", cmd, s.version)
+	}
+
+	// Path attributes, cleaned. PATH_LINK is a path in the subvolume only
+	// for LINK; a SYMLINK's target is free-form.
+	pathAttrs := []uint16{sendAttrPath, sendAttrPathTo, sendAttrClonePath}
+	if cmd == sendCmdLink {
+		if _, ok := attrs[sendAttrPathLink]; !ok {
+			return s.rejectf("LINK without PATH_LINK")
+		}
+		pathAttrs = append(pathAttrs, sendAttrPathLink)
+	}
+	paths := make(map[uint16]string, len(pathAttrs))
+	for _, a := range pathAttrs {
+		v, ok := attrs[a]
+		if !ok {
+			continue
+		}
+		p, err := s.cleanPath(string(v))
+		if err != nil {
+			return err
+		}
+		if cmd != sendCmdSubvol && s.throughSymlink(p) {
+			return s.rejectf("path %q goes through a symlink", v)
+		}
+		paths[a] = p
+	}
+	if followsSymlink[cmd] {
+		for _, a := range []uint16{sendAttrPath, sendAttrClonePath} {
+			if p, ok := paths[a]; ok && s.isSymlink(p) {
+				return s.rejectf("command %d on symlink %q", cmd, attrs[a])
+			}
+		}
 	}
 
 	switch cmd {
@@ -314,14 +375,22 @@ func (s *StreamReader) check(cmd uint16, attrs map[uint16][]byte) error {
 		if len(uuid) != 16 || bytes.Equal(uuid, make([]byte, 16)) {
 			return s.rejectf("SUBVOL without a UUID")
 		}
+		ctransid := attrs[sendAttrCtransid]
+		if len(ctransid) != 8 {
+			return s.rejectf("SUBVOL without a ctransid")
+		}
 		s.subvolUUID = bytes.Clone(uuid)
+		s.ctransid = bytes.Clone(ctransid)
 	case sendCmdSnapshot:
 		return s.rejectf("SNAPSHOT (incremental) streams are not accepted")
 	case sendCmdClone:
 		// A full send clones only from its own subvolume (reflinked files).
-		// btrfs receive resolves any other UUID to a subvolume already on
-		// the receiving filesystem, which an import must never read.
-		if !bytes.Equal(attrs[sendAttrCloneUUID], s.subvolUUID) {
+		// btrfs receive treats a clone as one within the new subvolume only
+		// when both its UUID and ctransid match the SUBVOL's; otherwise it
+		// looks for a subvolume already on the receiving filesystem, which an
+		// import must never read.
+		if !bytes.Equal(attrs[sendAttrCloneUUID], s.subvolUUID) ||
+			!bytes.Equal(attrs[sendAttrCloneCtransid], s.ctransid) {
 			return s.rejectf("CLONE from another subvolume")
 		}
 		n, err := s.u64(attrs, sendAttrCloneLen, "CLONE")
@@ -357,22 +426,96 @@ func (s *StreamReader) check(cmd uint16, attrs map[uint16][]byte) error {
 	case sendCmdUpdateExtent:
 		// Only --no-data sends emit it; they carry no file contents.
 		return s.rejectf("UPDATE_EXTENT (no-data) streams are not accepted")
+	case sendCmdSymlink:
+		p, ok := paths[sendAttrPath]
+		if !ok {
+			return s.rejectf("SYMLINK without PATH")
+		}
+		s.symlinks[p] = struct{}{}
+	case sendCmdLink:
+		p, ok := paths[sendAttrPath]
+		if !ok {
+			return s.rejectf("LINK without PATH")
+		}
+		// link(2) does not follow a symlink: the new name is a symlink too.
+		if s.isSymlink(paths[sendAttrPathLink]) {
+			s.symlinks[p] = struct{}{}
+		}
+	case sendCmdRename:
+		from, ok1 := paths[sendAttrPath]
+		to, ok2 := paths[sendAttrPathTo]
+		if !ok1 || !ok2 {
+			return s.rejectf("RENAME without PATH or PATH_TO")
+		}
+		s.rename(from, to)
+	case sendCmdUnlink:
+		delete(s.symlinks, paths[sendAttrPath])
 	case sendCmdEnd:
 		s.ended = true
 	}
 	return nil
 }
 
-func (s *StreamReader) checkPath(p string) error {
+// cleanPath rejects absolute paths, ".." components and NULs, and returns
+// the path cleaned ("" and "." are the subvolume root). ".." is rejected
+// before cleaning: the kernel resolves "a/.." through a, which may be a
+// symlink.
+func (s *StreamReader) cleanPath(p string) (string, error) {
 	if strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) {
-		return s.rejectf("invalid path %q", p)
+		return "", s.rejectf("invalid path %q", p)
 	}
 	for _, part := range strings.Split(p, "/") {
 		if part == ".." {
-			return s.rejectf("invalid path %q", p)
+			return "", s.rejectf("invalid path %q", p)
 		}
 	}
-	return nil
+	return path.Clean(p), nil
+}
+
+func (s *StreamReader) isSymlink(p string) bool {
+	_, ok := s.symlinks[p]
+	return ok
+}
+
+// throughSymlink reports whether a directory component of the cleaned path
+// p (any component but the last) is a symlink the stream created.
+func (s *StreamReader) throughSymlink(p string) bool {
+	if len(s.symlinks) == 0 {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] == '/' && s.isSymlink(p[:i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// rename moves symlink tracking from from to to: the renamed entry itself,
+// and every symlink below it when it is a directory. Whatever to named
+// before is replaced.
+func (s *StreamReader) rename(from, to string) {
+	if from == to {
+		return
+	}
+	wasLink := s.isSymlink(from)
+	delete(s.symlinks, to)
+	if wasLink {
+		delete(s.symlinks, from)
+		s.symlinks[to] = struct{}{}
+		return
+	}
+	prefix := from + "/"
+	var moved []string
+	for p := range s.symlinks {
+		if strings.HasPrefix(p, prefix) {
+			moved = append(moved, p)
+		}
+	}
+	for _, p := range moved {
+		delete(s.symlinks, p)
+		s.symlinks[to+"/"+p[len(prefix):]] = struct{}{}
+	}
 }
 
 func (s *StreamReader) u64(attrs map[uint16][]byte, a uint16, cmd string) (uint64, error) {

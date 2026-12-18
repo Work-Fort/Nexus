@@ -154,12 +154,14 @@ func (s *BtrfsStorage) ReceiveVolume(ctx context.Context, name string, r io.Read
 		}
 	}
 
+	// Make it writable while still staged, so the volume path never shows a
+	// read-only subvolume and a failure here is rolled back with the staging
+	// directory.
+	if err := s.setReadOnly(ctx, receivedPath, false); err != nil {
+		return fmt.Errorf("receive volume %s: %w", name, err)
+	}
 	if err := os.Rename(receivedPath, targetPath); err != nil {
 		return fmt.Errorf("rename received volume: %w", err)
-	}
-	if err := s.setReadOnly(ctx, targetPath, false); err != nil {
-		btrfs.DeleteSubvolume(targetPath) //nolint:errcheck // rollback best-effort
-		return fmt.Errorf("receive volume %s: %w", name, err)
 	}
 	return nil
 }
@@ -171,6 +173,8 @@ func checkUsage(path string, maxBytes uint64) error {
 	if u, err := btrfs.GetQuotaUsage(path); err == nil && u.Referenced > maxBytes {
 		return fmt.Errorf("received %d bytes, over the %d byte limit: %w", u.Referenced, maxBytes, domain.ErrValidation)
 	}
+	type inode struct{ dev, ino uint64 }
+	seen := make(map[inode]struct{})
 	var used uint64
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -180,7 +184,15 @@ func checkUsage(path string, maxBytes uint64) error {
 		if err != nil {
 			return err
 		}
-		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 {
+			// Count a hard-linked file's blocks once, not per name.
+			if st.Nlink > 1 {
+				k := inode{uint64(st.Dev), st.Ino} //nolint:unconvert // Dev's type varies by arch
+				if _, dup := seen[k]; dup {
+					return nil
+				}
+				seen[k] = struct{}{}
+			}
 			used += uint64(st.Blocks) * 512
 		}
 		if used > maxBytes {

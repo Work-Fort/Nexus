@@ -35,7 +35,7 @@ func sendStream(subvol string, n int, extra ...uint16) []byte {
 		b.Write(p)
 	}
 	a := func(v uint16) []byte { return binary.LittleEndian.AppendUint16(nil, v) }
-	cmd(1, a(15), []byte(subvol), a(1), bytes.Repeat([]byte{1}, 16))
+	cmd(1, a(15), []byte(subvol), a(1), bytes.Repeat([]byte{1}, 16), a(2), binary.LittleEndian.AppendUint64(nil, 7))
 	cmd(15, a(15), []byte("f"), a(19), make([]byte, n))
 	for _, c := range extra {
 		cmd(c, a(15), []byte(subvol))
@@ -146,8 +146,8 @@ func TestReceiveVolumeExistingTarget(t *testing.T) {
 }
 
 // Off btrfs the received directory cannot have its read-only flag cleared,
-// which exercises the rollback after the rename. On btrfs the same receive
-// succeeds.
+// which exercises the rollback while it is still staged. On btrfs the same
+// receive succeeds.
 func TestReceiveVolumeWithinLimit(t *testing.T) {
 	base := t.TempDir()
 	s := &BtrfsStorage{basePath: base, btrfsHelper: fakeReceiveHelper(t, "data.export-snap", 4096, 0)}
@@ -165,4 +165,26 @@ func TestReceiveVolumeWithinLimit(t *testing.T) {
 		t.Fatal("clearing read-only off btrfs succeeded")
 	}
 	wantEmptyDir(t, base)
+}
+
+// Hard links share their blocks; counting each name would reject a drive
+// that fits.
+func TestCheckUsageCountsHardLinksOnce(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "f")
+	if err := os.WriteFile(f, bytes.Repeat([]byte{1}, 64<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		if err := os.Link(f, filepath.Join(dir, fmt.Sprintf("link%d", i))); err != nil {
+			t.Skipf("hard links unsupported: %v", err)
+		}
+	}
+	// One copy plus directory overhead fits; five copies would not.
+	if err := checkUsage(dir, 160<<10); err != nil {
+		t.Fatalf("checkUsage: %v", err)
+	}
+	if err := checkUsage(dir, 16<<10); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("checkUsage under the file size = %v, want validation error", err)
+	}
 }
