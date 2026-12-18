@@ -165,13 +165,14 @@ type fakeFirewall struct {
 	syncCalls int
 	lastNets  int
 	lastVPNs  []string
+	err       error
 }
 
 func (f *fakeFirewall) SyncNetworks(_ context.Context, nets []*domain.VirtualNetwork, _ []*domain.VM, vpns []string) error {
 	f.syncCalls++
 	f.lastNets = len(nets)
 	f.lastVPNs = append([]string(nil), vpns...)
-	return nil
+	return f.err
 }
 func (f *fakeFirewall) Teardown(context.Context) error { return nil }
 
@@ -335,5 +336,140 @@ func TestVMService_NetworkFirewallProtocolNormalization(t *testing.T) {
 	})
 	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "must be any, tcp, udp, or icmp") {
 		t.Fatalf("invalid protocol err = %v, want ErrValidation listing allowed values", err)
+	}
+}
+
+type countingNetSyncer struct {
+	fakeClusterSyncer
+	networkSyncs int
+}
+
+func (c *countingNetSyncer) SyncNetwork(_ context.Context, _ *domain.VirtualNetwork) error {
+	c.networkSyncs++
+	return nil
+}
+
+const nftDiag = "nexus-nft: apply: flush inet nexus nftables table: netlink receive: recvmsg: no buffer space available"
+
+func TestVMService_CreateNetworkReconcileFailureRollsBack(t *testing.T) {
+	ctx := context.Background()
+	vmStore := newMockStore()
+	netStore := newFakeNetStore(vmStore)
+	fw := &fakeFirewall{err: errors.New(nftDiag)}
+	vpnProv := &fakeVPN{}
+	syncer := &countingNetSyncer{}
+	svc := app.NewVMService(vmStore, newMockRuntime(), &fakeNetworkDriver{},
+		app.WithNetworkStore(netStore),
+		app.WithFirewall(fw),
+		app.WithVPN(vpnProv),
+	)
+	svc.SetClusterSync(syncer, "node-a")
+
+	n, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name:      "alpha",
+		CIDR:      "10.89.1.0/24",
+		VPNExpose: true,
+	})
+	if n != nil {
+		t.Fatalf("CreateNetwork returned network %+v on failure", n)
+	}
+	if !errors.Is(err, domain.ErrRuntimeFailed) {
+		t.Fatalf("CreateNetwork err = %v, want ErrRuntimeFailed", err)
+	}
+	if !strings.Contains(err.Error(), nftDiag) || !strings.Contains(err.Error(), "reconcile firewall") {
+		t.Fatalf("CreateNetwork err = %q, want underlying diagnostic preserved", err)
+	}
+	if nets, _ := netStore.ListNetworks(ctx); len(nets) != 0 {
+		t.Fatalf("network left in store after rollback: %+v", nets)
+	}
+	if !slices.Equal(vpnProv.advertised, []string{"10.89.1.0/24"}) || !slices.Equal(vpnProv.withdrawn, []string{"10.89.1.0/24"}) {
+		t.Fatalf("vpn advertised=%v withdrawn=%v, want route advertised then withdrawn", vpnProv.advertised, vpnProv.withdrawn)
+	}
+	if syncer.networkSyncs != 0 {
+		t.Fatalf("cluster network syncs = %d, want 0", syncer.networkSyncs)
+	}
+
+	// The same name and CIDR must be reusable once the firewall recovers.
+	fw.err = nil
+	if _, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{Name: "alpha", CIDR: "10.89.1.0/24"}); err != nil {
+		t.Fatalf("CreateNetwork after recovery: %v", err)
+	}
+	if syncer.networkSyncs != 1 {
+		t.Fatalf("cluster network syncs = %d, want 1", syncer.networkSyncs)
+	}
+}
+
+func TestVMService_UpdateNetworkPolicyReconcileFailureRestores(t *testing.T) {
+	ctx := context.Background()
+	vmStore := newMockStore()
+	netStore := newFakeNetStore(vmStore)
+	fw := &fakeFirewall{}
+	vpnProv := &fakeVPN{}
+	syncer := &countingNetSyncer{}
+	svc := app.NewVMService(vmStore, newMockRuntime(), &fakeNetworkDriver{},
+		app.WithNetworkStore(netStore),
+		app.WithFirewall(fw),
+		app.WithVPN(vpnProv),
+	)
+	svc.SetClusterSync(syncer, "node-a")
+
+	origRules := []domain.FirewallRule{
+		{ID: "keep", Direction: domain.FirewallDirectionIngress, Action: domain.FirewallActionAllow, Protocol: domain.FirewallProtocolTCP, Port: 443, CIDR: "100.64.0.0/10"},
+	}
+	exposed, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name: "exposed", CIDR: "10.89.1.0/24", VPNExpose: true, FirewallRules: origRules,
+	})
+	if err != nil {
+		t.Fatalf("CreateNetwork(exposed): %v", err)
+	}
+	private, err := svc.CreateNetwork(ctx, domain.CreateNetworkParams{
+		Name: "private", CIDR: "10.89.2.0/24",
+	})
+	if err != nil {
+		t.Fatalf("CreateNetwork(private): %v", err)
+	}
+	vpnProv.advertised, vpnProv.withdrawn = nil, nil
+	syncsBefore := syncer.networkSyncs
+
+	fw.err = errors.New(nftDiag)
+
+	// Un-exposing must be reverted by re-advertising.
+	_, err = svc.UpdateNetworkPolicy(ctx, exposed.ID, domain.UpdateNetworkPolicyParams{
+		Isolation: domain.NetworkIsolationStrict,
+		VPNExpose: false,
+		FirewallRules: []domain.FirewallRule{
+			{Direction: domain.FirewallDirectionEgress, Action: domain.FirewallActionDeny, Protocol: domain.FirewallProtocolAny, CIDR: "10.0.0.0/8"},
+		},
+	})
+	if !errors.Is(err, domain.ErrRuntimeFailed) || !strings.Contains(err.Error(), nftDiag) {
+		t.Fatalf("UpdateNetworkPolicy err = %v, want ErrRuntimeFailed with diagnostic", err)
+	}
+	got, _ := netStore.GetNetwork(ctx, exposed.ID)
+	if got.Isolation != domain.NetworkIsolationVPC || !got.VPNExpose || len(got.FirewallRules) != 1 || got.FirewallRules[0].ID != "keep" {
+		t.Fatalf("policy not restored: %+v", got)
+	}
+	if !slices.Equal(vpnProv.withdrawn, []string{"10.89.1.0/24"}) || !slices.Equal(vpnProv.advertised, []string{"10.89.1.0/24"}) {
+		t.Fatalf("vpn withdrawn=%v advertised=%v, want withdraw then re-advertise", vpnProv.withdrawn, vpnProv.advertised)
+	}
+
+	// Exposing must be reverted by withdrawing.
+	vpnProv.advertised, vpnProv.withdrawn = nil, nil
+	_, err = svc.UpdateNetworkPolicy(ctx, private.ID, domain.UpdateNetworkPolicyParams{
+		Isolation: domain.NetworkIsolationStrict,
+		VPNExpose: true,
+	})
+	if !errors.Is(err, domain.ErrRuntimeFailed) || !strings.Contains(err.Error(), nftDiag) {
+		t.Fatalf("UpdateNetworkPolicy err = %v, want ErrRuntimeFailed with diagnostic", err)
+	}
+	got, _ = netStore.GetNetwork(ctx, private.ID)
+	if got.Isolation != domain.NetworkIsolationVPC || got.VPNExpose || len(got.FirewallRules) != 0 {
+		t.Fatalf("policy not restored: %+v", got)
+	}
+	if !slices.Equal(vpnProv.advertised, []string{"10.89.2.0/24"}) || !slices.Equal(vpnProv.withdrawn, []string{"10.89.2.0/24"}) {
+		t.Fatalf("vpn advertised=%v withdrawn=%v, want advertise then withdraw", vpnProv.advertised, vpnProv.withdrawn)
+	}
+
+	if syncer.networkSyncs != syncsBefore {
+		t.Fatalf("cluster network syncs = %d, want %d (no sync on failure)", syncer.networkSyncs, syncsBefore)
 	}
 }

@@ -5,42 +5,156 @@ package nftables
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 )
 
 const nexusTableName = "nexus"
 
+// Netlink socket buffer sizing. google/nftables requests an ACK for every
+// message in a batch and sends the whole batch before draining ACKs, so the
+// receive buffer must hold one ACK skb per message or Flush fails with ENOBUFS
+// even though the kernel committed the ruleset.
+const (
+	minRcvBuf        = 4 << 20
+	rcvBufPerMessage = 8 << 10
+	maxRcvBuf        = 64 << 20
+
+	minSndBuf        = 1 << 20
+	sndBufPerMessage = 2 << 10
+	maxSndBuf        = 16 << 20
+)
+
+// socketBufferSizes returns receive and send buffer sizes for a batch of
+// msgCount netlink messages: a floor, linear scaling, and a cap.
+func socketBufferSizes(msgCount int) (rcvBuf, sndBuf int) {
+	if msgCount < 0 {
+		msgCount = 0
+	}
+	return scaleBuf(msgCount, rcvBufPerMessage, minRcvBuf, maxRcvBuf),
+		scaleBuf(msgCount, sndBufPerMessage, minSndBuf, maxSndBuf)
+}
+
+func scaleBuf(n, per, floor, ceil int) int {
+	if n > ceil/per {
+		return ceil
+	}
+	return min(max(n*per, floor), ceil)
+}
+
+// sizeSocketBuffers returns a socket option that enlarges the netlink socket
+// buffers. It prefers SO_RCVBUFFORCE/SO_SNDBUFFORCE (allowed with
+// CAP_NET_ADMIN beyond net.core.rmem_max/wmem_max) and falls back to the
+// regular, sysctl-capped setters when forcing is not permitted.
+//
+// NETLINK_NO_ENOBUFS is deliberately not set: Flush waits for one ACK per
+// message, so silently dropped ACKs would make it block forever.
+func sizeSocketBuffers(rcvBuf, sndBuf int) nftables.SockOption {
+	return func(nlconn *netlink.Conn) error {
+		// Error ACKs carry only the header instead of echoing the request.
+		_ = nlconn.SetOption(netlink.CapAcknowledge, true)
+
+		raw, err := nlconn.SyscallConn()
+		if err != nil {
+			// Test sockets (nltest) expose no file descriptor.
+			return nil
+		}
+		var rcvErr, sndErr error
+		if ctrlErr := raw.Control(func(fd uintptr) {
+			rcvErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, rcvBuf)
+			sndErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUFFORCE, sndBuf)
+		}); ctrlErr != nil {
+			return fmt.Errorf("netlink socket control: %w", ctrlErr)
+		}
+		if rcvErr != nil {
+			if !isPermErr(rcvErr) {
+				return fmt.Errorf("set SO_RCVBUFFORCE: %w", rcvErr)
+			}
+			if err := nlconn.SetReadBuffer(rcvBuf); err != nil {
+				return fmt.Errorf("set netlink read buffer: %w", err)
+			}
+		}
+		if sndErr != nil {
+			if !isPermErr(sndErr) {
+				return fmt.Errorf("set SO_SNDBUFFORCE: %w", sndErr)
+			}
+			if err := nlconn.SetWriteBuffer(sndBuf); err != nil {
+				return fmt.Errorf("set netlink write buffer: %w", err)
+			}
+		}
+		return nil
+	}
+}
+
+func isPermErr(err error) bool {
+	return errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES)
+}
+
+// planMessageCount is the number of netlink messages a non-empty plan queues:
+// add/delete/add table, up to three chains, and one message per rule.
+func planMessageCount(plan *RulePlan) int {
+	return 3 + 3 + len(plan.InputRules) + len(plan.ForwardRules) + len(plan.PostroutingRules)
+}
+
 // ApplyNetlink atomically replaces the `inet nexus` table and applies plan via netlink.
 func ApplyNetlink(plan *RulePlan) error {
+	return applyNetlink(plan)
+}
+
+func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 	if plan == nil {
 		return fmt.Errorf("nil rule plan")
 	}
 
-	conn, err := nftables.New()
+	empty := len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.PostroutingRules) == 0
+
+	// Compile everything before touching the kernel: a compile error must
+	// leave the live table untouched.
+	var inExprs, fwdExprs, natExprs [][]expr.Any
+	if !empty {
+		var err error
+		if inExprs, err = compileAll("input", plan.InputRules); err != nil {
+			return err
+		}
+		if fwdExprs, err = compileAll("forward", plan.ForwardRules); err != nil {
+			return err
+		}
+		if natExprs, err = compileAll("postrouting", plan.PostroutingRules); err != nil {
+			return err
+		}
+	}
+
+	rcvBuf, sndBuf := socketBufferSizes(planMessageCount(plan))
+	opts := append([]nftables.ConnOption{nftables.WithSockOptions(sizeSocketBuffers(rcvBuf, sndBuf))}, extraOpts...)
+	conn, err := nftables.New(opts...)
 	if err != nil {
 		return fmt.Errorf("open nftables netlink: %w", err)
 	}
 
-	if err := deleteTableIfExists(conn); err != nil {
-		return err
+	if empty {
+		return deleteTableIfExists(conn)
 	}
 
-	if len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.PostroutingRules) == 0 {
-		return nil
-	}
-
-	tbl := conn.AddTable(&nftables.Table{
+	tbl := &nftables.Table{
 		Family: nftables.TableFamilyINet,
 		Name:   nexusTableName,
-	})
+	}
+	// Ensure the table exists (NEWTABLE without NLM_F_EXCL is idempotent),
+	// then delete and recreate it in the same batch. nf_tables commits a
+	// batch as one transaction, so the swap is atomic and a failure keeps the
+	// previous table.
+	conn.AddTable(tbl)
+	conn.DelTable(tbl)
+	tbl = conn.AddTable(tbl)
 
 	acceptPolicy := nftables.ChainPolicyAccept
-	if len(plan.InputRules) > 0 {
+	if len(inExprs) > 0 {
 		inChain := conn.AddChain(&nftables.Chain{
 			Name:     "input",
 			Table:    tbl,
@@ -49,17 +163,7 @@ func ApplyNetlink(plan *RulePlan) error {
 			Priority: nftables.ChainPriorityFilter,
 			Policy:   &acceptPolicy,
 		})
-		for _, cr := range plan.InputRules {
-			exprs, err := compileExprs(cr)
-			if err != nil {
-				return fmt.Errorf("compile input rule %q: %w", cr.Comment, err)
-			}
-			conn.AddRule(&nftables.Rule{
-				Table: tbl,
-				Chain: inChain,
-				Exprs: exprs,
-			})
-		}
+		addRules(conn, tbl, inChain, inExprs)
 	}
 
 	fwdChain := conn.AddChain(&nftables.Chain{
@@ -80,34 +184,35 @@ func ApplyNetlink(plan *RulePlan) error {
 		Policy:   &acceptPolicy,
 	})
 
-	for _, cr := range plan.ForwardRules {
-		exprs, err := compileExprs(cr)
-		if err != nil {
-			return fmt.Errorf("compile forward rule %q: %w", cr.Comment, err)
-		}
-		conn.AddRule(&nftables.Rule{
-			Table: tbl,
-			Chain: fwdChain,
-			Exprs: exprs,
-		})
-	}
-
-	for _, cr := range plan.PostroutingRules {
-		exprs, err := compileExprs(cr)
-		if err != nil {
-			return fmt.Errorf("compile postrouting rule %q: %w", cr.Comment, err)
-		}
-		conn.AddRule(&nftables.Rule{
-			Table: tbl,
-			Chain: natChain,
-			Exprs: exprs,
-		})
-	}
+	addRules(conn, tbl, fwdChain, fwdExprs)
+	addRules(conn, tbl, natChain, natExprs)
 
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("flush inet nexus nftables table: %w", err)
 	}
 	return nil
+}
+
+func compileAll(chain string, rules []CompiledRule) ([][]expr.Any, error) {
+	out := make([][]expr.Any, 0, len(rules))
+	for _, cr := range rules {
+		exprs, err := compileExprs(cr)
+		if err != nil {
+			return nil, fmt.Errorf("compile %s rule %q: %w", chain, cr.Comment, err)
+		}
+		out = append(out, exprs)
+	}
+	return out, nil
+}
+
+func addRules(conn *nftables.Conn, tbl *nftables.Table, chain *nftables.Chain, rules [][]expr.Any) {
+	for _, exprs := range rules {
+		conn.AddRule(&nftables.Rule{
+			Table: tbl,
+			Chain: chain,
+			Exprs: exprs,
+		})
+	}
 }
 
 // TeardownNetlink idempotently removes the `inet nexus` table.

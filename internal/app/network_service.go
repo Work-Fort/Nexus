@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,13 +121,25 @@ func (s *VMService) CreateNetwork(ctx context.Context, params domain.CreateNetwo
 		return nil, err
 	}
 
+	advertised := false
 	if netRec.VPNExpose && s.vpn != nil {
 		if err := s.vpn.AdvertiseRoutes(ctx, []string{netRec.CIDR}); err != nil {
 			log.Warn("vpn advertise route failed", "network", netRec.ID, "cidr", netRec.CIDR, "err", err)
+		} else {
+			advertised = true
 		}
 	}
 	if err := s.reconcileNetworking(ctx); err != nil {
-		return nil, fmt.Errorf("reconcile firewall: %w", err)
+		// Roll back so a failed firewall apply leaves no half-created network.
+		if rbErr := s.netStore.DeleteNetwork(ctx, netRec.ID); rbErr != nil {
+			log.Error("rollback network create failed", "network", netRec.ID, "err", rbErr)
+		}
+		if advertised {
+			if rbErr := s.vpn.WithdrawRoutes(ctx, []string{netRec.CIDR}); rbErr != nil {
+				log.Error("rollback vpn advertise failed", "network", netRec.ID, "cidr", netRec.CIDR, "err", rbErr)
+			}
+		}
+		return nil, fmt.Errorf("%w: reconcile firewall: %w", domain.ErrRuntimeFailed, err)
 	}
 
 	s.syncNetwork(ctx, netRec)
@@ -175,7 +188,10 @@ func (s *VMService) UpdateNetworkPolicy(ctx context.Context, ref string, params 
 		return nil, err
 	}
 
-	wasExposed := netRec.VPNExpose
+	prevIsolation := netRec.Isolation
+	prevVPNExpose := netRec.VPNExpose
+	prevRules := slices.Clone(netRec.FirewallRules)
+
 	if err := s.netStore.UpdateNetworkPolicy(ctx, netRec.ID, isolation, params.VPNExpose, rules); err != nil {
 		return nil, err
 	}
@@ -183,20 +199,40 @@ func (s *VMService) UpdateNetworkPolicy(ctx context.Context, ref string, params 
 	netRec.VPNExpose = params.VPNExpose
 	netRec.FirewallRules = rules
 
+	var advertised, withdrawn bool
 	if s.vpn != nil {
-		if !wasExposed && netRec.VPNExpose {
+		if !prevVPNExpose && netRec.VPNExpose {
 			if err := s.vpn.AdvertiseRoutes(ctx, []string{netRec.CIDR}); err != nil {
 				log.Warn("vpn advertise route failed", "network", netRec.ID, "cidr", netRec.CIDR, "err", err)
+			} else {
+				advertised = true
 			}
-		} else if wasExposed && !netRec.VPNExpose {
+		} else if prevVPNExpose && !netRec.VPNExpose {
 			if err := s.vpn.WithdrawRoutes(ctx, []string{netRec.CIDR}); err != nil {
 				log.Warn("vpn withdraw route failed", "network", netRec.ID, "cidr", netRec.CIDR, "err", err)
+			} else {
+				withdrawn = true
 			}
 		}
 	}
 
 	if err := s.reconcileNetworking(ctx); err != nil {
-		return nil, fmt.Errorf("reconcile firewall: %w", err)
+		// Restore the prior policy so the stored state matches the firewall
+		// that is still live.
+		if rbErr := s.netStore.UpdateNetworkPolicy(ctx, netRec.ID, prevIsolation, prevVPNExpose, prevRules); rbErr != nil {
+			log.Error("rollback network policy failed", "network", netRec.ID, "err", rbErr)
+		}
+		switch {
+		case advertised:
+			if rbErr := s.vpn.WithdrawRoutes(ctx, []string{netRec.CIDR}); rbErr != nil {
+				log.Error("rollback vpn advertise failed", "network", netRec.ID, "cidr", netRec.CIDR, "err", rbErr)
+			}
+		case withdrawn:
+			if rbErr := s.vpn.AdvertiseRoutes(ctx, []string{netRec.CIDR}); rbErr != nil {
+				log.Error("rollback vpn withdraw failed", "network", netRec.ID, "cidr", netRec.CIDR, "err", rbErr)
+			}
+		}
+		return nil, fmt.Errorf("%w: reconcile firewall: %w", domain.ErrRuntimeFailed, err)
 	}
 
 	s.syncNetwork(ctx, netRec)
