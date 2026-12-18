@@ -673,7 +673,13 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return err
 	}
 	defer unlock()
-	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+	return s.startVMLocked(ctx, vm.ID)
+}
+
+// startVMLocked is StartVM for VM id, whose lock the caller holds.
+func (s *VMService) startVMLocked(ctx context.Context, id string) error {
+	vm, err := s.store.Get(ctx, id)
+	if err != nil {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
@@ -909,11 +915,18 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		return err
 	}
 	defer unlock()
-	s.cancelRestart(vm.ID)
-	if err := s.overrideStop(ctx, vm.ID); err != nil {
+	return s.deleteVMLocked(ctx, vm.ID)
+}
+
+// deleteVMLocked is DeleteVM for VM id, whose lock the caller holds after
+// marking it as stopping (markStopping).
+func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
+	s.cancelRestart(id)
+	if err := s.overrideStop(ctx, id); err != nil {
 		return err
 	}
-	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+	vm, err := s.store.Get(ctx, id)
+	if err != nil {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
@@ -1695,6 +1708,16 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	if err != nil {
 		return err
 	}
+	// Nothing may start the VM while its container is replaced; a pending
+	// restart waits.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+		return err
+	}
 	if vm.State == domain.VMStateRunning {
 		return fmt.Errorf("VM must be stopped to attach drives: %w", domain.ErrInvalidState)
 	}
@@ -1775,9 +1798,25 @@ func (s *VMService) DetachDriveFromVM(ctx context.Context, driveRef, vmRef strin
 			return err
 		}
 	}
+	if _, ok := d.Attachment(vm.ID); !ok {
+		return nil // not attached to this VM, idempotent
+	}
+	// Nothing may start the VM while its container is replaced; a pending
+	// restart waits. Read both again under the lock.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+		return err
+	}
+	if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
+		return err
+	}
 	att, ok := d.Attachment(vm.ID)
 	if !ok {
-		return nil // not attached to this VM, idempotent
+		return nil // detached meanwhile, idempotent
 	}
 	if vm.State == domain.VMStateRunning {
 		return fmt.Errorf("VM must be stopped to detach drives: %w", domain.ErrInvalidState)
@@ -1918,6 +1957,16 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	if err != nil {
 		return err
 	}
+	// Nothing may start the VM while its container is replaced; a pending
+	// restart waits.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+		return err
+	}
 	if vm.State == domain.VMStateRunning {
 		return fmt.Errorf("VM must be stopped to attach devices: %w", domain.ErrInvalidState)
 	}
@@ -1975,6 +2024,26 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 	}
 	if err := s.checkNotRunsAs(ctx, vm); err != nil {
 		return err
+	}
+	// Nothing may start the VM while its container is replaced; a pending
+	// restart waits. Read both again under the lock.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+		return err
+	}
+	if d, err = s.deviceStore.GetDevice(ctx, d.ID); err != nil {
+		return err
+	}
+	if d.VMID != vm.ID {
+		// Detached, or moved to another VM, meanwhile.
+		if d.VMID == "" {
+			return nil
+		}
+		return fmt.Errorf("device %q was attached to VM %s meanwhile: %w", d.HostPath, d.VMID, domain.ErrDeviceAttached)
 	}
 	if vm.State == domain.VMStateRunning {
 		return fmt.Errorf("VM must be stopped to detach devices: %w", domain.ErrInvalidState)

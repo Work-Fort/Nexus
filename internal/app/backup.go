@@ -114,13 +114,25 @@ func (m *ExportManifest) Validate() error {
 // ExportVM writes a tar.zst archive of the stopped VM and its drives to w.
 // If includeDevices is true, device mappings are included in the manifest.
 func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices bool, w io.Writer) error {
-	return s.exportVM(ctx, ref, includeDevices, false, w)
+	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+	if err != nil {
+		return err
+	}
+	// Nothing may start the VM while it is read; a pending restart waits. The
+	// lock is per VM, so a long export holds up no other VM.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.exportVMLocked(ctx, vm.ID, includeDevices, false, w)
 }
 
-// exportVM is ExportVM. keepRunsAs writes the VM's runs_as into the archive,
-// for a migration, which must keep it.
-func (s *VMService) exportVM(ctx context.Context, ref string, includeDevices, keepRunsAs bool, w io.Writer) error {
-	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
+// exportVMLocked is ExportVM for VM id, whose lock the caller holds.
+// keepRunsAs writes the VM's runs_as into the archive, for a migration, which
+// must keep it.
+func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevices, keepRunsAs bool, w io.Writer) error {
+	vm, err := s.store.Get(ctx, id)
 	if err != nil {
 		return err
 	}

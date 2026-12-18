@@ -79,24 +79,45 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	}
 
 	if wasRunning {
+		// StopVM takes the VM's lock itself, and lets go of it during the
+		// grace period, so it runs before the lock is taken below.
 		if err := s.StopVM(ctx, vm.ID); err != nil {
 			return nil, fmt.Errorf("stop local VM before migration: %w", err)
 		}
 	}
 
+	// From here until the local copy is deleted or started again, nothing may
+	// start the VM. Unlike the other operations on a stopped VM, migrating
+	// cancels a pending restart: the VM is leaving this node.
+	unlock, err := s.lockVM(ctx, vm.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
+		return nil, err
+	}
+	if vm.Draining() {
+		return nil, fmt.Errorf("VM %s is draining and can be migrated once it has stopped: %w", vm.Name, domain.ErrInvalidState)
+	}
+	if vm.State == domain.VMStateRunning {
+		return nil, fmt.Errorf("VM %s was started while it was being migrated: %w", vm.Name, domain.ErrInvalidState)
+	}
+	s.cancelRestart(vm.ID)
+
 	restoreOnError := func() {
 		if !wasRunning {
 			return
 		}
-		rCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if rErr := s.StartVM(rCtx, vm.ID); rErr != nil {
+		if rErr := s.startVMLocked(rCtx, vm.ID); rErr != nil {
 			log.Warn("failed to restart local VM after failed migration", "id", vm.ID, "name", vm.Name, "err", rErr)
 		}
 	}
 
 	var archive bytes.Buffer
-	if err := s.exportVM(ctx, vm.ID, false, true, &archive); err != nil {
+	if err := s.exportVMLocked(ctx, vm.ID, false, true, &archive); err != nil {
 		restoreOnError()
 		return nil, fmt.Errorf("export VM for migration: %w", err)
 	}
@@ -140,7 +161,10 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 		res.NewID = importResp.VM.ID
 	}
 
-	if err := s.DeleteVM(ctx, vm.ID); err != nil {
+	done := s.markStopping(vm.ID)
+	err = s.deleteVMLocked(ctx, vm.ID)
+	done()
+	if err != nil {
 		log.Warn("migrated VM succeeded on destination, local cleanup incomplete", "id", vm.ID, "dest", chosenBase, "err", err)
 	}
 	log.Info("migrated VM", "id", vm.ID, "name", vm.Name, "from", fromNode, "to", chosenBase, "new_id", res.NewID, "started", wantStart)
