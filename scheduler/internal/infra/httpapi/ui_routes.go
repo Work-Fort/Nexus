@@ -24,6 +24,8 @@ func uiManifest(version, uiHash, status string) *commonv1.ServiceManifest {
 		Display: "menu",
 		WsPaths: []string{"/v1/vms/{id}/console"},
 		Status:  proto.String(status),
+		// commands_path: the declarative slash-command manifest (see commands.go).
+		CommandsPath: proto.String(CommandsPath),
 	}
 	if version != "" {
 		m.Version = proto.String(version)

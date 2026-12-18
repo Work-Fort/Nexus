@@ -198,7 +198,8 @@ func TestUIHealthVersionAndHash(t *testing.T) {
 	}
 	if manifest.GetName() != "nexus" || manifest.GetLabel() != "Nexus" || manifest.GetRoute() != "/nexus" || manifest.GetDisplay() != "menu" ||
 		len(manifest.GetWsPaths()) != 1 || manifest.GetWsPaths()[0] != "/v1/vms/{id}/console" ||
-		manifest.GetVersion() != "v0.30.6" || manifest.GetUiHash() != wantHash || manifest.GetStatus() != "ok" {
+		manifest.GetVersion() != "v0.30.6" || manifest.GetUiHash() != wantHash || manifest.GetStatus() != "ok" ||
+		manifest.GetCommandsPath() != "/v1/commands" || !strings.Contains(body, `"commands_path":"/v1/commands"`) {
 		t.Fatalf("unexpected /ui/health manifest: %v (want ui_hash=%q)", &manifest, wantHash)
 	}
 	if again, err := wire.Marshal(&manifest); err != nil || string(again) != strings.TrimSpace(body) {
@@ -221,7 +222,7 @@ func TestUIHealthVersionAndHash(t *testing.T) {
 	}
 	var unbuilt commonv1.ServiceManifest
 	if err := wire.Unmarshal([]byte(uBody), &unbuilt); err != nil || unbuilt.GetVersion() != "v0.30.6" || unbuilt.UiHash != nil ||
-		unbuilt.GetStatus() != "unavailable" || strings.Contains(uBody, `"ui_hash"`) {
+		unbuilt.GetStatus() != "unavailable" || strings.Contains(uBody, `"ui_hash"`) || unbuilt.GetCommandsPath() != "/v1/commands" {
 		t.Fatalf("unexpected unbuilt /ui/health body: %s (%v)", uBody, err)
 	}
 
