@@ -19,7 +19,17 @@ import (
 )
 
 // archive builds an export archive whose drives carry streamLen bytes each.
+// A VM without cores gets 1, which the test policies cap.
 func archive(t *testing.T, m app.ExportManifest, streamLen int) *bytes.Reader {
+	t.Helper()
+	if m.VM.Cores == 0 {
+		m.VM.Cores = 1
+	}
+	return rawArchive(t, m, streamLen)
+}
+
+// rawArchive is archive with the manifest's cores and memory as given.
+func rawArchive(t *testing.T, m app.ExportManifest, streamLen int) *bytes.Reader {
 	t.Helper()
 	m.Version = 1
 	if m.VM.Name == "" {
@@ -304,7 +314,7 @@ func TestCreateDriveRejectsSizePastInt64(t *testing.T) {
 // quota check and its store write.
 func TestQuotaCountsInFlightImportCloneExpand(t *testing.T) {
 	createVM := func(t *testing.T, e quotaEnv) error {
-		_, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "other"})
+		_, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "other", Cores: 1})
 		return err
 	}
 	createDrive := func(size string) func(*testing.T, quotaEnv) error {
