@@ -564,7 +564,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv,
 		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Away: awayCtrl, Router: router,
-		RDMAMon: rdmaMon, RDMAGang: rdmaGang, Checkouts: checkouts, OCI: ociClient,
+		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
 		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
@@ -704,6 +704,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 	if linkMon != nil {
 		go linkMon.Run(runnerCtx)
+	}
+	if runLinkHealthGossip(cfg, rdmaMon) {
+		// probe RDMA ports, publish them through gossip and exchange gossip with the peers, so
+		// placement sees links of undocked machines go down and come back
+		go svc.RunLinkHealthGossip(runnerCtx)
 	}
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); close(runnerDone) }()
@@ -1201,6 +1206,24 @@ func initInteractive(cfg *config.Config) *interactive.AwayController {
 		DesktopCgroup: ic.DesktopCgroup,
 		SlicePath:     ic.SlicePath,
 	}
+}
+
+// linkHealthInterval is rdma.link_health_interval_s (0: the service default).
+func linkHealthInterval(cfg *config.Config) time.Duration {
+	if cfg.RDMA == nil || cfg.RDMA.LinkHealthIntervalS <= 0 {
+		return 0
+	}
+	return time.Duration(cfg.RDMA.LinkHealthIntervalS) * time.Second
+}
+
+// runLinkHealthGossip says whether this node runs the link-health loop: when it probes its own
+// RDMA ports, or when it has peers to gossip with (the link graph may live in the database
+// rather than in cluster.links, so its absence from the file does not rule the loop out).
+func runLinkHealthGossip(cfg *config.Config, rdmaMon rootdomain.RDMAMonitor) bool {
+	if rdmaMon != nil {
+		return true
+	}
+	return len(cfg.Peers.List) > 0 || len(cfg.EffectiveConsensusPeers()) > 0
 }
 
 func initRDMA(cfg *config.Config, inv rootdomain.InventoryProvider, router *rootdomain.RuntimeRouter) (rootdomain.RDMAMonitor, *service.RDMAGangCoordinator) {

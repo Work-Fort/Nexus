@@ -549,7 +549,7 @@ func (s *Service) clusterState(ctx context.Context) *domain.ClusterState {
 			st.Unplaced = append(st.Unplaced, entry(j))
 		}
 	}
-	for _, p := range h.set.Links {
+	for _, p := range s.EffectiveLinks(h.set.Links) {
 		total := domain.PairRateOf(p)
 		p.Total = &total
 		st.Links = append(st.Links, p)

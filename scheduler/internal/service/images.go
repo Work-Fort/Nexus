@@ -112,7 +112,7 @@ func (s *Service) ResolvePeerImageURL(ctx context.Context, peerName, linkName st
 	if err != nil {
 		return "", fmt.Errorf("invalid peer URL for %s: %w", peerName, err)
 	}
-	pairs := s.activeClusterLinks(ctx)
+	pairs := s.EffectiveLinks(s.activeClusterLinks(ctx))
 	self := s.cfg.MachineName
 	if self == "" || len(pairs) == 0 {
 		if linkName != "" {

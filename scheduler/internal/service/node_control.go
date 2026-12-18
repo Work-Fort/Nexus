@@ -47,8 +47,12 @@ type NodeStatusSnapshot struct {
 	RecentEvictions []rootdomain.MigratedWorkload `json:"recent_evictions,omitempty"`
 	RDMAPorts       []rootdomain.RDMAPortInfo     `json:"rdma_ports,omitempty"`
 	ActiveGangs     []string                      `json:"active_gangs,omitempty"`
-	BuildGroups     []GroupSummary                `json:"build_groups,omitempty"`
-	Gossip          consensus.GossipSnapshot      `json:"gossip"`
+	// ClusterLinks: the configured link graph with live RDMA health overlaid (configured and
+	// effective health per link); RDMAObservations: every node's last published RDMA ports.
+	ClusterLinks     []domain.ClusterPair                  `json:"cluster_links,omitempty"`
+	RDMAObservations map[string]domain.NodeRDMAObservation `json:"rdma_observations,omitempty"`
+	BuildGroups      []GroupSummary                        `json:"build_groups,omitempty"`
+	Gossip           consensus.GossipSnapshot              `json:"gossip"`
 }
 
 // DrainPlan describes the result of cordoning and planning drainage for a node.
@@ -82,38 +86,40 @@ type EvacuationResult struct {
 // NodeControl holds Phase 6.2 live governance, consensus, workstation, RDMA, and build-group
 // state wired on Service.
 type NodeControl struct {
-	mu              sync.RWMutex
-	nodeName        string
-	ephemeral       bool
-	cordoned        bool
-	autoCordoned    bool
-	taints          []domain.Taint
-	awayStatus      *interactive.AwayStatus
-	agedAfter       time.Duration
-	raft            *consensus.RaftNode
-	gossip          *consensus.ObservationalStore
-	vip             *consensus.VIPManager
-	away            *interactive.AwayController
-	router          *rootdomain.RuntimeRouter
-	rdmaMon         rootdomain.RDMAMonitor
-	rdmaGang        *RDMAGangCoordinator
-	checkouts       *SharedCheckoutManager
-	oci             *artifacts.OCIArtifactClient
-	nfsmgr          *storage.NFSManager
-	nfsSpecs        []rootdomain.NFSMountSpec
-	evictor         rootdomain.WorkloadEvictor
-	peerPool        *transport.EndpointPool
-	linkMon         *transport.LinkMonitor
-	peerStatus      PeerStatusReader
-	peerEphemeral   map[string]bool
-	peerNames       []string
-	recentEvictions []rootdomain.MigratedWorkload
-	bundles         *bundles.Store
-	logReader       LogReader
-	serviceUnit     string
-	diagPaths       []struct{ name, path string }
-	activeGangs     map[string]*ActiveRDMAGang
-	buildGroups     map[string]*JobGroupTracker
+	mu           sync.RWMutex
+	nodeName     string
+	ephemeral    bool
+	cordoned     bool
+	autoCordoned bool
+	taints       []domain.Taint
+	awayStatus   *interactive.AwayStatus
+	agedAfter    time.Duration
+	raft         *consensus.RaftNode
+	gossip       *consensus.ObservationalStore
+	vip          *consensus.VIPManager
+	away         *interactive.AwayController
+	router       *rootdomain.RuntimeRouter
+	rdmaMon      rootdomain.RDMAMonitor
+	rdmaGang     *RDMAGangCoordinator
+	// linkHealthInterval: see Deps.LinkHealthInterval.
+	linkHealthInterval time.Duration
+	checkouts          *SharedCheckoutManager
+	oci                *artifacts.OCIArtifactClient
+	nfsmgr             *storage.NFSManager
+	nfsSpecs           []rootdomain.NFSMountSpec
+	evictor            rootdomain.WorkloadEvictor
+	peerPool           *transport.EndpointPool
+	linkMon            *transport.LinkMonitor
+	peerStatus         PeerStatusReader
+	peerEphemeral      map[string]bool
+	peerNames          []string
+	recentEvictions    []rootdomain.MigratedWorkload
+	bundles            *bundles.Store
+	logReader          LogReader
+	serviceUnit        string
+	diagPaths          []struct{ name, path string }
+	activeGangs        map[string]*ActiveRDMAGang
+	buildGroups        map[string]*JobGroupTracker
 }
 
 func newNodeControl(cfg Config, d Deps) *NodeControl {
@@ -144,33 +150,34 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		}
 	}
 	return &NodeControl{
-		nodeName:      name,
-		ephemeral:     d.Ephemeral,
-		taints:        append([]domain.Taint(nil), d.InitialTaints...),
-		agedAfter:     aged,
-		raft:          d.Raft,
-		gossip:        gossip,
-		vip:           d.VIP,
-		away:          d.Away,
-		router:        d.Router,
-		rdmaMon:       d.RDMAMon,
-		rdmaGang:      d.RDMAGang,
-		checkouts:     d.Checkouts,
-		oci:           d.OCI,
-		nfsmgr:        d.NFSMgr,
-		nfsSpecs:      append([]rootdomain.NFSMountSpec(nil), d.NFSSpecs...),
-		evictor:       d.Evictor,
-		peerPool:      d.PeerPool,
-		linkMon:       d.LinkMonitor,
-		peerStatus:    d.PeerStatusReader,
-		peerEphemeral: peerEphem,
-		peerNames:     peerNames,
-		bundles:       d.Bundles,
-		logReader:     d.LogReader,
-		serviceUnit:   cfg.ServerUnit,
-		diagPaths:     diagPaths,
-		activeGangs:   make(map[string]*ActiveRDMAGang),
-		buildGroups:   make(map[string]*JobGroupTracker),
+		nodeName:           name,
+		ephemeral:          d.Ephemeral,
+		taints:             append([]domain.Taint(nil), d.InitialTaints...),
+		agedAfter:          aged,
+		raft:               d.Raft,
+		gossip:             gossip,
+		vip:                d.VIP,
+		away:               d.Away,
+		router:             d.Router,
+		rdmaMon:            d.RDMAMon,
+		rdmaGang:           d.RDMAGang,
+		linkHealthInterval: d.LinkHealthInterval,
+		checkouts:          d.Checkouts,
+		oci:                d.OCI,
+		nfsmgr:             d.NFSMgr,
+		nfsSpecs:           append([]rootdomain.NFSMountSpec(nil), d.NFSSpecs...),
+		evictor:            d.Evictor,
+		peerPool:           d.PeerPool,
+		linkMon:            d.LinkMonitor,
+		peerStatus:         d.PeerStatusReader,
+		peerEphemeral:      peerEphem,
+		peerNames:          peerNames,
+		bundles:            d.Bundles,
+		logReader:          d.LogReader,
+		serviceUnit:        cfg.ServerUnit,
+		diagPaths:          diagPaths,
+		activeGangs:        make(map[string]*ActiveRDMAGang),
+		buildGroups:        make(map[string]*JobGroupTracker),
 	}
 }
 
@@ -275,16 +282,18 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	}
 
 	return NodeStatusSnapshot{
-		Name:            name,
-		Schedule:        sched,
-		Away:            awayCopy,
-		Consensus:       cons,
-		Link:            linkStatus,
-		RecentEvictions: recentEvicts,
-		RDMAPorts:       ports,
-		ActiveGangs:     gangIDs,
-		BuildGroups:     groups,
-		Gossip:          gossip.Snapshot(),
+		Name:             name,
+		Schedule:         sched,
+		Away:             awayCopy,
+		Consensus:        cons,
+		Link:             linkStatus,
+		RecentEvictions:  recentEvicts,
+		RDMAPorts:        ports,
+		ActiveGangs:      gangIDs,
+		BuildGroups:      groups,
+		Gossip:           gossip.Snapshot(),
+		ClusterLinks:     s.EffectiveClusterLinks(ctx),
+		RDMAObservations: rdmaObservations(gossip),
 	}
 }
 
@@ -545,6 +554,10 @@ func (s *Service) StartRDMAGang(ctx context.Context, spec domain.RDMAGangSpec, i
 	nc := s.nodeCtrl
 	if nc.rdmaGang == nil {
 		return nil, fmt.Errorf("rdma gang coordinator is not enabled: %w", rootdomain.ErrValidation)
+	}
+	spec, err := s.resolveGangTransport(ctx, spec)
+	if err != nil {
+		return nil, err
 	}
 	active, err := nc.rdmaGang.StartGang(ctx, spec, invByMachine)
 	if err != nil {

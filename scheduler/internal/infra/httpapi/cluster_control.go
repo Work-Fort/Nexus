@@ -59,6 +59,7 @@ func RegisterClusterControlWithTransport(
 	mux.Handle("POST /v1/cluster/sync", LeaderForward(http.HandlerFunc(cc.syncState), raftNode, peerTransport))
 	mux.HandleFunc("POST /v1/cluster/schedule-preview", cc.schedulePreview)
 	mux.HandleFunc("GET /v1/rdma/ports", cc.rdmaPorts)
+	mux.HandleFunc("GET /v1/cluster/links", cc.clusterLinks)
 	mux.HandleFunc("POST /v1/rdma/gangs", cc.startGang)
 	mux.HandleFunc("DELETE /v1/rdma/gangs/{id}", cc.stopGang)
 	mux.HandleFunc("POST /v1/build-groups/plan", cc.planBuildGroup)
@@ -284,6 +285,15 @@ func (a *clusterControlAPI) rdmaPorts(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(rw, http.StatusOK, map[string]any{"ports": ports})
+}
+
+// clusterLinks answers the configured link graph with live RDMA health overlaid, and every
+// node's last published RDMA port observation.
+func (a *clusterControlAPI) clusterLinks(rw http.ResponseWriter, r *http.Request) {
+	writeJSON(rw, http.StatusOK, map[string]any{
+		"links":        a.svc.EffectiveClusterLinks(r.Context()),
+		"observations": a.svc.RDMAObservations(),
+	})
 }
 
 func (a *clusterControlAPI) startGang(rw http.ResponseWriter, r *http.Request) {

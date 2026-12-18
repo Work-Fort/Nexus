@@ -1938,6 +1938,21 @@ cluster:
   `nexus list --cluster` and the job's lines carry the reason and each worker's link, and MCP
   `queue_status` has `cluster.links` (with each pair's `total`) and the hold's `reason` and
   `waiting`.
+- **Live RDMA link health.** Every node with `rdma.enabled` probes its own RDMA ports every
+  `rdma.link_health_interval_s` (default 15; `ibv_devinfo` only: no debugfs reads, no module
+  changes), publishes them through gossip, and exchanges gossip with its `peers.list`. The head
+  overlays these observations onto the configured graph without rewriting it: a link whose
+  `rdma_node_guids` / `rdma_pci_addrs` port is missing or not `PORT_ACTIVE` on either end, or
+  whose node's last report is older than four intervals (an undocked machine), counts as `down`,
+  and becomes `healthy` again once both ends report it active. A link the configuration marks
+  `down` stays down; a degraded one stays degraded. Each link shows `configured_health`,
+  `health_source` (`config` or `live`) and `health_detail`; see them on `GET /v1/cluster/links`
+  and in `cluster_links` / `rdma_observations` of `GET /v1/node/status`.
+- **RDMA-coupled work.** A cluster job with `device_classes: ["rdma"]` is placed and routed on
+  RDMA links only: a member reachable over LAN or TCP only is never chosen, and a worker is never
+  reached at a non-RDMA address. An RDMA gang (`POST /v1/rdma/gangs`) whose ranks leave out
+  `link_address` and `rdma_pci_addr` / `rdma_node_guid` gets them from the best healthy RDMA
+  link (each rank's link to rank 0; rank 0's to rank 1); fields given explicitly are kept.
 
 ## GPU clocks
 
