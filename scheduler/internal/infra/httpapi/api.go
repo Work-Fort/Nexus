@@ -35,6 +35,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	registerUsageRoutes(api, svc)
 	registerOutputRoutes(api, svc)
 	registerArtifactRoutes(api, svc)
+	registerCommandRoutes(mux, svc)
 	return api
 }
 
