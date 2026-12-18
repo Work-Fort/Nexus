@@ -353,6 +353,13 @@ func (s *StreamReader) check(cmd uint16, attrs map[uint16][]byte) error {
 		if cmd != sendCmdSubvol && s.throughSymlink(p) {
 			return s.rejectf("path %q goes through a symlink", v)
 		}
+		// A trailing "/" or "/." forces the kernel to resolve the last
+		// component, so even lchown, lsetxattr and utimensat with
+		// AT_SYMLINK_NOFOLLOW would follow a symlink there; path.Clean
+		// strips both, so check the raw value.
+		if cmd != sendCmdSubvol && (strings.HasSuffix(string(v), "/") || strings.HasSuffix(string(v), "/.")) && s.isSymlink(p) {
+			return s.rejectf("path %q dereferences symlink %q", v, p)
+		}
 		paths[a] = p
 	}
 	if followsSymlink[cmd] {

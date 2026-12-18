@@ -303,6 +303,14 @@ func TestStreamReaderSymlinks(t *testing.T) {
 		"hardlink survives unlink":  base().link("l", "esc").cmd(sendCmdUnlink, attr{sendAttrPath, []byte("esc")}).write("l", 1),
 		"symlink over symlink path": base().symlink("esc/x", "y"),
 	}
+	// A trailing "/" or "/." makes even lchown, lsetxattr, lremovexattr and
+	// utimensat(AT_SYMLINK_NOFOLLOW) follow the symlink.
+	for _, p := range []string{"esc/", "esc/.", "esc/./", "./esc/"} {
+		reject["chown "+p] = base().cmd(19, attr{sendAttrPath, []byte(p)}, attr{6, u64(0)}, attr{7, u64(0)})
+		reject["set_xattr "+p] = base().cmd(13, attr{sendAttrPath, []byte(p)}, attr{13, []byte("user.a")}, attr{14, []byte("b")})
+		reject["remove_xattr "+p] = base().cmd(14, attr{sendAttrPath, []byte(p)}, attr{13, []byte("user.a")})
+		reject["utimes "+p] = base().cmd(20, attr{sendAttrPath, []byte(p)})
+	}
 	for name, b := range reject {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := drain(t, b.end().bytes(), 0); !errors.Is(err, ErrStreamRejected) {
@@ -323,7 +331,10 @@ func TestStreamReaderSymlinks(t *testing.T) {
 		"renamed away":       base().rename("esc", "o1").cmd(sendCmdMkdir, attr{sendAttrPath, []byte("esc")}).write("esc/f", 1),
 		"replaced by rename": base().cmd(sendCmdMkdir, attr{sendAttrPath, []byte("d")}).rename("d", "esc").write("esc/f", 1),
 		"similar prefix":     base().cmd(sendCmdMkdir, attr{sendAttrPath, []byte("escape")}).write("escape/f", 1),
-		"root metadata":      base().cmd(20, attr{sendAttrPath, []byte("")}).cmd(18, attr{sendAttrPath, []byte(".")}, attr{5, u64(0o755)}),
+		"dir trailing slash": base().cmd(sendCmdMkdir, attr{sendAttrPath, []byte("d")}).
+			cmd(19, attr{sendAttrPath, []byte("d/")}, attr{6, u64(0)}, attr{7, u64(0)}).
+			cmd(20, attr{sendAttrPath, []byte("d/.")}),
+		"root metadata": base().cmd(20, attr{sendAttrPath, []byte("")}).cmd(18, attr{sendAttrPath, []byte(".")}, attr{5, u64(0o755)}),
 	}
 	for name, b := range accept {
 		t.Run(name, func(t *testing.T) {
