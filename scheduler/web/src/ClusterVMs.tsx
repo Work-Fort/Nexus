@@ -1,4 +1,4 @@
-import { For, Show, Loading, createSignal, lazy, onSettled } from "solid-js";
+import { For, Show, Loading, createEffect, createMemo, createSignal, lazy, onSettled } from "solid-js";
 import {
   ApiError,
   api,
@@ -13,7 +13,7 @@ import {
   type VirtualNetworkItem,
 } from "./api";
 import { markSaved } from "./busy";
-import { readOnly } from "./store";
+import { navigate, readOnly } from "./store";
 import { Empty, Icons, PageHead, Panel, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 
@@ -40,8 +40,17 @@ function formatGiB(bytes: number): string {
 // a console is opened, not before the queue can be painted.
 const VMConsoleModal = lazy(() => import("./VMConsoleModal"), { export: "VMConsoleModal" });
 
-export function ClusterVMs() {
+export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [activeTab, setActiveTab] = createSignal("cluster");
+  // A deep link picks the tab when the route changes (on mount too); clicks on the tabs are left
+  // alone until the route changes again.
+  createEffect(
+    () => props.route ?? "",
+    (r) => {
+      if (r === "#/vms" || r.startsWith("#/vms/")) setActiveTab("vms");
+      else if (r === "#/cluster") setActiveTab("cluster");
+    },
+  );
   const [node, setNode] = createSignal<NodeStatusSnapshot | null>(null);
   const [consensus, setConsensus] = createSignal<ConsensusStatus | null>(null);
   const [clusterState, setClusterState] = createSignal<ClusterStateSnapshot | null>(null);
@@ -221,6 +230,31 @@ export function ClusterVMs() {
     return networks().find((n) => n.id === id)?.name || id;
   };
   const snapVM = () => (vms() ?? []).find((v) => v.id === snapVMID());
+
+  // The VM a #/vms/<id> link points at: by id, or by name when no id matches.
+  const focusID = () => props.focusVMID ?? "";
+  const focusedVM = createMemo(() => {
+    const want = focusID();
+    if (!want) return undefined;
+    const list = vms() ?? [];
+    return list.find((v) => v.id === want) ?? list.find((v) => v.name === want);
+  });
+  const vmNotFound = () => focusID() !== "" && vms() !== null && !vmsDisabled() && !focusedVM();
+  // Scroll the focused row into view once per focus target, when its tab is shown.
+  let vmRows: HTMLTableSectionElement | undefined;
+  let scrolledTo = "";
+  createEffect(
+    () => [focusID(), focusedVM()?.id ?? "", activeTab()] as const,
+    ([want, id, tab]) => {
+      if (!want) scrolledTo = "";
+      if (!want || !id || tab !== "vms" || scrolledTo === want) return;
+      scrolledTo = want;
+      requestAnimationFrame(() => {
+        const row = vmRows?.querySelector<HTMLElement>(`tr[data-vm-id="${CSS.escape(id)}"]`);
+        row?.scrollIntoView({ block: "nearest" });
+      });
+    },
+  );
 
   return (
     <>
@@ -583,6 +617,22 @@ export function ClusterVMs() {
                 </form>
               </Show>
 
+              <Show when={vmNotFound()}>
+                <void-alert color="info" data-card="vm-not-found">
+                  <void-alert-description>
+                    <span class="ls-row">
+                      <span>
+                        No microVM <span class="ls-mono">{focusID()}</span> on this node: it may have been deleted or live on another machine.
+                      </span>
+                      <span class="ls-grow" />
+                      <void-button size="sm" data-action="clear-vm-focus" ref={listen("void-click", () => navigate("#/vms"))}>
+                        Show all VMs
+                      </void-button>
+                    </span>
+                  </void-alert-description>
+                </void-alert>
+              </Show>
+
               <Show
                 when={!vmsDisabled()}
                 fallback={
@@ -608,10 +658,10 @@ export function ClusterVMs() {
                           <th class="ls-write">Actions</th>
                         </tr>
                       </thead>
-                      <tbody>
+                      <tbody ref={(el) => (vmRows = el)}>
                         <For each={vms() ?? []}>
                           {(vm) => (
-                            <tr>
+                            <tr data-vm-id={vm.id} data-focused={focusedVM()?.id === vm.id ? "true" : undefined}>
                               <td class="ls-mono">{vm.name}</td>
                               <td class="ls-mono ls-small">{vm.node_id || "local"}</td>
                               <td class="ls-mono ls-small">{netNameByID(vm.network_id)}</td>

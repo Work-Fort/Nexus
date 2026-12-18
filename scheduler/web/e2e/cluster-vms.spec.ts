@@ -248,3 +248,116 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
     await srv.close();
   }
 });
+
+test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and focus a row", async ({ browser }) => {
+  mkdirSync(shotsDir, { recursive: true });
+  const srv = await startMockServer({ away: false, cordoned: false });
+  const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
+  const clusterLink = 'a[data-action="cluster"]';
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const page = await ctx.newPage();
+
+    // 1. mount(el, { route }) with Scope's canonical VM routes.
+    await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms")}`);
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator(clusterLink)).toHaveAttribute("aria-current", "page");
+    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect(page.locator('tr[data-vm-id="vm-01"]')).toBeVisible();
+    await expect(page.locator('tr[data-focused="true"]')).toHaveCount(0);
+
+    await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms/vm-02")}`);
+    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect(page.locator('tr[data-vm-id="vm-02"]')).toHaveAttribute("data-focused", "true");
+    await expect(page.locator('tr[data-focused="true"]')).toHaveCount(1);
+
+    await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/forts/default/nexus/vms/vm-01")}`);
+    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+
+    // trailing slash: /nexus/vms/ is the list, /nexus/jobs/ the queue.
+    await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms/")}`);
+    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect(page.locator('tr[data-focused="true"]')).toHaveCount(0);
+    await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/jobs/")}`);
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("primary-node");
+
+    // 2. workfort:deep-link while Cluster & VMs is already mounted.
+    const deepLink = (detail: unknown) =>
+      page.evaluate((d) => window.dispatchEvent(new CustomEvent("workfort:deep-link", { detail: d })), detail);
+    await deepLink({ serviceRoute: "#/cluster" });
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect.poll(() => activeTab(page)).toBe("cluster");
+    await deepLink({ serviceRoute: "/vms/vm-01" });
+    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+    await deepLink("/nexus#/vms/vm-02");
+    await expect(page.locator('tr[data-vm-id="vm-02"]')).toHaveAttribute("data-focused", "true");
+    await expect(page.locator('tr[data-vm-id="vm-01"]')).not.toHaveAttribute("data-focused", /.*/);
+    // by name when no id matches
+    await deepLink({ serviceRoute: "/vms/ci-runner-alpha" });
+    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+    await deepLink({ serviceRoute: "/cluster" });
+    await expect.poll(() => activeTab(page)).toBe("cluster");
+    // manual tab clicks still work and stay put until the route changes
+    await page.locator('void-tabs-trigger[value="drives"]').click();
+    await expect.poll(() => activeTab(page)).toBe("drives");
+    await page.waitForTimeout(300);
+    await expect.poll(() => activeTab(page)).toBe("drives");
+    await page.locator('void-tabs-trigger[value="vms"]').click();
+    await expect.poll(() => activeTab(page)).toBe("vms");
+    await deepLink({ serviceRoute: "/vms/vm-02" });
+    await expect(page.locator('tr[data-vm-id="vm-02"]')).toHaveAttribute("data-focused", "true");
+    await page.locator('void-tabs-trigger[value="nfs"]').click();
+    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await page.waitForTimeout(300);
+    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await ctx.close();
+
+    // 3. Standalone hash routes, focused-row screenshots, and a VM that is not there.
+    for (const theme of ["light", "dark"] as const) {
+      for (const vp of [
+        { name: "1440", width: 1440, height: 900 },
+        { name: "390", width: 390, height: 844 },
+      ]) {
+        const c = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
+        const p = await c.newPage();
+        await p.addInitScript((chosenTheme) => {
+          document.documentElement.setAttribute("data-theme", chosenTheme);
+          try {
+            localStorage.setItem("nexus-theme", chosenTheme);
+          } catch {
+            /* ignore */
+          }
+        }, theme);
+        await p.goto(`${srv.url}/ui/#/vms/vm-01`);
+        await expect(p.locator(clusterLink)).toHaveAttribute("aria-current", "page");
+        await expect.poll(() => activeTab(p)).toBe("vms");
+        await expect(p.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+        await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
+        await p.waitForTimeout(300);
+        await p.screenshot({ path: join(shotsDir, `vms-focused-${vp.name}-${theme}.png`), fullPage: true });
+        expect(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        await c.close();
+      }
+    }
+
+    const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    const p = await c.newPage();
+    await p.goto(`${srv.url}/ui/#/vms`);
+    await expect.poll(() => activeTab(p)).toBe("vms");
+    await expect(p.locator('tr[data-focused="true"]')).toHaveCount(0);
+    await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
+    await p.goto(`${srv.url}/ui/#/vms/no-such-vm`);
+    await expect(p.locator('[data-card="vm-not-found"]')).toContainText("no-such-vm");
+    await expect(p.locator('tr[data-focused="true"]')).toHaveCount(0);
+    await p.screenshot({ path: join(shotsDir, `vms-not-found-1440-light.png`), fullPage: true });
+    await p.locator('[data-action="clear-vm-focus"]').click();
+    await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
+    await expect.poll(() => p.evaluate(() => location.hash)).toBe("#/vms");
+    await expect.poll(() => activeTab(p)).toBe("vms");
+    await c.close();
+  } finally {
+    await srv.close();
+  }
+});

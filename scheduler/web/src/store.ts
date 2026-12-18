@@ -91,7 +91,8 @@ function extractSubRoute(raw: string): string {
 }
 
 // normalizeDeepLinkRoute maps Scope's mount options.route or workfort:deep-link event detail
-// (e.g. "/nexus", "/nexus#/jobs", "/nexus/cluster", "#/job/<id>") to a Nexus hash route.
+// (e.g. "/nexus", "/nexus#/jobs", "/nexus/cluster", "/nexus/vms/<id>", "#/job/<id>") to a Nexus hash route.
+// Trailing slashes are dropped, so "/nexus/vms/" is "#/vms" and "/nexus/jobs/" is "#/".
 export function normalizeDeepLinkRoute(input?: DeepLinkDetail | string): string {
   if (!input) return "#/";
   let candidate = "";
@@ -102,9 +103,10 @@ export function normalizeDeepLinkRoute(input?: DeepLinkDetail | string): string 
   }
   const clean = candidate.replace(/^#+/, "");
   const sub = clean === "" || clean === "/" ? "" : clean.startsWith("/") ? clean : `/${clean}`;
-  if (sub === "" || sub === "/jobs" || sub === "/queue") return "#/";
-  if (sub.startsWith("/jobs/")) return `#/job/${sub.slice("/jobs/".length)}`;
-  return `#${sub}`;
+  const trimmed = sub.length > 1 ? sub.replace(/\/+$/, "") : sub;
+  if (trimmed === "" || trimmed === "/jobs" || trimmed === "/queue") return "#/";
+  if (trimmed.startsWith("/jobs/")) return `#/job/${trimmed.slice("/jobs/".length)}`;
+  return `#${trimmed}`;
 }
 
 export function navigate(hash: string) {
