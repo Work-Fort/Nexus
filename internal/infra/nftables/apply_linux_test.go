@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: Apache-2.0
+//go:build linux
+
+package nftables
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/nftables"
+	"github.com/mdlayher/netlink"
+	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+func TestSocketBufferSizes(t *testing.T) {
+	cases := []struct {
+		name    string
+		msgs    int
+		wantRcv int
+		wantSnd int
+	}{
+		{"zero uses floors", 0, minRcvBuf, minSndBuf},
+		{"negative uses floors", -5, minRcvBuf, minSndBuf},
+		{"small batch uses floors", 140, minRcvBuf, minSndBuf},
+		{"scales above floor", 1000, 1000 * rcvBufPerMessage, 1000 * sndBufPerMessage},
+		{"caps receive and send", 100000, maxRcvBuf, maxSndBuf},
+		{"huge count does not overflow", int(^uint(0) >> 1), maxRcvBuf, maxSndBuf},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rcv, snd := socketBufferSizes(tc.msgs)
+			if rcv != tc.wantRcv || snd != tc.wantSnd {
+				t.Fatalf("socketBufferSizes(%d) = (%d, %d), want (%d, %d)", tc.msgs, rcv, snd, tc.wantRcv, tc.wantSnd)
+			}
+		})
+	}
+	if minRcvBuf != 4<<20 || maxRcvBuf != 64<<20 || rcvBufPerMessage != 8<<10 {
+		t.Fatal("receive buffer constants drifted from spec")
+	}
+	if minSndBuf != 1<<20 || maxSndBuf != 16<<20 || sndBufPerMessage != 2<<10 {
+		t.Fatal("send buffer constants drifted from spec")
+	}
+}
+
+// recorder captures every netlink batch sent through an nltest socket.
+type recorder struct {
+	mu      sync.Mutex
+	batches [][]netlink.Message
+}
+
+func (r *recorder) dial() nftables.ConnOption {
+	return nftables.WithTestDial(func(req []netlink.Message) ([]netlink.Message, error) {
+		if len(req) == 0 {
+			return nil, nil
+		}
+		r.mu.Lock()
+		r.batches = append(r.batches, append([]netlink.Message(nil), req...))
+		r.mu.Unlock()
+		// Table listing (dump): report no tables.
+		if req[0].Header.Flags&netlink.Dump == netlink.Dump {
+			return nil, nil
+		}
+		return req, nil
+	})
+}
+
+func nftMsgType(m netlink.Message) (uint16, bool) {
+	t := uint16(m.Header.Type)
+	if t>>8 != unix.NFNL_SUBSYS_NFTABLES {
+		return 0, false
+	}
+	return t & 0xff, true
+}
+
+// batchKinds returns the nftables message kinds of a batch, excluding the
+// batch begin/end markers.
+func batchKinds(t *testing.T, batch []netlink.Message) []uint16 {
+	t.Helper()
+	if len(batch) < 2 {
+		t.Fatalf("batch too short: %d messages", len(batch))
+	}
+	if batch[0].Header.Type != netlink.HeaderType(unix.NFNL_MSG_BATCH_BEGIN) ||
+		batch[len(batch)-1].Header.Type != netlink.HeaderType(unix.NFNL_MSG_BATCH_END) {
+		t.Fatalf("batch not wrapped in BATCH_BEGIN/BATCH_END")
+	}
+	var kinds []uint16
+	for _, m := range batch[1 : len(batch)-1] {
+		k, ok := nftMsgType(m)
+		if !ok {
+			t.Fatalf("unexpected non-nftables message type %#x", m.Header.Type)
+		}
+		kinds = append(kinds, k)
+	}
+	return kinds
+}
+
+func assertAtomicSwap(t *testing.T, kinds []uint16, wantChains, wantRules int) {
+	t.Helper()
+	if len(kinds) < 3 {
+		t.Fatalf("batch has %d messages, want table swap prefix", len(kinds))
+	}
+	want := []uint16{unix.NFT_MSG_NEWTABLE, unix.NFT_MSG_DELTABLE, unix.NFT_MSG_NEWTABLE}
+	for i, w := range want {
+		if kinds[i] != w {
+			t.Fatalf("message %d kind = %d, want %d (sequence %v)", i, kinds[i], w, kinds)
+		}
+	}
+	chains, rules := 0, 0
+	for _, k := range kinds[3:] {
+		switch k {
+		case unix.NFT_MSG_NEWCHAIN:
+			chains++
+		case unix.NFT_MSG_NEWRULE:
+			rules++
+		default:
+			t.Fatalf("unexpected message kind %d after table swap", k)
+		}
+	}
+	if chains != wantChains || rules != wantRules {
+		t.Fatalf("got %d chains / %d rules, want %d / %d", chains, rules, wantChains, wantRules)
+	}
+}
+
+func TestApplyNetlinkSingleAtomicBatch(t *testing.T) {
+	plan, err := BuildPlan(PolicySpec{
+		Networks: []NetworkPolicy{{
+			ID: "n1", Name: "one", CIDR: "10.89.1.0/24", BridgeName: "nxv-one",
+			Isolation: domain.NetworkIsolationStrict,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	if len(plan.InputRules) == 0 {
+		t.Fatal("expected strict isolation to emit input rules")
+	}
+
+	var rec recorder
+	if err := applyNetlink(plan, rec.dial()); err != nil {
+		t.Fatalf("applyNetlink: %v", err)
+	}
+	if len(rec.batches) != 1 {
+		t.Fatalf("sent %d batches, want exactly 1", len(rec.batches))
+	}
+	total := len(plan.InputRules) + len(plan.ForwardRules) + len(plan.PostroutingRules)
+	assertAtomicSwap(t, batchKinds(t, rec.batches[0]), 3, total)
+
+	// The table must be created without NLM_F_EXCL so the leading add is
+	// idempotent when the table does not exist yet.
+	first := rec.batches[0][1]
+	if first.Header.Flags&netlink.Excl != 0 {
+		t.Fatal("leading NEWTABLE must not carry NLM_F_EXCL")
+	}
+}
+
+func TestApplyNetlinkLargePlanOneBatch(t *testing.T) {
+	var nets []NetworkPolicy
+	for i := range 6 {
+		var rules []domain.FirewallRule
+		for j := range 25 {
+			rules = append(rules, domain.FirewallRule{
+				ID:        fmt.Sprintf("r-%d-%d", i, j),
+				Direction: domain.FirewallDirectionIngress,
+				Action:    domain.FirewallActionAllow,
+				Protocol:  domain.FirewallProtocolTCP,
+				Port:      1000 + j,
+				CIDR:      "10.0.0.0/8",
+			})
+		}
+		nets = append(nets, NetworkPolicy{
+			ID:            fmt.Sprintf("net-%d", i),
+			Name:          fmt.Sprintf("net%d", i),
+			CIDR:          fmt.Sprintf("10.90.%d.0/24", i),
+			BridgeName:    fmt.Sprintf("nxv-net%d", i),
+			Isolation:     domain.NetworkIsolationVPC,
+			FirewallRules: rules,
+		})
+	}
+	plan, err := BuildPlan(PolicySpec{Networks: nets})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	total := len(plan.InputRules) + len(plan.ForwardRules) + len(plan.PostroutingRules)
+	if total < 150 {
+		t.Fatalf("plan has %d rules, want at least 150", total)
+	}
+
+	var rec recorder
+	if err := applyNetlink(plan, rec.dial()); err != nil {
+		t.Fatalf("applyNetlink: %v", err)
+	}
+	if len(rec.batches) != 1 {
+		t.Fatalf("sent %d batches, want exactly 1", len(rec.batches))
+	}
+	wantChains := 2
+	if len(plan.InputRules) > 0 {
+		wantChains = 3
+	}
+	assertAtomicSwap(t, batchKinds(t, rec.batches[0]), wantChains, total)
+}
+
+func TestApplyNetlinkCompileErrorSendsNothing(t *testing.T) {
+	plan := &RulePlan{
+		ForwardRules: []CompiledRule{
+			{Chain: "forward", Established: true, Verdict: VerdictAccept},
+			{Chain: "forward", Comment: "bad", Protocol: "sctp", Verdict: VerdictAccept},
+		},
+		PostroutingRules: []CompiledRule{{Chain: "postrouting", Verdict: VerdictMasquerade}},
+	}
+	var rec recorder
+	err := applyNetlink(plan, rec.dial())
+	if err == nil || !strings.Contains(err.Error(), `compile forward rule "bad"`) {
+		t.Fatalf("applyNetlink error = %v, want compile error", err)
+	}
+	if len(rec.batches) != 0 {
+		t.Fatalf("sent %d netlink batches on compile failure, want 0", len(rec.batches))
+	}
+}
+
+func TestApplyNetlinkEmptyPlanNoTableIsNoop(t *testing.T) {
+	var rec recorder
+	if err := applyNetlink(&RulePlan{}, rec.dial()); err != nil {
+		t.Fatalf("applyNetlink: %v", err)
+	}
+	for _, b := range rec.batches {
+		for _, m := range b {
+			if k, ok := nftMsgType(m); ok && k == unix.NFT_MSG_DELTABLE {
+				t.Fatal("empty plan with no existing table must not send DELTABLE")
+			}
+		}
+	}
+}
