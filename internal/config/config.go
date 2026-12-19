@@ -43,6 +43,11 @@ const (
 	DefaultNodeExporterPath  = "node_exporter" // resolved via PATH; install:local puts it in ~/.local/bin
 	DefaultMetricsPort       = 9100
 	DefaultKataKernelVersion = "6.19.6"
+	// DefaultMinShmFree is the free /dev/shm a Kata VM needs to be created or
+	// started: auto = min(2 GiB, 10% of /dev/shm).
+	DefaultMinShmFree = "auto"
+	// DefaultMinHostMemFree is the host's MemAvailable a VM needs to start.
+	DefaultMinHostMemFree = "2Gi"
 )
 
 // Paths holds XDG-compliant directory paths.
@@ -156,6 +161,9 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"dns-domains":           DefaultDNSDomains,
 		"node-exporter-path":    DefaultNodeExporterPath,
 		"kata-kernel-version":   DefaultKataKernelVersion,
+		"min-shm-free":          DefaultMinShmFree,
+		"min-host-mem-free":     DefaultMinHostMemFree,
+		"max-kata-shm-ratio":    0.0,
 		"network-auto-migrate":  true,
 		"vm-detach-on-shutdown": true,
 		"metrics.listen-port":   DefaultMetricsPort,
@@ -303,6 +311,18 @@ func GetInt(key string) int {
 		}
 	}
 	return kInst.Int(key)
+}
+
+// GetFloat64 returns the effective float64 value for key.
+func GetFloat64(key string) float64 {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if f, ok := changedFlagLocked(key); ok {
+		if v, err := strconv.ParseFloat(f.Value.String(), 64); err == nil {
+			return v
+		}
+	}
+	return kInst.Float64(key)
 }
 
 // GetDuration returns the effective time.Duration value for key.

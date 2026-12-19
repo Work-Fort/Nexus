@@ -195,6 +195,30 @@ Running commands (exec, console and command health checks) in a Kata VM that
 runs systemd (`--init`) needs Kata 4.0.0 or newer. A VM created by an older
 Nexus release also has to be stopped and started once.
 
+### Memory headroom and `/dev/shm`
+
+Kata's QEMU backs guest memory with files in `/dev/shm`, which Linux sizes at
+half the host's RAM by default. Once `/dev/shm` is full, every running Kata VM
+faults (`kvm run failed Bad address`) even while the host still has free RAM.
+Nexus checks for headroom before it creates or starts a VM and answers
+`503 Service Unavailable`, with the requested and available sizes, when there
+isn't enough:
+
+| Key | Default | Refuses |
+|-----|---------|---------|
+| `min-shm-free` | `auto` = min(2Gi, 10% of `/dev/shm`) | creating (with `memory_gib`) or starting a Kata VM while `/dev/shm` has less free |
+| `min-host-mem-free` | `2Gi` | starting any VM while the host's `MemAvailable` is lower |
+| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose `memory_gib`, added to the running Kata VMs', exceeds this multiple of `/dev/shm` |
+
+A Kata VM whose `memory_gib` is larger than `/dev/shm` is always refused. `0`
+turns a check off. The `shm-space` health check is degraded when `/dev/shm`'s
+free space falls below min(15%, 4 GiB) or the running Kata VMs declare more
+memory than it holds, and unhealthy below min(5%, 1 GiB); it doesn't stop VMs
+from being created. `/metrics` has `nexus_shm_bytes_total`,
+`nexus_shm_bytes_used`, `nexus_shm_bytes_available` and
+`nexus_vm_allocated_memory_bytes{runtime}`, the declared memory of the running
+VMs by runtime handler.
+
 ### Running an init system in a VM
 
 With `--init` (`init` in the API) a VM runs its image's init system instead of

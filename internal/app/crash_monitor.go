@@ -410,6 +410,9 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 
 // startAgain replaces vm's exited task with a new one and records it.
 func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
+	if err := s.checkStartHeadroom(ctx, vm); err != nil {
+		return err
+	}
 	if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 		log.Debug("crash monitor: cleanup exited task before restart", "id", vm.ID, "err", err)
 	}

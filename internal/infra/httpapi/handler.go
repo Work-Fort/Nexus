@@ -626,7 +626,7 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrForbidden):
 		return huma.NewError(http.StatusForbidden, err.Error())
-	case errors.Is(err, domain.ErrUnavailable):
+	case errors.Is(err, domain.ErrUnavailable), errors.Is(err, domain.ErrInsufficientCapacity):
 		return huma.NewError(http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, domain.ErrExecFailed):
 		log.Error("exec failed", "err", err)
