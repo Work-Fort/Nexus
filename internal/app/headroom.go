@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package app
+
+import (
+	"context"
+	"fmt"
+	"math"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/pkg/bytesize"
+)
+
+const gib = uint64(1) << 30
+
+// HeadroomAuto as HeadroomConfig.MinShmFreeBytes means min(2 GiB, 10% of
+// /dev/shm).
+const HeadroomAuto int64 = -1
+
+// Default headroom limits.
+const (
+	DefaultMinHostMemFreeBytes = 2 * gib
+	defaultMinShmFreeCap       = 2 * gib
+	defaultMinShmFreeDiv       = 10 // 10%
+)
+
+// HeadroomConfig sets how much memory headroom a VM needs to be created or
+// started. Kata's QEMU backs guest memory with files in /dev/shm, so Kata VMs
+// whose touched memory fills /dev/shm crash, together with every other Kata
+// VM, even while the host has RAM left.
+type HeadroomConfig struct {
+	// MinShmFreeBytes is the free /dev/shm a Kata VM needs to be created or
+	// started: HeadroomAuto for min(2 GiB, 10% of /dev/shm), 0 for no check.
+	MinShmFreeBytes int64
+	// MinHostMemFreeBytes is the host's MemAvailable that any VM needs to
+	// start; 0 for no check.
+	MinHostMemFreeBytes uint64
+	// MaxKataShmRatio caps the running Kata VMs' declared memory plus the new
+	// VM's at this multiple of /dev/shm's size; 0 for no cap.
+	MaxKataShmRatio float64
+}
+
+// DefaultHeadroomConfig returns the default headroom limits.
+func DefaultHeadroomConfig() HeadroomConfig {
+	return HeadroomConfig{MinShmFreeBytes: HeadroomAuto, MinHostMemFreeBytes: DefaultMinHostMemFreeBytes}
+}
+
+// ParseHeadroomSize parses a headroom size: "auto" (HeadroomAuto when
+// allowAuto), "0" or "" for no check, or a byte size such as 2Gi.
+func ParseHeadroomSize(s string, allowAuto bool) (int64, error) {
+	switch s {
+	case "auto":
+		if allowAuto {
+			return HeadroomAuto, nil
+		}
+		return 0, fmt.Errorf("auto is not supported here")
+	case "", "0":
+		return 0, nil
+	}
+	n, err := bytesize.Parse(s)
+	if err != nil {
+		return 0, err
+	}
+	if n > math.MaxInt64 {
+		return 0, fmt.Errorf("size %q too large", s)
+	}
+	return int64(n), nil
+}
+
+// WithHostMemory makes the service check the host's memory headroom with
+// probe before it creates or starts a VM. A nil probe checks nothing.
+func WithHostMemory(probe domain.HostMemoryProbe, cfg HeadroomConfig) func(*VMService) {
+	return func(s *VMService) {
+		s.hostMem = probe
+		s.headroom = cfg
+	}
+}
+
+// minShmFree returns the free /dev/shm a Kata VM needs given its total size.
+func (c HeadroomConfig) minShmFree(total uint64) uint64 {
+	switch {
+	case c.MinShmFreeBytes == HeadroomAuto:
+		return min(defaultMinShmFreeCap, total/defaultMinShmFreeDiv)
+	case c.MinShmFreeBytes > 0:
+		return uint64(c.MinShmFreeBytes)
+	}
+	return 0
+}
+
+// checkCreateHeadroom refuses to create a Kata VM that /dev/shm cannot hold.
+func (s *VMService) checkCreateHeadroom(ctx context.Context, vm *domain.VM) error {
+	if s.hostMem == nil || vm.MemoryGiB <= 0 || !domain.IsKataRuntime(vm.Runtime) {
+		return nil
+	}
+	return s.checkShmHeadroom(ctx, vm)
+}
+
+// checkStartHeadroom refuses to start a VM without enough free host RAM or,
+// for a Kata VM, /dev/shm.
+func (s *VMService) checkStartHeadroom(ctx context.Context, vm *domain.VM) error {
+	if s.hostMem == nil {
+		return nil
+	}
+	if want := s.headroom.MinHostMemFreeBytes; want > 0 {
+		mem, err := s.hostMem.HostMem(ctx)
+		switch {
+		case err != nil:
+			log.Warn("headroom: read host memory, not checking it", "err", err)
+		case mem.MemAvailableBytes < want:
+			return fmt.Errorf("%w: host has %s RAM available, starting a VM needs at least %s free",
+				domain.ErrInsufficientCapacity, formatBytes(mem.MemAvailableBytes), formatBytes(want))
+		}
+	}
+	if !domain.IsKataRuntime(vm.Runtime) {
+		return nil
+	}
+	return s.checkShmHeadroom(ctx, vm)
+}
+
+// checkShmHeadroom checks that /dev/shm can take Kata VM vm.
+func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM) error {
+	shm, err := s.hostMem.Shm(ctx)
+	if err != nil {
+		log.Warn("headroom: read /dev/shm, not checking it", "err", err)
+		return nil
+	}
+	requested := uint64(max(vm.MemoryGiB, 0)) * gib
+	if requested > shm.TotalBytes {
+		return fmt.Errorf("%w: VM requests %s memory, more than /dev/shm's total %s that backs Kata guest memory",
+			domain.ErrInsufficientCapacity, formatBytes(requested), formatBytes(shm.TotalBytes))
+	}
+	if want := s.headroom.minShmFree(shm.TotalBytes); want > 0 && shm.AvailableBytes < want {
+		return fmt.Errorf("%w: /dev/shm has %s available, a Kata VM needs at least %s free",
+			domain.ErrInsufficientCapacity, formatBytes(shm.AvailableBytes), formatBytes(want))
+	}
+	if ratio := s.headroom.MaxKataShmRatio; ratio > 0 && requested > 0 {
+		committed, err := s.runningKataMemory(ctx, vm.ID)
+		if err != nil {
+			return fmt.Errorf("headroom: list vms: %w", err)
+		}
+		limit := ratio * float64(shm.TotalBytes)
+		if float64(committed+requested) > limit {
+			return fmt.Errorf("%w: running Kata VMs declare %s and this VM requests %s, over the cap of %s (%.2f x /dev/shm %s)",
+				domain.ErrInsufficientCapacity, formatBytes(committed), formatBytes(requested),
+				formatBytes(uint64(limit)), ratio, formatBytes(shm.TotalBytes))
+		}
+	}
+	return nil
+}
+
+// runningKataMemory sums the declared memory of this node's running Kata VMs
+// other than VM exclude.
+func (s *VMService) runningKataMemory(ctx context.Context, exclude string) (uint64, error) {
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return 0, err
+	}
+	nid := s.nodeID()
+	var sum uint64
+	for _, v := range vms {
+		if v.ID == exclude || v.State != domain.VMStateRunning || !domain.IsKataRuntime(v.Runtime) || v.MemoryGiB <= 0 {
+			continue
+		}
+		if nid != "" && v.NodeID != "" && v.NodeID != nid {
+			continue
+		}
+		sum += uint64(v.MemoryGiB) * gib
+	}
+	return sum, nil
+}

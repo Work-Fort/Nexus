@@ -84,6 +84,8 @@ type VMService struct {
 	remoteDevices  domain.RemoteDeviceManager
 	config         VMServiceConfig
 	health         *HealthService
+	hostMem        domain.HostMemoryProbe
+	headroom       HeadroomConfig
 	syncMu         sync.RWMutex
 	evictMu        sync.Mutex
 	clusterSync    ClusterStateSyncer
@@ -514,6 +516,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := checkSize("root_size", uint64(params.RootSize)); err != nil {
 		return nil, err
 	}
+	if err := s.checkCreateHeadroom(ctx, &domain.VM{Runtime: params.Runtime, MemoryGiB: params.MemoryGiB}); err != nil {
+		return nil, err
+	}
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner, params, 0)
 	if err != nil {
 		return nil, err
@@ -755,6 +760,9 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 	}
 
 	if err := s.checkVMHostShares(vm); err != nil {
+		return err
+	}
+	if err := s.checkStartHeadroom(ctx, vm); err != nil {
 		return err
 	}
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {

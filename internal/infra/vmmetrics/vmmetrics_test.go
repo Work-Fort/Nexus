@@ -60,10 +60,52 @@ func TestCollector(t *testing.T) {
 	}
 }
 
-func scrape(t *testing.T, src source) string {
+type shmProbe struct {
+	shm domain.ShmInfo
+	err error
+}
+
+func (p shmProbe) Shm(context.Context) (domain.ShmInfo, error) { return p.shm, p.err }
+func (shmProbe) HostMem(context.Context) (domain.HostMemInfo, error) {
+	return domain.HostMemInfo{}, nil
+}
+
+func TestMemoryGauges(t *testing.T) {
+	src := source{vms: []*domain.VM{
+		{ID: "1", Name: "k1", State: domain.VMStateRunning, Runtime: "io.containerd.kata.v2", MemoryGiB: 4},
+		{ID: "2", Name: "k2", State: domain.VMStateRunning, Runtime: "io.containerd.kata.v2", MemoryGiB: 2},
+		{ID: "3", Name: "r1", State: domain.VMStateRunning, Runtime: "io.containerd.runc.v2", MemoryGiB: 1},
+		{ID: "4", Name: "off", State: domain.VMStateStopped, Runtime: "io.containerd.kata.v2", MemoryGiB: 8},
+		{ID: "5", Name: "nolimit", State: domain.VMStateRunning, Runtime: "io.containerd.runc.v2"},
+	}}
+	probe := shmProbe{shm: domain.ShmInfo{TotalBytes: 1000, UsedBytes: 300, AvailableBytes: 700}}
+	out := scrape(t, src, vmmetrics.WithHostMemory(probe))
+	for _, l := range []string{
+		`nexus_shm_bytes_total 1000`,
+		`nexus_shm_bytes_used 300`,
+		`nexus_shm_bytes_available 700`,
+		`nexus_vm_allocated_memory_bytes{runtime="io.containerd.kata.v2"} 6.442450944e+09`,
+		`nexus_vm_allocated_memory_bytes{runtime="io.containerd.runc.v2"} 1.073741824e+09`,
+	} {
+		if !strings.Contains(out, l+"\n") {
+			t.Errorf("missing %s in\n%s", l, out)
+		}
+	}
+	if strings.Count(out, "\nnexus_vm_allocated_memory_bytes{") != 2 {
+		t.Errorf("want 2 allocated series in\n%s", out)
+	}
+	if out := scrape(t, src, vmmetrics.WithHostMemory(shmProbe{err: errors.New("missing")})); strings.Contains(out, "nexus_shm_") {
+		t.Errorf("shm series without /dev/shm: %s", out)
+	}
+	if out := scrape(t, src); strings.Contains(out, "nexus_shm_") {
+		t.Errorf("shm series without a probe: %s", out)
+	}
+}
+
+func scrape(t *testing.T, src source, opts ...vmmetrics.Option) string {
 	t.Helper()
 	reg := prometheus.NewPedanticRegistry()
-	if err := reg.Register(vmmetrics.New(src)); err != nil {
+	if err := reg.Register(vmmetrics.New(src, opts...)); err != nil {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()

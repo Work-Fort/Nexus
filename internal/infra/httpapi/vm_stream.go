@@ -85,7 +85,7 @@ func httpStatusForError(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden
-	case errors.Is(err, domain.ErrUnavailable):
+	case errors.Is(err, domain.ErrUnavailable), errors.Is(err, domain.ErrInsufficientCapacity):
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError

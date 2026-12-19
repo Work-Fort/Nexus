@@ -26,6 +26,7 @@ import (
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/dns"
 	"github.com/Work-Fort/Nexus/internal/infra/dnslink"
+	"github.com/Work-Fort/Nexus/internal/infra/hostmem"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
@@ -115,7 +116,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
 			},
 			RemoteDevices: vmRT.remoteDevices,
-			ExtraMetrics:  []prometheus.Collector{vmmetrics.New(vmRT.svc)},
+			ExtraMetrics:  []prometheus.Collector{vmmetrics.New(vmRT.svc, vmmetrics.WithHostMemory(vmRT.hostMem))},
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
@@ -184,6 +185,7 @@ type vmRuntimeHandle struct {
 	svc           *app.VMService
 	remoteDevices *remotedev.Manager
 	health        *app.HealthService
+	hostMem       domain.HostMemoryProbe
 	runtime       *ctrd.Runtime
 	monitorCancel context.CancelFunc
 	cleanups      []func()
@@ -511,6 +513,15 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	}
 	svcOpts = append(svcOpts, app.WithVPN(vpnProv))
 
+	headroom, err := headroomConfig()
+	if err != nil {
+		return nil, err
+	}
+	memProbe := hostmem.New()
+	h.hostMem = memProbe
+	svcOpts = append(svcOpts, app.WithHostMemory(memProbe, headroom))
+	shmCheck := app.NewShmSpaceCheck(memProbe, 30*time.Second, app.DefaultShmThresholds())
+
 	kataKernelVersion := config.GetString("kata-kernel-version")
 	var healthChecks []app.HealthCheck
 	healthChecks = append(healthChecks, app.NewContainerdCheck(runtime, 15*time.Second))
@@ -520,6 +531,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		100*1024*1024,
 		10*1024*1024,
 	))
+	healthChecks = append(healthChecks, shmCheck)
 	if kataKernelVersion != "" {
 		kataRuntime := config.GetString("runtime")
 		if !domain.IsKataRuntime(kataRuntime) {
@@ -536,6 +548,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithHealth(health))
 
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
+	shmCheck.SetKataMemory(svc.RunningKataMemory)
 	rdev.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
 		vm, err := svc.GetVM(ctx, ref)
 		if err != nil {
@@ -673,6 +686,23 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	return nil
 }
 
+// headroomConfig reads the VM memory headroom limits.
+func headroomConfig() (app.HeadroomConfig, error) {
+	minShm, err := app.ParseHeadroomSize(config.GetString("min-shm-free"), true)
+	if err != nil {
+		return app.HeadroomConfig{}, fmt.Errorf("min-shm-free: %w", err)
+	}
+	minMem, err := app.ParseHeadroomSize(config.GetString("min-host-mem-free"), false)
+	if err != nil {
+		return app.HeadroomConfig{}, fmt.Errorf("min-host-mem-free: %w", err)
+	}
+	ratio := config.GetFloat64("max-kata-shm-ratio")
+	if ratio < 0 {
+		return app.HeadroomConfig{}, fmt.Errorf("max-kata-shm-ratio must not be negative")
+	}
+	return app.HeadroomConfig{MinShmFreeBytes: minShm, MinHostMemFreeBytes: uint64(minMem), MaxKataShmRatio: ratio}, nil
+}
+
 // addVMFlags adds the VM service's flags to the daemon command and binds them to viper.
 func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("db", "", "Database DSN (postgres://... or SQLite path; default: $XDG_STATE_HOME/nexus/nexus.db)")
@@ -707,6 +737,12 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().StringSlice("dns-upstreams", nil, "Comma-separated upstream DNS servers (empty to auto-detect)")
 	cmd.Flags().String("node-exporter-path", config.DefaultNodeExporterPath, "Path to node_exporter binary for in-VM metrics (empty to disable)")
 	cmd.Flags().String("kata-kernel-version", "", "Expected Anvil kernel version for Kata health check (empty to skip)")
+	cmd.Flags().String("min-shm-free", config.DefaultMinShmFree,
+		"Free /dev/shm a Kata VM needs to be created or started (auto = min(2Gi, 10% of /dev/shm), 0 disables)")
+	cmd.Flags().String("min-host-mem-free", config.DefaultMinHostMemFree,
+		"Available host RAM a VM needs to start (0 disables)")
+	cmd.Flags().Float64("max-kata-shm-ratio", 0,
+		"Cap running Kata VMs' declared memory at this multiple of /dev/shm's size (0 disables)")
 	cmd.Flags().Bool("network-auto-migrate", true, "Auto-rebuild network namespaces when CNI config changes")
 	cmd.Flags().Bool("vm-detach-on-shutdown", true, "Keep running VMs detached across daemon shutdown/restart and reconnect on boot")
 	cmd.Flags().String("ui-dir", "", "Serve UI from disk (dev mode)")

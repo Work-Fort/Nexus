@@ -283,6 +283,10 @@ var (
 	ErrForbidden     = errors.New("forbidden")
 	ErrUnavailable   = errors.New("service unavailable")
 
+	// ErrInsufficientCapacity means the host lacks the memory headroom (host
+	// RAM or /dev/shm) to start a VM right now; retrying later may succeed.
+	ErrInsufficientCapacity = errors.New("insufficient capacity")
+
 	// ErrExecFailed means a command could not be run in a VM, as opposed to
 	// one that ran and exited non-zero. The wrapped error says why.
 	ErrExecFailed = errors.New("exec failed")

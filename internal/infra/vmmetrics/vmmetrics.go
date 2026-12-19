@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package vmmetrics exports the health and automatic restarts of VMs to
-// Prometheus.
+// Package vmmetrics exports the health and automatic restarts of VMs, their
+// declared memory, and the host's /dev/shm to Prometheus.
 package vmmetrics
 
 import (
@@ -33,23 +33,64 @@ var (
 	restartsDesc = prometheus.NewDesc("nexus_vm_restarts_total",
 		"Automatic restarts of the VM since the daemon started, by cause: health or exits.",
 		append(labels[:2:2], "cause"), nil)
+
+	shmTotalDesc = prometheus.NewDesc("nexus_shm_bytes_total",
+		"Size of /dev/shm, which backs Kata VMs' guest memory.", nil, nil)
+	shmUsedDesc = prometheus.NewDesc("nexus_shm_bytes_used",
+		"Bytes used in /dev/shm.", nil, nil)
+	shmAvailDesc = prometheus.NewDesc("nexus_shm_bytes_available",
+		"Bytes available in /dev/shm.", nil, nil)
+	allocatedDesc = prometheus.NewDesc("nexus_vm_allocated_memory_bytes",
+		"Declared memory of the running VMs by runtime handler.", []string{"runtime"}, nil)
 )
 
 // Collector produces the series of one scrape.
-type Collector struct{ src Source }
+type Collector struct {
+	src Source
+	shm domain.HostMemoryProbe
+}
+
+// Option configures a Collector.
+type Option func(*Collector)
+
+// WithHostMemory adds the /dev/shm series read from probe.
+func WithHostMemory(probe domain.HostMemoryProbe) Option {
+	return func(c *Collector) { c.shm = probe }
+}
 
 // New returns a collector that reads from src.
-func New(src Source) *Collector { return &Collector{src: src} }
+func New(src Source, opts ...Option) *Collector {
+	c := &Collector{src: src}
+	for _, o := range opts {
+		o(c)
+	}
+	return c
+}
 
-func (*Collector) Describe(ch chan<- *prometheus.Desc) {
+func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- healthDesc
 	ch <- gaveUpDesc
 	ch <- restartsDesc
+	ch <- allocatedDesc
+	if c.shm != nil {
+		ch <- shmTotalDesc
+		ch <- shmUsedDesc
+		ch <- shmAvailDesc
+	}
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if c.shm != nil {
+		if shm, err := c.shm.Shm(ctx); err != nil {
+			log.Debug("vm metrics: read /dev/shm", "err", err)
+		} else {
+			ch <- prometheus.MustNewConstMetric(shmTotalDesc, prometheus.GaugeValue, float64(shm.TotalBytes))
+			ch <- prometheus.MustNewConstMetric(shmUsedDesc, prometheus.GaugeValue, float64(shm.UsedBytes))
+			ch <- prometheus.MustNewConstMetric(shmAvailDesc, prometheus.GaugeValue, float64(shm.AvailableBytes))
+		}
+	}
 	vms, err := c.src.ListVMs(ctx, domain.VMFilter{})
 	if err != nil {
 		log.Warn("vm metrics: list vms", "err", err)
@@ -62,7 +103,11 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(gaveUpDesc, prometheus.GaugeValue, v, vm.ID, vm.Name, cause)
 	}
+	allocated := make(map[string]float64)
 	for _, vm := range vms {
+		if vm.State == domain.VMStateRunning && vm.MemoryGiB > 0 {
+			allocated[vm.Runtime] += float64(uint64(vm.MemoryGiB) << 30)
+		}
 		if st := vm.HealthState(); st != "" {
 			ch <- prometheus.MustNewConstMetric(healthDesc, prometheus.GaugeValue, 1, vm.ID, vm.Name, string(st))
 		}
@@ -79,5 +124,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		if vm.RestartPolicy == domain.RestartPolicyAlways || n.Exit > 0 {
 			ch <- prometheus.MustNewConstMetric(restartsDesc, prometheus.CounterValue, float64(n.Exit), vm.ID, vm.Name, "exits")
 		}
+	}
+	for rt, v := range allocated {
+		ch <- prometheus.MustNewConstMetric(allocatedDesc, prometheus.GaugeValue, v, rt)
 	}
 }
