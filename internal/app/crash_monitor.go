@@ -129,6 +129,9 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 	reason := domain.ExitReasonForCode(code)
 	now := time.Now().UTC()
 	s.sweepVMLog(id)
+	// A VM that exited on its own holds no remote device: its leases end
+	// with it, also when its policy restarts it.
+	s.releaseRemoteDevices(ctx, id)
 	recorded := false
 	if err := s.store.RecordExit(ctx, id, &code, reason, now); err != nil {
 		log.Error("crash monitor: record exit", "id", id, "err", err)

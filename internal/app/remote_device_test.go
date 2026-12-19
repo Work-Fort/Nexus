@@ -203,3 +203,54 @@ func TestCreateVMRemoteDevicesNeedTheBridge(t *testing.T) {
 		t.Fatalf("err = %v, attached %v", err, rd.attached)
 	}
 }
+
+// newRemoteDeviceCrashEnv is a crash env whose service leases remote devices.
+func newRemoteDeviceCrashEnv(t *testing.T) (*crashEnv, *fakeRemoteDevices) {
+	t.Helper()
+	e := newCrashEnv(t)
+	e.stopMonitor()
+	rd := newFakeRemoteDevices()
+	e.svc = app.NewVMService(e.store, e.cr, &gatewayNetwork{}, app.WithConfig(e.cfg),
+		app.WithStopClock(e.clock.now, e.clock.after), app.WithRemoteDevices(rd))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	e.svc.StartCrashMonitor(ctx)
+	e.stopMonitor = cancel
+	return e, rd
+}
+
+func TestCrashedVMReleasesRemoteDevices(t *testing.T) {
+	for _, policy := range []domain.RestartPolicy{domain.RestartPolicyNone, domain.RestartPolicyAlways} {
+		t.Run(string(policy), func(t *testing.T) {
+			e, rd := newRemoteDeviceCrashEnv(t)
+			p := remoteDeviceParams()
+			p.RestartPolicy = policy
+			id := e.run(p)
+			if got := rd.releasedIDs(); slices.Contains(got, id) {
+				t.Fatalf("released before the exit: %v", got)
+			}
+			e.crash(id)
+			if got := rd.releasedIDs(); !slices.Contains(got, id) {
+				t.Fatalf("exit did not release the lease: %v", got)
+			}
+			if rd.EnvForVM(id) != nil {
+				t.Fatalf("lease env kept after the exit: %v", rd.EnvForVM(id))
+			}
+		})
+	}
+}
+
+func TestRestoreReleasesRemoteDevicesOfStoppedVM(t *testing.T) {
+	store, rd := newMockStore(), newFakeRemoteDevices()
+	net := &mockNetworkForRestart{setupResult: &domain.NetworkInfo{IP: "172.16.0.50", Gateway: "172.16.0.1"}}
+	svc := app.NewVMService(store, &mockRuntimeForRestart{}, net, app.WithRemoteDevices(rd))
+	ctx := context.Background()
+	store.Create(ctx, &domain.VM{ //nolint:errcheck
+		ID: "vm-rd", Name: "phone", State: domain.VMStateRunning,
+		IP: "172.16.0.10", Gateway: "172.16.0.1", RestartPolicy: domain.RestartPolicyNone,
+	})
+	svc.RestoreVMs(ctx)
+	if got := rd.releasedIDs(); !slices.Contains(got, "vm-rd") {
+		t.Fatalf("restore did not release the stopped vm's leases: %v", got)
+	}
+}
