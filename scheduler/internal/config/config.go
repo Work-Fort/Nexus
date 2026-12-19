@@ -673,6 +673,9 @@ type AuthConfig struct {
 	AllowLoopback     *bool           `koanf:"allow_loopback"`
 	RequireAuth       bool            `koanf:"require_auth"`
 	ExemptPaths       []string        `koanf:"exempt_paths"`
+	// BootstrapAdmins are protected super-admins (subjects, emails or "group:<token group>")
+	// that no runtime policy can lock out; they seed and repair the database-backed policy.
+	BootstrapAdmins []string `koanf:"bootstrap_admins"`
 }
 
 // ConsensusPeerConfig defines one Raft peer in cluster.consensus.peers.

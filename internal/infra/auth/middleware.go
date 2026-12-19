@@ -20,6 +20,9 @@ type MiddlewareConfig struct {
 	AllowLoopback  bool
 	RequireAuth    bool
 	ExemptPaths    []string
+	// BootstrapAdmins are protected super-admins (subjects, emails or "group:<token group>")
+	// allowed every request whatever the policy says, so a policy can never lock them out.
+	BootstrapAdmins []string
 }
 
 var defaultExemptPaths = []string{"/healthz", "/v1/health", "/v1/health/leader", "/ui/", "/ui/*"}
@@ -116,6 +119,9 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 		ctx := WithPrincipal(r.Context(), p)
 		if policy != nil {
 			allowed, reason := policy.Evaluate(p, r.Method, r.URL.Path)
+			if !allowed && IsBootstrapAdmin(cfg.BootstrapAdmins, p) {
+				allowed = true
+			}
 			if !allowed && webhookOwnerRoute(r.Method, r.URL.Path) && strings.TrimSpace(p.Subject) != "" {
 				// not an admin: through only as the subscription's owner (the handler checks)
 				allowed, ctx = true, withWebhookOwnerCheck(ctx, p.Subject)

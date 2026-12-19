@@ -78,8 +78,10 @@ type PolicyEngine struct {
 }
 
 // ParsePolicy parses a HuJSON (comments + trailing commas) policy document into a PolicyEngine.
+// raw is not modified.
 func ParsePolicy(raw []byte) (*PolicyEngine, error) {
-	std, err := hujson.Standardize(raw)
+	// hujson.Standardize rewrites its input in place: work on a copy.
+	std, err := hujson.Standardize(append([]byte(nil), raw...))
 	if err != nil {
 		return nil, fmt.Errorf("parse hujson policy: %w", err)
 	}
@@ -399,8 +401,13 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if reqPath == "/v1/admin/webhooks" || strings.HasPrefix(reqPath, "/v1/admin/webhooks/") {
 		return []string{"node:admin"}, false
 	}
+	// runtime policy: super-admins (policy:admin) and delegated operations admins
+	// (policy:delegate, key:admin); the handler enforces the tier boundary
+	if reqPath == "/v1/admin/policy" || strings.HasPrefix(reqPath, "/v1/admin/policy/") {
+		return []string{CapPolicyAdmin, CapPolicyDelegate, "key:admin", "admin:keys"}, false
+	}
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
-		return []string{"key:admin", "admin:keys"}, false
+		return []string{"key:admin", "admin:keys", CapPolicyAdmin, CapPolicyDelegate}, false
 	}
 	// vmRest is "{id}" or "{id}/{action}". Actions are matched by suffix, not by
 	// segment, because reqPath is decoded and a VM name may contain a slash. The

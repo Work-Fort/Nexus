@@ -13,6 +13,7 @@ import (
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/misetasks"
@@ -40,6 +41,21 @@ func RegisterClusterControlWithTransport(
 	gossip *consensus.ObservationalStore,
 	goCache http.Handler,
 	peerTransport http.RoundTripper,
+) {
+	RegisterClusterControlWithAuthority(mux, svc, raftNode, gossip, goCache, peerTransport, nil)
+}
+
+// RegisterClusterControlWithAuthority is RegisterClusterControlWithTransport with the admin-tier
+// authority that guards the runtime policy and API key admin routes (delegated operations admins
+// versus protected super-admins).
+func RegisterClusterControlWithAuthority(
+	mux *http.ServeMux,
+	svc *service.Service,
+	raftNode *consensus.RaftNode,
+	gossip *consensus.ObservationalStore,
+	goCache http.Handler,
+	peerTransport http.RoundTripper,
+	authority *auth.AdminAuthority,
 ) {
 	cc := &clusterControlAPI{svc: svc}
 	mux.HandleFunc("GET /v1/node/status", cc.nodeStatus)
@@ -72,7 +88,8 @@ func RegisterClusterControlWithTransport(
 	RegisterImages(mux, svc)
 	RegisterConfigStore(mux, svc)
 	RegisterBundles(mux, svc)
-	RegisterAdminKeysWithTransport(mux, svc, raftNode, peerTransport)
+	RegisterAdminKeysWithAuthority(mux, svc, raftNode, peerTransport, authority)
+	RegisterAdminPolicyWithTransport(mux, svc, raftNode, peerTransport, authority)
 	RegisterAdminWebhooks(mux, svc)
 
 	if raftNode != nil {

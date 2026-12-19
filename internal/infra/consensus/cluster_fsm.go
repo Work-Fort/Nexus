@@ -88,7 +88,8 @@ type ClusterAPIKeyRecord struct {
 
 type raftSnapshotData struct {
 	ClusterStateSnapshot
-	APIKeys []ClusterAPIKeyRecord `json:"api_keys,omitempty"`
+	APIKeys         []ClusterAPIKeyRecord   `json:"api_keys,omitempty"`
+	PolicyRevisions []ClusterPolicyRevision `json:"policy_revisions,omitempty"`
 }
 
 // ClusterNetworkRecord holds replicated cluster-wide virtual network/VPC definitions and policies.
@@ -121,6 +122,9 @@ type ClusterFSM struct {
 	mu     sync.RWMutex
 	db     *sql.DB
 	ownsDB bool
+
+	observerMu     sync.RWMutex
+	policyObserver PolicyObserver
 }
 
 const clusterFSMSchema = `
@@ -195,7 +199,15 @@ CREATE TABLE IF NOT EXISTS cluster_api_keys (
 	expires_at TEXT NOT NULL,
 	revoked_at TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_cluster_api_keys_hash ON cluster_api_keys(token_hash);`
+CREATE INDEX IF NOT EXISTS idx_cluster_api_keys_hash ON cluster_api_keys(token_hash);
+CREATE TABLE IF NOT EXISTS cluster_policy_revisions (
+	revision   INTEGER PRIMARY KEY,
+	raw_policy TEXT NOT NULL,
+	sha256     TEXT NOT NULL,
+	updated_by TEXT NOT NULL,
+	comment    TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);`
 
 // NewClusterFSM initializes ClusterFSM tables on db (opening a private :memory: SQLite DB if nil).
 func NewClusterFSM(db *sql.DB) (*ClusterFSM, error) {
@@ -254,6 +266,14 @@ func (f *ClusterFSM) Apply(cmdBytes []byte) error {
 	var cmd CoordinationCommand
 	if err := json.Unmarshal(cmdBytes, &cmd); err != nil {
 		return err
+	}
+	if cmd.Op == OpSetPolicy {
+		rev, err := f.applySetPolicy(cmd.Payload)
+		if err != nil {
+			return err
+		}
+		f.notifyPolicy(rev, true)
+		return nil
 	}
 
 	f.mu.Lock()
@@ -551,9 +571,14 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	policies, err := f.policyRevisionsLocked(true)
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(raftSnapshotData{
 		ClusterStateSnapshot: snap,
 		APIKeys:              keys,
+		PolicyRevisions:      policies,
 	})
 }
 
@@ -591,7 +616,8 @@ func (f *ClusterFSM) snapshotLocked() (ClusterStateSnapshot, error) {
 	return snap, nil
 }
 
-// Restore replaces all ClusterFSM SQLite tables atomically from a serialized ClusterStateSnapshot.
+// Restore replaces all ClusterFSM SQLite tables atomically from a serialized ClusterStateSnapshot
+// and then tells the policy observer about the restored active policy revision.
 func (f *ClusterFSM) Restore(data []byte) error {
 	if len(data) == 0 {
 		return nil
@@ -600,7 +626,18 @@ func (f *ClusterFSM) Restore(data []byte) error {
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return fmt.Errorf("decode cluster snapshot: %w", err)
 	}
+	if err := f.restore(snap); err != nil {
+		return err
+	}
+	rev, ok, err := f.ActivePolicy()
+	if err != nil {
+		return err
+	}
+	f.notifyPolicy(rev, ok)
+	return nil
+}
 
+func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -610,7 +647,7 @@ func (f *ClusterFSM) Restore(data []byte) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys"} {
+	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys", "cluster_policy_revisions"} {
 		if _, err := tx.Exec("DELETE FROM " + tbl); err != nil {
 			return err
 		}
@@ -700,6 +737,16 @@ func (f *ClusterFSM) Restore(data []byte) error {
 			`INSERT INTO cluster_api_keys(id, identity, prefix, token_hash, created_at, expires_at, revoked_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			rec.ID, rec.Identity, rec.Prefix, rec.TokenHash, rec.CreatedAt, rec.ExpiresAt, rec.RevokedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range snap.PolicyRevisions {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_policy_revisions(revision, raw_policy, sha256, updated_by, comment, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			rec.Revision, rec.RawPolicy, rec.SHA256, rec.UpdatedBy, rec.Comment, rec.CreatedAt,
 		); err != nil {
 			return err
 		}
