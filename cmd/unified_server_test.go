@@ -19,6 +19,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/app"
 	vmhttp "github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
+	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -97,7 +98,9 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = vmStore.Close() })
 	vmHealth := app.NewHealthService()
-	vmSvc := app.NewVMService(vmStore, nil, nil, app.WithHealth(vmHealth))
+	rdev := remotedev.New(remotedev.Options{})
+	t.Cleanup(rdev.Close)
+	vmSvc := app.NewVMService(vmStore, nil, nil, app.WithHealth(vmHealth), app.WithRemoteDevices(rdev))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -105,7 +108,9 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 		errCh <- cli.RunDaemonWithOptions(ctx, schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				vmhttp.RegisterVMRoutes(mux, vmSvc, vmHealth)
+				vmhttp.RegisterRemoteDeviceRoutes(mux, rdev)
 			},
+			RemoteDevices: rdev,
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
 					nexusmcp.RegisterTools(s, vmSvc, vmHealth)
@@ -133,7 +138,7 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	for _, path := range []string{"/v1/health", "/health", "/v1/jobs", "/v1/vms", "/v1/node/status", "/v1/storage/nfs"} {
+	for _, path := range []string{"/v1/health", "/health", "/v1/jobs", "/v1/vms", "/v1/node/status", "/v1/storage/nfs", "/v1/remote-devices"} {
 		resp, err := hc.Get(base + path)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			cancel()
