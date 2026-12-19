@@ -194,7 +194,7 @@ func adminCmd(base func() string) *cobra.Command {
 	register.Flags().BoolVar(&regJSON, "json", false, "output metadata JSON")
 
 	keyRoot.AddCommand(create, register, list, revoke)
-	root.AddCommand(keyRoot, webhooksCmd(base))
+	root.AddCommand(keyRoot, webhooksCmd(base), policyCmd(base))
 	return root
 }
 

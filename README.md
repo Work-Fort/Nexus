@@ -706,6 +706,66 @@ whether the capability is granted for some VM. A `job_scope` is not checked: a l
 }
 ```
 
+#### Storing the policy in the database
+
+The daemon keeps the policy in its database, as immutable numbered revisions; the
+newest is active. With consensus on, revisions are replicated through Raft, so
+every node, also one that joins or restarts later, applies the same revision.
+A new revision takes effect at once on every node, for HTTP, MCP and VM quota
+checks alike, without a restart.
+
+```sh
+nexus policy check permissions.hujson tests.hujson          # offline, before pushing
+nexus admin policy set permissions.hujson --comment "import" --expected-revision 0
+nexus admin policy get                                      # --raw prints the document only
+nexus admin policy history
+nexus admin policy show 3 --raw
+nexus admin policy set new.hujson --dry-run                 # validate only
+nexus admin policy rollback 3 --comment "undo onboarding"   # stored again as a new revision
+```
+
+| Method | Path | |
+|--------|------|-|
+| `GET` | `/v1/admin/policy` | the active revision with `raw_policy` (404 when none is stored) |
+| `GET` | `/v1/admin/policy/revisions` | revisions, newest first, without documents (`?include_raw=true` adds them) |
+| `GET` | `/v1/admin/policy/revisions/{revision}` | one revision with its document |
+| `PUT` | `/v1/admin/policy` | store a new revision: JSON `{"raw_policy", "comment", "expected_revision", "dry_run"}`, or the HuJSON document itself with `?comment=` and `?expected_revision=` |
+| `POST` | `/v1/admin/policy/rollback` | `{"revision", "comment", "expected_revision"}`: store an earlier revision again |
+
+A document that does not parse or validate is refused with 400, and the active
+policy stays. With `expected_revision` (0 when none is stored yet), a write
+fails with 409 if another revision became active in between. `?dry_run=true`
+validates without storing. On a follower, writes are forwarded to the leader.
+
+`auth.policy_url` and `auth.policy_file` are deprecated: they apply only until
+the first revision is stored, after which they are ignored (the daemon logs a
+warning while they are still configured). The configuration then needs only what
+the daemon starts with: listen address, database, TLS files, OIDC and bootstrap
+admins.
+
+**Admin tiers.** The policy routes need one of these:
+
+| Tier | Who | May |
+|------|-----|-----|
+| super-admin | `auth.bootstrap_admins`, `policy:admin` or `*`, loopback | everything |
+| delegated operations admin | `policy:delegate`, `key:admin` or `admin:keys` | onboard and manage agents: their API keys, ordinary `nexus` rules and groups |
+
+A delegated admin may not seed the first policy, change `acls`, add, remove or
+change a rule granting `*` or `policy:admin`, change a rule or a group naming a
+super-admin (or a group nested in such a group), or mint, register or revoke an
+API key of a super-admin identity. Such requests get 403.
+
+```yaml
+auth:
+  require_auth: true
+  # subjects, emails or "group:<token group>"; never locked out by any policy
+  bootstrap_admins: ["ops-breakglass"]
+```
+
+Bootstrap admins are allowed every request whatever the policy says, so a policy
+can never lock them out. While no policy is stored and `bootstrap_admins` is
+set, only they (and loopback callers) may use the admin routes.
+
 ### Limiting job permissions
 
 `build:submit` covers every request that changes jobs or bundles. With
