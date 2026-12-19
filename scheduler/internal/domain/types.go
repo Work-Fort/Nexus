@@ -88,6 +88,12 @@ type JobSpec struct {
 	// ClusterMachines: how many machines the cluster job needs, the head included
 	// (place.machines); 0: every member. The head holds the members best linked to it.
 	ClusterMachines int `json:"cluster_machines,omitempty"`
+	// Principal is the agent the job runs for: the lessee of its remote device leases, sent
+	// to the authorizer.
+	Principal string `json:"principal,omitempty"`
+	// RemoteDevices are leased to the job when it is submitted and released when it ends;
+	// each endpoint reaches its steps as NEXUS_DEVICE_<KIND>. Main and background jobs only.
+	RemoteDevices []rootdomain.RemoteDeviceSelector `json:"remote_devices,omitempty"`
 }
 
 // ServerSpec is the server configuration a job wants: the baseline unit, or edits to it.

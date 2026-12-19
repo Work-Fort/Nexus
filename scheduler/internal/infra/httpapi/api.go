@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/notify"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
@@ -132,7 +133,14 @@ func mapDomainErr(err error) error {
 	}
 	var refused *domain.RefusedError
 	var forbidden *domain.ForbiddenError
+	var deviceDenied *rootdomain.RemoteDeviceDeniedError
 	switch {
+	case errors.Is(err, rootdomain.ErrRemoteDeviceNotFound):
+		return huma.Error404NotFound(err.Error())
+	case errors.Is(err, rootdomain.ErrRemoteDeviceLeased):
+		return huma.Error409Conflict(err.Error())
+	case errors.As(err, &deviceDenied):
+		return huma.Error403Forbidden(err.Error())
 	case errors.As(err, &forbidden):
 		return huma.Error403Forbidden(forbidden.Reason)
 	case errors.Is(err, domain.ErrNotFound):

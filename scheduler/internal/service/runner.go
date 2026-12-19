@@ -51,6 +51,9 @@ type Runner struct {
 	log      *slog.Logger
 	rec      domain.Recorder
 
+	// remoteDevices: the bridge holding the jobs' remote device leases (nil: none).
+	remoteDevices rootdomain.RemoteDeviceManager
+
 	wakeCh   chan struct{}
 	cancelCh chan string
 	pauseCh  chan struct{} // a pause of the running job was asked for or withdrawn
@@ -1246,7 +1249,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			rec.GPU.Applied = applied
 		}
-		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: tool.Env, LogPath: rec.Log, MaxSeconds: int(limit * 60)}
+		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: r.stepEnv(job.ID, tool.Env), LogPath: rec.Log, MaxSeconds: int(limit * 60)}
 		if job.Spec.IsBuild() {
 			if err := r.buildCommand(work, job, i, &cmd); errors.Is(err, errBuildProfileGone) {
 				rec.Error = domain.CodeBuildProfileGone
@@ -2358,4 +2361,23 @@ func (r *Runner) removeStepContainer(ctx context.Context, job *domain.Job, rec *
 		cr.RemoveContainer(ctx, rec.Container)
 		r.log.Info("removed a left-over step container", "job", job.ID, "container", rec.Container)
 	}
+}
+
+// stepEnv is a step's env: the tool's, plus the endpoints of the job's remote device leases.
+func (r *Runner) stepEnv(jobID string, toolEnv map[string]string) map[string]string {
+	if r.remoteDevices == nil {
+		return toolEnv
+	}
+	extra := r.remoteDevices.EnvForJob(jobID)
+	if len(extra) == 0 {
+		return toolEnv
+	}
+	env := make(map[string]string, len(toolEnv)+len(extra))
+	for k, v := range toolEnv {
+		env[k] = v
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	return env
 }

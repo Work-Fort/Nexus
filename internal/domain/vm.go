@@ -252,6 +252,12 @@ type CreateVMParams struct {
 	TemplateName     string            // optional explicit template, empty = auto-detect
 	Env              map[string]string // user-settable environment variables
 	Shares           []string          // allowlisted read-only host share names to attach
+	// Principal is the agent the VM is created for; it becomes the lessee of
+	// the VM's remote device leases and is sent to the authorizer.
+	Principal string
+	// RemoteDevices are leased to the VM as it is created; their endpoints
+	// are injected as NEXUS_DEVICE_<KIND>.
+	RemoteDevices []RemoteDeviceSelector
 }
 
 // ExecResult holds the output of a command executed inside a VM.

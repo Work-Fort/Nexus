@@ -27,6 +27,9 @@ const (
 type PolicySpec struct {
 	Networks      []NetworkPolicy `json:"networks"`
 	VPNInterfaces []string        `json:"vpn_interfaces,omitempty"`
+	// DeviceForwards are the per-lease openings of remote device listeners:
+	// each lets one VM reach one host address and TCP port, and nobody else.
+	DeviceForwards []domain.RemoteDeviceForward `json:"device_forwards,omitempty"`
 }
 
 // NetworkPolicy describes one managed VirtualNetwork's desired firewall state.
@@ -131,6 +134,11 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 	sort.Strings(vpnIfaces)
 
 	plan := &RulePlan{}
+	deviceRules, err := deviceForwardRules(spec.DeviceForwards)
+	if err != nil {
+		return nil, err
+	}
+	plan.InputRules = append(plan.InputRules, deviceRules...)
 	if len(nets) == 0 {
 		return plan, nil
 	}
@@ -360,6 +368,35 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 	}
 
 	return plan, nil
+}
+
+// deviceForwardRules compiles remote device forwards into input rules that
+// come before every other: the leased VM's address may reach the listener,
+// and every other source is dropped there, whatever the network's isolation.
+func deviceForwardRules(fwds []domain.RemoteDeviceForward) ([]CompiledRule, error) {
+	sorted := append([]domain.RemoteDeviceForward(nil), fwds...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].LeaseID < sorted[j].LeaseID })
+	var out []CompiledRule
+	for _, f := range sorted {
+		src, err := netip.ParseAddr(strings.TrimSpace(f.SrcIP))
+		if err != nil || !src.Is4() {
+			return nil, fmt.Errorf("device forward %s: invalid IPv4 source %q", f.LeaseID, f.SrcIP)
+		}
+		dst, err := netip.ParseAddr(strings.TrimSpace(f.DstIP))
+		if err != nil || !dst.Is4() {
+			return nil, fmt.Errorf("device forward %s: invalid IPv4 destination %q", f.LeaseID, f.DstIP)
+		}
+		if f.DstPort < 1 || f.DstPort > 65535 {
+			return nil, fmt.Errorf("device forward %s: invalid port %d", f.LeaseID, f.DstPort)
+		}
+		out = append(out,
+			CompiledRule{Chain: "input", Comment: "device-forward:" + f.LeaseID, SrcCIDR: src.String() + "/32", DstCIDR: dst.String() + "/32",
+				Protocol: "tcp", Port: f.DstPort, Verdict: VerdictAccept},
+			CompiledRule{Chain: "input", Comment: "device-forward-deny:" + f.LeaseID, DstCIDR: dst.String() + "/32",
+				Protocol: "tcp", Port: f.DstPort, Verdict: VerdictDrop},
+		)
+	}
+	return out, nil
 }
 
 // hostProjectable reports whether r is an explicit egress rule with a non-wildcard IPv4

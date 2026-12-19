@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package domain
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Remote devices are physical devices attached to a client machine (for example
+// an Android phone on a desktop's USB port) and bridged to Nexus over an
+// outbound reverse tunnel. They are separate from the host /dev/* devices in
+// the Device table: they live only while their tunnel is connected, and a
+// lease on one lives only as long as its VM, job, TTL and tunnel.
+
+// RemoteDeviceKindADB is the kind of an Android device bridged as ADB.
+const RemoteDeviceKindADB = "adb"
+
+// RemoteDeviceEnvPrefix prefixes the environment variable that tells a VM or
+// job where its leased device is reachable (NEXUS_DEVICE_ADB=<host>:<port>).
+const RemoteDeviceEnvPrefix = "NEXUS_DEVICE_"
+
+var remoteDeviceKindRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// RemoteDevice is a device registered by a connected tunnel.
+type RemoteDevice struct {
+	ID          string             `json:"id"`
+	Kind        string             `json:"kind"`
+	Serial      string             `json:"serial"`
+	Label       string             `json:"label,omitempty"`
+	Owner       string             `json:"owner"`
+	ConnectedAt time.Time          `json:"connected_at"`
+	Lease       *RemoteDeviceLease `json:"lease"`
+}
+
+// RemoteDeviceLease is an exclusive, ephemeral claim on a remote device.
+type RemoteDeviceLease struct {
+	LeaseID   string     `json:"lease_id"`
+	DeviceID  string     `json:"device_id"`
+	Kind      string     `json:"-"`
+	Lessee    string     `json:"lessee,omitempty"`
+	VMID      string     `json:"vm_id,omitempty"`
+	JobID     string     `json:"job_id,omitempty"`
+	LeasedAt  time.Time  `json:"leased_at"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Endpoint  string     `json:"endpoint,omitempty"`
+}
+
+// RemoteDeviceSelector picks a connected device to lease. An empty Serial
+// takes any free device of the kind and owner; an empty Owner matches every
+// owner.
+type RemoteDeviceSelector struct {
+	Kind   string `json:"kind"`
+	Owner  string `json:"owner,omitempty"`
+	Serial string `json:"serial,omitempty"`
+}
+
+// ValidateRemoteDeviceKind checks that kind is a lowercase identifier.
+func ValidateRemoteDeviceKind(kind string) error {
+	if !remoteDeviceKindRE.MatchString(kind) {
+		return fmt.Errorf("remote device kind %q: lowercase letters, digits and '_', starting with a letter, at most 32: %w", kind, ErrValidation)
+	}
+	return nil
+}
+
+// ValidateRemoteDeviceSelectors checks sels: each names a valid kind and at
+// most one selector asks for each kind, so every kind has one env variable.
+func ValidateRemoteDeviceSelectors(sels []RemoteDeviceSelector) error {
+	if len(sels) > 16 {
+		return fmt.Errorf("remote_devices: at most 16: %w", ErrValidation)
+	}
+	seen := make(map[string]bool, len(sels))
+	for i, s := range sels {
+		if err := ValidateRemoteDeviceKind(s.Kind); err != nil {
+			return fmt.Errorf("remote_devices[%d]: %w", i, err)
+		}
+		if seen[s.Kind] {
+			return fmt.Errorf("remote_devices[%d]: kind %q asked for twice; at most one device per kind: %w", i, s.Kind, ErrValidation)
+		}
+		seen[s.Kind] = true
+		if len(s.Owner) > 256 || len(s.Serial) > 256 {
+			return fmt.Errorf("remote_devices[%d]: owner and serial are at most 256 characters: %w", i, ErrValidation)
+		}
+	}
+	return nil
+}
+
+// RemoteDeviceEnvKey is the environment variable naming the endpoint of a
+// leased device of kind (NEXUS_DEVICE_ADB for "adb").
+func RemoteDeviceEnvKey(kind string) string {
+	return RemoteDeviceEnvPrefix + strings.ToUpper(kind)
+}
+
+// Errors of remote device leasing. The HTTP layers map them to 404, 409 and
+// 403.
+var (
+	ErrRemoteDeviceNotFound = errors.New("no matching connected remote device")
+	ErrRemoteDeviceLeased   = errors.New("matching remote device is already leased")
+)
+
+// RemoteDeviceDeniedError is an authorization refusal of a lease.
+type RemoteDeviceDeniedError struct{ Reason string }
+
+func (e *RemoteDeviceDeniedError) Error() string {
+	if e.Reason == "" {
+		return "remote device use denied"
+	}
+	return "remote device use denied: " + e.Reason
+}
+
+// Is makes a denial match ErrForbidden.
+func (e *RemoteDeviceDeniedError) Is(target error) bool { return target == ErrForbidden }
+
+// RemoteDeviceAuthzRequest asks whether a principal may use a device.
+type RemoteDeviceAuthzRequest struct {
+	// Principal is the agent the lease is for; empty means the caller itself,
+	// identified by CallerAuthorization.
+	Principal string
+	Kind      string
+	Serial    string
+	Owner     string
+	// CallerAuthorization is the caller's Authorization header, used when
+	// Principal is empty so the authorizer can check the caller itself.
+	CallerAuthorization string
+}
+
+// RemoteDeviceAuthzChecker decides whether a lease may be granted. A nil
+// checker means the local trusted mode: every lease is allowed.
+type RemoteDeviceAuthzChecker interface {
+	CheckDeviceUse(ctx context.Context, req RemoteDeviceAuthzRequest) (allowed bool, reason string, err error)
+}
+
+// RemoteDeviceForward is the firewall opening for one lease: only SrcIP may
+// reach DstIP:DstPort over TCP.
+type RemoteDeviceForward struct {
+	LeaseID string `json:"lease_id"`
+	SrcIP   string `json:"src_ip"`
+	DstIP   string `json:"dst_ip"`
+	DstPort int    `json:"dst_port"`
+}
+
+// RemoteDeviceFirewall installs and removes per-lease forward rules.
+type RemoteDeviceFirewall interface {
+	AllowRemoteDeviceForward(ctx context.Context, f RemoteDeviceForward) error
+	RevokeRemoteDeviceForward(ctx context.Context, f RemoteDeviceForward) error
+}
+
+// RemoteDeviceAttachRequest attaches devices to a VM or a job as it is
+// created.
+type RemoteDeviceAttachRequest struct {
+	VMID      string
+	JobID     string
+	Principal string
+	Selectors []RemoteDeviceSelector
+	// BindIP is the host address the per-lease listener binds (the VM's CNI
+	// gateway); empty binds loopback.
+	BindIP string
+	// ClientIP is the only address allowed to connect (the VM's IP); empty
+	// allows any address that can reach BindIP.
+	ClientIP string
+}
+
+// RemoteDeviceManager grants and releases leases bound to VM and job
+// lifecycles. Implementations keep all state in memory.
+type RemoteDeviceManager interface {
+	// Attach leases one device per selector, atomically: on error no lease is
+	// held. It returns the env variables to inject.
+	Attach(ctx context.Context, req RemoteDeviceAttachRequest) (map[string]string, error)
+	// ReleaseVM and ReleaseJob end every lease held for the VM or job.
+	ReleaseVM(ctx context.Context, vmID string)
+	ReleaseJob(ctx context.Context, jobID string)
+	// EnvForVM and EnvForJob return the env variables of the leases held now.
+	EnvForVM(vmID string) map[string]string
+	EnvForJob(jobID string) map[string]string
+}

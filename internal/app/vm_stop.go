@@ -327,6 +327,8 @@ func (s *VMService) recordStop(vm *domain.VM, st *vmStop, hold bool, stopErr err
 		log.Warn("vm stopped, but its task was not cleaned up", "id", vm.ID, "err", stopErr)
 	}
 
+	// A stopped VM holds no remote device: its leases end with it.
+	s.releaseRemoteDevices(ctx, vm.ID)
 	now := time.Now().UTC()
 	if err := s.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now); err != nil {
 		log.Error("stop: record exit", "id", vm.ID, "err", err)
