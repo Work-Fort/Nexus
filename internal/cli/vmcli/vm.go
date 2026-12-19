@@ -210,7 +210,10 @@ With --async the command returns once the signal was sent. The VM shows as
 until it is started explicitly.
 
 Stopping a VM that is already stopping sends no second signal. --grace can then
-shorten the remaining time but not extend it. A stop cannot be cancelled.`,
+shorten the remaining time but not extend it. A stop cannot be cancelled.
+
+--force kills the VM at once, without its stop signal or grace period. Use it
+on a VM whose guest no longer responds; it also cuts short a stop in progress.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("grace") {
@@ -233,6 +236,8 @@ shorten the remaining time but not extend it. A stop cannot be cancelled.`,
 	}
 	cmd.Flags().StringVar(&graceStr, "grace", "", "Time to exit before being killed, for this stop only (e.g. 30m; max 1h)")
 	cmd.Flags().BoolVar(&opts.Async, "async", false, "Return once the stop signal was sent; the VM stays stopped until started")
+	cmd.Flags().BoolVar(&opts.Force, "force", false, "Kill the VM at once, skipping its stop signal and grace period")
+	cmd.MarkFlagsMutuallyExclusive("force", "grace")
 	return cmd
 }
 

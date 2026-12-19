@@ -228,12 +228,13 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
 		mcp.WithNumber("grace_sec", mcp.Description("Seconds to wait before killing the VM, for this stop only (1-3600; default: the VM's stop_grace_sec)")),
 		mcp.WithBoolean("async", mcp.Description("Return once the stop signal was sent and drain in the background; the VM then stays stopped until it is started explicitly")),
+		mcp.WithBoolean("force", mcp.Description("Kill the VM at once, without its stop signal or grace period, for a guest that no longer responds; also cuts short a stop in progress. Can't be combined with grace_sec")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
 			return errRes, nil
 		}
-		opts := app.StopVMOptions{Async: mcp.ParseBoolean(req, "async", false)}
+		opts := app.StopVMOptions{Async: mcp.ParseBoolean(req, "async", false), Force: mcp.ParseBoolean(req, "force", false)}
 		if raw, ok := req.GetArguments()["grace_sec"]; ok && raw != nil {
 			sec := mcp.ParseInt(req, "grace_sec", 0) // 0 is rejected as invalid
 			opts.GraceSec = &sec

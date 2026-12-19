@@ -29,6 +29,10 @@ type StopVMOptions struct {
 	// the background (a drain). The VM then stays stopped, whatever its
 	// restart policy, until it is started explicitly.
 	Async bool
+	// Force skips the grace period: the VM is killed at once, without its
+	// stop signal. Joining a stop in progress cuts its grace period short.
+	// It can't be combined with GraceSec.
+	Force bool
 }
 
 // stopClock is the time source for stop deadlines.
@@ -114,6 +118,9 @@ func (s *VMService) StopVMWithOptions(ctx context.Context, ref string, opts Stop
 	if opts.GraceSec != nil && (*opts.GraceSec < 1 || *opts.GraceSec > domain.MaxStopGraceSec) {
 		return fmt.Errorf("grace_sec must be between 1 and %d: %w", domain.MaxStopGraceSec, domain.ErrValidation)
 	}
+	if opts.Force && opts.GraceSec != nil {
+		return fmt.Errorf("force and grace_sec can't be combined: %w", domain.ErrValidation)
+	}
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
@@ -185,6 +192,9 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 		grace = time.Duration(*opts.GraceSec) * time.Second
 	}
 	deadline := s.clock.now().Add(grace)
+	if opts.Force {
+		deadline = s.clock.now()
+	}
 
 	s.stopsMu.Lock()
 	closed, cur := s.stopsClosed, s.stops[id]
@@ -204,7 +214,7 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 	if cur != nil {
 		// Only an explicit grace period moves the deadline, so a plain retry
 		// can't cut short the time another caller granted.
-		if opts.GraceSec == nil || deadline.After(curDeadline) {
+		if (opts.GraceSec == nil && !opts.Force) || deadline.After(curDeadline) {
 			deadline = curDeadline
 		}
 		hold := curHold || opts.Async
@@ -217,22 +227,25 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 			s.stopsMu.Unlock()
 			s.limitStop(cur, deadline)
 		}
+		if opts.Force {
+			s.killStop(cur)
+		}
 		return cur, false, nil
 	}
 
-	st, err = s.startStop(ctx, vm, deadline, vm.StopHold || opts.Async)
+	st, err = s.startStop(ctx, vm, deadline, vm.StopHold || opts.Async, opts.Force)
 	return st, false, err
 }
 
 // startStop begins to stop vm, which is running and not being stopped. The
-// caller holds the VM's lock.
-func (s *VMService) startStop(ctx context.Context, vm *domain.VM, deadline time.Time, hold bool) (*vmStop, error) {
+// caller holds the VM's lock. With force set, the VM is killed at once.
+func (s *VMService) startStop(ctx context.Context, vm *domain.VM, deadline time.Time, hold, force bool) (*vmStop, error) {
 	// Stored before the signal is sent, so a daemon that dies in between
 	// still finishes the stop.
 	if err := s.store.SetDrain(ctx, vm.ID, &deadline, hold); err != nil {
 		return nil, fmt.Errorf("store drain: %w", err)
 	}
-	st := s.runStop(vm, deadline, hold, false)
+	st := s.runStop(vm, deadline, hold, false, force)
 	if st == nil {
 		if err := s.store.SetDrain(context.WithoutCancel(ctx), vm.ID, nil, vm.StopHold); err != nil {
 			log.Warn("stop: clear drain", "id", vm.ID, "err", err)
@@ -246,8 +259,9 @@ var errStopsClosed = fmt.Errorf("daemon is shutting down: %w", domain.ErrUnavail
 
 // runStop registers a stop of vm and runs it in the background. With resume
 // set, the stop signal was sent by an earlier daemon process and is not
-// repeated. It returns nil when the daemon is shutting down.
-func (s *VMService) runStop(vm *domain.VM, deadline time.Time, hold, resume bool) *vmStop {
+// repeated. With force set, no stop signal is sent and the VM is killed at
+// once. It returns nil when the daemon is shutting down.
+func (s *VMService) runStop(vm *domain.VM, deadline time.Time, hold, resume, force bool) *vmStop {
 	st := &vmStop{
 		deadline: deadline,
 		hold:     hold,
@@ -256,7 +270,8 @@ func (s *VMService) runStop(vm *domain.VM, deadline time.Time, hold, resume bool
 		signaled: make(chan struct{}),
 		done:     make(chan struct{}),
 	}
-	if resume {
+	skipSignal := resume || force
+	if skipSignal {
 		close(st.signaled)
 	}
 	s.stopsMu.Lock()
@@ -266,12 +281,16 @@ func (s *VMService) runStop(vm *domain.VM, deadline time.Time, hold, resume bool
 	}
 	s.stops[vm.ID] = st
 	s.armStopLocked(st)
+	if force {
+		st.killed = true
+		close(st.kill)
+	}
 	s.stopsMu.Unlock()
 	unmark := s.markStopping(vm.ID)
 
 	go func() {
-		ctl := domain.StopControl{Kill: st.kill, SkipSignal: resume}
-		if !resume {
+		ctl := domain.StopControl{Kill: st.kill, SkipSignal: skipSignal}
+		if !skipSignal {
 			ctl.Signaled = func() { close(st.signaled) }
 		}
 		err := s.runtime.Stop(s.stopsCtx, vm.ID, domain.WithStopControl(ctl))
@@ -370,6 +389,16 @@ func (s *VMService) limitStop(st *vmStop, deadline time.Time) {
 	}
 	st.deadline = deadline
 	s.armStopLocked(st)
+}
+
+// killStop ends st's grace period at once: the VM is killed now.
+func (s *VMService) killStop(st *vmStop) {
+	s.stopsMu.Lock()
+	defer s.stopsMu.Unlock()
+	if !st.killed && !st.finishing {
+		st.killed = true
+		close(st.kill)
+	}
 }
 
 // activeStop returns the stop in progress for VM id, or nil.

@@ -36,7 +36,7 @@ nexusctl
 ├── vm create <name> --role=<role> [--image=...] [--runtime=...] [--nested-containers] [--root-size=...] [--restart-policy=...] [--stop-grace=<duration>] [--health-http=<port/path>] [--restart-max-tries=<n>]
 ├── vm delete <id>
 ├── vm start <id>
-├── vm stop <id> [--grace=<duration>] [--async]
+├── vm stop <id> [--grace=<duration>] [--async] [--force]
 ├── vm stop-grace <id> <duration>
 ├── vm restart-policy <id> <policy> <strategy> [--max-tries=<n>]
 ├── vm health-check <id> (--http=<port/path> | --cmd=<arg>... | --off) [--interval=<duration>] [--max-restarts=<n>] ...

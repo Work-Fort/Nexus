@@ -414,10 +414,18 @@ returns 202 once the signal was sent, and the VM drains in the background:
   daemon restarts and image updates, until it is started explicitly. An `async`
   stop of a VM that is already stopped holds it the same way.
 
+`"force": true` (`nexus vm stop --force`) skips the stop signal and the grace
+period and kills the VM at once; it can't be combined with `grace_sec`. Use it
+for a guest that no longer responds. Each call to the runtime while stopping is
+bounded, so a wedged guest (for example a Kata VM out of memory) can't hang a
+stop: if its task can't be deleted in time, Nexus kills the task's host process
+(for Kata, the VMM) and tries once more, then reports the error.
+
 While a VM is being stopped, with or without `async`:
 
 - Stopping it again sends no second signal. An explicit `grace_sec` may shorten
   the remaining time but not extend it. A stop cannot be cancelled.
+- `"force": true` kills it at once, cutting the grace period short.
 - Start, image and resource updates, and migration return 409. Delete goes ahead, giving the VM
   at most 10 more seconds. The reaper and the crash monitor leave it alone.
 - If the daemon restarts with `vm-detach-on-shutdown` set, or crashes, it
@@ -428,6 +436,7 @@ While a VM is being stopped, with or without `async`:
 nexus vm create web --stop-grace 5m        # setting for every stop
 nexus vm stop-grace web 10m                # change it; 0s restores the default
 nexus vm stop web --grace 30m --async      # drain, then stay stopped
+nexus vm stop web --force                  # kill at once
 nexus vm get web                           # State: draining, Drain Deadline: ...
 nexus vm update-image web registry.example/web:v2
 nexus vm start web                         # restart policy applies again

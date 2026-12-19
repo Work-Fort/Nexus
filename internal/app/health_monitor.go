@@ -368,7 +368,7 @@ func (s *VMService) beginHealthRestart(m *healthMonitor, vm *domain.VM, reason s
 		log.Error("health restart: store status", "id", vm.ID, "err", err)
 		return
 	}
-	st, err := s.startStop(m.ctx, vm, s.clock.now().Add(vm.StopGrace()), false)
+	st, err := s.startStop(m.ctx, vm, s.clock.now().Add(vm.StopGrace()), false, false)
 	if err != nil {
 		s.dropRestart(vm.ID, p)
 		s.storeHealth(vm.ID, before)

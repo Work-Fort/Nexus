@@ -24,6 +24,7 @@ type fakeStopTask struct {
 	exited    chan struct{}
 	waitErrs  []error // delivered by the first waits instead of an exit
 	onSignal  func(*fakeStopTask)
+	hang      map[syscall.Signal]bool // Kill blocks until its ctx ends
 }
 
 func (f *fakeStopTask) exit() { close(f.exited) }
@@ -48,11 +49,16 @@ func (f *fakeStopTask) Wait(ctx context.Context) (<-chan client.ExitStatus, erro
 	return ch, nil
 }
 
-func (f *fakeStopTask) Kill(_ context.Context, sig syscall.Signal, _ ...client.KillOpts) error {
+func (f *fakeStopTask) Kill(ctx context.Context, sig syscall.Signal, _ ...client.KillOpts) error {
 	f.mu.Lock()
 	f.signals = append(f.signals, sig)
 	err := f.signalErr
+	hang := f.hang[sig]
 	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
@@ -129,6 +135,129 @@ func TestSignalAndWait(t *testing.T) {
 			}
 			if (signaled == 1) != tc.wantSignaled || signaled > 1 {
 				t.Fatalf("Signaled called %d times, want called = %v", signaled, tc.wantSignaled)
+			}
+		})
+	}
+}
+
+// shortStopTimeouts makes the bounded RPC timeouts small for one test.
+func shortStopTimeouts(t *testing.T) {
+	kt, dt, kw := killTimeout, deleteTimeout, killWait
+	killTimeout, deleteTimeout, killWait = 20*time.Millisecond, 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { killTimeout, deleteTimeout, killWait = kt, dt, kw })
+}
+
+// within fails t unless f returns within a second.
+func within(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("did not return in bounded time")
+	}
+}
+
+func TestSignalAndWait_WedgedGuest(t *testing.T) {
+	shortStopTimeouts(t)
+	const term, kill = syscall.SIGTERM, syscall.SIGKILL
+	for _, tc := range []struct {
+		name string
+		hang map[syscall.Signal]bool
+		cfg  domain.StopConfig
+		want []syscall.Signal
+	}{
+		{name: "SIGKILL hangs after the grace", hang: map[syscall.Signal]bool{kill: true}, cfg: domain.StopConfig{Grace: time.Millisecond}, want: []syscall.Signal{term, kill}},
+		{name: "SIGKILL hangs when killed", hang: map[syscall.Signal]bool{kill: true}, cfg: domain.StopConfig{Control: &domain.StopControl{Kill: closedCh()}}, want: []syscall.Signal{term, kill}},
+		{name: "stop signal hangs, then SIGKILL", hang: map[syscall.Signal]bool{term: true}, cfg: domain.StopConfig{Control: &domain.StopControl{}}, want: []syscall.Signal{term, kill}},
+		{name: "every signal hangs", hang: map[syscall.Signal]bool{term: true, kill: true}, cfg: domain.StopConfig{Grace: time.Hour}, want: []syscall.Signal{term, kill}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := &fakeStopTask{exited: make(chan struct{}), hang: tc.hang}
+			within(t, func() {
+				if err := signalAndWait(context.Background(), context.Background(), task, term, tc.cfg); err != nil {
+					t.Errorf("err = %v", err)
+				}
+			})
+			task.mu.Lock()
+			defer task.mu.Unlock()
+			if len(task.signals) != len(tc.want) || task.signals[0] != tc.want[0] || task.signals[len(tc.want)-1] != tc.want[len(tc.want)-1] {
+				t.Fatalf("signals = %v, want %v", task.signals, tc.want)
+			}
+		})
+	}
+}
+
+func closedCh() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
+
+// fakeDeleteTask is a task whose Delete hangs until its host process is killed.
+type fakeDeleteTask struct {
+	mu      sync.Mutex
+	pid     uint32
+	deletes int
+	hang    int   // number of Deletes that block until their ctx ends
+	err     error // returned by Deletes that don't hang
+}
+
+func (f *fakeDeleteTask) Pid() uint32 { return f.pid }
+
+func (f *fakeDeleteTask) Delete(ctx context.Context, _ ...client.ProcessDeleteOpts) (*client.ExitStatus, error) {
+	f.mu.Lock()
+	f.deletes++
+	hang := f.deletes <= f.hang
+	err := f.err
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return nil, err
+}
+
+func TestDeleteTask(t *testing.T) {
+	shortStopTimeouts(t)
+	for _, tc := range []struct {
+		name        string
+		task        *fakeDeleteTask
+		killErr     error
+		wantErr     bool
+		wantKilled  bool
+		wantDeletes int
+	}{
+		{name: "deletes", task: &fakeDeleteTask{pid: 42}, wantDeletes: 1},
+		{name: "already gone", task: &fakeDeleteTask{pid: 42, err: errdefs.ErrNotFound}, wantDeletes: 1},
+		{name: "already gone (gRPC)", task: &fakeDeleteTask{pid: 42, err: errgrpc.ToGRPC(errdefs.ErrNotFound)}, wantDeletes: 1},
+		{name: "other error is not retried", task: &fakeDeleteTask{pid: 42, err: errors.New("boom")}, wantErr: true, wantDeletes: 1},
+		{name: "wedged guest, reaped after killing the VMM", task: &fakeDeleteTask{pid: 42, hang: 1}, wantKilled: true, wantDeletes: 2},
+		{name: "VMM already gone", task: &fakeDeleteTask{pid: 42, hang: 1}, killErr: syscall.ESRCH, wantKilled: true, wantDeletes: 2},
+		{name: "still wedged after killing the VMM", task: &fakeDeleteTask{pid: 42, hang: 2}, wantErr: true, wantKilled: true, wantDeletes: 2},
+		{name: "kill fails", task: &fakeDeleteTask{pid: 42, hang: 1}, killErr: syscall.EPERM, wantErr: true, wantKilled: true, wantDeletes: 1},
+		{name: "no host process", task: &fakeDeleteTask{hang: 1}, wantErr: true, wantDeletes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var killed []int
+			orig := killHostProcess
+			killHostProcess = func(pid int) error { killed = append(killed, pid); return tc.killErr }
+			t.Cleanup(func() { killHostProcess = orig })
+
+			var err error
+			within(t, func() { err = deleteTask(context.Background(), tc.task) })
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error = %v", err, tc.wantErr)
+			}
+			if tc.wantErr && tc.task.hang > 0 && !errors.Is(err, context.DeadlineExceeded) && tc.killErr == nil {
+				t.Fatalf("err = %v, want a deadline error", err)
+			}
+			if (len(killed) == 1 && killed[0] == 42) != tc.wantKilled || len(killed) > 1 {
+				t.Fatalf("killed = %v, want killed = %v", killed, tc.wantKilled)
+			}
+			if tc.task.deletes != tc.wantDeletes {
+				t.Fatalf("deletes = %d, want %d", tc.task.deletes, tc.wantDeletes)
 			}
 		})
 	}

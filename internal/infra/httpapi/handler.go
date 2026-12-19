@@ -110,6 +110,7 @@ type StopVMInput struct {
 	Body *struct {
 		GraceSec *int `json:"grace_sec,omitempty" doc:"Seconds to wait before killing the VM, for this stop only (1-3600); omitted = the VM's stop_grace_sec"`
 		Async    bool `json:"async,omitempty" doc:"Return 202 once the stop signal was sent and finish in the background; the VM then stays stopped until it is started explicitly"`
+		Force    bool `json:"force,omitempty" doc:"Kill the VM at once, without its stop signal or grace period; cuts short a stop in progress. Can't be combined with grace_sec"`
 	}
 }
 
@@ -884,7 +885,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Stop a VM",
 		Description: "Sends the VM's stop signal and kills it if it has not exited within its grace period. " +
 			"Waits and returns 204, or with async returns 202 at once. Repeating a stop sends no second signal; " +
-			"a grace_sec then may shorten the remaining time but not extend it.",
+			"a grace_sec then may shorten the remaining time but not extend it. force kills the VM at once, " +
+			"also cutting short a stop in progress.",
 		DefaultStatus: http.StatusNoContent,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "Stop signal sent; the VM is draining"},
@@ -896,7 +898,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	}, func(ctx context.Context, input *StopVMInput) (*StopVMOutput, error) {
 		var opts app.StopVMOptions
 		if input.Body != nil {
-			opts = app.StopVMOptions{GraceSec: input.Body.GraceSec, Async: input.Body.Async}
+			opts = app.StopVMOptions{GraceSec: input.Body.GraceSec, Async: input.Body.Async, Force: input.Body.Force}
 		}
 		if err := svc.StopVMWithOptions(ctx, input.ID, opts); err != nil {
 			return nil, mapDomainError(err)
