@@ -26,6 +26,12 @@ import (
 // job b1 kept one artifact (and a file beside it that it did not record); j1 is not a build.
 func newArtifactsAPI(t *testing.T, serve bool) (*httptest.Server, string) {
 	t.Helper()
+	return newArtifactsAPIOn(t, serve, httptest.NewServer, "BINARY\x00")
+}
+
+// newArtifactsAPIOn is newArtifactsAPI on a server start makes, with the artifact's content.
+func newArtifactsAPIOn(t *testing.T, serve bool, start func(http.Handler) *httptest.Server, content string) (*httptest.Server, string) {
+	t.Helper()
 	store, err := sqlite.Open("")
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +54,7 @@ func newArtifactsAPI(t *testing.T, serve bool) (*httptest.Server, string) {
 			Workspaces: &workspace.Root{Dir: pol.Builds.WorkspaceRoot, IsRAMFunc: func(string) (bool, error) { return true, nil }}})
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, "test")
-	srv := httptest.NewServer(httpapi.WithMiddleware(mux, log))
+	srv := start(httpapi.WithMiddleware(mux, log))
 	t.Cleanup(func() { srv.Close(); _ = store.Close() })
 	for _, doc := range []string{`{"id":"b1","owner":"o","build":{"profile":"app","repo":"demo","ref":"main"}}`, job} {
 		if code, body := call(t, srv, "POST", "/v1/jobs", doc); code != 201 {
@@ -57,11 +63,11 @@ func newArtifactsAPI(t *testing.T, serve bool) (*httptest.Server, string) {
 	}
 	art := filepath.Join(root, "b1", "artifacts", "target", "release")
 	_ = os.MkdirAll(art, 0o700)
-	_ = os.WriteFile(filepath.Join(art, "cli"), []byte("BINARY\x00"), 0o600)
+	_ = os.WriteFile(filepath.Join(art, "cli"), []byte(content), 0o600)
 	_ = os.WriteFile(filepath.Join(art, "other"), []byte("not recorded"), 0o600)
 	j, _ := store.GetJob(context.Background(), "b1")
-	j.Run.Build = &domain.BuildRun{Commit: strings.Repeat("a", 40), ArtifactBytes: 7,
-		Artifacts: []domain.Artifact{{Name: "target/release/cli", Bytes: 7, SHA256: domain.SHA256Text("BINARY\x00")}}}
+	j.Run.Build = &domain.BuildRun{Commit: strings.Repeat("a", 40), ArtifactBytes: int64(len(content)),
+		Artifacts: []domain.Artifact{{Name: "target/release/cli", Bytes: int64(len(content)), SHA256: domain.SHA256Text(content)}}}
 	_ = store.UpdateJob(context.Background(), j)
 	return srv, root
 }
@@ -105,6 +111,38 @@ func TestArtifactRoutes(t *testing.T) {
 	}
 	if resp, _ := getBody(t, srv.URL+"/v1/jobs/j1/artifacts"); resp.StatusCode != 409 {
 		t.Errorf("a job that is not a build: %d", resp.StatusCode)
+	}
+}
+
+// A download that takes longer than the server's WriteTimeout (a slow link) is not cut off,
+// also when the client accepts gzip and the answer passes the compression middleware.
+func TestArtifactDownloadOutlastsWriteTimeout(t *testing.T) {
+	content := strings.Repeat("0123456789abcdef", 256) // 4 KiB, sent 256 bytes per 15 ms: ~240 ms
+	start := func(h http.Handler) *httptest.Server {
+		s := httptest.NewUnstartedServer(h)
+		s.Config.WriteTimeout = 80 * time.Millisecond
+		s.Listener = httpapi.TrickleListener(s.Listener, 256, 15*time.Millisecond)
+		s.Start()
+		return s
+	}
+	srv, _ := newArtifactsAPIOn(t, true, start, content)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/jobs/b1/artifacts/content?name=target/release/cli", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	began := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("download: %d %v %v after %v", resp.StatusCode, err, resp.Header, time.Since(began))
+	}
+	if domain.SHA256Text(string(b)) != domain.SHA256Text(content) || resp.Header.Get("X-Artifact-SHA256") != domain.SHA256Text(content) {
+		t.Fatalf("got %d of %d bytes", len(b), len(content))
+	}
+	if time.Since(began) < 80*time.Millisecond {
+		t.Fatalf("the download did not outlast the write timeout (%v): the test proves nothing", time.Since(began))
 	}
 }
 

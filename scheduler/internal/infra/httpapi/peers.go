@@ -167,6 +167,9 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 		problem(w, refusal.Status, refusal.Title, refusal.Detail)
 		return
 	}
+	// A forwarded download, image export or followed log can outlast the server's write
+	// timeout: lift it for the forwarded answer.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), vmPassKey{}, pass)))
 }
 
