@@ -427,6 +427,8 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{"drive:create"}, false
 	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):
 		return []string{"device:attach"}, false
+	case reqPath == "/v1/remote-devices" || strings.HasPrefix(reqPath, "/v1/remote-devices/"):
+		return []string{"device:use", "device:attach"}, false
 	case reqPath == "/v1/jobs" || strings.HasPrefix(reqPath, "/v1/jobs/") || strings.HasPrefix(reqPath, "/v1/bundles"):
 		return []string{"build:submit"}, false
 	case reqPath == "/v1/templates" || strings.HasPrefix(reqPath, "/v1/templates/") || reqPath == "/v1/networks" || strings.HasPrefix(reqPath, "/v1/networks/"):

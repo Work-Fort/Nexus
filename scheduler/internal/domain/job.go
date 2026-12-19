@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // Patterns every job-supplied value must match before it can reach a unit file, a command
@@ -210,7 +212,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true, "principal": true, "remote_devices": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -270,8 +272,15 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	if v, ok := doc["labels"]; ok {
 		errs = append(errs, parseLabels(v, job)...)
 	}
+	errs = append(errs, parseRemoteDevices(doc, job)...)
 	if _, ok := doc["build"]; ok || job.Lane == LaneBuild {
+		if len(job.RemoteDevices) > 0 {
+			errs = append(errs, "remote_devices: not for build jobs")
+		}
 		return parseBuildJob(doc, job, p, errs)
+	}
+	if len(job.RemoteDevices) > 0 && job.ClusterJob {
+		errs = append(errs, "remote_devices: not for cluster jobs; a remote device is reachable only on the machine its client connected to")
 	}
 	if v, ok := doc["quiet"]; ok {
 		s := string(bytes.TrimSpace(v))
@@ -1360,4 +1369,27 @@ func PlanMove(order []*Job, id, to, ref string) (map[string]int, error) {
 		out[j.ID] = i - len(next)
 	}
 	return out, nil
+}
+
+// parseRemoteDevices reads a job's "principal" and "remote_devices".
+func parseRemoteDevices(doc map[string]json.RawMessage, job *JobSpec) []string {
+	var errs []string
+	if v, ok := doc["principal"]; ok {
+		if json.Unmarshal(v, &job.Principal) != nil || len(job.Principal) > 256 || ctrlRE.MatchString(job.Principal) {
+			errs = append(errs, "principal: text of at most 256 characters")
+		}
+	}
+	if v, ok := doc["remote_devices"]; ok {
+		var sels []rootdomain.RemoteDeviceSelector
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&sels); err != nil {
+			return append(errs, `remote_devices: a list of {"kind": "adb", "owner": "...", "serial": "..."}`)
+		}
+		if err := rootdomain.ValidateRemoteDeviceSelectors(sels); err != nil {
+			return append(errs, strings.TrimSuffix(err.Error(), ": "+rootdomain.ErrValidation.Error()))
+		}
+		job.RemoteDevices = sels
+	}
+	return errs
 }

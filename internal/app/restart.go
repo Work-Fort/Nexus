@@ -133,6 +133,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				continue
 			}
 			vm.State, vm.StoppedAt, vm.DrainDeadline = domain.VMStateStopped, &now, nil
+			s.releaseRemoteDevices(ctx, vm.ID)
 			vm.LastExitCode, vm.ExitReason = nil, domain.ExitReasonStopped
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 				log.Debug("restore: clean up drained task", "id", vm.ID, "err", err)
@@ -150,6 +151,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					continue
 				}
 				vm.State, vm.StoppedAt = domain.VMStateStopped, &now
+				s.releaseRemoteDevices(ctx, vm.ID)
 			}
 			s.resumeHealthRestart(ctx, vm, nil)
 			continue
@@ -208,6 +210,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
 				}
 				vm.State = domain.VMStateStopped
+				s.releaseRemoteDevices(ctx, vm.ID)
 				s.syncVM(ctx, vm)
 				cleaned++
 				log.Info("vm marked stopped", "id", vm.ID, "name", vm.Name)
@@ -379,6 +382,7 @@ func (s *VMService) Shutdown(ctx context.Context) {
 			return
 		}
 		stopped.Add(1)
+		s.releaseRemoteDevices(ctx, vm.ID)
 		if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
 			log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
 		}

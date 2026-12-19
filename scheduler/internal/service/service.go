@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/qmuntal/stateless"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -205,6 +206,9 @@ type Deps struct {
 	PeerEphemeral map[string]bool
 	// Evictor shunts running containers/VMs to eligible peer nodes during NoExecute taints or evacuation.
 	Evictor rootdomain.WorkloadEvictor
+	// RemoteDevices leases bridged client devices to jobs that ask for remote_devices (nil:
+	// such jobs are refused).
+	RemoteDevices rootdomain.RemoteDeviceManager
 	// PeerPool and LinkMonitor enable multi-link failover and carrier-triggered undock evacuation.
 	PeerPool    *transport.EndpointPool
 	LinkMonitor *transport.LinkMonitor
@@ -249,12 +253,17 @@ type transitions struct {
 	store domain.JobStateStore
 	// after, when set, is told each state a fired trigger moved a job to (after the lock).
 	after func(ctx context.Context, id string, to domain.JobState)
+	// ended, when set, is told each job that reached a terminal state (after the lock).
+	ended func(ctx context.Context, id string)
 }
 
 func (t *transitions) fire(ctx context.Context, id string, trigger domain.JobTrigger) error {
 	moved, to, err := t.fireLocked(ctx, id, trigger)
 	if err == nil && moved && t.after != nil {
 		t.after(ctx, id, to)
+	}
+	if err == nil && moved && to.Terminal() && t.ended != nil {
+		t.ended(ctx, id)
 	}
 	return err
 }
@@ -355,7 +364,12 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		evStore := d.Store
 		fsm.after = func(ctx context.Context, id string, to domain.JobState) { events.stateChanged(ctx, evStore, id, to) }
 	}
+	if d.RemoteDevices != nil {
+		rd := d.RemoteDevices
+		fsm.ended = func(ctx context.Context, id string) { rd.ReleaseJob(context.WithoutCancel(ctx), id) }
+	}
 	r := newRunner(cfg, d, fsm)
+	r.remoteDevices = d.RemoteDevices
 	r.events = events
 	r.changes = changes
 	if d.Peers != nil {
@@ -743,8 +757,15 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	}
 	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}
+	leased, err := s.attachRemoteDevices(ctx, job)
+	if err != nil {
+		return nil, err
+	}
 	s.markRun(ctx)
 	if err := s.store.CreateJob(ctx, job); err != nil {
+		if leased {
+			s.runner.remoteDevices.ReleaseJob(context.WithoutCancel(ctx), job.ID)
+		}
 		return nil, err
 	}
 	s.log.Info("job submitted", "job", job.ID, "owner", job.Owner, "priority", job.Priority)
@@ -752,6 +773,34 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	s.runner.wake()
 	s.runner.head.poke()
 	return job, nil
+}
+
+// attachRemoteDevices leases the job's remote devices before it is stored, so a device that
+// is missing, taken or not allowed refuses the submission. The job gets its id here when it
+// named none, as the leases are bound to it.
+func (s *Service) attachRemoteDevices(ctx context.Context, job *domain.Job) (bool, error) {
+	if len(job.Spec.RemoteDevices) == 0 {
+		return false, nil
+	}
+	rd := s.runner.remoteDevices
+	if rd == nil {
+		return false, &domain.ValidationError{Problems: []string{"remote_devices: the remote device bridge is not enabled on this machine"}}
+	}
+	if job.ID == "" {
+		job.ID = "job_" + uuid.NewString()
+		job.Spec.ID = job.ID
+	}
+	// Leases for an authenticated caller who named no principal are for the caller, so an
+	// authorizer checks it and not this daemon's own identity.
+	if strings.TrimSpace(job.Spec.Principal) == "" {
+		if caller, ok := auth.CallerFromContext(ctx); ok {
+			job.Spec.Principal = caller.Subject
+		}
+	}
+	if _, err := rd.Attach(ctx, rootdomain.RemoteDeviceAttachRequest{JobID: job.ID, Principal: job.Spec.Principal, Selectors: job.Spec.RemoteDevices}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Render shows the unit a job document would install. It changes nothing on the test machine.

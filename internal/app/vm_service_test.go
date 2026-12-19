@@ -360,6 +360,7 @@ type mockRuntime struct {
 	lastMounts         []domain.Mount
 	lastStartMounts    []domain.Mount
 	lastStartEnv       []string
+	lastCreateEnv      []string
 	lastStartLimits    []int64 // CPU quota, CPU period, memory bytes; nil = kept
 	lastStartDevs      []domain.DeviceInfo
 	lastStartNetNS     string
@@ -411,6 +412,7 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	}
 	m.images[id] = image
 	m.lastMounts = cfg.Mounts
+	m.lastCreateEnv = cfg.Env
 	m.lastHostname = cfg.Hostname
 	m.initScript = cfg.InitScriptPath
 	m.lastNested = cfg.NestedContainers

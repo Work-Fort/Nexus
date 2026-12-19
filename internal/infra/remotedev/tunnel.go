@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package remotedev
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
+)
+
+// Control frame types of the tunnel protocol.
+const (
+	msgRegister     = "register"
+	msgRegistered   = "registered"
+	msgLeaseUpdated = "lease_updated"
+	msgStreamOpen   = "stream_open"
+	msgStreamReady  = "stream_ready"
+	msgStreamClose  = "stream_close"
+	msgError        = "error"
+)
+
+// RegisteredDevice is one device of a register snapshot.
+type RegisteredDevice struct {
+	Kind    string `json:"kind"`
+	Serial  string `json:"serial"`
+	Label   string `json:"label,omitempty"`
+	LocalID string `json:"local_id,omitempty"`
+}
+
+// controlMsg is the union of every control frame.
+type controlMsg struct {
+	Type     string             `json:"type"`
+	Devices  []RegisteredDevice `json:"devices,omitempty"`
+	StreamID uint32             `json:"stream_id,omitempty"`
+	Reason   string             `json:"reason,omitempty"`
+}
+
+type registeredEntry struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Serial  string `json:"serial"`
+	LocalID string `json:"local_id,omitempty"`
+}
+
+type leaseUpdatedMsg struct {
+	Type     string                    `json:"type"`
+	DeviceID string                    `json:"device_id"`
+	Lease    *domain.RemoteDeviceLease `json:"lease"`
+}
+
+type streamMsg struct {
+	Type     string `json:"type"`
+	StreamID uint32 `json:"stream_id"`
+	DeviceID string `json:"device_id,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type errorMsg struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// tunnel is one connected client.
+type tunnel struct {
+	m     *Manager
+	ws    *websocket.Conn
+	owner string
+
+	writeMu sync.Mutex
+
+	// guarded by m.mu
+	devices map[string]*device // by kind + "\x00" + serial
+	streams map[uint32]*stream
+	nextID  uint32
+
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func devKey(kind, serial string) string { return kind + "\x00" + serial }
+
+// Serve runs the tunnel protocol on ws for a client authenticated as owner,
+// until the connection ends. It unregisters the client's devices, ending
+// their leases, before it returns.
+func (m *Manager) Serve(ws *websocket.Conn, owner string) {
+	t := &tunnel{m: m, ws: ws, owner: owner, devices: make(map[string]*device), streams: make(map[uint32]*stream), done: make(chan struct{})}
+	m.mu.Lock()
+	m.conns[t] = struct{}{}
+	m.mu.Unlock()
+	m.opts.Log.Info("remote device tunnel connected", "owner", owner, "remote", ws.RemoteAddr().String())
+
+	go t.pingLoop()
+	t.readLoop()
+	t.shutdown("")
+	t.cleanup()
+	m.opts.Log.Info("remote device tunnel disconnected", "owner", owner)
+}
+
+func (t *tunnel) shutdown(reason string) {
+	t.closeOnce.Do(func() {
+		close(t.done)
+		if reason != "" {
+			_ = t.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, reason), time.Now().Add(time.Second))
+		}
+		_ = t.ws.Close()
+	})
+}
+
+// cleanup unregisters every device of t and ends their leases and streams.
+func (t *tunnel) cleanup() {
+	m := t.m
+	m.mu.Lock()
+	delete(m.conns, t)
+	var leases []*lease
+	for k, d := range t.devices {
+		delete(t.devices, k)
+		if m.devices[d.id] == d {
+			delete(m.devices, d.id)
+		}
+		if d.lease != nil {
+			leases = append(leases, d.lease)
+		}
+	}
+	streams := make([]*stream, 0, len(t.streams))
+	for _, s := range t.streams {
+		streams = append(streams, s)
+	}
+	m.mu.Unlock()
+	for _, l := range leases {
+		m.release(l, "tunnel disconnected")
+	}
+	for _, s := range streams {
+		s.close("tunnel disconnected", false)
+	}
+}
+
+func (t *tunnel) pingLoop() {
+	tick := time.NewTicker(t.m.opts.PingInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.done:
+			return
+		case <-tick.C:
+			if err := t.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(t.m.opts.WriteTimeout)); err != nil {
+				t.shutdown("")
+				return
+			}
+		}
+	}
+}
+
+func (t *tunnel) extendRead() {
+	_ = t.ws.SetReadDeadline(time.Now().Add(t.m.opts.ReadTimeout))
+}
+
+func (t *tunnel) readLoop() {
+	// Leave room for the stream id and a JSON register snapshot; an oversized
+	// data frame below this limit is refused per stream, above it the
+	// connection is closed.
+	t.ws.SetReadLimit(2*MaxFramePayload + 4)
+	t.extendRead()
+	t.ws.SetPongHandler(func(string) error { t.extendRead(); return nil })
+	for {
+		typ, data, err := t.ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		t.extendRead()
+		switch typ {
+		case websocket.TextMessage:
+			t.handleControl(data)
+		case websocket.BinaryMessage:
+			t.handleData(data)
+		}
+	}
+}
+
+func (t *tunnel) handleControl(data []byte) {
+	var msg controlMsg
+	if err := json.Unmarshal(data, &msg); err != nil {
+		t.sendError("bad_message", "control frames are JSON objects")
+		return
+	}
+	switch msg.Type {
+	case msgRegister:
+		t.register(msg.Devices)
+	case msgStreamReady:
+		if s := t.stream(msg.StreamID); s != nil {
+			s.markReady()
+		}
+	case msgStreamClose:
+		if s := t.stream(msg.StreamID); s != nil {
+			reason := msg.Reason
+			if reason == "" {
+				reason = "closed by client"
+			}
+			s.close(reason, false)
+		}
+	default:
+		t.sendError("unknown_type", "unknown control frame type "+msg.Type)
+	}
+}
+
+func (t *tunnel) stream(id uint32) *stream {
+	t.m.mu.Lock()
+	defer t.m.mu.Unlock()
+	return t.streams[id]
+}
+
+func (t *tunnel) handleData(data []byte) {
+	if len(data) < 4 {
+		t.sendError("bad_frame", "a data frame starts with a 4-byte stream id")
+		return
+	}
+	id := binary.BigEndian.Uint32(data[:4])
+	s := t.stream(id)
+	if s == nil {
+		return // already closed; late bytes are dropped
+	}
+	payload := data[4:]
+	if len(payload) > MaxFramePayload {
+		t.sendError("frame_too_large", "data frames carry at most 262144 bytes")
+		s.close("frame too large", true)
+		return
+	}
+	s.write(payload)
+}
+
+// register applies a full snapshot of the client's attached devices.
+func (t *tunnel) register(devs []RegisteredDevice) {
+	m := t.m
+	now := m.opts.Now().UTC()
+	want := make(map[string]RegisteredDevice, len(devs))
+	var order []string
+	for _, rd := range devs {
+		if err := domain.ValidateRemoteDeviceKind(rd.Kind); err != nil {
+			t.sendError("bad_device", err.Error())
+			continue
+		}
+		if rd.Serial == "" || len(rd.Serial) > 256 || len(rd.Label) > 256 || len(rd.LocalID) > 256 {
+			t.sendError("bad_device", "a device needs a serial; serial, label and local_id are at most 256 characters")
+			continue
+		}
+		k := devKey(rd.Kind, rd.Serial)
+		if _, dup := want[k]; !dup {
+			order = append(order, k)
+		}
+		want[k] = rd
+	}
+
+	var ended []*lease
+	m.mu.Lock()
+	for k, d := range t.devices {
+		if _, keep := want[k]; keep {
+			continue
+		}
+		delete(t.devices, k)
+		if m.devices[d.id] == d {
+			delete(m.devices, d.id)
+		}
+		if d.lease != nil {
+			ended = append(ended, d.lease)
+		}
+	}
+	reply := make([]registeredEntry, 0, len(order))
+	for _, k := range order {
+		rd := want[k]
+		d, ok := t.devices[k]
+		if !ok {
+			// The same device registered by another tunnel of the owner (a
+			// reconnect racing the old connection's timeout) moves here.
+			for _, other := range m.devices {
+				if other.tun != t && other.owner == t.owner && other.kind == rd.Kind && other.serial == rd.Serial {
+					delete(m.devices, other.id)
+					delete(other.tun.devices, k)
+					if other.lease != nil {
+						ended = append(ended, other.lease)
+					}
+				}
+			}
+			d = &device{id: "rdev_" + nxid.New(), kind: rd.Kind, serial: rd.Serial, owner: t.owner, connectedAt: now, tun: t}
+			t.devices[k] = d
+			m.devices[d.id] = d
+		}
+		d.label, d.localID = rd.Label, rd.LocalID
+		reply = append(reply, registeredEntry{ID: d.id, Kind: d.kind, Serial: d.serial, LocalID: d.localID})
+	}
+	m.mu.Unlock()
+
+	for _, l := range ended {
+		m.release(l, "device unregistered")
+	}
+	t.sendJSON(struct {
+		Type    string            `json:"type"`
+		Devices []registeredEntry `json:"devices"`
+	}{msgRegistered, reply})
+}
+
+func (t *tunnel) sendJSON(v any) error {
+	if t == nil {
+		return errors.New("no tunnel")
+	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = t.ws.SetWriteDeadline(time.Now().Add(t.m.opts.WriteTimeout))
+	return t.ws.WriteJSON(v)
+}
+
+func (t *tunnel) sendBinary(streamID uint32, payload []byte) error {
+	frame := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(frame, streamID)
+	copy(frame[4:], payload)
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = t.ws.SetWriteDeadline(time.Now().Add(t.m.opts.WriteTimeout))
+	return t.ws.WriteMessage(websocket.BinaryMessage, frame)
+}
+
+func (t *tunnel) sendError(code, message string) {
+	_ = t.sendJSON(errorMsg{Type: msgError, Code: code, Message: message})
+}
+
+func (t *tunnel) sendLeaseUpdated(deviceID string, l *domain.RemoteDeviceLease) {
+	if t == nil {
+		return
+	}
+	_ = t.sendJSON(leaseUpdatedMsg{Type: msgLeaseUpdated, DeviceID: deviceID, Lease: l})
+}
+
+// stream is one TCP connection to a lease's listener, carried over the
+// tunnel.
+type stream struct {
+	id  uint32
+	t   *tunnel
+	l   *lease
+	tcp net.Conn
+
+	ready     chan struct{}
+	readyOnce sync.Once
+	out       chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *stream) markReady() { s.readyOnce.Do(func() { close(s.ready) }) }
+
+// write queues payload for the TCP side, waiting while the queue is full.
+func (s *stream) write(payload []byte) {
+	b := append([]byte(nil), payload...)
+	select {
+	case s.out <- b:
+	case <-s.done:
+	}
+}
+
+// close ends the stream once; notify tells the client with stream_close.
+func (s *stream) close(reason string, notify bool) {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		_ = s.tcp.Close()
+		m := s.t.m
+		m.mu.Lock()
+		if s.t.streams[s.id] == s {
+			delete(s.t.streams, s.id)
+		}
+		if s.l.streams[s.id] == s {
+			delete(s.l.streams, s.id)
+		}
+		m.mu.Unlock()
+		if notify {
+			_ = s.t.sendJSON(streamMsg{Type: msgStreamClose, StreamID: s.id, Reason: reason})
+		}
+	})
+}
+
+func (m *Manager) acceptLoop(l *lease) {
+	for {
+		c, err := l.ln.Accept()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			return
+		}
+		go m.handleConn(l, c)
+	}
+}
+
+func remoteIP(c net.Conn) string {
+	if a, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		return a.IP.String()
+	}
+	host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+	return host
+}
+
+// handleConn bridges one accepted TCP connection to the lease's device.
+func (m *Manager) handleConn(l *lease, c net.Conn) {
+	if l.clientIP != "" && remoteIP(c) != l.clientIP {
+		m.opts.Log.Warn("remote device connection from another address refused", "lease", l.id, "remote", remoteIP(c))
+		_ = c.Close()
+		return
+	}
+	m.mu.Lock()
+	t := l.dev.tun
+	if l.closed || m.devices[l.dev.id] != l.dev {
+		m.mu.Unlock()
+		_ = c.Close()
+		return
+	}
+	if max := maxStreams(l.dev.kind); max > 0 && len(l.streams) >= max {
+		m.mu.Unlock()
+		m.opts.Log.Info("remote device busy: second connection refused", "lease", l.id, "kind", l.dev.kind)
+		_ = c.Close()
+		return
+	}
+	t.nextID++
+	if t.nextID == 0 {
+		t.nextID = 1
+	}
+	s := &stream{id: t.nextID, t: t, l: l, tcp: c, ready: make(chan struct{}), out: make(chan []byte, 64), done: make(chan struct{})}
+	t.streams[s.id] = s
+	l.streams[s.id] = s
+	devID := l.dev.id
+	m.mu.Unlock()
+
+	if err := t.sendJSON(streamMsg{Type: msgStreamOpen, StreamID: s.id, DeviceID: devID}); err != nil {
+		s.close("tunnel write failed", false)
+		return
+	}
+	timer := time.NewTimer(m.opts.ReadyTimeout)
+	select {
+	case <-s.ready:
+		timer.Stop()
+	case <-timer.C:
+		s.close("stream_ready timeout", true)
+		return
+	case <-s.done:
+		timer.Stop()
+		return
+	}
+
+	go s.pumpToTCP()
+	s.pumpFromTCP()
+}
+
+func (s *stream) pumpToTCP() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case b := <-s.out:
+			if _, err := s.tcp.Write(b); err != nil {
+				s.close("connection closed", true)
+				return
+			}
+		}
+	}
+}
+
+func (s *stream) pumpFromTCP() {
+	buf := make([]byte, MaxFramePayload)
+	for {
+		n, err := s.tcp.Read(buf)
+		if n > 0 {
+			if werr := s.t.sendBinary(s.id, buf[:n]); werr != nil {
+				s.close("tunnel write failed", false)
+				return
+			}
+		}
+		if err != nil {
+			s.close("connection closed", true)
+			return
+		}
+	}
+}

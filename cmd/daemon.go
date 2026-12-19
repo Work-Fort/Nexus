@@ -29,6 +29,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
+	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
@@ -111,8 +112,10 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
+				httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
 			},
-			ExtraMetrics: []prometheus.Collector{vmmetrics.New(vmRT.svc)},
+			RemoteDevices: vmRT.remoteDevices,
+			ExtraMetrics:  []prometheus.Collector{vmmetrics.New(vmRT.svc)},
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
@@ -179,6 +182,7 @@ func reexecSelf() error {
 
 type vmRuntimeHandle struct {
 	svc           *app.VMService
+	remoteDevices *remotedev.Manager
 	health        *app.HealthService
 	runtime       *ctrd.Runtime
 	monitorCancel context.CancelFunc
@@ -487,6 +491,14 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	}
 	svcOpts = append(svcOpts, app.WithFirewall(fw))
 
+	rdevFW, _ := fw.(domain.RemoteDeviceFirewall)
+	rdev, err := newRemoteDeviceManager(rdevFW)
+	if err != nil {
+		return nil, err
+	}
+	h.cleanups = append(h.cleanups, rdev.Close)
+	svcOpts = append(svcOpts, app.WithRemoteDevices(rdev))
+
 	vpnProv, err := vpn.New(vpn.Config{
 		Provider:   config.GetString("vpn-provider"),
 		HelperBin:  config.GetString("vpn-helper"),
@@ -524,6 +536,14 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithHealth(health))
 
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
+	rdev.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
+		vm, err := svc.GetVM(ctx, ref)
+		if err != nil {
+			return remotedev.VMNetwork{}, err
+		}
+		return remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway}, nil
+	})
+	h.remoteDevices = rdev
 	if err := svc.SyncDNS(context.Background()); err != nil {
 		return nil, fmt.Errorf("sync dns: %w", err)
 	}
@@ -549,6 +569,24 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	return h, nil
 }
 
+// newRemoteDeviceManager builds the remote device bridge, with the external
+// authorizer when authz.hive_url is set (else the local trusted mode).
+func newRemoteDeviceManager(fw domain.RemoteDeviceFirewall) (*remotedev.Manager, error) {
+	ac := config.GetAuthzConfig()
+	hive, err := remotedev.NewHiveAuthz(remotedev.HiveAuthzConfig{
+		URL: ac.HiveURL, CAFile: ac.CAFile, CertFile: ac.CertFile, KeyFile: ac.KeyFile, TokenFile: ac.TokenFile,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("remote devices: %w", err)
+	}
+	opts := remotedev.Options{Firewall: fw}
+	if hive != nil {
+		opts.Authz = hive
+		log.Info("remote device leases checked by the external authorizer")
+	}
+	return remotedev.New(opts), nil
+}
+
 // runVMService runs the standalone VM service until ctx ends. ready is closed once it listens.
 func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	addr := config.GetString("listen")
@@ -562,6 +600,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", nexusmcp.NewHandler(svc, health))
+	httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
 	mux.Handle("/", httpapi.NewHandler(svc, health))
 
 	// Frontend UI handler.

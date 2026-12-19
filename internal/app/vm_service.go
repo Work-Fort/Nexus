@@ -81,6 +81,7 @@ type VMService struct {
 	netStore       domain.VirtualNetworkStore
 	firewall       domain.FirewallEnforcer
 	vpn            domain.VPNProvider
+	remoteDevices  domain.RemoteDeviceManager
 	config         VMServiceConfig
 	health         *HealthService
 	syncMu         sync.RWMutex
@@ -200,6 +201,40 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		opt(svc)
 	}
 	return svc
+}
+
+// WithRemoteDevices sets the remote device bridge that leases devices to VMs
+// created with remote_devices.
+func WithRemoteDevices(m domain.RemoteDeviceManager) func(*VMService) {
+	return func(s *VMService) { s.remoteDevices = m }
+}
+
+// containerEnv is the env a VM's container gets: the VM's own, plus the
+// endpoints of the remote devices it leases now. The lease env is never
+// stored, so it disappears with the lease.
+func (s *VMService) containerEnv(vm *domain.VM) map[string]string {
+	if s.remoteDevices == nil {
+		return vm.Env
+	}
+	extra := s.remoteDevices.EnvForVM(vm.ID)
+	if len(extra) == 0 {
+		return vm.Env
+	}
+	env := make(map[string]string, len(vm.Env)+len(extra))
+	for k, v := range vm.Env {
+		env[k] = v
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	return env
+}
+
+// releaseRemoteDevices ends the VM's remote device leases.
+func (s *VMService) releaseRemoteDevices(ctx context.Context, vmID string) {
+	if s.remoteDevices != nil {
+		s.remoteDevices.ReleaseVM(ctx, vmID)
+	}
 }
 
 // WithHostPathStat replaces the function that checks a host share's host_path
@@ -436,11 +471,26 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateNestedContainers(params.Runtime, params.NestedContainers); err != nil {
 		return nil, err
 	}
+	if len(params.RemoteDevices) > 0 {
+		if s.remoteDevices == nil {
+			return nil, fmt.Errorf("remote_devices: the remote device bridge is not enabled: %w", domain.ErrValidation)
+		}
+		if err := domain.ValidateRemoteDeviceSelectors(params.RemoteDevices); err != nil {
+			return nil, err
+		}
+	}
 
 	params.Init = domain.WantsInit(params.Init, params.TemplateName)
 
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
+	// Leases for an authenticated caller who named no principal are for the
+	// caller, so an authorizer checks it and not this daemon's own identity.
+	if len(params.RemoteDevices) > 0 && strings.TrimSpace(params.Principal) == "" {
+		if caller, ok := auth.CallerFromContext(ctx); ok {
+			params.Principal = caller.Subject
+		}
+	}
 	if owner == "" && remote && principal.Subject != "" {
 		owner = principal.Subject
 	}
@@ -608,16 +658,30 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 	}
 
-	if len(params.Env) > 0 {
+	vm.Env = params.Env
+	// Remote devices are leased last before the container exists, so every
+	// failure from here on rolls the leases back with the rest.
+	if len(params.RemoteDevices) > 0 {
+		if _, err := s.remoteDevices.Attach(ctx, domain.RemoteDeviceAttachRequest{
+			VMID: vm.ID, Principal: strings.TrimSpace(params.Principal), Selectors: params.RemoteDevices,
+			BindIP: vm.Gateway, ClientIP: vm.IP,
+		}); err != nil {
+			s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
+			s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
+			s.network.Teardown(ctx, vm.ID)   //nolint:errcheck
+			return nil, fmt.Errorf("remote devices: %w", err)
+		}
+	}
+	if env := s.containerEnv(vm); len(env) > 0 {
 		var envSlice []string
-		for k, v := range params.Env {
+		for k, v := range env {
 			envSlice = append(envSlice, k+"="+v)
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
-	vm.Env = params.Env
 
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
+		s.releaseRemoteDevices(ctx, vm.ID)
 		s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
 		s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
 		s.network.Teardown(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
@@ -625,6 +689,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	if err := quota.commit(func() error { return s.store.Create(ctx, vm) }); err != nil {
+		s.releaseRemoteDevices(ctx, vm.ID)
 		s.runtime.Delete(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("store create: %w", err)
@@ -813,8 +878,9 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) []domain.
 	}
 	// Always pass a non-nil env, even an empty one, so the runtime rebuilds the
 	// container env and drops variables the user has since removed.
-	envSlice := make([]string, 0, len(vm.Env))
-	for k, v := range vm.Env {
+	env := s.containerEnv(vm)
+	envSlice := make([]string, 0, len(env))
+	for k, v := range env {
 		envSlice = append(envSlice, k+"="+v)
 	}
 	slices.Sort(envSlice)
@@ -938,6 +1004,7 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 		log.Warn("runtime delete failed", "id", vm.ID, "err", err)
 	}
 
+	s.releaseRemoteDevices(ctx, vm.ID)
 	if err := s.network.Teardown(ctx, vm.ID); err != nil {
 		log.Warn("network teardown failed", "id", vm.ID, "err", err)
 	}
@@ -1392,9 +1459,9 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
-	if len(vm.Env) > 0 {
+	if env := s.containerEnv(vm); len(env) > 0 {
 		var envSlice []string
-		for k, v := range vm.Env {
+		for k, v := range env {
 			envSlice = append(envSlice, k+"="+v)
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
@@ -2210,9 +2277,9 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 		}
 	}
 
-	if len(vm.Env) > 0 {
+	if env := s.containerEnv(vm); len(env) > 0 {
 		var envSlice []string
-		for k, v := range vm.Env {
+		for k, v := range env {
 			envSlice = append(envSlice, k+"="+v)
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))

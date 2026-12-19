@@ -80,6 +80,8 @@ type Options struct {
 	OnPeerTransportReady  func(rt http.RoundTripper)
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
 	ContainerdRuntime     *ctrd.Runtime
+	// RemoteDevices is the remote device bridge jobs lease devices from (nil: none).
+	RemoteDevices rootdomain.RemoteDeviceManager
 }
 
 func logger(level string) *slog.Logger {
@@ -567,7 +569,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
-		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
+		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, RemoteDevices: opts.RemoteDevices, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
 		Bundles:    bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
 		DiagPaths:  []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
 		AuthPolicy: policyFn,

@@ -603,3 +603,32 @@ func assignShareBoolPtrAlias(m map[string]any, snake, kebab string, dst **bool, 
 	}
 	return nil
 }
+
+// AuthzConfig is the optional external authorization service consulted
+// before a remote device lease is granted (the authz: section).
+type AuthzConfig struct {
+	HiveURL   string
+	CAFile    string
+	CertFile  string
+	KeyFile   string
+	TokenFile string
+}
+
+// GetAuthzConfig reads the authz: section. Keys may be spelled with '_' (as
+// in the config file) or '-' (as environment variables map them, e.g.
+// NEXUS_AUTHZ__HIVE_URL). An empty HiveURL means the local trusted mode.
+func GetAuthzConfig() AuthzConfig {
+	get := func(key string) string {
+		if v := strings.TrimSpace(GetString("authz." + key)); v != "" {
+			return v
+		}
+		return strings.TrimSpace(GetString("authz." + strings.ReplaceAll(key, "_", "-")))
+	}
+	return AuthzConfig{
+		HiveURL:   get("hive_url"),
+		CAFile:    get("ca_file"),
+		CertFile:  get("cert_file"),
+		KeyFile:   get("key_file"),
+		TokenFile: get("token_file"),
+	}
+}

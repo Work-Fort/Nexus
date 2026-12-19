@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package remotedev bridges devices attached to client machines into Nexus
+// over an outbound reverse WebSocket tunnel. It keeps the live registry of
+// connected devices, grants exclusive ephemeral leases on them, and forwards
+// each lease's TCP listener to the device through the tunnel.
+package remotedev
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
+)
+
+// Defaults of the tunnel protocol.
+const (
+	DefaultPingInterval = 15 * time.Second
+	DefaultReadTimeout  = 45 * time.Second
+	DefaultReadyTimeout = 5 * time.Second
+	DefaultWriteTimeout = 10 * time.Second
+	// MaxFramePayload is the largest data payload of one binary frame.
+	MaxFramePayload = 256 << 10
+	// DefaultStandaloneTTL is the TTL of a standalone lease that names none.
+	DefaultStandaloneTTL = time.Hour
+	// MaxStandaloneTTL caps a standalone lease's TTL.
+	MaxStandaloneTTL = 7 * 24 * time.Hour
+)
+
+// VMNetwork is what a standalone lease for a VM needs to know about it.
+type VMNetwork struct {
+	ID      string
+	IP      string
+	Gateway string
+}
+
+// VMResolver resolves a VM reference for a standalone lease.
+type VMResolver func(ctx context.Context, ref string) (VMNetwork, error)
+
+// Options configures a Manager. Zero values take the defaults.
+type Options struct {
+	Authz        domain.RemoteDeviceAuthzChecker
+	Firewall     domain.RemoteDeviceFirewall
+	Listen       func(network, addr string) (net.Listener, error)
+	Now          func() time.Time
+	PingInterval time.Duration
+	ReadTimeout  time.Duration
+	ReadyTimeout time.Duration
+	WriteTimeout time.Duration
+	Log          *slog.Logger
+}
+
+// Manager implements domain.RemoteDeviceManager.
+type Manager struct {
+	opts Options
+
+	mu      sync.Mutex
+	devices map[string]*device // by id
+	leases  map[string]*lease  // by lease id
+	conns   map[*tunnel]struct{}
+	vmRes   VMResolver
+}
+
+var _ domain.RemoteDeviceManager = (*Manager)(nil)
+
+type device struct {
+	id          string
+	kind        string
+	serial      string
+	label       string
+	localID     string
+	owner       string
+	connectedAt time.Time
+	tun         *tunnel
+	lease       *lease
+	reserved    bool // a lease is being set up
+}
+
+type lease struct {
+	id        string
+	dev       *device
+	lessee    string
+	vmID      string
+	jobID     string
+	leasedAt  time.Time
+	expiresAt *time.Time
+	endpoint  string
+	clientIP  string
+	ln        net.Listener
+	fwd       *domain.RemoteDeviceForward
+	timer     *time.Timer
+	streams   map[uint32]*stream
+	closed    bool
+}
+
+// New returns a Manager.
+func New(opts Options) *Manager {
+	if opts.Listen == nil {
+		opts.Listen = net.Listen
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.PingInterval <= 0 {
+		opts.PingInterval = DefaultPingInterval
+	}
+	if opts.ReadTimeout <= 0 {
+		opts.ReadTimeout = DefaultReadTimeout
+	}
+	if opts.ReadyTimeout <= 0 {
+		opts.ReadyTimeout = DefaultReadyTimeout
+	}
+	if opts.WriteTimeout <= 0 {
+		opts.WriteTimeout = DefaultWriteTimeout
+	}
+	if opts.Log == nil {
+		opts.Log = slog.Default()
+	}
+	return &Manager{
+		opts:    opts,
+		devices: make(map[string]*device),
+		leases:  make(map[string]*lease),
+		conns:   make(map[*tunnel]struct{}),
+	}
+}
+
+// SetVMResolver sets how standalone leases resolve a vm_id.
+func (m *Manager) SetVMResolver(r VMResolver) {
+	m.mu.Lock()
+	m.vmRes = r
+	m.mu.Unlock()
+}
+
+// maxStreams is how many streams a device of kind may carry at once; 0 means
+// no limit. An ADB device speaks to one adb server at a time.
+func maxStreams(kind string) int {
+	if kind == domain.RemoteDeviceKindADB {
+		return 1
+	}
+	return 0
+}
+
+// List returns every connected device, sorted by id.
+func (m *Manager) List() []domain.RemoteDevice {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]domain.RemoteDevice, 0, len(m.devices))
+	for _, d := range m.devices {
+		out = append(out, d.view())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Get returns a connected device by id.
+func (m *Manager) Get(id string) (domain.RemoteDevice, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.devices[id]
+	if !ok {
+		return domain.RemoteDevice{}, false
+	}
+	return d.view(), true
+}
+
+func (d *device) view() domain.RemoteDevice {
+	v := domain.RemoteDevice{ID: d.id, Kind: d.kind, Serial: d.serial, Label: d.label, Owner: d.owner, ConnectedAt: d.connectedAt}
+	if d.lease != nil {
+		l := d.lease.view()
+		v.Lease = &l
+	}
+	return v
+}
+
+func (l *lease) view() domain.RemoteDeviceLease {
+	return domain.RemoteDeviceLease{LeaseID: l.id, DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, VMID: l.vmID, JobID: l.jobID,
+		LeasedAt: l.leasedAt, ExpiresAt: l.expiresAt, Endpoint: l.endpoint}
+}
+
+// grant is one lease request.
+type grant struct {
+	sel        domain.RemoteDeviceSelector
+	deviceID   string // a standalone lease names its device
+	principal  string // sent to the authorizer; empty: the caller
+	callerAuth string
+	lessee     string
+	vmID       string
+	jobID      string
+	ttl        time.Duration
+	bindIP     string
+	clientIP   string
+}
+
+// Attach implements domain.RemoteDeviceManager.
+func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachRequest) (map[string]string, error) {
+	if err := domain.ValidateRemoteDeviceSelectors(req.Selectors); err != nil {
+		return nil, err
+	}
+	env := make(map[string]string, len(req.Selectors))
+	var got []*lease
+	for _, sel := range req.Selectors {
+		l, err := m.acquire(ctx, grant{sel: sel, principal: req.Principal, lessee: req.Principal, vmID: req.VMID, jobID: req.JobID,
+			bindIP: req.BindIP, clientIP: req.ClientIP})
+		if err != nil {
+			for _, g := range got {
+				m.release(g, "attach rolled back")
+			}
+			return nil, err
+		}
+		got = append(got, l)
+		env[domain.RemoteDeviceEnvKey(l.dev.kind)] = l.endpoint
+	}
+	return env, nil
+}
+
+// LeaseRequest is a standalone lease request.
+type LeaseRequest struct {
+	DeviceID string
+	VMRef    string
+	JobID    string
+	TTL      time.Duration
+	// Lessee is the authenticated caller, if any.
+	Lessee string
+	// Principal is the agent the authorizer checks. Empty means the caller
+	// itself, identified by CallerAuthorization.
+	Principal string
+	// CallerAuthorization is forwarded to the authorizer so it checks the
+	// caller itself.
+	CallerAuthorization string
+}
+
+// Lease grants a standalone lease on one device.
+func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDeviceLease, error) {
+	ttl := req.TTL
+	if ttl == 0 {
+		ttl = DefaultStandaloneTTL
+	}
+	if ttl < 0 || ttl > MaxStandaloneTTL {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec: 1 to %d: %w", int(MaxStandaloneTTL/time.Second), domain.ErrValidation)
+	}
+	g := grant{deviceID: req.DeviceID, principal: req.Principal, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl}
+	if req.VMRef != "" {
+		m.mu.Lock()
+		res := m.vmRes
+		m.mu.Unlock()
+		if res == nil {
+			return domain.RemoteDeviceLease{}, fmt.Errorf("vm_id: the VM service is not enabled: %w", domain.ErrValidation)
+		}
+		vm, err := res(ctx, req.VMRef)
+		if err != nil {
+			return domain.RemoteDeviceLease{}, err
+		}
+		g.vmID, g.bindIP, g.clientIP = vm.ID, vm.Gateway, vm.IP
+	}
+	l, err := m.acquire(ctx, g)
+	if err != nil {
+		return domain.RemoteDeviceLease{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return l.view(), nil
+}
+
+// Unlease ends the lease on device id. It reports ErrRemoteDeviceNotFound when
+// the device is not connected and ErrNotFound when it holds no lease.
+func (m *Manager) Unlease(ctx context.Context, id string) error {
+	return m.UnleaseIf(ctx, id, nil)
+}
+
+// UnleaseIf ends the lease on device id if may, given the device's owner and
+// the lease's lessee, allows it; a nil may allows every caller. The check and
+// the release concern the same lease, so a lease granted meanwhile to someone
+// else is never ended by the check of an earlier one.
+func (m *Manager) UnleaseIf(_ context.Context, id string, may func(owner, lessee string) bool) error {
+	m.mu.Lock()
+	d, ok := m.devices[id]
+	var l *lease
+	var owner, lessee string
+	if ok {
+		l, owner = d.lease, d.owner
+		if l != nil {
+			lessee = l.lessee
+		}
+	}
+	m.mu.Unlock()
+	if !ok {
+		return domain.ErrRemoteDeviceNotFound
+	}
+	if l == nil {
+		return fmt.Errorf("remote device %s holds no lease: %w", id, domain.ErrNotFound)
+	}
+	if may != nil && !may(owner, lessee) {
+		return fmt.Errorf("only the device's owner, the lease's lessee or an admin may end the lease on %s: %w", id, domain.ErrForbidden)
+	}
+	m.release(l, "released")
+	return nil
+}
+
+// candidates returns the devices matching g, free ones first, and whether any
+// matched at all.
+func (m *Manager) candidates(g grant) (free []*device, matched bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if g.deviceID != "" {
+		d, ok := m.devices[g.deviceID]
+		if !ok {
+			return nil, false
+		}
+		if d.lease == nil && !d.reserved {
+			free = append(free, d)
+		}
+		return free, true
+	}
+	var all []*device
+	for _, d := range m.devices {
+		if d.kind != g.sel.Kind || (g.sel.Owner != "" && d.owner != g.sel.Owner) || (g.sel.Serial != "" && d.serial != g.sel.Serial) {
+			continue
+		}
+		all = append(all, d)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].connectedAt.Before(all[j].connectedAt) || (all[i].connectedAt.Equal(all[j].connectedAt) && all[i].id < all[j].id)
+	})
+	for _, d := range all {
+		if d.lease == nil && !d.reserved {
+			free = append(free, d)
+		}
+	}
+	return free, len(all) > 0
+}
+
+func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
+	free, matched := m.candidates(g)
+	if !matched {
+		return nil, domain.ErrRemoteDeviceNotFound
+	}
+	if len(free) == 0 {
+		return nil, domain.ErrRemoteDeviceLeased
+	}
+	var denied *domain.RemoteDeviceDeniedError
+	sawTaken := false
+	for _, d := range free {
+		if m.opts.Authz != nil {
+			ok, reason, err := m.opts.Authz.CheckDeviceUse(ctx, domain.RemoteDeviceAuthzRequest{
+				Principal: g.principal, Kind: d.kind, Serial: d.serial, Owner: d.owner, CallerAuthorization: g.callerAuth,
+			})
+			if err != nil {
+				denied = &domain.RemoteDeviceDeniedError{Reason: err.Error()}
+				continue
+			}
+			if !ok {
+				denied = &domain.RemoteDeviceDeniedError{Reason: reason}
+				continue
+			}
+		}
+		l, err := m.grantOn(ctx, d, g)
+		if errors.Is(err, errTaken) {
+			sawTaken = true
+			continue
+		}
+		return l, err
+	}
+	if denied != nil {
+		return nil, denied
+	}
+	if sawTaken {
+		return nil, domain.ErrRemoteDeviceLeased
+	}
+	return nil, domain.ErrRemoteDeviceNotFound
+}
+
+var errTaken = errors.New("device taken meanwhile")
+
+// grantOn reserves d, binds the lease's listener and opens the firewall.
+func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, error) {
+	m.mu.Lock()
+	if cur, ok := m.devices[d.id]; !ok || cur != d || d.lease != nil || d.reserved {
+		m.mu.Unlock()
+		return nil, errTaken
+	}
+	d.reserved = true
+	m.mu.Unlock()
+	unreserve := func() {
+		m.mu.Lock()
+		d.reserved = false
+		m.mu.Unlock()
+	}
+
+	bindIP := g.bindIP
+	if bindIP == "" {
+		bindIP = "127.0.0.1"
+	}
+	ln, err := m.opts.Listen("tcp", net.JoinHostPort(bindIP, "0"))
+	if err != nil {
+		unreserve()
+		return nil, fmt.Errorf("%w: listen for remote device: %w", domain.ErrUnavailable, err)
+	}
+	addr, _ := ln.Addr().(*net.TCPAddr)
+	port := 0
+	if addr != nil {
+		port = addr.Port
+	}
+	now := m.opts.Now().UTC()
+	l := &lease{id: "rdl_" + nxid.New(), dev: d, lessee: g.lessee, vmID: g.vmID, jobID: g.jobID, leasedAt: now,
+		endpoint: net.JoinHostPort(bindIP, strconv.Itoa(port)), clientIP: g.clientIP, ln: ln, streams: make(map[uint32]*stream)}
+	if g.clientIP != "" && m.opts.Firewall != nil {
+		fwd := domain.RemoteDeviceForward{LeaseID: l.id, SrcIP: g.clientIP, DstIP: bindIP, DstPort: port}
+		if err := m.opts.Firewall.AllowRemoteDeviceForward(ctx, fwd); err != nil {
+			_ = ln.Close()
+			unreserve()
+			return nil, fmt.Errorf("%w: remote device firewall: %w", domain.ErrUnavailable, err)
+		}
+		l.fwd = &fwd
+	}
+	if g.ttl > 0 {
+		exp := now.Add(g.ttl)
+		l.expiresAt = &exp
+	}
+
+	m.mu.Lock()
+	d.reserved = false
+	if cur, ok := m.devices[d.id]; !ok || cur != d {
+		// the tunnel dropped while the lease was set up
+		m.mu.Unlock()
+		m.teardown(l, "device disconnected")
+		return nil, domain.ErrRemoteDeviceNotFound
+	}
+	d.lease = l
+	m.leases[l.id] = l
+	if g.ttl > 0 {
+		l.timer = time.AfterFunc(g.ttl, func() { m.release(l, "lease expired") })
+	}
+	tun := d.tun
+	view := l.view()
+	m.mu.Unlock()
+
+	go m.acceptLoop(l)
+	tun.sendLeaseUpdated(d.id, &view)
+	m.opts.Log.Info("remote device leased", "device", d.id, "kind", d.kind, "lease", l.id, "vm", l.vmID, "job", l.jobID, "endpoint", l.endpoint)
+	return l, nil
+}
+
+// release ends lease l, once.
+func (m *Manager) release(l *lease, reason string) {
+	m.mu.Lock()
+	if l.closed {
+		m.mu.Unlock()
+		return
+	}
+	l.closed = true
+	delete(m.leases, l.id)
+	d := l.dev
+	if d.lease == l {
+		d.lease = nil
+	}
+	_, connected := m.devices[d.id]
+	tun := d.tun
+	m.mu.Unlock()
+	m.teardown(l, reason)
+	if connected {
+		tun.sendLeaseUpdated(d.id, nil)
+	}
+	m.opts.Log.Info("remote device lease ended", "device", d.id, "lease", l.id, "reason", reason)
+}
+
+// teardown closes l's listener, streams and timer and removes its firewall
+// rule. l must no longer be reachable from the registry.
+func (m *Manager) teardown(l *lease, reason string) {
+	if l.timer != nil {
+		l.timer.Stop()
+	}
+	_ = l.ln.Close()
+	m.mu.Lock()
+	streams := make([]*stream, 0, len(l.streams))
+	for _, s := range l.streams {
+		streams = append(streams, s)
+	}
+	m.mu.Unlock()
+	for _, s := range streams {
+		s.close(reason, true)
+	}
+	if l.fwd != nil && m.opts.Firewall != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := m.opts.Firewall.RevokeRemoteDeviceForward(ctx, *l.fwd); err != nil {
+			m.opts.Log.Warn("remote device firewall rule not removed", "lease", l.id, "err", err)
+		}
+		cancel()
+	}
+}
+
+func (m *Manager) leasesWhere(match func(*lease) bool) []*lease {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*lease
+	for _, l := range m.leases {
+		if match(l) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// ReleaseVM implements domain.RemoteDeviceManager.
+func (m *Manager) ReleaseVM(_ context.Context, vmID string) {
+	if vmID == "" {
+		return
+	}
+	for _, l := range m.leasesWhere(func(l *lease) bool { return l.vmID == vmID }) {
+		m.release(l, "vm stopped")
+	}
+}
+
+// ReleaseJob implements domain.RemoteDeviceManager.
+func (m *Manager) ReleaseJob(_ context.Context, jobID string) {
+	if jobID == "" {
+		return
+	}
+	for _, l := range m.leasesWhere(func(l *lease) bool { return l.jobID == jobID }) {
+		m.release(l, "job ended")
+	}
+}
+
+func (m *Manager) envWhere(match func(*lease) bool) map[string]string {
+	ls := m.leasesWhere(match)
+	if len(ls) == 0 {
+		return nil
+	}
+	env := make(map[string]string, len(ls))
+	for _, l := range ls {
+		env[domain.RemoteDeviceEnvKey(l.dev.kind)] = l.endpoint
+	}
+	return env
+}
+
+// EnvForVM implements domain.RemoteDeviceManager.
+func (m *Manager) EnvForVM(vmID string) map[string]string {
+	if vmID == "" {
+		return nil
+	}
+	return m.envWhere(func(l *lease) bool { return l.vmID == vmID })
+}
+
+// EnvForJob implements domain.RemoteDeviceManager.
+func (m *Manager) EnvForJob(jobID string) map[string]string {
+	if jobID == "" {
+		return nil
+	}
+	return m.envWhere(func(l *lease) bool { return l.jobID == jobID })
+}
+
+// Close ends every tunnel and lease.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	tuns := make([]*tunnel, 0, len(m.conns))
+	for t := range m.conns {
+		tuns = append(tuns, t)
+	}
+	m.mu.Unlock()
+	for _, t := range tuns {
+		t.shutdown("server shutting down")
+	}
+	for _, l := range m.leasesWhere(func(*lease) bool { return true }) {
+		m.release(l, "server shutting down")
+	}
+}

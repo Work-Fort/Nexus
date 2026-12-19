@@ -55,7 +55,26 @@ type CreateVMInput struct {
 		Template         string              `json:"template,omitempty" doc:"Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro"`
 		Env              map[string]string   `json:"env,omitempty" doc:"Environment variables"`
 		Shares           []string            `json:"shares,omitempty" doc:"Allowlisted read-only host share names to attach"`
+		Principal        string              `json:"principal,omitempty" doc:"Agent the VM is created for; the lessee of its remote device leases, sent to the authorizer"`
+		RemoteDevices    []remoteDeviceSel   `json:"remote_devices,omitempty" doc:"Remote devices (bridged from client machines) to lease to the VM; each endpoint is injected as NEXUS_DEVICE_<KIND>. Distinct from host devices"`
 	}
+}
+
+type remoteDeviceSel struct {
+	Kind   string `json:"kind" doc:"Device kind, e.g. adb"`
+	Owner  string `json:"owner,omitempty" doc:"Owner (the subject that connected the device); empty matches any"`
+	Serial string `json:"serial,omitempty" doc:"Device serial; empty takes any free device of the kind and owner"`
+}
+
+func toRemoteDeviceSelectors(in []remoteDeviceSel) []domain.RemoteDeviceSelector {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]domain.RemoteDeviceSelector, len(in))
+	for i, s := range in {
+		out[i] = domain.RemoteDeviceSelector{Kind: s.Kind, Owner: s.Owner, Serial: s.Serial}
+	}
+	return out
 }
 
 type ListVMsInput struct {
@@ -583,7 +602,14 @@ func templateToResponse(t *domain.Template) templateResponse {
 }
 
 func mapDomainError(err error) error {
+	var denied *domain.RemoteDeviceDeniedError
 	switch {
+	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
+		return huma.NewError(http.StatusNotFound, err.Error())
+	case errors.Is(err, domain.ErrRemoteDeviceLeased):
+		return huma.NewError(http.StatusConflict, err.Error())
+	case errors.As(err, &denied):
+		return huma.NewError(http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		return huma.NewError(http.StatusNotFound, "not found")
 	case errors.Is(err, domain.ErrAlreadyExists):
@@ -774,6 +800,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			TemplateName:     input.Body.Template,
 			Env:              input.Body.Env,
 			Shares:           input.Body.Shares,
+			Principal:        input.Body.Principal,
+			RemoteDevices:    toRemoteDeviceSelectors(input.Body.RemoteDevices),
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
