@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func peerDaemon(t *testing.T, name string) (*httptest.Server, *[]string) {
@@ -118,5 +119,36 @@ func TestPeerProxyDoesNotForwardTwice(t *testing.T) {
 	}
 	if len(*seen) != n {
 		t.Errorf("a request that was forwarded once reached the peer again: %v", (*seen)[n:])
+	}
+}
+
+// A forwarded answer that takes longer than the server's WriteTimeout (a large download over
+// a slow link) is not cut off.
+func TestPeerProxyForwardOutlastsWriteTimeout(t *testing.T) {
+	content := strings.Repeat("0123456789abcdef", 256) // 4 KiB, sent 256 bytes per 15 ms: ~240 ms
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = io.WriteString(w, content)
+	}))
+	t.Cleanup(peer.Close)
+	mux := http.NewServeMux()
+	RegisterPeers(mux, []Peer{{Name: "periph", URL: peer.URL}}, false, nil, "head")
+	front := httptest.NewUnstartedServer(mux)
+	front.Config.WriteTimeout = 80 * time.Millisecond
+	front.Listener = TrickleListener(front.Listener, 256, 15*time.Millisecond)
+	front.Start()
+	t.Cleanup(front.Close)
+	began := time.Now()
+	resp, err := http.Get(front.URL + "/v1/peers/periph/v1/jobs/b1/artifacts/content?name=cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || string(b) != content {
+		t.Fatalf("forward: %d %v, %d of %d bytes after %v", resp.StatusCode, err, len(b), len(content), time.Since(began))
+	}
+	if time.Since(began) < 80*time.Millisecond {
+		t.Fatalf("the forward did not outlast the write timeout (%v): the test proves nothing", time.Since(began))
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -37,6 +38,10 @@ func registerArtifactRoutes(api huma.API, svc *service.Service) {
 			}
 			return &huma.StreamResponse{Body: func(hc huma.Context) {
 				defer func() { _ = rc.Close() }()
+				// A large artifact takes longer than the server's write timeout: lift it.
+				if w, ok := hc.BodyWriter().(http.ResponseWriter); ok {
+					_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+				}
 				hc.SetHeader("Content-Type", "application/octet-stream")
 				hc.SetHeader("X-Content-Type-Options", "nosniff")
 				hc.SetHeader("Cache-Control", "no-store")
