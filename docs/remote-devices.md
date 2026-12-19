@@ -6,7 +6,7 @@ over an outbound WebSocket tunnel, and Nexus leases them to VMs and jobs. They
 are separate from host devices (`/v1/devices`, the node's own `/dev/*`).
 
 Everything is in memory. A device exists while its tunnel is connected. A
-lease lasts until its VM stops or is deleted, its job ends, its TTL expires,
+lease lasts until its VM stops, exits on its own or is deleted, its job ends, its TTL expires,
 or the tunnel drops, whichever comes first. Leases do not survive a daemon
 restart.
 
@@ -25,6 +25,8 @@ restart.
   takes the first free connected device of that kind and owner. Leaving out
   `owner` matches every owner.
 - `principal` becomes the lease's `lessee` and is sent to the authorizer.
+  Left out by an authenticated caller (client certificate, OIDC or API key),
+  it defaults to the caller's subject.
 - Nexus binds one TCP listener per lease and injects
   `NEXUS_DEVICE_<KIND>=<host>:<port>`, for example `NEXUS_DEVICE_ADB`.
   - **VMs:** the listener binds the VM's CNI gateway address. A per-lease
@@ -51,10 +53,14 @@ A shared ADB key can be mounted read-only with the existing `host_shares`
 
 - A standalone lease's `ttl_sec` defaults to 3600; the maximum is 7 days.
 - With `vm_id`, the lease binds that VM's gateway and is released when the VM
-  stops or is deleted.
+  stops, exits or is deleted.
 - With `job_id`, the lease is released when that job ends.
 - When a policy is configured, leasing and releasing need the `device:use`
   (or `device:attach`) capability.
+- An authenticated caller may end only a lease on a device it owns, a lease
+  it holds, or, with `device:attach` or `node:admin`, any lease; others get
+  `403`. Without authentication, over loopback, or between cluster peers, any
+  caller may end a lease.
 
 ## Authorization (optional)
 
@@ -77,8 +83,11 @@ each candidate device of a lease:
 
 - The authorizer answers `{"allowed": true|false, "reason": "..."}`.
   `"allowed": false`, a non-2xx status, or no answer at all denies the lease.
-- A standalone lease leaves out `principal` and forwards the caller's
-  `Authorization` header, so the authorizer checks the caller.
+- A standalone lease from an OIDC bearer caller leaves out `principal` and
+  forwards the caller's `Authorization` header, so the authorizer checks the
+  caller. A caller authenticated otherwise (client certificate, API key) is
+  sent as the `principal` instead, and its credentials are never forwarded.
+  Either way the authorizer never checks Nexus's own identity for the caller.
 - Without `hive_url`, every lease is allowed (the local trusted mode).
 
 ## Tunnel protocol (`GET /v1/remote-devices/connect`, WebSocket)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 )
 
@@ -252,5 +253,39 @@ func TestRestoreReleasesRemoteDevicesOfStoppedVM(t *testing.T) {
 	svc.RestoreVMs(ctx)
 	if got := rd.releasedIDs(); !slices.Contains(got, "vm-rd") {
 		t.Fatalf("restore did not release the stopped vm's leases: %v", got)
+	}
+}
+
+// A caller authenticated with a client certificate who names no principal is
+// the principal itself, so the authorizer never checks this daemon's identity.
+func TestCreateVMRemoteDevicesDefaultsPrincipalToCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		p        *auth.Principal
+		explicit string
+		want     string
+	}{
+		{"mtls", &auth.Principal{Subject: "agent-mtls", AuthMethod: "mtls"}, "", "agent-mtls"},
+		{"mtls explicit principal", &auth.Principal{Subject: "agent-mtls", AuthMethod: "mtls"}, "agent-7", "agent-7"},
+		{"loopback", &auth.Principal{Subject: "loopback", AuthMethod: "loopback"}, "", ""},
+		{"peer token", &auth.Principal{Subject: "peer:10.0.0.2", AuthMethod: "peer_token"}, "", ""},
+		{"no auth", nil, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rd := newFakeRemoteDevices()
+			svc := app.NewVMService(newMockStore(), newMockRuntime(), &gatewayNetwork{}, app.WithRemoteDevices(rd))
+			ctx := context.Background()
+			if tc.p != nil {
+				ctx = auth.WithPrincipal(ctx, *tc.p)
+			}
+			p := remoteDeviceParams()
+			p.Principal = tc.explicit
+			if _, err := svc.CreateVM(ctx, p); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if len(rd.attached) != 1 || rd.attached[0].Principal != tc.want {
+				t.Fatalf("attach = %+v, want principal %q", rd.attached, tc.want)
+			}
+		})
 	}
 }

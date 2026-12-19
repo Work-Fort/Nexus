@@ -112,7 +112,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
-				httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices)
+				httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
 			},
 			RemoteDevices: vmRT.remoteDevices,
 			ExtraMetrics:  []prometheus.Collector{vmmetrics.New(vmRT.svc)},
@@ -600,7 +600,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", nexusmcp.NewHandler(svc, health))
-	httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices)
+	httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
 	mux.Handle("/", httpapi.NewHandler(svc, health))
 
 	// Frontend UI handler.

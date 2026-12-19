@@ -25,3 +25,15 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(contextKey{}).(Principal)
 	return p, ok
 }
+
+// CallerFromContext returns the authenticated caller of a request when it names
+// one: a principal with a subject that is neither loopback nor a cluster peer
+// token. Calls without authentication, over loopback or between peers report
+// false.
+func CallerFromContext(ctx context.Context) (Principal, bool) {
+	p, ok := PrincipalFromContext(ctx)
+	if !ok || p.Subject == "" || p.AuthMethod == "loopback" || p.AuthMethod == "peer_token" {
+		return Principal{}, false
+	}
+	return p, true
+}

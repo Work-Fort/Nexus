@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -46,7 +47,11 @@ type remoteDeviceLeaseResponse struct {
 //	GET    /v1/remote-devices              connected devices and their leases
 //	POST   /v1/remote-devices/{id}/lease   a standalone lease
 //	DELETE /v1/remote-devices/{id}/lease   end a lease
-func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager) {
+//
+// policy, when set, returns the caller and the policy binding it (nil when
+// none does); an authenticated caller may then end only a lease on a device it
+// owns, a lease it holds, or any lease with device:attach or node:admin.
+func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) {
 	if mgr == nil {
 		return
 	}
@@ -56,12 +61,42 @@ func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager) {
 	})
 	mux.HandleFunc("POST /v1/remote-devices/{id}/lease", handleRemoteDeviceLease(mgr))
 	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", func(w http.ResponseWriter, r *http.Request) {
-		if err := mgr.Unlease(r.Context(), r.PathValue("id")); err != nil {
+		if err := mgr.UnleaseIf(r.Context(), r.PathValue("id"), mayEndLease(r.Context(), policy)); err != nil {
 			writeRemoteDeviceError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// mayEndLease returns the check of who may end a lease. Calls without an
+// authenticated caller (no authentication, loopback, cluster peers) may end
+// any lease.
+func mayEndLease(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) func(owner, lessee string) bool {
+	caller, ok := auth.CallerFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	var pe *auth.PolicyEngine
+	if policy != nil {
+		_, pe = policy(ctx)
+	}
+	return func(owner, lessee string) bool {
+		if caller.Subject == owner || (lessee != "" && caller.Subject == lessee) {
+			return true
+		}
+		if pe == nil {
+			// Without a policy every authenticated caller holds every
+			// capability, as everywhere else in Nexus.
+			return true
+		}
+		for _, c := range []string{"device:attach", "node:admin"} {
+			if allowed, _ := pe.CheckCapability(caller, c); allowed {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // remoteDeviceOwner is the owner of the devices a tunnel registers: the
@@ -110,6 +145,13 @@ func handleRemoteDeviceLease(mgr *remotedev.Manager) http.HandlerFunc {
 			TTL: time.Duration(body.TTLSec) * time.Second, CallerAuthorization: r.Header.Get("Authorization")}
 		if p, ok := auth.PrincipalFromContext(r.Context()); ok {
 			req.Lessee = p.Subject
+		}
+		// An OIDC bearer caller is checked by the authorizer through its own
+		// Authorization header. Any other authenticated caller (mTLS, API key) is
+		// named as the principal instead, so the authorizer never checks this
+		// daemon's identity, and a Nexus API key never leaves Nexus.
+		if caller, ok := auth.CallerFromContext(r.Context()); ok && caller.AuthMethod != "oidc" {
+			req.Principal, req.CallerAuthorization = caller.Subject, ""
 		}
 		l, err := mgr.Lease(r.Context(), req)
 		if err != nil {

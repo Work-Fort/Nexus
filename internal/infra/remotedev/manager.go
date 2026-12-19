@@ -229,6 +229,9 @@ type LeaseRequest struct {
 	TTL      time.Duration
 	// Lessee is the authenticated caller, if any.
 	Lessee string
+	// Principal is the agent the authorizer checks. Empty means the caller
+	// itself, identified by CallerAuthorization.
+	Principal string
 	// CallerAuthorization is forwarded to the authorizer so it checks the
 	// caller itself.
 	CallerAuthorization string
@@ -243,7 +246,7 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 	if ttl < 0 || ttl > MaxStandaloneTTL {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec: 1 to %d: %w", int(MaxStandaloneTTL/time.Second), domain.ErrValidation)
 	}
-	g := grant{deviceID: req.DeviceID, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl}
+	g := grant{deviceID: req.DeviceID, principal: req.Principal, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl}
 	if req.VMRef != "" {
 		m.mu.Lock()
 		res := m.vmRes
@@ -268,12 +271,24 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 
 // Unlease ends the lease on device id. It reports ErrRemoteDeviceNotFound when
 // the device is not connected and ErrNotFound when it holds no lease.
-func (m *Manager) Unlease(_ context.Context, id string) error {
+func (m *Manager) Unlease(ctx context.Context, id string) error {
+	return m.UnleaseIf(ctx, id, nil)
+}
+
+// UnleaseIf ends the lease on device id if may, given the device's owner and
+// the lease's lessee, allows it; a nil may allows every caller. The check and
+// the release concern the same lease, so a lease granted meanwhile to someone
+// else is never ended by the check of an earlier one.
+func (m *Manager) UnleaseIf(_ context.Context, id string, may func(owner, lessee string) bool) error {
 	m.mu.Lock()
 	d, ok := m.devices[id]
 	var l *lease
+	var owner, lessee string
 	if ok {
-		l = d.lease
+		l, owner = d.lease, d.owner
+		if l != nil {
+			lessee = l.lessee
+		}
 	}
 	m.mu.Unlock()
 	if !ok {
@@ -281,6 +296,9 @@ func (m *Manager) Unlease(_ context.Context, id string) error {
 	}
 	if l == nil {
 		return fmt.Errorf("remote device %s holds no lease: %w", id, domain.ErrNotFound)
+	}
+	if may != nil && !may(owner, lessee) {
+		return fmt.Errorf("only the device's owner, the lease's lessee or an admin may end the lease on %s: %w", id, domain.ErrForbidden)
 	}
 	m.release(l, "released")
 	return nil

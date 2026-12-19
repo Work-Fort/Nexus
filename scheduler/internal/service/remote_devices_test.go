@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 )
@@ -158,5 +159,53 @@ func TestStepsGetRemoteDeviceEnvAndJobEndReleases(t *testing.T) {
 	}
 	if _, released := rd.snapshot(); !slices.Contains(released, job.ID) {
 		t.Fatalf("job end did not release: %v", released)
+	}
+}
+
+// A caller authenticated with a client certificate who names no principal is
+// the principal itself, so the authorizer never checks this daemon's identity.
+func TestSubmitRemoteDevicesDefaultsPrincipalToCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    *auth.Principal
+		want string
+	}{
+		{"mtls", &auth.Principal{Subject: "agent-mtls", AuthMethod: "mtls"}, "agent-mtls"},
+		{"loopback", &auth.Principal{Subject: "loopback", AuthMethod: "loopback"}, ""},
+		{"no auth", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			rd := &fakeJobDevices{}
+			e.rdev = rd
+			e.build()
+			ctx := context.Background()
+			if tc.p != nil {
+				ctx = auth.WithPrincipal(ctx, *tc.p)
+			}
+			doc := strings.TrimSuffix(e.doc("rd-caller", base, 0, "fake"), "}") + `,"remote_devices":[{"kind":"adb","owner":"alice"}]}`
+			job, err := e.svc.Submit(ctx, []byte(doc))
+			if err != nil {
+				t.Fatalf("submit: %v", err)
+			}
+			attached, _ := rd.snapshot()
+			if len(attached) != 1 || attached[0].Principal != tc.want || job.Spec.Principal != tc.want {
+				t.Fatalf("attach = %+v, job principal %q, want %q", attached, job.Spec.Principal, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubmitRemoteDevicesKeepsExplicitPrincipal(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{}
+	e.rdev = rd
+	e.build()
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-mtls", AuthMethod: "mtls"})
+	if _, err := e.svc.Submit(ctx, []byte(withRemoteDevices(e.doc("rd-explicit", base, 0, "fake")))); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if attached, _ := rd.snapshot(); len(attached) != 1 || attached[0].Principal != "agent-9" {
+		t.Fatalf("attach = %+v", attached)
 	}
 }

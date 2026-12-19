@@ -484,6 +484,13 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
+	// Leases for an authenticated caller who named no principal are for the
+	// caller, so an authorizer checks it and not this daemon's own identity.
+	if len(params.RemoteDevices) > 0 && strings.TrimSpace(params.Principal) == "" {
+		if caller, ok := auth.CallerFromContext(ctx); ok {
+			params.Principal = caller.Subject
+		}
+	}
 	if owner == "" && remote && principal.Subject != "" {
 		owner = principal.Subject
 	}

@@ -108,7 +108,7 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 		errCh <- cli.RunDaemonWithOptions(ctx, schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				vmhttp.RegisterVMRoutes(mux, vmSvc, vmHealth)
-				vmhttp.RegisterRemoteDeviceRoutes(mux, rdev)
+				vmhttp.RegisterRemoteDeviceRoutes(mux, rdev, vmSvc.CallerPolicy)
 			},
 			RemoteDevices: rdev,
 			ExtraMCPTools: []func(*mcpserver.MCPServer){

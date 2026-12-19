@@ -790,6 +790,13 @@ func (s *Service) attachRemoteDevices(ctx context.Context, job *domain.Job) (boo
 		job.ID = "job_" + uuid.NewString()
 		job.Spec.ID = job.ID
 	}
+	// Leases for an authenticated caller who named no principal are for the caller, so an
+	// authorizer checks it and not this daemon's own identity.
+	if strings.TrimSpace(job.Spec.Principal) == "" {
+		if caller, ok := auth.CallerFromContext(ctx); ok {
+			job.Spec.Principal = caller.Subject
+		}
+	}
 	if _, err := rd.Attach(ctx, rootdomain.RemoteDeviceAttachRequest{JobID: job.ID, Principal: job.Spec.Principal, Selectors: job.Spec.RemoteDevices}); err != nil {
 		return false, err
 	}

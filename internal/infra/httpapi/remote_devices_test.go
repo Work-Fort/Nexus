@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,19 +35,43 @@ type rdevServer struct {
 // when set, is the authenticated caller of every request.
 func newRDevServer(t *testing.T, subject string) *rdevServer {
 	t.Helper()
-	mgr := remotedev.New(remotedev.Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	return newRDevServerWith(t, rdevOptions{subject: subject})
+}
+
+type rdevOptions struct {
+	subject string // the OIDC caller of every request without test headers
+	authz   domain.RemoteDeviceAuthzChecker
+	policy  *auth.PolicyEngine
+}
+
+// Test headers name the authenticated caller of one request.
+const (
+	hdrTestSubject = "X-Test-Subject"
+	hdrTestMethod  = "X-Test-Auth-Method"
+)
+
+func newRDevServerWith(t *testing.T, o rdevOptions) *rdevServer {
+	t.Helper()
+	mgr := remotedev.New(remotedev.Options{Authz: o.authz, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	svc := app.NewVMService(newMockStore(), newMockRuntime(), &cni.NoopNetwork{}, app.WithRemoteDevices(mgr))
+	if o.policy != nil {
+		svc.SetPolicyProvider(func() *auth.PolicyEngine { return o.policy })
+	}
 	health := app.NewHealthService()
 	health.Start(context.Background())
 	mux := http.NewServeMux()
 	httpapi.RegisterVMRoutes(mux, svc, health)
-	httpapi.RegisterRemoteDeviceRoutes(mux, mgr)
-	var h http.Handler = mux
-	if subject != "" {
-		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mux.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: subject, AuthMethod: "oidc"})))
-		})
-	}
+	httpapi.RegisterRemoteDeviceRoutes(mux, mgr, svc.CallerPolicy)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subject, method := o.subject, "oidc"
+		if sub := r.Header.Get(hdrTestSubject); sub != "" {
+			subject, method = sub, r.Header.Get(hdrTestMethod)
+		}
+		if subject != "" {
+			r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: subject, AuthMethod: method}))
+		}
+		mux.ServeHTTP(w, r)
+	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		mgr.Close()
@@ -80,6 +105,12 @@ func (s *rdevServer) connect(query string, serials ...string) *websocket.Conn {
 
 func (s *rdevServer) do(method, path string, body any) (*http.Response, map[string]any) {
 	s.t.Helper()
+	return s.doAs(nil, method, path, body)
+}
+
+// doAs sends a request with the extra headers hdr.
+func (s *rdevServer) doAs(hdr map[string]string, method, path string, body any) (*http.Response, map[string]any) {
+	s.t.Helper()
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -87,6 +118,9 @@ func (s *rdevServer) do(method, path string, body any) (*http.Response, map[stri
 	}
 	req, _ := http.NewRequest(method, s.srv.URL+path, rd)
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		s.t.Fatal(err)
@@ -194,5 +228,145 @@ func TestRemoteDeviceStatusMapping(t *testing.T) {
 		if got := httpapi.RemoteDeviceStatus(err); got != want {
 			t.Errorf("%v -> %d, want %d", err, got, want)
 		}
+	}
+}
+
+// recordingAuthz allows every lease and records what it was asked.
+type recordingAuthz struct {
+	mu   sync.Mutex
+	reqs []domain.RemoteDeviceAuthzRequest
+}
+
+func (a *recordingAuthz) CheckDeviceUse(_ context.Context, req domain.RemoteDeviceAuthzRequest) (bool, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reqs = append(a.reqs, req)
+	return true, "", nil
+}
+
+func (a *recordingAuthz) last(t *testing.T) domain.RemoteDeviceAuthzRequest {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.reqs) == 0 {
+		t.Fatal("the authorizer was not asked")
+	}
+	return a.reqs[len(a.reqs)-1]
+}
+
+func mtlsCaller(subject string) map[string]string {
+	return map[string]string{hdrTestSubject: subject, hdrTestMethod: "mtls"}
+}
+
+func deviceID(t *testing.T, s *rdevServer) string {
+	t.Helper()
+	devs := s.mgr.List()
+	if len(devs) != 1 {
+		t.Fatalf("devices = %+v", devs)
+	}
+	return devs[0].ID
+}
+
+// A caller authenticated with a client certificate is the principal the
+// authorizer checks, never this daemon's own identity.
+func TestStandaloneLeaseMTLSCallerIsThePrincipal(t *testing.T) {
+	az := &recordingAuthz{}
+	s := newRDevServerWith(t, rdevOptions{authz: az})
+	s.connect("?owner=alice", "SER1")
+	id := deviceID(t, s)
+	hdr := mtlsCaller("agent-mtls")
+	hdr["Authorization"] = "Bearer nxk_not-for-the-authorizer"
+	resp, body := s.doAs(hdr, http.MethodPost, "/v1/remote-devices/"+id+"/lease", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("lease: %d %v", resp.StatusCode, body)
+	}
+	if req := az.last(t); req.Principal != "agent-mtls" || req.CallerAuthorization != "" || req.Serial != "SER1" || req.Owner != "alice" {
+		t.Fatalf("authz request = %+v", req)
+	}
+	if dev, _ := s.mgr.Get(id); dev.Lease == nil || dev.Lease.Lessee != "agent-mtls" {
+		t.Fatalf("lease = %+v", dev.Lease)
+	}
+}
+
+// A bearer caller is checked by the authorizer through its own Authorization
+// header, with no principal.
+func TestStandaloneLeaseBearerCallerForwardsAuthorization(t *testing.T) {
+	az := &recordingAuthz{}
+	s := newRDevServerWith(t, rdevOptions{authz: az})
+	s.connect("?owner=alice", "SER1")
+	id := deviceID(t, s)
+	hdr := map[string]string{hdrTestSubject: "oidc-user", hdrTestMethod: "oidc", "Authorization": "Bearer oidc-token"}
+	resp, body := s.doAs(hdr, http.MethodPost, "/v1/remote-devices/"+id+"/lease", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("lease: %d %v", resp.StatusCode, body)
+	}
+	if req := az.last(t); req.Principal != "" || req.CallerAuthorization != "Bearer oidc-token" {
+		t.Fatalf("authz request = %+v", req)
+	}
+}
+
+func TestCreateVMMTLSCallerIsThePrincipal(t *testing.T) {
+	az := &recordingAuthz{}
+	s := newRDevServerWith(t, rdevOptions{authz: az})
+	s.connect("?owner=alice", "SER1")
+	resp, body := s.doAs(mtlsCaller("agent-mtls"), http.MethodPost, "/v1/vms", map[string]any{
+		"name": "phone", "image": "alpine:latest",
+		"remote_devices": []map[string]string{{"kind": "adb", "owner": "alice"}},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %v", resp.StatusCode, body)
+	}
+	if req := az.last(t); req.Principal != "agent-mtls" || req.Serial != "SER1" {
+		t.Fatalf("authz request = %+v", req)
+	}
+}
+
+func TestUnleaseNeedsOwnerLesseeOrAdmin(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["alice", "agent-a", "mallory"], "capabilities": ["device:use"]},
+		{"principals": ["admin"], "capabilities": ["device:attach"]},
+		{"principals": ["root"], "capabilities": ["node:admin"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newRDevServerWith(t, rdevOptions{policy: pe})
+	s.connect("?owner=alice", "SER1")
+	id := deviceID(t, s)
+	path := "/v1/remote-devices/" + id + "/lease"
+	lease := func() {
+		t.Helper()
+		if resp, body := s.doAs(mtlsCaller("agent-a"), http.MethodPost, path, nil); resp.StatusCode != http.StatusOK {
+			t.Fatalf("lease: %d %v", resp.StatusCode, body)
+		}
+	}
+
+	lease()
+	if resp, body := s.doAs(mtlsCaller("mallory"), http.MethodDelete, path, nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unrelated caller: %d %v", resp.StatusCode, body)
+	}
+	if dev, _ := s.mgr.Get(id); dev.Lease == nil {
+		t.Fatal("a refused unlease ended the lease")
+	}
+	for _, who := range []string{"agent-a", "alice", "admin", "root"} {
+		if who != "agent-a" {
+			lease()
+		}
+		if resp, body := s.doAs(mtlsCaller(who), http.MethodDelete, path, nil); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("%s: %d %v", who, resp.StatusCode, body)
+		}
+		if dev, _ := s.mgr.Get(id); dev.Lease != nil {
+			t.Fatalf("%s: lease not ended", who)
+		}
+	}
+
+	// Without authentication, or over loopback, any caller may end a lease.
+	lease()
+	if resp, _ := s.doAs(map[string]string{hdrTestSubject: "loopback", hdrTestMethod: "loopback"}, http.MethodDelete, path, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("loopback: %d", resp.StatusCode)
+	}
+	lease()
+	if resp, _ := s.do(http.MethodDelete, path, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("no auth: %d", resp.StatusCode)
 	}
 }
