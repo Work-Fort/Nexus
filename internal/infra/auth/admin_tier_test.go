@@ -85,7 +85,11 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 		"rule naming root":    edit(`{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["kaz"], "capabilities": ["vm:exec"]},`),
 		"move kaz to agents":  edit(`"agents": ["builder"]`, `"agents": ["builder", "kaz"]`),
 		"group named as root": edit(`"agents": ["builder"],`, `"agents": ["builder"], "kaz": ["opsbot"],`),
-		"nest into root":      strings.Replace(edit(`"root":   ["kaz"]`, `"root":   ["kaz", "group:agents"]`), "", "", 1),
+		// padded / spaced spellings the policy engine resolves to "root"
+		"padded root key":         edit(`"agents": ["builder"],`, `"agents": ["builder"], "root ": ["opsbot"],`),
+		"leading-space group key": edit(`"agents": ["builder"],`, `"agents": ["builder"], " group:root": ["opsbot"],`),
+		"spaced group: key":       edit(`"agents": ["builder"],`, `"agents": ["builder"], "group: root": ["opsbot"],`),
+		"nest into root":          strings.Replace(edit(`"root":   ["kaz"]`, `"root":   ["kaz", "group:agents"]`), "", "", 1),
 	}
 	for name, n := range refused {
 		old := tierPolicy
@@ -105,6 +109,47 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 	}
 	if err := CheckDelegatedPolicyChange(nil, []byte(tierPolicy), nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 		t.Errorf("seed err = %v", err)
+	}
+}
+
+// TestPaddedGroupKeysWouldEscalate proves the padded spellings refused above really grant
+// super-admin through the policy engine, so the check is not merely cosmetic.
+func TestPaddedGroupKeysWouldEscalate(t *testing.T) {
+	t.Parallel()
+	// "group: root" escalates when a super rule names the bare "root"; tierPolicy names
+	// "group:root", so check that spelling against a bare-named variant.
+	bare := strings.Replace(tierPolicy, `{"principals": ["group:root"]`, `{"principals": ["root"]`, 1)
+	for key, base := range map[string]string{`"root "`: tierPolicy, `" group:root"`: tierPolicy, `"group: root"`: bare} {
+		n := strings.Replace(base, `"agents": ["builder"],`, `"agents": ["builder"], `+key+`: ["opsbot"],`, 1)
+		eng, err := ParsePolicy([]byte(n))
+		if err != nil {
+			t.Fatalf("%s: parse: %v", key, err)
+		}
+		a := &AdminAuthority{Policy: func() *PolicyEngine { return eng }}
+		if got := a.Tier(Principal{Subject: "opsbot", AuthMethod: "mtls"}, true); got != TierSuper {
+			t.Fatalf("%s: tier = %v, want super (engine normalizes the key)", key, got)
+		}
+	}
+}
+
+func TestPrincipalIsClusterPeer(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		p    Principal
+		want bool
+	}{
+		{"peer token", Principal{Subject: "node-b", AuthMethod: "peer_token"}, true},
+		{"mtls node peer", Principal{Subject: "node-b", PeerID: "node-b", AuthMethod: "mtls", Groups: []string{groupClusterPeers}}, true},
+		{"mtls agent cert", Principal{Subject: "agent-x", AuthMethod: "mtls"}, false},
+		{"mtls agent claiming group", Principal{Subject: "agent-x", AuthMethod: "mtls", Groups: []string{groupClusterPeers}}, false},
+		{"mtls peer id without group", Principal{Subject: "node-b", PeerID: "node-b", AuthMethod: "mtls"}, false},
+		{"oidc with peer group", Principal{Subject: "u", PeerID: "u", AuthMethod: "oidc", Groups: []string{groupClusterPeers}}, false},
+	}
+	for _, c := range cases {
+		if got := c.p.IsClusterPeer(); got != c.want {
+			t.Errorf("%s: IsClusterPeer = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

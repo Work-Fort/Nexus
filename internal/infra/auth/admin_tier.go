@@ -85,7 +85,7 @@ func IsBootstrapAdmin(bootstrap []string, p Principal) bool {
 		}
 	}
 	for _, g := range p.Groups {
-		g = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(g), "group:"))
+		g = normIdentity(g)
 		if g != "" {
 			ids["group:"+g] = true
 		}
@@ -193,7 +193,7 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 
 	protected := map[string]bool{}
 	addName := func(n string) {
-		n = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(n), "group:"))
+		n = normIdentity(n)
 		if n != "" && n != "*" {
 			protected[n] = true
 		}
@@ -213,9 +213,14 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 	for changed := true; changed; {
 		changed = false
 		for _, doc := range []PolicyDocument{oldDoc, newDoc} {
-			for name := range protected {
-				for _, m := range append(append([]string(nil), doc.Groups[name]...), doc.Groups["group:"+name]...) {
-					n := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m), "group:"))
+			// Iterate every group key and compare its normalized name, so padded or
+			// "group: x" spellings the policy engine treats as "x" cannot dodge the check.
+			for gName, members := range doc.Groups {
+				if !protected[normIdentity(gName)] {
+					continue
+				}
+				for _, m := range members {
+					n := normIdentity(m)
 					if n != "" && n != "*" && !protected[n] {
 						protected[n] = true
 						changed = true
@@ -237,12 +242,11 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 		names[n] = true
 	}
 	for g := range names {
-		bare := strings.TrimPrefix(g, "group:")
-		guarded := protected[bare]
+		guarded := protected[normIdentity(g)]
 		if !guarded {
 			for _, doc := range []PolicyDocument{oldDoc, newDoc} {
 				for _, m := range doc.Groups[g] {
-					if protected[strings.TrimPrefix(strings.TrimSpace(m), "group:")] {
+					if protected[normIdentity(m)] {
 						guarded = true
 					}
 				}
@@ -258,6 +262,14 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 		}
 	}
 	return nil
+}
+
+// normIdentity reduces a group key, group member or rule principal to the bare name the
+// policy engine resolves it to: surrounding whitespace and one "group:" prefix (itself
+// optionally padded) are dropped, so "superadmins ", " group:superadmins" and
+// "group: superadmins" all normalize to "superadmins".
+func normIdentity(s string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "group:"))
 }
 
 func decodePolicyDocument(raw []byte) (PolicyDocument, error) {
@@ -301,7 +313,7 @@ func rulesNaming(doc PolicyDocument, protected map[string]bool) []string {
 			continue
 		}
 		for _, pr := range r.Principals {
-			if protected[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(pr), "group:"))] {
+			if protected[normIdentity(pr)] {
 				out = append(out, canonicalJSON(r))
 				break
 			}

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package auth
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 type contextKey struct{}
 
@@ -13,6 +16,19 @@ type Principal struct {
 	AuthMethod string         `json:"auth_method"` // "mtls", "oidc", "loopback"
 	PeerID     string         `json:"peer_id,omitempty"`
 	Claims     map[string]any `json:"claims,omitempty"`
+}
+
+// IsClusterPeer reports whether p authenticated as another node of the cluster: by the
+// shared peer token, or by an mTLS node certificate (a peer ID and the cluster:peers group).
+// Agent mTLS certificates carry neither, so they are never cluster peers.
+func (p Principal) IsClusterPeer() bool {
+	switch p.AuthMethod {
+	case "peer_token":
+		return true
+	case "mtls":
+		return p.PeerID != "" && slices.Contains(p.Groups, groupClusterPeers)
+	}
+	return false
 }
 
 // WithPrincipal attaches p to ctx.

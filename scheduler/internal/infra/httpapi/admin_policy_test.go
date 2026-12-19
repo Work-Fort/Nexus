@@ -358,3 +358,79 @@ func TestAdminPolicy_RaftLeaderForwardAndReplication(t *testing.T) {
 		t.Fatalf("forwarded rollback = %d %v", code, body)
 	}
 }
+
+type principalKeys map[string]auth.Principal
+
+func (k principalKeys) ValidateAPIKey(_ context.Context, raw string) (auth.Principal, error) {
+	if p, ok := k[raw]; ok {
+		return p, nil
+	}
+	return auth.Principal{}, auth.ErrInvalidAPIKey
+}
+
+// TestAdminPolicy_MTLSPeerForwardKeepsDelegatedTier covers leader forwards over mTLS: the
+// leader sees the follower's node certificate (a super-admin in this policy), yet must keep
+// the delegated tier and actor the follower decided. An agent mTLS certificate (no peer ID,
+// no cluster:peers group) must not be able to claim a tier through the forwarding headers.
+func TestAdminPolicy_MTLSPeerForwardKeepsDelegatedTier(t *testing.T) {
+	holder := &auth.StorePolicyHolder{}
+	bootstrap := []string{"kaz"}
+	svc := newPolicyService(t, nil, holder, bootstrap)
+	authority := &auth.AdminAuthority{Policy: holder.Engine, BootstrapAdmins: bootstrap}
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControlWithAuthority(mux, svc, nil, nil, nil, nil, authority)
+
+	policy := strings.Replace(adminTestPolicy, `"root": ["kaz"]`, `"root": ["kaz", "node-b"]`, 1)
+	keys := principalKeys{
+		"nxk_kaz":   {Subject: "kaz", AuthMethod: "apikey"},
+		"nxk_node":  {Subject: "node-b", PeerID: "node-b", AuthMethod: "mtls", Groups: []string{"cluster:peers"}},
+		"nxk_agent": {Subject: "opsbot", AuthMethod: "mtls"},
+	}
+	h := auth.Middleware(auth.MiddlewareConfig{APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true, BootstrapAdmins: bootstrap}, mux)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := policyClient{t: t, url: srv.URL}
+	const js = "application/json"
+	if code, body := c.do("nxk_kaz", http.MethodPut, "/v1/admin/policy", js, putEnvelope(policy, nil)); code != http.StatusCreated {
+		t.Fatalf("seed = %d %v", code, body)
+	}
+
+	do := func(key, tier, actor, raw string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, srv.URL+"/v1/admin/policy", strings.NewReader(putEnvelope(raw, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", js)
+		req.Header.Set(httpapi.HeaderAdminTier, tier)
+		req.Header.Set(httpapi.HeaderAdminActor, actor)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		out := map[string]any{}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// (a) a node peer forwarding a delegated admin's write keeps tier and actor
+	onboard := strings.Replace(policy, `"agents": ["builder"]`, `"agents": ["builder", "agent2"]`, 1)
+	if code, body := do("nxk_node", "delegated", "ops", onboard); code != http.StatusCreated || body["updated_by"] != "ops" {
+		t.Fatalf("forwarded delegated onboarding = %d %v, want 201 updated_by ops", code, body)
+	}
+	escalate := strings.Replace(onboard, `"ops": ["opsbot"]`, `"ops": ["opsbot"], "root ": ["opsbot"]`, 1)
+	if code, body := do("nxk_node", "delegated", "ops", escalate); code != http.StatusForbidden {
+		t.Fatalf("forwarded delegated escalation = %d %v, want 403", code, body)
+	}
+
+	// (b) an agent mTLS certificate cannot spoof the super tier or another actor
+	if code, body := do("nxk_agent", "super", "kaz", escalate); code != http.StatusForbidden {
+		t.Fatalf("agent cert spoofing super = %d %v, want 403", code, body)
+	}
+	onboard2 := strings.Replace(onboard, `"agent2"]`, `"agent2", "agent3"]`, 1)
+	if code, body := do("nxk_agent", "super", "kaz", onboard2); code != http.StatusCreated || body["updated_by"] != "opsbot" {
+		t.Fatalf("agent cert delegated write = %d %v, want 201 updated_by opsbot", code, body)
+	}
+}

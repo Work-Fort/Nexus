@@ -36,7 +36,7 @@ type adminCaller struct {
 // decided; any other caller's forwarding headers are replaced.
 func resolveAdminCaller(r *http.Request, authority *auth.AdminAuthority) adminCaller {
 	p, ok := auth.PrincipalFromContext(r.Context())
-	if ok && p.AuthMethod == "peer_token" {
+	if ok && p.IsClusterPeer() {
 		if t := strings.TrimSpace(r.Header.Get(HeaderAdminTier)); t != "" {
 			c := adminCaller{tier: auth.ParseAdminTier(t), actor: strings.TrimSpace(r.Header.Get(HeaderAdminActor))}
 			if c.actor == "" {
