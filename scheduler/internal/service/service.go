@@ -220,6 +220,14 @@ type Deps struct {
 	APIKeys domain.APIKeyStore
 	// AuthPolicy returns the policy whose job_scope limits apply to callers; nil: none do.
 	AuthPolicy func() *auth.PolicyEngine
+	// PolicyStore stores runtime authorization policy revisions when Raft consensus is off
+	// (defaults to Store if it implements PolicyStore). With consensus on, the ClusterFSM does.
+	PolicyStore domain.PolicyStore
+	// PolicyHolder is the live database-backed policy; the service swaps it after a standalone
+	// write (with consensus on, the ClusterFSM observer swaps it on every node).
+	PolicyHolder *auth.StorePolicyHolder
+	// BootstrapAdmins are the protected super-admins from daemon configuration.
+	BootstrapAdmins []string
 	// LogReader optionally overrides journalctl/dmesg execution in tests.
 	LogReader LogReader
 	// DiagPaths lists additional host paths to surface in HostTelemetry (e.g. db dir).
@@ -343,6 +351,11 @@ type Service struct {
 	apiKeys          domain.APIKeyStore
 	authPolicy       func() *auth.PolicyEngine
 
+	policyMu        sync.Mutex
+	policyStore     domain.PolicyStore
+	policyHolder    *auth.StorePolicyHolder
+	bootstrapAdmins []string
+
 	events   *jobEvents
 	webhooks domain.WebhookAdmin
 }
@@ -353,6 +366,12 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	if apiKeyStore == nil {
 		if ks, ok := d.Store.(domain.APIKeyStore); ok {
 			apiKeyStore = ks
+		}
+	}
+	policyStore := d.PolicyStore
+	if policyStore == nil {
+		if ps, ok := d.Store.(domain.PolicyStore); ok {
+			policyStore = ps
 		}
 	}
 	changes := newChanges()
@@ -402,6 +421,9 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		validateDBConfig: d.ValidateDBConfig,
 		authPolicy:       d.AuthPolicy,
 		apiKeys:          apiKeyStore,
+		policyStore:      policyStore,
+		policyHolder:     d.PolicyHolder,
+		bootstrapAdmins:  append([]string(nil), d.BootstrapAdmins...),
 		events:           events,
 		webhooks:         d.Webhooks,
 	}

@@ -410,7 +410,10 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		keyVal = newStoreAPIKeyValidator(store)
 		apiKeys = keyVal
 	}
-	authMW, srvTLS, cliTLS, policyFn, peerToken, err := initAuth(ctx, cfg, apiKeys, log)
+	// The runtime authorization policy lives in the database (replicated through the ClusterFSM
+	// when consensus is on); the legacy policy_url / policy_file holder is only its fallback.
+	dbPolicy := &auth.StorePolicyHolder{}
+	authMW, srvTLS, cliTLS, policyFn, peerToken, err := initAuth(ctx, cfg, apiKeys, dbPolicy, log)
 	if err != nil {
 		return err
 	}
@@ -451,6 +454,18 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		defer func() { _ = raftNode.Close() }()
 		if keyVal != nil && raftNode.ClusterFSM() != nil {
 			keyVal.SetClusterFSM(raftNode.ClusterFSM())
+		}
+		if fsm := raftNode.ClusterFSM(); fsm != nil {
+			// every node hot-swaps its policy engine when a revision applies or a snapshot restores
+			fsm.SetPolicyObserver(func(rev consensus.ClusterPolicyRevision, ok bool) {
+				if !ok {
+					dbPolicy.Clear()
+					return
+				}
+				if err := dbPolicy.SetRevision(rev.Revision, []byte(rev.RawPolicy)); err != nil {
+					log.Error("replicated policy revision is invalid; keeping the previous policy", "revision", rev.Revision, "err", err)
+				}
+			})
 		}
 		if opts.OnConsensusReady != nil {
 			opts.OnConsensusReady(raftNode.ID(), raftNode)
@@ -570,10 +585,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
 		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, RemoteDevices: opts.RemoteDevices, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
-		Bundles:    bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
-		DiagPaths:  []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
-		AuthPolicy: policyFn,
-		Images:     imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
+		Bundles:     bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
+		DiagPaths:   []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
+		AuthPolicy:  policyFn,
+		PolicyStore: store, PolicyHolder: dbPolicy, BootstrapAdmins: bootstrapAdmins(cfg),
+		Images: imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
 		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})
@@ -594,6 +610,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		stopDaemon()
 	})
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
+	if err := loadRuntimePolicy(ctx, svc, cfg, log); err != nil {
+		return err
+	}
 
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, version)
@@ -602,7 +621,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if goCache != nil {
 		goCacheHandler = goCache
 	}
-	httpapi.RegisterClusterControlWithTransport(mux, svc, raftNode, gossip, goCacheHandler, peerRT)
+	httpapi.RegisterClusterControlWithAuthority(mux, svc, raftNode, gossip, goCacheHandler, peerRT,
+		&auth.AdminAuthority{Policy: dbPolicy.Engine, BootstrapAdmins: bootstrapAdmins(cfg)})
 	httpapi.RegisterStorageReceive(mux, recvHandler)
 	if opts.ExtraRoutes != nil {
 		opts.ExtraRoutes(mux)
@@ -1003,7 +1023,35 @@ func (v *storeAPIKeyValidator) ValidateAPIKey(ctx context.Context, rawToken stri
 	}, nil
 }
 
-func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValidator, log *slog.Logger) (
+func bootstrapAdmins(cfg *config.Config) []string {
+	if cfg.Auth == nil {
+		return nil
+	}
+	return append([]string(nil), cfg.Auth.BootstrapAdmins...)
+}
+
+// loadRuntimePolicy swaps the stored policy revision in at startup and warns about deprecated
+// policy sources: they apply only until a database revision is seeded.
+func loadRuntimePolicy(ctx context.Context, svc *service.Service, cfg *config.Config, log *slog.Logger) error {
+	loaded, err := svc.LoadActivePolicy(ctx)
+	if err != nil {
+		return fmt.Errorf("load runtime policy: %w", err)
+	}
+	if cfg.Auth == nil {
+		return nil
+	}
+	legacy := strings.TrimSpace(cfg.Auth.PolicyURL) != "" || strings.TrimSpace(cfg.Auth.PolicyFile) != "" ||
+		strings.TrimSpace(cfg.Auth.PolicyCacheFile) != "" || cfg.Auth.PolicyPollSeconds != 0
+	switch {
+	case loaded && legacy:
+		log.Warn("the database policy is authoritative: auth.policy_url, auth.policy_file, auth.policy_cache_file and auth.policy_poll_seconds are ignored; remove them from the configuration")
+	case legacy:
+		log.Warn("auth.policy_url / auth.policy_file are deprecated: seed the database policy with `nexus admin policy set`, after which they are ignored")
+	}
+	return nil
+}
+
+func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValidator, dbPolicy *auth.StorePolicyHolder, log *slog.Logger) (
 	mw func(http.Handler) http.Handler,
 	srvTLS *tls.Config,
 	cliTLS *tls.Config,
@@ -1015,18 +1063,22 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 	if err != nil {
 		return nil, nil, nil, nil, "", fmt.Errorf("init auth peer token: %w", err)
 	}
+	if dbPolicy != nil {
+		policyFn = dbPolicy.Engine
+	}
 	if cfg.Auth == nil {
-		if apiKeys == nil && peerToken == "" {
+		if apiKeys == nil && peerToken == "" && policyFn == nil {
 			return nil, nil, nil, nil, "", nil
 		}
 		mwCfg := auth.MiddlewareConfig{
-			APIKeys:       apiKeys,
-			PeerToken:     peerToken,
-			AllowLoopback: true,
+			APIKeys:        apiKeys,
+			PolicyProvider: policyFn,
+			PeerToken:      peerToken,
+			AllowLoopback:  true,
 		}
 		return func(next http.Handler) http.Handler {
 			return auth.Middleware(mwCfg, next)
-		}, nil, nil, nil, peerToken, nil
+		}, nil, nil, policyFn, peerToken, nil
 	}
 	allowLoopback := true
 	if cfg.Auth.AllowLoopback != nil {
@@ -1085,20 +1137,25 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 		if strings.TrimSpace(cfg.Auth.PolicyURL) != "" {
 			go holder.Start(ctx)
 		}
-		policyFn = holder.Engine
+		if dbPolicy != nil {
+			dbPolicy.Legacy = holder.Engine
+		} else {
+			policyFn = holder.Engine
+		}
 	}
-	if policyFn != nil && peerToken == "" && log != nil && (len(cfg.Peers.List) > 0 || len(cfg.EffectiveConsensusPeers()) > 0) {
+	if holder != nil && peerToken == "" && log != nil && (len(cfg.Peers.List) > 0 || len(cfg.EffectiveConsensusPeers()) > 0) {
 		log.Warn("auth policy enabled with configured cluster peers, but no auth.peer_token_file / peer_token / NEXUS_PEER_TOKEN is set; peer calls will require mTLS or fail with 401")
 	}
 	mwCfg := auth.MiddlewareConfig{
-		OIDC:           oidcVerifier,
-		MTLS:           mtlsCfg,
-		APIKeys:        apiKeys,
-		PolicyProvider: policyFn,
-		PeerToken:      peerToken,
-		AllowLoopback:  allowLoopback,
-		RequireAuth:    cfg.Auth.RequireAuth,
-		ExemptPaths:    cfg.Auth.ExemptPaths,
+		OIDC:            oidcVerifier,
+		MTLS:            mtlsCfg,
+		APIKeys:         apiKeys,
+		PolicyProvider:  policyFn,
+		PeerToken:       peerToken,
+		AllowLoopback:   allowLoopback,
+		RequireAuth:     cfg.Auth.RequireAuth,
+		ExemptPaths:     cfg.Auth.ExemptPaths,
+		BootstrapAdmins: append([]string(nil), cfg.Auth.BootstrapAdmins...),
 	}
 	return func(next http.Handler) http.Handler {
 		return auth.Middleware(mwCfg, next)

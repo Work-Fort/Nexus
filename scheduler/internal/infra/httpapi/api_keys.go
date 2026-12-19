@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
@@ -21,14 +22,42 @@ func RegisterAdminKeys(mux *http.ServeMux, svc *service.Service, raftNode *conse
 // RegisterAdminKeysWithTransport mounts admin API key management routes onto mux using peerTransport
 // when forwarding mutating requests to the Raft leader.
 func RegisterAdminKeysWithTransport(mux *http.ServeMux, svc *service.Service, raftNode *consensus.RaftNode, peerTransport http.RoundTripper) {
-	ak := &adminKeysAPI{svc: svc}
-	mux.Handle("POST /v1/admin/keys", LeaderForward(http.HandlerFunc(ak.create), raftNode, peerTransport))
-	mux.Handle("POST /v1/admin/keys/register", LeaderForward(http.HandlerFunc(ak.register), raftNode, peerTransport))
-	mux.HandleFunc("GET /v1/admin/keys", ak.list)
-	mux.Handle("DELETE /v1/admin/keys/{id}", LeaderForward(http.HandlerFunc(ak.revoke), raftNode, peerTransport))
+	RegisterAdminKeysWithAuthority(mux, svc, raftNode, peerTransport, nil)
 }
 
-type adminKeysAPI struct{ svc *service.Service }
+// RegisterAdminKeysWithAuthority is RegisterAdminKeysWithTransport enforcing the admin-tier
+// boundary when authority is set: delegated operations admins may manage agents' keys but may
+// not mint, register or revoke keys of protected super-admin identities.
+func RegisterAdminKeysWithAuthority(mux *http.ServeMux, svc *service.Service, raftNode *consensus.RaftNode, peerTransport http.RoundTripper, authority *auth.AdminAuthority) {
+	ak := &adminKeysAPI{svc: svc, authority: authority}
+	wrap := func(h http.Handler) http.Handler {
+		if authority == nil {
+			return h
+		}
+		return withAdmin(h, authority)
+	}
+	mux.Handle("POST /v1/admin/keys", wrap(LeaderForward(http.HandlerFunc(ak.create), raftNode, peerTransport)))
+	mux.Handle("POST /v1/admin/keys/register", wrap(LeaderForward(http.HandlerFunc(ak.register), raftNode, peerTransport)))
+	mux.Handle("GET /v1/admin/keys", wrap(http.HandlerFunc(ak.list)))
+	mux.Handle("DELETE /v1/admin/keys/{id}", wrap(LeaderForward(http.HandlerFunc(ak.revoke), raftNode, peerTransport)))
+}
+
+type adminKeysAPI struct {
+	svc       *service.Service
+	authority *auth.AdminAuthority
+}
+
+// protectedIdentity refuses a delegated admin acting on a super-admin identity's keys.
+func (a *adminKeysAPI) protectedIdentity(rw http.ResponseWriter, r *http.Request, identity string) bool {
+	if a.authority == nil || adminFromContext(r.Context()).tier == auth.TierSuper {
+		return false
+	}
+	if a.authority.IsProtectedIdentity(identity) {
+		problem(rw, http.StatusForbidden, "forbidden", "delegated admins may not manage keys of super-admin identities")
+		return true
+	}
+	return false
+}
 
 func (a *adminKeysAPI) create(rw http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -47,6 +76,9 @@ func (a *adminKeysAPI) create(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ttl = parsed
+	}
+	if a.protectedIdentity(rw, r, body.Identity) {
+		return
 	}
 	issued, err := a.svc.CreateAPIKey(r.Context(), body.Identity, ttl)
 	if err != nil {
@@ -84,6 +116,9 @@ func (a *adminKeysAPI) register(rw http.ResponseWriter, r *http.Request) {
 		}
 		ttl = parsed
 	}
+	if a.protectedIdentity(rw, r, body.Identity) {
+		return
+	}
 	rec, err := a.svc.RegisterAPIKey(r.Context(), body.Identity, fp, ttl)
 	if err != nil {
 		controlError(rw, err)
@@ -103,6 +138,18 @@ func (a *adminKeysAPI) list(rw http.ResponseWriter, r *http.Request) {
 
 func (a *adminKeysAPI) revoke(rw http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if a.authority != nil && adminFromContext(r.Context()).tier != auth.TierSuper {
+		keys, err := a.svc.ListAPIKeys(r.Context())
+		if err != nil {
+			controlError(rw, err)
+			return
+		}
+		for _, k := range keys {
+			if k.ID == id && a.protectedIdentity(rw, r, k.Identity) {
+				return
+			}
+		}
+	}
 	if err := a.svc.RevokeAPIKey(r.Context(), id); err != nil {
 		controlError(rw, err)
 		return

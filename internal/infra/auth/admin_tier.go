@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: Apache-2.0
+package auth
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/tailscale/hujson"
+)
+
+// Admin capabilities.
+const (
+	// CapPolicyAdmin marks a protected super-admin: may change any part of the policy.
+	CapPolicyAdmin = "policy:admin"
+	// CapPolicyDelegate marks a delegated operations admin: may onboard and manage agents (API
+	// keys, ordinary policy rules) but never touch the super-admin tier.
+	CapPolicyDelegate = "policy:delegate"
+)
+
+// AdminTier is the administrative tier of a caller.
+type AdminTier int
+
+const (
+	// TierNone may not administer.
+	TierNone AdminTier = iota
+	// TierDelegated is a delegated operations admin (policy:delegate, key:admin or admin:keys).
+	TierDelegated
+	// TierSuper is a protected super-admin (bootstrap admin, policy:admin, "*", loopback or a
+	// cluster peer).
+	TierSuper
+)
+
+// String names the tier.
+func (t AdminTier) String() string {
+	switch t {
+	case TierSuper:
+		return "super"
+	case TierDelegated:
+		return "delegated"
+	default:
+		return "none"
+	}
+}
+
+// ParseAdminTier is the inverse of String (unknown names are TierNone).
+func ParseAdminTier(s string) AdminTier {
+	switch strings.TrimSpace(s) {
+	case "super":
+		return TierSuper
+	case "delegated":
+		return TierDelegated
+	default:
+		return TierNone
+	}
+}
+
+// AdminAuthority decides administrative tiers from the live policy and the configured bootstrap
+// admins (protected super-admins named in daemon configuration, which no policy can lock out).
+type AdminAuthority struct {
+	Policy          func() *PolicyEngine
+	BootstrapAdmins []string
+}
+
+func (a *AdminAuthority) engine() *PolicyEngine {
+	if a == nil || a.Policy == nil {
+		return nil
+	}
+	return a.Policy()
+}
+
+// IsBootstrapAdmin reports whether p matches a configured bootstrap admin by subject, email or
+// one of its own (token) groups. Policy groups never make a bootstrap admin.
+func IsBootstrapAdmin(bootstrap []string, p Principal) bool {
+	if len(bootstrap) == 0 {
+		return false
+	}
+	ids := map[string]bool{}
+	for _, s := range []string{p.Subject, p.Email} {
+		if s = strings.TrimSpace(s); s != "" {
+			ids[s] = true
+		}
+	}
+	for _, g := range p.Groups {
+		g = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(g), "group:"))
+		if g != "" {
+			ids["group:"+g] = true
+		}
+	}
+	for _, b := range bootstrap {
+		if b = strings.TrimSpace(b); b != "" && b != "*" && ids[b] {
+			return true
+		}
+	}
+	return false
+}
+
+// Tier returns the administrative tier of p. authenticated is false when the request carries
+// no principal (open standalone mode, where the middleware already limits /v1/admin to loopback).
+func (a *AdminAuthority) Tier(p Principal, authenticated bool) AdminTier {
+	pe := a.engine()
+	if !authenticated {
+		if pe == nil {
+			return TierSuper
+		}
+		return TierNone
+	}
+	if a != nil && IsBootstrapAdmin(a.BootstrapAdmins, p) {
+		return TierSuper
+	}
+	if p.AuthMethod == "loopback" || p.AuthMethod == "peer_token" {
+		return TierSuper
+	}
+	if pe == nil {
+		// No policy yet: with bootstrap admins configured only they (and loopback) may seed
+		// it; without, every authenticated caller is allowed everything, as before.
+		if a != nil && len(a.BootstrapAdmins) > 0 {
+			return TierNone
+		}
+		return TierSuper
+	}
+	if ok, _ := pe.CheckCapability(p, CapPolicyAdmin); ok {
+		return TierSuper
+	}
+	for _, c := range []string{CapPolicyDelegate, "key:admin", "admin:keys"} {
+		if ok, _ := pe.CheckCapability(p, c); ok {
+			return TierDelegated
+		}
+	}
+	// ACL-only policies have no capability tiers: whoever the ACL lets change the policy is a
+	// super-admin.
+	if len(pe.nexusRules) == 0 {
+		if ok, _ := pe.Evaluate(p, http.MethodPut, "/v1/admin/policy"); ok {
+			return TierSuper
+		}
+	}
+	return TierNone
+}
+
+// IsProtectedIdentity reports whether identity (an API key / principal subject) belongs to the
+// super-admin tier, so a delegated admin may not mint, register or revoke its keys.
+func (a *AdminAuthority) IsProtectedIdentity(identity string) bool {
+	identity = strings.TrimSpace(identity)
+	if identity == "" {
+		return false
+	}
+	p := Principal{Subject: identity, AuthMethod: "apikey"}
+	if a != nil && IsBootstrapAdmin(a.BootstrapAdmins, p) {
+		return true
+	}
+	pe := a.engine()
+	if pe == nil {
+		return false
+	}
+	ok, _ := pe.CheckCapability(p, CapPolicyAdmin)
+	return ok
+}
+
+// ErrDelegatedPolicyChange is wrapped by CheckDelegatedPolicyChange refusals.
+var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
+
+// CheckDelegatedPolicyChange reports whether a delegated operations admin may replace oldRaw
+// with newRaw. Delegated admins may edit ordinary nexus rules and groups, but not:
+//   - seed the first policy (oldRaw empty),
+//   - change acls,
+//   - add, remove or change any rule granting "*" or policy:admin (the super-admin rules),
+//   - add, remove or change an ordinary rule naming a protected identity or group,
+//   - change a group whose name is protected (named by a super-admin rule or a bootstrap admin,
+//     or reachable from such a group), or
+//   - change the membership of any group a protected identity belongs to.
+func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error {
+	if len(strings.TrimSpace(string(oldRaw))) == 0 {
+		return fmt.Errorf("seeding the first policy: %w", ErrDelegatedPolicyChange)
+	}
+	oldDoc, err := decodePolicyDocument(oldRaw)
+	if err != nil {
+		return fmt.Errorf("decode active policy: %w", err)
+	}
+	newDoc, err := decodePolicyDocument(newRaw)
+	if err != nil {
+		return err
+	}
+	if canonicalJSON(oldDoc.ACLs) != canonicalJSON(newDoc.ACLs) {
+		return fmt.Errorf("acls changed: %w", ErrDelegatedPolicyChange)
+	}
+	oldSuper, newSuper := superRules(oldDoc), superRules(newDoc)
+	if strings.Join(oldSuper, "\n") != strings.Join(newSuper, "\n") {
+		return fmt.Errorf("super-admin rules (granting \"*\" or %s) changed: %w", CapPolicyAdmin, ErrDelegatedPolicyChange)
+	}
+
+	protected := map[string]bool{}
+	addName := func(n string) {
+		n = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(n), "group:"))
+		if n != "" && n != "*" {
+			protected[n] = true
+		}
+	}
+	for _, r := range oldDoc.Nexus {
+		if grantsSuper(r) {
+			for _, pr := range r.Principals {
+				addName(pr)
+			}
+		}
+	}
+	for _, b := range bootstrap {
+		addName(b)
+	}
+	// Members of protected groups are protected too (identities and nested groups share one
+	// namespace), up to a fixpoint.
+	for changed := true; changed; {
+		changed = false
+		for _, doc := range []PolicyDocument{oldDoc, newDoc} {
+			for name := range protected {
+				for _, m := range append(append([]string(nil), doc.Groups[name]...), doc.Groups["group:"+name]...) {
+					n := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m), "group:"))
+					if n != "" && n != "*" && !protected[n] {
+						protected[n] = true
+						changed = true
+					}
+				}
+			}
+		}
+	}
+
+	if a, b := rulesNaming(oldDoc, protected), rulesNaming(newDoc, protected); strings.Join(a, "\n") != strings.Join(b, "\n") {
+		return fmt.Errorf("rules naming a super-admin changed: %w", ErrDelegatedPolicyChange)
+	}
+
+	names := map[string]bool{}
+	for n := range oldDoc.Groups {
+		names[n] = true
+	}
+	for n := range newDoc.Groups {
+		names[n] = true
+	}
+	for g := range names {
+		bare := strings.TrimPrefix(g, "group:")
+		guarded := protected[bare]
+		if !guarded {
+			for _, doc := range []PolicyDocument{oldDoc, newDoc} {
+				for _, m := range doc.Groups[g] {
+					if protected[strings.TrimPrefix(strings.TrimSpace(m), "group:")] {
+						guarded = true
+					}
+				}
+			}
+		}
+		if guarded && memberSet(oldDoc.Groups[g]) != memberSet(newDoc.Groups[g]) {
+			return fmt.Errorf("group %q is protected (super-admin tier): %w", g, ErrDelegatedPolicyChange)
+		}
+		_, inOld := oldDoc.Groups[g]
+		_, inNew := newDoc.Groups[g]
+		if guarded && inOld != inNew {
+			return fmt.Errorf("group %q is protected (super-admin tier): %w", g, ErrDelegatedPolicyChange)
+		}
+	}
+	return nil
+}
+
+func decodePolicyDocument(raw []byte) (PolicyDocument, error) {
+	std, err := hujson.Standardize(append([]byte(nil), raw...))
+	if err != nil {
+		return PolicyDocument{}, fmt.Errorf("parse hujson policy: %w", err)
+	}
+	var doc PolicyDocument
+	if err := json.Unmarshal(std, &doc); err != nil {
+		return PolicyDocument{}, fmt.Errorf("decode policy document: %w", err)
+	}
+	return doc, nil
+}
+
+func grantsSuper(r NexusPolicyRule) bool {
+	for _, c := range r.Capabilities {
+		if c = strings.TrimSpace(c); c == "*" || c == CapPolicyAdmin {
+			return true
+		}
+	}
+	return false
+}
+
+func superRules(doc PolicyDocument) []string {
+	var out []string
+	for _, r := range doc.Nexus {
+		if grantsSuper(r) {
+			out = append(out, canonicalJSON(r))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// rulesNaming returns the canonical non-super rules whose principals name a protected identity
+// or group, sorted.
+func rulesNaming(doc PolicyDocument, protected map[string]bool) []string {
+	var out []string
+	for _, r := range doc.Nexus {
+		if grantsSuper(r) {
+			continue
+		}
+		for _, pr := range r.Principals {
+			if protected[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(pr), "group:"))] {
+				out = append(out, canonicalJSON(r))
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func canonicalJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func memberSet(members []string) string {
+	set := map[string]bool{}
+	for _, m := range members {
+		if m = strings.TrimSpace(m); m != "" {
+			set[m] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for m := range set {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return strings.Join(out, "\n")
+}

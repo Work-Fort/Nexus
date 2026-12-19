@@ -42,9 +42,14 @@ func TestInitAuth_PeerTokenFileAndNoSourceIPBypass(t *testing.T) {
 		{Name: "peer-a", URL: "http://198.51.100.2:8377"},
 	}
 
-	mw, _, _, _, gotTok, err := initAuth(context.Background(), cfg, nil, nil)
+	dbPolicy := &auth.StorePolicyHolder{}
+	mw, _, _, policyFn, gotTok, err := initAuth(context.Background(), cfg, nil, dbPolicy, nil)
 	if err != nil {
 		t.Fatalf("initAuth: %v", err)
+	}
+	// the legacy policy file applies only until a database revision is seeded
+	if policyFn == nil || dbPolicy.Legacy == nil || policyFn() != dbPolicy.Legacy() {
+		t.Fatal("legacy policy file must back the database policy holder until it is seeded")
 	}
 	if gotTok != secret {
 		t.Fatalf("resolved token mismatch")
@@ -90,7 +95,7 @@ func TestInitAuth_PeerTokenFileAndNoSourceIPBypass(t *testing.T) {
 		DB:   filepath.Join(dir, "sched2.db"),
 		Auth: &config.AuthConfig{PeerTokenFile: filepath.Join(dir, "missing")},
 	}
-	if _, _, _, _, _, err := initAuth(context.Background(), missingCfg, nil, nil); err == nil {
+	if _, _, _, _, _, err := initAuth(context.Background(), missingCfg, nil, nil, nil); err == nil {
 		t.Fatal("expected error for missing peer_token_file, got nil")
 	}
 
@@ -102,7 +107,7 @@ func TestInitAuth_PeerTokenFileAndNoSourceIPBypass(t *testing.T) {
 		DB:   filepath.Join(dir, "sched3.db"),
 		Auth: &config.AuthConfig{PeerTokenFile: emptyPath},
 	}
-	if _, _, _, _, _, err := initAuth(context.Background(), emptyCfg, nil, nil); err == nil {
+	if _, _, _, _, _, err := initAuth(context.Background(), emptyCfg, nil, nil, nil); err == nil {
 		t.Fatal("expected error for empty peer_token_file, got nil")
 	}
 }
