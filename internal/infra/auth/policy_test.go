@@ -216,3 +216,27 @@ func TestPolicyEngine_VMLogsEventsHeartbeatAndStoppedTTL(t *testing.T) {
 		t.Fatalf("merged stopped_ttl_sec = %d, want 900", lim.StoppedTTLSec)
 	}
 }
+
+func TestRemoteDeviceRoutesNeedDeviceUse(t *testing.T) {
+	pe, err := ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["user"], "capabilities": ["device:use"]},
+		{"principals": ["other"], "capabilities": ["vm:launch"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := Principal{Subject: "user", AuthMethod: "oidc"}
+	other := Principal{Subject: "other", AuthMethod: "oidc"}
+	if ok, _ := pe.Evaluate(user, "POST", "/v1/remote-devices/rdev_1/lease"); !ok {
+		t.Error("device:use denied a lease")
+	}
+	if ok, _ := pe.Evaluate(other, "POST", "/v1/remote-devices/rdev_1/lease"); ok {
+		t.Error("vm:launch allowed a lease")
+	}
+	if ok, _ := pe.Evaluate(other, "DELETE", "/v1/remote-devices/rdev_1/lease"); ok {
+		t.Error("vm:launch allowed an unlease")
+	}
+	if ok, _ := pe.Evaluate(other, "GET", "/v1/remote-devices/connect"); !ok {
+		t.Error("an authenticated caller may connect its own devices")
+	}
+}

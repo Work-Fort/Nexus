@@ -93,6 +93,8 @@ type env struct {
 	events domain.JobEventSink
 	// inv: the host inventory (nil: none)
 	inv rootdomain.InventoryProvider
+	// rdev: the remote device bridge (nil: none)
+	rdev rootdomain.RemoteDeviceManager
 }
 
 type lockedWriter struct {
@@ -154,7 +156,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv})
+		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev})
 }
 
 func (e *env) write(name, text string) {

@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+package service_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
+)
+
+type fakeJobDevices struct {
+	mu        sync.Mutex
+	attachErr error
+	attached  []rootdomain.RemoteDeviceAttachRequest
+	held      map[string]bool
+	released  []string
+}
+
+func (f *fakeJobDevices) Attach(_ context.Context, req rootdomain.RemoteDeviceAttachRequest) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.attached = append(f.attached, req)
+	if f.attachErr != nil {
+		return nil, f.attachErr
+	}
+	if f.held == nil {
+		f.held = map[string]bool{}
+	}
+	f.held[req.JobID] = true
+	return map[string]string{"NEXUS_DEVICE_ADB": "127.0.0.1:41000"}, nil
+}
+
+func (f *fakeJobDevices) ReleaseJob(_ context.Context, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.released = append(f.released, id)
+	delete(f.held, id)
+}
+
+func (f *fakeJobDevices) ReleaseVM(context.Context, string) {}
+
+func (f *fakeJobDevices) EnvForJob(id string) map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.held[id] {
+		return nil
+	}
+	return map[string]string{"NEXUS_DEVICE_ADB": "127.0.0.1:41000"}
+}
+
+func (f *fakeJobDevices) EnvForVM(string) map[string]string { return nil }
+
+func (f *fakeJobDevices) snapshot() ([]rootdomain.RemoteDeviceAttachRequest, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]rootdomain.RemoteDeviceAttachRequest(nil), f.attached...), append([]string(nil), f.released...)
+}
+
+// envStepRunner records the env of every step it starts, then runs it for real.
+type envStepRunner struct {
+	steprun.Runner
+	mu   sync.Mutex
+	envs []map[string]string
+}
+
+func (r *envStepRunner) Start(ctx context.Context, c domain.StepCommand) (domain.StepProcess, error) {
+	r.mu.Lock()
+	r.envs = append(r.envs, c.Env)
+	r.mu.Unlock()
+	return r.Runner.Start(ctx, c)
+}
+
+func (r *envStepRunner) seen() []map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]map[string]string(nil), r.envs...)
+}
+
+func withRemoteDevices(doc string) string {
+	return strings.TrimSuffix(doc, "}") + `,"principal":"agent-9","remote_devices":[{"kind":"adb","owner":"alice"}]}`
+}
+
+func TestSubmitLeasesRemoteDevicesAndReleasesOnCancel(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{}
+	e.rdev = rd
+	e.build()
+
+	// No id: the job gets one before its devices are leased to it.
+	job := e.submit(withRemoteDevices(strings.Replace(e.doc("", base, 0, "fake"), `"id":"",`, "", 1)))
+	if job.ID == "" || job.Spec.Principal != "agent-9" || len(job.Spec.RemoteDevices) != 1 {
+		t.Fatalf("job = %+v", job.Spec)
+	}
+	attached, _ := rd.snapshot()
+	if len(attached) != 1 || attached[0].JobID != job.ID || attached[0].Principal != "agent-9" || attached[0].Selectors[0].Owner != "alice" ||
+		attached[0].BindIP != "" || attached[0].ClientIP != "" {
+		t.Fatalf("attach = %+v", attached)
+	}
+	if _, err := e.svc.Cancel(context.Background(), job.ID); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if _, released := rd.snapshot(); !slices.Contains(released, job.ID) {
+		t.Fatalf("cancel did not release: %v", released)
+	}
+}
+
+func TestSubmitRemoteDeviceFailureRefusesTheJob(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{attachErr: rootdomain.ErrRemoteDeviceLeased}
+	e.rdev = rd
+	e.build()
+	_, err := e.svc.Submit(context.Background(), []byte(withRemoteDevices(e.doc("rd-taken", base, 0, "fake"))))
+	if !errors.Is(err, rootdomain.ErrRemoteDeviceLeased) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := e.store.GetJob(context.Background(), "rd-taken"); err == nil {
+		t.Fatal("refused job was stored")
+	}
+}
+
+func TestSubmitRemoteDevicesWithoutBridgeIsInvalid(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.Submit(context.Background(), []byte(withRemoteDevices(e.doc("rd-none", base, 0, "fake"))))
+	if p, ok := asProblems(err); !ok || !strings.Contains(strings.Join(p, ";"), "remote_devices") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func asProblems(err error) ([]string, bool) {
+	var ve *domain.ValidationError
+	if errors.As(err, &ve) {
+		return ve.Problems, true
+	}
+	return nil, false
+}
+
+func TestStepsGetRemoteDeviceEnvAndJobEndReleases(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{}
+	steps := &envStepRunner{}
+	e.rdev, e.steps = rd, steps
+	e.build()
+	job := e.submit(withRemoteDevices(e.doc("rd-run", base, 0, "fake")))
+	e.runAll()
+
+	envs := steps.seen()
+	if len(envs) == 0 || envs[0]["NEXUS_DEVICE_ADB"] != "127.0.0.1:41000" {
+		t.Fatalf("step envs = %v", envs)
+	}
+	if j := e.job(job.ID); !j.State.Terminal() {
+		t.Fatalf("job state = %v", j.State)
+	}
+	if _, released := rd.snapshot(); !slices.Contains(released, job.ID) {
+		t.Fatalf("job end did not release: %v", released)
+	}
+}
