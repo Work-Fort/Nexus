@@ -118,6 +118,35 @@ host_shares:
 nexus vm create trainer --image docker.io/library/debian:stable --share models
 ```
 
+With `allow_subpaths: true` a VM can also attach one directory below a share, as `<share>/<subpath>`. With
+`subpaths_only: true` it can attach only those, never the whole share:
+
+```yaml
+host_shares:
+  - name: accounts
+    host_path: /srv/accounts
+    container_path: /run/accounts
+    subpaths_only: true    # implies allow_subpaths; can't be combined with auto_attach
+```
+
+```sh
+nexus vm create worker --image docker.io/library/debian:stable --share accounts/team-a
+```
+
+This mounts `/srv/accounts/team-a` at `/run/accounts/team-a`. The directory must exist, also at every start; Nexus never
+creates it.
+
+Change the shares of a stopped VM; the next start uses them, and the root filesystem stays:
+
+```sh
+nexus vm shares worker                                                  # list
+nexus vm shares worker --add accounts/team-b --remove accounts/team-a   # keep the rest
+nexus vm shares worker --set models --set accounts/team-b               # exactly these
+nexus vm shares worker --set ""                                         # none
+```
+
+`auto_attach` shares always stay. In the API: `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or `PUT` with `shares`.
+
 ## Networks
 
 ```sh

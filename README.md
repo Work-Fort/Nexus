@@ -351,6 +351,8 @@ test without Podman.
 | `POST` | `/v1/vms/{id}/start` | Start a VM |
 | `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
 | `PUT` | `/v1/vms/{id}/resources` | Change a stopped VM's cores and memory (see [Changing cores and memory](#changing-cores-and-memory)) |
+| `PUT` | `/v1/vms/{id}/shares` | Replace a stopped VM's host shares (see [Host shares](#host-shares)) |
+| `PATCH` | `/v1/vms/{id}/shares` | Attach or detach individual host shares of a stopped VM |
 | `PUT` | `/v1/vms/{id}/restart-policy` | Set when a VM is restarted after it exited (see [Limiting restarts](#limiting-restarts)) |
 | `PUT` | `/v1/vms/{id}/health-check` | Set or remove a VM's health check (see [Health checks](#health-checks)) |
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
@@ -379,6 +381,69 @@ or both, and over MCP `vm_update_resources`. A value left out stays as it is, an
 - If a policy is active, a higher value must fit the limits of the VM's owner,
   including those for VMs tagged `do-not-reap`. If the policy has no rule for the
   owner's name, the caller's limits apply. A value can always be lowered.
+
+### Host shares
+
+A VM can mount directories of the host that the daemon's configuration lists:
+
+```yaml
+host_shares:
+  - name: models
+    host_path: /srv/models
+    container_path: /models
+  - name: accounts
+    host_path: /srv/accounts
+    container_path: /run/accounts
+    subpaths_only: true
+```
+
+| Key | Default | Effect |
+|-----|---------|--------|
+| `read_only` | `true` | `false` lets VMs write to the share |
+| `auto_attach` | `false` | `true` attaches the share to every new VM |
+| `allow_subpaths` | `false` | `true` also lets a VM attach one directory below the share, as `<share>/<subpath>` |
+| `subpaths_only` | `false` | `true` implies `allow_subpaths` and refuses the share itself, so that no VM gets all of its directories. Can't be combined with `auto_attach` |
+
+```bash
+nexus vm create web --share models --share accounts/team-a
+```
+
+`accounts/team-a` mounts `/srv/accounts/team-a` at `/run/accounts/team-a`, with
+the share's `read_only` setting. New directories below a share need no change to
+the configuration.
+
+- Each segment of a subpath starts with a letter or digit, followed by letters,
+  digits, `.`, `_` or `-`.
+- The directory must exist, and symlinks must not lead out of the share. Nexus
+  checks this when it creates, changes or starts the VM, and never creates the
+  directory. The daemon's user must be able to look it up.
+- It is a bind mount, so a running VM sees changes to the files in the directory
+  at once.
+- A VM with a share that the configuration no longer permits, such as a subpath
+  after `allow_subpaths` was removed, does not start until that share is
+  detached.
+- A clone made from a snapshot starts without host shares.
+
+The shares of an existing VM can be changed while it is stopped:
+
+```bash
+nexus vm stop web
+nexus vm shares web --add accounts/team-b --remove accounts/team-a  # keep the rest
+nexus vm shares web --set models                                    # or: exactly these
+nexus vm start web                                                  # uses the new mounts
+```
+
+In the API it is `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or
+`PUT /v1/vms/{id}/shares` with the complete list in `shares`.
+
+- The VM keeps its ID, name, network address, drives, devices, environment and
+  root filesystem.
+- `auto_attach` shares always stay: `PUT` adds them, and removing one with
+  `PATCH` is refused with 400.
+- All shares that the VM would have are checked. One that no longer exists has to
+  be removed in the same change.
+- A running VM is refused with 409, also while it is draining. A pending restart
+  after a crash is cancelled: the VM stays stopped until it is started.
 
 ### Sharing a drive between VMs
 
@@ -628,7 +693,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 
 | Capability | Actions limited by its scope |
 |------------|------------------------------|
-| `vm:launch` | create, import, clone, start, stop, env, image, cores and memory, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
+| `vm:launch` | create, import, clone, start, stop, env, image, cores and memory, host shares, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`) |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
