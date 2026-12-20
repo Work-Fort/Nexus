@@ -317,6 +317,17 @@ func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryG
 	return nil
 }
 
+func (m *mockStore) UpdateShares(_ context.Context, id string, shares []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Shares = slices.Clone(shares)
+	return nil
+}
+
 func (m *mockStore) UpdateEnv(_ context.Context, id string, env map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

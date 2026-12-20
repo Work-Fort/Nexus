@@ -142,6 +142,32 @@ host_shares:
 		t.Fatal("expected error for non-boolean read_only")
 	}
 
+	loadVM(t, `
+host_shares:
+  - name: plain
+    host_path: /srv/a
+    container_path: /a
+  - name: snake
+    host_path: /srv/b
+    container_path: /b
+    allow_subpaths: true
+    subpaths_only: true
+  - name: kebab
+    host_path: /srv/c
+    container_path: /c
+    allow-subpaths: true
+    subpaths-only: false
+`)
+	shares, err = GetHostShares()
+	if err != nil || len(shares) != 3 {
+		t.Fatalf("GetHostShares = %+v, %v", shares, err)
+	}
+	for i, want := range [][2]bool{{false, false}, {true, true}, {true, false}} {
+		if got := [2]bool{shares[i].AllowSubpaths, shares[i].SubpathsOnly}; got != want {
+			t.Errorf("shares[%d] allow_subpaths, subpaths_only = %v, want %v", i, got, want)
+		}
+	}
+
 	loadVM(t, "host_shares: invalid-string\n")
 	if _, err := GetHostShares(); err == nil {
 		t.Fatal("expected error for malformed host_shares")

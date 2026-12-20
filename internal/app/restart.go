@@ -181,8 +181,11 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					continue
 				}
 			}
-			startOpts := s.buildStartOpts(ctx, vm)
-			if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
+			startOpts, err := s.buildStartOpts(ctx, vm)
+			if err == nil {
+				err = s.runtime.Start(ctx, vm.ID, startOpts...)
+			}
+			if err != nil {
 				log.Error("restore: start vm", "id", vm.ID, "name", vm.Name, "err", err)
 				// Mark as stopped so state is honest.
 				s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck

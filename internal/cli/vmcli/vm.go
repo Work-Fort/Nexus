@@ -33,6 +33,7 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newVMSyncShellCmd(rt),
 		newUpdateImageCmd(rt),
 		newUpdateResourcesCmd(rt),
+		newSharesCmd(rt),
 		newEnvCmd(rt),
 		newRestartPolicyCmd(rt),
 		newHealthCheckCmd(rt),
@@ -162,7 +163,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().BoolVar(&params.NestedContainers, "nested-containers", false, "Let the VM run containers of its own, e.g. with Podman (needs a Kata runtime and vm:privileged)")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
-	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Allowlisted read-only host share names to attach")
+	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Allowlisted host share to attach: <share> or <share>/<subpath> (repeatable)")
 	return cmd
 }
 
@@ -362,6 +363,59 @@ func newUpdateImageCmd(rt *Runtime) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newSharesCmd(rt *Runtime) *cobra.Command {
+	var add, remove, set []string
+	cmd := &cobra.Command{
+		Use:   "shares <vm>",
+		Short: "Show or change a VM's host shares (changes require stopped VM)",
+		Long: `Without flags, list the VM's host shares. --add and --remove change individual
+shares and keep the rest; --set replaces them all. Shares that the daemon's
+configuration attaches to every VM (auto_attach) always stay. The next start
+uses the new mounts. The VM keeps its ID, network address, drives, devices,
+environment and root filesystem.`,
+		Example: `  nexus vm shares web                                   # list
+  nexus vm shares web --add models --remove accounts/a  # change some, keep the rest
+  nexus vm shares web --set models --set accounts/b     # exactly these
+  nexus vm shares web --set ""                          # none`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var vm *client.VM
+			var err error
+			switch ctx := cmd.Context(); {
+			case cmd.Flags().Changed("set"):
+				vm, err = rt.client().UpdateShares(ctx, args[0], set)
+			case cmd.Flags().Changed("add") || cmd.Flags().Changed("remove"):
+				if len(add) == 0 && len(remove) == 0 {
+					return fmt.Errorf("--add and --remove need the name of a share")
+				}
+				vm, err = rt.client().PatchShares(ctx, args[0], add, remove)
+			default:
+				vm, err = rt.client().GetVM(ctx, args[0])
+			}
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(vm)
+			}
+			if len(vm.Shares) == 0 {
+				fmt.Println("No host shares attached")
+				return nil
+			}
+			for _, share := range vm.Shares {
+				fmt.Println(share)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringSliceVar(&add, "add", nil, "Attach <share> or <share>/<subpath> (repeatable)")
+	cmd.Flags().StringSliceVar(&remove, "remove", nil, "Detach <share> or <share>/<subpath> (repeatable)")
+	cmd.Flags().StringSliceVar(&set, "set", nil, "Make the given shares the only ones (repeatable)")
+	cmd.MarkFlagsMutuallyExclusive("set", "add")
+	cmd.MarkFlagsMutuallyExclusive("set", "remove")
+	return cmd
 }
 
 func newUpdateResourcesCmd(rt *Runtime) *cobra.Command {

@@ -605,6 +605,35 @@ func TestStoreUpdateResources(t *testing.T) {
 	}
 }
 
+func TestStoreUpdateShares(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	for _, id := range []string{"vm-a", "vm-b"} {
+		if err := s.Create(ctx, &domain.VM{
+			ID: id, Name: id, State: domain.VMStateStopped, Image: "img", Runtime: "r", Shares: []string{"tools"},
+			RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := s.Get(ctx, "vm-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shares := range [][]string{{"accounts/a", "tools"}, nil} {
+		if err := s.UpdateShares(ctx, "vm-a", shares); err != nil {
+			t.Fatal(err)
+		}
+		want.Shares = shares
+		if got, err := s.Get(ctx, "vm-a"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("after update to %v:\n got %+v, %v\nwant %+v", shares, got, err, want)
+		}
+	}
+	if other, err := s.Get(ctx, "vm-b"); err != nil || len(other.Shares) != 1 {
+		t.Errorf("other VM = %+v, %v", other, err)
+	}
+}
+
 func TestStoreVMRunsAs(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

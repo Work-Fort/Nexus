@@ -364,6 +364,13 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		return nil, err
 	}
 
+	// Shares that this host doesn't have are skipped, but one that the VM may
+	// not have here fails the import before anything is created.
+	shareMounts, err := s.hostShareMountsForVM(&domain.VM{Name: manifest.VM.Name, Shares: manifest.VM.Shares})
+	if err != nil {
+		return nil, err
+	}
+
 	// Check name conflicts.
 	if _, err := s.store.GetByName(ctx, manifest.VM.Name); err == nil {
 		return nil, fmt.Errorf("VM name %q already exists: %w", manifest.VM.Name, domain.ErrAlreadyExists)
@@ -622,7 +629,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			createOpts = append(createOpts, domain.WithMounts(mounts))
 		}
 	}
-	if shareMounts := s.hostShareMountsForVM(vm); len(shareMounts) > 0 {
+	if len(shareMounts) > 0 {
 		createOpts = append(createOpts, domain.WithMounts(shareMounts))
 	}
 

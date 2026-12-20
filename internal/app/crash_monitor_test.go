@@ -296,6 +296,10 @@ func TestCrashRestart_CancelledThroughAPI(t *testing.T) {
 			_, err := e.svc.UpdateResources(ctx, id, new(2), nil)
 			return err
 		}, domain.VMStateStopped},
+		{"update shares", func(e *crashEnv, id string) error {
+			_, err := e.svc.UpdateShares(ctx, id, nil)
+			return err
+		}, domain.VMStateStopped},
 		{"policy change", func(e *crashEnv, id string) error {
 			_, err := e.svc.UpdateRestartPolicy(ctx, id, domain.RestartPolicyOnBoot, domain.RestartStrategyFixed)
 			return err
