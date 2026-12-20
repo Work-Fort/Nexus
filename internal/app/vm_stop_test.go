@@ -312,7 +312,7 @@ func TestStop_GracePeriod(t *testing.T) {
 			}
 			e.wantCounts(1, wantKills)
 			vm := e.get(id)
-			if vm.State != domain.VMStateStopped || vm.ExitReason != domain.ExitReasonStopped || vm.DrainDeadline != nil || vm.StopHold {
+			if vm.State != domain.VMStateStopped || vm.ExitReason != domain.ExitReasonStopped || vm.DrainDeadline != nil || !vm.StopHold {
 				t.Fatalf("vm after stop = %+v", vm)
 			}
 		})
@@ -470,16 +470,110 @@ func TestDrain_StaysStoppedUntilStarted(t *testing.T) {
 	}
 }
 
-func TestSyncStop_DoesNotHold(t *testing.T) {
-	e := newStopEnv(t)
-	id := e.run(domain.CreateVMParams{RestartPolicy: domain.RestartPolicyOnBoot})
-	e.rt.exit(id)
-	if err := e.svc.StopVM(context.Background(), id); err != nil {
-		t.Fatal(err)
+// bootPolicies are the policies that start a VM at boot.
+var bootPolicies = []domain.RestartPolicy{domain.RestartPolicyAlways, domain.RestartPolicyOnBoot}
+
+// wantHeldUntilStarted checks that VM id stays stopped across a daemon restart,
+// and that its restart policy applies again once it was started.
+func (e *stopEnv) wantHeldUntilStarted(id string) {
+	e.t.Helper()
+	for _, when := range []string{"after the stop", "after a daemon restart"} {
+		if vm := e.get(id); vm.State != domain.VMStateStopped || !vm.StopHold {
+			e.t.Fatalf("vm %s = %+v, want it held stopped", when, vm)
+		}
+		e.restart()
 	}
+	if err := e.svc.StartVM(context.Background(), id); err != nil {
+		e.t.Fatalf("start: %v", err)
+	}
+	if e.get(id).StopHold {
+		e.t.Fatal("start did not clear the hold")
+	}
+	e.rt.setRunning(id, false) // host reboot
 	e.restart()
 	if vm := e.get(id); vm.State != domain.VMStateRunning {
-		t.Fatalf("on-boot vm not started: %+v", vm)
+		e.t.Fatalf("vm not started at boot: %+v", vm)
+	}
+	if running, _ := e.rt.TaskRunning(context.Background(), id); !running {
+		e.t.Fatal("vm has no task after boot")
+	}
+}
+
+func TestSyncStop_StaysStoppedUntilStarted(t *testing.T) {
+	for _, policy := range bootPolicies {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s force=%v", policy, force), func(t *testing.T) {
+				e := newStopEnv(t)
+				id := e.run(domain.CreateVMParams{RestartPolicy: policy})
+				if !force {
+					e.rt.exit(id) // exits as soon as it is told to
+				}
+				if err := e.svc.StopVMWithOptions(context.Background(), id, app.StopVMOptions{Force: force}); err != nil {
+					t.Fatal(err)
+				}
+				e.wantHeldUntilStarted(id)
+			})
+		}
+	}
+}
+
+func TestStop_OfStoppedVMHolds(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range bootPolicies {
+		for _, async := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s async=%v", policy, async), func(t *testing.T) {
+				e := newStopEnv(t)
+				id := e.run(domain.CreateVMParams{RestartPolicy: policy})
+				e.rt.exit(id)
+				if err := e.store.UpdateState(ctx, id, domain.VMStateStopped, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if e.get(id).StopHold {
+					t.Fatal("vm held before it was stopped")
+				}
+				for range 2 {
+					if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Async: async}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				e.wantCounts(0, 0)
+				e.wantHeldUntilStarted(id)
+			})
+		}
+	}
+}
+
+// Only an explicit stop holds a VM: one that ran until the daemon shut down or
+// the host went away is started again.
+func TestRestore_RunningVMsComeBack(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range bootPolicies {
+		for _, graceful := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s graceful=%v", policy, graceful), func(t *testing.T) {
+				e := newStopEnv(t)
+				e.cfg.DetachOnShutdown = false
+				e.boot()
+				id := e.run(domain.CreateVMParams{RestartPolicy: policy})
+				want := domain.VMStateRunning
+				if graceful {
+					e.svc.Shutdown(ctx)
+					want = domain.VMStateStopped
+				} else {
+					e.rt.setRunning(id, false)
+				}
+				if vm := e.get(id); vm.State != want || vm.StopHold {
+					t.Fatalf("vm while the daemon is down = %+v", vm)
+				}
+				e.boot()
+				e.svc.RestoreVMs(ctx)
+				if vm := e.get(id); vm.State != domain.VMStateRunning || vm.StopHold {
+					t.Fatalf("vm not started at boot: %+v", vm)
+				}
+				if running, _ := e.rt.TaskRunning(ctx, id); !running {
+					t.Fatal("vm has no task after boot")
+				}
+			})
+		}
 	}
 }
 
@@ -547,20 +641,6 @@ func TestDrain_CrashMonitorDoesNotRestart(t *testing.T) {
 	e.rt.exit(id)
 	fire()
 	eventually(t, "always vm to restart", func() bool { return e.get(id).State == domain.VMStateRunning })
-}
-
-func TestDrain_AsyncStopOfStoppedVMHolds(t *testing.T) {
-	e := newStopEnv(t)
-	id := e.run(domain.CreateVMParams{RestartPolicy: domain.RestartPolicyOnBoot})
-	e.rt.exit(id)
-	if err := e.svc.StopVM(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
-	e.drain(id, 60)
-	e.restart()
-	if vm := e.get(id); vm.State != domain.VMStateStopped {
-		t.Fatalf("vm started at boot: %+v", vm)
-	}
 }
 
 func TestDrain_DaemonRestart(t *testing.T) {
@@ -664,11 +744,13 @@ func TestDrain_Failures(t *testing.T) {
 		e := newStopEnv(t)
 		id := e.run(domain.CreateVMParams{})
 		e.rt.signalFn = func() error { return errors.New("boom") }
-		if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Async: true}); err == nil {
-			t.Fatal("want error")
-		}
-		if vm := e.get(id); vm.State != domain.VMStateRunning || vm.Draining() || vm.StopHold {
-			t.Fatalf("vm after failed signal = %+v", vm)
+		for _, async := range []bool{true, false} {
+			if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Async: async}); err == nil {
+				t.Fatalf("async=%v: want error", async)
+			}
+			if vm := e.get(id); vm.State != domain.VMStateRunning || vm.Draining() || vm.StopHold {
+				t.Fatalf("async=%v: vm after failed signal = %+v", async, vm)
+			}
 		}
 		e.rt.signalFn = nil
 		e.drain(id, 60)
@@ -751,7 +833,7 @@ func TestStop_ForceKillsAtOnce(t *testing.T) {
 		}
 		vm := e.waitStopped(id)
 		e.wantCounts(0, 1) // no stop signal, killed without the clock moving
-		if vm.ExitReason != domain.ExitReasonStopped || vm.Draining() || vm.StopHold != async {
+		if vm.ExitReason != domain.ExitReasonStopped || vm.Draining() || !vm.StopHold {
 			t.Fatalf("async=%v: vm after force stop = %+v", async, vm)
 		}
 	}

@@ -81,8 +81,8 @@ Background goroutine subscribing to containerd task exit events.
 **Cancelling a pending restart:** these drop it, including the retry of a failed
 one:
 
-- Stopping the VM, with or without `async`. A plain stop doesn't hold the VM: it
-  stays stopped until it is started or the daemon restarts.
+- Stopping the VM, with or without `async`. The VM is then held stopped, also
+  across daemon restarts, until it is started explicitly.
 - Deleting the VM.
 - Starting the VM explicitly. If that start fails, the pending restart stays.
 - Updating the image. The VM stays stopped until it is started, and can't be

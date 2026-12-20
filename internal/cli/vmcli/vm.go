@@ -206,9 +206,11 @@ func newVMStopCmd(rt *Runtime) *cobra.Command {
 		Long: `Send the VM's stop signal and kill it if it has not exited within the grace
 period: --grace, else the VM's own setting (see "vm stop-grace"), else 10s.
 
-With --async the command returns once the signal was sent. The VM shows as
-"draining" until it has exited, then stays stopped, whatever its restart policy,
-until it is started explicitly.
+The VM then stays stopped, whatever its restart policy, also across daemon
+restarts, host reboots and image updates, until it is started explicitly.
+
+With --async the command returns once the signal was sent instead of waiting.
+The VM shows as "draining" until it has exited.
 
 Stopping a VM that is already stopping sends no second signal. --grace can then
 shorten the remaining time but not extend it. A stop cannot be cancelled.
@@ -236,7 +238,7 @@ on a VM whose guest no longer responds; it also cuts short a stop in progress.`,
 		},
 	}
 	cmd.Flags().StringVar(&graceStr, "grace", "", "Time to exit before being killed, for this stop only (e.g. 30m; max 1h)")
-	cmd.Flags().BoolVar(&opts.Async, "async", false, "Return once the stop signal was sent; the VM stays stopped until started")
+	cmd.Flags().BoolVar(&opts.Async, "async", false, "Return once the stop signal was sent instead of waiting for the VM to stop")
 	cmd.Flags().BoolVar(&opts.Force, "force", false, "Kill the VM at once, skipping its stop signal and grace period")
 	cmd.MarkFlagsMutuallyExclusive("force", "grace")
 	return cmd
@@ -505,6 +507,9 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 	fmt.Fprintf(w, "State:\t%s\n", displayState(vm))
 	if vm.DrainDeadline != nil {
 		fmt.Fprintf(w, "Drain Deadline:\t%s\n", *vm.DrainDeadline)
+	}
+	if vm.StopHold {
+		fmt.Fprintf(w, "Stop Hold:\ttrue\n")
 	}
 	fmt.Fprintf(w, "Image:\t%s\n", vm.Image)
 	fmt.Fprintf(w, "Runtime:\t%s\n", vm.Runtime)

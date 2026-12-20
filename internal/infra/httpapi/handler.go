@@ -371,6 +371,7 @@ type vmResponse struct {
 	RunsAs           string              `json:"runs_as,omitempty" doc:"Identity that runs inside the VM, which may not stop, change or delete it"`
 	Draining         bool                `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
 	DrainDeadline    *string             `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
+	StopHold         bool                `json:"stop_hold" doc:"The VM was stopped explicitly and stays stopped, whatever its restart policy, until it is started explicitly"`
 	LastExitCode     *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
 	ExitReason       string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed, oom_killed, runtime_lost or stopped"`
 	ExitDetail       string              `json:"exit_detail,omitempty" doc:"Diagnostic detail on exit_reason, when there is any"`
@@ -515,6 +516,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		StopGraceSec:   vm.StopGraceSec,
 		RunsAs:         vm.RunsAs,
 		Draining:       vm.Draining(),
+		StopHold:       vm.StopHold,
 		LastExitCode:   vm.LastExitCode,
 		ExitReason:     vm.ExitReason,
 		ExitDetail:     vm.ExitDetail,
@@ -927,7 +929,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Description: "Sends the VM's stop signal and kills it if it has not exited within its grace period. " +
 			"Waits and returns 204, or with async returns 202 at once. Repeating a stop sends no second signal; " +
 			"a grace_sec then may shorten the remaining time but not extend it. force kills the VM at once, " +
-			"also cutting short a stop in progress.",
+			"also cutting short a stop in progress. The VM then stays stopped, whatever its restart policy and " +
+			"also across daemon restarts, until it is started explicitly.",
 		DefaultStatus: http.StatusNoContent,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "Stop signal sent; the VM is draining"},

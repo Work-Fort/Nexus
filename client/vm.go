@@ -73,6 +73,7 @@ type VM struct {
 	RunsAs           string            `json:"runs_as,omitempty"`
 	Draining         bool              `json:"draining,omitempty"`
 	DrainDeadline    *string           `json:"drain_deadline,omitempty"`
+	StopHold         bool              `json:"stop_hold"` // stays stopped until started explicitly
 	LastExitCode     *int              `json:"last_exit_code,omitempty"`
 	ExitReason       string            `json:"exit_reason,omitempty"` // exited, crashed, oom_killed, runtime_lost or stopped
 	ExitDetail       string            `json:"exit_detail,omitempty"` // diagnostic detail on ExitReason
@@ -206,7 +207,8 @@ func (c *Client) StartVM(ctx context.Context, ref string) error {
 	return c.postExpectStatus(ctx, "/v1/vms/"+url.PathEscape(ref)+"/start", nil, http.StatusNoContent)
 }
 
-// StopVM stops a running VM and waits until it has stopped.
+// StopVM stops a running VM and waits until it has stopped. The VM then stays
+// stopped, whatever its restart policy, until it is started explicitly.
 func (c *Client) StopVM(ctx context.Context, ref string) error {
 	return c.StopVMWithOptions(ctx, ref, StopVMOptions{})
 }
@@ -216,8 +218,8 @@ type StopVMOptions struct {
 	// GraceSec is how long the VM has to exit before it is killed (1-3600);
 	// nil uses the VM's own setting.
 	GraceSec *int `json:"grace_sec,omitempty"`
-	// Async returns once the stop signal was sent. The VM drains in the
-	// background and stays stopped until it is started explicitly.
+	// Async returns once the stop signal was sent, and the VM drains in the
+	// background.
 	Async bool `json:"async,omitempty"`
 	// Force kills the VM at once, without its stop signal or grace period,
 	// also cutting short a stop in progress. It can't be combined with

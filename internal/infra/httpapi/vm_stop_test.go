@@ -89,6 +89,7 @@ type drainView struct {
 	Draining      bool    `json:"draining"`
 	DrainDeadline *string `json:"drain_deadline"`
 	StopGraceSec  int     `json:"stop_grace_sec"`
+	StopHold      *bool   `json:"stop_hold"`
 }
 
 func viewVM(t *testing.T, base string) drainView {
@@ -161,6 +162,27 @@ func TestStopVM_SyncOutlastsServerTimeouts(t *testing.T) {
 			t.Fatalf("after stop: %+v", v)
 		}
 	}
+}
+
+// stop_hold is always present: true from an explicit stop until the next start.
+func TestStopVM_ShowsStopHold(t *testing.T) {
+	srv, rt := slowStopServer(t, 0)
+	close(rt.release)
+	want := func(when string, hold bool) {
+		t.Helper()
+		if v := viewVM(t, srv.URL); v.StopHold == nil || *v.StopHold != hold {
+			t.Fatalf("%s: vm = %+v, want stop_hold %v", when, v, hold)
+		}
+	}
+	want("running", false)
+	if code, body := call(t, "POST", srv.URL+"/v1/vms/web/stop", ""); code != http.StatusNoContent {
+		t.Fatalf("stop = %d %s", code, body)
+	}
+	want("stopped", true)
+	if code, body := call(t, "POST", srv.URL+"/v1/vms/web/start", ""); code != http.StatusNoContent {
+		t.Fatalf("start = %d %s", code, body)
+	}
+	want("started again", false)
 }
 
 func TestStopGrace_SettingAndValidation(t *testing.T) {

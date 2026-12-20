@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -505,6 +506,44 @@ func TestHealth_RestartOverriddenThroughAPI(t *testing.T) {
 			e.svc.Shutdown(ctx)
 			e.bootHealth()
 			e.wantNoRestart2(id)
+		})
+	}
+}
+
+// A health restart's own stop doesn't hold the VM, but an explicit stop that
+// joins it does.
+func TestHealth_StopJoiningRestartHolds(t *testing.T) {
+	ctx := context.Background()
+	for _, async := range []bool{false, true} {
+		t.Run(fmt.Sprintf("async=%v", async), func(t *testing.T) {
+			e := newHealthEnv(t)
+			id := e.run(domain.CreateVMParams{HealthCheck: testCheck(), RestartPolicy: domain.RestartPolicyAlways})
+			e.beginRestart(id)
+			before := e.get(id)
+			if before.StopHold {
+				t.Fatal("health restart holds the vm")
+			}
+			done := make(chan error, 1)
+			go func() { done <- e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Async: async}) }()
+			eventually(t, "hold to be stored", func() bool { return e.get(id).StopHold })
+			if vm := e.get(id); !vm.Draining() || !vm.DrainDeadline.Equal(*before.DrainDeadline) {
+				t.Fatalf("joining moved the deadline: %+v", vm)
+			}
+			e.rt.exit(id)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			e.waitStopped(id)
+			eventually(t, "stop to finish", func() bool { return !e.svc.Stopping(id) })
+			e.wantCounts(1, 0)
+			e.wantNoRestart2(id)
+			e.stop()
+			e.svc.Shutdown(ctx)
+			e.bootHealth()
+			e.wantNoRestart2(id)
+			if vm := e.get(id); vm.State != domain.VMStateStopped || !vm.StopHold {
+				t.Fatalf("vm = %+v, want it held stopped", vm)
+			}
 		})
 	}
 }

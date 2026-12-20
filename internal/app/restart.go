@@ -18,7 +18,7 @@ import (
 //   - resumes draining VMs: a live task gets the rest of its grace period, a
 //     gone one is recorded as stopped
 //   - finishes a health restart that was cut short: the VM is started again
-//   - VMs held stopped by a drain, or given up on after too many exits, are not started, whatever their policy
+//   - VMs held stopped by an explicit stop, or given up on after too many exits, are not started, whatever their policy
 //   - policy=none + stale state=running (no live task) → mark as stopped
 //   - policy=on-boot or always (no live task) → restart cleanly
 func (s *VMService) RestoreVMs(ctx context.Context) {
@@ -164,7 +164,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 		}
 		if vm.StopHold {
 			if policy != domain.RestartPolicyNone {
-				log.Info("vm held stopped after a drain, not starting it", "id", vm.ID, "name", vm.Name, "policy", policy)
+				log.Info("vm held stopped, not starting it", "id", vm.ID, "name", vm.Name, "policy", policy)
 			}
 			policy = domain.RestartPolicyNone
 		}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"text/tabwriter"
 
 	"github.com/Work-Fort/Nexus/client"
 )
@@ -87,5 +88,25 @@ func TestDisplayState(t *testing.T) {
 	}
 	if got := displayState(&client.VM{State: "running"}); got != "running" {
 		t.Errorf("running vm shown as %q", got)
+	}
+}
+
+func TestPrintVMDetail_StopHold(t *testing.T) {
+	for _, hold := range []bool{true, false} {
+		var out strings.Builder
+		w := tabwriter.NewWriter(&out, 0, 4, 2, ' ', 0)
+		printVMDetail(w, &client.VM{Name: "web", State: "stopped", StopHold: hold})
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		shown := false
+		for line := range strings.Lines(out.String()) {
+			if label, value, _ := strings.Cut(line, ":"); label == "Stop Hold" {
+				shown = strings.TrimSpace(value) == "true"
+			}
+		}
+		if shown != hold {
+			t.Errorf("hold=%v: detail =\n%s", hold, out.String())
+		}
 	}
 }
