@@ -922,6 +922,27 @@ func buildEndpointPool(cfg *config.Config) *transport.EndpointPool {
 	return transport.NewEndpointPool(endpoints, opts...)
 }
 
+// buildConsensusEndpointPool builds the Raft control-plane pool strictly from
+// the effective consensus peers, so peers.list (data plane) never overrides
+// explicit cluster.consensus.peers addresses.
+func buildConsensusEndpointPool(cfg *config.Config) *transport.EndpointPool {
+	endpoints := make(map[string][]string)
+	for _, cp := range cfg.EffectiveConsensusPeers() {
+		if cp.Address == "" {
+			continue
+		}
+		list := make([]string, 0, 1+len(cp.FallbackAddresses))
+		list = append(list, cp.Address)
+		list = append(list, cp.FallbackAddresses...)
+		endpoints[cp.ID] = list
+	}
+	var opts []transport.PoolOption
+	if cfg.Cluster != nil && cfg.Cluster.LinkFailover != nil && cfg.Cluster.LinkFailover.ProbeTimeoutMS > 0 {
+		opts = append(opts, transport.WithProbeTimeout(time.Duration(cfg.Cluster.LinkFailover.ProbeTimeoutMS)*time.Millisecond))
+	}
+	return transport.NewEndpointPool(endpoints, opts...)
+}
+
 // stdResolver looks host names up with Go's standard resolver.
 type stdResolver struct{}
 
@@ -1226,7 +1247,7 @@ func initConsensus(cfg *config.Config, log *slog.Logger, peerRT http.RoundTrippe
 	}
 
 	var raftTransport consensus.RaftTransport = &consensus.HTTPTransport{
-		Pool: peerPool,
+		Pool: buildConsensusEndpointPool(cfg),
 		Client: &http.Client{
 			Timeout:   5 * time.Second,
 			Transport: peerRT,

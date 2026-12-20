@@ -1434,13 +1434,28 @@ func (h *HTTPTransport) client() *http.Client {
 	return http.DefaultClient
 }
 
+// poolHonors reports whether the static pool may serve peer: true when
+// peer.Addr is empty or already present in the pool's URLs for that peer.
+func (h *HTTPTransport) poolHonors(peer PeerConfig) bool {
+	addr := strings.TrimRight(strings.TrimSpace(peer.Addr), "/")
+	if addr == "" {
+		return true
+	}
+	for _, u := range h.Pool.URLs(peer.ID) {
+		if strings.TrimRight(strings.TrimSpace(u), "/") == addr {
+			return true
+		}
+	}
+	return false
+}
+
 // Send delivers a Raft message to peer.Addr+"/v1/raft/msg" (or via Pool / FallbackAddrs).
 func (h *HTTPTransport) Send(ctx context.Context, peer PeerConfig, msg *raftpb.Message) error {
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	if h.Pool != nil && h.Pool.Known(peer.ID) {
+	if h.Pool != nil && h.Pool.Known(peer.ID) && h.poolHonors(peer) {
 		resp, chosen, err := h.Pool.Do(ctx, h.client(), peer.ID, http.MethodPost, "/v1/raft/msg", b, "application/json")
 		if err != nil {
 			return err
