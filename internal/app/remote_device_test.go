@@ -208,15 +208,8 @@ func TestCreateVMRemoteDevicesNeedTheBridge(t *testing.T) {
 // newRemoteDeviceCrashEnv is a crash env whose service leases remote devices.
 func newRemoteDeviceCrashEnv(t *testing.T) (*crashEnv, *fakeRemoteDevices) {
 	t.Helper()
-	e := newCrashEnv(t)
-	e.stopMonitor()
 	rd := newFakeRemoteDevices()
-	e.svc = app.NewVMService(e.store, e.cr, &gatewayNetwork{}, app.WithConfig(e.cfg),
-		app.WithStopClock(e.clock.now, e.clock.after), app.WithRemoteDevices(rd))
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	e.svc.StartCrashMonitor(ctx)
-	e.stopMonitor = cancel
+	e := newCrashEnvWith(t, &gatewayNetwork{}, func(*app.VMServiceConfig) {}, app.WithRemoteDevices(rd))
 	return e, rd
 }
 

@@ -68,14 +68,18 @@ func newCrashEnv(t *testing.T) *crashEnv {
 	return newCrashEnvWith(t, &cni.NoopNetwork{}, func(*app.VMServiceConfig) {})
 }
 
-func newCrashEnvWith(t *testing.T, net domain.Network, configure func(*app.VMServiceConfig)) *crashEnv {
+// newCrashEnvWith starts exactly one crash monitor on the runtime's events; a
+// second one would steal them. Pass service options in opts instead of
+// replacing the service afterwards.
+func newCrashEnvWith(t *testing.T, net domain.Network, configure func(*app.VMServiceConfig), opts ...func(*app.VMService)) *crashEnv {
 	e := newStopEnv(t)
 	configure(&e.cfg)
 	cr := &crashRuntime{
 		crashingRuntime: &crashingRuntime{stopRuntime: e.rt, events: make(chan string), seen: make(chan struct{})},
 		starts:          map[string]int{},
 	}
-	e.svc = app.NewVMService(e.store, cr, net, app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after))
+	opts = append([]func(*app.VMService){app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after)}, opts...)
+	e.svc = app.NewVMService(e.store, cr, net, opts...)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	e.svc.StartCrashMonitor(ctx)
