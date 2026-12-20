@@ -27,6 +27,8 @@ type VMStore interface {
 	UpdateShell(ctx context.Context, id, shell string) error
 	UpdateNetwork(ctx context.Context, id, ip, gateway, netnsPath string) error
 	UpdateEnv(ctx context.Context, id string, env map[string]string) error
+	// UpdateShares replaces the VM's host shares.
+	UpdateShares(ctx context.Context, id string, shares []string) error
 	UpdateImage(ctx context.Context, id, image string) error
 	// UpdateResources sets the CPU core and memory limits; 0 = none.
 	UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error

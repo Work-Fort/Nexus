@@ -15,7 +15,10 @@ import (
 	"unicode"
 )
 
-var hostShareNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var (
+	hostShareNameRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	hostShareSubpathSegRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+)
 
 // HostShare configures an operator-allowlisted host path exposed to VMs by name.
 // By default mounts are read-only (Writable == false) with nosuid,nodev; setting
@@ -26,6 +29,41 @@ type HostShare struct {
 	ContainerPath string `json:"container_path"`
 	AutoAttach    bool   `json:"auto_attach,omitempty"`
 	Writable      bool   `json:"writable,omitempty"`
+	// AllowSubpaths lets VMs attach "<name>/<subpath>", a directory below HostPath.
+	AllowSubpaths bool `json:"allow_subpaths,omitempty"`
+	// SubpathsOnly implies AllowSubpaths and forbids attaching the share's root.
+	SubpathsOnly bool `json:"subpaths_only,omitempty"`
+}
+
+// Select returns the share that entry, "<name>" or "<name>/<subpath>", asks for.
+// s is the configured share called <name>. For a subpath the result is named
+// after the whole entry and both its paths are extended by the subpath. Select
+// only looks at the names: the caller must check what is on the host.
+func (s HostShare) Select(entry string) (HostShare, error) {
+	_, subpath, isSub := strings.Cut(entry, "/")
+	if !isSub {
+		if s.SubpathsOnly {
+			return HostShare{}, fmt.Errorf("host share %q can only be attached as \"%s/<subpath>\": %w", s.Name, s.Name, ErrValidation)
+		}
+		return s, nil
+	}
+	if !s.AllowSubpaths && !s.SubpathsOnly {
+		return HostShare{}, fmt.Errorf("host share %q does not allow subpaths, requested %q: %w", s.Name, entry, ErrValidation)
+	}
+	for _, seg := range strings.Split(subpath, "/") {
+		if !hostShareSubpathSegRe.MatchString(seg) {
+			return HostShare{}, fmt.Errorf("host share %q: each segment of the subpath must match %s: %w", entry, hostShareSubpathSegRe.String(), ErrValidation)
+		}
+	}
+	sub := s
+	sub.Name = entry
+	sub.HostPath = filepath.Join(s.HostPath, subpath)
+	sub.ContainerPath = filepath.Join(s.ContainerPath, subpath)
+	sub.AutoAttach = false
+	if err := checkShareContainerPath(sub.Name, sub.ContainerPath); err != nil {
+		return HostShare{}, err
+	}
+	return sub, nil
 }
 
 // ValidateHostShare checks that a configured HostShare has a safe name and clean absolute paths.
@@ -40,7 +78,14 @@ func ValidateHostShare(s HostShare) error {
 	if err := validateSharePath("container_path", s.ContainerPath); err != nil {
 		return err
 	}
-	cleaned := filepath.Clean(strings.TrimSpace(s.ContainerPath))
+	if s.SubpathsOnly && s.AutoAttach {
+		return fmt.Errorf("host share %q: subpaths_only and auto_attach cannot be combined: %w", name, ErrValidation)
+	}
+	return checkShareContainerPath(name, s.ContainerPath)
+}
+
+func checkShareContainerPath(name, containerPath string) error {
+	cleaned := filepath.Clean(strings.TrimSpace(containerPath))
 	switch cleaned {
 	case "/", "/etc/resolv.conf", "/nexus-init.sh", "/sys/fs/cgroup":
 		return fmt.Errorf("host share %q container_path %q collides with reserved path: %w", name, cleaned, ErrValidation)
@@ -171,7 +216,7 @@ type VM struct {
 	// NestedContainers lets the VM run containers of its own. Kata only.
 	NestedContainers bool
 	Env              map[string]string // user-settable environment variables
-	Shares           []string          // allowlisted read-only host share names attached to this VM
+	Shares           []string          // allowlisted host shares attached to this VM: "<share>" or "<share>/<subpath>"
 	// DrainDeadline is set while a stop is in progress: the stop signal was
 	// sent and the VM is killed at this time if it has not exited.
 	DrainDeadline *time.Time
@@ -258,7 +303,7 @@ type CreateVMParams struct {
 	NestedContainers bool              // let the VM run containers of its own; Kata only
 	TemplateName     string            // optional explicit template, empty = auto-detect
 	Env              map[string]string // user-settable environment variables
-	Shares           []string          // allowlisted read-only host share names to attach
+	Shares           []string          // allowlisted host shares to attach: "<share>" or "<share>/<subpath>"
 	// Principal is the agent the VM is created for; it becomes the lessee of
 	// the VM's remote device leases and is sent to the authorizer.
 	Principal string

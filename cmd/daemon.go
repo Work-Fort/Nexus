@@ -416,6 +416,8 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 			ContainerPath: strings.TrimSpace(rs.ContainerPath),
 			AutoAttach:    rs.AutoAttach,
 			Writable:      rs.ReadOnly != nil && !*rs.ReadOnly,
+			AllowSubpaths: rs.AllowSubpaths,
+			SubpathsOnly:  rs.SubpathsOnly,
 		}
 		if err := domain.ValidateHostShare(sh); err != nil {
 			return nil, fmt.Errorf("config host_shares: %w", err)

@@ -475,6 +475,44 @@ func (c *Client) UpdateImage(ctx context.Context, ref, image string) (*VM, error
 	return decodeJSON[VM](resp)
 }
 
+// UpdateShares replaces the host shares of a stopped VM, each "<share>" or
+// "<share>/<subpath>". Shares configured with auto_attach are always kept.
+func (c *Client) UpdateShares(ctx context.Context, ref string, shares []string) (*VM, error) {
+	if shares == nil {
+		shares = []string{}
+	}
+	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/shares", map[string]any{"shares": shares})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
+}
+
+// PatchShares attaches the host shares in add to a stopped VM and detaches those
+// in remove, keeping the rest.
+func (c *Client) PatchShares(ctx context.Context, ref string, add, remove []string) (*VM, error) {
+	body := map[string]any{}
+	if len(add) > 0 {
+		body["add"] = add
+	}
+	if len(remove) > 0 {
+		body["remove"] = remove
+	}
+	resp, err := c.patch(ctx, "/v1/vms/"+url.PathEscape(ref)+"/shares", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
+}
+
 // UpdateResources changes the CPU core and memory limits of a stopped VM. nil
 // leaves a limit as it is, and 0 removes it. The next start applies them.
 func (c *Client) UpdateResources(ctx context.Context, ref string, cores, memoryGiB *int) (*VM, error) {

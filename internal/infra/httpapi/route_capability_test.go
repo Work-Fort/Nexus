@@ -29,6 +29,8 @@ var routeCapabilities = map[string][]string{
 	"GET /v1/vms/{id}/console":                   {"vm:exec"},
 	"PUT /v1/vms/{id}/env":                       {"vm:launch"},
 	"PATCH /v1/vms/{id}/env":                     {"vm:launch"},
+	"PUT /v1/vms/{id}/shares":                    {"vm:launch"},
+	"PATCH /v1/vms/{id}/shares":                  {"vm:launch"},
 	"POST /v1/vms/{id}/exec":                     {"vm:exec"},
 	"POST /v1/vms/{id}/exec/stream":              {"vm:exec"},
 	"POST /v1/vms/{id}/export":                   {"vm:launch"},

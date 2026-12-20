@@ -440,7 +440,11 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 		return fmt.Errorf("refresh network: %w", err)
 	}
-	if err := s.runtime.Start(ctx, vm.ID, s.buildStartOpts(ctx, vm)...); err != nil {
+	startOpts, err := s.buildStartOpts(ctx, vm)
+	if err != nil {
+		return err
+	}
+	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		return fmt.Errorf("runtime start: %w", err)
 	}
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {

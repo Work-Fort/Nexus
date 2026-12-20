@@ -185,6 +185,7 @@ func TestVMStore(t *testing.T) {
 	must(t, s.UpdateShell(ctx, "vm-1", "/bin/ash"))
 	must(t, s.UpdateNetwork(ctx, "vm-1", "10.0.0.3", "10.0.0.9", "/run/netns/two"))
 	must(t, s.UpdateEnv(ctx, "vm-1", nil))
+	must(t, s.UpdateShares(ctx, "vm-1", []string{"accounts/a", "src"}))
 	must(t, s.UpdateImage(ctx, "vm-1", "alpine:edge"))
 	must(t, s.UpdateResources(ctx, "vm-1", 6, 12))
 	must(t, s.SetTags(ctx, "vm-1", []string{"red"}))
@@ -192,8 +193,12 @@ func TestVMStore(t *testing.T) {
 	if got.RootSize != 7 || got.RestartPolicy != domain.RestartPolicyAlways ||
 		got.RestartStrategy != domain.RestartStrategyImmediate || got.Shell != "/bin/ash" ||
 		got.IP != "10.0.0.3" || got.Gateway != "10.0.0.9" || got.NetNSPath != "/run/netns/two" ||
-		len(got.Env) != 0 || got.Image != "alpine:edge" || got.Cores != 6 || got.MemoryGiB != 12 || !slices.Equal(got.Tags, []string{"red"}) {
+		len(got.Env) != 0 || !slices.Equal(got.Shares, []string{"accounts/a", "src"}) || got.Image != "alpine:edge" || got.Cores != 6 || got.MemoryGiB != 12 || !slices.Equal(got.Tags, []string{"red"}) {
 		t.Fatalf("after updates: %+v", got)
+	}
+	must(t, s.UpdateShares(ctx, "vm-1", nil))
+	if got := get(); len(got.Shares) != 0 {
+		t.Fatalf("shares after clearing = %v", got.Shares)
 	}
 
 	must(t, s.Delete(ctx, "vm-1"))

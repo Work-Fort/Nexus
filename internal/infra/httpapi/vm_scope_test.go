@@ -221,6 +221,8 @@ var vmRoutes = []scopeRoute{
 	{op: "update-health-check", method: "PUT", path: "/v1/vms/V/health-check", body: `{"command":["true"]}`},
 	{op: "update-env", method: "PUT", path: "/v1/vms/V/env", body: `{"env":{"A":"b"}}`},
 	{op: "patch-env", method: "PATCH", path: "/v1/vms/V/env", body: `{"set":{"A":"b"}}`},
+	{op: "update-shares", method: "PUT", path: "/v1/vms/V/shares", body: `{"shares":[]}`},
+	{op: "patch-shares", method: "PATCH", path: "/v1/vms/V/shares", body: `{"remove":["none"]}`},
 	{op: "update-image", method: "PUT", path: "/v1/vms/V/image", body: `{"image":"other"}`},
 	{op: "update-resources", method: "PUT", path: "/v1/vms/V/resources", body: `{"cores":2}`},
 	{op: "update-tags", method: "PUT", path: "/v1/vms/V/tags", body: `{"tags":["TAGS","extra"]}`},

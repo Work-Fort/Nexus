@@ -54,7 +54,7 @@ type CreateVMInput struct {
 		NestedContainers bool                `json:"nested_containers,omitempty" doc:"Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission"`
 		Template         string              `json:"template,omitempty" doc:"Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro"`
 		Env              map[string]string   `json:"env,omitempty" doc:"Environment variables"`
-		Shares           []string            `json:"shares,omitempty" doc:"Allowlisted read-only host share names to attach"`
+		Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares to attach: a share's name or, if the share allows it, <share>/<subpath>"`
 		Principal        string              `json:"principal,omitempty" doc:"Agent the VM is created for; the lessee of its remote device leases, sent to the authorizer"`
 		RemoteDevices    []remoteDeviceSel   `json:"remote_devices,omitempty" doc:"Remote devices (bridged from client machines) to lease to the VM; each endpoint is injected as NEXUS_DEVICE_<KIND>. Distinct from host devices"`
 	}
@@ -206,6 +206,21 @@ type PatchEnvInput struct {
 	Body struct {
 		Set   map[string]string `json:"set,omitempty" doc:"Variables to add or overwrite; other keys are kept"`
 		Unset []string          `json:"unset,omitempty" doc:"Variable names to remove"`
+	}
+}
+
+type UpdateSharesInput struct {
+	ID   string `path:"id" doc:"VM ID or name"`
+	Body struct {
+		Shares []string `json:"shares" doc:"All host shares of the VM, as <share> or <share>/<subpath>; others are detached, except auto_attach shares"`
+	}
+}
+
+type PatchSharesInput struct {
+	ID   string `path:"id" doc:"VM ID or name"`
+	Body struct {
+		Add    []string `json:"add,omitempty" doc:"Host shares to attach, as <share> or <share>/<subpath>; other shares are kept"`
+		Remove []string `json:"remove,omitempty" doc:"Host shares to detach, spelled as the VM lists them"`
 	}
 }
 
@@ -370,7 +385,7 @@ type vmResponse struct {
 	Init             bool                `json:"init" doc:"Whether init injection is enabled"`
 	NestedContainers bool                `json:"nested_containers" doc:"Whether the VM may run containers of its own"`
 	Env              map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
-	Shares           []string            `json:"shares,omitempty" doc:"Allowlisted read-only host shares attached"`
+	Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares attached: <share> or <share>/<subpath>"`
 	TemplateID       string              `json:"template_id,omitempty" doc:"Provisioning template ID"`
 	ScriptOverride   string              `json:"script_override,omitempty" doc:"Per-VM script override"`
 	CreatedAt        string              `json:"created_at" doc:"Creation timestamp"`
@@ -1036,6 +1051,36 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *PatchEnvInput) (*VMOutput, error) {
 		vm, err := svc.PatchEnv(ctx, input.ID, input.Body.Set, input.Body.Unset)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-shares",
+		Method:      http.MethodPut,
+		Path:        "/v1/vms/{id}/shares",
+		Summary:     "Replace all VM host shares (requires stopped VM)",
+		Description: "Shares configured with auto_attach are always kept. The next start uses the new mounts. The VM keeps its ID, network address, drives, devices, environment and root filesystem.",
+		Tags:        []string{"VMs"},
+	}, func(ctx context.Context, input *UpdateSharesInput) (*VMOutput, error) {
+		vm, err := svc.UpdateShares(ctx, input.ID, input.Body.Shares)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "patch-shares",
+		Method:      http.MethodPatch,
+		Path:        "/v1/vms/{id}/shares",
+		Summary:     "Attach or detach individual VM host shares, keeping the rest (requires stopped VM)",
+		Description: "Detaching a share that the VM doesn't have does nothing; detaching an auto_attach share is refused.",
+		Tags:        []string{"VMs"},
+	}, func(ctx context.Context, input *PatchSharesInput) (*VMOutput, error) {
+		vm, err := svc.PatchShares(ctx, input.ID, input.Body.Add, input.Body.Remove)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

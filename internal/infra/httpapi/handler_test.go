@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -276,6 +277,17 @@ func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryG
 		return domain.ErrNotFound
 	}
 	vm.Cores, vm.MemoryGiB = cores, memoryGiB
+	return nil
+}
+
+func (m *mockStore) UpdateShares(_ context.Context, id string, shares []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Shares = slices.Clone(shares)
 	return nil
 }
 
