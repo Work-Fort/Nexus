@@ -1241,6 +1241,8 @@ func initConsensus(cfg *config.Config, log *slog.Logger, peerRT http.RoundTrippe
 		Transport:          raftTransport,
 		UseClusterFSM:      true,
 		OnLeadershipChange: onLead,
+		AsyncSend:          true,
+		Logger:             log,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("init consensus raft: %w", err)

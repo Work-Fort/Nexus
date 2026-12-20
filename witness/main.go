@@ -87,7 +87,7 @@ func newWitnessServerWithTLS(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfi
 	return newWitnessServerWithAuth(id, dataDir, peersRaw, tlsCfg, "")
 }
 
-func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfig, peerToken string) (*consensus.RaftNode, http.Handler, *tls.Config, error) {
+func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfig, peerToken string, logger ...*slog.Logger) (*consensus.RaftNode, http.Handler, *tls.Config, error) {
 	peers, err := parsePeers(peersRaw)
 	if err != nil {
 		return nil, nil, nil, err
@@ -119,7 +119,13 @@ func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConf
 	peerTok := strings.TrimSpace(peerToken)
 	outRT = auth.NewPeerTokenTransport(outRT, peerTok)
 
+	var raftLog *slog.Logger
+	if len(logger) > 0 {
+		raftLog = logger[0]
+	}
 	node, err := consensus.NewRaftNode(consensus.RaftConfig{
+		AsyncSend:     true,
+		Logger:        raftLog,
 		ID:            id,
 		Role:          consensus.RoleWitness,
 		Peers:         peers,
@@ -190,7 +196,7 @@ func main() {
 		resolvedPeerToken = tok
 	}
 
-	node, handler, serverTLS, err := newWitnessServerWithAuth(*id, *dataDir, *peersRaw, tlsCfg, resolvedPeerToken)
+	node, handler, serverTLS, err := newWitnessServerWithAuth(*id, *dataDir, *peersRaw, tlsCfg, resolvedPeerToken, log)
 	if err != nil {
 		log.Error("init nexus-witness", "err", err)
 		os.Exit(1)

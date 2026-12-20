@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+package consensus
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.etcd.io/raft/v3/raftpb"
+)
+
+// blockingTransport wraps a transport and hangs sends to blocked peers until the RPC context ends.
+type blockingTransport struct {
+	inner   RaftTransport
+	mu      sync.Mutex
+	blocked map[string]bool
+}
+
+func (b *blockingTransport) setBlocked(id string, v bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.blocked == nil {
+		b.blocked = map[string]bool{}
+	}
+	b.blocked[id] = v
+}
+
+func (b *blockingTransport) Send(ctx context.Context, peer PeerConfig, msg *raftpb.Message) error {
+	b.mu.Lock()
+	blk := b.blocked[peer.ID]
+	b.mu.Unlock()
+	if blk {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return b.inner.Send(ctx, peer, msg)
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type asyncCluster struct {
+	nodes map[string]*RaftNode
+	tr    map[string]*blockingTransport
+}
+
+func newAsyncCluster(t *testing.T, logger *slog.Logger) *asyncCluster {
+	t.Helper()
+	net := NewInMemNetwork()
+	peers := []PeerConfig{
+		{ID: "node1", Role: RoleVoter},
+		{ID: "node2", Role: RoleVoter},
+		{ID: "witness", Role: RoleWitness},
+		{ID: "laptop1", Role: RoleNonVoter},
+	}
+	c := &asyncCluster{nodes: map[string]*RaftNode{}, tr: map[string]*blockingTransport{}}
+	dir := t.TempDir()
+	roles := map[string]NodeRole{"node1": RoleVoter, "node2": RoleVoter, "witness": RoleWitness, "laptop1": RoleNonVoter}
+	for id, role := range roles {
+		bt := &blockingTransport{inner: net.TransportFor(id)}
+		cfg := RaftConfig{
+			ID: id, Role: role, Peers: peers, DBPath: filepath.Join(dir, id+".db"),
+			Transport: bt, AsyncSend: true, RPCTimeout: 50 * time.Millisecond,
+		}
+		if id == "node1" {
+			cfg.Logger = logger
+		}
+		n, err := NewRaftNode(cfg)
+		if err != nil {
+			t.Fatalf("NewRaftNode(%s): %v", id, err)
+		}
+		net.Register(n)
+		c.nodes[id] = n
+		c.tr[id] = bt
+	}
+	t.Cleanup(func() {
+		for _, n := range c.nodes {
+			_ = n.Close()
+		}
+	})
+	return c
+}
+
+func (c *asyncCluster) elect(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := c.nodes["node1"].StartElection(ctx); err != nil {
+		t.Fatalf("StartElection: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, lead, _, _ := c.nodes["node1"].Status(); lead {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("node1 did not become leader")
+}
+
+// tickAll advances every node once, returning the slowest Tick duration.
+func (c *asyncCluster) tickAll(ctx context.Context) time.Duration {
+	var worst time.Duration
+	for _, id := range []string{"node1", "node2", "witness", "laptop1"} {
+		start := time.Now()
+		c.nodes[id].Tick(ctx)
+		if d := time.Since(start); d > worst {
+			worst = d
+		}
+	}
+	return worst
+}
+
+func TestRaftAsyncSend_UnreachablePeerDoesNotThrashElections(t *testing.T) {
+	for _, tc := range []struct{ name, blocked string }{
+		{"offline learner", "laptop1"},
+		{"offline voter", "node2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newAsyncCluster(t, nil)
+			c.elect(t)
+			time.Sleep(20 * time.Millisecond)
+			term0, _, _, _ := c.nodes["node1"].Status()
+
+			for _, tr := range c.tr {
+				tr.setBlocked(tc.blocked, true)
+			}
+			ctx := context.Background()
+			var worst time.Duration
+			for range 120 { // 12 election timeouts
+				if d := c.tickAll(ctx); d > worst {
+					worst = d
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if worst > 25*time.Millisecond {
+				t.Errorf("slowest Tick = %v, want < 25ms (rpc timeout is 50ms)", worst)
+			}
+			term1, lead, _, _ := c.nodes["node1"].Status()
+			if !lead || term1 != term0 {
+				t.Errorf("leader=%v term %d -> %d, want leadership kept with zero term jumps", lead, term0, term1)
+			}
+			for id, n := range c.nodes {
+				if id == tc.blocked {
+					continue
+				}
+				if tm, _, _, _ := n.Status(); tm != term0 {
+					t.Errorf("node %s term = %d, want %d", id, tm, term0)
+				}
+			}
+
+			done := make(chan struct{})
+			go func() {
+				for _, n := range c.nodes {
+					_ = n.Close()
+				}
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("Close did not return: sender goroutines leaked")
+			}
+			for id, n := range c.nodes {
+				n.senderMu.Lock()
+				left := len(n.senders)
+				n.senderMu.Unlock()
+				if left != 0 {
+					t.Errorf("node %s has %d sender queues after Close", id, left)
+				}
+			}
+		})
+	}
+}
+
+func TestRaftAsyncSend_QueueFullReportsUnreachableWithoutBlocking(t *testing.T) {
+	c := newAsyncCluster(t, nil)
+	c.elect(t)
+	for _, tr := range c.tr {
+		tr.setBlocked("laptop1", true)
+	}
+	var ticks atomic.Int64
+	start := time.Now()
+	for range 300 {
+		c.nodes["node1"].Tick(context.Background())
+		ticks.Add(1)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("300 leader ticks with a hung peer took %v", d)
+	}
+}
+
+func TestRaftLogging_StateChangesAndEdgeTriggeredReachability(t *testing.T) {
+	buf := &syncBuf{}
+	logger := slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	c := newAsyncCluster(t, logger)
+	c.elect(t)
+	ctx := context.Background()
+
+	out := buf.String()
+	if !strings.Contains(out, "raft campaign started") || !strings.Contains(out, "msg_type=MsgPreVote") {
+		t.Errorf("missing campaign log:\n%s", out)
+	}
+	if !strings.Contains(out, "raft state change") || !strings.Contains(out, "raft_state=StateLeader") ||
+		!strings.Contains(out, "leader_id=node1") || !strings.Contains(out, "prev_term=") {
+		t.Errorf("missing leader state-change log:\n%s", out)
+	}
+
+	for _, tr := range c.tr {
+		tr.setBlocked("laptop1", true)
+	}
+	for range 80 {
+		c.tickAll(ctx)
+		time.Sleep(3 * time.Millisecond)
+	}
+	for _, tr := range c.tr {
+		tr.setBlocked("laptop1", false)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(buf.String(), "raft peer recovered") {
+		c.tickAll(ctx)
+		time.Sleep(3 * time.Millisecond)
+	}
+	out = buf.String()
+	if got := strings.Count(out, "raft peer unreachable"); got != 1 {
+		t.Errorf("unreachable logs = %d, want exactly 1 (edge-triggered):\n%s", got, out)
+	}
+	if !strings.Contains(out, "peer=laptop1") || !strings.Contains(out, "peer_role=non_voter") {
+		t.Errorf("unreachable log lacks peer/peer_role:\n%s", out)
+	}
+	if got := strings.Count(out, "raft peer recovered"); got != 1 {
+		t.Errorf("recovered logs = %d, want 1:\n%s", got, out)
+	}
+	if lines := strings.Count(out, "\n"); lines > 12 {
+		t.Errorf("%d log lines; expected no per-tick spam:\n%s", lines, out)
+	}
+}
