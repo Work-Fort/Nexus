@@ -357,7 +357,8 @@ type vmResponse struct {
 	Draining         bool                `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
 	DrainDeadline    *string             `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
 	LastExitCode     *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
-	ExitReason       string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed or stopped"`
+	ExitReason       string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed, oom_killed, runtime_lost or stopped"`
+	ExitDetail       string              `json:"exit_detail,omitempty" doc:"Diagnostic detail on exit_reason, when there is any"`
 	RestartPolicy    string              `json:"restart_policy" doc:"Restart policy"`
 	RestartStrategy  string              `json:"restart_strategy" doc:"Restart strategy"`
 	RestartMaxTries  int                 `json:"restart_max_tries,omitempty" doc:"Tries in a row to restart the VM after its main process exited before giving up; absent = no limit"`
@@ -501,6 +502,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		Draining:       vm.Draining(),
 		LastExitCode:   vm.LastExitCode,
 		ExitReason:     vm.ExitReason,
+		ExitDetail:     vm.ExitDetail,
 		CreatedAt:      vm.CreatedAt.UTC().Format(timeFormatJSON),
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)

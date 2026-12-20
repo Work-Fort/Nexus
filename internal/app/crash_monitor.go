@@ -30,8 +30,8 @@ const (
 
 // vmExit is one exit event of a VM's main process.
 type vmExit struct {
-	code uint32
-	at   time.Time
+	domain.ExitEvent
+	at time.Time
 }
 
 // backoffState tracks per-VM restart backoff.
@@ -59,13 +59,14 @@ type pendingRestart struct {
 // it and drops the restarts that have not begun; Shutdown waits for the others.
 func (s *VMService) StartCrashMonitor(ctx context.Context) {
 	go func() {
-		err := s.runtime.WatchExits(ctx, func(id string, exitCode uint32) {
+		err := s.runtime.WatchExits(ctx, func(ev domain.ExitEvent) {
+			id := ev.ContainerID
 			// A stop or delete through the API owns this exit, however that ends.
 			if s.isStopping(id) {
 				log.Debug("crash monitor: ignoring exit of vm stopped through the api", "id", id)
 				return
 			}
-			s.queueExit(ctx, id, vmExit{code: exitCode, at: s.clock.now()})
+			s.queueExit(ctx, id, vmExit{ExitEvent: ev, at: s.clock.now()})
 		})
 		if err != nil && ctx.Err() == nil {
 			log.Error("crash monitor stopped", "err", err)
@@ -125,30 +126,32 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 		return
 	}
 
-	code := int(ev.code)
-	reason := domain.ExitReasonForCode(code)
+	code := int(ev.ExitCode)
+	reason, detail := s.diagnoseExit(ctx, vm, ev.ExitEvent)
 	now := time.Now().UTC()
 	s.sweepVMLog(id)
 	// A VM that exited on its own holds no remote device: its leases end
 	// with it, also when its policy restarts it.
 	s.releaseRemoteDevices(ctx, id)
 	recorded := false
-	if err := s.store.RecordExit(ctx, id, &code, reason, now); err != nil {
+	if err := s.store.RecordExit(ctx, id, &code, reason, detail, now); err != nil {
 		log.Error("crash monitor: record exit", "id", id, "err", err)
 	} else {
 		recorded = true
 		vm.State = domain.VMStateStopped
 		vm.StoppedAt = &now
-		vm.LastExitCode, vm.ExitReason = &code, reason
+		vm.LastExitCode, vm.ExitReason, vm.ExitDetail = &code, reason, detail
 	}
-	s.publishEvent(s.vmEvent(VMEventExited, vm, &code, reason, now))
+	exited := s.vmEvent(VMEventExited, vm, &code, reason, now)
+	exited.ExitDetail = detail
+	s.publishEvent(exited)
 	// Reap the exited containerd task so subsequent start/detach calls don't
 	// hit lingering task state, also when a pending restart is cancelled.
 	if err := s.runtime.Stop(ctx, id); err != nil {
 		log.Debug("crash monitor: cleanup exited task", "id", id, "err", err)
 	}
 	s.syncVM(ctx, vm)
-	log.Info("vm exited", "id", id, "name", vm.Name, "exit_code", ev.code, "reason", reason)
+	log.Info("vm exited", "id", id, "name", vm.Name, "exit_code", code, "reason", reason, "detail", detail)
 
 	if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold {
 		return
@@ -159,7 +162,25 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 	if !s.takeTry(ctx, vm) {
 		return
 	}
-	s.scheduleRestart(ctx, id, &pendingRestart{strategy: vm.RestartStrategy, exitCode: ev.code, recorded: recorded}, false)
+	s.scheduleRestart(ctx, id, &pendingRestart{strategy: vm.RestartStrategy, exitCode: ev.ExitCode, recorded: recorded}, false)
+}
+
+// diagnoseExit returns why vm exited, and detail on it that may be empty.
+func (s *VMService) diagnoseExit(ctx context.Context, vm *domain.VM, ev domain.ExitEvent) (reason, detail string) {
+	kata := domain.IsKataRuntime(vm.Runtime)
+	reason, detail = ev.Reason(kata), ev.Detail
+	if reason == domain.ExitReasonRuntimeLost {
+		if detail == "" {
+			detail = "exit status unknown: the VMM, guest agent or shim may have died"
+		}
+		if kata {
+			if low := s.lowShm(ctx); low != "" {
+				// First, so that a long runtime error can't cut it off.
+				detail = low + "; " + detail
+			}
+		}
+	}
+	return reason, domain.CleanExitDetail(detail)
 }
 
 // takeTry counts a try to restart vm. It reports false, and marks vm as given
@@ -393,7 +414,7 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 		if err := s.store.ClearExit(ctx, id); err != nil {
 			log.Warn("health restart: clear exit metadata", "id", id, "err", err)
 		}
-		vm.LastExitCode, vm.ExitReason = nil, ""
+		vm.LastExitCode, vm.ExitReason, vm.ExitDetail = nil, "", ""
 	} else {
 		s.countRestart(id, false)
 	}

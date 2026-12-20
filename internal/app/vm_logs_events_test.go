@@ -304,7 +304,7 @@ func TestExitMetadata_StopAndStart(t *testing.T) {
 		t.Fatalf("after stop: %+v", got)
 	}
 	code := 2
-	if err := store.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, time.Now()); err != nil {
+	if err := store.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.StartVM(ctx, vm.ID); err != nil {
@@ -388,7 +388,7 @@ func TestStoppedTTL_ReaperDeletesAndEmits(t *testing.T) {
 	stoppedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	code := 7
 	for _, id := range []string{vm.ID, keep.ID, unbounded.ID} {
-		if err := store.RecordExit(ctx, id, &code, domain.ExitReasonCrashed, stoppedAt); err != nil {
+		if err := store.RecordExit(ctx, id, &code, domain.ExitReasonCrashed, "", stoppedAt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -436,7 +436,7 @@ func TestEvents_SlowSubscriberNeverBlocksPublisher(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, stoppedAt); err != nil {
+		if err := store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", stoppedAt); err != nil {
 			t.Fatal(err)
 		}
 	}

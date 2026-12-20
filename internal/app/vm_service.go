@@ -785,11 +785,11 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
 		return fmt.Errorf("store update: %w", err)
 	}
-	if vm.LastExitCode != nil || vm.ExitReason != "" {
+	if vm.LastExitCode != nil || vm.ExitReason != "" || vm.ExitDetail != "" {
 		if err := s.store.ClearExit(ctx, vm.ID); err != nil {
 			log.Warn("start: clear exit metadata", "id", vm.ID, "err", err)
 		}
-		vm.LastExitCode, vm.ExitReason = nil, ""
+		vm.LastExitCode, vm.ExitReason, vm.ExitDetail = nil, "", ""
 	}
 	vm.State = domain.VMStateRunning
 	if vm.Health != (domain.HealthStatus{}) {

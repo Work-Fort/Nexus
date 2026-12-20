@@ -128,7 +128,7 @@ func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMSta
 	return nil
 }
 
-func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error {
+func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reason, detail string, stoppedAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
@@ -138,7 +138,7 @@ func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reas
 	vm.State = domain.VMStateStopped
 	vm.StoppedAt = &stoppedAt
 	vm.DrainDeadline = nil
-	vm.ExitReason = reason
+	vm.ExitReason, vm.ExitDetail = reason, detail
 	vm.LastExitCode = nil
 	if exitCode != nil {
 		c := *exitCode
@@ -208,7 +208,7 @@ func (m *mockStore) ClearExit(_ context.Context, id string) error {
 		return domain.ErrNotFound
 	}
 	vm.LastExitCode = nil
-	vm.ExitReason = ""
+	vm.ExitReason, vm.ExitDetail = "", ""
 	return nil
 }
 
@@ -499,7 +499,7 @@ func (m *mockRuntime) ExecConsole(_ context.Context, _ string, _ []string, _, _ 
 	return nil, errors.New("not supported in mock")
 }
 
-func (m *mockRuntime) WatchExits(_ context.Context, _ func(string, uint32)) error {
+func (m *mockRuntime) WatchExits(_ context.Context, _ func(domain.ExitEvent)) error {
 	return nil
 }
 

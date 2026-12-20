@@ -488,13 +488,19 @@ type crashingRuntime struct {
 	*stopRuntime
 	events chan string
 	seen   chan struct{}
+	// next, if set, describes the next exits instead of a plain exit code 1.
+	next func(id string) domain.ExitEvent
 }
 
-func (r *crashingRuntime) WatchExits(ctx context.Context, cb func(string, uint32)) error {
+func (r *crashingRuntime) WatchExits(ctx context.Context, cb func(domain.ExitEvent)) error {
 	for {
 		select {
 		case id := <-r.events:
-			cb(id, 1)
+			ev := domain.ExitEvent{ContainerID: id, ExitCode: 1}
+			if r.next != nil {
+				ev = r.next(id)
+			}
+			cb(ev)
 			r.seen <- struct{}{}
 		case <-ctx.Done():
 			return ctx.Err()
