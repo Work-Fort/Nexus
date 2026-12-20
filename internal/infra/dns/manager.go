@@ -32,6 +32,25 @@ type ForwardRule struct {
 	Servers []string
 }
 
+// zoneFileName is the zone file, in StateDir, that backs the internal domains.
+const zoneFileName = "internal.zone"
+
+// internalZone is an empty zone served after the hosts file for every internal
+// domain. The hosts plugin has no SOA record, so without a plugin behind it
+// CoreDNS answers SERVFAIL for unknown names. Resolvers treat that as a
+// temporary failure: they retry, and some stop walking the search list. With
+// this zone, unknown names get an authoritative NXDOMAIN.
+//
+// Names are relative, so one file serves all domains. The records follow the
+// empty zones of RFC 6303, but with a zero negative-caching TTL so that a name
+// looked up just before its VM is created resolves once the VM exists. The TXT
+// record makes the domain itself exist: CoreDNS doesn't count SOA and NS, and
+// NXDOMAIN for the domain would tell resolvers that nothing below it exists.
+const internalZone = `@ 0 IN SOA @ nobody.invalid. 1 3600 1200 604800 0
+@ 0 IN NS @
+@ 0 IN TXT "internal names"
+`
+
 // Config holds DNS manager configuration.
 type Config struct {
 	CoreDNSBin string        // path to coredns binary
@@ -462,12 +481,7 @@ func (m *Manager) writeHostsFile() error {
 		}
 		fmt.Fprintf(&buf, " %s\n", name)
 	}
-	hostsPath := filepath.Join(m.cfg.StateDir, "hosts")
-	tmp := hostsPath + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0644); err != nil {
-		return fmt.Errorf("write hosts tmp: %w", err)
-	}
-	return os.Rename(tmp, hostsPath)
+	return writeFileAtomic(filepath.Join(m.cfg.StateDir, "hosts"), buf.Bytes())
 }
 
 // writeCorefile generates the CoreDNS configuration file for currently active gateways.
@@ -478,6 +492,10 @@ func (m *Manager) writeCorefile() error {
 // writeCorefileForGateways atomically writes Corefile for loopback + activeGateways.
 func (m *Manager) writeCorefileForGateways(activeGateways []string) error {
 	hostsPath := filepath.Join(m.cfg.StateDir, "hosts")
+	zonePath := filepath.Join(m.cfg.StateDir, zoneFileName)
+	if err := writeFileAtomic(zonePath, []byte(internalZone)); err != nil {
+		return fmt.Errorf("write internal zone: %w", err)
+	}
 	upstreams := strings.Join(m.cfg.Upstreams, " ")
 	zones := strings.Join(m.cfg.Domains, " ")
 
@@ -498,9 +516,12 @@ func (m *Manager) writeCorefileForGateways(activeGateways []string) error {
         reload 2s
         fallthrough
     }
+    file %s {
+        reload 0
+    }
     log
 }
-`, zones, zoneBind, hostsPath)
+`, zones, zoneBind, hostsPath, zonePath)
 
 		if len(activeGateways) > 0 {
 			gwBind := strings.Join(activeGateways, " ")
@@ -524,10 +545,14 @@ func (m *Manager) writeCorefileForGateways(activeGateways []string) error {
 		}
 	}
 
-	path := filepath.Join(m.cfg.StateDir, "Corefile")
+	return writeFileAtomic(filepath.Join(m.cfg.StateDir, "Corefile"), buf.Bytes())
+}
+
+// writeFileAtomic replaces path with data through a temporary file and rename.
+func writeFileAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0644); err != nil {
-		return fmt.Errorf("write corefile tmp: %w", err)
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
 	}
 	return os.Rename(tmp, path)
 }
