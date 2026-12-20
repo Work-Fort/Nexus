@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -265,6 +266,11 @@ type RaftConfig struct {
 	StateMachine       FSM
 	UseClusterFSM      bool
 	OnLeadershipChange func(isLeader bool)
+	// AsyncSend dispatches outbound Raft messages through bounded per-peer queues so a slow or
+	// unreachable peer never blocks Tick/Step. It is also enabled automatically for *HTTPTransport.
+	AsyncSend bool
+	// Logger receives structured state-transition and peer-reachability logs. Nil keeps the node quiet.
+	Logger *slog.Logger
 }
 
 type discardRaftLogger struct{}
@@ -318,6 +324,23 @@ type RaftNode struct {
 	idByName   map[string]uint64
 	rpcTimeout time.Duration
 	transport  RaftTransport
+
+	asyncSend  bool
+	logger     *slog.Logger
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	senderMu   sync.Mutex
+	senders    map[uint64]*peerSender
+	sendersEnd bool
+	senderWG   sync.WaitGroup
+
+	logMu       sync.Mutex
+	logInit     bool
+	logTerm     uint64
+	logLead     uint64
+	logState    raft.StateType
+	logCampaign string
+	unreachable map[uint64]bool
 
 	fsm          *CoordinationFSM
 	clusterFSM   *ClusterFSM
@@ -399,7 +422,9 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 	peersMap, idByName, voters, learners := resolveClusterTopology(cfg)
 	selfRaftID := idByName[cfg.ID]
 
+	_, isHTTP := cfg.Transport.(*HTTPTransport)
 	n := &RaftNode{
+		asyncSend:          cfg.AsyncSend || isHTTP,
 		id:                 cfg.ID,
 		raftID:             selfRaftID,
 		role:               cfg.Role,
@@ -407,6 +432,9 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		idByName:           idByName,
 		rpcTimeout:         timeout,
 		transport:          cfg.Transport,
+		logger:             cfg.Logger,
+		unreachable:        map[uint64]bool{},
+		senders:            map[uint64]*peerSender{},
 		fsm:                inMemFSM,
 		clusterFSM:         clusterFSM,
 		stateMachine:       sm,
@@ -419,6 +447,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		},
 		notifyCh: make(chan struct{}),
 	}
+	n.lifeCtx, n.lifeCancel = context.WithCancel(context.Background())
 
 	loaded, snap, loadedCS, loadedPeers, loadedApplied, replay, err := sqlStore.Load()
 	if err != nil {
@@ -616,7 +645,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		CheckQuorum:               true,
 		DisableProposalForwarding: !cfg.Role.CanLead(),
 		StepDownOnRemoval:         true,
-		Logger:                    discardRaftLogger{},
+		Logger:                    newRaftLogger(cfg.Logger),
 	}
 	memHS, _, _ := sqlStore.Mem().InitialState()
 	firstIdx, _ := sqlStore.Mem().FirstIndex()
@@ -770,6 +799,7 @@ func (n *RaftNode) Close() error {
 	}
 	n.closed = true
 	n.mu.Unlock()
+	n.stopSenders()
 	n.broadcastNotify()
 	var err error
 	if n.clusterFSM != nil {
@@ -829,7 +859,27 @@ func (n *RaftNode) StartElection(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	_, isLeader, _, _ := n.Status()
-	return isLeader, nil
+	if isLeader || !n.asyncSend {
+		return isLeader, nil
+	}
+	// Async dispatch: vote replies arrive via Step; wait a bounded time for the outcome.
+	deadline := time.NewTimer(2 * n.rpcTimeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case <-deadline.C:
+			_, isLeader, _, _ = n.Status()
+			return isLeader, nil
+		case <-poll.C:
+			if _, isLeader, _, _ = n.Status(); isLeader {
+				return true, nil
+			}
+		}
+	}
 }
 
 // Step feeds an incoming Raft message from a peer into etcd/raft and drains any response Ready state.
@@ -1233,6 +1283,9 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 		persistCS = n.confState
 		persistPeers = n.peersSliceLocked()
 	}
+	if confChanged {
+		n.pruneSendersLocked()
+	}
 	if batchSnap != nil || batchHS != nil || len(batchEntries) > 0 || persistCS != nil || len(rd.CommittedEntries) > 0 {
 		_ = n.sqlStore.PersistBatch(batchSnap, batchHS, persistCS, persistPeers, batchEntries, n.lastApplied)
 	}
@@ -1253,8 +1306,10 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 			continue
 		}
 		msgs = append(msgs, m)
+		n.logCampaignLocked(m)
 	}
 	n.rn.Advance(rd)
+	n.logStateLocked()
 
 	needCompact := n.snapshotInterval > 0 && n.stateMachine != nil &&
 		n.lastApplied > n.lastSnapshotIdx && (n.lastApplied-n.lastSnapshotIdx) >= n.snapshotInterval
@@ -1307,6 +1362,10 @@ func (n *RaftNode) drainMessages(ctx context.Context) error {
 		}
 
 		if len(res.msgs) > 0 && res.transport != nil {
+			if n.asyncSend {
+				n.enqueueMessages(res.msgs, res.peersCopy, res.transport)
+				continue
+			}
 			var wg sync.WaitGroup
 			for _, msg := range res.msgs {
 				peer, ok := res.peersCopy[msg.GetTo()]
@@ -1318,13 +1377,7 @@ func (n *RaftNode) drainMessages(ctx context.Context) error {
 					defer wg.Done()
 					rpcCtx, cancel := context.WithTimeout(ctx, n.rpcTimeout)
 					defer cancel()
-					if err := res.transport.Send(rpcCtx, p, m); err != nil {
-						n.mu.Lock()
-						if !n.closed {
-							n.rn.ReportUnreachable(p.RaftID)
-						}
-						n.mu.Unlock()
-					}
+					n.deliver(rpcCtx, res.transport, p, m, 0)
 				}(peer, msg)
 			}
 			wg.Wait()
@@ -1503,4 +1556,235 @@ func NonVoterAddrs(peers []PeerConfig) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+const peerQueueCap = 64
+
+type outboundMsg struct {
+	peer PeerConfig
+	msg  *raftpb.Message
+}
+
+type peerSender struct {
+	ch chan outboundMsg
+}
+
+// deliver sends one message and updates reachability bookkeeping.
+func (n *RaftNode) deliver(ctx context.Context, tr RaftTransport, p PeerConfig, m *raftpb.Message, queued int) {
+	if err := tr.Send(ctx, p, m); err != nil {
+		n.mu.Lock()
+		if !n.closed {
+			n.rn.ReportUnreachable(p.RaftID)
+			if m.GetType() == raftpb.MsgSnap {
+				n.rn.ReportSnapshot(p.RaftID, raft.SnapshotFailure)
+			}
+		}
+		n.mu.Unlock()
+		n.markPeer(p, false, err)
+		return
+	}
+	n.markPeerOK(p, queued)
+}
+
+// enqueueMessages hands messages to per-peer sender goroutines without blocking.
+func (n *RaftNode) enqueueMessages(msgs []*raftpb.Message, peers map[uint64]PeerConfig, tr RaftTransport) {
+	for _, m := range msgs {
+		p, ok := peers[m.GetTo()]
+		if !ok {
+			continue
+		}
+		if !n.enqueue(p, m, tr) {
+			n.mu.Lock()
+			if !n.closed {
+				n.rn.ReportUnreachable(p.RaftID)
+				if m.GetType() == raftpb.MsgSnap {
+					n.rn.ReportSnapshot(p.RaftID, raft.SnapshotFailure)
+				}
+			}
+			n.mu.Unlock()
+			n.markPeer(p, false, errors.New("outbound queue full"))
+		}
+	}
+}
+
+func (n *RaftNode) enqueue(p PeerConfig, m *raftpb.Message, tr RaftTransport) bool {
+	n.senderMu.Lock()
+	defer n.senderMu.Unlock()
+	if n.sendersEnd {
+		return true // closing: silently discard
+	}
+	ps := n.senders[p.RaftID]
+	if ps == nil {
+		ps = &peerSender{ch: make(chan outboundMsg, peerQueueCap)}
+		n.senders[p.RaftID] = ps
+		n.senderWG.Add(1)
+		go n.runSender(ps, tr)
+	}
+	select {
+	case ps.ch <- outboundMsg{peer: p, msg: m}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (n *RaftNode) runSender(ps *peerSender, tr RaftTransport) {
+	defer n.senderWG.Done()
+	for om := range ps.ch {
+		if n.lifeCtx.Err() != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(n.lifeCtx, n.rpcTimeout)
+		n.deliver(ctx, tr, om.peer, om.msg, len(ps.ch))
+		cancel()
+	}
+}
+
+// pruneSendersLocked stops queues of peers no longer in the membership. Caller holds n.mu.
+func (n *RaftNode) pruneSendersLocked() {
+	n.senderMu.Lock()
+	defer n.senderMu.Unlock()
+	for id, ps := range n.senders {
+		if _, ok := n.peersByID[id]; !ok {
+			close(ps.ch)
+			delete(n.senders, id)
+		}
+	}
+	n.logMu.Lock()
+	for id := range n.unreachable {
+		if _, ok := n.peersByID[id]; !ok {
+			delete(n.unreachable, id)
+		}
+	}
+	n.logMu.Unlock()
+}
+
+// stopSenders cancels in-flight sends and waits for every sender goroutine to exit.
+func (n *RaftNode) stopSenders() {
+	n.lifeCancel()
+	n.senderMu.Lock()
+	if !n.sendersEnd {
+		n.sendersEnd = true
+		for id, ps := range n.senders {
+			close(ps.ch)
+			delete(n.senders, id)
+		}
+	}
+	n.senderMu.Unlock()
+	n.senderWG.Wait()
+}
+
+// markPeer logs reachability edge transitions only.
+func (n *RaftNode) markPeer(p PeerConfig, ok bool, err error) {
+	if n.logger == nil {
+		return
+	}
+	n.logMu.Lock()
+	was := n.unreachable[p.RaftID]
+	n.unreachable[p.RaftID] = !ok
+	n.logMu.Unlock()
+	switch {
+	case !ok && !was:
+		n.logger.Warn("raft peer unreachable", "node", n.id, "peer", p.ID, "peer_role", string(p.Role), "err", err)
+	case ok && was:
+		n.logger.Info("raft peer recovered", "node", n.id, "peer", p.ID, "peer_role", string(p.Role))
+	}
+}
+
+// logStateLocked logs term / leader / role changes. Caller holds n.mu.
+func (n *RaftNode) logStateLocked() {
+	if n.logger == nil {
+		return
+	}
+	st := n.rn.BasicStatus()
+	term, lead, state := st.GetTerm(), st.Lead, st.RaftState
+	n.logMu.Lock()
+	defer n.logMu.Unlock()
+	if !n.logInit {
+		n.logInit, n.logTerm, n.logLead, n.logState = true, term, lead, state
+		return
+	}
+	if term == n.logTerm && lead == n.logLead && state == n.logState {
+		return
+	}
+	n.logger.Info("raft state change",
+		"node", n.id, "role", string(n.role), "term", term, "prev_term", n.logTerm,
+		"raft_state", state.String(), "leader_id", n.peerNameLocked(lead), "prev_leader_id", n.peerNameLocked(n.logLead))
+	n.logTerm, n.logLead, n.logState = term, lead, state
+}
+
+func (n *RaftNode) peerNameLocked(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	if id == n.raftID {
+		return n.id
+	}
+	if p, ok := n.peersByID[id]; ok {
+		return p.ID
+	}
+	return fmt.Sprintf("%d", id)
+}
+
+// logCampaignLocked logs one line per (type, term) campaign. Caller holds n.mu.
+func (n *RaftNode) logCampaignLocked(m *raftpb.Message) {
+	if n.logger == nil || (m.GetType() != raftpb.MsgPreVote && m.GetType() != raftpb.MsgVote) {
+		return
+	}
+	key := fmt.Sprintf("%s/%d", m.GetType(), m.GetTerm())
+	n.logMu.Lock()
+	dup := n.logCampaign == key
+	n.logCampaign = key
+	n.logMu.Unlock()
+	if dup {
+		return
+	}
+	n.logger.Info("raft campaign started", "node", n.id, "term", m.GetTerm(), "msg_type", m.GetType().String())
+}
+
+// slogRaftLogger routes etcd/raft warnings and errors to slog and drops debug/info noise.
+type slogRaftLogger struct {
+	discardRaftLogger
+	l *slog.Logger
+}
+
+func newRaftLogger(l *slog.Logger) raft.Logger {
+	if l == nil {
+		return discardRaftLogger{}
+	}
+	return slogRaftLogger{l: l}
+}
+
+func (s slogRaftLogger) Warning(v ...any) { s.l.Warn(fmt.Sprint(v...), "component", "raft") }
+func (s slogRaftLogger) Warningf(f string, v ...any) {
+	s.l.Warn(fmt.Sprintf(f, v...), "component", "raft")
+}
+func (s slogRaftLogger) Error(v ...any) { s.l.Error(fmt.Sprint(v...), "component", "raft") }
+func (s slogRaftLogger) Errorf(f string, v ...any) {
+	s.l.Error(fmt.Sprintf(f, v...), "component", "raft")
+}
+func (s slogRaftLogger) Fatal(v ...any) {
+	s.l.Error(fmt.Sprint(v...), "component", "raft")
+	panic(fmt.Sprint(v...))
+}
+func (s slogRaftLogger) Fatalf(f string, v ...any) {
+	s.l.Error(fmt.Sprintf(f, v...), "component", "raft")
+	panic(fmt.Sprintf(f, v...))
+}
+func (s slogRaftLogger) Panic(v ...any) {
+	s.l.Error(fmt.Sprint(v...), "component", "raft")
+	panic(fmt.Sprint(v...))
+}
+func (s slogRaftLogger) Panicf(f string, v ...any) {
+	s.l.Error(fmt.Sprintf(f, v...), "component", "raft")
+	panic(fmt.Sprintf(f, v...))
+}
+
+// markPeerOK records a successful send; while a backlog is still draining the peer is not yet
+// reported recovered, so queue-full/recovery logs do not flap.
+func (n *RaftNode) markPeerOK(p PeerConfig, queued int) {
+	if queued > 0 {
+		return
+	}
+	n.markPeer(p, true, nil)
 }

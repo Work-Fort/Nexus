@@ -301,6 +301,10 @@ func TestRaft_DynamicMembershipAndHTTPAsyncCluster(t *testing.T) {
 
 	// Verify LeaderAddr on follower and leader.
 	lid, laddr, isLead := nodes["v2"].node.LeaderAddr()
+	for i := 0; i < 200 && lid == ""; i++ { // async dispatch: followers learn the leader shortly after the win
+		time.Sleep(10 * time.Millisecond)
+		lid, laddr, isLead = nodes["v2"].node.LeaderAddr()
+	}
 	if lid != "v1" || laddr != nodes["v1"].srv.URL || isLead {
 		t.Fatalf("v2 LeaderAddr = (%q, %q, %v), want (v1, %q, false)", lid, laddr, isLead, nodes["v1"].srv.URL)
 	}
