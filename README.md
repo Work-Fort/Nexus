@@ -80,6 +80,10 @@ It defaults to `overlayfs`.
   created with. A snapshot can't be restored or cloned onto a different
   snapshotter (HTTP 400), so a VM from before the change can't be cloned from its
   snapshots until the setting is changed back.
+- **An image update moves a VM to the configured snapshotter.** Its earlier
+  snapshots stay on the old one. They can still be deleted, but not restored
+  while the VM is on the new one (HTTP 400). If the VM has a `root_size` that the
+  new snapshotter can't apply, the update is refused and the VM stays as it was.
 
 ## Prerequisites
 

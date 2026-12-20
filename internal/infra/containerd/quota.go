@@ -9,13 +9,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/charmbracelet/log"
+	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/mount"
+	"github.com/containerd/errdefs"
 	"github.com/moby/sys/mountinfo"
 	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
 // setSnapshotQuota sets a btrfs qgroup limit on the snapshot's subvolume.
@@ -44,6 +49,37 @@ func (r *Runtime) setSnapshotQuota(ctx context.Context, snapshotter, snapName st
 		return fmt.Errorf("%s %s: %s: %w", r.quotaHelper, strings.Join(args, " "), out, err)
 	}
 
+	return nil
+}
+
+// tryRootSize reports whether a new rootfs on the configured snapshotter can be
+// limited, by limiting an empty throwaway snapshot. Only the mounts of a
+// snapshot tell whether an unknown snapshotter supports a root size.
+func (r *Runtime) tryRootSize(ctx context.Context, sizeBytes int64) error {
+	// The lease keeps the snapshot from GC while it is used, and leaves it to
+	// GC if removing it fails.
+	ls := r.client.LeasesService()
+	lease, err := ls.Create(ctx, leases.WithRandomID(), leases.WithExpiration(time.Minute))
+	if err != nil {
+		return fmt.Errorf("create root size check lease: %w", err)
+	}
+	ss := r.client.SnapshotService(r.snapshotter)
+	key := "nexus-root-size-check-" + nxid.New()
+	defer func() {
+		// Clean up even if the caller has given up.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recreateTimeout)
+		defer cancel()
+		if err := ss.Remove(ctx, key); err != nil && !errdefs.IsNotFound(err) {
+			log.Warn("remove root size check snapshot", "snapshot", key, "err", err)
+		}
+		ls.Delete(ctx, lease) //nolint:errcheck // it expires
+	}()
+	if _, err := ss.Prepare(leases.WithLease(ctx, lease.ID), key, ""); err != nil {
+		return fmt.Errorf("prepare root size check snapshot: %w", err)
+	}
+	if err := r.setSnapshotQuota(ctx, r.snapshotter, key, sizeBytes); err != nil {
+		return fmt.Errorf("set root size quota: %w", err)
+	}
 	return nil
 }
 

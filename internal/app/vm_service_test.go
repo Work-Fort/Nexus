@@ -395,6 +395,7 @@ type mockRuntime struct {
 	createErr          error                               // optional error from Create
 	createImageErrs    map[string]error                    // optional error from Create per image
 	checkCreateFn      func(image string) error            // optional hook of CheckCreate, invoked without lock held
+	checkRootSizeErr   error                               // optional error from CheckCreate with a root size
 	images             map[string]string                   // image of each container
 	stopErrs           map[string]error                    // optional per-ID error from Stop
 	stopFn             func(context.Context, string) error // optional hook invoked without lock held
@@ -436,7 +437,14 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	return nil
 }
 
-func (m *mockRuntime) CheckCreate(_ context.Context, _, image, _ string, _ ...domain.CreateOpt) error {
+func (m *mockRuntime) CheckCreate(_ context.Context, _, image, _ string, opts ...domain.CreateOpt) error {
+	cfg := &domain.CreateConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+	if cfg.RootSize > 0 && m.checkRootSizeErr != nil {
+		return m.checkRootSizeErr
+	}
 	if m.checkCreateFn != nil {
 		return m.checkCreateFn(image)
 	}
