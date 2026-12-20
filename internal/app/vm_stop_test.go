@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -733,4 +734,75 @@ func TestStopGrace_ExportImport(t *testing.T) {
 	if err := m.Validate(); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("manifest with a bad grace = %v", err)
 	}
+}
+
+func TestStop_ForceKillsAtOnce(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		e := newStopEnv(t)
+		id := e.run(domain.CreateVMParams{StopGraceSec: 3600})
+		if err := e.svc.StopVMWithOptions(context.Background(), id, app.StopVMOptions{Force: true, Async: async}); err != nil {
+			t.Fatalf("async=%v: force stop: %v", async, err)
+		}
+		vm := e.waitStopped(id)
+		e.wantCounts(0, 1) // no stop signal, killed without the clock moving
+		if vm.ExitReason != domain.ExitReasonStopped || vm.Draining() || vm.StopHold != async {
+			t.Fatalf("async=%v: vm after force stop = %+v", async, vm)
+		}
+	}
+}
+
+func TestStop_ForceCutsDrainShort(t *testing.T) {
+	e := newStopEnv(t)
+	id := e.run(domain.CreateVMParams{})
+	e.drain(id, 1800)
+	// The drain's deadline is 30 minutes away and the clock never moves.
+	if err := e.svc.StopVMWithOptions(context.Background(), id, app.StopVMOptions{Force: true}); err != nil {
+		t.Fatalf("force stop: %v", err)
+	}
+	e.wantCounts(1, 1)
+	if vm := e.get(id); vm.State != domain.VMStateStopped || !vm.StopHold {
+		t.Fatalf("vm after force stop = %+v", vm)
+	}
+}
+
+func TestStop_FailedRuntimeStopIsNotJoinedForever(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	id := e.run(domain.CreateVMParams{})
+	// A runtime whose bounded cleanup gave up on a wedged guest.
+	e.rt.killErr = fmt.Errorf("delete task %s: %w", id, context.DeadlineExceeded)
+	e.drain(id, 1800)
+	if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("force stop = %v, want the runtime's deadline error", err)
+	}
+	if vm := e.get(id); vm.State != domain.VMStateRunning || vm.Draining() {
+		t.Fatalf("vm after failed stop = %+v", vm)
+	}
+	// The failed stop left the map: a new stop starts afresh instead of
+	// joining it, and succeeds once the runtime does.
+	e.rt.killErr = nil
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}) }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("second force stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second stop joined the failed one")
+	}
+	e.wantCounts(1, 2)
+	if vm := e.get(id); vm.State != domain.VMStateStopped {
+		t.Fatalf("vm after second stop = %+v", vm)
+	}
+}
+
+func TestStop_ForceWithGraceRejected(t *testing.T) {
+	e := newStopEnv(t)
+	id := e.run(domain.CreateVMParams{})
+	err := e.svc.StopVMWithOptions(context.Background(), id, app.StopVMOptions{Force: true, GraceSec: new(5)})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want validation error", err)
+	}
+	e.wantCounts(0, 0)
 }

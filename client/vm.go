@@ -218,6 +218,10 @@ type StopVMOptions struct {
 	// Async returns once the stop signal was sent. The VM drains in the
 	// background and stays stopped until it is started explicitly.
 	Async bool `json:"async,omitempty"`
+	// Force kills the VM at once, without its stop signal or grace period,
+	// also cutting short a stop in progress. It can't be combined with
+	// GraceSec.
+	Force bool `json:"force,omitempty"`
 }
 
 // StopVMWithOptions is StopVM with per-request settings. A synchronous stop can

@@ -31,7 +31,9 @@ func (r *slowStopRuntime) Stop(ctx context.Context, _ string, opts ...domain.Sto
 	if cfg.Control == nil {
 		return nil
 	}
-	cfg.Control.Signaled()
+	if !cfg.Control.SkipSignal {
+		cfg.Control.Signaled()
+	}
 	select {
 	case <-r.release:
 	case <-cfg.Control.Kill:
@@ -130,6 +132,22 @@ func TestStopVM_AsyncDrains(t *testing.T) {
 	}
 }
 
+// force cuts a long drain short: the stop returns although the VM never
+// exits by itself.
+func TestStopVM_ForceCutsDrainShort(t *testing.T) {
+	srv, _ := slowStopServer(t, 0)
+	stop := srv.URL + "/v1/vms/web/stop"
+	if code, body := call(t, "POST", stop, `{"grace_sec":1800,"async":true}`); code != http.StatusAccepted {
+		t.Fatalf("async stop = %d %s", code, body)
+	}
+	if code, body := call(t, "POST", stop, `{"force":true}`); code != http.StatusNoContent {
+		t.Fatalf("force stop = %d %s", code, body)
+	}
+	if v := viewVM(t, srv.URL); v.State != "stopped" || v.Draining {
+		t.Fatalf("vm after force stop = %+v", v)
+	}
+}
+
 // A synchronous stop outlasts the server's read and write timeouts, with and
 // without a body.
 func TestStopVM_SyncOutlastsServerTimeouts(t *testing.T) {
@@ -154,6 +172,7 @@ func TestStopGrace_SettingAndValidation(t *testing.T) {
 		{"POST", "/v1/vms/web/stop", `{"grace_sec":0}`, http.StatusBadRequest},
 		{"POST", "/v1/vms/web/stop", `{"grace_sec":-5,"async":true}`, http.StatusBadRequest},
 		{"POST", "/v1/vms/web/stop", `{"grace_sec":3601}`, http.StatusBadRequest},
+		{"POST", "/v1/vms/web/stop", `{"grace_sec":5,"force":true}`, http.StatusBadRequest},
 		{"PATCH", "/v1/vms/web", `{"stop_grace_sec":-1}`, http.StatusBadRequest},
 		{"PATCH", "/v1/vms/web", `{"stop_grace_sec":3601}`, http.StatusBadRequest},
 		{"POST", "/v1/vms", `{"name":"bad","stop_grace_sec":3601}`, http.StatusBadRequest},

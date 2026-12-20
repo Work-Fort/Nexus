@@ -112,7 +112,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				s.syncVM(ctx, vm)
 			}
 			if vm.DrainDeadline != nil {
-				st := s.runStop(vm, *vm.DrainDeadline, vm.StopHold, true)
+				st := s.runStop(vm, *vm.DrainDeadline, vm.StopHold, true, false)
 				log.Info("resumed draining vm", "id", vm.ID, "name", vm.Name, "deadline", *vm.DrainDeadline)
 				if vm.Health.Restarting && !vm.StopHold && st != nil {
 					s.resumeHealthRestart(ctx, vm, st)
