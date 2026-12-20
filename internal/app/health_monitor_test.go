@@ -50,7 +50,7 @@ type healthRuntime struct {
 	watchers sync.WaitGroup
 }
 
-func (r *healthRuntime) WatchExits(ctx context.Context, cb func(string, uint32)) error {
+func (r *healthRuntime) WatchExits(ctx context.Context, cb func(domain.ExitEvent)) error {
 	defer r.watchers.Done()
 	return r.crashRuntime.WatchExits(ctx, cb)
 }

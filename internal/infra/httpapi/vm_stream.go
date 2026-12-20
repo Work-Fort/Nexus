@@ -20,6 +20,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Nexus/internal/app"
@@ -453,13 +454,25 @@ func peerEventData(data []byte, allVisible bool) ([]byte, bool) {
 	if err := wire.Unmarshal(data, &ev); err != nil {
 		return nil, false
 	}
-	// labels and metadata are not sent by this daemon, so not known to be public
-	ev.Labels, ev.Metadata = nil, nil
+	// labels and other metadata are not sent by this daemon, so not known to be
+	// public
+	ev.Labels, ev.Metadata = nil, exitDetailMetadata(ev.GetMetadata().GetFields()[exitDetailKey].GetStringValue())
 	if ev.Meta != nil {
 		ev.Meta.Metadata = nil
 	}
 	out, err := wire.Marshal(&ev)
 	return out, err == nil
+}
+
+// exitDetailKey is where a VmEvent's metadata has the exit detail, which the
+// message has no field for.
+const exitDetailKey = "exit_detail"
+
+func exitDetailMetadata(detail string) *structpb.Struct {
+	if detail == "" {
+		return nil
+	}
+	return &structpb.Struct{Fields: map[string]*structpb.Value{exitDetailKey: structpb.NewStringValue(detail)}}
 }
 
 // VMEventProto is ev as its workfort.nexus.v1.VmEvent message, the data of a
@@ -476,6 +489,8 @@ func VMEventProto(ev app.VMEvent) *nexusv1.VmEvent {
 		State:  ev.State,
 		Reason: ev.Reason,
 		Tags:   ev.Tags,
+
+		Metadata: exitDetailMetadata(ev.ExitDetail),
 	}
 	if ev.ExitCode != nil {
 		m.ExitCode = proto.Int32(int32(*ev.ExitCode)) //nolint:gosec // a process exit code

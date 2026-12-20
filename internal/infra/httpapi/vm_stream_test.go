@@ -295,7 +295,7 @@ func TestVMResponseExitFields(t *testing.T) {
 	t.Cleanup(srv.Close)
 	vm := n.runningVM(t, "exiter", domain.CreateVMParams{StoppedTTLSec: 120})
 	code := 9
-	n.store.RecordExit(context.Background(), vm.ID, &code, domain.ExitReasonCrashed, time.Now()) //nolint:errcheck
+	n.store.RecordExit(context.Background(), vm.ID, &code, domain.ExitReasonOOMKilled, "host cgroup oom_kill", time.Now()) //nolint:errcheck
 
 	for _, path := range []string{"/v1/vms/exiter", "/v1/vms"} {
 		resp, err := http.Get(srv.URL + path)
@@ -304,11 +304,26 @@ func TestVMResponseExitFields(t *testing.T) {
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		for _, want := range []string{`"last_exit_code":9`, `"exit_reason":"crashed"`, `"stopped_ttl_sec":120`} {
+		for _, want := range []string{`"last_exit_code":9`, `"exit_reason":"oom_killed"`, `"exit_detail":"host cgroup oom_kill"`, `"stopped_ttl_sec":120`} {
 			if !strings.Contains(string(raw), want) {
 				t.Errorf("GET %s missing %s: %s", path, want, raw)
 			}
 		}
+	}
+}
+
+func TestVMEventProtoExitDetail(t *testing.T) {
+	m := httpapi.VMEventProto(app.VMEvent{Type: app.VMEventExited, Reason: domain.ExitReasonRuntimeLost, ExitDetail: "shim is gone"})
+	data, err := wire.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev client.VMEvent
+	if err := json.Unmarshal(data, &ev); err != nil || ev.Reason != "runtime_lost" || ev.Metadata.ExitDetail != "shim is gone" {
+		t.Fatalf("client event = %+v (%v) from %s", ev, err, data)
+	}
+	if m := httpapi.VMEventProto(app.VMEvent{Type: app.VMEventExited}); m.Metadata != nil {
+		t.Fatalf("metadata without a detail: %v", m.Metadata)
 	}
 }
 
@@ -324,7 +339,7 @@ func TestVMEventsEndpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 		code := 1
-		n.store.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, stoppedAt) //nolint:errcheck
+		n.store.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, "", stoppedAt) //nolint:errcheck
 		return vm
 	}
 
@@ -436,7 +451,7 @@ func TestVMEventsFanInAcrossPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, stoppedAt) //nolint:errcheck
+	b.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", stoppedAt) //nolint:errcheck
 	// Wait until node A's relay has subscribed on node B, then reap there.
 	deadline := time.Now().Add(5 * time.Second)
 	for {

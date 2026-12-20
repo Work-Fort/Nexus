@@ -558,6 +558,24 @@ The check survives image updates, clones and export/import. VM responses have:
 - Output of the VM counts as activity. If it logs every request, an HTTP check
   keeps it from reaching its idle timeout.
 
+### Why a VM exited
+
+`exit_reason` (`Last Exit` in `nexus vm get`) says why a VM last stopped, and
+`last_exit_code` has the exit code of its main process:
+
+| `exit_reason` | Meaning |
+|---|---|
+| `exited` | the main process exited with code 0 |
+| `crashed` | the main process exited with another code |
+| `oom_killed` | the kernel's OOM killer ended the main process or the VMM |
+| `runtime_lost` | code 255, and the VMM, guest agent or containerd shim went away. On a Kata VM every 255 counts, so also that of a main process that exits with 255 itself |
+| `stopped` | the VM was stopped through the API |
+
+`exit_detail` has up to 512 bytes of diagnostic detail when there is any, for
+example that `/dev/shm` was nearly full when a Kata VM was lost. `exited` events
+carry it as `metadata.exit_detail`. The restart policy treats `oom_killed` and
+`runtime_lost` like `crashed`.
+
 ### Limiting restarts
 
 With `restart_policy: always`, a VM whose main process exited is restarted

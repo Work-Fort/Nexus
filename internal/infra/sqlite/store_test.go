@@ -4,6 +4,7 @@ package sqlite_test
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -397,7 +398,7 @@ func TestStoreVMExitMetadata(t *testing.T) {
 	}
 	stoppedAt := now.Add(time.Minute)
 	code := 3
-	if err := store.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, stoppedAt); err != nil {
+	if err := store.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, "shim\ngone "+strings.Repeat("x", 600), stoppedAt); err != nil {
 		t.Fatalf("RecordExit: %v", err)
 	}
 	got, err := store.Get(ctx, vm.ID)
@@ -405,21 +406,22 @@ func TestStoreVMExitMetadata(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 	if got.State != domain.VMStateStopped || got.StoppedAt == nil || !got.StoppedAt.Equal(stoppedAt) ||
-		got.LastExitCode == nil || *got.LastExitCode != 3 || got.ExitReason != domain.ExitReasonCrashed || got.StoppedTTLSec != 300 {
+		got.LastExitCode == nil || *got.LastExitCode != 3 || got.ExitReason != domain.ExitReasonCrashed || got.StoppedTTLSec != 300 ||
+		!strings.HasPrefix(got.ExitDetail, "shim gone xxx") || len(got.ExitDetail) != domain.MaxExitDetail {
 		t.Fatalf("after crash: %+v", got)
 	}
 	listed, err := store.List(ctx, domain.VMFilter{})
-	if err != nil || len(listed) != 1 || listed[0].LastExitCode == nil || *listed[0].LastExitCode != 3 || listed[0].StoppedTTLSec != 300 {
+	if err != nil || len(listed) != 1 || listed[0].ExitDetail != got.ExitDetail || listed[0].LastExitCode == nil || *listed[0].LastExitCode != 3 || listed[0].StoppedTTLSec != 300 {
 		t.Fatalf("List = %+v, %v", listed, err)
 	}
 	if err := store.ClearExit(ctx, vm.ID); err != nil {
 		t.Fatalf("ClearExit: %v", err)
 	}
 	got, _ = store.Get(ctx, vm.ID)
-	if got.LastExitCode != nil || got.ExitReason != "" {
+	if got.LastExitCode != nil || got.ExitReason != "" || got.ExitDetail != "" {
 		t.Fatalf("after clear: %+v", got)
 	}
-	if err := store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, stoppedAt); err != nil {
+	if err := store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", stoppedAt); err != nil {
 		t.Fatalf("RecordExit stop: %v", err)
 	}
 	got, _ = store.Get(ctx, vm.ID)
@@ -467,7 +469,7 @@ func TestStoreVMStopGraceAndDrain(t *testing.T) {
 	must(t, s.SetDrain(ctx, vm.ID, &deadline, true))
 	check("draining", 0, &deadline, true)
 	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge"))
-	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now))
+	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", now))
 	check("stopped", 0, nil, true)
 	must(t, s.SetDrain(ctx, vm.ID, nil, false))
 	check("hold cleared", 0, nil, false)

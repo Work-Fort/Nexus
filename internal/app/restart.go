@@ -128,13 +128,13 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 		if vm.Draining() {
 			// The VM exited while no daemon was watching.
 			now := time.Now().UTC()
-			if err := s.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now); err != nil {
+			if err := s.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", now); err != nil {
 				log.Error("restore: record drained vm", "id", vm.ID, "err", err)
 				continue
 			}
 			vm.State, vm.StoppedAt, vm.DrainDeadline = domain.VMStateStopped, &now, nil
 			s.releaseRemoteDevices(ctx, vm.ID)
-			vm.LastExitCode, vm.ExitReason = nil, domain.ExitReasonStopped
+			vm.LastExitCode, vm.ExitReason, vm.ExitDetail = nil, domain.ExitReasonStopped, ""
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 				log.Debug("restore: clean up drained task", "id", vm.ID, "err", err)
 			}

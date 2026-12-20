@@ -150,6 +150,28 @@ func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM) error {
 	return nil
 }
 
+// lowShm describes /dev/shm if it has less free than a Kata VM needs to start,
+// by the default limit if that check is off. Otherwise it returns "".
+func (s *VMService) lowShm(ctx context.Context) string {
+	if s.hostMem == nil {
+		return ""
+	}
+	shm, err := s.hostMem.Shm(ctx)
+	if err != nil {
+		log.Debug("headroom: read /dev/shm", "err", err)
+		return ""
+	}
+	want := s.headroom.minShmFree(shm.TotalBytes)
+	if want == 0 {
+		want = DefaultHeadroomConfig().minShmFree(shm.TotalBytes)
+	}
+	if shm.AvailableBytes >= want {
+		return ""
+	}
+	return fmt.Sprintf("/dev/shm, which backs Kata guest memory, is low: %s of %s available",
+		formatBytes(shm.AvailableBytes), formatBytes(shm.TotalBytes))
+}
+
 // runningKataMemory sums the declared memory of this node's running Kata VMs
 // other than VM exclude.
 func (s *VMService) runningKataMemory(ctx context.Context, exclude string) (uint64, error) {

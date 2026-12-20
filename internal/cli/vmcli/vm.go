@@ -483,6 +483,9 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 			exit = fmt.Sprintf("%s (code %d)", exit, *vm.LastExitCode)
 		}
 		fmt.Fprintf(w, "Last Exit:\t%s\n", exit)
+		if vm.ExitDetail != "" {
+			fmt.Fprintf(w, "Exit Detail:\t%s\n", vm.ExitDetail)
+		}
 	}
 	fmt.Fprintf(w, "Created:\t%s\n", vm.CreatedAt)
 }

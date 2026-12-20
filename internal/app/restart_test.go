@@ -98,7 +98,7 @@ type mockRuntimeForRestart struct {
 	startCalls     []string
 	lastStartNetNS string
 	running        map[string]bool
-	watchExitsFn   func(context.Context, func(string, uint32)) error
+	watchExitsFn   func(context.Context, func(domain.ExitEvent)) error
 }
 
 func (m *mockRuntimeForRestart) Create(_ context.Context, _, _, _ string, _ ...domain.CreateOpt) error {
@@ -164,7 +164,7 @@ func (m *mockRuntimeForRestart) ImportImage(_ context.Context, _ io.Reader) (str
 	return "", nil
 }
 
-func (m *mockRuntimeForRestart) WatchExits(ctx context.Context, cb func(string, uint32)) error {
+func (m *mockRuntimeForRestart) WatchExits(ctx context.Context, cb func(domain.ExitEvent)) error {
 	if m.watchExitsFn != nil {
 		return m.watchExitsFn(ctx, cb)
 	}
@@ -508,8 +508,8 @@ func TestCrashMonitor_ReapsExitedTask(t *testing.T) {
 	store := newMockStore()
 	reaped := make(chan string, 1)
 	rt := &mockRuntimeForRestart{
-		watchExitsFn: func(ctx context.Context, cb func(string, uint32)) error {
-			cb("vm-exit-1", 1)
+		watchExitsFn: func(ctx context.Context, cb func(domain.ExitEvent)) error {
+			cb(domain.ExitEvent{ContainerID: "vm-exit-1", ExitCode: 1})
 			select {
 			case reaped <- "done":
 			default:
@@ -693,9 +693,9 @@ func TestCrashMonitor_RecordsExitAndEmitsEvent(t *testing.T) {
 			store := newMockStore()
 			fired := make(chan struct{})
 			rt := &mockRuntimeForRestart{
-				watchExitsFn: func(ctx context.Context, cb func(string, uint32)) error {
-					cb("vm-1", tc.code)
-					cb("vm-gone", 1) // unknown VM: ignored
+				watchExitsFn: func(ctx context.Context, cb func(domain.ExitEvent)) error {
+					cb(domain.ExitEvent{ContainerID: "vm-1", ExitCode: tc.code})
+					cb(domain.ExitEvent{ContainerID: "vm-gone", ExitCode: 1}) // unknown VM: ignored
 					close(fired)
 					<-ctx.Done()
 					return ctx.Err()
@@ -737,8 +737,8 @@ func TestCrashMonitor_IgnoresExitOfStoppedVM(t *testing.T) {
 	store := newMockStore()
 	fired := make(chan struct{})
 	rt := &mockRuntimeForRestart{
-		watchExitsFn: func(ctx context.Context, cb func(string, uint32)) error {
-			cb("vm-1", 143) // late exit event of a VM stopped through the API
+		watchExitsFn: func(ctx context.Context, cb func(domain.ExitEvent)) error {
+			cb(domain.ExitEvent{ContainerID: "vm-1", ExitCode: 143}) // late exit event of a VM stopped through the API
 			close(fired)
 			<-ctx.Done()
 			return ctx.Err()
@@ -748,7 +748,7 @@ func TestCrashMonitor_IgnoresExitOfStoppedVM(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	store.Create(ctx, &domain.VM{ID: "vm-1", Name: "svc", State: domain.VMStateRunning, RestartPolicy: domain.RestartPolicyAlways}) //nolint:errcheck
-	store.RecordExit(ctx, "vm-1", nil, domain.ExitReasonStopped, time.Now())                                                        //nolint:errcheck
+	store.RecordExit(ctx, "vm-1", nil, domain.ExitReasonStopped, "", time.Now())                                                    //nolint:errcheck
 	events, unsubscribe := svc.SubscribeEvents()
 	defer unsubscribe()
 

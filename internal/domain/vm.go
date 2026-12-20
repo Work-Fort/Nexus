@@ -103,6 +103,12 @@ const (
 	ExitReasonExited  = "exited"  // the main process exited with code 0
 	ExitReasonCrashed = "crashed" // the main process exited with a non-zero code
 	ExitReasonStopped = "stopped" // the VM was stopped through the API
+	// ExitReasonOOMKilled: the kernel's OOM killer ended the main process or,
+	// for a Kata VM, its VMM.
+	ExitReasonOOMKilled = "oom_killed"
+	// ExitReasonRuntimeLost: the VMM, guest agent or shim went away, so how the
+	// main process ended is not known.
+	ExitReasonRuntimeLost = "runtime_lost"
 )
 
 // ExitReasonForCode maps a main-process exit code to exited or crashed.
@@ -154,7 +160,8 @@ type VM struct {
 	StoppedTTLSec   int    // delete this long after stopping; 0 = disabled
 	StopGraceSec    int    // seconds between the stop signal and SIGKILL; 0 = DefaultStopGrace
 	LastExitCode    *int   // exit code of the main process's last exit, nil = unknown
-	ExitReason      string // why the VM last stopped: exited, crashed, stopped; empty = n/a
+	ExitReason      string // why the VM last stopped, an ExitReason constant; empty = n/a
+	ExitDetail      string // diagnostic detail on ExitReason, see CleanExitDetail; often empty
 	Shell           string // default shell for console, empty = /bin/sh
 	RestartPolicy   RestartPolicy
 	RestartStrategy RestartStrategy

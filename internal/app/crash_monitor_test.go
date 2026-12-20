@@ -4,6 +4,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -498,4 +499,92 @@ func TestCrashRestart_DaemonShutdown(t *testing.T) {
 		e.svc.Shutdown(ctx)
 		e.wantNoRestart(id)
 	})
+}
+
+func TestCrashMonitor_ExitDiagnosis(t *testing.T) {
+	low := func(p *memProbe) { p.shm.AvailableBytes = gib }
+	for _, tc := range []struct {
+		name    string
+		runtime string
+		ev      domain.ExitEvent
+		probe   func(*memProbe)
+		reason  string
+		detail  string   // exact, unless want is set
+		want    []string // substrings
+	}{
+		{name: "oom", runtime: runcRT, ev: domain.ExitEvent{ExitCode: 137, OOMKilled: true, Detail: "host cgroup oom_kill"},
+			reason: domain.ExitReasonOOMKilled, detail: "host cgroup oom_kill"},
+		{name: "kata oom", runtime: kataRT, ev: domain.ExitEvent{ExitCode: 255, OOMKilled: true, Detail: "containerd task OOM event"},
+			probe: low, reason: domain.ExitReasonOOMKilled, detail: "containerd task OOM event"},
+		{name: "kata lost", runtime: kataRT, ev: domain.ExitEvent{ExitCode: 255},
+			reason: domain.ExitReasonRuntimeLost, detail: "exit status unknown: the VMM, guest agent or shim may have died"},
+		{name: "kata lost, shm low", runtime: kataRT, ev: domain.ExitEvent{ExitCode: 255, RuntimeLost: true, Detail: "shim\nis gone"}, probe: low,
+			reason: domain.ExitReasonRuntimeLost, want: []string{"/dev/shm", "1.0 GB of 32.0 GB available", "; shim is gone"}},
+		{name: "kata lost, shm unreadable", runtime: kataRT, ev: domain.ExitEvent{ExitCode: 255, Detail: "shim is gone"},
+			probe:  func(p *memProbe) { p.shmErr = errors.New("missing") },
+			reason: domain.ExitReasonRuntimeLost, detail: "shim is gone"},
+		{name: "kata lost, long error, shm low", runtime: kataRT, probe: low,
+			ev:     domain.ExitEvent{ExitCode: 255, RuntimeLost: true, Detail: strings.Repeat("x", 4096)},
+			reason: domain.ExitReasonRuntimeLost, want: []string{"/dev/shm", "xxx..."}},
+		{name: "runc lost", runtime: runcRT, ev: domain.ExitEvent{ExitCode: 255, RuntimeLost: true, Detail: "shim is gone"}, probe: low,
+			reason: domain.ExitReasonRuntimeLost, detail: "shim is gone"},
+		{name: "runc process exited 255", runtime: runcRT, ev: domain.ExitEvent{ExitCode: 255}, reason: domain.ExitReasonCrashed},
+		{name: "kata process crashed", runtime: kataRT, ev: domain.ExitEvent{ExitCode: 254}, probe: low, reason: domain.ExitReasonCrashed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := roomyProbe()
+			e := newStopEnv(t)
+			cr := &crashRuntime{
+				crashingRuntime: &crashingRuntime{stopRuntime: e.rt, events: make(chan string), seen: make(chan struct{}),
+					next: func(id string) domain.ExitEvent { ev := tc.ev; ev.ContainerID = id; return ev }},
+				starts: map[string]int{},
+			}
+			// Headroom checks off: low /dev/shm is still reported.
+			e.svc = app.NewVMService(e.store, cr, &cni.NoopNetwork{}, app.WithConfig(e.cfg),
+				app.WithStopClock(e.clock.now, e.clock.after), app.WithHostMemory(p, app.HeadroomConfig{}))
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			e.svc.StartCrashMonitor(ctx)
+			env := &crashEnv{stopEnv: e, cr: cr, stopMonitor: cancel}
+			id := e.run(domain.CreateVMParams{Name: "vm", Runtime: tc.runtime,
+				RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: domain.RestartStrategyFixed})
+			events, unsubscribe := e.svc.SubscribeEvents()
+			defer unsubscribe()
+			if tc.probe != nil {
+				tc.probe(p)
+			}
+
+			env.crash(id)
+			vm := e.get(id)
+			if vm.State != domain.VMStateStopped || vm.LastExitCode == nil || *vm.LastExitCode != int(tc.ev.ExitCode) || vm.ExitReason != tc.reason {
+				t.Fatalf("after exit: %+v", vm)
+			}
+			if tc.want == nil && vm.ExitDetail != tc.detail {
+				t.Errorf("detail = %q, want %q", vm.ExitDetail, tc.detail)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(vm.ExitDetail, want) {
+					t.Errorf("detail %q lacks %q", vm.ExitDetail, want)
+				}
+			}
+			if len(vm.ExitDetail) > domain.MaxExitDetail {
+				t.Errorf("detail has %d bytes", len(vm.ExitDetail))
+			}
+			if ev := <-events; ev.Type != app.VMEventExited || ev.Reason != tc.reason || ev.ExitDetail != vm.ExitDetail {
+				t.Errorf("event = %+v", ev)
+			}
+
+			// Every reason is an unexpected exit to the restart policy.
+			env.wantRestartAfter(id, 5*time.Second)
+			if err := e.store.RecordExit(ctx, id, nil, domain.ExitReasonRuntimeLost, "gone", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.svc.StartVM(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if vm := e.get(id); vm.ExitReason != "" || vm.ExitDetail != "" || vm.LastExitCode != nil {
+				t.Errorf("after start: %+v", vm)
+			}
+		})
+	}
 }

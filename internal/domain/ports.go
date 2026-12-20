@@ -36,10 +36,10 @@ type VMStore interface {
 	// hold in one update.
 	SetDrain(ctx context.Context, id string, deadline *time.Time, hold bool) error
 	// RecordExit marks the VM stopped at stoppedAt and stores why, with the
-	// main process's exit code when known, in one update. It also ends any
-	// drain, but keeps the stop hold.
-	RecordExit(ctx context.Context, id string, exitCode *int, reason string, stoppedAt time.Time) error
-	// ClearExit forgets the last exit code and reason.
+	// main process's exit code when known and an optional detail, in one
+	// update. It also ends any drain, but keeps the stop hold.
+	RecordExit(ctx context.Context, id string, exitCode *int, reason, detail string, stoppedAt time.Time) error
+	// ClearExit forgets the last exit code, reason and detail.
 	ClearExit(ctx context.Context, id string) error
 	SetTags(ctx context.Context, vmID string, tags []string) error
 	Delete(ctx context.Context, id string) error
@@ -69,7 +69,9 @@ type Runtime interface {
 	DetectDistro(ctx context.Context, image string) (string, error)
 	ExportImage(ctx context.Context, imageRef string, w io.Writer) error
 	ImportImage(ctx context.Context, reader io.Reader) (string, error)
-	WatchExits(ctx context.Context, onExit func(containerID string, exitCode uint32)) error
+	// WatchExits calls onExit for each container whose main process exits,
+	// until ctx ends. It may call it concurrently for different containers.
+	WatchExits(ctx context.Context, onExit func(ExitEvent)) error
 	SnapshotRootfs(ctx context.Context, containerID, snapshotName string) error
 	// RestoreRootfs replaces a stopped container's writable rootfs with a copy
 	// of the snapshot. A snapshot the container can't be based on (it is on

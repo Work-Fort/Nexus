@@ -74,7 +74,8 @@ type VM struct {
 	Draining         bool              `json:"draining,omitempty"`
 	DrainDeadline    *string           `json:"drain_deadline,omitempty"`
 	LastExitCode     *int              `json:"last_exit_code,omitempty"`
-	ExitReason       string            `json:"exit_reason,omitempty"`
+	ExitReason       string            `json:"exit_reason,omitempty"` // exited, crashed, oom_killed, runtime_lost or stopped
+	ExitDetail       string            `json:"exit_detail,omitempty"` // diagnostic detail on ExitReason
 	RestartPolicy    string            `json:"restart_policy"`
 	RestartStrategy  string            `json:"restart_strategy"`
 	RestartMaxTries  int               `json:"restart_max_tries,omitempty"`

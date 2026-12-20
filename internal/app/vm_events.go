@@ -38,16 +38,18 @@ const (
 // VMEvent is a VM lifecycle event published on GET /v1/vms/events (as a
 // workfort.nexus.v1.VmEvent).
 type VMEvent struct {
-	Type      string `json:"type"`
-	VMID      string `json:"vm_id"`
-	VMName    string `json:"vm_name"`
-	NodeID    string `json:"node_id"`
-	Owner     string `json:"owner"`
-	RunsAs    string `json:"runs_as,omitempty"`
-	State     string `json:"state,omitempty"` // the VM's state when the event was published
-	ExitCode  *int   `json:"exit_code,omitempty"`
-	Reason    string `json:"reason"`
-	Timestamp string `json:"timestamp"`
+	Type     string `json:"type"`
+	VMID     string `json:"vm_id"`
+	VMName   string `json:"vm_name"`
+	NodeID   string `json:"node_id"`
+	Owner    string `json:"owner"`
+	RunsAs   string `json:"runs_as,omitempty"`
+	State    string `json:"state,omitempty"` // the VM's state when the event was published
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Reason   string `json:"reason"`
+	// ExitDetail is diagnostic detail on the reason of an exited event.
+	ExitDetail string `json:"exit_detail,omitempty"`
+	Timestamp  string `json:"timestamp"`
 	// DrainDeadline is set while a stop is in progress (see domain.VM).
 	DrainDeadline *time.Time `json:"drain_deadline,omitempty"`
 	Tags          []string   `json:"tags,omitempty"`

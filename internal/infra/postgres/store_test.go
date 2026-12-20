@@ -211,27 +211,28 @@ func TestVMExitMetadata(t *testing.T) {
 
 	stoppedAt := now.Add(time.Minute)
 	code := 3
-	must(t, s.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, stoppedAt))
+	must(t, s.RecordExit(ctx, vm.ID, &code, domain.ExitReasonCrashed, "shim\ngone "+strings.Repeat("x", 600), stoppedAt))
 	got, err := s.Get(ctx, vm.ID)
 	must(t, err)
 	if got.State != domain.VMStateStopped || got.StoppedAt == nil || !got.StoppedAt.Equal(stoppedAt) ||
-		got.LastExitCode == nil || *got.LastExitCode != 3 || got.ExitReason != domain.ExitReasonCrashed || got.StoppedTTLSec != 300 {
+		got.LastExitCode == nil || *got.LastExitCode != 3 || got.ExitReason != domain.ExitReasonCrashed || got.StoppedTTLSec != 300 ||
+		!strings.HasPrefix(got.ExitDetail, "shim gone xxx") || len(got.ExitDetail) != domain.MaxExitDetail {
 		t.Fatalf("after crash: %+v", got)
 	}
 	listed, err := s.List(ctx, domain.VMFilter{})
 	must(t, err)
-	if len(listed) != 1 || listed[0].LastExitCode == nil || *listed[0].LastExitCode != 3 || listed[0].ExitReason != domain.ExitReasonCrashed {
+	if len(listed) != 1 || listed[0].ExitDetail != got.ExitDetail || listed[0].LastExitCode == nil || *listed[0].LastExitCode != 3 || listed[0].ExitReason != domain.ExitReasonCrashed {
 		t.Fatalf("list after crash: %+v", listed)
 	}
 
 	must(t, s.ClearExit(ctx, vm.ID))
 	got, err = s.Get(ctx, vm.ID)
 	must(t, err)
-	if got.LastExitCode != nil || got.ExitReason != "" {
+	if got.LastExitCode != nil || got.ExitReason != "" || got.ExitDetail != "" {
 		t.Fatalf("after clear: %+v", got)
 	}
 
-	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, stoppedAt))
+	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", stoppedAt))
 	got, err = s.Get(ctx, vm.ID)
 	must(t, err)
 	if got.LastExitCode != nil || got.ExitReason != domain.ExitReasonStopped || got.State != domain.VMStateStopped {
@@ -269,7 +270,7 @@ func TestVMStopGraceAndDrain(t *testing.T) {
 	must(t, s.SetDrain(ctx, vm.ID, &deadline, true))
 	check("draining", 0, &deadline, true)
 	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge"))
-	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, now))
+	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", now))
 	check("stopped", 0, nil, true)
 	must(t, s.SetDrain(ctx, vm.ID, nil, false))
 	check("hold cleared", 0, nil, false)
