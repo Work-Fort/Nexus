@@ -337,8 +337,9 @@ func (s *Store) UpdateShares(ctx context.Context, id string, shares []string) er
 	return err
 }
 
-func (s *Store) UpdateImage(ctx context.Context, id, image string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE vms SET image = $1 WHERE id = $2", image, id)
+func (s *Store) UpdateImage(ctx context.Context, id, image, templateID string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE vms SET image = $1, template_id = $2 WHERE id = $3",
+		image, sql.NullString{String: templateID, Valid: templateID != ""}, id)
 	return err
 }
 

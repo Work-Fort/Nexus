@@ -876,7 +876,7 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain
 		}
 	}
 	if vm.Init && s.templateStore != nil {
-		if initPath, _, _, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, vm.Image, vm.TemplateID); err != nil {
+		if initPath, _, _, err := s.resolveVMInitScript(ctx, vm, vm.Image, vm.TemplateID); err != nil {
 			log.Warn("start: resolve init script", "id", vm.ID, "err", err)
 		} else if initPath != "" {
 			startOpts = append(startOpts, domain.WithInitScript(initPath))
@@ -1545,12 +1545,14 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 
 	// Init injection — re-resolve for the new image. This is last because it
 	// overwrites the VM's init script.
+	templateID := vm.TemplateID
 	if vm.Init {
 		if s.templateStore != nil {
-			initPath, _, stopSignal, err := s.resolveInitScript(ctx, vm.ID, vm.Runtime, newImage, "")
+			initPath, newTemplateID, stopSignal, err := s.resolveVMInitScript(ctx, vm, newImage, s.templateForImage(ctx, vm, newImage))
 			if err != nil {
 				return nil, fmt.Errorf("init script for new image: %w", err)
 			}
+			templateID = newTemplateID
 			createOpts = append(createOpts, domain.WithInitScript(initPath))
 			if stopSignal != 0 {
 				createOpts = append(createOpts, domain.WithStopSignal(stopSignal))
@@ -1567,12 +1569,13 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	if err := s.runtime.Create(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
 		return nil, fmt.Errorf("%w: create container with new image: %w (%s)", domain.ErrRuntimeFailed, err, s.restoreOldImage(ctx, vm))
 	}
-	if err := s.store.UpdateImage(ctx, vm.ID, newImage); err != nil {
+	if err := s.store.UpdateImage(ctx, vm.ID, newImage, templateID); err != nil {
 		return nil, fmt.Errorf("store update image: %w", err)
 	}
 	s.cancelRestart(vm.ID)
 
 	vm.Image = newImage
+	vm.TemplateID = templateID
 	log.Info("image updated", "id", vm.ID, "name", vm.Name, "image", newImage)
 	return s.visible(ctx, vm), nil
 }
@@ -2602,6 +2605,38 @@ func (s *VMService) checkTemplate(ctx context.Context, name string) error {
 		return fmt.Errorf("resolve template %q: %w", name, err)
 	}
 	return nil
+}
+
+// templateForImage returns the template that vm keeps when it moves to newImage,
+// or "" when the one for the new image's distro applies. Within a distro a VM
+// keeps its template, which may have been picked by name.
+func (s *VMService) templateForImage(ctx context.Context, vm *domain.VM, newImage string) string {
+	if vm.TemplateID == "" || vm.ScriptOverride != "" {
+		return vm.TemplateID
+	}
+	newDistro, err := s.runtime.DetectDistro(ctx, newImage)
+	if err != nil {
+		return "" // resolving the script reports it
+	}
+	oldDistro, err := s.runtime.DetectDistro(ctx, vm.Image)
+	if err != nil {
+		log.Warn("update image: detect distro of old image", "id", vm.ID, "image", vm.Image, "err", err)
+		return ""
+	}
+	if oldDistro != newDistro {
+		return ""
+	}
+	return vm.TemplateID
+}
+
+// resolveVMInitScript is resolveInitScript for an existing VM: a VM with its own
+// script keeps that script, and its template ID.
+func (s *VMService) resolveVMInitScript(ctx context.Context, vm *domain.VM, image, templateName string) (path, templateID string, stopSignal int, err error) {
+	if vm.ScriptOverride == "" {
+		return s.resolveInitScript(ctx, vm.ID, vm.Runtime, image, templateName)
+	}
+	path, err = s.writeInitScript(vm.ID, vm.Runtime, vm.ScriptOverride)
+	return path, vm.TemplateID, initStopSignal(vm.ScriptOverride), err
 }
 
 // resolveInitScript determines the effective init script for a VM, writes it

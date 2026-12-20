@@ -21,22 +21,22 @@ const (
 )
 
 type initEnv struct {
-	svc     *app.VMService
-	store   *mockStore
-	runtime *mockRuntime
+	svc       *app.VMService
+	store     *mockStore
+	runtime   *mockRuntime
+	templates *mockTemplateStore
 }
 
 // newInitEnv has one template, "custom", which is also the one for alpine.
 func newInitEnv(t *testing.T, defaultRuntime, script string, metrics app.MetricsConfig) *initEnv {
 	t.Helper()
 	t.Setenv("TMPDIR", t.TempDir()) // where init scripts are written
-	e := &initEnv{store: newMockStore(), runtime: newMockRuntime()}
+	e := &initEnv{store: newMockStore(), runtime: newMockRuntime(), templates: newMockTemplateStore()}
 	e.runtime.detectDistro = "alpine"
-	templates := newMockTemplateStore()
-	templates.templates["tpl"] = &domain.Template{ID: "tpl", Name: "custom", Distro: "alpine", Script: script}
+	e.templates.templates["tpl"] = &domain.Template{ID: "tpl", Name: "custom", Distro: "alpine", Script: script}
 	e.svc = app.NewVMService(e.store, e.runtime, &cni.NoopNetwork{},
 		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: defaultRuntime, Metrics: metrics}),
-		app.WithTemplateStore(templates),
+		app.WithTemplateStore(e.templates),
 		app.WithDeviceStore(newMockDeviceStore()))
 	return e
 }

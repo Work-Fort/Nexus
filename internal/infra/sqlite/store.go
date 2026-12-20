@@ -398,8 +398,12 @@ func (s *Store) UpdateShares(ctx context.Context, id string, shares []string) er
 	return err
 }
 
-func (s *Store) UpdateImage(ctx context.Context, id, image string) error {
-	return s.q.UpdateVMImage(ctx, UpdateVMImageParams{Image: image, ID: id})
+func (s *Store) UpdateImage(ctx context.Context, id, image, templateID string) error {
+	return s.q.UpdateVMImage(ctx, UpdateVMImageParams{
+		Image:      image,
+		TemplateID: sql.NullString{String: templateID, Valid: templateID != ""},
+		ID:         id,
+	})
 }
 
 func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error {

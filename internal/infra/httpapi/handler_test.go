@@ -267,7 +267,7 @@ func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath 
 	return nil
 }
 
-func (m *mockStore) UpdateImage(_ context.Context, _, _ string) error { return nil }
+func (m *mockStore) UpdateImage(_ context.Context, _, _, _ string) error { return nil }
 
 func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryGiB int) error {
 	m.mu.Lock()

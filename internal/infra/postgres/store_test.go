@@ -186,7 +186,7 @@ func TestVMStore(t *testing.T) {
 	must(t, s.UpdateNetwork(ctx, "vm-1", "10.0.0.3", "10.0.0.9", "/run/netns/two"))
 	must(t, s.UpdateEnv(ctx, "vm-1", nil))
 	must(t, s.UpdateShares(ctx, "vm-1", []string{"accounts/a", "src"}))
-	must(t, s.UpdateImage(ctx, "vm-1", "alpine:edge"))
+	must(t, s.UpdateImage(ctx, "vm-1", "alpine:edge", ""))
 	must(t, s.UpdateResources(ctx, "vm-1", 6, 12))
 	must(t, s.SetTags(ctx, "vm-1", []string{"red"}))
 	got := get()
@@ -274,7 +274,7 @@ func TestVMStopGraceAndDrain(t *testing.T) {
 	deadline := now.Add(30*time.Minute + 250*time.Millisecond)
 	must(t, s.SetDrain(ctx, vm.ID, &deadline, true))
 	check("draining", 0, &deadline, true)
-	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge"))
+	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge", ""))
 	must(t, s.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", now))
 	check("stopped", 0, nil, true)
 	must(t, s.SetDrain(ctx, vm.ID, nil, false))
@@ -603,7 +603,7 @@ func TestVMHealthCheck(t *testing.T) {
 	want.RestartTries, want.RestartGaveUp = 7, true
 	must(s.SetRestartTries(ctx, vm.ID, 7, true))
 	verify("status set")
-	must(s.UpdateImage(ctx, vm.ID, "alpine:edge"))
+	must(s.UpdateImage(ctx, vm.ID, "alpine:edge", ""))
 	must(s.UpdateState(ctx, vm.ID, domain.VMStateRunning, at))
 	verify("image updated")
 	want.RestartMaxTries, want.RestartTries, want.RestartGaveUp = 2, 0, false
@@ -632,7 +632,7 @@ func TestVMNestedContainers(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Other updates leave it alone.
-		if err := s.UpdateImage(ctx, id, "other"); err != nil {
+		if err := s.UpdateImage(ctx, id, "other", ""); err != nil {
 			t.Fatal(err)
 		}
 		read := map[string]func() (*domain.VM, error){
@@ -677,10 +677,35 @@ func TestVMRunsAs(t *testing.T) {
 		}
 	}
 	check("created", "agent-1")
-	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge"))
+	must(t, s.UpdateImage(ctx, vm.ID, "alpine:edge", ""))
 	check("image updated", "agent-1")
 	must(t, s.UpdateRunsAs(ctx, vm.ID, ""))
 	check("cleared", "")
 	must(t, s.UpdateRunsAs(ctx, vm.ID, "agent-2"))
 	check("set", "agent-2")
+}
+
+func TestUpdateImageTemplate(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, id := range []string{"tpl-old", "tpl-new"} {
+		must(t, s.CreateTemplate(ctx, &domain.Template{
+			ID: id, Name: id, Distro: id, Script: "true", CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+	must(t, s.Create(ctx, &domain.VM{
+		ID: "vm-1", Name: "one", State: domain.VMStateStopped, Image: "old", Runtime: "runc",
+		Init: true, TemplateID: "tpl-old", ScriptOverride: "exec init",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: now,
+	}))
+	for _, want := range []string{"tpl-new", ""} {
+		must(t, s.UpdateImage(ctx, "vm-1", "new", want))
+		got, err := s.Get(ctx, "vm-1")
+		must(t, err)
+		if got.Image != "new" || got.TemplateID != want || !got.Init || got.ScriptOverride != "exec init" {
+			t.Errorf("image %q, template %q, init %v, own script %q; want template %q",
+				got.Image, got.TemplateID, got.Init, got.ScriptOverride, want)
+		}
+	}
 }

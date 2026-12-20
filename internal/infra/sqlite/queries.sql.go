@@ -1042,16 +1042,17 @@ func (q *Queries) UpdateVMEnv(ctx context.Context, arg UpdateVMEnvParams) error 
 }
 
 const updateVMImage = `-- name: UpdateVMImage :exec
-UPDATE vms SET image = ? WHERE id = ?
+UPDATE vms SET image = ?, template_id = ? WHERE id = ?
 `
 
 type UpdateVMImageParams struct {
-	Image string `json:"image"`
-	ID    string `json:"id"`
+	Image      string         `json:"image"`
+	TemplateID sql.NullString `json:"template_id"`
+	ID         string         `json:"id"`
 }
 
 func (q *Queries) UpdateVMImage(ctx context.Context, arg UpdateVMImageParams) error {
-	_, err := q.db.ExecContext(ctx, updateVMImage, arg.Image, arg.ID)
+	_, err := q.db.ExecContext(ctx, updateVMImage, arg.Image, arg.TemplateID, arg.ID)
 	return err
 }
 
