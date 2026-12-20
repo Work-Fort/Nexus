@@ -119,7 +119,7 @@ func TestUpdateImage_NoInitScriptChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := takeScript(t, vm.ID)
-	e.runtime.detectDistro = "other"
+	e.runtime.distros = map[string]string{"new": "other"}
 	e.runtime.takeOps()
 	if _, err := e.svc.UpdateImage(ctx, vm.ID, "new"); err == nil || !strings.Contains(err.Error(), "init script") {
 		t.Fatalf("err = %v, want one about the init script", err)
@@ -127,7 +127,6 @@ func TestUpdateImage_NoInitScriptChangesNothing(t *testing.T) {
 	if ops := e.runtime.takeOps(); len(ops) != 0 {
 		t.Errorf("ops = %v, want none", ops)
 	}
-	e.runtime.detectDistro = "alpine"
 	if err := e.svc.StartVM(ctx, vm.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -183,5 +182,103 @@ func TestUpdateImage_CallerGivesUp(t *testing.T) {
 	}
 	if got := e.get(id).Image; got != "new" || e.rt.imageOf(id) != "new" {
 		t.Errorf("stored %q, container %q", got, e.rt.imageOf(id))
+	}
+}
+
+// The init script follows the image to another distro, and stays the same on
+// every later write of it.
+func TestUpdateImage_InitTemplate(t *testing.T) {
+	ctx := context.Background()
+	const (
+		alpine = "#!/bin/sh\nexec /sbin/init"
+		debian = "#!/bin/sh\nexec /lib/systemd/systemd"
+		picked = "#!/bin/sh\necho picked\nexec /sbin/init"
+		own    = "#!/bin/sh\necho own\nexec /sbin/init"
+	)
+	for _, tc := range []struct {
+		name, template, override, image string
+		wantTemplate, wantScript        string
+	}{
+		{"other distro", "tpl", "", "debian:13", "tpl-debian", debian},
+		{"same distro", "tpl", "", "alpine:2", "tpl", alpine},
+		{"picked, same distro", "tpl-picked", "", "alpine:2", "tpl-picked", picked},
+		{"picked, other distro", "tpl-picked", "", "debian:13", "tpl-debian", debian},
+		{"no template stored", "", "", "debian:13", "tpl-debian", debian},
+		{"own script", "tpl", own, "debian:13", "tpl", own},
+		{"own script, distro without template", "tpl", own, "other:1", "tpl", own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newInitEnv(t, runcRuntime, alpine, app.MetricsConfig{})
+			e.runtime.distros = map[string]string{"debian:13": "debian", "other:1": "other"}
+			for _, tmpl := range []*domain.Template{
+				{ID: "tpl-debian", Name: "debian", Distro: "debian", Script: debian},
+				{ID: "tpl-picked", Name: "picked", Distro: "picked", Script: picked},
+			} {
+				e.templates.templates[tmpl.ID] = tmpl
+			}
+			id := "vm-1"
+			if err := e.store.Create(ctx, &domain.VM{
+				ID: id, Name: "vm", Image: "alpine", Init: true, State: domain.VMStateStopped,
+				TemplateID: tc.template, ScriptOverride: tc.override,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			device, err := e.svc.CreateDevice(ctx, domain.CreateDeviceParams{
+				Name: "dev", HostPath: "/dev/null", ContainerPath: "/dev/x", Permissions: "rw",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []struct {
+				name string
+				run  func() error
+			}{
+				{"update image", func() error {
+					vm, err := e.svc.UpdateImage(ctx, id, tc.image)
+					if err == nil && vm.TemplateID != tc.wantTemplate {
+						t.Errorf("returned template %q, want %q", vm.TemplateID, tc.wantTemplate)
+					}
+					return err
+				}},
+				{"recreate", func() error { return e.svc.AttachDevice(ctx, device.ID, id) }},
+				{"start", func() error { return e.svc.StartVM(ctx, id) }},
+			} {
+				if err := step.run(); err != nil {
+					t.Fatalf("%s: %v", step.name, err)
+				}
+				if got := takeScript(t, id); got != tc.wantScript {
+					t.Errorf("%s: script = %q, want %q", step.name, got, tc.wantScript)
+				}
+			}
+			vm, err := e.store.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if vm.Image != tc.image || vm.TemplateID != tc.wantTemplate || vm.ScriptOverride != tc.override {
+				t.Errorf("stored image %q, template %q, own script %q", vm.Image, vm.TemplateID, vm.ScriptOverride)
+			}
+		})
+	}
+}
+
+// A failed update keeps the template of the old image.
+func TestUpdateImage_CreateFailureKeepsTemplate(t *testing.T) {
+	ctx := context.Background()
+	e := newInitEnv(t, runcRuntime, "exec /sbin/init", app.MetricsConfig{})
+	e.templates.templates["tpl-debian"] = &domain.Template{ID: "tpl-debian", Name: "debian", Distro: "debian", Script: "exec /lib/systemd/systemd"}
+	e.runtime.distros = map[string]string{"debian:13": "debian"}
+	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "vm", Init: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runtime.createImageErrs = map[string]error{"debian:13": errors.New("boom")}
+	if _, err := e.svc.UpdateImage(ctx, vm.ID, "debian:13"); err == nil {
+		t.Fatal("the update succeeded")
+	}
+	if got := takeScript(t, vm.ID); got != "exec /sbin/init" {
+		t.Errorf("script = %q, want the old one", got)
+	}
+	if got, err := e.store.Get(ctx, vm.ID); err != nil || got.TemplateID != "tpl" {
+		t.Errorf("stored %+v, %v, want the old template", got, err)
 	}
 }

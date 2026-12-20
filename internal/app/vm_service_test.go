@@ -295,7 +295,7 @@ func (m *mockStore) UpdateNetwork(_ context.Context, id, ip, gateway, netnsPath 
 	return nil
 }
 
-func (m *mockStore) UpdateImage(_ context.Context, id, image string) error {
+func (m *mockStore) UpdateImage(_ context.Context, id, image, templateID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
@@ -303,6 +303,7 @@ func (m *mockStore) UpdateImage(_ context.Context, id, image string) error {
 		return domain.ErrNotFound
 	}
 	vm.Image = image
+	vm.TemplateID = templateID
 	return nil
 }
 
@@ -368,6 +369,7 @@ type mockRuntime struct {
 	execResult         *domain.ExecResult
 	execErr            error
 	detectDistro       string
+	distros            map[string]string // by image, before detectDistro
 	lastMounts         []domain.Mount
 	lastStartMounts    []domain.Mount
 	lastStartEnv       []string
@@ -577,7 +579,10 @@ func (m *mockRuntime) SetSnapshotQuota(ctx context.Context, name string, size in
 	return m.quotaErr
 }
 
-func (m *mockRuntime) DetectDistro(_ context.Context, _ string) (string, error) {
+func (m *mockRuntime) DetectDistro(_ context.Context, image string) (string, error) {
+	if distro := m.distros[image]; distro != "" {
+		return distro, nil
+	}
 	if m.detectDistro != "" {
 		return m.detectDistro, nil
 	}

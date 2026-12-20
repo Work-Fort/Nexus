@@ -14,7 +14,7 @@ The VM must be stopped. The operation:
 4. Create a new containerd container from the new image, reusing the
    existing network namespace, resolv.conf, env vars, drives, devices,
    init config, and root size.
-5. Update the `image` field in the database.
+5. Update the `image` and `template_id` fields in the database.
 
 Everything except the rootfs is preserved:
 
@@ -26,7 +26,9 @@ Everything except the rootfs is preserved:
 | Devices | Attached via OCI spec — rebuilt from DB |
 | Env vars | Stored in DB, applied to new container |
 | Tags, restart policy, shell | DB fields — untouched |
-| Init config + template | Reused from DB |
+| Init config | Reused from DB |
+| Init template | Kept within a distro; an image of another distro gets that distro's template |
+| Own init script (`script_override`) | DB field — untouched |
 | Root size quota | Reapplied to new snapshot |
 
 What is **lost**: any modifications to the rootfs (installed packages,
@@ -88,14 +90,15 @@ Simplified flow:
 3. `runtime.Delete(ctx, vm.ID)` — removes container + snapshot.
 4. `runtime.Create(ctx, vm.ID, newImage, vm.Runtime, opts...)`. If this fails,
    the container is created from the old image again.
-5. `store.UpdateImage(ctx, vm.ID, newImage)`.
+5. `store.UpdateImage(ctx, vm.ID, newImage, templateID)`.
 6. Return updated VM.
 
 ### VMStore
 
-Add `UpdateImage(ctx context.Context, id, image string) error` to the
-VMStore interface. Simple column update — no migration needed since the
-`image` column already exists.
+Add `UpdateImage(ctx context.Context, id, image, templateID string) error` to
+the VMStore interface. Both columns change in one update, so the next start
+never pairs the new image with the old template. No migration needed since both
+columns already exist.
 
 ### Database
 
@@ -103,7 +106,7 @@ No migration required. Just a new query:
 
 ```sql
 -- name: UpdateVMImage :exec
-UPDATE vms SET image = ? WHERE id = ?;
+UPDATE vms SET image = ?, template_id = ? WHERE id = ?;
 ```
 
 ## What Changes

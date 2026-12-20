@@ -245,6 +245,10 @@ the init system, is picked by the image's distro.
 `--template <name or ID>` (`template`) picks the template instead, and turns on
 init mode by itself. A template that does not exist is refused with 400.
 
+An image update keeps the template, unless the new image is of another distro:
+the VM then gets the template of that distro, also if its old one was picked
+with `--template`.
+
 If a policy is active, either one needs `vm:privileged` as well as `vm:launch`
 on any runtime but Kata (see [Privileged VMs](#privileged-vms)).
 
