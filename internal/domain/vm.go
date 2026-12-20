@@ -221,7 +221,7 @@ type VM struct {
 	// sent and the VM is killed at this time if it has not exited.
 	DrainDeadline *time.Time
 	// StopHold keeps the VM stopped, whatever its restart policy, until it is
-	// started explicitly. An async stop (a drain) sets it.
+	// started explicitly. Every explicit stop sets it.
 	StopHold bool
 	// HealthCheck is the VM's health check, nil = none.
 	HealthCheck *HealthCheck

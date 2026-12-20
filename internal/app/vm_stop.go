@@ -26,8 +26,7 @@ type StopVMOptions struct {
 	// GraceSec overrides the VM's stop_grace_sec; nil uses the VM's setting.
 	GraceSec *int
 	// Async returns once the stop signal was sent and finishes the stop in
-	// the background (a drain). The VM then stays stopped, whatever its
-	// restart policy, until it is started explicitly.
+	// the background (a drain).
 	Async bool
 	// Force skips the grace period: the VM is killed at once, without its
 	// stop signal. Joining a stop in progress cuts its grace period short.
@@ -105,8 +104,9 @@ func (s *VMService) lockVM(ctx context.Context, id string) (func(), error) {
 	}
 }
 
-// StopVM stops a running VM and waits for it. It is idempotent: stopping an
-// already-stopped VM returns nil.
+// StopVM stops a running VM and waits for it. The VM then stays stopped,
+// whatever its restart policy, until it is started explicitly. It is
+// idempotent: stopping an already-stopped VM holds it stopped and returns nil.
 func (s *VMService) StopVM(ctx context.Context, ref string) error {
 	return s.StopVMWithOptions(ctx, ref, StopVMOptions{})
 }
@@ -160,8 +160,8 @@ func (s *VMService) StopVMWithOptions(ctx context.Context, ref string, opts Stop
 }
 
 // beginStop starts stopping VM id, or joins the stop in progress. It returns
-// nil when the VM is already stopped. Either way it cancels a pending
-// restart. With retry set, the returned stop is finishing: wait for it and begin
+// nil when the VM is already stopped. In each case it holds the VM stopped until
+// it is started explicitly, and cancels a pending restart. With retry set, the returned stop is finishing: wait for it and begin
 // again.
 func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions) (st *vmStop, retry bool, err error) {
 	unlock, err := s.lockVM(ctx, id)
@@ -175,8 +175,8 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 	}
 	s.cancelRestart(id)
 	if vm.State == domain.VMStateStopped {
-		if opts.Async && !vm.StopHold {
-			// Keeps it stopped across daemon restarts, too.
+		if !vm.StopHold {
+			// Keeps it stopped across daemon restarts, whatever its policy.
 			if err := s.store.SetDrain(ctx, id, nil, true); err != nil {
 				return nil, false, fmt.Errorf("store stop hold: %w", err)
 			}
@@ -217,13 +217,13 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 		if (opts.GraceSec == nil && !opts.Force) || deadline.After(curDeadline) {
 			deadline = curDeadline
 		}
-		hold := curHold || opts.Async
-		if hold != curHold || !deadline.Equal(curDeadline) {
-			if err := s.store.SetDrain(ctx, id, &deadline, hold); err != nil {
+		// The stop may be a health restart's, which doesn't hold the VM.
+		if !curHold || !deadline.Equal(curDeadline) {
+			if err := s.store.SetDrain(ctx, id, &deadline, true); err != nil {
 				return nil, false, fmt.Errorf("store drain: %w", err)
 			}
 			s.stopsMu.Lock()
-			cur.hold = hold
+			cur.hold = true
 			s.stopsMu.Unlock()
 			s.limitStop(cur, deadline)
 		}
@@ -233,7 +233,7 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 		return cur, false, nil
 	}
 
-	st, err = s.startStop(ctx, vm, deadline, vm.StopHold || opts.Async, opts.Force)
+	st, err = s.startStop(ctx, vm, deadline, true, opts.Force)
 	return st, false, err
 }
 

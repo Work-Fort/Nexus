@@ -198,7 +198,7 @@ func TestMigrateVM_RollbackOnDestinationFailure(t *testing.T) {
 		t.Fatal("expected migration error when destination rejects archive")
 	}
 	after, err := srcSvc.GetVM(ctx, vm.ID)
-	if err != nil || after.State != domain.VMStateRunning {
+	if err != nil || after.State != domain.VMStateRunning || after.StopHold {
 		t.Fatalf("expected source VM restarted cleanly on rollback, got %+v, err=%v", after, err)
 	}
 }

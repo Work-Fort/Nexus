@@ -520,15 +520,19 @@ The body of `POST /v1/vms/{id}/stop` is optional:
 {"grace_sec": 1800, "async": true}
 ```
 
-Without `async` the request waits and returns 204 once the VM has stopped. A
-client that disconnects does not shorten the grace period. With `async` it
-returns 202 once the signal was sent, and the VM drains in the background:
+Every explicit stop, with or without `async` or `force`, holds the VM stopped,
+whatever its restart policy, also across daemon restarts, host reboots and image
+updates, until it is started explicitly. `stop_hold` is true meanwhile. Stopping a
+VM that is already stopped holds it the same way. VMs that were running when the
+daemon or the host went down are not held, so their restart policy applies.
+
+`async` only controls waiting. Without it the request waits and returns 204 once
+the VM has stopped. A client that disconnects does not shorten the grace period.
+With `async` it returns 202 once the signal was sent, and the VM drains in the
+background:
 
 - `state` stays `running` until the VM has exited, so exec and logs keep
   working. `draining` is true and `drain_deadline` says when it will be killed.
-- Once stopped, the VM stays stopped, whatever its restart policy, also across
-  daemon restarts and image updates, until it is started explicitly. An `async`
-  stop of a VM that is already stopped holds it the same way.
 
 `"force": true` (`nexus vm stop --force`) skips the stop signal and the grace
 period and kills the VM at once; it can't be combined with `grace_sec`. Use it
@@ -551,7 +555,7 @@ While a VM is being stopped, with or without `async`:
 ```bash
 nexus vm create web --stop-grace 5m        # setting for every stop
 nexus vm stop-grace web 10m                # change it; 0s restores the default
-nexus vm stop web --grace 30m --async      # drain, then stay stopped
+nexus vm stop web --grace 30m --async      # return at once, drain in the background
 nexus vm stop web --force                  # kill at once
 nexus vm get web                           # State: draining, Drain Deadline: ...
 nexus vm update-image web registry.example/web:v2
