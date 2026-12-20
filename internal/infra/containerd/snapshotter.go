@@ -15,7 +15,9 @@ import (
 )
 
 // A container stays on the snapshotter it was created with, so after the
-// configured one changes a host has containers and snapshots on both.
+// configured one changes a host has containers and snapshots on both. An image
+// update creates the container again on the configured one, but its earlier
+// rootfs snapshots stay where they are.
 
 const (
 	snapshotterBtrfs     = "btrfs"
@@ -91,17 +93,23 @@ func (r *Runtime) activeSnapshot(ctx context.Context, id string) (snapshotter, k
 	return snapshotter, key, nil
 }
 
-// snapshottersFor returns where to look for the snapshots of a container: its
-// own snapshotter, or every one when the container is gone.
+// snapshottersFor returns where to look for the rootfs snapshots of a
+// container: every snapshotter, as an image update may have moved the container
+// away from them. Its own is included even if containerd doesn't list it, so
+// that a failure there is reported.
 func (r *Runtime) snapshottersFor(ctx context.Context, id string) ([]string, error) {
 	snapshotter, _, found, err := r.lookupSnapshot(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if found {
-		return []string{snapshotter}, nil
+	names, err := r.allSnapshotters(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return r.allSnapshotters(ctx)
+	if found && !slices.Contains(names, snapshotter) {
+		names = append(names, snapshotter)
+	}
+	return names, nil
 }
 
 // allSnapshotters returns the configured snapshotter, then the others

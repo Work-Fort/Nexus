@@ -84,7 +84,8 @@ type Runtime interface {
 	// CheckCloneRootfs reports whether a new container could be restored from
 	// the snapshot, with the errors RestoreRootfs would return.
 	CheckCloneRootfs(ctx context.Context, snapshotName string) error
-	// DeleteRootfsSnapshot removes a committed rootfs snapshot. A snapshot
+	// DeleteRootfsSnapshot removes a committed rootfs snapshot, also one left
+	// on a snapshotter that its container has moved away from. A snapshot
 	// that no longer exists is not an error. A snapshot that other snapshots
 	// or containers still build on returns an error wrapping ErrSnapshotInUse.
 	DeleteRootfsSnapshot(ctx context.Context, snapshotName string) error

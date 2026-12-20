@@ -110,6 +110,30 @@ func TestUpdateImage_UnusableImageChangesNothing(t *testing.T) {
 	}
 }
 
+// So does a root size that the configured snapshotter can't apply, which may not
+// be the one the VM was created on.
+func TestUpdateImage_UnsupportedRootSizeChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	id := e.run(domain.CreateVMParams{RootSize: 1 << 30})
+	old := e.get(id).Image
+	e.stopNow(id)
+	e.rt.checkRootSizeErr = fmt.Errorf("root_size: %w", domain.ErrValidation)
+	e.rt.takeOps()
+	if _, err := e.svc.UpdateImage(ctx, id, "new"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	if ops := e.rt.takeOps(); len(ops) != 0 {
+		t.Errorf("ops = %v, want none", ops)
+	}
+	if got := e.get(id).Image; got != old || e.rt.imageOf(id) != old {
+		t.Errorf("stored %q, container %q, want %q", got, e.rt.imageOf(id), old)
+	}
+	if err := e.svc.StartVM(ctx, id); err != nil {
+		t.Fatalf("start after the refused update: %v", err)
+	}
+}
+
 // So does an image that no init script fits.
 func TestUpdateImage_NoInitScriptChangesNothing(t *testing.T) {
 	ctx := context.Background()

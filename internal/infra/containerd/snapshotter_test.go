@@ -62,7 +62,10 @@ func (f *memSnapshotter) Commit(_ context.Context, name, key string, _ ...snapsh
 	return nil
 }
 
-func (f *memSnapshotter) Remove(_ context.Context, key string) error {
+func (f *memSnapshotter) Remove(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.err != nil {
 		return f.err
 	}
@@ -214,6 +217,96 @@ func TestSnapshotsOfMissingContainerFoundOnOtherSnapshotter(t *testing.T) {
 		t.Errorf("CleanupRootfsSnapshots = %v, want boom", err)
 	}
 	wantSnapshots(t, "overlayfs", e.overlay, map[string]string{})
+}
+
+// An image update moves the container to the configured snapshotter and leaves
+// its earlier snapshots on the old one.
+func TestSnapshotsLeftOnOldSnapshotterAreRemoved(t *testing.T) {
+	ctx := context.Background()
+	e := newMixedEnv(t)
+	e.containers.record.Snapshotter = "btrfs"
+	e.btrfs.parents = map[string]string{"vm1@c": "", "vm1-snap": "vm1@c"}
+	e.overlay.parents = map[string]string{"vm1@a": "", "vm1@b": "vm1@a", "vm1@d": "", "vm2@a": ""}
+
+	if err := e.runtime.DeleteRootfsSnapshot(ctx, "vm1@a"); !errors.Is(err, domain.ErrSnapshotInUse) {
+		t.Errorf("parent snapshot: %v, want ErrSnapshotInUse", err)
+	}
+	if err := e.runtime.DeleteRootfsSnapshot(ctx, "vm1@d"); err != nil {
+		t.Errorf("DeleteRootfsSnapshot: %v", err)
+	}
+	wantSnapshots(t, "overlayfs", e.overlay, map[string]string{"vm1@a": "", "vm1@b": "vm1@a", "vm2@a": ""})
+
+	if err := e.runtime.CleanupRootfsSnapshots(ctx, "vm1"); err != nil {
+		t.Errorf("CleanupRootfsSnapshots: %v", err)
+	}
+	wantSnapshots(t, "overlayfs", e.overlay, map[string]string{"vm2@a": ""})
+	wantSnapshots(t, "btrfs", e.btrfs, map[string]string{"vm1@c": "", "vm1-snap": "vm1@c"})
+
+	// A failure on the old snapshotter is reported, not taken for success.
+	boom := errors.New("boom")
+	e.overlay.err = boom
+	if err := e.runtime.DeleteRootfsSnapshot(ctx, "vm1@a"); !errors.Is(err, boom) {
+		t.Errorf("failing snapshotter: %v, want boom", err)
+	}
+}
+
+// CheckCreate refuses a root size that Create couldn't apply, and leaves
+// nothing behind either way.
+func TestCheckCreateRootSize(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*mixedEnv)
+		wantErr string // "" = accepted
+		invalid bool   // wraps ErrValidation
+	}{
+		{name: "btrfs"},
+		{name: "known unsupported", prepare: func(e *mixedEnv) { e.runtime.snapshotter = "overlayfs" },
+			wantErr: "btrfs", invalid: true},
+		{name: "unknown snapshotter", prepare: func(e *mixedEnv) { e.btrfs.mounts = e.overlay.mounts },
+			wantErr: "btrfs", invalid: true},
+		{name: "no quota helper", prepare: func(e *mixedEnv) { e.runtime.quotaHelper = "" },
+			wantErr: "quota helper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newMixedEnv(t)
+			if tc.prepare != nil {
+				tc.prepare(&e)
+			}
+			err := e.runtime.CheckCreate(context.Background(), "vm1", "img", "", domain.WithRootSize(4096))
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("err = %v, want nil", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("err = %v, want it to name %q", err, tc.wantErr)
+			}
+			if errors.Is(err, domain.ErrValidation) != tc.invalid {
+				t.Errorf("err = %v, want ErrValidation: %v", err, tc.invalid)
+			}
+			if e.containers.deleted || e.containers.createCtx != nil {
+				t.Error("CheckCreate touched the container")
+			}
+			wantSnapshots(t, "overlayfs", e.overlay, map[string]string{"vm1-snap": ""})
+			wantSnapshots(t, "btrfs", e.btrfs, map[string]string{})
+		})
+	}
+}
+
+// The throwaway snapshot goes even if the caller gives up during the check.
+func TestCheckCreateRootSizeCleansUpAfterCallerGivesUp(t *testing.T) {
+	e := newMixedEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.runtime.findMount = func(string) (string, error) {
+		cancel()
+		return "", context.Canceled
+	}
+	if err := e.runtime.CheckCreate(ctx, "vm1", "img", "", domain.WithRootSize(4096)); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	wantSnapshots(t, "btrfs", e.btrfs, map[string]string{})
+	if !e.leases.deleted {
+		t.Error("lease left behind")
+	}
 }
 
 func TestRecreateMissingContainerKeepsRootfsOnOtherSnapshotter(t *testing.T) {

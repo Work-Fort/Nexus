@@ -285,10 +285,17 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 }
 
 // CheckCreate pulls and unpacks image if needed, and reports the errors Create
-// would return for the same arguments, without creating anything.
+// would return for the same arguments, without creating the container.
 func (r *Runtime) CheckCreate(ctx context.Context, id, image, runtimeHandler string, opts ...domain.CreateOpt) error {
-	_, err := r.planCreate(r.nsCtx(ctx), id, image, runtimeHandler, opts)
-	return err
+	ctx = r.nsCtx(ctx)
+	plan, err := r.planCreate(ctx, id, image, runtimeHandler, opts)
+	if err != nil {
+		return err
+	}
+	if plan.cfg.RootSize > 0 {
+		return r.tryRootSize(ctx, plan.cfg.RootSize)
+	}
+	return nil
 }
 
 // createPlan is what Create needs to build a container.
@@ -438,7 +445,8 @@ func (r *Runtime) RestoreRootfs(ctx context.Context, snapshotName, containerID s
 	return nil
 }
 
-// DeleteRootfsSnapshot removes a rootfs snapshot from containerd's snapshotter.
+// DeleteRootfsSnapshot removes a rootfs snapshot from every snapshotter that
+// holds it, which need not be the one its container is on now.
 // A snapshot that is already gone is not an error. A snapshot that other
 // snapshots or containers are still based on returns an error wrapping
 // domain.ErrSnapshotInUse.
