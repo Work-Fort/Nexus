@@ -23,7 +23,9 @@ import (
 )
 
 type stubForwarder struct {
-	selfID    string
+	selfID string
+	// transport reaches the peer. Parallel tests must set it: every
+	// httptest.Server.Close closes the idle connections of http.DefaultTransport.
 	transport http.RoundTripper
 	resolveFn func(ctx context.Context, vmRef string) (string, error)
 	calls     []string
@@ -91,7 +93,8 @@ func TestVMPeerForwardMiddleware(t *testing.T) {
 	defer remoteSrv.Close()
 
 	fwd := &stubForwarder{
-		selfID: "node-a",
+		selfID:    "node-a",
+		transport: remoteSrv.Client().Transport,
 		resolveFn: func(_ context.Context, vmRef string) (string, error) {
 			switch vmRef {
 			case "remote-vm":
@@ -110,7 +113,7 @@ func TestVMPeerForwardMiddleware(t *testing.T) {
 	defer frontSrv.Close()
 
 	// 1. Local VM serves directly without consulting forwarder.
-	resp, err := http.Get(frontSrv.URL + "/v1/vms/local-vm")
+	resp, err := frontSrv.Client().Get(frontSrv.URL + "/v1/vms/local-vm")
 	if err != nil {
 		t.Fatalf("GET local-vm: %v", err)
 	}
@@ -125,7 +128,7 @@ func TestVMPeerForwardMiddleware(t *testing.T) {
 	// 2. Remote VM GET proxies cleanly with forwarding headers.
 	req, _ := http.NewRequest(http.MethodGet, frontSrv.URL+"/v1/vms/remote-vm", nil)
 	req.Header.Set("Authorization", "Bearer test-token")
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = frontSrv.Client().Do(req)
 	if err != nil {
 		t.Fatalf("GET remote-vm: %v", err)
 	}
@@ -143,7 +146,7 @@ func TestVMPeerForwardMiddleware(t *testing.T) {
 	}
 
 	// 3. Remote VM POST sub-route proxies cleanly.
-	resp, err = http.Post(frontSrv.URL+"/v1/vms/remote-vm/exec", "application/json", strings.NewReader(`{"cmd":["id"]}`))
+	resp, err = frontSrv.Client().Post(frontSrv.URL+"/v1/vms/remote-vm/exec", "application/json", strings.NewReader(`{"cmd":["id"]}`))
 	if err != nil {
 		t.Fatalf("POST remote-vm/exec: %v", err)
 	}
@@ -172,7 +175,7 @@ func TestVMPeerForwardMiddleware(t *testing.T) {
 	fwd.calls = nil
 	loopReq, _ := http.NewRequest(http.MethodGet, frontSrv.URL+"/v1/vms/remote-vm", nil)
 	loopReq.Header.Set(httpapi.HeaderForwardedBy, "node-b")
-	resp, err = http.DefaultClient.Do(loopReq)
+	resp, err = frontSrv.Client().Do(loopReq)
 	if err != nil {
 		t.Fatalf("loop guarded request: %v", err)
 	}
@@ -185,7 +188,7 @@ func TestVMPeerForwardMiddleware(t *testing.T) {
 	}
 
 	// 6. Unreachable owning peer returns 502 Bad Gateway.
-	resp, err = http.Get(frontSrv.URL + "/v1/vms/down-vm")
+	resp, err = frontSrv.Client().Get(frontSrv.URL + "/v1/vms/down-vm")
 	if err != nil {
 		t.Fatalf("GET down-vm: %v", err)
 	}
@@ -196,7 +199,7 @@ func TestVMPeerForwardMiddleware(t *testing.T) {
 
 	// 7. POST /v1/vms/import is never treated as VM ref "import".
 	fwd.calls = nil
-	resp, err = http.Post(frontSrv.URL+"/v1/vms/import", "application/zstd", strings.NewReader(""))
+	resp, err = frontSrv.Client().Post(frontSrv.URL+"/v1/vms/import", "application/zstd", strings.NewReader(""))
 	if err != nil {
 		t.Fatalf("POST import: %v", err)
 	}
@@ -306,7 +309,7 @@ func TestVMListAggregateMiddleware(t *testing.T) {
 
 	// 1. Cluster-wide GET /v1/vms merges local + healthy peer, stamps empty peer node_id,
 	// deduplicates by ID (local wins), sorts created_at DESC, and ignores offline node-c.
-	resp, err := http.Get(srv.URL + "/v1/vms?tag=prod")
+	resp, err := srv.Client().Get(srv.URL + "/v1/vms?tag=prod")
 	if err != nil {
 		t.Fatalf("GET /v1/vms: %v", err)
 	}
@@ -335,7 +338,7 @@ func TestVMListAggregateMiddleware(t *testing.T) {
 	}
 
 	// 2. ?node_id=node-b queries only node-b (stripping node_id on peer fetch).
-	resp, err = http.Get(srv.URL + "/v1/vms?node_id=node-b&tag=prod")
+	resp, err = srv.Client().Get(srv.URL + "/v1/vms?node_id=node-b&tag=prod")
 	if err != nil {
 		t.Fatalf("GET /v1/vms?node_id=node-b: %v", err)
 	}
@@ -350,7 +353,7 @@ func TestVMListAggregateMiddleware(t *testing.T) {
 	}
 
 	// 3. ?node_id=node-a (self) serves locally with zero peer fetches.
-	resp, err = http.Get(srv.URL + "/v1/vms?node_id=node-a")
+	resp, err = srv.Client().Get(srv.URL + "/v1/vms?node_id=node-a")
 	if err != nil {
 		t.Fatalf("GET /v1/vms?node_id=node-a: %v", err)
 	}
@@ -368,7 +371,7 @@ func TestVMListAggregateMiddleware(t *testing.T) {
 	for _, hdr := range []string{httpapi.HeaderForwardedBy, httpapi.HeaderVia} {
 		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/vms", nil)
 		req.Header.Set(hdr, "node-b")
-		resp, err = http.DefaultClient.Do(req)
+		resp, err = srv.Client().Do(req)
 		if err != nil {
 			t.Fatalf("loop-guarded GET (%s): %v", hdr, err)
 		}
@@ -384,7 +387,7 @@ func TestVMListAggregateMiddleware(t *testing.T) {
 	}
 
 	// 5. POST /v1/vms passes through to local VM creation without peer fan-out.
-	postResp, err := http.Post(srv.URL+"/v1/vms", "application/json", strings.NewReader(`{"name":"created-local"}`))
+	postResp, err := srv.Client().Post(srv.URL+"/v1/vms", "application/json", strings.NewReader(`{"name":"created-local"}`))
 	if err != nil {
 		t.Fatalf("POST /v1/vms: %v", err)
 	}
