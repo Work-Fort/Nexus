@@ -86,12 +86,15 @@ func withTestCert(next http.Handler) http.Handler {
 }
 
 // certTransport presents a client certificate, as a host does to its peers.
-type certTransport string
+type certTransport struct {
+	cn   string
+	base http.RoundTripper
+}
 
 func (c certTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
-	r.Header.Set(testCertHeader, string(c))
-	return http.DefaultTransport.RoundTrip(r)
+	r.Header.Set(testCertHeader, c.cn)
+	return c.base.RoundTrip(r)
 }
 
 type scopeNode struct {
@@ -188,7 +191,7 @@ func request(t *testing.T, n *scopeNode, as, method, path, body string, hdr ...s
 	for i := 0; i < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := n.srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +368,8 @@ func TestVMScopeOnEveryRoute(t *testing.T) {
 }
 
 func peerAt(n *scopeNode) *stubForwarder {
-	return &stubForwarder{selfID: "node-a", resolveFn: func(context.Context, string) (string, error) { return n.srv.URL, nil }}
+	return &stubForwarder{selfID: "node-a", transport: n.srv.Client().Transport,
+		resolveFn: func(context.Context, string) (string, error) { return n.srv.URL, nil }}
 }
 
 // mcpTools maps every tool that acts on an existing VM or reads its secrets to
@@ -411,7 +415,7 @@ func mcpCall(t *testing.T, n *scopeNode, as, method, params string) string {
 		if session != "" {
 			req.Header.Set("Mcp-Session-Id", session)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := n.srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -566,7 +570,7 @@ type fetchingForwarder struct {
 func (f *fetchingForwarder) Peers() []string { return []string{"node-b"} }
 
 func (f *fetchingForwarder) FetchPeerVMs(_ context.Context, _, query string) ([]byte, int, error) {
-	resp, err := http.Get(f.host.srv.URL + "/v1/vms?" + query)
+	resp, err := f.host.srv.Client().Get(f.host.srv.URL + "/v1/vms?" + query)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -584,7 +588,7 @@ func TestVMScopeOnPeerCertificates(t *testing.T) {
 		`"acls": [{"action": "allow", "src": ["node-a", "node-c"], "methods": ["*"], "paths": ["/v1/*"]}, `, 1)
 	host := newScopeNode(t, policy, nil)
 	fwd := peerAt(host)
-	fwd.transport = certTransport("node-a")
+	fwd.transport = certTransport{cn: "node-a", base: host.srv.Client().Transport}
 	front := newScopeNode(t, policy, fwd)
 	for prefix, n := range map[string]*scopeNode{"near-": front, "far-": host} {
 		n.addVM(t, prefix+"agent", "someone", true, "agent")
@@ -842,7 +846,10 @@ func TestScopedStreams(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer peer.Close()
-	front := newScopeNode(t, scopePolicy, &fanInForwarder{stubForwarder: stubForwarder{selfID: "node-a"}, peers: map[string]string{"node-b": peer.URL}})
+	front := newScopeNode(t, scopePolicy, &fanInForwarder{
+		stubForwarder: stubForwarder{selfID: "node-a", transport: peer.Client().Transport},
+		peers:         map[string]string{"node-b": peer.URL},
+	})
 	resp, stop := openStream(t, front.srv.URL+"/v1/vms/events", asTagged)
 	if ev := nextEvent(t, sseReader(t, resp.Body)); ev.name != "exited" || !strings.Contains(ev.data, "x1") || strings.Contains(ev.data, "hush") {
 		t.Errorf("peer event = %+v", ev)

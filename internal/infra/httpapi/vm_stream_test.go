@@ -120,7 +120,9 @@ func openStream(t *testing.T, url string, hdr http.Header) (*http.Response, cont
 	for k, v := range hdr {
 		req.Header[k] = v
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// A transport of its own, as parallel tests close the shared one's connections.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -412,7 +414,7 @@ func (f *fanInForwarder) StreamPeerEvents(ctx context.Context, peer, rawQuery st
 	f.mu.Unlock()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.peers[peer]+httpapi.PeerEventsPath(rawQuery), nil)
 	req.Header.Set(httpapi.HeaderForwardedBy, f.selfID)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Transport: f.transport}).Do(req)
 	if err != nil {
 		return nil, err
 	}
