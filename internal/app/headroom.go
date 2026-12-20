@@ -37,8 +37,9 @@ type HeadroomConfig struct {
 	// MinHostMemFreeBytes is the host's MemAvailable that any VM needs to
 	// start; 0 for no check.
 	MinHostMemFreeBytes uint64
-	// MaxKataShmRatio caps the running Kata VMs' declared memory plus the new
-	// VM's at this multiple of /dev/shm's size; 0 for no cap.
+	// MaxKataShmRatio caps the declared memory of the running Kata VMs, the
+	// stopped do-not-reap ones and the new VM at this multiple of /dev/shm's
+	// size; 0 for no cap. Starting a do-not-reap VM is exempt.
 	MaxKataShmRatio float64
 }
 
@@ -94,11 +95,13 @@ func (s *VMService) checkCreateHeadroom(ctx context.Context, vm *domain.VM) erro
 	if s.hostMem == nil || vm.MemoryGiB <= 0 || !domain.IsKataRuntime(vm.Runtime) {
 		return nil
 	}
-	return s.checkShmHeadroom(ctx, vm)
+	return s.checkShmHeadroom(ctx, vm, true)
 }
 
 // checkStartHeadroom refuses to start a VM without enough free host RAM or,
-// for a Kata VM, /dev/shm.
+// for a Kata VM, /dev/shm. MaxKataShmRatio doesn't apply to a do-not-reap VM:
+// its memory was reserved when it was created, so it can always come back,
+// even if other VMs have pushed the declared memory over the cap since.
 func (s *VMService) checkStartHeadroom(ctx context.Context, vm *domain.VM) error {
 	if s.hostMem == nil {
 		return nil
@@ -116,11 +119,12 @@ func (s *VMService) checkStartHeadroom(ctx context.Context, vm *domain.VM) error
 	if !domain.IsKataRuntime(vm.Runtime) {
 		return nil
 	}
-	return s.checkShmHeadroom(ctx, vm)
+	return s.checkShmHeadroom(ctx, vm, !domain.HasTag(vm.Tags, domain.TagDoNotReap))
 }
 
-// checkShmHeadroom checks that /dev/shm can take Kata VM vm.
-func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM) error {
+// checkShmHeadroom checks that /dev/shm can take Kata VM vm, and with
+// capDeclared also that the declared memory stays within MaxKataShmRatio.
+func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM, capDeclared bool) error {
 	shm, err := s.hostMem.Shm(ctx)
 	if err != nil {
 		log.Warn("headroom: read /dev/shm, not checking it", "err", err)
@@ -135,14 +139,14 @@ func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM) error {
 		return fmt.Errorf("%w: /dev/shm has %s available, a Kata VM needs at least %s free",
 			domain.ErrInsufficientCapacity, formatBytes(shm.AvailableBytes), formatBytes(want))
 	}
-	if ratio := s.headroom.MaxKataShmRatio; ratio > 0 && requested > 0 {
-		committed, err := s.runningKataMemory(ctx, vm.ID)
+	if ratio := s.headroom.MaxKataShmRatio; capDeclared && ratio > 0 && requested > 0 {
+		committed, err := s.kataMemory(ctx, vm.ID, true)
 		if err != nil {
 			return fmt.Errorf("headroom: list vms: %w", err)
 		}
 		limit := ratio * float64(shm.TotalBytes)
 		if float64(committed+requested) > limit {
-			return fmt.Errorf("%w: running Kata VMs declare %s and this VM requests %s, over the cap of %s (%.2f x /dev/shm %s)",
+			return fmt.Errorf("%w: running and do-not-reap Kata VMs declare %s and this VM requests %s, over the cap of %s (%.2f x /dev/shm %s)",
 				domain.ErrInsufficientCapacity, formatBytes(committed), formatBytes(requested),
 				formatBytes(uint64(limit)), ratio, formatBytes(shm.TotalBytes))
 		}
@@ -172,9 +176,10 @@ func (s *VMService) lowShm(ctx context.Context) string {
 		formatBytes(shm.AvailableBytes), formatBytes(shm.TotalBytes))
 }
 
-// runningKataMemory sums the declared memory of this node's running Kata VMs
-// other than VM exclude.
-func (s *VMService) runningKataMemory(ctx context.Context, exclude string) (uint64, error) {
+// kataMemory sums the declared memory of this node's running Kata VMs other
+// than VM exclude. With reserved it includes the do-not-reap ones that aren't
+// running, so that no other VM takes their place while they restart.
+func (s *VMService) kataMemory(ctx context.Context, exclude string, reserved bool) (uint64, error) {
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		return 0, err
@@ -182,7 +187,10 @@ func (s *VMService) runningKataMemory(ctx context.Context, exclude string) (uint
 	nid := s.nodeID()
 	var sum uint64
 	for _, v := range vms {
-		if v.ID == exclude || v.State != domain.VMStateRunning || !domain.IsKataRuntime(v.Runtime) || v.MemoryGiB <= 0 {
+		if v.ID == exclude || !domain.IsKataRuntime(v.Runtime) || v.MemoryGiB <= 0 {
+			continue
+		}
+		if v.State != domain.VMStateRunning && !(reserved && domain.HasTag(v.Tags, domain.TagDoNotReap)) {
 			continue
 		}
 		if nid != "" && v.NodeID != "" && v.NodeID != nid {

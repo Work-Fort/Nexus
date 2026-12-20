@@ -339,6 +339,10 @@ var (
 	// RAM or /dev/shm) to start a VM right now; retrying later may succeed.
 	ErrInsufficientCapacity = errors.New("insufficient capacity")
 
+	// ErrShareSubpathNotFound means the host directory of a share's subpath
+	// does not exist. It is an ErrValidation and has the same text.
+	ErrShareSubpathNotFound = fmt.Errorf("%w", ErrValidation)
+
 	// ErrExecFailed means a command could not be run in a VM, as opposed to
 	// one that ran and exited non-zero. The wrapped error says why.
 	ErrExecFailed = errors.New("exec failed")

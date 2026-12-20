@@ -516,7 +516,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := checkSize("root_size", uint64(params.RootSize)); err != nil {
 		return nil, err
 	}
-	if err := s.checkCreateHeadroom(ctx, &domain.VM{Runtime: params.Runtime, MemoryGiB: params.MemoryGiB}); err != nil {
+	if err := s.checkCreateHeadroom(ctx, &domain.VM{Runtime: params.Runtime, MemoryGiB: params.MemoryGiB, Tags: params.Tags}); err != nil {
 		return nil, err
 	}
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner, params, 0)
@@ -3169,7 +3169,7 @@ func checkSubpathOnHost(parent, sub domain.HostShare) error {
 	}
 	target, err := filepath.EvalSymlinks(sub.HostPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("host share %q: directory %q does not exist: %w", sub.Name, sub.HostPath, domain.ErrValidation)
+		return fmt.Errorf("host share %q: directory %q does not exist: %w", sub.Name, sub.HostPath, domain.ErrShareSubpathNotFound)
 	}
 	if err != nil {
 		return fmt.Errorf("host share %q: resolve directory: %w: %w", sub.Name, err, domain.ErrValidation)

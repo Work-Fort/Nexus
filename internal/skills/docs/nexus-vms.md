@@ -134,7 +134,7 @@ nexus vm create worker --image docker.io/library/debian:stable --share accounts/
 ```
 
 This mounts `/srv/accounts/team-a` at `/run/accounts/team-a`. The directory must exist, also at every start; Nexus never
-creates it.
+creates it. If it is missing, the API answers 400 with `"code": "share_subpath_not_found"`.
 
 Change the shares of a stopped VM; the next start uses them, and the root filesystem stays:
 
@@ -191,8 +191,12 @@ The VM gets the address in `NEXUS_DEVICE_<KIND>`, here `NEXUS_DEVICE_ADB`. The l
 - `GET /health` returns `{"version", "status", "checks"}`: HTTP 200 when healthy, 218 when degraded, 503 when
   unhealthy.
 - The `shm-space` check watches `/dev/shm`, which holds the memory of Kata VMs. If it fills up, running Kata VMs crash.
-- Creating or starting a VM without enough `/dev/shm` or host memory is refused with 503. Stop VMs or ask for less
-  memory; don't retry in a loop.
+- Creating or starting a VM without enough `/dev/shm` or host memory is refused with 503 and
+  `"code": "insufficient_capacity"`; other 503s don't have that code. Stop VMs or ask for less memory; don't retry in a
+  loop.
+- If the operator sets `max-kata-shm-ratio`, the declared memory of Kata VMs tagged `do-not-reap` stays reserved while
+  they are stopped, so other VMs can't take it. An existing `do-not-reap` VM can start even when the ratio is exceeded,
+  as long as `/dev/shm` and host memory have enough free. Creating a new one must fit within the ratio.
 - `GET /metrics` is served when the scheduler runs too. It has `nexus_shm_bytes_available`,
   `nexus_vm_allocated_memory_bytes`, `nexus_vm_health` and `nexus_vm_restarts_total`, among others.
 

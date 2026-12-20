@@ -212,13 +212,20 @@ half the host's RAM by default. Once `/dev/shm` is full, every running Kata VM
 faults (`kvm run failed Bad address`) even while the host still has free RAM.
 Nexus checks for headroom before it creates or starts a VM and answers
 `503 Service Unavailable`, with the requested and available sizes, when there
-isn't enough:
+isn't enough. The response has `"code": "insufficient_capacity"`, which other 503s
+don't, so a client knows to wait for capacity:
 
 | Key | Default | Refuses |
 |-----|---------|---------|
 | `min-shm-free` | `auto` = min(2Gi, 10% of `/dev/shm`) | creating (with `memory_gib`) or starting a Kata VM while `/dev/shm` has less free |
 | `min-host-mem-free` | `2Gi` | starting any VM while the host's `MemAvailable` is lower |
-| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose `memory_gib`, added to the running Kata VMs', exceeds this multiple of `/dev/shm` |
+| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose `memory_gib`, added to that of the running and the `do-not-reap` Kata VMs, exceeds this multiple of `/dev/shm` |
+
+`max-kata-shm-ratio` reserves the memory of Kata VMs tagged `do-not-reap`: it
+counts them even while they are stopped, so other VMs can't take their place
+during a restart or an image update. Starting an existing `do-not-reap` VM is
+exempt from the ratio, also when other VMs have already exceeded it; the other
+checks still apply. Creating a new one is not exempt.
 
 A Kata VM whose `memory_gib` is larger than `/dev/shm` is always refused. `0`
 turns a check off. The `shm-space` health check is degraded when `/dev/shm`'s
@@ -417,6 +424,8 @@ the configuration.
 - The directory must exist, and symlinks must not lead out of the share. Nexus
   checks this when it creates, changes or starts the VM, and never creates the
   directory. The daemon's user must be able to look it up.
+- If the directory does not exist, the API answers 400 with
+  `"code": "share_subpath_not_found"`.
 - It is a bind mount, so a running VM sees changes to the files in the directory
   at once.
 - A VM with a share that the configuration no longer permits, such as a subpath
