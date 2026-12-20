@@ -1,0 +1,173 @@
+---
+name: nexus-vms
+description: Create, run, stop, check and back up Nexus VMs, with drives, host shares, isolated networks, devices, health and metrics.
+---
+
+# VMs
+
+VM arguments take a name or an ID. Add `--json` to commands that print data. See the `nexus-cli` skill for connecting.
+
+## Lifecycle
+
+```sh
+nexus vm create web --image docker.io/library/nginx:alpine --cores 2 --memory 4 --tag team-a
+nexus vm start web                          # create does not start the VM
+nexus vm list --tag team-a
+nexus vm get web                            # state, address, health, last exit
+nexus vm exec web -- nginx -t               # exits with the command's exit code
+nexus vm logs web --tail 100 --follow
+nexus console web                           # interactive shell; leave with ~. on a new line
+nexus vm stop web
+nexus vm delete web
+```
+
+- `--memory` is in GiB. `--runtime` picks the runtime handler, for example `io.containerd.kata.v2` for a microVM.
+- For short-lived VMs use `--idle-timeout 30m`, `--max-duration 2h` and `--stopped-ttl 10m`.
+  `nexus vm heartbeat web` resets the idle timer.
+- `nexus vm env web KEY=VALUE` sets variables for the next start. Values on the command line are visible to other
+  processes, so deliver secrets as files on a drive instead.
+- `--runs-as NAME` names the identity inside the VM, which then can't stop, change or delete it.
+
+### Change an existing VM
+
+```sh
+nexus vm stop web
+nexus vm update-image web docker.io/library/nginx:stable   # the VM must be stopped
+nexus vm update-resources web --cores 4 --memory 8         # the VM must be stopped; 0 removes a limit
+nexus vm start web
+```
+
+## Stopping
+
+A stop sends the stop signal, then kills the VM when its grace period ends: `--grace`, else the VM's own setting, else
+10 seconds.
+
+```sh
+nexus vm stop-grace web 5m                  # the VM's own setting, at most 1h; 0s restores the default
+nexus vm stop web --grace 30m               # this stop only; waits until the VM has stopped
+nexus vm stop web --grace 30m --async       # return at once; the VM shows as "draining"
+nexus vm stop web --grace 1s                # shorten a stop that is already under way
+nexus vm stop web --force                   # kill at once: no stop signal, no grace period
+```
+
+- A later `--grace` can shorten the remaining time, never extend it.
+- Use `--force` for a guest that no longer responds. It also cuts short a drain in progress, and can't be combined with
+  `--grace`. Prefer a normal stop otherwise: the guest gets no chance to shut down cleanly.
+- A stop can't be cancelled. While draining, start and updates are refused with 409.
+- A VM stopped with `--async` stays stopped, whatever its restart policy, until it is started explicitly.
+
+## Restarts and health checks
+
+```sh
+nexus vm restart-policy web always backoff --max-tries 5   # none|on-boot|always, immediate|backoff|fixed
+nexus vm health-check web --http 8080/livez --interval 30s
+nexus vm health-check db --cmd pg_isready --cmd=-q
+nexus vm health-check web --off
+```
+
+- `restart-policy` applies when the main process exits. `--max-tries 0` removes the limit.
+- A health check restarts a VM that keeps failing, up to `--max-restarts` times, then gives up and leaves it running.
+  `nexus vm get` shows this. Each call replaces the whole check.
+
+## Backups and snapshots
+
+```sh
+nexus vm export web --output web.tar.zst
+nexus vm import web.tar.zst
+```
+
+Snapshots have no CLI command. Use the HTTP API (or the MCP tools `snapshot_create`, `snapshot_list`,
+`snapshot_restore`, `snapshot_clone` and `snapshot_delete`). The VM must be stopped to take one.
+
+| Method and path | |
+|---|---|
+| `POST /v1/vms/{id}/snapshots` | take a snapshot: `{"name": "before-upgrade"}` |
+| `GET /v1/vms/{id}/snapshots` | list them |
+| `POST /v1/vms/{id}/snapshots/{snap}/restore` | put the VM back to the snapshot |
+| `POST /v1/vms/{id}/snapshots/{snap}/clone` | new VM from it: `{"name": "web-copy"}` |
+| `DELETE /v1/vms/{id}/snapshots/{snap}` | delete it |
+
+## Drives
+
+Drives keep data apart from a VM's root filesystem. Attach and detach them while that VM is stopped:
+
+```sh
+nexus drive create data --size 10G --mount-path /data
+nexus drive attach data --vm web
+nexus drive attach data --vm reader --read-only   # any number of readers, at most one writer
+nexus drive detach data --vm web                  # --vm is needed with several attachments
+nexus drive clone data data-copy                  # copy-on-write
+```
+
+Cloning a drive that a running VM can write needs `--allow-live`, and the copy is only crash-consistent.
+
+## Host shares
+
+The operator lists host directories in the daemon's configuration; a VM can attach only those, by name:
+
+```yaml
+host_shares:
+  - name: models
+    host_path: /srv/models
+    container_path: /models
+    read_only: true        # the default
+    auto_attach: false     # true: every new VM gets it
+```
+
+```sh
+nexus vm create trainer --image docker.io/library/debian:stable --share models
+```
+
+## Networks
+
+```sh
+nexus network create ci --cidr 10.90.0.0/24 --isolation sandbox
+nexus vm create job-1 --image docker.io/library/debian:stable --network ci
+nexus network policy ci --isolation strict
+nexus network list
+```
+
+| Isolation | Effect |
+|---|---|
+| `none` | no restrictions on forwarding |
+| `vpc` (default) | separate from other Nexus networks; internet access and firewall rules allowed |
+| `strict` | only traffic inside the network and what firewall rules allow; no host, host DNS or internet |
+| `sandbox` | public internet plus host DNS and DHCP; no host services, VPN or private address ranges. For untrusted code |
+
+`--rules` takes a JSON array of firewall rules. `nexus network vpn-status` shows the VPN provider.
+
+## Devices
+
+Devices of the node itself are mapped by an operator and attached to a VM:
+
+```sh
+nexus device create kvm --host-path /dev/kvm --container-path /dev/kvm --permissions rw
+nexus device attach DEVICE_ID --vm web
+nexus device detach DEVICE_ID
+```
+
+**Remote devices** are attached to a client machine, such as an Android phone, and reach Nexus through a tunnel. They
+have no CLI command. Ask for one when creating the VM with `POST /v1/vms`:
+
+```json
+{"name": "android-test", "image": "registry.example.com/android:1", "remote_devices": [{"kind": "adb"}]}
+```
+
+The VM gets the address in `NEXUS_DEVICE_<KIND>`, here `NEXUS_DEVICE_ADB`. The lease ends with the VM or the tunnel.
+404 means no such device is connected, 409 that all are leased. `GET /v1/remote-devices` lists them;
+`POST` and `DELETE /v1/remote-devices/{id}/lease` manage standalone leases.
+
+## Health and metrics of the VM service
+
+- `GET /health` returns `{"version", "status", "checks"}`: HTTP 200 when healthy, 218 when degraded, 503 when
+  unhealthy.
+- The `shm-space` check watches `/dev/shm`, which holds the memory of Kata VMs. If it fills up, running Kata VMs crash.
+- Creating or starting a VM without enough `/dev/shm` or host memory is refused with 503. Stop VMs or ask for less
+  memory; don't retry in a loop.
+- `GET /metrics` is served when the scheduler runs too. It has `nexus_shm_bytes_available`,
+  `nexus_vm_allocated_memory_bytes`, `nexus_vm_health` and `nexus_vm_restarts_total`, among others.
+
+## When a request is refused
+
+- 403: the policy doesn't grant your identity this action on this VM. See `nexus-jobs` for policies.
+- 409: the VM is in the wrong state, usually running or draining. Check `nexus vm get` first.

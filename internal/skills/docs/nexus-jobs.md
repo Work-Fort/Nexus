@@ -1,0 +1,142 @@
+---
+name: nexus-jobs
+description: Queue and follow Nexus scheduler jobs and builds, fetch artifacts, use leases, control nodes, and manage the authorization policy.
+---
+
+# Jobs, nodes and policy
+
+These commands need a daemon with the scheduler on (`scheduler.enabled: true`). See the `nexus-cli` skill for choosing
+the daemon with `--url`, `--machine` or `-l`.
+
+## Builds
+
+The operator defines build profiles. A job picks a profile, a repository, a ref and parameters:
+
+```sh
+nexus format                                # the daemon's profiles, their parameters and limits
+nexus build rust-release main --repo tool-a --param package=cli --owner my-agent
+nexus wait --job JOB_ID --seconds 600       # until done, failed or cancelled; prints JSON
+nexus status JOB_ID                         # steps, commit, artifacts, or why it waits
+nexus logs JOB_ID --tail 100                # latest step; add a step's name or number for another
+nexus artifacts JOB_ID                      # names, sizes and sha256
+nexus artifacts JOB_ID --out ./dist         # download, each checked against its sha256
+```
+
+- `--repo` is a name from the profile; `--url` is a repository URL that the profile's patterns allow. For
+  `nexus build`, `--url` is therefore never the daemon's address: use `--machine`, `-l` or `NEXUS_SCHEDULER__URL`.
+- `--after JOB_ID` waits for another job. `--place` picks the machine with the most room.
+- The owner defaults to `$USER`. Give `--owner` your identity if your permissions are limited to your own jobs.
+- Logs and files need `outputs.serve` on the daemon, artifacts `builds.serve_artifacts`; otherwise they answer 403.
+
+## Jobs from a document
+
+```sh
+nexus format --tools                        # tools a job may run, and their flags
+nexus validate job.json
+nexus add --dry-run job.json                # check, and say where it would land; stores nothing
+nexus add job.json                          # "-" reads standard input
+```
+
+```json
+{"id": "bench-1", "owner": "my-agent", "labels": {"team": "perf"},
+ "steps": [{"tool": "my_tool", "args": ["--quick"]}]}
+```
+
+## Follow and control the queue
+
+```sh
+nexus status                                # the queue, and what runs
+nexus list --state running,pending --json
+nexus list --owner my-agent --label team=perf
+nexus order                                 # pending jobs in run order
+nexus files JOB_ID                          # the job's results directory
+nexus cancel JOB_ID
+nexus requeue JOB_ID                        # a failed or cancelled job again, as a new attempt
+nexus reprioritize JOB_ID 10                # -100 to 100, higher first
+nexus move JOB_ID top                       # within its priority
+nexus pause-job JOB_ID --now                # builds can only be paused with --now
+nexus resume-job JOB_ID
+```
+
+`nexus pause`, `nexus resume` and `nexus unhalt` act on the whole queue. Wait with `nexus wait`, not with a loop over
+`nexus status`.
+
+## Leases and reservations
+
+- **Reservation:** keeps the main lane of a machine for one owner. Running jobs aren't touched.
+
+  ```sh
+  nexus reserve --owner my-agent --minutes 60 --note "benchmark run"
+  nexus reserve                             # show it
+  nexus reserve --cancel
+  ```
+
+- **Worker lease:** a job that spans two machines leases the other machine's main lane. The daemon asks for it, renews
+  it and releases it. `nexus status JOB_ID` shows the peer and the lease's state. Don't call `/v1/worker/leases`
+  yourself: it answers only to configured peers.
+- **Remote device lease:** see `nexus-vms`.
+
+## Nodes
+
+Node commands act on the daemon you are connected to; pick another with `--machine` or `-l`.
+
+```sh
+nexus node status                           # cordon, taints, consensus, away mode
+nexus node telemetry                        # memory, swap, load, disks
+nexus node logs --source daemon --lines 200
+nexus node cordon                           # no new workloads; running ones continue
+nexus node uncordon
+nexus node drain                            # cordon, and report what would be evicted or waited for
+nexus node drain --evict --to node-b        # also migrate containers and evict preemptible jobs now
+nexus node taint dedicated=gpu:NoSchedule   # replaces all taints
+nexus node taint                            # clears them, except for "ephemeral"
+nexus node away                             # lend an idle desktop's memory to preemptible jobs
+nexus node back                             # take it back; evicts the borrowed jobs
+```
+
+- Taint effects are `NoSchedule`, `PreferNoSchedule` and `NoExecute`.
+- `nexus node taint` sets the complete list, so read the current one with `nexus node status --json` first.
+- After maintenance, undo a drain with `nexus node uncordon`.
+
+## Authorization policy
+
+The policy is a HuJSON document (JSON with comments and trailing commas). Its `nexus` rules grant capabilities such as
+`vm:launch`, `vm:exec`, `build:submit` and `node:admin` to principals:
+
+```json
+{
+  "groups": {"builders": ["my-agent"]},
+  "nexus": [
+    {"principals": ["group:builders"], "capabilities": ["build:submit"],
+     "job_scope": {"build_profiles": ["rust-release"]}}
+  ]
+}
+```
+
+Check a policy offline, with expectations if you have them:
+
+```sh
+nexus policy check permissions.hujson
+nexus policy check permissions.hujson tests.hujson
+```
+
+```json
+{"tests": [{"username": "my-agent", "capability": "build:submit", "expect": "allow"}]}
+```
+
+The daemon keeps numbered, immutable revisions in its database. A new one applies at once, on every node when
+consensus is on:
+
+```sh
+nexus admin policy get                      # add --raw for only the document
+nexus admin policy history
+nexus admin policy show 3 --raw
+nexus admin policy set permissions.hujson --dry-run
+nexus admin policy set permissions.hujson --comment "add builders" --expected-revision 3
+nexus admin policy rollback 2 --comment "undo builders"
+```
+
+- Always give `--expected-revision`: the write fails with 409 if someone else changed the policy meanwhile. Use 0 when
+  no policy is stored yet.
+- A rollback stores the old document as a new revision; history isn't rewritten.
+- These commands need an administrator's identity. A policy that doesn't validate is refused, and the active one stays.

@@ -24,6 +24,16 @@ service's keys at the top level (environment: `NEXUS_` plus the key, such as
 `nexus daemon --help` for the VM service's flags. One user unit,
 `dist/nexus.service`, runs the daemon.
 
+### Guides for agents
+
+The binary has short usage guides built in, for agents and people. They need no
+daemon or configuration:
+
+```bash
+nexus skills list              # name and description, tab-separated; --json for JSON
+nexus skills show nexus-vms    # print one as Markdown
+```
+
 ## Scheduler
 
 The scheduler is a job queue and multi-machine scheduler with memory claims,
