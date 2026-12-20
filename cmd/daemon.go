@@ -744,7 +744,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("min-host-mem-free", config.DefaultMinHostMemFree,
 		"Available host RAM a VM needs to start (0 disables)")
 	cmd.Flags().Float64("max-kata-shm-ratio", 0,
-		"Cap running Kata VMs' declared memory at this multiple of /dev/shm's size (0 disables)")
+		"Cap running and do-not-reap Kata VMs' declared memory at this multiple of /dev/shm's size (0 disables)")
 	cmd.Flags().Bool("network-auto-migrate", true, "Auto-rebuild network namespaces when CNI config changes")
 	cmd.Flags().Bool("vm-detach-on-shutdown", true, "Keep running VMs detached across daemon shutdown/restart and reconnect on boot")
 	cmd.Flags().String("ui-dir", "", "Serve UI from disk (dev mode)")

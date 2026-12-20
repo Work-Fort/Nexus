@@ -619,6 +619,26 @@ func templateToResponse(t *domain.Template) templateResponse {
 	}
 }
 
+// Values of codedError.Code. They are part of the API.
+const (
+	codeInsufficientCapacity = "insufficient_capacity"
+	codeShareSubpathNotFound = "share_subpath_not_found"
+)
+
+// codedError is huma's problem response with a fixed code, for errors that
+// clients have to tell apart from others with the same status.
+type codedError struct {
+	huma.ErrorModel
+	Code string `json:"code,omitempty" doc:"Machine-readable reason for the error"`
+}
+
+func newCodedError(status int, code, detail string) huma.StatusError {
+	return &codedError{
+		ErrorModel: huma.ErrorModel{Status: status, Title: http.StatusText(status), Detail: detail},
+		Code:       code,
+	}
+}
+
 func mapDomainError(err error) error {
 	var denied *domain.RemoteDeviceDeniedError
 	switch {
@@ -640,11 +660,15 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrDeviceAttached):
 		return huma.NewError(http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrShareSubpathNotFound): // also an ErrValidation
+		return newCodedError(http.StatusBadRequest, codeShareSubpathNotFound, err.Error())
 	case errors.Is(err, domain.ErrValidation):
 		return huma.NewError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrForbidden):
 		return huma.NewError(http.StatusForbidden, err.Error())
-	case errors.Is(err, domain.ErrUnavailable), errors.Is(err, domain.ErrInsufficientCapacity):
+	case errors.Is(err, domain.ErrInsufficientCapacity):
+		return newCodedError(http.StatusServiceUnavailable, codeInsufficientCapacity, err.Error())
+	case errors.Is(err, domain.ErrUnavailable):
 		return huma.NewError(http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, domain.ErrExecFailed):
 		log.Error("exec failed", "err", err)

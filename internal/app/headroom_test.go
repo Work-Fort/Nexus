@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -168,4 +169,123 @@ func TestNilHostMemoryProbe(t *testing.T) {
 	if err := svc.StartVM(ctx, "box"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// newRatioSvc returns a service with /dev/shm of 32 GiB and a ratio of 1.
+func newRatioSvc(t *testing.T) (*app.VMService, *memProbe) {
+	t.Helper()
+	p := roomyProbe()
+	cfg := app.DefaultHeadroomConfig()
+	cfg.MaxKataShmRatio = 1
+	svc, _ := newHeadroomSvc(p, cfg)
+	return svc, p
+}
+
+func createKata(svc *app.VMService, name string, memGiB int, tags ...string) error {
+	_, err := svc.CreateVM(context.Background(), domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryGiB: memGiB, Tags: tags})
+	return err
+}
+
+func wantNoErr(t *testing.T, what string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func wantNoCapacity(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, domain.ErrInsufficientCapacity) {
+		t.Fatalf("%s = %v, want ErrInsufficientCapacity", what, err)
+	}
+}
+
+func TestDoNotReapKataMemoryIsReserved(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newRatioSvc(t)
+	wantNoErr(t, "create waiting", createKata(svc, "waiting", 16))
+	wantNoErr(t, "create small", createKata(svc, "small", 8))
+	wantNoErr(t, "create keep", createKata(svc, "keep", 20, domain.TagDoNotReap))
+
+	// Reserved before its first start, while running, and once stopped.
+	check := func(state string) {
+		t.Helper()
+		wantNoCapacity(t, state+": create ephemeral", createKata(svc, "eph", 16))
+		wantNoCapacity(t, state+": start ephemeral", svc.StartVM(ctx, "waiting"))
+	}
+	check("created")
+	wantNoErr(t, "start keep", svc.StartVM(ctx, "keep"))
+	check("running")
+	wantNoErr(t, "stop keep", svc.StopVM(ctx, "keep"))
+	check("stopped")
+
+	// The health check's figure has only what is running.
+	if got, err := svc.RunningKataMemory(ctx); err != nil || got != 0 {
+		t.Fatalf("RunningKataMemory = %d, %v; want 0", got, err)
+	}
+	// What the reservation leaves can be used, and keep still fits.
+	wantNoErr(t, "start small", svc.StartVM(ctx, "small"))
+	wantNoErr(t, "restart keep", svc.StartVM(ctx, "keep"))
+}
+
+func TestDoNotReapKataStartIgnoresRatio(t *testing.T) {
+	ctx := context.Background()
+	svc, p := newRatioSvc(t)
+	// Fill the cap with ephemeral VMs, then have one more VM become
+	// persistent, so that the declared memory is over the cap.
+	wantNoErr(t, "create keep", createKata(svc, "keep", 16))
+	wantNoErr(t, "create eph", createKata(svc, "eph", 32))
+	wantNoErr(t, "start eph", svc.StartVM(ctx, "eph"))
+	wantNoCapacity(t, "start keep untagged", svc.StartVM(ctx, "keep"))
+	if _, err := svc.SetTags(ctx, "keep", []string{domain.TagDoNotReap}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.shm.AvailableBytes = gib
+	wantNoCapacity(t, "start keep with /dev/shm low", svc.StartVM(ctx, "keep"))
+	p.shm.AvailableBytes = shmSize
+	p.mem.MemAvailableBytes = gib
+	wantNoCapacity(t, "start keep with host RAM low", svc.StartVM(ctx, "keep"))
+	p.mem.MemAvailableBytes = 48 * gib
+	p.shm = domain.ShmInfo{TotalBytes: 8 * gib, AvailableBytes: 8 * gib}
+	wantNoCapacity(t, "start keep bigger than /dev/shm", svc.StartVM(ctx, "keep"))
+	p.shm = domain.ShmInfo{TotalBytes: shmSize, AvailableBytes: shmSize}
+
+	for range 2 {
+		wantNoErr(t, "start keep", svc.StartVM(ctx, "keep"))
+		wantNoErr(t, "stop keep", svc.StopVM(ctx, "keep"))
+	}
+}
+
+func TestCreateDoNotReapKataRespectsRatio(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newRatioSvc(t)
+	wantNoErr(t, "create eph", createKata(svc, "eph", 8))
+	wantNoErr(t, "start eph", svc.StartVM(ctx, "eph"))
+	wantNoErr(t, "create keep", createKata(svc, "keep", 16, domain.TagDoNotReap))
+	// 8 GiB running + 16 GiB reserved leave 8 GiB.
+	wantNoCapacity(t, "create second", createKata(svc, "second", 9, domain.TagDoNotReap))
+	wantNoErr(t, "create second", createKata(svc, "second", 8, domain.TagDoNotReap))
+	wantNoCapacity(t, "create third", createKata(svc, "third", 1, domain.TagDoNotReap))
+}
+
+// A crash restart follows the same rules when the ratio is turned on while
+// the declared memory is already over it.
+func TestCrashRestartDoNotReapIgnoresRatio(t *testing.T) {
+	e := newCrashEnv(t)
+	run := func(name string, memGiB int, tags ...string) string {
+		return e.run(domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryGiB: memGiB, Tags: tags,
+			RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: domain.RestartStrategyFixed})
+	}
+	run("big", 32)
+	keep := run("keep", 16, domain.TagDoNotReap)
+	eph := run("eph", 16)
+	cfg := app.DefaultHeadroomConfig()
+	cfg.MaxKataShmRatio = 1
+	app.WithHostMemory(roomyProbe(), cfg)(e.svc)
+
+	e.crash(keep)
+	e.wantRestartAfter(keep, 5*time.Second)
+	e.crash(eph)
+	e.wantNoRestart(eph)
 }
