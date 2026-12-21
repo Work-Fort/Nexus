@@ -3259,6 +3259,12 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
 - `mount_command` (default none): an argv, run once with no shell and a 60 second limit when the
   cold volume is not mounted, after which the volume is looked at again. It runs as the daemon's own
   user: `sudo` is refused. Without it nothing is ever mounted.
+- `stall_min` (default 10) and `min_mib_s` (default 10): a local copy or check of a unit (the copy
+  to or from cold storage on this machine, and the read-back of the copy for its sums) that reads
+  nothing for `stall_min` minutes, or runs longer than the unit's bytes at `min_mib_s` MiB/s (at
+  least 30 minutes), is killed; its temporary files are dropped, the move is recorded as skipped
+  with the reason, and a retire goes on to the next unit. Copies and checks run at `nice 19` and
+  best-effort IO priority 7, so other IO on the disk slows them but never starves them.
 
 - **A unit** is what moves. A file directly under a root is a unit. Inside a top-level directory
   each sub-directory is a unit (a variant) and each loose file is a unit; a top-level directory
@@ -3284,6 +3290,15 @@ root, and to the steps whose `disk` names the fast root's volume. Two more keys:
   seconds are those of reading the sums); if different, the unit stays. If not enough can be
   freed the step fails with `disk_low` as before, and the detail says what was retired, how many
   units jobs need, and what was not moved and why.
+  After a unit is skipped, the next one is the least recently used unit whose size alone closes the
+  remaining gap, and plain least-recently-used order only when none does. A retire takes the move
+  lock one unit at a time, so a stage waits for at most the unit under way, and a stage whose models
+  are all on the fast disk does not wait at all. When the fast volume reaches the target while a
+  unit is copied or checked (something else freed space), that move stops, its temporary files are
+  dropped and the retire ends satisfied. A job's `run.staging` shows the phase (`step`: `copying`,
+  `verifying`, `placing`) with `done_bytes` of `total_bytes` for that phase (a copy counts only the
+  files cold storage lacks), and each unit logs a line when it starts (free, needed, target) and
+  when it ends (the seconds of each phase).
 - **Cold storage that is absent.** A removable disk that is mounted by hand may be away. When the
   cold volume is not mounted (and `mount_command` is unset, or ran once and did not help), a step
   that needs room and a job that needs a model from cold storage fail with `disk_unavailable` and a
