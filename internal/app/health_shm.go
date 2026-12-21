@@ -101,7 +101,7 @@ func (c *ShmSpaceCheck) Check(ctx context.Context) CheckResult {
 }
 
 // RunningKataMemory returns the declared memory in bytes of this node's
-// running Kata VMs. It leaves out the memory reserved for stopped do-not-reap
+// running Kata VMs. It leaves out the memory reserved for stopped reserve-memory
 // VMs, which take up no /dev/shm.
 func (s *VMService) RunningKataMemory(ctx context.Context) (uint64, error) {
 	return s.kataMemory(ctx, "", false)

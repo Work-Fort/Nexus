@@ -194,8 +194,9 @@ The VM gets the address in `NEXUS_DEVICE_<KIND>`, here `NEXUS_DEVICE_ADB`. The l
 - Creating or starting a VM without enough `/dev/shm` or host memory is refused with 503 and
   `"code": "insufficient_capacity"`; other 503s don't have that code. Stop VMs or ask for less memory; don't retry in a
   loop.
-- If the operator sets `max-kata-shm-ratio`, the declared memory of Kata VMs tagged `do-not-reap` stays reserved while
-  they are stopped, so other VMs can't take it. An existing `do-not-reap` VM can start even when the ratio is exceeded,
+- If the operator sets `max-kata-shm-ratio`, the declared memory of Kata VMs tagged `reserve-memory` stays reserved while
+  they are stopped, so other VMs can't take it. `do-not-reap` alone only exempts a VM from the reaper and reserves
+  nothing. An existing `reserve-memory` VM can start even when the ratio is exceeded,
   as long as `/dev/shm` and host memory have enough free. Creating a new one must fit within the ratio.
 - `GET /metrics` is served when the scheduler runs too. It has `nexus_shm_bytes_available`,
   `nexus_vm_allocated_memory_bytes`, `nexus_vm_health` and `nexus_vm_restarts_total`, among others.

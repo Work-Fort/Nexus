@@ -140,6 +140,7 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 	if persistent {
 		usage.persistentVMs, usage.persistentCores, usage.persistentMemGiB = 1, params.Cores, params.MemoryGiB
 	}
+	reserve := domain.HasTag(params.Tags, domain.TagReserveMemory)
 	var limits auth.NexusPolicyLimits
 	var admit func() error
 	if pe != nil {
@@ -148,6 +149,9 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 			var err error
 			if limits, err = s.enforceVMPolicyQuotas(ctx, pe, p, params); err != nil {
 				return err
+			}
+			if reserve && !limits.AllowDoNotReap {
+				return fmt.Errorf("policy does not allow tag %q for %q: %w", domain.TagReserveMemory, p.Subject, domain.ErrForbidden)
 			}
 			if persistent {
 				return s.enforcePersistentPolicy(ctx, limits, p.Subject, "", params.Cores, params.MemoryGiB)

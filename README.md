@@ -223,11 +223,14 @@ don't, so a client knows to wait for capacity:
 |-----|---------|---------|
 | `min-shm-free` | `auto` = min(2Gi, 10% of `/dev/shm`) | creating (with `memory_gib`) or starting a Kata VM while `/dev/shm` has less free |
 | `min-host-mem-free` | `2Gi` | starting any VM while the host's `MemAvailable` is lower |
-| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose `memory_gib`, added to that of the running and the `do-not-reap` Kata VMs, exceeds this multiple of `/dev/shm` |
+| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose `memory_gib`, added to that of the running and the `reserve-memory` Kata VMs, exceeds this multiple of `/dev/shm` |
 
-`max-kata-shm-ratio` reserves the memory of Kata VMs tagged `do-not-reap`: it
+`max-kata-shm-ratio` reserves the memory of Kata VMs tagged `reserve-memory`: it
 counts them even while they are stopped, so other VMs can't take their place
-during a restart or an image update. Starting an existing `do-not-reap` VM is
+during a restart or an image update. `do-not-reap` only keeps the reaper away
+and reserves nothing; add `reserve-memory` as well where you need both (a
+change from earlier releases, where `do-not-reap` reserved). A policy needs
+`allow_do_not_reap` for a principal to set `reserve-memory`. Starting an existing `reserve-memory` VM is
 exempt from the ratio, also when other VMs have already exceeded it; the other
 checks still apply. Creating a new one is not exempt.
 
