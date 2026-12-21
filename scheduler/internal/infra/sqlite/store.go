@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -118,6 +119,26 @@ func nanos(t *time.Time) any {
 	return t.UnixNano()
 }
 
+// corruptSpecError says a stored job spec is not decodable JSON.
+type corruptSpecError struct {
+	id  string
+	err error
+}
+
+func (e *corruptSpecError) Error() string { return fmt.Sprintf("stored spec of %s: %v", e.id, e.err) }
+func (e *corruptSpecError) Unwrap() error { return e.err }
+
+// skippable reports whether err only says a stored spec is unreadable; the row is logged and
+// left out of listings so that one bad row does not hide the others.
+func skippable(err error) bool {
+	var c *corruptSpecError
+	if errors.As(err, &c) {
+		slog.Error("skipping job with an unreadable stored spec", "job", c.id, "err", c.err)
+		return true
+	}
+	return false
+}
+
 type scanner interface{ Scan(dest ...any) error }
 
 func scanJob(row scanner) (*domain.Job, error) {
@@ -139,7 +160,10 @@ func scanJob(row scanner) (*domain.Job, error) {
 		j.FinishedAt = &t
 	}
 	if err := json.Unmarshal([]byte(spec), &j.Spec); err != nil {
-		return nil, fmt.Errorf("stored spec of %s: %w", j.ID, err)
+		// The spec cannot be decoded at all (corrupt JSON). Hand back the job with only its id
+		// so it can still be shown and cancelled; callers that list jobs skip it.
+		j.Spec = domain.JobSpec{ID: j.ID}
+		return &j, &corruptSpecError{id: j.ID, err: err}
 	}
 	if err := json.Unmarshal([]byte(run), &j.Run); err != nil {
 		return nil, fmt.Errorf("stored run record of %s: %w", j.ID, err)
@@ -195,6 +219,9 @@ func (s *Store) CreateJob(ctx context.Context, j *domain.Job) error {
 
 func (s *Store) GetJob(ctx context.Context, id string) (*domain.Job, error) {
 	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE id = ?", id))
+	if j != nil && skippable(err) {
+		return j, nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("get job %s: %w", id, domain.ErrNotFound)
 	}
@@ -255,6 +282,9 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 	out := []*domain.Job{}
 	for rows.Next() {
 		j, err := scanJob(rows)
+		if skippable(err) {
+			continue
+		}
 		if err != nil {
 			return nil, 0, fmt.Errorf("list jobs: %w", err)
 		}
@@ -300,15 +330,26 @@ func (s *Store) SetPriority(ctx context.Context, id string, priority int) error 
 }
 
 func (s *Store) NextPending(ctx context.Context, lane, installedKey string) (*domain.Job, error) {
-	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ? ORDER BY "+queueOrder+" LIMIT 1",
-		int(domain.JobPending), lane, installedKey))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
-	}
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ? ORDER BY "+queueOrder,
+		int(domain.JobPending), lane, installedKey)
 	if err != nil {
 		return nil, fmt.Errorf("next pending job: %w", err)
 	}
-	return j, nil
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if skippable(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("next pending job: %w", err)
+		}
+		return j, nil
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("next pending job: %w", err)
+	}
+	return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
 }
 
 func (s *Store) CountJobs(ctx context.Context) (map[domain.JobState]int, error) {
@@ -428,6 +469,9 @@ func (s *Store) ListPlacedBy(ctx context.Context, head string) ([]*domain.Job, e
 	out := []*domain.Job{}
 	for rows.Next() {
 		j, err := scanJob(rows)
+		if skippable(err) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("placed jobs: %w", err)
 		}
@@ -445,6 +489,9 @@ func (s *Store) PendingInOrder(ctx context.Context, lane, installedKey string) (
 	out := []*domain.Job{}
 	for rows.Next() {
 		j, err := scanJob(rows)
+		if skippable(err) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("pending jobs: %w", err)
 		}

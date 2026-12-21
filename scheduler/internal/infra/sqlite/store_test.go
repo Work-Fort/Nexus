@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
+	_ "modernc.org/sqlite"
 )
 
 func newTestStore(t *testing.T) domain.Store {
@@ -286,5 +288,50 @@ func TestLanesAreStoredAndSeparate(t *testing.T) {
 	}
 	if got, _, _ := s.ListJobs(ctx, domain.JobFilter{Lane: domain.LaneBackground, Limit: 10}); len(got) != 1 {
 		t.Errorf("the old row is not in the background lane: %d", len(got))
+	}
+}
+
+// A stored job whose server block no longer passes today's policy (a forbidden flag) or whose
+// spec is corrupt must not break reads: it is listed, shown and cancellable, and the queue
+// behind it keeps moving.
+func TestStoredInvalidAndCorruptSpecsStayReadable(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "n.db")
+	s, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	bad := domain.ServerSpec{Engine: "e", ImageTag: "t", Flags: map[string]domain.FlagEdit{"--host": {Value: "0.0.0.0"}, "--rpc": {Value: "a:1,b:2"}}}
+	add(t, s, "bad", 0, bad)
+	add(t, s, "corrupt", 0, baseline)
+	add(t, s, "ok", 0, baseline)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(ctx, "UPDATE jobs SET spec = '{not json' WHERE id = 'corrupt'"); err != nil {
+		t.Fatal(err)
+	}
+	jobs, total, err := s.ListJobs(ctx, domain.JobFilter{})
+	if err != nil || total != 3 || len(jobs) != 2 {
+		t.Fatalf("list: %v total=%d n=%d", err, total, len(jobs))
+	}
+	j, err := s.GetJob(ctx, "bad")
+	if err != nil || j.Spec.Server.Flags["--rpc"].Value != "a:1,b:2" {
+		t.Fatalf("get bad: %v %+v", err, j)
+	}
+	if j, err := s.GetJob(ctx, "corrupt"); err != nil || j.ID != "corrupt" {
+		t.Fatalf("get corrupt: %v", err)
+	}
+	pend, err := s.PendingInOrder(ctx, domain.LaneMain, "")
+	if err != nil || len(pend) != 2 {
+		t.Fatalf("pending: %v n=%d", err, len(pend))
+	}
+	for _, id := range []string{"bad", "corrupt"} {
+		if _, err := s.JobState(ctx, id); err != nil {
+			t.Fatalf("state %s: %v", id, err)
+		}
 	}
 }

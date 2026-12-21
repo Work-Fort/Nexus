@@ -239,12 +239,51 @@ func (s ServerSpec) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// UnmarshalJSON decodes a stored server block. Reading never applies policy: a block that
+// was valid when it was accepted must stay readable after the configuration, the allowed
+// flags or the rules changed. Submissions are checked by parseServer with the policy.
 func (s *ServerSpec) UnmarshalJSON(b []byte) error {
 	spec, problems := parseServer(b, nil)
-	if len(problems) > 0 {
-		return &ValidationError{Problems: problems}
+	if len(problems) == 0 {
+		*s = spec
+		return nil
 	}
-	*s = spec
+	var raw struct {
+		Engine      string              `json:"engine"`
+		MemoryGiB   int                 `json:"memory_gib"`
+		ImageTag    string              `json:"image_tag"`
+		ImageName   string              `json:"image_name"`
+		Flags       map[string]FlagEdit `json:"flags"`
+		Env         map[string]string   `json:"env"`
+		Config      map[string]any      `json:"config"`
+		ModelsDir   string              `json:"models_dir"`
+		Worker      *WorkerSpec         `json:"worker"`
+		Volumes     map[string]string   `json:"volumes"`
+		Service     map[string]string   `json:"service"`
+		Environment map[string]FlagEdit `json:"environment"`
+		Companions  map[string]string   `json:"companions"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return &ValidationError{Problems: problems} // not a server block at all
+	}
+	*s = ServerSpec{Engine: raw.Engine, MemoryGiB: raw.MemoryGiB, ImageTag: raw.ImageTag,
+		ImageName: raw.ImageName, Flags: raw.Flags, Env: raw.Env, Config: raw.Config,
+		ModelsDir: raw.ModelsDir, Worker: raw.Worker, Volumes: raw.Volumes, Service: raw.Service,
+		Environment: raw.Environment, Companions: raw.Companions}
+	return nil
+}
+
+// UnmarshalJSON reads a flag edit without policy: null, true, an integer or a string.
+func (f *FlagEdit) UnmarshalJSON(b []byte) error {
+	if e, ok := parseFlagValue(b); ok {
+		*f = e
+		return nil
+	}
+	var v string
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*f = FlagEdit{Value: v}
 	return nil
 }
 
