@@ -4,7 +4,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -738,6 +737,11 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	mux.Handle("/v1/vms", vmListAggregateMiddleware(vmHandler, svc, fwd))
 	mux.Handle("/v1/vms/", vmRefHandler)
 	mux.Handle("POST /v1/vms/{id}/stop", withoutDeadlines(vmRefHandler))
+	// Export, import and migrate run as long as their archives take, also
+	// when forwarded to the VM's node.
+	mux.Handle("POST /v1/vms/{id}/export", withoutDeadlines(vmRefHandler))
+	mux.Handle("POST /v1/vms/{id}/migrate", withoutDeadlines(vmRefHandler))
+	mux.Handle("POST /v1/vms/import", withoutDeadlines(vmRefHandler))
 	// The cluster-wide event stream fans in from peers itself; it is never
 	// forwarded as if "events" were a VM.
 	mux.Handle("GET /v1/vms/events", handleVMEvents(svc, fwd))
@@ -1563,28 +1567,39 @@ func registerTemplateRoutes(api huma.API, svc *app.VMService) {
 // --- Backup routes ---
 
 func registerBackupRoutes(api huma.API, svc *app.VMService) {
+	// Export and import stream the archive through the raw request and
+	// response, so neither is held in memory, and run as long as the archive
+	// takes: the server's read and write timeouts are lifted for them.
 	huma.Register(api, huma.Operation{
 		OperationID: "export-vm",
 		Method:      http.MethodPost,
 		Path:        "/v1/vms/{id}/export",
 		Summary:     "Export a stopped VM as a backup archive",
-		Tags:        []string{"Backup"},
+		Description: "Streams a tar.zst archive. An error found before the archive starts is answered with " +
+			"its status; one found later ends the response before the archive is complete.",
+		Tags: []string{"Backup"},
 	}, func(ctx context.Context, input *struct {
 		ID             string `path:"id" doc:"VM ID or name"`
 		IncludeDevices bool   `query:"include_devices" default:"false" doc:"Include device mappings"`
 	}) (*huma.StreamResponse, error) {
-		// Buffer the archive so errors can be reported properly
-		// rather than partially streaming a corrupt archive.
-		var buf bytes.Buffer
-		if err := svc.ExportVM(ctx, input.ID, input.IncludeDevices, &buf); err != nil {
-			return nil, mapDomainError(err)
-		}
-
 		return &huma.StreamResponse{
-			Body: func(ctx huma.Context) {
-				ctx.SetHeader("Content-Type", "application/zstd")
-				ctx.SetHeader("Content-Disposition", `attachment; filename="nexus-backup.tar.zst"`)
-				ctx.BodyWriter().Write(buf.Bytes()) //nolint:errcheck
+			Body: func(hctx huma.Context) {
+				r, w := humago.Unwrap(hctx)
+				liftDeadlines(w)
+				out := &lazyArchiveWriter{w: w}
+				if err := svc.ExportVM(r.Context(), input.ID, input.IncludeDevices, out); err != nil {
+					if !out.started {
+						writeStatusError(w, mapDomainError(err))
+						return
+					}
+					log.Warn("export failed after the archive started", "vm", input.ID, "err", err)
+					// The status is sent; aborting tells the client the
+					// archive is incomplete instead of ending it cleanly.
+					panic(http.ErrAbortHandler)
+				}
+				if !out.started {
+					out.begin()
+				}
 			},
 		}, nil
 	})
@@ -1594,45 +1609,13 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 		Method:        http.MethodPost,
 		Path:          "/v1/vms/import",
 		Summary:       "Import a VM from a backup archive",
+		Description:   "The archive is read as a stream. The body may not be larger than the daemon's import-max-size.",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Backup"},
-	}, func(ctx context.Context, input *struct {
-		StrictDevices bool `query:"strict_devices" default:"false" doc:"Error on missing devices"`
-		Start         bool `query:"start" default:"false" doc:"Start the VM immediately after import"`
-		RawBody       []byte
-	}) (*struct {
-		Body struct {
-			VM       vmResponse `json:"vm"`
-			Warnings []string   `json:"warnings,omitempty"`
-		}
-	}, error) {
-		result, err := svc.ImportVM(ctx, bytes.NewReader(input.RawBody), input.StrictDevices)
-		if err != nil {
-			return nil, mapDomainError(err)
-		}
-		if input.Start {
-			if err := svc.StartVM(ctx, result.VM.ID); err != nil {
-				return nil, mapDomainError(err)
-			}
-			if refreshed, err := svc.GetVM(ctx, result.VM.ID); err == nil {
-				result.VM = refreshed
-			}
-		}
-
-		return &struct {
-			Body struct {
-				VM       vmResponse `json:"vm"`
-				Warnings []string   `json:"warnings,omitempty"`
-			}
-		}{
-			Body: struct {
-				VM       vmResponse `json:"vm"`
-				Warnings []string   `json:"warnings,omitempty"`
-			}{
-				VM:       vmToResponse(result.VM),
-				Warnings: result.Warnings,
-			},
-		}, nil
+		Middlewares:   huma.Middlewares{streamImport(svc)},
+	}, func(ctx context.Context, input *importVMInput) (*importVMOutput, error) {
+		// streamImport answers every request; this only documents the operation.
+		return nil, huma.Error500InternalServerError("import is handled by its stream handler")
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1641,6 +1624,11 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 		Path:        "/v1/vms/{id}/migrate",
 		Summary:     "Migrate a VM/container to a cluster peer",
 		Tags:        []string{"Backup"},
+		// A migration takes as long as its archive takes to send: no read
+		// deadline (net/http cancels a request when one passes, also after the
+		// body was read) and no write deadline.
+		BodyReadTimeout: -1,
+		Middlewares:     huma.Middlewares{withoutDeadlinesMiddleware},
 	}, func(ctx context.Context, input *struct {
 		ID   string `path:"id" doc:"VM ID or name"`
 		Body struct {

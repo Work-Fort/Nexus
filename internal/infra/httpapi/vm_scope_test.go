@@ -667,11 +667,15 @@ func scopeArchive(t *testing.T, name string, tags ...string) []byte {
 	var out bytes.Buffer
 	zw, _ := zstd.NewWriter(&out)
 	tw := tar.NewWriter(zw)
-	for name, data := range map[string][]byte{"manifest.json": manifest, "image.tar": []byte("image")} {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data))}); err != nil {
+	// The manifest comes first, as an export writes it.
+	for _, e := range []struct {
+		name string
+		data []byte
+	}{{"manifest.json", manifest}, {"image.tar", []byte("image")}} {
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o600, Size: int64(len(e.data))}); err != nil {
 			t.Fatal(err)
 		}
-		tw.Write(data) //nolint:errcheck
+		tw.Write(e.data) //nolint:errcheck
 	}
 	if err := errors.Join(tw.Close(), zw.Close()); err != nil {
 		t.Fatal(err)

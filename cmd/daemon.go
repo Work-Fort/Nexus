@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/vmmetrics"
 	"github.com/Work-Fort/Nexus/internal/infra/vpn"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
+	"github.com/Work-Fort/Nexus/pkg/bytesize"
 	schedcmd "github.com/Work-Fort/Nexus/scheduler/cmd"
 	schedweb "github.com/Work-Fort/Nexus/scheduler/web"
 	"github.com/Work-Fort/Scope/go/frontend"
@@ -434,8 +436,22 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		hostShares = append(hostShares, sh)
 	}
 
+	importMax, err := parseImportMaxSize(config.GetString("import-max-size"))
+	if err != nil {
+		return nil, err
+	}
+	spoolDir := config.GetString("spool-dir")
+	if spoolDir == "" {
+		spoolDir = filepath.Join(config.GlobalPaths.StateDir, "spool")
+	}
+	if err := os.MkdirAll(spoolDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create spool-dir: %w", err)
+	}
+
 	var svcOpts []func(*app.VMService)
 	svcOpts = append(svcOpts, app.WithConfig(app.VMServiceConfig{
+		ImportMaxBytes:       importMax,
+		SpoolDir:             spoolDir,
 		DefaultImage:         config.GetString("agent-image"),
 		DefaultRuntime:       config.GetString("runtime"),
 		NetworkAutoMigrate:   config.GetBool("network-auto-migrate"),
@@ -747,6 +763,10 @@ func addVMFlags(cmd *cobra.Command) {
 		"Available host RAM a VM needs to start (0 disables)")
 	cmd.Flags().Float64("max-kata-shm-ratio", 0,
 		"Cap running and reserve-memory Kata VMs' declared memory at this multiple of /dev/shm's size (0 disables)")
+	cmd.Flags().String("import-max-size", config.DefaultImportMaxSize,
+		"Largest archive an import over the API accepts (0 disables the limit)")
+	cmd.Flags().String("spool-dir", "",
+		"Directory an export spools image and drive streams to (default <state-dir>/spool; keep it on disk)")
 	cmd.Flags().Bool("network-auto-migrate", true, "Auto-rebuild network namespaces when CNI config changes")
 	cmd.Flags().Bool("vm-detach-on-shutdown", true, "Keep running VMs detached across daemon shutdown/restart and reconnect on boot")
 	cmd.Flags().String("ui-dir", "", "Serve UI from disk (dev mode)")
@@ -754,4 +774,24 @@ func addVMFlags(cmd *cobra.Command) {
 	if err := config.BindFlags(cmd.Flags()); err != nil {
 		panic(fmt.Sprintf("bind vm flags: %v", err))
 	}
+}
+
+// parseImportMaxSize turns the import-max-size setting into
+// VMServiceConfig.ImportMaxBytes: "0" disables the limit.
+func parseImportMaxSize(v string) (int64, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := bytesize.Parse(v)
+	if err != nil {
+		return 0, fmt.Errorf("import-max-size %q: %w", v, err)
+	}
+	if n == 0 {
+		return -1, nil
+	}
+	if n > math.MaxInt64 {
+		return 0, fmt.Errorf("import-max-size %q is too large", v)
+	}
+	return int64(n), nil
 }
