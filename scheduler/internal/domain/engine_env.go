@@ -222,8 +222,8 @@ func (e *EngineSettings) validateParams() error {
 			return fmt.Errorf("allowed_env, forbidden_env and env_path_vars are for an engine with params: env")
 		}
 	case ParamsEnv:
-		if len(e.AllowedFlags) > 0 || len(e.ModelFlags) > 0 || len(e.FlagRanges) > 0 {
-			return fmt.Errorf("allowed_flags, model_flags and flag_ranges are for an engine with params: flags")
+		if len(e.AllowedFlags) > 0 || len(e.ModelFlags) > 0 || len(e.FlagRanges) > 0 || len(e.AllowedRPCPeers) > 0 {
+			return fmt.Errorf("allowed_flags, model_flags, flag_ranges and allowed_rpc_peers are for an engine with params: flags")
 		}
 		if len(e.AllowedEnv) == 0 && len(e.EnvPathVars) == 0 {
 			return fmt.Errorf("allowed_env: an engine with params: env needs at least one variable a job may set")

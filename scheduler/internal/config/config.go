@@ -233,6 +233,9 @@ type EngineConfig struct {
 	// relative to ModelsRootHost.
 	AllowedFlags []string `koanf:"allowed_flags" json:"allowed_flags,omitempty"`
 	ModelFlags   []string `koanf:"model_flags" json:"model_flags,omitempty"`
+	// AllowedRPCPeers: host:port endpoints a job may pick (a comma separated subset) for
+	// --rpc. Empty keeps --rpc forbidden; not for an engine with a worker block.
+	AllowedRPCPeers []string `koanf:"allowed_rpc_peers" json:"allowed_rpc_peers,omitempty"`
 	// FlagRanges: flag -> [low, high], the integers a job may give it (optional).
 	FlagRanges map[string][]int `koanf:"flag_ranges" json:"flag_ranges,omitempty"`
 	// AllowedEnv (params env): the variables a job may set and the rule for each value.
@@ -319,6 +322,7 @@ func (e *EngineConfig) Settings() *domain.EngineSettings {
 		HealthCheck: e.HealthCheck, HealthPath: e.HealthPath, HealthTimeout: time.Duration(e.HealthTimeoutMin * float64(time.Minute)),
 		StopTimeoutS: e.StopTimeoutS, ContainerPrefix: e.ContainerPrefix,
 		AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.ranges(),
+		AllowedRPCPeers: e.AllowedRPCPeers,
 	}
 }
 

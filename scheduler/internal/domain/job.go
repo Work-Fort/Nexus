@@ -1143,6 +1143,8 @@ type EngineInfo struct {
 	ImageName    string   `json:"image_name"`
 	AllowedFlags []string `json:"allowed_flags"`
 	ModelFlags   []string `json:"model_flags"`
+	// AllowedRPCPeers: the host:port endpoints a job may name in --rpc (empty: --rpc is not allowed).
+	AllowedRPCPeers []string `json:"allowed_rpc_peers,omitempty"`
 	// Params: "flags", "env" or "config_file". AllowedEnv: variable -> its rule in words; ForbiddenEnv and
 	// EnvPathVars as configured. ModelsMount: "root" or "job_dir"; ExtraMounts: the read-only
 	// mounts of a job_dir engine (Source relative to the job's models_dir).
@@ -1189,7 +1191,7 @@ func (p *Policy) engineInfos() []EngineInfo {
 	var out []EngineInfo
 	for _, name := range sortedKeys(p.Engines) {
 		e := p.Engines[name]
-		info := EngineInfo{Name: name, ImageName: e.ImageName, AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.FlagRanges,
+		info := EngineInfo{Name: name, ImageName: e.ImageName, AllowedFlags: e.AllowedFlags, ModelFlags: e.ModelFlags, FlagRanges: e.FlagRanges, AllowedRPCPeers: e.AllowedRPCPeers,
 			Params: ParamsFlags, ModelsMount: MountRoot, ForbiddenEnv: e.ForbiddenEnvNames, EnvPathVars: e.EnvPathVars}
 		if e.TakesEnv() {
 			info.Params = ParamsEnv

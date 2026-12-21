@@ -815,6 +815,17 @@ model flag. The daemon refuses to start if the unit is the
 baseline's own service or a companion, or if `allowed_flags` has a forbidden flag.
 `nexus format --tools` lists the engine and its flags.
 
+`--rpc` is forbidden unless the engine lists `allowed_rpc_peers`, a list of distinct `host:port`
+endpoints (port 1 to 65535; IPv6 as `[::1]:50052`). A job then sets `server.flags["--rpc"]` to a
+comma separated subset of them, so one engine serves a 2-node (one peer) and a 3-node (two peers)
+sweep. The list is also in `GET /v1/engines`. It is not for an engine with a `worker:` block (that
+sets `--rpc` itself) or role `worker`.
+
+```yaml
+    allowed_rpc_peers: ["192.0.2.2:50052", "192.0.2.3:50052"]
+# job: "flags": {"--rpc": "192.0.2.2:50052,192.0.2.3:50052"}
+```
+
 ### An engine configured by environment variables
 
 An entry with `params: env` takes `env` instead of `flags`: the job gives variables and the
