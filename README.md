@@ -395,7 +395,7 @@ test without Podman.
 | `POST` | `/v1/vms/{id}/pause` | Freeze a running VM in place |
 | `POST` | `/v1/vms/{id}/resume` | Thaw a paused VM; 409 while it is held |
 | `POST` | `/v1/vms/{id}/hold` | Keep anything from starting or resuming the VM |
-| `DELETE` | `/v1/vms/{id}/hold` | Release the hold, without starting or resuming the VM |
+| `DELETE` | `/v1/vms/{id}/hold` | Release the hold named by `?generation=N`; a paused VM is stopped unless `resume=true` |
 | `PUT` | `/v1/vms/{id}/resources` | Change a stopped VM's cores and memory (see [Changing cores and memory](#changing-cores-and-memory)) |
 | `PUT` | `/v1/vms/{id}/shares` | Replace a stopped VM's host shares (see [Host shares](#host-shares)) |
 | `PATCH` | `/v1/vms/{id}/shares` | Attach or detach individual host shares of a stopped VM |
@@ -551,12 +551,32 @@ An interrupt holds the VM and, if it is running, pauses it:
 - **Hold** (`nexus vm hold`) keeps the VM as it is: no restart policy, pending or
   boot restart, health restart, reaper, start or resume brings it back, also
   across daemon restarts. `held` is true meanwhile. Stop and delete still work.
-  Only `nexus vm release` (`DELETE /v1/vms/{id}/hold`) ends it; releasing
-  neither starts nor resumes the VM.
+  A hold and an interrupt take an optional opaque `hold_id` and a `reason`
+  (`--hold-id`, `--reason`); each new hold increments the VM's
+  `hold_generation`. Get and list show `hold_generation`, `hold_id`,
+  `hold_reason` and `held_by` (the principal). Holding a held VM keeps its hold.
+- **Release** (`nexus vm release <vm> --generation N`, `DELETE
+  /v1/vms/{id}/hold?generation=N` or `{"generation": N}`) must name the current
+  generation; a missing or stale one answers `409` with `"check":
+  "hold_generation"`. `--force` (`{"force": true}`) releases any generation and
+  is logged with the principal. Releasing a paused (interrupted) VM **stops**
+  it, never thaws it, so its next start is a fresh launch. Only `--resume`
+  (`{"resume": true}`) thaws it, continuing the exact command that was
+  interrupted. Releasing a VM that is not paused neither starts nor resumes it.
 
-After looking, resume it (release first), or stop it: stopping a paused VM kills
-it at once rather than thawing it for a grace period, and the hold keeps it
-stopped. The identity a VM runs as may not pause, resume, hold or release it.
+After looking, release it (which stops it), continue it with `release
+--resume`, or stop it: stopping a paused VM kills it at once rather than
+thawing it for a grace period, and the hold keeps it stopped. `state` reads
+`paused` from Nexus only; it says nothing about whether the agent's runner
+noticed. The hold never waits for any runner or Flow acknowledgement.
+
+Holds, releases, pauses and resumes are sent to the webhook subscriptions as
+`vm.held`, `vm.released`, `vm.paused` and `vm.resumed` (Standard Webhooks, the
+same outbox as the job events; subscriptions can select them with `events`).
+The data is a `workfort.nexus.v1.VmEvent` with the VM's id, name and `runs_as`,
+the hold's `reason`, and in `metadata` its `hold_generation`, `hold_id`, the
+`principal` and, for a release, the `outcome` (`stopped`, `resumed` or
+`released`). The identity a VM runs as may not pause, resume, hold or release it.
 The routes are under `/v1/vms/{id}/`, so any cluster member forwards them to the
 VM's node. The web UI has Interrupt, Resume, Stop and Release on the Cluster &
 VMs page, and the MCP server has `vm_interrupt`, `vm_pause`, `vm_resume`,
