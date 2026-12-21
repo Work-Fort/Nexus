@@ -23,6 +23,59 @@ const (
 	RuntimePodman     RuntimeKind = "podman"
 )
 
+// CloudRuntimePrefix prefixes the runtime kind of a cloud pool: a pool named
+// "burst" is addressed as RuntimeKind("cloud:burst").
+const CloudRuntimePrefix = "cloud:"
+
+// CloudRuntimeKind returns the runtime kind that addresses the cloud pool named pool.
+func CloudRuntimeKind(pool string) RuntimeKind {
+	return RuntimeKind(CloudRuntimePrefix + pool)
+}
+
+// IsCloud reports whether k addresses a cloud pool ("cloud:<pool>").
+// It does not check the pool name; see ValidateCloudPoolName.
+func (k RuntimeKind) IsCloud() bool {
+	return strings.HasPrefix(string(k), CloudRuntimePrefix)
+}
+
+// CloudPool returns the pool name of a cloud runtime kind, or "" for a local kind.
+func (k RuntimeKind) CloudPool() string {
+	if !k.IsCloud() {
+		return ""
+	}
+	return strings.TrimPrefix(string(k), CloudRuntimePrefix)
+}
+
+// IsLocal reports whether k is a local container runtime handled on this host
+// (containerd, the default, or Podman).
+func (k RuntimeKind) IsLocal() bool {
+	switch k {
+	case "", RuntimeContainerd, RuntimePodman:
+		return true
+	}
+	return false
+}
+
+// ValidateCloudPoolName checks a cloud pool name: 1 to 32 characters of [a-z0-9-].
+func ValidateCloudPoolName(name string) error {
+	if name == "" || len(name) > 32 {
+		return fmt.Errorf("cloud pool name %q must be 1 to 32 characters: %w", name, ErrValidation)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return fmt.Errorf("cloud pool name %q may contain only [a-z0-9-]: %w", name, ErrValidation)
+		}
+	}
+	return nil
+}
+
+// Architecture names a CPU architecture a cloud workload runs on.
+const (
+	ArchAMD64 = "amd64"
+	ArchARM64 = "arm64"
+)
+
 // IsolationMode selects the OCI runtime isolation mode under containerd.
 type IsolationMode string
 
@@ -123,6 +176,48 @@ type WorkloadSpec struct {
 	StopTimeout          time.Duration
 	RunToCompletion      bool
 	Detached             bool
+
+	// The fields below are used by cloud runtimes. Local runtimes ignore
+	// them, except that they refuse a non-empty SecretRefs and a non-nil Init.
+
+	// Timeout is enforced by the runtime itself; required for cloud kinds.
+	Timeout time.Duration
+	// CPUMilli is the whole-task CPU request in thousandths of a CPU.
+	CPUMilli int64
+	// GPUs is the number of GPUs requested.
+	GPUs int
+	// DiskBytes is the ephemeral disk requested.
+	DiskBytes int64
+	// Architecture is ArchAMD64 (the default when empty) or ArchARM64.
+	Architecture string
+	// SecretRefs maps an environment variable name to a provider secret reference.
+	SecretRefs map[string]string
+	// Init is an optional container run to completion before the main one,
+	// sharing a volume with it.
+	Init *WorkloadInit
+}
+
+// WorkloadInit is a container run to completion before a workload's main
+// container, sharing a volume mounted at SharedPath in both.
+type WorkloadInit struct {
+	Image      string
+	Command    []string
+	Env        []string
+	SharedPath string
+}
+
+func validEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		ok := c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (i > 0 && c >= '0' && c <= '9')
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateDigestRef requires an image reference pinned by sha256 digest.
@@ -172,10 +267,17 @@ func (s WorkloadSpec) Validate() error {
 			return err
 		}
 	}
-	switch s.Runtime {
-	case "", RuntimeContainerd, RuntimePodman:
+	switch {
+	case s.Runtime.IsLocal():
+	case s.Runtime.IsCloud():
+		if err := ValidateCloudPoolName(s.Runtime.CloudPool()); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported runtime %q: %w", s.Runtime, ErrValidation)
+	}
+	if err := s.validateCloudFields(); err != nil {
+		return err
 	}
 	switch s.Isolation {
 	case "", IsolationRunc, IsolationKata:
@@ -236,6 +338,95 @@ func (s WorkloadSpec) Validate() error {
 	default:
 		return fmt.Errorf("unsupported network mode %q: %w", s.Network.Mode, ErrValidation)
 	}
+	if s.Runtime.IsCloud() {
+		return s.validateCloudKind()
+	}
+	return nil
+}
+
+// validateCloudFields checks the fields added for cloud runtimes, for every kind.
+// Local kinds refuse SecretRefs and Init; they ignore the other fields.
+func (s WorkloadSpec) validateCloudFields() error {
+	if s.Timeout < 0 {
+		return fmt.Errorf("timeout cannot be negative: %w", ErrValidation)
+	}
+	if s.CPUMilli < 0 {
+		return fmt.Errorf("cpu request cannot be negative: %w", ErrValidation)
+	}
+	if s.GPUs < 0 {
+		return fmt.Errorf("gpu count cannot be negative: %w", ErrValidation)
+	}
+	if s.DiskBytes < 0 {
+		return fmt.Errorf("disk request cannot be negative: %w", ErrValidation)
+	}
+	switch s.Architecture {
+	case "", ArchAMD64, ArchARM64:
+	default:
+		return fmt.Errorf("unsupported architecture %q (want %s or %s): %w", s.Architecture, ArchAMD64, ArchARM64, ErrValidation)
+	}
+	if !s.Runtime.IsCloud() {
+		if len(s.SecretRefs) > 0 {
+			return fmt.Errorf("runtime %q does not support secret references: %w", s.runtimeName(), ErrValidation)
+		}
+		if s.Init != nil {
+			return fmt.Errorf("runtime %q does not support an init container: %w", s.runtimeName(), ErrValidation)
+		}
+		return nil
+	}
+	for name, ref := range s.SecretRefs {
+		if !validEnvName(name) {
+			return fmt.Errorf("secret reference env name %q is invalid: %w", name, ErrValidation)
+		}
+		if strings.TrimSpace(ref) == "" {
+			return fmt.Errorf("secret reference for %q is empty: %w", name, ErrValidation)
+		}
+	}
+	if s.Init != nil {
+		if strings.TrimSpace(s.Init.Image) == "" {
+			return fmt.Errorf("init container image is required: %w", ErrValidation)
+		}
+		if !strings.HasPrefix(s.Init.SharedPath, "/") || filepath.Clean(s.Init.SharedPath) == "/" {
+			return fmt.Errorf("init container shared path %q must be an absolute path below /: %w", s.Init.SharedPath, ErrValidation)
+		}
+	}
+	return nil
+}
+
+func (s WorkloadSpec) runtimeName() RuntimeKind {
+	if s.Runtime == "" {
+		return RuntimeContainerd
+	}
+	return s.Runtime
+}
+
+// validateCloudKind refuses what a cloud task cannot honour.
+func (s WorkloadSpec) validateCloudKind() error {
+	if s.Timeout <= 0 {
+		return fmt.Errorf("cloud runtime %q requires a positive timeout: %w", s.Runtime, ErrValidation)
+	}
+	if s.Isolation != "" {
+		return fmt.Errorf("cloud runtime %q does not take an isolation mode: %w", s.Runtime, ErrValidation)
+	}
+	for _, m := range s.Mounts {
+		if m.Type == MountBind || m.Type == MountDrive {
+			return fmt.Errorf("cloud runtime %q does not allow %s mount to %q: %w", s.Runtime, m.Type, m.Target, ErrValidation)
+		}
+	}
+	if len(s.Devices) > 0 {
+		return fmt.Errorf("cloud runtime %q does not allow host devices: %w", s.Runtime, ErrValidation)
+	}
+	switch s.Network.Mode {
+	case NetworkHost, NetworkNetNS:
+		return fmt.Errorf("cloud runtime %q does not allow network mode %q: %w", s.Runtime, s.Network.Mode, ErrValidation)
+	}
+	if len(s.RequiredCapabilities) > 0 {
+		return fmt.Errorf("cloud runtime %q does not allow required host capabilities: %w", s.Runtime, ErrValidation)
+	}
+	for _, cls := range s.DeviceClasses {
+		if cls != DeviceClassGPU {
+			return fmt.Errorf("cloud runtime %q does not allow device class %q: %w", s.Runtime, cls, ErrValidation)
+		}
+	}
 	return nil
 }
 
@@ -246,7 +437,26 @@ type ExitRecord struct {
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
 	Error      string    `json:"error,omitempty"`
+	// Reason is a short machine-readable cause beside the free-text Error
+	// (for example ExitReasonCloudCapacity). Empty for an ordinary exit.
+	Reason string `json:"reason,omitempty"`
 }
+
+// Exit reasons reported by cloud runtimes in ExitRecord.Reason.
+const (
+	ExitReasonCloudImagePull       = "cloud_image_pull"
+	ExitReasonCloudSecret          = "cloud_secret"
+	ExitReasonCloudCapacity        = "cloud_capacity"
+	ExitReasonCloudLimits          = "cloud_limits"
+	ExitReasonCloudNotBrokered     = "cloud_pool_not_brokered"
+	ExitReasonCloudInterrupted     = "cloud_interrupted"
+	ExitReasonCloudCredentials     = "cloud_credentials"
+	ExitReasonCloudCredentialsTTL  = "cloud_credentials_ttl"
+	ExitReasonCloudBudgetExhausted = "cloud_budget_exhausted"
+	ExitReasonCloudPoolPaused      = "cloud_pool_paused"
+	ExitReasonCloudLost            = "cloud_lost"
+	ExitReasonCloudStaging         = "cloud_staging"
+)
 
 // WriteExitRecord atomically persists an ExitRecord as JSON at path.
 func WriteExitRecord(path string, rec ExitRecord) error {
@@ -337,6 +547,26 @@ type WorkloadRuntime interface {
 	Stop(ctx context.Context, id string, timeout time.Duration) error
 	Teardown(ctx context.Context, id string) error
 	List(ctx context.Context, labelFilter map[string]string) ([]WorkloadStatus, error)
+}
+
+// LogStreamer is an optional interface for runtimes whose logs are remote.
+type LogStreamer interface {
+	// StreamLogs writes log lines after cursor to w and returns the new cursor.
+	// An empty cursor starts at the beginning. Cursors are opaque to callers.
+	StreamLogs(ctx context.Context, id string, cursor string, w io.Writer) (next string, err error)
+}
+
+// WorkloadStatusDetail is a provider's own view of a workload, for display.
+type WorkloadStatusDetail struct {
+	ProviderID string
+	State      string
+	Reason     string
+}
+
+// StatusDetailer is an optional interface returning a provider's own job ID,
+// state and status reason for display.
+type StatusDetailer interface {
+	StatusDetail(ctx context.Context, id string) (WorkloadStatusDetail, error)
 }
 
 // HostDevice describes a probed device node and optional bus/GUID identity.
@@ -524,7 +754,9 @@ func (r *RuntimeRouter) Run(ctx context.Context, spec WorkloadSpec) (WorkloadHan
 	if err != nil {
 		return nil, err
 	}
-	if len(spec.DeviceClasses) > 0 || len(spec.RequiredCapabilities) > 0 {
+	// A cloud kind skips host inventory: its adapter checks device classes
+	// against what its pool declares.
+	if !spec.Runtime.IsCloud() && (len(spec.DeviceClasses) > 0 || len(spec.RequiredCapabilities) > 0) {
 		if r.inv == nil {
 			return nil, fmt.Errorf("host inventory provider is required for device classes or capabilities: %w", ErrValidation)
 		}
