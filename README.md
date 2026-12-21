@@ -212,9 +212,9 @@ Expected layout for the Rust shim:
 - Recommended: `reclaim_guest_freed_memory = true` in `[hypervisor.qemu]` (see
   [memory headroom](#memory-headroom-and-devshm)), once checked on a canary VM,
   and `kernel = "/usr/share/nexus/vmlinux"` if the shipped guest kernel is wanted.
-- VMs created inside a VM (nested containers) get a copy of the configuration
-  the shim resolves, made by Nexus, plus the virtiofsd xattr drop-in. That
-  doesn't change with the host layout.
+- VMs with nested containers (Podman or Docker inside the VM) get a copy of the
+  configuration the shim resolves, made by Nexus, plus the virtiofsd xattr
+  drop-in. That doesn't change with the host layout.
 
 The `kata-kernel` health check looks at the configuration of the installed shim.
 The shim has to be in the daemon's `PATH`. If the daemon can't ask it for its
