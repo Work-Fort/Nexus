@@ -299,6 +299,26 @@ func BuildValues(b *BuildSpec, workspace, commit, artifacts string) map[string]s
 	return vals
 }
 
+// StepLaunchContainer is the runner.step_launch value that starts every step in a containerd
+// workload (steprun.ContainerRunner).
+const StepLaunchContainer = "container"
+
+// NeedsContainerSteps reports whether the profile's image can only run as a containerd
+// workload: runtime containerd or kata. Podman images (runtime empty or podman) run with any
+// runner.step_launch.
+func (p *BuildProfile) NeedsContainerSteps() bool {
+	return p.Image != "" && (p.Runtime == "containerd" || p.Runtime == "kata")
+}
+
+// CheckStepLaunch checks the profile against runner.step_launch: an image under containerd or
+// kata runs only when steps are launched in containers, never as the raw step on the host.
+func (p *BuildProfile) CheckStepLaunch(stepLaunch string) error {
+	if p.NeedsContainerSteps() && stepLaunch != StepLaunchContainer {
+		return fmt.Errorf("runtime: %s needs runner.step_launch: container (runner.step_launch is %q, which would run the step on the host, not in the image)", p.Runtime, stepLaunch)
+	}
+	return nil
+}
+
 // CheckProfile checks a profile for the configuration; the error says which key is wrong.
 func (p *BuildProfile) Check() error {
 	if len(p.Repos) == 0 && len(p.RepoPatterns) == 0 {

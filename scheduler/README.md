@@ -175,7 +175,9 @@ its end or its time limit, and its result waits in the status file.
 **How steps are started** is `runner.step_launch`: `auto` (the default: `systemd` when a
 systemd user manager answers, else `detached`), `systemd`, `detached` (a process in a
 session of its own: enough where the daemon is not a systemd service; used by the tests) or
-`child` (a child of the daemon, as before this design: a stop of the daemon stops the step).
+`child` (a child of the daemon, as before this design: a stop of the daemon stops the step),
+or `container` (each step in a containerd workload, `runner.default_image` unless the build
+profile names an image). Build profiles with `runtime: containerd` or `kata` need `container`.
 
 **The first deploy of this design.** A job started by an older daemon is a child of that
 daemon: restarting it stops the step once, and the new daemon resumes the job by the old
@@ -1589,6 +1591,11 @@ The usage ledger has a `build` lane with one slot per `builds.slots`.
 
 A profile with `image` runs each step in a container of that image (Podman unless `runtime` says
 `containerd` or `kata`), with the workspace mounted at its own path and the profile's `volumes`.
+`runtime` is `podman` (the default), `containerd` or `kata`; config check refuses any other value.
+A `containerd` or `kata` profile needs `runner.step_launch: container`: with any other step
+launch, config check refuses the profile (naming it and `runner.step_launch`), and a runner that
+meets such a profile anyway fails the step (`spawn_failed`, the build `step_failed`) instead of
+running its command on the host. Podman profiles run with every step launch.
 Three keys, all off by default, need `image`:
 
 ```yaml

@@ -1427,6 +1427,9 @@ func (c *Config) validateBuilds() error {
 				return fmt.Errorf("config: builds.profiles.%s.allow: %w", n, err)
 			}
 		}
+		if err := set.Profiles[n].CheckStepLaunch(c.Runner.StepLaunch); err != nil {
+			return errors.New("config: builds.profiles." + n + "." + err.Error())
+		}
 	}
 	return nil
 }

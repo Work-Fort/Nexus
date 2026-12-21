@@ -31,6 +31,12 @@ type buildEnv struct {
 }
 
 func newBuildEnv(t *testing.T, claim int) *buildEnv {
+	return newBuildEnvSteps(t, claim, nil)
+}
+
+// newBuildEnvSteps is newBuildEnv whose runner starts steps through wrap(cmdLog) when wrap is
+// given (a runner that says it starts steps in containers, say).
+func newBuildEnvSteps(t *testing.T, claim int, wrap func(*cmdLog) domain.StepRunner) *buildEnv {
 	e := newEnv(t)
 	be := &buildEnv{env: e}
 	be.repo, be.commits = testkit.GitRepo(t)
@@ -47,6 +53,9 @@ func newBuildEnv(t *testing.T, claim int) *buildEnv {
 	e.fetcher = gitfetch.Git{}
 	be.cmds = &cmdLog{StepRunner: steprun.Runner{}, oom: filepath.Join(e.dir, "oom")}
 	e.steps = be.cmds
+	if wrap != nil {
+		e.steps = wrap(be.cmds)
+	}
 	e.build()
 	return be
 }
@@ -441,4 +450,72 @@ func TestBuildProfileSandboxWrapsPodmanArgs(t *testing.T) {
 			t.Errorf("sandboxed argv %q missing %q", joined, want)
 		}
 	}
+}
+
+// containerCmdLog is a cmdLog that says it starts steps in containers, as
+// runner.step_launch: container does.
+type containerCmdLog struct{ *cmdLog }
+
+func (containerCmdLog) RunsStepInContainer() bool { return true }
+
+// An image profile under containerd or kata never runs its step on the host when steps are
+// not launched in containers, and a runtime the runner does not know fails closed: the step
+// is not started, the job fails with spawn_failed and says why.
+func TestBuildImageProfileRefusesHostFallthrough(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct{ runtime, want string }{
+		"containerd": {"containerd", "runner.step_launch: container"},
+		"kata":       {"kata", "runner.step_launch: container"},
+		"unknown":    {"firecracker", `unknown runtime "firecracker"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			be := newBuildEnv(t, 4)
+			be.prof.Wrapper = nil
+			be.prof.Image = "localhost/builder:1"
+			be.prof.Runtime = c.runtime
+			be.prof.Steps = []domain.BuildStep{{Name: "compile", Argv: []string{"/bin/sh", "-c", "touch ran-on-host"}}}
+			be.prof.Artifacts = nil // no artifacts step to overwrite the error detail
+			be.submit(be.buildDoc("b-"+name, "main"))
+			be.run(be.is("b-"+name, domain.JobFailed), nil)
+			j := be.job("b-" + name)
+			if n := len(be.cmds.all()); n != 0 {
+				t.Fatalf("%d commands started, want none", n)
+			}
+			last := j.Run.Steps[len(j.Run.Steps)-1]
+			eq(t, "outcome", last.Outcome, domain.OutcomeSpawnFailed)
+			eq(t, "error", j.Error, domain.CodeStepFailed)
+			if !strings.Contains(j.Run.ErrorDetail, c.want) || !strings.Contains(j.Run.ErrorDetail, `"app"`) {
+				t.Errorf("error detail %q does not name the profile and %q", j.Run.ErrorDetail, c.want)
+			}
+			if _, err := os.Stat(filepath.Join(be.wsRoot, "app--demo", "ran-on-host")); err == nil {
+				t.Error("the step ran on the host")
+			}
+		})
+	}
+}
+
+// With container step launch, a containerd profile hands the runner its image and runtime
+// and the raw step argv, which the container runner starts in the image.
+func TestBuildContainerdProfileWithContainerSteps(t *testing.T) {
+	t.Parallel()
+	be := newBuildEnvSteps(t, 4, func(c *cmdLog) domain.StepRunner {
+		c.StepRunner = captureStepRunner{StepRunner: c.StepRunner}
+		return containerCmdLog{c}
+	})
+	be.prof.Wrapper = nil
+	be.prof.Image = "localhost/builder:1"
+	be.prof.Runtime = "containerd"
+	be.prof.Steps = []domain.BuildStep{{Name: "compile", Argv: []string{"cargo", "build"}}}
+	be.prof.Artifacts = []string{"out.bin"}
+	be.submit(be.buildDoc("b-ctrd", "main"))
+	be.run(be.is("b-ctrd", domain.JobDone), nil)
+	cmds := be.cmds.all()
+	if len(cmds) != 1 {
+		t.Fatalf("commands = %d, want 1", len(cmds))
+	}
+	eq(t, "argv", strings.Join(cmds[0].Argv, " "), "cargo build")
+	eq(t, "image", cmds[0].Image, "localhost/builder:1")
+	eq(t, "runtime", cmds[0].Runtime, "containerd")
 }
