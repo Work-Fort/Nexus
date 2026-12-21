@@ -1254,3 +1254,7 @@ func TestDriveEndpoints_MultiAttach(t *testing.T) {
 		t.Fatalf("after detach: %d attachments, want 2", n)
 	}
 }
+
+// Pause and Resume make mockRuntime a domain.Pauser.
+func (m *mockRuntime) Pause(context.Context, string) error  { return nil }
+func (m *mockRuntime) Resume(context.Context, string) error { return nil }
