@@ -191,6 +191,9 @@ The VM gets the address in `NEXUS_DEVICE_<KIND>`, here `NEXUS_DEVICE_ADB`. The l
 - `GET /health` returns `{"version", "status", "checks"}`: HTTP 200 when healthy, 218 when degraded, 503 when
   unhealthy.
 - The `shm-space` check watches `/dev/shm`, which holds the memory of Kata VMs. If it fills up, running Kata VMs crash.
+  The shipped Kata config returns memory the guest has freed (`reclaim_guest_freed_memory`), so a VM's use follows its
+  guest's use, including guest page cache, rather than growing to its declared size. This holds for VMs started after
+  the config was installed.
 - Creating or starting a VM without enough `/dev/shm` or host memory is refused with 503 and
   `"code": "insufficient_capacity"`; other 503s don't have that code. Stop VMs or ask for less memory; don't retry in a
   loop.

@@ -28,7 +28,11 @@ const (
 
 // HeadroomConfig sets how much memory headroom a VM needs to be created or
 // started. Kata's QEMU backs guest memory with files in /dev/shm, so Kata VMs
-// whose touched memory fills /dev/shm crash, together with every other Kata
+// whose in-use memory fills /dev/shm crash. With the shipped Kata config
+// (reclaim_guest_freed_memory = true) memory the guest frees returns to the
+// host, so a VM's use follows its guest's, page cache included; without it
+// the use only grows to the declared size. Declared memory is still what is
+// checked, as the worst case, together with every other Kata
 // VM, even while the host has RAM left.
 type HeadroomConfig struct {
 	// MinShmFreeBytes is the free /dev/shm a Kata VM needs to be created or

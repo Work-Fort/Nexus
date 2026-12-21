@@ -212,8 +212,14 @@ Nexus release also has to be stopped and started once.
 ### Memory headroom and `/dev/shm`
 
 Kata's QEMU backs guest memory with files in `/dev/shm`, which Linux sizes at
-half the host's RAM by default. Once `/dev/shm` is full, every running Kata VM
-faults (`kvm run failed Bad address`) even while the host still has free RAM.
+half the host's RAM by default. The Kata configuration that Nexus ships sets
+`reclaim_guest_freed_memory = true`, which adds a virtio-balloon device with
+free-page reporting, so memory a guest frees goes back to the host and a VM's
+`/dev/shm` use follows what its guest uses (guest page cache still counts). It
+applies to VMs started after the file is installed, and only the Kata Rust
+shim (runtime-rs, 4.4.0 or newer) reads it; a host with its own Kata
+configuration needs the same line in `[hypervisor.qemu]`. Once `/dev/shm` is
+full, every running Kata VM faults (`kvm run failed Bad address`) even while the host still has free RAM.
 Nexus checks for headroom before it creates or starts a VM and answers
 `503 Service Unavailable`, with the requested and available sizes, when there
 isn't enough. The response has `"code": "insufficient_capacity"`, which other 503s
