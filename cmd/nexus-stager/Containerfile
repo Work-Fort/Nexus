@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Minimal image for nexus-stager, the init container of a cloud task.
+# Build context: the build/ directory after `mise run build:stager`
+# (see `mise run build:stager-image`).
+FROM scratch
+ARG TARGETARCH
+COPY nexus-stager-linux-${TARGETARCH} /nexus-stager
+ENTRYPOINT ["/nexus-stager"]
+CMD ["init"]

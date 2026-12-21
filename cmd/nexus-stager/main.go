@@ -18,8 +18,15 @@ import (
 	"syscall"
 	"time"
 
+	// The profile's image may carry no CA bundle; these roots are used only
+	// when the system has none.
+	_ "golang.org/x/crypto/x509roots/fallback"
+
 	"github.com/Work-Fort/Nexus/internal/cloudstage"
 )
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -27,7 +34,7 @@ func main() {
 
 func run(args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: nexus-stager init|run")
+		fmt.Fprintln(os.Stderr, "usage: nexus-stager init|run|version")
 		return 2
 	}
 	root := os.Getenv("NEXUS_STAGE_ROOT")
@@ -50,8 +57,11 @@ func run(args []string) int {
 		return s.Init(ctx, os.Getenv(cloudstage.ManifestEnv))
 	case "run":
 		return s.Run(ctx)
+	case "version":
+		fmt.Println(version)
+		return 0
 	default:
-		fmt.Fprintln(os.Stderr, "usage: nexus-stager init|run")
+		fmt.Fprintln(os.Stderr, "usage: nexus-stager init|run|version")
 		return 2
 	}
 }
