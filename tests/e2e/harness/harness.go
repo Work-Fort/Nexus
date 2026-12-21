@@ -552,6 +552,7 @@ type VM struct {
 	RestartStrategy string            `json:"restart_strategy"`
 	Shell           string            `json:"shell"`
 	Env             map[string]string `json:"env,omitempty"`
+	Held            bool              `json:"held"`
 }
 
 type ExecResult struct {
@@ -792,6 +793,28 @@ func (c *Client) StartVM(id string) error {
 	}
 	resp.Body.Close()
 	return checkStatus(resp, http.StatusNoContent)
+}
+
+// VMAction calls POST /v1/vms/{id}/<action> (pause, resume, hold,
+// interrupt), or DELETE /v1/vms/{id}/hold for action "release", and returns
+// the VM it answers with.
+func (c *Client) VMAction(id, action string) (*VM, error) {
+	var resp *http.Response
+	var err error
+	if action == "release" {
+		resp, err = c.delete("/v1/vms/" + id + "/hold")
+	} else {
+		resp, err = c.post("/v1/vms/"+id+"/"+action, "")
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	var vm VM
+	return &vm, json.NewDecoder(resp.Body).Decode(&vm)
 }
 
 func (c *Client) StopVM(id string) error {
