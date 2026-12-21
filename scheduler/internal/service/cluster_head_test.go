@@ -560,13 +560,21 @@ func TestDynamicHeadAutoFollowsRaftLeadership(t *testing.T) {
 		defer close(stopped)
 		e.runner.Run(ctx)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	// wait (bounded) for the standby head's first poll of m1 instead of a fixed sleep: by then
+	// it has had its chance to place, and must not have
+	var q *domain.QueueState
+	var err error
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		q, err = e.svc.Queue(ctx)
+		if err != nil {
+			t.Fatalf("Queue while standby: %v", err)
+		}
+		if (q.Cluster != nil && len(q.Cluster.Members) == 1 && q.Cluster.Members[0].Up) || time.Now().After(deadline) {
+			break
+		}
+	}
 	if got := f.admitted(); got != "" {
 		t.Fatalf("standby auto-head placed job before leadership: %q", got)
-	}
-	q, err := e.svc.Queue(ctx)
-	if err != nil {
-		t.Fatalf("Queue while standby: %v", err)
 	}
 	if q.Cluster == nil || len(q.Cluster.Members) != 1 || q.Cluster.Members[0].Name != "m1" || !q.Cluster.Members[0].Up {
 		t.Fatalf("expected standby auto-head to poll m1 up=true, got %+v", q.Cluster)
