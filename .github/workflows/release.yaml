@@ -138,6 +138,7 @@ jobs:
           go build -ldflags "-s -w" -o bin/nexus-netns ./cmd/nexus-netns/
           go build -ldflags "-s -w" -o bin/nexus-cni-exec ./cmd/nexus-cni-exec/
           go build -ldflags "-s -w" -o bin/nexus-quota ./cmd/nexus-quota/
+          go build -ldflags "-s -w" -o bin/nexus-secrets ./cmd/nexus-secrets/
           go build -ldflags "-s -w" -o bin/nexus-btrfs ./cmd/nexus-btrfs/
           go build -ldflags "-s -w" -o bin/nexus-dns ./cmd/nexus-dns/
           go build -ldflags "-s -w" -o bin/nexus-nft ./cmd/nexus-nft/
@@ -148,7 +149,7 @@ jobs:
           TARGET="${{ matrix.target }}"
           mkdir "nexus-${TARGET}"
           cp bin/nexus bin/nexus-netns bin/nexus-cni-exec \
-             bin/nexus-quota bin/nexus-btrfs bin/nexus-dns bin/nexus-nft bin/nexus-vm-logger "nexus-${TARGET}/"
+             bin/nexus-quota bin/nexus-secrets bin/nexus-btrfs bin/nexus-dns bin/nexus-nft bin/nexus-vm-logger "nexus-${TARGET}/"
           cp dist/nexus.service "nexus-${TARGET}/"
           tar cf - "nexus-${TARGET}" | xz -9 > "nexus-${TARGET}.tar.xz"
           sha256sum "nexus-${TARGET}.tar.xz" > "nexus-${TARGET}.sha256"
@@ -302,11 +303,12 @@ jobs:
           wget https://github.com/${REPO}/releases/download/${TAG}/nexus-linux-amd64.tar.xz
           tar xf nexus-linux-amd64.tar.xz
           cd nexus-linux-amd64
-          sudo cp nexus nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
+          sudo cp nexus nexus-netns nexus-cni-exec nexus-quota nexus-secrets nexus-btrfs nexus-dns /usr/local/bin/
           sudo install -m 0755 nexus-vm-logger /usr/local/bin/
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-netns
           sudo setcap cap_net_admin,cap_sys_admin+ep /usr/local/bin/nexus-cni-exec
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-quota
+          sudo setcap cap_sys_admin,cap_chown+ep /usr/local/bin/nexus-secrets
           sudo setcap cap_sys_admin,cap_fowner+ep /usr/local/bin/nexus-btrfs
           sudo setcap cap_net_bind_service+ep /usr/local/bin/nexus-dns
           \`\`\`
@@ -316,11 +318,12 @@ jobs:
           wget https://github.com/${REPO}/releases/download/${TAG}/nexus-linux-arm64.tar.xz
           tar xf nexus-linux-arm64.tar.xz
           cd nexus-linux-arm64
-          sudo cp nexus nexus-netns nexus-cni-exec nexus-quota nexus-btrfs nexus-dns /usr/local/bin/
+          sudo cp nexus nexus-netns nexus-cni-exec nexus-quota nexus-secrets nexus-btrfs nexus-dns /usr/local/bin/
           sudo install -m 0755 nexus-vm-logger /usr/local/bin/
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-netns
           sudo setcap cap_net_admin,cap_sys_admin+ep /usr/local/bin/nexus-cni-exec
           sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-quota
+          sudo setcap cap_sys_admin,cap_chown+ep /usr/local/bin/nexus-secrets
           sudo setcap cap_sys_admin,cap_fowner+ep /usr/local/bin/nexus-btrfs
           sudo setcap cap_net_bind_service+ep /usr/local/bin/nexus-dns
           \`\`\`

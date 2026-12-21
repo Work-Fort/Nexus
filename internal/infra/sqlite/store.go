@@ -165,6 +165,11 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 			return fmt.Errorf("update vm resource metadata: %w", err)
 		}
 	}
+	if vm.SecretsExpected {
+		if err := s.SetSecretsExpected(ctx, vm.ID, true); err != nil {
+			return fmt.Errorf("update vm secrets expected: %w", err)
+		}
+	}
 	for _, tag := range vm.Tags {
 		if err := s.q.InsertTag(ctx, InsertTagParams{VmID: vm.ID, Tag: tag}); err != nil {
 			return fmt.Errorf("insert tag %q: %w", tag, err)
@@ -427,6 +432,11 @@ func (s *Store) UpdateStopGrace(ctx context.Context, id string, graceSec int) er
 
 func (s *Store) UpdateRunsAs(ctx context.Context, id, runsAs string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE vms SET runs_as = ? WHERE id = ?`, runsAs, id)
+	return err
+}
+
+func (s *Store) SetSecretsExpected(ctx context.Context, id string, expected bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET secrets_expected = ? WHERE id = ?`, expected, id)
 	return err
 }
 
@@ -814,9 +824,9 @@ func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
 	var exitCode sql.NullInt64
 	var drainDeadline sql.NullString
 	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, shares, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
-		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as FROM vms WHERE id = ?`, vm.ID).
+		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, secrets_expected FROM vms WHERE id = ?`, vm.ID).
 		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &sharesJSON, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
-			&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs)
+			&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs, &vm.SecretsExpected)
 	if healthCheck != "" {
 		_ = json.Unmarshal([]byte(healthCheck), &vm.HealthCheck)
 	}

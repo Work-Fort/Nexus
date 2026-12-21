@@ -12,6 +12,7 @@
 /nexus-netns
 /nexus-cni-exec
 /nexus-quota
+/nexus-secrets
 /nexus-dns
 /nexus-nft
 /nexus-btrfs

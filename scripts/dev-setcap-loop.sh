@@ -30,6 +30,7 @@ echo "Watching:"
 echo "  $NETNS_HELPER  → CAP_SYS_ADMIN"
 echo "  $CNI_EXEC      → CAP_NET_ADMIN,CAP_NET_RAW,CAP_SYS_ADMIN"
 echo "  $QUOTA_HELPER  → CAP_SYS_ADMIN"
+echo "  $BUILD_DIR/nexus-secrets → CAP_SYS_ADMIN,CAP_CHOWN"
 echo "  $BTRFS_HELPER  → CAP_SYS_ADMIN,CAP_FOWNER"
 echo "  $DNS_HELPER    → CAP_NET_BIND_SERVICE"
 echo "  $PROJECT_ROOT/.e2e-bin-* → E2E test binaries (same caps)"
@@ -39,6 +40,7 @@ set_caps_on_dir() {
     [ -f "$dir/nexus-netns" ]    && setcap cap_sys_admin+ep "$dir/nexus-netns" 2>/dev/null || true
     [ -f "$dir/nexus-cni-exec" ] && setcap cap_net_admin,cap_net_raw,cap_sys_admin+ep "$dir/nexus-cni-exec" 2>/dev/null || true
     [ -f "$dir/nexus-quota" ]    && setcap cap_sys_admin+ep "$dir/nexus-quota" 2>/dev/null || true
+    [ -f "$dir/nexus-secrets" ]  && setcap cap_sys_admin,cap_chown+ep "$dir/nexus-secrets" 2>/dev/null || true
     [ -f "$dir/nexus-btrfs" ]    && setcap cap_sys_admin,cap_fowner+ep "$dir/nexus-btrfs" 2>/dev/null || true
     [ -f "$dir/nexus-dns" ]      && setcap cap_net_bind_service+ep "$dir/nexus-dns" 2>/dev/null || true
 }

@@ -556,6 +556,16 @@ type VM struct {
 	HoldGeneration  int64             `json:"hold_generation"`
 	HoldID          string            `json:"hold_id"`
 	HoldReason      string            `json:"hold_reason"`
+	Secrets         []SecretInfo      `json:"secrets"`
+	Labels          map[string]string `json:"labels,omitempty"`
+}
+
+// SecretInfo is what the API shows of a VM's secret file.
+type SecretInfo struct {
+	Name string `json:"name"`
+	Mode uint32 `json:"mode"`
+	UID  uint32 `json:"uid"`
+	GID  uint32 `json:"gid"`
 }
 
 type ExecResult struct {
@@ -787,6 +797,43 @@ func (c *Client) DeleteVM(id string) error {
 	}
 	resp.Body.Close()
 	return checkStatus(resp, http.StatusNoContent)
+}
+
+// CreateVMRaw creates a VM from a raw JSON body.
+func (c *Client) CreateVMRaw(body string) (*VM, error) {
+	resp, err := c.post("/v1/vms", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp, http.StatusCreated); err != nil {
+		return nil, err
+	}
+	var vm VM
+	return &vm, json.NewDecoder(resp.Body).Decode(&vm)
+}
+
+// StartVMWithBody starts a VM with a raw JSON body.
+func (c *Client) StartVMWithBody(id, body string) error {
+	resp, err := c.post("/v1/vms/"+id+"/start", body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return checkStatus(resp, http.StatusNoContent)
+}
+
+// GetRaw returns the body of a GET of path.
+func (c *Client) GetRaw(path string) ([]byte, error) {
+	resp, err := c.get(path)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(resp.Body)
 }
 
 func (c *Client) StartVM(id string) error {

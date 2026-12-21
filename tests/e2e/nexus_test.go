@@ -62,6 +62,7 @@ func TestMain(m *testing.M) {
 		{"nexus-netns", "./cmd/nexus-netns/"},
 		{"nexus-cni-exec", "./cmd/nexus-cni-exec/"},
 		{"nexus-quota", "./cmd/nexus-quota/"},
+		{"nexus-secrets", "./cmd/nexus-secrets/"},
 		{"nexus-btrfs", "./cmd/nexus-btrfs/"},
 		{"nexus-dns", "./cmd/nexus-dns/"},
 		{"nexus-vm-logger", "./cmd/nexus-vm-logger/"},

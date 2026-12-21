@@ -108,7 +108,8 @@ sudo systemctl restart containerd
 
 The daemon itself runs unprivileged. Privileged operations go through small
 helper binaries that carry file capabilities: `nexus-netns`,
-`nexus-cni-exec`, `nexus-quota`, `nexus-btrfs`, `nexus-dns` and `nexus-nft`.
+`nexus-cni-exec`, `nexus-quota`, `nexus-secrets`, `nexus-btrfs`, `nexus-dns`
+and `nexus-nft`.
 They are installed `root:nexus`, mode `0750`, so only root and members of
 the `nexus` group can execute them. The group is created by
 `/usr/lib/sysusers.d/nexus-virt.conf` (package) or `dist/nexus.sysusers`
@@ -493,6 +494,57 @@ In the API it is `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or
 - A running VM is refused with 409, also while it is draining. A pending restart
   after a crash is cancelled: the VM stays stopped until it is started.
 
+### Secret files
+
+A VM can be given files that it should have, but nobody should be able to read
+back through Nexus, such as a per-run capability token. Unlike `env`, they are
+never stored and never returned.
+
+```bash
+curl -X POST localhost:8377/v1/vms -d '{
+  "name": "worker",
+  "secret_files": [
+    {"name": "token", "content_b64": "c2VjcmV0", "mode": 256, "uid": 1000, "gid": 1000}
+  ]
+}'
+```
+
+Each file appears at `/run/nexus/secrets/<name>`, with the `mode` (permission
+bits as a number: 256 is `0400`, the default), `uid` and `gid` asked for (default
+`0`). The directory is a read-only tmpfs owned by `root:root 0755`, on runc and
+Kata alike, so nothing in the VM can add, change or replace a file.
+
+- `name` is 1 to 64 of `A-Z a-z 0-9 . _ -`, and not `.` or `..`. At most 16
+  files, 64 KiB each and 256 KiB in all.
+- The content is held in the daemon's memory only: never in the database, the
+  cluster state, logs, events, export archives or responses. VM responses, the
+  MCP tools and events show `secrets`, a list of `name`, `mode`, `uid` and `gid`,
+  never the content or a hash of it.
+- The files are delivered when the VM starts, on a tmpfs of the host (`noswap`
+  where the kernel has it) that is bind-mounted into the VM and removed when the
+  VM stops.
+- An explicit **stop** or **delete** wipes them. A later start without
+  `secret_files` starts the VM without any, and `secrets` is `[]`.
+- To give a VM new files, stop it and start it with them:
+  `POST /v1/vms/{id}/start` takes `secret_files` (and `secret_files_on_restart`),
+  and replaces the whole set. There is no other way to change them.
+- `secret_files_on_restart` says what a restart by the restart policy or the
+  health check does: `drop` (the default) starts the VM without them, `keep`
+  reuses the in-memory copy while the daemon runs.
+- After a **daemon restart** the files are gone. A VM that is started again
+  without the files it was given (by `on-boot` or `always`, or by a restart with
+  `drop`) still starts, gets the label `nexus.secrets=missing` in `labels`, and a
+  `secrets_missing` event is published. Re-supply them with a stop and a start,
+  or replace the VM. The label is for reconciliation only and is no
+  authorization signal. A VM that kept running across the daemon restart keeps
+  its files until it stops.
+- A migrated or moved VM starts on its new host without secret files.
+- Secret files need the `nexus-secrets` helper (`cap_sys_admin,cap_chown`, see
+  above). Without it, requests with `secret_files` are refused with 400.
+- Nexus only delivers the files and keeps them out of its API. Who may read a
+  file inside the VM is up to its `mode`, `uid` and `gid`, and to the users the
+  VM's processes run as.
+
 ### Sharing a drive between VMs
 
 A drive can be attached read-only to any number of VMs, plus writable to at most
@@ -706,7 +758,7 @@ The check survives image updates, clones and export/import. VM responses have:
 | `last_error` | Why the check could not be carried out |
 
 `GET /v1/vms/events` reports `unhealthy`, `healthy`, `health_error`,
-`health_restart` and `gave_up`. Each event's `data` is a `workfort.nexus.v1.VmEvent`
+`health_restart` and `gave_up` (and `secrets_missing`, see [Secret files](#secret-files)). Each event's `data` is a `workfort.nexus.v1.VmEvent`
 ([Work-Fort/Proto](https://github.com/Work-Fort/Proto)) in snake_case ProtoJSON, with the VM's
 `runs_as`, `state`, `tags` and, while a stop drains, `drain_deadline`. `/metrics` has, labelled with `vm_id` and `vm`:
 

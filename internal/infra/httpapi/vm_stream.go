@@ -454,9 +454,13 @@ func peerEventData(data []byte, allVisible bool) ([]byte, bool) {
 	if err := wire.Unmarshal(data, &ev); err != nil {
 		return nil, false
 	}
-	// labels and other metadata are not sent by this daemon, so not known to be
-	// public
-	ev.Labels, ev.Metadata = nil, exitDetailMetadata(ev.GetMetadata().GetFields()[exitDetailKey].GetStringValue())
+	// Other labels and metadata are not sent by this daemon, so not known to
+	// be public.
+	var labels map[string]string
+	if v, ok := ev.GetLabels()[domain.SecretsLabel]; ok {
+		labels = map[string]string{domain.SecretsLabel: v}
+	}
+	ev.Labels, ev.Metadata = labels, exitDetailMetadata(ev.GetMetadata().GetFields()[exitDetailKey].GetStringValue())
 	if ev.Meta != nil {
 		ev.Meta.Metadata = nil
 	}
@@ -489,6 +493,7 @@ func VMEventProto(ev app.VMEvent) *nexusv1.VmEvent {
 		State:  ev.State,
 		Reason: ev.Reason,
 		Tags:   ev.Tags,
+		Labels: ev.Labels,
 
 		Metadata: exitDetailMetadata(ev.ExitDetail),
 	}
