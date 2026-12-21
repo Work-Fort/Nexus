@@ -237,7 +237,7 @@ block Kata/Firecracker VMs but allow runc.
 - `GET /health` endpoint: 200 healthy, 218 degraded, 503 unhealthy
 - Initial checks: Kata kernel (Anvil 6.19.6), containerd, disk space
 - VM creation gates on runtime health before proceeding
-- AUR package ships Anvil kernel and Kata config override
+- AUR package ships the Anvil kernel (the host owns the Kata config)
 
 ## 20. Network Migration on Restart ✅
 

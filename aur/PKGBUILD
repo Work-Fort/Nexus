@@ -16,8 +16,7 @@ optdepends=(
 )
 makedepends=('go' 'nodejs' 'pnpm')
 install=nexus-virt.install
-backup=('etc/kata-containers/configuration.toml'
-        'etc/polkit-1/rules.d/49-nexus-resolved.rules')
+backup=('etc/polkit-1/rules.d/49-nexus-resolved.rules')
 
 _node_exporter_ver=1.10.2
 _anvil_kernel_ver=6.19.6
@@ -91,7 +90,4 @@ package() {
     else
         install -Dm644 "${srcdir}/Image-${_anvil_kernel_ver}-aarch64" "${pkgdir}/usr/share/nexus/vmlinux"
     fi
-
-    # Kata config override pointing to the Anvil kernel.
-    install -Dm644 "${srcdir}/Nexus-${pkgver}/dist/kata-configuration.toml" "${pkgdir}/etc/kata-containers/configuration.toml"
 }
