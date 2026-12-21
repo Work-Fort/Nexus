@@ -13,7 +13,10 @@ import (
 	"github.com/Work-Fort/Nexus/pkg/bytesize"
 )
 
-const gib = uint64(1) << 30
+const (
+	gib = uint64(1) << 30
+	mib = uint64(1) << 20
+)
 
 // HeadroomAuto as HeadroomConfig.MinShmFreeBytes means min(2 GiB, 10% of
 // /dev/shm).
@@ -101,7 +104,7 @@ func (c HeadroomConfig) minShmFree(total uint64) uint64 {
 // in flight, so a concurrent create or start can't spend the same memory. The
 // release func is never nil.
 func (s *VMService) checkCreateHeadroom(ctx context.Context, vm *domain.VM) (func(), error) {
-	if s.hostMem == nil || vm.MemoryGiB <= 0 || !domain.IsKataRuntime(vm.Runtime) {
+	if s.hostMem == nil || vm.MemoryMiB <= 0 || !domain.IsKataRuntime(vm.Runtime) {
 		return func() {}, nil
 	}
 	return s.checkShmHeadroom(ctx, vm, true, domain.HasTag(vm.Tags, domain.TagReserveMemory), false)
@@ -156,7 +159,7 @@ func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM, capDecl
 		log.Warn("headroom: read /dev/shm, not checking it", "err", err)
 		return noop, nil
 	}
-	requested := uint64(max(vm.MemoryGiB, 0)) * gib
+	requested := uint64(max(vm.MemoryMiB, 0)) * mib
 	if requested > shm.TotalBytes {
 		return noop, fmt.Errorf("%w: VM requests %s memory, more than /dev/shm's total %s that backs Kata guest memory",
 			domain.ErrInsufficientCapacity, formatBytes(requested), formatBytes(shm.TotalBytes))
@@ -257,7 +260,7 @@ func (s *VMService) kataMemoryLocked(ctx context.Context, exclude string, reserv
 	nid := s.nodeID()
 	var sum uint64
 	for _, v := range vms {
-		if v.ID == exclude || !domain.IsKataRuntime(v.Runtime) || v.MemoryGiB <= 0 {
+		if v.ID == exclude || !domain.IsKataRuntime(v.Runtime) || v.MemoryMiB <= 0 {
 			continue
 		}
 		if _, held := s.memInflight[v.ID]; held {
@@ -269,7 +272,7 @@ func (s *VMService) kataMemoryLocked(ctx context.Context, exclude string, reserv
 		if nid != "" && v.NodeID != "" && v.NodeID != nid {
 			continue
 		}
-		sum += uint64(v.MemoryGiB) * gib
+		sum += uint64(v.MemoryMiB) * mib
 	}
 	for id, h := range s.memInflight {
 		if id != exclude && (reserved || h.start) {

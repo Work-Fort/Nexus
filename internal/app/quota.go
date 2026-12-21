@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -15,19 +16,19 @@ const capNodeAdmin = "node:admin"
 
 // quotaUsage is what one VM or drive counts against its owner's quotas.
 type quotaUsage struct {
-	vms, cores, memGiB                               int
+	vms, cores, memMiB                               int
 	storage                                          int64
-	persistentVMs, persistentCores, persistentMemGiB int
+	persistentVMs, persistentCores, persistentMemMiB int
 }
 
 func (u quotaUsage) add(o quotaUsage, sign int) quotaUsage {
 	u.vms += sign * o.vms
 	u.cores += sign * o.cores
-	u.memGiB += sign * o.memGiB
+	u.memMiB += sign * o.memMiB
 	u.storage += int64(sign) * o.storage
 	u.persistentVMs += sign * o.persistentVMs
 	u.persistentCores += sign * o.persistentCores
-	u.persistentMemGiB += sign * o.persistentMemGiB
+	u.persistentMemMiB += sign * o.persistentMemMiB
 	return u
 }
 
@@ -135,10 +136,10 @@ func (s *VMService) policyCaller(ctx context.Context) (p auth.Principal, remote 
 // against p's limits and reserves them for owner. With a nil pe it only
 // reserves, and the returned limits are zero (nothing to clamp).
 func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, owner string, params domain.CreateVMParams, driveBytes int64) (*quotaReservation, auth.NexusPolicyLimits, error) {
-	usage := quotaUsage{vms: 1, cores: params.Cores, memGiB: params.MemoryGiB, storage: params.RootSize + driveBytes}
+	usage := quotaUsage{vms: 1, cores: params.Cores, memMiB: params.MemoryMiB, storage: params.RootSize + driveBytes}
 	persistent := domain.HasTag(params.Tags, domain.TagDoNotReap)
 	if persistent {
-		usage.persistentVMs, usage.persistentCores, usage.persistentMemGiB = 1, params.Cores, params.MemoryGiB
+		usage.persistentVMs, usage.persistentCores, usage.persistentMemMiB = 1, params.Cores, params.MemoryMiB
 	}
 	reserve := domain.HasTag(params.Tags, domain.TagReserveMemory)
 	var limits auth.NexusPolicyLimits
@@ -154,7 +155,7 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 				return fmt.Errorf("policy does not allow tag %q for %q: %w", domain.TagReserveMemory, p.Subject, domain.ErrForbidden)
 			}
 			if persistent {
-				return s.enforcePersistentPolicy(ctx, limits, p.Subject, "", params.Cores, params.MemoryGiB)
+				return s.enforcePersistentPolicy(ctx, limits, p.Subject, "", params.Cores, params.MemoryMiB)
 			}
 			return nil
 		}
@@ -190,10 +191,10 @@ func (s *VMService) growStorage(ctx context.Context, r *quotaReservation, pe *au
 // its owner, counting them instead of its current ones. Only what grows is
 // checked, so an owner over a limit can still lower the other values. The caller
 // holds s.quotaMu.
-func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, vm *domain.VM, cores, memGiB int) error {
+func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, vm *domain.VM, cores, memMiB int) error {
 	// Lowering positive limits needs no check. A 0 (no limit) does, since
 	// under a cap it is refused.
-	if cores > 0 && memGiB > 0 && cores <= vm.Cores && memGiB <= vm.MemoryGiB {
+	if cores > 0 && memMiB > 0 && cores <= vm.Cores && memMiB <= vm.MemoryMiB {
 		return nil
 	}
 	owner := strings.TrimSpace(vm.Owner)
@@ -223,10 +224,10 @@ func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEn
 			continue
 		}
 		others.cores += o.Cores
-		others.memGiB += o.MemoryGiB
+		others.memMiB += o.MemoryMiB
 		if domain.HasTag(o.Tags, domain.TagDoNotReap) {
 			others.persistentCores += o.Cores
-			others.persistentMemGiB += o.MemoryGiB
+			others.persistentMemMiB += o.MemoryMiB
 		}
 	}
 	check := func(what, field string, from, to, used, limit int) error {
@@ -247,7 +248,7 @@ func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEn
 	if err := check("cpu cores", "cores", vm.Cores, cores, others.cores, limits.MaxCores); err != nil {
 		return err
 	}
-	if err := check("memory GiB", "memory_gib", vm.MemoryGiB, memGiB, others.memGiB, limits.MaxMemoryGiB); err != nil {
+	if err := check("memory MiB", "memory_mib", vm.MemoryMiB, memMiB, others.memMiB, capMiB(limits.MaxMemoryGiB)); err != nil {
 		return err
 	}
 	if !persistent {
@@ -256,7 +257,16 @@ func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEn
 	if err := check("persistent cpu cores", "cores", vm.Cores, cores, others.persistentCores, limits.MaxPersistentCores); err != nil {
 		return err
 	}
-	return check("persistent memory GiB", "memory_gib", vm.MemoryGiB, memGiB, others.persistentMemGiB, limits.MaxPersistentMemoryGiB)
+	return check("persistent memory MiB", "memory_mib", vm.MemoryMiB, memMiB, others.persistentMemMiB, capMiB(limits.MaxPersistentMemoryGiB))
+}
+
+// capMiB converts a policy memory cap, which stays in GiB, to MiB so that
+// VM memory limits are compared exactly. It saturates instead of overflowing.
+func capMiB(gib int) int {
+	if gib > math.MaxInt/domain.MiBPerGiB {
+		return math.MaxInt
+	}
+	return gib * domain.MiBPerGiB
 }
 
 // clampTimeouts applies the policy's idle and duration caps. A timeout of 0

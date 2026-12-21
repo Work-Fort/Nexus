@@ -281,7 +281,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		}
 	}
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
-		domain.CreateVMParams{Cores: vm.Cores, MemoryGiB: vm.MemoryGiB, RootSize: vm.RootSize}, driveBytes)
+		domain.CreateVMParams{Cores: vm.Cores, MemoryMiB: vm.MemoryMiB, RootSize: vm.RootSize}, driveBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -311,8 +311,8 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	if vm.NestedContainers {
 		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
-	if vm.MemoryGiB > 0 {
-		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	if vm.MemoryMiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(domain.MemoryBytes(vm.MemoryMiB)))
 	}
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
@@ -380,7 +380,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		State:            domain.VMStateCreated,
 		RootSize:         vm.RootSize,
 		Cores:            vm.Cores,
-		MemoryGiB:        vm.MemoryGiB,
+		MemoryMiB:        vm.MemoryMiB,
 		Shell:            vm.Shell,
 		RestartPolicy:    vm.RestartPolicy,
 		RestartStrategy:  vm.RestartStrategy,
