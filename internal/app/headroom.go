@@ -38,8 +38,8 @@ type HeadroomConfig struct {
 	// start; 0 for no check.
 	MinHostMemFreeBytes uint64
 	// MaxKataShmRatio caps the declared memory of the running Kata VMs, the
-	// stopped do-not-reap ones and the new VM at this multiple of /dev/shm's
-	// size; 0 for no cap. Starting a do-not-reap VM is exempt.
+	// stopped reserve-memory ones and the new VM at this multiple of /dev/shm's
+	// size; 0 for no cap. Starting a reserve-memory VM is exempt.
 	MaxKataShmRatio float64
 }
 
@@ -99,7 +99,7 @@ func (s *VMService) checkCreateHeadroom(ctx context.Context, vm *domain.VM) erro
 }
 
 // checkStartHeadroom refuses to start a VM without enough free host RAM or,
-// for a Kata VM, /dev/shm. MaxKataShmRatio doesn't apply to a do-not-reap VM:
+// for a Kata VM, /dev/shm. MaxKataShmRatio doesn't apply to a reserve-memory VM:
 // its memory was reserved when it was created, so it can always come back,
 // even if other VMs have pushed the declared memory over the cap since.
 func (s *VMService) checkStartHeadroom(ctx context.Context, vm *domain.VM) error {
@@ -119,7 +119,7 @@ func (s *VMService) checkStartHeadroom(ctx context.Context, vm *domain.VM) error
 	if !domain.IsKataRuntime(vm.Runtime) {
 		return nil
 	}
-	return s.checkShmHeadroom(ctx, vm, !domain.HasTag(vm.Tags, domain.TagDoNotReap))
+	return s.checkShmHeadroom(ctx, vm, !domain.HasTag(vm.Tags, domain.TagReserveMemory))
 }
 
 // checkShmHeadroom checks that /dev/shm can take Kata VM vm, and with
@@ -146,7 +146,7 @@ func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM, capDecl
 		}
 		limit := ratio * float64(shm.TotalBytes)
 		if float64(committed+requested) > limit {
-			return fmt.Errorf("%w: running and do-not-reap Kata VMs declare %s and this VM requests %s, over the cap of %s (%.2f x /dev/shm %s)",
+			return fmt.Errorf("%w: running and reserve-memory Kata VMs declare %s and this VM requests %s, over the cap of %s (%.2f x /dev/shm %s)",
 				domain.ErrInsufficientCapacity, formatBytes(committed), formatBytes(requested),
 				formatBytes(uint64(limit)), ratio, formatBytes(shm.TotalBytes))
 		}
@@ -177,7 +177,7 @@ func (s *VMService) lowShm(ctx context.Context) string {
 }
 
 // kataMemory sums the declared memory of this node's running Kata VMs other
-// than VM exclude. With reserved it includes the do-not-reap ones that aren't
+// than VM exclude. With reserved it includes the reserve-memory ones that aren't
 // running, so that no other VM takes their place while they restart.
 func (s *VMService) kataMemory(ctx context.Context, exclude string, reserved bool) (uint64, error) {
 	vms, err := s.store.List(ctx, domain.VMFilter{})
@@ -190,7 +190,7 @@ func (s *VMService) kataMemory(ctx context.Context, exclude string, reserved boo
 		if v.ID == exclude || !domain.IsKataRuntime(v.Runtime) || v.MemoryGiB <= 0 {
 			continue
 		}
-		if v.State != domain.VMStateRunning && !(reserved && domain.HasTag(v.Tags, domain.TagDoNotReap)) {
+		if v.State != domain.VMStateRunning && !(reserved && domain.HasTag(v.Tags, domain.TagReserveMemory)) {
 			continue
 		}
 		if nid != "" && v.NodeID != "" && v.NodeID != nid {

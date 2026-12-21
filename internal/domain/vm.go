@@ -169,6 +169,13 @@ func ExitReasonForCode(code int) string {
 // sub-ceiling (allow_do_not_reap, max_persistent_*).
 const TagDoNotReap = "do-not-reap"
 
+// TagReserveMemory opts a VM in to keeping its declared memory reserved while
+// it is stopped: with max-kata-shm-ratio set, a stopped Kata VM with this tag
+// still counts in the cap, and starting it is exempt from the cap. It does not
+// affect reaping (see TagDoNotReap). Policy-bound principals need
+// allow_do_not_reap to set it.
+const TagReserveMemory = "reserve-memory"
+
 // HasTag reports whether tags contains tag.
 func HasTag(tags []string, tag string) bool {
 	for _, t := range tags {

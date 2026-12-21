@@ -1396,6 +1396,22 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 		}
 	}
 
+	// Likewise reserve-memory: it holds memory while stopped, so it needs the
+	// same policy permission as do-not-reap.
+	if domain.HasTag(tags, domain.TagReserveMemory) && !domain.HasTag(vm.Tags, domain.TagReserveMemory) {
+		principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+		isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
+		if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+			limits, matched := pe.EffectiveLimits(principal)
+			if !matched || !limits.AllowDoNotReap {
+				return nil, fmt.Errorf("policy denies tag %q for %q: %w", domain.TagReserveMemory, principal.Subject, domain.ErrForbidden)
+			}
+			if !isNodeAdmin(pe, principal) && strings.TrimSpace(vm.Owner) != principal.Subject {
+				return nil, fmt.Errorf("%q may not add tag %q to a VM it does not own: %w", principal.Subject, domain.TagReserveMemory, domain.ErrForbidden)
+			}
+		}
+	}
+
 	if err := s.store.SetTags(ctx, vm.ID, tags); err != nil {
 		return nil, fmt.Errorf("set tags: %w", err)
 	}
