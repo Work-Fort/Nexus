@@ -222,6 +222,36 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		return mcp.NewToolResultText("started"), nil
 	})
 
+	for _, t := range []struct {
+		name, desc, done string
+		fn               func(context.Context, string) (*domain.VM, error)
+	}{
+		{"vm_pause", "Pause a running VM: freeze its processes in place, keeping memory and state. Usage: vm_pause(id: \"myvm\")", "paused", svc.PauseVM},
+		{"vm_resume", "Resume a paused VM. A held VM has to be released first. Usage: vm_resume(id: \"myvm\")", "resumed", svc.ResumeVM},
+		{"vm_hold", "Hold a VM: no restart policy, health restart, reaper, start or resume brings it back until vm_release. Usage: vm_hold(id: \"myvm\")", "held", svc.HoldVM},
+		{"vm_release", "Release a VM's hold, without starting or resuming it. Usage: vm_release(id: \"myvm\")", "released", svc.ReleaseVM},
+		{"vm_interrupt", "Interrupt a VM: hold it and pause it if it is running, in one call. Usage: vm_interrupt(id: \"myvm\")", "interrupted", svc.InterruptVM},
+	} {
+		s.AddTool(mcp.NewTool(t.name,
+			mcp.WithDescription(t.desc),
+			mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
+		), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id, errRes := requireString(req, "id")
+			if errRes != nil {
+				return errRes, nil
+			}
+			vm, err := t.fn(ctx, id)
+			if err != nil {
+				return errResult(err)
+			}
+			state := string(vm.State)
+			if vm.Paused && vm.State == domain.VMStateRunning {
+				state = string(domain.VMStatePaused)
+			}
+			return mcp.NewToolResultText(fmt.Sprintf("%s: %s is %s, held=%t", t.done, vm.Name, state, vm.Held)), nil
+		})
+	}
+
 	// vm_stop
 	s.AddTool(mcp.NewTool("vm_stop",
 		mcp.WithDescription("Stop a VM: send its stop signal, then kill it if it has not exited within the grace period. The VM then stays stopped, whatever its restart policy and also across daemon restarts, until it is started explicitly. Use async for long grace periods. Usage: vm_stop(id: \"myvm\") or vm_stop(id: \"myvm\", grace_sec: 1800, async: true)"),

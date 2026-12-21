@@ -740,7 +740,8 @@ func (s *VMService) ListVMs(ctx context.Context, filter domain.VMFilter) ([]*dom
 	return vms, nil
 }
 
-// StartVM starts a created or stopped VM and clears its stop hold. A VM that is
+// StartVM starts a created or stopped VM and clears its stop hold. A held VM
+// (see HoldVM) is refused until its hold is released. A VM that is
 // draining is still running, so starting it is a conflict. A successful start
 // cancels a pending restart and forgets the automatic restarts so far; a failed
 // one leaves a pending restart to try again.
@@ -768,6 +769,9 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 			return fmt.Errorf("vm is draining and can be started once it has stopped: %w", domain.ErrInvalidState)
 		}
 		return fmt.Errorf("vm is already running: %w", domain.ErrInvalidState)
+	}
+	if vm.Held {
+		return errHeld(vm)
 	}
 
 	if err := s.checkVMHostShares(vm); err != nil {
@@ -3132,6 +3136,10 @@ func (s *VMService) ReapExpiredVMs(ctx context.Context, now time.Time) int {
 		// Persistent VMs were admitted within the policy's do-not-reap
 		// sub-ceiling (CreateVM/SetTags); ephemeral VMs keep their caps.
 		if domain.HasTag(vm.Tags, domain.TagDoNotReap) {
+			continue
+		}
+		// A held or paused VM is kept for whoever interrupted it to look at.
+		if vm.Held || vm.Paused {
 			continue
 		}
 		reason := s.reapReason(vm, now)

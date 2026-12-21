@@ -372,6 +372,7 @@ type vmResponse struct {
 	Draining         bool                `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
 	DrainDeadline    *string             `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
 	StopHold         bool                `json:"stop_hold" doc:"The VM was stopped explicitly and stays stopped, whatever its restart policy, until it is started explicitly"`
+	Held             bool                `json:"held" doc:"The VM is held (hold or interrupt): nothing starts or resumes it until the hold is released"`
 	LastExitCode     *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
 	ExitReason       string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed, oom_killed, runtime_lost or stopped"`
 	ExitDetail       string              `json:"exit_detail,omitempty" doc:"Diagnostic detail on exit_reason, when there is any"`
@@ -517,10 +518,14 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		RunsAs:         vm.RunsAs,
 		Draining:       vm.Draining(),
 		StopHold:       vm.StopHold,
+		Held:           vm.Held,
 		LastExitCode:   vm.LastExitCode,
 		ExitReason:     vm.ExitReason,
 		ExitDetail:     vm.ExitDetail,
 		CreatedAt:      vm.CreatedAt.UTC().Format(timeFormatJSON),
+	}
+	if vm.Paused && vm.State == domain.VMStateRunning {
+		r.State = string(domain.VMStatePaused)
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
 	r.RestartStrategy = string(vm.RestartStrategy)
@@ -920,6 +925,35 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		}
 		return nil, nil
 	})
+
+	vmAction := func(id, method, path, summary, desc string, fn func(context.Context, string) (*domain.VM, error)) {
+		huma.Register(api, huma.Operation{
+			OperationID: id,
+			Method:      method,
+			Path:        path,
+			Summary:     summary,
+			Description: desc,
+			Tags:        []string{"VMs"},
+		}, func(ctx context.Context, input *VMPathInput) (*VMOutput, error) {
+			vm, err := fn(ctx, input.ID)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			return &VMOutput{Body: vmToResponse(vm)}, nil
+		})
+	}
+	vmAction("pause-vm", http.MethodPost, "/v1/vms/{id}/pause", "Pause a VM",
+		"Freezes a running VM's processes in place; it keeps its memory and state and is reported as paused.", svc.PauseVM)
+	vmAction("resume-vm", http.MethodPost, "/v1/vms/{id}/resume", "Resume a paused VM",
+		"Thaws a paused VM. A held VM is refused with 409 until its hold is released.", svc.ResumeVM)
+	vmAction("hold-vm", http.MethodPost, "/v1/vms/{id}/hold", "Hold a VM",
+		"Until the hold is released, nothing starts or resumes the VM: no restart policy, health restart, "+
+			"reaper, start or resume. Stop and delete still work. Kept across daemon restarts.", svc.HoldVM)
+	vmAction("release-vm", http.MethodDelete, "/v1/vms/{id}/hold", "Release a VM's hold",
+		"Ends the hold. The VM is not started or resumed.", svc.ReleaseVM)
+	vmAction("interrupt-vm", http.MethodPost, "/v1/vms/{id}/interrupt", "Interrupt a VM",
+		"Holds the VM and, if it is running, pauses it, in one call. Resume or stop it after looking; "+
+			"release the hold to let it run again.", svc.InterruptVM)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "stop-vm",

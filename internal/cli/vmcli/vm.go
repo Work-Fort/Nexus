@@ -2,6 +2,7 @@
 package vmcli
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,6 +27,11 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newVMDeleteCmd(rt),
 		newVMStartCmd(rt),
 		newVMStopCmd(rt),
+		newVMActionCmd(rt, "pause", "Pause a running VM: freeze its processes, keeping memory and state", "Paused", rt.pauseVM),
+		newVMActionCmd(rt, "resume", "Resume a paused VM (a held VM has to be released first)", "Resumed", rt.resumeVM),
+		newVMActionCmd(rt, "hold", "Hold a VM: nothing starts or resumes it until it is released", "Held", rt.holdVM),
+		newVMActionCmd(rt, "release", "Release a VM's hold, without starting or resuming it", "Released", rt.releaseVM),
+		newVMActionCmd(rt, "interrupt", "Interrupt a VM: hold it and pause it if it is running", "Interrupted", rt.interruptVM),
 		newVMLogsCmd(rt),
 		newVMHeartbeatCmd(rt),
 		newVMExportCmd(rt),
@@ -256,10 +262,14 @@ func parseGrace(flag, s string) (int, error) {
 
 // displayState is the VM's state, or "draining" while it is being stopped.
 func displayState(vm *client.VM) string {
+	state := vm.State
 	if vm.Draining {
-		return "draining"
+		state = "draining"
 	}
-	return vm.State
+	if vm.Held {
+		state += " (held)"
+	}
+	return state
 }
 
 func newStopGraceCmd(rt *Runtime) *cobra.Command {
@@ -511,6 +521,9 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 	if vm.StopHold {
 		fmt.Fprintf(w, "Stop Hold:\ttrue\n")
 	}
+	if vm.Held {
+		fmt.Fprintf(w, "Held:\ttrue\n")
+	}
 	fmt.Fprintf(w, "Image:\t%s\n", vm.Image)
 	fmt.Fprintf(w, "Runtime:\t%s\n", vm.Runtime)
 	if vm.NestedContainers {
@@ -581,6 +594,46 @@ func newVMHeartbeatCmd(rt *Runtime) *cobra.Command {
 				return rt.printJSON(hb)
 			}
 			fmt.Printf("Last activity: %s\n", hb.LastActivity)
+			return nil
+		},
+	}
+}
+
+func (rt *Runtime) pauseVM(ctx context.Context, ref string) (*client.VM, error) {
+	return rt.client().PauseVM(ctx, ref)
+}
+
+func (rt *Runtime) resumeVM(ctx context.Context, ref string) (*client.VM, error) {
+	return rt.client().ResumeVM(ctx, ref)
+}
+
+func (rt *Runtime) holdVM(ctx context.Context, ref string) (*client.VM, error) {
+	return rt.client().HoldVM(ctx, ref)
+}
+
+func (rt *Runtime) releaseVM(ctx context.Context, ref string) (*client.VM, error) {
+	return rt.client().ReleaseVM(ctx, ref)
+}
+
+func (rt *Runtime) interruptVM(ctx context.Context, ref string) (*client.VM, error) {
+	return rt.client().InterruptVM(ctx, ref)
+}
+
+func newVMActionCmd(rt *Runtime, use, short, done string, fn func(context.Context, string) (*client.VM, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:   use + " <id>",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			vm, err := fn(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			held := ""
+			if vm.Held {
+				held = ", held"
+			}
+			fmt.Printf("%s: %s is %s%s\n", done, vm.Name, vm.State, held)
 			return nil
 		},
 	}

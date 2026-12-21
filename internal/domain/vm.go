@@ -113,6 +113,9 @@ const (
 	VMStateCreated VMState = "created"
 	VMStateRunning VMState = "running"
 	VMStateStopped VMState = "stopped"
+	// VMStatePaused is only reported, never stored: the store keeps a paused
+	// VM as running with Paused set, since its task still exists.
+	VMStatePaused VMState = "paused"
 )
 
 // RestartPolicy controls when a VM is automatically (re)started.
@@ -230,6 +233,13 @@ type VM struct {
 	// StopHold keeps the VM stopped, whatever its restart policy, until it is
 	// started explicitly. Every explicit stop sets it.
 	StopHold bool
+	// Held keeps the VM as it is: nothing starts or resumes it (no restart
+	// policy, health restart, reaper or API start) until the hold is
+	// released explicitly. Set by hold and interrupt.
+	Held bool
+	// Paused is set while the VM's processes are frozen; the VM keeps its
+	// memory and state. Only meaningful while State is running.
+	Paused bool
 	// HealthCheck is the VM's health check, nil = none.
 	HealthCheck *HealthCheck
 	Health      HealthStatus

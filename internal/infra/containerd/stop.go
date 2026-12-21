@@ -83,6 +83,19 @@ func (r *Runtime) Stop(ctx context.Context, id string, opts ...domain.StopOpt) e
 	}
 
 	cleanupCtx := namespaces.WithNamespace(context.Background(), r.namespace)
+	// A frozen task can't act on its stop signal, and thawing it for a grace
+	// period would let it run again: kill it, then thaw it so the kill lands.
+	if st, err := task.Status(ctx); err == nil && (st.Status == client.Paused || st.Status == client.Pausing) {
+		sig = syscall.SIGKILL
+		if err := killTask(ctx, task, syscall.SIGKILL); err != nil && !errdefs.IsNotFound(err) {
+			log.Warn("SIGKILL of paused task failed", "id", id, "err", err)
+		}
+		resumeCtx, cancel := context.WithTimeout(cleanupCtx, killTimeout)
+		if err := task.Resume(resumeCtx); err != nil && !errdefs.IsNotFound(err) {
+			log.Debug("resume killed paused task", "id", id, "err", err)
+		}
+		cancel()
+	}
 	if err := signalAndWait(ctx, cleanupCtx, task, sig, cfg); err != nil {
 		return fmt.Errorf("stop task %s: %w", id, err)
 	}

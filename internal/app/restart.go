@@ -114,7 +114,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			if vm.DrainDeadline != nil {
 				st := s.runStop(vm, *vm.DrainDeadline, vm.StopHold, true, false)
 				log.Info("resumed draining vm", "id", vm.ID, "name", vm.Name, "deadline", *vm.DrainDeadline)
-				if vm.Health.Restarting && !vm.StopHold && st != nil {
+				if vm.Health.Restarting && !vm.StopHold && !vm.Held && st != nil {
 					s.resumeHealthRestart(ctx, vm, st)
 				}
 			} else if vm.Health.Restarting {
@@ -143,7 +143,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			log.Info("vm finished draining", "id", vm.ID, "name", vm.Name)
 		}
 
-		if vm.Health.Restarting && !vm.StopHold {
+		if vm.Health.Restarting && !vm.StopHold && !vm.Held {
 			if vm.State == domain.VMStateRunning {
 				now := time.Now().UTC()
 				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, now); err != nil {
@@ -162,9 +162,9 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			log.Info("vm given up on, not starting it", "id", vm.ID, "name", vm.Name, "tries", vm.RestartTries)
 			policy = domain.RestartPolicyNone
 		}
-		if vm.StopHold {
+		if vm.StopHold || vm.Held {
 			if policy != domain.RestartPolicyNone {
-				log.Info("vm held stopped, not starting it", "id", vm.ID, "name", vm.Name, "policy", policy)
+				log.Info("vm held stopped, not starting it", "id", vm.ID, "name", vm.Name, "policy", policy, "held", vm.Held)
 			}
 			policy = domain.RestartPolicyNone
 		}
