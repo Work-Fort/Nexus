@@ -1,14 +1,21 @@
 # Cloud Job Runtime: Bring Your Own Compute
 
-Status: **design, for review, rework 1** (2026-12-21). Nothing in this
+Status: **design, approved, rework 2** (2026-12-21). Nothing in this
 document is built. Implementation is a separate set of work items
-(section 14) after this is approved.
+(section 14).
 
 Rework 1 changes: queued tasks expire (7.8, 7.10); restart, attach and
 idempotent submission per step kind (7.6); pool settings move to the
 database, only bootstrap stays in YAML (8.1); cloud credentials are
 unreachable from local workloads (9.2); smaller fixes in 6.3, 7.3, 8.1,
 8.2, 8.5, 9.3 and 14. Open questions are marked by who decides (15).
+
+Rework 2 folds in Kaz's answers (15): a credential helper is required and
+static keys are refused (8.1, 9.2, W2); the instance metadata service is
+blocked from every workload network in version 1, with host-network
+workloads refused on a brokering node (8.1, 8.2, 9.2, new item W2b); the
+smoke test runs in the existing cloud account under a smoke-only role
+(12, W5). Every open question is now decided.
 
 ## 1. Problem and Goals
 
@@ -220,12 +227,13 @@ Each should get its own work item; W4 must not copy them.
   credentials and no route into the cluster.
 - **Nothing connects inward.** The node calls the provider's API. The task
   talks to the staging store and its image registry only.
-- **Credentials stay in a file the operator names**, or come from a
-  credential helper named in that file. A node refuses to broker unless
-  every local step runs in a container that cannot read that file or reach
-  the instance metadata service. Secrets a job needs are provider-side
-  secret references, resolved by the provider. Nexus never holds their
-  values.
+- **Credentials come from a credential helper** named in a provider
+  credentials file the operator names; static keys are refused. A node
+  refuses to broker unless every local step runs in a container that
+  cannot read that file, and Nexus blocks every workload network on the
+  node from the instance metadata service. Secrets a job needs are
+  provider-side secret references, resolved by the provider. Nexus never
+  holds their values.
 - **Spend is bounded five ways:** a provider-side run timeout on every
   task, a start deadline that kills a task left queued too long, a
   per-pool concurrency cap, per-job size limits, and an optional daily
@@ -278,7 +286,8 @@ numbers from real use. Three reasons to decide it separately:
 
 1. It moves agent credentials (model accounts, chat keys, repository
    access) into a cloud account's secret store. That is a change of
-   security boundary and needs explicit approval (section 15, question 5).
+   security boundary; Kaz decided to settle it after stage 1 (section 15,
+   question 5).
 2. A worker's compute is cheap either way. A 2 vCPU, 4 GiB task is about
    0.10 per hour at list price (section 5.2). For most agents the model
    usage costs far more than the compute, and this design does not touch
@@ -939,9 +948,12 @@ scheduler:
         profile: default              # the profile in that file
 ```
 
-The file may hold static keys, a role to assume, or a `credential_process`
-helper; Nexus passes it to the provider SDK and reads nothing else (9.2).
-A change here is restart-required, as for every YAML section today.
+The named profile must get its credentials from a credential helper
+(`credential_process`, or the provider's equivalent), directly or through
+a role assumed from a profile that does. **Static keys are refused**: the
+loader parses the file before handing it to the provider SDK and rejects
+the profile (9.2). Nexus reads nothing else. A change here is
+restart-required, as for every YAML section today.
 
 **Pool settings, in the database.** A new config-store section,
 `cloud_pools`, the ninth beside the existing eight (`isValidConfigSection`
@@ -1081,6 +1093,20 @@ an account configured refuses to start unless all of these hold:
 
 - `credentials_file` exists, is owned by the daemon's user and is not
   group- or world-readable;
+- the named profile, and every profile it reaches through
+  `source_profile`, holds no static key (`aws_access_key_id`,
+  `aws_secret_access_key`, `aws_session_token` or the provider's
+  equivalent), and the chain ends in a `credential_process` helper. SSO
+  and web-identity profiles are refused too: they are not a helper the
+  operator controls (9.2);
+- the metadata block of 9.2 is installed: the privileged nftables helper
+  is configured (not the no-op enforcer) and applied the block at start;
+- no workload on this node can bypass that block: no build profile, tool
+  or engine with `network: host`, no RDMA gang rank, no host-network
+  engine, and no Podman or CNI network of the `macvlan` or `ipvlan` type
+  (their traffic leaves through the NIC without crossing the host's
+  forward hook). A `PUT` of builds, tools or engines that would add one,
+  or an RDMA gang placed on the node, is refused the same way;
 - `runner.step_launch` is `container` (9.2): no step of any kind runs as a
   host process on a node that holds cloud credentials;
 - no step can mount the credentials file. In container mode a step's
@@ -1110,7 +1136,7 @@ Existing routes keep their shapes. Additions:
 | `GET /v1/cloud/pools` | any principal (the `GET` default) | Name, provider, limits, caps, running, pending, paused, healthy, brokered, today's estimated spend, local profiles that no longer fit. No account identifiers. |
 | `GET /v1/cloud/pools/{name}` | `node:admin` (**new case** in `capabilitiesForHTTP`) | The above plus queue, region, roles, bucket and the last check result. Never credentials. |
 | `GET`/`PUT /v1/config/cloud_pools` | `GET`: `node:admin` (**new case**); `PUT`: `node:admin` (existing mutating default) | The section of 8.1. Holds no credentials, but names roles, buckets and the account behind the ARNs. |
-| `POST /v1/cloud/pools/{name}/check` | `node:admin` | Runs the preflight: this node has the pool's account; credentials resolve and their lifetime; queue enabled; **queue time-limit actions present and within `max_queue_minutes`** (7.8), or `queue_expiry: portable_only` for adapters without one; staging put, get, sign (and whether uploads are size-enforced) and delete; log group readable; stager image named; bucket expiry rule seen; whether the instance metadata service answers from this node (9.2). A failed required item marks the pool unhealthy and it admits nothing. |
+| `POST /v1/cloud/pools/{name}/check` | `node:admin` | Runs the preflight: this node has the pool's account; credentials resolve and their lifetime; queue enabled; **queue time-limit actions present and within `max_queue_minutes`** (7.8), or `queue_expiry: portable_only` for adapters without one; staging put, get, sign (and whether uploads are size-enforced) and delete; log group readable; stager image named; bucket expiry rule seen; the metadata block present in the live `inet nexus` table (required); when the node is a cloud instance, its metadata options: token-only access and a response hop limit of 1 (required when readable; a warning when the pool identity may not read them) (9.2). A failed required item marks the pool unhealthy and it admits nothing. |
 | `POST /v1/cloud/pools/{name}/pause`, `/resume` | `node:admin` | Stops or allows new submissions to the pool. Running tasks continue. State survives a restart. |
 | `GET /v1/cloud/orphans` | `node:admin` (**new case**) | Provider tasks carrying this cluster's tag with no live Nexus job. |
 | `POST /v1/cloud/orphans/terminate` | `node:admin` | Terminates them. |
@@ -1268,20 +1294,28 @@ Options:
 | B. The daemon's environment or the instance metadata service ("ambient") | Zero config. | Host-launched job steps inherit the daemon's environment. Any local workload whose network can reach the metadata address gets the instance's role. |
 | C. **A provider credentials file named in the bootstrap config**, read by the provider SDK | Keeps secrets out of Nexus's own stores. The file format already supports static keys, role assumption and an external credential helper, so short-lived credentials need no Nexus code. | One file per account to protect, and every local workload must be kept away from it. |
 
-**Recommendation: C, and nothing else in version 1.** Specifically:
+**Decision: C, with a credential helper required** (Kaz, #nexus#948).
+Specifically:
 
 - Only the named file and profile are loaded. Environment variables and
   the instance metadata service are **not** consulted by the loader.
+- **A credential helper is required; static keys are refused.** The
+  loader parses the named profile before the provider SDK sees it, and
+  follows `source_profile` links. Accepted: a profile with
+  `credential_process` (or the provider's equivalent external helper),
+  or a profile that assumes a role (`role_arn`) from a source profile
+  that has one. Refused: any profile in the chain carrying a static key
+  (`aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`, or
+  the provider's equivalent), and SSO or web-identity profiles. A refused
+  profile fails `config check` and the daemon does not start. The
+  recommended helper exchanges the node's existing certificate for
+  short-lived credentials, so no long-lived cloud secret is stored on the
+  node at all. The daemon also logs a warning at start if long-lived
+  provider keys are visible in its own environment, because the SDK of a
+  local tool or a later code change could pick them up.
 - **There is no `ambient` mode in version 1.** A broker on a cloud
-  instance uses a `credential_process` helper in the file, or a role
-  assumed from keys in the file. An ambient mode is a later item (L7) and
-  needs, before it ships: every workload network on the node (CNI bridges,
-  Podman networks) blocked from the metadata addresses (IPv4 link-local
-  and the provider's IPv6 address) by an nftables rule Nexus installs
-  (`internal/infra/nftables`); host-network workloads (`network: host`
-  profiles, RDMA gangs, host-network engines) refused on that node,
-  because no netns rule reaches them; and the provider's metadata hop
-  limit set to 1, checked by `cloud check`.
+  instance uses a credential helper like any other node. Using the
+  instance's own role as the broker's credentials is a later item (L7).
 - **The node must not run host-launched steps.** A daemon with a cloud
   account refuses to start unless `runner.step_launch` is `container`
   (8.1). This closes the hole regardless of D1 (2.4), because in container
@@ -1289,20 +1323,61 @@ Options:
   D1 is still worth doing, but brokering no longer waits for it.
 - **No local container can read the file.** It lives outside every path
   Nexus mounts into a workload; config check refuses a profile volume,
-  tool working directory or tool volume covering it (8.1). The daemon logs a warning at start if long-lived
-  provider keys are visible in its own environment, because the SDK of a
-  local tool or a later code change could pick them up.
-- **The metadata service, even without ambient mode.** If the node runs on
-  a cloud instance with a role, a local workload that reaches the metadata
-  address gets that role whatever Nexus does with its own credentials.
-  `cloud check` warns when the metadata service answers from the node and
-  the guide tells the operator to give the instance no role, or to apply
-  the same blocking as L7. This is the instance owner's setting; Nexus
-  reports it.
-- The recommended setup is a credential helper that exchanges the node's
-  existing certificate for short-lived credentials, so no long-lived cloud
-  secret is stored on the node at all. Static keys work and are the
-  operator's choice.
+  tool working directory or tool volume covering it (8.1). The helper
+  binary and whatever it reads (the node certificate) get the same
+  check.
+
+**The instance metadata service is blocked in version 1** (Kaz,
+#nexus#949). If the node runs on a cloud instance with a role, a local
+workload that reaches the metadata address gets that role, whatever
+Nexus does with its own credentials. So on **every node with a cloud
+account**, whether or not it is a cloud instance (the rules are cheap and
+the check stays simple):
+
+- **nftables rules Nexus installs.** The `inet nexus` table that the
+  privileged helper already rewrites whole on every apply
+  (`internal/infra/nftables`, `HelperEnforcer`, `BuildPlan`) gains a
+  metadata-block chain, compiled into every plan while an account is
+  configured:
+  - a `forward` hook rule dropping traffic to the IPv4 link-local
+    metadata address (`169.254.169.254`) and to each IPv6 metadata
+    address the account's provider declares (for the first provider,
+    `fd00:ec2::254`), from any interface. This covers every CNI bridge
+    (VMs and containerd workloads, runc or Kata) and every rootful
+    Podman bridge network, whose traffic is routed through the host;
+  - an `output` hook rule dropping the same destinations for sockets in
+    the workloads' cgroups (`socket cgroupv2` on `nexus.slice` and the
+    Podman engine units' cgroup). Rootless Podman networking (`pasta`,
+    `slirp4netns`) sends from a host process, so the forward hook never
+    sees it. Where the workloads' cgroup cannot be resolved at start,
+    rootless-network workloads are refused on the node instead.
+  - Each provider adapter declares its metadata addresses (a
+    `MetadataAddresses()` call on the adapter's registration), so a later
+    provider adds its own IPv6 address without changing the rule code.
+- **Host-network workloads are refused on that node**, because no rule
+  can separate them from the daemon: `network: host` build profiles and
+  tools, RDMA gang ranks, host-network engines. The same goes for
+  `macvlan` and `ipvlan` networks, whose traffic leaves through the NIC
+  without crossing the host's hooks. Refused at `config check`, at start,
+  at `PUT` of builds, tools and engines, and at placement (a node with an
+  account is not a candidate for such a workload; with consensus, the
+  node advertises a `cloud-broker` taint that these workloads do not
+  tolerate).
+- **The daemon is not blocked**: its own traffic is neither forwarded
+  nor in a workload cgroup, and its loader never reads the metadata
+  service anyway. `cloud check` reads the instance's identity (not its
+  credentials) from the metadata service only to look up the metadata
+  options below.
+- **`cloud check` checks the metadata hop limit.** When the node is a
+  cloud instance, it reads the instance's metadata options through the
+  provider API: token-only access (no token-less version) and a response
+  hop limit of 1 are required, so a workload one network hop away cannot
+  get a token even if a rule were missing. If the pool identity may not
+  read them, the item is a warning, and the guide gives the one call that
+  sets them. It also confirms the live table holds the block (required).
+- An instance with no role at all remains the safest setup, and the
+  guide says so; the block is the guarantee when that is not possible.
+
 - The bootstrap is YAML only: never stored in the database or Raft, never
   returned by `GET /v1/config`, and the pool API returns no credential
   material.
@@ -1334,7 +1409,8 @@ Nexus has no secret store, and this design does not add one.
   only what that role may read. The guide tells the operator to give each
   pool's execution role read access to exactly the secrets its jobs need,
   and nothing else. `secret_ref_prefixes` is a second check against
-  mistakes, not a security boundary. This is flagged for review (15,
+  mistakes, not a security boundary. Kaz accepted this with a tightly
+  scoped execution role (15,
   question 4).
 - The task's job role is empty by default. The task can reach its own
   staged objects through its URLs and nothing else in the account.
@@ -1350,12 +1426,12 @@ Nexus has no secret store, and this design does not add one.
 | Runaway spend | Section 8.5: run timeout, start deadline, concurrency, size limits, budget, pause. |
 | A task queued long after its broker is gone | Provider queue time limit, manifest URL lifetime, stager start deadline, reaper (7.10). |
 | A task writes unbounded data to the staging store | Signed `POST` policy with a size range (7.3); where a store cannot cap, URL lifetime and bucket expiry. |
-| A local workload reads the cloud credentials | No host-launched steps on a brokering node; file outside every workload mount; no ambient mode (9.2). |
-| A local workload uses the instance's role through the metadata service | Reported by `cloud check`; operator gives the instance no role or blocks it (9.2). |
+| A local workload reads the cloud credentials | No host-launched steps on a brokering node; file and helper outside every workload mount; no static keys to steal, only a helper's short-lived output; no ambient mode (9.2). |
+| A local workload uses the instance's role through the metadata service | nftables block on every workload network; host-network, `macvlan` and `ipvlan` workloads refused on the node; hop limit 1 checked by `cloud check` (9.2). |
 | A profile writer prints a secret into a log | The execution role's read scope bounds what can leak (9.3). |
 | A caller without rights uses a costly profile | `job_scope`. Pause and check need `node:admin`. |
 | Any image run with the pool's roles | `image_prefixes` and digest pinning. Profiles are operator config. |
-| Stolen node credentials file | Scope of the pool identity: submit and manage jobs on one queue, one staging prefix, one log group, pass two named roles. No compute, network or role creation. Short-lived credentials shrink the window. |
+| Stolen node credentials file | It holds no key, only the helper's name; the helper's output is short-lived. Scope of the pool identity: submit and manage jobs on one queue, one staging prefix, one log group, pass two named roles. No compute, network or role creation. |
 | Duplicate or lost tasks after a crash | One deterministic task name per job, unit name stored before submission, adopt-before-submit, `Attach` never submits, the reaper (7.6). |
 | A compromised task attacks the cluster | It has no route in and no Nexus credential. Its outputs are treated as hostile. |
 
@@ -1545,6 +1621,28 @@ memory, CPU, time or money. **No test in CI touches a real cloud account.**
 - Credentials: a `credential_process` helper in the file is used; the
   loader never reads the metadata service (the fake metadata endpoint
   records no request).
+- Credentials refusals, one table: static keys in the named profile; a
+  session token alone; static keys in a `source_profile` reached through
+  `role_arn`; an SSO profile; a web-identity profile; a profile with no
+  helper; a missing profile. Each fails `config check` and daemon start
+  with a message naming the profile and the key, never its value.
+- `cloud check` metadata options against fake describe answers: passes
+  with token-only and hop limit 1; fails on token-less access allowed or
+  hop limit 2; warns on access denied.
+
+**Unit: metadata block (`internal/infra/nftables`)**
+
+- `BuildPlan` with an account configured contains the forward-hook drop
+  for the IPv4 address and each declared IPv6 address, and the
+  output-hook drop scoped to the workload cgroups; without an account it
+  contains neither; existing network and device-forward plans are
+  otherwise byte-identical.
+- The plan survives `SyncNetworks` and device-forward changes (the table
+  is rewritten whole, so the block must be in every plan).
+- Config validation with an account: `network: host` profile or tool,
+  host-network engine, RDMA gang, `macvlan` and `ipvlan` networks each
+  refused at `config check`, at `PUT`, and at placement; the no-op
+  enforcer is refused at start.
 
 **Unit: stager**
 
@@ -1580,6 +1678,16 @@ directory.
   terminated only on request.
 - With no `cloud` section: the daemon starts no pool code, and the cloud
   routes answer 404.
+- With an account: a container on a Nexus CNI network and one on a
+  Podman network each fail to connect to the metadata addresses (a local
+  listener on a dummy interface stands in for the metadata service),
+  while the daemon itself still can; the block is still present after a
+  network is created and after a restart. Needs the privileged helpers,
+  so it lives in the VM e2e suite (`tests/e2e`, `mise run e2e`), which
+  already creates CNI networks and bridges; it runs with runc, and with
+  Kata once that suite gains a Kata run (see below).
+- A daemon whose credentials file holds static keys exits at start with
+  the refusal message.
 
 **runc and Kata**
 
@@ -1601,7 +1709,10 @@ not move:
 
 - `mise run cloud:smoke -- <pool>` runs one tiny job against a real pool
   from a configured node. It is never part of `ci`. It is the acceptance
-  check for W5 and needs a real account (section 15, question 6).
+  check for W5. It runs in the existing cloud account under a role used
+  only by the smoke test (section 15, question 6); W5 lists the exact
+  provider actions and resource name prefixes that role needs, and
+  whether it needs a bucket and a log group.
 
 **UI**
 
@@ -1640,16 +1751,18 @@ wall-clock time.
 |---|---|---|---|
 | W0 | Proto types (shared Proto repository): pool, pool check, cloud usage, the job status `remote` object, the two event fields. | — | 1 h |
 | W1 | Port: cloud runtime kinds, `WorkloadSpec` and `ExitRecord` additions, `LogStreamer`, router bypass, `StagingStore` with `SignUpload`, in-memory fake runtime and store for tests. Local adapters ignore or refuse the new fields. | — | 2 h |
-| W2 | Config: YAML bootstrap (`cloud.accounts`) and its start refusals; the `cloud_pools` config-store section with live change notification and, with consensus, the `OpSetConfig` writer and `ClusterFSM` reader; the new profile keys; all validation of 8.1 in both directions; `config check` output; the credentials loader that reads only the named file. No job can run yet. | W1 | 3 h |
+| W2 | Config: YAML bootstrap (`cloud.accounts`) and its start refusals; the `cloud_pools` config-store section with live change notification and, with consensus, the `OpSetConfig` writer and `ClusterFSM` reader; the new profile keys; all validation of 8.1 in both directions; `config check` output; the credentials loader that reads only the named file, requires a credential helper and refuses static keys (9.2), with the daemon refusing to start on a refused profile. No job can run yet. | W1 | 3 h |
+| W2b | Metadata block (9.2): the metadata-block chain in every `inet nexus` plan while an account is configured (forward hook for all workload networks, output hook for workload cgroups, provider-declared IPv6 addresses); refusal of the no-op enforcer; refusal of host-network profiles, tools and engines, RDMA gangs, and `macvlan`/`ipvlan` networks on the node at check, start, `PUT` and placement (`cloud-broker` taint); the `cloud check` items for the live block and the instance's token-only access and hop limit. **Required before W5 merges.** | W1 | 3 h |
 | W3 | `nexus-stager`: manifest, start deadline, source unpack, step loop with markers and timeouts, status and output upload by `POST` policy or `PUT`, the hardened unpack function (shared with the node), build tasks for both architectures and the image. | W1 | 3 h |
 | W4 | Remote runner and mux; `StepDetacher`, persist-before-submit, takeover of `cloud:` units, per-step leave on stop; `findOrSubmit` and the lagging lookup; the `buildCommand` branch; source staging; output download and collection; log pump; the `cloud` lane, admission and exemptions; cancel and queued-task cancel; the failure table. End to end against the fake runtime. | W2, W3 | 5 h |
-| W5 | AWS Batch adapter and S3 staging driver, with fake SDK clients; the queue time-limit check; the e2e fake provider; `cloud:smoke`. | W4 | 4 h |
+| W5 | AWS Batch adapter and S3 staging driver, with fake SDK clients; the queue time-limit check; the adapter's metadata addresses; the e2e fake provider; `cloud:smoke`. Posts to infrastructure the exact provider actions and resource name prefixes the smoke-only role needs, and whether it needs a bucket and a log group, so the role is built to that list (question 6). | W4, W2b | 4 h |
 | W6 | Guardrails and operations: `cloud_usage` and estimates, daily budget, pause (replicated), the reaper with the start-deadline rule, the pool and usage routes with the new `capabilitiesForHTTP` cases, CLI, MCP tools, claims and labels. | W0, W4 | 3 h |
 | W7 | Web UI: pool cards, job view, usage tab, with screenshots. | W6 | 2 h |
-| W8 | Operator guide: account and pool setup, the queue time limit, the provider permission policy and execution-role scoping for secrets, credentials options and the metadata-service warning, what leaves the cluster, spend controls with auth off, cost notes; README and embedded agent guides; correct the stale "no login" text. | W5, W6 | 1 h |
+| W8 | Operator guide: account and pool setup, the queue time limit, the provider permission policy and execution-role scoping for secrets, the credential helper setup (and why static keys are refused), the metadata block and the hop-limit setting, and the host-network refusal on brokering nodes, what leaves the cluster, spend controls with auth off, cost notes; README and embedded agent guides; correct the stale "no login" text. | W5, W6 | 1 h |
 
-W0 and W1 can start at once. W2 and W3 can run in parallel after W1
-merges. W5 and W6 can run in parallel after W4 (W6 also needs W0).
+W0 and W1 can start at once. W2, W2b and W3 can run in parallel after
+W1 merges. W5 and W6 can run in parallel after W4 (W5 also needs W2b, W6
+also needs W0).
 
 **Later, each needing its own go-ahead**
 
@@ -1661,79 +1774,79 @@ merges. W5 and W6 can run in parallel after W4 (W6 also needs W0).
 | L4 | Role-based staging with multi-part transfer, for long jobs and outputs over 4 GiB. |
 | L5 | Caches in the cloud: compiler-cache settings injected into cloud tasks; image pull speed-ups. |
 | L6 | `nexus images push --pool`: copy a local image to the pool's registry. |
-| L7 | Ambient credentials (instance role) for a broker on a cloud instance, with the metadata blocking and host-network refusal of 9.2. |
+| L7 | Ambient credentials: the instance's own role as the broker's credentials, on a cloud instance. The metadata block it depends on already ships in W2b. |
 
 **Defects to file separately:** D1 to D4 in section 2.4. D1 should be
 fixed before or with W4.
 
 ## 15. Open Questions
 
-Each has a recommendation. **[Kaz]** marks a question that changes a
-security boundary (cloud credentials, where secrets or source go) and needs
-Kaz's explicit approval. **[@workfort]** marks a product or engineering
-question for the Lead review.
+All answered. **[Kaz]** marks a question that changes a security
+boundary (cloud credentials, where secrets or source go) and needed Kaz's
+explicit approval. **[@workfort]** marks a product or engineering
+question for the Lead review. Message references are to the project
+channel.
 
 1. **[Kaz] Source leaves the cluster** for every cloud job, into the
    operator's bucket, and step output into the provider's log service.
-   *Recommendation:* accept, since the operator opts in per profile;
-   document it at the top of the operator guide.
-2. **[Kaz] Credentials model** (9.2): a named provider credentials file in
-   per-node YAML bootstrap, a credential helper recommended, static keys
-   allowed; no ambient instance-role mode in version 1 (L7); a node with
-   an account refuses to start unless every step runs in a container.
-   *Recommendation:* approve as written; do not build a Nexus secret store
-   for this.
+   **Decided: accepted**, only for profiles the operator points at a pool
+   (#nexus#945). Documented at the top of the operator guide (W8).
+2. **[Kaz] Credentials model** (9.2). **Decided: a credential helper is
+   required; static keys are refused** (#nexus#948). The loader and
+   `config check` reject a profile carrying static keys, and the daemon
+   does not start with one (8.1, 9.2, W2). The file is named in per-node
+   YAML bootstrap; no ambient instance-role mode in version 1 (L7); a
+   node with an account refuses to start unless every step runs in a
+   container. No Nexus secret store.
 3. **[Kaz] The instance metadata service on a cloud-hosted node** (9.2).
-   Nexus cannot stop a local workload from using the instance's own role
-   unless it blocks the metadata address for every workload network, which
-   is L7. *Recommendation:* version 1 warns in `cloud check` and the guide
-   tells the operator to give a brokering instance no role; blocking comes
-   with L7.
+   **Decided: block it in version 1** (#nexus#949). On every node with a
+   cloud account, nftables rules Nexus installs block the IPv4 and IPv6
+   metadata addresses from every workload network; host-network workloads
+   are refused on that node; `cloud check` checks the hop limit. New item
+   W2b, required before W5 merges. Only the ambient credential mode stays
+   in L7.
 4. **[Kaz] Secrets are only as safe as the execution role** (9.3). Anyone
    who can write profiles or pool settings (anyone who reaches the API
    with auth off; `node:admin` with auth on) can print any secret the
-   pool's execution role can read into a step log. *Recommendation:*
-   accept, with the execution role scoped to exactly the secrets its jobs
-   need, stated in the guide; `secret_ref_prefixes` stays a mistake check,
-   not a boundary.
+   pool's execution role can read into a step log. **Decided: accepted,
+   with a tightly scoped execution role** (#nexus#951): the role reads
+   exactly the secrets its jobs need, stated in the guide;
+   `secret_ref_prefixes` stays a mistake check, not a boundary.
 5. **[Kaz] Agent workers in a pool (L2).** It would place agent
    credentials in a cloud secret store and send agent work outside the
-   cluster. *Recommendation:* decide after stage 1, with measured numbers.
-   Until then workers stay VMs on nodes.
-6. **[Kaz] A real cloud account for acceptance.** W5 can be built and
-   merged with fakes only, but the provider's behaviour (init containers
-   on the serverless platform through the batch API, queue time-limit
-   actions, failure reasons, how long finished jobs stay listable, log
-   timing) must be confirmed once against a real pool before the feature
-   is announced. *Recommendation:* approve a small dedicated account or
-   sub-account with a hard budget, set up by whoever owns infrastructure,
-   used only by `cloud:smoke`.
+   cluster. **Decided: decide after stage 1**, with measured numbers
+   (#nexus#952). Until then workers stay VMs on nodes.
+6. **[Kaz] A real cloud account for acceptance.** W5 is built and merged
+   with fakes, but the provider's behaviour (init containers on the
+   serverless platform through the batch API, queue time-limit actions,
+   failure reasons, how long finished jobs stay listable, log timing) is
+   confirmed once against a real pool before the feature is announced.
+   **Decided: `cloud:smoke` runs in the existing cloud account under a
+   role used only by the smoke test** (#nexus#943, #nexus#947). W5 posts
+   the exact provider actions and resource name prefixes the role needs;
+   infrastructure builds the role to that list and nothing more.
 7. **[@workfort] Pre-signed staging first** (6.3), which limits a cloud
    job to the lifetime of the node's credentials and 4 GiB of outputs,
-   with role-based staging later. *Recommendation:* approve; build and
-   test jobs fit comfortably.
+   with role-based staging later. **Decided: approved** (#nexus#933).
 8. **[@workfort] Opt-in only in version 1**, no automatic overflow.
-   *Recommendation:* approve. Overflow spends money on the scheduler's
-   judgement and should be its own decision (L1).
+   **Decided: approved** (#nexus#933). Overflow is its own decision (L1).
 9. **[@workfort] The budget is an estimate from operator-declared
-   prices.** Nexus does not read the provider's billing.
-   *Recommendation:* approve, labelled as an estimate everywhere.
+   prices.** Nexus does not read the provider's billing. **Decided:
+   approved**, labelled as an estimate everywhere (#nexus#933).
 10. **[@workfort] `cloud_pools` is the first config section written
-    through Raft** (8.1). *Recommendation:* build the writer and reader
-    generically in W2 so other sections can follow, but move only
-    `cloud_pools` and pause state in this work.
+    through Raft** (8.1). **Decided: approved** (#nexus#933): the writer
+    and reader are built generically in W2, but only `cloud_pools` and
+    pause state move in this work.
 11. **[@workfort] A lost cloud step fails the job instead of resubmitting
     in place** (7.6). It trades a rare extra job retry for never doubling
-    a task. *Recommendation:* approve.
+    a task. **Decided: approved** (#nexus#933).
 12. **[@workfort] `docs/value-and-moat.md` says open-source Nexus has "no
-    cloud connector" and "no provider interface".** That text is about the
-    hosted product, and BYOC talks only to the operator's own account, but
-    the sentence will read as contradicted. *Recommendation:* reword it in
-    W8 to "no connection to the hosted service", and confirm that provider
-    adapters for the operator's own account belong in the open-source
-    repository.
-13. **[@workfort] The SDK is always linked.** It grows the binary.
-    *Recommendation:* accept for now; put adapters behind a build tag only
-    if size becomes a packaging problem.
+    cloud connector" and "no provider interface".** **Decided: approved**
+    (#nexus#933): W8 rewords it to "no connection to the hosted service";
+    provider adapters for the operator's own account belong in the
+    open-source repository.
+13. **[@workfort] The SDK is always linked.** **Decided: accepted**
+    (#nexus#933); adapters go behind a build tag only if size becomes a
+    packaging problem.
 14. **[@workfort] Kata e2e coverage does not exist today** (section 12).
-    Not caused by this work. *Recommendation:* a separate item.
+    Not caused by this work. **Decided: a separate item** (#nexus#933).
