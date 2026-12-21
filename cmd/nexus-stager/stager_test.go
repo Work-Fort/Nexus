@@ -388,3 +388,17 @@ func TestRunArgs(t *testing.T) {
 		t.Fatalf("run(bogus) = %d", code)
 	}
 }
+
+func TestKilledStepGetsOOMHint(t *testing.T) {
+	f := newFixture(t, sh("kill -9 $$"))
+	ctx := context.Background()
+	if code := f.s.Init(ctx, f.store.url("manifest.json")); code != 0 {
+		t.Fatal(f.out)
+	}
+	if code := f.s.Run(ctx); code != 137 {
+		t.Fatalf("run = %d, want 137", code)
+	}
+	if st, _ := f.status(t, 0); !st.OOMHint || st.TimedOut {
+		t.Fatalf("status %+v", st)
+	}
+}

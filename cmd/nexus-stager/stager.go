@@ -206,6 +206,8 @@ func (s *Stager) runStep(ctx context.Context, m *cloudstage.Manifest, i int, ste
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() >= 0 {
 			st.ExitCode = ee.ExitCode()
+			// A shell reports a child's SIGKILL as 137.
+			st.OOMHint = st.ExitCode == 128+int(syscall.SIGKILL) && ctx.Err() == nil
 		} else if errors.As(err, &ee) {
 			// Killed by a signal: report 128+signal like a shell.
 			if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
