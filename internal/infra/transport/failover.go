@@ -59,6 +59,9 @@ type EndpointPool struct {
 	probeTimeout    time.Duration
 	degradeCooldown time.Duration
 	now             func() time.Time
+	// afterFunc runs f after d unless the returned stop is called first; tests
+	// replace it to fire the probe themselves.
+	afterFunc func(d time.Duration, f func()) (stop func() bool)
 }
 
 // NewEndpointPool creates an EndpointPool from a map of peer name -> ordered base URLs.
@@ -69,6 +72,9 @@ func NewEndpointPool(endpoints map[string][]string, opts ...PoolOption) *Endpoin
 		probeTimeout:    defaultProbeTimeout,
 		degradeCooldown: defaultDegradeCooldown,
 		now:             time.Now,
+		afterFunc: func(d time.Duration, f func()) func() bool {
+			return time.AfterFunc(d, f).Stop
+		},
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -291,7 +297,7 @@ func (p *EndpointPool) do(ctx context.Context, client *http.Client, peer, method
 		// that has started runs as long as it needs.
 		var probe *probeTimer
 		if ep.isPrimary && hasMultiple && i < len(ordered)-1 && !forced && p.probeTimeout > 0 {
-			probe = startProbe(p.probeTimeout, func() { cancel(errProbeTimeout) })
+			probe = startProbe(p.afterFunc, p.probeTimeout, func() { cancel(errProbeTimeout) })
 		}
 
 		var body *trackedBody
@@ -360,17 +366,17 @@ func (p *EndpointPool) do(ctx context.Context, client *http.Client, peer, method
 // probeTimer runs fire after a timeout unless stopped first. A nil
 // probeTimer never fires.
 type probeTimer struct {
-	mu    sync.Mutex
-	t     *time.Timer
-	done  bool // stopped or fired
-	fired bool
+	mu     sync.Mutex
+	stopFn func() bool
+	done   bool // stopped or fired
+	fired  bool
 }
 
-func startProbe(d time.Duration, fire func()) *probeTimer {
+func startProbe(afterFunc func(time.Duration, func()) func() bool, d time.Duration, fire func()) *probeTimer {
 	pt := &probeTimer{}
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
-	pt.t = time.AfterFunc(d, func() {
+	pt.stopFn = afterFunc(d, func() {
 		pt.mu.Lock()
 		if pt.done {
 			pt.mu.Unlock()
@@ -392,7 +398,7 @@ func (pt *probeTimer) stop() bool {
 	defer pt.mu.Unlock()
 	if !pt.done {
 		pt.done = true
-		pt.t.Stop()
+		pt.stopFn()
 	}
 	return !pt.fired
 }

@@ -399,6 +399,7 @@ type mockRuntime struct {
 	images             map[string]string                   // image of each container
 	stopErrs           map[string]error                    // optional per-ID error from Stop
 	stopFn             func(context.Context, string) error // optional hook invoked without lock held
+	startErr           error                               // optional error from Start
 }
 
 func newMockRuntime() *mockRuntime {
@@ -467,6 +468,9 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.opOrder = append(m.opOrder, "start")
+	if m.startErr != nil {
+		return m.startErr
+	}
 	m.lastStartRootSize = cfg.RootSize
 	m.lastStartLimits = nil
 	if cfg.ReplaceLimits {
