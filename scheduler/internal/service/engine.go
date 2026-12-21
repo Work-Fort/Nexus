@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -130,7 +131,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 			return err
 		}
 	}
-	argv, err := domain.BuildEngineArgvFile(set, spec, job.ID, configHost)
+	argv, err := domain.BuildEngineArgvCap(set, spec, job.ID, configHost, r.engineCapGiB(spec))
 	if err != nil {
 		return &domain.JobFailure{Code: domain.CodeInvalidJob}
 	}
@@ -387,7 +388,32 @@ func (r *Runner) recordServedModels(work context.Context, run *domain.RunRecord)
 func (r *Runner) waitEngine(ctx, work context.Context, job *domain.Job, set *domain.EngineSettings) (string, error) {
 	unit := set.UnitName()
 	deadline := time.Now().Add(set.HealthTimeout)
+	floor := job.Spec.Guards.MinMemAvailableGiB
+	misses := 0
 	for {
+		// the memory guard watches the start too: an engine that loads a model can take all
+		// the memory of the machine before it answers
+		if floor > 0 {
+			mem, err := r.mach.MemAvailableGiB(work)
+			switch {
+			case err != nil:
+				if misses++; misses >= r.cfg.GuardMaxReadFailures {
+					return r.engineGuardTrip(work, job, domain.OutcomeGuardRead,
+						fmt.Sprintf("engine start: available memory could not be read %d times in a row", misses))
+				}
+			default:
+				misses = 0
+				r.setGuard(mem, floor)
+				if job.Run.EngineMinMemSeenGiB == nil || mem < *job.Run.EngineMinMemSeenGiB {
+					m := mem
+					job.Run.EngineMinMemSeenGiB = &m
+				}
+				if mem < floor {
+					return r.engineGuardTrip(work, job, domain.OutcomeGuard,
+						fmt.Sprintf("engine start: available memory %.1f GiB fell below the guard %.1f GiB", mem, floor))
+				}
+			}
+		}
 		if r.engineUp(work, set) {
 			return "", nil
 		}
@@ -411,6 +437,32 @@ func (r *Runner) waitEngine(ctx, work context.Context, job *domain.Job, set *dom
 			return "", ctx.Err()
 		}
 	}
+}
+
+// engineGuardTrip stops the engine whose start tripped the memory guard and says why in the
+// job's error detail. It returns the guard outcome as the failure code.
+func (r *Runner) engineGuardTrip(work context.Context, job *domain.Job, outcome, detail string) (string, error) {
+	r.log.Error("memory guard tripped while the engine started", "job", job.ID, "detail", detail)
+	job.Run.ErrorDetail = detail
+	if outcome == domain.OutcomeGuard {
+		r.rec.GuardTrip("memory")
+	} else {
+		r.rec.GuardTrip("unreadable")
+	}
+	if err := r.stopEngine(work); err != nil {
+		return "", err
+	}
+	return outcome, nil
+}
+
+// engineCapGiB is the hard memory cap of an engine's container: its claim, the memory_gib
+// of the job, else what the job is charged (the baseline's claim). 0: no cap, as no memory
+// policy exists and the job names no memory_gib.
+func (r *Runner) engineCapGiB(spec domain.ServerSpec) float64 {
+	if spec.MemoryGiB > 0 {
+		return float64(spec.MemoryGiB)
+	}
+	return r.specClaim(&domain.JobSpec{Server: spec})
 }
 
 // stopEngine stops the engine's unit if it runs, waits until it is gone and nothing answers
