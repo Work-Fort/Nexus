@@ -676,7 +676,7 @@ func WithMiddleware(next http.Handler, log *slog.Logger) http.Handler {
 		start := time.Now()
 		defer func() {
 			if rec := recover(); rec != nil {
-				if rec == http.ErrAbortHandler { //nolint:errorlint // a sentinel compared by identity, as net/http does
+				if rec == http.ErrAbortHandler {
 					// A deliberate abort of a response already under way
 					// (an export that failed midway): net/http drops the
 					// connection, so the client sees an incomplete response.

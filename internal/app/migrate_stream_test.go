@@ -2,6 +2,7 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -312,5 +315,55 @@ func TestMigrateVMStreamsWithBoundedMemory(t *testing.T) {
 	t.Logf("most bytes held in memory at once: %d", f.worst)
 	if entries, _ := os.ReadDir(f.spoolDir); len(entries) != 0 {
 		t.Errorf("export left %d spool files behind", len(entries))
+	}
+}
+
+// failingDrive sends 1 MiB of incompressible data for the first drive, and
+// fails the second drive's send partway.
+type failingDrive struct {
+	*mockStorage
+	calls int
+}
+
+func (f *failingDrive) SendVolume(_ context.Context, _ string, w io.Writer) error {
+	f.calls++
+	if f.calls == 1 {
+		buf := make([]byte, 1<<20)
+		_, _ = rand.NewChaCha8([32]byte{2}).Read(buf)
+		_, err := w.Write(buf)
+		return err
+	}
+	if _, err := w.Write(make([]byte, 4096)); err != nil {
+		return err
+	}
+	return errors.New("injected send failure")
+}
+
+// An export that fails partway writes no archive end, so what it wrote can't
+// pass for a complete archive.
+func TestExportFailureLeavesNoArchiveEnd(t *testing.T) {
+	ctx := context.Background()
+	n := newDriveNode(t, "node-a", &failingDrive{mockStorage: newMockStorage()})
+	vm := n.vmWithDrive(t, "web", false)
+	if _, err := n.svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "web-extra", Size: "1Mi", MountPath: "/extra"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.svc.AttachDrive(ctx, "web-extra", vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := n.svc.ExportVM(ctx, "web", false, &out); err == nil {
+		t.Fatal("export succeeded although a drive's send failed")
+	}
+	if out.Len() < 1<<19 {
+		t.Fatalf("only %d bytes written; the first drive should have been sent", out.Len())
+	}
+	zr, err := zstd.NewReader(bytes.NewReader(out.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	if _, err := io.Copy(io.Discard, zr); err == nil {
+		t.Fatalf("the %d bytes written decode as a complete stream", out.Len())
 	}
 }

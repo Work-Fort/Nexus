@@ -139,7 +139,7 @@ func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices boo
 // exportVMLocked is ExportVM for VM id, whose lock the caller holds.
 // keepRunsAs writes the VM's runs_as into the archive, for a migration, which
 // must keep it.
-func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevices, keepRunsAs bool, w io.Writer) error {
+func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevices, keepRunsAs bool, w io.Writer) (retErr error) {
 	vm, err := s.store.Get(ctx, id)
 	if err != nil {
 		return err
@@ -227,13 +227,20 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 	}
 
 	// Create tar.zst writer.
-	zw, err := zstd.NewWriter(w)
+	// A failed export must not end with a valid archive trailer, which would
+	// make a short archive look complete: on failure nothing more reaches w.
+	out := &cutWriter{w: w}
+	zw, err := zstd.NewWriter(out)
 	if err != nil {
 		return fmt.Errorf("create zstd writer: %w", err)
 	}
-	defer zw.Close()
+	defer func() {
+		if retErr != nil {
+			out.cut = true
+		}
+		_ = zw.Close() // releases the encoder; a no-op after the close below
+	}()
 	tw := tar.NewWriter(zw)
-	defer tw.Close()
 
 	// Write manifest.json.
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
@@ -279,6 +286,19 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 		return err
 	}
 	return zw.Close()
+}
+
+// cutWriter passes writes to w until cut, and then refuses them.
+type cutWriter struct {
+	w   io.Writer
+	cut bool
+}
+
+func (c *cutWriter) Write(p []byte) (int, error) {
+	if c.cut {
+		return 0, io.ErrClosedPipe
+	}
+	return c.w.Write(p)
 }
 
 // writeSpooledEntry writes the stream produce writes as the tar entry name,
