@@ -3,8 +3,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,7 +35,41 @@ type jobEvents struct {
 	log       *slog.Logger
 	// owed: a lifecycle event could not be queued (or marked); the retry pass reconciles
 	owed atomic.Bool
+	// held: jobs with a lifecycle event the sink refused. Their later lifecycle events are
+	// not sent directly but left to reconcile, which sends them in order: a queue that comes
+	// back between a refused job.started and the job's end must not get job.finished first.
+	heldMu  sync.Mutex
+	held    map[string]uint64 // job → heldSeq when it was held
+	heldSeq uint64
 }
+
+func (e *jobEvents) hold(id string) {
+	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
+	if e.held == nil {
+		e.held = map[string]uint64{}
+	}
+	e.heldSeq++
+	e.held[id] = e.heldSeq
+}
+
+// heldUpTo is the sequence of the latest hold; a reconcile pass releases only holds up to it.
+func (e *jobEvents) heldUpTo() uint64 {
+	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
+	return e.heldSeq
+}
+
+func (e *jobEvents) isHeld(id string) bool {
+	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
+	_, ok := e.held[id]
+	return ok
+}
+
+// errHeld: an earlier lifecycle event of the job is still owed, so this one waits for
+// reconcile.
+var errHeld = errors.New("an earlier lifecycle event of the job is still owed")
 
 // reconcileBatch bounds the jobs one reconcile pass looks at.
 const reconcileBatch = 200
@@ -84,13 +120,27 @@ func (e *jobEvents) emit(ctx context.Context, typ string, job *domain.Job, build
 }
 
 // lifecycle sends a lifecycle event and records it queued; a failure leaves it owed, for the
-// retry pass.
+// retry pass. While an earlier lifecycle event of the job is owed, the event is not sent but
+// left owed too, so reconcile sends both in order.
 func (e *jobEvents) lifecycle(ctx context.Context, bit int, typ string, job *domain.Job, build payload) error {
 	if !e.on() {
 		return nil
 	}
+	if e.ledger != nil && e.isHeld(job.ID) {
+		e.owed.Store(true)
+		return errHeld
+	}
+	return e.queue(ctx, bit, typ, job, build)
+}
+
+// queue sends a lifecycle event and records it queued; a failure leaves it owed and holds
+// the job's later lifecycle events back for reconcile.
+func (e *jobEvents) queue(ctx context.Context, bit int, typ string, job *domain.Job, build payload) error {
 	if err := e.emit(ctx, typ, job, build); err != nil {
 		e.owed.Store(true)
+		if e.ledger != nil {
+			e.hold(job.ID)
+		}
 		return err
 	}
 	if e.ledger == nil {
@@ -114,6 +164,7 @@ func (e *jobEvents) reconcile(ctx context.Context, atStart bool) (int, error) {
 		return 0, nil
 	}
 	e.owed.Store(false)
+	before := e.heldUpTo() // a hold set after the ledger was read is not this pass's to release
 	owed, err := e.ledger.JobsOwingEvents(ctx, reconcileBatch)
 	if err != nil {
 		e.owed.Store(true)
@@ -121,8 +172,23 @@ func (e *jobEvents) reconcile(ctx context.Context, atStart bool) (int, error) {
 	}
 	sent := 0
 	var firstErr error
+	// the jobs whose events this pass sent in full no longer hold anything back; with a full
+	// batch, jobs past it keep their hold, otherwise a job not owing anything has none. A
+	// hold set while the pass ran (a later refusal) stays for the next pass.
+	done := make(map[string]bool, len(owed))
+	full := len(owed) == reconcileBatch
+	defer func() {
+		e.heldMu.Lock()
+		defer e.heldMu.Unlock()
+		for id, seq := range e.held {
+			if d, seen := done[id]; seq <= before && (d || (!seen && !full)) {
+				delete(e.held, id)
+			}
+		}
+	}()
 	for _, o := range owed {
 		missing, job := o.Missing(), o.Job
+		done[job.ID] = false
 		// send queues one missing event; false: it failed, and the later ones of the job
 		// wait so the receiver gets them in order
 		send := func(bit int, typ string, state domain.JobState, build payload) bool {
@@ -131,7 +197,7 @@ func (e *jobEvents) reconcile(ctx context.Context, atStart bool) (int, error) {
 			}
 			ev := *job
 			ev.State = state
-			if err := e.lifecycle(ctx, bit, typ, &ev, build); err != nil {
+			if err := e.queue(ctx, bit, typ, &ev, build); err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -147,10 +213,13 @@ func (e *jobEvents) reconcile(ctx context.Context, atStart bool) (int, error) {
 			continue
 		}
 		if job.State.Terminal() && (atStart || job.FinishedAt != nil) {
-			send(domain.JobEventBitFinished, domain.EventJobFinished, job.State, finishedPayload)
+			if !send(domain.JobEventBitFinished, domain.EventJobFinished, job.State, finishedPayload) {
+				continue
+			}
 		}
+		done[job.ID] = true
 	}
-	if len(owed) == reconcileBatch {
+	if full {
 		e.owed.Store(true) // a full batch: the next pass goes on
 	}
 	if sent > 0 {
