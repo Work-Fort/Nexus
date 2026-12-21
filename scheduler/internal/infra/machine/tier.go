@@ -118,10 +118,10 @@ func copyScript(req domain.CopyRequest) string {
 		hash = "1"
 	}
 	b.WriteString(`f() { src="$s/$1"; tmp="$d/$1` + domain.TierSuffixTmp + `"; mkdir -p -- "$(dirname -- "$tmp")"; rm -f -- "$tmp"
-  if [ -L "$src" ]; then nice -n 19 ionice -c3 cp -a -- "$src" "$tmp"; [ ` + hash + ` = 1 ] && printf '%s\tL\t%s\0' "$1" "$(readlink -- "$src")"; return 0; fi
-  if [ ` + hash + ` = 1 ]; then h=$(nice -n 19 ionice -c3 cat -- "$src" | tee -- "$tmp" | sha256sum); touch -r "$src" -- "$tmp"; chmod --reference="$src" -- "$tmp"
+  if [ -L "$src" ]; then nice -n 19 ionice -c2 -n7 cp -a -- "$src" "$tmp"; [ ` + hash + ` = 1 ] && printf '%s\tL\t%s\0' "$1" "$(readlink -- "$src")"; return 0; fi
+  if [ ` + hash + ` = 1 ]; then h=$(nice -n 19 ionice -c2 -n7 cat -- "$src" | tee -- "$tmp" | sha256sum); touch -r "$src" -- "$tmp"; chmod --reference="$src" -- "$tmp"
     printf '%s\t%s\t%s\0' "$1" "$(stat -c %s -- "$src")" "${h%% *}"
-  else nice -n 19 ionice -c3 cp -a -- "$src" "$tmp"; fi; }` + "\n")
+  else nice -n 19 ionice -c2 -n7 cp -a -- "$src" "$tmp"; fi; }` + "\n")
 	for _, d := range req.Dirs {
 		b.WriteString(`mkdir -p -- "$d"/` + quote(d) + "\n")
 	}
@@ -182,7 +182,7 @@ func sumsScript(root string, rels []string) string {
 	fmt.Fprintf(&b, "set -eu; set -o pipefail; r=%s\n", quote(root))
 	b.WriteString(`s() { p="$r/$1"
   if [ -L "$p" ]; then printf '%s\tL\t%s\0' "$1" "$(readlink -- "$p")"
-  else h=$(nice -n 19 ionice -c3 sha256sum -- "$p") || exit 1; printf '%s\t%s\t%s\0' "$1" "$(stat -c %s -- "$p")" "${h%% *}"; fi; }` + "\n")
+  else h=$(nice -n 19 ionice -c2 -n7 sha256sum -- "$p") || exit 1; printf '%s\t%s\t%s\0' "$1" "$(stat -c %s -- "$p")" "${h%% *}"; fi; }` + "\n")
 	for _, r := range rels {
 		b.WriteString("s " + quote(r) + "\n")
 	}
@@ -202,6 +202,61 @@ func (m *Shell) Sums(ctx context.Context, root string, rels []string) ([]domain.
 		return nil, err
 	}
 	return parseSums(out)
+}
+
+// sumsWatchedScript is sumsScript that keeps "<bytes of the files done> <pid of the sha256sum
+// reading the current one>" in mark, so that SumsRead can tell how far it has read.
+func sumsWatchedScript(root string, rels []string, mark string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "set -eu; set -o pipefail; r=%s; k=%s; d=0; o=\"$k.out\"\n", quote(root), quote(mark))
+	b.WriteString(`trap 'rm -f -- "$k" "$o"' EXIT` + "\n")
+	b.WriteString(`s() { p="$r/$1"
+  if [ -L "$p" ]; then printf '%s\tL\t%s\0' "$1" "$(readlink -- "$p")"; return 0; fi
+  z=$(stat -c %s -- "$p"); nice -n 19 ionice -c2 -n7 sha256sum -- "$p" >"$o" & c=$!; printf '%s %s\n' "$d" "$c" >"$k"
+  wait "$c" || exit 1; h=$(cat -- "$o"); d=$((d+z)); printf '%s %s\n' "$d" 0 >"$k"; printf '%s\t%s\t%s\0' "$1" "$z" "${h%% *}"; }` + "\n")
+	for _, r := range rels {
+		b.WriteString("s " + quote(r) + "\n")
+	}
+	return b.String()
+}
+
+// SumsWatched is Sums that keeps its progress in mark (a hidden file) for SumsRead.
+func (m *Shell) SumsWatched(ctx context.Context, root string, rels []string, mark string) ([]domain.TierSum, error) {
+	if err := tierPaths(root, mark); err != nil {
+		return nil, err
+	}
+	if err := tierRels(rels...); err != nil {
+		return nil, err
+	}
+	out, err := m.try(ctx, sumsWatchedScript(root, rels, mark), tierLong, 1)
+	if err != nil {
+		return nil, err
+	}
+	return parseSums(out)
+}
+
+// sumsReadScript prints the bytes a SumsWatched has read: those of the files done and what the
+// sha256sum of the current file has read (its rchar).
+func sumsReadScript(mark string) string {
+	return `d=0; c=0; read -r d c < ` + quote(mark) + ` 2>/dev/null || true; n=0
+if [ "${c:-0}" != 0 ] && [ -r "/proc/$c/io" ]; then n=$(sed -n 's/^rchar: //p' "/proc/$c/io" 2>/dev/null || echo 0); fi
+echo $(( ${d:-0} + ${n:-0} ))`
+}
+
+// SumsRead is how many bytes the SumsWatched that keeps mark has read so far.
+func (m *Shell) SumsRead(ctx context.Context, mark string) (int64, error) {
+	if err := tierPaths(mark); err != nil {
+		return 0, err
+	}
+	out, err := m.run(ctx, sumsReadScript(mark), 0)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%w (unexpected size)", domain.ErrMachine)
+	}
+	return n, nil
 }
 
 // TmpBytes is the number of bytes of the temporary copies under root now.
@@ -564,6 +619,42 @@ func (m *Fake) Sums(_ context.Context, root string, rels []string) ([]domain.Tie
 		sums = append(sums, domain.TierSum{Rel: rel, Size: n, SHA256: fmt.Sprintf("%x", h.Sum(nil))})
 	}
 	return sums, nil
+}
+
+// SumsWatched is Sums that keeps the bytes it has read in mark. With hold.sums it waits, having
+// read nothing, until the file is gone or ctx ends (a check that stalls).
+func (m *Fake) SumsWatched(ctx context.Context, root string, rels []string, mark string) ([]domain.TierSum, error) {
+	if err := tierPaths(mark); err != nil {
+		return nil, err
+	}
+	_ = os.WriteFile(mark, []byte("0"), 0o644)
+	defer func() { _ = os.Remove(mark) }()
+	for m.flag("hold.sums") {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	sums, err := m.Sums(ctx, root, rels)
+	if err == nil {
+		var n int64
+		for _, s := range sums {
+			n += s.Size
+		}
+		_ = os.WriteFile(mark, []byte(strconv.FormatInt(n, 10)), 0o644)
+	}
+	return sums, err
+}
+
+// SumsRead is the bytes the SumsWatched keeping mark has read (0 when it is not running).
+func (m *Fake) SumsRead(_ context.Context, mark string) (int64, error) {
+	b, err := os.ReadFile(mark)
+	if err != nil {
+		return 0, nil
+	}
+	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	return n, nil
 }
 
 // TmpBytes is the number of bytes of the temporary copies under root now.

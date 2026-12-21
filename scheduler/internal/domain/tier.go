@@ -90,7 +90,26 @@ type DiskTiering struct {
 	// know) that are never retired; each maps to its unit by the unit rule. An absolute path under
 	// the fast root is the same as that path relative to it.
 	Keep []string
+	// StallMin is how many minutes a local copy or check of a unit may read nothing before it is
+	// killed (0: the peers' default, 10). MinMiBs is the slowest a local copy or check may go on
+	// average, in MiB/s: it sets the limit of one (the unit's bytes at that rate, at least
+	// TierMinMoveLimit); 0 is DefaultTierMinMiBs.
+	StallMin int
+	MinMiBs  float64
 }
+
+// DefaultTierMinMiBs is the slowest a local copy or check may go on average by default.
+const DefaultTierMinMiBs = 10
+
+// TierMinMoveLimit is the shortest limit a local copy or check of a unit gets.
+const TierMinMoveLimit = 30 * time.Minute
+
+// Phases of a move that a job's staging shows (Staging.Step).
+const (
+	StepCopying   = "copying"
+	StepVerifying = "verifying"
+	StepPlacing   = "placing"
+)
 
 // TierSourceCfg is one entry of disk.tiering.sources: a peer's cold or fast root and the copy
 // command that reads it. Copy is an argv with no shell; the words may hold {peer_host} (the
@@ -239,6 +258,28 @@ type TierPlan struct {
 	// ColdPeer is set when cold storage is on a peer (Cold and ColdVol are then empty).
 	ColdPeer   *TierSourceCfg
 	AcceptInto []TierIntakeCfg
+	// Stall is how long a local copy or check may read nothing; MinRate the slowest it may go,
+	// in bytes a second (see DiskTiering).
+	Stall   time.Duration
+	MinRate int64
+}
+
+// MoveLimit is how long a local copy or check of n bytes may run: n at MinRate, at least
+// TierMinMoveLimit.
+func (p TierPlan) MoveLimit(n int64) time.Duration {
+	rate := p.MinRate
+	if rate <= 0 {
+		rate = DefaultTierMinMiBs << 20
+	}
+	return max(TierMinMoveLimit, time.Duration(float64(n)/float64(rate)*float64(time.Second)))
+}
+
+// StallAfter is Stall with its default.
+func (p TierPlan) StallAfter() time.Duration {
+	if p.Stall <= 0 {
+		return 10 * time.Minute
+	}
+	return p.Stall
 }
 
 // Tier returns the roots and volumes tiering works on; ok is false when it is off or the
@@ -283,6 +324,8 @@ func (d DiskSettings) TierPlan() (TierPlan, bool) {
 	p.Serve = d.Tiering.Serve
 	p.Sources = d.Tiering.Sources
 	p.AcceptInto = d.Tiering.AcceptInto
+	p.Stall = time.Duration(d.Tiering.StallMin) * time.Minute
+	p.MinRate = int64(d.Tiering.MinMiBs * (1 << 20))
 	return p, ok1 && ok2
 }
 
@@ -374,6 +417,12 @@ func (d DiskSettings) validateTiering() error {
 	}
 	if t.SettleMin < 0 || t.SettleMin > MaxTierSettleMin {
 		return fmt.Errorf("disk.tiering.settle_min: a number of minutes from 1 to %d (default %d)", MaxTierSettleMin, DefaultTierSettleMin)
+	}
+	if t.StallMin < 0 || t.StallMin > 1440 {
+		return fmt.Errorf("disk.tiering.stall_min: a number of minutes from 1 to 1440 (default 10)")
+	}
+	if t.MinMiBs < 0 || t.MinMiBs > 100000 {
+		return fmt.Errorf("disk.tiering.min_mib_s: a rate in MiB/s from 0.1 to 100000 (default %d)", DefaultTierMinMiBs)
 	}
 	if err := validAcceptInto(t.AcceptInto); err != nil {
 		return err
@@ -720,6 +769,11 @@ type ModelMover interface {
 	// Sums reads root/rel for each rel and returns its size and sha256 (a link: its target).
 	// A file that cannot be read is an error.
 	Sums(ctx context.Context, root string, rels []string) ([]TierSum, error)
+	// SumsWatched is Sums that keeps how far it has read in mark (a hidden file it removes when
+	// it ends), for SumsRead: the check of a big copy reports progress and can be seen to stall.
+	SumsWatched(ctx context.Context, root string, rels []string, mark string) ([]TierSum, error)
+	// SumsRead is how many bytes the SumsWatched that keeps mark has read so far.
+	SumsRead(ctx context.Context, mark string) (int64, error)
 	// TmpBytes is the number of bytes of the temporary copies (rel+TierSuffixTmp) under root now.
 	TmpBytes(ctx context.Context, root string, rels []string) (int64, error)
 	// Rename renames a path; it fails when the target exists.
@@ -777,6 +831,9 @@ type Staging struct {
 	Phase string    `json:"phase"` // "preparing"
 	Text  string    `json:"text"`  // "staging <unit> (stage)", "retiring <unit>"
 	Unit  string    `json:"unit,omitempty"`
+	// Step is the phase of the move under way: copying, verifying (the copy is read back for
+	// its sums) or placing; Done and Total are of that phase.
+	Step  string    `json:"step,omitempty"`
 	Since time.Time `json:"since"`
 	Done  int64     `json:"done_bytes,omitempty"`
 	Total int64     `json:"total_bytes,omitempty"`
