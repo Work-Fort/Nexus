@@ -281,7 +281,7 @@ func (r *Runner) installState(work context.Context, c idleChoice) (bool, error) 
 	_ = r.store.DeleteSetting(work, keyStateFailed)
 	_ = r.store.AddStateChange(work, domain.StateChange{Kind: domain.ChangeInstalled, From: from, To: st.Name, By: c.by})
 	r.log.Info("state installed and verified", "state", st.Name, "sha", c.sha[:12], "slots", sum.Sessions, "n_ctx", sum.Context, "restarted", restarted)
-	r.notify(work, r.cfg.Policy.DefaultTopic, "state installed "+st.Name, map[string]any{
+	r.notify(work, r.policy().DefaultTopic, "state installed "+st.Name, map[string]any{
 		"state": st.Name, "sha": c.sha[:12], "slots": sum.Sessions, "n_ctx": sum.Context, "restarted": restarted}, 2)
 	r.changes.bump()
 	return restarted, nil
@@ -296,7 +296,7 @@ func (r *Runner) stateFailed(work context.Context, c idleChoice, code string, to
 	}
 	_ = r.store.AddStateChange(work, domain.StateChange{Kind: domain.ChangeFailed, To: c.st.Name, By: c.by, Code: code})
 	r.log.Error("state not installed", "state", c.st.Name, "code", code)
-	r.notify(work, r.cfg.Policy.DefaultTopic, "state failed "+c.st.Name, map[string]any{"state": c.st.Name, "error": code}, 4)
+	r.notify(work, r.policy().DefaultTopic, "state failed "+c.st.Name, map[string]any{"state": c.st.Name, "error": code}, 4)
 	// If the unit was written the server may be down: make sure of the next choice.
 	return r.restoreIdle(work, touched)
 }
@@ -337,7 +337,7 @@ func (r *Runner) companions(work context.Context, stop []string) error {
 		}
 	}
 	for _, unit := range stop {
-		if !slices.Contains(r.cfg.Policy.Companions, unit) {
+		if !slices.Contains(r.policy().Companions, unit) {
 			return &domain.JobFailure{Code: domain.CodeCompanionStop} // no longer allowed by the configuration
 		}
 		if !slices.Contains(r.ms.StoppedCompanions, unit) {

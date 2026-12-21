@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -51,6 +52,7 @@ type tierer struct {
 	disk   *diskWatch
 	store  domain.Store
 	policy *domain.Policy
+	live   *atomic.Pointer[domain.Policy] // the reloadable policy, when set (Service.ReloadPolicy)
 	clock  func() time.Time
 	log    *slog.Logger
 	change *Changes
@@ -133,7 +135,11 @@ func (t *tierer) needs(spec domain.ServerSpec) []string {
 		}
 		return nil
 	}
-	set := t.policy.Engine(spec.Engine)
+	pol := t.policy
+	if t.live != nil {
+		pol = t.live.Load()
+	}
+	set := pol.Engine(spec.Engine)
 	if !t.fastEngine(set) {
 		return nil
 	}

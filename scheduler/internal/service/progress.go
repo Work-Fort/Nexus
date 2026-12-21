@@ -159,7 +159,7 @@ func indexOf(jobs []*domain.Job, id string) int {
 // NotifyTest posts a test message to the default topic now, past the outbox, and says
 // what happened. cause maps a delivery error to a class that is safe to show.
 func (s *Service) NotifyTest(ctx context.Context, cause func(error) string) domain.NotifyTest {
-	out := domain.NotifyTest{Topic: s.cfg.Policy.DefaultTopic}
+	out := domain.NotifyTest{Topic: s.policy().DefaultTopic}
 	n := domain.Notification{Topic: out.Topic, Title: "nexus test", Priority: 3, Body: map[string]any{"test": true}}
 	var err error
 	if t, ok := s.note.(interface {
@@ -300,13 +300,13 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	} else {
 		res.Step = job.Run.Steps[cur].Name
 		res.Message = domain.PauseMessage(res.Lane, server)
-		resumable := s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable
+		resumable := s.policy().Tools[job.Spec.Steps[cur].Tool].Resumable
 		switch {
 		case mode == domain.PauseNow:
 			res.LosesUnit, res.RestartsStep = true, !resumable
 		case !resumable:
 			return nil, domain.ErrPauseNotResumable
-		case s.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Pause == domain.PauseByFile:
+		case s.policy().Tools[job.Spec.Steps[cur].Tool].Pause == domain.PauseByFile:
 			res.Wait = "tasks" // the tool is asked by file and exits by itself
 		case job.Run.Steps[cur].Progress != nil || job.Run.Steps[cur].ProgressSeen:
 			res.Wait = "unit" // it reports progress (now, or in an earlier attempt of this step)
@@ -383,7 +383,7 @@ func (s *Service) pausePending(ctx context.Context, job *domain.Job) *domain.Pau
 		if rec.Outcome != domain.OutcomeRunning || i >= len(job.Spec.Steps) {
 			continue
 		}
-		tool := s.cfg.Policy.Tools[job.Spec.Steps[i].Tool]
+		tool := s.policy().Tools[job.Spec.Steps[i].Tool]
 		wait := time.Duration(tool.PauseWaitSeconds) * time.Second
 		if wait <= 0 {
 			wait = 30 * time.Minute // as the runner waits
@@ -434,7 +434,7 @@ func (s *Service) ResumeJob(ctx context.Context, id string) (*ResumeResult, erro
 	}
 	for i, rec := range job.Run.Steps {
 		if rec.Parked() && i < len(job.Spec.Steps) {
-			res.Step, res.RestartsStep = rec.Name, !s.cfg.Policy.Tools[job.Spec.Steps[i].Tool].Resumable
+			res.Step, res.RestartsStep = rec.Name, !s.policy().Tools[job.Spec.Steps[i].Tool].Resumable
 		}
 	}
 	if err := s.store.SetSetting(ctx, keyJobResume+id, time.Now().UTC().Format(time.RFC3339)); err != nil {

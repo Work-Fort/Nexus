@@ -39,16 +39,16 @@ func (r *Runner) engineRefs() []engineRef {
 		}
 	}
 	byUnit := func(unit string) *domain.EngineSettings {
-		for _, name := range r.cfg.Policy.EngineNames() {
-			if set := r.cfg.Policy.Engine(name); set.UnitName() == unit {
+		for _, name := range r.policy().EngineNames() {
+			if set := r.policy().Engine(name); set.UnitName() == unit {
 				return set
 			}
 		}
 		return nil
 	}
 	add(r.ms.EngineUnit, byUnit(r.ms.EngineUnit))
-	for _, name := range r.cfg.Policy.EngineNames() {
-		set := r.cfg.Policy.Engine(name)
+	for _, name := range r.policy().EngineNames() {
+		set := r.policy().Engine(name)
 		add(set.UnitName(), set)
 	}
 	return out
@@ -58,7 +58,7 @@ func (r *Runner) engineRefs() []engineRef {
 // job, else the model server's.
 func (r *Runner) journalUnit(job *domain.Job) string {
 	if job.Spec.Server.Engine != "" {
-		if u := r.cfg.Policy.EngineUnit(job.Spec.Server.Engine); u != "" {
+		if u := r.policy().EngineUnit(job.Spec.Server.Engine); u != "" {
 			return u
 		}
 	}
@@ -96,7 +96,7 @@ func engineDirProblems(ctx context.Context, mach domain.Machine, set *domain.Eng
 // engineDirsValidate refuses a job whose engine's directories are missing or lead out of the
 // models root. The runner checks again when the job starts.
 func (s *Service) engineDirsValidate(ctx context.Context, spec *domain.JobSpec) error {
-	set := s.cfg.Policy.Engine(spec.Server.Engine)
+	set := s.policy().Engine(spec.Server.Engine)
 	if set == nil || !set.JobDirMount() {
 		return nil
 	}
@@ -118,7 +118,7 @@ func (s *Service) engineDirsValidate(ctx context.Context, spec *domain.JobSpec) 
 // keeps it.
 func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error {
 	spec := job.Spec.Server
-	set := r.cfg.Policy.Engine(spec.Engine)
+	set := r.policy().Engine(spec.Engine)
 	if set == nil {
 		return &domain.JobFailure{Code: domain.CodeEngineNotConfigured}
 	}
@@ -333,7 +333,7 @@ func (r *Runner) releaseServer(work context.Context, job *domain.Job) error {
 func (r *Runner) engineRecorded(work context.Context, job *domain.Job, imageID string, started bool) error {
 	run := &job.Run
 	run.ImageID, run.Restarted, run.ServerStopped = imageID, started, true
-	if !r.cfg.Policy.Engine(job.Spec.Server.Engine).IsWorker() { // a worker serves no models
+	if !r.policy().Engine(job.Spec.Server.Engine).IsWorker() { // a worker serves no models
 		if p, err := r.srv.Props(work); err == nil {
 			run.Props = &p
 		}
@@ -619,7 +619,7 @@ func (s *Service) engineStatus(ctx context.Context, ms domain.MachineState) *dom
 		return nil
 	}
 	st := &domain.EngineStatus{Name: job.Spec.Server.Engine, Job: job.ID, ImageTag: job.Spec.Server.ImageTag}
-	if s.cfg.Policy.Engine(st.Name) == nil {
+	if s.policy().Engine(st.Name) == nil {
 		return st
 	}
 	s.engMu.Lock()
@@ -643,7 +643,7 @@ func (s *Service) probeEngine(ctx context.Context) {
 	if err != nil || job.Spec.Server.Engine == "" {
 		return
 	}
-	set := s.cfg.Policy.Engine(job.Spec.Server.Engine)
+	set := s.policy().Engine(job.Spec.Server.Engine)
 	if set == nil {
 		return
 	}

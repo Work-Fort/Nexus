@@ -263,14 +263,14 @@ func (s *Service) UsageSummary(ctx context.Context, q UsageSummaryQuery) (*Usage
 	sort.Strings(names)
 	slotsOf := func(machine string) int {
 		n := 1
-		if s.cfg.Policy.BackgroundSlots > 0 {
-			n = s.cfg.Policy.BackgroundSlots
+		if s.policy().BackgroundSlots > 0 {
+			n = s.policy().BackgroundSlots
 		}
 		return max(n, maxSlot[machine])
 	}
 	buildSlotsOf := func(machine string) int {
 		n := 0
-		if b := s.cfg.Policy.Builds; b != nil {
+		if b := s.policy().Builds; b != nil {
 			n = max(b.Slots, 1)
 		}
 		return max(n, maxBuildSlot[machine])

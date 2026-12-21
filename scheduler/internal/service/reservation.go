@@ -316,7 +316,7 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 	if j := r.pendingLease(ctx, key, rv); j != nil {
 		return j, nil
 	}
-	if r.cfg.Policy.Cluster != nil && r.clusterHoldOf(ctx) != nil {
+	if r.policy().Cluster != nil && r.clusterHoldOf(ctx) != nil {
 		// a cluster job's hold waits for this machine to drain, or holds it: the main lane
 		// takes nothing else, and its next job says so
 		if j, err := r.nextStartable(ctx, lane, key, rv); err == nil {

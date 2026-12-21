@@ -354,7 +354,7 @@ func workerOver(wr *domain.WorkerRun) bool {
 
 // request asks the peripheral for the job's lease.
 func (w *workers) request(ctx context.Context, j *domain.Job) {
-	set := w.r.cfg.Policy.Engine(j.Spec.Server.Engine)
+	set := w.r.policy().Engine(j.Spec.Server.Engine)
 	if set == nil || set.Worker == nil {
 		w.failPending(ctx, j, domain.CodeEngineNotConfigured, "the engine has no worker part any more")
 		return

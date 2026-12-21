@@ -152,7 +152,7 @@ func (s *Service) SetState(ctx context.Context, name string, raw []byte, by stri
 	if err != nil {
 		return nil, err
 	}
-	desc, server, err := domain.ParseStateDoc(raw, s.cfg.Policy)
+	desc, server, err := domain.ParseStateDoc(raw, s.policy())
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +386,7 @@ func (s *Service) ImportStates(ctx context.Context, raw []byte, replace bool, by
 	if err != nil {
 		return nil, err
 	}
-	seeds, def, err := domain.ParseSeed(raw, s.cfg.Policy)
+	seeds, def, err := domain.ParseSeed(raw, s.policy())
 	if err != nil {
 		return nil, err
 	}

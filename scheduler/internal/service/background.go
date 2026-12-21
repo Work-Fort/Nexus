@@ -259,7 +259,7 @@ func (b *backgroundLane) wait() {
 
 // bgSlots is how many background jobs may run at once (limits.background_slots).
 func (r *Runner) bgSlots() int {
-	if n := r.cfg.Policy.BackgroundSlots; n > 0 {
+	if n := r.policy().BackgroundSlots; n > 0 {
 		return n
 	}
 	return 1
@@ -314,7 +314,7 @@ func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
 		r.ledIdleSlot(b.lane, slot, paused, halted, rv, false)
 	}
 	r.bgUnfinished(ctx, work, b, stopped)
-	if b.lane == domain.LaneBuild && r.cfg.Policy.Cluster != nil {
+	if b.lane == domain.LaneBuild && r.policy().Cluster != nil {
 		r.resumePreempted(work) // the builds a cluster job's hold paused go on once it is over
 	}
 	if stopped {
@@ -409,7 +409,7 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 			cur = i
 		}
 	}
-	isReentrant := cur >= 0 && cur < len(job.Spec.Steps) && r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Reentrant
+	isReentrant := cur >= 0 && cur < len(job.Spec.Steps) && r.policy().Tools[job.Spec.Steps[cur].Tool].Reentrant
 	final, code := domain.JobState(-1), ""
 	switch {
 	case job.Run.Final != "":
@@ -424,7 +424,7 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 	case job.Run.Resumes >= r.cfg.MaxResumes && !isReentrant:
 		final, code = domain.JobFailed, domain.CodeTooManyResumes
 	case cur >= 0 && (job.Run.Steps[cur].Outcome == domain.OutcomeRunning || job.Run.Steps[cur].Outcome == domain.OutcomeInterrupted) &&
-		!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant && !job.Spec.IsBuild(): // a build's step is run again
+		!r.policy().Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant && !job.Spec.IsBuild(): // a build's step is run again
 		final, code = domain.JobFailed, domain.CodeNotResumable
 	}
 	if final >= 0 {

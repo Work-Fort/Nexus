@@ -72,7 +72,7 @@ SIGTERM, or "nexus daemon stop" stops everything cleanly.`,
 	cmd.Flags().StringSliceVar(&mtlsListen, "mtls-listen", nil, "Dedicated mutual-TLS listen address(es), host:port, beside the plain listener; replaces scheduler.mtls_listen (needs scheduler.auth.mtls)")
 	cmd.Flags().StringVar(&mtlsSANSuffix, "mtls-san-suffix", "", "Agent client-certificate suffix: a DNS SAN/CN <principal>.<suffix> authenticates as <principal> without cluster:peers; replaces scheduler.auth.mtls.san_suffix")
 	addVMFlags(cmd)
-	cmd.AddCommand(sched.DaemonStopCmd(), sched.DaemonRestartCmd())
+	cmd.AddCommand(sched.DaemonStopCmd(), sched.DaemonRestartCmd(), sched.DaemonReloadCmd())
 	return cmd
 }
 
@@ -96,6 +96,8 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		}
 	}
 
+	// SIGHUP reloads the scheduler's config (the scheduler handles it); it never ends the daemon
+	signal.Ignore(syscall.SIGHUP)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithCancel(schedcmd.WatchParent(ctx))

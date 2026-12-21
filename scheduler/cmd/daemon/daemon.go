@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -79,7 +80,9 @@ type Options struct {
 	OnPeerPoolReady       func(pool *transport.EndpointPool)
 	OnPeerTransportReady  func(rt http.RoundTripper)
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
-	ContainerdRuntime     *ctrd.Runtime
+	// ConfigPath is the file a reload (SIGHUP, POST /v1/admin/reload) reads; empty: the default.
+	ConfigPath        string
+	ContainerdRuntime *ctrd.Runtime
 	// RemoteDevices is the remote device bridge jobs lease devices from (nil: none).
 	RemoteDevices rootdomain.RemoteDeviceManager
 }
@@ -639,6 +642,28 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil { // Validate has checked them
 		return err
 	}
+	rl := &reloader{path: opts.ConfigPath, current: &bootstrapCfg, apply: svc.ReloadPolicy, running: svc.Policy, accept: accept, log: log,
+		overlay: func(ctx context.Context, c *config.Config) error {
+			_, err := config.OverlayDB(ctx, store, c)
+			return err
+		}}
+	httpapi.RegisterAdminReload(mux, func(ctx context.Context) (any, error) { return rl.reload(ctx) },
+		&auth.AdminAuthority{Policy: dbPolicy.Engine, BootstrapAdmins: bootstrapAdmins(cfg)})
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hup:
+				if _, err := rl.reload(ctx); err != nil {
+					log.Error("config reload failed; the running config is unchanged", "error", err)
+				}
+			}
+		}
+	}()
 	httpapi.RegisterWorker(mux, svc, accept)
 	httpapi.RegisterCluster(mux, svc, accept)
 	intake := httpapi.IntakeFrom{}

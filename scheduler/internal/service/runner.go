@@ -20,6 +20,8 @@ import (
 
 // Runner works through the queue: one job at a time, in priority order.
 type Runner struct {
+	// pol is the live policy, shared with the Service; ReloadPolicy swaps it (policy.go).
+	pol *atomic.Pointer[domain.Policy]
 	// admitMu: a member's admission of a placed job and the lanes' decisions to start a job
 	// take it, so each sees the other's claim (cluster_member.go). placed holds the claims of
 	// admitted jobs until they start.
@@ -190,6 +192,8 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 			r.rec.LaneTime(iv.Machine, lane, string(domain.ClassOf(iv.Kind)), iv.Kind, float64(*iv.EndMS-iv.StartMS)/1000)
 		}
 	}
+	r.pol = new(atomic.Pointer[domain.Policy])
+	r.pol.Store(cfg.Policy)
 	r.artifacts = d.Outputs
 	r.head = newClusterHead(cfg.Policy.Cluster, d.Cluster)
 	if cfg.Policy.Builds != nil {
@@ -575,7 +579,7 @@ func (r *Runner) halt(work context.Context, err error) {
 	if detail != "" {
 		body["error_detail"] = detail
 	}
-	r.notify(work, r.cfg.Policy.DefaultTopic, "HALTED "+code, body, 5)
+	r.notify(work, r.policy().DefaultTopic, "HALTED "+code, body, 5)
 }
 
 // errText keeps machine errors short for the log: they never hold experiment output, but
@@ -1033,7 +1037,7 @@ func (r *Runner) stopForJob(work context.Context, job *domain.Job) error {
 		r.log.Error("the model server did not stop", "job", job.ID, "state", state)
 		return &domain.JobFailure{Code: domain.CodeServerNotStopped}
 	}
-	if err := r.companions(work, r.cfg.Policy.Companions); err != nil {
+	if err := r.companions(work, r.policy().Companions); err != nil {
 		return err
 	}
 	r.ms.ImageID = ""
@@ -1144,13 +1148,13 @@ func (c jobClock) detail(now time.Time, started *time.Time) string {
 func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, clock jobClock, att domain.StepProcess, sig laneSig) string {
 	step := job.Spec.Steps[i]
 	rec := &job.Run.Steps[i]
-	tool := r.cfg.Policy.Tools[step.Tool]
+	tool := r.policy().Tools[step.Tool]
 	dir := r.jobDir(job.ID)
 	r.ledJob(job, domain.UsageStep, i)
 	out := filepath.Join(dir, rec.Name)
 	argv := domain.BuildArgv(tool, step, map[string]string{
 		domain.InjectOut: out, domain.InjectJobDir: dir, domain.InjectJobID: job.ID,
-		domain.InjectServerFlags: job.Run.ServerFlags, domain.InjectBaseURL: r.cfg.Policy.ServerBaseURL})
+		domain.InjectServerFlags: job.Run.ServerFlags, domain.InjectBaseURL: r.policy().ServerBaseURL})
 	limit := step.TimeoutMin
 	if limit == 0 {
 		limit = job.Spec.Guards.StepTimeoutMin
@@ -1448,14 +1452,14 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			// went away: the job is parked as above and the queue wakes the resource and puts
 			// the job back in line by itself. A status that is in the tool's own yield_exits
 			// only waits for a person. A status in both is the resource's.
-			if r.cfg.Policy.YieldsOn(step.Tool, code) && pause == nil && rec.PauseAsked == nil && r.pauseRequest(work, job) == nil {
+			if r.policy().YieldsOn(step.Tool, code) && pause == nil && rec.PauseAsked == nil && r.pauseRequest(work, job) == nil {
 				if job.Run.Yields >= r.maxToolYields() {
 					rec.Error = domain.CodeYieldLimit
 					return finish(domain.OutcomeFailed)
 				}
 				job.Run.Yields++
 				rec.YieldReason, rec.YieldExit = domain.YieldToolExit, code
-				rec.YieldResource = r.cfg.Policy.YieldResource(step.Tool, code)
+				rec.YieldResource = r.policy().YieldResource(step.Tool, code)
 				return finish(domain.OutcomeYielded)
 			}
 			return finish(domain.OutcomeFailed)
@@ -1508,7 +1512,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 // stalled for failMin minutes (its stall_fail_min) is stopped: the result is OutcomeStalled.
 // Only a step whose tool reports progress is checked.
 func (r *Runner) stallCheck(work context.Context, job *domain.Job, rec *domain.StepResult, failMin float64) string {
-	limit := r.cfg.Policy.StallLimit(rec.Tool)
+	limit := r.policy().StallLimit(rec.Tool)
 	p := rec.Progress
 	if limit <= 0 || p == nil {
 		return ""
@@ -2299,7 +2303,7 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 				cur = i
 			}
 		}
-		isReentrant := cur >= 0 && cur < len(job.Spec.Steps) && r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Reentrant
+		isReentrant := cur >= 0 && cur < len(job.Spec.Steps) && r.policy().Tools[job.Spec.Steps[cur].Tool].Reentrant
 		final, code := domain.JobState(-1), ""
 		switch {
 		case job.Run.Final != "":
@@ -2315,7 +2319,7 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 		case job.Run.Resumes >= r.cfg.MaxResumes && !isReentrant:
 			final, code = domain.JobFailed, domain.CodeTooManyResumes
 		case cur >= 0 && (job.Run.Steps[cur].Outcome == domain.OutcomeRunning || job.Run.Steps[cur].Outcome == domain.OutcomeInterrupted) &&
-			!r.cfg.Policy.Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant:
+			!r.policy().Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant:
 			final, code = domain.JobFailed, domain.CodeNotResumable
 		}
 		if final < 0 {

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,6 +70,21 @@ type Allowlist struct {
 
 	mu    sync.Mutex
 	cache map[string]allowCached
+
+	// repl, once set by Replace, is the list this one stands for (a live config reload).
+	repl atomic.Pointer[Allowlist]
+}
+
+// Replace makes l answer as next does from now on, so holders of l see a reloaded list
+// without being rebuilt. A nil next is ignored.
+func (l *Allowlist) Replace(next *Allowlist) {
+	if next == nil || next == l {
+		return
+	}
+	for next.repl.Load() != nil {
+		next = next.repl.Load()
+	}
+	l.repl.Store(next)
 }
 
 type allowCached struct {
@@ -101,11 +117,19 @@ func NewAllowlist(entries []string, res HostResolver, now func() time.Time, onEr
 }
 
 // Empty reports whether nothing is listed.
-func (l *Allowlist) Empty() bool { return len(l.addrs) == 0 && len(l.names) == 0 }
+func (l *Allowlist) Empty() bool {
+	if r := l.repl.Load(); r != nil {
+		return r.Empty()
+	}
+	return len(l.addrs) == 0 && len(l.names) == 0
+}
 
 // Allowed reports whether addr may act. The error is a failed lookup of a listed name that
 // left the address unexplained: the request is refused, and the error names the entry.
 func (l *Allowlist) Allowed(ctx context.Context, addr netip.Addr) (bool, error) {
+	if r := l.repl.Load(); r != nil {
+		return r.Allowed(ctx, addr)
+	}
 	addr = addr.WithZone("").Unmap()
 	if l.addrs[addr] {
 		return true, nil
@@ -140,7 +164,12 @@ func (l *Allowlist) Allowed(ctx context.Context, addr netip.Addr) (bool, error) 
 }
 
 // Names returns the listed names.
-func (l *Allowlist) Names() []string { return append([]string(nil), l.names...) }
+func (l *Allowlist) Names() []string {
+	if r := l.repl.Load(); r != nil {
+		return r.Names()
+	}
+	return append([]string(nil), l.names...)
+}
 
 func (l *Allowlist) cached(name string) ([]netip.Addr, bool) {
 	l.mu.Lock()

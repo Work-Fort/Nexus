@@ -351,8 +351,8 @@ func (s *Service) UsageBackfill(ctx context.Context) (*BackfillReport, error) {
 		now = s.cfg.Now()
 	}
 	slots := 1
-	if s.cfg.Policy.BackgroundSlots > 0 {
-		slots = s.cfg.Policy.BackgroundSlots
+	if s.policy().BackgroundSlots > 0 {
+		slots = s.policy().BackgroundSlots
 	}
 	rep, err := backfillUsage(ctx, s.store, s.cfg.Usage, s.cfg.MachineName, slots, now)
 	if err != nil {
