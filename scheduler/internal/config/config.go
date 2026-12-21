@@ -629,6 +629,11 @@ type Config struct {
 	Tools map[string]Tool `koanf:"tools"`
 	// Builds: build jobs and their profiles (README, "Builds"). Absent: builds are off.
 	Builds *BuildsConfig `koanf:"builds"`
+	// Cloud: this node's cloud account bootstrap (scheduler.cloud.accounts). Absent: this
+	// node brokers nothing. Restart-required; never stored in the database or returned by the API.
+	Cloud CloudBootstrapConfig `koanf:"cloud"`
+	// CloudPools: the cloud_pools config-store section (database only, never YAML).
+	CloudPools domain.CloudPools `koanf:"-"`
 	// Memory: what jobs may claim on this machine (README, "Memory claims"). Absent: no claims.
 	Memory *MemoryConfig `koanf:"memory"`
 	// Cluster: this machine as a cluster head or member (README, "Cluster: a head and
@@ -1248,6 +1253,14 @@ type BuildProfileConfig struct {
 	Preemptible bool   `koanf:"preemptible" json:"preemptible,omitempty"`
 	CPUWeight   string `koanf:"cpu_weight" json:"cpu_weight,omitempty"`
 	IOWeight    int    `koanf:"io_weight" json:"io_weight,omitempty"`
+	// Cloud-only keys (runtime cloud:<pool>): cpus is a provider sizing hint only (default
+	// ceil(memory_gib/4)); disk_gib default 20; arch default amd64; secrets: env name to a
+	// provider secret reference.
+	CPUs    int               `koanf:"cpus" json:"cpus,omitempty"`
+	DiskGiB int               `koanf:"disk_gib" json:"disk_gib,omitempty"`
+	GPUs    int               `koanf:"gpus" json:"gpus,omitempty"`
+	Arch    string            `koanf:"arch" json:"arch,omitempty"`
+	Secrets map[string]string `koanf:"secrets" json:"secrets,omitempty"`
 }
 
 // MemoryPoolsConfig holds optional pool caps under memory.pools.
@@ -1288,7 +1301,8 @@ func (c *Config) BuildSettings() *domain.BuildSettings {
 		}
 		p := &domain.BuildProfile{Name: name, Repos: pc.Repos, RepoPatterns: pc.RepoPatterns, Refs: pc.Refs, Image: pc.Image, Runtime: pc.Runtime, Volumes: append([]string(nil), pc.Volumes...), Isolation: strings.ToLower(strings.TrimSpace(pc.Isolation)), Allow: append([]string(nil), pc.Allow...), Env: pc.Env, Wrapper: pc.Wrapper,
 			Artifacts: pc.Artifacts, MaxArtifactMiB: pc.MaxArtifactMiB, MaxJobArtifactsMiB: pc.MaxJobArtifactsMiB, MemoryGiB: pc.MemoryGiB,
-			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight, Retries: 1}
+			TimeoutMin: pc.TimeoutMin, CPUWeight: pc.CPUWeight, IOWeight: pc.IOWeight, Retries: 1,
+			CPUs: pc.CPUs, DiskGiB: pc.DiskGiB, GPUs: pc.GPUs, Arch: strings.ToLower(strings.TrimSpace(pc.Arch)), Secrets: pc.Secrets}
 		p.Preemptible = pc.Preemptible
 		for _, d := range pc.Devices {
 			p.Devices = append(p.Devices, rootdomain.DeviceClass(strings.ToLower(strings.TrimSpace(d))))
@@ -1407,7 +1421,11 @@ func (c *Config) validateBuilds() error {
 		if r := set.Profiles[n].Retries; r < 0 || r > 5 {
 			return errors.New("config: builds.profiles." + n + ".retries: 0 to 5 (default 1)")
 		}
-		if m := c.MemorySettings(); float64(set.Profiles[n].MemoryGiB) > m.Usable() || (m.BuildsPool > 0 && float64(set.Profiles[n].MemoryGiB) > m.BuildsPool) {
+		if pool, ok := domain.CloudPoolOfRuntime(set.Profiles[n].Runtime); ok {
+			if err := domain.ValidateCloudProfile(set.Profiles[n], pool, c.CloudPools[pool]); err != nil {
+				return errors.New("config: builds.profiles." + n + "." + err.Error())
+			}
+		} else if m := c.MemorySettings(); float64(set.Profiles[n].MemoryGiB) > m.Usable() || (m.BuildsPool > 0 && float64(set.Profiles[n].MemoryGiB) > m.BuildsPool) {
 			return errors.New("config: builds.profiles." + n + ".memory_gib: more than the memory a build may claim here (memory.capacity_gib less reserved_gib, and pools.builds)")
 		}
 		iso := set.Profiles[n].Isolation
@@ -2150,6 +2168,9 @@ func (c *Config) Validate(path string) error {
 		return errors.New("config: runner.step_launch must be auto, systemd, detached, child or container")
 	}
 	if err := c.validatePhase62(); err != nil {
+		return err
+	}
+	if err := c.validateCloud(); err != nil {
 		return err
 	}
 	switch c.Machine.Kind {

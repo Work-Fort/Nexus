@@ -19,7 +19,7 @@ func isValidConfigSection(sec string) bool {
 	switch sec {
 	case domain.ConfigSectionClusterLinks, domain.ConfigSectionBaseline, domain.ConfigSectionGPUClocks,
 		domain.ConfigSectionCluster, domain.ConfigSectionPeers, domain.ConfigSectionListen,
-		domain.ConfigSectionBuilds, domain.ConfigSectionMemory:
+		domain.ConfigSectionBuilds, domain.ConfigSectionMemory, domain.ConfigSectionCloudPools:
 		return true
 	default:
 		return false
@@ -90,6 +90,11 @@ func (s *Service) readDBSnapshotLocked(ctx context.Context) (domain.DBConfigSnap
 		return domain.DBConfigSnapshot{}, err
 	} else if ok {
 		snap.Memory = raw
+	}
+	if raw, ok, err := s.store.GetConfigSection(ctx, domain.ConfigSectionCloudPools); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.CloudPools = raw
 	}
 	return snap, nil
 }
@@ -248,6 +253,8 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 		snap.Builds = clean
 	case domain.ConfigSectionMemory:
 		snap.Memory = clean
+	case domain.ConfigSectionCloudPools:
+		snap.CloudPools = clean
 	}
 	if err := s.validateProposedSnapshot(snap); err != nil {
 		return err
@@ -291,6 +298,7 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 		Listen:       cur.Listen,
 		Builds:       cur.Builds,
 		Memory:       cur.Memory,
+		CloudPools:   cur.CloudPools,
 	}
 	if !overwrite {
 		for k, v := range cur.Tools {
@@ -374,6 +382,7 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 		{"listen", in.Listen, cur.Listen, true, &target.Listen},
 		{"builds", in.Builds, cur.Builds, false, &target.Builds},
 		{"memory", in.Memory, cur.Memory, false, &target.Memory},
+		{"cloud_pools", in.CloudPools, cur.CloudPools, false, &target.CloudPools},
 	} {
 		if len(extra.inVal) > 0 {
 			clean, err := validateJSONPayload(extra.inVal, extra.wantArray)
@@ -429,6 +438,7 @@ func (s *Service) applyDBSnapshot(ctx context.Context, cur, target domain.DBConf
 		{domain.ConfigSectionListen, cur.Listen, target.Listen},
 		{domain.ConfigSectionBuilds, cur.Builds, target.Builds},
 		{domain.ConfigSectionMemory, cur.Memory, target.Memory},
+		{domain.ConfigSectionCloudPools, cur.CloudPools, target.CloudPools},
 	} {
 		if len(sec.val) > 0 {
 			if err := s.store.PutConfigSection(ctx, sec.key, sec.val); err != nil {

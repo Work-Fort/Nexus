@@ -318,6 +318,15 @@ func overlayDBSections(ctx context.Context, store domain.ConfigStore, cfg *Confi
 		overlaid = append(overlaid, domain.ConfigSectionMemory)
 	}
 
+	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionCloudPools); err != nil {
+		return nil, false, false, err
+	} else if ok {
+		if err := parseCloudPoolsInto(cfg, raw); err != nil {
+			return nil, false, false, fmt.Errorf("config db %w", err)
+		}
+		overlaid = append(overlaid, domain.ConfigSectionCloudPools)
+	}
+
 	if raw, ok, err := store.GetConfigSection(ctx, domain.ConfigSectionBuilds); err != nil {
 		return nil, false, false, err
 	} else if ok {
@@ -537,6 +546,11 @@ func ValidateSnapshot(bootstrap *Config, snap domain.DBConfigSnapshot) error {
 			return fmt.Errorf("memory: %w", err)
 		}
 		copyCfg.Memory = &mem
+	}
+	if len(snap.CloudPools) > 0 {
+		if err := parseCloudPoolsInto(&copyCfg, snap.CloudPools); err != nil {
+			return err
+		}
 	}
 	if len(snap.Builds) > 0 {
 		var builds BuildsConfig
