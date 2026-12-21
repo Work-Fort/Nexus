@@ -391,6 +391,11 @@ test without Podman.
 | `DELETE` | `/v1/vms/{id}` | Delete a VM |
 | `POST` | `/v1/vms/{id}/start` | Start a VM |
 | `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
+| `POST` | `/v1/vms/{id}/interrupt` | Pause and hold a VM (see [Interrupting a VM](#interrupting-a-vm)) |
+| `POST` | `/v1/vms/{id}/pause` | Freeze a running VM in place |
+| `POST` | `/v1/vms/{id}/resume` | Thaw a paused VM; 409 while it is held |
+| `POST` | `/v1/vms/{id}/hold` | Keep anything from starting or resuming the VM |
+| `DELETE` | `/v1/vms/{id}/hold` | Release the hold, without starting or resuming the VM |
 | `PUT` | `/v1/vms/{id}/resources` | Change a stopped VM's cores and memory (see [Changing cores and memory](#changing-cores-and-memory)) |
 | `PUT` | `/v1/vms/{id}/shares` | Replace a stopped VM's host shares (see [Host shares](#host-shares)) |
 | `PATCH` | `/v1/vms/{id}/shares` | Attach or detach individual host shares of a stopped VM |
@@ -529,6 +534,33 @@ don't use it for shared drives.
 Rolling back to an older Nexus after this upgrade shows shared drives as detached
 (the upgrade moves attachments to a new table and clears the old columns), so
 reattach them after a rollback.
+
+### Interrupting a VM
+
+To stop an agent in the middle of something harmful, interrupt its VM:
+
+```sh
+nexus vm interrupt <vm>     # POST /v1/vms/{id}/interrupt
+```
+
+An interrupt holds the VM and, if it is running, pauses it:
+
+- **Pause** (`nexus vm pause`) freezes the VM's processes in place, through the
+  cgroup freezer for runc and through the shim for Kata. The VM keeps its memory
+  and state, and `state` reads `paused`. `nexus vm resume` thaws it.
+- **Hold** (`nexus vm hold`) keeps the VM as it is: no restart policy, pending or
+  boot restart, health restart, reaper, start or resume brings it back, also
+  across daemon restarts. `held` is true meanwhile. Stop and delete still work.
+  Only `nexus vm release` (`DELETE /v1/vms/{id}/hold`) ends it; releasing
+  neither starts nor resumes the VM.
+
+After looking, resume it (release first), or stop it: stopping a paused VM kills
+it at once rather than thawing it for a grace period, and the hold keeps it
+stopped. The identity a VM runs as may not pause, resume, hold or release it.
+The routes are under `/v1/vms/{id}/`, so any cluster member forwards them to the
+VM's node. The web UI has Interrupt, Resume, Stop and Release on the Cluster &
+VMs page, and the MCP server has `vm_interrupt`, `vm_pause`, `vm_resume`,
+`vm_hold` and `vm_release`.
 
 ### Stopping VMs
 
