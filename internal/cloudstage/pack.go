@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -78,6 +79,10 @@ func packOne(tw *tar.Writer, pf PackFile) (OutFile, error) {
 func SelectOutputs(workDir, artifactsDir string, globs []string, maxFile, maxTotal int64) (files []PackFile, skipped []string, err error) {
 	var total int64
 	seen := map[string]bool{}
+	realWork, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return nil, nil, err
+	}
 	add := func(name, p string) {
 		if seen[name] {
 			return
@@ -109,7 +114,18 @@ func SelectOutputs(workDir, artifactsDir string, globs []string, maxFile, maxTot
 			if err != nil {
 				continue
 			}
-			add(path.Join("workspace", filepath.ToSlash(rel)), m)
+			name := path.Join("workspace", filepath.ToSlash(rel))
+			// filepath.Glob follows symlinked directories; refuse matches
+			// whose parent resolves outside the workspace.
+			if d, err := filepath.EvalSymlinks(filepath.Dir(m)); err != nil ||
+				(d != realWork && !strings.HasPrefix(d, realWork+string(filepath.Separator))) {
+				if !seen[name] {
+					seen[name] = true
+					skipped = append(skipped, name)
+				}
+				continue
+			}
+			add(name, m)
 		}
 	}
 	if artifactsDir != "" {

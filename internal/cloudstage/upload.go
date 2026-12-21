@@ -78,6 +78,10 @@ func send(ctx context.Context, c *http.Client, u Upload, open func() (io.ReadClo
 			return err
 		}
 		req.ContentLength = size
+		if size == 0 {
+			// A zero length with a non-nil body would be sent chunked.
+			req.Body = http.NoBody
+		}
 	case UploadPOST:
 		pr, pw := io.Pipe()
 		mw := multipart.NewWriter(pw)

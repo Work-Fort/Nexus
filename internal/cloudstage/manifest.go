@@ -201,6 +201,9 @@ func DecodeManifest(r io.Reader) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("decode manifest: %w", err)
 	}
+	if dec.More() {
+		return nil, errors.New("decode manifest: trailing data after the manifest")
+	}
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
