@@ -12,8 +12,8 @@ class NexusClientPort {
     virtual ~NexusClientPort() = default;
 
     [[nodiscard]] virtual ClusterSnapshot fetchSnapshot(const std::string &endpointUrl) = 0;
-    [[nodiscard]] virtual Outcome setAway(const std::string &endpointUrl) = 0;
-    [[nodiscard]] virtual Outcome setBack(const std::string &endpointUrl) = 0;
+    [[nodiscard]] virtual Outcome setLend(const std::string &endpointUrl) = 0;
+    [[nodiscard]] virtual Outcome setReclaim(const std::string &endpointUrl) = 0;
     [[nodiscard]] virtual Outcome setCordon(const std::string &endpointUrl, bool cordoned) = 0;
     [[nodiscard]] virtual Outcome drain(const std::string &endpointUrl) = 0;
 };

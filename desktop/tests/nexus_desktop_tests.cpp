@@ -88,15 +88,15 @@ void NexusDesktopTests::statusServiceEndpointsAndToggle() {
     QVERIFY(svc.upsertEndpoint("lan", "node-lan.local").ok());
     QCOMPARE(svc.activeUrl(), std::string("http://node-lan.local:8377"));
 
-    const auto toggledOn = svc.toggleAway();
+    const auto toggledOn = svc.toggleLend();
     QVERIFY(toggledOn.ok());
     QVERIFY(toggledOn.value);
-    QVERIFY(client.nextSnapshot.node.away);
+    QVERIFY(client.nextSnapshot.node.lending);
 
-    const auto toggledOff = svc.toggleAway();
+    const auto toggledOff = svc.toggleLend();
     QVERIFY(toggledOff.ok());
     QVERIFY(!toggledOff.value);
-    QVERIFY(!client.nextSnapshot.node.away);
+    QVERIFY(!client.nextSnapshot.node.lending);
 }
 
 void NexusDesktopTests::configStoreAtomicRoundTrip() {
@@ -133,7 +133,7 @@ void NexusDesktopTests::httpClientAgainstStubServer() {
                 } else if (firstLine.startsWith("GET /v1/node/status ")) {
                     sock->write(httpResponse(
                         "HTTP/1.1 200 OK",
-                        R"({"name":"stub-node","schedule":{"cordoned":false},"away":{"away":true,"reason":"desk"}})"));
+                        R"({"name":"stub-node","schedule":{"cordoned":false},"lend":{"mode":"lending","borrowed_preemptible_gib":16}})"));
                 } else if (firstLine.startsWith("GET /v1/cluster/consensus ")) {
                     sock->write(httpResponse("HTTP/1.1 200 OK", R"({"enabled":true,"term":5,"leader":true})"));
                 } else if (firstLine.startsWith("GET /v1/storage/nfs ")) {
@@ -142,7 +142,7 @@ void NexusDesktopTests::httpClientAgainstStubServer() {
                         R"({"mounts":[{"name":"ds","mount_point":"/mnt/ds","mounted":true,"active_transport":"rdma"}]})"));
                 } else if (firstLine.startsWith("GET /v1/vms ")) {
                     sock->write(httpResponse("HTTP/1.1 404 Not Found", R"({"detail":"disabled"})"));
-                } else if (firstLine.startsWith("POST /v1/node/away ")) {
+                } else if (firstLine.startsWith("POST /v1/node/lend ")) {
                     sock->write(httpResponse("HTTP/1.1 200 OK", R"({})"));
                 } else {
                     sock->write(httpResponse("HTTP/1.1 404 Not Found", R"({})"));
@@ -158,12 +158,13 @@ void NexusDesktopTests::httpClientAgainstStubServer() {
     const auto snap = client.fetchSnapshot(base);
     QVERIFY(snap.online);
     QCOMPARE(snap.node.name, std::string("stub-node"));
-    QVERIFY(snap.node.away);
+    QVERIFY(snap.node.lending);
+    QCOMPARE(snap.node.lentGib, 16);
     QVERIFY(snap.consensus.leader);
     QCOMPARE(snap.nfsMounts.size(), std::size_t{1});
     QCOMPARE(snap.nfsMounts[0].transport, std::string("rdma"));
     QVERIFY(!snap.vmsEnabled);
-    QVERIFY(client.setAway(base).ok());
+    QVERIFY(client.setLend(base).ok());
 }
 
 void NexusDesktopTests::statusJsonOutput() {

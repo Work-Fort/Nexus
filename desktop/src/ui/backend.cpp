@@ -80,7 +80,6 @@ Backend::Backend(StatusService &service, bool autoRefresh, QObject *parent) : QO
 QString Backend::error() const { return toQ(m_snapshot.error); }
 QString Backend::endpointName() const { return toQ(m_snapshot.endpointName); }
 QString Backend::endpointUrl() const { return toQ(m_snapshot.endpointUrl); }
-QString Backend::awayReason() const { return toQ(m_snapshot.node.awayReason); }
 QString Backend::currentJob() const { return toQ(m_snapshot.queue.currentJob); }
 QString Backend::version() const { return toQ(m_snapshot.queue.version); }
 QString Backend::halted() const { return toQ(m_snapshot.queue.halted); }
@@ -92,13 +91,14 @@ void Backend::refresh() {
     });
 }
 
-void Backend::toggleAway() {
+void Backend::toggleLend() {
     runWorker([this] {
         const std::scoped_lock lock(m_mutex);
-        const auto res = m_service.toggleAway();
+        const auto res = m_service.toggleLend();
         WorkerResult out{m_service.fetchSnapshot(), m_service.loadConfig(), {}, true};
         out.notice =
-            res.ok() ? (res.value ? tr("Away mode enabled.") : tr("Workstation mode restored.")) : toQ(res.error);
+            res.ok() ? (res.value ? tr("Lending desktop memory to preemptible jobs.") : tr("Desktop memory reclaimed."))
+                     : toQ(res.error);
         return out;
     });
 }

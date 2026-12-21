@@ -21,8 +21,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString endpointUrl READ endpointUrl NOTIFY changed)
     Q_PROPERTY(int activeEndpointIndex READ activeEndpointIndex NOTIFY changed)
     Q_PROPERTY(QVariantList endpoints READ endpoints NOTIFY changed)
-    Q_PROPERTY(bool away READ away NOTIFY changed)
-    Q_PROPERTY(QString awayReason READ awayReason NOTIFY changed)
+    Q_PROPERTY(bool lending READ lending NOTIFY changed)
+    Q_PROPERTY(int lentGib READ lentGib NOTIFY changed)
     Q_PROPERTY(bool cordoned READ cordoned NOTIFY changed)
     Q_PROPERTY(bool draining READ draining NOTIFY changed)
     Q_PROPERTY(bool ephemeral READ ephemeral NOTIFY changed)
@@ -52,8 +52,8 @@ class Backend : public QObject {
     [[nodiscard]] QString endpointUrl() const;
     [[nodiscard]] int activeEndpointIndex() const { return m_activeEndpointIndex; }
     [[nodiscard]] QVariantList endpoints() const { return m_endpoints; }
-    [[nodiscard]] bool away() const { return m_snapshot.node.away; }
-    [[nodiscard]] QString awayReason() const;
+    [[nodiscard]] bool lending() const { return m_snapshot.node.lending; }
+    [[nodiscard]] int lentGib() const { return m_snapshot.node.lentGib; }
     [[nodiscard]] bool cordoned() const { return m_snapshot.node.cordoned; }
     [[nodiscard]] bool draining() const { return m_snapshot.node.draining; }
     [[nodiscard]] bool ephemeral() const { return m_snapshot.node.ephemeral; }
@@ -72,7 +72,7 @@ class Backend : public QObject {
     [[nodiscard]] const QString &notice() const { return m_notice; }
 
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE void toggleAway();
+    Q_INVOKABLE void toggleLend();
     Q_INVOKABLE void toggleCordon();
     Q_INVOKABLE void drain();
     Q_INVOKABLE void selectEndpoint(const QString &name);

@@ -20,13 +20,13 @@ ApplicationWindow {
 
     property bool showHelp: false
     readonly property string stateColor: backend.levelKey === "degraded" ? theme.danger
-                                       : (backend.levelKey === "away" || backend.levelKey === "cordoned") ? theme.warning
+                                       : (backend.levelKey === "lending" || backend.levelKey === "cordoned") ? theme.warning
                                        : backend.levelKey === "busy" ? theme.accent
                                        : backend.levelKey === "idle" ? theme.foreground
                                        : theme.dim
 
     Shortcut { sequence: "R"; enabled: !endpointPopup.opened; onActivated: backend.refresh() }
-    Shortcut { sequence: "A"; enabled: !endpointPopup.opened && backend.online; onActivated: backend.toggleAway() }
+    Shortcut { sequence: "L"; enabled: !endpointPopup.opened && backend.online; onActivated: backend.toggleLend() }
     Shortcut { sequence: "C"; enabled: !endpointPopup.opened && backend.online; onActivated: backend.toggleCordon() }
     Shortcut { sequence: "D"; enabled: !endpointPopup.opened && backend.online; onActivated: backend.drain() }
     Shortcut { sequence: "E"; enabled: !endpointPopup.opened; onActivated: endpointPopup.open() }
@@ -206,14 +206,14 @@ ApplicationWindow {
                     spacing: 8
 
                     Button {
-                        highlighted: backend.away
+                        highlighted: backend.lending
                         enabled: backend.online && !backend.busy
                         Material.roundedScale: theme.radius > 0 ? Material.SmallScale : Material.NotRounded
-                        onClicked: backend.toggleAway()
+                        onClicked: backend.toggleLend()
                         contentItem: Text {
                             textFormat: Text.PlainText
-                            text: backend.away ? qsTr("Restore workstation (A)") : qsTr("Go away (A)")
-                            color: parent.enabled ? (backend.away ? theme.accentForeground : theme.foreground) : theme.dim
+                            text: backend.lending ? qsTr("Reclaim memory (L)") : qsTr("Lend memory (L)")
+                            color: parent.enabled ? (backend.lending ? theme.accentForeground : theme.foreground) : theme.dim
                             font.family: theme.fontFamily
                             font.pixelSize: 12
                             horizontalAlignment: Text.AlignHCenter
@@ -393,7 +393,7 @@ ApplicationWindow {
 
         Text {
             textFormat: Text.PlainText
-            text: qsTr("Keys: R refresh · A away · C cordon · D drain · E add host · O web UI · ? help · Q quit")
+            text: qsTr("Keys: R refresh · L lend/reclaim memory · C cordon · D drain · E add host · O web UI · ? help · Q quit")
             color: theme.dim
             font.family: theme.fontFamily
             font.pixelSize: 11
@@ -510,7 +510,7 @@ ApplicationWindow {
                 color: theme.soft
                 font.family: theme.fontFamily
                 font.pixelSize: 12
-                text: "R — Refresh snapshot\nA — Toggle away mode\nC — Toggle node cordon\nD — Drain node\nE — Add LAN/VPN host\nO — Open web UI\n? / F1 — Toggle help\nQ — Quit"
+                text: "R — Refresh snapshot\nL — Lend or reclaim desktop memory\nC — Toggle node cordon\nD — Drain node\nE — Add LAN/VPN host\nO — Open web UI\n? / F1 — Toggle help\nQ — Quit"
             }
         }
     }

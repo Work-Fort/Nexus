@@ -123,7 +123,7 @@ Panel {
     }
     onPressed: function(code) {
       if (code === Qt.MiddleButton) root.openApp()
-      else if (code === Qt.RightButton) root.runAction(["toggle-away"])
+      else if (code === Qt.RightButton) root.runAction(["toggle-lend"])
       else root.toggle()
     }
   }
@@ -146,7 +146,7 @@ Panel {
       onCloseRequested: root.close()
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.refresh()
-        else if (t === "a" || t === "A") root.runAction(["toggle-away"])
+        else if (t === "l" || t === "L") root.runAction(["toggle-lend"])
         else if (t === "o" || t === "O") root.openApp()
       }
 
@@ -177,7 +177,7 @@ Panel {
             textFormat: Text.PlainText
             text: root.snap ? root.snap.level.toUpperCase() : "OFFLINE"
             color: root.snap && root.snap.level === "degraded" ? root.pal.danger
-                 : root.snap && (root.snap.away || root.snap.cordoned) ? root.pal.warning
+                 : root.snap && (root.snap.lending || root.snap.cordoned) ? root.pal.warning
                  : root.isOnline ? root.pal.accent : root.pal.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -252,16 +252,16 @@ Panel {
 
           Rectangle {
             Layout.fillWidth: true
-            implicitHeight: awayLabel.implicitHeight + Style.space(12)
+            implicitHeight: lendLabel.implicitHeight + Style.space(12)
             radius: Style.space(4)
-            color: root.snap && root.snap.away ? root.pal.accent : root.pal.selection
+            color: root.snap && root.snap.lending ? root.pal.accent : root.pal.selection
 
             Text {
-              id: awayLabel
+              id: lendLabel
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: root.snap && root.snap.away ? strings.t("Restore desk") : strings.t("Away")
-              color: root.snap && root.snap.away ? root.pal.accentForeground : root.pal.foreground
+              text: root.snap && root.snap.lending ? strings.t("Reclaim memory") : strings.t("Lend memory")
+              color: root.snap && root.snap.lending ? root.pal.accentForeground : root.pal.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
             }
@@ -269,7 +269,7 @@ Panel {
             MouseArea {
               anchors.fill: parent
               enabled: root.isOnline && !root.busy
-              onClicked: root.runAction(["toggle-away"])
+              onClicked: root.runAction(["toggle-lend"])
             }
           }
 
