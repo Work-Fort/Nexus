@@ -186,6 +186,10 @@ type cloudStepRunner interface {
 	// CloudTaskName returns the deterministic task name of a job in the pool of a
 	// cloud runtime kind, and false when this node does not broker that pool.
 	CloudTaskName(runtime, jobID string) (string, bool)
+	// CollectCloudOutputs downloads a job's outputs (byte-capped) and unpacks them into dir.
+	CollectCloudOutputs(ctx context.Context, runtime, jobID, dir string) error
+	// CleanupCloud removes a job's staged objects.
+	CleanupCloud(ctx context.Context, runtime, jobID string) error
 }
 
 // Fixed in-task paths of a cloud job (design 7.4).
@@ -237,16 +241,25 @@ func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildPro
 		}
 		plan.Steps = append(plan.Steps, domain.RemoteStep{Name: st.Name, Argv: argv, Timeout: timeout})
 	}
-	if i < 0 || i >= len(plan.Steps) {
+	// i counts the job's steps (step 0 fetches the source on the node); the task's
+	// steps are the profile's, found by name.
+	k := -1
+	name := domain.BuildStepName(&job.Spec, i)
+	for n := range plan.Steps {
+		if plan.Steps[n].Name == name {
+			k = n
+		}
+	}
+	if k < 0 {
 		return errBuildProfileGone
 	}
-	cmd.Argv = plan.Steps[i].Argv
+	cmd.Argv = plan.Steps[k].Argv
 	cmd.Env = env
 	cmd.Dir = cloudWorkspace
 	cmd.Image = prof.Image
 	cmd.Runtime = prof.Runtime
 	cmd.JobID = job.ID
-	cmd.StepIndex = i
+	cmd.StepIndex = k
 	cmd.Remote = plan
 	return nil
 }
@@ -691,6 +704,22 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 	}
 	ws := r.builds.ws.Path(job.Run.Build.Workspace)
 	dest := filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir)
+	if rootdomain.RuntimeKind(prof.Runtime).IsCloud() {
+		// A cloud job's outputs are downloaded (byte-capped) and unpacked on disk; the
+		// same globs, caps and checks then apply to that directory.
+		cc, ok := r.steps.(cloudStepRunner)
+		if !ok {
+			return fmt.Errorf("runtime %q: the pool is not brokered by this node", prof.Runtime)
+		}
+		stage := filepath.Join(r.jobDir(job.ID), "stage")
+		defer func() { _ = os.RemoveAll(stage) }()
+		if err := cc.CollectCloudOutputs(work, prof.Runtime, job.ID, stage); err != nil {
+			_ = os.WriteFile(filepath.Join(r.jobDir(job.ID), "artifacts.log"), []byte(err.Error()+"\n"), 0o600)
+			return fmt.Errorf("see artifacts.log in the job's results")
+		}
+		defer func() { _ = cc.CleanupCloud(work, prof.Runtime, job.ID) }()
+		ws = stage
+	}
 	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, dest)
 	globs := make([]string, 0, len(prof.Artifacts))
 	for _, g := range prof.Artifacts {

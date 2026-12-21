@@ -93,3 +93,28 @@ func (m *Mux) CloudTaskName(runtime, jobID string) (string, bool) {
 	}
 	return CloudTaskName(r.ClusterID, jobID), true
 }
+
+// CollectCloudOutputs downloads the outputs of jobID's task in the pool of a cloud
+// runtime kind and unpacks them into dir.
+func (m *Mux) CollectCloudOutputs(ctx context.Context, runtime, jobID, dir string) error {
+	r, _, err := m.remoteFor(runtime)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return fmt.Errorf("runtime %q is not a cloud pool", runtime)
+	}
+	return r.CollectOutputs(ctx, CloudTaskName(r.ClusterID, jobID), dir)
+}
+
+// CleanupCloud removes the staged objects of jobID's task in a cloud pool.
+func (m *Mux) CleanupCloud(ctx context.Context, runtime, jobID string) error {
+	r, _, err := m.remoteFor(runtime)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return fmt.Errorf("runtime %q is not a cloud pool", runtime)
+	}
+	return r.Cleanup(ctx, CloudTaskName(r.ClusterID, jobID))
+}

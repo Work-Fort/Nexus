@@ -397,7 +397,12 @@ func (r *RemoteRunner) Attach(_ context.Context, h domain.StepHandle) (domain.St
 			started = fi.ModTime()
 		}
 	}
-	return r.watch(h, task, step, "", started), domain.StepRunning
+	// The runner keeps a step's log beside its status file: <name>.log and <name>.status.json.
+	logPath := ""
+	if base, ok := strings.CutSuffix(h.Status, ".status.json"); ok {
+		logPath = base + ".log"
+	}
+	return r.watch(h, task, step, logPath, started), domain.StepRunning
 }
 
 // remoteProc is a cloud step being watched.
@@ -488,6 +493,9 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 			if _, err := r.Store.Download(ctx, prefix+stepKey(p.step), &buf, 64<<10); err == nil {
 				var st Status
 				if json.Unmarshal(buf.Bytes(), &st) == nil {
+					if st.OOMKill && st.Reason == "" {
+						st.Reason = ReasonClaimExceeded
+					}
 					p.finish(st)
 					return
 				}
@@ -587,7 +595,11 @@ func (p *remoteProc) Stop(ctx context.Context) {
 
 // CollectOutputs downloads a job's output archive, at most MaxOutputBytes, and
 // unpacks it into dir with the hardened unpacker, for Workspaces.Collect.
+//
+// The stager uploads the outputs after the last step's status, then exits, so this
+// first waits for the task to end (for at most URLMargin, default 15 minutes).
 func (r *RemoteRunner) CollectOutputs(ctx context.Context, task, dir string) error {
+	r.waitEnded(ctx, task)
 	var buf bytes.Buffer
 	_, err := r.Store.Download(ctx, r.JobPrefix(task)+stageOutputs, &buf, r.maxOutput())
 	if errors.Is(err, rootdomain.ErrStagingNotFound) {
@@ -615,4 +627,22 @@ func (r *RemoteRunner) CancelQueued(ctx context.Context, task string) (bool, err
 		return false, err
 	}
 	return true, r.Runtime.Stop(ctx, task, 0)
+}
+
+// waitEnded polls until the task has ended, cannot be found, or URLMargin has passed.
+func (r *RemoteRunner) waitEnded(ctx context.Context, task string) {
+	limit := r.URLMargin
+	if limit <= 0 {
+		limit = 15 * time.Minute
+	}
+	until := r.now().Add(limit)
+	for r.now().Before(until) {
+		st, found, err := r.lookup(ctx, task)
+		if err == nil && (!found || st.State == rootdomain.WorkloadExited) {
+			return
+		}
+		if r.sleep(ctx, r.poll()) != nil {
+			return
+		}
+	}
 }
