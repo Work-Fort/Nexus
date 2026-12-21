@@ -1048,6 +1048,8 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
 		log.Warn("runtime delete failed", "id", vm.ID, "err", err)
 	}
+	// The VM is gone, so memory held for an unrecorded task of it is free.
+	s.dropHold(vm.ID)
 
 	s.releaseRemoteDevices(ctx, vm.ID)
 	if err := s.network.Teardown(ctx, vm.ID); err != nil {

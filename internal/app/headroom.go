@@ -194,6 +194,22 @@ func (s *VMService) checkShmHeadroom(ctx context.Context, vm *domain.VM, capDecl
 	}, nil
 }
 
+// dropHold forgets the memory held for VM id, once its task is known to be
+// gone (stopped, deleted, or seen to exit).
+func (s *VMService) dropHold(id string) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	delete(s.memInflight, id)
+}
+
+// holdsMemory reports whether memory is held for VM id.
+func (s *VMService) holdsMemory(id string) bool {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	_, ok := s.memInflight[id]
+	return ok
+}
+
 // lowShm describes /dev/shm if it has less free than a Kata VM needs to start,
 // by the default limit if that check is off. Otherwise it returns "".
 func (s *VMService) lowShm(ctx context.Context) string {

@@ -174,6 +174,19 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 		return nil, false, err
 	}
 	s.cancelRestart(id)
+	// A start whose task couldn't be stopped holds the VM's memory although
+	// the store doesn't have it running; try again now, and free the memory
+	// once the task is really gone.
+	if vm.State != domain.VMStateRunning && s.holdsMemory(id) {
+		if err := s.runtime.Stop(ctx, id); err != nil {
+			log.Warn("stop: unrecorded task still can't be stopped, keeping its memory held", "id", id, "err", err)
+			return nil, false, fmt.Errorf("stop unrecorded task: %w", err)
+		}
+		s.dropHold(id)
+		if vm.State == domain.VMStateCreated {
+			return nil, false, nil
+		}
+	}
 	if vm.State == domain.VMStateStopped {
 		if !vm.StopHold {
 			// Keeps it stopped across daemon restarts, whatever its policy.
@@ -294,6 +307,9 @@ func (s *VMService) runStop(vm *domain.VM, deadline time.Time, hold, resume, for
 			ctl.Signaled = func() { close(st.signaled) }
 		}
 		err := s.runtime.Stop(s.stopsCtx, vm.ID, domain.WithStopControl(ctl))
+		if err == nil {
+			s.dropHold(vm.ID)
+		}
 
 		s.stopsMu.Lock()
 		st.finishing = true

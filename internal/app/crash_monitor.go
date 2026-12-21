@@ -117,6 +117,11 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 		log.Debug("crash monitor: vm not found", "container_id", id, "err", err)
 		return
 	}
+	// A task that exited is gone: drop the memory held for it when it couldn't
+	// be stopped after a failed record, even though the store has the VM stopped.
+	if running, err := s.runtime.TaskRunning(ctx, id); err == nil && !running {
+		s.dropHold(id)
+	}
 	if s.isStopping(id) || vm.State != domain.VMStateRunning || vm.DrainDeadline != nil {
 		log.Debug("crash monitor: ignoring exit of vm stopped through the api", "id", id, "state", vm.State)
 		return

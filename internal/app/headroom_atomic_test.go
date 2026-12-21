@@ -226,3 +226,158 @@ func TestConcurrentReserveMemoryCreates(t *testing.T) {
 	wantNoCapacity(t, "create c", createKata(svc, "c", 13, domain.TagReserveMemory))
 	wantNoErr(t, "create d", createKata(svc, "d", 12, domain.TagReserveMemory))
 }
+
+// stuckStop makes the runtime's Stop of every VM fail while set.
+type stuckRuntime struct {
+	*crashRuntime
+	smu   sync.Mutex
+	stuck bool
+}
+
+func (r *stuckRuntime) Stop(ctx context.Context, id string, opts ...domain.StopOpt) error {
+	r.smu.Lock()
+	stuck := r.stuck
+	r.smu.Unlock()
+	if stuck {
+		return errors.New("stuck")
+	}
+	return r.crashRuntime.Stop(ctx, id, opts...)
+}
+
+func (r *stuckRuntime) setStuck(v bool) {
+	r.smu.Lock()
+	r.stuck = v
+	r.smu.Unlock()
+}
+
+// newKataCrashEnv is a crash env of Kata VMs under a 32 GiB cap, whose store
+// can fail to record a start and whose runtime can fail to stop a task.
+func newKataCrashEnv(t *testing.T) (*crashEnv, *stuckRuntime, *failStateStore) {
+	t.Helper()
+	e := newStopEnv(t)
+	e.cfg.DefaultRuntime = kataRT
+	st := &failStateStore{mockStore: e.store}
+	cr := &crashRuntime{
+		crashingRuntime: &crashingRuntime{stopRuntime: e.rt, events: make(chan string), seen: make(chan struct{})},
+		starts:          map[string]int{},
+	}
+	rt := &stuckRuntime{crashRuntime: cr}
+	cfg := app.DefaultHeadroomConfig()
+	cfg.MaxKataShmRatio = 1
+	e.svc = app.NewVMService(st, rt, &cni.NoopNetwork{},
+		app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after),
+		app.WithHostMemory(roomyProbe(), cfg))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	e.svc.StartCrashMonitor(ctx)
+	return &crashEnv{stopEnv: e, cr: cr, stopMonitor: cancel}, rt, st
+}
+
+// leakHold leaves a hold on VM a: its start isn't recorded and its task can't
+// be stopped.
+func leakHold(t *testing.T, e *crashEnv, rt *stuckRuntime, st *failStateStore, name string) string {
+	t.Helper()
+	vm, err := e.svc.CreateVM(context.Background(), domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryGiB: 20})
+	wantNoErr(t, "create "+name, err)
+	rt.setStuck(true)
+	st.setFail(true)
+	if err := e.svc.StartVM(context.Background(), vm.ID); err == nil {
+		t.Fatal("start succeeded with the store down")
+	}
+	st.setFail(false)
+	rt.setStuck(false)
+	return vm.ID
+}
+
+func TestHoldKeptAfterFailedStopThenReleased(t *testing.T) {
+	ctx := context.Background()
+	for _, how := range []string{"stop", "delete", "exit"} {
+		t.Run(how, func(t *testing.T) {
+			e, rt, st := newKataCrashEnv(t)
+			b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryGiB: 20})
+			wantNoErr(t, "create b", err)
+			a := leakHold(t, e, rt, st, "a")
+			wantNoCapacity(t, "start b beside the held a", e.svc.StartVM(ctx, b.ID))
+			switch how {
+			case "stop":
+				wantNoErr(t, "stop a", e.svc.StopVM(ctx, a))
+			case "delete":
+				wantNoErr(t, "delete a", e.svc.DeleteVM(ctx, a))
+			case "exit":
+				e.rt.exit(a)
+				e.deliver(a)
+				eventually(t, "exit to be handled", e.svc.ExitsHandled)
+			}
+			wantNoErr(t, "start b", e.svc.StartVM(ctx, b.ID))
+			// a doesn't count as running either.
+			if how != "delete" {
+				if vm := e.get(a); vm.State == domain.VMStateRunning {
+					t.Fatalf("a = %s, want not running", vm.State)
+				}
+			}
+		})
+	}
+}
+
+// A crash-monitor restart holds its memory while it restarts.
+func TestCrashRestartHoldsMemory(t *testing.T) {
+	ctx := context.Background()
+	e, _, _ := newKataCrashEnv(t)
+	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "a", Runtime: kataRT, MemoryGiB: 20,
+		RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: domain.RestartStrategyFixed})
+	wantNoErr(t, "create a", err)
+	b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryGiB: 20})
+	wantNoErr(t, "create b", err)
+	wantNoErr(t, "start a", e.svc.StartVM(ctx, vm.ID))
+	e.crash(vm.ID)
+
+	inStart, release := make(chan struct{}), make(chan struct{})
+	e.cr.onStart(func(context.Context, string) error { close(inStart); <-release; return nil })
+	advanced := make(chan struct{})
+	go func() { e.clock.advance(5 * time.Second); close(advanced) }()
+	waitEntered(t, inStart, "the restart inside runtime.Start")
+	e.cr.onStart(nil)
+	wantNoCapacity(t, "start b beside the restarting a", e.svc.StartVM(ctx, b.ID))
+	close(release)
+	<-advanced
+}
+
+// VMs and holds of another node don't count against this node's cap.
+func TestOtherNodeMemoryDoesNotCount(t *testing.T) {
+	ctx := context.Background()
+	rt := &hookRuntime{mockRuntime: newMockRuntime()}
+	st := newMockStore()
+	cfg := app.DefaultHeadroomConfig()
+	cfg.MaxKataShmRatio = 1
+	svc := app.NewVMService(st, rt, &cni.NoopNetwork{},
+		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: runcRT, NodeID: "node-1"}),
+		app.WithHostMemory(roomyProbe(), cfg))
+	st.vms["other"] = &domain.VM{ID: "other", Name: "other", Runtime: kataRT, MemoryGiB: 30,
+		State: domain.VMStateRunning, NodeID: "node-2", Tags: []string{domain.TagReserveMemory}}
+	wantNoErr(t, "create a", createKata(svc, "a", 20))
+	wantNoErr(t, "start a", svc.StartVM(ctx, "a"))
+	wantNoErr(t, "create b", createKata(svc, "b", 12))
+	wantNoErr(t, "start b", svc.StartVM(ctx, "b"))
+	wantNoCapacity(t, "create c", createKata(svc, "c", 1, domain.TagReserveMemory))
+}
+
+// A task that the store has as stopped but the runtime has running is recorded
+// as running at startup, so it counts against the cap.
+func TestRestoreRecordsUnrecordedKataTask(t *testing.T) {
+	ctx := context.Background()
+	e, rt, st := newKataCrashEnv(t)
+	b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryGiB: 20})
+	wantNoErr(t, "create b", err)
+	a := leakHold(t, e, rt, st, "a")
+	// The task is alive; the daemon restarts and forgets the hold.
+	e.rt.setRunning(a, true)
+	cfg := app.DefaultHeadroomConfig()
+	cfg.MaxKataShmRatio = 1
+	svc := app.NewVMService(st, rt, &cni.NoopNetwork{},
+		app.WithConfig(e.cfg), app.WithHostMemory(roomyProbe(), cfg))
+	svc.RestoreVMs(ctx)
+	if vm, err := svc.GetVM(ctx, a); err != nil || vm.State != domain.VMStateRunning {
+		t.Fatalf("a = %+v, %v; want running", vm, err)
+	}
+	wantNoCapacity(t, "start b beside the recovered a", svc.StartVM(ctx, b.ID))
+}
