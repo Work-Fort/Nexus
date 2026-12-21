@@ -56,6 +56,9 @@ type backgroundLane struct {
 type bgRun struct {
 	slot  int // the ledger's slot (1 to limits.background_slots)
 	claim int // a build's memory claim in GiB (0 in the background lane)
+	// pool is the cloud pool a build runs in ("" for a local job). A cloud job claims no
+	// local memory and holds no build slot: its slots are the pool's (cloudSlotBase on).
+	pool  string
 	id    string
 	owner string
 	state string
@@ -83,7 +86,10 @@ func (b *backgroundLane) wakeLoop() {
 	}
 }
 
-func (b *backgroundLane) add(job *domain.Job) *bgRun {
+// cloudSlotBase numbers the slots of cloud jobs apart from the lane's own slots.
+const cloudSlotBase = 1000
+
+func (b *backgroundLane) add(job *domain.Job, pool string) *bgRun {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	used := map[int]bool{}
@@ -91,14 +97,17 @@ func (b *backgroundLane) add(job *domain.Job) *bgRun {
 		used[r.slot] = true
 	}
 	slot := 1
+	if pool != "" {
+		slot = cloudSlotBase
+	}
 	for used[slot] {
 		slot++
 	}
 	claim := 0
-	if job.Spec.Build != nil {
+	if job.Spec.Build != nil && pool == "" {
 		claim = job.Spec.Build.MemoryGiB
 	}
-	run := &bgRun{slot: slot, claim: claim, id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
+	run := &bgRun{slot: slot, claim: claim, pool: pool, id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
 		cancel: make(chan string, 1), pause: make(chan struct{}, 1)}
 	b.runs[job.ID] = run
 	b.changes.bump()
@@ -158,7 +167,29 @@ func (b *backgroundLane) count() int {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.runs)
+	n := 0
+	for _, run := range b.runs {
+		if run.pool == "" {
+			n++ // cloud jobs hold no slot of the lane
+		}
+	}
+	return n
+}
+
+// cloudCount is how many jobs of the cloud pool run in the lane.
+func (b *backgroundLane) cloudCount(pool string) int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, run := range b.runs {
+		if run.pool == pool {
+			n++
+		}
+	}
+	return n
 }
 
 // cancel passes a cancel to a running background job; false when the job does not run here.
@@ -333,7 +364,7 @@ func (r *Runner) bgUnfinished(ctx, work context.Context, b *backgroundLane, stop
 		return
 	}
 	for _, job := range active {
-		if b.has(job.ID) || b.count() >= r.slotsOf(b) {
+		if b.has(job.ID) || (r.cloudPoolOf(job) == "" && b.count() >= r.slotsOf(b)) {
 			continue
 		}
 		if att := r.bgAttach(work, job); att != nil {
@@ -513,11 +544,15 @@ func (r *Runner) bgPending(ctx, work context.Context, b *backgroundLane, rv *dom
 			r.log.Error("next background job", "error", errText(err))
 			return
 		}
-		if n := b.count(); n >= r.slotsOf(b) {
+		if pool := r.cloudPoolOf(job); pool != "" {
+			// A cloud job: the pool's slots, no local memory claim and no local holds.
+			if !r.cloudAdmits(b, job, pool) {
+				return
+			}
+		} else if n := b.count(); n >= r.slotsOf(b) {
 			r.log.Debug("job waits for a free slot", "lane", b.lane, "job", job.ID, "running", n, "slots", r.slotsOf(b))
 			return
-		}
-		if !r.admits(work, b, job) {
+		} else if !r.admits(work, b, job) {
 			return // it waits (for memory, or for a quiet job), and the jobs behind it with it
 		}
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
@@ -540,7 +575,7 @@ const (
 // bgSpawn runs a job of a lane beside the main one in a goroutine of its own, registered in
 // the lane.
 func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *domain.Job, att *attachment, mode bgMode) {
-	run := b.add(job)
+	run := b.add(job, r.cloudPoolOf(job))
 	b.wg.Add(1)
 	slot := run.slot
 	go func() {

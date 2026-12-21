@@ -118,3 +118,13 @@ func (m *Mux) CleanupCloud(ctx context.Context, runtime, jobID string) error {
 	}
 	return r.Cleanup(ctx, CloudTaskName(r.ClusterID, jobID))
 }
+
+// CloudMaxConcurrent is how many jobs the pool of a cloud runtime may run at once
+// (0: no cap), and false when the pool is not brokered here.
+func (m *Mux) CloudMaxConcurrent(runtime string) (int, bool) {
+	r := m.RemoteFor(runtime)
+	if r == nil {
+		return 0, false
+	}
+	return r.MaxConcurrent, true
+}

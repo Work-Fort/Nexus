@@ -190,6 +190,42 @@ type cloudStepRunner interface {
 	CollectCloudOutputs(ctx context.Context, runtime, jobID, dir string) error
 	// CleanupCloud removes a job's staged objects.
 	CleanupCloud(ctx context.Context, runtime, jobID string) error
+	// CloudMaxConcurrent is how many jobs the pool of a cloud runtime may run at once
+	// (0: no cap), and false when this node does not broker the pool.
+	CloudMaxConcurrent(runtime string) (int, bool)
+}
+
+// cloudPoolOf is the cloud pool a build job's profile runs in, "" for a local job.
+func (r *Runner) cloudPoolOf(job *domain.Job) string {
+	if job == nil || !job.Spec.IsBuild() {
+		return ""
+	}
+	prof := r.buildProfile(job)
+	if prof == nil {
+		return ""
+	}
+	return rootdomain.RuntimeKind(prof.Runtime).CloudPool()
+}
+
+// cloudAdmits says whether a cloud job may start now: its pool is brokered here and has
+// a free slot. A job that may not waits pending with a visible reason.
+func (r *Runner) cloudAdmits(b *backgroundLane, job *domain.Job, pool string) bool {
+	runtime := string(rootdomain.CloudRuntimeKind(pool))
+	cr, ok := r.steps.(cloudStepRunner)
+	if !ok {
+		r.holds.set(job.ID, "waiting: cloud_pool_not_brokered: no cloud pool is brokered by this node", r.now())
+		return false
+	}
+	maxN, ok := cr.CloudMaxConcurrent(runtime)
+	if !ok {
+		r.holds.set(job.ID, "waiting: cloud_pool_not_brokered: pool "+pool+" is not brokered by this node", r.now())
+		return false
+	}
+	if maxN > 0 && b.cloudCount(pool) >= maxN {
+		r.holds.set(job.ID, fmt.Sprintf("waiting: pool %s runs %d of %d jobs", pool, maxN, maxN), r.now())
+		return false
+	}
+	return true
 }
 
 // Fixed in-task paths of a cloud job (design 7.4).

@@ -115,19 +115,18 @@ func TestCloudBuildStepFailure(t *testing.T) {
 	}
 }
 
-// A cloud profile on a node that does not broker the pool is not started.
-func TestCloudBuildUnbrokeredPoolRefused(t *testing.T) {
+// A cloud job for a pool this node does not broker waits pending: it is neither run nor
+// sent to the local runner.
+func TestCloudBuildUnbrokeredPoolWaits(t *testing.T) {
 	be := newBuildEnv(t, 4)
 	be.prof.Wrapper = nil
 	be.prof.Image = "registry.example/app@sha256:" + strings.Repeat("a", 64)
 	be.prof.Runtime = "cloud:other"
 	be.submit(be.buildDoc("c3", be.commits[1]))
-	be.run(func() bool {
-		j := be.job("c3")
-		return j.State.Terminal()
-	}, nil)
-	if j := be.job("c3"); j.State == domain.JobDone {
-		t.Fatalf("job ran without a broker: %v", j.State)
+	polls := 0
+	be.run(func() bool { polls++; return polls > 25 }, nil)
+	if j := be.job("c3"); j.State != domain.JobPending {
+		t.Fatalf("state = %v, want pending", j.State)
 	}
 	if len(be.cmds.all()) != 0 {
 		t.Errorf("a cloud step fell through to the local runner")

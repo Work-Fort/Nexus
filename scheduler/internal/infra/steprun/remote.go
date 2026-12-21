@@ -108,6 +108,8 @@ type RemoteRunner struct {
 	// restart before the step is lost (default 3m, counted from the step's start).
 	Poll      time.Duration
 	AdoptWait time.Duration
+	// MaxConcurrent is the pool's max_concurrent: how many of its jobs run at once (0: no cap).
+	MaxConcurrent int
 	// MaxQueue is the pool's max_queue_minutes; the manifest URL lives MaxQueue+5m.
 	MaxQueue time.Duration
 	// URLMargin is added to the job timeout for the source and output URLs (default 15m).
