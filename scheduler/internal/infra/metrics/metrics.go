@@ -438,6 +438,9 @@ func (s *scrape) job(ch chan<- prometheus.Metric, job *domain.Job, q *domain.Que
 		gauge(ch, "nexus_guard_min_mem_available_bytes", "The running job's memory guard: a step is stopped when available memory falls below this.",
 			job.Spec.Guards.MinMemAvailableGiB*gib, jobLabel, job.ID)
 	}
+	if job.Run.EngineMinMemSeenGiB != nil {
+		gauge(ch, "nexus_engine_start_min_mem_available_bytes", "The least available memory seen while the job's engine started.", *job.Run.EngineMinMemSeenGiB*gib, jobLabel, job.ID)
+	}
 	if cur < 0 || step == "" {
 		return
 	}

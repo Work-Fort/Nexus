@@ -326,3 +326,30 @@ func TestEngineHostNetworkAndTCPHealth(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildEngineArgvCap(t *testing.T) {
+	p := testkit.Policy(8080)
+	job, err := domain.ParseJob(engineJob(`{"engine":"llama-server","image_tag":"t1","flags":{"--jinja":true}}`), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := p.Engine(domain.EngineLlamaServer)
+	got, err := domain.BuildEngineArgvCap(set, job.Server, "job1", "", 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := strings.Join(got, " "); !strings.Contains(j, "--memory 12g --memory-swap 12g") {
+		t.Errorf("cap argv: %q", got)
+	}
+	got, _ = domain.BuildEngineArgvCap(set, job.Server, "job1", "", 1.5)
+	if j := strings.Join(got, " "); !strings.Contains(j, "--memory 1536m --memory-swap 1536m") {
+		t.Errorf("fractional cap argv: %q", got)
+	}
+	// the rank engine's container (an RPC worker) is built the same way
+	ov := *set
+	ov.ExtraRunArgs = append(append([]string{}, ov.ExtraRunArgs...), "--memory-swap", "30g")
+	got, _ = domain.BuildEngineArgvCap(&ov, job.Server, "job1", "", 12)
+	if j := strings.Join(got, " "); !strings.Contains(j, "--memory 12g") || strings.Contains(j, "--memory-swap 12g") {
+		t.Errorf("swap override: %q", got)
+	}
+}

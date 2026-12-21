@@ -599,6 +599,8 @@ func TestQueueShowsTheEngine(t *testing.T) {
 func TestEngineRenderAndWarnings(t *testing.T) {
 	t.Parallel()
 	e := engineEnv(t)
+	e.cfg.Policy.Memory = &domain.MemorySettings{CapacityGiB: 128, BaselineGiB: 20}
+	e.build()
 	ctx := context.Background()
 	r, err := e.svc.Render(ctx, []byte(e.doc("r", eng1, 0, "fake")))
 	if err != nil {
@@ -658,4 +660,97 @@ func TestEngineStopBetweenJobsIsTheEarlierJobsRestore(t *testing.T) {
 		t.Errorf("main lane: %v\nwant %v", got, want)
 	}
 	assertTiled(t, e.usage())
+}
+
+// The memory guard watches an engine that is starting: below the minimum the engine is
+// stopped and the job fails with the guard's error, before it ever answers its health.
+func TestEngineGuardTripsWhileInstalling(t *testing.T) {
+	t.Parallel()
+	e := engineEnv(t)
+	e.write("engine_hang", "")
+	e.write("mem_available_gib", "2.5")
+	e.engineTimeout(30 * time.Second)
+	e.add("loads", eng1, 5)
+	e.runAll()
+	j := e.job("loads")
+	eq(t, "state", j.State, domain.JobFailed)
+	eq(t, "error", j.Error, domain.OutcomeGuard)
+	if !strings.Contains(j.Run.ErrorDetail, "engine start: available memory 2.5 GiB fell below the guard 6.0 GiB") {
+		t.Errorf("error detail: %q", j.Run.ErrorDetail)
+	}
+	if j.Run.EngineMinMemSeenGiB == nil || *j.Run.EngineMinMemSeenGiB != 2.5 {
+		t.Errorf("min mem seen: %v", j.Run.EngineMinMemSeenGiB)
+	}
+	if e.fileExists(e.marker) {
+		t.Error("a step ran on an engine that tripped the guard")
+	}
+	e.engineGone()
+	e.assertBaseline()
+}
+
+// An unreadable memory value counts as the step guard counts it: after guard_max_read_failures.
+func TestEngineGuardUnreadableWhileInstalling(t *testing.T) {
+	t.Parallel()
+	e := engineEnv(t)
+	e.write("engine_hang", "")
+	e.write("mem_available_gib", "garbage")
+	e.engineTimeout(30 * time.Second)
+	e.add("blind", eng1, 5)
+	e.runAll()
+	j := e.job("blind")
+	eq(t, "state", j.State, domain.JobFailed)
+	eq(t, "error", j.Error, domain.OutcomeGuardRead)
+	e.engineGone()
+}
+
+// The container of an engine is capped at the claim the job is charged: memory_gib, else the
+// baseline's claim, with swap 0; with neither, uncapped and the submit warns.
+func TestEngineContainerCap(t *testing.T) {
+	t.Parallel()
+	argvOf := func(e *env) string {
+		for _, l := range strings.Split(e.read("engine.log"), "\n") {
+			if strings.HasPrefix(l, "start ") {
+				return l
+			}
+		}
+		return ""
+	}
+	// a memory policy, no memory_gib: the baseline's claim
+	e := engineEnv(t)
+	e.cfg.Policy.Memory = &domain.MemorySettings{CapacityGiB: 128, BaselineGiB: 20}
+	e.build()
+	e.add("capped", eng1, 5)
+	e.runAll()
+	if a := argvOf(e); !strings.Contains(a, `"--memory","20g","--memory-swap","20g"`) {
+		t.Errorf("baseline claim cap missing: %s", a)
+	}
+	// memory_gib wins over the baseline
+	e = engineEnv(t)
+	e.cfg.Policy.Memory = &domain.MemorySettings{CapacityGiB: 128, BaselineGiB: 20}
+	e.build()
+	e.add("explicit", `{"engine":"llama-server","image_tag":"t1","memory_gib":40,"flags":{"--model":"fam/m-Q4.gguf"}}`, 5)
+	e.runAll()
+	if a := argvOf(e); !strings.Contains(a, `"--memory","40g","--memory-swap","40g"`) {
+		t.Errorf("memory_gib cap missing: %s", a)
+	}
+	// no policy, no memory_gib: uncapped
+	e = engineEnv(t)
+	e.cfg.Policy.Memory = nil
+	e.build()
+	e.add("open", eng1, 5)
+	e.runAll()
+	if a := argvOf(e); strings.Contains(a, "--memory") {
+		t.Errorf("an uncapped engine got a limit: %s", a)
+	}
+}
+
+// Without a memory policy and without memory_gib the engine runs uncapped: validate says so.
+func TestEngineUncappedWarning(t *testing.T) {
+	t.Parallel()
+	e := engineEnv(t)
+	ctx := context.Background()
+	spec, err := e.svc.Validate(ctx, []byte(e.doc("w", eng1, 0, "fake")))
+	if w := e.svc.Warnings(ctx, spec); err != nil || len(w) != 1 || !strings.Contains(w[0], "engine runs uncapped") {
+		t.Errorf("uncapped warning: %v %v", err, w)
+	}
 }

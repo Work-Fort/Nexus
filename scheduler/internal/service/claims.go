@@ -82,6 +82,9 @@ func (r *Runner) specClaim(spec *domain.JobSpec) float64 {
 // claimWarnings: a main-lane job whose claim can never fit runs as without claims; the
 // answers to a submit and a validate say so.
 func (r *Runner) claimWarnings(spec *domain.JobSpec) []string {
+	if spec.Server.Engine != "" && spec.Server.MemoryGiB <= 0 && spec.LaneName() == domain.LaneMain && r.engineCapGiB(spec.Server) <= 0 {
+		return []string{"the engine runs uncapped: the job sets no server.memory_gib and the daemon has no memory policy, so its container has no memory limit"}
+	}
 	if r.policy().Memory == nil || spec.LaneName() != domain.LaneMain {
 		return nil
 	}

@@ -421,9 +421,12 @@ type RunRecord struct {
 	// ServedModels: the model ids the engine said it serves (GET /v1/models) once it
 	// answered its health; ServedModelsNote says why they could not be read (a warning, not
 	// a failure). EngineMounts: the mounts the engine's container had, without host paths.
-	ServedModels     []string      `json:"served_models,omitempty"`
-	ServedModelsNote string        `json:"served_models_note,omitempty"`
-	EngineMounts     []EngineMount `json:"engine_mounts,omitempty"`
+	ServedModels []string `json:"served_models,omitempty"`
+	// EngineMinMemSeenGiB: the least available memory seen while the engine started (the
+	// memory guard watches the start too).
+	EngineMinMemSeenGiB *float64      `json:"engine_min_mem_seen_gib,omitempty"`
+	ServedModelsNote    string        `json:"served_models_note,omitempty"`
+	EngineMounts        []EngineMount `json:"engine_mounts,omitempty"`
 	// EngineConfig: for an engine that reads a config file, the file the job's engine was
 	// given (the rendered text, as the container saw it).
 	EngineConfig *EngineConfigRecord `json:"engine_config,omitempty"`

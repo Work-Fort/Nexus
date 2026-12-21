@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"path"
 	"regexp"
@@ -464,6 +465,22 @@ func BuildEngineArgv(e *EngineSettings, s ServerSpec, jobID string) ([]string, e
 // BuildEngineArgvFile is BuildEngineArgv for an engine with params "config_file": configHost
 // is the rendered file on the host, mounted read-only at config_file.container_path.
 func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost string) ([]string, error) {
+	return BuildEngineArgvCap(e, s, jobID, configHost, float64(s.MemoryGiB))
+}
+
+// EngineMemoryArg is the value of "--memory" for a cap in GiB: whole GiB as "Ng", else MiB
+// rounded up.
+func EngineMemoryArg(capGiB float64) string {
+	if capGiB == math.Trunc(capGiB) {
+		return strconv.Itoa(int(capGiB)) + "g"
+	}
+	return strconv.Itoa(int(math.Ceil(capGiB*1024))) + "m"
+}
+
+// BuildEngineArgvCap is BuildEngineArgvFile with the container's hard memory cap given: the
+// claim the job is charged (memory_gib, else the baseline's claim). A cap of 0 leaves the
+// container uncapped. The cap comes with swap 0 unless extra_run_args set --memory-swap.
+func BuildEngineArgvCap(e *EngineSettings, s ServerSpec, jobID, configHost string, capGiB float64) ([]string, error) {
 	if e == nil || s.Engine == "" || s.Engine != e.Name {
 		return nil, fmt.Errorf("not a job of a configured engine")
 	}
@@ -484,8 +501,8 @@ func BuildEngineArgvFile(e *EngineSettings, s ServerSpec, jobID, configHost stri
 	if !hasPodmanFlag(e.ExtraRunArgs, "--oom-score-adj") {
 		argv = append(argv, "--oom-score-adj", "500")
 	}
-	if s.MemoryGiB > 0 {
-		mem := strconv.Itoa(s.MemoryGiB) + "g"
+	if capGiB > 0 {
+		mem := EngineMemoryArg(capGiB)
 		argv = append(argv, "--memory", mem)
 		if !hasPodmanFlag(e.ExtraRunArgs, "--memory-swap") {
 			argv = append(argv, "--memory-swap", mem)
