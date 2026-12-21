@@ -4,6 +4,7 @@ package containerd
 import (
 	"os"
 	"sort"
+	"strings"
 	"testing"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -11,85 +12,135 @@ import (
 
 const shippedKataConfig = "../../../dist/kata-configuration.toml"
 
-// flattenKeys returns the dotted path of every leaf key of a parsed TOML table.
-func flattenKeys(prefix string, m map[string]any, out map[string]bool) {
+// flattenLeaves returns every leaf of a parsed TOML table by dotted path.
+func flattenLeaves(prefix string, m map[string]any, out map[string]any) {
 	for k, v := range m {
 		p := k
 		if prefix != "" {
 			p = prefix + "." + k
 		}
 		if sub, ok := v.(map[string]any); ok {
-			flattenKeys(p, sub, out)
+			flattenLeaves(p, sub, out)
 			continue
 		}
-		out[p] = true
+		out[p] = v
 	}
 }
 
-func loadTOML(t *testing.T, path string) map[string]any {
+func loadShipped(t *testing.T) map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(shippedKataConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var m map[string]any
 	if err := toml.Unmarshal(data, &m); err != nil {
-		t.Fatalf("%s: %v", path, err)
+		t.Fatal(err)
 	}
-	return m
+	out := map[string]any{}
+	flattenLeaves("", m, out)
+	return out
 }
 
-// The shipped file must only have keys that the runtime-rs template of Kata
-// 4.5.0 has, so a Go-runtime key (which runtime-rs ignores silently) can't
-// slip back in. Keys that 4.4.0 doesn't know yet are listed in newIn45; 4.4.0
-// ignores them, and their values are the defaults.
-func TestShippedKataConfigKeysAreRuntimeRS(t *testing.T) {
-	shipped := map[string]bool{}
-	flattenKeys("", loadTOML(t, shippedKataConfig), shipped)
-	tpl45 := map[string]bool{}
-	flattenKeys("", loadTOML(t, "testdata/kata-runtime-rs-4.5.0-template.toml"), tpl45)
-	tpl44 := map[string]bool{}
-	flattenKeys("", loadTOML(t, "testdata/kata-runtime-rs-4.4.0-template.toml"), tpl44)
-
-	var extra []string
-	for k := range shipped {
-		if !tpl45[k] {
-			extra = append(extra, k)
+// loadParsedKeys reads a vendored key list of the kata-types structs
+// ("<section> <key>" per line).
+func loadParsedKeys(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
+		keys[line] = true
 	}
-	sort.Strings(extra)
-	if len(extra) > 0 {
-		t.Errorf("keys in the shipped Kata config that runtime-rs 4.5.0 doesn't have: %v", extra)
-	}
+	return keys
+}
 
-	newIn45 := map[string]bool{
-		"hypervisor.qemu.cpu_model": true,
-		"runtime.otlp_endpoint":     true,
-		"runtime.otlp_user":         true,
-		"runtime.otlp_password":     true,
-	}
-	for k := range shipped {
-		if !tpl44[k] && !newIn45[k] {
-			t.Errorf("key %s is not in the runtime-rs 4.4.0 template", k)
-		}
+// kataSection maps a dotted leaf path to the kata-types section and key that
+// parse it (sub-tables such as [hypervisor.qemu.factory] are flattened or
+// nested into the same Rust section).
+func kataSection(path string) (section, key string) {
+	parts := strings.Split(path, ".")
+	key = parts[len(parts)-1]
+	switch {
+	case strings.HasPrefix(path, "hypervisor.qemu."):
+		return "hypervisor.qemu", key
+	case strings.HasPrefix(path, "agent.kata."):
+		return "agent.kata", key
+	default:
+		return parts[0], key
 	}
 }
 
-// reclaim_guest_freed_memory adds a virtio-balloon with free-page-reporting, so
-// memory that a guest frees leaves the /dev/shm files that back it.
-func TestShippedKataConfigReclaimsFreedMemory(t *testing.T) {
-	cfg := loadTOML(t, shippedKataConfig)
-	qemu := cfg["hypervisor"].(map[string]any)["qemu"].(map[string]any)
-	if got, _ := qemu["reclaim_guest_freed_memory"].(bool); !got {
-		t.Error("reclaim_guest_freed_memory must be true")
+// Every key of the shipped file must be one that runtime-rs deserializes at
+// 4.4.0 and 4.5.0 (kata-types), so a Go-runtime key, which runtime-rs ignores
+// silently, can't slip back in. A key that only 4.5.0 parses is fine on 4.4.0
+// (ignored there, default applies) but must be parsed by at least 4.5.0.
+func TestShippedKataConfigKeysAreParsedByRuntimeRS(t *testing.T) {
+	shipped := loadShipped(t)
+	k44 := loadParsedKeys(t, "testdata/kata-types-4.4.0-keys.txt")
+	k45 := loadParsedKeys(t, "testdata/kata-types-4.5.0-keys.txt")
+	var bad []string
+	for p := range shipped {
+		s, k := kataSection(p)
+		id := s + " " + k
+		if !k44[id] && !k45[id] {
+			bad = append(bad, p)
+		}
 	}
-	if got := qemu["enable_mem_prealloc"]; got != false {
-		t.Errorf("enable_mem_prealloc = %v, want false", got)
+	sort.Strings(bad)
+	if len(bad) > 0 {
+		t.Errorf("keys not parsed by kata-types 4.4.0 or 4.5.0: %v", bad)
 	}
-	if got := qemu["enable_hugepages"]; got != false {
-		t.Errorf("enable_hugepages = %v, want false", got)
+}
+
+// The effective values that Nexus has always run with must not flip when the
+// file is rebased on a newer template. reclaim_guest_freed_memory is the one
+// deliberate change.
+func TestShippedKataConfigEffectiveValues(t *testing.T) {
+	shipped := loadShipped(t)
+	want := map[string]any{
+		"hypervisor.qemu.kernel":                     "/usr/share/nexus/vmlinux",
+		"hypervisor.qemu.rootfs_type":                "ext4",
+		"hypervisor.qemu.shared_fs":                  "virtio-fs",
+		"hypervisor.qemu.virtio_fs_cache":            "auto",
+		"hypervisor.qemu.disable_image_nvdimm":       false,
+		"hypervisor.qemu.enable_mem_prealloc":        false,
+		"hypervisor.qemu.enable_hugepages":           false,
+		"hypervisor.qemu.enable_virtio_mem":          false,
+		"hypervisor.qemu.reclaim_guest_freed_memory": true,
+		"runtime.sandbox_cgroup_only":                false,
+		"runtime.static_sandbox_resource_mgmt":       false,
+		"runtime.disable_guest_seccomp":              true,
+		"hypervisor.qemu.cold_plug_vfio":             "no-port",
+		"hypervisor.qemu.pcie_root_port":             int64(0),
+		"hypervisor.qemu.seccomp_sandbox":            "",
+		"hypervisor.qemu.default_memory":             int64(2048),
+		"hypervisor.qemu.default_vcpus":              int64(1),
+		"hypervisor.qemu.kernel_params":              "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1",
 	}
-	if got := qemu["enable_virtio_mem"]; got != false {
-		t.Errorf("enable_virtio_mem = %v, want false", got)
+	for k, w := range want {
+		if got, ok := shipped[k]; !ok || got != w {
+			t.Errorf("%s = %v (present=%v), want %v", k, got, ok, w)
+		}
 	}
+	strs := func(k string, w ...string) {
+		t.Helper()
+		got, _ := shipped[k].([]any)
+		if len(got) != len(w) {
+			t.Errorf("%s = %v, want %v", k, got, w)
+			return
+		}
+		for i := range w {
+			if got[i] != w[i] {
+				t.Errorf("%s = %v, want %v", k, got, w)
+			}
+		}
+	}
+	strs("hypervisor.qemu.enable_annotations", "enable_iommu", "virtio_fs_extra_args", "kernel_params", "kernel_verity_params")
+	strs("hypervisor.qemu.virtio_fs_extra_args", "--thread-pool-size=1", "--announce-submounts")
 }
