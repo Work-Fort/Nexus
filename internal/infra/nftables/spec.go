@@ -30,6 +30,50 @@ type PolicySpec struct {
 	// DeviceForwards are the per-lease openings of remote device listeners:
 	// each lets one VM reach one host address and TCP port, and nobody else.
 	DeviceForwards []domain.RemoteDeviceForward `json:"device_forwards,omitempty"`
+	// MetadataBlock lists instance metadata addresses (IPv4 or IPv6) dropped in the
+	// forward hook from any interface, so no workload network reaches them. It is
+	// set on every node with a cloud account and compiled before every other
+	// forward rule, also when no network is managed yet.
+	MetadataBlock []string `json:"metadata_block,omitempty"`
+}
+
+// MetadataBlockCommentPrefix prefixes the comment of every metadata-block rule.
+const MetadataBlockCommentPrefix = "metadata-block:"
+
+// metadataBlockRules compiles the forward drop rules for the metadata addresses.
+func metadataBlockRules(addrs []string) ([]CompiledRule, error) {
+	norm, err := domain.NormalizeMetadataAddresses(addrs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CompiledRule, 0, len(norm))
+	for _, a := range norm {
+		bits := 32
+		if netip.MustParseAddr(a).Is6() {
+			bits = 128
+		}
+		out = append(out, CompiledRule{
+			Chain:   "forward",
+			Comment: MetadataBlockCommentPrefix + a,
+			DstCIDR: fmt.Sprintf("%s/%d", a, bits),
+			Verdict: VerdictDrop,
+		})
+	}
+	return out, nil
+}
+
+// MetadataBlockAddresses returns the addresses the plan's metadata-block rules drop.
+func (p *RulePlan) MetadataBlockAddresses() []string {
+	if p == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range p.ForwardRules {
+		if a, ok := strings.CutPrefix(r.Comment, MetadataBlockCommentPrefix); ok && r.Verdict == VerdictDrop {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // NetworkPolicy describes one managed VirtualNetwork's desired firewall state.
@@ -134,6 +178,11 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 	sort.Strings(vpnIfaces)
 
 	plan := &RulePlan{}
+	metaRules, err := metadataBlockRules(spec.MetadataBlock)
+	if err != nil {
+		return nil, err
+	}
+	plan.ForwardRules = append(plan.ForwardRules, metaRules...)
 	deviceRules, err := deviceForwardRules(spec.DeviceForwards)
 	if err != nil {
 		return nil, err

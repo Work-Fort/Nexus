@@ -283,24 +283,32 @@ func compileExprs(cr CompiledRule) ([]expr.Any, error) {
 	}
 
 	if cr.SrcCIDR != "" || cr.DstCIDR != "" {
+		v6, err := ruleIsIPv6(cr)
+		if err != nil {
+			return nil, err
+		}
+		nfproto, srcOff, dstOff := byte(unix.NFPROTO_IPV4), uint32(12), uint32(16)
+		if v6 {
+			nfproto, srcOff, dstOff = unix.NFPROTO_IPV6, 8, 24
+		}
 		out = append(out,
 			&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.NFPROTO_IPV4}},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{nfproto}},
 		)
-	}
-	if cr.SrcCIDR != "" {
-		ipExprs, err := matchIPv4Prefix(12, cr.SrcCIDR)
-		if err != nil {
-			return nil, err
+		if cr.SrcCIDR != "" {
+			ipExprs, err := matchIPPrefix(srcOff, cr.SrcCIDR, v6)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ipExprs...)
 		}
-		out = append(out, ipExprs...)
-	}
-	if cr.DstCIDR != "" {
-		ipExprs, err := matchIPv4Prefix(16, cr.DstCIDR)
-		if err != nil {
-			return nil, err
+		if cr.DstCIDR != "" {
+			ipExprs, err := matchIPPrefix(dstOff, cr.DstCIDR, v6)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ipExprs...)
 		}
-		out = append(out, ipExprs...)
 	}
 
 	if cr.Protocol != "" {
@@ -355,6 +363,51 @@ func compileExprs(cr CompiledRule) ([]expr.Any, error) {
 		return nil, fmt.Errorf("unsupported verdict %q", cr.Verdict)
 	}
 	return out, nil
+}
+
+// ruleIsIPv6 reports whether a rule's addresses are IPv6; mixing families in one
+// rule is an error.
+func ruleIsIPv6(cr CompiledRule) (bool, error) {
+	fam := 0
+	for _, raw := range []string{cr.SrcCIDR, cr.DstCIDR} {
+		if raw == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return false, fmt.Errorf("invalid cidr %q", raw)
+		}
+		f := 4
+		if p.Addr().Is6() && !p.Addr().Is4In6() {
+			f = 6
+		}
+		if fam != 0 && fam != f {
+			return false, fmt.Errorf("rule %q mixes IPv4 and IPv6 addresses", cr.Comment)
+		}
+		fam = f
+	}
+	return fam == 6, nil
+}
+
+func matchIPPrefix(offset uint32, raw string, v6 bool) ([]expr.Any, error) {
+	if !v6 {
+		return matchIPv4Prefix(offset, raw)
+	}
+	p, err := netip.ParsePrefix(raw)
+	if err != nil || !p.Addr().Is6() {
+		return nil, fmt.Errorf("invalid ipv6 cidr %q", raw)
+	}
+	masked := p.Masked()
+	addr := masked.Addr().As16()
+	mask := make([]byte, 16)
+	for i := 0; i < masked.Bits(); i++ {
+		mask[i/8] |= 0x80 >> (i % 8)
+	}
+	return []expr.Any{
+		&expr.Payload{OperationType: expr.PayloadLoad, DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: 16},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 16, Mask: mask, Xor: make([]byte, 16)},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr[:]},
+	}, nil
 }
 
 func matchIPv4Prefix(offset uint32, raw string) ([]expr.Any, error) {

@@ -25,6 +25,7 @@ type HelperEnforcer struct {
 	networks []NetworkPolicy
 	vpn      []string
 	forwards map[string]domain.RemoteDeviceForward
+	metadata []string
 }
 
 var _ domain.RemoteDeviceFirewall = (*HelperEnforcer)(nil)
@@ -50,6 +51,7 @@ func (e *HelperEnforcer) applyLocked(ctx context.Context) error {
 	spec := PolicySpec{
 		Networks:      append([]NetworkPolicy{}, e.networks...),
 		VPNInterfaces: append([]string(nil), e.vpn...),
+		MetadataBlock: append([]string(nil), e.metadata...),
 	}
 	for _, f := range e.forwards {
 		spec.DeviceForwards = append(spec.DeviceForwards, f)
@@ -59,6 +61,38 @@ func (e *HelperEnforcer) applyLocked(ctx context.Context) error {
 		return fmt.Errorf("marshal firewall spec: %w", err)
 	}
 	return e.run(ctx, payload)
+}
+
+// SetMetadataBlock sets the instance metadata addresses dropped from every
+// workload network and applies the table at once, so the block is live before
+// any workload starts. Every later apply (network sync, device forward) keeps it.
+// An empty list removes the block. The caller calls it on a node with a cloud
+// account before starting workloads; with no helper it returns an error, because
+// the block cannot be guaranteed.
+func (e *HelperEnforcer) SetMetadataBlock(ctx context.Context, addrs []string) error {
+	if e.helperBin == "" {
+		return fmt.Errorf("metadata block needs the nexus-nft helper: %w", domain.ErrValidation)
+	}
+	norm, err := domain.NormalizeMetadataAddresses(addrs)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	prev := e.metadata
+	e.metadata = norm
+	if err := e.applyLocked(ctx); err != nil {
+		e.metadata = prev
+		return err
+	}
+	return nil
+}
+
+// MetadataBlock returns the metadata addresses the last successful apply blocked.
+func (e *HelperEnforcer) MetadataBlock() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.metadata...)
 }
 
 // AllowRemoteDeviceForward implements domain.RemoteDeviceFirewall.

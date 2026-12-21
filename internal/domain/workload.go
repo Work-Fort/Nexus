@@ -718,7 +718,17 @@ type InventoryProvider interface {
 type RuntimeRouter struct {
 	runtimes map[RuntimeKind]WorkloadRuntime
 	inv      InventoryProvider
+	// cloudBroker is set on a node with a cloud account: host-network workloads
+	// are refused there (ErrHostNetworkOnCloudNode).
+	cloudBroker bool
 }
+
+// SetCloudBroker marks this node as having a cloud account, so Run refuses
+// host-network workloads, which could reach the instance metadata service.
+func (r *RuntimeRouter) SetCloudBroker(on bool) { r.cloudBroker = on }
+
+// CloudBroker reports whether SetCloudBroker(true) was called.
+func (r *RuntimeRouter) CloudBroker() bool { return r != nil && r.cloudBroker }
 
 // NewRuntimeRouter constructs a RuntimeRouter from an optional InventoryProvider and runtimes.
 func NewRuntimeRouter(inv InventoryProvider, runtimes ...WorkloadRuntime) *RuntimeRouter {
@@ -748,6 +758,9 @@ func (r *RuntimeRouter) Run(ctx context.Context, spec WorkloadSpec) (WorkloadHan
 		spec.Runtime = RuntimeContainerd
 	}
 	if err := spec.Validate(); err != nil {
+		return nil, err
+	}
+	if err := CheckHostNetworkAllowed(r.cloudBroker, spec.Network.Mode == NetworkHost, "workload", spec.ID); err != nil {
 		return nil, err
 	}
 	rt, err := r.adapter(spec.Runtime)
