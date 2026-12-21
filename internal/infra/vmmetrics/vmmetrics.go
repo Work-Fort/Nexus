@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package vmmetrics exports the health and automatic restarts of VMs, their
-// declared memory, and the host's /dev/shm to Prometheus.
+// counts by state, their declared and reserved memory, and the host's /dev/shm to Prometheus.
 package vmmetrics
 
 import (
@@ -42,6 +42,13 @@ var (
 		"Bytes available in /dev/shm.", nil, nil)
 	allocatedDesc = prometheus.NewDesc("nexus_vm_allocated_memory_bytes",
 		"Declared memory of the running VMs by runtime handler.", []string{"runtime"}, nil)
+	reservedDesc = prometheus.NewDesc("nexus_vm_reserved_memory_bytes",
+		"Declared memory of the VMs that aren't running and are tagged reserve-memory, which stays reserved for their restart, by runtime handler.",
+		[]string{"runtime"}, nil)
+	vmsDesc = prometheus.NewDesc("nexus_vms_total",
+		"Number of VMs by runtime handler and state.", []string{"runtime", "state"}, nil)
+	drainingDesc = prometheus.NewDesc("nexus_vm_draining",
+		"1 while the VM is being stopped and drains until its deadline. Absent otherwise.", labels, nil)
 )
 
 // Collector produces the series of one scrape.
@@ -72,6 +79,9 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- gaveUpDesc
 	ch <- restartsDesc
 	ch <- allocatedDesc
+	ch <- reservedDesc
+	ch <- vmsDesc
+	ch <- drainingDesc
 	if c.shm != nil {
 		ch <- shmTotalDesc
 		ch <- shmUsedDesc
@@ -103,10 +113,22 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(gaveUpDesc, prometheus.GaugeValue, v, vm.ID, vm.Name, cause)
 	}
+	type rtState struct{ runtime, state string }
 	allocated := make(map[string]float64)
+	reserved := make(map[string]float64)
+	counts := make(map[rtState]float64)
 	for _, vm := range vms {
-		if vm.State == domain.VMStateRunning && vm.MemoryGiB > 0 {
-			allocated[vm.Runtime] += float64(uint64(vm.MemoryGiB) << 30)
+		counts[rtState{vm.Runtime, string(vm.State)}]++
+		if vm.MemoryGiB > 0 {
+			mem := float64(uint64(vm.MemoryGiB) << 30)
+			if vm.State == domain.VMStateRunning {
+				allocated[vm.Runtime] += mem
+			} else if domain.HasTag(vm.Tags, domain.TagReserveMemory) {
+				reserved[vm.Runtime] += mem
+			}
+		}
+		if vm.DrainDeadline != nil {
+			ch <- prometheus.MustNewConstMetric(drainingDesc, prometheus.GaugeValue, 1, vm.ID, vm.Name)
 		}
 		if st := vm.HealthState(); st != "" {
 			ch <- prometheus.MustNewConstMetric(healthDesc, prometheus.GaugeValue, 1, vm.ID, vm.Name, string(st))
@@ -127,5 +149,11 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for rt, v := range allocated {
 		ch <- prometheus.MustNewConstMetric(allocatedDesc, prometheus.GaugeValue, v, rt)
+	}
+	for rt, v := range reserved {
+		ch <- prometheus.MustNewConstMetric(reservedDesc, prometheus.GaugeValue, v, rt)
+	}
+	for k, n := range counts {
+		ch <- prometheus.MustNewConstMetric(vmsDesc, prometheus.GaugeValue, n, k.runtime, k.state)
 	}
 }

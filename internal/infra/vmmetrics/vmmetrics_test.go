@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -99,6 +100,53 @@ func TestMemoryGauges(t *testing.T) {
 	}
 	if out := scrape(t, src); strings.Contains(out, "nexus_shm_") {
 		t.Errorf("shm series without a probe: %s", out)
+	}
+}
+
+func TestStateReservedAndDraining(t *testing.T) {
+	const kata, runc = "io.containerd.kata.v2", "io.containerd.runc.v2"
+	deadline := time.Now().Add(time.Minute)
+	reserve := []string{domain.TagReserveMemory}
+	src := source{vms: []*domain.VM{
+		{ID: "1", Name: "k-run", State: domain.VMStateRunning, Runtime: kata, MemoryGiB: 4, Tags: reserve},
+		{ID: "2", Name: "k-drain", State: domain.VMStateRunning, Runtime: kata, MemoryGiB: 2, DrainDeadline: &deadline},
+		{ID: "3", Name: "k-res", State: domain.VMStateStopped, Runtime: kata, MemoryGiB: 8, Tags: reserve},
+		{ID: "4", Name: "k-res-new", State: domain.VMStateCreated, Runtime: kata, MemoryGiB: 1, Tags: reserve},
+		{ID: "5", Name: "k-keep", State: domain.VMStateStopped, Runtime: kata, MemoryGiB: 16, Tags: []string{domain.TagDoNotReap}},
+		{ID: "6", Name: "k-res-nomem", State: domain.VMStateStopped, Runtime: kata, Tags: reserve},
+		{ID: "7", Name: "r-run", State: domain.VMStateRunning, Runtime: runc, MemoryGiB: 1},
+		{ID: "8", Name: "r-res", State: domain.VMStateStopped, Runtime: runc, MemoryGiB: 2, Tags: reserve},
+	}}
+	out := scrape(t, src)
+	want := []string{
+		`nexus_vms_total{runtime="io.containerd.kata.v2",state="running"} 2`,
+		`nexus_vms_total{runtime="io.containerd.kata.v2",state="stopped"} 3`,
+		`nexus_vms_total{runtime="io.containerd.kata.v2",state="created"} 1`,
+		`nexus_vms_total{runtime="io.containerd.runc.v2",state="running"} 1`,
+		`nexus_vms_total{runtime="io.containerd.runc.v2",state="stopped"} 1`,
+		`nexus_vm_reserved_memory_bytes{runtime="io.containerd.kata.v2"} 9.663676416e+09`,
+		`nexus_vm_reserved_memory_bytes{runtime="io.containerd.runc.v2"} 2.147483648e+09`,
+		`nexus_vm_allocated_memory_bytes{runtime="io.containerd.kata.v2"} 6.442450944e+09`,
+		`nexus_vm_allocated_memory_bytes{runtime="io.containerd.runc.v2"} 1.073741824e+09`,
+		`nexus_vm_draining{vm="k-drain",vm_id="2"} 1`,
+	}
+	for _, l := range want {
+		if !strings.Contains(out, l+"\n") {
+			t.Errorf("missing %s in\n%s", l, out)
+		}
+	}
+	for prefix, n := range map[string]int{
+		"\nnexus_vms_total{":                5,
+		"\nnexus_vm_reserved_memory_bytes{": 2,
+		"\nnexus_vm_draining{":              1,
+	} {
+		if got := strings.Count(out, prefix); got != n {
+			t.Errorf("%d %s series, want %d in\n%s", got, prefix[1:], n, out)
+		}
+	}
+	src.vms[1].DrainDeadline = nil
+	if out := scrape(t, src); strings.Contains(out, "\nnexus_vm_draining{") {
+		t.Errorf("draining series without a drain deadline: %s", out)
 	}
 }
 
