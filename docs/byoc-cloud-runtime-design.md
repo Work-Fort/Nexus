@@ -1,8 +1,14 @@
 # Cloud Job Runtime: Bring Your Own Compute
 
-Status: **design, for review** (2026-12-21). Nothing in this document is
-built. Implementation is a separate set of work items (section 14) after
-this is approved.
+Status: **design, for review, rework 1** (2026-12-21). Nothing in this
+document is built. Implementation is a separate set of work items
+(section 14) after this is approved.
+
+Rework 1 changes: queued tasks expire (7.8, 7.10); restart, attach and
+idempotent submission per step kind (7.6); pool settings move to the
+database, only bootstrap stays in YAML (8.1); cloud credentials are
+unreachable from local workloads (9.2); smaller fixes in 6.3, 7.3, 8.1,
+8.2, 8.5, 9.3 and 14. Open questions are marked by who decides (15).
 
 ## 1. Problem and Goals
 
@@ -50,9 +56,14 @@ Hard requirements:
 - Cloud credentials are never stored in the Nexus database, never
   replicated through Raft, never returned by the API, and never placed in
   the environment of a job.
-- A cloud job that Nexus loses track of stops by itself. Every submission
-  carries a provider-side timeout.
-- A daemon restart does not lose, duplicate or orphan a running cloud job.
+- A cloud job that Nexus loses track of stops by itself, **whether it is
+  running or still queued**. Every submission carries a provider-side run
+  timeout, and a task that has not started by its start deadline dies at
+  start (7.10).
+- A daemon restart does not lose, duplicate or orphan a cloud job, also
+  when it happens between submission and recording the provider's ID.
+- Cloud credentials are unreachable from every workload Nexus runs locally
+  (9.2).
 - Callers see the same job API: same submit, status, log and artifact
   routes.
 
@@ -100,7 +111,13 @@ zero scheduler or API changes". That is not how `master` works:
    Older text that says the API has no login
    (`scheduler/README.md`, a comment in
    `scheduler/internal/infra/httpapi/api.go`) is stale. This design uses
-   the policy engine as it is.
+   the policy engine as it is. Two facts about it matter here: auth is
+   **off by default** (`Config.Auth` is a nil pointer unless configured),
+   and with auth on, every `GET` and `HEAD` route outside a short list is
+   readable by any principal (`capabilitiesForHTTP`,
+   `internal/infra/auth/policy.go`, the `GET`/`HEAD` branch before the job
+   routes). A new `GET` route that must be admin-only needs its own case
+   above that branch.
 
 So the scheduler does change. The design keeps the change small and
 provider-free: one new `StepRunner` that drives any `WorkloadRuntime`, and
@@ -121,7 +138,10 @@ providers as `WorkloadRuntime` adapters behind it.
 | Timeouts | `step.timeout_min`, `guards.job_timeout_min`, profile `timeout_min` | Enforced by a timer in the daemon. |
 | Caller limits | `JobScope{BuildProfiles}` (`internal/infra/auth/job_scope.go`); capability `build:submit` | A policy rule can limit a caller to named profiles. |
 | Job events and webhooks | `scheduler/internal/service/job_events.go`, types from the shared Proto module | `job.submitted`, `job.started`, `job.step_finished`, `job.artifacts_ready`, `job.finished`. No runtime or pool field. |
-| Config sections | `scheduler/internal/config` (koanf; `scheduler:` section; `NEXUS_SCHEDULER__*`) | A new section is a pointer field on `Config`, a `validateX`, and an `initX` in the daemon. A changed section is reported as restart-required by `reload.go` without extra code. |
+| YAML config | `scheduler/internal/config` (koanf; `scheduler:` section; `NEXUS_SCHEDULER__*`) | A new section is a pointer field on `Config`, a `validateX`, and an `initX` in the daemon. A changed section is reported as restart-required by `scheduler/cmd/daemon/reload.go` (`restartRequired`) without extra code. |
+| Database config store | `scheduler/internal/service/config_store.go` (`isValidConfigSection`, `PutConfigSection`, `validateProposedSnapshot`); routes `GET`/`PUT /v1/config/<section>` (`scheduler/internal/infra/httpapi/config_store.go`); overlay at start and reload (`scheduler/internal/config/db_reconcile.go`) | Eight sections (`cluster_links`, `baseline`, `gpu_clocks`, `cluster`, `peers`, `listen`, `builds`, `memory`), validated at `PUT`, stored in the node's **own** database. A reload applies only engines, tools, companions and expressions live; a changed `builds` section still needs a restart (`reload.go`). |
+| Replicated config | `internal/infra/consensus/cluster_fsm.go` (`OpSetConfig`, table `cluster_config`, `ConfigSection`, `AllConfig`); `ProposeClusterSync` (`scheduler/internal/service/node_control.go`) | Exists, and nothing reads it: no config section is written through Raft today, and `ConfigSection`/`AllConfig` have no caller outside tests. |
+| Step restart | `runStep` (`scheduler/internal/service/runner.go`): when `r.steps.Detached()`, sets `cmd.Name = nexus-step-<job>-<i+1>-r<n>` and `cmd.StatusPath`, stores `rec.Unit` and `rec.StatusFile` (the store error is ignored), then calls `Start` and stores `h.Unit`. Takeover in `reattach` (`runner.go`) and `bgAttach` (`background.go`) | `Detached()` is daemon-wide. Takeover only looks at steps with a `StatusFile`, and passes `rec.Unit` to `Attach` **only if it ends in `.service`**; any other unit name is blanked. `leaveSteps` decides for the whole daemon whether a stop leaves the running step. |
 | Fixed-path build spec | `BuildContainerWorkloadSpec` (`scheduler/internal/domain/build_container.go`) | **Not wired** (tests only). Its fixed in-container paths are the model for the cloud task layout. |
 
 ### 2.3 Gaps this design must close
@@ -147,6 +167,12 @@ providers as `WorkloadRuntime` adapters behind it.
 10. Host-launched steps inherit the daemon's whole environment
     (`steprun/detached.go`, `steprun/steprun.go`). Cloud credentials in
     the daemon's environment would be readable by local job steps.
+11. The restart path decides detachment for the whole daemon and drops any
+    step unit name that is not a systemd unit (2.2, "Step restart"), so a
+    remote step could not be found again as the code stands.
+12. Pool settings that should change without a restart have no home: the
+    database store holds only the eight sections above, and nothing
+    replicates config between nodes.
 
 ### 2.4 Defects found on the way (not fixed by this design)
 
@@ -167,13 +193,16 @@ Each should get its own work item; W4 must not copy them.
 - **D3. `ContainerRunner` ignores `StepCommand.MaxSeconds`** and sets no
   labels on its workloads.
 - **D4. Stale documentation**, listed in 2.1 item 7, plus
-  `docs/value-and-moat.md` (section 15, question 8).
+  `docs/value-and-moat.md` (section 15, question 12).
 
 ## 3. Design in One Page
 
-- **A cloud pool is a named, operator-configured target** on a node:
-  provider, queue, credentials reference, staging bucket, limits, caps and
-  an optional daily budget.
+- **A cloud pool is a named target** defined in the database config store
+  (replicated through Raft when the cluster runs consensus): provider,
+  queue, staging bucket, limits, caps, prices and an optional daily
+  budget, all changeable without a restart. Only the **bootstrap** stays in
+  YAML on each brokering node: which cloud account, its region and where
+  its credentials come from.
 - **A build profile opts in** with `runtime: cloud:<pool>`. Jobs are
   submitted exactly as today. Callers that may use the profile are limited
   by the existing `job_scope`.
@@ -192,11 +221,16 @@ Each should get its own work item; W4 must not copy them.
 - **Nothing connects inward.** The node calls the provider's API. The task
   talks to the staging store and its image registry only.
 - **Credentials stay in a file the operator names**, or come from a
-  credential helper. Secrets a job needs are provider-side secret
-  references, resolved by the provider. Nexus never holds their values.
-- **Spend is bounded four ways:** a provider-side timeout on every task, a
+  credential helper named in that file. A node refuses to broker unless
+  every local step runs in a container that cannot read that file or reach
+  the instance metadata service. Secrets a job needs are provider-side
+  secret references, resolved by the provider. Nexus never holds their
+  values.
+- **Spend is bounded five ways:** a provider-side run timeout on every
+  task, a start deadline that kills a task left queued too long, a
   per-pool concurrency cap, per-job size limits, and an optional daily
-  budget on an estimate. A pool can be paused with one command.
+  budget on an estimate. A pool can be paused with one command. With auth
+  off, which is the default, these are the only spend controls.
 
 ## 4. What Can Run Where
 
@@ -244,7 +278,7 @@ numbers from real use. Three reasons to decide it separately:
 
 1. It moves agent credentials (model accounts, chat keys, repository
    access) into a cloud account's secret store. That is a change of
-   security boundary and needs explicit approval (section 15, question 2).
+   security boundary and needs explicit approval (section 15, question 5).
 2. A worker's compute is cheap either way. A 2 vCPU, 4 GiB task is about
    0.10 per hour at list price (section 5.2). For most agents the model
    usage costs far more than the compute, and this design does not touch
@@ -354,7 +388,7 @@ latency matters.
 
 | Option | For | Against |
 |---|---|---|
-| A. **Object store with pre-signed URLs, minted by the node.** | The task holds no storage credentials. Each job can reach only its own objects. The stager needs only HTTPS, so it is provider-free. | A URL lives no longer than the credentials that signed it, which bounds job length with short-lived credentials (section 7.5). One upload is limited to 5 GiB on the first provider. |
+| A. **Object store with pre-signed URLs, minted by the node.** | The task holds no storage credentials. Each job can reach only its own objects. The stager needs only HTTPS, so it is provider-free. | A URL lives no longer than the credentials that signed it, which bounds job length with short-lived credentials (section 7.5). One upload is limited to 5 GiB on the first provider. A plain pre-signed `PUT` cannot cap the upload size, so uploads use a signed `POST` policy (7.3). |
 | B. Object store with a role on the task | No URL lifetime limit. Multi-part uploads. | Every job in the pool can read every other job's source and outputs. The stager needs a provider SDK. |
 | C. The cluster's OCI registry | Reuses an existing client. | The registry is inside the cluster and not reachable from a pool. The client is in-memory, capped and unauthenticated. |
 | D. The task clones the repository itself | No upload from the site. | Git credentials would have to go to the cloud. Private repositories on a private network are unreachable. |
@@ -439,7 +473,7 @@ adapter implements them like this:
 
 | Method | Cloud meaning |
 |---|---|
-| `Run` | Find or submit the provider task for `spec.ID` (idempotent, 7.6). Returns at once; `Detached` is implied. |
+| `Run` | Find or submit the provider task named by `spec.ID` (the deterministic task name, 7.6). Returns at once. |
 | `Status` | Provider state mapped to `created` (queued), `running`, `exited`. `Exit` filled when terminal. |
 | `Logs` | Tail from the provider's log service. |
 | `Stop` | Terminate the task. Works on a queued task too. |
@@ -456,15 +490,35 @@ type StagingStore interface {
     Download(ctx context.Context, key string, w io.Writer, maxBytes int64) (int64, error)
     Stat(ctx context.Context, key string) (size int64, found bool, err error)
     DeletePrefix(ctx context.Context, prefix string) error
-    // SignGet and SignPut return URLs the task can use without credentials.
-    // They fail if the store's credentials expire before ttl has passed.
+    // SignGet and SignUpload return what the task needs to read or write one
+    // object without credentials. They fail if the store's credentials expire
+    // before ttl has passed.
     SignGet(ctx context.Context, key string, ttl time.Duration) (string, error)
-    SignPut(ctx context.Context, key string, ttl time.Duration, maxBytes int64) (string, error)
+    SignUpload(ctx context.Context, key string, ttl time.Duration, maxBytes int64) (SignedUpload, error)
+}
+
+// SignedUpload is a pre-signed upload: a URL, the method, and form fields
+// to send with it. SizeEnforced says whether the store itself refuses a
+// body above maxBytes.
+type SignedUpload struct {
+    Method       string            // "POST" (form policy) or "PUT"
+    URL          string
+    Fields       map[string]string // form fields for POST; empty for PUT
+    SizeEnforced bool
 }
 ```
 
-Keys for one attempt live under
-`<pool prefix>/<cluster id>/<job id>/a<attempt>/`:
+**Upload size.** A pre-signed `PUT` on the first provider signs no size
+limit: a task could write any amount until the URL expires. The S3 driver
+therefore signs a `POST` form policy with a `content-length-range` of 1 to
+`maxBytes`, and the store refuses anything larger (`SizeEnforced: true`).
+A driver for a store with no such policy returns a `PUT` with
+`SizeEnforced: false`; the node then still caps what it downloads (7.6),
+and the operator's bucket expiry rule bounds the storage cost. The pool
+check reports which of the two a pool has.
+
+Keys for one job live under
+`<pool prefix>/<cluster id>/<job id>/` (one task per job, 7.6):
 
 | Object | Written by | Read by |
 |---|---|---|
@@ -526,14 +580,18 @@ The manifest (version 1):
 ```json
 {
   "version": 1,
-  "job": "…", "attempt": 1,
+  "job": "…", "task_name": "nexus-…",
+  "start_deadline": "2026-12-21T12:30:00Z",
   "source": {"url": "…", "sha256": "…"},
-  "steps": [{"name": "…", "argv": ["…"], "timeout_s": 3600, "status_url": "…"}],
+  "steps": [{"name": "…", "argv": ["…"], "timeout_s": 3600, "status_upload": {"method": "POST", "url": "…", "fields": {}}}],
   "env": {"KEY": "value"},
   "artifacts": {"globs": ["…"], "max_file_bytes": 0, "max_total_bytes": 0,
-                "url": "…", "index_url": "…"}
+                "upload": {…}, "index_upload": {…}}
 }
 ```
+
+The stager refuses to run any step when the clock is past
+`start_deadline`, and exits 0 at once without uploading anything (7.10).
 
 ### 7.5 Lifetimes and limits of pre-signed staging
 
@@ -543,9 +601,19 @@ The manifest (version 1):
   `timeout + margin` (default margin 15 minutes), with reason
   `cloud_credentials_ttl`. `nexus config check` warns when a profile's
   `timeout_min` exceeds the pool's `staging.url_ttl_min`.
+- The **manifest URL** is signed with a short lifetime of its own: the
+  pool's `max_queue_minutes` plus 5 minutes. A task that starts later
+  cannot read its manifest and stops at init (7.10). The source and output
+  URLs inside the manifest are signed for `timeout + margin`.
 - One upload is at most 5 GiB on the first provider. A cloud profile's
-  `max_job_artifacts_mib` must be at most 4096 (the existing default), and
-  the packed source at most 4096 MiB. Larger needs L4.
+  `max_artifact_mib` and `max_job_artifacts_mib` must both be at most 4096,
+  and the packed source at most 4096 MiB. Both artifact keys are checked
+  because `max_job_artifacts_mib` defaults to
+  `max(4096, max_artifact_mib)` (`BuildProfileConfig` defaults in
+  `scheduler/internal/config/config.go`): a profile that only raises
+  `max_artifact_mib` above 4096 also raises the job cap, and the refusal
+  names `max_artifact_mib` so the operator knows which key to change.
+  Larger needs L4.
 
 ### 7.6 The remote runner
 
@@ -553,22 +621,126 @@ The manifest (version 1):
 `WorkloadRuntime` plus a `StagingStore`. `steprun.Mux` implements
 `StepRunner` by sending a `StepCommand` whose `Runtime` is a cloud kind to
 the remote runner and everything else to the daemon's existing runner. The
-daemon wraps its chosen runner in the mux only when pools are configured.
+daemon wraps its chosen runner in the mux only when at least one pool is
+defined and this node has a cloud account in its bootstrap config.
 
-`StepCommand` gains `JobID`, `Attempt`, `StepIndex` and a `Remote
+`StepCommand` gains `Runtime`, `JobID`, `StepIndex` and a `Remote
 *RemotePlan` (every step's expanded argv and timeout, environment, artifact
-globs and limits, resources, secret references). `buildCommand` fills it
-for a cloud profile in a new first branch, before the existing ones.
+globs and limits, resources, secret references, the task name).
+`buildCommand` fills it for a cloud profile in a new first branch, before
+the existing ones.
 
-One provider task serves all steps of an attempt, so the runner keeps one
-*attempt* per job and hands each step a view of it:
+#### One task per job
+
+One provider task serves all steps of a job, and **a job never submits a
+second task**. Its name is deterministic and is the idempotency key:
+
+```
+nexus-<cluster id, first 8 characters>-<job id>
+```
+
+(characters outside the provider's set replaced; the first provider allows
+128 characters, which this fits). A retry of a failed job is already a new
+job with a new ID (`queue.go`, `Attempt: n + 1, RetryOf: root`), so it gets
+a new name. Within one job there is no in-place rerun: a cloud step that
+is lost fails the job with `cloud_lost`, and the profile's `retries` decide
+whether a new job runs. That is what makes the name safe as a key: the same
+name always means the same submission.
+
+#### Step unit names
+
+The runner names a step before starting it (2.2, "Step restart"). For a
+cloud step the name is not `nexus-step-…` but:
+
+```
+cloud:<pool>/<task name>#<step index>
+```
+
+so the name stored before `Start` already says where the step lives and
+which task it is. The provider's own job ID, known only after submission,
+is **not** needed to find the task again; it is stored afterwards for
+display and for faster lookups, and its absence is never an error.
+
+Changes in `runStep`, `reattach` and `bgAttach`:
+
+1. **Per-step detachment.** A new optional interface in
+   `scheduler/internal/domain/ports.go`:
+
+   ```go
+   // StepDetacher is implemented by runners whose detachment depends on the step.
+   type StepDetacher interface {
+       DetachedFor(c StepCommand) bool
+   }
+   ```
+
+   `runStep` asks `detachedFor(r.steps, cmd)` (the interface if present,
+   else `Detached()`) where it asks `r.steps.Detached()` today. The mux
+   answers `true` for a cloud command and the base runner's answer
+   otherwise. `Mux.Detached()` keeps returning the base runner's answer,
+   so `StepsDetached` in the queue state and every local-step decision are
+   unchanged.
+2. **Persist before submit, or do not submit.** For a cloud step the
+   `UpdateJob` that stores `rec.Unit` and `rec.StatusFile` before `Start`
+   must succeed; today its error is ignored. On error the step ends
+   `spawn_failed` and nothing is submitted. For local steps the existing
+   behaviour stays.
+3. **Takeover passes cloud units through.** `reattach` and `bgAttach`
+   pass `rec.Unit` to `Attach` when it ends in `.service` **or starts with
+   `cloud:`**; today any other name is blanked. The mux routes `Attach` by
+   that prefix.
+4. **Stopping the daemon leaves cloud steps.** `leaveSteps` becomes a
+   per-step decision: a running cloud step is always left, whatever
+   `KeepStepOnStop` says, because stopping the daemon must not cost a
+   resubmission; the run timeout and the start deadline bound it.
+5. `KillOrphan` is a no-op for a cloud unit; `rec.PID` is 0 for one.
+
+#### Submission and adoption
+
+`Start` for step 0, and `Attach` for any step, both go through one
+function, `findOrSubmit(name)`:
+
+1. **Look up by name.** List the pool's tasks with that name, in every
+   state including finished ones (the first provider filters `ListJobs` by
+   job name across all states; how long finished jobs stay listable is
+   confirmed in W5 and must exceed `adopt_wait` by a wide margin). If one
+   exists, adopt it. If more than one exists, adopt the oldest and
+   terminate the others at once.
+2. **Only `Start` submits.** If nothing is found, `Start` stages the
+   source and manifest, submits the task with that name and with tags
+   (cluster ID, job ID, start deadline), and then looks it up by name once
+   more after a short delay, terminating any duplicate (step 1's rule).
+   `Attach` never submits.
+3. **A lookup that may lag.** If `Attach` finds nothing, it does not
+   declare the step gone at once. It returns a process in a "looking"
+   state that repeats the lookup every `poll_seconds` for up to
+   `adopt_wait` (default 3 minutes, from the step's stored start time).
+   Only then is the step `StepGone`, which for a cloud step ends the job
+   with `cloud_lost` (not a rerun). Because `Attach` never submits, a lag
+   cannot cause a duplicate; at worst it fails a job whose task then runs
+   unobserved until its run timeout, and the reaper terminates it as a
+   task of a finished job (8.4).
+
+Crash points, all covered:
+
+| Daemon stops | State after restart | Result |
+|---|---|---|
+| Before the unit name is stored | Step not started in the record | Started normally; nothing was submitted. |
+| After storing, before submitting | Unit stored, no task | `Attach` looks up, finds nothing for `adopt_wait`, job fails `cloud_lost`. No task, no spend. (A rerun is a new job.) |
+| After submitting, before storing the provider ID | Unit stored, task exists | `Attach` finds it by name and adopts it. |
+| Any time later | Unit and provider ID stored | `Attach` adopts by name (provider ID used as a fast path). |
+
+The second row deliberately fails the job rather than resubmitting: a
+resubmission from `Attach` is exactly what could double a task when the
+lookup lags. A failed job costs nothing; the profile's `retries` rerun it.
+
+#### The remote runner's calls
 
 | `StepRunner` call | Remote runner |
 |---|---|
-| `Start`, step 0 | Stage the source and manifest. Call `Run`. Start the log pump. Return a process that is done when `steps/0.json` appears or the task ends. |
-| `Start`, step i > 0 | No submission. Return a process bound to `steps/<i>.json` of the same attempt. |
-| `Attach` | Parse `StepHandle.Unit` (`cloud:<pool>/<provider id>#<step>`), re-read the task's status, resume the log pump from its saved cursor. `StepFinished` if the local status file or the step's status object exists; `StepRunning` if the task is live; `StepGone` otherwise. |
-| `Detached` | `true`: steps outlive the daemon. |
+| `Start`, step 0 | `findOrSubmit`. Start the log pump. Return a process that is done when `steps/0.json` appears or the task ends. |
+| `Start`, step i > 0 | No submission. Look the task up by name and return a process bound to `steps/<i>.json`. If the task has ended without `steps/<i>.json`, the step fails with the task's exit record. |
+| `Attach` | Parse the unit, look the task up by name (lagging lookup as above), resume the log pump from its saved cursor. `StepFinished` if the local status file or the step's status object exists; `StepRunning` if the task is live or still being looked for; `StepGone` after `adopt_wait`. |
+| `Detached` | Not consulted for cloud commands (`DetachedFor` is). |
 | `KillOrphan` | No-op. The reaper handles remote orphans (8.4). |
 | `Process.Stop` | `Stop` on the adapter, then wait for a terminal state. |
 | `Process.ExitCode` | From the step's status object. If the task ended without one, from the task's `ExitRecord`. |
@@ -576,11 +748,13 @@ One provider task serves all steps of an attempt, so the runner keeps one
 
 The runner writes the `ExitRecord` to the step's local `StatusPath` when a
 step ends, so the existing restart logic finds finished steps without
-asking the provider.
+asking the provider. The log cursor and the provider ID live in the job's
+`run` JSON under `build.remote` (8.2) and are stored with the step's
+record.
 
 **Logs.** The pump calls `StreamLogs` every `poll_seconds` (default 10)
 and appends to the current step's `LogPath`. The stager's marker lines
-(with a per-attempt nonce, so job output cannot forge one) switch the file.
+(with a per-task nonce, so job output cannot forge one) switch the file.
 Because the file is the same one a local step writes, `follow`, `tail`,
 stall detection and retention work unchanged. Logs arrive a few seconds
 late. The provider's own messages (queue wait, image pull errors, the
@@ -589,30 +763,16 @@ sees why a job is waiting.
 
 **Outputs.** After the last step, `runBuild` calls `collectArtifacts` as
 today. For a cloud job the remote runner has first downloaded
-`out.tar.zst` and unpacked it into a staging directory on disk; the
-existing `Workspaces.Collect` then applies the same globs, size caps,
-symlink refusal and hashing to that directory. Unpacking is done by one
-hardened function: it refuses absolute paths, `..`, links, devices and
+`out.tar.zst` with a byte cap and unpacked it into a staging directory on
+disk; the existing `Workspaces.Collect` then applies the same globs, size
+caps, symlink refusal and hashing to that directory. Unpacking is done by
+one hardened function: it refuses absolute paths, `..`, links, devices and
 anything beyond the byte cap, and it counts bytes while streaming.
 
 **Local footprint.** A cloud job does not use the tmpfs build workspace.
 Its checkout and its unpacked outputs live under
 `<results_root>/<job>/stage` on disk and are removed after collection. It
 claims no local memory.
-
-**Idempotent submission.** The first provider has no idempotency token on
-submit. So:
-
-1. Before submitting, the runner stores the attempt's intent in the job's
-   `run` JSON: pool, attempt key, and the deterministic provider job name
-   `nexus-<cluster id, 8 chars>-<job id>-a<attempt>` (characters outside
-   the provider's set replaced).
-2. `Run` first lists the pool's tasks with that name. If one exists, it is
-   adopted. Otherwise the task is submitted, tagged with cluster ID, job ID
-   and attempt, and its provider ID is stored.
-3. If two tasks with one name are ever seen (a crash between submit and
-   store, followed by a list that lagged), the newer is terminated by the
-   reaper and the older adopted.
 
 Provider-side retries are always off (one attempt per task). Nexus owns
 retries through the profile's `retries`, so attempts and spend are counted
@@ -639,8 +799,12 @@ in one place.
   with the existing `place.selector`. A member that receives a placed job
   whose profile names a pool it lacks refuses it in `AdmitPlacement`, as
   it refuses an unknown profile today.
-- Pool configuration is per node. Credentials exist only on the nodes
-  whose operator put them there. A remote-zone node needs none.
+- Pool **definitions** are cluster-wide (8.1). Pool **credentials** exist
+  only on the nodes whose operator put a matching account in their
+  bootstrap config. A node that sees a pool definition but has no account
+  for it does not broker it: it reports the pool as `brokered: false`,
+  refuses placed jobs for it, and keeps directly submitted jobs pending
+  with reason `cloud_pool_not_brokered`. A remote-zone node needs none.
 
 ### 7.8 The AWS Batch adapter (`internal/infra/cloud/awsbatch`)
 
@@ -657,9 +821,22 @@ overridden per submission.
   and main containers, the shared volume, the log configuration, and for
   Fargate the platform settings and ephemeral disk.
 - **Submit.** Job name and tags as in 7.6. Per-task overrides carry CPU,
-  memory and GPU counts, the manifest URL, and the timeout
+  memory and GPU counts, the manifest URL, and the run timeout
   (`attemptDurationSeconds`, minimum 60, set to the job timeout plus the
-  margin). Retries 1.
+  margin). Retries 1. The run timeout counts only from `RUNNING`; it does
+  **not** bound time spent queued. Queued time is bounded by 7.10.
+- **Job queue time limit (required).** The operator's job queue must carry
+  `jobStateTimeLimitActions` with action `CANCEL`, state `RUNNABLE` and
+  `maxTimeSeconds` at most the pool's `max_queue_minutes` × 60, for each of
+  the reasons the provider offers (insufficient instance capacity, compute
+  environment maximum too small, job resource requirement unmet, service
+  role permissions). The provider accepts 600 to 86 400 seconds, so
+  `max_queue_minutes` is 10 to 1440. `cloud check` reads the queue
+  (`DescribeJobQueues`) and fails the pool if any reason is missing or any
+  limit is longer. A pool that fails the check admits no jobs. These
+  actions only cover those reasons; a task queued for another cause (for
+  example behind other jobs at the environment's maximum) is covered by
+  the other guards in 7.10.
 - **Status mapping.**
 
   | Provider state | `WorkloadState` | Note |
@@ -695,92 +872,192 @@ no permission to create compute, networks or roles. The operator guide
 
 ### 7.9 Fit of later adapters
 
-| Provider API | Init phase | Queue | GPU | Notes |
-|---|---|---|---|---|
-| ECS `RunTask` | Container dependency, as Batch | No | No | Shares the task-definition code with Batch. |
-| Google Cloud Batch | Sequential runnables | Yes | Yes | Signed URLs work the same. |
-| Cloud Run Jobs | No ordered init; stager must be in the image | Yes | Limited | Pool check reports the image requirement. |
-| Azure Container Apps Jobs | Init containers | Yes | Limited | |
+| Provider API | Init phase | Queue | GPU | Provider-side queued-task expiry | Notes |
+|---|---|---|---|---|---|
+| AWS Batch | Container dependency | Yes | Yes | Job queue `jobStateTimeLimitActions` (7.8), for listed reasons only | First adapter. |
+| ECS `RunTask` | Container dependency, as Batch | No | No | None known; a task that cannot be placed fails at once rather than queueing | Shares the task-definition code with Batch. |
+| Google Cloud Batch | Sequential runnables | Yes | Yes | None known (its run-duration limit counts from running) | Signed URLs and `POST` policies work the same. |
+| Cloud Run Jobs | No ordered init; stager must be in the image | Yes | Limited | None known | Pool check reports the image requirement. |
+| Azure Container Apps Jobs | Init containers | Yes | Limited | None known | Shared-access signatures cannot cap upload size (`SizeEnforced: false`). |
+
+"None known" is the author's reading at the time of writing and is
+re-checked in each adapter's own item. Where there is none, the portable
+guards of 7.10 are the bound: the manifest URL lifetime, the stager's
+start deadline, and the broker cancelling its own queued tasks. An adapter
+must name its provider-side expiry in its pool check, or report
+`queue_expiry: portable_only`.
 
 Each needs one `WorkloadRuntime` adapter and, per object store, one
 `StagingStore` driver. Nothing in the scheduler, API or stager changes.
+
+### 7.10 Queued tasks expire
+
+A run timeout alone is not enough. On the first provider it counts from
+`RUNNING`: a task left `RUNNABLE` after its broker is gone could start
+days later, run, and bill, with nobody to collect it. Four guards, from the
+provider outward:
+
+1. **Provider queue time limit** where the provider has one (7.8, 7.9),
+   checked by `cloud check`.
+2. **The manifest URL expires** `max_queue_minutes` + 5 minutes after
+   submission (7.5). A task that starts later fails in its init container
+   at once, because it cannot read its manifest. On the serverless
+   platform it bills the image pull and the one-minute minimum, nothing
+   more. This guard needs no live Nexus and no provider feature.
+3. **The stager checks `start_deadline`** (the same instant) before the
+   first step and exits without running anything if it has passed. This
+   covers a clock or caching edge of guard 2.
+4. **The broker cancels its own queued tasks**: when a job has waited
+   `max_queue_minutes` (reason `cloud_capacity`), when a job is cancelled
+   or times out, when the broker gives a job up for any reason, and on
+   every reaper pass for any task of this cluster that is still queued past
+   the start deadline in its tag (8.4). Cancelling a queued task is always
+   safe, because it would die at start anyway, so any node of the cluster
+   may do it, not only the owner.
+
+`max_queue_minutes` is a pool setting (default 30, 10 to 1440). Queue time
+also counts toward the job's own timeout, as before.
 
 ## 8. Configuration, API and CLI
 
 ### 8.1 Config
 
-A new section under `scheduler:`. Absent means off.
+Thin config (Decision 0047): only what a node needs before it can talk to
+anything stays in YAML. Everything an operator tunes lives in the database
+and changes without a restart.
+
+**Bootstrap, in YAML, per node.** Absent means this node brokers nothing.
 
 ```yaml
 scheduler:
   cloud:
-    pools:
-      burst:                          # the pool's name: [a-z0-9-], 1 to 32 characters
-        provider: aws-batch
-        max_concurrent: 4             # required, 1 to 256
-        max_job_minutes: 120          # required; a profile's timeout_min may not exceed it
-        limits:                       # required; per job
-          vcpus: 16
-          memory_gib: 64
-          gpus: 0
-          disk_gib: 100
-        device_classes: []            # [gpu] for a GPU pool
-        architectures: [amd64]
-        image_prefixes:               # required; an image must start with one of these
-          - "<registry>/<namespace>/"
-        secret_ref_prefixes: []       # empty: profiles for this pool may not use secrets
-        stager_image: "<registry>/nexus-stager@sha256:<digest>"
-        credentials:
-          source: shared_config       # shared_config | ambient
-          file: /etc/nexus/cloud/burst.ini
-          profile: default
-        staging:
-          kind: s3
-          bucket: "<bucket>"
-          prefix: "nexus/"
-          url_ttl_min: 240
-        poll_seconds: 10
-        price:                        # optional; for estimates only
-          currency: USD
-          vcpu_hour: 0.0405
-          gib_hour: 0.00445
-          gpu_hour: 0
-        daily_budget: 0               # 0: no budget; needs price
-        aws_batch:
-          region: "<region>"
-          job_queue: "<name or ARN>"
-          platform: fargate           # fargate | ec2
-          execution_role_arn: "<ARN>"
-          job_role_arn: ""            # empty: the task has no cloud permissions
-          log_group: "<name>"
-          assign_public_ip: false
-          tags: {}
+    accounts:
+      main:                           # account name: [a-z0-9-], 1 to 32 characters
+        provider: aws
+        region: "<region>"
+        credentials_file: /etc/nexus/cloud/main.ini   # provider shared-config format
+        profile: default              # the profile in that file
 ```
 
-Build profile keys, new and changed:
+The file may hold static keys, a role to assume, or a `credential_process`
+helper; Nexus passes it to the provider SDK and reads nothing else (9.2).
+A change here is restart-required, as for every YAML section today.
+
+**Pool settings, in the database.** A new config-store section,
+`cloud_pools`, the ninth beside the existing eight (`isValidConfigSection`
+in `scheduler/internal/service/config_store.go`), read and written with
+`GET`/`PUT /v1/config/cloud_pools`, and exported and imported with the
+others. Its body (JSON; YAML shown for reading):
 
 ```yaml
-scheduler:
-  builds:
-    profiles:
-      test-shard:
-        runtime: cloud:burst          # new accepted form
-        image: "<registry>/<namespace>/toolchain@sha256:<digest>"
-        cpus: 4                       # new; required for a cloud profile
-        memory_gib: 8
-        disk_gib: 40                  # new; default 20
-        gpus: 0                       # new
-        arch: amd64                   # new; default amd64
-        secrets:                      # new; env name → provider secret reference
-          TOKEN: "<provider reference>"
-        timeout_min: 60
-        steps: […]
-        artifacts: […]
+burst:                                # pool name: [a-z0-9-], 1 to 32 characters
+  account: main                       # names a bootstrap account
+  provider: aws-batch
+  max_concurrent: 4                   # required, 1 to 256
+  max_job_minutes: 120                # required; a profile's timeout_min may not exceed it
+  max_queue_minutes: 30               # default 30, 10 to 1440 (7.10)
+  limits:                             # required; per job
+    vcpus: 16
+    memory_gib: 64
+    gpus: 0
+    disk_gib: 100
+  device_classes: []                  # [gpu] for a GPU pool
+  architectures: [amd64]
+  image_prefixes:                     # required; an image must start with one of these
+    - "<registry>/<namespace>/"
+  secret_ref_prefixes: []             # empty: profiles for this pool may not use secrets
+  stager_image: "<registry>/nexus-stager@sha256:<digest>"
+  staging:
+    kind: s3
+    bucket: "<bucket>"
+    prefix: "nexus/"
+    url_ttl_min: 240
+  poll_seconds: 10
+  adopt_wait_seconds: 180
+  price:                              # optional; for estimates only
+    currency: USD
+    vcpu_hour: 0.0405
+    gib_hour: 0.00445
+    gpu_hour: 0
+  daily_budget: 0                     # 0: no budget; needs price
+  aws_batch:
+    job_queue: "<name or ARN>"
+    platform: fargate                 # fargate | ec2
+    execution_role_arn: "<ARN>"
+    job_role_arn: ""                  # empty: the task has no cloud permissions
+    log_group: "<name>"
+    assign_public_ip: false
+    tags: {}
 ```
 
-Validation (`nexus config check` and daemon start), for a cloud profile:
+The section holds **no credential material**: an account name, resource
+names and numbers. Nothing in it lets a reader act on the cloud account.
 
-- the pool exists on this node;
+*Live changes.* `PUT` validates the whole section (rules below) and stores
+it; the pool registry is notified and uses the new settings for the next
+admission decision. Lowering `max_concurrent` stops new submissions until
+the running count is under it; it never stops a running task. A running
+task keeps the settings it was submitted with (limits, timeout, queue
+expiry are already in the provider's hands). Removing a pool with running
+tasks is refused while they run; pause it first.
+
+*Replication.* Without consensus the section lives in the node's own
+store, like the other eight. With consensus enabled, `PUT` on any node
+proposes it through `ProposeClusterSync` with `OpSetConfig` (section
+`cloud_pools`), and every node's pool registry reads it from
+`ClusterFSM.ConfigSection`. This is the first config section written
+through Raft; nothing reads `cluster_config` today (2.2), so W2 adds the
+reader and the change notification. The section is written whole, with
+the previous `updated_at` as a precondition so two concurrent edits do not
+silently overwrite each other.
+
+*Pause state* is not config: it lives in a small table (migration `013`,
+8.5), replicated the same way when consensus is on.
+
+**Build profile keys, new and changed** (the `builds` section, unchanged in
+where it lives):
+
+```yaml
+test-shard:
+  runtime: cloud:burst                # new accepted form
+  image: "<registry>/<namespace>/toolchain@sha256:<digest>"
+  memory_gib: 8
+  cpus: 2                             # new; optional provider sizing hint
+  disk_gib: 40                        # new; default 20
+  gpus: 0                             # new
+  arch: amd64                         # new; default amd64
+  secrets:                            # new; env name → provider secret reference
+    TOKEN: "<provider reference>"
+  timeout_min: 60
+  steps: […]
+  artifacts: […]
+```
+
+`cpus` is a **sizing hint for the provider only**. Nexus never schedules
+CPUs for a cloud job, locally or in the pool. When absent it is derived
+from `memory_gib` as `ceil(memory_gib / 4)`, at least 1, then clamped to
+the pool's `limits.vcpus`; the adapter rounds the pair up to the nearest
+combination the platform supports (7.8).
+
+**Which wins: profiles or pools.** Build profiles stay per node; pool
+definitions are cluster-wide. The pool is the spend bound, so **the pool
+wins**:
+
+- At `PUT /v1/config/builds` (and at `config check` and start), a cloud
+  profile is validated against the current pool definition: the pool must
+  exist and the profile must fit.
+- At `PUT /v1/config/cloud_pools`, the new definition is validated against
+  the profiles **of the node handling the request**, and refused if one of
+  them would no longer fit. Other nodes' profiles cannot be seen there.
+- So at submit, and again at lane admission, every cloud job is checked
+  against the pool as it is now. A job whose profile no longer fits is
+  refused at submit, or fails at admission, with `cloud_limits`. A running
+  job is not affected. `config check` and `GET /v1/cloud/pools` list the
+  local profiles that no longer fit.
+
+Validation for a cloud profile:
+
+- the pool exists;
 - `image` is set, pinned by digest, and starts with one of the pool's
   `image_prefixes`. A registry of `localhost`, a loopback address or no
   registry host is refused whatever the prefixes say;
@@ -788,24 +1065,39 @@ Validation (`nexus config check` and daemon start), for a cloud profile:
   `arch` is in `architectures`; `gpus > 0` needs `device_classes: [gpu]`;
 - `timeout_min ≤ max_job_minutes`;
 - every `secrets` value starts with one of `secret_ref_prefixes`;
+- `max_artifact_mib ≤ 4096` and `max_job_artifacts_mib ≤ 4096` (7.5);
 - refused with a clear message: `volumes`, `wrapper`, `isolation`,
   `allow`, `capabilities`, `network: none` or `host`, `devices` other than
-  `gpu`, `preemptible`, `max_job_artifacts_mib > 4096`;
+  `gpu`, `preemptible`;
 - `env` is allowed and is **not secret** (section 9.3).
 
-For a pool: `daily_budget > 0` needs `price`; `credentials.source:
-shared_config` needs `file`, which must not be group- or world-readable;
+Validation for a pool: `account` names an account in this node's
+bootstrap, or the pool is accepted as `brokered: false` on this node (it
+may be brokered elsewhere); `daily_budget > 0` needs `price`;
 `stager_image` must be digest-pinned.
+
+Validation for the bootstrap, at `config check` and start. A daemon with
+an account configured refuses to start unless all of these hold:
+
+- `credentials_file` exists, is owned by the daemon's user and is not
+  group- or world-readable;
+- `runner.step_launch` is `container` (9.2): no step of any kind runs as a
+  host process on a node that holds cloud credentials;
+- no step can mount the credentials file. In container mode a step's
+  container gets the step's working directory and its `volumes` as bind
+  mounts (`ContainerRunner.buildSpec`,
+  `scheduler/internal/infra/steprun/container.go`), so no build profile
+  `volumes` entry, no tool `cwd` and no tool volume may contain the file
+  or its directory. A `PUT` of tools or builds that would break this is
+  refused the same way.
 
 Defaults and compatibility:
 
-- The `cloud` section is YAML and environment only. It is **not** added to
-  the database-backed sections (`config_store.go`), because
-  `GET /v1/config` returns those raw.
-- A change to `cloud` needs a daemon restart; `reload` reports it as
-  restart-required. Running cloud jobs survive the restart (7.6).
+- With no `cloud.accounts` and an empty or absent `cloud_pools`, nothing
+  changes.
 - `PUT /v1/config/builds` runs the same profile validation, so a profile
-  naming a missing pool is refused there too.
+  naming a missing pool is refused there too. As today, a changed `builds`
+  section takes effect at restart (2.2); pools take effect at once.
 - No existing key changes meaning. A profile runtime other than the four
   existing values and `cloud:<pool>` is refused, as today.
 
@@ -815,23 +1107,35 @@ Existing routes keep their shapes. Additions:
 
 | Route | Capability | Returns |
 |---|---|---|
-| `GET /v1/cloud/pools` | any authenticated principal | Name, provider, limits, caps, running, pending, paused, healthy, today's estimated spend. No account identifiers. |
-| `GET /v1/cloud/pools/{name}` | `node:admin` | The above plus queue, region, roles, bucket and the last check result. Never credentials. |
-| `POST /v1/cloud/pools/{name}/check` | `node:admin` | Runs the preflight: credentials resolve and their lifetime; queue enabled; staging put, get, sign and delete; log group readable; stager image named; bucket expiry rule seen. |
+| `GET /v1/cloud/pools` | any principal (the `GET` default) | Name, provider, limits, caps, running, pending, paused, healthy, brokered, today's estimated spend, local profiles that no longer fit. No account identifiers. |
+| `GET /v1/cloud/pools/{name}` | `node:admin` (**new case** in `capabilitiesForHTTP`) | The above plus queue, region, roles, bucket and the last check result. Never credentials. |
+| `GET`/`PUT /v1/config/cloud_pools` | `GET`: `node:admin` (**new case**); `PUT`: `node:admin` (existing mutating default) | The section of 8.1. Holds no credentials, but names roles, buckets and the account behind the ARNs. |
+| `POST /v1/cloud/pools/{name}/check` | `node:admin` | Runs the preflight: this node has the pool's account; credentials resolve and their lifetime; queue enabled; **queue time-limit actions present and within `max_queue_minutes`** (7.8), or `queue_expiry: portable_only` for adapters without one; staging put, get, sign (and whether uploads are size-enforced) and delete; log group readable; stager image named; bucket expiry rule seen; whether the instance metadata service answers from this node (9.2). A failed required item marks the pool unhealthy and it admits nothing. |
 | `POST /v1/cloud/pools/{name}/pause`, `/resume` | `node:admin` | Stops or allows new submissions to the pool. Running tasks continue. State survives a restart. |
-| `GET /v1/cloud/orphans` | `node:admin` | Provider tasks carrying this cluster's tag with no live Nexus job. |
+| `GET /v1/cloud/orphans` | `node:admin` (**new case**) | Provider tasks carrying this cluster's tag with no live Nexus job. |
 | `POST /v1/cloud/orphans/terminate` | `node:admin` | Terminates them. |
 | `GET /v1/usage/cloud?since=&until=&pool=&owner=` | as `GET /v1/usage` | Rows of 8.5 and totals. |
 
 `capabilitiesForHTTP` already maps an unlisted mutating route to
-`node:admin`; the routes above are listed explicitly anyway.
+`node:admin`, but maps **every** unlisted `GET` to any principal (2.1
+item 7). The three `GET` routes marked "new case" get explicit cases
+**above** the `GET`/`HEAD` branch, with a test that each returns 403 for a
+principal without `node:admin`. The rest hold nothing sensitive by design.
+`GET /v1/config` (all sections) also gains the rule: the `cloud_pools`
+section is left out of its body for a principal without `node:admin`.
+
+With auth off (the default), every route is open to whoever can reach the
+API, as for every other route today. That is the product's model (no
+authentication by design, a proxy in front if exposed); the consequence for
+spend is stated in 8.5.
 
 Job status (`GET /v1/jobs/{id}`) gains, for a cloud job only:
 
 ```json
 "run": {"build": {"remote": {
   "pool": "burst", "provider": "aws-batch",
-  "provider_job_id": "…", "state": "queued|starting|running|finished",
+  "task_name": "nexus-…", "provider_job_id": "…", "log_cursor": "…",
+  "state": "queued|starting|running|finished",
   "status_reason": "…", "queued_seconds": 0, "running_seconds": 0,
   "estimated_cost": 0.0, "currency": "USD"
 }}}
@@ -869,6 +1173,8 @@ estimate for a cloud job.
 Every 10 minutes, and at daemon start, per pool:
 
 - list the provider's non-terminal tasks tagged with this cluster's ID;
+- a task still queued past the start deadline in its tag: terminate,
+  whoever owns it (7.10, guard 4);
 - a task whose job this node owns and is running: leave;
 - a duplicate of an adopted task: terminate;
 - a task whose job this node owns and is finished or cancelled: terminate;
@@ -898,7 +1204,8 @@ provider's bill is the truth. The UI and CLI label it as an estimate.
 
 Guardrails, from hardest to softest:
 
-1. **Provider-side timeout** on every task. Holds with no daemon alive.
+1. **Provider-side run timeout** on every task, and the **start
+   deadline** (7.10) for queued ones. Both hold with no daemon alive.
 2. **`max_concurrent`** per pool, enforced by lane slots.
 3. **Per-job `limits`** and `max_job_minutes`, enforced at config check
    and again at submit.
@@ -910,6 +1217,11 @@ Guardrails, from hardest to softest:
    to named profiles. An operator who wants only some callers to use cloud
    profiles lists the others' profiles. No new policy key is added, because
    an unknown `job_scope` key makes older nodes refuse the whole policy.
+
+**With auth off, which is the default, item 6 does not exist**: anyone who
+can reach the API can submit to any cloud profile, and change pools and
+profiles. Items 1 to 5 are then the real spend controls inside Nexus, and
+the operator guide says so first.
 
 The operator should also set the compute environment's own maximum and a
 budget alarm in the cloud account. Nexus's caps are a convenience, not the
@@ -953,31 +1265,49 @@ Options:
 | Option | For | Against |
 |---|---|---|
 | A. Keys in the Nexus config or database | Simple. | `GET /v1/config` returns stored sections raw. The database and Raft would carry them. |
-| B. The daemon's environment or instance metadata | Zero config. | Host-launched job steps inherit the daemon's environment and could read them. |
-| C. **A provider credentials file named in the pool config**, read by the provider SDK | Keeps secrets out of Nexus's own stores. The file format already supports static keys, role assumption and an external credential helper, so short-lived credentials need no Nexus code. | One file per pool to protect. |
+| B. The daemon's environment or the instance metadata service ("ambient") | Zero config. | Host-launched job steps inherit the daemon's environment. Any local workload whose network can reach the metadata address gets the instance's role. |
+| C. **A provider credentials file named in the bootstrap config**, read by the provider SDK | Keeps secrets out of Nexus's own stores. The file format already supports static keys, role assumption and an external credential helper, so short-lived credentials need no Nexus code. | One file per account to protect, and every local workload must be kept away from it. |
 
-**Recommendation: C.** Specifically:
+**Recommendation: C, and nothing else in version 1.** Specifically:
 
-- `credentials.source: shared_config` loads only the named file and
-  profile. Environment variables and instance metadata are **not**
-  consulted.
-- `credentials.source: ambient` (the SDK's default chain) exists for a
-  broker that itself runs on a cloud instance with a role. It must be
-  chosen explicitly, and the daemon logs a warning at start if long-lived
-  keys are visible in its environment while any pool is configured.
+- Only the named file and profile are loaded. Environment variables and
+  the instance metadata service are **not** consulted by the loader.
+- **There is no `ambient` mode in version 1.** A broker on a cloud
+  instance uses a `credential_process` helper in the file, or a role
+  assumed from keys in the file. An ambient mode is a later item (L7) and
+  needs, before it ships: every workload network on the node (CNI bridges,
+  Podman networks) blocked from the metadata addresses (IPv4 link-local
+  and the provider's IPv6 address) by an nftables rule Nexus installs
+  (`internal/infra/nftables`); host-network workloads (`network: host`
+  profiles, RDMA gangs, host-network engines) refused on that node,
+  because no netns rule reaches them; and the provider's metadata hop
+  limit set to 1, checked by `cloud check`.
+- **The node must not run host-launched steps.** A daemon with a cloud
+  account refuses to start unless `runner.step_launch` is `container`
+  (8.1). This closes the hole regardless of D1 (2.4), because in container
+  mode no profile, tool or image falls through to a host process. Fixing
+  D1 is still worth doing, but brokering no longer waits for it.
+- **No local container can read the file.** It lives outside every path
+  Nexus mounts into a workload; config check refuses a profile volume,
+  tool working directory or tool volume covering it (8.1). The daemon logs a warning at start if long-lived
+  provider keys are visible in its own environment, because the SDK of a
+  local tool or a later code change could pick them up.
+- **The metadata service, even without ambient mode.** If the node runs on
+  a cloud instance with a role, a local workload that reaches the metadata
+  address gets that role whatever Nexus does with its own credentials.
+  `cloud check` warns when the metadata service answers from the node and
+  the guide tells the operator to give the instance no role, or to apply
+  the same blocking as L7. This is the instance owner's setting; Nexus
+  reports it.
 - The recommended setup is a credential helper that exchanges the node's
   existing certificate for short-lived credentials, so no long-lived cloud
   secret is stored on the node at all. Static keys work and are the
   operator's choice.
-- The pool section is never stored in the database or Raft, never returned
-  by `GET /v1/config`, and the pool API returns no credential material.
+- The bootstrap is YAML only: never stored in the database or Raft, never
+  returned by `GET /v1/config`, and the pool API returns no credential
+  material.
 - Credentials are per node. A node at another site does not receive them
-  by joining the cluster.
-- The credentials file is read by the daemon's user. Job steps that run on
-  the host as that user could read it, as they can read the peer token
-  file today. A node that brokers for a pool should run its local jobs in
-  containers (`runner.step_launch: container` or image profiles). The
-  operator guide says so. Closing D1 matters more once such a file exists.
+  by joining the cluster; it sees pool definitions only (7.7).
 
 ### 9.3 Secrets for the job
 
@@ -992,7 +1322,20 @@ Nexus has no secret store, and this design does not add one.
   through the node.
 - `secret_ref_prefixes` on the pool bounds which references a profile may
   name. Profiles are operator configuration (or `PUT /v1/config/builds`,
-  which needs `node:admin`), so a job submitter cannot choose a reference.
+  which needs `node:admin` with auth on), so a job submitter cannot choose
+  a reference.
+- **Whoever can write profiles can read every secret under those
+  prefixes.** A profile with `secrets: {X: <ref>}` and a step `echo $X`
+  prints the value into the step log, which Nexus then holds and serves.
+  With auth off, that is anyone who can reach the API; with auth on, any
+  holder of `node:admin`. And because pool settings are now in the
+  database, the same writer can widen `secret_ref_prefixes` itself. So the
+  **real boundary is the pool's execution role**: the provider resolves
+  only what that role may read. The guide tells the operator to give each
+  pool's execution role read access to exactly the secrets its jobs need,
+  and nothing else. `secret_ref_prefixes` is a second check against
+  mistakes, not a security boundary. This is flagged for review (15,
+  question 4).
 - The task's job role is empty by default. The task can reach its own
   staged objects through its URLs and nothing else in the account.
 
@@ -1001,14 +1344,19 @@ Nexus has no secret store, and this design does not add one.
 | Threat | Control |
 |---|---|
 | A job reads another job's source or outputs | Pre-signed URLs are per attempt. The task has no role on the bucket. |
-| A job forges step boundaries or results | Marker lines carry a per-attempt nonce. Step results come from status objects and the provider's own exit code, not from the log. |
+| A job forges step boundaries or results | Marker lines carry a per-task nonce. Step results come from status objects and the provider's own exit code, not from the log. |
 | A hostile output archive | One hardened unpack: no absolute paths, `..`, links or devices; byte caps while streaming; then the existing `Collect` checks. |
 | A leaked manifest URL | It expires. It grants read of one job's source and write of that job's outputs. |
-| Runaway spend | Section 8.5: timeout, concurrency, size limits, budget, pause. |
+| Runaway spend | Section 8.5: run timeout, start deadline, concurrency, size limits, budget, pause. |
+| A task queued long after its broker is gone | Provider queue time limit, manifest URL lifetime, stager start deadline, reaper (7.10). |
+| A task writes unbounded data to the staging store | Signed `POST` policy with a size range (7.3); where a store cannot cap, URL lifetime and bucket expiry. |
+| A local workload reads the cloud credentials | No host-launched steps on a brokering node; file outside every workload mount; no ambient mode (9.2). |
+| A local workload uses the instance's role through the metadata service | Reported by `cloud check`; operator gives the instance no role or blocks it (9.2). |
+| A profile writer prints a secret into a log | The execution role's read scope bounds what can leak (9.3). |
 | A caller without rights uses a costly profile | `job_scope`. Pause and check need `node:admin`. |
 | Any image run with the pool's roles | `image_prefixes` and digest pinning. Profiles are operator config. |
 | Stolen node credentials file | Scope of the pool identity: submit and manage jobs on one queue, one staging prefix, one log group, pass two named roles. No compute, network or role creation. Short-lived credentials shrink the window. |
-| Duplicate or lost tasks after a crash | Deterministic names, adopt-before-submit, the reaper. |
+| Duplicate or lost tasks after a crash | One deterministic task name per job, unit name stored before submission, adopt-before-submit, `Attach` never submits, the reaper (7.6). |
 | A compromised task attacks the cluster | It has no route in and no Nexus credential. Its outputs are treated as hostile. |
 
 ### 9.5 Isolation
@@ -1030,13 +1378,16 @@ the serverless platform or on a node with Kata.
 | Step or job timeout | existing timeout codes | No | Stager enforces step timeouts; the daemon's timer and the provider-side timeout back it up. |
 | Image cannot be pulled | `cloud_image_pull` | No | The provider's message is in the log. |
 | Secret reference cannot be resolved | `cloud_secret` | No | |
-| No capacity; task queued past the profile's `timeout_min` | `cloud_capacity` | Yes | Queue time counts toward the job timeout, so a stuck queue cannot hold a job forever. |
+| Task queued past the pool's `max_queue_minutes` | `cloud_capacity` | Yes | The broker cancels the task (7.10). Queue time also counts toward the job timeout. |
+| Task started after its start deadline | `cloud_capacity` | Yes | It stops at init or in the stager without running a step (7.10). |
+| The profile no longer fits the pool (pool edited) | `cloud_limits` | No | Refused at submit, or failed at admission (8.1). |
+| The pool has no account on this node | `cloud_pool_not_brokered` | n/a | The job waits pending; a placed job is refused by `AdmitPlacement`. |
 | Spot or host interruption | `cloud_interrupted` | Yes | |
 | Provider API refuses the call (permissions, expired credentials) | `cloud_credentials` | No | The pool is marked unhealthy; pending jobs wait, visibly. |
 | Credentials expire before the job could finish | `cloud_credentials_ttl` | No | Refused before staging. |
 | Budget reached, or pool paused | `cloud_budget_exhausted`, `cloud_pool_paused` | n/a | The job waits pending. It does not fail. |
 | Provider API unreachable or throttled | (none) | n/a | Calls back off and retry. A running task is unaffected. The job shows the last known state and its age. |
-| Task vanished at the provider | `cloud_lost` | Yes | |
+| Task vanished at the provider, or not found by name within `adopt_wait` after a restart | `cloud_lost` | Yes, as a new job | Never resubmitted from the same job (7.6). |
 | Staging upload or download fails | `cloud_staging` | Yes | Outputs remain in the bucket until the retry window closes, so a download can be retried without re-running the task. |
 | Outputs exceed the caps or the archive is malformed | `artifacts_failed` (existing) | No | |
 
@@ -1044,7 +1395,9 @@ Daemon and node events:
 
 | Event | Behaviour |
 |---|---|
-| Daemon restarts while a task runs | The task continues. `Attach` resumes status and logs from the saved cursor. |
+| Daemon restarts while a task runs | The task continues; the daemon leaves cloud steps on stop (7.6). `Attach` adopts it by name and resumes logs from the saved cursor. |
+| Daemon stops between submission and storing the provider ID | `Attach` finds the task by name (7.6, crash table). |
+| Pool settings edited while jobs run | Running tasks keep their submitted settings; new admissions use the new ones (8.1). |
 | Daemon is down when the task ends | Results wait in the staging store. Collected at restart. |
 | Daemon is down longer than the URL lifetime | The task has finished or timed out. Outputs are still in the bucket (the node reads them with its own credentials, not a URL). |
 | Node drain or evacuation | A cloud job is a running job on the node. Drain waits for it, as for any job. |
@@ -1052,7 +1405,7 @@ Daemon and node events:
 | Cancel | `Stop` terminates the task, queued or running. Staged objects are deleted. |
 | Pause of a job (`PauseJob`) | Refused for a cloud job with a clear message: a remote task cannot be paused. Cancel and resubmit instead. |
 | Profile removed or changed while a job runs | The running attempt finishes with the plan it was submitted with. A later step lookup that fails gives the existing `errBuildProfileGone`. |
-| Pool removed from the config while a job runs | At restart the job cannot attach: it fails with `cloud_lost`, and the task is listed as an orphan. `config check` warns when a profile or a stored running job names a missing pool. |
+| Pool removed while a job runs | Refused while it has running tasks (8.1). If the bootstrap account is removed from a node instead, at restart its jobs cannot attach: they fail with `cloud_lost`, and the tasks are listed as orphans by another brokering node, or end at their run timeout. `config check` warns when a stored running job names a pool this node cannot broker. |
 
 ## 11. Every Path the Change Must Cover
 
@@ -1071,7 +1424,9 @@ Jobs:
 | Cancel and timeout | Terminate at the provider; verify terminal; clean staging. |
 | Artifact collection, serving and sweep | Unchanged code on the unpacked outputs. |
 | Job deletion and history retention | Also deletes the staged prefix if it still exists. The `cloud_usage` row is kept. |
-| Config change (`PUT /v1/config/builds`, reload, restart) | Section 8.1. |
+| Config change (`PUT /v1/config/builds`, `PUT /v1/config/cloud_pools`, config import, reload, restart) | Section 8.1: pools live and validated against local profiles; profiles validated against pools; the pool wins at submit and admission. |
+| Raft replication of `cloud_pools` and pause state | Same pools on every node; a node without the account does not broker. |
+| Queued tasks of a lost broker | Ended by the guards of 7.10, and terminated by any node's reaper past the deadline. |
 | Node drain, evacuate, shutdown | Section 10. |
 | Events and webhooks | Same events; two optional fields. |
 
@@ -1109,11 +1464,18 @@ memory, CPU, time or money. **No test in CI touches a real cloud account.**
 
 - One attempt, three steps: per-step logs split at markers; per-step exit
   codes; stop at the first failure; `claim_exceeded` on an OOM record.
-- Idempotent submission: crash before the provider ID is stored, then
-  `Start` again: exactly one task. Two tasks with one name: the newer is
+- Idempotent submission, one test per row of the crash table in 7.6:
+  stop before the unit is stored, after storing and before submitting,
+  after submitting and before storing the provider ID, and later. Each
+  ends with at most one task, and the second row with `cloud_lost` and no
+  task. Two tasks with one name: the oldest is adopted, the others
   terminated.
+- A failing store write before `Start` submits nothing (`spawn_failed`).
+- A lagging lookup: the fake list hides the task for a while; `Attach`
+  adopts it within `adopt_wait` and never submits; past `adopt_wait`,
+  `cloud_lost`.
 - `Attach` in each state: finished locally, finished remotely, running,
-  gone.
+  looking, gone.
 - Log pump: resumes from the saved cursor with no duplicate and no gap;
   survives a failing `StreamLogs`.
 - Each row of the failure table in section 10, with the fake clock for
@@ -1122,6 +1484,45 @@ memory, CPU, time or money. **No test in CI touches a real cloud account.**
   the day boundary; a cloud job starts while the build lane is full.
 - The local memory guard and tmpfs check are not applied; a local build
   still gets both.
+- Queued-task expiry, with the fake clock: the broker cancels at
+  `max_queue_minutes`; the reaper cancels another node's task queued past
+  its tagged deadline and leaves a running one; cancel and give-up cancel
+  queued tasks.
+
+**Unit: service and runner wiring**
+
+- `runStep` with the mux: `DetachedFor` is true for a cloud command and
+  the base runner's answer otherwise; `Detached()` and `StepsDetached` are
+  unchanged for daemons with and without pools.
+- `reattach` and `bgAttach` pass `cloud:` units through and still blank
+  other non-`.service` names.
+- A daemon stop leaves a running cloud step with `KeepStepOnStop` false
+  and true; local steps behave as today.
+
+**Unit: config**
+
+- Bootstrap: refused when `runner.step_launch` is not `container`, when
+  the file is group- or world-readable, and when a profile's `volumes`
+  covers the file.
+- `cloud_pools` section: `PUT` validation; refused when it breaks a local
+  profile; refused removal with running tasks; live change seen by the
+  next admission without a restart; `updated_at` precondition refuses a
+  stale write.
+- Profiles against pools: refused at `PUT /v1/config/builds`; a job whose
+  profile no longer fits is refused at submit and fails at admission with
+  `cloud_limits`.
+- `max_artifact_mib` 5000 with no job cap is refused, naming
+  `max_artifact_mib`.
+- `cpus` default from `memory_gib`, clamped to the pool.
+- With consensus: the section is proposed through `OpSetConfig` and a
+  second node's registry sees it; without consensus it stays local.
+
+**Unit: auth**
+
+- `capabilitiesForHTTP`: `GET /v1/cloud/pools/{name}`,
+  `GET /v1/config/cloud_pools` and `GET /v1/cloud/orphans` need
+  `node:admin`; `GET /v1/cloud/pools` does not; `GET /v1/config` leaves
+  out `cloud_pools` for a non-admin.
 
 **Unit: AWS adapter, with fake SDK clients**
 
@@ -1129,18 +1530,28 @@ memory, CPU, time or money. **No test in CI touches a real cloud account.**
   with image digest, roles and secrets.
 - Submit request shape: name, tags, overrides, timeout, retries.
 - Every provider state and failure reason mapped as in 7.8 and 10.
+- `cloud check` against fake `DescribeJobQueues` answers: passes with all
+  reasons set to `CANCEL` within `max_queue_minutes`; fails on a missing
+  reason, a longer limit, or a disabled queue.
+- The manifest URL is signed for `max_queue_minutes` + 5 minutes; source
+  and output uploads for `timeout + margin`.
 - Fargate rounding of CPU and memory; GPU refused on Fargate.
 - Log stream paging by token.
 - Credentials: only the named file is read; a decoy in the environment is
   ignored with `shared_config`; lifetime check refuses a too-short session.
-- S3 driver: sign, upload, download with a byte cap, delete prefix,
+- S3 driver: sign, `POST` policy with `content-length-range` (the fake
+  refuses a larger body), upload, download with a byte cap, delete prefix,
   against an in-process fake.
+- Credentials: a `credential_process` helper in the file is used; the
+  loader never reads the metadata service (the fake metadata endpoint
+  records no request).
 
 **Unit: stager**
 
 - Against a local HTTP server standing in for the store: unpack, run
   steps, step timeout, status uploads, artifact globbing and caps, exit
-  code propagation, an expired URL.
+  code propagation, an expired URL, a start deadline in the past (no step
+  runs, nothing uploaded).
 
 **End to end (`scheduler/tests/e2e`), real daemon, fake provider**
 
@@ -1152,6 +1563,13 @@ directory.
 - Submit a job for a cloud profile; follow its log; fetch its artifacts
   through the unchanged routes; compare with the same profile run locally.
 - Restart the daemon mid-task: the job completes once, logs are whole.
+- Kill the daemon right after the fake provider accepts the submission
+  and before the provider ID is stored: after restart the job completes
+  once and the fake saw one submission.
+- A task held queued by the fake past `max_queue_minutes` (tiny values):
+  cancelled; a task started by the fake after its deadline runs no step.
+- Change `cloud_pools` over the API while a job runs: the running job is
+  unaffected, the next job uses the new limit, no restart.
 - Cancel while queued and while running: the fake shows the task
   terminated and the prefix deleted.
 - Timeout, OOM, image pull failure, interruption with a retry.
@@ -1183,7 +1601,7 @@ not move:
 
 - `mise run cloud:smoke -- <pool>` runs one tiny job against a real pool
   from a configured node. It is never part of `ci`. It is the acceptance
-  check for W5 and needs a real account (section 15, question 1).
+  check for W5 and needs a real account (section 15, question 6).
 
 **UI**
 
@@ -1193,16 +1611,23 @@ not move:
 ## 13. Dependencies and Compatibility
 
 - New Go dependency: `aws-sdk-go-v2` (Apache-2.0), five modules. It is
-  linked into the daemon and initialised only when a pool with
-  `provider: aws-batch` exists.
+  linked into the daemon and initialised only when this node has an
+  account with `provider: aws` and a pool uses it.
 - New binary and image: `nexus-stager`.
-- New scheduler migration `013` (`cloud_usage`, pool pause state).
+- New scheduler migration `013` (`cloud_usage`, pool pause state) in the
+  scheduler's SQLite store. The `cloud_pools` config section needs no
+  migration: the config store is keyed by section name.
+- A new optional interface on the step port (`StepDetacher`) and a changed
+  takeover filter in `reattach` and `bgAttach`; local runners and local
+  steps behave as before.
 - No existing route, config key, CLI command or event changes shape. Two
   event fields and one job-status object are added, all optional.
 - No commit in this work carries a breaking change.
 - A cluster may mix nodes with and without the change. A node without it
   refuses a profile with `runtime: cloud:<pool>` at config check, as it
-  refuses any unknown runtime today.
+  refuses any unknown runtime today. With consensus, an older node ignores
+  the replicated `cloud_pools` section, since nothing on it reads
+  `cluster_config`.
 
 ## 14. Implementation Items
 
@@ -1213,76 +1638,102 @@ wall-clock time.
 
 | # | Item | Depends on | Estimate |
 |---|---|---|---|
-| W0 | Proto types: pool, pool check, cloud usage, the job status `remote` object, the two event fields. | — | 1 h |
-| W1 | Port: cloud runtime kinds, `WorkloadSpec` and `ExitRecord` additions, `LogStreamer`, router bypass, `StagingStore`, in-memory fake runtime and store for tests. Local adapters ignore or refuse the new fields. | — | 2 h |
-| W2 | Config: `cloud.pools`, the new profile keys, all validation of 8.1, `config check` output, the credentials loader that reads only the named file. No job can run yet. | W1 | 2 h |
-| W3 | `nexus-stager`: manifest, source unpack, step loop with markers and timeouts, status and output upload, the hardened unpack function (shared with the node), build tasks for both architectures and the image. | W1 | 3 h |
-| W4 | Remote runner and mux; the `buildCommand` branch; source staging; output download and collection; log pump; attach; the `cloud` lane, admission and exemptions; cancel; the failure table. End to end against the fake runtime. | W2, W3 | 4 h |
-| W5 | AWS Batch adapter and S3 staging driver, with fake SDK clients; the e2e fake provider; `cloud:smoke`. | W4 | 4 h |
-| W6 | Guardrails and operations: `cloud_usage` and estimates, daily budget, pause, the reaper, the pool and usage routes, CLI, MCP tools, claims and labels. | W4 | 3 h |
+| W0 | Proto types (shared Proto repository): pool, pool check, cloud usage, the job status `remote` object, the two event fields. | — | 1 h |
+| W1 | Port: cloud runtime kinds, `WorkloadSpec` and `ExitRecord` additions, `LogStreamer`, router bypass, `StagingStore` with `SignUpload`, in-memory fake runtime and store for tests. Local adapters ignore or refuse the new fields. | — | 2 h |
+| W2 | Config: YAML bootstrap (`cloud.accounts`) and its start refusals; the `cloud_pools` config-store section with live change notification and, with consensus, the `OpSetConfig` writer and `ClusterFSM` reader; the new profile keys; all validation of 8.1 in both directions; `config check` output; the credentials loader that reads only the named file. No job can run yet. | W1 | 3 h |
+| W3 | `nexus-stager`: manifest, start deadline, source unpack, step loop with markers and timeouts, status and output upload by `POST` policy or `PUT`, the hardened unpack function (shared with the node), build tasks for both architectures and the image. | W1 | 3 h |
+| W4 | Remote runner and mux; `StepDetacher`, persist-before-submit, takeover of `cloud:` units, per-step leave on stop; `findOrSubmit` and the lagging lookup; the `buildCommand` branch; source staging; output download and collection; log pump; the `cloud` lane, admission and exemptions; cancel and queued-task cancel; the failure table. End to end against the fake runtime. | W2, W3 | 5 h |
+| W5 | AWS Batch adapter and S3 staging driver, with fake SDK clients; the queue time-limit check; the e2e fake provider; `cloud:smoke`. | W4 | 4 h |
+| W6 | Guardrails and operations: `cloud_usage` and estimates, daily budget, pause (replicated), the reaper with the start-deadline rule, the pool and usage routes with the new `capabilitiesForHTTP` cases, CLI, MCP tools, claims and labels. | W0, W4 | 3 h |
 | W7 | Web UI: pool cards, job view, usage tab, with screenshots. | W6 | 2 h |
-| W8 | Operator guide: pool setup, the provider permission policy, credentials options, what leaves the cluster, cost notes; README and embedded agent guides; correct the stale "no login" text. | W5, W6 | 1 h |
+| W8 | Operator guide: account and pool setup, the queue time limit, the provider permission policy and execution-role scoping for secrets, credentials options and the metadata-service warning, what leaves the cluster, spend controls with auth off, cost notes; README and embedded agent guides; correct the stale "no login" text. | W5, W6 | 1 h |
 
-W1 to W3 can run in parallel after W1 merges. W5 and W6 can run in
-parallel after W4.
+W0 and W1 can start at once. W2 and W3 can run in parallel after W1
+merges. W5 and W6 can run in parallel after W4 (W6 also needs W0).
 
 **Later, each needing its own go-ahead**
 
 | # | Item |
 |---|---|
 | L1 | Overflow: a local profile names a pool to fall back to after waiting a set time for local capacity. |
-| L2 | Worker-as-job: profiles with no source; guidance for orchestrators. Needs the decision in question 2. |
+| L2 | Worker-as-job: profiles with no source; guidance for orchestrators. Needs the decision in question 5. |
 | L3 | More adapters: ECS `RunTask`, Google Cloud Batch, Cloud Run Jobs, Azure. |
 | L4 | Role-based staging with multi-part transfer, for long jobs and outputs over 4 GiB. |
 | L5 | Caches in the cloud: compiler-cache settings injected into cloud tasks; image pull speed-ups. |
 | L6 | `nexus images push --pool`: copy a local image to the pool's registry. |
+| L7 | Ambient credentials (instance role) for a broker on a cloud instance, with the metadata blocking and host-network refusal of 9.2. |
 
 **Defects to file separately:** D1 to D4 in section 2.4. D1 should be
 fixed before or with W4.
 
 ## 15. Open Questions
 
-Each has a recommendation. Questions 1 to 3 change a
-security boundary and need the project owner's explicit approval.
+Each has a recommendation. **[Kaz]** marks a question that changes a
+security boundary (cloud credentials, where secrets or source go) and needs
+Kaz's explicit approval. **[@workfort]** marks a product or engineering
+question for the Lead review.
 
-1. **A real cloud account for acceptance.** W5 can be built and merged
-   with fakes only, but the provider's behaviour (init containers on the
-   serverless platform through the batch API, failure reasons, log timing)
-   must be confirmed once against a real pool before the feature is
-   announced. That needs an account, a queue and credentials on one node.
-   *Recommendation:* approve a small dedicated account or sub-account with
-   a hard budget, set up by whoever owns infrastructure, used only by
-   `cloud:smoke`.
-2. **Agent workers in a pool (L2).** It would place agent credentials in a
-   cloud secret store and send agent work outside the cluster.
-   *Recommendation:* decide after stage 1, with measured numbers. Until
-   then workers stay VMs on nodes.
-3. **Source leaves the cluster** for every cloud job, into the operator's
-   bucket. *Recommendation:* accept, since the operator opts in per
-   profile; document it at the top of the operator guide.
-4. **Credentials model** (9.2): a named provider credentials file, with a
-   credential helper recommended and static keys allowed.
+1. **[Kaz] Source leaves the cluster** for every cloud job, into the
+   operator's bucket, and step output into the provider's log service.
+   *Recommendation:* accept, since the operator opts in per profile;
+   document it at the top of the operator guide.
+2. **[Kaz] Credentials model** (9.2): a named provider credentials file in
+   per-node YAML bootstrap, a credential helper recommended, static keys
+   allowed; no ambient instance-role mode in version 1 (L7); a node with
+   an account refuses to start unless every step runs in a container.
    *Recommendation:* approve as written; do not build a Nexus secret store
    for this.
-5. **Pre-signed staging first** (6.3), which limits a cloud job to the
-   lifetime of the node's credentials and 4 GiB of outputs, with
-   role-based staging later. *Recommendation:* approve; build and test
-   jobs fit comfortably.
-6. **Opt-in only in version 1**, no automatic overflow.
+3. **[Kaz] The instance metadata service on a cloud-hosted node** (9.2).
+   Nexus cannot stop a local workload from using the instance's own role
+   unless it blocks the metadata address for every workload network, which
+   is L7. *Recommendation:* version 1 warns in `cloud check` and the guide
+   tells the operator to give a brokering instance no role; blocking comes
+   with L7.
+4. **[Kaz] Secrets are only as safe as the execution role** (9.3). Anyone
+   who can write profiles or pool settings (anyone who reaches the API
+   with auth off; `node:admin` with auth on) can print any secret the
+   pool's execution role can read into a step log. *Recommendation:*
+   accept, with the execution role scoped to exactly the secrets its jobs
+   need, stated in the guide; `secret_ref_prefixes` stays a mistake check,
+   not a boundary.
+5. **[Kaz] Agent workers in a pool (L2).** It would place agent
+   credentials in a cloud secret store and send agent work outside the
+   cluster. *Recommendation:* decide after stage 1, with measured numbers.
+   Until then workers stay VMs on nodes.
+6. **[Kaz] A real cloud account for acceptance.** W5 can be built and
+   merged with fakes only, but the provider's behaviour (init containers
+   on the serverless platform through the batch API, queue time-limit
+   actions, failure reasons, how long finished jobs stay listable, log
+   timing) must be confirmed once against a real pool before the feature
+   is announced. *Recommendation:* approve a small dedicated account or
+   sub-account with a hard budget, set up by whoever owns infrastructure,
+   used only by `cloud:smoke`.
+7. **[@workfort] Pre-signed staging first** (6.3), which limits a cloud
+   job to the lifetime of the node's credentials and 4 GiB of outputs,
+   with role-based staging later. *Recommendation:* approve; build and
+   test jobs fit comfortably.
+8. **[@workfort] Opt-in only in version 1**, no automatic overflow.
    *Recommendation:* approve. Overflow spends money on the scheduler's
    judgement and should be its own decision (L1).
-7. **The budget is an estimate from operator-declared prices.** Nexus does
-   not read the provider's billing. *Recommendation:* approve, labelled as
-   an estimate everywhere.
-8. **`docs/value-and-moat.md` says open-source Nexus has "no cloud
-   connector" and "no provider interface".** That text is about the hosted
-   product, and BYOC talks only to the operator's own account, but the
-   sentence will read as contradicted. *Recommendation:* reword it in W8
-   to "no connection to the hosted service", and confirm that provider
-   adapters for the operator's own account belong in the open-source
-   repository.
-9. **The SDK is always linked.** It grows the binary. *Recommendation:*
-   accept for now; put adapters behind a build tag only if size becomes a
-   packaging problem.
-10. **Kata e2e coverage does not exist today** (section 12). Not caused by
-    this work. *Recommendation:* a separate item.
+9. **[@workfort] The budget is an estimate from operator-declared
+   prices.** Nexus does not read the provider's billing.
+   *Recommendation:* approve, labelled as an estimate everywhere.
+10. **[@workfort] `cloud_pools` is the first config section written
+    through Raft** (8.1). *Recommendation:* build the writer and reader
+    generically in W2 so other sections can follow, but move only
+    `cloud_pools` and pause state in this work.
+11. **[@workfort] A lost cloud step fails the job instead of resubmitting
+    in place** (7.6). It trades a rare extra job retry for never doubling
+    a task. *Recommendation:* approve.
+12. **[@workfort] `docs/value-and-moat.md` says open-source Nexus has "no
+    cloud connector" and "no provider interface".** That text is about the
+    hosted product, and BYOC talks only to the operator's own account, but
+    the sentence will read as contradicted. *Recommendation:* reword it in
+    W8 to "no connection to the hosted service", and confirm that provider
+    adapters for the operator's own account belong in the open-source
+    repository.
+13. **[@workfort] The SDK is always linked.** It grows the binary.
+    *Recommendation:* accept for now; put adapters behind a build tag only
+    if size becomes a packaging problem.
+14. **[@workfort] Kata e2e coverage does not exist today** (section 12).
+    Not caused by this work. *Recommendation:* a separate item.
