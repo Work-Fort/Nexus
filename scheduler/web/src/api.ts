@@ -1184,6 +1184,10 @@ export interface VMItem {
   init?: boolean;
   // held: nothing starts or resumes the VM until its hold is released (hold or interrupt).
   held?: boolean;
+  // hold_generation: incremented by each hold; a release names it. hold_reason / held_by describe the current hold.
+  hold_generation?: number;
+  hold_reason?: string;
+  held_by?: string;
   // runs_as: the identity that runs inside the VM, empty = not known.
   runs_as?: string;
   created_at: string;
@@ -1404,7 +1408,13 @@ export const api = {
   // interruptVM holds the VM and pauses it if it is running; resumeVM is refused while it is held.
   interruptVM: (id: string) => call<VMItem>("POST", `/v1/vms/${encodeURIComponent(id)}/interrupt`),
   resumeVM: (id: string) => call<VMItem>("POST", `/v1/vms/${encodeURIComponent(id)}/resume`),
-  releaseVM: (id: string) => call<VMItem>("DELETE", `/v1/vms/${encodeURIComponent(id)}/hold`),
+  // releaseVM ends the hold of generation gen: a paused VM is stopped (a fresh launch next time), unless resume,
+  // which thaws it and continues the interrupted command.
+  releaseVM: (id: string, gen: number, resume = false) =>
+    call<VMItem>(
+      "DELETE",
+      `/v1/vms/${encodeURIComponent(id)}/hold?generation=${gen}${resume ? "&resume=true" : ""}`,
+    ),
   deleteVM: (id: string) => call<unknown>("DELETE", `/v1/vms/${encodeURIComponent(id)}`),
   vmSnapshots: (vmId: string) => call<VMSnapshotItem[]>("GET", `/v1/vms/${encodeURIComponent(vmId)}/snapshots`),
   createVMSnapshot: (vmId: string, name: string) =>

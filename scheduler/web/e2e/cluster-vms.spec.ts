@@ -489,7 +489,8 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
 });
 
 // Interrupting an agent VM: the confirm dialog names the VM and who runs in it, the row then reads
-// paused and held with Resume, Stop and Release, and Resume releases the hold and thaws the VM.
+// paused and held with Resume, Stop and Release. Resume asks to continue the interrupted command;
+// Release asks, then stops the VM and releases it.
 test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
   const sizes = [
@@ -533,8 +534,27 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
         await page.screenshot({ path: join(shotsDir, `vm-interrupt-2-held-${vp.name}-${theme}.png`), fullPage: true });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 
+        // Resume on a held VM asks first: it continues the interrupted command.
         await row.locator('[data-action="resume-vm"]').click();
+        const ask = page.locator('[data-card="vm-release-confirm"]');
+        await expect(ask.locator('[data-action="confirm-release"]')).toHaveText("Continue the interrupted command");
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shotsDir, `vm-interrupt-3-continue-${vp.name}-${theme}.png`), fullPage: true });
+        await ask.locator('[data-action="confirm-release"]').click();
         await expect(row).toContainText("running");
+        await expect(row.locator('[data-field="vm-held"]')).toHaveCount(0);
+
+        // Release of an interrupted VM stops it, after saying so.
+        await row.locator('[data-action="interrupt-vm"]').click();
+        await dialog.locator('[data-action="confirm-interrupt"]').click();
+        await expect(row).toContainText("paused");
+        await row.locator('[data-action="release-vm"]').click();
+        await expect(ask.locator('[data-field="release-effect"]')).toContainText("stopped, never thawed");
+        await expect(ask.locator('[data-action="confirm-release"]')).toHaveText("Stop and release");
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shotsDir, `vm-interrupt-4-release-${vp.name}-${theme}.png`), fullPage: true });
+        await ask.locator('[data-action="confirm-release"]').click();
+        await expect(row).toContainText("stopped");
         await expect(row.locator('[data-field="vm-held"]')).toHaveCount(0);
         await ctx.close();
       } finally {

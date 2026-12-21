@@ -31,6 +31,8 @@ interface MockVM {
   gateway: string;
   runs_as?: string;
   held: boolean;
+  hold_generation?: number;
+  hold_reason?: string;
   created_at: string;
 }
 
@@ -506,7 +508,8 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
         return;
       }
 
-      // Interrupt, resume and release a mock VM, as the daemon does: resume is refused while held.
+      // Interrupt, resume and release a mock VM, as the daemon does: resume is refused while held, a
+      // release must name the current generation, and releasing a paused VM stops it unless resume=true.
       const vmAction = /^\/v1\/vms\/([^/]+)\/(interrupt|resume|hold)$/.exec(path);
       if (vmAction) {
         const vm = vms.find((v) => v.id === decodeURIComponent(vmAction[1]));
@@ -515,19 +518,28 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
           return;
         }
         const action = vmAction[2] === "hold" && req.method === "DELETE" ? "release" : vmAction[2];
-        if (action === "interrupt") {
-          vm.held = true;
-          if (vm.state === "running") vm.state = "paused";
+        const q = new URL(req.url ?? "", "http://x").searchParams;
+        if (action === "interrupt" || action === "hold") {
+          if (!vm.held) {
+            vm.held = true;
+            vm.hold_generation = (vm.hold_generation ?? 0) + 1;
+            vm.hold_reason = action === "interrupt" ? "interrupted from the web UI" : undefined;
+          }
+          if (action === "interrupt" && vm.state === "running") vm.state = "paused";
         } else if (action === "resume") {
           if (vm.held) {
             res.writeHead(409).end(JSON.stringify({ detail: `vm ${vm.name} is held; release the hold first` }));
             return;
           }
           if (vm.state === "paused") vm.state = "running";
-        } else if (action === "release") {
+        } else if (vm.held) {
+          if (q.get("force") !== "true" && Number(q.get("generation")) !== vm.hold_generation) {
+            res.writeHead(409).end(JSON.stringify({ detail: "stale hold generation", check: "hold_generation" }));
+            return;
+          }
+          if (vm.state === "paused") vm.state = q.get("resume") === "true" ? "running" : "stopped";
           vm.held = false;
-        } else {
-          vm.held = true;
+          vm.hold_reason = undefined;
         }
         res.end(JSON.stringify(vm));
         return;
