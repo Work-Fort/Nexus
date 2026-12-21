@@ -181,6 +181,76 @@ type containerStepRunner interface {
 	RunsStepInContainer() bool
 }
 
+// cloudStepRunner is a step runner that brokers cloud pools (steprun.Mux).
+type cloudStepRunner interface {
+	// CloudTaskName returns the deterministic task name of a job in the pool of a
+	// cloud runtime kind, and false when this node does not broker that pool.
+	CloudTaskName(runtime, jobID string) (string, bool)
+}
+
+// Fixed in-task paths of a cloud job (design 7.4).
+const (
+	cloudWorkspace = "/nexus/work"
+	cloudArtifacts = "/nexus/artifacts"
+)
+
+// cloudBuildCommand fills cmd for a step of a profile whose runtime is a cloud pool:
+// the whole job's plan rides along, as one task runs every step. It refuses a pool
+// this node does not broker.
+func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildProfile, cmd *domain.StepCommand) error {
+	cr, ok := r.steps.(cloudStepRunner)
+	if !ok {
+		return fmt.Errorf("runtime %q: no cloud pool is brokered by this node", prof.Runtime)
+	}
+	task, ok := cr.CloudTaskName(prof.Runtime, job.ID)
+	if !ok {
+		return fmt.Errorf("runtime %q: the pool is not brokered by this node", prof.Runtime)
+	}
+	vals := domain.BuildValues(job.Spec.Build, cloudWorkspace, job.Run.Build.Commit, cloudArtifacts)
+	env := map[string]string{}
+	for k, v := range prof.Env {
+		env[k] = domain.ExpandBuild(v, vals)
+	}
+	timeout := time.Duration(prof.TimeoutMin) * time.Minute
+	plan := &domain.RemotePlan{
+		TaskName:      task,
+		Env:           env,
+		ArtifactGlobs: append([]string(nil), prof.Artifacts...),
+		MaxFileBytes:  int64(prof.MaxArtifactMiB) << 20,
+		MaxTotalBytes: int64(prof.MaxJobArtifactsMiB) << 20,
+		Timeout:       timeout,
+		SourceDir:     r.builds.ws.Path(job.Run.Build.Workspace),
+		StageDir:      filepath.Join(r.jobDir(job.ID), "stage"),
+	}
+	if job.Spec.Build.MemoryGiB > 0 {
+		plan.MemoryBytes = int64(job.Spec.Build.MemoryGiB) << 30
+	}
+	for _, d := range prof.Devices {
+		if d == rootdomain.DeviceClassGPU {
+			plan.GPUs = 1
+		}
+	}
+	for _, st := range prof.Steps {
+		argv := make([]string, 0, len(st.Argv))
+		for _, a := range st.Argv {
+			argv = append(argv, domain.ExpandBuild(a, vals))
+		}
+		plan.Steps = append(plan.Steps, domain.RemoteStep{Name: st.Name, Argv: argv, Timeout: timeout})
+	}
+	if i < 0 || i >= len(plan.Steps) {
+		return errBuildProfileGone
+	}
+	cmd.Argv = plan.Steps[i].Argv
+	cmd.Env = env
+	cmd.Dir = cloudWorkspace
+	cmd.Image = prof.Image
+	cmd.Runtime = prof.Runtime
+	cmd.JobID = job.ID
+	cmd.StepIndex = i
+	cmd.Remote = plan
+	return nil
+}
+
 // errBuildProfileGone: the build profile or the step a build job runs is no longer configured.
 var errBuildProfileGone = errors.New("the build profile or its step is no longer in the configuration")
 
@@ -202,6 +272,9 @@ func (r *Runner) buildCommand(ctx context.Context, job *domain.Job, i int, cmd *
 	}
 	if step == nil {
 		return errBuildProfileGone
+	}
+	if k := rootdomain.RuntimeKind(prof.Runtime); k.IsCloud() {
+		return r.cloudBuildCommand(job, i, prof, cmd)
 	}
 	ws := r.builds.ws.Path(job.Run.Build.Workspace)
 	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir))

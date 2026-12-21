@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -371,11 +370,7 @@ func (r *Runner) bgAttach(work context.Context, job *domain.Job) *attachment {
 		if rec.Outcome != domain.OutcomeRunning || rec.StatusFile == "" {
 			continue
 		}
-		unit := ""
-		if strings.HasSuffix(rec.Unit, ".service") {
-			unit = rec.Unit
-		}
-		proc, state := r.steps.Attach(work, domain.StepHandle{Unit: unit, PID: rec.PID, Status: rec.StatusFile})
+		proc, state := r.steps.Attach(work, domain.StepHandle{Unit: attachUnit(rec.Unit), PID: rec.PID, Status: rec.StatusFile})
 		switch state {
 		case domain.StepRunning:
 			r.log.Info("a running background step was found; taking it over", "job", job.ID, "step", rec.Name, "pid", rec.PID)

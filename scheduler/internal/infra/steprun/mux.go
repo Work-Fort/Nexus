@@ -83,3 +83,13 @@ func (m *Mux) RemoteFor(runtime string) *RemoteRunner {
 	r, _, _ := m.remoteFor(runtime)
 	return r
 }
+
+// CloudTaskName returns the deterministic task name of jobID in the pool of a
+// cloud runtime kind, and false when this node does not broker the pool.
+func (m *Mux) CloudTaskName(runtime, jobID string) (string, bool) {
+	r := m.RemoteFor(runtime)
+	if r == nil {
+		return "", false
+	}
+	return CloudTaskName(r.ClusterID, jobID), true
+}

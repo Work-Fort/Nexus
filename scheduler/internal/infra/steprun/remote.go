@@ -64,12 +64,10 @@ func sanitizeTaskName(s string) string {
 }
 
 // CloudUnit names a cloud step before it starts: cloud:<pool>/<task>#<step>.
-func CloudUnit(pool, task string, step int) string {
-	return rootdomain.CloudRuntimePrefix + pool + "/" + task + "#" + strconv.Itoa(step)
-}
+func CloudUnit(pool, task string, step int) string { return domain.CloudStepUnit(pool, task, step) }
 
 // IsCloudUnit reports whether a stored unit name is a cloud step's.
-func IsCloudUnit(unit string) bool { return strings.HasPrefix(unit, rootdomain.CloudRuntimePrefix) }
+func IsCloudUnit(unit string) bool { return domain.IsCloudStepUnit(unit) }
 
 // ParseCloudUnit splits a cloud unit name into its pool, task name and step index.
 func ParseCloudUnit(unit string) (pool, task string, step int, err error) {

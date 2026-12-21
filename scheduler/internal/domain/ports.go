@@ -3,6 +3,8 @@ package domain
 import (
 	"context"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -265,6 +267,16 @@ type RemoteStep struct {
 	Name    string
 	Argv    []string
 	Timeout time.Duration
+}
+
+// CloudStepUnit names a cloud step before it starts: cloud:<pool>/<task>#<step>.
+func CloudStepUnit(pool, task string, step int) string {
+	return rootdomain.CloudRuntimePrefix + pool + "/" + task + "#" + strconv.Itoa(step)
+}
+
+// IsCloudStepUnit reports whether a stored unit name is a cloud step's.
+func IsCloudStepUnit(unit string) bool {
+	return strings.HasPrefix(unit, rootdomain.CloudRuntimePrefix)
 }
 
 // StepDetacher is implemented by runners whose detachment depends on the step.

@@ -157,6 +157,25 @@ func (r *Runner) leaveSteps() bool {
 	return r.cfg.KeepStepOnStop && r.steps.Detached() && !r.stopJob.Load()
 }
 
+// leaveStep is leaveSteps for one step: a running cloud step is always left, whatever
+// KeepStepOnStop says, because stopping the daemon must not cost a resubmission; the
+// task's run timeout and start deadline bound it.
+func (r *Runner) leaveStep(rec *domain.StepResult) bool {
+	if domain.IsCloudStepUnit(rec.Unit) {
+		return !r.stopJob.Load()
+	}
+	return r.leaveSteps()
+}
+
+// attachUnit is the unit name a takeover passes to Attach: a systemd unit or a cloud
+// step's unit; any other name is blanked.
+func attachUnit(unit string) string {
+	if strings.HasSuffix(unit, ".service") || domain.IsCloudStepUnit(unit) {
+		return unit
+	}
+	return ""
+}
+
 // now is the runner's clock (Config.Now, else the system's).
 // clusterLinks is the head's link graph with live RDMA health overlaid.
 func (r *Runner) clusterLinks() []domain.ClusterPair {
@@ -1267,7 +1286,18 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			rec.Container = cmd.ContainerName
 		}
-		if r.steps.Detached() {
+		if cmd.Remote != nil {
+			// A cloud step: what finds the task again is stored before it is submitted,
+			// and if that store fails nothing is submitted.
+			cmd.Name = domain.CloudStepUnit(rootdomain.RuntimeKind(cmd.Runtime).CloudPool(), cmd.Remote.TaskName, cmd.StepIndex)
+			cmd.StatusPath = filepath.Join(dir, rec.Name+".status.json")
+			rec.Unit, rec.StatusFile = cmd.Name, cmd.StatusPath
+			if err := r.store.UpdateJob(work, job); err != nil {
+				job.Run.ErrorDetail = "cloud step: store the unit before submitting: " + err.Error()
+				r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+				return finish(domain.OutcomeSpawnFailed)
+			}
+		} else if domain.DetachedFor(r.steps, cmd) {
 			// what finds the step again is stored before it starts
 			cmd.Name = fmt.Sprintf("nexus-step-%s-%d-r%d", job.ID, i+1, job.Run.Resumes+rec.Resumes)
 			cmd.StatusPath = filepath.Join(dir, rec.Name+".status.json")
@@ -1322,6 +1352,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	seen := map[string]bool{}
 	misses := 0
 	guard := func() string {
+		if domain.IsCloudStepUnit(rec.Unit) {
+			return "" // a cloud step claims no local memory: the local floor does not apply
+		}
 		mem, err := r.mach.MemAvailableGiB(work)
 		if err != nil {
 			if misses++; misses >= r.cfg.GuardMaxReadFailures {
@@ -1465,7 +1498,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			return finish(domain.OutcomeFailed)
 		case <-ctx.Done():
-			if r.leaveSteps() {
+			if r.leaveStep(rec) {
 				// the daemon stops (a new version, say); the step runs on and the next
 				// daemon takes it over
 				r.collectSpans(work, job, rec, seen)
@@ -2260,11 +2293,7 @@ func (r *Runner) reattach(work context.Context) *domain.Job {
 			if rec.Outcome != domain.OutcomeRunning || rec.StatusFile == "" {
 				continue
 			}
-			unit := ""
-			if strings.HasSuffix(rec.Unit, ".service") {
-				unit = rec.Unit
-			}
-			proc, state := r.steps.Attach(work, domain.StepHandle{Unit: unit, PID: rec.PID, Status: rec.StatusFile})
+			proc, state := r.steps.Attach(work, domain.StepHandle{Unit: attachUnit(rec.Unit), PID: rec.PID, Status: rec.StatusFile})
 			switch state {
 			case domain.StepRunning:
 				r.log.Info("a running step was found; taking it over", "job", job.ID, "step", rec.Name, "pid", rec.PID)
