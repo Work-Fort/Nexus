@@ -253,3 +253,31 @@ func eq[T comparable](t *testing.T, what string, got, want T) {
 		t.Errorf("%s: got %v, want %v", what, got, want)
 	}
 }
+
+// CheckStepLaunch refuses an image under containerd or kata unless steps are launched in
+// containers, and leaves podman images and profiles without an image alone; Check refuses a
+// runtime it does not know.
+func TestBuildProfileCheckStepLaunch(t *testing.T) {
+	for _, rt := range []string{"containerd", "kata"} {
+		p := &domain.BuildProfile{Image: "localhost/builder:1", Runtime: rt}
+		for _, launch := range []string{"auto", "systemd", "detached", "child", ""} {
+			err := p.CheckStepLaunch(launch)
+			if err == nil || !strings.Contains(err.Error(), "runner.step_launch: container") {
+				t.Errorf("%s with %q: %v", rt, launch, err)
+			}
+		}
+		if err := p.CheckStepLaunch(domain.StepLaunchContainer); err != nil {
+			t.Errorf("%s with container: %v", rt, err)
+		}
+	}
+	for _, p := range []*domain.BuildProfile{{Image: "localhost/builder:1"}, {Image: "localhost/builder:1", Runtime: "podman"}, {Wrapper: []string{"/usr/bin/env"}}} {
+		if err := p.CheckStepLaunch("systemd"); err != nil {
+			t.Errorf("%+v: %v", p, err)
+		}
+	}
+	p := &domain.BuildProfile{Repos: map[string]string{"demo": "https://git.example.org/demo.git"}, Image: "localhost/builder:1", Runtime: "firecracker",
+		Steps: []domain.BuildStep{{Name: "compile", Argv: []string{"make"}}}}
+	if err := p.Check(); err == nil || !strings.Contains(err.Error(), `runtime: must be one of podman, containerd, kata (got "firecracker")`) {
+		t.Errorf("unknown runtime: %v", err)
+	}
+}

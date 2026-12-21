@@ -236,7 +236,17 @@ func (r *Runner) buildCommand(ctx context.Context, job *domain.Job, i int, cmd *
 		if csr, ok := r.steps.(containerStepRunner); ok && csr.RunsStepInContainer() {
 			inContainer = true
 		}
-		if !inContainer && (prof.Runtime == "" || strings.EqualFold(prof.Runtime, "podman")) {
+		podman := prof.Runtime == "" || strings.EqualFold(prof.Runtime, "podman")
+		ctrd := strings.EqualFold(prof.Runtime, "containerd") || strings.EqualFold(prof.Runtime, "kata")
+		switch {
+		case !podman && !ctrd:
+			// fail closed: a runtime this code does not know never falls through to the host
+			return fmt.Errorf("build profile %q: unknown runtime %q (podman, containerd or kata)", prof.Name, prof.Runtime)
+		case ctrd && !inContainer:
+			// fail closed: without container step launch the step would run on the host
+			return fmt.Errorf("build profile %q: runtime %s needs runner.step_launch: container; the step is not run on the host", prof.Name, prof.Runtime)
+		}
+		if !inContainer {
 			devArgs, err := r.podmanDeviceArgs(ctx, prof)
 			if err != nil {
 				return err
@@ -286,6 +296,7 @@ func (r *Runner) buildCommand(ctx context.Context, job *domain.Job, i int, cmd *
 			}
 			argv = append(argv, podArgs...)
 		} else {
+			// the container step runner starts the image itself
 			argv = append(argv, stepArgv...)
 		}
 	} else {
@@ -498,8 +509,10 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 		case domain.CodeClaimExceeded, domain.CodeBuildProfileGone:
 			stopped = rec.Error
 		}
-		if rec.Outcome == domain.OutcomeFailed && stopped == "" {
-			stopped = domain.CodeStepFailed // a failed command ends the build
+		if (rec.Outcome == domain.OutcomeFailed || rec.Outcome == domain.OutcomeSpawnFailed) && stopped == "" {
+			// a failed command ends the build, and so does one that could not be started
+			// (a profile the machine cannot run): the build never ends done without it
+			stopped = domain.CodeStepFailed
 		}
 		if req := r.pauseRequest(work, job); req != nil && stopped == "" && i+1 < len(job.Run.Steps) {
 			return r.pauseJob(work, job, -1)
