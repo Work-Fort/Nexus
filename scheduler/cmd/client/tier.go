@@ -42,6 +42,9 @@ func TierLines(job []byte) []string {
 	var out []string
 	if s := j.Run.Staging; s != nil {
 		line := "preparing the models: " + s.Text
+		if s.Step != "" {
+			line += ", " + s.Step
+		}
 		if s.Total > 0 {
 			line += fmt.Sprintf(" (%s of %s)", humanBytes(s.Done), humanBytes(s.Total))
 		}

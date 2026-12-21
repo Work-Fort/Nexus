@@ -397,3 +397,21 @@ func TestNormalizeKeep(t *testing.T) {
 		t.Errorf("keep: %v, want %v", got, want)
 	}
 }
+
+func TestTierMoveLimit(t *testing.T) {
+	var p domain.TierPlan
+	if got := p.MoveLimit(1 << 20); got != domain.TierMinMoveLimit {
+		t.Errorf("small unit: %v", got)
+	}
+	// 266 GiB at the default 10 MiB/s is 27238.4 s
+	if got := p.MoveLimit(266 << 30); got.Round(100*time.Millisecond) != 27238400*time.Millisecond {
+		t.Errorf("266 GiB: %v", got)
+	}
+	p.MinRate = 100 << 20
+	if got := p.MoveLimit(266 << 30); got.Round(time.Second) != 2724*time.Second {
+		t.Errorf("266 GiB at 100 MiB/s: %v", got)
+	}
+	if p.StallAfter() != 10*time.Minute {
+		t.Errorf("default stall: %v", p.StallAfter())
+	}
+}

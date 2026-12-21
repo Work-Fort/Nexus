@@ -387,10 +387,11 @@ export function intakeWords(i: TierIntake): string {
   return i.state === "copying" && i.total_bytes > 0 ? `${head} · ${size(i.done_bytes)} of ${size(i.total_bytes)}` : head;
 }
 
-// stagingWords is what a job says while its models are prepared: "staging fam from cold storage · 3.2 GiB of 41 GiB".
+// stagingWords is what a job says while its models are prepared: "staging fam from cold storage · verifying · 3.2 GiB of 41 GiB".
 export function stagingWords(s: Staging): string {
   const total = s.total_bytes ?? 0;
-  return total > 0 ? `${s.text} · ${size(s.done_bytes ?? 0)} of ${size(total)}` : s.text;
+  const head = s.step ? `${s.text} · ${s.step}` : s.text;
+  return total > 0 ? `${head} · ${size(s.done_bytes ?? 0)} of ${size(total)}` : head;
 }
 
 // gibWords: a size in GiB with at most one decimal (no decimal from 10 up).

@@ -559,6 +559,7 @@ export interface Staging {
   phase: string; // "preparing"
   text: string;
   unit?: string;
+  step?: "copying" | "verifying" | "placing"; // the phase of the move under way; done/total are of it
   since: string;
   done_bytes?: number;
   total_bytes?: number;
