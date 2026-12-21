@@ -59,8 +59,8 @@ func RegisterClusterControlWithAuthority(
 ) {
 	cc := &clusterControlAPI{svc: svc}
 	mux.HandleFunc("GET /v1/node/status", cc.nodeStatus)
-	mux.HandleFunc("POST /v1/node/away", cc.goAway)
-	mux.HandleFunc("POST /v1/node/back", cc.comeBack)
+	mux.HandleFunc("POST /v1/node/lend", cc.lendMemory)
+	mux.HandleFunc("POST /v1/node/reclaim", cc.reclaimMemory)
 	mux.HandleFunc("POST /v1/node/taints", cc.setTaints)
 	mux.HandleFunc("POST /v1/node/cordon", cc.setCordon)
 	mux.HandleFunc("POST /v1/node/drain", cc.drain)
@@ -109,8 +109,8 @@ func (a *clusterControlAPI) nodeStatus(rw http.ResponseWriter, r *http.Request) 
 	writeJSON(rw, http.StatusOK, a.svc.NodeStatus(r.Context()))
 }
 
-func (a *clusterControlAPI) goAway(rw http.ResponseWriter, r *http.Request) {
-	st, err := a.svc.GoAway(r.Context())
+func (a *clusterControlAPI) lendMemory(rw http.ResponseWriter, r *http.Request) {
+	st, err := a.svc.LendMemory(r.Context())
 	if err != nil {
 		controlError(rw, err)
 		return
@@ -118,8 +118,8 @@ func (a *clusterControlAPI) goAway(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, st)
 }
 
-func (a *clusterControlAPI) comeBack(rw http.ResponseWriter, r *http.Request) {
-	st, err := a.svc.ComeBack(r.Context())
+func (a *clusterControlAPI) reclaimMemory(rw http.ResponseWriter, r *http.Request) {
+	st, err := a.svc.ReclaimMemory(r.Context())
 	if err != nil {
 		controlError(rw, err)
 		return

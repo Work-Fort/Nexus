@@ -80,7 +80,7 @@ func TestDaemonPhase62Wiring(t *testing.T) {
     total_cores: 32
     desktop_memory_gib: 32
     desktop_cores: 8
-    away_borrow_memory_gib: 16
+    lend_memory_gib: 16
     cgroup_root: %q
     desktop_cgroup: user.slice
     slice_path: %q
@@ -156,11 +156,11 @@ func TestDaemonPhase62Wiring(t *testing.T) {
 		t.Fatalf("unexpected live /v1/node/status: %+v", status)
 	}
 
-	// Verify /v1/node/away works against the live wired daemon.
-	resp, err := client.Post("http://"+addr+"/v1/node/away", "application/json", strings.NewReader("{}"))
+	// Verify /v1/node/lend works against the live wired daemon.
+	resp, err := client.Post("http://"+addr+"/v1/node/lend", "application/json", strings.NewReader("{}"))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		cancel()
-		t.Fatalf("POST /v1/node/away: resp=%v err=%v", resp, err)
+		t.Fatalf("POST /v1/node/lend: resp=%v err=%v", resp, err)
 	}
 	_ = resp.Body.Close()
 

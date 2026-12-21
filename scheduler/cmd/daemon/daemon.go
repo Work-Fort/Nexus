@@ -631,7 +631,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		}()
 	}
 
-	awayCtrl := initInteractive(cfg)
+	lendCtrl := initInteractive(cfg)
 	rdmaMon, rdmaGang := initRDMA(cfg, inv, router)
 	goCache, checkouts, ociClient := initCaches(cfg)
 	nfsMgr, nfsSpecs, recvHandler := initStorage(cfg, rdmaMon)
@@ -725,7 +725,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}, service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv,
-		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Away: awayCtrl, Router: router,
+		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Lend: lendCtrl, Router: router,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
@@ -754,8 +754,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			}
 		}
 	}
-	if awayCtrl != nil {
-		awayCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
+	if lendCtrl != nil {
+		lendCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
 	}
 	if raftNode != nil {
 		onLeadMu.Lock()
@@ -1455,18 +1455,18 @@ func initConsensus(cfg *config.Config, log *slog.Logger, peerRT http.RoundTrippe
 	return rn, vipMgr, nil
 }
 
-func initInteractive(cfg *config.Config) *interactive.AwayController {
+func initInteractive(cfg *config.Config) *interactive.LendController {
 	if cfg.Interactive == nil || !cfg.Interactive.Enabled {
 		return nil
 	}
 	ic := cfg.Interactive
-	return &interactive.AwayController{
+	return &interactive.LendController{
 		Config: rootdomain.InteractiveNodeConfig{
 			TotalMemoryGiB:      ic.TotalMemoryGiB,
 			DesktopReserveGiB:   ic.DesktopMemoryGiB,
 			TotalCores:          ic.TotalCores,
 			DesktopReserveCores: ic.DesktopCores,
-			AwayReclaimGiB:      ic.AwayBorrowMemoryGiB,
+			LendMemoryGiB:       ic.LendMemoryGiB,
 		},
 		CgroupRoot:    ic.CgroupRoot,
 		DesktopCgroup: ic.DesktopCgroup,

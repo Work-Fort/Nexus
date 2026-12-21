@@ -47,13 +47,13 @@ func TestClusterControlRoutes(t *testing.T) {
 	}
 
 	gossip := consensus.NewObservationalStore()
-	away := &interactive.AwayController{
+	lendCtrl := &interactive.LendController{
 		Config: rootdomain.InteractiveNodeConfig{
 			TotalMemoryGiB:      128,
 			DesktopReserveGiB:   32,
 			TotalCores:          32,
 			DesktopReserveCores: 8,
-			AwayReclaimGiB:      16,
+			LendMemoryGiB:       16,
 		},
 		CgroupRoot:    filepath.Join(dir, "cgroup"),
 		DesktopCgroup: "user.slice",
@@ -75,7 +75,7 @@ func TestClusterControlRoutes(t *testing.T) {
 		Machine: mach,
 		Log:     log,
 		Gossip:  gossip,
-		Away:    away,
+		Lend:    lendCtrl,
 	})
 
 	mux := http.NewServeMux()
@@ -88,10 +88,10 @@ func TestClusterControlRoutes(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	// 1. Node status & away/back.
-	resp, err := http.Post(srv.URL+"/v1/node/away", "application/json", nil)
+	// 1. Node status & lend/reclaim.
+	resp, err := http.Post(srv.URL+"/v1/node/lend", "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /v1/node/away: status=%v err=%v", respStatus(resp), err)
+		t.Fatalf("POST /v1/node/lend: status=%v err=%v", respStatus(resp), err)
 	}
 	_ = resp.Body.Close()
 

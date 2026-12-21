@@ -13,19 +13,19 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
-func TestAwayController_GoAwayAndComeBack(t *testing.T) {
+func TestLendController_LendAndReclaim(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	slicePath := filepath.Join(dir, "systemd", "nexus.slice")
 	reclaimedCalls := 0
 
-	ctrl := &AwayController{
+	ctrl := &LendController{
 		Config: domain.InteractiveNodeConfig{
 			TotalMemoryGiB:      128,
 			DesktopReserveGiB:   64,
 			TotalCores:          16,
 			DesktopReserveCores: 8,
-			AwayReclaimGiB:      32,
+			LendMemoryGiB:       32,
 		},
 		CgroupRoot:    filepath.Join(dir, "cgroup"),
 		DesktopCgroup: "user.slice",
@@ -36,12 +36,12 @@ func TestAwayController_GoAwayAndComeBack(t *testing.T) {
 		},
 	}
 
-	away, err := ctrl.GoAway(context.Background())
+	lent, err := ctrl.LendMemory(context.Background())
 	if err != nil {
-		t.Fatalf("GoAway: %v", err)
+		t.Fatalf("LendMemory: %v", err)
 	}
-	if away.BorrowedPreemptibleGiB != 32 || away.NexusMemoryGiB != 96 || away.NexusCores != 8 {
-		t.Fatalf("unexpected away status: %+v", away)
+	if lent.BorrowedPreemptibleGiB != 32 || lent.NexusMemoryGiB != 96 || lent.NexusCores != 8 {
+		t.Fatalf("unexpected lent status: %+v", lent)
 	}
 	reclaimRaw, err := os.ReadFile(filepath.Join(dir, "cgroup", "user.slice", "memory.reclaim"))
 	if err != nil || strings.TrimSpace(string(reclaimRaw)) != strconv.FormatInt(32<<30, 10) {
@@ -49,15 +49,15 @@ func TestAwayController_GoAwayAndComeBack(t *testing.T) {
 	}
 	sliceRaw, err := os.ReadFile(slicePath)
 	if err != nil || !strings.Contains(string(sliceRaw), "ManagedOOMMemoryPressure=kill") || !strings.Contains(string(sliceRaw), "MemorySwapMax=0") {
-		t.Fatalf("unexpected away slice unit:\n%s (%v)", string(sliceRaw), err)
+		t.Fatalf("unexpected lending slice unit:\n%s (%v)", string(sliceRaw), err)
 	}
 
-	back, err := ctrl.ComeBack(context.Background())
+	reclaimed, err := ctrl.ReclaimMemory(context.Background())
 	if err != nil {
-		t.Fatalf("ComeBack: %v", err)
+		t.Fatalf("ReclaimMemory: %v", err)
 	}
-	if reclaimedCalls != 1 || !slices.Equal(back.EvictedJobIDs, []string{"preempt-job-1"}) || back.NexusMemoryGiB != 64 || back.BorrowedPreemptibleGiB != 0 {
-		t.Fatalf("unexpected comeback status: %+v", back)
+	if reclaimedCalls != 1 || !slices.Equal(reclaimed.EvictedJobIDs, []string{"preempt-job-1"}) || reclaimed.NexusMemoryGiB != 64 || reclaimed.BorrowedPreemptibleGiB != 0 {
+		t.Fatalf("unexpected reclaim status: %+v", reclaimed)
 	}
 	restoredSlice, _ := os.ReadFile(slicePath)
 	if !strings.Contains(string(restoredSlice), "MemoryMax="+strconv.FormatInt(64<<30, 10)) {

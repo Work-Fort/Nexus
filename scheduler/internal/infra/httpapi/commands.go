@@ -132,8 +132,8 @@ func clusterStatusMarkdown(ctx context.Context, svc *service.Service) string {
 	if ns.Schedule.Ephemeral {
 		flags = append(flags, "ephemeral")
 	}
-	if ns.Away != nil && ns.Away.Mode == rootdomain.ModeAway {
-		flags = append(flags, "away")
+	if ns.Lend != nil && ns.Lend.Mode == rootdomain.ModeLending {
+		flags = append(flags, "lending memory")
 	}
 	if len(ns.Schedule.Taints) > 0 {
 		flags = append(flags, fmt.Sprintf("%d taint(s)", len(ns.Schedule.Taints)))

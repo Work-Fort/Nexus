@@ -245,7 +245,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     }
   };
 
-  const awayActive = () => node()?.away?.mode === "away";
+  const lending = () => node()?.lend?.mode === "lending";
   const cordoned = () => Boolean(node()?.schedule?.cordoned);
   const netNameByID = (id?: string) => {
     if (!id) return "default";
@@ -284,16 +284,21 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
         <Show when={node()}>
           <void-button
             class="ls-write"
-            data-action="toggle-away"
+            data-action="toggle-lend"
             size="sm"
+            title={
+              lending()
+                ? "Cancel the preemptible jobs using lent memory and restore the desktop reserve. Ordinary jobs keep running."
+                : "Lend part of the desktop memory reserve to preemptible jobs. To keep jobs off this node, use Cordon."
+            }
             disabled={readOnly() || busyAction() !== null}
             ref={listen("void-click", () =>
-              void runAction(awayActive() ? "Come back" : "Away mode", () =>
-                awayActive() ? api.nodeBack() : api.nodeAway()
+              void runAction(lending() ? "Reclaim memory" : "Lend memory", () =>
+                lending() ? api.nodeReclaim() : api.nodeLend()
               )
             )}
           >
-            {awayActive() ? "Come back" : "Go away"}
+            {lending() ? "Reclaim memory" : "Lend memory"}
           </void-button>
           <void-button
             class="ls-write"
@@ -368,9 +373,9 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                         ephemeral
                       </void-badge>
                     </Show>
-                    <Show when={awayActive()}>
-                      <void-badge color="warning" variant="outline" data-field="badge-away">
-                        away
+                    <Show when={lending()}>
+                      <void-badge color="warning" variant="outline" data-field="badge-lending">
+                        lending memory
                       </void-badge>
                     </Show>
                     <Show when={cordoned()}>
@@ -401,8 +406,8 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                     <dd>{n().schedule.ephemeral ? "transient / ephemeral" : "permanent cluster member"}</dd>
                     <dt>Scheduling</dt>
                     <dd>{n().schedule.cordoned ? (n().schedule.draining ? "cordoned · draining" : "cordoned") : "schedulable"}</dd>
-                    <dt>Workstation mode</dt>
-                    <dd>{n().away?.mode === "away" ? `away (${n().away?.borrowed_preemptible_gib ?? 0} GiB preemptible)` : "available for cluster work"}</dd>
+                    <dt>Desktop memory</dt>
+                    <dd>{lending() ? `lending (${n().lend?.borrowed_preemptible_gib ?? 0} GiB to preemptible jobs)` : "reserved for the desktop"}</dd>
                     <dt>Consensus</dt>
                     <dd class="ls-mono ls-small">
                       <Show when={consensus()?.enabled} fallback={<span class="ls-muted">single-node (Raft off)</span>}>

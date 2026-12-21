@@ -47,13 +47,13 @@ func writeJSONOrLine(cmd *cobra.Command, raw []byte, asJSON bool, formatFn func(
 func nodeCmd(c func() *api.Client) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "node",
-		Short: "Inspect and manage node governance, consensus, away mode, taints, and draining",
+		Short: "Inspect and manage node governance, consensus, memory lending, taints, and draining",
 	}
 
 	var statusJSON bool
 	status := &cobra.Command{
 		Use:   "status",
-		Short: "Show node governance, consensus, away mode, and RDMA status",
+		Short: "Show node governance, consensus, memory lending, and RDMA status",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			b, err := c().Do(cmd.Context(), http.MethodGet, "/v1/node/status", nil)
@@ -79,10 +79,10 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 						Mode           string `json:"mode"`
 						ForcedFallback bool   `json:"forced_fallback"`
 					} `json:"link"`
-					Away *struct {
+					Lend *struct {
 						Mode                   string `json:"mode"`
 						BorrowedPreemptibleGiB int    `json:"borrowed_preemptible_gib"`
-					} `json:"away"`
+					} `json:"lend"`
 				}
 				if err := json.Unmarshal(b, &snap); err != nil {
 					return strings.TrimSpace(string(b))
@@ -94,8 +94,8 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 				if snap.Link != nil && (snap.Link.Enabled || snap.Link.ForcedFallback) {
 					line += fmt.Sprintf(" link=%s", snap.Link.Mode)
 				}
-				if snap.Away != nil {
-					line += fmt.Sprintf(" mode=%s borrowed=%dGiB", snap.Away.Mode, snap.Away.BorrowedPreemptibleGiB)
+				if snap.Lend != nil {
+					line += fmt.Sprintf(" memory=%s borrowed=%dGiB", snap.Lend.Mode, snap.Lend.BorrowedPreemptibleGiB)
 				}
 				return line
 			})
@@ -103,17 +103,26 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 	}
 	status.Flags().BoolVar(&statusJSON, "json", false, "print the answer as JSON")
 
-	var awayJSON bool
-	away := &cobra.Command{
-		Use:   "away",
-		Short: "Enter away mode (reclaim desktop memory for preemptible backfill)",
-		Args:  cobra.NoArgs,
+	var lendJSON bool
+	lend := &cobra.Command{
+		Use:   "lend",
+		Short: "Lend part of the desktop memory reserve to preemptible jobs",
+		Long: `Lend part of this workstation's desktop memory reserve to preemptible jobs.
+
+The desktop's idle memory is pushed out (cgroup memory.reclaim) and the Nexus slice's
+memory cap grows by interactive.lend_memory_gib (default: half the desktop reserve).
+Only preemptible jobs may use the lent memory; "nexus node reclaim" cancels them and
+restores the reserve.
+
+This does not change whether the node takes ordinary jobs. To keep jobs off the node,
+use "nexus node cordon".`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/node/away", []byte("{}"))
+			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/node/lend", []byte("{}"))
 			if err != nil {
 				return err
 			}
-			return writeJSONOrLine(cmd, b, awayJSON, func() string {
+			return writeJSONOrLine(cmd, b, lendJSON, func() string {
 				var st struct {
 					Mode                   string `json:"mode"`
 					BorrowedPreemptibleGiB int    `json:"borrowed_preemptible_gib"`
@@ -121,23 +130,30 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 				if err := json.Unmarshal(b, &st); err != nil {
 					return strings.TrimSpace(string(b))
 				}
-				return fmt.Sprintf("away: mode=%s borrowed_preemptible=%d GiB", st.Mode, st.BorrowedPreemptibleGiB)
+				return fmt.Sprintf("lend: memory=%s borrowed_preemptible=%d GiB", st.Mode, st.BorrowedPreemptibleGiB)
 			})
 		},
 	}
-	away.Flags().BoolVar(&awayJSON, "json", false, "print the answer as JSON")
+	lend.Flags().BoolVar(&lendJSON, "json", false, "print the answer as JSON")
 
-	var backJSON bool
-	back := &cobra.Command{
-		Use:   "back",
-		Short: "Return from away mode (evict borrowed backfill and restore desktop reserve)",
-		Args:  cobra.NoArgs,
+	var reclaimJSON bool
+	reclaim := &cobra.Command{
+		Use:   "reclaim",
+		Short: "Cancel the preemptible jobs using lent memory and restore the desktop reserve",
+		Long: `Reclaim the desktop memory reserve lent with "nexus node lend".
+
+The preemptible jobs running on lent memory are cancelled and the Nexus slice's memory
+cap returns to the size it has with the full desktop reserve. Ordinary jobs keep running.
+
+This does not change whether the node takes ordinary jobs. To keep jobs off the node,
+use "nexus node cordon".`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/node/back", []byte("{}"))
+			b, err := c().Do(cmd.Context(), http.MethodPost, "/v1/node/reclaim", []byte("{}"))
 			if err != nil {
 				return err
 			}
-			return writeJSONOrLine(cmd, b, backJSON, func() string {
+			return writeJSONOrLine(cmd, b, reclaimJSON, func() string {
 				var st struct {
 					Mode          string   `json:"mode"`
 					EvictedJobIDs []string `json:"evicted_job_ids"`
@@ -145,11 +161,11 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 				if err := json.Unmarshal(b, &st); err != nil {
 					return strings.TrimSpace(string(b))
 				}
-				return fmt.Sprintf("back: mode=%s evicted=%d", st.Mode, len(st.EvictedJobIDs))
+				return fmt.Sprintf("reclaim: memory=%s evicted=%d", st.Mode, len(st.EvictedJobIDs))
 			})
 		},
 	}
-	back.Flags().BoolVar(&backJSON, "json", false, "print the answer as JSON")
+	reclaim.Flags().BoolVar(&reclaimJSON, "json", false, "print the answer as JSON")
 
 	var taintJSON bool
 	taint := &cobra.Command{
@@ -398,7 +414,7 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 	}
 	telemCmd.Flags().BoolVar(&telemJSON, "json", false, "print the answer as JSON")
 
-	root.AddCommand(status, away, back, taint,
+	root.AddCommand(status, lend, reclaim, taint,
 		cordonVerb("cordon", "Mark node unschedulable for new workloads", true),
 		cordonVerb("uncordon", "Mark node schedulable again", false),
 		drain,

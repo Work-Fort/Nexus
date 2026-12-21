@@ -22,10 +22,10 @@ func TestNodeCLICommands(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/node/status":
 			_, _ = io.WriteString(w, `{"name":"node-a","schedule":{"cordoned":false,"ephemeral":false,"taints":[]},"consensus":{"enabled":true,"leader":true,"leader_id":"node-a","term":3}}`)
-		case "/v1/node/away":
-			_, _ = io.WriteString(w, `{"mode":"away","borrowed_preemptible_gib":16}`)
-		case "/v1/node/back":
-			_, _ = io.WriteString(w, `{"mode":"present","evicted_job_ids":["j1"]}`)
+		case "/v1/node/lend":
+			_, _ = io.WriteString(w, `{"mode":"lending","borrowed_preemptible_gib":16}`)
+		case "/v1/node/reclaim":
+			_, _ = io.WriteString(w, `{"mode":"reserved","evicted_job_ids":["j1"]}`)
 		case "/v1/node/taints":
 			_, _ = io.WriteString(w, `{"name":"node-a","taints":[{"key":"maint","value":"1","effect":"NoExecute"}]}`)
 		case "/v1/node/cordon":
@@ -44,8 +44,8 @@ func TestNodeCLICommands(t *testing.T) {
 		want string
 	}{
 		{[]string{"status"}, "node node-a: cordoned=false ephemeral=false taints=0 raft_term=3 leader=true (node-a)"},
-		{[]string{"away"}, "away: mode=away borrowed_preemptible=16 GiB"},
-		{[]string{"back"}, "back: mode=present evicted=1"},
+		{[]string{"lend"}, "lend: memory=lending borrowed_preemptible=16 GiB"},
+		{[]string{"reclaim"}, "reclaim: memory=reserved evicted=1"},
 		{[]string{"taint", "maint=1:NoExecute"}, "taints updated (1 configured)"},
 		{[]string{"cordon"}, "node cordoned"},
 		{[]string{"uncordon"}, "node uncordoned"},

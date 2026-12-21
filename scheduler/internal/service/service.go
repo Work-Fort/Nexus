@@ -189,7 +189,7 @@ type Deps struct {
 	Raft     *consensus.RaftNode
 	Gossip   *consensus.ObservationalStore
 	VIP      *consensus.VIPManager
-	Away     *interactive.AwayController
+	Lend     *interactive.LendController
 	Router   *rootdomain.RuntimeRouter
 	RDMAMon  rootdomain.RDMAMonitor
 	RDMAGang *RDMAGangCoordinator

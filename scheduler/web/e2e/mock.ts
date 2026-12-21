@@ -14,7 +14,7 @@ const mimeTypes: Record<string, string> = {
 };
 
 export interface MockState {
-  away: boolean;
+  lending: boolean;
   cordoned: boolean;
   unauthorized?: boolean;
   build?: string; // the build id of the page it serves (none: the page cannot tell builds apart)
@@ -384,11 +384,11 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
           cordoned: state.cordoned,
           draining: false,
           ephemeral: false,
-          taints: state.away ? [{ key: "nexus.workfort.io/away", effect: "NoSchedule" }] : [],
+          taints: [],
         },
-        away: {
-          mode: state.away ? "away" : "available",
-          borrowed_preemptible_gib: state.away ? 32 : 0,
+        lend: {
+          mode: state.lending ? "lending" : "reserved",
+          borrowed_preemptible_gib: state.lending ? 32 : 0,
         },
         consensus: {
           enabled: true,
@@ -407,14 +407,14 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
         return;
       }
 
-      if (path === "/v1/node/away" && req.method === "POST") {
-        state.away = true;
+      if (path === "/v1/node/lend" && req.method === "POST") {
+        state.lending = true;
         res.end(JSON.stringify(buildNodeStatus()));
         return;
       }
 
-      if (path === "/v1/node/back" && req.method === "POST") {
-        state.away = false;
+      if (path === "/v1/node/reclaim" && req.method === "POST") {
+        state.lending = false;
         res.end(JSON.stringify(buildNodeStatus()));
         return;
       }
