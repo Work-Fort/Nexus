@@ -6,7 +6,9 @@ import "context"
 
 // ShmInfo is the size of the shared-memory filesystem (/dev/shm). Kata's QEMU
 // backs guest memory with files there, so a full /dev/shm faults running VMs
-// even while the host still has free RAM.
+// even while the host still has free RAM. A VM's share is what its guest
+// holds: memory the guest frees returns when Kata's reclaim_guest_freed_memory
+// is on (the shipped default), but guest page cache still counts.
 type ShmInfo struct {
 	TotalBytes     uint64
 	UsedBytes      uint64
