@@ -91,8 +91,8 @@ func (s *Service) activeClusterLinks(ctx context.Context) []domain.ClusterPair {
 			}
 		}
 	}
-	if s.cfg.Policy != nil && s.cfg.Policy.Cluster != nil {
-		return s.cfg.Policy.Cluster.Links
+	if s.policy() != nil && s.policy().Cluster != nil {
+		return s.policy().Cluster.Links
 	}
 	return nil
 }

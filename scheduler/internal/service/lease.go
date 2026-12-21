@@ -116,7 +116,7 @@ func (r *Runner) engineUp(ctx context.Context, set *domain.EngineSettings) bool 
 
 // probeHost is the host of this machine's engines: the one of the model server's address.
 func (r *Runner) probeHost() string {
-	if u, err := url.Parse(r.cfg.Policy.ServerBaseURL); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(r.policy().ServerBaseURL); err == nil && u.Hostname() != "" {
 		return u.Hostname()
 	}
 	return "127.0.0.1"
@@ -348,7 +348,7 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 	r.ledJob(job, domain.UsageWorker, -1)
 	r.log.Info("lease started", "job", job.ID, "holder", job.Spec.Lease.Holder, "resumed", resumed)
 	began := r.now()
-	set := r.cfg.Policy.Engine(job.Spec.Server.Engine)
+	set := r.policy().Engine(job.Spec.Server.Engine)
 
 	final, code, detail := domain.JobState(-1), "", ""
 	var err error
@@ -460,7 +460,7 @@ func (s *Service) workerValidate(spec *domain.JobSpec) error {
 	if spec.Server.Worker == nil || spec.ClusterJob {
 		return nil // a cluster job's workers run on the members it holds
 	}
-	set := s.cfg.Policy.Engine(spec.Server.Engine)
+	set := s.policy().Engine(spec.Server.Engine)
 	if set == nil || set.Worker == nil {
 		return nil // the engine's own check has said it
 	}

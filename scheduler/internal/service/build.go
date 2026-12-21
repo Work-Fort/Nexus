@@ -36,10 +36,10 @@ func newBuildState(cfg Config, d Deps, _ *Runner) *buildState {
 
 // buildSlots is how many builds may run at once (builds.slots); 0 without builds.
 func (r *Runner) buildSlots() int {
-	if r.cfg.Policy.Builds == nil {
+	if r.policy().Builds == nil {
 		return 0
 	}
-	if n := r.cfg.Policy.Builds.Slots; n > 0 {
+	if n := r.policy().Builds.Slots; n > 0 {
 		return n
 	}
 	return 1
@@ -171,10 +171,10 @@ func (r *Runner) buildStartup(work context.Context) {
 
 // buildProfile is the profile a build job names, nil when the configuration no longer has it.
 func (r *Runner) buildProfile(job *domain.Job) *domain.BuildProfile {
-	if r.cfg.Policy.Builds == nil || job.Spec.Build == nil {
+	if r.policy().Builds == nil || job.Spec.Build == nil {
 		return nil
 	}
-	return r.cfg.Policy.Builds.Profiles[job.Spec.Build.Profile]
+	return r.policy().Builds.Profiles[job.Spec.Build.Profile]
 }
 
 type containerStepRunner interface {

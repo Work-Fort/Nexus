@@ -79,7 +79,7 @@ type gpuStep struct {
 	sampler *gpuSampler
 }
 
-func (r *Runner) gpuOn() bool { return r.cfg.Policy != nil && r.cfg.Policy.GPUClocks }
+func (r *Runner) gpuOn() bool { return r.policy() != nil && r.policy().GPUClocks }
 
 func (r *Runner) gpuSampleEvery() time.Duration {
 	if r.cfg.GPUSample > 0 {

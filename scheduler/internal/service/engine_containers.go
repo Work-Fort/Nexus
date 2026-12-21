@@ -43,7 +43,7 @@ func (r *Runner) ownedContainers(work context.Context) ([]domain.EngineContainer
 			mine = append(mine, c)
 		}
 	}
-	owned, look := r.cfg.Policy.SplitContainers(mine)
+	owned, look := r.policy().SplitContainers(mine)
 	for _, c := range look {
 		if !r.lookalikeSeen[c.Name] {
 			if r.lookalikeSeen == nil {
@@ -74,7 +74,7 @@ func (r *Runner) containerGone(work context.Context, name string) (bool, error) 
 // stop timeout), and if it is still listed remove it by force, and check. It returns how it
 // went (StopStopped or StopForced), or a fatal engine_stop_failed that names the container.
 func (r *Runner) removeContainer(work context.Context, c domain.EngineContainer) (string, error) {
-	set := r.cfg.Policy.Engine(c.Engine)
+	set := r.policy().Engine(c.Engine)
 	how := domain.StopStopped
 	if c.Running {
 		if err := r.mach.StopContainer(work, c.Name, set.StopSeconds()); err != nil {
@@ -134,7 +134,7 @@ func (r *Runner) removeContainers(work context.Context, owner, keep string) (str
 // engineSweep removes the containers of the queue's that no job owns: those that are not
 // keep (the container of the job a new daemon takes over).
 func (r *Runner) engineSweep(work context.Context, keep string) error {
-	if len(r.cfg.Policy.EngineNames()) == 0 {
+	if len(r.policy().EngineNames()) == 0 {
 		return nil
 	}
 	_, err := r.removeContainers(work, "", keep)
@@ -144,7 +144,7 @@ func (r *Runner) engineSweep(work context.Context, keep string) error {
 // engineContainersLeft is the check before the baseline server is called verified or
 // started: a container of the queue's that exists is a fatal error.
 func (r *Runner) engineContainersLeft(work context.Context) error {
-	if len(r.cfg.Policy.EngineNames()) == 0 {
+	if len(r.policy().EngineNames()) == 0 {
 		return nil
 	}
 	owned, err := r.ownedContainers(work)
@@ -170,7 +170,7 @@ func (r *Runner) recordSweep(work context.Context, c domain.EngineContainer, how
 	if b, err := json.Marshal(list); err == nil {
 		_ = r.store.SetSetting(work, keyEngineSweeps, string(b))
 	}
-	r.notify(work, r.cfg.Policy.DefaultTopic, "removed a stray engine container "+c.Name, map[string]any{
+	r.notify(work, r.policy().DefaultTopic, "removed a stray engine container "+c.Name, map[string]any{
 		"container": c.Name, "engine": c.Engine, "job": c.Job, "how": how}, 4)
 	r.changes.bump()
 }
@@ -215,7 +215,7 @@ func (r *Runner) instance() string { return machinePartRE.ReplaceAllString(r.cfg
 // the engine label names an engine of this configuration and machine.adopt_unlabeled allows it;
 // one with no engine label either is judged by its name, as before.
 func (r *Runner) ownsLabels(c domain.EngineContainer) bool {
-	return ownsLabels(c, r.instance(), r.cfg.NoAdoptUnlabeled, r.cfg.Policy)
+	return ownsLabels(c, r.instance(), r.cfg.NoAdoptUnlabeled, r.policy())
 }
 
 func ownsLabels(c domain.EngineContainer, instance string, noAdopt bool, p *domain.Policy) bool {

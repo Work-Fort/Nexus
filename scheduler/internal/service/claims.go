@@ -67,7 +67,7 @@ func (r *Runner) mainClaimOf(j *domain.Job) float64 { return r.specClaim(&j.Spec
 
 // specClaim is what a main-lane job of spec claims (see mainClaimOf).
 func (r *Runner) specClaim(spec *domain.JobSpec) float64 {
-	m := r.cfg.Policy.Memory
+	m := r.policy().Memory
 	switch {
 	case m == nil:
 		return 0
@@ -82,10 +82,10 @@ func (r *Runner) specClaim(spec *domain.JobSpec) float64 {
 // claimWarnings: a main-lane job whose claim can never fit runs as without claims; the
 // answers to a submit and a validate say so.
 func (r *Runner) claimWarnings(spec *domain.JobSpec) []string {
-	if r.cfg.Policy.Memory == nil || spec.LaneName() != domain.LaneMain {
+	if r.policy().Memory == nil || spec.LaneName() != domain.LaneMain {
 		return nil
 	}
-	if why := r.cfg.Policy.Memory.MainClaimUnenforced(r.specClaim(spec)); why != "" {
+	if why := r.policy().Memory.MainClaimUnenforced(r.specClaim(spec)); why != "" {
 		return []string{why + ": not enforced for this job, which runs as without claims"}
 	}
 	return nil
@@ -100,7 +100,7 @@ func (r *Runner) claimsNow(ctx context.Context) (domain.MemoryClaims, []domain.W
 // claimsBut is claimsNow without the admission of job but (the job asking: its own placement
 // does not stand in its way).
 func (r *Runner) claimsBut(ctx context.Context, but string) (domain.MemoryClaims, []domain.Workspace) {
-	m := r.cfg.Policy.Memory
+	m := r.policy().Memory
 	c := domain.MemoryClaims{CapacityGiB: m.CapacityGiB, ReservedGiB: m.ReservedGiB, UsableGiB: m.Usable(),
 		ModelsPoolGiB: m.ModelsPool, BuildsPoolGiB: m.BuildsPool}
 	// the main lane: the job that runs, or a paused one that holds the server, else the
@@ -308,11 +308,11 @@ func (r *Runner) buildAdmits(ctx context.Context, job *domain.Job) bool {
 	if next != nil && next.Spec.Quiet {
 		return hold("quiet job "+next.ID, "waiting: builds held for quiet job "+next.ID+", which is next in the main lane")
 	}
-	if r.cfg.Policy.Memory != nil {
+	if r.policy().Memory != nil {
 		need := float64(job.Spec.Build.MemoryGiB)
 		c, kept := r.claimsBut(ctx, job.ID)
 		if next != nil {
-			if mn := r.mainClaimOf(next); r.cfg.Policy.Memory.MainClaimUnenforced(mn) == "" && mn > c.UsableGiB-c.BuildsGiB-need && mn > c.MainGiB {
+			if mn := r.mainClaimOf(next); r.policy().Memory.MainClaimUnenforced(mn) == "" && mn > c.UsableGiB-c.BuildsGiB-need && mn > c.MainGiB {
 				return hold("main job "+next.ID+" waits for memory", "waiting: builds held while main job "+next.ID+" needs the memory")
 			}
 		}
@@ -372,14 +372,14 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 			return true
 		}
 	}
-	if r.cfg.Policy.Memory != nil && j.Spec.LaneName() == domain.LaneMain {
+	if r.policy().Memory != nil && j.Spec.LaneName() == domain.LaneMain {
 		need := r.mainClaimOf(j)
 		c, kept := r.claimsBut(ctx, j.ID)
 		// the main lane is free when its next job is chosen: what it claims replaces the
 		// baseline's (or the claim of the job that held it)
 		free := c.UsableGiB - c.BuildsGiB - c.KeptGiB
 		short := need - free
-		if r.cfg.Policy.Memory.MainClaimUnenforced(need) != "" {
+		if r.policy().Memory.MainClaimUnenforced(need) != "" {
 			short = 0 // a claim that can never fit does not hold the lane forever (it runs as without claims)
 		}
 		if short > 0 {
@@ -441,7 +441,7 @@ func (r *Runner) annotateHold(jobs ...*domain.Job) {
 
 // memoryClaims is the memory block's view for the queue's answer (nil without one).
 func (r *Runner) memoryClaims(ctx context.Context) *domain.MemoryClaims {
-	if r.cfg.Policy.Memory == nil {
+	if r.policy().Memory == nil {
 		return nil
 	}
 	c, _ := r.claimsNow(ctx)

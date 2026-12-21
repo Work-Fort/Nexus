@@ -58,7 +58,7 @@ type resourceSet struct {
 }
 
 func newResourceSet(r *Runner) *resourceSet {
-	p := r.cfg.Policy
+	p := r.policy()
 	if p == nil || len(p.Resources) == 0 {
 		return nil
 	}
@@ -383,7 +383,7 @@ func (r *Runner) newJobWaits(ctx, work context.Context, job *domain.Job, why str
 
 // stepNames returns the resources step i needs.
 func (w *jobWaits) stepNames(i int) []string {
-	return w.r.cfg.Policy.StepResources(w.job.Spec.Steps[i].Tool)
+	return w.r.policy().StepResources(w.job.Spec.Steps[i].Tool)
 }
 
 // begin starts the waits for the next unfinished step that needs a resource, at the job's
@@ -692,7 +692,7 @@ func (rs *resourceSet) wanted(work context.Context, name string) bool {
 			continue
 		}
 		done := func(i int) bool { return i < len(j.Run.Steps) && j.Run.Steps[i].Final() }
-		for _, n := range r.cfg.Policy.JobResources(&j.Spec, done) {
+		for _, n := range r.policy().JobResources(&j.Spec, done) {
 			if n == name {
 				return true
 			}
@@ -768,8 +768,8 @@ func (rs *resourceSet) status(ctx context.Context) []domain.ResourceStatus {
 		}
 	}
 	tools := map[string][]string{}
-	for _, t := range sortedToolNames(rs.r.cfg.Policy) {
-		for _, n := range rs.r.cfg.Policy.StepResources(t) {
+	for _, t := range sortedToolNames(rs.r.policy()) {
+		for _, n := range rs.r.policy().StepResources(t) {
 			tools[n] = append(tools[n], t)
 		}
 	}

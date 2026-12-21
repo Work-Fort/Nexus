@@ -364,7 +364,7 @@ func (s *Service) EngineLog(ctx context.Context, jobID string, tail int) (*Engin
 		return nil, domain.ErrEngineNotRunning
 	}
 	container := ""
-	if set := s.cfg.Policy.Engine(job.Spec.Server.Engine); set != nil {
+	if set := s.policy().Engine(job.Spec.Server.Engine); set != nil {
 		container = set.ContainerName(jobID)
 	}
 	maxB := s.cfg.Outputs.maxBytes()

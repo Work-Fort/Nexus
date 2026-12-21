@@ -233,11 +233,11 @@ func (s *Service) HostTelemetry(_ context.Context) HostTelemetry {
 	if s.cfg.ResultsRoot != "" {
 		extraPaths = append(extraPaths, struct{ name, path string }{"results_root", s.cfg.ResultsRoot})
 	}
-	if s.cfg.Policy != nil {
-		if s.cfg.Policy.Builds != nil && s.cfg.Policy.Builds.WorkspaceRoot != "" {
-			extraPaths = append(extraPaths, struct{ name, path string }{"workspace_root", s.cfg.Policy.Builds.WorkspaceRoot})
+	if s.policy() != nil {
+		if s.policy().Builds != nil && s.policy().Builds.WorkspaceRoot != "" {
+			extraPaths = append(extraPaths, struct{ name, path string }{"workspace_root", s.policy().Builds.WorkspaceRoot})
 		}
-		for _, v := range s.cfg.Policy.Disk.Volumes {
+		for _, v := range s.policy().Disk.Volumes {
 			if v.Path != "" {
 				extraPaths = append(extraPaths, struct{ name, path string }{v.Name, v.Path})
 			}

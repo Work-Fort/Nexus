@@ -236,7 +236,7 @@ func (s *Service) liveWorkerLog(ctx context.Context, job *domain.Job) (string, e
 	if err != nil {
 		return "", err
 	}
-	set := s.cfg.Policy.Engine(job.Spec.Server.Engine)
+	set := s.policy().Engine(job.Spec.Server.Engine)
 	if ms.EngineJob != job.ID || ms.EngineUnit == "" || set == nil {
 		return "", domain.ErrNotFound
 	}

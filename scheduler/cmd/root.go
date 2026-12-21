@@ -282,6 +282,30 @@ func (c *CLI) DaemonStopCmd() *cobra.Command {
 	return stopCmd
 }
 
+// DaemonReloadCmd is "nexus daemon reload": it asks the running daemon to re-read its config file
+// and apply engines, tools and peers.accept_workers_from without a restart.
+func (c *CLI) DaemonReloadCmd() *cobra.Command {
+	reloadCmd := &cobra.Command{Use: "reload", Short: "Re-read the config file and apply engines, tools and peers.accept_workers_from live; running jobs are not touched", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var res struct {
+				Engines                int      `json:"engines"`
+				Tools                  int      `json:"tools"`
+				AcceptWorkersFrom      int      `json:"accept_workers_from"`
+				RestartRequiredChanges []string `json:"restart_required_changes"`
+			}
+			if err := apiclient.New(c.base()).JSON(cmd.Context(), http.MethodPost, "/v1/admin/reload", nil, &res); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "config reloaded: %d engines, %d tools, %d accept_workers_from entries\n", res.Engines, res.Tools, res.AcceptWorkersFrom)
+			for _, w := range res.RestartRequiredChanges {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "warning: "+w)
+			}
+			return nil
+		}}
+	c.clientCmd(reloadCmd)
+	return reloadCmd
+}
+
 // DaemonRestartCmd is "nexus daemon restart": it asks the running daemon to reload in place.
 func (c *CLI) DaemonRestartCmd() *cobra.Command {
 	var withJob bool
@@ -324,10 +348,15 @@ type DaemonOptions = daemon.Options
 
 // RunDaemon runs the scheduler until ctx ends or it is asked to stop (nexus daemon stop): then
 // it returns nil.
-func (c *CLI) RunDaemon(ctx context.Context) error { return daemon.Run(ctx, c.cfg, c.version) }
+func (c *CLI) RunDaemon(ctx context.Context) error {
+	return daemon.RunWithOptions(ctx, c.cfg, c.version, DaemonOptions{ConfigPath: c.ConfigPath()})
+}
 
 // RunDaemonWithOptions runs the scheduler with additional HTTP routes and MCP tools on its listener.
 func (c *CLI) RunDaemonWithOptions(ctx context.Context, opts DaemonOptions) error {
+	if opts.ConfigPath == "" {
+		opts.ConfigPath = c.ConfigPath()
+	}
 	return daemon.RunWithOptions(ctx, c.cfg, c.version, opts)
 }
 

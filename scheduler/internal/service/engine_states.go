@@ -30,7 +30,7 @@ type EngineStateList struct {
 
 func (s *Service) viewEngineState(st *domain.EngineState, pending map[string]int) EngineStateView {
 	v := EngineStateView{EngineState: *st, PendingJobs: pending[st.Name]}
-	if set := s.cfg.Policy.Engine(st.Server.Engine); set != nil {
+	if set := s.policy().Engine(st.Server.Engine); set != nil {
 		v.EngineConfigured, v.Image = true, domain.EngineImageRef(set, st.Server)
 	}
 	return v
@@ -95,7 +95,7 @@ func (s *Service) SetEngineState(ctx context.Context, name string, raw []byte) (
 	if !domain.ValidEngineStateName(name) {
 		return nil, &domain.ValidationError{What: "engine state", Problems: []string{"name: letters, digits, dot, dash and underscore, at most 48"}}
 	}
-	desc, server, err := domain.ParseEngineStateDoc(raw, s.cfg.Policy)
+	desc, server, err := domain.ParseEngineStateDoc(raw, s.policy())
 	if err != nil {
 		return nil, err
 	}
@@ -128,8 +128,8 @@ func (s *Service) RemoveEngineState(ctx context.Context, name string) error {
 // configuration, the directories on the machine and the image in the machine's store.
 // A machine that cannot be asked is a problem too, in words.
 func (s *Service) checkEngineServer(ctx context.Context, spec domain.ServerSpec) []string {
-	problems := domain.CheckEngineServer(spec, s.cfg.Policy)
-	set := s.cfg.Policy.Engine(spec.Engine)
+	problems := domain.CheckEngineServer(spec, s.policy())
+	set := s.policy().Engine(spec.Engine)
 	if len(problems) > 0 || set == nil {
 		return problems
 	}
@@ -251,7 +251,7 @@ func (s *Service) ResolveEngineState(ctx context.Context, name string, overrides
 		return nil, err
 	}
 	out.Overrides = ov
-	spec, problems := domain.ParseServerBlock(resolved, s.cfg.Policy)
+	spec, problems := domain.ParseServerBlock(resolved, s.policy())
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		out.Problems = problems

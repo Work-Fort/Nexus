@@ -250,7 +250,7 @@ func (r *Runner) holdDrain(work context.Context, j *domain.Job) {
 // holdRequest asks one member for its hold.
 func (r *Runner) holdRequest(ctx context.Context, j *domain.Job, member string) (domain.LeaseStatus, string, error) {
 	var link *domain.WorkerLink
-	if set := r.cfg.Policy.Engine(j.Spec.Server.Engine); set != nil && set.Worker != nil && j.Spec.Server.Worker != nil {
+	if set := r.policy().Engine(j.Spec.Server.Engine); set != nil && set.Worker != nil && j.Spec.Server.Worker != nil {
 		link = set.Worker
 	}
 	ttlS := int(r.cfg.Workers.ttl() / time.Second)

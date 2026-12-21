@@ -37,7 +37,7 @@ func (s *Service) claimsView(ctx context.Context, spec *domain.JobSpec) *domain.
 		v.Held = holdWords(hold)
 	}
 	var kept []domain.Workspace
-	if r.cfg.Policy.Memory != nil {
+	if r.policy().Memory != nil {
 		c, k := r.claimsNow(ctx)
 		kept = k
 		models, builds := c.ModelsRoom(), c.BuildsRoom()
@@ -121,7 +121,7 @@ func (r *Runner) jobClaim(spec *domain.JobSpec) *domain.JobClaim {
 	switch {
 	case spec.IsBuild():
 		c.Pool = "builds"
-		if r.cfg.Policy.Memory != nil {
+		if r.policy().Memory != nil {
 			c.GiB = float64(spec.Build.MemoryGiB)
 		}
 	case c.Lane == domain.LaneMain:

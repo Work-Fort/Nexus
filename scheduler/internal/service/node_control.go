@@ -434,8 +434,8 @@ func (s *Service) isPreemptibleJob(j *domain.Job) bool {
 	if j == nil {
 		return false
 	}
-	if j.Spec.Build != nil && s.cfg.Policy != nil && s.cfg.Policy.Builds != nil {
-		if prof := s.cfg.Policy.Builds.Profiles[j.Spec.Build.Profile]; prof != nil && prof.Preemptible {
+	if j.Spec.Build != nil && s.policy() != nil && s.policy().Builds != nil {
+		if prof := s.policy().Builds.Profiles[j.Spec.Build.Profile]; prof != nil && prof.Preemptible {
 			return true
 		}
 	}

@@ -402,6 +402,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r.resv = &reserver{store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, wake: r.wake}
 	r.disk = &diskWatch{set: cfg.Policy.Disk, rd: d.Machine, store: d.Store, note: d.Notifier, rec: r.rec, topic: cfg.Policy.DefaultTopic, clock: cfg.Now, log: d.Log, changes: changes}
 	r.tier = newTierer(cfg, d, r.disk, changes)
+	r.tier.live = r.pol
 	peerRT := d.PeerTransport
 	if peerRT == nil {
 		peerRT = http.DefaultTransport
@@ -514,7 +515,7 @@ type RenderWorker struct {
 
 // renderEngine describes what a job on an engine runs.
 func (s *Service) renderEngine(spec domain.ServerSpec, jobID string) (*RenderResult, error) {
-	set := s.cfg.Policy.Engine(spec.Engine)
+	set := s.policy().Engine(spec.Engine)
 	if set == nil {
 		return nil, &domain.ValidationError{Problems: []string{"engine " + spec.Engine + " is not configured"}}
 	}
@@ -633,8 +634,8 @@ func (s *Service) parse(ctx context.Context, raw []byte) (*domain.JobSpec, error
 
 // parseAny is parse without the caller's job_scope.
 func (s *Service) parseAny(ctx context.Context, raw []byte) (*domain.JobSpec, error) {
-	if cl := s.cfg.Policy.Cluster; cl.CanLeadHead() {
-		spec, err := domain.ParsePlaced(raw, s.cfg.Policy, cl.PlaceBuilds)
+	if cl := s.policy().Cluster; cl.CanLeadHead() {
+		spec, err := domain.ParsePlaced(raw, s.policy(), cl.PlaceBuilds)
 		if err != nil {
 			return nil, err
 		}
@@ -655,7 +656,7 @@ func (s *Service) parseHere(ctx context.Context, raw []byte) (*domain.JobSpec, e
 	if err != nil {
 		return nil, err
 	}
-	spec, err := domain.ParseJob(raw, s.cfg.Policy)
+	spec, err := domain.ParseJob(raw, s.policy())
 	if err != nil {
 		return nil, err
 	}
@@ -1123,7 +1124,7 @@ func (s *Service) readQueue(ctx context.Context) (*domain.QueueState, error) {
 	// stay on a page until the next change.
 	seq := s.changes.Seq()
 	q := s.runner.snapshot()
-	q.BackgroundSlots = s.cfg.Policy.BackgroundSlots
+	q.BackgroundSlots = s.policy().BackgroundSlots
 	if bgCounts, err := s.store.CountJobsIn(ctx, domain.LaneBackground); err == nil {
 		q.BackgroundPending = bgCounts[domain.JobPending]
 	}
@@ -1187,7 +1188,7 @@ func (s *Service) readQueue(ctx context.Context) (*domain.QueueState, error) {
 	}
 	q.StoppedCompanions = ms.StoppedCompanions
 	q.ServerStopped = ms.ServerStopped
-	q.Engines = s.cfg.Policy.EngineNames()
+	q.Engines = s.policy().EngineNames()
 	q.Engine = s.engineStatus(ctx, ms)
 	if q.CurrentJob != "" {
 		if j, err := s.store.GetJob(ctx, q.CurrentJob); err == nil {
@@ -1319,7 +1320,7 @@ func (s *Service) knownBaseline(ctx context.Context) string {
 
 // Describe returns the job format: fields, allowlisted tools, server rules, guard defaults.
 func (s *Service) Describe(ctx context.Context) domain.JobFormat {
-	f := domain.DescribeFormat(s.cfg.Policy)
+	f := domain.DescribeFormat(s.policy())
 	if states, _, err := s.store.ListEngineStates(ctx, 500, 0); err == nil {
 		for _, st := range states {
 			f.EngineStates = append(f.EngineStates, domain.EngineStateInfo{Name: st.Name, Description: st.Description, Engine: st.Server.Engine, ImageTag: st.Server.ImageTag})

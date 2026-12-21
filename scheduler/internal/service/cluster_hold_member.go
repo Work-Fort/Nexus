@@ -51,7 +51,7 @@ func isHold(j *domain.Job) bool { return j != nil && j.Spec.Lease != nil && j.Sp
 // clusterHoldOf returns the hold that holds this machine now: one that runs, else the oldest that
 // waits and is still renewed; nil for none (and always without a cluster block).
 func (r *Runner) clusterHoldOf(ctx context.Context) *domain.Job {
-	if r.cfg.Policy.Cluster == nil {
+	if r.policy().Cluster == nil {
 		return nil
 	}
 	var hold *domain.Job
@@ -109,7 +109,7 @@ func (r *Runner) drainWaits(ctx context.Context, hold *domain.Job) []string {
 // holdBlocks reports whether a job of this machine waits for a cluster hold, and says so in its
 // hold text. A hold itself, and a lease of an ordinary two-machine job, are not held back.
 func (r *Runner) holdBlocks(ctx context.Context, j *domain.Job) bool {
-	if r.cfg.Policy.Cluster == nil || j == nil || j.Spec.Lease != nil {
+	if r.policy().Cluster == nil || j == nil || j.Spec.Lease != nil {
 		return false
 	}
 	hold := r.clusterHoldOf(ctx)
@@ -125,11 +125,11 @@ func (r *Runner) holdBlocks(ctx context.Context, j *domain.Job) bool {
 // eviction is enabled by the hold or cluster policy, running non-pinned workloads are shunted
 // to eligible peer nodes once per hold.
 func (s *Service) preemptFor(ctx context.Context, hold *domain.Job) {
-	if hold.Spec.Lease.EvictContainers || (s.cfg.Policy != nil && s.cfg.Policy.Cluster != nil && s.cfg.Policy.Cluster.EvictContainers) {
+	if hold.Spec.Lease.EvictContainers || (s.policy() != nil && s.policy().Cluster != nil && s.policy().Cluster.EvictContainers) {
 		s.evictContainersForHold(ctx, hold)
 	}
 	r := s.runner
-	if !hold.Spec.Lease.PreemptBuilds || r.bl == nil || s.cfg.Policy.Builds == nil {
+	if !hold.Spec.Lease.PreemptBuilds || r.bl == nil || s.policy().Builds == nil {
 		return
 	}
 	for _, run := range r.bl.snapshot() {
@@ -137,7 +137,7 @@ func (s *Service) preemptFor(ctx context.Context, hold *domain.Job) {
 		if err != nil || j.Spec.Build == nil {
 			continue
 		}
-		p := s.cfg.Policy.Builds.Profiles[j.Spec.Build.Profile]
+		p := s.policy().Builds.Profiles[j.Spec.Build.Profile]
 		if p == nil || !p.Preemptible {
 			continue
 		}

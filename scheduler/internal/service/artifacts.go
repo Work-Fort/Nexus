@@ -16,7 +16,7 @@ import (
 
 // ArtifactsEnabled reports whether the artifact endpoints answer.
 func (s *Service) ArtifactsEnabled() bool {
-	b := s.cfg.Policy.Builds
+	b := s.policy().Builds
 	_, ok := s.outputs.(domain.ArtifactReader)
 	return b != nil && b.ServeArtifacts && ok
 }
@@ -99,7 +99,7 @@ func (s *Service) OpenArtifact(ctx context.Context, id, name string) (io.ReadClo
 // builds.retention_days ago, then the oldest while all of them are over max_artifacts_gib. The
 // record of what was kept stays, marked removed.
 func (r *Runner) sweepArtifacts(ctx context.Context) {
-	set := r.cfg.Policy.Builds
+	set := r.policy().Builds
 	rm, ok := r.artifacts.(domain.ArtifactReader)
 	if set == nil || !ok {
 		return

@@ -73,7 +73,7 @@ func (s *Service) AdmitPlacement(ctx context.Context, req domain.AdmitRequest) (
 	if err := s.requireAllJobs(ctx, "place jobs as a cluster head"); err != nil {
 		return nil, err
 	}
-	if s.cfg.Policy.Cluster == nil {
+	if s.policy().Cluster == nil {
 		return nil, &domain.ValidationError{Problems: []string{"cluster: this machine is not in a cluster (it has no cluster block)"}}
 	}
 	if !domain.ValidID(req.HeadJob) || req.Head == "" || len(req.Head) > 63 {

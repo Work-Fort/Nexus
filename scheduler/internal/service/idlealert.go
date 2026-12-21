@@ -42,7 +42,7 @@ func (r *Runner) idleWatch(ctx context.Context) {
 			// the interval the alert was posted for has ended
 			if domain.ClassOf(cur.Kind) == domain.UsageBusy {
 				idle := time.UnixMilli(cur.StartMS).Sub(time.UnixMilli(postedAt)).Round(time.Minute)
-				r.notify(work, r.cfg.Policy.DefaultTopic, "main lane busy again", map[string]any{
+				r.notify(work, r.policy().DefaultTopic, "main lane busy again", map[string]any{
 					"machine": r.cfg.MachineName, "idle_minutes": int(idle.Minutes()), "job": cur.JobID, "owner": cur.Owner}, 3)
 			}
 			posted = 0
@@ -54,7 +54,7 @@ func (r *Runner) idleWatch(ctx context.Context) {
 			continue
 		}
 		minutes := int(r.now().Sub(time.UnixMilli(cur.StartMS)).Minutes())
-		r.notify(work, r.cfg.Policy.DefaultTopic, "main lane idle", map[string]any{
+		r.notify(work, r.policy().DefaultTopic, "main lane idle", map[string]any{
 			"machine": r.cfg.MachineName, "idle_minutes": minutes,
 			"since": time.UnixMilli(cur.StartMS).UTC().Format(time.RFC3339),
 			"note":  fmt.Sprintf("nothing has run on the main lane for %d minutes", minutes)}, 3)
