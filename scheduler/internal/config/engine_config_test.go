@@ -68,6 +68,9 @@ func TestEngineValidation(t *testing.T) {
 		"health timeout 0":         {"    image_name", "    health_timeout_min: 0\n    image_name", "health_timeout_min"},
 		"health timeout 121":       {"    image_name", "    health_timeout_min: 121\n    image_name", "1 to 120"},
 		"a range of one number":    {"    image_name", "    flag_ranges: {\"--parallel\": [1]}\n    image_name", "takes [low, high]"},
+		"rpc without peers":        {`["--model", "--ctx-size"]`, `["--model", "--rpc"]`, "may never be allowed"},
+		"a bad rpc peer":           {"    image_name", "    allowed_rpc_peers: [\"192.0.2.2\"]\n    image_name", "allowed_rpc_peers"},
+		"a duplicate rpc peer":     {"    image_name", "    allowed_rpc_peers: [\"192.0.2.2:50052\", \"192.0.2.2:50052\"]\n    image_name", "listed twice"},
 		"a range for an unallowed": {"    image_name", "    flag_ranges: {\"--vocoder\": [1, 2]}\n    image_name", "flag_ranges"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -192,6 +195,21 @@ func TestHostNetworkAndTCPHealthConfig(t *testing.T) {
 		}
 		if err := e.Settings().Validate(); err != nil {
 			t.Fatalf("Settings.Validate(%s): %v", raw, err)
+		}
+	}
+}
+
+func TestEngineAllowedRPCPeersAccepted(t *testing.T) {
+	c := load(t, strings.Replace(engineDoc, "    image_name", "    allowed_rpc_peers: [\"192.0.2.2:50052\", \"[::1]:50052\"]\n    image_name", 1))
+	cfg := yieldCfg(nil, 3)
+	cfg.Machine.Service = "gufo.service"
+	cfg.Engines = c.Engines
+	if err := cfg.Validate("config.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range c.Engines {
+		if got := e.Settings().AllowedRPCPeers; len(got) != 2 {
+			t.Errorf("settings peers: %v", got)
 		}
 	}
 }

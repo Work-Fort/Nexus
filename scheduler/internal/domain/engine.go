@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"path"
 	"regexp"
 	"sort"
@@ -80,6 +81,9 @@ type EngineSettings struct {
 	// FlagRanges: for a flag of AllowedFlags, the inclusive range [low, high] of its integer
 	// value. A flag with a range takes an integer in it and nothing else.
 	FlagRanges map[string][2]int
+	// AllowedRPCPeers: the host:port endpoints a job may name in --rpc (a comma separated
+	// subset). Empty keeps --rpc forbidden. Not for an engine with a worker part or role worker.
+	AllowedRPCPeers []string
 	// AllowedEnv: for params "env", the variables a job may set and the rule for each
 	// value. ForbiddenEnvNames are refused whatever the rules say (a trailing * makes an
 	// entry a prefix). EnvPathVars are variables whose value is a path relative to the job's
@@ -215,6 +219,29 @@ var forbiddenEngineFlags = []string{
 	"--rpc", "--dump-kv-cache", "--offline",
 }
 
+// rpcFlag is the flag whose value is a list of RPC peers; a job may set it only on an engine
+// with AllowedRPCPeers.
+const rpcFlag = "--rpc"
+
+// ValidRPCPeer reports whether s is a trimmed host:port (port 1 to 65535) with a host free
+// of whitespace, commas and control characters.
+func ValidRPCPeer(s string) bool {
+	if s == "" || s != strings.TrimSpace(s) || len(s) > 200 {
+		return false
+	}
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x21 || r == 0x7f || r == ',' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && intRE.MatchString(port) && n >= 1 && n <= 65535
+}
+
 // ForbiddenEngineFlag reports whether a flag is one no job may set (see forbiddenEngineFlags);
 // every Hugging Face flag (--hf-*, -hf*) is among them.
 func ForbiddenEngineFlag(name string) bool {
@@ -296,6 +323,21 @@ func (e *EngineSettings) Validate() error {
 	case e.Worker != nil && e.IsWorker():
 		return fmt.Errorf("worker: an engine with role worker has no worker of its own")
 	}
+	if len(e.AllowedRPCPeers) > 0 {
+		if e.Worker != nil || e.IsWorker() {
+			return fmt.Errorf("allowed_rpc_peers: not for an engine with a worker part or role worker (the worker block sets --rpc)")
+		}
+		seen := map[string]bool{}
+		for _, peer := range e.AllowedRPCPeers {
+			if !ValidRPCPeer(peer) {
+				return fmt.Errorf("allowed_rpc_peers: %q is not a host:port (port 1 to 65535)", peer)
+			}
+			if seen[peer] {
+				return fmt.Errorf("allowed_rpc_peers: %q is listed twice", peer)
+			}
+			seen[peer] = true
+		}
+	}
 	if e.Worker != nil {
 		if err := e.Worker.Validate(); err != nil {
 			return err
@@ -328,12 +370,17 @@ func (e *EngineSettings) Validate() error {
 		if !ValidEngineFlagName(f) {
 			return fmt.Errorf("allowed_flags: %q is not a flag", f)
 		}
+		if f == rpcFlag && len(e.AllowedRPCPeers) > 0 {
+			continue
+		}
 		if ForbiddenEngineFlag(f) {
 			return fmt.Errorf("allowed_flags: %q may never be allowed (the daemon fixes it, or it names a file or a download)", f)
 		}
 	}
 	for f, r := range e.FlagRanges {
 		switch {
+		case f == rpcFlag:
+			return fmt.Errorf("flag_ranges: %q is not an integer flag", f)
 		case !contains(e.AllowedFlags, f):
 			return fmt.Errorf("flag_ranges: %q is not in allowed_flags", f)
 		case contains(e.ModelFlags, f):
@@ -343,6 +390,9 @@ func (e *EngineSettings) Validate() error {
 		}
 	}
 	for _, f := range e.ModelFlags {
+		if f == rpcFlag {
+			return fmt.Errorf("model_flags: %q is not a model flag", f)
+		}
 		if !contains(e.AllowedFlags, f) {
 			return fmt.Errorf("model_flags: %q is not in allowed_flags", f)
 		}
@@ -691,6 +741,9 @@ func engineKeysPlain(set *EngineSettings) string {
 
 // parseEngineFlag checks one flag of an engine block; the problem is "" when it is fine.
 func parseEngineFlag(name string, raw json.RawMessage, set *EngineSettings) (FlagEdit, string) {
+	if name == rpcFlag && set != nil && len(set.AllowedRPCPeers) > 0 {
+		return parseRPCFlag(raw, set)
+	}
 	switch {
 	case !ValidEngineFlagName(name):
 		return FlagEdit{}, "server.flags: bad flag name (a dash or two and letters, digits and '-')"
@@ -724,4 +777,27 @@ func parseEngineFlag(name string, raw json.RawMessage, set *EngineSettings) (Fla
 		}
 	}
 	return edit, ""
+}
+
+// parseRPCFlag checks --rpc on an engine with AllowedRPCPeers: a comma separated list of
+// distinct endpoints, each one of them.
+func parseRPCFlag(raw json.RawMessage, set *EngineSettings) (FlagEdit, string) {
+	allowed := "allowed_rpc_peers: " + strings.Join(set.AllowedRPCPeers, ", ")
+	var v string
+	if json.Unmarshal(raw, &v) != nil || v == "" || len(v) > 1000 || strings.ContainsAny(v, " \t\r\n\x00") {
+		return FlagEdit{}, "server.flags: --rpc takes a comma separated list of endpoints without spaces (" + allowed + ")"
+	}
+	seen := map[string]bool{}
+	for _, ep := range strings.Split(v, ",") {
+		switch {
+		case ep == "":
+			return FlagEdit{}, "server.flags: --rpc has an empty endpoint"
+		case seen[ep]:
+			return FlagEdit{}, "server.flags: --rpc lists " + ep + " twice"
+		case !contains(set.AllowedRPCPeers, ep):
+			return FlagEdit{}, "server.flags: --rpc endpoint " + ep + " is not in " + allowed
+		}
+		seen[ep] = true
+	}
+	return FlagEdit{Value: v}, ""
 }
