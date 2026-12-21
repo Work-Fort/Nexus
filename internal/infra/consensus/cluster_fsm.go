@@ -8,16 +8,22 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-// ClusterNodeRecord holds replicated cluster membership and scheduling state for one node.
+// ClusterNodeRecord holds replicated cluster membership and scheduling state for one node. Its
+// addressing fields (RaftID, Addr, FallbackAddrs, Zone, Role) form the cluster directory, which
+// drives the Raft transport and the peer endpoint pools on every member.
 type ClusterNodeRecord struct {
-	ID        string            `json:"id"`
-	RaftID    uint64            `json:"raft_id,omitempty"`
-	Addr      string            `json:"addr,omitempty"`
+	ID            string   `json:"id"`
+	RaftID        uint64   `json:"raft_id,omitempty"`
+	Addr          string   `json:"addr,omitempty"`
+	FallbackAddrs []string `json:"fallback_addrs,omitempty"`
+	// Zone is the site the node sits in. Only recorded for now; zones get their meaning later.
+	Zone      string            `json:"zone,omitempty"`
 	Role      NodeRole          `json:"role"`
 	Ephemeral bool              `json:"ephemeral,omitempty"`
 	Labels    map[string]string `json:"labels,omitempty"`
@@ -90,6 +96,8 @@ type raftSnapshotData struct {
 	ClusterStateSnapshot
 	APIKeys         []ClusterAPIKeyRecord   `json:"api_keys,omitempty"`
 	PolicyRevisions []ClusterPolicyRevision `json:"policy_revisions,omitempty"`
+	// RaftIDCounter is the highest Raft ID ever handed out. IDs are never reused.
+	RaftIDCounter uint64 `json:"raft_id_counter,omitempty"`
 }
 
 // ClusterNetworkRecord holds replicated cluster-wide virtual network/VPC definitions and policies.
@@ -123,6 +131,10 @@ type ClusterFSM struct {
 	db     *sql.DB
 	ownsDB bool
 
+	// nodesDirty is set when an applied command or a restore changed the directory.
+	nodesDirty atomic.Bool
+	results    resultLog
+
 	observerMu     sync.RWMutex
 	policyObserver PolicyObserver
 }
@@ -132,6 +144,8 @@ CREATE TABLE IF NOT EXISTS cluster_nodes (
 	id          TEXT PRIMARY KEY,
 	raft_id     INTEGER NOT NULL DEFAULT 0,
 	addr        TEXT NOT NULL DEFAULT '',
+	fallback_json TEXT NOT NULL DEFAULT '[]',
+	zone        TEXT NOT NULL DEFAULT '',
 	role        TEXT NOT NULL DEFAULT 'voter',
 	ephemeral   INTEGER NOT NULL DEFAULT 0,
 	labels_json TEXT NOT NULL DEFAULT '{}',
@@ -221,7 +235,7 @@ func NewClusterFSM(db *sql.DB) (*ClusterFSM, error) {
 		db = opened
 		owns = true
 	}
-	if _, err := db.Exec(clusterFSMSchema); err != nil {
+	if err := initClusterFSMSchema(db); err != nil {
 		if owns {
 			_ = db.Close()
 		}
@@ -267,6 +281,14 @@ func (f *ClusterFSM) Apply(cmdBytes []byte) error {
 	if err := json.Unmarshal(cmdBytes, &cmd); err != nil {
 		return err
 	}
+	err := f.apply(cmd)
+	if cmd.RequestID != "" {
+		f.results.record(cmd.RequestID, err)
+	}
+	return err
+}
+
+func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 	if cmd.Op == OpSetPolicy {
 		rev, err := f.applySetPolicy(cmd.Payload)
 		if err != nil {
@@ -359,38 +381,17 @@ func (f *ClusterFSM) Apply(cmdBytes []byte) error {
 		if rec.ID == "" {
 			rec.ID = cmd.NodeID
 		}
-		if rec.Role == "" {
-			rec.Role = RoleVoter
+		return f.upsertNodeLocked(rec, ts)
+
+	case OpRegisterNode:
+		var p RegisterNodePayload
+		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
+			return fmt.Errorf("decode register node payload: %w", err)
 		}
-		labelsJSON := "{}"
-		if len(rec.Labels) > 0 {
-			if b, err := json.Marshal(rec.Labels); err == nil {
-				labelsJSON = string(b)
-			}
+		if p.Node.ID == "" {
+			p.Node.ID = cmd.NodeID
 		}
-		taintsJSON := "[]"
-		if len(rec.Taints) > 0 {
-			if b, err := json.Marshal(rec.Taints); err == nil {
-				taintsJSON = string(b)
-			}
-		}
-		_, err := f.db.Exec(
-			`INSERT INTO cluster_nodes(id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(id) DO UPDATE SET
-			   raft_id=excluded.raft_id,
-			   addr=excluded.addr,
-			   role=excluded.role,
-			   ephemeral=excluded.ephemeral,
-			   labels_json=excluded.labels_json,
-			   taints_json=excluded.taints_json,
-			   cordoned=excluded.cordoned,
-			   draining=excluded.draining,
-			   updated_at=excluded.updated_at`,
-			rec.ID, rec.RaftID, rec.Addr, string(rec.Role), boolInt(rec.Ephemeral),
-			labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), ts,
-		)
-		return err
+		return f.registerNodeLocked(p, ts)
 
 	case OpDeleteNode:
 		id := cmd.NodeID
@@ -398,6 +399,7 @@ func (f *ClusterFSM) Apply(cmdBytes []byte) error {
 			id = cmd.Key
 		}
 		_, err := f.db.Exec("DELETE FROM cluster_nodes WHERE id = ?", id)
+		f.nodesDirty.Store(true)
 		return err
 
 	case OpUpsertVM:
@@ -575,10 +577,15 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	counter, err := f.raftIDCounterLocked()
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(raftSnapshotData{
 		ClusterStateSnapshot: snap,
 		APIKeys:              keys,
 		PolicyRevisions:      policies,
+		RaftIDCounter:        counter,
 	})
 }
 
@@ -647,7 +654,8 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys", "cluster_policy_revisions"} {
+	defer f.nodesDirty.Store(true)
+	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys", "cluster_policy_revisions", "cluster_meta"} {
 		if _, err := tx.Exec("DELETE FROM " + tbl); err != nil {
 			return err
 		}
@@ -665,11 +673,16 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 			taintsJSON = string(b)
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO cluster_nodes(id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			rec.ID, rec.RaftID, rec.Addr, string(rec.Role), boolInt(rec.Ephemeral),
+			`INSERT INTO cluster_nodes(id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rec.ID, rec.RaftID, rec.Addr, stringsJSON(rec.FallbackAddrs), rec.Zone, string(rec.Role), boolInt(rec.Ephemeral),
 			labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), rec.UpdatedAt,
 		); err != nil {
+			return err
+		}
+	}
+	if snap.RaftIDCounter > 0 {
+		if _, err := tx.Exec(`INSERT INTO cluster_meta(key, value) VALUES (?, ?)`, metaRaftIDCounter, int64(snap.RaftIDCounter)); err != nil {
 			return err
 		}
 	}
@@ -764,8 +777,7 @@ func (f *ClusterFSM) Nodes() ([]ClusterNodeRecord, error) {
 
 func (f *ClusterFSM) nodesLocked() ([]ClusterNodeRecord, error) {
 	rows, err := f.db.Query(
-		`SELECT id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at
-		 FROM cluster_nodes ORDER BY id ASC`,
+		`SELECT ` + nodeColumns + ` FROM cluster_nodes ORDER BY id ASC`,
 	)
 	if err != nil {
 		return nil, err
@@ -786,9 +798,12 @@ func (f *ClusterFSM) nodesLocked() ([]ClusterNodeRecord, error) {
 func (f *ClusterFSM) Node(id string) (ClusterNodeRecord, bool, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
+	return f.nodeLocked(id)
+}
+
+func (f *ClusterFSM) nodeLocked(id string) (ClusterNodeRecord, bool, error) {
 	row := f.db.QueryRow(
-		`SELECT id, raft_id, addr, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at
-		 FROM cluster_nodes WHERE id = ?`,
+		`SELECT `+nodeColumns+` FROM cluster_nodes WHERE id = ?`,
 		id,
 	)
 	rec, err := scanClusterNode(row)
@@ -804,9 +819,12 @@ func (f *ClusterFSM) Node(id string) (ClusterNodeRecord, bool, error) {
 func scanClusterNode(sc interface{ Scan(...any) error }) (ClusterNodeRecord, error) {
 	var rec ClusterNodeRecord
 	var ephem, cordoned, draining int64
-	var roleStr, labelsStr, taintsStr string
-	if err := sc.Scan(&rec.ID, &rec.RaftID, &rec.Addr, &roleStr, &ephem, &labelsStr, &taintsStr, &cordoned, &draining, &rec.UpdatedAt); err != nil {
+	var roleStr, labelsStr, taintsStr, fallbackStr string
+	if err := sc.Scan(&rec.ID, &rec.RaftID, &rec.Addr, &fallbackStr, &rec.Zone, &roleStr, &ephem, &labelsStr, &taintsStr, &cordoned, &draining, &rec.UpdatedAt); err != nil {
 		return ClusterNodeRecord{}, err
+	}
+	if fallbackStr != "" && fallbackStr != "[]" {
+		_ = json.Unmarshal([]byte(fallbackStr), &rec.FallbackAddrs)
 	}
 	rec.Role = NodeRole(roleStr)
 	rec.Ephemeral = ephem != 0

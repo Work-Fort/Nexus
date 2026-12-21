@@ -276,6 +276,11 @@ func (a *clusterControlAPI) syncState(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	idx, err := a.svc.ProposeClusterSync(r.Context(), cmd)
+	var conflict *consensus.ConflictError
+	if errors.As(err, &conflict) {
+		writeJSON(rw, http.StatusConflict, conflict)
+		return
+	}
 	if err != nil {
 		controlError(rw, err)
 		return

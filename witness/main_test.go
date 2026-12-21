@@ -252,3 +252,29 @@ func TestWitnessUpgradeFromLegacyV010JSON(t *testing.T) {
 		t.Fatalf("unexpected /healthz: status=%d body=%+v", hResp.StatusCode, health)
 	}
 }
+
+func TestParsePeersRaftID(t *testing.T) {
+	t.Parallel()
+	peers, err := parsePeers("n1=http://192.0.2.1:8377=voter=1,w=http://192.0.2.9:8377=witness=7,n3=http://192.0.2.3:8377")
+	if err != nil {
+		t.Fatalf("parsePeers: %v", err)
+	}
+	if peers[0].RaftID != 1 || peers[1].RaftID != 7 || peers[1].Role != consensus.RoleWitness || peers[2].RaftID != 0 {
+		t.Fatalf("unexpected peers: %+v", peers)
+	}
+	// An empty role keeps the default and still takes the raft id.
+	peers, err = parsePeers("n1=http://192.0.2.1:8377==4")
+	if err != nil || peers[0].Role != consensus.RoleVoter || peers[0].RaftID != 4 {
+		t.Fatalf("empty role = %+v, %v", peers, err)
+	}
+	for _, bad := range []string{
+		"n1=http://192.0.2.1:8377=voter=1,n2=http://192.0.2.2:8377=voter=1",
+		"n1=http://192.0.2.1:8377=voter=x",
+		"n1=http://192.0.2.1:8377=voter=0",
+		"n1=http://192.0.2.1:8377=voter=1=extra",
+	} {
+		if _, err := parsePeers(bad); err == nil {
+			t.Errorf("parsePeers(%q) accepted", bad)
+		}
+	}
+}

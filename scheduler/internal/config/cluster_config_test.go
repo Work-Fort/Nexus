@@ -251,3 +251,41 @@ auth:
 		t.Fatalf("expected auth.mtls error, got %v", err)
 	}
 }
+
+// cluster.consensus.peers[].raft_id and cluster.consensus.join.
+func TestConsensusRaftIDsAndJoin(t *testing.T) {
+	doc := `
+machine:
+  name: n3
+tools:
+  some_tool:
+    argv: [python3]
+cluster:
+  role: auto
+  consensus:
+    enabled: true
+    role: non_voter
+    peers:
+      - {id: n1, address: "http://192.0.2.1:8377", raft_id: 1}
+      - {id: n2, address: "http://192.0.2.2:8377", raft_id: 2}
+      - {id: n3, address: "http://192.0.2.3:8377", role: non_voter, raft_id: 5}
+`
+	c := validCfg(load(t, doc))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatalf("pinned raft ids: %v", err)
+	}
+	if cp := c.EffectiveConsensusPeers(); cp[2].RaftID != 5 {
+		t.Fatalf("raft_id not loaded: %+v", cp)
+	}
+	join := strings.Replace(doc, "role: non_voter\n    peers:", "role: non_voter\n    join: true\n    peers:", 1)
+	if err := validCfg(load(t, join)).Validate("config.yaml"); err != nil {
+		t.Fatalf("join with own raft_id: %v", err)
+	}
+	if err := validCfg(load(t, strings.Replace(join, ", raft_id: 5}", "}", 1))).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "join needs this node's raft_id") {
+		t.Fatalf("join without own raft_id: %v", err)
+	}
+	dup := strings.Replace(doc, "raft_id: 5", "raft_id: 2", 1)
+	if err := validCfg(load(t, dup)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), "raft_id 2 is also used") {
+		t.Fatalf("duplicate raft_id: %v", err)
+	}
+}

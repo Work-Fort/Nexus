@@ -795,13 +795,13 @@ func (s *Service) ProposeClusterSync(ctx context.Context, cmd consensus.Coordina
 	if raftNode == nil {
 		return 0, fmt.Errorf("consensus is not enabled: %w", rootdomain.ErrValidation)
 	}
-	switch cmd.Op {
-	case consensus.OpUpsertNode, consensus.OpDeleteNode,
-		consensus.OpUpsertVM, consensus.OpDeleteVM,
-		consensus.OpUpsertDrive, consensus.OpDeleteDrive,
-		consensus.OpSetConfig, consensus.OpSetKV, consensus.OpDeleteKV:
-	default:
+	if !consensus.SyncableOp(cmd.Op) {
 		return 0, fmt.Errorf("unsupported cluster sync op %q: %w", cmd.Op, rootdomain.ErrValidation)
+	}
+	if cmd.RequestID != "" {
+		// The proposer wants the command's own outcome (a refused condition is a
+		// *consensus.ConflictError).
+		return 0, raftNode.ProposeChecked(ctx, cmd)
 	}
 	return raftNode.Propose(ctx, cmd)
 }
@@ -837,8 +837,17 @@ func (s *Service) collectEvictionPeers(ctx context.Context) []rootdomain.Evictio
 	names := append([]string(nil), nc.peerNames...)
 	reader := nc.peerStatus
 	ephemMap := nc.peerEphemeral
+	raftNode := nc.raft
 	nc.mu.RUnlock()
 
+	// Nodes added through the directory are candidates too; witnesses run no workloads.
+	if raftNode != nil {
+		for _, rec := range raftNode.Directory() {
+			if rec.Role != consensus.RoleWitness && !slices.Contains(names, rec.ID) {
+				names = append(names, rec.ID)
+			}
+		}
+	}
 	slices.Sort(names)
 	peers := make([]rootdomain.EvictionPeer, 0, len(names))
 	for _, name := range names {
