@@ -134,6 +134,12 @@ type VMService struct {
 	quotaMu  sync.Mutex
 	reserved map[string]quotaUsage // in-flight usage per owner
 
+	// memMu makes the Kata memory cap check and the hold of the admitted
+	// VM's memory one step. It guards memInflight, the memory of creates and
+	// starts that were admitted but that the store doesn't show yet, by VM ID.
+	memMu       sync.Mutex
+	memInflight map[string]inflightMem
+
 	// statHostPath checks that a host share's host_path exists before a VM
 	// starts. Tests replace it so they never touch the host.
 	statHostPath func(string) (os.FileInfo, error)
@@ -516,9 +522,14 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := checkSize("root_size", uint64(params.RootSize)); err != nil {
 		return nil, err
 	}
-	if err := s.checkCreateHeadroom(ctx, &domain.VM{Runtime: params.Runtime, MemoryGiB: params.MemoryGiB, Tags: params.Tags}); err != nil {
+	vmID := nxid.New()
+	// A reserve-memory VM's memory is held until the VM is stored, so a
+	// concurrent create or start can't spend it meanwhile.
+	releaseMem, err := s.checkCreateHeadroom(ctx, &domain.VM{ID: vmID, Runtime: params.Runtime, MemoryGiB: params.MemoryGiB, Tags: params.Tags})
+	if err != nil {
 		return nil, err
 	}
+	defer releaseMem()
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner, params, 0)
 	if err != nil {
 		return nil, err
@@ -541,7 +552,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	vm := &domain.VM{
-		ID:               nxid.New(),
+		ID:               vmID,
 		NodeID:           s.nodeID(),
 		Owner:            owner,
 		Name:             params.Name,
@@ -762,9 +773,18 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 	if err := s.checkVMHostShares(vm); err != nil {
 		return err
 	}
-	if err := s.checkStartHeadroom(ctx, vm); err != nil {
+	releaseMem, err := s.checkStartHeadroom(ctx, vm)
+	if err != nil {
 		return err
 	}
+	// The memory stays held until the store shows the VM running or it is
+	// stopped again; if it can't be stopped it may still use the memory.
+	keepMem := false
+	defer func() {
+		if !keepMem {
+			releaseMem()
+		}
+	}()
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 		return err
 	}
@@ -776,16 +796,24 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		return fmt.Errorf("%w: start: %w", domain.ErrRuntimeFailed, err)
 	}
+	unrecorded := func() {
+		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
+			keepMem = true
+			log.Warn("start: stop unrecorded task, keeping its memory held", "id", vm.ID, "err", stopErr)
+		}
+	}
 	s.cancelRestart(vm.ID)
 	s.noteStarted(vm.ID)
 
 	if vm.StopHold || vm.DrainDeadline != nil {
 		if err := s.store.SetDrain(ctx, vm.ID, nil, false); err != nil {
+			unrecorded()
 			return fmt.Errorf("store clear stop hold: %w", err)
 		}
 		vm.StopHold, vm.DrainDeadline = false, nil
 	}
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
+		unrecorded()
 		return fmt.Errorf("store update: %w", err)
 	}
 	if vm.LastExitCode != nil || vm.ExitReason != "" || vm.ExitDetail != "" {
@@ -1020,6 +1048,8 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
 		log.Warn("runtime delete failed", "id", vm.ID, "err", err)
 	}
+	// The VM is gone, so memory held for an unrecorded task of it is free.
+	s.dropHold(vm.ID)
 
 	s.releaseRemoteDevices(ctx, vm.ID)
 	if err := s.network.Teardown(ctx, vm.ID); err != nil {
