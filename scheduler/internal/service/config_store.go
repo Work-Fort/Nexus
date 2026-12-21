@@ -2,6 +2,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -95,6 +96,15 @@ func (s *Service) readDBSnapshotLocked(ctx context.Context) (domain.DBConfigSnap
 		return domain.DBConfigSnapshot{}, err
 	} else if ok {
 		snap.CloudPools = raw
+	}
+	// With consensus, cloud_pools is cluster-wide: validate against the replicated copy.
+	if raw, found, ok, err := s.replicatedCloudPools(); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.CloudPools = nil
+		if found {
+			snap.CloudPools = raw
+		}
 	}
 	return snap, nil
 }
@@ -217,6 +227,11 @@ func (s *Service) GetConfigSection(ctx context.Context, section string) (json.Ra
 	if !isValidConfigSection(section) {
 		return nil, false, fmt.Errorf("unknown config section %q: %w", section, rootdomain.ErrValidation)
 	}
+	if section == domain.ConfigSectionCloudPools {
+		if raw, found, ok, err := s.replicatedCloudPools(); ok {
+			return raw, found, err
+		}
+	}
 	return s.store.GetConfigSection(ctx, section)
 }
 
@@ -256,10 +271,30 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 	case domain.ConfigSectionCloudPools:
 		snap.CloudPools = clean
 	}
+	if section == domain.ConfigSectionCloudPools {
+		prev, prevFound, replicated, err := s.replicatedCloudPools()
+		if err != nil {
+			return err
+		}
+		if replicated {
+			snap.CloudPools = clean
+			if err := s.validateProposedSnapshot(snap); err != nil {
+				return err
+			}
+			// The FSM's config observer notifies every node, this one included.
+			return s.proposeCloudPools(ctx, prev, prevFound, clean)
+		}
+	}
 	if err := s.validateProposedSnapshot(snap); err != nil {
 		return err
 	}
-	return s.store.PutConfigSection(ctx, section, clean)
+	if err := s.store.PutConfigSection(ctx, section, clean); err != nil {
+		return err
+	}
+	if section == domain.ConfigSectionCloudPools {
+		s.NotifyCloudPools(clean)
+	}
+	return nil
 }
 
 // ImportDBConfig validates and writes multiple DB-backed configuration sections at once.
@@ -280,6 +315,9 @@ func (s *Service) ImportDBConfig(ctx context.Context, in domain.DBConfigSnapshot
 	}
 	if err := s.applyDBSnapshot(ctx, cur, target); err != nil {
 		return domain.DBConfigSnapshot{}, err
+	}
+	if !bytes.Equal(cur.CloudPools, target.CloudPools) {
+		s.NotifyCloudPools(target.CloudPools)
 	}
 	now := time.Now().UTC()
 	target.UpdatedAt = &now

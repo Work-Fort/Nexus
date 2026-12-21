@@ -529,6 +529,8 @@ func controlError(rw http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &forbidden):
 		problem(rw, http.StatusForbidden, "forbidden", forbidden.Reason)
+	case errors.Is(err, consensus.ErrConfigConflict):
+		problem(rw, http.StatusConflict, "config changed", err.Error())
 	case errors.Is(err, consensus.ErrNotLeader):
 		problem(rw, http.StatusConflict, "not cluster leader", err.Error())
 	case errors.Is(err, rootdomain.ErrValidation):
