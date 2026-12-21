@@ -487,3 +487,59 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
     await srv.close();
   }
 });
+
+// Interrupting an agent VM: the confirm dialog names the VM and who runs in it, the row then reads
+// paused and held with Resume, Stop and Release, and Resume releases the hold and thaws the VM.
+test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
+  mkdirSync(shotsDir, { recursive: true });
+  const sizes = [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "390", width: 390, height: 844 },
+  ];
+  for (const theme of ["light", "dark"] as const) {
+    for (const vp of sizes) {
+      const srv = await startMockServer({ away: false, cordoned: false });
+      try {
+        const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
+        const page = await ctx.newPage();
+        await page.addInitScript((chosen) => {
+          document.documentElement.setAttribute("data-theme", chosen);
+          try {
+            localStorage.setItem("nexus-theme", chosen);
+          } catch {
+            /* ignore */
+          }
+        }, theme);
+        await page.goto(`${srv.url}/ui/#/cluster`);
+        await page.locator('void-tabs-trigger[value="vms"]').click();
+        const row = page.locator('tr[data-vm-id="vm-01"]');
+        await expect(row).toContainText("running");
+        await row.locator('[data-action="interrupt-vm"]').click();
+
+        const dialog = page.locator('[data-card="vm-interrupt-confirm"]');
+        await expect(dialog.locator('[data-field="interrupt-name"]')).toHaveText("ci-runner-alpha");
+        await expect(dialog.locator('[data-field="interrupt-runs-as"]')).toHaveText("agent-ci");
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shotsDir, `vm-interrupt-1-confirm-${vp.name}-${theme}.png`), fullPage: true });
+
+        await dialog.locator('[data-action="confirm-interrupt"]').click();
+        await expect(row).toContainText("paused");
+        await expect(row.locator('[data-field="vm-held"]')).toBeVisible();
+        await expect(row.locator('[data-action="resume-vm"]')).toBeVisible();
+        await expect(row.locator('[data-action="stop-vm"]')).toBeVisible();
+        await expect(row.locator('[data-action="release-vm"]')).toBeVisible();
+        await expect(row.locator('[data-action="interrupt-vm"]')).toHaveCount(0);
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shotsDir, `vm-interrupt-2-held-${vp.name}-${theme}.png`), fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+
+        await row.locator('[data-action="resume-vm"]').click();
+        await expect(row).toContainText("running");
+        await expect(row.locator('[data-field="vm-held"]')).toHaveCount(0);
+        await ctx.close();
+      } finally {
+        await srv.close();
+      }
+    }
+  }
+});

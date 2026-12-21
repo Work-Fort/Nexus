@@ -1182,6 +1182,10 @@ export interface VMItem {
   restart_policy?: string;
   restart_strategy?: string;
   init?: boolean;
+  // held: nothing starts or resumes the VM until its hold is released (hold or interrupt).
+  held?: boolean;
+  // runs_as: the identity that runs inside the VM, empty = not known.
+  runs_as?: string;
   created_at: string;
 }
 
@@ -1397,6 +1401,10 @@ export const api = {
   createVM: (req: CreateVMInput) => call<VMItem>("POST", "/v1/vms", JSON.stringify(req)),
   startVM: (id: string) => call<unknown>("POST", `/v1/vms/${encodeURIComponent(id)}/start`),
   stopVM: (id: string) => call<unknown>("POST", `/v1/vms/${encodeURIComponent(id)}/stop`),
+  // interruptVM holds the VM and pauses it if it is running; resumeVM is refused while it is held.
+  interruptVM: (id: string) => call<VMItem>("POST", `/v1/vms/${encodeURIComponent(id)}/interrupt`),
+  resumeVM: (id: string) => call<VMItem>("POST", `/v1/vms/${encodeURIComponent(id)}/resume`),
+  releaseVM: (id: string) => call<VMItem>("DELETE", `/v1/vms/${encodeURIComponent(id)}/hold`),
   deleteVM: (id: string) => call<unknown>("DELETE", `/v1/vms/${encodeURIComponent(id)}`),
   vmSnapshots: (vmId: string) => call<VMSnapshotItem[]>("GET", `/v1/vms/${encodeURIComponent(vmId)}/snapshots`),
   createVMSnapshot: (vmId: string, name: string) =>
