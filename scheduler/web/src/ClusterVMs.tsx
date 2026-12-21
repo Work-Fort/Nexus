@@ -79,6 +79,10 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [vmsDisabled, setVmsDisabled] = createSignal(false);
   const [canConsole, setCanConsole] = createSignal(false);
   const [consoleVM, setConsoleVM] = createSignal<VMItem | null>(null);
+  // The VM whose Interrupt button was clicked, waiting for the confirm dialog.
+  const [interruptAsk, setInterruptAsk] = createSignal<VMItem | null>(null);
+  // The held VM whose Release (resume = false) or Resume (resume = true) was clicked, waiting for confirmation.
+  const [releaseAsk, setReleaseAsk] = createSignal<{ vm: VMItem; resume: boolean } | null>(null);
   const [busyAction, setBusyAction] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<{ kind: "info" | "error"; text: string } | null>(null);
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -691,17 +695,65 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                                   <i class="ls-dot" />
                                   {vm.state}
                                 </span>
+                                <Show when={vm.held}>
+                                  {" "}
+                                  <void-badge size="sm" color="error" data-field="vm-held">
+                                    held
+                                  </void-badge>
+                                </Show>
                               </td>
                               <td class="ls-mono ls-small">{vm.ip || "—"}</td>
                               <td class="ls-mono ls-small ls-muted">{vm.image}</td>
                               <td class="ls-write">
                                 <div class="ls-actions-inline">
+                                  <Show when={vm.state === "running"}>
+                                    <void-button
+                                      size="sm"
+                                      variant="filled"
+                                      color="error"
+                                      data-action="interrupt-vm"
+                                      disabled={busyAction() !== null}
+                                      ref={listen("void-click", () => setInterruptAsk(vm))}
+                                    >
+                                      Interrupt
+                                    </void-button>
+                                  </Show>
+                                  <Show when={vm.state === "paused"}>
+                                    <void-button
+                                      size="sm"
+                                      variant="filled"
+                                      data-action="resume-vm"
+                                      disabled={busyAction() !== null}
+                                      title={vm.held ? "Continue the interrupted command" : undefined}
+                                      ref={listen("void-click", () =>
+                                        // A held VM is resumed by releasing its hold with resume, after confirmation.
+                                        vm.held
+                                          ? setReleaseAsk({ vm, resume: true })
+                                          : void runAction(`Resume ${vm.name}`, () => api.resumeVM(vm.id)),
+                                      )}
+                                    >
+                                      Resume
+                                    </void-button>
+                                  </Show>
+                                  <Show when={vm.held}>
+                                    <void-button
+                                      size="sm"
+                                      variant="outline"
+                                      data-action="release-vm"
+                                      disabled={busyAction() !== null}
+                                      title={vm.state === "paused" ? "Stop the VM and release its hold" : "Release the hold"}
+                                      ref={listen("void-click", () => setReleaseAsk({ vm, resume: false }))}
+                                    >
+                                      Release
+                                    </void-button>
+                                  </Show>
                                   <Show
-                                    when={vm.state === "running"}
+                                    when={vm.state === "running" || vm.state === "paused"}
                                     fallback={
                                       <void-button
                                         size="sm"
-                                        disabled={busyAction() !== null}
+                                        disabled={busyAction() !== null || vm.held}
+                                        title={vm.held ? "Release the hold to start this VM" : undefined}
                                         ref={listen("void-click", () => void runAction(`Start ${vm.name}`, () => api.startVM(vm.id)))}
                                       >
                                         Start
@@ -710,12 +762,13 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                                   >
                                     <void-button
                                       size="sm"
+                                      data-action="stop-vm"
                                       disabled={busyAction() !== null}
                                       ref={listen("void-click", () => void runAction(`Stop ${vm.name}`, () => api.stopVM(vm.id)))}
                                     >
                                       Stop
                                     </void-button>
-                                    <Show when={!readOnly() && canConsole()}>
+                                    <Show when={!readOnly() && canConsole() && vm.state === "running"}>
                                       <void-button
                                         size="sm"
                                         variant="outline"
@@ -1117,6 +1170,103 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
         </void-tabs-content>
       </void-tabs>
 
+      <Show when={interruptAsk()}>
+        {(vm) => (
+          <void-dialog open size="sm" data-card="vm-interrupt-confirm" ref={listen("void-close", () => setInterruptAsk(null))}>
+            <void-dialog-title>Interrupt {vm().name}?</void-dialog-title>
+            <void-dialog-body>
+              <div class="ls-stack">
+                <dl class="ls-kv">
+                  <dt>VM</dt>
+                  <dd class="ls-mono" data-field="interrupt-name">
+                    {vm().name}
+                  </dd>
+                  <dt>Runs as</dt>
+                  <dd class="ls-mono" data-field="interrupt-runs-as">
+                    {vm().runs_as || <span class="ls-muted">not known</span>}
+                  </dd>
+                </dl>
+                <p>
+                  The VM is frozen in place, keeping its memory and state, and held: no restart, wake or start brings it
+                  back until you look at it. Then stop it, release it (which stops it), or continue the interrupted command.
+                </p>
+              </div>
+            </void-dialog-body>
+            <void-dialog-actions>
+              <void-button data-action="cancel-interrupt" size="sm" ref={listen("void-click", () => setInterruptAsk(null))}>
+                Cancel
+              </void-button>
+              <void-button
+                data-action="confirm-interrupt"
+                size="sm"
+                variant="filled"
+                color="error"
+                ref={listen("void-click", () => {
+                  const target = vm();
+                  setInterruptAsk(null);
+                  void runAction(`Interrupt ${target.name}`, () => api.interruptVM(target.id));
+                })}
+              >
+                Interrupt
+              </void-button>
+            </void-dialog-actions>
+          </void-dialog>
+        )}
+      </Show>
+      <Show when={releaseAsk()}>
+        {(ask) => (
+          <void-dialog open size="sm" data-card="vm-release-confirm" ref={listen("void-close", () => setReleaseAsk(null))}>
+            <void-dialog-title>
+              {ask().resume ? `Continue ${ask().vm.name}?` : `Release ${ask().vm.name}?`}
+            </void-dialog-title>
+            <void-dialog-body>
+              <div class="ls-stack">
+                <dl class="ls-kv">
+                  <dt>VM</dt>
+                  <dd class="ls-mono" data-field="release-name">
+                    {ask().vm.name}
+                  </dd>
+                  <dt>Runs as</dt>
+                  <dd class="ls-mono" data-field="release-runs-as">
+                    {ask().vm.runs_as || <span class="ls-muted">not known</span>}
+                  </dd>
+                  <Show when={ask().vm.hold_reason}>
+                    <dt>Reason</dt>
+                    <dd data-field="release-reason">{ask().vm.hold_reason}</dd>
+                  </Show>
+                </dl>
+                <p data-field="release-effect">
+                  {ask().resume
+                    ? "The VM is thawed and continues the exact command that was interrupted, and its hold is released."
+                    : ask().vm.state === "paused"
+                      ? "The VM is stopped, never thawed, and its hold is released. Its next start is a fresh launch."
+                      : "The hold is released. The VM is not started."}
+                </p>
+              </div>
+            </void-dialog-body>
+            <void-dialog-actions>
+              <void-button data-action="cancel-release" size="sm" ref={listen("void-click", () => setReleaseAsk(null))}>
+                Cancel
+              </void-button>
+              <void-button
+                data-action="confirm-release"
+                size="sm"
+                variant="filled"
+                color={ask().resume ? "warning" : undefined}
+                ref={listen("void-click", () => {
+                  const { vm, resume } = ask();
+                  setReleaseAsk(null);
+                  void runAction(`${resume ? "Resume" : "Release"} ${vm.name}`, () =>
+                    api.releaseVM(vm.id, vm.hold_generation ?? 0, resume),
+                  );
+                })}
+              >
+                {ask().resume ? "Continue the interrupted command" : ask().vm.state === "paused" ? "Stop and release" : "Release"}
+              </void-button>
+            </void-dialog-actions>
+          </void-dialog>
+        )}
+      </Show>
       <Show when={consoleVM()}>
         {(vm) => (
           <Loading>

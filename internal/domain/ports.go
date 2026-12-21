@@ -39,6 +39,12 @@ type VMStore interface {
 	// SetDrain stores the drain deadline (nil = not draining) and the stop
 	// hold in one update.
 	SetDrain(ctx context.Context, id string, deadline *time.Time, hold bool) error
+	// SetHold stores the VM's interrupt hold: whether it is held, its
+	// generation, and the hold's caller id, reason and principal.
+	SetHold(ctx context.Context, id string, h VMHold) error
+	// SetPaused stores whether the VM's processes are frozen. UpdateState and
+	// RecordExit clear it.
+	SetPaused(ctx context.Context, id string, paused bool) error
 	// RecordExit marks the VM stopped at stoppedAt and stores why, with the
 	// main process's exit code when known and an optional detail, in one
 	// update. It also ends any drain, but keeps the stop hold.
@@ -94,6 +100,24 @@ type Runtime interface {
 	// builds on (such as a clone) are kept.
 	CleanupRootfsSnapshots(ctx context.Context, containerID string) error
 	TaskRunning(ctx context.Context, id string) (bool, error)
+}
+
+// VMHold is a VM's interrupt hold as stored.
+type VMHold struct {
+	Held       bool
+	Generation int64
+	ID         string
+	Reason     string
+	By         string
+}
+
+// Pauser is implemented by runtimes that can freeze a container's processes
+// in place and thaw them again, keeping memory and state.
+type Pauser interface {
+	// Pause freezes the container's running task.
+	Pause(ctx context.Context, id string) error
+	// Resume thaws a paused task.
+	Resume(ctx context.Context, id string) error
 }
 
 // StopConfig holds optional configuration for Runtime.Stop.

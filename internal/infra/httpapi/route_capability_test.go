@@ -48,6 +48,11 @@ var routeCapabilities = map[string][]string{
 	"POST /v1/vms/{id}/snapshots/{snap}/restore": {"vm:launch"},
 	"POST /v1/vms/{id}/start":                    {"vm:launch"},
 	"POST /v1/vms/{id}/stop":                     {"vm:launch"},
+	"POST /v1/vms/{id}/pause":                    {"vm:launch"},
+	"POST /v1/vms/{id}/resume":                   {"vm:launch"},
+	"POST /v1/vms/{id}/hold":                     {"vm:launch"},
+	"DELETE /v1/vms/{id}/hold":                   {"vm:launch"},
+	"POST /v1/vms/{id}/interrupt":                {"vm:launch"},
 	// Runs one fixed command in the VM to read root's shell, never the caller's.
 	"POST /v1/vms/{id}/sync-shell": {"vm:launch"},
 	"PUT /v1/vms/{id}/tags":        {"vm:launch"},

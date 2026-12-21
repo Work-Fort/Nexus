@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
@@ -88,6 +90,10 @@ type Options struct {
 	ContainerdRuntime *ctrd.Runtime
 	// RemoteDevices is the remote device bridge jobs lease devices from (nil: none).
 	RemoteDevices rootdomain.RemoteDeviceManager
+	// OnWebhooksReady is handed the function that queues an event (type, time, labels and
+	// its workfort.nexus.v1 payload) for the webhook subscriptions, the same outbox the job
+	// events use; the VM service sends its vm.* events through it.
+	OnWebhooksReady func(emit func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error)
 }
 
 func logger(level string) *slog.Logger {
@@ -338,6 +344,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	hooks := webhooks.New(store.DB(), store, nil, log)
 	if cfg.Webhooks.Retention > 0 {
 		hooks.Retention = cfg.Webhooks.Retention
+	}
+	if opts.OnWebhooksReady != nil {
+		opts.OnWebhooksReady(func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error {
+			return hooks.Emit(ctx, domain.JobEvent{Type: typ, At: at, Labels: labels, Payload: payload})
+		})
 	}
 
 	// The page's build id: a hash of the embedded files. NEXUS_UI_BUILD replaces it;

@@ -158,7 +158,7 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 	s.syncVM(ctx, vm)
 	log.Info("vm exited", "id", id, "name", vm.Name, "exit_code", code, "reason", reason, "detail", detail)
 
-	if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold {
+	if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold || vm.Held {
 		return
 	}
 	if up := s.noteExited(id, ev.at); up >= restartTriesReset {
@@ -396,7 +396,7 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 	if err != nil {
 		return fmt.Errorf("load vm: %w", err)
 	}
-	if (vm.RestartPolicy != domain.RestartPolicyAlways && !p.health) || vm.StopHold || vm.DrainDeadline != nil ||
+	if (vm.RestartPolicy != domain.RestartPolicyAlways && !p.health) || vm.StopHold || vm.Held || vm.DrainDeadline != nil ||
 		(p.recorded && vm.State != domain.VMStateStopped) || s.isStopping(id) {
 		log.Info("vm no longer to be restarted", "id", id, "name", vm.Name, "policy", vm.RestartPolicy, "state", vm.State)
 		if p.health {

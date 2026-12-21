@@ -154,7 +154,7 @@ func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMSta
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.State = state
+	vm.State, vm.Paused = state, false
 	switch state {
 	case domain.VMStateRunning:
 		vm.StartedAt = &now
@@ -171,7 +171,7 @@ func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reas
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.State = domain.VMStateStopped
+	vm.State, vm.Paused = domain.VMStateStopped, false
 	vm.StoppedAt = &stoppedAt
 	vm.DrainDeadline = nil
 	vm.ExitReason, vm.ExitDetail = reason, detail
@@ -233,6 +233,28 @@ func (m *mockStore) SetDrain(_ context.Context, id string, deadline *time.Time, 
 		return domain.ErrNotFound
 	}
 	vm.DrainDeadline, vm.StopHold = deadline, hold
+	return nil
+}
+
+func (m *mockStore) SetHold(_ context.Context, id string, h domain.VMHold) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Held, vm.HoldGeneration, vm.HoldID, vm.HoldReason, vm.HeldBy = h.Held, h.Generation, h.ID, h.Reason, h.By
+	return nil
+}
+
+func (m *mockStore) SetPaused(_ context.Context, id string, paused bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Paused = paused
 	return nil
 }
 

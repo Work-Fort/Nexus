@@ -232,7 +232,8 @@ func (s *VMService) checkable(vm *domain.VM, m *healthMonitor) bool {
 		s.disarmHealth(vm.ID, m)
 		return false
 	}
-	if vm.DrainDeadline != nil || vm.StopHold || s.isStopping(vm.ID) {
+	// A paused VM can't answer, and a held one must not be restarted.
+	if vm.DrainDeadline != nil || vm.StopHold || vm.Held || vm.Paused || s.isStopping(vm.ID) {
 		m.thresholds, m.healthySince = healthThresholds{}, time.Time{}
 		return false
 	}
