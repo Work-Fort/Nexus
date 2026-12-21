@@ -48,6 +48,27 @@ type VMServiceConfig struct {
 	// (policy-bound, or with an idle timeout or max duration) and set none;
 	// 0 = DefaultStoppedTTLSec, negative = none.
 	DefaultStoppedTTLSec int
+	// SpoolDir holds the files an export spools each image and drive stream
+	// to; empty means os.TempDir. It should be on disk, not in memory.
+	SpoolDir string
+	// ImportMaxBytes caps the body of an archive import over the API;
+	// 0 = DefaultImportMaxBytes, negative = no limit.
+	ImportMaxBytes int64
+}
+
+// DefaultImportMaxBytes caps an imported archive when ImportMaxBytes is unset.
+const DefaultImportMaxBytes int64 = 1 << 40
+
+// ImportMaxBytes is the largest archive body an import over the API accepts;
+// 0 means no limit.
+func (s *VMService) ImportMaxBytes() int64 {
+	switch {
+	case s.config.ImportMaxBytes < 0:
+		return 0
+	case s.config.ImportMaxBytes == 0:
+		return DefaultImportMaxBytes
+	}
+	return s.config.ImportMaxBytes
 }
 
 // ClusterStateSyncer replicates VM, drive, and virtual network metadata into ClusterFSM across the cluster.

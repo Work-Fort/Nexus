@@ -240,6 +240,31 @@ func (p *EndpointPool) Do(ctx context.Context, client *http.Client, peer, method
 
 // DoStream executes an HTTP request whose body can be rebuilt on failover retries.
 func (p *EndpointPool) DoStream(ctx context.Context, client *http.Client, peer, method, path string, newBody func() (io.Reader, error), contentType string) (*http.Response, string, error) {
+	return p.do(ctx, client, peer, method, path, newBody, false, contentType)
+}
+
+// DoOnce executes an HTTP request whose body can be read only once, such as a
+// pipe. It fails over to the next endpoint only while nothing of the body has
+// been read; once the upload has started, a failure is returned rather than
+// sending the rest of the body somewhere else. The caller closes body, if it
+// needs closing, once the request has ended.
+func (p *EndpointPool) DoOnce(ctx context.Context, client *http.Client, peer, method, path string, body io.Reader, contentType string) (*http.Response, string, error) {
+	var newBody func() (io.Reader, error)
+	if body != nil {
+		newBody = func() (io.Reader, error) { return body, nil }
+	}
+	return p.do(ctx, client, peer, method, path, newBody, true, contentType)
+}
+
+// ErrBodyStarted marks a failed request whose single-use body had already
+// been partly read, so it was not sent to another endpoint.
+var ErrBodyStarted = errors.New("request body already partly sent")
+
+// errProbeTimeout ends a request whose primary endpoint did not start taking
+// the body, or answer, within the probe timeout.
+var errProbeTimeout = errors.New("primary endpoint probe timed out")
+
+func (p *EndpointPool) do(ctx context.Context, client *http.Client, peer, method, path string, newBody func() (io.Reader, error), once bool, contentType string) (*http.Response, string, error) {
 	ordered := p.ordered(peer)
 	if len(ordered) == 0 {
 		return nil, "", fmt.Errorf("%w: %q", ErrUnknownPeer, peer)
@@ -259,56 +284,140 @@ func (p *EndpointPool) DoStream(ctx context.Context, client *http.Client, peer, 
 			}
 			return nil, "", ctx.Err()
 		}
-		var rd io.Reader
-		if newBody != nil {
-			var err error
-			rd, err = newBody()
-			if err != nil {
-				return nil, "", err
-			}
+
+		reqCtx, cancel := context.WithCancelCause(ctx)
+		// The probe timeout applies only while fallback endpoints remain, and
+		// only until the endpoint starts taking the body or answers: an upload
+		// that has started runs as long as it needs.
+		var probe *probeTimer
+		if ep.isPrimary && hasMultiple && i < len(ordered)-1 && !forced && p.probeTimeout > 0 {
+			probe = startProbe(p.probeTimeout, func() { cancel(errProbeTimeout) })
 		}
 
-		reqCtx := ctx
-		var cancel context.CancelFunc
-		// Bound primary probe timeout only when fallback endpoints remain and primary isn't the last option.
-		if ep.isPrimary && hasMultiple && i < len(ordered)-1 && !forced && p.probeTimeout > 0 {
-			reqCtx, cancel = context.WithTimeout(ctx, p.probeTimeout)
+		var body *trackedBody
+		var rd io.Reader
+		if newBody != nil {
+			r, err := newBody()
+			if err != nil {
+				probe.stop()
+				cancel(nil)
+				return nil, "", err
+			}
+			if r != nil {
+				body = &trackedBody{r: r, probe: probe}
+				rd = body
+			}
 		}
 		req, err := http.NewRequestWithContext(reqCtx, method, ep.url+path, rd)
 		if err != nil {
-			if cancel != nil {
-				cancel()
-			}
+			probe.stop()
+			cancel(nil)
 			return nil, "", err
+		}
+		if body != nil {
+			// Keep the length of a body that knows it, as a bare reader would.
+			if lr, ok := body.r.(interface{ Len() int }); ok {
+				if req.ContentLength = int64(lr.Len()); req.ContentLength == 0 {
+					req.Body = http.NoBody
+				}
+			}
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
 		resp, err := client.Do(req)
+		if err == nil && !probe.stop() {
+			// The probe fired as the answer arrived; the request is cancelled.
+			_ = resp.Body.Close()
+			err = errProbeTimeout
+		}
 		if err == nil {
-			// NOTE: caller reads resp.Body before closing; if probeTimeout wrapped ctx, cancel only
-			// after body isn't bound OR don't cancel prematurely? Wait: cancelling request context
-			// immediately aborts reading resp.Body! Wrap Body with cancel on Close instead.
-			if cancel != nil {
-				resp.Body = &cancelReadCloser{ReadCloser: resp.Body, cancel: cancel}
-			}
+			// Cancelling the request's context would cut the response body,
+			// so that happens when the caller closes it.
+			resp.Body = &cancelReadCloser{ReadCloser: resp.Body, cancel: func() { cancel(nil) }}
 			if ep.isPrimary {
 				p.MarkPrimaryHealthy(peer)
 			}
 			return resp, ep.url, nil
 		}
-		if cancel != nil {
-			cancel()
+		if context.Cause(reqCtx) == errProbeTimeout {
+			err = fmt.Errorf("%s: %w", ep.url, errProbeTimeout)
 		}
+		cancel(nil)
 		lastErr = err
 		if ep.isPrimary && hasMultiple && !forced && ctx.Err() == nil {
 			p.mu.Lock()
 			p.degradedUntil[peer] = p.now().Add(p.degradeCooldown)
 			p.mu.Unlock()
 		}
+		if once && body != nil && body.started() {
+			return nil, "", fmt.Errorf("send to %s: %w: %w", ep.url, ErrBodyStarted, err)
+		}
 	}
 	return nil, "", lastErr
 }
+
+// probeTimer runs fire after a timeout unless stopped first. A nil
+// probeTimer never fires.
+type probeTimer struct {
+	mu    sync.Mutex
+	t     *time.Timer
+	done  bool // stopped or fired
+	fired bool
+}
+
+func startProbe(d time.Duration, fire func()) *probeTimer {
+	pt := &probeTimer{}
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	pt.t = time.AfterFunc(d, func() {
+		pt.mu.Lock()
+		if pt.done {
+			pt.mu.Unlock()
+			return
+		}
+		pt.done, pt.fired = true, true
+		pt.mu.Unlock()
+		fire()
+	})
+	return pt
+}
+
+// stop stops the timer and reports whether it had not fired.
+func (pt *probeTimer) stop() bool {
+	if pt == nil {
+		return true
+	}
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	if !pt.done {
+		pt.done = true
+		pt.t.Stop()
+	}
+	return !pt.fired
+}
+
+// trackedBody is a request body that ends the probe when the transport first
+// reads it, and remembers whether it was read. It has no Close, so the
+// transport, which closes a body after a failed attempt, leaves an unread
+// single-use body intact for the next endpoint.
+type trackedBody struct {
+	r     io.Reader
+	probe *probeTimer
+	read  atomic.Bool
+}
+
+func (b *trackedBody) Read(p []byte) (int, error) {
+	if !b.read.Load() {
+		if !b.probe.stop() {
+			return 0, errProbeTimeout
+		}
+		b.read.Store(true)
+	}
+	return b.r.Read(p)
+}
+
+func (b *trackedBody) started() bool { return b.read.Load() }
 
 type cancelReadCloser struct {
 	io.ReadCloser

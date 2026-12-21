@@ -3,11 +3,11 @@ package app
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -251,41 +251,72 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 		return err
 	}
 
-	// Write OCI image.
-	var imgBuf bytes.Buffer
-	if err := s.runtime.ExportImage(ctx, vm.Image, &imgBuf); err != nil {
-		return fmt.Errorf("export image: %w", err)
-	}
-	if err := tw.WriteHeader(&tar.Header{
-		Name: "image.tar",
-		Mode: 0644,
-		Size: int64(imgBuf.Len()),
+	// Write the OCI image, then each drive's btrfs send stream. A tar entry
+	// needs its size before its data, and neither stream's size is known in
+	// advance, so each is spooled to a file and copied into the archive from
+	// there: memory use stays bounded whatever the image or drive size.
+	if err := s.writeSpooledEntry(tw, "image.tar", func(w io.Writer) error {
+		if err := s.runtime.ExportImage(ctx, vm.Image, w); err != nil {
+			return fmt.Errorf("export image: %w", err)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
-	if _, err := tw.Write(imgBuf.Bytes()); err != nil {
-		return err
-	}
-
-	// Write drive btrfs send streams.
 	for _, d := range manifest.Drives {
-		var driveBuf bytes.Buffer
-		if err := s.storage.SendVolume(ctx, d.Name, &driveBuf); err != nil {
-			return fmt.Errorf("send drive %s: %w", d.Name, err)
-		}
-		if err := tw.WriteHeader(&tar.Header{
-			Name: "drives/" + d.Name + ".btrfs",
-			Mode: 0644,
-			Size: int64(driveBuf.Len()),
+		if err := s.writeSpooledEntry(tw, "drives/"+d.Name+".btrfs", func(w io.Writer) error {
+			if err := s.storage.SendVolume(ctx, d.Name, w); err != nil {
+				return fmt.Errorf("send drive %s: %w", d.Name, err)
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
-		if _, err := tw.Write(driveBuf.Bytes()); err != nil {
-			return err
-		}
 	}
 
+	// Close explicitly so an error writing the archive's end is reported.
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return zw.Close()
+}
+
+// writeSpooledEntry writes the stream produce writes as the tar entry name,
+// spooling it to a file in the spool directory first.
+func (s *VMService) writeSpooledEntry(tw *tar.Writer, name string, produce func(io.Writer) error) error {
+	f, err := os.CreateTemp(s.spoolDir(), "export-*.spool")
+	if err != nil {
+		return fmt.Errorf("spool %s: %w", name, err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	if err := produce(f); err != nil {
+		return err
+	}
+	size, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return fmt.Errorf("spool %s: %w", name, err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("spool %s: %w", name, err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: size}); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, f, size); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
 	return nil
+}
+
+// spoolDir is where export spools its streams; os.TempDir when unset.
+func (s *VMService) spoolDir() string {
+	if s.config.SpoolDir != "" {
+		return s.config.SpoolDir
+	}
+	return os.TempDir()
 }
 
 // ImportResult contains the imported VM and any warnings.
@@ -297,56 +328,40 @@ type ImportResult struct {
 // ImportVM reads a tar.zst archive from r and recreates the VM, drives, and
 // optionally devices. Returns the new VM (state=created, ready to start).
 func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices bool) (*ImportResult, error) {
-	zr, err := zstd.NewReader(r)
+	// One decoder goroutine and low-memory mode keep the decoder's buffers
+	// small; entries are read as streams, never held whole.
+	zr, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
 	if err != nil {
 		return nil, fmt.Errorf("open zstd reader: %w", err)
 	}
 	defer zr.Close()
 	tr := tar.NewReader(zr)
 
-	var manifest *ExportManifest
-	var imageData []byte
-	driveStreams := map[string][]byte{}
-
-	// Read all archive entries.
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read tar: %w", err)
-		}
-
-		data, err := io.ReadAll(tr)
-		if err != nil {
-			return nil, fmt.Errorf("read entry %s: %w", hdr.Name, err)
-		}
-
-		switch {
-		case hdr.Name == "manifest.json":
-			var m ExportManifest
-			if err := json.Unmarshal(data, &m); err != nil {
-				return nil, fmt.Errorf("parse manifest: %w", err)
-			}
-			manifest = &m
-		case hdr.Name == "image.tar":
-			imageData = data
-		case strings.HasPrefix(hdr.Name, "drives/") && strings.HasSuffix(hdr.Name, ".btrfs"):
-			name := strings.TrimPrefix(hdr.Name, "drives/")
-			name = strings.TrimSuffix(name, ".btrfs")
-			driveStreams[name] = data
-		}
+	// The manifest is the archive's first entry, so everything can be checked
+	// before the image and drives that follow it are read.
+	hdr, err := tr.Next()
+	if err == io.EOF {
+		return nil, fmt.Errorf("archive missing manifest.json: %w", domain.ErrValidation)
 	}
-
-	if manifest == nil {
-		return nil, fmt.Errorf("archive missing manifest.json")
+	if err != nil {
+		return nil, fmt.Errorf("read tar: %w", err)
+	}
+	if hdr.Name != "manifest.json" {
+		return nil, fmt.Errorf("archive must start with manifest.json, found %s: %w", hdr.Name, domain.ErrValidation)
+	}
+	manifestData, err := io.ReadAll(io.LimitReader(tr, maxManifestBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	if len(manifestData) > maxManifestBytes {
+		return nil, fmt.Errorf("manifest.json is larger than %d bytes: %w", maxManifestBytes, domain.ErrValidation)
+	}
+	manifest := &ExportManifest{}
+	if err := json.Unmarshal(manifestData, manifest); err != nil {
+		return nil, fmt.Errorf("parse manifest: %w", err)
 	}
 	if err := manifest.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid manifest: %w", err)
-	}
-	if imageData == nil {
-		return nil, fmt.Errorf("archive missing image.tar")
 	}
 
 	runtime := manifest.VM.Runtime
@@ -419,9 +434,6 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			if err != nil {
 				return nil, fmt.Errorf("drive %s needs a size: %v: %w", d.Name, err, domain.ErrValidation)
 			}
-			// The declared size is the archive's claim; charge at least what it
-			// actually carries.
-			size = max(size, uint64(len(driveStreams[d.Name])))
 		}
 		if err := checkSize("drive size", size); err != nil {
 			return nil, err
@@ -440,38 +452,41 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 	defer quota.release()
 
-	// Import OCI image.
-	if _, err := s.runtime.ImportImage(ctx, bytes.NewReader(imageData)); err != nil {
-		return nil, fmt.Errorf("import image: %w", err)
+	if len(manifest.Drives) > 0 && s.storage == nil {
+		return nil, fmt.Errorf("storage backend not configured for archive drives: %w", domain.ErrValidation)
 	}
-
-	// Track created resources for rollback on failure.
-	var createdDrives []string
+	// A policy-bound import is charged at least what a drive's stream
+	// carries: when an entry turns out larger than the drive's declared size,
+	// the reservation grows to it, or the import fails if that is over quota.
+	vmParams := domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryGiB: manifest.VM.MemoryGiB, RootSize: rootSize}
+	charge := func(name string, streamSize int64) error {
+		if pe == nil || streamSize <= 0 || uint64(streamSize) <= driveSizes[name] {
+			return nil
+		}
+		if err := checkSize("drive stream", uint64(streamSize)); err != nil {
+			return err
+		}
+		extra := streamSize - int64(driveSizes[name])
+		if driveBytes+extra > maxSizeBytes {
+			return fmt.Errorf("drives are too large in total: %w", domain.ErrValidation)
+		}
+		if err := s.growStorage(ctx, quota, pe, principal, vmParams, driveBytes, extra); err != nil {
+			return err
+		}
+		driveBytes += extra
+		driveSizes[name] = uint64(streamSize)
+		return nil
+	}
+	createdDrives, err := s.receiveArchiveEntries(ctx, tr, zr, manifest, driveSizes, charge)
+	// cleanup deletes the received volumes when the import fails later on.
 	cleanup := func() {
 		for _, name := range createdDrives {
 			s.storage.DeleteVolume(context.WithoutCancel(ctx), name) //nolint:errcheck // best-effort rollback
 		}
 	}
-
-	// Receive drives.
-	if len(manifest.Drives) > 0 && s.storage == nil {
-		return nil, fmt.Errorf("storage backend not configured for archive drives: %w", domain.ErrValidation)
-	}
-	for _, d := range manifest.Drives {
-		stream, ok := driveStreams[d.Name]
-		if !ok {
-			cleanup()
-			return nil, fmt.Errorf("archive missing drive stream for %s", d.Name)
-		}
-		if err := s.storage.ReceiveVolume(ctx, d.Name, bytes.NewReader(stream), driveSizes[d.Name]); err != nil {
-			cleanup()
-			return nil, fmt.Errorf("receive drive %s: %w", d.Name, err)
-		}
-		createdDrives = append(createdDrives, d.Name)
-		if err := s.storage.SetVolumeQuota(ctx, d.Name, driveSizes[d.Name]); err != nil {
-			cleanup()
-			return nil, fmt.Errorf("limit drive %s: %w", d.Name, err)
-		}
+	if err != nil {
+		cleanup()
+		return nil, err
 	}
 
 	// Create VM record.
@@ -684,6 +699,112 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	result.VM = s.visible(ctx, vm)
 
 	return result, nil
+}
+
+// maxManifestBytes caps manifest.json in an imported archive.
+const maxManifestBytes = 4 << 20
+
+// receiveArchiveEntries reads the archive's entries after the manifest: the
+// image, imported as it is read, then the drives, each received as it is
+// read. Nothing is held in memory whole. It returns the volumes it created,
+// also on failure, so the caller can delete them.
+// charge is called with each drive entry's size before it is received.
+func (s *VMService) receiveArchiveEntries(ctx context.Context, tr *tar.Reader, zr io.Reader, manifest *ExportManifest, driveSizes map[string]uint64, charge func(name string, streamSize int64) error) ([]string, error) {
+	want := make(map[string]bool, len(manifest.Drives))
+	for _, d := range manifest.Drives {
+		want[d.Name] = true
+	}
+	var created []string
+	imageDone := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return created, fmt.Errorf("read tar: %w", err)
+		}
+		switch {
+		case hdr.Name == "manifest.json":
+			return created, fmt.Errorf("archive has a second manifest.json: %w", domain.ErrValidation)
+		case hdr.Name == "image.tar":
+			if imageDone {
+				return created, fmt.Errorf("archive has a second image.tar: %w", domain.ErrValidation)
+			}
+			if _, err := s.runtime.ImportImage(ctx, tr); err != nil {
+				return created, fmt.Errorf("import image: %w", err)
+			}
+			imageDone = true
+		case strings.HasPrefix(hdr.Name, "drives/") && strings.HasSuffix(hdr.Name, ".btrfs"):
+			name := strings.TrimSuffix(strings.TrimPrefix(hdr.Name, "drives/"), ".btrfs")
+			if !want[name] {
+				continue // not in the manifest: skipped, as before
+			}
+			if !imageDone {
+				return created, fmt.Errorf("archive has drive %s before image.tar: %w", name, domain.ErrValidation)
+			}
+			delete(want, name)
+			if err := charge(name, hdr.Size); err != nil {
+				return created, fmt.Errorf("drive %s: %w", name, err)
+			}
+			if err := s.storage.ReceiveVolume(ctx, name, tr, driveSizes[name]); err != nil {
+				return created, fmt.Errorf("receive drive %s: %w", name, err)
+			}
+			created = append(created, name)
+			if err := s.storage.SetVolumeQuota(ctx, name, driveSizes[name]); err != nil {
+				return created, fmt.Errorf("limit drive %s: %w", name, err)
+			}
+		}
+	}
+	if !imageDone {
+		return created, fmt.Errorf("archive missing image.tar: %w", domain.ErrValidation)
+	}
+	for _, d := range manifest.Drives {
+		if want[d.Name] {
+			return created, fmt.Errorf("archive missing drive stream for %s: %w", d.Name, domain.ErrValidation)
+		}
+	}
+	// Read the compressed stream to its end, which checks the last frame's
+	// checksum, so a truncated or damaged archive is not taken as complete.
+	if _, err := io.Copy(io.Discard, zr); err != nil {
+		return created, fmt.Errorf("read archive end: %w", err)
+	}
+	return created, nil
+}
+
+// ImportAndStartVM is ImportVM, followed with start by starting the VM. When
+// the start fails, the imported VM and its drives are removed again before the
+// error is returned: a migration's source restarts its own copy on an error,
+// and the VM must not then exist on both nodes.
+func (s *VMService) ImportAndStartVM(ctx context.Context, r io.Reader, strictDevices, start bool) (*ImportResult, error) {
+	res, err := s.ImportVM(ctx, r, strictDevices)
+	if err != nil || !start {
+		return res, err
+	}
+	if err := s.StartVM(ctx, res.VM.ID); err != nil {
+		if rmErr := s.removeImportedVM(ctx, res.VM.ID); rmErr != nil {
+			return nil, fmt.Errorf("start imported VM: %w (removing it again failed: %v)", err, rmErr)
+		}
+		return nil, fmt.Errorf("start imported VM, removed it again: %w", err)
+	}
+	if vm, err := s.GetVM(ctx, res.VM.ID); err == nil {
+		res.VM = vm
+	}
+	return res, nil
+}
+
+// removeImportedVM deletes a VM that ImportAndStartVM just imported, with its
+// drives; that is part of the import, so it needs no other right.
+func (s *VMService) removeImportedVM(ctx context.Context, id string) error {
+	ctx = authorized(context.WithoutCancel(ctx))
+	done := s.markStopping(id)
+	defer done()
+	unlock, err := s.lockVM(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.deleteVMAndDrivesLocked(ctx, id)
 }
 
 // checkImportDevices authorizes and validates the manifest's devices. It returns

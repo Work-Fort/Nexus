@@ -46,6 +46,8 @@ const (
 	// DefaultMinShmFree is the free /dev/shm a Kata VM needs to be created or
 	// started: auto = min(2 GiB, 10% of /dev/shm).
 	DefaultMinShmFree = "auto"
+	// DefaultImportMaxSize caps the body of an archive import over the API.
+	DefaultImportMaxSize = "1Ti"
 	// DefaultMinHostMemFree is the host's MemAvailable a VM needs to start.
 	DefaultMinHostMemFree = "2Gi"
 )
@@ -164,6 +166,8 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"min-shm-free":          DefaultMinShmFree,
 		"min-host-mem-free":     DefaultMinHostMemFree,
 		"max-kata-shm-ratio":    0.0,
+		"import-max-size":       DefaultImportMaxSize,
+		"spool-dir":             "",
 		"network-auto-migrate":  true,
 		"vm-detach-on-shutdown": true,
 		"metrics.listen-port":   DefaultMetricsPort,
