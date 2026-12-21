@@ -142,7 +142,7 @@ const (
 
 // outboxBackoff is the delay after the given number of failed attempts: 1 s doubling to 60 s.
 func outboxBackoff(attempts int) time.Duration {
-	d := time.Second << min(attempts, 6)
+	d := time.Second << min(max(attempts-1, 0), 6)
 	return min(d, time.Minute)
 }
 

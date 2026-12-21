@@ -265,9 +265,7 @@ func TestOwnership_CreateHoldsTheVM(t *testing.T) {
 	if !ok || h.State != domain.OwnershipHeld || h.Epoch != 1 {
 		t.Fatalf("hold = %+v, %v", h, ok)
 	}
-	if err := e.svc.StopVM(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
+	e.stopNow(id)
 	if err := e.svc.DeleteVM(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -282,9 +280,7 @@ func TestOwnership_APIStartNeedsHold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, st := newOwnEnv(t)
 			id := e.run(domain.CreateVMParams{Name: "web"})
-			if err := e.svc.StopVM(ctx, id); err != nil {
-				t.Fatal(err)
-			}
+			e.stopNow(id)
 			tc.set(t, st, id)
 			wantFenced(t, e.svc.StartVM(ctx, id), id)
 			if vm := e.get(id); vm.State != domain.VMStateStopped {
