@@ -49,12 +49,15 @@ func initClusterFSMSchema(db *sql.DB) error {
 	for _, c := range []struct{ table, column, ddl string }{
 		{"cluster_nodes", "fallback_json", `ALTER TABLE cluster_nodes ADD COLUMN fallback_json TEXT NOT NULL DEFAULT '[]'`},
 		{"cluster_nodes", "zone", `ALTER TABLE cluster_nodes ADD COLUMN zone TEXT NOT NULL DEFAULT ''`},
+		{"cluster_vms", "owner_node", `ALTER TABLE cluster_vms ADD COLUMN owner_node TEXT NOT NULL DEFAULT ''`},
+		{"cluster_vms", "epoch", `ALTER TABLE cluster_vms ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0`},
+		{"cluster_vms", "move_id", `ALTER TABLE cluster_vms ADD COLUMN move_id TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := ensureColumn(db, c.table, c.column, c.ddl); err != nil {
 			return err
 		}
 	}
-	return nil
+	return initOwnershipSchema(db)
 }
 
 func ensureColumn(db *sql.DB, table, column, ddl string) error {

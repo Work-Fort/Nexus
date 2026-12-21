@@ -641,9 +641,24 @@ func newCodedError(status int, code, detail string) huma.StatusError {
 	}
 }
 
+// checkedError is huma's problem response for a refusal with a check (see
+// domain.ConflictError): check names the condition, vm_id the VM it is about.
+type checkedError struct {
+	huma.ErrorModel
+	Check string `json:"check" doc:"Machine-readable condition that refused the request, such as name_exists or fenced"`
+	VMID  string `json:"vm_id,omitempty" doc:"The VM the condition is about (for name_exists: the VM that has the name)"`
+}
+
 func mapDomainError(err error) error {
 	var denied *domain.RemoteDeviceDeniedError
+	var conflict *domain.ConflictError
 	switch {
+	case errors.As(err, &conflict):
+		return &checkedError{
+			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},
+			Check:      conflict.Check,
+			VMID:       conflict.VMID,
+		}
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrRemoteDeviceLeased):
@@ -709,6 +724,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	registerNetworkRoutes(api, svc)
 	registerBackupRoutes(api, svc)
 	registerPrometheusRoutes(api, svc)
+	registerOwnershipRoutes(api, svc)
 
 	// WebSocket endpoints (not supported by huma).
 	mux.HandleFunc("GET /v1/vms/{id}/console", handleConsole(svc))
@@ -1677,6 +1693,37 @@ func registerNetworkRoutes(api huma.API, svc *app.VMService) {
 		return &StatusOutput{Body: statusBody{Status: "ok"}}, nil
 	})
 	registerVirtualNetworkRoutes(api, svc)
+}
+
+// --- Ownership routes ---
+
+// ReconcileOutput is the response of POST /v1/node/reconcile.
+type ReconcileOutput struct {
+	Body domain.ReconcileReport
+}
+
+func registerOwnershipRoutes(api huma.API, svc *app.VMService) {
+	huma.Register(api, huma.Operation{
+		OperationID: "reconcile-node",
+		Method:      http.MethodPost,
+		Path:        "/v1/node/reconcile",
+		Summary:     "Reconcile this node's VMs with cluster ownership",
+		Description: "Compares this node's VMs, drives and ownership holds with the cluster's records. " +
+			"Deletes only what the cluster explains (a VM moved away by a committed move, an incoming copy of an aborted move) " +
+			"and reports, never deletes, anything it cannot explain. With dry_run it changes nothing.",
+		Tags: []string{"Cluster"},
+	}, func(ctx context.Context, input *struct {
+		DryRun bool `query:"dry_run" doc:"Report what would be done without changing anything"`
+	}) (*ReconcileOutput, error) {
+		rep, err := svc.ReconcileOwnership(ctx, input.DryRun)
+		if err != nil && len(rep.Done) == 0 && len(rep.Unexplained) == 0 {
+			return nil, mapDomainError(err)
+		}
+		if err != nil {
+			log.Warn("ownership reconcile finished with errors", "err", err)
+		}
+		return &ReconcileOutput{Body: rep}, nil
+	})
 }
 
 // --- Prometheus routes ---

@@ -163,13 +163,13 @@ func (f *clusterVMForwarder) ResolveVMPeerURL(ctx context.Context, vmRef string)
 	f.mu.RUnlock()
 
 	if fsm != nil {
-		if rec, ok, err := fsm.ResolveVM(vmRef); err == nil && ok && rec.NodeID != "" {
-			if rec.NodeID == selfID {
+		if rec, ok, err := fsm.ResolveVM(vmRef); err == nil && ok && rec.Owner() != "" {
+			if rec.Owner() == selfID {
 				return "", nil
 			}
-			urls := pool.URLs(rec.NodeID)
+			urls := pool.URLs(rec.Owner())
 			if len(urls) == 0 {
-				return "", fmt.Errorf("owner node %q has no configured endpoint", rec.NodeID)
+				return "", fmt.Errorf("owner node %q has no configured endpoint", rec.Owner())
 			}
 			return pickReachableBaseURL(ctx, urls), nil
 		}

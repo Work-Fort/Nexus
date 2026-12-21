@@ -406,6 +406,73 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 		linkCmd,
 		logsCmd,
 		telemCmd,
+		reconcileCmd(c),
 	)
 	return root
+}
+
+func reconcileCmd(c func() *api.Client) *cobra.Command {
+	var dryRun, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "reconcile",
+		Short: "Compare this node's VMs with cluster ownership; clean up only what the cluster explains",
+		Long: "Compares the node's VMs, drives and ownership holds with the cluster's records.\n" +
+			"It deletes only what the cluster explains (a VM moved away by a committed move, an incoming copy\n" +
+			"of an aborted move) and reports, never deletes, anything it cannot explain. The node also runs\n" +
+			"it at start and whenever it reconnects to the cluster.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			path := "/v1/node/reconcile"
+			if dryRun {
+				path += "?dry_run=true"
+			}
+			b, err := c().Do(cmd.Context(), http.MethodPost, path, nil)
+			if err != nil {
+				return err
+			}
+			return writeJSONOrLine(cmd, b, asJSON, func() string { return formatReconcile(b) })
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report what would be done without changing anything")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the answer as JSON")
+	return cmd
+}
+
+type reconcileItem struct {
+	VMID   string `json:"vm_id"`
+	Name   string `json:"name"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+
+func formatReconcile(b []byte) string {
+	var rep struct {
+		DryRun      bool            `json:"dry_run"`
+		Done        []reconcileItem `json:"done"`
+		Unexplained []reconcileItem `json:"unexplained"`
+	}
+	if err := json.Unmarshal(b, &rep); err != nil {
+		return strings.TrimSpace(string(b))
+	}
+	var sb strings.Builder
+	verb := "done"
+	if rep.DryRun {
+		verb = "would do (dry run)"
+	}
+	if len(rep.Done) == 0 && len(rep.Unexplained) == 0 {
+		return "nothing to reconcile"
+	}
+	if len(rep.Done) > 0 {
+		fmt.Fprintf(&sb, "%s:\n", verb)
+		for _, it := range rep.Done {
+			fmt.Fprintf(&sb, "  %s %s: %s (%s)\n", it.VMID, it.Name, it.Action, it.Reason)
+		}
+	}
+	if len(rep.Unexplained) > 0 {
+		sb.WriteString("needs the operator:\n")
+		for _, it := range rep.Unexplained {
+			fmt.Fprintf(&sb, "  %s %s: %s (action: %s)\n", it.VMID, it.Name, it.Reason, it.Action)
+		}
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }

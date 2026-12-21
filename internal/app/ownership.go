@@ -1,0 +1,587 @@
+// SPDX-License-Identifier: Apache-2.0
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+// ClusterOwnership is the cluster's side of VM ownership. The cluster syncer implements it when
+// consensus is enabled; without it a node behaves as a standalone one.
+type ClusterOwnership interface {
+	// ReserveVMName reserves name for vmID, owned by node, with a compare-and-swap in Raft.
+	// A name another VM holds is a *domain.ConflictError with check name_exists and that
+	// VM's ID; no reachable leader is a domain.ErrUnavailable.
+	ReserveVMName(ctx context.Context, vmID, name, node string) error
+	// VMOwnership reads the VM's ownership record from the local replica.
+	VMOwnership(vmID string) (domain.VMOwnership, bool, error)
+	// VMMove reads a move record from the local replica.
+	VMMove(moveID string) (domain.VMMove, bool, error)
+	// VMMoves reads the moves of a VM, oldest first.
+	VMMoves(vmID string) ([]domain.VMMove, error)
+	// OwnedVMs returns the VM records the cluster has as owned by node.
+	OwnedVMs(node string) ([]domain.VMOwnership, error)
+	// DriveIDs returns the IDs of the drive records the cluster has for node.
+	DriveIDs(node string) ([]string, error)
+	// Connected reports whether a Raft leader is known, so proposals can go through.
+	Connected() bool
+}
+
+// WithOwnershipStore enables local ownership holds: every start path then needs the VM held.
+func WithOwnershipStore(st domain.OwnershipStore) func(*VMService) {
+	return func(s *VMService) { s.holds = st }
+}
+
+// WithOutboxStore makes cluster record reports durable: they go through a per-node outbox that
+// is retried with backoff until the cluster takes them.
+func WithOutboxStore(st domain.OutboxStore) func(*VMService) {
+	return func(s *VMService) { s.outbox = st }
+}
+
+// ownership returns the cluster ownership port, when the cluster syncer provides one.
+func (s *VMService) ownership() ClusterOwnership {
+	s.syncMu.RLock()
+	cs := s.clusterSync
+	s.syncMu.RUnlock()
+	own, _ := cs.(ClusterOwnership)
+	return own
+}
+
+// checkHeld refuses to start a VM this node does not hold. The caller holds the VM's lock.
+// Without a hold store every VM may start, as before ownership existed.
+func (s *VMService) checkHeld(ctx context.Context, id string) error {
+	if s.holds == nil {
+		return nil
+	}
+	h, ok, err := s.holds.GetHold(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read ownership hold: %w", err)
+	}
+	if ok && h.State == domain.OwnershipHeld {
+		return nil
+	}
+	detail := "this node does not hold the vm"
+	if ok {
+		detail = fmt.Sprintf("the vm is %s here for move %s", h.State, h.MoveID)
+	}
+	return &domain.ConflictError{Check: domain.CheckFenced, VMID: id, Detail: detail}
+}
+
+// holdNewVM writes the held hold, at epoch 1, of a VM that was just created or imported here.
+func (s *VMService) holdNewVM(ctx context.Context, id string) error {
+	if s.holds == nil {
+		return nil
+	}
+	return s.holds.PutHold(ctx, domain.OwnershipHold{VMID: id, State: domain.OwnershipHeld, Epoch: 1, UpdatedAt: s.clock.now()})
+}
+
+// ClaimLocalVMs gives every local VM without a hold the held hold at epoch 1. It runs before any
+// VM starts at boot, so VMs from before ownership keep working; the cluster records are claimed
+// by the resync that follows.
+func (s *VMService) ClaimLocalVMs(ctx context.Context) (int, error) {
+	if s.holds == nil {
+		return 0, nil
+	}
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return 0, err
+	}
+	claimed := 0
+	for _, vm := range vms {
+		if _, ok, err := s.holds.GetHold(ctx, vm.ID); err != nil {
+			return claimed, err
+		} else if ok {
+			continue
+		}
+		if err := s.holdNewVM(ctx, vm.ID); err != nil {
+			return claimed, err
+		}
+		claimed++
+	}
+	if claimed > 0 {
+		log.Info("claimed local vms", "count", claimed)
+	}
+	return claimed, nil
+}
+
+// reserveVMName reserves the VM's cluster-unique name when the node is in a cluster. The returned
+// release undoes the reservation (for a create that fails later).
+func (s *VMService) reserveVMName(ctx context.Context, vmID, name string) (release func(), err error) {
+	own := s.ownership()
+	if own == nil {
+		return func() {}, nil
+	}
+	node := s.nodeID()
+	if err := own.ReserveVMName(ctx, vmID, name, node); err != nil {
+		return nil, err
+	}
+	return func() {
+		s.syncMu.RLock()
+		cs := s.clusterSync
+		s.syncMu.RUnlock()
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := cs.DeleteVM(rctx, vmID); err != nil {
+			log.Warn("release reserved vm name", "vm", vmID, "name", name, "err", err)
+			s.enqueueOutbox(ctx, outboxVMKey+vmID)
+		}
+	}, nil
+}
+
+const (
+	outboxVMKey    = "vm:"
+	outboxDriveKey = "drive:"
+)
+
+// outboxBackoff is the delay after the given number of failed attempts: 1 s doubling to 60 s.
+func outboxBackoff(attempts int) time.Duration {
+	d := time.Second << min(attempts, 6)
+	return min(d, time.Minute)
+}
+
+// enqueueOutbox records that key must be reported to the cluster. It returns false when there
+// is no outbox, so the caller reports directly.
+func (s *VMService) enqueueOutbox(ctx context.Context, key string) bool {
+	if s.outbox == nil {
+		return false
+	}
+	if err := s.outbox.PutOutbox(context.WithoutCancel(ctx), key, s.clock.now()); err != nil {
+		log.Warn("cluster outbox write failed", "key", key, "err", err)
+		return false
+	}
+	select {
+	case s.outboxKick <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// FlushClusterOutbox reports every outbox entry due at now to the cluster. Each entry reports the
+// record as it is now: a VM or drive that no longer exists here is reported deleted. An entry the
+// cluster refuses (a *ConflictError, such as not_owner after a move) is done; any other failure
+// is retried with backoff.
+func (s *VMService) FlushClusterOutbox(ctx context.Context, now time.Time) (sent, failed int) {
+	if s.outbox == nil {
+		return 0, 0
+	}
+	s.syncMu.RLock()
+	cs := s.clusterSync
+	nid := s.config.NodeID
+	s.syncMu.RUnlock()
+	if cs == nil {
+		return 0, 0
+	}
+	entries, err := s.outbox.ListOutbox(ctx)
+	if err != nil {
+		log.Warn("cluster outbox read failed", "err", err)
+		return 0, 0
+	}
+	for _, e := range entries {
+		if e.NextAt.After(now) {
+			continue
+		}
+		err := s.reportOutboxEntry(ctx, cs, nid, e.Key)
+		if err == nil || isConflict(err) {
+			if err != nil {
+				log.Debug("cluster refused outbox entry", "key", e.Key, "err", err)
+			}
+			if dErr := s.outbox.DeleteOutbox(ctx, e.Key, e.Seq); dErr != nil {
+				log.Warn("cluster outbox delete failed", "key", e.Key, "err", dErr)
+			}
+			sent++
+			continue
+		}
+		failed++
+		attempts := e.Attempts + 1
+		if dErr := s.outbox.DeferOutbox(ctx, e.Key, e.Seq, attempts, now.Add(outboxBackoff(attempts))); dErr != nil {
+			log.Warn("cluster outbox defer failed", "key", e.Key, "err", dErr)
+		}
+		log.Debug("cluster outbox entry pending", "key", e.Key, "attempts", attempts, "err", err)
+	}
+	return sent, failed
+}
+
+// isConflict reports whether err is a refusal by the cluster (as opposed to a failure to reach it).
+func isConflict(err error) bool {
+	return errors.Is(err, domain.ErrConflict)
+}
+
+func (s *VMService) reportOutboxEntry(ctx context.Context, cs ClusterStateSyncer, nid, key string) error {
+	switch {
+	case strings.HasPrefix(key, outboxVMKey):
+		id := strings.TrimPrefix(key, outboxVMKey)
+		vm, err := s.store.Get(ctx, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return cs.DeleteVM(ctx, id)
+		}
+		if err != nil {
+			return err
+		}
+		cp := *vm
+		if cp.NodeID == "" {
+			cp.NodeID = nid
+		}
+		return cs.SyncVM(ctx, &cp)
+	case strings.HasPrefix(key, outboxDriveKey):
+		id := strings.TrimPrefix(key, outboxDriveKey)
+		if s.driveStore == nil {
+			return cs.DeleteDrive(ctx, id)
+		}
+		d, err := s.driveStore.GetDrive(ctx, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return cs.DeleteDrive(ctx, id)
+		}
+		if err != nil {
+			return err
+		}
+		cp := *d
+		if cp.NodeID == "" {
+			cp.NodeID = nid
+		}
+		return cs.SyncDrive(ctx, &cp)
+	}
+	return nil // unknown keys are dropped
+}
+
+// ResyncCluster queues a report of every local VM and drive, and of every drive record the
+// cluster has for this node, so lost or stale records are repaired.
+func (s *VMService) ResyncCluster(ctx context.Context) error {
+	if s.outbox == nil {
+		return nil
+	}
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return err
+	}
+	for _, vm := range vms {
+		s.enqueueOutbox(ctx, outboxVMKey+vm.ID)
+	}
+	if s.driveStore != nil {
+		drives, err := s.driveStore.ListDrives(ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range drives {
+			s.enqueueOutbox(ctx, outboxDriveKey+d.ID)
+		}
+	}
+	if own := s.ownership(); own != nil {
+		ids, err := own.DriveIDs(s.nodeID())
+		if err == nil {
+			for _, id := range ids {
+				s.enqueueOutbox(ctx, outboxDriveKey+id)
+			}
+		}
+	}
+	return nil
+}
+
+// Cluster outbox timing.
+const (
+	outboxPoll    = 2 * time.Second
+	resyncEvery   = 10 * time.Minute
+	reconcileWait = 30 * time.Second
+)
+
+// StartClusterOutbox runs the outbox until ctx ends: it flushes due entries, and on every
+// (re)connection to a leader and every 10 minutes it queues a full resync and reconciles
+// ownership.
+func (s *VMService) StartClusterOutbox(ctx context.Context) {
+	if s.outbox == nil {
+		return
+	}
+	go s.runClusterOutbox(ctx)
+}
+
+func (s *VMService) runClusterOutbox(ctx context.Context) {
+	t := time.NewTicker(outboxPoll)
+	defer t.Stop()
+	connected := false
+	var nextResync time.Time
+	for {
+		s.ClusterOutboxStep(ctx, &connected, &nextResync)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-s.outboxKick:
+		}
+	}
+}
+
+// ClusterOutboxStep is one round of the outbox loop at the service clock's time. connected and
+// nextResync carry the loop's state between rounds.
+func (s *VMService) ClusterOutboxStep(ctx context.Context, connected *bool, nextResync *time.Time) {
+	own := s.ownership()
+	now := s.clock.now()
+	isUp := own == nil || own.Connected()
+	if isUp && (!*connected || !now.Before(*nextResync)) {
+		if err := s.ResyncCluster(ctx); err != nil {
+			log.Warn("cluster resync failed", "err", err)
+		}
+		if own != nil {
+			rctx, cancel := context.WithTimeout(ctx, reconcileWait)
+			if rep, err := s.ReconcileOwnership(rctx, false); err != nil {
+				log.Warn("ownership reconcile failed", "err", err)
+			} else {
+				logReconcile(rep)
+			}
+			cancel()
+		}
+		*nextResync = now.Add(resyncEvery)
+	}
+	*connected = isUp
+	if isUp {
+		s.FlushClusterOutbox(ctx, now)
+	}
+}
+
+func logReconcile(rep domain.ReconcileReport) {
+	for _, it := range rep.Done {
+		log.Info("ownership reconcile", "vm", it.VMID, "name", it.Name, "action", it.Action, "reason", it.Reason)
+	}
+	for _, it := range rep.Unexplained {
+		log.Warn("ownership reconcile: needs the operator", "vm", it.VMID, "name", it.Name, "reason", it.Reason)
+	}
+}
+
+// ReconcileOwnership compares this node's VMs and holds with the cluster's ownership records and
+// acts only on what the cluster explains (section 7.5 of the VM mobility design):
+//
+//   - a VM another node owns after a committed move from here is deleted, and so is an
+//     incoming copy whose move was aborted or is unknown;
+//   - a releasing hold whose move was aborted is held again; an incoming one whose move
+//     committed to this node becomes held;
+//   - a VM another node owns with no move from here to explain it (an operator's force_owner)
+//     is stopped and its hold dropped, but kept;
+//   - anything else it can't explain (a VM held here with no record, a record owned here with
+//     no VM) is reported and left alone.
+//
+// With dryRun it changes nothing and reports what it would do.
+func (s *VMService) ReconcileOwnership(ctx context.Context, dryRun bool) (domain.ReconcileReport, error) {
+	rep := domain.ReconcileReport{DryRun: dryRun, Done: []domain.ReconcileItem{}, Unexplained: []domain.ReconcileItem{}}
+	own := s.ownership()
+	if own == nil || s.holds == nil {
+		return rep, fmt.Errorf("ownership reconcile needs cluster consensus: %w", domain.ErrUnavailable)
+	}
+	self := s.nodeID()
+	ctx = authorized(ctx)
+	vms, err := s.store.List(ctx, domain.VMFilter{})
+	if err != nil {
+		return rep, err
+	}
+	holdList, err := s.holds.ListHolds(ctx)
+	if err != nil {
+		return rep, err
+	}
+	holds := make(map[string]domain.OwnershipHold, len(holdList))
+	for _, h := range holdList {
+		holds[h.VMID] = h
+	}
+	local := make(map[string]bool, len(vms))
+	done := func(vm *domain.VM, action, reason string) {
+		rep.Done = append(rep.Done, domain.ReconcileItem{VMID: vm.ID, Name: vm.Name, Action: action, Reason: reason})
+	}
+	unexplained := func(id, name, action, reason string) {
+		rep.Unexplained = append(rep.Unexplained, domain.ReconcileItem{VMID: id, Name: name, Action: action, Reason: reason})
+	}
+	var errs []error
+	put := func(h domain.OwnershipHold) {
+		if dryRun {
+			return
+		}
+		h.UpdatedAt = s.clock.now()
+		if err := s.holds.PutHold(ctx, h); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	for _, vm := range vms {
+		local[vm.ID] = true
+		h, hasHold := holds[vm.ID]
+		rec, hasRec, err := own.VMOwnership(vm.ID)
+		if err != nil {
+			return rep, err
+		}
+		switch {
+		case !hasRec:
+			reason := "held here, but the cluster has no record of it"
+			if !hasHold {
+				reason = "not held here, and the cluster has no record of it"
+			} else if h.State != domain.OwnershipHeld {
+				reason = fmt.Sprintf("%s here for move %s, but the cluster has no record of it", h.State, h.MoveID)
+			}
+			action := "none"
+			if hasHold && h.State == domain.OwnershipHeld {
+				action = "reported to the cluster"
+				if !dryRun {
+					s.enqueueOutbox(ctx, outboxVMKey+vm.ID)
+				}
+			}
+			unexplained(vm.ID, vm.Name, action, reason)
+
+		case rec.OwnerNode == self:
+			switch {
+			case !hasHold:
+				if rec.MoveID == "" {
+					put(domain.OwnershipHold{VMID: vm.ID, State: domain.OwnershipHeld, Epoch: rec.Epoch})
+					done(vm, "held", "owned by this node in the cluster")
+				} else {
+					unexplained(vm.ID, vm.Name, "none", "owned here with move "+rec.MoveID+" open, but not held")
+				}
+			case h.State == domain.OwnershipHeld:
+				if h.Epoch != rec.Epoch {
+					put(domain.OwnershipHold{VMID: vm.ID, State: domain.OwnershipHeld, Epoch: rec.Epoch})
+					done(vm, "epoch updated", fmt.Sprintf("hold at epoch %d, cluster at %d", h.Epoch, rec.Epoch))
+				}
+			case h.State == domain.OwnershipReleasing:
+				mv, ok, err := own.VMMove(h.MoveID)
+				if err != nil {
+					return rep, err
+				}
+				if (ok && mv.Decided == domain.MoveAborted) || (!ok && rec.MoveID == "") {
+					put(domain.OwnershipHold{VMID: vm.ID, State: domain.OwnershipHeld, Epoch: rec.Epoch})
+					done(vm, "held again", "move "+h.MoveID+" was aborted")
+				}
+			case h.State == domain.OwnershipIncoming:
+				if rec.Epoch > h.Epoch && rec.MoveID == "" {
+					put(domain.OwnershipHold{VMID: vm.ID, State: domain.OwnershipHeld, Epoch: rec.Epoch})
+					done(vm, "held", "move "+h.MoveID+" committed to this node")
+				}
+			}
+
+		default: // another node owns it
+			if hasHold && h.State == domain.OwnershipIncoming {
+				mv, ok, err := own.VMMove(h.MoveID)
+				if err != nil {
+					return rep, err
+				}
+				if ok && mv.Decided == domain.MoveUndecided && mv.To == self {
+					continue // still arriving
+				}
+				if !dryRun {
+					errs = append(errs, s.deleteForReconcile(ctx, vm.ID))
+				}
+				done(vm, "deleted", "incoming copy for a move that was aborted or is unknown")
+				continue
+			}
+			if committed := committedMoveFrom(own, vm.ID, self, rec.OwnerNode); committed != "" {
+				if !dryRun {
+					errs = append(errs, s.deleteForReconcile(ctx, vm.ID))
+				}
+				done(vm, "deleted", fmt.Sprintf("move %s to %s committed", committed, rec.OwnerNode))
+				continue
+			}
+			if hasHold && h.State == domain.OwnershipReleasing {
+				if mv, ok, _ := own.VMMove(h.MoveID); ok && mv.Decided == domain.MoveUndecided {
+					continue // fenced until the move is decided
+				}
+			}
+			if !hasHold && vm.State != domain.VMStateRunning {
+				unexplained(vm.ID, vm.Name, "none", "owned by "+rec.OwnerNode+" in the cluster; not held here")
+				continue
+			}
+			if !dryRun {
+				errs = append(errs, s.fenceForReconcile(ctx, vm.ID))
+			}
+			unexplained(vm.ID, vm.Name, "stopped and fenced", fmt.Sprintf("owned by %s at epoch %d in the cluster, with no move from this node to explain it", rec.OwnerNode, rec.Epoch))
+		}
+	}
+
+	for _, h := range holdList {
+		if local[h.VMID] {
+			continue
+		}
+		if h.State == domain.OwnershipIncoming {
+			mv, ok, err := own.VMMove(h.MoveID)
+			if err != nil {
+				return rep, err
+			}
+			if !ok || mv.Decided == domain.MoveAborted {
+				if !dryRun {
+					errs = append(errs, s.holds.DeleteHold(ctx, h.VMID))
+				}
+				rep.Done = append(rep.Done, domain.ReconcileItem{VMID: h.VMID, Action: "discarded", Reason: "incoming hold for a move that was aborted or is unknown"})
+				continue
+			}
+		}
+		unexplained(h.VMID, "", "none", fmt.Sprintf("%s hold with no local vm", h.State))
+	}
+
+	owned, err := own.OwnedVMs(self)
+	if err != nil {
+		return rep, err
+	}
+	for _, rec := range owned {
+		if !local[rec.VMID] {
+			unexplained(rec.VMID, rec.Name, "none", "the cluster has it owned by this node, but there is no local vm")
+		}
+	}
+	return rep, errors.Join(errs...)
+}
+
+// committedMoveFrom returns the ID of a committed move of vmID from self to owner, if any.
+func committedMoveFrom(own ClusterOwnership, vmID, self, owner string) string {
+	moves, err := own.VMMoves(vmID)
+	if err != nil {
+		return ""
+	}
+	for i := len(moves) - 1; i >= 0; i-- {
+		m := moves[i]
+		if m.Decided == domain.MoveCommitted && m.From == self && m.To == owner {
+			return m.ID
+		}
+	}
+	return ""
+}
+
+// deleteForReconcile deletes a local VM the cluster explains is no longer this node's.
+func (s *VMService) deleteForReconcile(ctx context.Context, id string) error {
+	done := s.markStopping(id)
+	defer done()
+	unlock, err := s.lockVM(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.deleteVMLocked(ctx, id); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return fmt.Errorf("delete vm %s: %w", id, err)
+	}
+	return nil
+}
+
+// fenceForReconcile drops the hold of a VM another node owns and stops it. The hold goes first,
+// so no restart can slip in between.
+func (s *VMService) fenceForReconcile(ctx context.Context, id string) error {
+	unlock, err := s.lockVM(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s.cancelRestart(id)
+	if err := s.holds.DeleteHold(ctx, id); err != nil {
+		return err
+	}
+	vm, err := s.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if vm.State != domain.VMStateRunning {
+		return nil
+	}
+	if err := s.runtime.Stop(ctx, id, domain.WithStopGrace(vm.StopGrace())); err != nil {
+		return fmt.Errorf("stop fenced vm %s: %w", id, err)
+	}
+	if err := s.store.UpdateState(ctx, id, domain.VMStateStopped, s.clock.now()); err != nil {
+		return err
+	}
+	s.releaseRemoteDevices(ctx, id)
+	return nil
+}

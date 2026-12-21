@@ -38,6 +38,12 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 		}
 	}
 
+	// VMs from before ownership (or created just before a crash) are claimed
+	// before anything below can start one.
+	if _, err := s.ClaimLocalVMs(ctx); err != nil {
+		log.Error("restore: claim local vms", "err", err)
+	}
+
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		log.Error("restore: list vms", "err", err)
@@ -81,6 +87,18 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 	var reconnected, restored, cleaned int
 	for _, vm := range vms {
 		if liveTasks[vm.ID] {
+			// A VM this node no longer holds (fenced for a move when the daemon
+			// died) must not keep running.
+			if err := s.checkHeld(ctx, vm.ID); err != nil {
+				log.Warn("restore: stopping vm this node does not hold", "id", vm.ID, "name", vm.Name, "err", err)
+				if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
+					log.Error("restore: stop fenced vm", "id", vm.ID, "err", stopErr)
+				}
+				if vm.State == domain.VMStateRunning {
+					s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+				}
+				continue
+			}
 			if s.dns != nil {
 				if vm.Gateway != "" {
 					if err := s.dns.EnsureGateway(ctx, vm.Gateway); err != nil {
@@ -168,57 +186,69 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			}
 			policy = domain.RestartPolicyNone
 		}
-		switch policy {
-		case domain.RestartPolicyOnBoot, domain.RestartPolicyAlways:
-			// Best-effort stop stale task (may still be exited in containerd).
-			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
-				log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
+		// Every start checks the hold under the VM's lock, the boot start too.
+		func() {
+			if unlock, err := s.lockVM(ctx, vm.ID); err == nil {
+				defer unlock()
 			}
-			if !migrated {
-				if err := s.refreshNetworkForStart(ctx, vm); err != nil {
-					log.Error("restore: refresh network", "id", vm.ID, "name", vm.Name, "err", err)
-					s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
-					continue
+			if policy != domain.RestartPolicyNone {
+				if err := s.checkHeld(ctx, vm.ID); err != nil {
+					log.Info("vm not held by this node, not starting it", "id", vm.ID, "name", vm.Name, "err", err)
+					policy = domain.RestartPolicyNone
 				}
 			}
-			startOpts, err := s.buildStartOpts(ctx, vm)
-			if err == nil {
-				err = s.runtime.Start(ctx, vm.ID, startOpts...)
-			}
-			if err != nil {
-				log.Error("restore: start vm", "id", vm.ID, "name", vm.Name, "err", err)
-				// Mark as stopped so state is honest.
-				s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
-				continue
-			}
-			if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
-				log.Error("restore: update state", "id", vm.ID, "err", err)
-				continue
-			}
-			vm.State = domain.VMStateRunning
-			s.noteStarted(vm.ID)
-			s.syncVM(ctx, vm)
-			restored++
-			log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)
-
-		case domain.RestartPolicyNone:
-			if vm.State == domain.VMStateRunning {
-				// Daemon crashed — mark as stopped.
-				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
-					log.Error("restore: mark stopped", "id", vm.ID, "err", err)
-					continue
-				}
-				// Best-effort stop stale task.
+			switch policy {
+			case domain.RestartPolicyOnBoot, domain.RestartPolicyAlways:
+				// Best-effort stop stale task (may still be exited in containerd).
 				if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 					log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
 				}
-				vm.State = domain.VMStateStopped
-				s.releaseRemoteDevices(ctx, vm.ID)
+				if !migrated {
+					if err := s.refreshNetworkForStart(ctx, vm); err != nil {
+						log.Error("restore: refresh network", "id", vm.ID, "name", vm.Name, "err", err)
+						s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+						return
+					}
+				}
+				startOpts, err := s.buildStartOpts(ctx, vm)
+				if err == nil {
+					err = s.runtime.Start(ctx, vm.ID, startOpts...)
+				}
+				if err != nil {
+					log.Error("restore: start vm", "id", vm.ID, "name", vm.Name, "err", err)
+					// Mark as stopped so state is honest.
+					s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+					return
+				}
+				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
+					log.Error("restore: update state", "id", vm.ID, "err", err)
+					return
+				}
+				vm.State = domain.VMStateRunning
+				s.noteStarted(vm.ID)
 				s.syncVM(ctx, vm)
-				cleaned++
-				log.Info("vm marked stopped", "id", vm.ID, "name", vm.Name)
+				restored++
+				log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)
+
+			case domain.RestartPolicyNone:
+				if vm.State == domain.VMStateRunning {
+					// Daemon crashed — mark as stopped.
+					if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
+						log.Error("restore: mark stopped", "id", vm.ID, "err", err)
+						return
+					}
+					// Best-effort stop stale task.
+					if err := s.runtime.Stop(ctx, vm.ID); err != nil {
+						log.Debug("restore: stop stale task", "id", vm.ID, "err", err)
+					}
+					vm.State = domain.VMStateStopped
+					s.releaseRemoteDevices(ctx, vm.ID)
+					s.syncVM(ctx, vm)
+					cleaned++
+					log.Info("vm marked stopped", "id", vm.ID, "name", vm.Name)
+				}
 			}
-		}
+		}()
 	}
 
 	if s.netStore != nil {

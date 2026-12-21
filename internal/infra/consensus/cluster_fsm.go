@@ -45,6 +45,19 @@ type ClusterVMRecord struct {
 	NetworkID string          `json:"network_id,omitempty"`
 	Meta      json.RawMessage `json:"meta,omitempty"`
 	UpdatedAt int64           `json:"updated_at,omitempty"`
+	// OwnerNode is the node that holds the VM and alone may start it. It changes only through
+	// commit_move and force_owner, which both raise Epoch. MoveID names the open move, if any.
+	OwnerNode string `json:"owner_node,omitempty"`
+	Epoch     uint64 `json:"epoch,omitempty"`
+	MoveID    string `json:"move_id,omitempty"`
+}
+
+// Owner is the node that owns the VM: OwnerNode, or NodeID for a record that predates ownership.
+func (r ClusterVMRecord) Owner() string {
+	if r.OwnerNode != "" {
+		return r.OwnerNode
+	}
+	return r.NodeID
 }
 
 // ClusterDriveRecord holds replicated cluster-wide drive ownership and attachment metadata.
@@ -119,6 +132,8 @@ type ClusterStateSnapshot struct {
 	Nodes    []ClusterNodeRecord    `json:"nodes,omitempty"`
 	Jobs     []ClusterJobRecord     `json:"jobs,omitempty"`
 	VMs      []ClusterVMRecord      `json:"vms,omitempty"`
+	VMNames  []ClusterVMNameRecord  `json:"vm_names,omitempty"`
+	Moves    []ClusterMoveRecord    `json:"moves,omitempty"`
 	Drives   []ClusterDriveRecord   `json:"drives,omitempty"`
 	Networks []ClusterNetworkRecord `json:"networks,omitempty"`
 	Config   []ClusterConfigRecord  `json:"config,omitempty"`
@@ -171,7 +186,10 @@ CREATE TABLE IF NOT EXISTS cluster_vms (
 	ip         TEXT NOT NULL DEFAULT '',
 	network_id TEXT NOT NULL DEFAULT '',
 	meta_json  TEXT NOT NULL DEFAULT '{}',
-	updated_at INTEGER NOT NULL DEFAULT 0
+	updated_at INTEGER NOT NULL DEFAULT 0,
+	owner_node TEXT NOT NULL DEFAULT '',
+	epoch      INTEGER NOT NULL DEFAULT 0,
+	move_id    TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS cluster_drives (
 	id         TEXT PRIMARY KEY,
@@ -416,30 +434,21 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if rec.State == "" {
 			rec.State = "created"
 		}
-		_, err := f.db.Exec(
-			`INSERT INTO cluster_vms(id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(id) DO UPDATE SET
-			   node_id=excluded.node_id,
-			   name=excluded.name,
-			   state=excluded.state,
-			   image=excluded.image,
-			   runtime=excluded.runtime,
-			   ip=excluded.ip,
-			   network_id=excluded.network_id,
-			   meta_json=excluded.meta_json,
-			   updated_at=excluded.updated_at`,
-			rec.ID, rec.NodeID, rec.Name, rec.State, rec.Image, rec.Runtime, rec.IP, rec.NetworkID, rawOrDefault(rec.Meta, "{}"), ts,
-		)
-		return err
+		return f.upsertVMLocked(rec, ts)
 
 	case OpDeleteVM:
 		id := cmd.Key
 		if id == "" {
 			id = cmd.JobID
 		}
-		_, err := f.db.Exec("DELETE FROM cluster_vms WHERE id = ?", id)
-		return err
+		return f.deleteVMLocked(id, cmd.NodeID)
+
+	case OpReserveVM, OpBeginMove, OpCommitMove, OpAbortMove, OpForceOwner:
+		var p OwnershipPayload
+		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
+			return fmt.Errorf("decode %s payload: %w", cmd.Op, err)
+		}
+		return f.applyOwnershipLocked(cmd.Op, p, ts)
 
 	case OpUpsertDrive:
 		var rec ClusterDriveRecord
@@ -608,6 +617,12 @@ func (f *ClusterFSM) snapshotLocked() (ClusterStateSnapshot, error) {
 	if snap.VMs, err = f.vmsLocked(""); err != nil {
 		return snap, err
 	}
+	if snap.VMNames, err = f.vmNamesLocked(); err != nil {
+		return snap, err
+	}
+	if snap.Moves, err = f.movesLocked(""); err != nil {
+		return snap, err
+	}
 	if snap.Drives, err = f.drivesLocked(""); err != nil {
 		return snap, err
 	}
@@ -655,7 +670,7 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 	defer func() { _ = tx.Rollback() }()
 
 	defer f.nodesDirty.Store(true)
-	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys", "cluster_policy_revisions", "cluster_meta"} {
+	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys", "cluster_policy_revisions", "cluster_meta", "cluster_vm_names", "cluster_vm_moves"} {
 		if _, err := tx.Exec("DELETE FROM " + tbl); err != nil {
 			return err
 		}
@@ -698,12 +713,16 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 
 	for _, rec := range snap.VMs {
 		if _, err := tx.Exec(
-			`INSERT INTO cluster_vms(id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO cluster_vms(id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at, owner_node, epoch, move_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			rec.ID, rec.NodeID, rec.Name, rec.State, rec.Image, rec.Runtime, rec.IP, rec.NetworkID, rawOrDefault(rec.Meta, "{}"), rec.UpdatedAt,
+			rec.OwnerNode, int64(rec.Epoch), rec.MoveID,
 		); err != nil {
 			return err
 		}
+	}
+	if err := restoreOwnershipTx(tx, snap.ClusterStateSnapshot); err != nil {
+		return err
 	}
 
 	for _, rec := range snap.Drives {
@@ -904,8 +923,24 @@ func (f *ClusterFSM) VMs(nodeID string) ([]ClusterVMRecord, error) {
 	return f.vmsLocked(nodeID)
 }
 
+const vmColumns = `id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at, owner_node, epoch, move_id`
+
+func scanClusterVM(sc interface{ Scan(...any) error }) (ClusterVMRecord, error) {
+	var rec ClusterVMRecord
+	var meta string
+	var epoch int64
+	if err := sc.Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.State, &rec.Image, &rec.Runtime, &rec.IP, &rec.NetworkID, &meta, &rec.UpdatedAt, &rec.OwnerNode, &epoch, &rec.MoveID); err != nil {
+		return ClusterVMRecord{}, err
+	}
+	rec.Epoch = uint64(epoch)
+	if meta != "" {
+		rec.Meta = json.RawMessage(meta)
+	}
+	return rec, nil
+}
+
 func (f *ClusterFSM) vmsLocked(nodeID string) ([]ClusterVMRecord, error) {
-	query := `SELECT id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at FROM cluster_vms`
+	query := `SELECT ` + vmColumns + ` FROM cluster_vms`
 	var args []any
 	if nodeID != "" {
 		query += ` WHERE node_id = ?`
@@ -919,13 +954,9 @@ func (f *ClusterFSM) vmsLocked(nodeID string) ([]ClusterVMRecord, error) {
 	defer func() { _ = rows.Close() }()
 	var out []ClusterVMRecord
 	for rows.Next() {
-		var rec ClusterVMRecord
-		var meta string
-		if err := rows.Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.State, &rec.Image, &rec.Runtime, &rec.IP, &rec.NetworkID, &meta, &rec.UpdatedAt); err != nil {
+		rec, err := scanClusterVM(rows)
+		if err != nil {
 			return nil, err
-		}
-		if meta != "" {
-			rec.Meta = json.RawMessage(meta)
 		}
 		out = append(out, rec)
 	}
@@ -936,46 +967,42 @@ func (f *ClusterFSM) vmsLocked(nodeID string) ([]ClusterVMRecord, error) {
 func (f *ClusterFSM) VM(id string) (ClusterVMRecord, bool, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	var rec ClusterVMRecord
-	var meta string
-	err := f.db.QueryRow(
-		`SELECT id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at FROM cluster_vms WHERE id = ?`,
-		id,
-	).Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.State, &rec.Image, &rec.Runtime, &rec.IP, &rec.NetworkID, &meta, &rec.UpdatedAt)
+	return f.vmLocked(id)
+}
+
+func (f *ClusterFSM) vmLocked(id string) (ClusterVMRecord, bool, error) {
+	rec, err := scanClusterVM(f.db.QueryRow(`SELECT `+vmColumns+` FROM cluster_vms WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterVMRecord{}, false, nil
 	}
 	if err != nil {
 		return ClusterVMRecord{}, false, err
-	}
-	if meta != "" {
-		rec.Meta = json.RawMessage(meta)
 	}
 	return rec, true, nil
 }
 
-// ResolveVM looks up a replicated VM record by ID first, then by name (newest update wins).
+// ResolveVM looks up a replicated VM record by ID first, then by its reserved cluster-unique
+// name, then (for records from before names were reserved) by name with the newest update.
 func (f *ClusterFSM) ResolveVM(ref string) (ClusterVMRecord, bool, error) {
-	if rec, ok, err := f.VM(ref); err != nil || ok {
-		return rec, ok, err
-	}
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	var rec ClusterVMRecord
-	var meta string
-	err := f.db.QueryRow(
-		`SELECT id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at
-		   FROM cluster_vms WHERE name = ? ORDER BY updated_at DESC LIMIT 1`,
-		ref,
-	).Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.State, &rec.Image, &rec.Runtime, &rec.IP, &rec.NetworkID, &meta, &rec.UpdatedAt)
+	if rec, ok, err := f.vmLocked(ref); err != nil || ok {
+		return rec, ok, err
+	}
+	if id, ok, err := f.vmNameLocked(ref); err != nil {
+		return ClusterVMRecord{}, false, err
+	} else if ok {
+		if rec, ok, err := f.vmLocked(id); err != nil || ok {
+			return rec, ok, err
+		}
+	}
+	rec, err := scanClusterVM(f.db.QueryRow(
+		`SELECT `+vmColumns+` FROM cluster_vms WHERE name = ? ORDER BY updated_at DESC LIMIT 1`, ref))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterVMRecord{}, false, nil
 	}
 	if err != nil {
 		return ClusterVMRecord{}, false, err
-	}
-	if meta != "" {
-		rec.Meta = json.RawMessage(meta)
 	}
 	return rec, true, nil
 }

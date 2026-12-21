@@ -2,12 +2,11 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -22,7 +21,7 @@ type raftClusterSyncer struct {
 func newRaftClusterSyncer(rn *consensus.RaftNode, rt http.RoundTripper) *raftClusterSyncer {
 	return &raftClusterSyncer{
 		rn:     rn,
-		client: &http.Client{Timeout: 3 * time.Second, Transport: rt},
+		client: &http.Client{Timeout: 5 * time.Second, Transport: rt},
 	}
 }
 
@@ -55,9 +54,11 @@ func (s *raftClusterSyncer) DeleteVM(ctx context.Context, id string) error {
 	if s.rn == nil {
 		return nil
 	}
+	// Only the owner may delete the record; a copy left behind by a move can't.
 	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
-		Op:  consensus.OpDeleteVM,
-		Key: id,
+		Op:     consensus.OpDeleteVM,
+		Key:    id,
+		NodeID: s.rn.ID(),
 	})
 }
 
@@ -134,34 +135,134 @@ func (s *raftClusterSyncer) DeleteNetwork(ctx context.Context, id string) error 
 	})
 }
 
+// proposeOrForward applies cmd on the leader and returns its own outcome. A refused condition
+// comes back as a *domain.ConflictError; no known leader as domain.ErrUnavailable.
 func (s *raftClusterSyncer) proposeOrForward(ctx context.Context, cmd consensus.CoordinationCommand) error {
-	syncCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if cmd.RequestID == "" {
+		cmd.RequestID = consensus.NewRequestID()
+	}
+	err := s.rn.ProposeOrForward(syncCtx, s.client, cmd)
+	var ce *consensus.ConflictError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &ce):
+		return &domain.ConflictError{Check: ce.Check, VMID: ce.VMID, Detail: ce.Error()}
+	case errors.Is(err, consensus.ErrNoLeader):
+		return fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
+	}
+	return err
+}
 
-	_, leaderAddr, isLeader := s.rn.LeaderAddr()
-	if isLeader {
-		_, err := s.rn.Propose(syncCtx, cmd)
-		return err
-	}
-	if strings.TrimSpace(leaderAddr) == "" {
-		return fmt.Errorf("no elected raft leader for cluster sync")
-	}
-	body, err := json.Marshal(cmd)
+// ReserveVMName reserves name for vmID, owned by node (reserve_vm).
+func (s *raftClusterSyncer) ReserveVMName(ctx context.Context, vmID, name, node string) error {
+	payload, err := json.Marshal(consensus.OwnershipPayload{VMID: vmID, Name: name, Node: node})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(syncCtx, http.MethodPost, strings.TrimRight(leaderAddr, "/")+"/v1/cluster/sync", bytes.NewReader(body))
+	err = s.proposeOrForward(ctx, consensus.CoordinationCommand{Op: consensus.OpReserveVM, Key: vmID, NodeID: node, Payload: payload})
+	var ce *domain.ConflictError
+	if errors.As(err, &ce) && ce.Check == consensus.CheckNameExists {
+		ce.Detail = fmt.Sprintf("a vm named %q already exists in the cluster", name)
+		return ce
+	}
+	if err != nil && !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrUnavailable) {
+		return fmt.Errorf("%w: reserve vm name in the cluster: %w", domain.ErrUnavailable, err)
+	}
+	return err
+}
+
+func toOwnership(r consensus.ClusterVMRecord) domain.VMOwnership {
+	return domain.VMOwnership{VMID: r.ID, Name: r.Name, OwnerNode: r.Owner(), Epoch: r.Epoch, MoveID: r.MoveID}
+}
+
+func toMove(m consensus.ClusterMoveRecord) domain.VMMove {
+	return domain.VMMove{ID: m.ID, VMID: m.VMID, From: m.From, To: m.To, Epoch: m.Epoch, Decided: m.Decided}
+}
+
+// VMOwnership reads the VM's ownership record from this node's replica.
+func (s *raftClusterSyncer) VMOwnership(vmID string) (domain.VMOwnership, bool, error) {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return domain.VMOwnership{}, false, nil
+	}
+	rec, ok, err := fsm.VM(vmID)
+	if err != nil || !ok {
+		return domain.VMOwnership{}, ok, err
+	}
+	return toOwnership(rec), true, nil
+}
+
+// VMMove reads a move record from this node's replica.
+func (s *raftClusterSyncer) VMMove(moveID string) (domain.VMMove, bool, error) {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil || moveID == "" {
+		return domain.VMMove{}, false, nil
+	}
+	m, ok, err := fsm.Move(moveID)
+	if err != nil || !ok {
+		return domain.VMMove{}, ok, err
+	}
+	return toMove(m), true, nil
+}
+
+// VMMoves reads the moves of a VM from this node's replica, oldest first.
+func (s *raftClusterSyncer) VMMoves(vmID string) ([]domain.VMMove, error) {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return nil, nil
+	}
+	moves, err := fsm.Moves(vmID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
+	out := make([]domain.VMMove, 0, len(moves))
+	for _, m := range moves {
+		out = append(out, toMove(m))
+	}
+	return out, nil
+}
+
+// OwnedVMs returns the VM records owned by node.
+func (s *raftClusterSyncer) OwnedVMs(node string) ([]domain.VMOwnership, error) {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return nil, nil
+	}
+	recs, err := fsm.VMs("")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("leader sync %s returned HTTP %d", leaderAddr, resp.StatusCode)
+	var out []domain.VMOwnership
+	for _, r := range recs {
+		if r.Owner() == node {
+			out = append(out, toOwnership(r))
+		}
 	}
-	return nil
+	return out, nil
+}
+
+// DriveIDs returns the IDs of the drive records the cluster has for node.
+func (s *raftClusterSyncer) DriveIDs(node string) ([]string, error) {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return nil, nil
+	}
+	drives, err := fsm.Drives(node)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(drives))
+	for _, d := range drives {
+		ids = append(ids, d.ID)
+	}
+	return ids, nil
+}
+
+// Connected reports whether a Raft leader is known.
+func (s *raftClusterSyncer) Connected() bool {
+	leaderID, _, isLeader := s.rn.LeaderAddr()
+	return isLeader || leaderID != ""
 }

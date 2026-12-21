@@ -30,6 +30,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
+	"github.com/Work-Fort/Nexus/internal/infra/ownership"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
@@ -131,6 +132,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			OnConsensusReady: func(nodeID string, rn *consensus.RaftNode) {
 				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn, peerRT), nodeID)
 				vmForwarder.SetConsensus(nodeID, rn)
+				// Reports to the cluster go through the durable outbox; it also
+				// resyncs and reconciles ownership on (re)connect and every 10 min.
+				vmRT.svc.StartClusterOutbox(ctx)
 			},
 			WorkloadEvictor: vmRT.svc,
 			OnPeerPoolReady: func(pool *transport.EndpointPool) {
@@ -472,6 +476,17 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		storageBackend = ns
 	}
 	svcOpts = append(svcOpts, app.WithStorage(store, storageBackend))
+	// Local ownership holds and the cluster outbox: a small file of their own,
+	// synced on every write, so a hold is on disk before what it guards.
+	if err := os.MkdirAll(config.GlobalPaths.StateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create state dir: %w", err)
+	}
+	ownStore, err := ownership.Open(filepath.Join(config.GlobalPaths.StateDir, "vm-ownership.db"))
+	if err != nil {
+		return nil, err
+	}
+	h.cleanups = append(h.cleanups, func() { _ = ownStore.Close() })
+	svcOpts = append(svcOpts, app.WithOwnershipStore(ownStore), app.WithOutboxStore(ownStore))
 	svcOpts = append(svcOpts, app.WithDeviceStore(store))
 	svcOpts = append(svcOpts, app.WithTemplateStore(store))
 	svcOpts = append(svcOpts, app.WithSnapshotStore(store))

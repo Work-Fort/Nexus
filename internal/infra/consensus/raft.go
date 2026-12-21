@@ -87,6 +87,14 @@ const (
 	// OpRegisterNode writes a node's directory record (addresses, zone, role) and allocates its
 	// Raft ID from the never-reused counter when it has none. Other node fields are kept.
 	OpRegisterNode CoordinationOp = "register_node"
+
+	// VM ownership (see cluster_fsm_ownership.go). All are conditional; a refused condition
+	// is a *ConflictError and changes nothing.
+	OpReserveVM  CoordinationOp = "reserve_vm"
+	OpBeginMove  CoordinationOp = "begin_move"
+	OpCommitMove CoordinationOp = "commit_move"
+	OpAbortMove  CoordinationOp = "abort_move"
+	OpForceOwner CoordinationOp = "force_owner"
 )
 
 // CoordinationCommand is a serialized state-machine command replicated via Raft.

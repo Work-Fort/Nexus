@@ -425,6 +425,9 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		discard()
 		return nil, err
 	}
+	if err := s.holdNewVM(ctx, newID); err != nil {
+		log.Warn("write ownership hold of cloned vm", "id", newID, "err", err)
+	}
 
 	// Recreate container with drives mounted.
 	if len(clonedDrives) > 0 {

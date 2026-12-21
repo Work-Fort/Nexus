@@ -125,6 +125,7 @@ func SyncableOp(op CoordinationOp) bool {
 	switch op {
 	case OpUpsertNode, OpDeleteNode, OpRegisterNode,
 		OpUpsertVM, OpDeleteVM,
+		OpReserveVM, OpBeginMove, OpCommitMove, OpAbortMove, OpForceOwner,
 		OpUpsertDrive, OpDeleteDrive,
 		OpSetConfig, OpSetKV, OpDeleteKV:
 		return true
