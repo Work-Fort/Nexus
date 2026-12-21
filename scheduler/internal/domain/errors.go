@@ -110,3 +110,51 @@ const (
 	// and the baseline server is not started beside it).
 	CodeEngineStopFailed = "engine_stop_failed"
 )
+
+// mainLaneHalts are the halt codes that concern only the main lane: the model server's
+// baseline (its backup, restore and check), its unit and companions, and the engines that
+// take its place. The jobs beside the main lane (the background and build lanes) never touch
+// these, so they keep starting while the queue is halted with one of them. Every other code
+// (a container that cannot be removed, the GPU clocks, the disk, a code not listed here)
+// concerns the whole machine and holds every lane.
+var mainLaneHalts = map[string]bool{
+	CodeForeignUnit:         true,
+	CodeBackupMismatch:      true,
+	CodeBackupRead:          true,
+	CodeRestoreSHA:          true,
+	CodeRestoreHealth:       true,
+	CodeRestoreProps:        true,
+	CodeRemoteError:         true,
+	CodeImageMissing:        true,
+	CodeImageAbsent:         true,
+	CodeInstallSHA:          true,
+	CodeServiceFailed:       true,
+	CodeHealthTimeout:       true,
+	CodePropsMismatch:       true,
+	CodeServerNotStopped:    true,
+	CodeCompanionRestore:    true,
+	CodeEngineHealthTimeout: true,
+	CodeEngineExited:        true,
+	CodeEngineNotConfigured: true,
+	CodeEngineStop:          true,
+	CodeEngineModelsDir:     true,
+}
+
+// HaltHoldsAllLanes reports whether a halt with code holds every lane of the machine, not
+// only the main one. An empty code holds nothing.
+func HaltHoldsAllLanes(code string) bool {
+	return code != "" && !mainLaneHalts[code]
+}
+
+// HeldLanes names the lanes a halt with code holds, in order (nil when code is empty).
+// lanes are the lanes beside the main one that this machine runs.
+func HeldLanes(code string, lanes ...string) []string {
+	if code == "" {
+		return nil
+	}
+	out := []string{LaneMain}
+	if HaltHoldsAllLanes(code) {
+		out = append(out, lanes...)
+	}
+	return out
+}

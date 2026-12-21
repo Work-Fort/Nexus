@@ -291,9 +291,18 @@ func (r *Runner) bgLoop(ctx, work context.Context, b *backgroundLane) {
 	}
 }
 
+// bgHeld reports whether the queue is paused, and whether it is halted in a way that holds
+// the lanes beside the main one: a halt that concerns only the main lane (the baseline's
+// restore or check, an engine that did not stop) leaves them running.
+func (r *Runner) bgHeld(work context.Context) (paused, halted bool) {
+	_, paused, _ = r.store.GetSetting(work, keyPaused)
+	code, isHalted, _ := r.store.GetSetting(work, keyHalted)
+	return paused, isHalted && domain.HaltHoldsAllLanes(code)
+}
+
 // bgStart does what the background lane has to do now. Jobs an earlier daemon left running
 // are taken over, or recovered, as the main lane does it. While the queue is paused or
-// halted nothing new starts; otherwise paused jobs asked to go on run again, and pending
+// halted for the whole machine nothing new starts; otherwise paused jobs asked to go on run again, and pending
 // jobs start while slots are free.
 func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
 	if b.lane == domain.LaneBuild && r.now().Sub(r.swept) >= 10*time.Minute {
@@ -307,8 +316,7 @@ func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
 		r.log.Error("reservation", "error", errText(err))
 		return
 	}
-	_, paused, _ := r.store.GetSetting(work, keyPaused)
-	_, halted, _ := r.store.GetSetting(work, keyHalted)
+	paused, halted := r.bgHeld(work)
 	stopped := paused || halted
 	for _, slot := range b.freeSlots(r.slotsOf(b)) {
 		r.ledIdleSlot(b.lane, slot, paused, halted, rv, false)
@@ -552,8 +560,7 @@ func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *doma
 		defer func() {
 			b.remove(job.ID)
 			if ctx.Err() == nil { // a stop leaves the slot as it is: the ledger's stop records it
-				_, paused, _ := r.store.GetSetting(work, keyPaused)
-				_, halted, _ := r.store.GetSetting(work, keyHalted)
+				paused, halted := r.bgHeld(work)
 				rv, _ := r.resv.current(work)
 				r.ledIdleSlot(b.lane, slot, paused, halted, rv, true)
 			}

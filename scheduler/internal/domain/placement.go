@@ -53,7 +53,7 @@ const (
 // RankPlacement orders the candidates that answered, best first, and lists the others with
 // why they were left out. A machine where the job fits now comes first (its claim within the
 // room of its pool, kept workspaces counted free; for a build a free slot and no quiet job
-// holding builds; a queue neither paused nor halted); among those one that keeps a workspace
+// holding builds; a queue neither paused nor halted, where a halt of the model server only holds a main-lane job); among those one that keeps a workspace
 // for the build comes first, then the most room, then the fewest pending jobs in the job's
 // lane, then the order of the list. A machine without a memory block has no known room: it
 // comes after those where the job fits and before those where it would wait.
@@ -147,7 +147,8 @@ func rate(i int, v *ClaimsView, mode PlaceMode) PlaceChoice {
 	if v.Paused {
 		waits = append(waits, "queue paused")
 	}
-	if v.Halted != "" {
+	if v.Halted != "" && (j.Lane == LaneMain || HaltHoldsAllLanes(v.Halted)) {
+		// a halt of the model server holds only the member's main lane
 		waits = append(waits, "queue halted ("+v.Halted+")")
 	}
 	if v.Schedule != nil {

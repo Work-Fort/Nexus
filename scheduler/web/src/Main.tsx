@@ -67,6 +67,7 @@ function Now() {
     const i = steps().findIndex((s) => s.state === "running");
     return i >= 0 ? `step ${i + 1} of ${steps().length}` : "";
   };
+  const mainOnlyHalt = () => !!q()?.halted && q()?.held_lanes?.length === 1 && q()!.held_lanes![0] === "main";
   const held = () => (!q()?.halted && !q()?.paused ? q()?.held_by : undefined);
   // a state is what the machine serves while the queue has no experiment; it has no end
   const serving = () => (q()?.installed === "state" && !q()?.halted ? q()?.installed_state : undefined);
@@ -172,7 +173,9 @@ function Now() {
                 <p class="ls-muted">
                   Nothing is running.{" "}
                   {q()?.halted
-                    ? "No job runs until the halt is cleared. Look at the test machine first."
+                    ? mainOnlyHalt()
+                      ? "No main-lane job runs until the halt is cleared; background jobs and builds go on. Look at the test machine first."
+                      : "No job runs until the halt is cleared. Look at the test machine first."
                     : q()?.paused
                       ? "Pending jobs wait until the queue is resumed."
                       : held()
@@ -194,6 +197,12 @@ function Now() {
                     <span class="ls-muted ls-small">
                       error code <span class="ls-mono">{q()?.halted}</span>
                     </span>
+                    <Show when={q()?.held_lanes?.length}>
+                      <span class="ls-muted ls-small" data-field="held-lanes">
+                        {" · held: "}
+                        {q()!.held_lanes!.join(", ")}
+                      </span>
+                    </Show>
                   </p>
                   <Show when={q()?.halted_detail}>
                     <p class="ls-small" data-field="halt-detail">

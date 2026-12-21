@@ -1160,6 +1160,11 @@ func (s *Service) readQueue(ctx context.Context) (*domain.QueueState, error) {
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	if q.Halted != "" {
 		q.HaltedDetail, _, _ = s.store.GetSetting(ctx, keyHaltedDetail)
+		lanes := []string{domain.LaneBackground}
+		if s.runner.bl != nil {
+			lanes = append(lanes, domain.LaneBuild)
+		}
+		q.HeldLanes = domain.HeldLanes(q.Halted, lanes...)
 	}
 	q.EngineSweeps = recentSweeps(ctx, s.store)
 	ms, err := loadMachineState(ctx, s.store)
