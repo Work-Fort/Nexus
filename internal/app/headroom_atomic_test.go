@@ -277,7 +277,7 @@ func newKataCrashEnv(t *testing.T) (*crashEnv, *stuckRuntime, *failStateStore) {
 // be stopped.
 func leakHold(t *testing.T, e *crashEnv, rt *stuckRuntime, st *failStateStore, name string) string {
 	t.Helper()
-	vm, err := e.svc.CreateVM(context.Background(), domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryGiB: 20})
+	vm, err := e.svc.CreateVM(context.Background(), domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryMiB: 20 << 10})
 	wantNoErr(t, "create "+name, err)
 	rt.setStuck(true)
 	st.setFail(true)
@@ -294,7 +294,7 @@ func TestHoldKeptAfterFailedStopThenReleased(t *testing.T) {
 	for _, how := range []string{"stop", "delete", "exit"} {
 		t.Run(how, func(t *testing.T) {
 			e, rt, st := newKataCrashEnv(t)
-			b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryGiB: 20})
+			b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryMiB: 20 << 10})
 			wantNoErr(t, "create b", err)
 			a := leakHold(t, e, rt, st, "a")
 			wantNoCapacity(t, "start b beside the held a", e.svc.StartVM(ctx, b.ID))
@@ -323,10 +323,10 @@ func TestHoldKeptAfterFailedStopThenReleased(t *testing.T) {
 func TestCrashRestartHoldsMemory(t *testing.T) {
 	ctx := context.Background()
 	e, _, _ := newKataCrashEnv(t)
-	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "a", Runtime: kataRT, MemoryGiB: 20,
+	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "a", Runtime: kataRT, MemoryMiB: 20 << 10,
 		RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: domain.RestartStrategyFixed})
 	wantNoErr(t, "create a", err)
-	b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryGiB: 20})
+	b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryMiB: 20 << 10})
 	wantNoErr(t, "create b", err)
 	wantNoErr(t, "start a", e.svc.StartVM(ctx, vm.ID))
 	e.crash(vm.ID)
@@ -352,7 +352,7 @@ func TestOtherNodeMemoryDoesNotCount(t *testing.T) {
 	svc := app.NewVMService(st, rt, &cni.NoopNetwork{},
 		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: runcRT, NodeID: "node-1"}),
 		app.WithHostMemory(roomyProbe(), cfg))
-	st.vms["other"] = &domain.VM{ID: "other", Name: "other", Runtime: kataRT, MemoryGiB: 30,
+	st.vms["other"] = &domain.VM{ID: "other", Name: "other", Runtime: kataRT, MemoryMiB: 30 << 10,
 		State: domain.VMStateRunning, NodeID: "node-2", Tags: []string{domain.TagReserveMemory}}
 	wantNoErr(t, "create a", createKata(svc, "a", 20))
 	wantNoErr(t, "start a", svc.StartVM(ctx, "a"))
@@ -366,7 +366,7 @@ func TestOtherNodeMemoryDoesNotCount(t *testing.T) {
 func TestRestoreRecordsUnrecordedKataTask(t *testing.T) {
 	ctx := context.Background()
 	e, rt, st := newKataCrashEnv(t)
-	b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryGiB: 20})
+	b, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Runtime: kataRT, MemoryMiB: 20 << 10})
 	wantNoErr(t, "create b", err)
 	a := leakHold(t, e, rt, st, "a")
 	// The task is alive; the daemon restarts and forgets the hold.

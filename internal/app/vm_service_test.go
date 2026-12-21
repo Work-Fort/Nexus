@@ -333,14 +333,14 @@ func (m *mockStore) UpdateImage(_ context.Context, id, image, templateID string)
 	return nil
 }
 
-func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryGiB int) error {
+func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryMiB int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.Cores, vm.MemoryGiB = cores, memoryGiB
+	vm.Cores, vm.MemoryMiB = cores, memoryMiB
 	return nil
 }
 
@@ -3147,13 +3147,13 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 	vm1, err := svc.CreateVM(ctx, domain.CreateVMParams{
 		Name:      "build-1",
 		Cores:     4,
-		MemoryGiB: 8,
+		MemoryMiB: 8 << 10,
 		RootSize:  4 << 30,
 	})
 	if err != nil {
 		t.Fatalf("CreateVM build-1: %v", err)
 	}
-	if vm1.Owner != "agent-build" || vm1.Cores != 4 || vm1.MemoryGiB != 8 {
+	if vm1.Owner != "agent-build" || vm1.Cores != 4 || vm1.MemoryMiB != 8<<10 {
 		t.Fatalf("unexpected vm1 fields: %+v", vm1)
 	}
 	if rt.lastMemoryBytes != 8<<30 || rt.lastCPUQuota != 400000 || rt.lastCPUPeriod != 100000 {
@@ -3161,12 +3161,12 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 	}
 
 	// 2. Exceeds max_cores (4 + 4 > 6) -> ErrForbidden.
-	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-cpu", Cores: 4, MemoryGiB: 4}); !errors.Is(err, domain.ErrForbidden) {
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-cpu", Cores: 4, MemoryMiB: 4 << 10}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on cores overflow, got %v", err)
 	}
 
 	// 3. Exceeds max_memory_gib (8 + 10 > 16) -> ErrForbidden.
-	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-mem", Cores: 1, MemoryGiB: 10}); !errors.Is(err, domain.ErrForbidden) {
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-mem", Cores: 1, MemoryMiB: 10 << 10}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on memory overflow, got %v", err)
 	}
 
@@ -3176,7 +3176,7 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 	}
 
 	// 5. Second VM within all resource limits -> succeeds, then 3rd VM blocked by max_vms=2.
-	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-2", Cores: 2, MemoryGiB: 4, RootSize: 2 << 30}); err != nil {
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-2", Cores: 2, MemoryMiB: 4 << 10, RootSize: 2 << 30}); err != nil {
 		t.Fatalf("CreateVM build-2: %v", err)
 	}
 	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-3"}); !errors.Is(err, domain.ErrForbidden) {
@@ -3838,11 +3838,11 @@ func TestVMService_DoNotReapPersistentSubCeiling(t *testing.T) {
 	tag := []string{domain.TagDoNotReap}
 
 	// Over the persistent per-aggregate size: refused on create.
-	if _, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "big-persist", Tags: tag, Cores: 4, MemoryGiB: 4}); !errors.Is(err, domain.ErrForbidden) {
+	if _, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "big-persist", Tags: tag, Cores: 4, MemoryMiB: 4 << 10}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("4c/4GiB do-not-reap create: want ErrForbidden, got %v", err)
 	}
 	// Within the sub-ceiling: allowed, timeouts still clamped to policy caps.
-	persist, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "persist", Tags: tag, Cores: 2, MemoryGiB: 2})
+	persist, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "persist", Tags: tag, Cores: 2, MemoryMiB: 2 << 10})
 	if err != nil {
 		t.Fatalf("2c/2GiB do-not-reap create: %v", err)
 	}
@@ -3850,12 +3850,12 @@ func TestVMService_DoNotReapPersistentSubCeiling(t *testing.T) {
 		t.Fatalf("persistent timeouts = (%d, %d), want (1800, 86400)", persist.IdleTimeoutSec, persist.MaxDurationSec)
 	}
 	// Second persistent VM exceeds max_persistent_vms.
-	if _, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "persist2", Tags: tag, Cores: 1, MemoryGiB: 1}); !errors.Is(err, domain.ErrForbidden) {
+	if _, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "persist2", Tags: tag, Cores: 1, MemoryMiB: 1 << 10}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("second do-not-reap create: want ErrForbidden, got %v", err)
 	}
 
 	// An ephemeral 4c/4GiB worker can't opt out of reaping after creation.
-	eph, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "eph", Cores: 4, MemoryGiB: 4})
+	eph, err := svc.CreateVM(lead, domain.CreateVMParams{Name: "eph", Cores: 4, MemoryMiB: 4 << 10})
 	if err != nil {
 		t.Fatalf("ephemeral create: %v", err)
 	}
