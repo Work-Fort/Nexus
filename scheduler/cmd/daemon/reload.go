@@ -24,25 +24,54 @@ type ReloadResult struct {
 // reloader re-reads the config and swaps in the engines, tools and peers.accept_workers_from.
 // A load, validation or allowlist error leaves everything as it was.
 type reloader struct {
-	path    string
-	current *config.Config // the config the daemon runs on (for restart_required_changes)
-	overlay func(ctx context.Context, cfg *config.Config) error
-	apply   func(p *domain.Policy)
-	running func() *domain.Policy // the live policy; nil: the reloaded one is used whole (tests)
-	accept  *domain.Allowlist
-	log     *slog.Logger
+	path      string
+	current   *config.Config           // the config the daemon runs on (for restart_required_changes)
+	overrides func(cfg *config.Config) // the command-line overrides applied at start; nil: none
+	overlay   func(ctx context.Context, cfg *config.Config) error
+	apply     func(p *domain.Policy)
+	running   func() *domain.Policy // the live policy; nil: the reloaded one is used whole (tests)
+	accept    *domain.Allowlist
+	log       *slog.Logger
+}
+
+// load reads the config the way the daemon read it at start: the file, the command-line
+// overrides, then the DB-backed sections.
+func (r *reloader) load(ctx context.Context) (*config.Config, error) {
+	cfg, err := config.Load(r.path)
+	if err != nil {
+		return nil, err
+	}
+	if r.overrides != nil {
+		r.overrides(cfg)
+	}
+	if r.overlay != nil {
+		if err := r.overlay(ctx, cfg); err != nil {
+			return nil, fmt.Errorf("load db config: %w", err)
+		}
+	}
+	return cfg, nil
+}
+
+// applied is the config to compare a reload with: the file, overrides and DB sections read
+// right after the daemon applied them, the same way a reload reads them. So defaults, the DB
+// overlay (and its implicit baseline.manage) and listen flags show no change on a reload
+// unless the file or the DB really changed. started (the config the daemon runs on, after
+// its DB overlay) is the fallback when the file cannot be read again.
+func (r *reloader) applied(ctx context.Context, started *config.Config) *config.Config {
+	cfg, err := r.load(ctx)
+	if err != nil {
+		r.log.Warn("could not re-read the config for reload comparison: a reload compares with the running config", "error", err)
+		c := *started
+		return &c
+	}
+	return cfg
 }
 
 func (r *reloader) reload(ctx context.Context) (ReloadResult, error) {
 	var res ReloadResult
-	cfg, err := config.Load(r.path)
+	cfg, err := r.load(ctx)
 	if err != nil {
 		return res, err
-	}
-	if r.overlay != nil {
-		if err := r.overlay(ctx, cfg); err != nil {
-			return res, fmt.Errorf("load db config: %w", err)
-		}
 	}
 	if err := cfg.Validate(r.path); err != nil {
 		return res, err

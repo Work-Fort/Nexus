@@ -38,9 +38,12 @@ type CLI struct {
 	tlsFlags                                                      rootconfig.ClientTLSOptions
 	timeoutFlag                                                   time.Duration
 	cfg                                                           *config.Config
-	machines                                                      *apiclient.Machines
-	target                                                        apiclient.Machine
-	fleet                                                         []apiclient.Machine
+	// the daemon's command-line overrides, applied again to a reloaded config
+	listenFlag, mtlsSANFlag string
+	mtlsListenFlag          []string
+	machines                *apiclient.Machines
+	target                  apiclient.Machine
+	fleet                   []apiclient.Machine
 }
 
 // Mount adds the scheduler's commands to root (the nexus command) and its --config flag,
@@ -329,6 +332,7 @@ func (c *CLI) LoadDaemon(listen string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	c.listenFlag = listen
 	useListenFlag(cfg, listen)
 	c.cfg = cfg
 	return cfg.Enabled, nil
@@ -349,13 +353,16 @@ type DaemonOptions = daemon.Options
 // RunDaemon runs the scheduler until ctx ends or it is asked to stop (nexus daemon stop): then
 // it returns nil.
 func (c *CLI) RunDaemon(ctx context.Context) error {
-	return daemon.RunWithOptions(ctx, c.cfg, c.version, DaemonOptions{ConfigPath: c.ConfigPath()})
+	return daemon.RunWithOptions(ctx, c.cfg, c.version, DaemonOptions{ConfigPath: c.ConfigPath(), Overrides: c.applyFlags})
 }
 
 // RunDaemonWithOptions runs the scheduler with additional HTTP routes and MCP tools on its listener.
 func (c *CLI) RunDaemonWithOptions(ctx context.Context, opts DaemonOptions) error {
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = c.ConfigPath()
+	}
+	if opts.Overrides == nil {
+		opts.Overrides = c.applyFlags
 	}
 	return daemon.RunWithOptions(ctx, c.cfg, c.version, opts)
 }
@@ -371,17 +378,29 @@ func (c *CLI) UseMTLSFlags(addrs []string, sanSuffix string) {
 	if c.cfg == nil {
 		return
 	}
+	c.mtlsListenFlag, c.mtlsSANFlag = append([]string(nil), addrs...), sanSuffix
+	useMTLSFlags(c.cfg, addrs, sanSuffix)
+}
+
+// applyFlags applies every daemon command-line override (--scheduler-listen, --mtls-listen,
+// --mtls-san-suffix) to cfg: a reload applies them to the config it reads, as at start.
+func (c *CLI) applyFlags(cfg *config.Config) {
+	useListenFlag(cfg, c.listenFlag)
+	useMTLSFlags(cfg, c.mtlsListenFlag, c.mtlsSANFlag)
+}
+
+func useMTLSFlags(cfg *config.Config, addrs []string, sanSuffix string) {
 	if len(addrs) > 0 {
-		c.cfg.MTLSListen = append([]string(nil), addrs...)
+		cfg.MTLSListen = append([]string(nil), addrs...)
 	}
 	if strings.TrimSpace(sanSuffix) != "" {
-		if c.cfg.Auth == nil {
-			c.cfg.Auth = &config.AuthConfig{}
+		if cfg.Auth == nil {
+			cfg.Auth = &config.AuthConfig{}
 		}
-		if c.cfg.Auth.MTLS == nil {
-			c.cfg.Auth.MTLS = &config.AuthMTLSConfig{}
+		if cfg.Auth.MTLS == nil {
+			cfg.Auth.MTLS = &config.AuthMTLSConfig{}
 		}
-		c.cfg.Auth.MTLS.SANSuffix = strings.TrimSpace(sanSuffix)
+		cfg.Auth.MTLS.SANSuffix = strings.TrimSpace(sanSuffix)
 	}
 }
 

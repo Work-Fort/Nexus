@@ -81,7 +81,10 @@ type Options struct {
 	OnPeerTransportReady  func(rt http.RoundTripper)
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
 	// ConfigPath is the file a reload (SIGHUP, POST /v1/admin/reload) reads; empty: the default.
-	ConfigPath        string
+	ConfigPath string
+	// Overrides applies the daemon's command-line overrides (listen flags) to a config; a reload
+	// applies it to the config it reads, as was done at start. nil: none.
+	Overrides         func(*config.Config)
 	ContainerdRuntime *ctrd.Runtime
 	// RemoteDevices is the remote device bridge jobs lease devices from (nil: none).
 	RemoteDevices rootdomain.RemoteDeviceManager
@@ -642,11 +645,13 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil { // Validate has checked them
 		return err
 	}
-	rl := &reloader{path: opts.ConfigPath, current: &bootstrapCfg, apply: svc.ReloadPolicy, running: svc.Policy, accept: accept, log: log,
+	rl := &reloader{path: opts.ConfigPath, apply: svc.ReloadPolicy, running: svc.Policy, accept: accept, log: log,
+		overrides: opts.Overrides,
 		overlay: func(ctx context.Context, c *config.Config) error {
 			_, err := config.OverlayDB(ctx, store, c)
 			return err
 		}}
+	rl.current = rl.applied(ctx, cfg)
 	httpapi.RegisterAdminReload(mux, func(ctx context.Context) (any, error) { return rl.reload(ctx) },
 		&auth.AdminAuthority{Policy: dbPolicy.Engine, BootstrapAdmins: bootstrapAdmins(cfg)})
 	hup := make(chan os.Signal, 1)
