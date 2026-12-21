@@ -642,7 +642,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil { // Validate has checked them
 		return err
 	}
-	rl := &reloader{path: opts.ConfigPath, current: &bootstrapCfg, apply: svc.ReloadPolicy, accept: accept, log: log,
+	rl := &reloader{path: opts.ConfigPath, current: &bootstrapCfg, apply: svc.ReloadPolicy, running: svc.Policy, accept: accept, log: log,
 		overlay: func(ctx context.Context, c *config.Config) error {
 			_, err := config.OverlayDB(ctx, store, c)
 			return err

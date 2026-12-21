@@ -2,11 +2,11 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -28,6 +28,7 @@ type reloader struct {
 	current *config.Config // the config the daemon runs on (for restart_required_changes)
 	overlay func(ctx context.Context, cfg *config.Config) error
 	apply   func(p *domain.Policy)
+	running func() *domain.Policy // the live policy; nil: the reloaded one is used whole (tests)
 	accept  *domain.Allowlist
 	log     *slog.Logger
 }
@@ -55,6 +56,15 @@ func (r *reloader) reload(ctx context.Context) (ReloadResult, error) {
 	}
 	policy := cfg.Policy()
 	policy.Exprs = exprs
+	if r.running != nil {
+		if cur := r.running(); cur != nil {
+			// only engines, tools, companions and expressions are live; every other policy
+			// field feeds components built at start, so it keeps the running value
+			merged := *cur
+			merged.Engines, merged.Tools, merged.Companions, merged.Exprs = policy.Engines, policy.Tools, policy.Companions, policy.Exprs
+			policy = &merged
+		}
+	}
 	list, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, stdResolver{}, nil, func(name string, err error) {
 		r.log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
 	})
@@ -71,32 +81,33 @@ func (r *reloader) reload(ctx context.Context) (ReloadResult, error) {
 	return res, nil
 }
 
-// restartRequired names the settings that differ between the running config and cfg but only
-// take effect at the next start.
+// restartRequired names every top-level setting that differs between the running config and
+// cfg and is not applied by a reload. The live parts (engines, tools, limits.companions and
+// peers.accept_workers_from) are left out of the comparison.
 func restartRequired(old, cfg *config.Config) []string {
 	if old == nil {
 		return nil
 	}
+	a, b := *old, *cfg
+	for _, c := range []*config.Config{&a, &b} {
+		c.Engines, c.Tools = nil, nil
+		c.Limits.Companions = nil
+		c.Peers.AcceptWorkersFrom = nil
+	}
 	var out []string
-	if !reflect.DeepEqual(old.Listen, cfg.Listen) {
-		out = append(out, "listen changed: restart the daemon to apply")
-	}
-	if !reflect.DeepEqual(old.MTLSListen, cfg.MTLSListen) {
-		out = append(out, "mtls_listen changed: restart the daemon to apply")
-	}
-	if old.DB != cfg.DB {
-		out = append(out, "db changed: restart the daemon to apply")
-	}
-	if !jsonEqual(old.Cluster != nil && old.Cluster.Consensus != nil, cfg.Cluster != nil && cfg.Cluster.Consensus != nil) ||
-		(old.Cluster != nil && cfg.Cluster != nil && !jsonEqual(old.Cluster.Consensus, cfg.Cluster.Consensus)) {
-		out = append(out, "cluster.consensus changed: restart the daemon to apply")
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	t := va.Type()
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() || reflect.DeepEqual(va.Field(i).Interface(), vb.Field(i).Interface()) {
+			continue
+		}
+		name := strings.Split(f.Tag.Get("koanf"), ",")[0]
+		if name == "" || name == "-" {
+			name = strings.ToLower(f.Name)
+		}
+		out = append(out, name+" changed: restart the daemon to apply")
 	}
 	sort.Strings(out)
 	return out
-}
-
-func jsonEqual(a, b any) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return string(x) == string(y)
 }

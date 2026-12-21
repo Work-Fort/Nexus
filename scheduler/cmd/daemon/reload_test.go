@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
@@ -45,8 +46,25 @@ func TestReloadConfig(t *testing.T) {
 	if applied == nil || res.AcceptWorkersFrom != 1 || !allowed("192.0.2.5") || allowed("192.0.2.1") {
 		t.Fatalf("reload did not apply: %+v applied=%v", res, applied != nil)
 	}
-	if len(res.RestartRequiredChanges) != 1 {
+	if len(res.RestartRequiredChanges) == 0 || !strings.Contains(res.RestartRequiredChanges[0], "listen") {
 		t.Errorf("a changed listen must be reported as restart-only: %v", res.RestartRequiredChanges)
+	}
+
+	// settings that a reload does not apply are reported
+	body, _ := os.ReadFile(path)
+	changed := strings.Replace(string(body), "  baseline:\n", "  memory:\n    capacity_gib: 64\n  baseline:\n    manage: false\n", 1)
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = r.reload(context.Background())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	joined := strings.Join(res.RestartRequiredChanges, ";")
+	for _, want := range []string{"baseline changed", "memory changed"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("%q missing from restart-required: %v", want, res.RestartRequiredChanges)
+		}
 	}
 
 	// malformed YAML: everything stays

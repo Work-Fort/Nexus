@@ -32,3 +32,6 @@ func (s *Service) ReloadPolicy(p *domain.Policy) {
 	}
 	s.runner.wake()
 }
+
+// Policy returns the live policy snapshot (read-only: do not mutate it).
+func (s *Service) Policy() *domain.Policy { return s.policy() }
