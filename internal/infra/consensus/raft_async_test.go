@@ -4,40 +4,64 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.etcd.io/raft/v3/raftpb"
 )
 
-// blockingTransport wraps a transport and hangs sends to blocked peers until the RPC context ends.
+// blockingTransport wraps a transport and hangs sends to blocked peers until the peer is
+// unblocked (or the RPC context ends, which the tests set far beyond any test duration).
 type blockingTransport struct {
 	inner   RaftTransport
 	mu      sync.Mutex
-	blocked map[string]bool
+	blocked map[string]chan struct{}
 }
 
 func (b *blockingTransport) setBlocked(id string, v bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.blocked == nil {
-		b.blocked = map[string]bool{}
+		b.blocked = map[string]chan struct{}{}
 	}
-	b.blocked[id] = v
+	ch, isBlocked := b.blocked[id]
+	switch {
+	case v && !isBlocked:
+		b.blocked[id] = make(chan struct{})
+	case !v && isBlocked:
+		close(ch)
+		delete(b.blocked, id)
+	}
+}
+
+func (b *blockingTransport) unblockAll() {
+	b.mu.Lock()
+	ids := make([]string, 0, len(b.blocked))
+	for id := range b.blocked {
+		ids = append(ids, id)
+	}
+	b.mu.Unlock()
+	for _, id := range ids {
+		b.setBlocked(id, false)
+	}
 }
 
 func (b *blockingTransport) Send(ctx context.Context, peer PeerConfig, msg *raftpb.Message) error {
 	b.mu.Lock()
-	blk := b.blocked[peer.ID]
+	ch, blk := b.blocked[peer.ID]
 	b.mu.Unlock()
 	if blk {
-		<-ctx.Done()
-		return ctx.Err()
+		select {
+		case <-ch:
+			return errors.New("peer unblocked")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return b.inner.Send(ctx, peer, msg)
 }
@@ -80,7 +104,7 @@ func newAsyncCluster(t *testing.T, logger *slog.Logger) *asyncCluster {
 		bt := &blockingTransport{inner: net.TransportFor(id)}
 		cfg := RaftConfig{
 			ID: id, Role: role, Peers: peers, DBPath: filepath.Join(dir, id+".db"),
-			Transport: bt, AsyncSend: true, RPCTimeout: 50 * time.Millisecond,
+			Transport: bt, AsyncSend: true, RPCTimeout: time.Minute,
 		}
 		if id == "node1" {
 			cfg.Logger = logger
@@ -94,11 +118,33 @@ func newAsyncCluster(t *testing.T, logger *slog.Logger) *asyncCluster {
 		c.tr[id] = bt
 	}
 	t.Cleanup(func() {
+		c.unblockAll()
 		for _, n := range c.nodes {
 			_ = n.Close()
 		}
 	})
 	return c
+}
+
+func (c *asyncCluster) unblockAll() {
+	for _, tr := range c.tr {
+		tr.unblockAll()
+	}
+}
+
+// tickGuard bounds how long a Tick may take. The transport hangs until released, so a Tick
+// that waits on a send never returns; the guard is generous and only catches that.
+const tickGuard = 10 * time.Second
+
+func mustReturn(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(tickGuard):
+		t.Fatalf("%s did not return within %v: it is waiting on an unreachable peer", what, tickGuard)
+	}
 }
 
 func (c *asyncCluster) elect(t *testing.T) {
@@ -117,17 +163,12 @@ func (c *asyncCluster) elect(t *testing.T) {
 	t.Fatal("node1 did not become leader")
 }
 
-// tickAll advances every node once, returning the slowest Tick duration.
-func (c *asyncCluster) tickAll(ctx context.Context) time.Duration {
-	var worst time.Duration
+// tickAll advances every node once; each Tick must return (see mustReturn).
+func (c *asyncCluster) tickAll(t *testing.T, ctx context.Context) {
+	t.Helper()
 	for _, id := range []string{"node1", "node2", "witness", "laptop1"} {
-		start := time.Now()
-		c.nodes[id].Tick(ctx)
-		if d := time.Since(start); d > worst {
-			worst = d
-		}
+		mustReturn(t, "Tick on "+id, func() { c.nodes[id].Tick(ctx) })
 	}
-	return worst
 }
 
 func TestRaftAsyncSend_UnreachablePeerDoesNotThrashElections(t *testing.T) {
@@ -138,22 +179,16 @@ func TestRaftAsyncSend_UnreachablePeerDoesNotThrashElections(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newAsyncCluster(t, nil)
 			c.elect(t)
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond) // let followers learn the leader
 			term0, _, _, _ := c.nodes["node1"].Status()
 
 			for _, tr := range c.tr {
 				tr.setBlocked(tc.blocked, true)
 			}
 			ctx := context.Background()
-			var worst time.Duration
 			for range 120 { // 12 election timeouts
-				if d := c.tickAll(ctx); d > worst {
-					worst = d
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			if worst > 25*time.Millisecond {
-				t.Errorf("slowest Tick = %v, want < 25ms (rpc timeout is 50ms)", worst)
+				c.tickAll(t, ctx)
+				time.Sleep(5 * time.Millisecond) // pacing only: lets async heartbeats land; not asserted
 			}
 			term1, lead, _, _ := c.nodes["node1"].Status()
 			if !lead || term1 != term0 {
@@ -168,6 +203,7 @@ func TestRaftAsyncSend_UnreachablePeerDoesNotThrashElections(t *testing.T) {
 				}
 			}
 
+			c.unblockAll()
 			done := make(chan struct{})
 			go func() {
 				for _, n := range c.nodes {
@@ -198,15 +234,11 @@ func TestRaftAsyncSend_QueueFullReportsUnreachableWithoutBlocking(t *testing.T) 
 	for _, tr := range c.tr {
 		tr.setBlocked("laptop1", true)
 	}
-	var ticks atomic.Int64
-	start := time.Now()
-	for range 300 {
-		c.nodes["node1"].Tick(context.Background())
-		ticks.Add(1)
-	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("300 leader ticks with a hung peer took %v", d)
-	}
+	mustReturn(t, "300 leader ticks with a hung peer", func() {
+		for range 300 {
+			c.nodes["node1"].Tick(context.Background())
+		}
+	})
 }
 
 func TestRaftLogging_StateChangesAndEdgeTriggeredReachability(t *testing.T) {
@@ -229,7 +261,7 @@ func TestRaftLogging_StateChangesAndEdgeTriggeredReachability(t *testing.T) {
 		tr.setBlocked("laptop1", true)
 	}
 	for range 80 {
-		c.tickAll(ctx)
+		c.tickAll(t, ctx)
 		time.Sleep(3 * time.Millisecond)
 	}
 	for _, tr := range c.tr {
@@ -237,8 +269,8 @@ func TestRaftLogging_StateChangesAndEdgeTriggeredReachability(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && !strings.Contains(buf.String(), "raft peer recovered") {
-		c.tickAll(ctx)
-		time.Sleep(3 * time.Millisecond)
+		c.tickAll(t, ctx)
+		time.Sleep(time.Millisecond)
 	}
 	out = buf.String()
 	if got := strings.Count(out, "raft peer unreachable"); got != 1 {
