@@ -294,6 +294,9 @@ func (*WorkloadAdapter) Kind() domain.RuntimeKind { return domain.RuntimeContain
 
 // Run creates and starts a containerd workload with enforced claims, log capture, and persisted exit records.
 func (a *WorkloadAdapter) Run(ctx context.Context, spec domain.WorkloadSpec) (domain.WorkloadHandle, error) {
+	if spec.Runtime != "" && spec.Runtime != domain.RuntimeContainerd {
+		return nil, fmt.Errorf("containerd runtime cannot run %q workload: %w", spec.Runtime, domain.ErrValidation)
+	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}

@@ -318,3 +318,38 @@ func TestPodmanRuntime_WaitKillOnCancelAndDetachedUnit(t *testing.T) {
 		t.Errorf("expected systemd-run and unit stop: sawSystemdRun=%v sawUnitStop=%v", sawSystemdRun, sawUnitStop)
 	}
 }
+
+func TestBuildRunArgs_RefusesCloudAndCloudOnlyFields(t *testing.T) {
+	t.Parallel()
+	cases := map[string]domain.WorkloadSpec{
+		"cloud kind": {ID: "w", Runtime: domain.CloudRuntimeKind("burst"), Image: "img", Timeout: time.Minute},
+		"containerd": {ID: "w", Runtime: domain.RuntimeContainerd, Image: "img"},
+		"unknown":    {ID: "w", Runtime: "docker", Image: "img"},
+		"secrets":    {ID: "w", Runtime: domain.RuntimePodman, Image: "img", SecretRefs: map[string]string{"TOKEN": "ref"}},
+		"init":       {ID: "w", Runtime: domain.RuntimePodman, Image: "img", Init: &domain.WorkloadInit{Image: "img", SharedPath: "/nexus"}},
+	}
+	for name, spec := range cases {
+		if _, err := BuildRunArgs(spec); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: BuildRunArgs = %v, want ErrValidation", name, err)
+		}
+	}
+	// Fields a local runtime ignores do not change the arguments.
+	plain := domain.WorkloadSpec{ID: "w", Runtime: domain.RuntimePodman, Image: "img"}
+	withIgnored := plain
+	withIgnored.Timeout = time.Minute
+	withIgnored.CPUMilli = 1000
+	withIgnored.GPUs = 1
+	withIgnored.DiskBytes = 1 << 30
+	withIgnored.Architecture = domain.ArchARM64
+	a, err := BuildRunArgs(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := BuildRunArgs(withIgnored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(a, " ") != strings.Join(b, " ") {
+		t.Fatalf("ignored fields changed podman args:\n%v\n%v", a, b)
+	}
+}

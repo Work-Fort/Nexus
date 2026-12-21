@@ -70,6 +70,9 @@ func (l *RouterGangRankLauncher) StartRank(ctx context.Context, _ string, spec r
 			spec.Runtime = rootdomain.RuntimeContainerd
 		}
 	}
+	if spec.Runtime.IsCloud() {
+		return nil, fmt.Errorf("rdma gang ranks cannot run on cloud runtime %q: %w", spec.Runtime, rootdomain.ErrValidation)
+	}
 	h, err := l.Router.Run(ctx, spec)
 	if err != nil {
 		return nil, err
