@@ -245,9 +245,9 @@ don't, so a client knows to wait for capacity:
 
 | Key | Default | Refuses |
 |-----|---------|---------|
-| `min-shm-free` | `auto` = min(2Gi, 10% of `/dev/shm`) | creating (with `memory_gib`) or starting a Kata VM while `/dev/shm` has less free |
+| `min-shm-free` | `auto` = min(2Gi, 10% of `/dev/shm`) | creating (with a memory limit) or starting a Kata VM while `/dev/shm` has less free |
 | `min-host-mem-free` | `2Gi` | starting any VM while the host's `MemAvailable` is lower |
-| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose `memory_gib`, added to that of the running and the `reserve-memory` Kata VMs, exceeds this multiple of `/dev/shm` |
+| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose memory limit, added to that of the running and the `reserve-memory` Kata VMs, exceeds this multiple of `/dev/shm` |
 
 `max-kata-shm-ratio` reserves the memory of Kata VMs tagged `reserve-memory`: it
 counts them even while they are stopped, so other VMs can't take their place
@@ -258,7 +258,7 @@ change from earlier releases, where `do-not-reap` reserved). A policy needs
 exempt from the ratio, also when other VMs have already exceeded it; the other
 checks still apply. Creating a new one is not exempt.
 
-A Kata VM whose `memory_gib` is larger than `/dev/shm` is always refused. `0`
+A Kata VM whose memory limit is larger than `/dev/shm` is always refused. `0`
 turns a check off. The `shm-space` health check is degraded when `/dev/shm`'s
 free space falls below min(15%, 4 GiB) or the running Kata VMs declare more
 memory than it holds, and unhealthy below min(5%, 1 GiB); it doesn't stop VMs
@@ -417,9 +417,36 @@ nexus vm update-resources web --cores 4 --memory 8
 nexus vm start web                         # applies the new values
 ```
 
-In the API it is `PUT /v1/vms/{id}/resources` with `cores`, `memory_gib` (in GiB)
-or both, and over MCP `vm_update_resources`. A value left out stays as it is, and
+In the API it is `PUT /v1/vms/{id}/resources` with `cores`, a memory limit or
+both, and over MCP `vm_update_resources`. A value left out stays as it is, and
 0 removes the limit, as when creating a VM.
+
+### Memory limits
+
+A VM's memory limit is kept in MiB, so it can be smaller than 1 GiB or not a
+whole number of GiB:
+
+```bash
+nexus vm create lead --memory 768M
+nexus vm update-resources lead --memory 1.5G
+```
+
+- `--memory` takes `768M`, `768MiB`, `1.5G` or `2GiB`; a bare number is GiB, as
+  it always was (`--memory 8` is 8 GiB). The result must be whole MiB.
+- The API (`POST /v1/vms`, `PUT /v1/vms/{id}/resources`) and the MCP tools
+  (`vm_create`, `vm_update_resources`) take `memory_mib`. `memory_gib` still
+  works and means `memory_gib` x 1024 MiB. Giving both is a `400` unless they
+  name the same amount.
+- Responses carry `memory_mib`, and `memory_gib` rounded up to whole GiB for
+  older readers (768 MiB reads as `memory_gib: 1`).
+- The runc cgroup limit, the Kata VM size, `/dev/shm` admission and metrics all
+  use the exact MiB value.
+- A Kata VM needs at least 256 MiB (Kata's smallest guest); a smaller limit is
+  refused with `400`. 0 (no limit) is always allowed.
+- Policy caps (`max_memory_gib`, `max_persistent_memory_gib`) stay in GiB and
+  are compared in MiB: under a 1 GiB cap, a 768 MiB and a 256 MiB VM fit.
+- Exported archives record `memory_mib` (and `memory_gib` rounded up); archives
+  from before carry only `memory_gib`, which is read as GiB.
 
 - The VM keeps its ID, name, network address, drives, devices, environment and
   root filesystem.

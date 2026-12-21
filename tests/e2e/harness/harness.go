@@ -558,6 +558,8 @@ type VM struct {
 	HoldReason      string            `json:"hold_reason"`
 	Secrets         []SecretInfo      `json:"secrets"`
 	Labels          map[string]string `json:"labels,omitempty"`
+	MemoryMiB       int               `json:"memory_mib,omitempty"`
+	MemoryGiB       int               `json:"memory_gib,omitempty"`
 }
 
 // SecretInfo is what the API shows of a VM's secret file.
@@ -632,6 +634,20 @@ func (e *APIError) Error() string {
 func (c *Client) CreateVM(name, tag string) (*VM, error) {
 	tagsJSON, _ := json.Marshal([]string{tag})
 	body := fmt.Sprintf(`{"name":%q,"tags":%s}`, name, tagsJSON)
+	resp, err := c.post("/v1/vms", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp, http.StatusCreated); err != nil {
+		return nil, err
+	}
+	var vm VM
+	return &vm, json.NewDecoder(resp.Body).Decode(&vm)
+}
+
+// CreateVMWithBody creates a VM from a raw JSON request body.
+func (c *Client) CreateVMWithBody(body string) (*VM, error) {
 	resp, err := c.post("/v1/vms", body)
 	if err != nil {
 		return nil, err
