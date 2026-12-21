@@ -141,9 +141,9 @@ relevant checks.
 - Add Anvil kernel as a `source` entry (GitHub release asset from
   `Work-Fort/Anvil`, version 6.19.6, placeholder checksum)
 - Install kernel binary to `/usr/share/nexus/vmlinux`
-- Install `/etc/kata-containers/configuration.toml` — copy of Kata's
-  default QEMU config with `kernel = "/usr/share/nexus/vmlinux"`
-- Mark the config as a backup file so pacman preserves user modifications
+- The package ships no Kata configuration. The host owns it (see the README,
+  "Kata Containers"); a host config may point `kernel =` at
+  `/usr/share/nexus/vmlinux`.
 
 ## Future Extensibility
 

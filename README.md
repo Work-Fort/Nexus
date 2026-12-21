@@ -73,8 +73,7 @@ It defaults to `overlayfs`.
   `disable_block_device_use = true`, the VM fails to start with `ENODEV: No such
   device`. Other configurations may work, so Nexus logs a warning when it creates
   such a VM and does not refuse it. `runc` VMs are not affected. The setting has
-  to be in [the configuration of the installed shim](#kata-containers): one made
-  for `/etc/kata-containers/configuration.toml` only applies to the Go shim.
+  to be in [the configuration of the installed shim](#kata-containers).
 - **Changing the setting leaves existing VMs where they are.** They keep
   running, and can be snapshotted and restored, on the snapshotter they were
   created with. A snapshot can't be restored or cloned onto a different
@@ -195,9 +194,27 @@ exists is used, and then the files in `config.d/` next to it, in name order.
 | `(Rust)` | `/etc/kata-containers/runtime-rs/configuration.toml`, then the same below `/usr/share/defaults` and `/opt/kata/share/defaults` |
 | `(Golang)` | `/etc/kata-containers/configuration.toml`, then the same below `/usr/share/defaults` and `/opt/kata/share/defaults` |
 
-The `nexus-virt` package installs `/etc/kata-containers/configuration.toml`, so
-that file **only applies to the Go shim**. The Rust shim ignores it, with the
-kernel it sets.
+**The host owns the Kata configuration; `nexus-virt` ships none** and adds no
+drop-in of its own. It does ship the guest kernel, `/usr/share/nexus/vmlinux`,
+which the host configuration may use as `kernel =`. Nexus doesn't decide that.
+Upgrading from a release that installed `/etc/kata-containers/configuration.toml`
+removes that file (pacman keeps a `.pacsave` if it was edited). No running host
+read it, because it only applied to the Go shim.
+
+Expected layout for the Rust shim:
+
+- The main file is `/etc/kata-containers/runtime-rs/configuration.toml`. It has
+  to be a **real copy** of the default (not a symlink): `config.d/` is looked up
+  next to the real main file, after symlinks are resolved, so with a symlink to
+  `/opt/kata/...` drop-ins in `/etc/kata-containers/runtime-rs/config.d/` are
+  never read.
+- Settings go in drop-ins in `config.d/` next to it (read in name order).
+- Recommended: `reclaim_guest_freed_memory = true` in `[hypervisor.qemu]` (see
+  [memory headroom](#memory-headroom-and-devshm)), once checked on a canary VM,
+  and `kernel = "/usr/share/nexus/vmlinux"` if the shipped guest kernel is wanted.
+- VMs with nested containers (Podman or Docker inside the VM) get a copy of the
+  configuration the shim resolves, made by Nexus, plus the virtiofsd xattr
+  drop-in. That doesn't change with the host layout.
 
 The `kata-kernel` health check looks at the configuration of the installed shim.
 The shim has to be in the daemon's `PATH`. If the daemon can't ask it for its
@@ -212,13 +229,13 @@ Nexus release also has to be stopped and started once.
 ### Memory headroom and `/dev/shm`
 
 Kata's QEMU backs guest memory with files in `/dev/shm`, which Linux sizes at
-half the host's RAM by default. The Kata configuration that Nexus ships sets
-`reclaim_guest_freed_memory = true`, which adds a virtio-balloon device with
+half the host's RAM by default. Setting
+`reclaim_guest_freed_memory = true` in the host's Kata configuration (Nexus
+ships none) adds a virtio-balloon device with
 free-page reporting, so memory a guest frees goes back to the host and a VM's
 `/dev/shm` use follows what its guest uses (guest page cache still counts). It
-applies to VMs started after the file is installed, and only the Kata Rust
-shim (runtime-rs, 4.4.0 or newer) reads it; a host with its own Kata
-configuration needs the same line in `[hypervisor.qemu]`. Once `/dev/shm` is
+applies to VMs started after the setting is in place, and only the Kata Rust
+shim (runtime-rs, 4.4.0 or newer) reads it. Once `/dev/shm` is
 full, every running Kata VM faults (`kvm run failed Bad address`) even while the host still has free RAM.
 Nexus checks for headroom before it creates or starts a VM and answers
 `503 Service Unavailable`, with the requested and available sizes, when there
@@ -501,7 +518,7 @@ nexus drive detach tools --vm updater                # --vm is needed with sever
 
 Writes show up in the readers without restarting them. With runc every VM
 bind-mounts the same host directory, so a change is visible at once. Kata VMs see
-it through virtio-fs: with the `virtio_fs_cache = "auto"` of the shipped Kata
+it through virtio-fs: with the `virtio_fs_cache = "auto"` of Kata's default
 configuration, cached names and attributes expire after about a second and file
 data is re-read when a file is opened. Update files by writing a temporary file
 and renaming it into place (or by switching a symlink): a reader that already has

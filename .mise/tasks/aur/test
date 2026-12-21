@@ -59,7 +59,6 @@ package() {
     else
         install -Dm644 "${srcdir}/Image-${_anvil_kernel_ver}-aarch64" "${pkgdir}/usr/share/nexus/vmlinux"
     fi
-    install -Dm644 "$_projroot/dist/kata-configuration.toml" "${pkgdir}/etc/kata-containers/configuration.toml"
 }
 PKGBUILD_EOF
 
