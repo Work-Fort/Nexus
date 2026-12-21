@@ -1,6 +1,7 @@
 # VM Mobility and Multi-Homed Clusters
 
-Status: **design, awaiting approval**. Nothing in this document is built
+Status: **design, approved** (2026-12-21, including the decisions in
+section 15). Nothing in this document is built
 unless section 2 says so.
 
 ## 1. Goal
@@ -916,9 +917,36 @@ What changes for callers compared with today:
   `taint`, `memory`, `runtime`, `share`, `node_drive`, `network`, `device`,
   `space`, `image`, `snapshots`, `node_unreachable`.
 
+Behaviour callers rely on (agreed with the orchestrator that runs workers):
+
+- **Create is idempotent by name across the cluster.** A second
+  `POST /v1/vms` with a name that exists returns `409` with check
+  `name_exists` and the existing `vm_id`. It never creates a second VM, so
+  a caller may retry on another member URL after a timeout.
+- **Unreachable is not gone.** `GET /v1/vms/{id}` for a VM whose owner
+  can't be reached returns the record from the directory with
+  `stale: true`, never `404`.
+- **Capacity errors keep their code.** No room is `503` with code
+  `insufficient_capacity` and a `scope`: `node` when `placement.node` named
+  a full node; `zone` or `cluster` when the leader tried every eligible
+  node in the zone or the cluster.
+- **Start on a fenced or moving VM** returns `409` with check `fenced` (a
+  move is open) or `node_unreachable`. It does not queue or retry.
+- **Delete during a move** cancels the move and then deletes, while the
+  move is undecided. Once the move is committed it returns `409` with check
+  `move_committed`; the caller deletes on the new owner.
+- **Move events** go out on the existing event and webhook path, as job
+  events do: `vm.move_started`, `vm.move_committed` and `vm.move_failed`,
+  each carrying the move status body. Callers don't need to hold the SSE
+  stream open.
+- **`node_url` keeps working.** Every member URL answers the whole API, so a
+  caller that still sends to one node is unaffected until it moves to
+  `placement`.
+- **Types.** The move request and status bodies and the three `vm.move_*`
+  events are defined in the shared Proto repository before M3 ships, and
+  callers use the generated types.
+
 Changes in the orchestrators that call Nexus are their own work items.
-What they need from this design is this section; it is to be agreed with
-their owners before M3 starts.
 
 ### 11.2 CLI
 
@@ -1058,7 +1086,7 @@ otherwise. Estimates are agent wall-clock time.
 |---|---|---|---|
 | M1 | Fix the defects that lose or double a VM today: delete source drives on a completed migrate; remove the imported VM when its start fails; stream export and import instead of buffering; lift timeouts and set an explicit body limit on those routes; stop wrapping uploads in the probe timeout; correct `backup-restore-design.md`. | — | 2 h |
 | M2 | Ownership in Raft: stable VM ID and cluster-unique names; owner and epoch; `begin`/`commit`/`abort`; hold states on every start path; reconcile; durable outbox and periodic resync. | — | 4 h |
-| M3 | Move sessions and the chunk transport; manifest v3; preflight with the shared admission check; `GET /v1/node/shares`; the new `move` API with status; `migrate` becomes a wrapper. Cold mode only. | M2 | 4 h |
+| M3 | Proto types for move bodies and events (first); move sessions and the chunk transport; manifest v3; preflight with the shared admission check; `GET /v1/node/shares`; the new `move` API with status; `migrate` becomes a wrapper. Cold mode only. | M2 | 4 h |
 | M4 | Incremental drives: keep received snapshots read-only; bases; validator accepts the negotiated parent; pre-copy rounds; progress and ETA; remove or rebase the unwired replication code and its receive endpoint. | M3 | 3 h |
 | M5 | Images by digest: record the digest on the VM; read-only registry endpoint per member; pull from a peer; `images sync` targets and `images.pinned`. | M3 | 3 h |
 | M6 | Drive locality: the attribute, storage-layer refusal, manifest and preflight handling, `for_vm`, drive creation on a named node. | M3 | 2 h |
