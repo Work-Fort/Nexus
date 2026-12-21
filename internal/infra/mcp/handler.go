@@ -224,23 +224,24 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 
 	for _, t := range []struct {
 		name, desc, done string
-		fn               func(context.Context, string) (*domain.VM, error)
+		fn               func(context.Context, string, mcp.CallToolRequest) (*domain.VM, error)
 	}{
-		{"vm_pause", "Pause a running VM: freeze its processes in place, keeping memory and state. Usage: vm_pause(id: \"myvm\")", "paused", svc.PauseVM},
-		{"vm_resume", "Resume a paused VM. A held VM has to be released first. Usage: vm_resume(id: \"myvm\")", "resumed", svc.ResumeVM},
-		{"vm_hold", "Hold a VM: no restart policy, health restart, reaper, start or resume brings it back until vm_release. Usage: vm_hold(id: \"myvm\")", "held", svc.HoldVM},
-		{"vm_release", "Release a VM's hold, without starting or resuming it. Usage: vm_release(id: \"myvm\")", "released", svc.ReleaseVM},
-		{"vm_interrupt", "Interrupt a VM: hold it and pause it if it is running, in one call. Usage: vm_interrupt(id: \"myvm\")", "interrupted", svc.InterruptVM},
+		{"vm_pause", "Pause a running VM: freeze its processes in place, keeping memory and state. Usage: vm_pause(id: \"myvm\")", "paused", plainVM(svc.PauseVM)},
+		{"vm_resume", "Resume a paused VM. A held VM has to be released first. Usage: vm_resume(id: \"myvm\")", "resumed", plainVM(svc.ResumeVM)},
+		{"vm_hold", "Hold a VM: no restart policy, health restart, reaper, start or resume brings it back until vm_release. Optional hold_id and reason. Usage: vm_hold(id: \"myvm\", reason: \"looking\")", "held", withHold(svc.HoldVM)},
+		{"vm_interrupt", "Interrupt a VM: hold it and pause it if it is running, in one call. Optional hold_id and reason. Usage: vm_interrupt(id: \"myvm\")", "interrupted", withHold(svc.InterruptVM)},
 	} {
 		s.AddTool(mcp.NewTool(t.name,
 			mcp.WithDescription(t.desc),
 			mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
+			mcp.WithString("hold_id", mcp.Description("vm_hold, vm_interrupt: opaque caller id of the hold")),
+			mcp.WithString("reason", mcp.Description("vm_hold, vm_interrupt: why the VM is held")),
 		), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id, errRes := requireString(req, "id")
 			if errRes != nil {
 				return errRes, nil
 			}
-			vm, err := t.fn(ctx, id)
+			vm, err := t.fn(ctx, id, req)
 			if err != nil {
 				return errResult(err)
 			}
@@ -248,9 +249,35 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			if vm.Paused && vm.State == domain.VMStateRunning {
 				state = string(domain.VMStatePaused)
 			}
-			return mcp.NewToolResultText(fmt.Sprintf("%s: %s is %s, held=%t", t.done, vm.Name, state, vm.Held)), nil
+			return mcp.NewToolResultText(fmt.Sprintf("%s: %s is %s, held=%t, hold_generation=%d", t.done, vm.Name, state, vm.Held, vm.HoldGeneration)), nil
 		})
 	}
+
+	// vm_release
+	s.AddTool(mcp.NewTool("vm_release",
+		mcp.WithDescription("Release a VM's hold. Name the current hold_generation (from vm_get) or set force. A paused (interrupted) VM is stopped, so its next start is a fresh launch; resume: true thaws it instead and continues the interrupted command. Usage: vm_release(id: \"myvm\", generation: 3)"),
+		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
+		mcp.WithNumber("generation", mcp.Description("The VM's current hold_generation")),
+		mcp.WithBoolean("force", mcp.Description("Release whatever the generation (logged)")),
+		mcp.WithBoolean("resume", mcp.Description("Thaw a paused VM, continuing the interrupted command, instead of stopping it")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		args := req.GetArguments()
+		opts := app.ReleaseOptions{}
+		if g, ok := args["generation"].(float64); ok {
+			opts.Generation = int64(g)
+		}
+		opts.Force, _ = args["force"].(bool)
+		opts.Resume, _ = args["resume"].(bool)
+		vm, err := svc.ReleaseVM(ctx, id, opts)
+		if err != nil {
+			return errResult(err)
+		}
+		return mcp.NewToolResultText(fmt.Sprintf("released: %s is %s, held=%t, hold_generation=%d", vm.Name, vm.State, vm.Held, vm.HoldGeneration)), nil
+	})
 
 	// vm_stop
 	s.AddTool(mcp.NewTool("vm_stop",
@@ -1210,4 +1237,18 @@ func registerNetworkTools(s *server.MCPServer, svc *app.VMService) {
 		}
 		return jsonResult(st)
 	})
+}
+
+func plainVM(fn func(context.Context, string) (*domain.VM, error)) func(context.Context, string, mcp.CallToolRequest) (*domain.VM, error) {
+	return func(ctx context.Context, id string, _ mcp.CallToolRequest) (*domain.VM, error) { return fn(ctx, id) }
+}
+
+func withHold(fn func(context.Context, string, app.HoldOptions) (*domain.VM, error)) func(context.Context, string, mcp.CallToolRequest) (*domain.VM, error) {
+	return func(ctx context.Context, id string, req mcp.CallToolRequest) (*domain.VM, error) {
+		args := req.GetArguments()
+		var o app.HoldOptions
+		o.ID, _ = args["hold_id"].(string)
+		o.Reason, _ = args["reason"].(string)
+		return fn(ctx, id, o)
+	}
 }

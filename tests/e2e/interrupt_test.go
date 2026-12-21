@@ -3,6 +3,7 @@ package e2e
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -66,11 +67,11 @@ func TestInterruptPauseResumeRunc(t *testing.T) {
 	wantConflict(t, "resume held vm", err)
 	wantConflict(t, "start held vm", c.StartVM(vm.ID))
 
-	if got, err = c.VMAction(vm.ID, "release"); err != nil || got.Held || got.State != "paused" {
-		t.Fatalf("release: %v, %+v", err, got)
-	}
-	if got, err = c.VMAction(vm.ID, "resume"); err != nil || got.State != "running" {
-		t.Fatalf("resume: %v, %+v", err, got)
+	// A stale generation is refused; release with resume thaws the VM.
+	_, err = c.VMAction(vm.ID, fmt.Sprintf("release?generation=%d", got.HoldGeneration+1))
+	wantConflict(t, "stale release", err)
+	if got, err = c.VMAction(vm.ID, fmt.Sprintf("release?generation=%d&resume=true", got.HoldGeneration)); err != nil || got.Held || got.State != "running" {
+		t.Fatalf("release with resume: %v, %+v", err, got)
 	}
 	execUntilOK(t, c, vm.ID)
 
@@ -80,6 +81,35 @@ func TestInterruptPauseResumeRunc(t *testing.T) {
 	}
 	if got, err = c.VMAction(vm.ID, "resume"); err != nil || got.State != "running" {
 		t.Fatalf("resume: %v, %+v", err, got)
+	}
+	execUntilOK(t, c, vm.ID)
+}
+
+// Releasing an interrupt stops the frozen VM by default: it is never thawed,
+// and the next start is a fresh launch.
+func TestInterruptReleaseStopsRunc(t *testing.T) {
+	_, c := startDaemon(t)
+	vm, err := c.CreateVMWithImageAndRestartPolicy("test-interrupt-release", "agent", "docker.io/library/nginx:alpine", "always", "immediate")
+	if err != nil {
+		t.Fatalf("create VM: %v", err)
+	}
+	if err := c.StartVM(vm.ID); err != nil {
+		t.Fatalf("start VM: %v", err)
+	}
+	execUntilOK(t, c, vm.ID)
+	got, err := c.VMAction(vm.ID, "interrupt")
+	if err != nil {
+		t.Fatalf("interrupt: %v", err)
+	}
+	began := time.Now()
+	if got, err = c.VMAction(vm.ID, fmt.Sprintf("release?generation=%d", got.HoldGeneration)); err != nil || got.Held || got.State != "stopped" {
+		t.Fatalf("release: %v, %+v; want stopped and not held", err, got)
+	}
+	if d := time.Since(began); d > 8*time.Second {
+		t.Errorf("releasing an interrupted vm took %v; it should be killed at once", d)
+	}
+	if err := c.StartVM(vm.ID); err != nil {
+		t.Fatalf("start after release: %v", err)
 	}
 	execUntilOK(t, c, vm.ID)
 }
@@ -115,7 +145,7 @@ func TestInterruptThenStopRunc(t *testing.T) {
 		t.Fatalf("vm after stop: state %q held %v, want stopped and held", got.State, got.Held)
 	}
 	wantConflict(t, "start held vm", c.StartVM(vm.ID))
-	if _, err := c.VMAction(vm.ID, "release"); err != nil {
+	if _, err := c.VMAction(vm.ID, fmt.Sprintf("release?generation=%d", got.HoldGeneration)); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	if err := c.StartVM(vm.ID); err != nil {

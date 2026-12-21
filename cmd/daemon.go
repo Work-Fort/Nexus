@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/config"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -143,6 +145,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			},
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
 				vmRT.svc.SetPolicyProvider(fn)
+			},
+			OnWebhooksReady: func(emit func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error) {
+				vmRT.svc.SetWebhookEmitter(emit)
 			},
 			ContainerdRuntime: vmRT.runtime,
 		}

@@ -237,6 +237,14 @@ type VM struct {
 	// policy, health restart, reaper or API start) until the hold is
 	// released explicitly. Set by hold and interrupt.
 	Held bool
+	// HoldGeneration counts the VM's holds: each new hold increments it, and a
+	// release must name the current one. It survives the release.
+	HoldGeneration int64
+	// HoldID and HoldReason are the caller's opaque hold id and reason, and
+	// HeldBy the principal that set the hold; cleared on release.
+	HoldID     string
+	HoldReason string
+	HeldBy     string
 	// Paused is set while the VM's processes are frozen; the VM keeps its
 	// memory and state. Only meaningful while State is running.
 	Paused bool

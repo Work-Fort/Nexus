@@ -4,8 +4,13 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -90,7 +95,7 @@ func TestInterrupt_PausesAndHolds(t *testing.T) {
 	e := newStopEnv(t)
 	id := e.run(domain.CreateVMParams{RestartPolicy: domain.RestartPolicyAlways})
 
-	vm, err := e.svc.InterruptVM(ctx, id)
+	vm, err := e.svc.InterruptVM(ctx, id, app.HoldOptions{})
 	if err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
@@ -110,17 +115,159 @@ func TestInterrupt_PausesAndHolds(t *testing.T) {
 		t.Fatalf("after daemon restart vm = %+v", vm)
 	}
 
-	if _, err := e.svc.ReleaseVM(ctx, id); err != nil {
+	// Releasing an interrupt stops the frozen VM by default: never thawed.
+	if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: vm.HoldGeneration}); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	if vm := e.get(id); vm.Held || !vm.Paused {
-		t.Fatalf("release must only end the hold: %+v", vm)
+	if vm := e.get(id); vm.Held || vm.Paused || vm.State != domain.VMStateStopped {
+		t.Fatalf("released interrupt = %+v, want stopped, not held", vm)
 	}
-	if _, err := e.svc.ResumeVM(ctx, id); err != nil {
-		t.Fatalf("resume after release: %v", err)
+	for _, op := range e.rt.ops() {
+		if op == "resume" {
+			t.Fatalf("release thawed the interrupted vm: ops %v", e.rt.ops())
+		}
+	}
+	// The next start is a fresh launch.
+	if err := e.svc.StartVM(ctx, id); err != nil {
+		t.Fatalf("start after release: %v", err)
 	}
 	if vm := e.get(id); vm.Paused || vm.State != domain.VMStateRunning {
 		t.Fatalf("vm = %+v", vm)
+	}
+}
+
+func TestRelease_ResumeThaws(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	id := e.run(domain.CreateVMParams{})
+	vm, err := e.svc.InterruptVM(ctx, id, app.HoldOptions{ID: "g7", Reason: "looking"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vm.HoldID != "g7" || vm.HoldReason != "looking" || vm.HeldBy == "" || vm.HoldGeneration != 1 {
+		t.Fatalf("hold identity = %+v", vm)
+	}
+	if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: 1, Resume: true}); err != nil {
+		t.Fatalf("release --resume: %v", err)
+	}
+	vm = e.get(id)
+	if vm.Held || vm.Paused || vm.State != domain.VMStateRunning {
+		t.Fatalf("resumed vm = %+v, want running, not paused or held", vm)
+	}
+	if vm.HoldID != "" || vm.HoldReason != "" || vm.HeldBy != "" || vm.HoldGeneration != 1 {
+		t.Fatalf("release must clear the hold identity but keep the generation: %+v", vm)
+	}
+	ops := e.rt.ops()
+	if ops[len(ops)-1] != "resume" {
+		t.Fatalf("ops = %v, want a resume last", ops)
+	}
+}
+
+func TestRelease_Generation(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	id := e.run(domain.CreateVMParams{})
+	var last int64
+	for i := 0; i < 3; i++ {
+		vm, err := e.svc.HoldVM(ctx, id, app.HoldOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vm.HoldGeneration <= last {
+			t.Fatalf("generation %d after %d: not increasing", vm.HoldGeneration, last)
+		}
+		// Holding a held VM keeps its hold.
+		if again, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil || again.HoldGeneration != vm.HoldGeneration {
+			t.Fatalf("second hold = %+v, %v", again, err)
+		}
+		last = vm.HoldGeneration
+		// Missing and stale generations are refused.
+		for _, g := range []int64{0, last - 1, last + 1} {
+			if g == last {
+				continue
+			}
+			_, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: g})
+			if !errors.Is(err, app.ErrHoldGeneration) || !errors.Is(err, domain.ErrInvalidState) {
+				t.Fatalf("release generation %d of %d: err = %v, want ErrHoldGeneration", g, last, err)
+			}
+		}
+		if !e.get(id).Held {
+			t.Fatal("refused release ended the hold")
+		}
+		if i == 1 {
+			// The generation survives a daemon restart.
+			e.restart()
+			if vm := e.get(id); !vm.Held || vm.HoldGeneration != last {
+				t.Fatalf("after restart vm = %+v", vm)
+			}
+			if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: 99, Force: true}); err != nil {
+				t.Fatalf("force release: %v", err)
+			}
+		} else if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: last}); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		if vm := e.get(id); vm.Held || vm.HoldGeneration != last {
+			t.Fatalf("released vm = %+v", vm)
+		}
+	}
+}
+
+type emitted struct {
+	typ string
+	ev  *nexusv1.VmEvent
+}
+
+func TestHoldEvents(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	var mu sync.Mutex
+	var got []emitted
+	e.svc.SetWebhookEmitter(func(_ context.Context, typ string, _ time.Time, _ map[string]string, p proto.Message) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, emitted{typ, p.(*nexusv1.VmEvent)})
+		return nil
+	})
+	id := e.run(domain.CreateVMParams{})
+	if _, err := e.svc.InterruptVM(ctx, id, app.HoldOptions{ID: "h1", Reason: "harmful"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: 1, Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.PauseVM(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: 2}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var types []string
+	for _, g := range got {
+		types = append(types, g.typ)
+	}
+	want := []string{"vm.held", "vm.paused", "vm.resumed", "vm.released", "vm.paused", "vm.held", "vm.released"}
+	if fmt.Sprint(types) != fmt.Sprint(want) {
+		t.Fatalf("events = %v, want %v", types, want)
+	}
+	held := got[0].ev
+	md := held.GetMetadata().AsMap()
+	if held.GetVmId() != id || held.GetReason() != "harmful" || md["hold_id"] != "h1" || md["hold_generation"] != float64(1) || md["principal"] == "" {
+		t.Fatalf("vm.held = %v", held)
+	}
+	if o := got[3].ev.GetMetadata().AsMap()["outcome"]; o != app.ReleaseOutcomeResumed {
+		t.Fatalf("first release outcome = %v", o)
+	}
+	last := got[6].ev
+	if o := last.GetMetadata().AsMap()["outcome"]; o != app.ReleaseOutcomeStopped || last.GetState() != string(domain.VMStateStopped) {
+		t.Fatalf("second release = %v, want outcome stopped and state stopped", last)
+	}
+	if last.GetMetadata().AsMap()["hold_generation"] != float64(2) {
+		t.Fatalf("release generation = %v", last.GetMetadata().AsMap())
 	}
 }
 
@@ -128,7 +275,7 @@ func TestInterrupt_StopAfterLooking(t *testing.T) {
 	ctx := context.Background()
 	e := newStopEnv(t)
 	id := e.run(domain.CreateVMParams{RestartPolicy: domain.RestartPolicyAlways})
-	if _, err := e.svc.InterruptVM(ctx, id); err != nil {
+	if _, err := e.svc.InterruptVM(ctx, id, app.HoldOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}); err != nil {
@@ -155,14 +302,14 @@ func TestHold_RefusesAPIStart(t *testing.T) {
 	if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.HoldVM(ctx, id); err != nil {
+	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
 		t.Fatalf("hold: %v", err)
 	}
 	wantInvalidState(t, "start held vm", e.svc.StartVM(ctx, id))
 	if vm := e.get(id); vm.State != domain.VMStateStopped {
 		t.Fatalf("held vm started: %+v", vm)
 	}
-	if _, err := e.svc.ReleaseVM(ctx, id); err != nil {
+	if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.StartVM(ctx, id); err != nil {
@@ -176,7 +323,7 @@ func TestHold_NoRestartAtBoot(t *testing.T) {
 		t.Run(string(policy), func(t *testing.T) {
 			e := newStopEnv(t)
 			id := e.run(domain.CreateVMParams{RestartPolicy: policy})
-			if _, err := e.svc.HoldVM(ctx, id); err != nil {
+			if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			e.rt.setRunning(id, false) // host reboot
@@ -192,7 +339,7 @@ func TestHold_NoCrashRestart(t *testing.T) {
 	ctx := context.Background()
 	e := newCrashEnv(t)
 	id := e.runAlways("web", domain.RestartStrategyImmediate)
-	if _, err := e.svc.HoldVM(ctx, id); err != nil {
+	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	e.crash(id)
@@ -207,7 +354,7 @@ func TestHold_CancelsPendingRestart(t *testing.T) {
 	e := newCrashEnv(t)
 	id := e.runAlways("web", domain.RestartStrategyFixed)
 	e.crash(id)
-	if _, err := e.svc.HoldVM(ctx, id); err != nil {
+	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	e.wantNoRestart(id)
@@ -218,7 +365,7 @@ func TestHold_NoHealthRestart(t *testing.T) {
 	e := newHealthEnv(t)
 	id := e.run(domain.CreateVMParams{HealthCheck: testCheck(), RestartPolicy: domain.RestartPolicyAlways})
 	e.checks(healthy, healthy)
-	if _, err := e.svc.HoldVM(ctx, id); err != nil {
+	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	e.hr.set(func() { e.hr.next = broken })
@@ -239,9 +386,9 @@ func TestHold_NotReaped(t *testing.T) {
 		id := e.run(domain.CreateVMParams{IdleTimeoutSec: 60, MaxDurationSec: 60})
 		var err error
 		if interrupt {
-			_, err = e.svc.InterruptVM(ctx, id)
+			_, err = e.svc.InterruptVM(ctx, id, app.HoldOptions{})
 		} else {
-			_, err = e.svc.HoldVM(ctx, id)
+			_, err = e.svc.HoldVM(ctx, id, app.HoldOptions{})
 		}
 		if err != nil {
 			t.Fatal(err)

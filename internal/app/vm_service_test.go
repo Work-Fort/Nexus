@@ -236,14 +236,14 @@ func (m *mockStore) SetDrain(_ context.Context, id string, deadline *time.Time, 
 	return nil
 }
 
-func (m *mockStore) SetHeld(_ context.Context, id string, held bool) error {
+func (m *mockStore) SetHold(_ context.Context, id string, h domain.VMHold) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	vm, ok := m.vms[id]
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.Held = held
+	vm.Held, vm.HoldGeneration, vm.HoldID, vm.HoldReason, vm.HeldBy = h.Held, h.Generation, h.ID, h.Reason, h.By
 	return nil
 }
 

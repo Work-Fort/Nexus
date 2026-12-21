@@ -553,6 +553,9 @@ type VM struct {
 	Shell           string            `json:"shell"`
 	Env             map[string]string `json:"env,omitempty"`
 	Held            bool              `json:"held"`
+	HoldGeneration  int64             `json:"hold_generation"`
+	HoldID          string            `json:"hold_id"`
+	HoldReason      string            `json:"hold_reason"`
 }
 
 type ExecResult struct {
@@ -796,13 +799,14 @@ func (c *Client) StartVM(id string) error {
 }
 
 // VMAction calls POST /v1/vms/{id}/<action> (pause, resume, hold,
-// interrupt), or DELETE /v1/vms/{id}/hold for action "release", and returns
-// the VM it answers with.
+// interrupt), or DELETE /v1/vms/{id}/hold for action "release" (with a query
+// such as "release?generation=1&resume=true"), and returns the VM it answers
+// with.
 func (c *Client) VMAction(id, action string) (*VM, error) {
 	var resp *http.Response
 	var err error
-	if action == "release" {
-		resp, err = c.delete("/v1/vms/" + id + "/hold")
+	if q, ok := strings.CutPrefix(action, "release"); ok {
+		resp, err = c.delete("/v1/vms/" + id + "/hold" + q)
 	} else {
 		resp, err = c.post("/v1/vms/"+id+"/"+action, "")
 	}

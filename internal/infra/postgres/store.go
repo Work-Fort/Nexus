@@ -284,8 +284,9 @@ func (s *Store) SetDrain(ctx context.Context, id string, deadline *time.Time, ho
 	return err
 }
 
-func (s *Store) SetHeld(ctx context.Context, id string, held bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE vms SET held = $1 WHERE id = $2`, held, id)
+func (s *Store) SetHold(ctx context.Context, id string, h domain.VMHold) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET held = $1, hold_generation = $2, hold_id = $3, hold_reason = $4, held_by = $5 WHERE id = $6`,
+		h.Held, h.Generation, h.ID, h.Reason, h.By, id)
 	return err
 }
 
@@ -668,13 +669,13 @@ func (s *Store) UpdateRunsAs(ctx context.Context, id, runsAs string) error {
 const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, started_at, stopped_at,
 	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares,
-	stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, stop_grace_sec, drain_deadline, stop_hold, held, paused,
+	stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
 	health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_gib, v.idle_timeout_sec, v.max_duration_sec,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares,
-	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason, v.exit_detail, v.stop_grace_sec, v.drain_deadline, v.stop_hold, v.held, v.paused,
+	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason, v.exit_detail, v.stop_grace_sec, v.drain_deadline, v.stop_hold, v.held, v.paused, v.hold_generation, v.hold_id, v.hold_reason, v.held_by,
 	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as`
 
 const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at`
@@ -720,7 +721,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 		&dnsServers, &dnsSearch, &vm.RootSize, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec,
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON, &sharesJSON,
-		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused,
+		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
 		&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs,
 	)
 	if err != nil {

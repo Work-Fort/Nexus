@@ -94,6 +94,39 @@ type VMPathInput struct {
 	ID string `path:"id" doc:"VM ID or name"`
 }
 
+// HoldBody is a hold's optional caller-supplied identity.
+type HoldBody struct {
+	HoldID string `json:"hold_id,omitempty" maxLength:"256" doc:"Opaque caller id of the hold (for example the caller's own generation)"`
+	Reason string `json:"reason,omitempty" maxLength:"1024" doc:"Why the VM is held"`
+}
+
+func (b *HoldBody) opts() app.HoldOptions {
+	if b == nil {
+		return app.HoldOptions{}
+	}
+	return app.HoldOptions{ID: b.HoldID, Reason: b.Reason}
+}
+
+type HoldVMInput struct {
+	ID   string    `path:"id" doc:"VM ID or name"`
+	Body *HoldBody `required:"false"`
+}
+
+// ReleaseBody names the hold to release; the query parameters do the same.
+type ReleaseBody struct {
+	Generation int64 `json:"generation,omitempty" doc:"The VM's current hold_generation"`
+	Force      bool  `json:"force,omitempty" doc:"Release whatever the generation (logged)"`
+	Resume     bool  `json:"resume,omitempty" doc:"Thaw a paused VM, continuing the interrupted command, instead of stopping it"`
+}
+
+type ReleaseVMInput struct {
+	ID         string       `path:"id" doc:"VM ID or name"`
+	Generation int64        `query:"generation" doc:"The VM's current hold_generation"`
+	Force      bool         `query:"force" doc:"Release whatever the generation (logged)"`
+	Resume     bool         `query:"resume" doc:"Thaw a paused VM instead of stopping it"`
+	Body       *ReleaseBody `required:"false"`
+}
+
 type PatchVMInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
@@ -373,6 +406,10 @@ type vmResponse struct {
 	DrainDeadline    *string             `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
 	StopHold         bool                `json:"stop_hold" doc:"The VM was stopped explicitly and stays stopped, whatever its restart policy, until it is started explicitly"`
 	Held             bool                `json:"held" doc:"The VM is held (hold or interrupt): nothing starts or resumes it until the hold is released"`
+	HoldGeneration   int64               `json:"hold_generation" doc:"The VM's hold generation: incremented by each new hold; a release must name it"`
+	HoldID           string              `json:"hold_id,omitempty" doc:"The caller's opaque id of the current hold"`
+	HoldReason       string              `json:"hold_reason,omitempty" doc:"Why the VM is held"`
+	HeldBy           string              `json:"held_by,omitempty" doc:"The principal that set the current hold"`
 	LastExitCode     *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
 	ExitReason       string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed, oom_killed, runtime_lost or stopped"`
 	ExitDetail       string              `json:"exit_detail,omitempty" doc:"Diagnostic detail on exit_reason, when there is any"`
@@ -519,6 +556,10 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		Draining:       vm.Draining(),
 		StopHold:       vm.StopHold,
 		Held:           vm.Held,
+		HoldGeneration: vm.HoldGeneration,
+		HoldID:         vm.HoldID,
+		HoldReason:     vm.HoldReason,
+		HeldBy:         vm.HeldBy,
 		LastExitCode:   vm.LastExitCode,
 		ExitReason:     vm.ExitReason,
 		ExitDetail:     vm.ExitDetail,
@@ -630,6 +671,9 @@ func templateToResponse(t *domain.Template) templateResponse {
 const (
 	codeInsufficientCapacity = "insufficient_capacity"
 	codeShareSubpathNotFound = "share_subpath_not_found"
+	// checkHoldGeneration: a release named no hold generation, or not the
+	// VM's current one.
+	checkHoldGeneration = "hold_generation"
 )
 
 // codedError is huma's problem response with a fixed code, for errors that
@@ -637,6 +681,8 @@ const (
 type codedError struct {
 	huma.ErrorModel
 	Code string `json:"code,omitempty" doc:"Machine-readable reason for the error"`
+	// Check names the precondition that failed, for 409 answers.
+	Check string `json:"check,omitempty" doc:"The precondition that failed"`
 }
 
 func newCodedError(status int, code, detail string) huma.StatusError {
@@ -649,6 +695,12 @@ func newCodedError(status int, code, detail string) huma.StatusError {
 func mapDomainError(err error) error {
 	var denied *domain.RemoteDeviceDeniedError
 	switch {
+	case errors.Is(err, app.ErrHoldGeneration):
+		return &codedError{
+			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},
+			Code:       checkHoldGeneration,
+			Check:      checkHoldGeneration,
+		}
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrRemoteDeviceLeased):
@@ -946,14 +998,64 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		"Freezes a running VM's processes in place; it keeps its memory and state and is reported as paused.", svc.PauseVM)
 	vmAction("resume-vm", http.MethodPost, "/v1/vms/{id}/resume", "Resume a paused VM",
 		"Thaws a paused VM. A held VM is refused with 409 until its hold is released.", svc.ResumeVM)
-	vmAction("hold-vm", http.MethodPost, "/v1/vms/{id}/hold", "Hold a VM",
-		"Until the hold is released, nothing starts or resumes the VM: no restart policy, health restart, "+
-			"reaper, start or resume. Stop and delete still work. Kept across daemon restarts.", svc.HoldVM)
-	vmAction("release-vm", http.MethodDelete, "/v1/vms/{id}/hold", "Release a VM's hold",
-		"Ends the hold. The VM is not started or resumed.", svc.ReleaseVM)
-	vmAction("interrupt-vm", http.MethodPost, "/v1/vms/{id}/interrupt", "Interrupt a VM",
-		"Holds the VM and, if it is running, pauses it, in one call. Resume or stop it after looking; "+
-			"release the hold to let it run again.", svc.InterruptVM)
+huma.Register(api, huma.Operation{
+		OperationID: "hold-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/hold",
+		Summary:     "Hold a VM",
+		Description: "Until the hold is released, nothing starts or resumes the VM: no restart policy, health restart, " +
+			"reaper, start or resume. Stop and delete still work. Kept across daemon restarts. Each new hold " +
+			"increments hold_generation; holding a held VM returns its current hold.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *HoldVMInput) (*VMOutput, error) {
+		vm, err := svc.HoldVM(ctx, input.ID, input.Body.opts())
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "interrupt-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/interrupt",
+		Summary:     "Interrupt a VM",
+		Description: "Holds the VM and, if it is running, pauses it, in one call. Releasing the hold then stops it " +
+			"(a fresh launch next time); release with resume to continue the interrupted command.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *HoldVMInput) (*VMOutput, error) {
+		vm, err := svc.InterruptVM(ctx, input.ID, input.Body.opts())
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "release-vm",
+		Method:      http.MethodDelete,
+		Path:        "/v1/vms/{id}/hold",
+		Summary:     "Release a VM's hold",
+		Description: "Ends the hold named by its generation (?generation=N or the body); a missing or stale " +
+			"generation is refused with 409 and check hold_generation, unless force. A paused VM is stopped " +
+			"first, so its next start is a fresh launch; with resume it is thawed instead, continuing the " +
+			"interrupted command. A VM that is not paused is not started.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *ReleaseVMInput) (*VMOutput, error) {
+		opts := app.ReleaseOptions{Force: input.Force, Resume: input.Resume}
+		gen := input.Generation
+		if input.Body != nil {
+			opts.Force = opts.Force || input.Body.Force
+			opts.Resume = opts.Resume || input.Body.Resume
+			if input.Body.Generation != 0 {
+				gen = input.Body.Generation
+			}
+		}
+		opts.Generation = gen
+		vm, err := svc.ReleaseVM(ctx, input.ID, opts)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "stop-vm",

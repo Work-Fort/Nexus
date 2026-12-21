@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -75,6 +76,10 @@ type VM struct {
 	DrainDeadline    *string           `json:"drain_deadline,omitempty"`
 	StopHold         bool              `json:"stop_hold"` // stays stopped until started explicitly
 	Held             bool              `json:"held"`      // nothing starts or resumes it until released
+	HoldGeneration   int64             `json:"hold_generation"`     // incremented by each hold; a release names it
+	HoldID           string            `json:"hold_id,omitempty"`   // the caller's opaque id of the current hold
+	HoldReason       string            `json:"hold_reason,omitempty"`
+	HeldBy           string            `json:"held_by,omitempty"` // principal that set the current hold
 	LastExitCode     *int              `json:"last_exit_code,omitempty"`
 	ExitReason       string            `json:"exit_reason,omitempty"` // exited, crashed, oom_killed, runtime_lost or stopped
 	ExitDetail       string            `json:"exit_detail,omitempty"` // diagnostic detail on ExitReason
@@ -208,14 +213,14 @@ func (c *Client) StartVM(ctx context.Context, ref string) error {
 	return c.postExpectStatus(ctx, "/v1/vms/"+url.PathEscape(ref)+"/start", nil, http.StatusNoContent)
 }
 
-func (c *Client) vmAction(ctx context.Context, method, ref, action string) (*VM, error) {
+func (c *Client) vmAction(ctx context.Context, method, ref, action string, body any) (*VM, error) {
 	path := "/v1/vms/" + url.PathEscape(ref) + "/" + action
 	var resp *http.Response
 	var err error
 	if method == http.MethodDelete {
 		resp, err = c.del(ctx, path)
 	} else {
-		resp, err = c.post(ctx, path, nil)
+		resp, err = c.post(ctx, path, body)
 	}
 	if err != nil {
 		return nil, err
@@ -227,29 +232,53 @@ func (c *Client) vmAction(ctx context.Context, method, ref, action string) (*VM,
 	return decodeJSON[VM](resp)
 }
 
+// HoldOptions are a hold's optional caller-supplied identity.
+type HoldOptions struct {
+	HoldID string `json:"hold_id,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// ReleaseOptions name the hold to release: Generation must be the VM's
+// current hold_generation unless Force. Resume thaws a paused VM instead of
+// stopping it.
+type ReleaseOptions struct {
+	Generation int64
+	Force      bool
+	Resume     bool
+}
+
 // PauseVM freezes a running VM's processes in place; its state reads paused.
 func (c *Client) PauseVM(ctx context.Context, ref string) (*VM, error) {
-	return c.vmAction(ctx, http.MethodPost, ref, "pause")
+	return c.vmAction(ctx, http.MethodPost, ref, "pause", nil)
 }
 
 // ResumeVM thaws a paused VM. A held VM has to be released first.
 func (c *Client) ResumeVM(ctx context.Context, ref string) (*VM, error) {
-	return c.vmAction(ctx, http.MethodPost, ref, "resume")
+	return c.vmAction(ctx, http.MethodPost, ref, "resume", nil)
 }
 
 // HoldVM keeps anything from starting or resuming the VM until ReleaseVM.
-func (c *Client) HoldVM(ctx context.Context, ref string) (*VM, error) {
-	return c.vmAction(ctx, http.MethodPost, ref, "hold")
+func (c *Client) HoldVM(ctx context.Context, ref string, opts HoldOptions) (*VM, error) {
+	return c.vmAction(ctx, http.MethodPost, ref, "hold", opts)
 }
 
-// ReleaseVM ends a VM's hold without starting or resuming it.
-func (c *Client) ReleaseVM(ctx context.Context, ref string) (*VM, error) {
-	return c.vmAction(ctx, http.MethodDelete, ref, "hold")
+// ReleaseVM ends the VM's hold named by opts. A paused VM is stopped (a fresh
+// launch next time) unless opts.Resume. A stale generation answers 409.
+func (c *Client) ReleaseVM(ctx context.Context, ref string, opts ReleaseOptions) (*VM, error) {
+	q := url.Values{}
+	q.Set("generation", strconv.FormatInt(opts.Generation, 10))
+	if opts.Force {
+		q.Set("force", "true")
+	}
+	if opts.Resume {
+		q.Set("resume", "true")
+	}
+	return c.vmAction(ctx, http.MethodDelete, ref, "hold?"+q.Encode(), nil)
 }
 
 // InterruptVM holds a VM and pauses it if it is running.
-func (c *Client) InterruptVM(ctx context.Context, ref string) (*VM, error) {
-	return c.vmAction(ctx, http.MethodPost, ref, "interrupt")
+func (c *Client) InterruptVM(ctx context.Context, ref string, opts HoldOptions) (*VM, error) {
+	return c.vmAction(ctx, http.MethodPost, ref, "interrupt", opts)
 }
 
 // StopVM stops a running VM and waits until it has stopped. The VM then stays

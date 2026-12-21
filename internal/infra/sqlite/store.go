@@ -480,8 +480,9 @@ func (s *Store) SetDrain(ctx context.Context, id string, deadline *time.Time, ho
 	return err
 }
 
-func (s *Store) SetHeld(ctx context.Context, id string, held bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE vms SET held = ? WHERE id = ?`, held, id)
+func (s *Store) SetHold(ctx context.Context, id string, h domain.VMHold) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET held = ?, hold_generation = ?, hold_id = ?, hold_reason = ?, held_by = ? WHERE id = ?`,
+		h.Held, h.Generation, h.ID, h.Reason, h.By, id)
 	return err
 }
 
@@ -812,9 +813,9 @@ func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
 	var sharesJSON, healthCheck, healthStatus string
 	var exitCode sql.NullInt64
 	var drainDeadline sql.NullString
-	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, shares, stop_grace_sec, drain_deadline, stop_hold, held, paused,
+	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, shares, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
 		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as FROM vms WHERE id = ?`, vm.ID).
-		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &sharesJSON, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused,
+		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &sharesJSON, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
 			&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs)
 	if healthCheck != "" {
 		_ = json.Unmarshal([]byte(healthCheck), &vm.HealthCheck)

@@ -98,6 +98,8 @@ type VMService struct {
 	logMu          sync.Mutex
 	logMarks       map[string]logMark // last seen size/mtime of each VM log
 	events         eventBroker
+	webhookMu      sync.Mutex
+	webhookEmit    WebhookEmitter
 	stoppingMu     sync.Mutex
 	stopping       map[string]int // VMs being stopped or deleted through the API
 	stopsMu        sync.Mutex     // guards stops, stopsClosed and the vmStops' fields

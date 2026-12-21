@@ -29,9 +29,9 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newVMStopCmd(rt),
 		newVMActionCmd(rt, "pause", "Pause a running VM: freeze its processes, keeping memory and state", "Paused", rt.pauseVM),
 		newVMActionCmd(rt, "resume", "Resume a paused VM (a held VM has to be released first)", "Resumed", rt.resumeVM),
-		newVMActionCmd(rt, "hold", "Hold a VM: nothing starts or resumes it until it is released", "Held", rt.holdVM),
-		newVMActionCmd(rt, "release", "Release a VM's hold, without starting or resuming it", "Released", rt.releaseVM),
-		newVMActionCmd(rt, "interrupt", "Interrupt a VM: hold it and pause it if it is running", "Interrupted", rt.interruptVM),
+		newVMHoldCmd(rt, "hold", "Hold a VM: nothing starts or resumes it until it is released", "Held", rt.holdVM),
+		newVMReleaseCmd(rt),
+		newVMHoldCmd(rt, "interrupt", "Interrupt a VM: hold it and pause it if it is running", "Interrupted", rt.interruptVM),
 		newVMLogsCmd(rt),
 		newVMHeartbeatCmd(rt),
 		newVMExportCmd(rt),
@@ -522,7 +522,16 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 		fmt.Fprintf(w, "Stop Hold:\ttrue\n")
 	}
 	if vm.Held {
-		fmt.Fprintf(w, "Held:\ttrue\n")
+		fmt.Fprintf(w, "Held:\ttrue (generation %d)\n", vm.HoldGeneration)
+		if vm.HoldReason != "" {
+			fmt.Fprintf(w, "Hold reason:\t%s\n", vm.HoldReason)
+		}
+		if vm.HoldID != "" {
+			fmt.Fprintf(w, "Hold id:\t%s\n", vm.HoldID)
+		}
+		if vm.HeldBy != "" {
+			fmt.Fprintf(w, "Held by:\t%s\n", vm.HeldBy)
+		}
 	}
 	fmt.Fprintf(w, "Image:\t%s\n", vm.Image)
 	fmt.Fprintf(w, "Runtime:\t%s\n", vm.Runtime)
@@ -607,16 +616,59 @@ func (rt *Runtime) resumeVM(ctx context.Context, ref string) (*client.VM, error)
 	return rt.client().ResumeVM(ctx, ref)
 }
 
-func (rt *Runtime) holdVM(ctx context.Context, ref string) (*client.VM, error) {
-	return rt.client().HoldVM(ctx, ref)
+func (rt *Runtime) holdVM(ctx context.Context, ref string, o client.HoldOptions) (*client.VM, error) {
+	return rt.client().HoldVM(ctx, ref, o)
 }
 
-func (rt *Runtime) releaseVM(ctx context.Context, ref string) (*client.VM, error) {
-	return rt.client().ReleaseVM(ctx, ref)
+func (rt *Runtime) interruptVM(ctx context.Context, ref string, o client.HoldOptions) (*client.VM, error) {
+	return rt.client().InterruptVM(ctx, ref, o)
 }
 
-func (rt *Runtime) interruptVM(ctx context.Context, ref string) (*client.VM, error) {
-	return rt.client().InterruptVM(ctx, ref)
+func newVMHoldCmd(rt *Runtime, use, short, done string, fn func(context.Context, string, client.HoldOptions) (*client.VM, error)) *cobra.Command {
+	var o client.HoldOptions
+	cmd := &cobra.Command{
+		Use:   use + " <id>",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			vm, err := fn(cmd.Context(), args[0], o)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s: %s is %s, held at generation %d\n", done, vm.Name, vm.State, vm.HoldGeneration)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&o.HoldID, "hold-id", "", "Opaque id of the hold, kept and shown with it")
+	cmd.Flags().StringVar(&o.Reason, "reason", "", "Why the VM is held")
+	return cmd
+}
+
+func newVMReleaseCmd(rt *Runtime) *cobra.Command {
+	var o client.ReleaseOptions
+	cmd := &cobra.Command{
+		Use:   "release <id>",
+		Short: "Release a VM's hold; an interrupted (paused) VM is stopped unless --resume",
+		Long: "Release a VM's hold. --generation must be the VM's current hold generation (see vm get), " +
+			"unless --force. A paused VM is stopped first, so its next start is a fresh launch; --resume " +
+			"thaws it instead, continuing the exact command that was interrupted.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("generation") && !o.Force {
+				return fmt.Errorf("name the hold with --generation N (see vm get), or use --force")
+			}
+			vm, err := rt.client().ReleaseVM(cmd.Context(), args[0], o)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Released: %s is %s\n", vm.Name, vm.State)
+			return nil
+		},
+	}
+	cmd.Flags().Int64Var(&o.Generation, "generation", 0, "The VM's current hold generation")
+	cmd.Flags().BoolVar(&o.Force, "force", false, "Release whatever the generation (logged)")
+	cmd.Flags().BoolVar(&o.Resume, "resume", false, "Thaw a paused VM, continuing the interrupted command, instead of stopping it")
+	return cmd
 }
 
 func newVMActionCmd(rt *Runtime, use, short, done string, fn func(context.Context, string) (*client.VM, error)) *cobra.Command {
