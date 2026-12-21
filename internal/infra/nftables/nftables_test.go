@@ -526,7 +526,7 @@ func TestBuildPlanMetadataBlockWithoutNetworks(t *testing.T) {
 func TestBuildPlanMetadataBlockPrecedesNetworkRules(t *testing.T) {
 	plan, err := BuildPlan(PolicySpec{
 		MetadataBlock: []string{"169.254.169.254"},
-		Networks: []NetworkPolicy{{ID: "n1", CIDR: "10.10.0.0/24", BridgeName: "nxbr1", Isolation: domain.NetworkIsolationNone}},
+		Networks:      []NetworkPolicy{{ID: "n1", CIDR: "10.10.0.0/24", BridgeName: "nxbr1", Isolation: domain.NetworkIsolationNone}},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -153,6 +153,15 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			},
 			ContainerdRuntime: vmRT.runtime,
 		}
+		if he := vmRT.firewall; he != nil {
+			opts.MetadataBlock = func(ctx context.Context) error {
+				addrs, err := domain.MetadataBlockAddresses()
+				if err != nil {
+					return err
+				}
+				return he.SetMetadataBlock(ctx, addrs)
+			}
+		}
 		err = sched.RunDaemonWithOptions(ctx, opts)
 		shutdownCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		vmRT.shutdown(shutdownCtx)
@@ -196,6 +205,7 @@ type vmRuntimeHandle struct {
 	health        *app.HealthService
 	hostMem       domain.HostMemoryProbe
 	runtime       *ctrd.Runtime
+	firewall      *nftables.HelperEnforcer // nil: no nexus-nft helper
 	monitorCancel context.CancelFunc
 	cleanups      []func()
 }
@@ -505,6 +515,7 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 		} else {
 			he := nftables.NewHelperEnforcer(resolved)
 			fw = he
+			h.firewall = he
 			if !detachVMs {
 				h.cleanups = append(h.cleanups, func() {
 					tCtx, tCancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -95,6 +95,35 @@ type Options struct {
 	// its workfort.nexus.v1 payload) for the webhook subscriptions, the same outbox the job
 	// events use; the VM service sends its vm.* events through it.
 	OnWebhooksReady func(emit func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error)
+	// CloudBroker marks this node as having a cloud account: host-network
+	// workloads are refused (configured engines at start, every workload at
+	// launch) and MetadataBlock must install the metadata block before any
+	// workload starts.
+	CloudBroker bool
+	// MetadataBlock installs the instance metadata block on every workload
+	// network (the VM service's nftables helper). Required when CloudBroker is
+	// set: the daemon refuses to start without it, or when it fails.
+	MetadataBlock func(ctx context.Context) error
+}
+
+// applyCloudBroker enforces the cloud-broker guards before any workload starts:
+// configured host-network workloads are refused, the metadata block is
+// installed, and router refuses host-network workloads from then on.
+func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, router *rootdomain.RuntimeRouter) error {
+	if !opts.CloudBroker {
+		return nil
+	}
+	if err := cfg.CheckCloudBrokerWorkloads(true); err != nil {
+		return err
+	}
+	if opts.MetadataBlock == nil {
+		return fmt.Errorf("node has a cloud account but no metadata block is available (configure the nexus-nft helper): %w", rootdomain.ErrValidation)
+	}
+	if err := opts.MetadataBlock(ctx); err != nil {
+		return fmt.Errorf("install metadata block: %w", err)
+	}
+	router.SetCloudBroker(true)
+	return nil
 }
 
 func logger(level string) *slog.Logger {
@@ -414,6 +443,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		imgMgr = images.NewPodman("")
 	}
 	router := rootdomain.NewRuntimeRouter(inv, runtimes...)
+	if err := applyCloudBroker(ctx, opts, cfg, router); err != nil {
+		return err
+	}
 	if launch == "container" {
 		cr := steprun.NewContainerRunner(ctrdAdapter, cfg.Runner.DefaultImage)
 		cr.Inventory = inv
