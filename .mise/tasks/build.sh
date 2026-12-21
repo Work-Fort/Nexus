@@ -17,4 +17,5 @@ go build -o build/nexus-dns ./cmd/nexus-dns/
 go build -o build/nexus-vm-logger ./cmd/nexus-vm-logger/
 go build -o build/nexus-witness ./witness
 go build -o build/nexus-dtlto-distributor ./cmd/nexus-dtlto-distributor/
+CGO_ENABLED=0 go build -o build/nexus-stager ./cmd/nexus-stager/
 echo "✓ Debug build complete"

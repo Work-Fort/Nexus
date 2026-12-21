@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build nexus-stager (static) for linux/amd64 and linux/arm64"
+set -euo pipefail
+
+GIT_SHORT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+VERSION="${NEXUS_VERSION:-dev-$GIT_SHORT_SHA}"
+export CGO_ENABLED=0 GOOS=linux
+
+for arch in amd64 arm64; do
+  GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=$VERSION" \
+    -o "build/nexus-stager-linux-$arch" ./cmd/nexus-stager/
+done
+echo "✓ nexus-stager built: build/nexus-stager-linux-{amd64,arm64}"

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the nexus-stager image for linux/amd64 and linux/arm64 (podman manifest)"
+#MISE depends=["build:stager"]
+#USAGE arg "[image]" help="Image name" default="localhost/nexus-stager:dev"
+set -euo pipefail
+
+IMAGE="${usage_image:-localhost/nexus-stager:dev}"
+podman manifest rm "$IMAGE" >/dev/null 2>&1 || true
+podman manifest create "$IMAGE"
+for arch in amd64 arm64; do
+  podman build --platform "linux/$arch" --build-arg "TARGETARCH=$arch" \
+    --manifest "$IMAGE" -f cmd/nexus-stager/Containerfile build/
+done
+echo "✓ $IMAGE built; push it to a registry the pool can pull and pin it by digest"
