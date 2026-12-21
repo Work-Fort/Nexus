@@ -532,6 +532,11 @@ type Config struct {
 			ColdRoot string `koanf:"cold_root"`
 			// SettleMin: minutes a unit must have no file changed before it is retired (default 15).
 			SettleMin int `koanf:"settle_min"`
+			// StallMin: minutes a local copy or check of a unit may read nothing before it is
+			// killed and the unit skipped (default 10). MinMiBs: the slowest it may go on
+			// average, which sets its limit (default 10 MiB/s, at least 30 minutes).
+			StallMin int     `koanf:"stall_min"`
+			MinMiBs  float64 `koanf:"min_mib_s"`
 			// MountCommand: argv run once (no shell, 60 s) when cold storage is not mounted.
 			MountCommand []string `koanf:"mount_command"`
 			// Keep: paths under the fast root that are never retired (the baseline's models);
@@ -2252,7 +2257,7 @@ func (c *Config) peerDataHost(name string) string {
 // DiskSettings is the disk block as the domain takes it.
 func (c *Config) DiskSettings() domain.DiskSettings {
 	t := c.Disk.Tiering
-	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, MountCommand: t.MountCommand, Keep: t.Keep, Serve: t.Serve}, BaselineModels: domain.ModelsMount{Host: Expand(c.Baseline.ModelsRootHost), Container: c.Baseline.ContainerModels}}
+	d := domain.DiskSettings{ScanMinutes: c.Disk.ScanMinutes, Tiering: domain.DiskTiering{Enabled: t.Enabled, FastRoot: t.FastRoot, ColdRoot: t.ColdRoot, SettleMin: t.SettleMin, StallMin: t.StallMin, MinMiBs: t.MinMiBs, MountCommand: t.MountCommand, Keep: t.Keep, Serve: t.Serve}, BaselineModels: domain.ModelsMount{Host: Expand(c.Baseline.ModelsRootHost), Container: c.Baseline.ContainerModels}}
 	if cp := t.Cold; cp.Peer != "" {
 		d.Tiering.ColdPeer = domain.TierSourceCfg{Peer: cp.Peer, Root: "cold", Host: c.peerDataHost(cp.Peer), Copy: cp.Copy, TimeoutMin: cp.TimeoutMin, StallMin: cp.StallMin}
 	}

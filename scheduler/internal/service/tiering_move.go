@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -59,19 +62,25 @@ func (t *tierer) dropTmp(ctx context.Context, root string, rels []string) {
 // made while the original was read, or taken from the manifest; never from the copy tool) and
 // only then renames them to their final names. A final name that exists already is accepted when
 // it has the same sums. why is "" when it succeeded.
-func (t *tierer) place(ctx context.Context, root string, rels []string, want map[string]domain.TierSum) (why string, err error) {
+func (t *tierer) place(ctx context.Context, root string, rels []string, want map[string]domain.TierSum, progress func(int64)) (why string, err error) {
 	tmps := make([]string, len(rels))
+	var total int64
 	for i, r := range rels {
 		tmps[i] = r + domain.TierSuffixTmp
+		total += want[r].Size
 	}
-	got, serr := t.mover.Sums(ctx, root, tmps)
+	got, serr := t.checkSums(ctx, root, tmps, total, progress)
 	if serr != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		t.dropTmp(ctx, root, rels)
+		if errors.Is(serr, errSatisfied) {
+			return errSatisfied.Error() + ", so the check was stopped", nil
+		}
 		return "the copy could not be read for the check: " + errText(serr), nil
 	}
+	hooksOf(ctx).setStep(domain.StepPlacing, 0)
 	have := sumsByRel(got)
 	for _, r := range rels {
 		if w, ok := want[r]; !ok || !have[r+domain.TierSuffixTmp].Same(w) {
@@ -115,6 +124,93 @@ func (t *tierer) tmpBytes(root string, rels []string) func(context.Context) (int
 	return func(ctx context.Context) (int64, error) { return t.mover.TmpBytes(ctx, root, rels) }
 }
 
+// Why a local copy or check was stopped.
+var (
+	errCopyStalled  = errors.New("the copy stalled: the temporary copy stopped growing")
+	errCheckStalled = errors.New("the check stalled: it read nothing for the stall time")
+	errTooSlow      = errors.New("it ran past its limit (the unit's bytes at disk.tiering.min_mib_s)")
+	errSatisfied    = errors.New("the fast disk reached its free-space target while it was moved")
+)
+
+// moveHooks are what the move of one unit tells and asks the retire or stage it is part of:
+// step is told each phase (copying, verifying, placing) and its total bytes; enough, when set,
+// says the retire's target is met, which stops a copy or check under way.
+type moveHooks struct {
+	step   func(step string, total int64)
+	enough func(ctx context.Context) bool
+}
+
+type hooksKey struct{}
+
+func withHooks(ctx context.Context, h moveHooks) context.Context {
+	return context.WithValue(ctx, hooksKey{}, h)
+}
+
+func hooksOf(ctx context.Context) moveHooks {
+	h, _ := ctx.Value(hooksKey{}).(moveHooks)
+	return h
+}
+
+func (h moveHooks) setStep(step string, total int64) {
+	if h.step != nil {
+		h.step(step, total)
+	}
+}
+
+// guarded runs op (a local copy or check of bytes) under the stall guard on measure, a limit
+// from the bytes (TierPlan.MoveLimit) and, when the hooks of ctx have enough, a stop when the
+// retire's target is met. The error is why it was stopped (errCopyStalled or stalled, errTooSlow,
+// errSatisfied) when it was, op's own otherwise.
+func guarded[T any](t *tierer, ctx context.Context, bytes int64, measure func(context.Context) (int64, error), progress func(int64), stalled error, op func(context.Context) (T, error)) (T, error) {
+	cctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	lctx, lcancel := context.WithTimeoutCause(cctx, t.plan.MoveLimit(bytes), errTooSlow)
+	defer lcancel()
+	if enough := hooksOf(ctx).enough; enough != nil {
+		inner := measure
+		measure = func(c context.Context) (int64, error) {
+			if enough(c) {
+				cancel(errSatisfied)
+			}
+			return inner(c)
+		}
+	}
+	stop := t.watchCopy(lctx, measure, bytes, progress, &stallGuard{after: t.plan.StallAfter()}, func() { cancel(stalled) })
+	out, err := op(lctx)
+	stop()
+	if err != nil && ctx.Err() == nil {
+		if cause := context.Cause(lctx); cause != nil {
+			var zero T
+			return zero, cause
+		}
+	}
+	return out, err
+}
+
+// verifyMark names the hidden file under a root in which a check keeps how far it has read;
+// verifySeq makes each check's its own (an intake may check in the cold root beside a retire).
+const verifyMark = ".nexus-verify-"
+
+var verifySeq atomic.Int64
+
+// checkSums reads rels under root (bytes in all) for their sums, telling progress the bytes read
+// so far, under the stall guard and the limit (guarded).
+func (t *tierer) checkSums(ctx context.Context, root string, rels []string, bytes int64, progress func(int64)) ([]domain.TierSum, error) {
+	hooksOf(ctx).setStep(domain.StepVerifying, bytes)
+	mark := path.Join(root, verifyMark+strconv.FormatInt(verifySeq.Add(1), 10))
+	measure := func(c context.Context) (int64, error) { return t.mover.SumsRead(c, mark) }
+	return guarded(t, ctx, bytes, measure, progress, errCheckStalled, func(c context.Context) ([]domain.TierSum, error) {
+		return t.mover.SumsWatched(c, root, rels, mark)
+	})
+}
+
+// localCopy is a copy on this machine (bytes in all) under the stall guard and the limit (guarded).
+func (t *tierer) localCopy(ctx context.Context, req domain.CopyRequest, bytes int64, progress func(int64)) ([]domain.TierSum, error) {
+	return guarded(t, ctx, bytes, t.tmpBytes(req.DstRoot, req.Rels), progress, errCopyStalled, func(c context.Context) ([]domain.TierSum, error) {
+		return t.mover.Copy(c, req)
+	})
+}
+
 // watchCopy reads measure every poll and passes it to progress (when there is one) until the
 // returned stop is called, which waits for the last call. With a guard, a measure that stays the
 // same for the guard's stall time calls onStall (which kills the copy).
@@ -154,20 +250,112 @@ func (t *tierer) watchCopy(ctx context.Context, measure func(context.Context) (i
 	return func() { once.Do(func() { close(done); wg.Wait() }) }
 }
 
-// retire moves units from the fast root to cold storage, least recently used first and never
-// one that a job which has not ended needs or that a file was changed in lately, until the fast
-// volume has want bytes free. The code is "" when it has; else it is the error code of the step
-// or job that asked, with the detail (names, no paths).
+// retire moves units from the fast root to cold storage, never one that a job which has not
+// ended needs or that a file was changed in lately, until the fast volume has want bytes free.
+// The code is "" when it has; else it is the error code of the step or job that asked, with the
+// detail (names, no paths). The move lock is taken for one unit at a time, so a stage waits for
+// at most one unit's move.
 func (t *tierer) retire(ctx context.Context, job *domain.Job, want int64, why string) (code, detail string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	defer t.clearStaging(ctx, job)
-	return t.retireLocked(ctx, job, want, why, nil)
+	return t.retireUnits(ctx, job, want, why, nil, false)
 }
 
-// retireLocked is retire with mu held. keep names units that must stay (the ones being staged).
+// retireLocked is retire with mu held for the whole retire (a stage making room). keep names
+// units that must stay (the ones being staged).
 func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, why string, keep map[string]bool) (code, detail string) {
+	return t.retireUnits(ctx, job, want, why, keep, true)
+}
+
+// pickUnit chooses the next unit to retire among cands (least recently used first): the least
+// recently used one that alone closes gap, else the least recently used one. tried are left out.
+func pickUnit(cands []domain.TierUnit, tried map[string]bool, gap int64) (domain.TierUnit, bool) {
+	var first *domain.TierUnit
+	for i := range cands {
+		c := &cands[i]
+		if tried[c.Rel] {
+			continue
+		}
+		if c.Bytes >= gap {
+			return *c, true
+		}
+		if first == nil {
+			first = c
+		}
+	}
+	if first == nil {
+		return domain.TierUnit{}, false
+	}
+	return *first, true
+}
+
+// retirePins are the units a retire leaves alone: the ones jobs that have not ended need, keep,
+// the ones a peer is copying and the ones disk.tiering.keep names.
+func (t *tierer) retirePins(ctx context.Context, units []domain.TierUnit, keep map[string]bool) (map[string]bool, error) {
+	pins, err := t.pinned(ctx, units)
+	if err != nil {
+		return nil, err
+	}
+	for u := range keep {
+		pins[u] = true
+	}
+	for u := range t.heldFast(units) { // a peer is copying it
+		pins[u] = true
+	}
+	held, _ := domain.TierNeeded(units, t.plan.Keep)
+	for _, u := range held {
+		pins[u.Rel] = true
+	}
+	return pins, nil
+}
+
+// phaseTimes keeps when each phase of a move began, for its log line.
+type phaseTimes struct {
+	now   func() time.Time
+	order []string
+	began map[string]time.Time
+	ended time.Time
+}
+
+func (p *phaseTimes) mark(step string) {
+	if _, ok := p.began[step]; !ok {
+		p.order = append(p.order, step)
+	}
+	p.began[step] = p.now()
+}
+
+// attrs are the seconds of each phase, as log attributes.
+func (p *phaseTimes) attrs() []any {
+	end := p.now()
+	var out []any
+	for i, s := range p.order {
+		to := end
+		if i+1 < len(p.order) {
+			to = p.began[p.order[i+1]]
+		}
+		out = append(out, s+"_seconds", to.Sub(p.began[s]).Seconds())
+	}
+	return out
+}
+
+// retireUnits is retire; with held, mu is held by the caller for the whole retire, else it is
+// taken for each unit and given up between units so that a waiting stage runs.
+func (t *tierer) retireUnits(ctx context.Context, job *domain.Job, want int64, why string, keep map[string]bool, held bool) (code, detail string) {
 	p := t.plan
+	locked := false
+	lock := func() {
+		if !held && !locked {
+			t.mu.Lock()
+			locked = true
+		}
+	}
+	unlock := func() {
+		if locked {
+			t.mu.Unlock()
+			locked = false
+		}
+	}
+	defer unlock()
+	lock()
 	free, code, detail := t.free(ctx, p.FastVol)
 	if code != "" || free >= want {
 		return code, detail
@@ -177,60 +365,77 @@ func (t *tierer) retireLocked(ctx context.Context, job *domain.Job, want int64, 
 	if code, detail := t.cold.Ready(ctx); code != "" {
 		return code, detail
 	}
-	if t.recoverPending {
-		t.recoverLocked(ctx)
-	}
-	fastFiles, err := t.mover.Files(ctx, p.Fast.Path)
-	if err != nil {
-		return CodeDiskUnreadable, "the models on the fast disk could not be listed: " + errText(err)
-	}
-	put, err := t.cold.forRetire(ctx)
-	if err != nil {
-		return CodeDiskUnreadable, "the models in cold storage could not be listed: " + errText(err)
-	}
-	fast := filesByRel(fastFiles)
-	units := domain.TierUnits(fastFiles)
-	pins, err := t.pinned(ctx, units)
-	if err != nil {
-		return CodeDiskUnreadable, "the queue could not be read: " + errText(err)
-	}
-	for u := range keep {
-		pins[u] = true
-	}
-	// the paths disk.tiering.keep names (the baseline's models) are pinned like a job's needs
-	for u := range t.heldFast(units) { // a peer is copying it
-		pins[u] = true
-	}
-	held, _ := domain.TierNeeded(units, p.Keep)
-	for _, u := range held {
-		pins[u.Rel] = true
-	}
-	cands, recent := domain.TierCandidates(units, pins, t.usage(ctx, units), t.now(), p.Settle)
-	nPinned := 0
-	for _, u := range units {
-		if pins[u.Rel] {
-			nPinned++
-		}
-	}
 	var moved, skipped []string
-	for _, c := range cands {
+	tried := map[string]bool{}
+	nPinned, recent := 0, 0
+	for {
 		if ctx.Err() != nil {
 			return CodeDiskUnreadable, "stopped"
 		}
+		if t.recoverPending {
+			t.recoverLocked(ctx)
+		}
+		// what moves next is decided again for each unit: while the lock was free another move
+		// may have changed the disks, and the queue may have changed
+		if free, code, detail = t.free(ctx, p.FastVol); code != "" || free >= want {
+			return code, detail
+		}
+		fastFiles, err := t.mover.Files(ctx, p.Fast.Path)
+		if err != nil {
+			return CodeDiskUnreadable, "the models on the fast disk could not be listed: " + errText(err)
+		}
+		put, err := t.cold.forRetire(ctx)
+		if err != nil {
+			return CodeDiskUnreadable, "the models in cold storage could not be listed: " + errText(err)
+		}
+		fast := filesByRel(fastFiles)
+		units := domain.TierUnits(fastFiles)
+		pins, err := t.retirePins(ctx, units, keep)
+		if err != nil {
+			return CodeDiskUnreadable, "the queue could not be read: " + errText(err)
+		}
+		var cands []domain.TierUnit
+		cands, recent = domain.TierCandidates(units, pins, t.usage(ctx, units), t.now(), p.Settle)
+		nPinned = 0
+		for _, u := range units {
+			if pins[u.Rel] {
+				nPinned++
+			}
+		}
+		c, ok := pickUnit(cands, tried, want-free)
+		if !ok {
+			break
+		}
+		tried[c.Rel] = true
+		t.log.Info("retiring a unit", "unit", c.Rel, "unit_bytes", c.Bytes, "free", free, "needed", want-free, "target", want)
 		t.setStaging(ctx, job, "retiring "+c.Rel+" to "+t.coldWords(), c.Rel, c.Bytes)
-		mv, abort := t.retireOne(ctx, c, fast, put, why, func(done int64) { t.progress(ctx, job, done) })
+		phases := &phaseTimes{now: t.now, began: map[string]time.Time{}}
+		hooks := moveHooks{
+			step: func(step string, total int64) {
+				phases.mark(step)
+				t.setStep(ctx, job, step, total)
+			},
+			enough: func(c context.Context) bool {
+				f, code, _ := t.free(c, p.FastVol)
+				return code == "" && f >= want
+			},
+		}
+		mv, abort := t.retireOne(withHooks(ctx, hooks), c, fast, put, why, func(done int64) { t.progress(ctx, job, done) })
 		t.record(ctx, job, mv)
+		after, _, _ := t.free(ctx, p.FastVol)
+		attrs := append([]any{"unit", c.Rel, "unit_bytes", c.Bytes, "free", after, "target", want, "skipped", mv.Skipped}, phases.attrs()...)
+		t.log.Info("retire of a unit ended", attrs...)
 		if abort != "" {
 			return abort, mv.Skipped
 		}
 		if mv.Skipped != "" {
 			skipped = append(skipped, c.Rel+" ("+mv.Skipped+")")
-			continue
+		} else {
+			moved = append(moved, c.Rel)
 		}
-		moved = append(moved, c.Rel)
-		if free, code, detail = t.free(ctx, p.FastVol); code != "" || free >= want {
-			return code, detail
-		}
+		// a stage that waits for the lock runs now, between two units
+		unlock()
+		lock()
 	}
 	free, _, _ = t.free(ctx, p.FastVol)
 	parts := []string{fmt.Sprintf("could not free enough on %s: %s GiB free, %s GiB needed", p.FastVol.Name, gib(free), gib(want))}
@@ -263,6 +468,15 @@ func (t *tierer) retireOne(ctx context.Context, u domain.TierUnit, fast map[stri
 	if s != "" {
 		mv.Skipped = s
 		return mv, abort
+	}
+	// a job that needs the unit may have come while it was copied: it stays then (the copy in
+	// cold storage does no harm). offMu keeps a stage from finding the unit on the fast disk
+	// while it is being taken off.
+	t.offMu.Lock()
+	defer t.offMu.Unlock()
+	if pins, err := t.pinned(ctx, []domain.TierUnit{u}); err != nil || pins[u.Rel] {
+		mv.Skipped = "a job that has not ended needs it now, so it stays on the fast disk"
+		return mv, ""
 	}
 	if s := t.takeOffFast(ctx, u); s != "" {
 		mv.Skipped = s
@@ -314,6 +528,20 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 	if len(needs) == 0 {
 		return nil
 	}
+	// a job whose models are all on the fast disk does not wait for a move that runs
+	t.offMu.Lock()
+	onFast, err := t.fastUnits(ctx)
+	var missing []string
+	if err == nil {
+		_, missing = domain.TierNeeded(onFast, needs)
+	}
+	t.offMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	defer t.clearStaging(ctx, job)
@@ -322,7 +550,7 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 		t.recoverLocked(ctx)
 	}
 	t.setStaging(ctx, job, "checking the models", "", 0)
-	onFast, err := t.fastUnits(ctx)
+	onFast, err = t.fastUnits(ctx)
 	if err != nil {
 		return err
 	}
@@ -330,6 +558,7 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 	if len(missing) == 0 {
 		return nil
 	}
+	hooks := moveHooks{step: func(step string, total int64) { t.setStep(ctx, job, step, total) }}
 	// every source that has a missing unit, in order: this machine's cold storage first, then
 	// the peers; a source that cannot be asked is noted, and decides the code when no other has it
 	type offer struct {
@@ -404,7 +633,7 @@ func (t *tierer) stage(ctx context.Context, job *domain.Job) error {
 		var reasons []string
 		for _, o := range offers[u.Rel] {
 			t.setStaging(ctx, job, "staging "+u.Rel+" from "+o.src.Name(), u.Rel, o.unit.Bytes)
-			r, err := t.stageOne(ctx, o.src, o.unit, func(done int64) { t.progress(ctx, job, done) })
+			r, err := t.stageOne(withHooks(ctx, hooks), o.src, o.unit, func(done int64) { t.progress(ctx, job, done) })
 			if err != nil {
 				return err
 			}
@@ -461,6 +690,7 @@ func (t *tierer) stageOne(ctx context.Context, src tierSource, u domain.TierUnit
 	if man != nil {
 		nocow = man.NoCowDirs(u)
 	}
+	hooksOf(ctx).setStep(domain.StepCopying, u.Bytes)
 	got, cerr := src.Fetch(ctx, u, u.Files, p.Fast.Path, nocow, !trusted, progress)
 	if cerr != nil {
 		if ctx.Err() != nil {
@@ -472,7 +702,7 @@ func (t *tierer) stageOne(ctx context.Context, src tierSource, u domain.TierUnit
 	if !trusted {
 		want = sumsByRel(got)
 	}
-	return t.place(ctx, p.Fast.Path, u.Files, want)
+	return t.place(ctx, p.Fast.Path, u.Files, want, progress)
 }
 
 // intersect keeps the entries of a that are also in b.

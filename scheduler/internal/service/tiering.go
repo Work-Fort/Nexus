@@ -83,8 +83,15 @@ type tierer struct {
 	// peer did not answer at start-up; it is resolved before the next move.
 	recoverPending bool
 
-	// mu serializes the moves: two lanes never retire or stage at once.
-	mu          sync.Mutex
+	// mu serializes the moves of units: two lanes never move a unit at once. A retire holds it
+	// for one unit at a time; a stage for the whole stage, and not at all when every model it
+	// needs is on the fast disk.
+	mu sync.Mutex
+	// offMu is held while a retired unit is taken off the fast disk and while a stage looks
+	// whether its models are there, so a stage never finds a unit that is going.
+	offMu sync.Mutex
+	// umu guards the use stamps (keyModelUse), so that stamping never waits for a move.
+	umu         sync.Mutex
 	maxManifest int // 0 uses domain.TierMaxManifest
 }
 
@@ -284,8 +291,8 @@ func (t *tierer) stamp(ctx context.Context, job *domain.Job) {
 	if len(needs) == 0 {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.umu.Lock()
+	defer t.umu.Unlock()
 	all, err := t.fastUnits(ctx)
 	if err != nil {
 		return
@@ -396,7 +403,17 @@ func (t *tierer) setStaging(ctx context.Context, job *domain.Job, text, unit str
 		s = &domain.Staging{Phase: "preparing", Since: t.now().UTC()}
 		job.Run.Staging = s
 	}
-	s.Text, s.Unit, s.Total, s.Done = text, unit, total, 0
+	s.Text, s.Unit, s.Total, s.Done, s.Step = text, unit, total, 0, ""
+	_ = t.store.UpdateJob(ctx, job)
+}
+
+// setStep shows the phase of the move under way (copying, verifying, placing) and its total.
+func (t *tierer) setStep(ctx context.Context, job *domain.Job, step string, total int64) {
+	if job == nil || job.Run.Staging == nil {
+		return
+	}
+	s := job.Run.Staging
+	s.Step, s.Total, s.Done = step, total, 0
 	_ = t.store.UpdateJob(ctx, job)
 }
 
