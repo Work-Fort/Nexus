@@ -1417,7 +1417,7 @@ Jobs:
 | `validate`, `dry_run`, `render` | Same checks as submit, no provider call, no staging. |
 | Cluster placement (`AdmitPlacement` on a member) | A member without the pool refuses. A member with it runs the job. |
 | Start (lane admission) | `cloud` lane slots, pause and budget; no local memory claim; no tmpfs workspace. |
-| Retry (`retry_of`, profile `retries`) | A new attempt number, a new provider job name and a new staging prefix. |
+| Retry (`retry_of`, profile `retries`) | A retry is a new job with a new ID, so a new task name and a new staging prefix. A lost cloud step is never rerun inside the same job (7.6). |
 | Resume after a daemon restart (`Attach`) | Section 7.6. |
 | Pause and resume of a job | Refused (section 10). |
 | Preemption and away mode | Cloud jobs hold no local resources and are never preempted locally. `preemptible` is refused on a cloud profile. |
