@@ -431,9 +431,17 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 
 // startAgain replaces vm's exited task with a new one and records it.
 func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
-	if err := s.checkStartHeadroom(ctx, vm); err != nil {
+	releaseMem, err := s.checkStartHeadroom(ctx, vm)
+	if err != nil {
 		return err
 	}
+	// Held until the store shows the VM running or it is stopped again.
+	keepMem := false
+	defer func() {
+		if !keepMem {
+			releaseMem()
+		}
+	}()
 	if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 		log.Debug("crash monitor: cleanup exited task before restart", "id", vm.ID, "err", err)
 	}
@@ -450,6 +458,7 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
 		// Don't leave a task running that the store has as stopped.
 		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
+			keepMem = true
 			log.Warn("crash monitor: stop unrecorded task", "id", vm.ID, "err", stopErr)
 		}
 		return fmt.Errorf("store update: %w", err)
