@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -49,10 +50,14 @@ func TestPeerProxyNeedsPrivileged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var mu sync.Mutex
 	var got []string
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		got = append(got, string(body))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
 	}))
 	defer peer.Close()
 	mux := http.NewServeMux()
@@ -94,7 +99,9 @@ func TestPeerProxyNeedsPrivileged(t *testing.T) {
 			if as == "full" {
 				want = 200 // up to the peer
 			}
+			mu.Lock()
 			got = nil
+			mu.Unlock()
 			req, err := http.NewRequest("POST", front.URL+"/v1/peers/p"+tc.path, bytes.NewReader([]byte(tc.body)))
 			if err != nil {
 				t.Fatal(err)
@@ -104,10 +111,15 @@ func TestPeerProxyNeedsPrivileged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			rb, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode != want {
-				t.Errorf("%s as %s: %d, want %d", tc.name, as, resp.StatusCode, want)
+				t.Errorf("%s as %s: %d, want %d: %s", tc.name, as, resp.StatusCode, want, rb)
 			}
+			mu.Lock()
+			seen := append([]string(nil), got...)
+			mu.Unlock()
+			got := seen
 			if want == 200 && (len(got) != 1 || got[0] != tc.body) || want != 200 && len(got) != 0 {
 				t.Errorf("%s as %s: the peer got %q", tc.name, as, got)
 			}

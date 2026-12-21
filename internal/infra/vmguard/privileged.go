@@ -115,13 +115,14 @@ func archiveSettings(r *http.Request) (settings []vmSettings, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	zr, err := zstd.NewReader(f)
+	// The decoder reads ahead on its own goroutines, so it gets a reader with
+	// its own offset: it must never move the file's, which the forwarded body
+	// is read from.
+	zr, err := zstd.NewReader(io.NewSectionReader(f, 0, size))
 	if err != nil {
 		return nil, fmt.Errorf("open archive: %w", err)
 	}
+	// Stop the decoder's goroutines before the file is handed on.
 	defer zr.Close()
 	for tr := tar.NewReader(zr); ; {
 		hdr, err := tr.Next()
@@ -149,11 +150,17 @@ func archiveSettings(r *http.Request) (settings []vmSettings, err error) {
 		}
 		settings = append(settings, m.VM)
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	r.Body = f
+	r.Body = sectionBody{io.NewSectionReader(f, 0, size), f}
 	r.ContentLength = size
 	r.TransferEncoding = nil
 	return settings, nil
 }
+
+// sectionBody is a body read from the start of a file at its own offset, that
+// closes the file.
+type sectionBody struct {
+	io.Reader
+	f *os.File
+}
+
+func (b sectionBody) Close() error { return b.f.Close() }
