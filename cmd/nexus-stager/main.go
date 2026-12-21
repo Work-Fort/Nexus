@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Command nexus-stager runs inside a cloud task (design 7.4).
+//
+//	nexus-stager init   init container: copy itself to /nexus/bin, fetch the
+//	                    manifest from $NEXUS_STAGE_MANIFEST_URL, unpack the source
+//	nexus-stager run    main container: run the steps, upload status and outputs
+//
+// NEXUS_STAGE_ROOT overrides the shared volume path (default /nexus).
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/cloudstage"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: nexus-stager init|run")
+		return 2
+	}
+	root := os.Getenv("NEXUS_STAGE_ROOT")
+	if root == "" {
+		root = cloudstage.DefaultRoot
+	}
+	self, _ := os.Executable()
+	s := &Stager{
+		Root:    root,
+		Client:  &http.Client{Timeout: 30 * time.Minute},
+		Now:     time.Now,
+		Out:     os.Stdout,
+		Self:    self,
+		Backoff: 2 * time.Second,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	switch args[0] {
+	case "init":
+		return s.Init(ctx, os.Getenv(cloudstage.ManifestEnv))
+	case "run":
+		return s.Run(ctx)
+	default:
+		fmt.Fprintln(os.Stderr, "usage: nexus-stager init|run")
+		return 2
+	}
+}
