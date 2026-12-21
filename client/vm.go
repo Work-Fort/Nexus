@@ -74,10 +74,10 @@ type VM struct {
 	RunsAs           string            `json:"runs_as,omitempty"`
 	Draining         bool              `json:"draining,omitempty"`
 	DrainDeadline    *string           `json:"drain_deadline,omitempty"`
-	StopHold         bool              `json:"stop_hold"` // stays stopped until started explicitly
-	Held             bool              `json:"held"`      // nothing starts or resumes it until released
-	HoldGeneration   int64             `json:"hold_generation"`     // incremented by each hold; a release names it
-	HoldID           string            `json:"hold_id,omitempty"`   // the caller's opaque id of the current hold
+	StopHold         bool              `json:"stop_hold"`         // stays stopped until started explicitly
+	Held             bool              `json:"held"`              // nothing starts or resumes it until released
+	HoldGeneration   int64             `json:"hold_generation"`   // incremented by each hold; a release names it
+	HoldID           string            `json:"hold_id,omitempty"` // the caller's opaque id of the current hold
 	HoldReason       string            `json:"hold_reason,omitempty"`
 	HeldBy           string            `json:"held_by,omitempty"` // principal that set the current hold
 	LastExitCode     *int              `json:"last_exit_code,omitempty"`

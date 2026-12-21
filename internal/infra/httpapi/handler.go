@@ -998,7 +998,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		"Freezes a running VM's processes in place; it keeps its memory and state and is reported as paused.", svc.PauseVM)
 	vmAction("resume-vm", http.MethodPost, "/v1/vms/{id}/resume", "Resume a paused VM",
 		"Thaws a paused VM. A held VM is refused with 409 until its hold is released.", svc.ResumeVM)
-huma.Register(api, huma.Operation{
+	huma.Register(api, huma.Operation{
 		OperationID: "hold-vm",
 		Method:      http.MethodPost,
 		Path:        "/v1/vms/{id}/hold",
