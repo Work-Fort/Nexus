@@ -230,6 +230,55 @@ type StepCommand struct {
 	// removes it (podman rm -f) when the step is stopped, and a systemd launcher also after
 	// its unit ends, so no container outlives its step.
 	ContainerName string
+	// JobID and StepIndex identify the step within its job. Remote, set only for a
+	// cloud runtime ("cloud:<pool>"), carries the whole job's plan: one cloud task
+	// runs every step of a job (see RemotePlan).
+	JobID     string
+	StepIndex int
+	Remote    *RemotePlan
+}
+
+// RemotePlan is what a remote runner needs to stage and submit the one task that
+// runs every step of a job in a cloud pool.
+type RemotePlan struct {
+	TaskName string // deterministic; the idempotency key (CloudTaskName)
+	Steps    []RemoteStep
+	Env      map[string]string
+	// Artifact globs and limits, applied by the task and again by the node.
+	ArtifactGlobs []string
+	MaxFileBytes  int64
+	MaxTotalBytes int64
+	CPUMilli      int64
+	MemoryBytes   int64
+	GPUs          int
+	DiskBytes     int64
+	Architecture  string
+	SecretRefs    map[string]string
+	Timeout       time.Duration
+	SourceDir     string // the node-side checkout uploaded as the task's source
+	StageDir      string // node-side directory outputs are unpacked into
+	StartedAt     time.Time
+}
+
+// RemoteStep is one step of a RemotePlan.
+type RemoteStep struct {
+	Name    string
+	Argv    []string
+	Timeout time.Duration
+}
+
+// StepDetacher is implemented by runners whose detachment depends on the step.
+type StepDetacher interface {
+	DetachedFor(c StepCommand) bool
+}
+
+// DetachedFor asks r whether the step c outlives the daemon: through
+// StepDetacher when r implements it, else through Detached.
+func DetachedFor(r StepRunner, c StepCommand) bool {
+	if d, ok := r.(StepDetacher); ok {
+		return d.DetachedFor(c)
+	}
+	return r.Detached()
 }
 
 // Labels a container-backed StepRunner puts on each step's workload.

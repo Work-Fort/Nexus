@@ -1,0 +1,85 @@
+package steprun
+
+import (
+	"context"
+	"fmt"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+)
+
+// Mux is a domain.StepRunner that sends steps whose runtime is a cloud kind
+// ("cloud:<pool>") to that pool's RemoteRunner and every other step to Base
+// (design 7.6). Detached keeps Base's answer; DetachedFor answers per step.
+type Mux struct {
+	Base   domain.StepRunner
+	Remote map[string]*RemoteRunner // by pool name
+}
+
+var (
+	_ domain.StepRunner   = (*Mux)(nil)
+	_ domain.StepDetacher = (*Mux)(nil)
+)
+
+func (m *Mux) remoteFor(runtime string) (*RemoteRunner, bool, error) {
+	k := rootdomain.RuntimeKind(runtime)
+	if !k.IsCloud() {
+		return nil, false, nil
+	}
+	r := m.Remote[k.CloudPool()]
+	if r == nil {
+		return nil, true, fmt.Errorf("cloud pool %q is not brokered by this node", k.CloudPool())
+	}
+	return r, true, nil
+}
+
+// Start implements domain.StepRunner.
+func (m *Mux) Start(ctx context.Context, c domain.StepCommand) (domain.StepProcess, error) {
+	r, cloud, err := m.remoteFor(c.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	if cloud {
+		return r.Start(ctx, c)
+	}
+	return m.Base.Start(ctx, c)
+}
+
+// Attach implements domain.StepRunner, routing by the unit's "cloud:" prefix.
+func (m *Mux) Attach(ctx context.Context, h domain.StepHandle) (domain.StepProcess, domain.AttachState) {
+	if IsCloudUnit(h.Unit) {
+		pool, _, _, err := ParseCloudUnit(h.Unit)
+		if err != nil || m.Remote[pool] == nil {
+			return nil, domain.StepGone
+		}
+		return m.Remote[pool].Attach(ctx, h)
+	}
+	return m.Base.Attach(ctx, h)
+}
+
+// Detached implements domain.StepRunner with Base's answer, so every local-step
+// decision is unchanged.
+func (m *Mux) Detached() bool { return m.Base.Detached() }
+
+// DetachedFor implements domain.StepDetacher: true for a cloud step.
+func (m *Mux) DetachedFor(c domain.StepCommand) bool {
+	if rootdomain.RuntimeKind(c.Runtime).IsCloud() {
+		return true
+	}
+	return domain.DetachedFor(m.Base, c)
+}
+
+// KillOrphan implements domain.StepRunner. A cloud step has no PID, so this
+// only ever reaches Base.
+func (m *Mux) KillOrphan(ctx context.Context, pid int, marker string) bool {
+	if pid <= 0 {
+		return false
+	}
+	return m.Base.KillOrphan(ctx, pid, marker)
+}
+
+// RemoteFor returns the remote runner of a cloud runtime kind, if brokered here.
+func (m *Mux) RemoteFor(runtime string) *RemoteRunner {
+	r, _, _ := m.remoteFor(runtime)
+	return r
+}
