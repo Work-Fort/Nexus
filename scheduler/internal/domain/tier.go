@@ -828,9 +828,9 @@ type ModelMove struct {
 // Staging is what a job shows while its models are prepared: the job stays installing, with
 // this as its phase. Done and Total are bytes of the copy under way.
 type Staging struct {
-	Phase string    `json:"phase"` // "preparing"
-	Text  string    `json:"text"`  // "staging <unit> (stage)", "retiring <unit>"
-	Unit  string    `json:"unit,omitempty"`
+	Phase string `json:"phase"` // "preparing"
+	Text  string `json:"text"`  // "staging <unit> (stage)", "retiring <unit>"
+	Unit  string `json:"unit,omitempty"`
 	// Step is the phase of the move under way: copying, verifying (the copy is read back for
 	// its sums) or placing; Done and Total are of that phase.
 	Step  string    `json:"step,omitempty"`
