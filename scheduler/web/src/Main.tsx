@@ -194,12 +194,12 @@ function Now() {
                     })}>
                       Clear the halt
                     </void-button>
-                    <span class="ls-muted ls-small">
+                    <span class="ls-muted ls-small ls-halt-fact">
                       error code <span class="ls-mono">{q()?.halted}</span>
                     </span>
                     <Show when={q()?.held_lanes?.length}>
-                      <span class="ls-muted ls-small" data-field="held-lanes">
-                        {" · held: "}
+                      <span class="ls-muted ls-small ls-halt-fact" data-field="held-lanes">
+                        {"held: "}
                         {q()!.held_lanes!.join(", ")}
                       </span>
                     </Show>
