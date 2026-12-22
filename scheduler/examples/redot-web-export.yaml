@@ -53,10 +53,10 @@ scheduler:
           - name: export
             argv: [redot-web-export, --project, "{workspace}", --preset, Web, --out, "{workspace}/nexus-out/web"]
         # Globs relative to the workspace. Each must match at least one file, and may match
-        # only regular files. The script writes the two JSON files beside the web directory.
+        # only regular files. The web directory alone is the bundle: it holds the launch
+        # metadata (workfort-bundle.json) the uploader reads. The file index the script
+        # writes beside it (nexus-out/web-index.json) is not needed by the uploader.
         # What is matched is copied, under the same relative path, into the job's artifacts
         # directory. ({artifacts} names that directory, but it is not mounted in the container.)
         artifacts:
           - "nexus-out/web/*"
-          - "nexus-out/web-index.json"
-          - "nexus-out/launch.json"

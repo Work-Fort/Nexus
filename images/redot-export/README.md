@@ -49,16 +49,19 @@ redot-web-export [--project DIR] [--preset NAME] [--out DIR] [--title T] [--cove
 | `--project` | `/src`           | project directory (holds `project.godot` and `export_presets.cfg`) |
 | `--preset`  | `Web`            | export preset name |
 | `--out`     | `/artifacts/web` | output directory, emptied first; outside the project or under `<project>/nexus-out` (never a symlink, never a parent of the project) |
-| `--title`   | `nexus-launch.json` | optional title in `launch.json` |
+| `--title`   | `nexus-launch.json` | optional title in the launch metadata |
 | `--cover`   | `nexus-launch.json` | optional path in the bundle of a PNG, JPEG or WebP cover |
 
 It removes a stale `<project>/.godot` import cache, runs `redot --headless --import`, then `--export-release <preset> <out>/index.html`, then
-writes `<out>/../web-index.json` (`{"files":[{path, sha256, size, media_type}]}`) and
-`<out>/../launch.json` (`{entry_point, title, cover, controls}`), both snake_case ProtoJSON,
-and prints the bundle digest. It fails with a clear message when `export_presets.cfg` or the
+writes `<out>/../web-index.json` (`{"files":[{path, sha256, size, media_type}]}`, beside
+the bundle dir; it is not uploaded) and `<out>/workfort-bundle.json` (`WebBundleLaunch`:
+`{entry_point, title, cover, controls}`, inside the bundle dir, where the uploader reads it;
+it is not listed in the index and is not uploaded as a bundle file), both snake_case
+ProtoJSON, and prints the bundle digest. It fails with a clear message when `export_presets.cfg` or the
 preset is missing, the export fails or writes nothing, a path breaks Combine's rules
 (UTF-8 NFC, `/` only, no `.`/`..`/empty segments, 1–1024 bytes), the output holds a symlink,
-the export lacks `index.html`, `.js`, `.wasm` or `.pck`, a file is over 2 GiB, the bundle is over 2 GiB, or there are more than 256 files.
+the export lacks `index.html`, `.js`, `.wasm` or `.pck`, the export already holds a
+`workfort-bundle.json` at its root (the name is reserved for the launch metadata), a file is over 2 GiB, the bundle is over 2 GiB, or there are more than 256 files.
 
 Launch metadata comes from `--title`/`--cover`, else an optional, generic
 `nexus-launch.json` at the project root. Only the entry point is required; title, cover

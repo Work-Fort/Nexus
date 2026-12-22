@@ -9,7 +9,7 @@ ARG REDOT_VERSION=26.3
 ARG GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 ARG BASE_IMAGE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
-# nexus-webbundle: checks Combine's limits and path rules, writes the index and launch.json.
+# nexus-webbundle: checks Combine's limits and path rules, writes the index and workfort-bundle.json.
 FROM ${GO_IMAGE} AS webbundle
 WORKDIR /src
 COPY go.mod go.sum ./

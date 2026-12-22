@@ -27,7 +27,7 @@ func TestRedotWebExportExample(t *testing.T) {
 	if p.MemoryGiB != 4 || p.TimeoutMin != 30 || p.Network != "none" {
 		t.Errorf("profile: %+v", p)
 	}
-	want := []string{"nexus-out/web/*", "nexus-out/web-index.json", "nexus-out/launch.json"}
+	want := []string{"nexus-out/web/*"}
 	if !slices.Equal(p.Artifacts, want) {
 		t.Errorf("artifacts: %q, want %q", p.Artifacts, want)
 	}

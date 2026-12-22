@@ -53,14 +53,28 @@ func TestRunStaticSite(t *testing.T) {
 		t.Fatalf("index = %s (%v)", b, err)
 	}
 	var launch map[string]any
-	b, err = os.ReadFile(filepath.Join(work, "launch.json"))
+	// The launch metadata lands inside the bundle dir, and the index does not list it.
+	for _, f := range idx.Files {
+		if f.Path == "workfort-bundle.json" {
+			t.Error("index lists workfort-bundle.json")
+		}
+	}
+	b, err = os.ReadFile(filepath.Join(dir, "workfort-bundle.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(b, &launch); err != nil || launch["entry_point"] != "index.html" || launch["title"] != "Docs site" {
 		t.Fatalf("launch = %s (%v)", b, err)
 	}
-	// The outputs may not be written into the bundle itself.
+	// A build that already holds a workfort-bundle.json is refused (here: the one
+	// the first run wrote).
+	if err := run([]string{"--dir", dir}); err == nil {
+		t.Error("existing workfort-bundle.json: want error")
+	}
+	if err := os.Remove(filepath.Join(dir, "workfort-bundle.json")); err != nil {
+		t.Fatal(err)
+	}
+	// The index may not be written into the bundle itself.
 	if err := run([]string{"--dir", dir, "--index", filepath.Join(dir, "i.json")}); err == nil {
 		t.Error("index inside the bundle: want error")
 	}

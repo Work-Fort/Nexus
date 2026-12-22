@@ -6,7 +6,7 @@
 #
 # Defaults: --project /src, --preset Web, --out /artifacts/web. Writes the export to
 # <out>/index.html (+ .js, .wasm, .pck, ...), then <out>/../web-index.json (the file
-# index) and <out>/../launch.json (launch metadata), refusing anything over Combine's
+# index) and <out>/workfort-bundle.json (launch metadata, not listed in the index), refusing anything over Combine's
 # limits (256 files, 2 GiB per file, 2 GiB per bundle) or breaking its path rules.
 set -eu
 
@@ -77,7 +77,7 @@ esac
 parent=$(dirname "$out")
 # Start from a clean output: a reused workspace must not carry old files into the bundle.
 find "$out" -mindepth 1 -delete
-rm -f "$parent/web-index.json" "$parent/launch.json"
+rm -f "$parent/web-index.json"
 
 # Editor settings and caches go to a scratch directory; the templates come from the image.
 scratch=$(mktemp -d)
@@ -95,7 +95,7 @@ for f in index.html index.js index.wasm index.pck; do
   [ -s "$out/$f" ] || die "the export wrote no $out/$f (incomplete export)"
 done
 
-set -- --dir "$out" --index "$parent/web-index.json" --launch "$parent/launch.json" --project "$project"
+set -- --dir "$out" --index "$parent/web-index.json" --project "$project"
 [ -z "$title" ] || set -- "$@" --title "$title"
 [ -z "$cover" ] || set -- "$@" --cover "$cover"
 "$WEBBUNDLE" "$@" || die "the export breaks Combine's web bundle rules (see above)"

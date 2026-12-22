@@ -2,10 +2,12 @@
 
 // nexus-webbundle indexes any static web build for a Combine web bundle: it checks
 // Combine's path rules and limits, then writes the file index (web-index.json) and the
-// launch metadata (launch.json) as snake_case ProtoJSON, and prints the bundle digest.
+// launch metadata as snake_case ProtoJSON, and prints the bundle digest. The launch
+// metadata always goes to <dir>/workfort-bundle.json (webbundle.LaunchFile), where the
+// uploader reads it; it is not listed in the index. The index lives outside <dir>.
 //
 //	nexus-webbundle --dir /artifacts/web --index /artifacts/web-index.json \
-//	    --launch /artifacts/launch.json --project /src [--title T] [--entry index.html] [--cover p]
+//	    --project /src [--title T] [--entry index.html] [--cover p]
 package main
 
 import (
@@ -29,7 +31,6 @@ func run(args []string) error {
 	fl := flag.NewFlagSet("nexus-webbundle", flag.ContinueOnError)
 	dir := fl.String("dir", "", "bundle root to index (required)")
 	index := fl.String("index", "", "where to write the file index (default <dir>/../web-index.json)")
-	launch := fl.String("launch", "", "where to write the launch metadata (default <dir>/../launch.json)")
 	project := fl.String("project", "", "project directory with an optional nexus-launch.json")
 	title := fl.String("title", "", "optional title shown to users (overrides nexus-launch.json)")
 	entry := fl.String("entry", "", "entry point (default index.html)")
@@ -47,14 +48,10 @@ func run(args []string) error {
 	if *index == "" {
 		*index = filepath.Join(filepath.Dir(root), "web-index.json")
 	}
-	if *launch == "" {
-		*launch = filepath.Join(filepath.Dir(root), "launch.json")
+	if a, err := filepath.Abs(*index); err == nil && (a == root || strings.HasPrefix(a, root+string(filepath.Separator))) {
+		return fmt.Errorf("%s: the index must be outside the bundle directory", *index)
 	}
-	for _, out := range []string{*index, *launch} {
-		if a, err := filepath.Abs(out); err == nil && (a == root || strings.HasPrefix(a, root+string(filepath.Separator))) {
-			return fmt.Errorf("%s: must be outside the bundle directory", out)
-		}
-	}
+	launch := filepath.Join(root, webbundle.LaunchFile)
 	opts := webbundle.LaunchOptions{ProjectDir: *project, Title: *title, EntryPoint: *entry, Cover: *cover}
 	if err := webbundle.CopyCover(opts, root); err != nil {
 		return err
@@ -78,7 +75,7 @@ func run(args []string) error {
 	if err := webbundle.WriteFileAtomic(*index, ib); err != nil {
 		return err
 	}
-	if err := webbundle.WriteFileAtomic(*launch, lb); err != nil {
+	if err := webbundle.WriteFileAtomic(launch, lb); err != nil {
 		return err
 	}
 	var total int64

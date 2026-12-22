@@ -22,14 +22,15 @@ for f in index.html index.js index.wasm index.pck; do
   [ -s "$out/$f" ] || { echo "FAIL: $f missing from the export" >&2; ls -la "$out" >&2; exit 1; }
 done
 index="$src/nexus-out/web-index.json"
-launch="$src/nexus-out/launch.json"
-[ -s "$index" ] && [ -s "$launch" ] || { echo "FAIL: web-index.json or launch.json missing" >&2; exit 1; }
+launch="$out/workfort-bundle.json"
+[ -s "$index" ] && [ -s "$launch" ] || { echo "FAIL: web-index.json or web/workfort-bundle.json missing" >&2; exit 1; }
 
-# The index lists exactly the files on disk, with matching sizes and sha256 sums.
-diff <(cd "$out" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) <(jq -r '.files[].path' "$index" | LC_ALL=C sort)
+# The index lists exactly the files on disk (all but the launch metadata, which the
+# uploader reads and does not upload), with matching sizes and sha256 sums.
+diff <(cd "$out" && find . -type f ! -path ./workfort-bundle.json | sed 's|^\./||' | LC_ALL=C sort) <(jq -r '.files[].path' "$index" | LC_ALL=C sort)
 jq -r '.files[] | "\(.sha256)  \(.path)"' "$index" | (cd "$out" && sha256sum -c --quiet -)
 jq -r '.files[] | "\(.size // "0") \(.path)"' "$index" | while read -r size path; do
   [ "$(stat -c %s "$out/$path")" = "$size" ] || { echo "FAIL: size of $path" >&2; exit 1; }
 done
-[ "$(jq -r .entry_point "$launch")" = index.html ] && [ "$(jq -r .title "$launch")" = "Minimal 2D" ] || { echo "FAIL: launch.json" >&2; cat "$launch" >&2; exit 1; }
+[ "$(jq -r .entry_point "$launch")" = index.html ] && [ "$(jq -r .title "$launch")" = "Minimal 2D" ] || { echo "FAIL: workfort-bundle.json" >&2; cat "$launch" >&2; exit 1; }
 echo "✓ Redot web export e2e passed ($(jq '.files | length' "$index") files)"

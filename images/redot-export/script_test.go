@@ -96,8 +96,9 @@ func TestEntryScript(t *testing.T) {
 	if got := strings.Join(paths, ","); got != "index.html,index.js,index.pck,index.png,index.wasm" {
 		t.Errorf("index paths = %s", got)
 	}
+	// The launch metadata sits inside the bundle dir (the index above does not list it).
 	var launch map[string]any
-	b, err = os.ReadFile(filepath.Join(art, "launch.json"))
+	b, err = os.ReadFile(filepath.Join(art, "web", "workfort-bundle.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestEntryScriptInProject(t *testing.T) {
 	if o, err := runScript(t, bin, "ok", "--project", project, "--out", out, "--cover", "cover.png"); err != nil {
 		t.Fatalf("script: %v\n%s", err, o)
 	}
-	for _, f := range []string{"nexus-out/.gdignore", "nexus-out/web/cover.png", "nexus-out/web-index.json", "nexus-out/launch.json"} {
+	for _, f := range []string{"nexus-out/.gdignore", "nexus-out/web/cover.png", "nexus-out/web-index.json", "nexus-out/web/workfort-bundle.json"} {
 		if _, err := os.Stat(filepath.Join(project, f)); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
@@ -140,9 +141,9 @@ func TestEntryScriptInProject(t *testing.T) {
 		t.Error("stale .godot was not removed")
 	}
 	var launch struct{ Cover string }
-	b, _ = os.ReadFile(filepath.Join(project, "nexus-out", "launch.json"))
+	b, _ = os.ReadFile(filepath.Join(project, "nexus-out", "web", "workfort-bundle.json"))
 	if err := json.Unmarshal(b, &launch); err != nil || launch.Cover != "cover.png" {
-		t.Errorf("launch.json = %s (%v)", b, err)
+		t.Errorf("workfort-bundle.json = %s (%v)", b, err)
 	}
 }
 

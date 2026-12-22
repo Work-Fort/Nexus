@@ -39,6 +39,12 @@ type Limits struct {
 // DefaultLimits: 256 files, 2 GiB per file, 2 GiB per bundle.
 var DefaultLimits = Limits{MaxFiles: 256, MaxFileBytes: 2 << 30, MaxTotal: 2 << 30}
 
+// LaunchFile is the name of the launch metadata file (ProtoJSON WebBundleLaunch) at the
+// bundle root. The uploader reads it from there and does not upload it as a bundle
+// file, so it is never part of the file index, and a build that already holds a file
+// of that name is refused.
+const LaunchFile = "workfort-bundle.json"
+
 // MaxPathBytes is the longest path Combine accepts.
 const MaxPathBytes = 1024
 
@@ -104,8 +110,8 @@ func MediaType(p string) string {
 }
 
 // Scan indexes every file under root. It refuses symlinks and anything that is not a
-// regular file or directory, paths that break the rules, an empty tree, and trees over
-// the limits. Files come back sorted by path (unsigned bytes).
+// regular file or directory, paths that break the rules, a LaunchFile at the root, an
+// empty tree, and trees over the limits. Files come back sorted by path (unsigned bytes).
 func Scan(root string, lim Limits) ([]*combinev1.WebBundleFile, error) {
 	var files []*combinev1.WebBundleFile
 	var total int64
@@ -126,6 +132,9 @@ func Scan(root string, lim Limits) ([]*combinev1.WebBundleFile, error) {
 		rel = filepath.ToSlash(rel)
 		if err := ValidatePath(rel); err != nil {
 			return err
+		}
+		if rel == LaunchFile {
+			return fmt.Errorf("%s: reserved for the launch metadata, which is written after indexing; remove it from the build", rel)
 		}
 		switch {
 		case d.Type()&fs.ModeSymlink != 0:

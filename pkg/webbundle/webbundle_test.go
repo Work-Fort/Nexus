@@ -46,11 +46,13 @@ func TestScan(t *testing.T) {
 	write(t, root, "index.html", "<html></html>")
 	write(t, root, "index.wasm", "\x00asm")
 	write(t, root, "sub/a.js", "x")
+	// Only the bundle root's workfort-bundle.json is reserved; a nested one is a file.
+	write(t, root, "sub/"+LaunchFile, "{}")
 	files, err := Scan(root, DefaultLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []struct{ path, mt string }{{"index.html", "text/html; charset=utf-8"}, {"index.wasm", "application/wasm"}, {"sub/a.js", "text/javascript; charset=utf-8"}}
+	want := []struct{ path, mt string }{{"index.html", "text/html; charset=utf-8"}, {"index.wasm", "application/wasm"}, {"sub/a.js", "text/javascript; charset=utf-8"}, {"sub/" + LaunchFile, "application/json"}}
 	if len(files) != len(want) {
 		t.Fatalf("got %d files", len(files))
 	}
@@ -78,7 +80,8 @@ func TestScanRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"bad name": func(r string) { write(t, r, "a\\b", "1") },
+		"bad name":    func(r string) { write(t, r, "a\\b", "1") },
+		"launch file": func(r string) { write(t, r, "index.html", "x"); write(t, r, LaunchFile, "{}") },
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
