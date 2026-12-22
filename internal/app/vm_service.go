@@ -181,6 +181,8 @@ type VMService struct {
 	quotaMu  sync.Mutex
 	reserved map[string]quotaUsage // in-flight usage per owner
 
+	tiering *driveTiering // nil unless hot/cold drive tiering is enabled
+
 	// memMu makes the Kata memory cap check and the hold of the admitted
 	// VM's memory one step. It guards memInflight, the memory of creates and
 	// starts that were admitted but that the store doesn't show yet, by VM ID.
@@ -981,6 +983,13 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 		return err
 	}
+	// Cold drives are staged back to the hot tier first, and stay there
+	// while the VM starts.
+	releaseDrives, err := s.holdAttachedDrivesHot(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer releaseDrives()
 
 	startOpts, err := s.buildStartOpts(ctx, vm)
 	if err != nil {
@@ -2141,9 +2150,32 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 	if d.Attached() {
 		return fmt.Errorf("drive %q attached to %s: %w", d.Name, describeAttachments(d), domain.ErrDriveAttached)
 	}
+	if s.tiering != nil {
+		// No tier transition may run while the drive goes.
+		unlock, err := s.tiering.lockDrive(ctx, d.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
+			return err
+		}
+		if d.Attached() {
+			return fmt.Errorf("drive %q attached to %s: %w", d.Name, describeAttachments(d), domain.ErrDriveAttached)
+		}
+	}
 
-	if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
-		return fmt.Errorf("delete volume: %w", err)
+	switch d.EffectiveTier() {
+	case domain.DriveTierHot:
+		if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
+			return fmt.Errorf("delete volume: %w", err)
+		}
+	case domain.DriveTierCold:
+		if err := s.deleteColdStream(ctx, d); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("drive %q is %s; retry once it settles: %w", d.Name, d.Tier, domain.ErrInvalidState)
 	}
 	if err := s.driveStore.DeleteDrive(ctx, d.ID); err != nil {
 		return fmt.Errorf("store delete drive: %w", err)
@@ -2202,6 +2234,13 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 			return err
 		}
 	}
+
+	// The new container mounts the drive's volume, so it must be hot.
+	releaseDrive, err := s.holdDriveHot(ctx, d)
+	if err != nil {
+		return err
+	}
+	defer releaseDrive()
 
 	if err := s.driveStore.AttachDrive(ctx, d.ID, vm.ID, opts.ReadOnly); err != nil {
 		return fmt.Errorf("store attach: %w", err)
@@ -2295,6 +2334,7 @@ func (s *VMService) DetachDriveFromVM(ctx context.Context, driveRef, vmRef strin
 	}
 	d = s.reloadDrive(ctx, d)
 	s.syncDrive(ctx, d)
+	s.noteDriveUsed(d.ID)
 
 	log.Info("drive detached", "drive", d.Name, "vm", vm.Name, "attachments", len(d.Attachments))
 	return nil
@@ -3680,4 +3720,17 @@ func copyLabels(labels map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// holdAttachedDrivesHot is holdDrivesHot for the drives attached to vmID.
+// The caller holds the VM's lock.
+func (s *VMService) holdAttachedDrivesHot(ctx context.Context, vmID string) (func(), error) {
+	if !s.tieringOn() {
+		return func() {}, nil
+	}
+	drives, err := s.driveStore.GetDrivesByVM(ctx, vmID)
+	if err != nil {
+		return nil, fmt.Errorf("get drives: %w", err)
+	}
+	return s.holdDrivesHot(ctx, drives)
 }

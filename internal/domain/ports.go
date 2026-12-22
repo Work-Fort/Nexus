@@ -510,6 +510,10 @@ type DriveStore interface {
 	// attachment list.
 	GetDrivesByVM(ctx context.Context, vmID string) ([]*Drive, error)
 	DeleteDrive(ctx context.Context, id string) error
+	// UpdateDriveTier records the drive's storage tier and when it changed.
+	UpdateDriveTier(ctx context.Context, id string, tier DriveTier, updatedAt time.Time) error
+	// UpdateDrivePinHot sets whether idle tiering must leave the drive hot.
+	UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) error
 }
 
 // DeviceStore persists device metadata.
@@ -573,6 +577,23 @@ type Storage interface {
 	CloneVolume(ctx context.Context, snapshotName, newVolumeName string) error
 	DeleteVolumeSnapshot(ctx context.Context, snapshotName string) error
 	SendVolumeSnapshot(ctx context.Context, snapshotName string, w io.Writer) error
+}
+
+// ColdDriveStore keeps drives' send streams on a cold tier (for example a
+// local or NFS directory), keyed by drive ID. Streams are written whole or
+// not at all, and are checked against their SHA-256 digest when read back.
+type ColdDriveStore interface {
+	// PutStream stores src as the drive's stream, replacing any earlier
+	// one only once src is completely and durably written.
+	PutStream(ctx context.Context, driveID string, src io.Reader) (sizeBytes int64, sha256Hex string, err error)
+	// GetStream opens the drive's stream. The reader fails at EOF, before
+	// returning io.EOF, if the data doesn't match the recorded digest, so
+	// a caller must read to EOF before trusting what it received.
+	GetStream(ctx context.Context, driveID string) (rc io.ReadCloser, sha256Hex string, err error)
+	// DeleteStream removes the drive's stream. A missing stream is no error.
+	DeleteStream(ctx context.Context, driveID string) error
+	// Exists reports whether the drive has a complete stream.
+	Exists(ctx context.Context, driveID string) (bool, error)
 }
 
 // DNSConfig holds per-VM DNS resolution settings.

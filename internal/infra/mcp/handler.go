@@ -683,8 +683,16 @@ func registerBackupTools(s *server.MCPServer, svc *app.VMService) {
 	})
 }
 
+// toMCPDrive returns d as the MCP tools return it: with the tier always named.
+func toMCPDrive(d *domain.Drive) *domain.Drive {
+	out := *d
+	out.Tier = d.EffectiveTier()
+	return &out
+}
+
 // registerDriveTools registers drive_create, drive_list, drive_get,
-// drive_delete, drive_attach, and drive_detach tools.
+// drive_delete, drive_attach, drive_detach, drive_clone, and drive_pin_hot
+// tools.
 func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 	// drive_create
 	s.AddTool(mcp.NewTool("drive_create",
@@ -714,7 +722,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(drive)
+		return jsonResult(toMCPDrive(drive))
 	})
 
 	// drive_list
@@ -725,7 +733,11 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(drives)
+		out := make([]*domain.Drive, len(drives))
+		for i, d := range drives {
+			out[i] = toMCPDrive(d)
+		}
+		return jsonResult(out)
 	})
 
 	// drive_get
@@ -741,7 +753,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(drive)
+		return jsonResult(toMCPDrive(drive))
 	})
 
 	// drive_delete
@@ -757,6 +769,23 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 			return errResult(err)
 		}
 		return mcp.NewToolResultText("deleted"), nil
+	})
+
+	// drive_pin_hot
+	s.AddTool(mcp.NewTool("drive_pin_hot",
+		mcp.WithDescription("Pin a drive on the hot tier so idle tiering never moves it, or unpin it with pin: false. Pinning a cold drive does not stage it back immediately. Usage: drive_pin_hot(id: \"data\")"),
+		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
+		mcp.WithBoolean("pin", mcp.Description("Pin (true, default) or unpin (false)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		drive, err := svc.SetDrivePinHot(ctx, id, mcp.ParseBoolean(req, "pin", true))
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(toMCPDrive(drive))
 	})
 
 	// drive_attach
@@ -851,6 +880,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 
 // registerDeviceTools registers device_create, device_list, device_get,
 // device_delete, device_attach, and device_detach tools.
+
 func registerDeviceTools(s *server.MCPServer, svc *app.VMService) {
 	// device_create
 	s.AddTool(mcp.NewTool("device_create",

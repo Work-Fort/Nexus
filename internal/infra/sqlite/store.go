@@ -588,6 +588,14 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 			return fmt.Errorf("update drive owner: %w", err)
 		}
 	}
+	var tierAt sql.NullString
+	if d.TierUpdatedAt != nil {
+		tierAt = sql.NullString{String: d.TierUpdatedAt.UTC().Format(timeFormat), Valid: true}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE drives SET tier = ?, pin_hot = ?, tier_updated_at = ? WHERE id = ?`,
+		string(d.EffectiveTier()), boolToInt64(d.PinHot), tierAt, d.ID); err != nil {
+		return fmt.Errorf("set drive tier: %w", err)
+	}
 	for _, a := range d.Attachments {
 		if err := insertDriveAttachment(ctx, tx, d.ID, a.VMID, a.ReadOnly); err != nil {
 			return fmt.Errorf("attach drive to VM %s: %w", a.VMID, err)
@@ -720,6 +728,37 @@ func (s *Store) GetDrivesByVM(ctx context.Context, vmID string) ([]*domain.Drive
 
 func (s *Store) DeleteDrive(ctx context.Context, id string) error {
 	return s.q.DeleteDrive(ctx, id)
+}
+
+// UpdateDriveTier records the drive's storage tier and when it changed.
+func (s *Store) UpdateDriveTier(ctx context.Context, id string, tier domain.DriveTier, updatedAt time.Time) error {
+	if tier == "" {
+		tier = domain.DriveTierHot
+	}
+	return s.updateDrive(ctx, id, `UPDATE drives SET tier = ?, tier_updated_at = ? WHERE id = ?`,
+		string(tier), updatedAt.UTC().Format(timeFormat), id)
+}
+
+// UpdateDrivePinHot sets whether idle tiering must leave the drive hot.
+func (s *Store) UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) error {
+	return s.updateDrive(ctx, id, `UPDATE drives SET pin_hot = ? WHERE id = ?`, boolToInt64(pinHot), id)
+}
+
+// updateDrive runs an update of one drive row, returning domain.ErrNotFound
+// if there is no such drive.
+func (s *Store) updateDrive(ctx context.Context, id, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("update drive %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update drive %s: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("drive %s: %w", id, domain.ErrNotFound)
+	}
+	return nil
 }
 
 // --- domain.DeviceStore implementation ---
@@ -872,11 +911,28 @@ func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
 	}
 }
 
-// loadDriveExtras fills in the drive's owner and attachments, which the
-// generated drive queries don't select.
+// loadDriveExtras fills in the drive's owner, tiering state and attachments,
+// which the generated drive queries don't select.
 func (s *Store) loadDriveExtras(ctx context.Context, d *domain.Drive) error {
 	_ = s.db.QueryRowContext(ctx, `SELECT owner FROM drives WHERE id = ?`, d.ID).
 		Scan(&d.Owner)
+	var tier string
+	var pinHot int64
+	var tierAt sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT tier, pin_hot, tier_updated_at FROM drives WHERE id = ?`, d.ID).
+		Scan(&tier, &pinHot, &tierAt); err != nil {
+		return fmt.Errorf("load drive tier: %w", err)
+	}
+	d.Tier = domain.DriveTier(tier)
+	d.PinHot = pinHot != 0
+	d.TierUpdatedAt = nil
+	if tierAt.Valid {
+		t, err := time.Parse(timeFormat, tierAt.String)
+		if err != nil {
+			return fmt.Errorf("parse tier_updated_at for drive %s: %w", d.ID, err)
+		}
+		d.TierUpdatedAt = &t
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT vm_id, read_only FROM drive_attachments WHERE drive_id = ? ORDER BY vm_id`, d.ID)
 	if err != nil {

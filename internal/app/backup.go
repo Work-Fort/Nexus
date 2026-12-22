@@ -223,6 +223,12 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 		if len(drives) > 0 && s.storage == nil {
 			return fmt.Errorf("storage backend not configured: %w", domain.ErrValidation)
 		}
+		// Cold drives are staged back first and stay hot while sent.
+		releaseDrives, err := s.holdDrivesHot(ctx, drives)
+		if err != nil {
+			return err
+		}
+		defer releaseDrives()
 		for _, d := range drives {
 			manifest.Drives = append(manifest.Drives, ManifestDrive{
 				Name:      d.Name,

@@ -31,10 +31,10 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 					return rt.printJSON(drives)
 				}
 				w := newTabWriter()
-				fmt.Fprintln(w, "ID\tNAME\tSIZE\tMOUNT_PATH\tVM\tMODE")
+				fmt.Fprintln(w, "ID\tNAME\tSIZE\tMOUNT_PATH\tVM\tMODE\tTIER")
 				for _, d := range drives {
 					vms, modes := driveAttachmentColumns(d)
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vms, modes)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vms, modes, driveTierColumn(d))
 				}
 				flushTabWriter(w)
 				return nil
@@ -55,7 +55,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 				w := newTabWriter()
 				fmt.Fprintf(w, "ID:\t%s\nName:\t%s\nSize:\t%s\nMount Path:\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath)
 				vms, modes := driveAttachmentColumns(*d)
-				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nCreated:\t%s\n", vms, modes, d.CreatedAt)
+				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nTier:\t%s\nCreated:\t%s\n", vms, modes, driveTierColumn(*d), d.CreatedAt)
 				flushTabWriter(w)
 				return nil
 			},
@@ -76,6 +76,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		newDriveAttachCmd(rt),
 		newDriveCloneCmd(rt),
 		newDriveDetachCmd(rt),
+		newDrivePinHotCmd(rt),
 	)
 	return cmd
 }
@@ -98,6 +99,46 @@ func newDriveDetachCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&vmRef, "vm", "", "VM (ID or name) to detach from; required when the drive is attached to several VMs")
 	return cmd
+}
+
+func newDrivePinHotCmd(rt *Runtime) *cobra.Command {
+	var unpin bool
+	cmd := &cobra.Command{
+		Use:   "pin-hot <id>",
+		Short: "Keep a drive on the hot tier",
+		Long: "Pin a drive on the hot tier so idle tiering never moves it, or release\n" +
+			"it with --unpin. Pinning a cold drive does not stage it back immediately.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := rt.client().SetDrivePinHot(cmd.Context(), args[0], !unpin)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(d)
+			}
+			if unpin {
+				fmt.Println("Unpinned")
+			} else {
+				fmt.Println("Pinned")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&unpin, "unpin", false, "Let idle tiering move the drive to the cold tier again")
+	return cmd
+}
+
+// driveTierColumn is a drive's tier, marked when it is pinned hot.
+func driveTierColumn(d client.Drive) string {
+	tier := d.Tier
+	if tier == "" { // older daemon
+		tier = "hot"
+	}
+	if d.PinHot {
+		tier += " (pinned)"
+	}
+	return tier
 }
 
 // driveAttachmentColumns lists a drive's attached VMs and their mount modes

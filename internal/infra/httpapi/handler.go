@@ -279,6 +279,13 @@ type AttachDriveInput struct {
 	}
 }
 
+type DrivePinHotInput struct {
+	ID   string `path:"id" doc:"Drive ID or name"`
+	Body struct {
+		PinHot bool `json:"pin_hot" doc:"Keep the drive on the hot tier"`
+	}
+}
+
 type CreateDeviceInput struct {
 	Body struct {
 		Name          string `json:"name" doc:"Device name"`
@@ -527,6 +534,10 @@ type driveResponse struct {
 
 	Attachments []driveAttachmentResponse `json:"attachments" doc:"Every VM the drive is attached to: any number read-only plus at most one writable"`
 	CreatedAt   string                    `json:"created_at" doc:"Creation timestamp"`
+
+	Tier          string     `json:"tier" doc:"Storage tier: hot, cold, migrating_to_cold or migrating_to_hot"`
+	PinHot        bool       `json:"pin_hot" doc:"The drive is kept on the hot tier: idle tiering never moves it"`
+	TierUpdatedAt *time.Time `json:"tier_updated_at,omitempty" doc:"When the tier last changed"`
 }
 
 type driveAttachmentResponse struct {
@@ -731,6 +742,10 @@ func driveToResponse(d *domain.Drive) driveResponse {
 		CreatedAt: d.CreatedAt.UTC().Format(timeFormatJSON),
 
 		Attachments: make([]driveAttachmentResponse, 0, len(d.Attachments)),
+
+		Tier:          string(d.EffectiveTier()),
+		PinHot:        d.PinHot,
+		TierUpdatedAt: d.TierUpdatedAt,
 	}
 	for _, a := range d.Attachments {
 		r.Attachments = append(r.Attachments, driveAttachmentResponse{VMID: a.VMID, ReadOnly: a.ReadOnly})
@@ -1610,6 +1625,22 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "set-drive-pin-hot",
+		Method:      http.MethodPut,
+		Path:        "/v1/drives/{id}/pin-hot",
+		Summary:     "Pin or unpin a drive on the hot tier",
+		Description: "Sets or clears pin_hot. Idle tiering never moves a pinned drive " +
+			"to the cold tier. Pinning a cold drive does not stage it back immediately.",
+		Tags: []string{"Drives"},
+	}, func(ctx context.Context, input *DrivePinHotInput) (*DriveOutput, error) {
+		d, err := svc.SetDrivePinHot(ctx, input.ID, input.Body.PinHot)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &DriveOutput{Body: driveToResponse(d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{

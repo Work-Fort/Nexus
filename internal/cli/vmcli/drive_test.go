@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/client"
 )
 
 func TestDriveAttachAndCloneRequests(t *testing.T) {
@@ -63,6 +65,49 @@ func TestDriveAttachAndCloneRequests(t *testing.T) {
 		srv.Close()
 		if path != tt.wantPath || !reflect.DeepEqual(body, tt.want) {
 			t.Errorf("%v: got %s %v, want %s %v", tt.args, path, body, tt.wantPath, tt.want)
+		}
+	}
+}
+
+func TestDrivePinHotRequests(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		want map[string]any
+	}{
+		{[]string{"pin-hot", "data"}, map[string]any{"pin_hot": true}},
+		{[]string{"pin-hot", "data", "--unpin"}, map[string]any{"pin_hot": false}},
+	} {
+		var method, path string
+		var body map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			method, path = r.Method, r.URL.Path
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			_, _ = io.WriteString(w, `{"id":"d1","name":"data","tier":"hot"}`)
+		}))
+		cmd := newDriveCmd(&Runtime{Addr: srv.URL, JSON: true})
+		cmd.SetArgs(tt.args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err != nil {
+			t.Errorf("%v: %v", tt.args, err)
+		}
+		srv.Close()
+		if method != http.MethodPut || path != "/v1/drives/data/pin-hot" || !reflect.DeepEqual(body, tt.want) {
+			t.Errorf("%v: got %s %s %v, want %v", tt.args, method, path, body, tt.want)
+		}
+	}
+}
+
+func TestDriveTierColumn(t *testing.T) {
+	for want, d := range map[string]client.Drive{
+		"hot":           {},
+		"cold":          {Tier: "cold"},
+		"cold (pinned)": {Tier: "cold", PinHot: true},
+	} {
+		if got := driveTierColumn(d); got != want {
+			t.Errorf("driveTierColumn(%+v) = %q, want %q", d, got, want)
 		}
 	}
 }

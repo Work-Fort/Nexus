@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // Drive represents a persistent data volume.
@@ -22,6 +23,12 @@ type Drive struct {
 	ReadOnly    bool              `json:"read_only,omitempty"`
 	Attachments []DriveAttachment `json:"attachments"`
 	CreatedAt   string            `json:"created_at"`
+	// Tier is "hot", "cold", "migrating_to_cold" or "migrating_to_hot";
+	// empty from a daemon without drive tiering.
+	Tier string `json:"tier,omitempty"`
+	// PinHot keeps the drive on the hot tier.
+	PinHot        bool       `json:"pin_hot,omitempty"`
+	TierUpdatedAt *time.Time `json:"tier_updated_at,omitempty"`
 }
 
 // DriveAttachment is one VM's attachment of a drive. A drive may be attached
@@ -72,6 +79,20 @@ func (c *Client) ListDrives(ctx context.Context) ([]Drive, error) {
 // GetDrive retrieves a single drive by ID or name.
 func (c *Client) GetDrive(ctx context.Context, ref string) (*Drive, error) {
 	resp, err := c.get(ctx, "/v1/drives/"+url.PathEscape(ref))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[Drive](resp)
+}
+
+// SetDrivePinHot sets or clears a drive's pin_hot flag. Pinning a cold drive
+// does not stage it back immediately.
+func (c *Client) SetDrivePinHot(ctx context.Context, ref string, pin bool) (*Drive, error) {
+	resp, err := c.put(ctx, "/v1/drives/"+url.PathEscape(ref)+"/pin-hot", map[string]bool{"pin_hot": pin})
 	if err != nil {
 		return nil, err
 	}

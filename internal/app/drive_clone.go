@@ -137,7 +137,14 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if err != nil {
 		return nil, err
 	}
+	// A cold source is staged back first; it stays hot while snapshotted.
+	releaseSrc, err := s.holdDriveHot(ctx, src)
+	if err != nil {
+		unlockWriter()
+		return nil, err
+	}
 	err = s.storage.SnapshotVolume(ctx, src.Name, snapName)
+	releaseSrc()
 	unlockWriter()
 	if err != nil {
 		return nil, fmt.Errorf("snapshot source %s: %w", src.Name, err)
