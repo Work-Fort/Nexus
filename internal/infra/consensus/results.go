@@ -138,3 +138,10 @@ func SyncableOp(op CoordinationOp) bool {
 	}
 	return false
 }
+
+// invalidCommand reports a command that can never apply (an unknown op or a payload that does
+// not decode). Every node reaches the same verdict, so it is the entry's recorded result, like a
+// refused condition, and never stops the state machine.
+func invalidCommand(format string, args ...any) error {
+	return &ConflictError{Check: CheckInvalid, Detail: fmt.Sprintf(format, args...)}
+}

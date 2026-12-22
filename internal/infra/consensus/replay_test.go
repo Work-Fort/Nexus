@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -288,8 +289,152 @@ func TestClusterFSM_RefusalRollsBackAndAdvancesIndex(t *testing.T) {
 	if f.AppliedIndex() != 3 {
 		t.Fatalf("applied = %d", f.AppliedIndex())
 	}
-	if err := f.ApplyIndexed(4, []byte("{not json")); err == nil {
-		t.Fatal("decode failure must be an apply error")
+	// A command that does not decode is the same on every node: it applies as nothing.
+	if err := f.ApplyIndexed(4, []byte("{not json")); err != nil {
+		t.Fatalf("undecodable command stopped the state machine: %v", err)
+	}
+	if f.AppliedIndex() != 4 || f.Stopped() != nil {
+		t.Fatalf("applied = %d, stopped = %v", f.AppliedIndex(), f.Stopped())
+	}
+}
+
+// A malformed payload, an unknown op or an invalid policy is the entry's recorded result
+// (invalid); the state machine keeps applying later entries.
+func TestClusterFSM_InvalidCommandsAreRecordedResults(t *testing.T) {
+	t.Parallel()
+	f, err := NewClusterFSM(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	bad := []CoordinationCommand{
+		{Op: OpUpsertVM, Key: "vm-x", Payload: json.RawMessage(`[1]`)},
+		{Op: OpUpsertVM, Key: "vm-x"},
+		{Op: OpUpsertDrive, Key: "d", Payload: json.RawMessage(`"x"`)},
+		{Op: OpUpsertNetwork, Key: "n", Payload: json.RawMessage(`7`)},
+		{Op: OpUpsertNode, NodeID: "n", Payload: json.RawMessage(`[1]`)},
+		{Op: OpRegisterNode, NodeID: "n", Payload: json.RawMessage(`[1]`)},
+		{Op: OpDeleteNode, NodeID: "n", Payload: json.RawMessage(`[1]`)},
+		{Op: OpReserveVM, Payload: json.RawMessage(`[1]`)},
+		{Op: OpUpsertAPIKey, Key: "k", Payload: json.RawMessage(`[1]`)},
+		{Op: OpSetPolicy, Payload: json.RawMessage(`[1]`)},
+		{Op: OpSetPolicy, Payload: json.RawMessage(`{}`)},
+		{Op: "no_such_op"},
+	}
+	idx := uint64(1)
+	for i, c := range bad {
+		idx++
+		c.RequestID = fmt.Sprintf("r%d", i)
+		raw, _ := json.Marshal(c)
+		if err := f.ApplyIndexed(idx, raw); err != nil {
+			t.Fatalf("%s: apply error %v", c.Op, err)
+		}
+		res, ok := f.Result(c.RequestID)
+		if !ok {
+			t.Fatalf("%s: no result", c.Op)
+		}
+		wantCheck(t, res, CheckInvalid)
+	}
+	idx++
+	ok, _ := json.Marshal(CoordinationCommand{Op: OpSetKV, Key: "a", Payload: json.RawMessage(`1`)})
+	if err := f.ApplyIndexed(idx, ok); err != nil {
+		t.Fatalf("entry after invalid ones: %v", err)
+	}
+	if f.AppliedIndex() != idx || f.Stopped() != nil {
+		t.Fatalf("applied = %d, stopped = %v", f.AppliedIndex(), f.Stopped())
+	}
+	if s, _ := f.SnapshotState(); len(s.VMs) != 0 {
+		t.Fatalf("invalid upsert_vm wrote %d records", len(s.VMs))
+	}
+}
+
+// A malformed command committed through Raft must not stop the node or its restart.
+func TestRaft_RestartWithMalformedCommandInLog(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "solo.db")
+	n := openSolo(t, path, true)
+	wantCheck(t, proposeChecked(t, n, CoordinationCommand{Op: OpUpsertVM, Key: "vm-x", Payload: json.RawMessage(`[1]`)}), CheckInvalid)
+	if err := proposeChecked(t, n, CoordinationCommand{Op: OpSetKV, Key: "after", Payload: json.RawMessage(`1`)}); err != nil {
+		t.Fatalf("entry after a malformed one: %v", err)
+	}
+	applied := n.ClusterFSM().AppliedIndex()
+	_ = n.Close()
+
+	r := openSolo(t, path, false)
+	defer func() { _ = r.Close() }()
+	if got := r.ClusterFSM().AppliedIndex(); got != applied {
+		t.Fatalf("applied after restart = %d, want %d", got, applied)
+	}
+}
+
+// A stopped state machine must not be snapshotted: compaction at lastApplied would drop the
+// entries it never applied, and a restore would then skip them for good.
+func TestRaft_StoppedStateMachineIsNotCompacted(t *testing.T) {
+	t.Parallel()
+	net := NewInMemNetwork()
+	n, err := NewRaftNode(RaftConfig{
+		ID: "solo", Role: RoleVoter, Peers: []PeerConfig{{ID: "solo", Role: RoleVoter}},
+		DBPath: filepath.Join(t.TempDir(), "solo.db"), UseClusterFSM: true,
+		Transport: net.TransportFor("solo"), SnapshotInterval: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	net.Register(n)
+	defer func() { _ = n.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if won, err := n.StartElection(ctx); err != nil || !won {
+		t.Fatalf("election = (%v, %v)", won, err)
+	}
+	fsm := n.ClusterFSM()
+	if _, err := fsm.db.Exec(`DROP TABLE cluster_kv`); err != nil {
+		t.Fatal(err)
+	}
+	snapIdx := func() uint64 { n.mu.Lock(); defer n.mu.Unlock(); return n.lastSnapshotIdx }
+	before := snapIdx()
+	for i := range 6 {
+		_, _ = n.Propose(ctx, CoordinationCommand{Op: OpSetKV, Key: fmt.Sprintf("k%d", i), Payload: json.RawMessage(`1`)})
+	}
+	if fsm.Stopped() == nil {
+		t.Fatal("state machine did not stop")
+	}
+	if err := n.CompactNow(); err != nil {
+		t.Fatalf("CompactNow: %v", err)
+	}
+	if got := snapIdx(); got != before {
+		t.Fatalf("snapshot index moved from %d to %d while stopped", before, got)
+	}
+	if _, err := fsm.Snapshot(); err == nil {
+		t.Fatal("snapshot of a stopped state machine")
+	}
+}
+
+// A snapshot whose state stops short of its index is refused.
+func TestClusterFSM_RestoreRefusesSnapshotBehindItsIndex(t *testing.T) {
+	t.Parallel()
+	f, err := NewClusterFSM(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	ok, _ := json.Marshal(CoordinationCommand{Op: OpSetKV, Key: "a", Payload: json.RawMessage(`1`)})
+	if err := f.ApplyIndexed(5, ok); err != nil {
+		t.Fatal(err)
+	}
+	data, err := f.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RestoreIndexed(9, data); err == nil {
+		t.Fatal("restored a snapshot at 9 holding state up to 5")
+	}
+	if err := f.RestoreIndexed(5, data); err != nil {
+		t.Fatalf("restore at its own index: %v", err)
+	}
+	legacy, _ := json.Marshal(map[string]any{"kv": []any{}})
+	if err := f.RestoreIndexed(9, legacy); err != nil {
+		t.Fatalf("snapshot without an applied index: %v", err)
 	}
 }
 

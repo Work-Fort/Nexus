@@ -60,10 +60,10 @@ func (f *ClusterFSM) notifyPolicy(rev ClusterPolicyRevision, ok bool) {
 func (f *ClusterFSM) applySetPolicyLocked(payload json.RawMessage) (ClusterPolicyRevision, error) {
 	var p SetPolicyPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return ClusterPolicyRevision{}, fmt.Errorf("decode policy payload: %w", err)
+		return ClusterPolicyRevision{}, invalidCommand("decode policy payload: %v", err)
 	}
 	if p.RawPolicy == "" {
-		return ClusterPolicyRevision{}, errors.New("policy payload has no raw_policy")
+		return ClusterPolicyRevision{}, invalidCommand("policy payload has no raw_policy")
 	}
 	var latest int64
 	if err := f.x().QueryRow(`SELECT COALESCE(MAX(revision), 0) FROM cluster_policy_revisions`).Scan(&latest); err != nil {

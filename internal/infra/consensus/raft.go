@@ -125,6 +125,29 @@ type IndexedFSM interface {
 	ApplyIndexed(index uint64, cmdBytes []byte) error
 }
 
+// IndexedRestorer is a state machine that checks a snapshot's data against the snapshot's Raft
+// index before replacing its state.
+type IndexedRestorer interface {
+	RestoreIndexed(index uint64, data []byte) error
+}
+
+func restoreSnapshot(sm FSM, index uint64, data []byte) error {
+	if ix, ok := sm.(IndexedRestorer); ok {
+		return ix.RestoreIndexed(index, data)
+	}
+	return sm.Restore(data)
+}
+
+// markConfChangeApplied advances an indexed state machine's applied index past a conf change
+// entry (which carries no command), so a healthy state machine's applied index always equals
+// the node's last applied index and a snapshot taken at that index can be checked against it.
+func markConfChangeApplied(sm FSM, index uint64) error {
+	if ix, ok := sm.(IndexedFSM); ok {
+		return ix.ApplyIndexed(index, nil)
+	}
+	return nil
+}
+
 func applyEntry(sm FSM, entry *raftpb.Entry) error {
 	if ix, ok := sm.(IndexedFSM); ok {
 		return ix.ApplyIndexed(entry.GetIndex(), entry.GetData())
@@ -636,7 +659,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		}
 		if snap != nil && !raft.IsEmptySnap(snap) {
 			if len(snap.Data) > 0 {
-				if err := sm.Restore(snap.Data); err != nil {
+				if err := restoreSnapshot(sm, snap.Metadata.GetIndex(), snap.Data); err != nil {
 					_ = sqlStore.Close()
 					return nil, fmt.Errorf("restore fsm snapshot: %w", err)
 				}
@@ -660,6 +683,10 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 				var cc raftpb.ConfChange
 				if proto.Unmarshal(entry.GetData(), &cc) == nil {
 					n.applyConfChangeMetadataLocked(&cc)
+				}
+				if err := markConfChangeApplied(sm, entry.GetIndex()); err != nil {
+					_ = sqlStore.Close()
+					return nil, fmt.Errorf("replay conf change entry %d: %w", entry.GetIndex(), err)
 				}
 			}
 			if entry.GetIndex() > n.lastApplied {
@@ -1276,6 +1303,13 @@ func (n *RaftNode) proposeConfChange(ctx context.Context, ccType raftpb.ConfChan
 	return err
 }
 
+// stateMachineStoppedLocked reports a state machine that stopped at a failed entry. Its tables
+// lag lastApplied, so a snapshot at lastApplied would drop entries it never applied.
+func (n *RaftNode) stateMachineStoppedLocked() bool {
+	st, ok := n.stateMachine.(interface{ Stopped() error })
+	return ok && st.Stopped() != nil
+}
+
 // CompactNow forces an immediate FSM snapshot and SQLite WAL compaction up to lastApplied.
 func (n *RaftNode) CompactNow() error {
 	if n.stateMachine == nil || n.sqlStore == nil {
@@ -1284,8 +1318,9 @@ func (n *RaftNode) CompactNow() error {
 	n.mu.Lock()
 	applied := n.lastApplied
 	cs := n.confState
+	stopped := n.stateMachineStoppedLocked()
 	n.mu.Unlock()
-	if applied <= 1 {
+	if applied <= 1 || stopped {
 		return nil
 	}
 	data, err := n.stateMachine.Snapshot()
@@ -1332,7 +1367,7 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 			return drainStepResult{}, err
 		}
 		if len(rd.Snapshot.Data) > 0 && n.stateMachine != nil {
-			if err := n.stateMachine.Restore(rd.Snapshot.Data); err != nil {
+			if err := restoreSnapshot(n.stateMachine, rd.Snapshot.Metadata.GetIndex(), rd.Snapshot.Data); err != nil {
 				return drainStepResult{}, err
 			}
 		}
@@ -1380,6 +1415,11 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 				n.confState = n.rn.ApplyConfChange(&cc)
 				n.applyConfChangeMetadataLocked(&cc)
 				confChanged = true
+			}
+			if n.stateMachine != nil {
+				if err := markConfChangeApplied(n.stateMachine, entry.GetIndex()); err != nil && n.logger != nil {
+					n.logger.Error("apply committed raft conf change", "index", entry.GetIndex(), "err", err)
+				}
 			}
 		}
 		if entry.GetIndex() > n.lastApplied {
@@ -1430,7 +1470,8 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 	n.logStateLocked()
 
 	needCompact := n.snapshotInterval > 0 && n.stateMachine != nil &&
-		n.lastApplied > n.lastSnapshotIdx && (n.lastApplied-n.lastSnapshotIdx) >= n.snapshotInterval
+		n.lastApplied > n.lastSnapshotIdx && (n.lastApplied-n.lastSnapshotIdx) >= n.snapshotInterval &&
+		!n.stateMachineStoppedLocked()
 	compactIdx := n.lastApplied
 	compactCS := n.confState
 

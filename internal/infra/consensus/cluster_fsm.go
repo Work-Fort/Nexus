@@ -334,16 +334,22 @@ func (f *ClusterFSM) AppliedIndex() uint64 {
 // already in the tables (the tables outlive restarts, and the log is replayed on start), so it
 // is skipped. The entry's writes and the new applied index commit in one transaction.
 //
-// A refused condition (*ConflictError) is the command's recorded result, not an apply error: it
-// changes nothing and the entry still counts as applied. Only decode and database failures are
-// returned.
+// A refused condition or an invalid command (*ConflictError, including an unknown op or a
+// payload that does not decode) is the command's recorded result, not an apply error: it changes
+// nothing and the entry still counts as applied. Only database failures are returned, and they
+// stop the state machine at that entry.
 func (f *ClusterFSM) ApplyIndexed(index uint64, cmdBytes []byte) error {
 	if len(cmdBytes) == 0 {
 		return f.markApplied(index)
 	}
 	var cmd CoordinationCommand
 	if err := json.Unmarshal(cmdBytes, &cmd); err != nil {
-		return err
+		// Every node fails to decode the same bytes, so the entry applies as nothing. Without
+		// an index (a direct Apply) the caller still learns it was invalid.
+		if index == 0 {
+			return invalidCommand("decode command: %v", err)
+		}
+		return f.markApplied(index)
 	}
 
 	f.mu.Lock()
@@ -532,7 +538,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 		var rec ClusterNodeRecord
 		if len(cmd.Payload) > 0 {
 			if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
-				return fmt.Errorf("decode node payload: %w", err)
+				return invalidCommand("decode node payload: %v", err)
 			}
 		}
 		if rec.ID == "" {
@@ -543,7 +549,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 	case OpRegisterNode:
 		var p RegisterNodePayload
 		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
-			return fmt.Errorf("decode register node payload: %w", err)
+			return invalidCommand("decode register node payload: %v", err)
 		}
 		if p.Node.ID == "" {
 			p.Node.ID = cmd.NodeID
@@ -558,7 +564,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 		var p deleteNodePayload
 		if len(cmd.Payload) > 0 {
 			if err := json.Unmarshal(cmd.Payload, &p); err != nil {
-				return fmt.Errorf("decode delete node payload: %w", err)
+				return invalidCommand("decode delete node payload: %v", err)
 			}
 		}
 		return f.deleteNodeLocked(id, p.RaftID, ts)
@@ -566,7 +572,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 	case OpUpsertVM:
 		var rec ClusterVMRecord
 		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
-			return fmt.Errorf("decode vm payload: %w", err)
+			return invalidCommand("decode vm payload: %v", err)
 		}
 		if rec.ID == "" {
 			rec.ID = cmd.Key
@@ -589,14 +595,14 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 	case OpReserveVM, OpBeginMove, OpCommitMove, OpAbortMove, OpForceOwner:
 		var p OwnershipPayload
 		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
-			return fmt.Errorf("decode %s payload: %w", cmd.Op, err)
+			return invalidCommand("decode %s payload: %v", cmd.Op, err)
 		}
 		return f.applyOwnershipLocked(cmd.Op, p, ts)
 
 	case OpUpsertDrive:
 		var rec ClusterDriveRecord
 		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
-			return fmt.Errorf("decode drive payload: %w", err)
+			return invalidCommand("decode drive payload: %v", err)
 		}
 		if rec.ID == "" {
 			rec.ID = cmd.Key
@@ -625,7 +631,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 	case OpUpsertNetwork:
 		var rec ClusterNetworkRecord
 		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
-			return fmt.Errorf("decode network payload: %w", err)
+			return invalidCommand("decode network payload: %v", err)
 		}
 		if rec.ID == "" {
 			rec.ID = cmd.Key
@@ -680,7 +686,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 	case OpUpsertAPIKey:
 		var rec ClusterAPIKeyRecord
 		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
-			return err
+			return invalidCommand("decode api key payload: %v", err)
 		}
 		_, err := f.x().Exec(
 			`INSERT INTO cluster_api_keys(id, identity, prefix, token_hash, created_at, expires_at, revoked_at)
@@ -709,7 +715,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 		return err
 
 	default:
-		return fmt.Errorf("unknown coordination op %q", cmd.Op)
+		return invalidCommand("unknown coordination op %q", cmd.Op)
 	}
 }
 
@@ -717,6 +723,9 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
+	if f.stopped != nil {
+		return nil, fmt.Errorf("cluster state machine stopped after entry %d: %w", f.appliedIdx, f.stopped)
+	}
 	snap, err := f.snapshotLocked()
 	if err != nil {
 		return nil, err
@@ -782,6 +791,32 @@ func (f *ClusterFSM) snapshotLocked() (ClusterStateSnapshot, error) {
 		return snap, err
 	}
 	return snap, nil
+}
+
+// Stopped returns the failure that stopped the state machine, or nil.
+func (f *ClusterFSM) Stopped() error {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.stopped
+}
+
+// RestoreIndexed restores a snapshot taken at Raft index. A snapshot whose state stops short of
+// its index (its applied index is set but lower) is missing entries the log no longer has, so it
+// is refused rather than restored. Snapshots from older releases carry no applied index.
+func (f *ClusterFSM) RestoreIndexed(index uint64, data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	var probe struct {
+		AppliedIndex uint64 `json:"applied_index,omitempty"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return fmt.Errorf("decode cluster snapshot: %w", err)
+	}
+	if probe.AppliedIndex != 0 && probe.AppliedIndex < index {
+		return fmt.Errorf("cluster snapshot at index %d holds state only up to entry %d", index, probe.AppliedIndex)
+	}
+	return f.Restore(data)
 }
 
 // Restore replaces all ClusterFSM SQLite tables atomically from a serialized ClusterStateSnapshot

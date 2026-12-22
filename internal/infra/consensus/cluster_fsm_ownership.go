@@ -299,7 +299,7 @@ func (f *ClusterFSM) applyOwnershipLocked(op CoordinationOp, p OwnershipPayload,
 	case OpForceOwner:
 		return f.forceOwnerLocked(p, ts)
 	}
-	return fmt.Errorf("unknown ownership op %q", op)
+	return invalidCommand("unknown ownership op %q", op)
 }
 
 func (f *ClusterFSM) reserveVMLocked(p OwnershipPayload, ts int64) error {
