@@ -148,7 +148,13 @@ func Mount(root *cobra.Command, version string) *CLI {
 			if len(dbOverlaid) > 0 {
 				info = append(info, fmt.Sprintf("loaded DB-backed config sections from SQLite: %s", strings.Join(dbOverlaid, ", ")))
 			}
-			for _, line := range cfg.CloudCheckLines() {
+			cloudLines := cfg.CloudCheckLines()
+			if cfg.IsCloudBroker() {
+				mctx, mcancel := context.WithTimeout(cmd.Context(), 2*time.Second)
+				cloudLines = append(cloudLines, config.MetadataCheckLines(cfg.CloudMetadataCheck(mctx))...)
+				mcancel()
+			}
+			for _, line := range cloudLines {
 				if w, ok := strings.CutPrefix(line, "warning: "); ok {
 					warnings = append(warnings, w)
 				} else {

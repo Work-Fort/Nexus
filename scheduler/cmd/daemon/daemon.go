@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
+	"github.com/Work-Fort/Nexus/internal/infra/brokernet"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -95,7 +97,8 @@ type Options struct {
 	// its workfort.nexus.v1 payload) for the webhook subscriptions, the same outbox the job
 	// events use; the VM service sends its vm.* events through it.
 	OnWebhooksReady func(emit func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error)
-	// CloudBroker marks this node as having a cloud account: host-network
+	// CloudBroker marks this node as having a cloud account (also set by any
+	// cloud.accounts entry in the config): host-network
 	// workloads are refused (configured engines at start, every workload at
 	// launch) and MetadataBlock must install the metadata block before any
 	// workload starts.
@@ -110,10 +113,13 @@ type Options struct {
 // configured host-network workloads are refused, the metadata block is
 // installed, and router refuses host-network workloads from then on.
 func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, router *rootdomain.RuntimeRouter) error {
-	if !opts.CloudBroker {
+	if !opts.CloudBroker && !cfg.IsCloudBroker() {
 		return nil
 	}
 	if err := cfg.CheckCloudBrokerWorkloads(true); err != nil {
+		return err
+	}
+	if err := checkBrokerNetworks(ctx, cfg); err != nil {
 		return err
 	}
 	if opts.MetadataBlock == nil {
@@ -124,6 +130,56 @@ func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, rou
 	}
 	router.SetCloudBroker(true)
 	return nil
+}
+
+// brokerBypassListers lists the macvlan/ipvlan networks on this host; a
+// variable so tests never read real links or run podman.
+var brokerBypassListers = func() (host rootdomain.BypassNetworkLister, podman *brokernet.PodmanLister) {
+	return brokernet.NewNetlinkLister(), brokernet.NewPodmanLister()
+}
+
+// checkBrokerNetworks refuses to start as a cloud broker while a macvlan or
+// ipvlan network exists (its traffic bypasses the forward-chain metadata
+// block) or a configured engine names one.
+func checkBrokerNetworks(ctx context.Context, cfg *config.Config) error {
+	host, pod := brokerBypassListers()
+	var listers []rootdomain.BypassNetworkLister
+	if host != nil {
+		listers = append(listers, host)
+	}
+	if pod != nil {
+		listers = append(listers, pod)
+	}
+	if err := rootdomain.CheckNoBypassNetworks(ctx, listers...); err != nil {
+		return err
+	}
+	if pod == nil {
+		return nil
+	}
+	drivers, err := pod.BypassNetworkDrivers(ctx)
+	if err != nil {
+		return fmt.Errorf("list podman networks: %w", err)
+	}
+	var errs []error
+	for _, name := range sortedEngineNames(cfg) {
+		for _, n := range cfg.Engines[name].Settings().NetworkNames() {
+			if d, ok := drivers[n]; ok {
+				errs = append(errs, rootdomain.CheckNetworkDriverAllowed(true, d, "engine", name))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func sortedEngineNames(cfg *config.Config) []string {
+	out := make([]string, 0, len(cfg.Engines))
+	for k, e := range cfg.Engines {
+		if e != nil {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func logger(level string) *slog.Logger {

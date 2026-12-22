@@ -578,6 +578,56 @@ func extraRunArgsHasHostNetwork(args []string) bool {
 	return false
 }
 
+// NetworkNames returns the named Podman networks the engine attaches, from Network
+// and from --network/--net extra run args, in order and de-duplicated. Built-in
+// modes (host, none, bridge, private, slirp4netns, pasta, container:, ns:) are not
+// named networks and are skipped; per-network options after ':' are dropped.
+func (e *EngineSettings) NetworkNames() []string {
+	if e == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		for _, part := range strings.Split(v, ",") {
+			name := strings.TrimSpace(part)
+			lower := strings.ToLower(name)
+			if strings.HasPrefix(lower, "container:") || strings.HasPrefix(lower, "ns:") {
+				continue
+			}
+			if i := strings.IndexByte(name, ':'); i >= 0 {
+				name = name[:i]
+				lower = lower[:i]
+			}
+			switch lower {
+			case "", "host", "none", "bridge", "private", "slirp4netns", "pasta":
+				continue
+			}
+			if !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+	}
+	add(e.Network)
+	args := e.ExtraRunArgs
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--network" || a == "--net":
+			if i+1 < len(args) {
+				i++
+				add(args[i])
+			}
+		case strings.HasPrefix(a, "--network="):
+			add(strings.TrimPrefix(a, "--network="))
+		case strings.HasPrefix(a, "--net="):
+			add(strings.TrimPrefix(a, "--net="))
+		}
+	}
+	return out
+}
+
 // UsesTCPHealth reports whether engine readiness is probed with a TCP dial instead of HTTP GET.
 func (e *EngineSettings) UsesTCPHealth() bool {
 	if e == nil {

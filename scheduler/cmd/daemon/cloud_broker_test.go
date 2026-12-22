@@ -5,11 +5,17 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/brokernet"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 )
+
+func init() {
+	brokerBypassListers = func() (rootdomain.BypassNetworkLister, *brokernet.PodmanLister) { return nil, nil }
+}
 
 func TestApplyCloudBrokerOff(t *testing.T) {
 	router := rootdomain.NewRuntimeRouter(nil)
@@ -47,5 +53,45 @@ func TestApplyCloudBrokerRefuses(t *testing.T) {
 	ok := Options{CloudBroker: true, MetadataBlock: func(context.Context) error { return nil }}
 	if err := applyCloudBroker(ctx, ok, hostEngine, rootdomain.NewRuntimeRouter(nil)); !errors.Is(err, rootdomain.ErrHostNetworkOnCloudNode) {
 		t.Fatalf("host engine: %v", err)
+	}
+}
+
+func TestApplyCloudBrokerEnabledByAccount(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{}
+	cfg.Cloud.Accounts = map[string]*config.CloudAccountConfig{"main": {Provider: "aws", Region: "r", CredentialsFile: "/x"}}
+	router := rootdomain.NewRuntimeRouter(nil)
+	if err := applyCloudBroker(ctx, Options{}, cfg, router); !errors.Is(err, rootdomain.ErrValidation) {
+		t.Fatalf("account without metadata block must refuse start: %v", err)
+	}
+	calls := 0
+	opts := Options{MetadataBlock: func(context.Context) error { calls++; return nil }}
+	if err := applyCloudBroker(ctx, opts, cfg, router); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !router.CloudBroker() {
+		t.Fatalf("calls=%d broker=%v", calls, router.CloudBroker())
+	}
+	img := "docker.io/library/busybox@sha256:" + strings.Repeat("a", 64)
+	_, err := router.Run(ctx, rootdomain.WorkloadSpec{ID: "w", Image: img, Runtime: rootdomain.RuntimePodman, Network: rootdomain.NetworkSpec{Mode: rootdomain.NetworkHost}})
+	if !errors.Is(err, rootdomain.ErrHostNetworkOnCloudNode) {
+		t.Fatalf("host workload on account node: %v", err)
+	}
+}
+
+type fakeLister []rootdomain.BypassNetwork
+
+func (f fakeLister) BypassNetworks(context.Context) ([]rootdomain.BypassNetwork, error) { return f, nil }
+
+func TestApplyCloudBrokerRefusesBypassNetworks(t *testing.T) {
+	old := brokerBypassListers
+	t.Cleanup(func() { brokerBypassListers = old })
+	brokerBypassListers = func() (rootdomain.BypassNetworkLister, *brokernet.PodmanLister) {
+		return fakeLister{{Name: "mv0", Driver: "macvlan", Source: "netlink"}}, nil
+	}
+	opts := Options{CloudBroker: true, MetadataBlock: func(context.Context) error { return nil }}
+	err := applyCloudBroker(context.Background(), opts, &config.Config{}, rootdomain.NewRuntimeRouter(nil))
+	if !errors.Is(err, rootdomain.ErrBypassNetworkOnCloudNode) {
+		t.Fatalf("macvlan link on broker: %v", err)
 	}
 }
