@@ -124,3 +124,29 @@ func ParseRootCheckMode(s string) (RootCheckMode, error) {
 		return "", fmt.Errorf("vm-root-check %q: want warn or enforce: %w", s, ErrValidation)
 	}
 }
+
+// HostShareStartCheckMode is how the daemon treats a VM whose owner is no
+// longer granted a restricted host share it has, when its container starts or
+// is rebuilt (the host-share-start-check setting).
+type HostShareStartCheckMode string
+
+const (
+	// HostShareStartCheckWarn starts it and logs a warning per refused entry
+	// (the default).
+	HostShareStartCheckWarn HostShareStartCheckMode = "warn"
+	// HostShareStartCheckEnforce refuses the start with ErrShareNotPermitted.
+	HostShareStartCheckEnforce HostShareStartCheckMode = "enforce"
+)
+
+// ParseHostShareStartCheckMode parses a host-share-start-check value; empty
+// means warn.
+func ParseHostShareStartCheckMode(s string) (HostShareStartCheckMode, error) {
+	switch m := HostShareStartCheckMode(strings.ToLower(strings.TrimSpace(s))); m {
+	case "", HostShareStartCheckWarn:
+		return HostShareStartCheckWarn, nil
+	case HostShareStartCheckEnforce:
+		return HostShareStartCheckEnforce, nil
+	default:
+		return "", fmt.Errorf("host-share-start-check %q: want warn or enforce: %w", s, ErrValidation)
+	}
+}

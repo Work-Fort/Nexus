@@ -459,9 +459,15 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		return nil, err
 	}
 
+	shareStartCheck, err := domain.ParseHostShareStartCheckMode(config.GetString("host-share-start-check"))
+	if err != nil {
+		return nil, err
+	}
+
 	var svcOpts []func(*app.VMService)
 	svcOpts = append(svcOpts, app.WithConfig(app.VMServiceConfig{
 		RootCheck:            rootCheck,
+		HostShareStartCheck:  shareStartCheck,
 		ImportMaxBytes:       importMax,
 		SpoolDir:             spoolDir,
 		DefaultImage:         config.GetString("agent-image"),
@@ -845,6 +851,8 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("vm-detach-on-shutdown", true, "Keep running VMs detached across daemon shutdown/restart and reconnect on boot")
 	cmd.Flags().String("vm-root-check", string(domain.RootCheckWarn),
 		"VMs that run as root without allow_root: warn logs them, enforce refuses them (403)")
+	cmd.Flags().String("host-share-start-check", string(domain.HostShareStartCheckWarn),
+		"VMs whose owner lost the grant for a restricted host share they have: warn logs at start, enforce refuses the start (403)")
 	cmd.Flags().String("ui-dir", "", "Serve UI from disk (dev mode)")
 
 	if err := config.BindFlags(cmd.Flags()); err != nil {

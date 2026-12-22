@@ -47,6 +47,9 @@ type daemonConfig struct {
 	networkSubnet       string // CIDR subnet for VM bridge
 	bridgeName          string // bridge interface name
 	rootCheck           string // vm-root-check (empty = the daemon's default)
+	shareStartCheck     string // host-share-start-check (empty = the daemon's default)
+	hostShares          string // host_shares YAML list items, written to config.yaml
+	policy              string // policy file contents; non-empty runs the scheduler with it
 }
 
 type DaemonOption func(*daemonConfig)
@@ -114,6 +117,69 @@ func WithDNSLoopback(ip string) DaemonOption {
 // WithRootCheck sets the daemon's vm-root-check (warn or enforce).
 func WithRootCheck(mode string) DaemonOption {
 	return func(c *daemonConfig) { c.rootCheck = mode }
+}
+
+// WithHostShareStartCheck sets the daemon's host-share-start-check (warn or
+// enforce).
+func WithHostShareStartCheck(mode string) DaemonOption {
+	return func(c *daemonConfig) { c.shareStartCheck = mode }
+}
+
+// WithHostShares writes host_shares to the daemon's config.yaml: items is the
+// YAML list under the key, e.g. "- name: work\n  host_path: /x\n  container_path: /work\n".
+func WithHostShares(items string) DaemonOption {
+	return func(c *daemonConfig) { c.hostShares = items }
+}
+
+// WithPolicy runs the daemon with the scheduler enabled and policy (a
+// permissions.hujson document) as its policy file, so callers with API keys
+// are bound by it. Keys are issued with Client.IssueKey from the local host,
+// which stays exempt.
+func WithPolicy(policy string) DaemonOption {
+	return func(c *daemonConfig) { c.policy = policy }
+}
+
+// writeConfig writes config.yaml under xdgDir for the options that live in it.
+func writeConfig(cfg *daemonConfig, xdgDir, addr string) error {
+	if cfg.hostShares == "" && cfg.policy == "" {
+		return nil
+	}
+	dir := filepath.Join(xdgDir, "config", "nexus")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	var b strings.Builder
+	if cfg.hostShares != "" {
+		b.WriteString("host_shares:\n")
+		for _, l := range strings.Split(strings.TrimRight(cfg.hostShares, "\n"), "\n") {
+			b.WriteString("  " + l + "\n")
+		}
+	}
+	if cfg.policy != "" {
+		policyPath := filepath.Join(dir, "permissions.hujson")
+		if err := os.WriteFile(policyPath, []byte(cfg.policy), 0o600); err != nil {
+			return err
+		}
+		fakeRoot := filepath.Join(xdgDir, "machine")
+		if err := os.MkdirAll(fakeRoot, 0o700); err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, `scheduler:
+  enabled: true
+  listen: %s
+  results_root: %s
+  ntfy:
+    topic: e2e
+  machine:
+    kind: fake
+    fake_root: %s
+  runner:
+    step_launch: child
+  auth:
+    policy_file: %s
+`, addr, filepath.Join(xdgDir, "results"), fakeRoot, policyPath)
+	}
+	return os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(b.String()), 0o600)
 }
 
 func WithBridgeName(name string) DaemonOption {
@@ -198,6 +264,13 @@ func StartDaemon(binary, binDir, addr string, opts ...DaemonOption) (*Daemon, er
 	if cfg.rootCheck != "" {
 		args = append(args, "--vm-root-check", cfg.rootCheck)
 	}
+	if cfg.shareStartCheck != "" {
+		args = append(args, "--host-share-start-check", cfg.shareStartCheck)
+	}
+	if err := writeConfig(cfg, xdgDir, addr); err != nil {
+		os.RemoveAll(xdgDir)
+		return nil, fmt.Errorf("write config: %w", err)
+	}
 
 	// Write stderr to a temp file so we can check for data races after
 	// the daemon exits. Using an *os.File (not an io.Writer) avoids
@@ -214,6 +287,7 @@ func StartDaemon(binary, binDir, addr string, opts ...DaemonOption) (*Daemon, er
 	cmd.Env = append(os.Environ(),
 		"XDG_CONFIG_HOME="+xdgDir+"/config",
 		"XDG_STATE_HOME="+xdgDir+"/state",
+		"XDG_DATA_HOME="+xdgDir+"/data",
 		"PATH="+binDir+":"+os.Getenv("PATH"),
 	)
 	cmd.Stdout = os.Stderr
@@ -320,6 +394,12 @@ func StartDaemonWithNamespace(binary, binDir, addr, namespace, xdgDir string, op
 	if cfg.rootCheck != "" {
 		args = append(args, "--vm-root-check", cfg.rootCheck)
 	}
+	if cfg.shareStartCheck != "" {
+		args = append(args, "--host-share-start-check", cfg.shareStartCheck)
+	}
+	if err := writeConfig(cfg, xdgDir, addr); err != nil {
+		return nil, fmt.Errorf("write config: %w", err)
+	}
 
 	// Write stderr to a temp file so we can check for data races after
 	// the daemon exits. Using an *os.File (not an io.Writer) avoids
@@ -335,6 +415,7 @@ func StartDaemonWithNamespace(binary, binDir, addr, namespace, xdgDir string, op
 	cmd.Env = append(os.Environ(),
 		"XDG_CONFIG_HOME="+xdgDir+"/config",
 		"XDG_STATE_HOME="+xdgDir+"/state",
+		"XDG_DATA_HOME="+xdgDir+"/data",
 		"PATH="+binDir+":"+os.Getenv("PATH"),
 	)
 	cmd.Stdout = os.Stderr
@@ -632,6 +713,7 @@ type APIError struct {
 	Status int    `json:"status"`
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitempty"`
+	Code   string `json:"code,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -1589,6 +1671,72 @@ func (c *Client) GetHealth() (*HealthReport, error) {
 	defer resp.Body.Close()
 	var report HealthReport
 	return &report, json.NewDecoder(resp.Body).Decode(&report)
+}
+
+// --- identities ---
+
+// bearerTransport adds an Authorization header to every request.
+type bearerTransport struct {
+	token string
+	next  http.RoundTripper
+}
+
+func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+t.token)
+	return t.next.RoundTrip(req)
+}
+
+// WithToken returns a client for the same daemon that authenticates with
+// token (an API key), so the daemon's policy binds its calls.
+func (c *Client) WithToken(token string) *Client {
+	return &Client{
+		base: c.base,
+		http: &http.Client{Timeout: c.http.Timeout, Transport: bearerTransport{token: token, next: http.DefaultTransport}},
+	}
+}
+
+// IssueKey issues an API key for identity (the daemon must run with
+// WithPolicy; c is the local host, which may issue keys).
+func (c *Client) IssueKey(identity string) (string, error) {
+	resp, err := c.post("/v1/admin/keys", fmt.Sprintf(`{"identity":%q,"ttl":"1h"}`, identity))
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp, http.StatusCreated); err != nil {
+		return "", err
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	if out.Token == "" {
+		return "", fmt.Errorf("no key issued for %q", identity)
+	}
+	return out.Token, nil
+}
+
+// PatchShares adds and removes host share entries of a stopped VM.
+func (c *Client) PatchShares(id string, add, remove []string) (*VM, error) {
+	body, _ := json.Marshal(map[string][]string{"add": add, "remove": remove})
+	req, err := http.NewRequest(http.MethodPatch, c.base+"/v1/vms/"+id+"/shares", strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	var vm VM
+	return &vm, json.NewDecoder(resp.Body).Decode(&vm)
 }
 
 // --- internal helpers ---

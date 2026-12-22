@@ -725,16 +725,18 @@ When it is checked:
   anything is created.
 - **The start check:** a grant can be revoked after the share was attached, so
   every start (also restarts after a crash or a failed health check, boot
-  recovery, and a changed image or resources, which rebuild the container)
-  checks each restricted entry again, against the VM's **owner**. The daemon
-  setting `host-share-start-check` decides what happens when the owner is no
-  longer granted:
+  recovery, and an image update or a change of drives, devices or shares,
+  which rebuild the container) checks each restricted entry again, against the
+  VM's **owner**. The daemon setting `host-share-start-check` (flag
+  `--host-share-start-check`, environment `NEXUS_HOST_SHARE_START_CHECK`)
+  decides what happens when the owner is no longer granted:
 
   ```yaml
   host-share-start-check: enforce   # default: warn
   ```
 
-  - `warn` logs a warning naming the VM and the entry, and starts the VM.
+  - `warn` logs one warning per such entry, with the VM, its owner and the
+    entry (never the host path), and starts the VM.
   - `enforce` refuses the start with `"code": "share_not_permitted"`. The VM
     stays stopped until the share is detached or the grant is restored.
 - Owners, at start and on migration, are checked by name: the owner's subject
