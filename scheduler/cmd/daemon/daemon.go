@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -611,6 +612,21 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})
 	linkSvc.Store(svc)
+	if raftNode != nil && raftNode.ClusterFSM() != nil {
+		// every node's pool registry learns a replicated cloud_pools change as it applies
+		raftNode.ClusterFSM().SetConfigObserver(func(section string, body json.RawMessage) {
+			if section == domain.ConfigSectionCloudPools {
+				svc.NotifyCloudPools(body)
+			}
+		})
+	}
+	if len(cfg.Cloud.Accounts) > 0 {
+		for _, line := range cfg.CloudCheckLines() {
+			if strings.HasPrefix(line, "warning: ") {
+				log.Warn(strings.TrimPrefix(line, "warning: "))
+			}
+		}
+	}
 	if awayCtrl != nil {
 		awayCtrl.OnReclaim = svc.ReclaimPreemptibleJobs
 	}

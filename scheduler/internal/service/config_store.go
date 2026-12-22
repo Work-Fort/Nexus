@@ -2,6 +2,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,7 @@ func isValidConfigSection(sec string) bool {
 	switch sec {
 	case domain.ConfigSectionClusterLinks, domain.ConfigSectionBaseline, domain.ConfigSectionGPUClocks,
 		domain.ConfigSectionCluster, domain.ConfigSectionPeers, domain.ConfigSectionListen,
-		domain.ConfigSectionBuilds, domain.ConfigSectionMemory:
+		domain.ConfigSectionBuilds, domain.ConfigSectionMemory, domain.ConfigSectionCloudPools:
 		return true
 	default:
 		return false
@@ -90,6 +91,20 @@ func (s *Service) readDBSnapshotLocked(ctx context.Context) (domain.DBConfigSnap
 		return domain.DBConfigSnapshot{}, err
 	} else if ok {
 		snap.Memory = raw
+	}
+	if raw, ok, err := s.store.GetConfigSection(ctx, domain.ConfigSectionCloudPools); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.CloudPools = raw
+	}
+	// With consensus, cloud_pools is cluster-wide: validate against the replicated copy.
+	if raw, found, ok, err := s.replicatedCloudPools(); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.CloudPools = nil
+		if found {
+			snap.CloudPools = raw
+		}
 	}
 	return snap, nil
 }
@@ -212,6 +227,11 @@ func (s *Service) GetConfigSection(ctx context.Context, section string) (json.Ra
 	if !isValidConfigSection(section) {
 		return nil, false, fmt.Errorf("unknown config section %q: %w", section, rootdomain.ErrValidation)
 	}
+	if section == domain.ConfigSectionCloudPools {
+		if raw, found, ok, err := s.replicatedCloudPools(); ok {
+			return raw, found, err
+		}
+	}
 	return s.store.GetConfigSection(ctx, section)
 }
 
@@ -248,11 +268,33 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 		snap.Builds = clean
 	case domain.ConfigSectionMemory:
 		snap.Memory = clean
+	case domain.ConfigSectionCloudPools:
+		snap.CloudPools = clean
+	}
+	if section == domain.ConfigSectionCloudPools {
+		prev, prevFound, replicated, err := s.replicatedCloudPools()
+		if err != nil {
+			return err
+		}
+		if replicated {
+			snap.CloudPools = clean
+			if err := s.validateProposedSnapshot(snap); err != nil {
+				return err
+			}
+			// The FSM's config observer notifies every node, this one included.
+			return s.proposeCloudPools(ctx, prev, prevFound, clean)
+		}
 	}
 	if err := s.validateProposedSnapshot(snap); err != nil {
 		return err
 	}
-	return s.store.PutConfigSection(ctx, section, clean)
+	if err := s.store.PutConfigSection(ctx, section, clean); err != nil {
+		return err
+	}
+	if section == domain.ConfigSectionCloudPools {
+		s.NotifyCloudPools(clean)
+	}
+	return nil
 }
 
 // ImportDBConfig validates and writes multiple DB-backed configuration sections at once.
@@ -274,6 +316,9 @@ func (s *Service) ImportDBConfig(ctx context.Context, in domain.DBConfigSnapshot
 	if err := s.applyDBSnapshot(ctx, cur, target); err != nil {
 		return domain.DBConfigSnapshot{}, err
 	}
+	if !bytes.Equal(cur.CloudPools, target.CloudPools) {
+		s.NotifyCloudPools(target.CloudPools)
+	}
 	now := time.Now().UTC()
 	target.UpdatedAt = &now
 	return target, nil
@@ -291,6 +336,7 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 		Listen:       cur.Listen,
 		Builds:       cur.Builds,
 		Memory:       cur.Memory,
+		CloudPools:   cur.CloudPools,
 	}
 	if !overwrite {
 		for k, v := range cur.Tools {
@@ -374,6 +420,7 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 		{"listen", in.Listen, cur.Listen, true, &target.Listen},
 		{"builds", in.Builds, cur.Builds, false, &target.Builds},
 		{"memory", in.Memory, cur.Memory, false, &target.Memory},
+		{"cloud_pools", in.CloudPools, cur.CloudPools, false, &target.CloudPools},
 	} {
 		if len(extra.inVal) > 0 {
 			clean, err := validateJSONPayload(extra.inVal, extra.wantArray)
@@ -429,6 +476,7 @@ func (s *Service) applyDBSnapshot(ctx context.Context, cur, target domain.DBConf
 		{domain.ConfigSectionListen, cur.Listen, target.Listen},
 		{domain.ConfigSectionBuilds, cur.Builds, target.Builds},
 		{domain.ConfigSectionMemory, cur.Memory, target.Memory},
+		{domain.ConfigSectionCloudPools, cur.CloudPools, target.CloudPools},
 	} {
 		if len(sec.val) > 0 {
 			if err := s.store.PutConfigSection(ctx, sec.key, sec.val); err != nil {

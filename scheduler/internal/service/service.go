@@ -346,7 +346,10 @@ type Service struct {
 	imgTasks  map[string]*domain.ImageTask
 	imgSeq    atomic.Uint64
 
-	cfgMu            sync.Mutex
+	cfgMu sync.Mutex
+	// cloudPoolsMu guards cloudPoolsObs, told about every change to cloud_pools.
+	cloudPoolsMu     sync.Mutex
+	cloudPoolsObs    []func(domain.CloudPools)
 	validateDBConfig func(domain.DBConfigSnapshot) error
 	apiKeys          domain.APIKeyStore
 	authPolicy       func() *auth.PolicyEngine

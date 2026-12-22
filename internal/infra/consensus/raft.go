@@ -95,6 +95,12 @@ type CoordinationCommand struct {
 	Cordoned bool            `json:"cordoned,omitempty"`
 	Key      string          `json:"key,omitempty"`
 	Payload  json.RawMessage `json:"payload,omitempty"`
+	// Precondition, for OpSetConfig: the sha256 (hex) of the section body the proposer
+	// read, or ConfigAbsent when it read none. Empty: no precondition. A command whose
+	// precondition no longer holds changes nothing, so two concurrent edits do not
+	// silently overwrite each other. The body hash is used rather than updated_at because
+	// updated_at is each node's own apply time.
+	Precondition string `json:"precondition,omitempty"`
 }
 
 // FSM is the deterministic replicated state machine interface driven by RaftNode.

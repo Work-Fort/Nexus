@@ -668,3 +668,18 @@ scheduler:
   #      artifacts: ["target/release/{package}"]
   #      memory_gib: 24
   #      timeout_min: 90
+
+  # Cloud accounts this node brokers (restart-required; never stored in the database or returned
+  # by the API). Absent: this node brokers nothing. A node with an account refuses to start
+  # unless runner.step_launch is container and the named profile gets its credentials from a
+  # credential helper (credential_process, directly or through a role assumed via source_profile);
+  # static keys, SSO and web-identity profiles are refused. The file must be owned by the daemon's
+  # user, mode 600, and outside every build volume and tool cwd. Pools live in the database:
+  # GET/PUT /v1/config/cloud_pools. A build profile uses one with runtime: cloud:<pool>.
+  #cloud:
+  #  accounts:
+  #    main:
+  #      provider: aws
+  #      region: "<region>"
+  #      credentials_file: /etc/nexus/cloud/main.ini
+  #      profile: default

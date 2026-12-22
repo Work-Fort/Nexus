@@ -148,6 +148,13 @@ func Mount(root *cobra.Command, version string) *CLI {
 			if len(dbOverlaid) > 0 {
 				info = append(info, fmt.Sprintf("loaded DB-backed config sections from SQLite: %s", strings.Join(dbOverlaid, ", ")))
 			}
+			for _, line := range cfg.CloudCheckLines() {
+				if w, ok := strings.CutPrefix(line, "warning: "); ok {
+					warnings = append(warnings, w)
+				} else {
+					info = append(info, line)
+				}
+			}
 			if cfg.NoModelServer() {
 				info = append(info, "no model server: baseline.manage is false and no engine is configured, so this machine takes builds, leases, holds and tiering moves; a job with steps needs a tool of its own")
 			}
