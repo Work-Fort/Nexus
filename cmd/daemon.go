@@ -117,6 +117,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		defer vmRT.close()
 
 		var peerRT http.RoundTripper
+		var policyFn func() *auth.PolicyEngine
 		vmForwarder := newClusterVMForwarder()
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
@@ -151,7 +152,15 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				vmForwarder.SetPool(pool)
 			},
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
+				policyFn = fn
 				vmRT.svc.SetPolicyProvider(fn)
+			},
+			OnRuntimePolicyLoaded: func() {
+				var pe *auth.PolicyEngine
+				if policyFn != nil {
+					pe = policyFn()
+				}
+				warnUnenforcedRestrictedShares(vmRT.hostShares, pe)
 			},
 			OnWebhooksReady: func(emit func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error) {
 				vmRT.svc.SetWebhookEmitter(emit)
@@ -210,6 +219,7 @@ type vmRuntimeHandle struct {
 	firewall      *nftables.HelperEnforcer // nil: no nexus-nft helper
 	monitorCancel context.CancelFunc
 	cleanups      []func()
+	hostShares    []domain.HostShare // as configured
 }
 
 func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
@@ -426,34 +436,11 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		}
 	}
 
-	rawShares, err := config.GetHostShares()
+	hostShares, err := loadHostShares()
 	if err != nil {
-		return nil, fmt.Errorf("load host_shares: %w", err)
+		return nil, err
 	}
-	hostShares := make([]domain.HostShare, 0, len(rawShares))
-	seenShares := make(map[string]bool, len(rawShares))
-	for _, rs := range rawShares {
-		sh := domain.HostShare{
-			Name:          strings.TrimSpace(rs.Name),
-			HostPath:      strings.TrimSpace(rs.HostPath),
-			ContainerPath: strings.TrimSpace(rs.ContainerPath),
-			AutoAttach:    rs.AutoAttach,
-			Writable:      rs.ReadOnly != nil && !*rs.ReadOnly,
-			AllowSubpaths: rs.AllowSubpaths,
-			SubpathsOnly:  rs.SubpathsOnly,
-		}
-		if err := domain.ValidateHostShare(sh); err != nil {
-			return nil, fmt.Errorf("config host_shares: %w", err)
-		}
-		if seenShares[sh.Name] {
-			return nil, fmt.Errorf("config host_shares: duplicate share name %q", sh.Name)
-		}
-		seenShares[sh.Name] = true
-		if _, statErr := os.Stat(sh.HostPath); statErr != nil {
-			log.Warn("host share source path not currently accessible", "share", sh.Name, "host_path", sh.HostPath, "err", statErr)
-		}
-		hostShares = append(hostShares, sh)
-	}
+	h.hostShares = hostShares
 
 	importMax, err := parseImportMaxSize(config.GetString("import-max-size"))
 	if err != nil {
@@ -705,6 +692,8 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 		return err
 	}
 	defer vmRT.close()
+	// Without the scheduler there is no policy, so every caller is exempt.
+	warnUnenforcedRestrictedShares(vmRT.hostShares, nil)
 	svc, health := vmRT.svc, vmRT.health
 
 	mux := http.NewServeMux()
@@ -925,4 +914,61 @@ func secretsRoot(runtimeDir string) (string, error) {
 		return "", fmt.Errorf("XDG_RUNTIME_DIR must be set to an absolute path for secret files (run the daemon in a systemd user session, or set it to a private directory such as /run/user/%d)", os.Getuid())
 	}
 	return filepath.Join(runtimeDir, "nexus", "secrets"), nil
+}
+
+// unenforcedRestrictedShares returns the names of the restricted shares that
+// nothing restricts, because pe is nil or has no nexus rules.
+func unenforcedRestrictedShares(shares []domain.HostShare, pe *auth.PolicyEngine) []string {
+	if pe.HasNexusRules() {
+		return nil
+	}
+	var names []string
+	for _, sh := range shares {
+		if sh.Restricted {
+			names = append(names, sh.Name)
+		}
+	}
+	return names
+}
+
+// warnUnenforcedRestrictedShares logs, at start, the restricted shares that are
+// open to every caller because no policy with nexus rules is in force.
+func warnUnenforcedRestrictedShares(shares []domain.HostShare, pe *auth.PolicyEngine) {
+	if names := unenforcedRestrictedShares(shares, pe); len(names) > 0 {
+		log.Warn("restricted host shares are open to every caller: no policy with nexus rules is in force", "shares", names)
+	}
+}
+
+// loadHostShares reads and checks host_shares from the config.
+func loadHostShares() ([]domain.HostShare, error) {
+	rawShares, err := config.GetHostShares()
+	if err != nil {
+		return nil, fmt.Errorf("load host_shares: %w", err)
+	}
+	hostShares := make([]domain.HostShare, 0, len(rawShares))
+	seenShares := make(map[string]bool, len(rawShares))
+	for _, rs := range rawShares {
+		sh := domain.HostShare{
+			Name:          strings.TrimSpace(rs.Name),
+			HostPath:      strings.TrimSpace(rs.HostPath),
+			ContainerPath: strings.TrimSpace(rs.ContainerPath),
+			AutoAttach:    rs.AutoAttach,
+			Writable:      rs.ReadOnly != nil && !*rs.ReadOnly,
+			AllowSubpaths: rs.AllowSubpaths,
+			SubpathsOnly:  rs.SubpathsOnly,
+			Restricted:    rs.Restricted,
+		}
+		if err := domain.ValidateHostShare(sh); err != nil {
+			return nil, fmt.Errorf("config host_shares: %w", err)
+		}
+		if seenShares[sh.Name] {
+			return nil, fmt.Errorf("config host_shares: duplicate share name %q", sh.Name)
+		}
+		seenShares[sh.Name] = true
+		if _, statErr := os.Stat(sh.HostPath); statErr != nil {
+			log.Warn("host share source path not currently accessible", "share", sh.Name, "host_path", sh.HostPath, "err", statErr)
+		}
+		hostShares = append(hostShares, sh)
+	}
+	return hostShares, nil
 }

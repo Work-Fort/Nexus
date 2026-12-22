@@ -168,6 +168,44 @@ host_shares:
 		}
 	}
 
+	loadVM(t, `
+host_shares:
+  - name: open
+    host_path: /srv/a
+    container_path: /a
+  - name: closed
+    host_path: /srv/b
+    container_path: /b
+    restricted: true
+`)
+	shares, err = GetHostShares()
+	if err != nil || len(shares) != 2 {
+		t.Fatalf("GetHostShares = %+v, %v", shares, err)
+	}
+	if shares[0].Restricted || !shares[1].Restricted {
+		t.Errorf("restricted = %v, %v, want false, true", shares[0].Restricted, shares[1].Restricted)
+	}
+	loadVM(t, `
+host-shares:
+  - name: kebab
+    host-path: /srv/a
+    container-path: /a
+    restricted: true
+`)
+	if shares, err = GetHostShares(); err != nil || len(shares) != 1 || !shares[0].Restricted {
+		t.Errorf("host-shares restricted: %+v, %v", shares, err)
+	}
+	loadVM(t, `
+host_shares:
+  - name: bad
+    host_path: /srv/a
+    container_path: /a
+    restricted: "yes"
+`)
+	if _, err := GetHostShares(); err == nil {
+		t.Fatal("expected error for non-boolean restricted")
+	}
+
 	loadVM(t, "host_shares: invalid-string\n")
 	if _, err := GetHostShares(); err == nil {
 		t.Fatal("expected error for malformed host_shares")

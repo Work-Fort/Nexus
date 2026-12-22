@@ -73,3 +73,31 @@ func TestValidateHostShareSubpathOptions(t *testing.T) {
 		t.Errorf("subpaths_only with auto_attach: %v, want ErrValidation", err)
 	}
 }
+
+func TestValidateHostShareRestricted(t *testing.T) {
+	base := HostShare{Name: "s", HostPath: "/srv/s", ContainerPath: "/run/s"}
+	restricted := base
+	restricted.Restricted = true
+	if err := ValidateHostShare(restricted); err != nil {
+		t.Errorf("restricted: %v", err)
+	}
+	restricted.SubpathsOnly = true
+	if err := ValidateHostShare(restricted); err != nil {
+		t.Errorf("restricted subpaths_only: %v", err)
+	}
+	both := base
+	both.Restricted, both.AutoAttach = true, true
+	if err := ValidateHostShare(both); !errors.Is(err, ErrValidation) {
+		t.Errorf("restricted with auto_attach: %v, want ErrValidation", err)
+	}
+}
+
+func TestSelectKeepsRestricted(t *testing.T) {
+	s := HostShare{Name: "s", HostPath: "/srv/s", ContainerPath: "/run/s", AllowSubpaths: true, Restricted: true}
+	for _, entry := range []string{"s", "s/a"} {
+		got, err := s.Select(entry)
+		if err != nil || !got.Restricted {
+			t.Errorf("Select(%q) = %+v, %v; want restricted", entry, got, err)
+		}
+	}
+}

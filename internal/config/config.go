@@ -389,6 +389,7 @@ type HostShareConfig struct {
 	ReadOnly      *bool
 	AllowSubpaths bool // VMs may attach "<name>/<subpath>"
 	SubpathsOnly  bool // implies AllowSubpaths; the share's root can't be attached
+	Restricted    bool // only callers granted host-share:attach may attach it; not with AutoAttach
 }
 
 // DNSForwardConfig declares a split-DNS domain forwarding rule for CoreDNS.
@@ -588,6 +589,10 @@ func decodeHostShares(key string, raw any) ([]HostShareConfig, error) {
 			return nil, err
 		}
 		if err := assignShareBoolAlias(m, "subpaths_only", "subpaths-only", &sh.SubpathsOnly, key, i); err != nil {
+			return nil, err
+		}
+		// "restricted" is one word, so its snake and kebab spellings are the same.
+		if err := assignShareBoolAlias(m, "restricted", "restricted", &sh.Restricted, key, i); err != nil {
 			return nil, err
 		}
 		out = append(out, sh)
