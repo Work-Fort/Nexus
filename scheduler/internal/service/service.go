@@ -120,6 +120,9 @@ type Config struct {
 	Outputs OutputsConfig
 	// Workers: the lease on a peer's lane and the worker of a job (see lease.go, worker.go).
 	Workers WorkerConfig
+	// CloudRetryBackoff: how long a cloud build that ended with a retryable cloud code
+	// waits before its next attempt (domain.RetryableCloud). 0: 30 s.
+	CloudRetryBackoff time.Duration
 	// Exprs evaluates the CEL expressions of the step gates and start_when. nil: a gate
 	// fails with an error saying so.
 	Exprs domain.Expressions

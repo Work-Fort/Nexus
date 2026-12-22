@@ -71,3 +71,14 @@ func TestClusterLinkLines(t *testing.T) {
 		t.Errorf("status: %q", q)
 	}
 }
+
+// A retried cloud build shows its attempt and how each earlier one ended.
+func TestCloudAttemptsLine(t *testing.T) {
+	j := `{"spec":{"build":{"profile":"cloud-hello","repo":"demo","ref":"main","memory_gib":2}},
+	 "run":{"build":{"cloud_task":"nexus-c-j1-a3","cloud_attempts":[{"task":"nexus-c-j1","code":"cloud_interrupted"},{"task":"nexus-c-j1-a2","code":"cloud_capacity"}]}}}`
+	lines := BuildJobLines([]byte(j))
+	want := "Cloud attempts: 3 (earlier: 1 cloud_interrupted, 2 cloud_capacity), task nexus-c-j1-a3"
+	if len(lines) != 2 || lines[1] != want {
+		t.Errorf("lines = %q, want second %q", lines, want)
+	}
+}

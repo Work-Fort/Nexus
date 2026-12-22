@@ -65,6 +65,36 @@ func IsCloudCode(code string) bool {
 	return false
 }
 
+// RetryableCloud reports whether a cloud build that ended failed with code gets another
+// attempt while its profile's retries remain (design section 10): the provider reclaimed
+// the task, it did not start in time, staging failed, or the task was lost. A failed
+// command, a cancel, or a code that would fail the same way again (cloud_image_pull,
+// cloud_secret, cloud_limits, cloud_credentials*) is not retried.
+func RetryableCloud(code string) bool {
+	switch code {
+	case CodeCloudInterrupted, CodeCloudCapacity, CodeCloudStaging, CodeCloudLost:
+		return true
+	}
+	return false
+}
+
+// CloudAttempt is one ended attempt of a cloud job: its task name and the code it ended with.
+type CloudAttempt struct {
+	Task    string     `json:"task"`
+	Code    string     `json:"code"`
+	Detail  string     `json:"detail,omitempty"`
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+}
+
+// CloudAttemptTask is the task name of attempt n (1-based) of a job whose first attempt's
+// task is base: a new name, and so a new staging prefix, for each attempt after the first.
+func CloudAttemptTask(base string, n int) string {
+	if n <= 1 {
+		return base
+	}
+	return fmt.Sprintf("%s-a%d", base, n)
+}
+
 // ReasonReporter is a StepProcess that can say, once it is done, the machine-readable
 // reason it ended with (a cloud error code or claim_exceeded; "" for a plain exit).
 type ReasonReporter interface {
@@ -173,7 +203,9 @@ type BuildProfile struct {
 	MemoryGiB  int `json:"memory_gib"`
 	TimeoutMin int `json:"timeout_min"`
 	// Retries: how often a cluster head places a build of the profile again after it failed
-	// for its machine's sake (README, "Cluster: a head and members").
+	// for its machine's sake (README, "Cluster: a head and members"). For a cloud profile it
+	// is also how many fresh attempts a node without a head gives a build that ended with a
+	// retryable cloud code (RetryableCloud).
 	Retries int `json:"retries,omitempty"`
 	// Preemptible: a cluster job's drain may pause a running build of the profile and resume
 	// it after the job (the head's cluster.preempt_builds).
@@ -892,6 +924,9 @@ type BuildRun struct {
 	Commit    string `json:"commit,omitempty"`
 	// CloudTask: the provider task name of a cloud job, stored before it is submitted.
 	CloudTask string `json:"cloud_task,omitempty"`
+	// CloudAttempts: the earlier attempts of a cloud job that ended with a retryable cloud
+	// code (RetryableCloud) and were retried; the running or last attempt is not listed.
+	CloudAttempts []CloudAttempt `json:"cloud_attempts,omitempty"`
 	// Artifacts: the files kept, in the job's artifacts directory; ArtifactBytes their sum.
 	Artifacts     []Artifact `json:"artifacts,omitempty"`
 	ArtifactBytes int64      `json:"artifact_bytes,omitempty"`

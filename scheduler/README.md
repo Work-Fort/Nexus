@@ -1639,6 +1639,52 @@ when a restart left a step without a result. With `runner.step_launch: container
 same keys give the container the devices, the claim as its limit and, for `network: none`, a
 network namespace of its own with only loopback up.
 
+### Cloud profiles and `retries`
+
+A profile with `runtime: cloud:<pool>` runs its steps as one task in the pool's provider
+(`docs/byoc-cloud-runtime-design.md`). Its `retries` say how many more attempts a build gets
+when an attempt ends with a cloud code that a fresh attempt can fix:
+
+- `cloud_interrupted`: the provider reclaimed the task (a Spot reclaim, say);
+- `cloud_capacity`: the task was queued past the pool's `max_queue_minutes`, or started after its
+  start deadline;
+- `cloud_staging`: an upload or download of the staged source or outputs failed;
+- `cloud_lost`: the task vanished at the provider, or was not found after a restart.
+
+```yaml
+builds:
+  profiles:
+    cloud-hello:
+      runtime: cloud:burst
+      image: "<registry>/<namespace>/toolchain@sha256:<digest>"
+      repos: {hello: "https://git.example.org/team/hello.git"}
+      refs: ['^main$']
+      steps:
+        - {name: hello, argv: [sh, -c, "echo hello > {artifacts}/hello.txt"]}
+      artifacts: ["hello.txt"]
+      memory_gib: 2
+      timeout_min: 10
+      retries: 2        # up to 3 attempts in all
+```
+
+On a node without a cluster head, the attempt's task is terminated and its staged objects are
+deleted; after a 30 s backoff the steps after the fetch run
+again as a new task named `<first task>-a<n>`, so under a new staging prefix, and the old task can
+never be adopted. A `cloud_staging` failure while the outputs were downloaded does not rerun the
+task: the outputs stay staged and only the download is tried again. The job keeps the attempts it
+retried (`run.build.cloud_attempts`, each with its task and code), and `nexus status` shows them
+(`Cloud attempts: 3 (earlier: 1 cloud_interrupted, 2 cloud_capacity), task ...`). When no
+retries are left, the job fails with the last attempt's code.
+
+A job a cluster head placed is never retried by its member: the member reports the code, and the
+head places the build again as a new member job (with a new task name), counted against the same
+`retries`. So a build is retried in one place only.
+
+Never retried: a cancelled job (a cancel during the backoff ends it cancelled, with no new task),
+a step that exits non-zero, `claim_exceeded`, a timeout, `cloud_image_pull`, `cloud_secret`,
+`cloud_limits`, `cloud_credentials` and `cloud_credentials_ttl`: those would fail the same way
+again.
+
 ### Artifacts
 
 A build's artifacts are in `artifacts/` of its results directory, on the machine that built
@@ -1867,7 +1913,8 @@ members: list it in its own `peers.list` and `cluster.members`, and its own addr
   it with `member_lost`. A build that ended for its machine's sake is placed again, on another
   member when one can take it, up to its profile's `retries` (default 1). Those codes are
   `crash_not_resumable`, `too_many_resumes`, `lease_expired`, `workspace_not_ram`,
-  `workspace_no_room`, `disk_low`, `disk_unavailable`, `build_profile_gone` and `member_lost`. A
+  `workspace_no_room`, `disk_low`, `disk_unavailable`, `build_profile_gone` and `member_lost`, and
+  for a cloud build `cloud_interrupted`, `cloud_capacity`, `cloud_staging` and `cloud_lost`. A
   build that failed for its own sake, such as a failed step or fetch, is not placed again, and
   neither is a model job.
 - **Client.** In `machines.yaml`, `head: true` on one machine sends `nexus add` and
