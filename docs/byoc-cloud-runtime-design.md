@@ -543,9 +543,12 @@ job is deleted. The operator should also set an expiry rule on the bucket
 ### 7.4 The stager and the task layout
 
 `nexus-stager` is a small static binary built from this repository for
-`amd64` and `arm64`, published as an image. The operator mirrors that
-image to a registry the pool can pull and names it, by digest, in the pool
-config.
+`amd64` and `arm64`, published as an image. Every release pushes a
+public multi-arch image to `ghcr.io/work-fort/nexus-stager:<tag>` (and
+`:latest`); the release notes and the release job's summary print its
+manifest digest. The operator names it, by digest, in the pool config, or
+mirrors it first to a registry the pool can pull (`mise run
+build:stager-image` builds the same image locally).
 
 A task has two containers sharing one volume at `/nexus`:
 
