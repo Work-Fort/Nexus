@@ -4,10 +4,12 @@ package auth
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/tailscale/hujson"
 )
@@ -82,6 +84,11 @@ type PolicyEngine struct {
 	nexusRules   []NexusPolicyRule
 	// protectedTags are the tags named by any rule's vm_scope.
 	protectedTags map[string]bool
+	// names are the identities named anywhere in the policy (acl src, nexus
+	// principals, group members), to spot the deprecated bare OIDC subject form.
+	names map[string]bool
+	// warnedBare holds the bare OIDC subjects already warned about.
+	warnedBare sync.Map
 }
 
 // ParsePolicy parses a HuJSON (comments + trailing commas) policy document into a PolicyEngine.
@@ -182,12 +189,28 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		}
 	}
 
+	names := map[string]bool{}
+	for m := range memberGroups {
+		names[m] = true
+	}
+	for _, rule := range rules {
+		for _, src := range rule.Src {
+			names[strings.TrimSpace(src)] = true
+		}
+	}
+	for _, rule := range nexusRules {
+		for _, pr := range rule.Principals {
+			names[strings.TrimSpace(pr)] = true
+		}
+	}
+
 	pe := &PolicyEngine{
 		groups:        groups,
 		memberGroups:  memberGroups,
 		rules:         rules,
 		nexusRules:    nexusRules,
 		protectedTags: protectedTags,
+		names:         names,
 	}
 	if err := pe.checkScopesSparePeers(); err != nil {
 		return nil, err
@@ -477,9 +500,24 @@ func (e *PolicyEngine) expandIdentities(p Principal) map[string]bool {
 			ids[s] = true
 		}
 	}
-	add(p.Subject)
+	oidc := p.IsOIDC()
+	switch {
+	case oidc:
+		// A person is "oidc:<subject>" and never matches a bare agent or peer
+		// name, except by the deprecated bare form for a provider-assigned subject.
+		add(p.Identity())
+		if p.legacyBareSubject() {
+			bare := strings.TrimSpace(p.Subject)
+			add(bare)
+			e.warnBareSubject(bare)
+		}
+	case p.AuthMethod == "mtls" && strings.HasPrefix(strings.TrimSpace(p.Subject), OIDCIdentityPrefix):
+		// A certificate never names a person.
+	default:
+		add(p.Subject)
+	}
 	add(p.Email)
-	if p.PeerID != "" {
+	if p.PeerID != "" && !oidc && !strings.HasPrefix(p.PeerID, OIDCIdentityPrefix) {
 		add(p.PeerID)
 		add("peer:" + p.PeerID)
 	}
@@ -497,6 +535,9 @@ func (e *PolicyEngine) expandIdentities(p Principal) map[string]bool {
 		}
 	}
 	for _, g := range p.Groups {
+		if oidc && reservedTokenGroup(g) {
+			continue
+		}
 		addGroup(g)
 	}
 	for gName, members := range e.groups {
@@ -513,6 +554,18 @@ func (e *PolicyEngine) expandIdentities(p Principal) map[string]bool {
 		}
 	}
 	return ids
+}
+
+// warnBareSubject logs once per subject that the policy names an OIDC person
+// by the bare subject, which is deprecated in favour of "oidc:<subject>".
+func (e *PolicyEngine) warnBareSubject(subject string) {
+	if e == nil || !e.names[subject] {
+		return
+	}
+	if _, seen := e.warnedBare.LoadOrStore(subject, true); seen {
+		return
+	}
+	slog.Warn("policy names an OIDC user by the bare subject, which is deprecated: write it as \""+OIDCIdentityPrefix+"<subject>\"", "subject", subject, "use", OIDCIdentityPrefix+subject)
 }
 
 func matchSrc(patterns []string, identities map[string]bool) bool {

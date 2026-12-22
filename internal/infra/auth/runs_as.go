@@ -20,7 +20,8 @@ func RunsAsExempt(p Principal) bool {
 
 // RunsIn reports whether p is the identity that runs in a VM whose runs_as is
 // runsAs, and so may not stop, change or delete that VM. The comparison is
-// exact.
+// exact. An OIDC person runs in a VM only when runs_as names it as
+// "oidc:<subject>", never by a bare name, which belongs to an agent.
 func RunsIn(p Principal, runsAs string) bool {
-	return runsAs != "" && !RunsAsExempt(p) && p.Subject == runsAs
+	return runsAs != "" && !RunsAsExempt(p) && p.Identity() == runsAs
 }

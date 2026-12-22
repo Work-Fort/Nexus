@@ -4,7 +4,24 @@ package auth
 import (
 	"context"
 	"slices"
+	"strings"
 )
+
+// OIDCIdentityPrefix qualifies a person authenticated by OIDC in the policy, in
+// runs_as and as a resource owner: "oidc:<subject>". It keeps a person apart from
+// an agent or peer that has the same name.
+const OIDCIdentityPrefix = "oidc:"
+
+// SubjectClaimIsAssigned reports whether the OIDC claim names a subject the
+// identity provider assigns ("sub", the default) rather than one a user can choose.
+func SubjectClaimIsAssigned(claim string) bool {
+	claim = strings.TrimSpace(claim)
+	return claim == "" || claim == "sub"
+}
+
+// UserChosenSubjectClaims are common OIDC claims whose value a user can pick or
+// change at many identity providers.
+var UserChosenSubjectClaims = []string{"preferred_username", "name", "email", "nickname", "given_name", "upn", "username"}
 
 type contextKey struct{}
 
@@ -16,6 +33,60 @@ type Principal struct {
 	AuthMethod string         `json:"auth_method"` // "mtls", "oidc", "loopback"
 	PeerID     string         `json:"peer_id,omitempty"`
 	Claims     map[string]any `json:"claims,omitempty"`
+	// SubjectClaim is, for OIDC, the token claim Subject came from. With "sub"
+	// (or empty) Subject is the provider's own ID; with any other claim Subject
+	// is already qualified as "oidc:<value>".
+	SubjectClaim string `json:"subject_claim,omitempty"`
+}
+
+// IsOIDC reports whether p is a person authenticated by an OIDC token.
+func (p Principal) IsOIDC() bool { return p.AuthMethod == "oidc" }
+
+// OIDCSubject is the subject as the token names it, without the "oidc:"
+// prefix. Empty for a principal that is not OIDC.
+func (p Principal) OIDCSubject() string {
+	if !p.IsOIDC() {
+		return ""
+	}
+	if SubjectClaimIsAssigned(p.SubjectClaim) {
+		return strings.TrimSpace(p.Subject)
+	}
+	return strings.TrimPrefix(strings.TrimSpace(p.Subject), OIDCIdentityPrefix)
+}
+
+// Identity is p's name where Nexus compares identities: "oidc:<subject>" for
+// an OIDC person, the subject otherwise (agents and peers by name).
+func (p Principal) Identity() string {
+	if p.IsOIDC() {
+		if s := p.OIDCSubject(); s != "" {
+			return OIDCIdentityPrefix + s
+		}
+		return ""
+	}
+	return strings.TrimSpace(p.Subject)
+}
+
+// legacyBareSubject reports whether the policy still matches p by its bare
+// subject, the form used before OIDC identities were qualified. Only for a
+// subject the identity provider assigns, which a user cannot choose.
+func (p Principal) legacyBareSubject() bool {
+	return p.IsOIDC() && SubjectClaimIsAssigned(p.SubjectClaim) && strings.TrimSpace(p.Subject) != ""
+}
+
+// reservedTokenGroup reports whether a group from a token names an identity
+// that only Nexus itself gives out (peers, loopback, qualified persons). Such a
+// group from an OIDC token is ignored.
+func reservedTokenGroup(g string) bool {
+	g = strings.TrimPrefix(strings.TrimSpace(g), "group:")
+	if g == groupClusterPeers {
+		return true
+	}
+	for _, prefix := range []string{"peer:", "system:", OIDCIdentityPrefix, "agent:", "user:"} {
+		if strings.HasPrefix(g, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsClusterPeer reports whether p authenticated as another node of the cluster: by the

@@ -1085,6 +1085,29 @@ minutes. At the limit `restart_gave_up` is set, a `gave_up` event is sent, and t
 VM stays stopped, also across daemon restarts, until it is started explicitly or
 the limit is set again. Health restarts are not counted.
 
+### Identities in policy rules
+
+A rule names callers by how they authenticate, so a person can never pass for an
+agent or a cluster peer that has the same name:
+
+| Caller | Named in a rule as |
+|--------|--------------------|
+| agent (client certificate with the agent suffix), API key | its name, e.g. `agent-runner` |
+| cluster peer (other client certificate) | its name or `peer:<name>`, and `cluster:peers` |
+| person (OIDC token) | `oidc:<subject>`, its email, or `group:<group>` |
+
+- A person's email counts only when the token's `email_verified` is true.
+- Groups from a token that name identities Nexus gives out itself
+  (`cluster:peers`, `peer:…`, `system:…`, `oidc:…`, `agent:…`, `user:…`) are ignored.
+- `runs_as` names a person only as `oidc:<subject>`.
+- With `auth.oidc.subject_claim` set to anything but `sub`, the subject is
+  `oidc:<value>` everywhere, also as the owner of what the person creates.
+  `nexus config check` warns about claims users can choose (`preferred_username`,
+  `name`, `email`, …): prefer `sub`, which the provider assigns.
+- Deprecated: with the default `sub` claim, a rule may still name a person by the
+  bare subject. The daemon logs a warning naming the `oidc:<subject>` to write
+  instead.
+
 ### Limiting VM permissions
 
 The authorization policy is a HuJSON file. Its `nexus` rules grant capabilities
@@ -1235,7 +1258,8 @@ leave it offline: another identity has to do it. Nexus answers 403.
 | tags, restart policy, stop grace period, health check, `runs_as` itself | take a snapshot, clone, export |
 
 - It applies to every identity, also with `*`, `node:admin` or an `acls` rule,
-  and also without a policy. The authenticated identity is compared, exactly.
+  and also without a policy. The authenticated identity is compared, exactly; a
+  person authenticated by OIDC matches only `oidc:<subject>`, never a bare name.
 - The local host and cluster peers are exempt, as for `vm_scope`, and the host
   that receives a request checks it before forwarding it. The daemon's own
   restarts and the reaper are not affected.

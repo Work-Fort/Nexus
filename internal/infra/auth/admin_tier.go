@@ -79,14 +79,21 @@ func IsBootstrapAdmin(bootstrap []string, p Principal) bool {
 		return false
 	}
 	ids := map[string]bool{}
-	for _, s := range []string{p.Subject, p.Email} {
+	for _, s := range []string{p.Identity(), p.Email} {
 		if s = strings.TrimSpace(s); s != "" {
+			ids[s] = true
+		}
+	}
+	// The bare subject: agents by name, and an OIDC person only for a
+	// provider-assigned subject (deprecated form).
+	if !p.IsOIDC() || p.legacyBareSubject() {
+		if s := strings.TrimSpace(p.Subject); s != "" {
 			ids[s] = true
 		}
 	}
 	for _, g := range p.Groups {
 		g = normIdentity(g)
-		if g != "" {
+		if g != "" && !(p.IsOIDC() && reservedTokenGroup(g)) {
 			ids["group:"+g] = true
 		}
 	}

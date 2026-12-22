@@ -152,6 +152,7 @@ func Mount(root *cobra.Command, version string) *CLI {
 			}
 			warnings := append(cfg.ResourceWarnings(), cfg.PeerWarnings()...)
 			warnings = append(warnings, cfg.MemoryWarnings()...)
+			warnings = append(warnings, cfg.AuthWarnings()...)
 			warnings = append(warnings, buildWarnings(cfg)...)
 			paths := cfg.ResolvedPaths()
 			info := cfg.BothRolesInfo()

@@ -73,13 +73,14 @@ func TestOIDCVerifier_DiscoveryAndJWTValidation(t *testing.T) {
 
 	now := time.Now().UTC()
 	goodTok := sign(map[string]any{
-		"iss":    issuerURL,
-		"aud":    "nexus-api",
-		"sub":    "user-1",
-		"email":  "alice@example.com",
-		"groups": []string{"platform-admins"},
-		"iat":    now.Add(-time.Minute).Unix(),
-		"exp":    now.Add(10 * time.Minute).Unix(),
+		"iss":            issuerURL,
+		"aud":            "nexus-api",
+		"sub":            "user-1",
+		"email":          "alice@example.com",
+		"email_verified": true,
+		"groups":         []string{"platform-admins"},
+		"iat":            now.Add(-time.Minute).Unix(),
+		"exp":            now.Add(10 * time.Minute).Unix(),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/vms", nil)
