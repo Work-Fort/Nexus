@@ -84,7 +84,7 @@ interactive:
   total_cores: 32
   desktop_memory_gib: 32
   desktop_cores: 8
-  away_borrow_memory_gib: 16
+  lend_memory_gib: 16
 caches:
   gocache_dir: /tmp/gocache
   shared_checkout_dir: /tmp/checkouts

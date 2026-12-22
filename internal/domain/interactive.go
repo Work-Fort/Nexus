@@ -10,12 +10,13 @@ import (
 	"github.com/coreos/go-systemd/v22/unit"
 )
 
-// InteractiveMode tracks whether an interactive workstation user is actively present or away.
+// InteractiveMode tracks whether an interactive workstation keeps its full desktop memory reserve
+// or lends part of it to preemptible jobs.
 type InteractiveMode string
 
 const (
-	ModePresent InteractiveMode = "present"
-	ModeAway    InteractiveMode = "away"
+	ModeReserved InteractiveMode = "reserved"
+	ModeLending  InteractiveMode = "lending"
 )
 
 // InteractiveNodeConfig defines fixed desktop resource reservations on an interactive workstation.
@@ -25,7 +26,7 @@ type InteractiveNodeConfig struct {
 	TotalCores          int    `json:"total_cores"`
 	DesktopReserveCores int    `json:"desktop_reserve_cores"`
 	SliceName           string `json:"slice_name,omitempty"`
-	AwayReclaimGiB      int    `json:"away_reclaim_gib,omitempty"`
+	LendMemoryGiB       int    `json:"lend_memory_gib,omitempty"`
 }
 
 // Validate checks interactive node resource boundaries.
@@ -36,8 +37,8 @@ func (c InteractiveNodeConfig) Validate() error {
 	if c.TotalCores <= 0 || c.DesktopReserveCores < 0 || c.DesktopReserveCores >= c.TotalCores {
 		return fmt.Errorf("invalid desktop core reserve (%d of %d cores): %w", c.DesktopReserveCores, c.TotalCores, ErrValidation)
 	}
-	if c.AwayReclaimGiB < 0 || c.AwayReclaimGiB > c.DesktopReserveGiB {
-		return fmt.Errorf("away_reclaim_gib (%d) must be in [0,%d]: %w", c.AwayReclaimGiB, c.DesktopReserveGiB, ErrValidation)
+	if c.LendMemoryGiB < 0 || c.LendMemoryGiB > c.DesktopReserveGiB {
+		return fmt.Errorf("lend_memory_gib (%d) must be in [0,%d]: %w", c.LendMemoryGiB, c.DesktopReserveGiB, ErrValidation)
 	}
 	return nil
 }
@@ -49,8 +50,8 @@ func EffectiveLimits(cfg InteractiveNodeConfig, mode InteractiveMode) (nexusMemG
 	}
 	baseMem := cfg.TotalMemoryGiB - cfg.DesktopReserveGiB
 	baseCores := cfg.TotalCores - cfg.DesktopReserveCores
-	if mode == ModeAway {
-		borrowed := cfg.AwayReclaimGiB
+	if mode == ModeLending {
+		borrowed := cfg.LendMemoryGiB
 		if borrowed == 0 {
 			borrowed = cfg.DesktopReserveGiB / 2
 		}

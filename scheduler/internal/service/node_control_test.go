@@ -95,7 +95,7 @@ func (*mockWorkloadRT) List(context.Context, map[string]string) ([]rootdomain.Wo
 	return nil, nil
 }
 
-func TestNodeControl_TaintsCordonDrainAwayAndConsensus(t *testing.T) {
+func TestNodeControl_TaintsCordonDrainLendAndConsensus(t *testing.T) {
 	tmp := t.TempDir()
 	net := consensus.NewInMemNetwork()
 	fsm := consensus.NewCoordinationFSM()
@@ -118,13 +118,13 @@ func TestNodeControl_TaintsCordonDrainAwayAndConsensus(t *testing.T) {
 		t.Fatalf("StartElection: won=%v err=%v", won, err)
 	}
 
-	awayCtrl := &interactive.AwayController{
+	lendCtrl := &interactive.LendController{
 		Config: rootdomain.InteractiveNodeConfig{
 			TotalMemoryGiB:      128,
 			DesktopReserveGiB:   32,
 			TotalCores:          32,
 			DesktopReserveCores: 8,
-			AwayReclaimGiB:      16,
+			LendMemoryGiB:       16,
 		},
 		CgroupRoot:    filepath.Join(tmp, "cgroup"),
 		DesktopCgroup: "user.slice",
@@ -140,7 +140,7 @@ func TestNodeControl_TaintsCordonDrainAwayAndConsensus(t *testing.T) {
 
 	svc := newTestServicePhase62(t, func(d *Deps) {
 		d.Raft = rn
-		d.Away = awayCtrl
+		d.Lend = lendCtrl
 		d.Router = router
 		d.RDMAGang = gangCoord
 	})
@@ -169,20 +169,20 @@ func TestNodeControl_TaintsCordonDrainAwayAndConsensus(t *testing.T) {
 		t.Fatalf("unexpected DrainPlan: %+v", plan)
 	}
 
-	// 3. GoAway / ComeBack updates status and gossip.
-	awaySt, err := svc.GoAway(ctx)
+	// 3. LendMemory / ReclaimMemory updates status and gossip.
+	lendSt, err := svc.LendMemory(ctx)
 	if err != nil {
-		t.Fatalf("GoAway: %v", err)
+		t.Fatalf("LendMemory: %v", err)
 	}
-	if awaySt.Mode != rootdomain.ModeAway || awaySt.BorrowedPreemptibleGiB != 16 {
-		t.Fatalf("GoAway status unexpected: %+v", awaySt)
+	if lendSt.Mode != rootdomain.ModeLending || lendSt.BorrowedPreemptibleGiB != 16 {
+		t.Fatalf("LendMemory status unexpected: %+v", lendSt)
 	}
-	backSt, err := svc.ComeBack(ctx)
+	reclaimSt, err := svc.ReclaimMemory(ctx)
 	if err != nil {
-		t.Fatalf("ComeBack: %v", err)
+		t.Fatalf("ReclaimMemory: %v", err)
 	}
-	if backSt.Mode != rootdomain.ModePresent || backSt.BorrowedPreemptibleGiB != 0 {
-		t.Fatalf("ComeBack status unexpected: %+v", backSt)
+	if reclaimSt.Mode != rootdomain.ModeReserved || reclaimSt.BorrowedPreemptibleGiB != 0 {
+		t.Fatalf("ReclaimMemory status unexpected: %+v", reclaimSt)
 	}
 
 	// 4. PlanBuildGroup + GetBuildGroup.

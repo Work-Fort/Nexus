@@ -99,20 +99,20 @@ ClusterSnapshot StatusService::fetchSnapshot(std::string_view overrideUrl) {
     return snap;
 }
 
-Outcome StatusService::setAway(std::string_view overrideUrl) { return m_client.setAway(activeUrl(overrideUrl)); }
+Outcome StatusService::setLend(std::string_view overrideUrl) { return m_client.setLend(activeUrl(overrideUrl)); }
 
-Outcome StatusService::setBack(std::string_view overrideUrl) { return m_client.setBack(activeUrl(overrideUrl)); }
+Outcome StatusService::setReclaim(std::string_view overrideUrl) { return m_client.setReclaim(activeUrl(overrideUrl)); }
 
-Result<bool> StatusService::toggleAway(std::string_view overrideUrl) {
+Result<bool> StatusService::toggleLend(std::string_view overrideUrl) {
     const std::string url = activeUrl(overrideUrl);
     const auto snap = m_client.fetchSnapshot(url);
     if (!snap.online)
         return {false, "Nexus daemon unreachable at " + url};
-    if (snap.node.away) {
-        const auto res = m_client.setBack(url);
+    if (snap.node.lending) {
+        const auto res = m_client.setReclaim(url);
         return {false, res.error};
     }
-    const auto res = m_client.setAway(url);
+    const auto res = m_client.setLend(url);
     return {true, res.error};
 }
 

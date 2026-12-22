@@ -54,7 +54,7 @@ function status(parsed) {
     totalVms: Math.max(0, Math.round(num(s.total_vms, 0))),
     claimedGib: Math.max(0, num(s.claimed_gib, 0)),
     usableGib: Math.max(0, num(s.usable_gib, 0)),
-    away: n.away === true,
+    lending: n.lending === true,
     cordoned: n.cordoned === true,
     halted: safeText(q.halted, 64),
     consensusEnabled: c.enabled === true,

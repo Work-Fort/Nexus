@@ -39,8 +39,8 @@ struct QueueSnapshot {
 
 struct NodeGovernance {
     std::string name;
-    bool away = false;
-    std::string awayReason;
+    bool lending = false;
+    int lentGib = 0;
     bool cordoned = false;
     bool draining = false;
     bool ephemeral = false;
@@ -92,7 +92,7 @@ enum class StatusLevel : std::uint8_t {
     Offline,
     Degraded,
     Cordoned,
-    Away,
+    Lending,
     Busy,
     Idle,
 };

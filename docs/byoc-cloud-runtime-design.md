@@ -1498,7 +1498,7 @@ Jobs:
 | Retry (`retry_of`, profile `retries`) | A retry is a new job with a new ID, so a new task name and a new staging prefix. A lost cloud step is never rerun inside the same job (7.6). |
 | Resume after a daemon restart (`Attach`) | Section 7.6. |
 | Pause and resume of a job | Refused (section 10). |
-| Preemption and away mode | Cloud jobs hold no local resources and are never preempted locally. `preemptible` is refused on a cloud profile. |
+| Preemption and memory lending | Cloud jobs hold no local resources and are never preempted locally. `preemptible` is refused on a cloud profile. |
 | Cancel and timeout | Terminate at the provider; verify terminal; clean staging. |
 | Artifact collection, serving and sweep | Unchanged code on the unpacked outputs. |
 | Job deletion and history retention | Also deletes the staged prefix if it still exists. The `cloud_usage` row is kept. |

@@ -22,14 +22,14 @@ type NodeCapacity struct {
 	ReservedSystemGiB  int                 `json:"reserved_system_gib,omitempty"`
 	UsedOrdinaryGiB    int                 `json:"used_ordinary_gib,omitempty"`
 	UsedPreemptibleGiB int                 `json:"used_preemptible_gib,omitempty"`
-	BorrowedAwayGiB    int                 `json:"borrowed_away_gib,omitempty"`
+	LentGiB            int                 `json:"lent_gib,omitempty"`
 	ReservedForJob     string              `json:"reserved_for_job,omitempty"`
 	ExclusiveJob       string              `json:"exclusive_job,omitempty"`
 	RunningJobs        []RunningAssignment `json:"running_jobs,omitempty"`
 	Schedule           NodeScheduleState   `json:"schedule"`
 }
 
-// BaseUsableGiB returns the unified node capacity available before any away-mode borrowing.
+// BaseUsableGiB returns the unified node capacity available before any memory lent by an interactive node.
 func (n NodeCapacity) BaseUsableGiB() int {
 	return max(n.CapacityGiB-n.ReservedSystemGiB, 0)
 }
@@ -89,7 +89,7 @@ type scoredNode struct {
 }
 
 // PlanScheduling places jobs across a single unified memory pool per node without preempting
-// ordinary jobs, allows preemptible backfill on reserved or away-mode nodes, and reserves nodes
+// ordinary jobs, allows preemptible backfill on reserved nodes or memory lent by interactive nodes, and reserves nodes
 // for draining multi-node or exclusive jobs.
 func PlanScheduling(now time.Time, agedAfter time.Duration, nodes []NodeCapacity, req ScheduleRequest) ScheduleDecision {
 	_ = EffectivePriority(req, now, agedAfter)
@@ -112,7 +112,7 @@ func PlanScheduling(now time.Time, agedAfter time.Duration, nodes []NodeCapacity
 
 		base := n.BaseUsableGiB()
 		if req.MemoryGiB <= 0 || base < req.MemoryGiB {
-			if !req.Preemptible || base+n.BorrowedAwayGiB < req.MemoryGiB {
+			if !req.Preemptible || base+n.LentGiB < req.MemoryGiB {
 				continue
 			}
 		}
@@ -125,7 +125,7 @@ func PlanScheduling(now time.Time, agedAfter time.Duration, nodes []NodeCapacity
 		}
 
 		freeOrdinary := base - n.UsedOrdinaryGiB
-		freePreempt := base + n.BorrowedAwayGiB - (n.UsedOrdinaryGiB + n.UsedPreemptibleGiB)
+		freePreempt := base + n.LentGiB - (n.UsedOrdinaryGiB + n.UsedPreemptibleGiB)
 
 		sn := scoredNode{
 			node:            n,
@@ -159,7 +159,7 @@ func PlanScheduling(now time.Time, agedAfter time.Duration, nodes []NodeCapacity
 		}
 
 		// Ordinary (non-preemptible) job: must fit strictly inside BaseUsableGiB without
-		// borrowed away capacity, and may reclaim space from preemptible backfill (never ordinary).
+		// memory lent by an interactive node, and may reclaim space from preemptible backfill (never ordinary).
 		if freeOrdinary >= req.MemoryGiB {
 			sn.readyNow = true
 			totalFree := base - (n.UsedOrdinaryGiB + n.UsedPreemptibleGiB)

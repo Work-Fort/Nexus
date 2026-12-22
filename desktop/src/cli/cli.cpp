@@ -57,7 +57,8 @@ void printUsage() {
               "Commands:\n"
               "  open [--url URL]             Open the Nexus desktop window\n"
               "  status [--json] [--url URL]  Show live Nexus node, workload, NFS, and VM status\n"
-              "  away | back | toggle-away    Control workstation reclamation on Nexus\n"
+              "  lend | reclaim | toggle-lend Lend desktop memory to preemptible jobs, or reclaim it\n"
+              "                               (cancels those jobs); cordon keeps jobs off\n"
               "  cordon | uncordon | drain    Control scheduling and node drain on Nexus\n"
               "  endpoints [list|add|use|rm]  Manage saved Nexus daemon URLs\n"
               "  bar install|remove           Install or remove the Omarchy shell bar widget\n";
@@ -182,22 +183,23 @@ int runBar(const QStringList &rest) {
 
 int runGovernance(const ParsedArgs &parsed, StatusService &service) {
     const std::string url = toStd(parsed.overrideUrl);
-    if (parsed.command == "away")
-        return printOutcome(service.setAway(url), "Away mode enabled");
-    if (parsed.command == "back")
-        return printOutcome(service.setBack(url), "Workstation mode restored");
+    if (parsed.command == "lend")
+        return printOutcome(service.setLend(url), "Lending desktop memory to preemptible jobs");
+    if (parsed.command == "reclaim")
+        return printOutcome(service.setReclaim(url), "Desktop memory reclaimed; preemptible jobs on it cancelled");
     if (parsed.command == "cordon")
         return printOutcome(service.setCordon(true, url), "Node cordoned");
     if (parsed.command == "uncordon")
         return printOutcome(service.setCordon(false, url), "Node uncordoned");
     if (parsed.command == "drain")
         return printOutcome(service.drain(url), "Node drain initiated");
-    const auto toggled = service.toggleAway(url);
+    const auto toggled = service.toggleLend(url);
     if (!toggled.ok()) {
         writeErr(toQ(toggled.error));
         return 1;
     }
-    writeOut(toggled.value ? "Away mode enabled" : "Workstation mode restored");
+    writeOut(toggled.value ? "Lending desktop memory to preemptible jobs"
+                           : "Desktop memory reclaimed; preemptible jobs on it cancelled");
     return 0;
 }
 
@@ -208,8 +210,8 @@ bool Cli::handles(const QStringList &args) {
         return false;
     const QString &first = args.first();
     return first == "-h" || first == "--help" || first == "-v" || first == "--version" || first == "status"
-           || first == "away" || first == "back" || first == "toggle-away" || first == "cordon" || first == "uncordon"
-           || first == "drain" || first == "endpoints" || first == "bar";
+           || first == "lend" || first == "reclaim" || first == "toggle-lend" || first == "cordon"
+           || first == "uncordon" || first == "drain" || first == "endpoints" || first == "bar";
 }
 
 int Cli::run(const QStringList &args, StatusService &service) {
@@ -237,7 +239,7 @@ int Cli::run(const QStringList &args, StatusService &service) {
         return runEndpoints(parsed.rest, service);
     if (parsed.command == "bar")
         return runBar(parsed.rest);
-    if (parsed.command == "away" || parsed.command == "back" || parsed.command == "toggle-away"
+    if (parsed.command == "lend" || parsed.command == "reclaim" || parsed.command == "toggle-lend"
         || parsed.command == "cordon" || parsed.command == "uncordon" || parsed.command == "drain") {
         return runGovernance(parsed, service);
     }

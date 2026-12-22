@@ -56,8 +56,8 @@ StatusLevel classifySnapshot(const ClusterSnapshot &snapshot, bool nfsHealthy) {
         return StatusLevel::Degraded;
     if (snapshot.node.cordoned)
         return StatusLevel::Cordoned;
-    if (snapshot.node.away)
-        return StatusLevel::Away;
+    if (snapshot.node.lending)
+        return StatusLevel::Lending;
     if (snapshot.queue.runningJobs > 0 || countActiveVms(snapshot) > 0)
         return StatusLevel::Busy;
     return StatusLevel::Idle;
@@ -128,8 +128,8 @@ const char *statusLevelName(StatusLevel level) {
         return "degraded";
     case StatusLevel::Cordoned:
         return "cordoned";
-    case StatusLevel::Away:
-        return "away";
+    case StatusLevel::Lending:
+        return "lending";
     case StatusLevel::Busy:
         return "busy";
     case StatusLevel::Idle:

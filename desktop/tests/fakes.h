@@ -23,19 +23,19 @@ class FakeClientPort final : public NexusClientPort {
         return copy;
     }
 
-    Outcome setAway(const std::string &endpointUrl) override {
+    Outcome setLend(const std::string &endpointUrl) override {
         lastEndpoint = endpointUrl;
-        calls.push_back("away:" + endpointUrl);
+        calls.push_back("lend:" + endpointUrl);
         if (nextOutcome.ok())
-            nextSnapshot.node.away = true;
+            nextSnapshot.node.lending = true;
         return nextOutcome;
     }
 
-    Outcome setBack(const std::string &endpointUrl) override {
+    Outcome setReclaim(const std::string &endpointUrl) override {
         lastEndpoint = endpointUrl;
-        calls.push_back("back:" + endpointUrl);
+        calls.push_back("reclaim:" + endpointUrl);
         if (nextOutcome.ok())
-            nextSnapshot.node.away = false;
+            nextSnapshot.node.lending = false;
         return nextOutcome;
     }
 

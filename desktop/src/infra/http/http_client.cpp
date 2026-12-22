@@ -92,9 +92,9 @@ void parseNodeStatusJson(const QByteArray &raw, ClusterSnapshot &snap) {
         const QJsonObject t = tVal.toObject();
         snap.node.taints.push_back(toStd(t.value("key").toString() + ":" + t.value("effect").toString()));
     }
-    const QJsonObject awayObj = obj.value("away").toObject();
-    snap.node.away = awayObj.value("away").toBool();
-    snap.node.awayReason = toStd(awayObj.value("reason").toString());
+    const QJsonObject lendObj = obj.value("lend").toObject();
+    snap.node.lending = lendObj.value("mode").toString() == QLatin1String("lending");
+    snap.node.lentGib = lendObj.value("borrowed_preemptible_gib").toInt();
     if (obj.value("consensus").isObject())
         parseConsensusJson(obj.value("consensus").toObject(), snap.consensus);
     const QJsonArray ports = obj.value("rdma_ports").toArray();
@@ -196,12 +196,12 @@ ClusterSnapshot HttpClient::fetchSnapshot(const std::string &endpointUrl) {
     return snap;
 }
 
-Outcome HttpClient::setAway(const std::string &endpointUrl) {
-    return postControl(endpointUrl, "/v1/node/away", {}, m_timeoutMs);
+Outcome HttpClient::setLend(const std::string &endpointUrl) {
+    return postControl(endpointUrl, "/v1/node/lend", {}, m_timeoutMs);
 }
 
-Outcome HttpClient::setBack(const std::string &endpointUrl) {
-    return postControl(endpointUrl, "/v1/node/back", {}, m_timeoutMs);
+Outcome HttpClient::setReclaim(const std::string &endpointUrl) {
+    return postControl(endpointUrl, "/v1/node/reclaim", {}, m_timeoutMs);
 }
 
 Outcome HttpClient::setCordon(const std::string &endpointUrl, bool cordoned) {

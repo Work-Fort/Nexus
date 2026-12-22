@@ -256,8 +256,8 @@ USB4 RDMA:
 **Completed 2026-12-10:**
 - Embedded Raft coordination core (`internal/infra/consensus/raft.go`) with voter, witness, and non-voter/ephemeral roles, deterministic coordination FSM (`enqueue_job`, `assign_job`, `complete_job`, `set_taints`, `set_cordon`), HTTP RPCs + partition-injectable test transport, LWW-Map + G-Counter CRDT gossip store (`gossip.go`), floating VIP + GARP failover (`vip.go`), and standalone `nexus-witness` binary + systemd service (`cmd/nexus-witness`).
 - Kubernetes-style `NoSchedule`, `PreferNoSchedule`, `NoExecute`, `ephemeral` taints, toleration parser, cordon/drain planner, and ephemeral governance exclusions (`scheduler/internal/domain/taints.go`).
-- Single unified memory capacity scheduler (`scheduler/internal/domain/scheduling_policy.go`) enforcing no preemption of ordinary jobs, multi-node/exclusive reservations with draining, anti-starvation priority ageing, and `preemptible` backfill on away-mode or reserved nodes.
-- Interactive workstation resource reservation (`nexus.slice` swap=0 caps, `systemd-oomd` kill ordering), away-mode `memory.reclaim` controller (`internal/domain/interactive.go`, `internal/infra/interactive`), and incremental `btrfs send/receive` drive replicator rejecting ephemeral primary/target holders (`internal/domain/replication.go`, `internal/infra/storage/replication.go`).
+- Single unified memory capacity scheduler (`scheduler/internal/domain/scheduling_policy.go`) enforcing no preemption of ordinary jobs, multi-node/exclusive reservations with draining, anti-starvation priority ageing, and `preemptible` backfill on memory-lending or reserved nodes.
+- Interactive workstation resource reservation (`nexus.slice` swap=0 caps, `systemd-oomd` kill ordering), memory-lending `memory.reclaim` controller (`internal/domain/interactive.go`, `internal/infra/interactive`), and incremental `btrfs send/receive` drive replicator rejecting ephemeral primary/target holders (`internal/domain/replication.go`, `internal/infra/storage/replication.go`).
 
 - **Elected head & consensus:** replace the fixed head with leader elections
   using embedded Raft for the small coordination core (leader, job queue,
@@ -278,12 +278,12 @@ USB4 RDMA:
   deferred). Big multi-node jobs reserve their nodes, drain them, and start
   (with anti-starvation ageing); smaller jobs fill remaining capacity beside
   models. Benchmarks stay machine-exclusive. Jobs may opt into `preemptible` to
-  use borrowed capacity (away mode or backfill into reserved nodes) and get
+  use borrowed capacity (lent desktop memory or backfill into reserved nodes) and get
   requeued when reclaimed.
-- **Interactive nodes & away mode:** interactive workstations reserve a fixed
+- **Interactive nodes & memory lending:** interactive workstations reserve a fixed
   desktop share (e.g. memory and cores) while Nexus workloads run in
   `nexus.slice` capped at the remainder and ordered first for `systemd-oomd`.
-  An away hook (`nexus node away` / `nexus node back`) uses cgroup
+  A lending hook (`nexus node lend` / `nexus node reclaim`) uses cgroup
   `memory.reclaim` to lend idle desktop memory exclusively to `preemptible`
   jobs.
 - **Replicated storage & service infrastructure:** native replicated `btrfs`
@@ -306,8 +306,8 @@ USB4 RDMA:
 
 **Completed 2026-12-10:**
 - Added opt-in backwards-compatible Phase 6.2 configuration blocks (`runner.step_launch: container`, `cluster.consensus` + `vip`, `cluster.taints`, `cluster.ephemeral`, `interactive`, `caches`, `rdma`) and validation in `scheduler/internal/config/`.
-- Added `NodeControl` + `RouterGangRankLauncher` in `scheduler/internal/service/` exposing node status/taints/cordon/drain, `GoAway`/`ComeBack` workstation reclamation, consensus status, scheduling preview, RDMA port probing and gang start/teardown, build-group expansion/tracking, and OCI artifact push/pull.
-- Wired `RuntimeRouter` (`podman` + optional `containerd`), `steprun.ContainerRunner`, `ObservationalStore`, `RaftNode` + background tick loop + `VIPManager`, `AwayController`, `rdma.Monitor` + `RDMAGangCoordinator`, `GoCacheServer`, `SharedCheckoutManager`, and `OCIArtifactClient` into `scheduler/cmd/daemon/daemon.go`, mounted live cluster endpoints (`/v1/node/*`, `/v1/cluster/consensus`, `/v1/cluster/schedule-preview`, `/v1/rdma/*`, `/v1/build-groups/*`, `/v1/artifacts/oci/*`, `/v1/raft/msg`, `/v1/gossip/*`, `/v1/cache/*`) in `scheduler/internal/infra/httpapi/cluster_control.go`, and added `nexus node status|away|back|taint|cordon|uncordon|drain` CLI commands.
+- Added `NodeControl` + `RouterGangRankLauncher` in `scheduler/internal/service/` exposing node status/taints/cordon/drain, `LendMemory`/`ReclaimMemory` desktop memory lending, consensus status, scheduling preview, RDMA port probing and gang start/teardown, build-group expansion/tracking, and OCI artifact push/pull.
+- Wired `RuntimeRouter` (`podman` + optional `containerd`), `steprun.ContainerRunner`, `ObservationalStore`, `RaftNode` + background tick loop + `VIPManager`, `LendController`, `rdma.Monitor` + `RDMAGangCoordinator`, `GoCacheServer`, `SharedCheckoutManager`, and `OCIArtifactClient` into `scheduler/cmd/daemon/daemon.go`, mounted live cluster endpoints (`/v1/node/*`, `/v1/cluster/consensus`, `/v1/cluster/schedule-preview`, `/v1/rdma/*`, `/v1/build-groups/*`, `/v1/artifacts/oci/*`, `/v1/raft/msg`, `/v1/gossip/*`, `/v1/cache/*`) in `scheduler/internal/infra/httpapi/cluster_control.go`, and added `nexus node status|lend|reclaim|taint|cordon|uncordon|drain` CLI commands.
 
 ## Phase 6.3: Live Storage, Replication, and NFSv4 Shared Mounts (RDMA & IP) (done)
 
@@ -322,7 +322,7 @@ USB4 RDMA:
 - Replaced `github.com/spf13/viper` with `github.com/knadh/koanf/v2` across `internal/config`, root CLI commands, and `cmd/nexusctl`, removing `spf13/viper` from `go.mod` and retiring standalone port `9600` (`DefaultListenAddr = "127.0.0.1:8377"`).
 - Consolidated VM CLI subcommands (`vm`, `console`, `drive`, `device`, `template`, `network`, `mcp-bridge`) into `internal/cli/vmcli` mounted directly on the root `nexus` CLI while preserving `nexusctl` wrappers.
 - Unified HTTP API and MCP server onto port `8377` (`RegisterVMRoutes`, `RegisterTools`, `NewHandlerWithExtras`, `DaemonOptions` / `RunDaemonWithOptions`), preserving both Postgres and SQLite stores with no added authentication layer.
-- Upgraded `scheduler/web` to `@voidable/theme@0.13.1` and `@voidable/ui@0.13.1` (keeping `@voidable/ui-solid@0.1.4` and `solid-js@1.9.19`), added the live `#/cluster` ("Cluster & VMs") view with `Away`/`Back` & `Cordon`/`Uncordon` toggles, NFSv4 transport table, and microVM status table, and verified light/dark desktop (`1440x900`) and mobile (`390x844`) layouts in Playwright.
+- Upgraded `scheduler/web` to `@voidable/theme@0.13.1` and `@voidable/ui@0.13.1` (keeping `@voidable/ui-solid@0.1.4` and `solid-js@1.9.19`), added the live `#/cluster` ("Cluster & VMs") view with `Lend memory`/`Reclaim memory` & `Cordon`/`Uncordon` toggles, NFSv4 transport table, and microVM status table, and verified light/dark desktop (`1440x900`) and mobile (`390x844`) layouts in Playwright.
 
 ## Phase 7.5: Exploratory Infrastructure (Ahead of Phase 8) (done)
 
@@ -333,7 +333,7 @@ USB4 RDMA:
 ## Phase 8 (Last): Desktop integration (done)
 
 **Completed 2026-12-10:**
-- Added standalone C++17 / Qt 6 Quick client (`desktop/nexus-desktop.pro`) modeled on Allot & PiHub: hexagonal pure C++17 static core (`-fno-exceptions -fno-rtti`, `NEXUS_EXPECT`), `QNetworkAccessManager` adapter for local/LAN/VPN port `8377` endpoints, atomic `QSaveFile` endpoint profiles, live Omarchy theme & i18n, keyboard-first UI, and headless CLI (`status --json`, `away`, `back`, `toggle-away`, `cordon`, `uncordon`, `drain`, `endpoints`, `bar install`).
+- Added standalone C++17 / Qt 6 Quick client (`desktop/nexus-desktop.pro`) modeled on Allot & PiHub: hexagonal pure C++17 static core (`-fno-exceptions -fno-rtti`, `NEXUS_EXPECT`), `QNetworkAccessManager` adapter for local/LAN/VPN port `8377` endpoints, atomic `QSaveFile` endpoint profiles, live Omarchy theme & i18n, keyboard-first UI, and headless CLI (`status --json`, `lend`, `reclaim`, `toggle-lend`, `cordon`, `uncordon`, `drain`, `endpoints`, `bar install`).
 - Added Omarchy Quickshell bar plugin (`desktop/omarchy-plugin/manifest.json`), offscreen Qt Quick + unit tests, `mise run desktop:ci`, AUR recipe `nexus-virt-desktop-ui` (`desktop/aur/PKGBUILD`), and dual-tag `mathieudutour/github-tag-action@v7` workflows (`v*` and `desktop-v*`).
 
 ## The Earlier Nexus Roadmap

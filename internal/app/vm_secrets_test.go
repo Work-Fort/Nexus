@@ -278,15 +278,32 @@ func TestSecretFiles_CrashRestart(t *testing.T) {
 			if tc.wantMissing && vm.Labels()[domain.SecretsLabel] != domain.SecretsLabelMissing {
 				t.Fatalf("labels = %v", vm.Labels())
 			}
+			// The crash monitor publishes the event just after the runtime
+			// counts the start, so wait for it when one is expected.
 			var missingEvent *app.VMEvent
-			for drained := false; !drained; {
+			var deadline <-chan time.Time
+			if tc.wantMissing {
+				deadline = time.After(5 * time.Second)
+			}
+			for done := false; !done && missingEvent == nil; {
+				if deadline == nil {
+					select {
+					case ev := <-events:
+						if ev.Type == app.VMEventSecretsMissing {
+							missingEvent = &ev
+						}
+					default:
+						done = true
+					}
+					continue
+				}
 				select {
 				case ev := <-events:
 					if ev.Type == app.VMEventSecretsMissing {
 						missingEvent = &ev
 					}
-				default:
-					drained = true
+				case <-deadline:
+					done = true
 				}
 			}
 			if (missingEvent != nil) != tc.wantMissing {

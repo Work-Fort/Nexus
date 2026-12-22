@@ -41,7 +41,7 @@ type ConsensusStatusSnapshot struct {
 type NodeStatusSnapshot struct {
 	Name            string                        `json:"name"`
 	Schedule        domain.NodeScheduleState      `json:"schedule"`
-	Away            *interactive.AwayStatus       `json:"away,omitempty"`
+	Lend            *interactive.LendStatus       `json:"lend,omitempty"`
 	Consensus       ConsensusStatusSnapshot       `json:"consensus"`
 	Link            *transport.LinkStatus         `json:"link,omitempty"`
 	RecentEvictions []rootdomain.MigratedWorkload `json:"recent_evictions,omitempty"`
@@ -95,12 +95,12 @@ type NodeControl struct {
 	// cloudBroker: the initial taints carry the cloud-broker taint (the node
 	// has a cloud account); SetNodeTaints always keeps it.
 	cloudBroker bool
-	awayStatus  *interactive.AwayStatus
+	lendStatus  *interactive.LendStatus
 	agedAfter   time.Duration
 	raft        *consensus.RaftNode
 	gossip      *consensus.ObservationalStore
 	vip         *consensus.VIPManager
-	away        *interactive.AwayController
+	lend        *interactive.LendController
 	router      *rootdomain.RuntimeRouter
 	rdmaMon     rootdomain.RDMAMonitor
 	rdmaGang    *RDMAGangCoordinator
@@ -161,7 +161,7 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		raft:               d.Raft,
 		gossip:             gossip,
 		vip:                d.VIP,
-		away:               d.Away,
+		lend:               d.Lend,
 		router:             d.Router,
 		rdmaMon:            d.RDMAMon,
 		rdmaGang:           d.RDMAGang,
@@ -247,15 +247,15 @@ func (n *NodeControl) scheduleStateLocked() domain.NodeScheduleState {
 	}
 }
 
-// NodeStatus returns a live snapshot of node governance, consensus, away mode, RDMA, and gossip.
+// NodeStatus returns a live snapshot of node governance, consensus, memory lending, RDMA, and gossip.
 func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	sched := nc.scheduleStateLocked()
-	var awayCopy *interactive.AwayStatus
-	if nc.awayStatus != nil {
-		cp := *nc.awayStatus
-		awayCopy = &cp
+	var lendCopy *interactive.LendStatus
+	if nc.lendStatus != nil {
+		cp := *nc.lendStatus
+		lendCopy = &cp
 	}
 	gangIDs := make([]string, 0, len(nc.activeGangs))
 	for id := range nc.activeGangs {
@@ -315,7 +315,7 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	return NodeStatusSnapshot{
 		Name:             name,
 		Schedule:         sched,
-		Away:             awayCopy,
+		Lend:             lendCopy,
 		Consensus:        cons,
 		Link:             linkStatus,
 		RecentEvictions:  recentEvicts,
@@ -475,8 +475,8 @@ func (s *Service) isPreemptibleJob(j *domain.Job) bool {
 	return false
 }
 
-// ReclaimPreemptibleJobs cancels running preemptible jobs (used by AwayController.ComeBack
-// when desktop memory is reclaimed from borrowed away-mode capacity).
+// ReclaimPreemptibleJobs cancels running preemptible jobs (used by LendController.ReclaimMemory
+// when the desktop reserve is reclaimed from memory lent to preemptible jobs).
 func (s *Service) ReclaimPreemptibleJobs(ctx context.Context) ([]string, error) {
 	if s.store == nil {
 		return nil, nil
@@ -498,39 +498,40 @@ func (s *Service) ReclaimPreemptibleJobs(ctx context.Context) ([]string, error) 
 	return evicted, nil
 }
 
-// GoAway switches the interactive workstation to away mode, reclaiming desktop memory for
-// preemptible backfill jobs.
-func (s *Service) GoAway(ctx context.Context) (interactive.AwayStatus, error) {
+// LendMemory lends part of the interactive workstation's desktop memory reserve to preemptible
+// jobs. It does not change whether the node takes ordinary jobs (see Cordon).
+func (s *Service) LendMemory(ctx context.Context) (interactive.LendStatus, error) {
 	nc := s.nodeCtrl
-	if nc.away == nil {
-		return interactive.AwayStatus{}, fmt.Errorf("interactive away mode is not enabled: %w", rootdomain.ErrValidation)
+	if nc.lend == nil {
+		return interactive.LendStatus{}, fmt.Errorf("memory lending is not enabled (set interactive.enabled): %w", rootdomain.ErrValidation)
 	}
-	st, err := nc.away.GoAway(ctx)
+	st, err := nc.lend.LendMemory(ctx)
 	if err != nil {
-		return interactive.AwayStatus{}, err
+		return interactive.LendStatus{}, err
 	}
 	now := time.Now().UTC().UnixMilli()
 	nc.mu.Lock()
-	nc.awayStatus = &st
+	nc.lendStatus = &st
 	nc.mu.Unlock()
 	_ = nc.gossip.Set("node."+nc.nodeName+".mode", string(st.Mode), now, nc.nodeName)
 	_ = nc.gossip.Set("node."+nc.nodeName+".borrowed_gib", st.BorrowedPreemptibleGiB, now, nc.nodeName)
 	return st, nil
 }
 
-// ComeBack restores the interactive workstation reserve and evicts borrowed preemptible jobs.
-func (s *Service) ComeBack(ctx context.Context) (interactive.AwayStatus, error) {
+// ReclaimMemory cancels the preemptible jobs using lent memory and restores the workstation's
+// desktop memory reserve.
+func (s *Service) ReclaimMemory(ctx context.Context) (interactive.LendStatus, error) {
 	nc := s.nodeCtrl
-	if nc.away == nil {
-		return interactive.AwayStatus{}, fmt.Errorf("interactive away mode is not enabled: %w", rootdomain.ErrValidation)
+	if nc.lend == nil {
+		return interactive.LendStatus{}, fmt.Errorf("memory lending is not enabled (set interactive.enabled): %w", rootdomain.ErrValidation)
 	}
-	st, err := nc.away.ComeBack(ctx)
+	st, err := nc.lend.ReclaimMemory(ctx)
 	if err != nil {
-		return interactive.AwayStatus{}, err
+		return interactive.LendStatus{}, err
 	}
 	now := time.Now().UTC().UnixMilli()
 	nc.mu.Lock()
-	nc.awayStatus = &st
+	nc.lendStatus = &st
 	nc.mu.Unlock()
 	_ = nc.gossip.Set("node."+nc.nodeName+".mode", string(st.Mode), now, nc.nodeName)
 	_ = nc.gossip.Set("node."+nc.nodeName+".borrowed_gib", 0, now, nc.nodeName)
