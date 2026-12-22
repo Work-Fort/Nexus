@@ -132,3 +132,72 @@ func TestCloudBuildUnbrokeredPoolWaits(t *testing.T) {
 		t.Errorf("a cloud step fell through to the local runner")
 	}
 }
+
+// A cloud job waiting for its pool does not hold up a local build queued behind it: cloud
+// jobs are a lane of their own (design 7.7).
+func TestCloudJobDoesNotBlockLocalBuild(t *testing.T) {
+	be := newBuildEnv(t, 4)
+	cloud := *be.prof
+	cloud.Name = "cloudapp"
+	cloud.Wrapper = nil
+	cloud.Image = "registry.example/app@sha256:" + strings.Repeat("a", 64)
+	cloud.Runtime = "cloud:other"
+	be.env.cfg.Policy.Builds.Profiles["cloudapp"] = &cloud
+	be.build()
+	be.submit(strings.Replace(be.buildDoc("c5", be.commits[1]), `"profile":"app"`, `"profile":"cloudapp"`, 1))
+	be.submit(be.buildDoc("l5", be.commits[1]))
+	be.run(func() bool {
+		j := be.job("l5")
+		return j.State == domain.JobDone || j.State == domain.JobFailed
+	}, nil)
+	eq(t, "local build", be.job("l5").State.String(), domain.JobDone.String())
+	if j := be.job("c5"); j.State != domain.JobPending {
+		t.Fatalf("cloud job state = %v, want pending", j.State)
+	}
+}
+
+// A cloud task still queued past max_queue_minutes is terminated: the job fails with
+// cloud_capacity and its staged objects are deleted (design 7.10 guard 4, section 10).
+func TestCloudBuildQueuedTooLongFailsWithCapacity(t *testing.T) {
+	be, rt, st, rr := cloudBuildEnv(t)
+	rr.MaxQueue = 30 * time.Millisecond
+	task := steprun.CloudTaskName(rr.ClusterID, "c6")
+	be.submit(be.buildDoc("c6", be.commits[1]))
+	be.run(be.is("c6", domain.JobFailed), nil)
+	j := be.job("c6")
+	eq(t, "error", j.Error, domain.CodeCloudCapacity)
+	if n := len(rt.Submissions()); n != 1 {
+		t.Fatalf("submissions = %d, want 1", n)
+	}
+	for _, tk := range rt.Tasks() {
+		if tk.Exit == nil {
+			t.Errorf("task %+v was not terminated", tk.Spec.ID)
+		}
+	}
+	for _, k := range st.Keys() {
+		if strings.HasPrefix(k, rr.JobPrefix(task)) {
+			t.Errorf("staged object %q was not deleted", k)
+		}
+	}
+}
+
+// A staging failure at submit ends the job with cloud_staging, read from the typed reason.
+func TestCloudBuildStagingFailure(t *testing.T) {
+	be, rt, st, _ := cloudBuildEnv(t)
+	st.FailNext(cloudfake.OpUpload, context.DeadlineExceeded)
+	be.submit(be.buildDoc("c7", be.commits[1]))
+	be.run(be.is("c7", domain.JobFailed), nil)
+	eq(t, "error", be.job("c7").Error, domain.CodeCloudStaging)
+	if n := len(rt.Submissions()); n != 0 {
+		t.Fatalf("submissions = %d, want 0", n)
+	}
+}
+
+// A cloud job cannot be paused.
+func TestCloudJobRefusesPause(t *testing.T) {
+	be, _, _, _ := cloudBuildEnv(t)
+	be.submit(be.buildDoc("c8", be.commits[1]))
+	if _, err := be.svc.PauseJob(context.Background(), "c8", "", ""); err == nil || !strings.Contains(err.Error(), "cloud job cannot be paused") {
+		t.Fatalf("pause: %v", err)
+	}
+}

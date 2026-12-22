@@ -258,7 +258,7 @@ type RemotePlan struct {
 	SecretRefs    map[string]string
 	Timeout       time.Duration
 	SourceDir     string // the node-side checkout uploaded as the task's source
-	StageDir      string // node-side directory outputs are unpacked into
+	StageDir      string // node-side directory (on disk) the source archive is spooled in and outputs are unpacked into
 	StartedAt     time.Time
 }
 
